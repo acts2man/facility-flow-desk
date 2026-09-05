@@ -173,7 +173,10 @@ export async function getUnappliedAdjustments(staffId, llcId) {
   if (!staffId) return [];
   let q = supabase
     .from('staff_payroll_adjustment')
-    .select('id, period_start, period_end, adjustment_type, amount, description, llc_id')
+    // service_date says WHICH DAY the adjustment is for. Without it the picker
+    // shows two identical "Lyft/Uber ride" lines and the operator has to guess
+    // which one this payment settles.
+    .select('id, period_start, period_end, adjustment_type, amount, description, llc_id, service_date')
     .eq('staff_id', staffId)
     .eq('applied', false)
     .order('period_start', { ascending: false });

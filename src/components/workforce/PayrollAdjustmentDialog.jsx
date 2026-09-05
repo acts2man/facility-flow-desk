@@ -33,6 +33,27 @@
 // the payrollAdjustments.js header for why a new adjustment_type would have been
 // the dangerous way to do it.
 //
+// THE DAY, AND THE THREE PERIODS
+// An adjustment now carries an optional SERVICE DATE — the day the ride was
+// taken, the shift the bonus recognises. Optional because 30 rows predate the
+// column and a guessed date is worse than none; bounded by the pay period
+// because a Lyft ride on the 8th cannot belong to a fortnight that ended on the
+// 4th. The bound is enforced here (adj.serviceDateError), in the RPC, and by a
+// CHECK constraint.
+//
+// The period picker offers LAST, CURRENT and NEXT, defaulting to current,
+// because payout lands the FRIDAY AFTER a period ends and the office is
+// routinely working three at once. Those three come from
+// get_adjustment_period_window(); this component does not decide which
+// fortnight is "current".
+//
+// Anything OLDER is still reachable — a receipt turning up three weeks late is
+// exactly the case this has to serve — but it demands a REASON, and the form
+// says plainly what happens next: the period is settled, so the money will NOT
+// ride on that payout. It surfaces as a supplemental line on the CURRENT payout
+// preview and is paid as its own transaction, which is what keeps the 1099 year
+// and the paying company right.
+//
 // Deliberate omissions:
 //   • No taxable_1099 control. It is derived from the type in the database
 //     (addition -> true, deduction/reimbursement -> false) and no UI may set it.
@@ -122,7 +143,12 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
   const [llcId, setLlcId] = useState('');
   const [reason, setReason] = useState('');
   const [note, setNote] = useState('');
+  // 'last' | 'current' | 'next' | 'older'. Defaults to current.
   const [periodKey, setPeriodKey] = useState('current');
+  const [olderPeriodId, setOlderPeriodId] = useState('');
+  const [serviceDate, setServiceDate] = useState('');
+  const [backdateReason, setBackdateReason] = useState('');
+  const [backdateNote, setBackdateNote] = useState('');
   const [saving, setSaving] = useState(false);
   // The RPC answers in its own words. Both halves are rendered on the form
   // rather than thrown or toasted — a refusal has to be readable next to the
@@ -138,16 +164,51 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
     queryKey: ['adjustment-periods'],
     queryFn: adj.getAdjustmentPeriods,
   });
+  const last = periodsQ.data?.last || null;
   const current = periodsQ.data?.current || null;
   const next = periodsQ.data?.next || null;
-  const period = periodKey === 'next' && next ? next : current;
+  const allPeriods = periodsQ.data?.all || [];
 
-  // Only LLCs this caregiver actually works in the current or next period. An
-  // adjustment pinned anywhere else can never be taken by a batch.
+  // Periods older than "last", newest first — the only thing the older-period
+  // picker may offer. Anything inside the window is already a slot above it.
+  const olderPeriods = useMemo(() => {
+    const floor = last?.period_start || current?.period_start;
+    if (!floor) return [];
+    return allPeriods
+      .filter(p => String(p.period_start) < String(floor))
+      .sort((a, b) => String(b.period_start).localeCompare(String(a.period_start)));
+  }, [allPeriods, last?.period_start, current?.period_start]);
+
+  const olderPeriod = olderPeriods.find(p => String(p.id) === olderPeriodId) || null;
+  const period = periodKey === 'last' ? (last || current)
+    : periodKey === 'next' ? (next || current)
+    : periodKey === 'older' ? olderPeriod
+    : current;
+
+  // TWO SEPARATE QUESTIONS, deliberately not conflated.
+  //
+  //   needsReason — is this OUTSIDE the three-period window? Last, current and
+  //     next are all ordinary writes; only reaching further back is a decision
+  //     that has to be named.
+  //   outlook     — what will actually happen to the money. Last period is a
+  //     normal write, but if its payout has already been built no run will
+  //     carry it and it becomes a supplemental line — which the operator has to
+  //     be told, reason or no reason.
+  const needsReason = adj.requiresBackdateReason(period, { last, current });
+  const outlook = adj.payoutOutlook(period, { last, current });
+  const willBeSupplemental = outlook === 'supplemental';
+
+  // Only LLCs this caregiver actually works, over the window AND the period
+  // actually chosen. Backdating into July has to offer the companies they
+  // worked in July; an adjustment pinned anywhere else can never be paid out.
+  const llcRange = useMemo(
+    () => adj.llcLookupRange({ last, current, next, selected: period }),
+    [last, current, next, period],
+  );
   const llcQ = useQuery({
-    queryKey: ['adjustment-llcs', staffId, current?.id, next?.id],
-    queryFn: () => adj.getWorkedLlcOptions(staffId, { current, next }),
-    enabled: !!staffId && !!current,
+    queryKey: ['adjustment-llcs', staffId, llcRange?.from, llcRange?.to],
+    queryFn: () => adj.getWorkedLlcOptions(staffId, llcRange),
+    enabled: !!staffId && !!llcRange,
   });
   const llcOptions = llcQ.data || [];
 
@@ -158,11 +219,27 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
   });
   const outstanding = outstandingQ.data || [];
 
+  // Company names for the outstanding list. A bare LLC-0007 in front of an
+  // office user asks them to translate a database key before they can decide
+  // whether the Lyft ride they are about to add is already there.
+  const llcLabelQ = useQuery({
+    queryKey: ['adjustment-llc-labels'],
+    queryFn: adj.getLlcLabelMap,
+    staleTime: 5 * 60 * 1000,
+  });
+  const llcLabels = llcLabelQ.data || {};
+  const llcNameFor = (code) => (code ? (llcLabels[code] || code) : 'No company');
+
   // Default the LLC to the one they work most, and to the row's own LLC when
   // that is among the options (the adjustment usually relates to the shift the
   // user was just looking at).
   React.useEffect(() => {
-    if (llcId || !llcOptions.length) return;
+    if (!llcOptions.length) return;
+    // The option list is period-scoped, so switching period can leave the
+    // selection pointing at a company they do not work in the newly chosen
+    // window. An adjustment pinned there could never be paid out, so the stale
+    // selection is replaced rather than carried.
+    if (llcId && llcOptions.some(o => o.llcId === llcId)) return;
     const fromRow = llcOptions.find(o => o.llcId === row?.llcId);
     setLlcId(fromRow ? fromRow.llcId : llcOptions[0].llcId);
   }, [llcOptions, llcId, row?.llcId]);
@@ -187,6 +264,26 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
     setMode(key);
     setPayoutError('');
   };
+
+  // Changing the period can strand a date outside it. Clearing is right rather
+  // than clamping: a ride on the 8th does not become a ride on the 4th because
+  // somebody switched fortnight, and a silently moved date is a wrong fact.
+  const onPeriodChange = (key) => {
+    setPeriodKey(key);
+    setPayoutError('');
+    setServiceDate('');
+    if (key !== 'older') { setBackdateReason(''); setBackdateNote(''); }
+  };
+
+  const onOlderPeriodChange = (id) => {
+    setOlderPeriodId(id);
+    setPayoutError('');
+    setServiceDate('');
+  };
+
+  const serviceDateProblem = adj.serviceDateError(serviceDate, period);
+  const backdateNeedsText = needsReason
+    && adj.backdateReasonRequiresNote(backdateReason) && !backdateNote.trim();
 
   const noteText = note.trim();
   const isGas = !isDays && reason === adj.GAS_REASON;
@@ -215,7 +312,10 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
   const noLlcAvailable = !llcQ.isLoading && llcOptions.length === 0;
 
   const canSubmit =
-    !saving && !isReadOnly && !!staffId && !!period && !!llcId && (
+    !saving && !isReadOnly && !!staffId && !!period && !!llcId
+    && !serviceDateProblem
+    && (!needsReason || (!!backdateReason && !backdateNeedsText))
+    && (
       isDays
         ? daysValid && !daysNeedsNote
         : amountValid && !!reason && !reasonNeedsText && !gasWrongDirection
@@ -249,6 +349,10 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
           note: noteText,
           period,
           createdBy: actualUser?.full_name || actualUser?.email || null,
+          serviceDate,
+          backdated: needsReason,
+          backdateReason,
+          backdateNote,
         });
         if (!result?.ok) {
           setPayoutError(result?.error || 'Could not record the payout.');
@@ -270,13 +374,24 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
         note,
         period,
         approvedBy: actualUser?.full_name || actualUser?.email || null,
+        serviceDate,
+        backdated: needsReason,
+        backdateReason,
+        backdateNote,
       });
       toast({
         title: `${modeMeta(mode).label.replace(' (dollars)', '')} added`,
         description:
           `${adj.previewLine({ name: row.caregiverName, mode, amount: amountNum })} ` +
-          `Paid from ${llcOptions.find(o => o.llcId === llcId)?.llcName || llcId} on the next batch for that LLC — ` +
-          `their gross (and 1099) is unchanged.`,
+          (willBeSupplemental
+            // Say where it will actually appear. "The next batch for that LLC"
+            // is not true for a settled period: no run will carry it, and the
+            // operator has to know to pay it from the preview's supplemental
+            // line instead of waiting for money that never moves.
+            ? `That period's payout has already been built, so this will NOT ride on it — it shows as a supplemental `
+              + `line on the current payout preview for ${llcNameFor(llcId)} and is paid as its own transaction.`
+            : `Paid from ${llcOptions.find(o => o.llcId === llcId)?.llcName || llcNameFor(llcId)} `
+              + `on the next batch for that LLC — their gross (and 1099) is unchanged.`),
       });
       onSaved?.();
     } catch (e) {
@@ -313,6 +428,7 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
             </DialogTitle>
             <DialogDescription>
               {payoutResult.staff || row?.caregiverName} · {adj.daysLabel(payoutResult.days)} at {llcName}
+              {payoutResult.service_date ? ` · for ${adj.serviceDateLabel(payoutResult.service_date)}` : ''}
             </DialogDescription>
           </DialogHeader>
 
@@ -358,7 +474,11 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
           <DialogDescription>
             {period
               ? `Pay period ${fmtDate(period.period_start)} – ${fmtDate(period.period_end)}`
-              : 'Loading pay period…'}
+              : periodsQ.isLoading
+                ? 'Loading pay period…'
+                // current_open_pay_period() returned nothing. Guessing a period
+                // here would pin the money to a window no batch runs for.
+                : 'No open pay period contains today — the office has to open one before an adjustment can be filed.'}
             {isDays
               ? ' · Adds to their NET payout, and to their 1099 as contractor income.'
               : ' · Changes their NET payout only. Gross earnings and their 1099 are unaffected.'}
@@ -382,7 +502,18 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
               {outstanding.map(a => (
                 <li key={a.id} className="flex items-start gap-2 text-xs text-amber-800 dark:text-amber-300">
                   <span className="tabular-nums font-medium shrink-0">{adjustmentFigure(a)}</span>
-                  <span className="shrink-0 opacity-70">{a.llc_id || 'no LLC'}</span>
+                  {/* The day it is FOR, when one was recorded. This is the whole
+                      point of the duplicate guard: "Lyft/Uber ride" twice tells
+                      you nothing, "Lyft/Uber ride Sep 8" tells you whether the
+                      one you are about to add is the same ride. */}
+                  {a.service_date && (
+                    <span className="shrink-0 font-medium tabular-nums">
+                      {adj.serviceDateLabel(a.service_date)}
+                    </span>
+                  )}
+                  {/* Company BY NAME. A bare LLC-0007 makes the reader translate
+                      a database key before they can act on it. */}
+                  <span className="shrink-0 opacity-70">{llcNameFor(a.llc_id)}</span>
                   <span className="break-words">{a.description}</span>
                 </li>
               ))}
@@ -538,7 +669,7 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
             <Label className="text-xs">LLC (required)</Label>
             {noLlcAvailable ? (
               <div className="mt-1 rounded-md border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 px-3 py-2 text-xs text-red-800 dark:text-red-300">
-                This caregiver has no scheduled or worked days at any LLC in the current or next pay period, so there is
+                This caregiver has no scheduled or worked days at any LLC in the pay periods on offer, so there is
                 no batch that could pay this out. Schedule them first, then add the adjustment.
               </div>
             ) : (
@@ -556,7 +687,7 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
                   </SelectContent>
                 </Select>
                 <p className="mt-1 text-[11px] text-muted-foreground">
-                  Only LLCs they are scheduled at or worked in the current or next period. It comes off that LLC&apos;s
+                  Only LLCs they are scheduled at or worked in the periods on offer. It comes off that LLC&apos;s
                   check, and it waits until they next work there.
                 </p>
               </>
@@ -618,25 +749,152 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
             )}
           </div>
 
-          {next && (
+          {/* ── Pay period ────────────────────────────────────────────────
+              Three slots, because payout lands the FRIDAY AFTER a period ends
+              and the office is routinely writing to last, current and next at
+              the same time. "Older period" is the fourth door and it is
+              deliberately not a slot: it needs a reason. */}
+          {current && (
             <div>
               <Label className="text-xs">Pay period</Label>
-              <Select value={periodKey} onValueChange={v => { setPeriodKey(v); setPayoutError(''); }}>
+              <Select value={periodKey} onValueChange={onPeriodChange}>
                 <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
                 <SelectContent>
+                  {last && (
+                    <SelectItem value="last">
+                      Last · {fmtDate(last.period_start)} – {fmtDate(last.period_end)}
+                    </SelectItem>
+                  )}
                   <SelectItem value="current">
                     Current · {fmtDate(current.period_start)} – {fmtDate(current.period_end)}
                   </SelectItem>
-                  <SelectItem value="next">
-                    Next · {fmtDate(next.period_start)} – {fmtDate(next.period_end)}
-                  </SelectItem>
+                  {next && (
+                    <SelectItem value="next">
+                      Next · {fmtDate(next.period_start)} – {fmtDate(next.period_end)}
+                    </SelectItem>
+                  )}
+                  {olderPeriods.length > 0 && (
+                    <SelectItem value="older">Older period…</SelectItem>
+                  )}
                 </SelectContent>
               </Select>
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                Choosing Next holds it back until that period. An adjustment is never lost by dating it early — if a
-                period closes before it is taken, it rolls forward automatically.
-              </p>
+
+              {periodKey === 'older' && (
+                <Select value={olderPeriodId} onValueChange={onOlderPeriodChange}>
+                  <SelectTrigger className="mt-1.5">
+                    <SelectValue placeholder="Which period?" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {olderPeriods.map(p => (
+                      <SelectItem key={p.id} value={String(p.id)}>
+                        {fmtDate(p.period_start)} – {fmtDate(p.period_end)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+
+              {periodKey === 'next' && (
+                <p className="mt-1 text-[11px] text-muted-foreground">
+                  Choosing Next holds it back until that period. An adjustment is never lost by dating it early — if a
+                  period closes before it is taken, it rolls forward automatically.
+                </p>
+              )}
+              {outlook === 'joins_open_run' && (
+                <p className="mt-1 text-[11px] text-muted-foreground">
+                  That period&apos;s payout has not been built yet, so this joins it normally.
+                </p>
+              )}
             </div>
+          )}
+
+          {/* ── The day this is FOR ───────────────────────────────────────
+              Optional, and bounded by the period. Optional because the 30 rows
+              already on file have no date and inventing one would be a lie;
+              bounded because a ride on the 8th cannot belong to a fortnight
+              that ended on the 4th. */}
+          {period && (
+            <div>
+              <Label className="text-xs">Day this is for (optional)</Label>
+              <Input
+                type="date"
+                className="mt-1"
+                value={serviceDate}
+                min={period.period_start}
+                max={period.period_end}
+                onChange={e => { setServiceDate(e.target.value); setPayoutError(''); }}
+                aria-label="Day this adjustment is for"
+              />
+              {serviceDateProblem ? (
+                <p className="mt-1 text-[11px] text-red-700 dark:text-red-400">{serviceDateProblem}</p>
+              ) : (
+                <p className="mt-1 text-[11px] text-muted-foreground">
+                  Which day the ride, the expense or the extra shift was — it shows next to the adjustment on the
+                  payout run and on their Contractor Payment Statement. Leave it blank if nobody knows.
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* ── Backdating ────────────────────────────────────────────────
+              A period that has already closed is not a mistake to block — a
+              receipt turning up three weeks late is exactly the case. It is a
+              decision, so it takes a reason, and the form says plainly that the
+              money will NOT ride on that period's payout. */}
+          {/* Shown whenever the money will NOT ride on its own period's payout —
+              including LAST once that payout has been built, which needs no
+              reason but does need saying. */}
+          {(willBeSupplemental || needsReason) && (
+            <div className="rounded-md border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 px-3 py-2.5 space-y-2">
+              {willBeSupplemental && (
+                <div className="flex items-start gap-2 text-xs font-medium text-amber-900 dark:text-amber-200">
+                  <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+                  <span>
+                    {period
+                      ? `The payout for ${fmtDate(period.period_start)} – ${fmtDate(period.period_end)} has already been built.`
+                      : 'That period\u2019s payout has already been built.'}
+                    {' '}This will NOT ride on it. It appears as a{' '}
+                    <span className="font-semibold">supplemental line</span> on the current payout preview for{' '}
+                    {llcNameFor(llcId)} — zero days, this amount — and is paid as its own transaction with its own
+                    date and reference, which is what keeps the 1099 year and the paying company right.
+                  </span>
+                </div>
+              )}
+              {needsReason && (
+                <div>
+                  <Label className="text-xs">Why is this being filed against a closed period? (required)</Label>
+                  <Select value={backdateReason} onValueChange={v => { setBackdateReason(v); setPayoutError(''); }}>
+                    <SelectTrigger className="mt-1 bg-background"><SelectValue placeholder="Choose a reason" /></SelectTrigger>
+                    <SelectContent>
+                      {adj.BACKDATE_REASONS.map(r => (
+                        <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {adj.backdateReasonRequiresNote(backdateReason) && (
+                    <>
+                      <Textarea
+                        className="mt-1.5 bg-background" rows={2} value={backdateNote}
+                        onChange={e => { setBackdateNote(e.target.value); setPayoutError(''); }}
+                        placeholder="Why is this only being filed now?"
+                      />
+                      {backdateNeedsText && (
+                        <p className="mt-1 text-[11px] text-red-700 dark:text-red-400">
+                          &quot;Other&quot; needs a description.
+                        </p>
+                      )}
+                    </>
+                  )}
+                  <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-400">
+                    The reason is written onto the adjustment&apos;s description, so it travels with the money.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
+          {periodKey === 'older' && !olderPeriod && (
+            <p className="text-[11px] text-red-700 dark:text-red-400">Choose which older period this belongs to.</p>
           )}
 
           {/* The server's own refusal, verbatim and next to the form that caused

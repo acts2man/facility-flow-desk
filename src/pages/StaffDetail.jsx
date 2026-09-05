@@ -168,6 +168,10 @@ export default function StaffDetail() {
       reference: r.reference || null,
       paymentType: r.payment_type || null,
       source: r.source || null,
+      // The adjustments this payment applied, each with the day it is for.
+      // "Adjustments −$26.96" on a ledger row explains nothing; the ride and
+      // its date do.
+      adjustmentLines: Array.isArray(r.adjustment_lines) ? r.adjustment_lines : [],
     }));
     // Per-year TAXABLE totals, summed across LLCs (the function returns one row
     // per year per LLC).
@@ -520,7 +524,35 @@ export default function StaffDetail() {
                               </span>
                             )}
                           </TableCell>
-                          <TableCell className="text-sm text-muted-foreground capitalize">{paymentTypeLabel(r.paymentType)}</TableCell>
+                          <TableCell className="text-sm text-muted-foreground capitalize">
+                            {paymentTypeLabel(r.paymentType)}
+                            {r.adjustmentLines.length > 0 && (
+                              <TooltipProvider>
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <span className="ml-1 cursor-help underline decoration-dotted underline-offset-2">
+                                      +{r.adjustmentLines.length} adj
+                                    </span>
+                                  </TooltipTrigger>
+                                  <TooltipContent className="max-w-sm">
+                                    <ul className="space-y-0.5">
+                                      {r.adjustmentLines.map(a => (
+                                        <li key={a.id} className="flex gap-1.5">
+                                          <span className="tabular-nums font-medium">
+                                            {Number(a.amount) < 0 ? "−" : "+"}{fmtUSD(Math.abs(Number(a.amount) || 0))}
+                                          </span>
+                                          {a.service_date && (
+                                            <span className="tabular-nums">{formatDateOnly(a.service_date)}</span>
+                                          )}
+                                          <span>{a.description}</span>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  </TooltipContent>
+                                </Tooltip>
+                              </TooltipProvider>
+                            )}
+                          </TableCell>
                           <TableCell className="text-sm text-right tabular-nums">{fmtUSD(r.amount)}</TableCell>
                         </TableRow>
                       ))}

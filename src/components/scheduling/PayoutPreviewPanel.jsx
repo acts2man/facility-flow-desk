@@ -99,6 +99,60 @@ const fmtDate = (iso) => {
   return `${m}/${d}/${y}`;
 };
 
+// "9/8" — the compact form used inside an adjustment line, where the year is
+// already established by the period the line names.
+const fmtDay = (iso) => {
+  if (!iso) return "";
+  const [, m, d] = String(iso).split("-");
+  return m ? `${Number(m)}/${Number(d)}` : String(iso);
+};
+
+const signed = (v) => `${Number(v) < 0 ? "−" : "+"}${money(Math.abs(Number(v) || 0))}`;
+
+/**
+ * The adjustments behind a row's total, each with the day it is FOR.
+ *
+ * A single signed figure cannot be checked by anybody — "−$26.96" against a
+ * fortnight names no ride and no day. adjustment_lines carries the rows the
+ * total is made of, and service_date is the half that makes them checkable.
+ * Null service_date is the norm on older rows and simply prints nothing.
+ */
+/** The same lines the tooltip shows, flattened for one CSV cell. */
+function adjustmentDetailText(row) {
+  const lines = Array.isArray(row?.adjustment_lines) ? row.adjustment_lines : [];
+  return lines
+    .map((a) => [signed(a.amount), a.service_date ? fmtDay(a.service_date) : null, a.description]
+      .filter(Boolean).join(" "))
+    .join(" | ");
+}
+
+function AdjustmentsCell({ row }) {
+  const lines = Array.isArray(row?.adjustment_lines) ? row.adjustment_lines : [];
+  const text = money(row.adjustments);
+  if (!lines.length) return <span>{text}</span>;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="cursor-help underline decoration-dotted underline-offset-2">{text}</span>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-sm">
+        <p className="font-semibold">
+          {lines.length} adjustment{lines.length === 1 ? "" : "s"}
+        </p>
+        <ul className="mt-1 space-y-0.5">
+          {lines.map((a) => (
+            <li key={a.id} className="flex gap-1.5">
+              <span className="tabular-nums font-medium">{signed(a.amount)}</span>
+              {a.service_date && <span className="tabular-nums">{fmtDay(a.service_date)}</span>}
+              <span>{a.description}</span>
+            </li>
+          ))}
+        </ul>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 // The confirmation badge, with the open days NAMED on hover. "2 days open"
 // leaves the operator to go hunting; the dates tell them where to look.
 function ConfirmBadge({ row }) {
@@ -304,6 +358,18 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
 
   const missingCount = filteredRows.filter((r) => r.rate_missing).length;
 
+  // Unapplied adjustments from an earlier period, or for somebody with no days
+  // at all. They are on this screen so they stop being invisible; they are
+  // counted apart from the worker total so nobody reads them as this period's
+  // payroll growing.
+  const supplementalStats = useMemo(() => {
+    const rowsS = filteredRows.filter((r) => r.supplemental);
+    return {
+      count: rowsS.length,
+      total: rowsS.reduce((acc, r) => acc + (Number(r.net_payout) || 0), 0),
+    };
+  }, [filteredRows]);
+
   const handleExport = () => {
     // The export mirrors the table, so it carries the Status column and the open
     // dates behind it. A CSV that says "Mixed" without naming which days are
@@ -311,30 +377,37 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
     const headers = [
       "Paying LLC", "Worker", "Worked At", "Days", "Day Source", "Status",
       "Open Days", "Rate", "Gross", "Loan", "Adjustments", "Net", "Pay Method", "Flag",
+      // A supplemental line looks like a data error in a spreadsheet — a worker
+      // with no days and an amount — unless the export says what it is and
+      // which period the money came from.
+      "Adjustment Detail", "Supplemental Note",
     ];
     const out = [];
     groups.forEach((g) => {
       g.list.forEach((r) => {
+        const supp = !!r.supplemental;
         out.push([
           g.label,
           r.worker || "",
-          r.worked_at || "",
-          r.days ?? "",
-          (DAY_SOURCE_META[r.day_source]?.label || r.day_source || ""),
-          CONFIRM_META[confirmState(r)].label,
+          supp ? "(no days this period)" : (r.worked_at || ""),
+          supp ? "" : (r.days ?? ""),
+          supp ? "" : (DAY_SOURCE_META[r.day_source]?.label || r.day_source || ""),
+          supp ? "Supplemental" : CONFIRM_META[confirmState(r)].label,
           (r.open_dates || []).map(fmtDate).join(" ") || "",
-          r.rate ?? "",
-          Number(r.gross) || 0,
-          Number(r.loan_deduction) || 0,
+          supp ? "" : (r.rate ?? ""),
+          supp ? "" : (Number(r.gross) || 0),
+          supp ? "" : (Number(r.loan_deduction) || 0),
           Number(r.adjustments) || 0,
           Number(r.net_payout) || 0,
           prettyMethod(r.payment_method),
           r.rate_missing ? "NO PAY RATE" : "",
+          adjustmentDetailText(r),
+          r.supplemental_note || "",
         ]);
       });
-      out.push([`${g.label} subtotal`, "", "", "", "", "", "", "", g.subtotal.gross, g.subtotal.loan, g.subtotal.adj, g.subtotal.net, "", ""]);
+      out.push([`${g.label} subtotal`, "", "", "", "", "", "", "", g.subtotal.gross, g.subtotal.loan, g.subtotal.adj, g.subtotal.net, "", "", "", ""]);
     });
-    out.push(["GRAND TOTAL", "", "", "", "", "", "", "", grand.gross, grand.loan, grand.adj, grand.net, "", ""]);
+    out.push(["GRAND TOTAL", "", "", "", "", "", "", "", grand.gross, grand.loan, grand.adj, grand.net, "", "", "", ""]);
     exportCSV({
       filename: `payout_preview_${period.period_start}_to_${period.period_end}`,
       headers,
@@ -434,6 +507,15 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
             {missingCount} missing pay rate
           </span>
         )}
+        {/* Named separately from the worker count, because these are not
+            workers this period paid — they are money an earlier period left
+            behind, and a payout run will not carry them. */}
+        {supplementalStats.count > 0 && (
+          <span className="flex items-center gap-1 rounded border border-sky-300 bg-sky-100 px-2 py-0.5 text-xs font-medium text-sky-800 dark:border-sky-800 dark:bg-sky-950 dark:text-sky-300">
+            {supplementalStats.count} supplemental line{supplementalStats.count === 1 ? "" : "s"} ·{" "}
+            {money(supplementalStats.total)} not carried by a run
+          </span>
+        )}
         <Button className="ml-auto" variant="outline" size="sm" onClick={handleExport} disabled={!filteredRows.length}>
           <Download className="mr-2 h-4 w-4" /> Export CSV
         </Button>
@@ -483,10 +565,14 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
                 </tr>
                 {g.list.map((r, i) => {
                   const overridden = workedAtLlc(r.worked_at) && workedAtLlc(r.worked_at) !== r.paying_llc;
+                  const supp = !!r.supplemental;
                   return (
                     <tr
-                      key={`${r.out_staff_id || r.staff_id}-${i}`}
-                      className={`border-t border-border ${r.rate_missing ? "bg-red-50 text-red-800" : ""}`}
+                      key={`${r.out_staff_id || r.staff_id}-${r.paying_llc}-${supp ? "s" : "n"}-${i}`}
+                      className={`border-t border-border ${
+                        r.rate_missing ? "bg-red-50 text-red-800"
+                          : supp ? "bg-sky-50/70 dark:bg-sky-950/20" : ""
+                      }`}
                     >
                       <td className="p-2">
                         <div className="font-medium">{r.worker}</div>
@@ -496,30 +582,53 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
                             No pay rate set — cannot pay
                           </div>
                         )}
+                        {/* The whole reason this row exists. Without the note it
+                            reads as a worker with no days and a mystery amount. */}
+                        {supp && r.supplemental_note && (
+                          <div className="text-xs text-sky-800 dark:text-sky-300">{r.supplemental_note}</div>
+                        )}
                       </td>
                       <td className="p-2">
-                        <div className="flex items-center gap-1">
-                          {r.worked_at}
-                          {overridden && (
-                            <Badge variant="secondary" className="text-[10px]">
-                              Paid by {llcLabelFor(r.paying_llc)}
-                            </Badge>
-                          )}
-                        </div>
+                        {supp ? (
+                          <span className="text-xs text-muted-foreground">No days this period</span>
+                        ) : (
+                          <div className="flex items-center gap-1">
+                            {r.worked_at}
+                            {overridden && (
+                              <Badge variant="secondary" className="text-[10px]">
+                                Paid by {llcLabelFor(r.paying_llc)}
+                              </Badge>
+                            )}
+                          </div>
+                        )}
                       </td>
-                      <td className="p-2 text-right">{r.days}</td>
-                      <td className="p-2"><DaySourceBadge source={r.day_source} /></td>
-                      <td className="p-2"><ConfirmBadge row={r} /></td>
-                      <td className="p-2 text-right">{r.rate_missing ? "—" : money(r.rate)}</td>
-                      <td className="p-2 text-right">{money(r.gross)}</td>
-                      <td className="p-2 text-right">{money(r.loan_deduction)}</td>
-                      <td className="p-2 text-right">{money(r.adjustments)}</td>
+                      <td className="p-2 text-right">{supp ? "—" : r.days}</td>
+                      {/* No days, no day source. A "Projected" badge on a row
+                          with nothing projected would be a false signal. */}
+                      <td className="p-2">{supp ? "—" : <DaySourceBadge source={r.day_source} />}</td>
+                      <td className="p-2">
+                        {supp ? (
+                          <span className="inline-flex items-center rounded border border-sky-300 bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800 dark:border-sky-800 dark:bg-sky-950 dark:text-sky-300">
+                            Supplemental
+                          </span>
+                        ) : (
+                          <ConfirmBadge row={r} />
+                        )}
+                      </td>
+                      <td className="p-2 text-right">{supp || r.rate_missing ? "—" : money(r.rate)}</td>
+                      <td className="p-2 text-right">{supp ? "—" : money(r.gross)}</td>
+                      <td className="p-2 text-right">{supp ? "—" : money(r.loan_deduction)}</td>
+                      <td className="p-2 text-right"><AdjustmentsCell row={r} /></td>
                       <td className="p-2 text-right font-medium">{money(r.net_payout)}</td>
                       <td className="p-2">{prettyMethod(r.payment_method)}</td>
                       <td className="p-2 text-right">
                         {/* Prefilled from this row, but the amount is NOT taken on
                             trust: the dialog dry-runs it through Postgres and the
-                            operator confirms the net the database computed. */}
+                            operator confirms the net the database computed.
+                            A SUPPLEMENTAL line carries NO period: its money
+                            belongs to an earlier fortnight, and handing this
+                            period's dates to the RPC would mark this period's
+                            approved timecards paid on the back of a $26 refund. */}
                         <Button
                           size="sm"
                           variant="outline"
@@ -528,9 +637,9 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
                             staff_id: r.out_staff_id || r.staff_id,
                             worker: r.worker,
                             llc_id: r.paying_llc,
-                            period_start: period?.period_start,
-                            period_end: period?.period_end,
-                            gross: r.gross,
+                            period_start: supp ? null : period?.period_start,
+                            period_end: supp ? null : period?.period_end,
+                            gross: supp ? 0 : r.gross,
                             payment_method: r.payment_method,
                           })}
                         >
