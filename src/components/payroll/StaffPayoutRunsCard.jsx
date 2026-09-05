@@ -4,11 +4,57 @@ import { Link } from "react-router-dom";
 import { Receipt, ExternalLink } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { getStaffPayoutEntries } from "@/lib/payoutRunsData";
 import { paymentMethodLabel, payoutRunStateLabel, isLegacyBatchStatus } from "@/lib/payoutRunState";
 
 const money = (v) =>
   `$${(Number(v) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+const signedMoney = (v) =>
+  `${Number(v) < 0 ? "−" : "+"}$${Math.abs(Number(v) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/** "Sep 8" — the day an adjustment is FOR, from the date string, never a Date. */
+const fmtServiceDate = (iso) => {
+  if (!iso) return "";
+  const [Y, M, D] = String(iso).split("-").map(Number);
+  if (!Y || !M || !D) return String(iso);
+  return new Date(Date.UTC(Y, M - 1, D, 12))
+    .toLocaleDateString("en-US", { timeZone: "UTC", month: "short", day: "numeric" });
+};
+
+/**
+ * The adjustments behind one line's total, each with the day it is for.
+ *
+ * This is a statement a contractor may be shown. "Adjustments −$26.96" is not
+ * an explanation of anything; "Lyft/Uber ride · Sep 8 · −$26.96" is. Rows
+ * written before service_date existed carry none and print the description
+ * alone, which is exactly what the statement said before.
+ */
+function AdjustmentsCell({ lines, total }) {
+  const list = Array.isArray(lines) ? lines : [];
+  const text = money(total);
+  if (!list.length) return <span>{text}</span>;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="cursor-help underline decoration-dotted underline-offset-2">{text}</span>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-sm">
+        <p className="font-semibold">{list.length} adjustment{list.length === 1 ? "" : "s"}</p>
+        <ul className="mt-1 space-y-0.5">
+          {list.map((a) => (
+            <li key={a.id} className="flex gap-1.5">
+              <span className="tabular-nums font-medium">{signedMoney(a.amount)}</span>
+              {a.service_date && <span className="tabular-nums">{fmtServiceDate(a.service_date)}</span>}
+              <span>{a.description}</span>
+            </li>
+          ))}
+        </ul>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
 
 // Entries on the 703 pre-2026-07-21 batches have no payment recorded because
 // those batches never recorded one. Saying "—" without saying why reads as a
@@ -62,6 +108,7 @@ export default function StaffPayoutRunsCard({ staffId }) {
             No payout entries for this contractor.
           </p>
         ) : (
+          <TooltipProvider delayDuration={150}>
           <div className="max-h-96 overflow-y-auto border-t border-border">
             <Table>
               <TableHeader>
@@ -89,7 +136,9 @@ export default function StaffPayoutRunsCard({ staffId }) {
                       <TableCell className="text-sm">{r.llc_name}</TableCell>
                       <TableCell className="text-sm text-right tabular-nums">{r.days_worked ?? "—"}</TableCell>
                       <TableCell className="text-sm text-right tabular-nums">{money(r.gross_disbursement)}</TableCell>
-                      <TableCell className="text-sm text-right tabular-nums">{money(r.adjustments_total)}</TableCell>
+                      <TableCell className="text-sm text-right tabular-nums">
+                        <AdjustmentsCell lines={r.adjustment_lines} total={r.adjustments_total} />
+                      </TableCell>
                       <TableCell className="text-sm text-right tabular-nums font-medium">{money(r.net_disbursement)}</TableCell>
                       <TableCell className="text-sm">
                         {r.paid_date ? (
@@ -123,6 +172,7 @@ export default function StaffPayoutRunsCard({ staffId }) {
               </TableBody>
             </Table>
           </div>
+          </TooltipProvider>
         )}
       </CardContent>
     </Card>

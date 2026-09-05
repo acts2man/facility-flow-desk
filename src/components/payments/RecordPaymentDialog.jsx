@@ -522,6 +522,9 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
                         {a.description}
                         <span className="block text-xs text-muted-foreground">
                           {fmtDate(a.period_start)} – {fmtDate(a.period_end)}
+                          {a.service_date && (
+                            <span className="font-medium"> · for {fmtDate(a.service_date)}</span>
+                          )}
                         </span>
                       </span>
                     </label>

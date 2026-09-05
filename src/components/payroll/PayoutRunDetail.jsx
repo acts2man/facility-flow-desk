@@ -436,9 +436,63 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
   );
 }
 
-/** The DRAFT view — get_period_payout_preview, filtered to this company. */
+/** "9/8" — the day an adjustment is FOR, compact enough to sit inside a line. */
+const fmtAdjDay = (iso) => {
+  if (!iso) return "";
+  const [, m, d] = String(iso).split("-");
+  return m ? `${Number(m)}/${Number(d)}` : String(iso);
+};
+
+const signedAdj = (v) =>
+  `${Number(v) < 0 ? "−" : "+"}${money(Math.abs(Number(v) || 0))}`;
+
+/**
+ * An adjustments figure with the adjustments behind it on hover.
+ *
+ * "−$26.96" against a fortnight names no ride and no day, so nobody can check
+ * it. service_date is the half that makes the line checkable; it is null on
+ * every row written before the column existed and simply prints nothing.
+ */
+function AdjustmentLines({ lines, total }) {
+  const list = Array.isArray(lines) ? lines : [];
+  const text = money(total);
+  if (!list.length) return <span>{text}</span>;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="cursor-help underline decoration-dotted underline-offset-2">{text}</span>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-sm">
+        <p className="font-semibold">{list.length} adjustment{list.length === 1 ? "" : "s"}</p>
+        <ul className="mt-1 space-y-0.5">
+          {list.map((a) => (
+            <li key={a.id} className="flex gap-1.5">
+              <span className="tabular-nums font-medium">{signedAdj(a.amount)}</span>
+              {a.service_date && <span className="tabular-nums">{fmtAdjDay(a.service_date)}</span>}
+              <span>{a.description}</span>
+            </li>
+          ))}
+        </ul>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+/**
+ * The DRAFT view — get_period_payout_preview, filtered to this company.
+ *
+ * SUPPLEMENTAL rows are shown but kept OUT of the draft total. They are
+ * unapplied adjustments from an earlier period, or for somebody with no days
+ * this period: generate_disbursement_batch builds lines from days worked and
+ * folds adjustments onto an anchor entry, so a worker with no days has no
+ * anchor and this run will not pay them. Adding that money to a figure labelled
+ * "Draft total" would promise a payment the run does not make. It is subtotalled
+ * separately and paid from the Payments screen as its own transaction.
+ */
 function DraftTable({ rows }) {
-  const totals = rows.reduce(
+  const carried = rows.filter((r) => !r.supplemental);
+  const supplemental = rows.filter((r) => r.supplemental);
+  const totals = carried.reduce(
     (a, r) => {
       a.gross += Number(r.gross) || 0;
       a.loan += Number(r.loan_deduction) || 0;
@@ -448,6 +502,7 @@ function DraftTable({ rows }) {
     },
     { gross: 0, loan: 0, adj: 0, net: 0 },
   );
+  const supplementalTotal = supplemental.reduce((a, r) => a + (Number(r.net_payout) || 0), 0);
 
   return (
     <div className="overflow-x-auto rounded-lg border border-border">
@@ -466,7 +521,7 @@ function DraftTable({ rows }) {
           </tr>
         </thead>
         <tbody>
-          {rows.map((r, i) => {
+          {carried.map((r, i) => {
             const meta = DAY_SOURCE_META[r.day_source] || DAY_SOURCE_META.schedule;
             return (
               <tr key={`${r.out_staff_id}-${i}`} className={`border-t border-border ${r.rate_missing ? "bg-red-50 text-red-800" : ""}`}>
@@ -492,13 +547,41 @@ function DraftTable({ rows }) {
                 <td className="p-2 text-right">{r.rate_missing ? "—" : money(r.rate)}</td>
                 <td className="p-2 text-right">{money(r.gross)}</td>
                 <td className="p-2 text-right">{money(r.loan_deduction)}</td>
-                <td className="p-2 text-right">{money(r.adjustments)}</td>
+                <td className="p-2 text-right"><AdjustmentLines lines={r.adjustment_lines} total={r.adjustments} /></td>
                 <td className="p-2 text-right font-medium">{money(r.net_payout)}</td>
               </tr>
             );
           })}
           {rows.length === 0 && (
             <tr><td colSpan={9} className="p-6 text-center text-muted-foreground">No workers on this company's draft for the period.</td></tr>
+          )}
+
+          {supplemental.length > 0 && (
+            <>
+              <tr className="border-t border-border bg-sky-50/70 dark:bg-sky-950/20">
+                <td colSpan={9} className="p-2 text-xs font-semibold uppercase tracking-wide text-sky-800 dark:text-sky-300">
+                  Not carried by this run — unapplied adjustments from an earlier period
+                </td>
+              </tr>
+              {supplemental.map((r, i) => (
+                <tr key={`supp-${r.out_staff_id}-${i}`} className="border-t border-border bg-sky-50/40 dark:bg-sky-950/10">
+                  <td className="p-2">
+                    <div className="font-medium">{r.worker}</div>
+                    {r.supplemental_note && (
+                      <div className="text-xs text-sky-800 dark:text-sky-300">{r.supplemental_note}</div>
+                    )}
+                  </td>
+                  <td className="p-2 text-xs text-muted-foreground">No days this period</td>
+                  <td className="p-2 text-right">—</td>
+                  <td className="p-2">—</td>
+                  <td className="p-2 text-right">—</td>
+                  <td className="p-2 text-right">—</td>
+                  <td className="p-2 text-right">—</td>
+                  <td className="p-2 text-right"><AdjustmentLines lines={r.adjustment_lines} total={r.adjustments} /></td>
+                  <td className="p-2 text-right font-medium">{money(r.net_payout)}</td>
+                </tr>
+              ))}
+            </>
           )}
         </tbody>
         {rows.length > 0 && (
@@ -510,6 +593,15 @@ function DraftTable({ rows }) {
               <td className="p-2 text-right">{money(totals.adj)}</td>
               <td className="p-2 text-right">{money(totals.net)}</td>
             </tr>
+            {supplemental.length > 0 && (
+              <tr className="border-t border-border bg-sky-50/70 text-sky-900 dark:bg-sky-950/20 dark:text-sky-200">
+                <td className="p-2 text-xs font-normal" colSpan={8}>
+                  Plus {supplemental.length} supplemental line{supplemental.length === 1 ? "" : "s"} this run will not
+                  pay — record {supplemental.length === 1 ? "it" : "them"} from the Payments screen
+                </td>
+                <td className="p-2 text-right">{money(supplementalTotal)}</td>
+              </tr>
+            )}
           </tfoot>
         )}
       </table>
@@ -643,7 +735,9 @@ function RunEntriesTable({
                 </td>
                 <td className="p-2 text-right">{e.rate == null ? "—" : money(e.rate)}</td>
                 <td className="p-2 text-right">{money(e.gross_disbursement)}</td>
-                <td className="p-2 text-right">{money(e.adjustments_total)}</td>
+                <td className="p-2 text-right">
+                  <AdjustmentLines lines={e.adjustment_lines} total={e.adjustments_total} />
+                </td>
                 <td className="p-2 text-right font-medium">{money(e.net_disbursement)}</td>
                 <td className="p-2">
                   <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${tone}`}>

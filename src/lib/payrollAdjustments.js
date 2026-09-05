@@ -29,6 +29,27 @@
 //     multiplied here. This module therefore sends days and reads back a
 //     message; it never computes, requests, or receives an amount.
 //
+// SERVICE DATE, AND THE THREE-PERIOD WRITE WINDOW
+//   staff_payroll_adjustment.service_date says WHICH DAY an adjustment is for —
+//   the day of the Lyft ride, the shift a bonus recognises, the extra day being
+//   paid. It is OPTIONAL: 30 rows predate the column and inventing a date for
+//   them would be a lie, so a null date behaves exactly as it always did. When
+//   one IS given it must fall inside the pay period, which serviceDateError()
+//   enforces here and a CHECK constraint enforces in Postgres.
+//
+//   Payout lands the FRIDAY AFTER a period ends, so the office needs to write to
+//   LAST, CURRENT and NEXT at once. getAdjustmentPeriods() reads those three
+//   from get_adjustment_period_window(), which derives "current" from
+//   current_open_pay_period() — the definition the timesheet-link trigger and
+//   check_missing_timesheet_links() already share. This module deliberately no
+//   longer picks the current period itself; a second definition of "current" is
+//   how two screens start disagreeing about which fortnight it is.
+//
+//   Anything OLDER than last is still writable — a late receipt is exactly the
+//   case — but only with a REASON, because backdating into a settled period is
+//   a decision, not a default. requiresBackdateReason() draws that line and
+//   BACKDATE_REASONS names the ones that come up.
+//
 // GAS / TRANSPORTATION IS A PRESET, NOT A TYPE
 //   Caregivers sometimes drive a resident to an appointment in their own car and
 //   SSC pays them for the fuel. That is a REIMBURSEMENT — SSC repaying a business
@@ -47,8 +68,6 @@
 
 import { base44 } from '@/api/base44Client';
 import { supabase } from '@/lib/supabaseClient';
-import { todayLA } from '@/lib/dateLA';
-import { pickDefaultPeriod } from '@/lib/timesheetsData';
 
 /**
  * The gas-money preset. A REASON, filed under adjustment_type 'reimbursement'.
@@ -202,28 +221,182 @@ export function previewLine({ name, mode, amount, days }) {
   return `${who} will receive ${figure} ${meta.direction} on this check.`;
 }
 
+// ── The three-period write window ───────────────────────────────────────────
+
 /**
- * The current pay period and the one after it.
- * The "next" period is only offered when a real pay_period row exists for it —
- * we never invent a period by adding 14 days, because the anchor lives in
- * pay_cycle_setting and inventing one could pin an adjustment to a window the
- * batch will never run for.
+ * The reasons an adjustment may be backdated past the three-period window.
+ *
+ * Free text is only reachable through "Other", so the cases that recur stay
+ * countable. Every one of these is a real thing that happens: the receipt turns
+ * up a fortnight late, the bonus was agreed verbally and never filed, the last
+ * payout was short and somebody has to make it right.
  */
-export async function getAdjustmentPeriods() {
-  const periods = await base44.entities.PayPeriod.list('period_start', 500) || [];
-  const today = todayLA();
-  const current = pickDefaultPeriod(periods, today);
-  if (!current) return { current: null, next: null, all: periods };
-  const idx = periods.findIndex(p => p.id === current.id);
-  const next = idx >= 0 && idx + 1 < periods.length ? periods[idx + 1] : null;
-  return { current, next, all: periods };
+export const BACKDATE_REASONS = [
+  { value: 'late_receipt',     label: 'Receipt or invoice arrived late' },
+  { value: 'missed_entry',     label: 'Missed when the period was open' },
+  { value: 'payout_correction', label: 'Correcting a payout already made' },
+  { value: 'agreed_verbally',  label: 'Agreed at the time, filed now' },
+  { value: 'other',            label: 'Other' },
+];
+
+export function backdateReasonLabel(value) {
+  return BACKDATE_REASONS.find(r => r.value === value)?.label || value || '';
+}
+
+/** A backdating reason that means nothing without a description. */
+export function backdateReasonRequiresNote(value) {
+  return value === 'other';
 }
 
 /**
- * LLCs this caregiver actually works, drawn from the current AND next pay period.
+ * The three periods the office may write to without explaining itself:
+ * LAST, CURRENT and NEXT.
+ *
+ * Read from get_adjustment_period_window(), which derives "current" from
+ * current_open_pay_period() and READS last/next out of pay_period. Nothing here
+ * computes a period by adding 14 days to a date: the anchor lives in
+ * pay_cycle_setting, and a window that does not exist as a row is a window no
+ * batch will ever run for.
+ *
+ * `all` is still the full pay_period list, because the "older period" path needs
+ * something to choose from.
+ *
+ * Returns { last, current, next, all }. current is null when there is no open
+ * pay period containing today — a real condition the office has to fix, and one
+ * the form says out loud rather than papering over with a guess.
+ */
+export async function getAdjustmentPeriods() {
+  const [{ data: win, error }, all] = await Promise.all([
+    supabase.rpc('get_adjustment_period_window'),
+    base44.entities.PayPeriod.list('period_start', 500),
+  ]);
+  if (error) throw error;
+
+  const bySlot = {};
+  (win || []).forEach((w) => { bySlot[w.slot] = w; });
+  return {
+    last: bySlot.last || null,
+    current: bySlot.current || null,
+    next: bySlot.next || null,
+    all: all || [],
+  };
+}
+
+/**
+ * True when `period` falls OUTSIDE the three-period window — older than "last".
+ *
+ * Last, current and next are all ordinary writes: payout lands the Friday after
+ * a period ends, so all three are live at once and none of them needs
+ * explaining. Reaching further back does: a receipt from three weeks ago is a
+ * legitimate thing to file and also a decision somebody should have to name.
+ */
+export function requiresBackdateReason(period, { last, current } = {}) {
+  const floor = last?.period_start || current?.period_start;
+  if (!period || !floor) return false;
+  return String(period.period_start) < String(floor);
+}
+
+/**
+ * What will actually happen to money filed against `period`. Pure, because the
+ * sentence the form shows has to be the same rule the preview implements.
+ *
+ *   'prestaged'      a future period — deliberately held back until then.
+ *   'normal'         the current period — joins the payout being drafted now.
+ *   'joins_open_run' an earlier period whose payout has not been built yet, so
+ *                    it still rides on that period's own run.
+ *   'supplemental'   an earlier period whose payout has already been built. No
+ *                    run will carry it: it surfaces as its own line on the
+ *                    CURRENT payout preview and is paid as its own transaction,
+ *                    which is what keeps the 1099 year and the paying company
+ *                    right.
+ */
+export function payoutOutlook(period, { last, current } = {}) {
+  if (!period || !current) return null;
+  const ps = String(period.period_start);
+  const cs = String(current.period_start);
+  if (ps > cs) return 'prestaged';
+  if (ps === cs) return 'normal';
+  // Older than the window: treated as settled. runs_started is only known for
+  // the three window slots, and claiming "this will join that period's payout"
+  // about a fortnight from July would be a promise nothing keeps.
+  if (requiresBackdateReason(period, { last, current })) return 'supplemental';
+  return (Number(period.runs_started) || 0) > 0 ? 'supplemental' : 'joins_open_run';
+}
+
+/**
+ * Why a service_date cannot be saved against this period, or null when it can.
+ *
+ * A blank date is always fine — service_date is nullable on purpose. A date
+ * outside the period is refused here so the user reads a sentence instead of a
+ * constraint name; Postgres refuses the same row through
+ * staff_payroll_adjustment_service_date_in_period, so a bypassed form cannot
+ * write one either.
+ */
+export function serviceDateError(serviceDate, period) {
+  const d = String(serviceDate || '').trim();
+  if (!d) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return 'Enter the day as a date.';
+  if (!period?.period_start || !period?.period_end) return 'Pick a pay period first.';
+  if (d < String(period.period_start) || d > String(period.period_end)) {
+    return `That day is outside the pay period ${fmtShort(period.period_start)} – ${fmtShort(period.period_end)}. `
+      + 'Pick a day inside the period, or change the period.';
+  }
+  return null;
+}
+
+/** "9/8" — the compact form used inside validation sentences. */
+function fmtShort(iso) {
+  const [, m, d] = String(iso || '').split('-');
+  return m ? `${Number(m)}/${Number(d)}` : String(iso || '');
+}
+
+/**
+ * "Sep 8" — how a service_date is printed next to an adjustment. Built from the
+ * date string directly, never through a Date in the browser's zone: a
+ * YYYY-MM-DD parsed as UTC and rendered locally slides to the day before.
+ */
+export function serviceDateLabel(iso) {
+  if (!iso) return '';
+  const [Y, M, D] = String(iso).split('-').map(Number);
+  if (!Y || !M || !D) return String(iso);
+  return new Date(Date.UTC(Y, M - 1, D, 12))
+    .toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' });
+}
+
+/**
+ * llc_id -> display name, from the same LlcSender list getWorkedLlcOptions uses,
+ * so the two never disagree. A code with no sender row falls back to the code —
+ * an unresolved key beats an empty cell, and it is the only case where a bare
+ * code is acceptable.
+ */
+export async function getLlcLabelMap() {
+  const senders = await base44.entities.LlcSender.list('llc_id', 500) || [];
+  const map = {};
+  senders.forEach((l) => { if (l.llc_id && l.display_name) map[l.llc_id] = l.display_name; });
+  return map;
+}
+
+/**
+ * The date span the LLC picker should look at, given the write window and the
+ * period actually selected.
+ *
+ * The window alone is not enough once the office backdates: an adjustment filed
+ * against July has to offer the companies they worked in JULY, and those may not
+ * be the ones they work now. So the span stretches to cover both. Pure, so the
+ * rule is testable without a database.
+ */
+export function llcLookupRange({ last, current, next, selected } = {}) {
+  const starts = [last, current, selected].filter(Boolean).map(p => String(p.period_start));
+  const ends = [next, current, selected].filter(Boolean).map(p => String(p.period_end));
+  if (!starts.length || !ends.length) return null;
+  return { from: starts.sort()[0], to: ends.sort()[ends.length - 1] };
+}
+
+/**
+ * LLCs this caregiver actually works, over a date span.
  *
  * Sources are UNIONed on purpose:
- *   • schedule_assignment — what they are rostered for (covers the next period,
+ *   • schedule_assignment — what they are rostered for (covers a future period,
  *     which has no timecards yet).
  *   • timecard            — what they actually worked (covers someone who picked
  *     up a shift that was never put on the schedule; excluding their LLC would
@@ -232,10 +405,10 @@ export async function getAdjustmentPeriods() {
  * Returns [{ llcId, llcName, days, source }] sorted by most days first, so the
  * LLC they work most is the natural default.
  */
-export async function getWorkedLlcOptions(staffId, { current, next } = {}) {
-  if (!staffId || !current) return [];
-  const from = current.period_start;
-  const to = (next?.period_end) || current.period_end;
+export async function getWorkedLlcOptions(staffId, range = {}) {
+  const from = range.from;
+  const to = range.to;
+  if (!staffId || !from || !to) return [];
 
   const [assignments, timecards, facilities, llcSenders] = await Promise.all([
     base44.entities.ScheduleAssignment.filter(
@@ -308,11 +481,29 @@ const DOLLAR_TYPES = ['deduction', 'reimbursement', 'addition'];
  */
 export async function createAdjustment({
   staffId, llcId, type, amount, reason, note, period, approvedBy,
+  serviceDate, backdated, backdateReason, backdateNote,
 }) {
   if (!staffId) throw new Error('Missing caregiver.');
   if (!llcId) throw new Error('An LLC is required — an adjustment with no LLC can never be paid out.');
   if (!DOLLAR_TYPES.includes(type)) throw new Error('Type must be Deduction, Reimbursement or Bonus.');
   if (!period?.period_start || !period?.period_end) throw new Error('Missing pay period.');
+
+  // A date outside its period is refused here as well as by the CHECK
+  // constraint, so a caller that skips the form still cannot write one.
+  const dateProblem = serviceDateError(serviceDate, period);
+  if (dateProblem) throw new Error(dateProblem);
+
+  // Backdating past the three-period window is a decision. It is recorded on
+  // the description, because that is the text every downstream screen and the
+  // payout line already show — a reason nobody ever reads is not a control.
+  if (backdated) {
+    if (!backdateReason) {
+      throw new Error('Say why this is being filed against a period that has already closed.');
+    }
+    if (backdateReasonRequiresNote(backdateReason) && !(backdateNote || '').trim()) {
+      throw new Error('"Other" needs a description of why this is being backdated.');
+    }
+  }
 
   const magnitude = Math.abs(Number(amount));
   if (!Number.isFinite(magnitude) || magnitude <= 0) throw new Error('Enter an amount greater than zero.');
@@ -342,7 +533,13 @@ export async function createAdjustment({
   // Description is what shows on the payout line, so lead with the reason and
   // append the optional note only when it adds something.
   const extra = (note || '').trim();
-  const description = reason === 'other' || !extra ? reasonText : `${reasonText} — ${extra}`;
+  let description = reason === 'other' || !extra ? reasonText : `${reasonText} — ${extra}`;
+  if (backdated) {
+    const why = backdateReason === 'other'
+      ? (backdateNote || '').trim()
+      : backdateReasonLabel(backdateReason);
+    description += ` [Backdated to ${period.period_start}–${period.period_end}: ${why}]`;
+  }
 
   return base44.entities.StaffPayrollAdjustment.create({
     staff_id: staffId,
@@ -353,6 +550,9 @@ export async function createAdjustment({
     amount: type === 'deduction' ? -magnitude : magnitude,
     description,
     approved_by: approvedBy || null,
+    // Nullable on purpose — an adjustment nobody could date is still valid, and
+    // guessing one would be inventing a fact about somebody's pay.
+    service_date: String(serviceDate || '').trim() || null,
   });
 }
 
@@ -378,20 +578,41 @@ export async function createAdjustment({
  * Callers must show it, not toast it away.
  */
 export async function createExtraDaysPayout({
-  staffId, llcId, days, note, period, createdBy,
+  staffId, llcId, days, note, period, createdBy, serviceDate,
+  backdated, backdateReason, backdateNote,
 }) {
   if (!staffId) return { ok: false, error: 'Missing caregiver.' };
   if (!llcId) return { ok: false, error: 'An LLC is required — a payout with no LLC can never be paid out.' };
   if (!period?.period_start || !period?.period_end) return { ok: false, error: 'Missing pay period.' };
 
+  const dateProblem = serviceDateError(serviceDate, period);
+  if (dateProblem) return { ok: false, error: dateProblem };
+
+  if (backdated) {
+    if (!backdateReason) {
+      return { ok: false, error: 'Say why this is being filed against a period that has already closed.' };
+    }
+    if (backdateReasonRequiresNote(backdateReason) && !(backdateNote || '').trim()) {
+      return { ok: false, error: '"Other" needs a description of why this is being backdated.' };
+    }
+  }
+
+  // The RPC composes the description from the day count plus the note, so the
+  // backdating reason rides along on the note rather than in a field of its own.
+  const why = backdated
+    ? ` [Backdated to ${period.period_start}–${period.period_end}: `
+      + `${backdateReason === 'other' ? (backdateNote || '').trim() : backdateReasonLabel(backdateReason)}]`
+    : '';
+
   const { data, error } = await supabase.rpc('create_extra_days_payout', {
     p_staff_id: staffId,
     p_llc_id: llcId,
     p_days: Number(days),
-    p_note: (note || '').trim(),
+    p_note: (note || '').trim() + why,
     p_period_start: period.period_start,
     p_period_end: period.period_end,
     p_created_by: createdBy || null,
+    p_service_date: String(serviceDate || '').trim() || null,
   });
 
   if (error) return { ok: false, error: error.message || 'Could not record the payout.' };
