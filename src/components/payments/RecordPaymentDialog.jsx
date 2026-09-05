@@ -10,10 +10,11 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
 import { todayLA } from "@/lib/dateLA";
+import { defaultPaymentReference, ledgerMethodForStaff } from "@/lib/paymentDefaults";
 import {
   PAYMENT_METHODS, PAYMENT_TYPES, methodConfig,
   getLlcs, getBankAccounts, getUnappliedAdjustments, getStaffLoans,
-  getPaymentsForPeriod, getActiveStaff, recordContractorPayment,
+  getPaymentsForPeriod, getActiveStaff, getStaffPaymentMethod, recordContractorPayment,
 } from "@/lib/paymentsData";
 // The payout run speaks its own vocabulary — 'live_check' where the ledger says
 // 'check' — and its own method/status lists are the ones
@@ -97,16 +98,17 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
   const [periodStart, setPeriodStart] = useState(row?.period_start || "");
   const [periodEnd, setPeriodEnd] = useState(row?.period_end || "");
   const [payDate, setPayDate] = useState(() => todayLA());
-  const [method, setMethod] = useState(() => {
-    // The worker's file says how they are normally paid. 'live_check' is the
-    // scheduling vocabulary; this dialog speaks the ledger's.
-    const m = row?.payment_method;
-    if (m === "live_check" || m === "check") return "check";
-    if (m === "direct_deposit" || m === "ach") return "ach";
-    if (m === "zelle" || m === "cash") return m;
-    return "";
-  });
+  // The worker's file says how they are normally paid. 'live_check' is the
+  // scheduling vocabulary; this dialog speaks the ledger's. A row carries the
+  // worker's method with it; opened from a staff profile, or once a worker is
+  // picked in the dialog, it is read below (staffMethodQ) instead.
+  const [method, setMethod] = useState(() => ledgerMethodForStaff(row?.payment_method));
+  const [methodTouched, setMethodTouched] = useState(false);
   const [reference, setReference] = useState("");
+  // Whether the operator has typed in the reference field. Until they do it
+  // carries a suggestion that follows the pay date, bank and company; from the
+  // first keystroke it is theirs and is never written over.
+  const [referenceTouched, setReferenceTouched] = useState(false);
   const [bankAccountId, setBankAccountId] = useState("");
   const [gross, setGross] = useState(() =>
     row?.gross != null ? String(Number(row.gross).toFixed(2)) : "");
@@ -140,6 +142,15 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
     queryFn: () => getStaffLoans(effectiveStaffId),
     enabled: !!effectiveStaffId,
   });
+  // How this worker is normally paid, when the caller did not hand it over on a
+  // row — the staff profile opens this dialog with a worker and nothing else,
+  // and a worker picked in the dialog arrives the same way.
+  const staffMethodQ = useQuery({
+    queryKey: ["payments-staff-method", effectiveStaffId],
+    queryFn: () => getStaffPaymentMethod(effectiveStaffId),
+    enabled: !!effectiveStaffId && !row?.payment_method,
+    staleTime: 5 * 60 * 1000,
+  });
   // The duplicate WARNING (never a block). A period legitimately goes out as
   // two checks; the database has no unique constraint here for that reason.
   const dupQ = useQuery({
@@ -171,6 +182,39 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
     const bal = Number(selectedLoan.balance_remaining) || 0;
     setLoanAmount(String(Math.min(inst, bal).toFixed(2)));
   }, [loanId]);
+
+  // The worker's standing method, once it is known. Applied only while the
+  // operator has not chosen one themselves — this is a default, not a rule: a
+  // direct-deposit worker is sometimes handed a check.
+  const staffDefaultMethod = ledgerMethodForStaff(staffMethodQ.data);
+  useEffect(() => {
+    if (methodTouched || !staffDefaultMethod) return;
+    setMethod(staffDefaultMethod);
+  }, [staffDefaultMethod, methodTouched]);
+
+  const selectedBank = (bankQ.data || []).find((b) => b.id === bankAccountId) || null;
+  const selectedLlcName = (llcQ.data || []).find((l) => l.llc_id === llcId)?.name || null;
+
+  // The suggested reference. Wells Fargo Direct Pay issues no trace number at
+  // scheduling time, so an ACH has nothing to copy — and an operator asked to
+  // invent one every time will eventually invent nothing. This builds one out
+  // of what is already on the screen, and follows the pay date, the bank and
+  // the company while the operator has not typed their own.
+  const suggestedReference = useMemo(
+    () => defaultPaymentReference({
+      method,
+      payDate,
+      bankName: selectedBank?.bank_name,
+      llcName: selectedLlcName,
+    }),
+    [method, payDate, selectedBank?.bank_name, selectedLlcName],
+  );
+  useEffect(() => {
+    if (referenceTouched) return;
+    // '' for a check, which CLEARS the field: a generated ACH code left sitting
+    // in the check-number box would be recorded as a check number.
+    setReference(suggestedReference);
+  }, [suggestedReference, referenceTouched]);
 
   const adjTotal = useMemo(
     () => (adjQ.data || []).filter((a) => adjIds.includes(a.id)).reduce((s, a) => s + signedAmount(a), 0),
@@ -380,7 +424,10 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
             <div className="grid grid-cols-3 gap-3">
               <div>
                 <Label className="text-xs">Method</Label>
-                <Select value={method} onValueChange={setMethod}>
+                <Select
+                  value={method}
+                  onValueChange={(v) => { setMethodTouched(true); setMethod(v); }}
+                >
                   <SelectTrigger><SelectValue placeholder="Choose" /></SelectTrigger>
                   <SelectContent>
                     {PAYMENT_METHODS.map((m) => (
@@ -395,14 +442,19 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
                 </Label>
                 <Input
                   value={reference}
-                  onChange={(e) => setReference(e.target.value)}
+                  onChange={(e) => { setReferenceTouched(true); setReference(e.target.value); }}
                   placeholder={cfg.referenceLabel}
                 />
-                {referenceMissing && (
+                {referenceMissing ? (
                   <p className="mt-1 text-xs text-red-600">
                     {method === "check"
                       ? "A check needs its check number."
                       : "An ACH payment needs its reference or trace number."}
+                  </p>
+                ) : (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Used to match this payment to a line on the bank statement. One bank payment
+                    covering several people should carry the SAME reference on each of them.
                   </p>
                 )}
               </div>
