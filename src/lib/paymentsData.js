@@ -271,6 +271,26 @@ export async function getActiveStaff() {
 }
 
 /**
+ * How ONE worker is normally paid — staff.payment_method, in the scheduling
+ * vocabulary ('live_check', 'direct_deposit').
+ *
+ * Read on its own because the dialog is opened from a staff profile with a
+ * worker and nothing else, and defaulting the method to ACH there is how a live
+ * check gets recorded as a direct deposit that never happened. Callers
+ * translate to the ledger's vocabulary with ledgerMethodForStaff().
+ */
+export async function getStaffPaymentMethod(staffId) {
+  if (!staffId) return null;
+  const { data, error } = await supabase
+    .from('staff')
+    .select('payment_method')
+    .eq('id', staffId)
+    .maybeSingle();
+  if (error) throw error;
+  return data?.payment_method || null;
+}
+
+/**
  * The Unreconciled tab: paid days with no payment on record, grouped by worker
  * + paying company + pay period, biggest amount first.
  *
