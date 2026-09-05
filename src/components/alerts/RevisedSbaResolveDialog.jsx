@@ -1,63 +1,72 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, Upload, FileText } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { Checkbox } from "@/components/ui/checkbox";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
 } from "@/components/ui/dialog";
-import ValidatedDateInput from "@/components/ui/ValidatedDateInput";
+import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
+import { laDateOf } from "@/lib/dateLA";
 import {
   lastMoveInDate,
-  sbaReceivedTimestamp,
   formatSbaDate,
-  validateRevisedSbaDate,
   revisedSbaResolveNotes,
+  revisedSbaWaiverNotes,
+  sortSbaDocuments,
+  SBA_DOCUMENT_TYPE,
 } from "@/lib/revisedSba";
 
 /**
  * RevisedSbaResolveDialog — the Resolve action for a 'revised_sba_needed'
  * alert.
  *
- * The generic Resolve only stamps `system_alert.resolved_at`, which does not
- * touch the resident record. sync_revised_sba_alerts() re-raises the alert the
- * next morning because `resident.sba_received_at` still predates the last
- * move-in, so staff have been resolving the same alerts month after month.
+ * GATED ON THE DOCUMENT, NOT A DATE. A revised SBA carries the SAME
+ * authorization date as the original — only the facility changes — so no date
+ * the user could type proves one exists. The proof is the signed document, so
+ * this dialog links an `sba` ResidentDocument to the transfer it covers by
+ * writing `resident.sba_revised_for_move_in` = that move_in_date. That is
+ * exactly the column sync_revised_sba_alerts() auto-resolves on, so the alert
+ * stays closed instead of coming back the next morning.
  *
- * This dialog closes the loop: it records the revised SBA date on the RESIDENT
- * first, and only then resolves the alert. The two writes are sequenced, not
- * parallel — a failed resident update must leave the alert open, because an
- * alert resolved without the underlying fix is exactly the silent re-raise this
- * is here to stop.
+ * The generic Resolve only stamps `system_alert.resolved_at`, which touches
+ * nothing on the resident — which is how these alerts got stamped resolved with
+ * a null resolved_notes and re-raised overnight, month after month.
  *
  * The secondary "Not needed — dismiss" path is the escape hatch for the case
- * MasterCare confirms no revised SBA is required. It resolves WITHOUT touching
- * the resident (so the alert will legitimately re-raise if the situation
- * changes) and demands a note explaining why.
+ * MasterCare confirms no revised SBA is required. It records a waiver on the
+ * resident (sba_transfer_waived_at/_by/_note), which the alert function also
+ * honours, and demands a note explaining why.
  *
  * Props:
  *   open, onOpenChange — dialog control.
  *   alert     — the system_alert row (needs id, resident_id, facility_id).
  *   resident  — the Resident record, for the name in the body text.
- *   userEmail — current user's email, written to resolved_by.
+ *   userEmail — current user's email, written to resolved_by / sba_revised_by.
  *   onResolved — called after both writes succeed.
  */
 export default function RevisedSbaResolveDialog({
   open, onOpenChange, alert, resident, userEmail, onResolved,
 }) {
-  const [receivedDate, setReceivedDate] = useState("");
+  const qc = useQueryClient();
+  const [selectedDocId, setSelectedDocId] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
   const [notes, setNotes] = useState("");
   const [dismissMode, setDismissMode] = useState(false);
+  const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
 
   const residentId = alert?.resident_id || null;
 
   // The resident's transfer history — the alert function keys off
-  // MAX(move_in_date), so the dialog validates against the same value.
-  const { data: moves = [], isLoading: movesLoading } = useQuery({
+  // MAX(move_in_date), so the dialog stamps the same value.
+  const { data: moves = [] } = useQuery({
     queryKey: ["move-history", residentId],
     queryFn: () => base44.entities.MoveHistory.filter({ resident_id: residentId }),
     enabled: !!residentId && !!open,
@@ -69,6 +78,19 @@ export default function RevisedSbaResolveDialog({
     queryFn: () => base44.entities.Facility.list(),
     enabled: !!open,
   });
+
+  // Same cache key the Documents tab and Compliance tab use, so an upload here
+  // shows up there without a refresh.
+  const { data: allDocs = [], isLoading: docsLoading } = useQuery({
+    queryKey: ["resident-docs", residentId],
+    queryFn: () => base44.entities.ResidentDocument.filter({ resident_id: residentId }),
+    enabled: !!residentId && !!open,
+  });
+
+  const sbaDocs = useMemo(
+    () => sortSbaDocuments((allDocs || []).filter(d => d.document_type === SBA_DOCUMENT_TYPE)),
+    [allDocs],
+  );
 
   const lastMoveIn = useMemo(() => lastMoveInDate(moves), [moves]);
 
@@ -87,40 +109,91 @@ export default function RevisedSbaResolveDialog({
   // Reset the form each time the dialog is opened for an alert.
   useEffect(() => {
     if (!open) return;
-    setReceivedDate("");
+    setSelectedDocId("");
+    setConfirmed(false);
     setNotes("");
     setDismissMode(false);
     setError(null);
+    setUploading(false);
     setSubmitting(false);
   }, [open, alert?.id]);
 
-  const resolveAlert = (resolvedNotes) =>
-    base44.entities.SystemAlert.update(alert.id, {
+  // Stamp the alert, when there is one. The Billing tab opens this same dialog
+  // proactively — before the nightly job has raised anything — and passes an
+  // alert with no id. There is nothing to stamp in that case; the resident
+  // write above is the entire fix, and the function's auto-resolve branch will
+  // close any alert that gets raised later.
+  const resolveAlert = (resolvedNotes) => {
+    if (!alert?.id) return Promise.resolve(null);
+    return base44.entities.SystemAlert.update(alert.id, {
       resolved_at: new Date().toISOString(),
       resolved_by: userEmail || null,
       resolved_notes: resolvedNotes,
     });
+  };
 
-  const handleSave = async () => {
-    const check = validateRevisedSbaDate({ receivedDate, lastMoveIn });
-    if (!check.ok) {
-      setError(check.error);
+  // Upload a new signed SBA: bytes to the resident-documents bucket, then a
+  // ResidentDocument row of type 'sba'. The new row is selected immediately so
+  // the operator does not have to hunt for it in the list.
+  const handleUpload = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !residentId) return;
+    if (file.size > 25 * 1024 * 1024) {
+      setError("File too large — maximum size is 25MB.");
       return;
     }
+    setUploading(true);
+    setError(null);
+    try {
+      const up = await uploadFileToSupabase(file, "uploadResidentDocument", { resident_id: residentId });
+      if (!up.success) throw new Error(up.error || "Upload failed — no URL returned");
+      const doc = await base44.entities.ResidentDocument.create({
+        resident_id: residentId,
+        document_type: SBA_DOCUMENT_TYPE,
+        document_name: file.name || "Revised SBA",
+        file_url: up.file_url,
+        uploaded_at: new Date().toISOString(),
+        uploaded_by: userEmail || "staff",
+      });
+      await qc.invalidateQueries({ queryKey: ["resident-docs", residentId] });
+      if (doc?.id) setSelectedDocId(doc.id);
+    } catch (err) {
+      setError(err?.message || "Upload failed.");
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const selectedDoc = sbaDocs.find(d => d.id === selectedDocId) || null;
+  const canSave = !!selectedDocId && confirmed && !submitting && !uploading;
+
+  const handleSave = async () => {
+    if (!canSave) return;
     setSubmitting(true);
     setError(null);
     try {
       // ORDER MATTERS. The resident write is the fix; the alert write is the
       // bookkeeping. If the first throws we never reach the second, so the
       // alert stays open and the failure is visible instead of silent.
+      //
+      // sba_revised_for_move_in is a DATE column and move_in_date already
+      // arrives as a plain 'YYYY-MM-DD' string — it is passed straight through
+      // with no timezone math, which is the whole point of using a date here.
       await base44.entities.Resident.update(residentId, {
-        sba_received_at: sbaReceivedTimestamp(receivedDate),
+        // A resident with no move history cannot have a transfer to cover; the
+        // alert function already auto-resolves that case, so leave the column
+        // alone rather than inventing a date.
+        ...(lastMoveIn ? { sba_revised_for_move_in: lastMoveIn } : {}),
+        sba_revised_document_id: selectedDocId,
+        sba_revised_at: new Date().toISOString(),
+        sba_revised_by: userEmail || null,
       });
-      await resolveAlert(revisedSbaResolveNotes(receivedDate, notes));
-      onResolved?.({ residentId, receivedDate });
+      await resolveAlert(revisedSbaResolveNotes(selectedDoc?.document_name, notes));
+      onResolved?.({ residentId, documentId: selectedDocId });
       onOpenChange(false);
     } catch (err) {
-      setError(err?.message || "Could not save the revised SBA date. The alert was left open.");
+      setError(err?.message || "Could not link the revised SBA. The alert was left open.");
     } finally {
       setSubmitting(false);
     }
@@ -135,13 +208,18 @@ export default function RevisedSbaResolveDialog({
     setSubmitting(true);
     setError(null);
     try {
-      // Deliberately does NOT write the resident — nothing about the record
-      // changed, so the alert is free to re-raise if the facts change.
-      await resolveAlert(`No revised SBA needed — ${typed}`);
-      onResolved?.({ residentId, receivedDate: null, dismissed: true });
+      // Same sequencing rule as Save: the waiver on the resident is what keeps
+      // the alert from re-raising, so it has to land before the alert stamp.
+      await base44.entities.Resident.update(residentId, {
+        sba_transfer_waived_at: new Date().toISOString(),
+        sba_transfer_waived_by: userEmail || null,
+        sba_transfer_waived_note: typed,
+      });
+      await resolveAlert(revisedSbaWaiverNotes(typed));
+      onResolved?.({ residentId, documentId: null, dismissed: true });
       onOpenChange(false);
     } catch (err) {
-      setError(err?.message || "Could not resolve the alert.");
+      setError(err?.message || "Could not record the waiver. The alert was left open.");
     } finally {
       setSubmitting(false);
     }
@@ -149,35 +227,88 @@ export default function RevisedSbaResolveDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
-        <DialogHeader><DialogTitle>Record revised SBA</DialogTitle></DialogHeader>
+      <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
+        <DialogHeader><DialogTitle>Upload revised SBA</DialogTitle></DialogHeader>
 
         <p className="text-sm text-muted-foreground">
-          {residentName} transferred to {facilityName} on {formatSbaDate(lastMoveIn)}. Enter the
-          date the revised SBA was received from MasterCare.
+          {residentName} transferred to {facilityName} on {formatSbaDate(lastMoveIn)}. Upload the
+          signed revised SBA naming {facilityName} to close this alert.
         </p>
 
         <div className="space-y-3">
-          <div>
-            <Label htmlFor="revised-sba-date">
-              Revised SBA received date <span className="text-destructive">*</span>
-            </Label>
-            <ValidatedDateInput
-              id="revised-sba-date"
-              className="mt-1"
-              value={receivedDate}
-              onChange={(e) => {
-                setReceivedDate(e.target.value);
-                setError(null);
-              }}
-              disabled={submitting || dismissMode}
-            />
-            {!movesLoading && !lastMoveIn && (
-              <p className="text-xs text-muted-foreground mt-1">
-                No transfer history on file for this resident — any date is accepted.
-              </p>
-            )}
-          </div>
+          {!dismissMode && (
+            <>
+              <div>
+                <Label className="text-xs uppercase tracking-wide text-muted-foreground">
+                  SBA on file
+                </Label>
+                {docsLoading ? (
+                  <p className="text-xs text-muted-foreground mt-1">Loading documents…</p>
+                ) : sbaDocs.length === 0 ? (
+                  <p className="text-xs text-muted-foreground mt-1">
+                    No SBA documents on file for this resident yet — upload the signed revised SBA below.
+                  </p>
+                ) : (
+                  <RadioGroup
+                    className="mt-1.5"
+                    value={selectedDocId}
+                    onValueChange={(v) => { setSelectedDocId(v); setError(null); }}
+                    disabled={submitting}
+                  >
+                    {sbaDocs.map((doc) => (
+                      <label
+                        key={doc.id}
+                        htmlFor={`sba-doc-${doc.id}`}
+                        className="flex items-start gap-2.5 rounded-md border p-2 cursor-pointer hover:bg-accent"
+                      >
+                        <RadioGroupItem value={doc.id} id={`sba-doc-${doc.id}`} className="mt-0.5" />
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-1.5 text-sm font-medium truncate">
+                            <FileText className="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
+                            {doc.document_name || "Untitled"}
+                          </span>
+                          <span className="block text-xs text-muted-foreground">
+                            Uploaded {formatSbaDate(laDateOf(doc.uploaded_at || doc.created_date))}
+                            {doc.uploaded_by ? ` · ${doc.uploaded_by}` : ""}
+                          </span>
+                        </span>
+                      </label>
+                    ))}
+                  </RadioGroup>
+                )}
+              </div>
+
+              <div>
+                <Label htmlFor="revised-sba-upload" className="cursor-pointer">
+                  <span className="inline-flex items-center gap-1.5 text-sm text-primary hover:underline">
+                    <Upload className="w-3.5 h-3.5" />
+                    {uploading ? "Uploading…" : "Upload a new SBA"}
+                  </span>
+                </Label>
+                <Input
+                  id="revised-sba-upload"
+                  type="file"
+                  className="hidden"
+                  disabled={uploading || submitting}
+                  onChange={handleUpload}
+                />
+              </div>
+
+              <label className="flex items-start gap-2.5 text-sm cursor-pointer">
+                <Checkbox
+                  id="revised-sba-confirm"
+                  className="mt-0.5"
+                  checked={confirmed}
+                  onCheckedChange={(v) => { setConfirmed(v === true); setError(null); }}
+                  disabled={submitting}
+                />
+                <span>
+                  I confirm this SBA names {facilityName}.{" "}
+                  <span className="text-destructive">*</span>
+                </span>
+              </label>
+            </>
+          )}
 
           <div>
             <Label htmlFor="revised-sba-notes">
@@ -216,16 +347,16 @@ export default function RevisedSbaResolveDialog({
             </button>
           ) : (
             <div className="text-xs text-muted-foreground">
-              Dismissing resolves the alert without recording an SBA date. The resident record is
-              left untouched, so the nightly check will raise this alert again tomorrow — use it
-              only to note MasterCare's answer, not to close the item for good.{" "}
+              Dismissing records a waiver on the resident (who, when, and why) instead of a revised
+              SBA, so the nightly check stops raising this alert for the current transfer. The next
+              transfer raises it again.{" "}
               <button
                 type="button"
                 className="underline underline-offset-2 hover:text-foreground"
                 onClick={() => { setDismissMode(false); setError(null); }}
                 disabled={submitting}
               >
-                Record a date instead
+                Upload a document instead
               </button>
             </div>
           )}
@@ -240,7 +371,7 @@ export default function RevisedSbaResolveDialog({
               {submitting ? "Dismissing…" : "Dismiss alert"}
             </Button>
           ) : (
-            <Button onClick={handleSave} disabled={submitting}>
+            <Button onClick={handleSave} disabled={!canSave}>
               {submitting ? "Saving…" : "Save"}
             </Button>
           )}
