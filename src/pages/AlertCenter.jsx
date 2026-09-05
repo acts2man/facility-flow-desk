@@ -214,6 +214,16 @@ export default function AlertCenter() {
     return systemFiltered.sort((a, b) => (b.triggered_at || "").localeCompare(a.triggered_at || ""));
   }, [visibleAlerts, showResolved, filterCategory, filterSeverity]);
 
+  // What "Clear All" will and will not touch. 'revised_sba_needed' is carved
+  // out (see handleClearAll) because a bulk stamp resolves it without the
+  // document that actually closes it, so the confirm dialog has to say so up
+  // front rather than silently under-delivering.
+  const clearAllCounts = useMemo(() => {
+    const visible = filteredAlerts.filter(a => !a.isRecuperativeTracking);
+    const skipped = visible.filter(a => a.alert_type === REVISED_SBA_ALERT_TYPE).length;
+    return { visible: visible.length, skipped, willClear: visible.length - skipped };
+  }, [filteredAlerts]);
+
   // Summary counts — scoped to the active Category filter and the same
   // role-filtered set the list uses (visibleAlerts), so the cards match what's
   // shown below. Intentionally NOT filtered by the Severity selector or the
@@ -308,7 +318,15 @@ export default function AlertCenter() {
       // stamping resolved_at + resolved_by with the SAME values the single
       // Resolve action writes (resolveMutation), so bulk clears are attributed
       // to the covering user in the audit trail exactly like individual ones.
-      const toResolve = filteredAlerts.filter(a => !a.isRecuperativeTracking && !a.resolved_at);
+      //
+      // 'revised_sba_needed' is EXCLUDED. It is re-derived nightly from the
+      // resident record (see openResolveFlow), so a bulk stamp closes it with a
+      // null resolved_notes and it comes straight back the next morning — the
+      // exact loop this whole flow exists to stop. It has to go through the
+      // dialog one at a time, because each one needs its own document.
+      const visible = filteredAlerts.filter(a => !a.isRecuperativeTracking && !a.resolved_at);
+      const skipped = visible.filter(a => a.alert_type === REVISED_SBA_ALERT_TYPE);
+      const toResolve = visible.filter(a => a.alert_type !== REVISED_SBA_ALERT_TYPE);
       await Promise.all(toResolve.map(a => base44.entities.SystemAlert.update(a.id, {
         resolved_at: new Date().toISOString(),
         resolved_by: user?.email,
@@ -316,6 +334,12 @@ export default function AlertCenter() {
       qc.invalidateQueries({ queryKey: ["system-alerts-full"] });
       qc.invalidateQueries({ queryKey: ["system-alerts"] });
       toast({ title: `Cleared ${toResolve.length} alert${toResolve.length !== 1 ? "s" : ""}` });
+      if (skipped.length > 0) {
+        toast({
+          title: `${skipped.length} revised SBA alert${skipped.length !== 1 ? "s" : ""} left open`,
+          description: "A revised SBA alert closes only when the signed SBA is uploaded — resolve each one individually.",
+        });
+      }
     } catch (err) {
       toast({ title: "Error", description: err.message, variant: "destructive" });
     } finally {
@@ -329,10 +353,12 @@ export default function AlertCenter() {
   // Most alerts are pure bookkeeping: the condition that raised them is already
   // gone and stamping resolved_at is the whole job. 'revised_sba_needed' is
   // not. It is re-derived every morning by sync_revised_sba_alerts() from
-  // `resident.sba_received_at` vs the resident's last move_history.move_in_date,
-  // so an alert resolved without updating the resident comes straight back —
-  // which is exactly what staff have been hitting. Route it to a dialog that
-  // records the revised SBA date on the resident first.
+  // `resident.sba_revised_for_move_in` vs the resident's last
+  // move_history.move_in_date, so an alert resolved without updating the
+  // resident comes straight back — which is exactly what staff have been
+  // hitting. Route it to a dialog that links the signed revised SBA document to
+  // the transfer on the resident first. Every other resolve surface must do the
+  // same: handleClearAll excludes this type outright.
   const openResolveFlow = (alert) => {
     if (alert?.alert_type === REVISED_SBA_ALERT_TYPE && alert?.resident_id) {
       setRevisedSbaAlert(alert);
@@ -829,7 +855,7 @@ export default function AlertCenter() {
         outstandingBalance={selectedCollectionCase?.balance_due}
       />
 
-      {/* Revised SBA — records the date on the resident, THEN resolves. */}
+      {/* Revised SBA — links the document on the resident, THEN resolves. */}
       <RevisedSbaResolveDialog
         open={revisedSbaOpen}
         // The alert is deliberately NOT cleared on close: Radix animates the
@@ -855,8 +881,15 @@ export default function AlertCenter() {
             <DialogTitle>Clear All Alerts?</DialogTitle>
           </DialogHeader>
           <p className="text-sm text-muted-foreground">
-            This will resolve all {filteredAlerts.filter(a => !a.isRecuperativeTracking).length} visible alerts and attribute them to you in the audit trail.
+            This will resolve {clearAllCounts.willClear} of the {clearAllCounts.visible} visible alerts and attribute them to you in the audit trail.
           </p>
+          {clearAllCounts.skipped > 0 && (
+            <p className="text-sm text-muted-foreground">
+              {clearAllCounts.skipped} &ldquo;Revised SBA needed&rdquo; alert{clearAllCounts.skipped !== 1 ? "s" : ""} will
+              be left open — each one closes only when the signed revised SBA is uploaded, so they
+              have to be resolved individually.
+            </p>
+          )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setConfirmClearAllOpen(false)}>Cancel</Button>
             <Button

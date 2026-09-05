@@ -3,20 +3,29 @@
 //
 // WHY THIS EXISTS
 // The alert (alert_type 'revised_sba_needed') is raised every morning by the
-// Postgres function sync_revised_sba_alerts() whenever an active MasterCare
-// Long-Term resident's `resident.sba_received_at` predates their most recent
-// `move_history.move_in_date`. Stamping `system_alert.resolved_at` alone does
-// NOT clear it — the resident record still carries the stale SBA date, so the
-// same alert is re-raised the next morning. The only thing that closes the
-// loop is writing a post-transfer date onto `resident.sba_received_at`, which
-// the function's auto-resolve branch then sees.
+// Postgres function sync_revised_sba_alerts(). A revised SBA carries the SAME
+// authorization date as the original — only the facility changes — so a DATE
+// can never prove a revised SBA exists. The only proof is the signed document.
+// The function therefore keys off `resident.sba_revised_for_move_in`, the
+// move_in_date the on-file revised SBA covers:
 //
-// The helpers below are pure so the date rules can be pinned by unit tests
-// rather than clicked through the UI.
+//   RAISE   when COALESCE(sba_revised_for_move_in,'1900-01-01') < MAX(move_in_date)
+//   RESOLVE when sba_revised_for_move_in >= MAX(move_in_date)
+//           (or the transfer was waived: sba_transfer_waived_at::date >= it)
+//
+// Stamping `system_alert.resolved_at` alone does NOT clear it — the resident
+// record still lacks the document link, so the same alert is re-raised the next
+// morning. Every resolve surface must write the RESIDENT first.
+//
+// The helpers below are pure so the rules can be pinned by unit tests rather
+// than clicked through the UI.
 
 import { format, parseISO } from "date-fns";
 
 export const REVISED_SBA_ALERT_TYPE = "revised_sba_needed";
+
+/** ResidentDocument.document_type that holds an SBA. */
+export const SBA_DOCUMENT_TYPE = "sba";
 
 /**
  * The most recent move-in date across a resident's move_history rows.
@@ -38,30 +47,6 @@ export function lastMoveInDate(moves) {
   return latest;
 }
 
-/**
- * The timestamp to write into `resident.sba_received_at` for a date the user
- * typed.
- *
- * `sba_received_at` is `timestamptz`, but two different readers reduce it to a
- * calendar day and they must agree:
- *   - sync_revised_sba_alerts() compares `sba_received_at::date` against
- *     move_in_date. Supabase runs in UTC, so that is the UTC calendar day.
- *   - The UI displays it via laDateOf() (src/lib/dateLA.js), i.e. the PACIFIC
- *     calendar day.
- * Storing bare midnight ('2026-09-01' -> 2026-09-01T00:00:00Z) satisfies the
- * first and breaks the second: midnight UTC is 4pm PT the PREVIOUS day, so the
- * field would read back a day early. Anchoring at NOON UTC lands mid-morning
- * UTC and early-morning Pacific on the same calendar day, so both readers see
- * exactly the date that was entered.
- *
- * @param {string} dateStr 'YYYY-MM-DD'
- * @returns {string|null} ISO timestamp, or null for an empty/malformed date
- */
-export function sbaReceivedTimestamp(dateStr) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr || "")) return null;
-  return `${dateStr}T12:00:00.000Z`;
-}
-
 /** 'YYYY-MM-DD' -> 'Sep 1, 2026'. Falls back to the raw string. */
 export function formatSbaDate(dateStr) {
   if (!dateStr) return "—";
@@ -73,36 +58,54 @@ export function formatSbaDate(dateStr) {
 }
 
 /**
- * Validate the "Revised SBA received date" the user entered.
+ * Which revised-SBA state a resident is in, mirroring sync_revised_sba_alerts().
  *
- * A date BEFORE the transfer is exactly the state the alert is complaining
- * about, so accepting one would resolve the alert only for it to be re-raised
- * the next morning. Equality is allowed: the alert re-raises on
- * `move_in_date > sba_received_at::date`, which is false when they match.
+ * `sba_revised_for_move_in` and `lastMoveIn` are both Postgres `date` columns,
+ * i.e. plain 'YYYY-MM-DD' strings, so a lexicographic compare is the same
+ * comparison the SQL makes.
  *
- * @param {{receivedDate?: string, lastMoveIn?: string|null}} args
- * @returns {{ok: boolean, error: string|null}}
+ * `waivedDate` is the Pacific calendar day of `sba_transfer_waived_at` (the
+ * caller reduces the timestamptz with laDateOf, matching how every other date
+ * is displayed in this app). The SQL casts in UTC, so the two can disagree for
+ * a waiver stamped late in the Pacific evening — a display-only difference on
+ * the day of the waiver, never a difference in what is stored.
+ *
+ * @param {{sba_revised_for_move_in?: string|null}} resident
+ * @param {string|null} lastMoveIn 'YYYY-MM-DD'
+ * @param {string|null} [waivedDate] 'YYYY-MM-DD' Pacific day of the waiver
+ * @returns {'not_transferred'|'on_file'|'waived'|'needed'}
  */
-export function validateRevisedSbaDate({ receivedDate, lastMoveIn }) {
-  if (!receivedDate) {
-    return { ok: false, error: "Enter the date the revised SBA was received." };
-  }
-  if (lastMoveIn && receivedDate < lastMoveIn) {
-    return {
-      ok: false,
-      error: `The revised SBA must be dated on or after the transfer date (${formatSbaDate(lastMoveIn)}).`,
-    };
-  }
-  return { ok: true, error: null };
+export function revisedSbaStatus(resident, lastMoveIn, waivedDate = null) {
+  if (!lastMoveIn) return "not_transferred";
+  const covers = resident?.sba_revised_for_move_in || null;
+  if (covers && covers >= lastMoveIn) return "on_file";
+  if (waivedDate && waivedDate >= lastMoveIn) return "waived";
+  return "needed";
 }
 
 /**
- * `system_alert.resolved_notes` for a recorded revised SBA — the typed note
- * when there is one, otherwise a self-describing default so the audit trail
- * never reads as an unexplained dismissal.
+ * `system_alert.resolved_notes` for an uploaded revised SBA — the typed note
+ * when there is one, otherwise a self-describing default naming the document,
+ * so the audit trail never reads as an unexplained dismissal.
  */
-export function revisedSbaResolveNotes(receivedDate, notes) {
+export function revisedSbaResolveNotes(documentName, notes) {
   const typed = (notes || "").trim();
   if (typed) return typed;
-  return `Revised SBA recorded ${formatSbaDate(receivedDate)}`;
+  return `Revised SBA uploaded: ${documentName || "document"}`;
+}
+
+/** `system_alert.resolved_notes` for the "not needed" waiver path. */
+export function revisedSbaWaiverNotes(note) {
+  return `No revised SBA needed — ${(note || "").trim()}`;
+}
+
+/**
+ * Newest-first ordering for a resident's SBA documents.
+ *
+ * `uploaded_at` is the authored timestamp; `created_date` is the row's own
+ * insert time and is the only thing older rows carry, so fall back to it.
+ */
+export function sortSbaDocuments(docs) {
+  const stamp = (d) => d?.uploaded_at || d?.created_date || "";
+  return [...(docs || [])].sort((a, b) => String(stamp(b)).localeCompare(String(stamp(a))));
 }

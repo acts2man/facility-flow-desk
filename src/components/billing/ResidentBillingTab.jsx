@@ -17,7 +17,7 @@ import BillingAuditTrail from "./BillingAuditTrail";
 import RecoupDaysPanel from "./RecoupDaysPanel";
 import HoldHistory from "./HoldHistory.jsx";
 import WrapPacketSection from "./WrapPacketSection";
-import SbaReceivedDateSection from "./SbaReceivedDateSection";
+import SbaStatusSection from "./SbaStatusSection";
 import ResidentIncomeSection from "./ResidentIncomeSection";
 import IncomeSetupSection from "./IncomeSetupSection";
 import DischargePendingBanner from "./DischargePendingBanner";
@@ -299,11 +299,12 @@ export default function ResidentBillingTab({ resident, focusSubTab, onFocusSubTa
         </div>
       </div>
 
-      {/* SBA received date — self-gates to MasterCare residents. Sits outside
+      {/* SBA status — self-gates to MasterCare residents. Sits outside
           WrapPacketSection on purpose: that card collapses once the packet is
-          resolved, which is exactly when this date needs correcting after a
-          transfer. */}
-      <SbaReceivedDateSection
+          resolved, which is exactly when a transfer can leave the resident
+          needing a revised SBA. Read-only: the revised SBA is closed out by
+          uploading the document, never by typing a date. */}
+      <SbaStatusSection
         resident={resident}
         primaryAlias={primaryAlias}
         onResidentUpdated={() => qc.invalidateQueries({ queryKey: ["residents"] })}
