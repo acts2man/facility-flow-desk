@@ -9,6 +9,7 @@ import { Mail, Phone, User, ExternalLink, FileText, CalendarClock, DollarSign, H
 import { useCollectionCaseInvoices } from "@/hooks/useCollectionCaseInvoices";
 import { useCaseArrangement } from "@/hooks/usePaymentArrangements";
 import ArrangementCard from "./ArrangementCard";
+import ResidentIncomeLine from "./ResidentIncomeLine";
 import { ptpStatusBadgeClass, ptpStatusLabel } from "@/lib/ptpStatus";
 
 /**
@@ -190,6 +191,11 @@ export default function WorklistRowDetail({ item, onAction }) {
           <p className="text-xs text-muted-foreground">
             ${(item.amount || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })} on this item
           </p>
+          {/* What the resident receives each month — the counterweight to "there
+              is no money", read before the call. Reference only, never a rate.
+              Fetches the four income columns, not a resident row: this renders
+              inside the worklist. */}
+          <ResidentIncomeLine residentId={residentId} className="text-xs text-muted-foreground" />
           {residentId && (
             <Link
               to={`/residents/${residentId}?tab=billing`}
