@@ -22,7 +22,7 @@ import {
   Stethoscope, CreditCard, Scale, Award, CheckCircle, Upload, MessageSquare, Bell, Mic,
   Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen, LayoutGrid,
   GraduationCap, History, PauseCircle, LifeBuoy, Wallet, BadgeDollarSign,
-  Landmark, Tag, CalendarClock, Banknote,
+  Landmark, Tag, CalendarClock, Banknote, HandCoins,
 } from "lucide-react";
 import {
   canAccess, canAccessSecurity, hasFullNavAccess, hasExplicitRouteAccess,
@@ -105,6 +105,10 @@ export const ALL_NAV_ITEMS = [
   // their contractor_payment ledger row, so the money shows up in
   // reconciliation and on the 1099 without a second hand-entry.
   { group: "Payroll", label: "Payout Runs",          path: "/payout-runs",                    icon: Banknote },
+  // Repayable worker advances. Listed here rather than under Workforce because
+  // the lending company decides which payout the repayment comes off and which
+  // 1099 it lands on — it is a payroll question, not an HR one.
+  { group: "Payroll", label: "Loans",                path: "/loans",                          icon: HandCoins },
   { group: "Payroll", label: "Payroll Dashboard",    path: "/payroll-dashboard",              icon: LayoutDashboard },
   { group: "Payroll", label: "Disbursement Export",  path: "/contractor-disbursement-export", icon: DatabaseZap },
   { group: "Payroll", label: "Contractors",          path: "/contractors",                    icon: Briefcase },
