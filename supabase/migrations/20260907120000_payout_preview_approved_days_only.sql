@@ -53,8 +53,7 @@
 -- untouched, the loan CTE included, and the block asserts so explicitly both
 -- before and after. The DROP also takes the ACL and the COMMENT with it: the
 -- ACL is read out of pg_proc.proacl BEFORE the drop and replayed verbatim
--- afterwards (then asserted), and the COMMENT is re-stated at the foot of this
--- file.
+-- afterwards (then asserted), and the COMMENT is re-stated below.
 --
 -- Verified against production (ntkmjjfjlipdqxkykrtw) on 2026-09-07, reading
 -- pg_get_functiondef at md5 95f5041ea76ef020d7b9c961e19a3ca1, 8362 chars:
@@ -83,6 +82,15 @@
 -- issuer, billing. Loans are not changed either: every loan rule in this
 -- function is carried through verbatim and asserted, and the payout run itself
 -- (generate_disbursement_batch) never reads this function.
+--
+-- ── ONE OTHER FUNCTION IS PATCHED, AT THE FOOT OF THIS FILE ─────────────────
+-- get_payout_runs.unconfirmed_days is wrong TODAY, independently of this flag:
+-- it sums days by day_source, which is one label for a whole row, so every day
+-- of a partly-unconfirmed worker is counted. It reads 56 for 2026-08-22-
+-- 2026-09-04 where the truth is 12 — 44 already-signed days. Left alone, the
+-- run LIST would say 56 while the run DETAIL this PR adds says 12. It is fixed
+-- to read the per-row counts added above, by the same asserted surgery, so the
+-- two screens agree by construction rather than by coincidence.
 -- ============================================================================
 
 -- The flag. Seeded OFF explicitly so the row is visible in app_config and can
@@ -519,5 +527,200 @@ COMMENT ON FUNCTION public.get_period_payout_preview(date, date) IS
   'open_days and open_dates are unchanged. SUPPLEMENTAL rows carry zero in all '
   'three day counts. A row with 0 days and 0 in every money column is a worker '
   'whose whole period is unapproved reports: it reports, it never pays.';
+
+
+-- ---------------------------------------------------------------------------
+-- get_payout_runs.unconfirmed_days counted the wrong thing
+-- ---------------------------------------------------------------------------
+-- ⚠️ A LIVE DEFECT, independent of the flag and wrong today. get_payout_runs
+-- aggregates the preview with
+--
+--     sum(case when pv.day_source = 'timecard' then 0 else coalesce(pv.days,0) end)
+--
+-- but day_source is ONE LABEL FOR THE WHOLE ROW. A 'mixed' row — a worker with
+-- some signed days and some unsigned ones — is not 'timecard', so EVERY one of
+-- its days is counted as unconfirmed. Measured on 2026-09-07 for
+-- 2026-08-22-2026-09-04: the run list reads 56 unconfirmed days where the true
+-- figure is 12, over-stating by 44 ALREADY-SIGNED days across five companies:
+--
+--     LLC-0003   14 shown,  1 true   (Mereoni Rakula: 14 days, 1 unsigned)
+--     LLC-0005   14 shown,  1 true   (Corletta Hudson)
+--     LLC-0010   14 shown,  4 true   (Atelaite Peti)
+--     LLC-0009   10 shown,  4 true   (Rupeni Nakauciri, Jone Tunidau)
+--     LLC-0012    4 shown,  2 true   (Pene Rokovada)
+--
+-- Both counts now come STRAIGHT off the preview's own per-row columns, which
+-- this migration has just added, so the run list, the run detail and the payout
+-- preview report the same period identically BY CONSTRUCTION — one source, not
+-- three expressions that happen to agree. unapproved_reports moves to the same
+-- source: pending_tc counted only 'pending' (never 'rejected') and ignored
+-- pay_code, so it disagreed with the preview on both counts.
+--
+-- No DROP here. The return type does not change, so CREATE OR REPLACE applies
+-- in place and keeps the ACL — exactly the 20260905140200 pattern.
+DO $runs$
+DECLARE
+  r       record;
+  v_oid   oid;
+  v_def   text;
+  v_next  text;
+  v_n_old int;
+  v_n_new int;
+  v_len   int;
+BEGIN
+  SELECT p.oid INTO v_oid
+    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+   WHERE n.nspname = 'public' AND p.proname = 'get_payout_runs'
+     AND pg_get_function_identity_arguments(p.oid) = 'p_period_start date, p_period_end date';
+
+  IF v_oid IS NULL THEN
+    RAISE EXCEPTION 'public.get_payout_runs(date, date) does not exist — refusing to patch a function that is not there';
+  END IF;
+
+  v_def := pg_get_functiondef(v_oid);
+
+  IF v_def LIKE '%pv.unconfirmed_days%' THEN
+    RAISE NOTICE 'get_payout_runs already reads the preview day counts — left alone';
+    RETURN;
+  END IF;
+
+  -- Ordering made explicit rather than implicit: this reads columns the block
+  -- above adds. Without them the CREATE would fail anyway, but with a far less
+  -- useful message.
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+     WHERE n.nspname = 'public' AND p.proname = 'get_period_payout_preview'
+       AND pg_get_function_result(p.oid) LIKE '%unconfirmed_days%') THEN
+    RAISE EXCEPTION 'get_period_payout_preview does not expose unconfirmed_days yet — the block above must run first';
+  END IF;
+
+  FOR r IN
+    SELECT * FROM (VALUES
+      -- ── both day counts come off the preview rows, per row
+      ('both day counts come off the preview rows, per row',
+       E'  with pv as (select v.paying_llc, v.days, v.net_payout, v.day_source, v.llc_unassigned\n' ||
+        E'              from get_period_payout_preview(p_period_start, p_period_end) v),\n' ||
+        E'  pv_agg as (select pv.paying_llc llc, count(*) workers, sum(coalesce(pv.net_payout,0)) net,\n' ||
+        E'             sum(case when pv.day_source=''timecard'' then 0 else coalesce(pv.days,0) end) unconfirmed,\n' ||
+        E'             count(*) filter (where pv.llc_unassigned) unassigned from pv group by pv.paying_llc),\n' ||
+        E'  pending_tc as (select coalesce(st.payout_llc_override, f.llc_id) llc, count(*) n\n' ||
+        E'                 from timecard t join facility f on f.id=t.facility_id join staff st on st.id=t.staff_id\n' ||
+        E'                 where t.work_date between p_period_start and p_period_end and t.status=''pending''\n' ||
+        E'                   and coalesce(t.is_time_off,false)=false group by 1),\n',
+       E'  with pv as (select v.paying_llc, v.net_payout, v.llc_unassigned,\n' ||
+        E'                     v.unconfirmed_days, v.unapproved_days\n' ||
+        E'              from get_period_payout_preview(p_period_start, p_period_end) v),\n' ||
+        E'  -- ⚠️ THE OLD EXPRESSION COUNTED EVERY DAY OF A PARTLY-UNCONFIRMED WORKER.\n' ||
+        E'  --     sum(case when pv.day_source=''timecard'' then 0 else coalesce(pv.days,0) end)\n' ||
+        E'  -- day_source is one label for the whole row, so a ''mixed'' row — 13 signed\n' ||
+        E'  -- days and 1 unsigned — contributed all 14. On 2026-08-22-2026-09-04 that\n' ||
+        E'  -- read 56 across 6 workers where the true figure is 12: Atelaite Peti alone\n' ||
+        E'  -- counted 14 for 4 unconfirmed days. Both counts now come STRAIGHT off the\n' ||
+        E'  -- preview''s own per-row columns, so this screen and the payout preview\n' ||
+        E'  -- cannot report the same period differently — by construction, not by two\n' ||
+        E'  -- expressions happening to agree.\n' ||
+        E'  pv_agg as (select pv.paying_llc llc, count(*) workers, sum(coalesce(pv.net_payout,0)) net,\n' ||
+        E'             sum(coalesce(pv.unconfirmed_days,0)) unconfirmed,\n' ||
+        E'             sum(coalesce(pv.unapproved_days,0)) unapproved,\n' ||
+        E'             count(*) filter (where pv.llc_unassigned) unassigned from pv group by pv.paying_llc),\n',
+       1),
+
+      -- ── the unapproved count, from the same source as the unconfirmed one
+      ('the unapproved count, from the same source as the unconfirmed one',
+       E'         coalesce(ptc.n,0), coalesce(pv_agg.unassigned,0)\n',
+       E'         coalesce(pv_agg.unapproved,0), coalesce(pv_agg.unassigned,0)\n',
+       1),
+
+      -- ── pending_tc is gone, and so is its join
+      ('pending_tc is gone, and so is its join',
+       E'  left join pending_tc ptc on ptc.llc = coalesce(pv_agg.llc, runs.llc_id)\n',
+       E'  -- (pending_tc and this join are gone: the unapproved count is pv_agg''s now.\n' ||
+        E'  --  It also counted only ''pending'', never ''rejected'', and ignored pay_code,\n' ||
+        E'  --  so it disagreed with the preview on both. A worker whose WHOLE period is\n' ||
+        E'  --  unapproved reports still reaches pv_agg — the preview emits a zero-money\n' ||
+        E'  --  row for them rather than leaving them out.)\n',
+       1)
+    ) AS t(label, needle, replacement, expected)
+  LOOP
+    v_n_old := (length(v_def) - length(replace(v_def, r.needle, ''))) / length(r.needle);
+    IF v_n_old <> r.expected THEN
+      RAISE EXCEPTION
+        'Refusing to patch public.get_payout_runs [%]: expected % occurrence(s), found %. The live function is not what this migration was written against.',
+        r.label, r.expected, v_n_old;
+    END IF;
+
+    v_len  := length(v_def);
+    v_next := replace(v_def, r.needle, r.replacement);
+
+    IF (length(v_next) - length(replace(v_next, r.needle, ''))) / length(r.needle) <> 0 THEN
+      RAISE EXCEPTION 'Patch [%] left the old expression behind', r.label;
+    END IF;
+    v_n_new := (length(v_next) - length(replace(v_next, r.replacement, ''))) / length(r.replacement);
+    IF v_n_new <> r.expected THEN
+      RAISE EXCEPTION 'Patch [%] did not produce % replacement(s), produced %', r.label, r.expected, v_n_new;
+    END IF;
+    IF length(v_next) <> v_len + r.expected * (length(r.replacement) - length(r.needle)) THEN
+      RAISE EXCEPTION 'Patch [%] changed the definition length unexpectedly', r.label;
+    END IF;
+
+    v_def := v_next;
+    RAISE NOTICE 'patched get_payout_runs: %', r.label;
+  END LOOP;
+
+  -- What must have survived.
+  IF position('full outer join runs on runs.llc_id = pv_agg.llc' in v_def) = 0 THEN
+    RAISE EXCEPTION 'get_payout_runs lost: full outer join runs on runs.llc_id = pv_agg.llc';
+  END IF;
+  IF position('where coalesce(pv_agg.llc, runs.llc_id) is not null order by 2;' in v_def) = 0 THEN
+    RAISE EXCEPTION 'get_payout_runs lost: where coalesce(pv_agg.llc, runs.llc_id) is not null order by 2;';
+  END IF;
+  IF position('count(*) filter (where coalesce(e.payment_status,''pending'')<>''pending'') paid_n' in v_def) = 0 THEN
+    RAISE EXCEPTION 'get_payout_runs lost: count(*) filter (where coalesce(e.payment_status,''pending'')<>''pending'') paid_n';
+  END IF;
+  IF position('coalesce(pv_agg.workers,0), coalesce(pv_agg.net,0), coalesce(pv_agg.unconfirmed,0),' in v_def) = 0 THEN
+    RAISE EXCEPTION 'get_payout_runs lost: coalesce(pv_agg.workers,0), coalesce(pv_agg.net,0), coalesce(pv_agg.unconfirmed,0),';
+  END IF;
+
+  -- The broken expression must be gone, not merely outnumbered.
+  IF position('sum(case when pv.day_source' in v_def) <> 0 THEN
+    RAISE EXCEPTION 'the day_source-based unconfirmed sum is still there';
+  END IF;
+
+  -- CREATE OR REPLACE: the return type is unchanged, so this applies in place
+  -- and the ACL is untouched.
+  EXECUTE v_def;
+  RAISE NOTICE 'get_payout_runs: % chars patched in place', length(v_def);
+END
+$runs$;
+
+DO $runs_verify$
+DECLARE d text;
+BEGIN
+  SELECT pg_get_functiondef(p.oid) INTO d
+    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+   WHERE n.nspname = 'public' AND p.proname = 'get_payout_runs'
+     AND pg_get_function_identity_arguments(p.oid) = 'p_period_start date, p_period_end date';
+
+  IF d NOT LIKE '%sum(coalesce(pv.unconfirmed_days,0)) unconfirmed%' THEN
+    RAISE EXCEPTION 'get_payout_runs is not reading the preview unconfirmed count'; END IF;
+  IF d NOT LIKE '%sum(coalesce(pv.unapproved_days,0)) unapproved%' THEN
+    RAISE EXCEPTION 'get_payout_runs is not reading the preview unapproved count'; END IF;
+  IF d LIKE '%pending_tc%' THEN
+    RAISE EXCEPTION 'pending_tc survived — the unapproved count still has two sources'; END IF;
+  IF d NOT LIKE '%full outer join runs on runs.llc_id = pv_agg.llc%' THEN
+    RAISE EXCEPTION 'get_payout_runs lost its full outer join'; END IF;
+
+  RAISE NOTICE 'verified: get_payout_runs counts unconfirmed and unapproved days off the preview rows';
+END
+$runs_verify$;
+
+COMMENT ON FUNCTION public.get_payout_runs(date, date) IS
+  'One row per LLC with payout activity in a pay period: its run (when built), '
+  'the draft numbers from get_period_payout_preview, and how much of it is '
+  'settled. unconfirmed_days and unapproved_reports are SUMS OF THE PREVIEW''S '
+  'OWN PER-ROW COUNTS, never re-derived here — day_source is one label for a '
+  'whole row, and summing days by it counted every day of a partly-unconfirmed '
+  'worker (56 where the truth was 12 on 2026-08-22-2026-09-04). This screen and '
+  'the payout preview therefore agree by construction.';
 
 NOTIFY pgrst, 'reload schema';

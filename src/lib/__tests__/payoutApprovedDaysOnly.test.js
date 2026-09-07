@@ -62,13 +62,16 @@ import {
 const ROOT = process.cwd();
 const SQL = fs.readFileSync(
   path.join(ROOT, 'supabase/migrations/20260907120000_payout_preview_approved_days_only.sql'), 'utf8');
-// The live definition, verbatim. Everything below is applied to THIS.
+// The live definitions, verbatim. Everything below is applied to THESE.
 const EVIDENCE = fs.readFileSync(
   path.join(ROOT, 'supabase/tests/payout_approved_days/00_live_function.sql'), 'utf8');
+const RUNS_EVIDENCE = fs.readFileSync(
+  path.join(ROOT, 'supabase/tests/payout_approved_days/01_live_get_payout_runs.sql'), 'utf8');
 
 // The evidence file carries a prose header and a trailing semicolon; the
 // function definition itself is what production returned.
 const LIVE = EVIDENCE.slice(EVIDENCE.indexOf('CREATE OR REPLACE FUNCTION')).replace(/;\n?$/, '');
+const LIVE_RUNS = RUNS_EVIDENCE.slice(RUNS_EVIDENCE.indexOf('CREATE OR REPLACE FUNCTION')).replace(/;\n?$/, '');
 
 const md5 = (t) => crypto.createHash('md5').update(t, 'utf8').digest('hex');
 // The prose quotes clauses and names things this change leaves alone, so a
@@ -112,7 +115,7 @@ function readChain(src, i) {
   return [out, i];
 }
 
-/** Every (label, needle, replacement, expected) tuple in the migration. */
+/** Every (label, needle, replacement, expected) tuple in one DO block. */
 function parseNeedles(sql) {
   const block = sql.slice(
     sql.indexOf('SELECT * FROM (VALUES\n') + 'SELECT * FROM (VALUES\n'.length,
@@ -132,7 +135,13 @@ function parseNeedles(sql) {
   });
 }
 
-const NEEDLES = parseNeedles(SQL);
+// The migration carries two patch blocks: the preview, then get_payout_runs.
+const PREVIEW_BLOCK = SQL.slice(0, SQL.indexOf('DO $runs$'));
+const RUNS_BLOCK = SQL.slice(SQL.indexOf('DO $runs$'));
+const NEEDLES = parseNeedles(PREVIEW_BLOCK);
+const RUNS_NEEDLES = parseNeedles(RUNS_BLOCK);
+const applyAll = (text, needles) =>
+  needles.reduce((t, n) => t.split(n.needle).join(n.replacement), text);
 
 // ── THE EVIDENCE ────────────────────────────────────────────────────────────
 
@@ -180,7 +189,7 @@ describe('the migration patches the live definition, needle by needle', () => {
   });
 
   it('removes exactly nine lines, every one of them intentional', () => {
-    const patched = NEEDLES.reduce((t, n) => t.split(n.needle).join(n.replacement), LIVE);
+    const patched = applyAll(LIVE, NEEDLES);
     const after = new Set(patched.split('\n'));
     const removed = LIVE.split('\n').filter((l) => !after.has(l));
     expect(removed).toEqual([
@@ -198,7 +207,7 @@ describe('the migration patches the live definition, needle by needle', () => {
 });
 
 describe('the loan work survives the surgery — the whole point', () => {
-  const patched = NEEDLES.reduce((t, n) => t.split(n.needle).join(n.replacement), LIVE);
+  const patched = applyAll(LIVE, NEEDLES);
 
   it.each([
     ['the over-collection cap', 'least(l.installment_amount, l.balance_remaining) amt'],
@@ -228,7 +237,7 @@ describe('the loan work survives the surgery — the whole point', () => {
 });
 
 describe('the supplemental branch and the ORDER BY survive too', () => {
-  const patched = NEEDLES.reduce((t, n) => t.split(n.needle).join(n.replacement), LIVE);
+  const patched = applyAll(LIVE, NEEDLES);
 
   it('keeps the supplemental CTEs and both note wordings', () => {
     ['supp_src as (', 'supp as (', "'Unapplied from the '", "' earlier pay periods, '",
@@ -266,7 +275,7 @@ describe('the supplemental branch and the ORDER BY survive too', () => {
 // ── THE RULE ITSELF ─────────────────────────────────────────────────────────
 
 describe('the flag is a WEIGHT on the day row, never a filter on the day set', () => {
-  const patched = NEEDLES.reduce((t, n) => t.split(n.needle).join(n.replacement), LIVE);
+  const patched = applyAll(LIVE, NEEDLES);
 
   it('keeps every schedule row in the union and weights it 0', () => {
     expect(patched).toContain("union all select sid, fid, wd, 'schedule'::text src,\n"
@@ -307,7 +316,7 @@ describe('the flag is a WEIGHT on the day row, never a filter on the day set', (
 });
 
 describe('the three counts', () => {
-  const patched = NEEDLES.reduce((t, n) => t.split(n.needle).join(n.replacement), LIVE);
+  const patched = applyAll(LIVE, NEEDLES);
 
   it('defines unconfirmed with the SAME predicate as the paying branch', () => {
     const sched = LIVE.slice(LIVE.indexOf('  sched as ('), LIVE.indexOf('  alldays as ('));
@@ -407,7 +416,7 @@ describe('the migration refuses rather than guesses', () => {
 });
 
 describe('the output contract', () => {
-  const patched = NEEDLES.reduce((t, n) => t.split(n.needle).join(n.replacement), LIVE);
+  const patched = applyAll(LIVE, NEEDLES);
   const RETURNS = patched.slice(patched.indexOf(' RETURNS TABLE('), patched.indexOf('\n LANGUAGE'));
 
   it('keeps every existing column, in order, with its type', () => {
@@ -428,6 +437,104 @@ describe('the output contract', () => {
   });
 });
 
+// ── get_payout_runs COUNTED THE WRONG THING ─────────────────────────────────
+//
+// A live defect, independent of the flag: pv_agg sums days by day_source, which
+// is ONE LABEL FOR A WHOLE ROW, so every day of a partly-unconfirmed worker is
+// counted. Measured 2026-09-07 for 2026-08-22–2026-09-04: 56 shown, 12 true,
+// over-stating by 44 already-signed days across five companies —
+// LLC-0003 14/1, LLC-0005 14/1, LLC-0010 14/4, LLC-0009 10/4, LLC-0012 4/2.
+
+describe('get_payout_runs is patched off the same live text', () => {
+  it('is the exact definition production returned on 2026-09-07', () => {
+    expect(md5(LIVE_RUNS)).toBe('1a0a6ef58e6a29862bf566df1791b80a');
+    expect(LIVE_RUNS.length).toBe(2891);
+  });
+
+  it('carries the defect this fixes', () => {
+    expect(LIVE_RUNS).toContain(
+      "sum(case when pv.day_source='timecard' then 0 else coalesce(pv.days,0) end) unconfirmed");
+  });
+
+  it('applies all three needles exactly once, with exact length arithmetic', () => {
+    expect(RUNS_NEEDLES).toHaveLength(3);
+    let cur = LIVE_RUNS;
+    for (const { label, needle, replacement, expected } of RUNS_NEEDLES) {
+      const found = cur.split(needle).length - 1;
+      expect(found, `[${label}] occurrences in the live text`).toBe(expected);
+      const before = cur.length;
+      cur = cur.split(needle).join(replacement);
+      expect(cur.length, `[${label}] length arithmetic`).toBe(
+        before + expected * (replacement.length - needle.length));
+      expect(cur.split(needle).length - 1, `[${label}] old text left behind`).toBe(0);
+    }
+  });
+});
+
+describe('both screens now read ONE source for the day counts', () => {
+  const patchedRuns = applyAll(LIVE_RUNS, RUNS_NEEDLES);
+
+  it('sums the preview per-row counts instead of re-deriving them', () => {
+    expect(patchedRuns).toContain('sum(coalesce(pv.unconfirmed_days,0)) unconfirmed');
+    expect(patchedRuns).toContain('sum(coalesce(pv.unapproved_days,0)) unapproved');
+  });
+
+  it('cannot re-derive from day_source, because it no longer selects it', () => {
+    // The root cause was that a row-level label was summed as if it described
+    // each day. Removing it from `pv` is what stops the next person reaching
+    // for it again.
+    expect(code(patchedRuns)).not.toContain('pv.day_source');
+    expect(code(patchedRuns)).not.toContain('pv.days');
+    expect(code(patchedRuns)).not.toContain("sum(case when pv.day_source");
+  });
+
+  it('drops pending_tc, which disagreed with the preview on two counts', () => {
+    // It counted only 'pending', never 'rejected', and ignored pay_code.
+    expect(LIVE_RUNS).toContain('pending_tc');
+    expect(code(patchedRuns)).not.toContain('pending_tc');
+    expect(code(patchedRuns)).not.toContain('ptc.');
+    expect(patchedRuns).toContain('coalesce(pv_agg.unapproved,0), coalesce(pv_agg.unassigned,0)');
+  });
+
+  it('reads the SAME columns the run screen and preview panel read', () => {
+    // dayConfirmationTotals sums these two per row; so does pv_agg now. One
+    // source, so the run list, the run detail and the preview cannot disagree.
+    ['unconfirmed_days', 'unapproved_days'].forEach((col) => {
+      expect(patchedRuns).toContain(`pv.${col}`);
+      expect(applyAll(LIVE, NEEDLES)).toContain(`${col} `);
+    });
+  });
+
+  it('keeps everything else about the run list', () => {
+    ['full outer join runs on runs.llc_id = pv_agg.llc',
+      'where coalesce(pv_agg.llc, runs.llc_id) is not null order by 2;',
+      'coalesce(pv_agg.workers,0), coalesce(pv_agg.net,0), coalesce(pv_agg.unconfirmed,0),',
+      "count(*) filter (where coalesce(e.payment_status,'pending')<>'pending') paid_n",
+    ].forEach((needle) => expect(patchedRuns).toContain(needle));
+  });
+
+  it('needs no DROP — the return type does not change', () => {
+    const before = LIVE_RUNS.slice(LIVE_RUNS.indexOf(' RETURNS TABLE('), LIVE_RUNS.indexOf('\n LANGUAGE'));
+    const after = patchedRuns.slice(patchedRuns.indexOf(' RETURNS TABLE('), patchedRuns.indexOf('\n LANGUAGE'));
+    expect(after).toBe(before);
+    expect(RUNS_BLOCK).not.toContain('DROP FUNCTION');
+    expect(RUNS_BLOCK).toContain('EXECUTE v_def;');
+  });
+
+  it('refuses to run before the preview exposes the columns', () => {
+    expect(RUNS_BLOCK).toContain(
+      'get_period_payout_preview does not expose unconfirmed_days yet — the block above must run first');
+    // And is ordered after it in the file.
+    expect(SQL.indexOf('DO $patch$')).toBeLessThan(SQL.indexOf('DO $runs$'));
+  });
+
+  it('is re-runnable, and RAISEs rather than guesses', () => {
+    expect(RUNS_BLOCK).toContain("IF v_def LIKE '%pv.unconfirmed_days%' THEN");
+    expect(RUNS_BLOCK).toContain('The live function is not what this migration was written against');
+    expect(RUNS_BLOCK).toContain('the day_source-based unconfirmed sum is still there');
+  });
+});
+
 describe('nothing outside the brief is touched', () => {
   it('names no billing, timesheet-link, dispatch or issuer object', () => {
     ['accounting_invoice', 'accounting_payment', 'billing_profile', 'recurringBillingRun',
@@ -435,9 +542,17 @@ describe('nothing outside the brief is touched', () => {
     ].forEach((needle) => expect(code(SQL), `${needle} is out of scope`).not.toContain(needle));
   });
 
-  it('patches ONE function and writes exactly one row', () => {
+  it('patches exactly two functions, drops one, and writes one row', () => {
+    // Only the preview needs a DROP (its return type changes). get_payout_runs
+    // is CREATE OR REPLACE in place, so it keeps its ACL.
     expect(SQL.match(/DROP FUNCTION/g)).toHaveLength(1);
     expect(SQL).toContain('DROP FUNCTION public.get_period_payout_preview(date, date);');
+    // The SET of functions this migration so much as looks up. Anything else
+    // appearing here would be scope creep into somebody else's payroll code.
+    const named = [...new Set(
+      [...SQL.matchAll(/p\.proname = '(\w+)'/g)].map((m) => m[1]),
+    )].sort();
+    expect(named).toEqual(['get_payout_runs', 'get_period_payout_preview']);
     const writes = code(SQL).match(/\b(insert into|update|delete from)\s+\w+/gi) || [];
     expect(writes.map((w) => w.toLowerCase().replace(/\s+/g, ' '))).toEqual(['insert into app_config']);
   });
