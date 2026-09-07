@@ -21,7 +21,7 @@ import * as api from "@/lib/timesheetsData";
 import { rejectTimecard } from "@/lib/timecardReject";
 import RejectTimecardDialog from "@/components/timesheets/RejectTimecardDialog";
 import TimecardDetailModal from "@/components/timesheets/TimecardDetailModal";
-import { TimesheetDrawer } from "@/components/timesheets/timesheetView";
+import { TimesheetDrawer, BoardBlockNotice } from "@/components/timesheets/timesheetView";
 import DoubleShiftBadge from "@/components/workforce/DoubleShiftBadge";
 import PayrollAdjustmentDialog from "@/components/workforce/PayrollAdjustmentDialog";
 
@@ -157,6 +157,14 @@ export default function TimecardApproval() {
   const countNoun = fStatus === "rejected" ? "Rejected" : fStatus === "all" ? "Timecards" : "Pending";
 
   const handleApprove = async (row) => {
+    // The button is already disabled for a blocked row; this is the second
+    // latch, so a stale row (approved from the preview drawer, or a board edited
+    // in another tab) cannot slip past the screen. The database refuses it
+    // regardless — this only makes the refusal read the same either way.
+    if (row?.boardCheck?.blocked) {
+      toast({ title: "Cannot approve", description: row.boardCheck.message, variant: "destructive" });
+      return;
+    }
     setBusyId(row.id);
     try {
       await api.setTimecardStatus(row.id, "approved", user);
@@ -324,6 +332,11 @@ export default function TimecardApproval() {
             // before deciding, and its primary action is to reject it again —
             // which is what re-issues the caregiver a live correction link.
             const rejected = row.rejectionOutstanding;
+            // The schedule board does not put this caregiver at this home on
+            // this date, so the database will refuse the approval — see
+            // lib/timecardBoardGuard.js. Approve is withheld here and the whole
+            // sentence renders on the card, above the buttons.
+            const boardBlocked = !!row.boardCheck?.blocked;
             return (
               <Card
                 key={row.id}
@@ -456,6 +469,10 @@ export default function TimecardApproval() {
                         </div>
                       )}
 
+                      {/* Above the caregiver's own note, because it decides
+                          whether this card can be approved at all. */}
+                      {boardBlocked && <BoardBlockNotice boardCheck={row.boardCheck} />}
+
                       {tc.caregiver_note && (
                         <div className="bg-blue-50 dark:bg-blue-950/30 p-3 rounded-lg border border-blue-200 dark:border-blue-900">
                           <p className="text-sm font-medium text-blue-900 dark:text-blue-200">Caregiver note</p>
@@ -484,7 +501,15 @@ export default function TimecardApproval() {
                           <Undo2 className="w-4 h-4 mr-1" />Reject Again
                         </Button>
                       )}
-                      <Button size="sm" onClick={() => handleApprove(row)} disabled={busy} className="bg-green-600 hover:bg-green-700">
+                      {/* Reject stays available on a blocked card — it is one of
+                          the two resolutions the message names. Only Approve is
+                          withheld. */}
+                      <Button
+                        size="sm" onClick={() => handleApprove(row)}
+                        disabled={busy || boardBlocked}
+                        title={boardBlocked ? row.boardCheck.message : undefined}
+                        className="bg-green-600 hover:bg-green-700"
+                      >
                         <CheckCircle className="w-4 h-4 mr-1" />Approve
                       </Button>
                       {!rejected && (

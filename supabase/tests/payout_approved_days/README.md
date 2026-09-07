@@ -1,6 +1,6 @@
 # payout_approved_days
 
-Evidence for `20260907120000_payout_preview_approved_days_only.sql`.
+Evidence for `20260907130000_payout_preview_approved_days_only.sql`.
 
 Both files are exactly what `pg_get_functiondef` returned from production
 (`ntkmjjfjlipdqxkykrtw`) on 2026-09-07:

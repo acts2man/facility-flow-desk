@@ -18,6 +18,7 @@ import { base44 } from '@/api/base44Client';
 import { classifyPeriod } from '@/lib/payPeriodClassify';
 import { todayLA } from '@/lib/dateLA';
 import { isCancelledShift } from '@/lib/shiftStatus';
+import { buildBoardIndex, boardCheckFor } from '@/lib/timecardBoardGuard';
 
 export const LA_TZ = 'America/Los_Angeles';
 
@@ -653,6 +654,31 @@ export function timecardKey(staffId, facilityId, workDate) {
   return `${staffId}|${facilityId}|${workDate}`;
 }
 
+// Fold the board-guard result into a row's attention object so the shared chip
+// list, the Needs-attention tab and its filters pick it up like every other
+// flag (see ATTENTION_FLAGS in components/timesheets/timesheetView.jsx).
+//
+// A blocked card with nothing else wrong has NO attention object of its own, so
+// one is created — otherwise the single card a reviewer must not approve is the
+// one card that never reaches the Needs-attention tab.
+export function withBoardFlag(attention, boardCheck) {
+  if (!boardCheck || !boardCheck.blocked) return attention;
+  return { ...(attention || {}), boardMismatch: true, boardKind: boardCheck.kind };
+}
+
+// The home name used in the board-guard message. `facility.name` already
+// carries the '#NN ' prefix the office names homes by, and it is the column the
+// database guard reads (timecard_board_block_message), so using it here is what
+// keeps the on-screen warning and the database refusal word for word identical.
+// The composed fallback covers a facility row with no name.
+export function boardHomeName(fac) {
+  if (!fac) return null;
+  if (fac.name) return fac.name;
+  const dn = fac.display_name || null;
+  if (!dn) return null;
+  return fac.home_number == null ? dn : `#${fac.home_number} ${dn}`;
+}
+
 // shiftId -> { tc, matchedBy: 'assignment' | 'work_date' | null }.
 // An unlinked card may pair with more than one shift on the same day: the
 // database allows only ONE timecard per (staff, facility, date), so a legitimate
@@ -935,6 +961,18 @@ export async function loadPeriod(periodStart, periodEnd) {
     if (!asgByKey[k]) asgByKey[k] = a;
   });
 
+  // "Is this caregiver on the board at THIS home on THIS date?" — the screen
+  // side of the approval guard (see lib/timecardBoardGuard.js and
+  // supabase/migrations/20260905140000_timecard_approval_requires_board.sql).
+  // Built from `shifts`, which is every schedule row in the period across every
+  // home, so "on the board at another home" and "on the board nowhere" are told
+  // apart from complete knowledge rather than guessed at.
+  const boardIndex = buildBoardIndex(shifts);
+  const boardNames = {
+    staffName: (id) => staffById[id]?.name || null,
+    homeName: (id) => boardHomeName(facById[id]),
+  };
+
   const shiftIds = (shifts || []).map(s => s.id).filter(Boolean);
   const links = await fetchLinksFor(shiftIds);
   // Group every link per assignment, then let pickLink choose the one that
@@ -973,6 +1011,7 @@ export async function loadPeriod(periodStart, periodEnd) {
     // The card's shift belongs to somebody ELSE. Exactly the 7/31 case: the row
     // must still read as this caregiver's day, and must SAY whose shift it was.
     const scheduledForId = (tc && shift && shift.staff_id && shift.staff_id !== tc.staff_id) ? shift.staff_id : null;
+    const boardCheck = boardCheckFor(tc, boardIndex, boardNames);
     return {
       // Stable React key. A card row and a shift row can never collide, and an
       // orphan card (no shift at all) still gets one.
@@ -1018,7 +1057,12 @@ export async function loadPeriod(periodStart, periodEnd) {
       linkState: shift ? linkState(link) : null,
       statusKey: status.key,
       statusLabel: status.label,
-      attention: computeAttention(tc, shift, { noShift: attentionNoShift }),
+      attention: withBoardFlag(computeAttention(tc, shift, { noShift: attentionNoShift }), boardCheck),
+      // The approval guard, surfaced BEFORE the reviewer clicks. `blocked` is
+      // what disables Approve and drops the row out of the bulk selection;
+      // `message` is the same sentence the database raises if anything gets
+      // past the screen. Never set on a card that is already approved or paid.
+      boardCheck,
       signatureName: tc?.signature_name || null,
       signedAt: tc?.signed_at || null,
       source: tc ? tc.entry_source : null,
@@ -1298,23 +1342,62 @@ export async function loadPendingApprovals({ facilityIds = null, statuses = PEND
   // assignments covering the pending set's date range and resolve exactly as
   // loadPeriod does: the card's own schedule_assignment_id first, then the
   // staff_id | facility_id | service_date triple.
+  //
+  // A HOME-SCOPED REVIEWER NEEDS ONE EXTRA QUERY. The fetch above narrows to
+  // this reviewer's own facilities, which is right for spans and attention but
+  // leaves the board-guard question unanswerable: with only their homes loaded,
+  // a caregiver the board has at a home outside their scope is
+  // indistinguishable from one the board has nowhere, and the on-screen warning
+  // would assert "no shift at any home" without knowing it. So when the fetch
+  // IS scoped, a second, narrow query pulls the loaded cards' OWN caregivers
+  // across every home — a handful of people over a two-week window. The
+  // all-homes tier already has every assignment in the range and issues exactly
+  // the one query it always did.
+  //
+  // This widens nothing about which TIMECARDS load; that scoping is untouched
+  // above, and the only fact it adds to the screen is the name of the home the
+  // reviewer's own caregiver is on the board at.
   const dates = list.map(t => t.work_date).filter(Boolean);
+  const staffIds = Array.from(new Set(list.map(t => t.staff_id).filter(Boolean)));
   const asgById = {};
   const asgByKey = {};
+  let assignments = [];
   if (dates.length) {
     const minDate = dates.reduce((a, b) => (a < b ? a : b), dates[0]);
     const maxDate = dates.reduce((a, b) => (a > b ? a : b), dates[0]);
-    const assignmentQuery = { service_date: { $gte: minDate, $lte: maxDate } };
+    const range = { $gte: minDate, $lte: maxDate };
+    const assignmentQuery = { service_date: range };
     if (scoped) assignmentQuery.facility_id = { $in: facilityIds };
-    const assignments = await base44.entities.ScheduleAssignment.filter(
-      assignmentQuery, 'service_date', 5000,
-    ) || [];
+    const fetched = await Promise.all([
+      base44.entities.ScheduleAssignment.filter(assignmentQuery, 'service_date', 5000),
+      scoped && staffIds.length
+        ? base44.entities.ScheduleAssignment.filter(
+          { service_date: range, staff_id: { $in: staffIds } }, 'service_date', 5000,
+        )
+        : Promise.resolve([]),
+    ]);
+    const seen = new Set();
+    assignments = fetched.flatMap(x => x || []).filter(a => {
+      if (!a?.id || seen.has(a.id)) return false;
+      seen.add(a.id);
+      return true;
+    });
     assignments.forEach(a => {
       if (a.id) asgById[a.id] = a;
       const k = timecardKey(a.staff_id, a.facility_id, a.service_date);
       if (!asgByKey[k]) asgByKey[k] = a;
     });
   }
+
+  // The approval guard, same index and same wording as /timesheets — see
+  // lib/timecardBoardGuard.js. Every row this queue holds is a card that can
+  // still move into 'approved', so this is exactly the screen that must say so
+  // before the reviewer clicks.
+  const boardIndex = buildBoardIndex(assignments);
+  const boardNames = {
+    staffName: (id) => staffById[id]?.name || null,
+    homeName: (id) => boardHomeName(facById[id]),
+  };
 
   const periods = (payPeriods || []).slice().sort((a, b) => String(a.period_start).localeCompare(String(b.period_start)));
   const periodFor = (workDate) => periods.find(p => p.period_start <= workDate && p.period_end >= workDate) || null;
@@ -1347,6 +1430,7 @@ export async function loadPendingApprovals({ facilityIds = null, statuses = PEND
     const periodKind = period ? classifyPeriod(period) : (tc.work_date && tc.work_date < today ? 'previous' : null);
     const flags = noteFlags(tc);
     const rej = rejectionInfo(tc);
+    const boardCheck = boardCheckFor(tc, boardIndex, boardNames);
     return {
       // `id` is the TIMECARD id — the approve/reject/PDF actions all key off it.
       id: tc.id,
@@ -1372,7 +1456,10 @@ export async function loadPendingApprovals({ facilityIds = null, statuses = PEND
       linkState: null,
       statusKey: status.key,
       statusLabel: status.label,
-      attention: computeAttention(tc, asg, { noShift }),
+      attention: withBoardFlag(computeAttention(tc, asg, { noShift }), boardCheck),
+      // The approval guard, surfaced BEFORE the reviewer clicks — see
+      // lib/timecardBoardGuard.js and the migration it mirrors.
+      boardCheck,
       signatureName: tc.signature_name || null,
       signedAt: tc.signed_at || null,
       source: tc ? tc.entry_source : null,

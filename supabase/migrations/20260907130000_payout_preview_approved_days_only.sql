@@ -83,6 +83,13 @@
 -- function is carried through verbatim and asserted, and the payout run itself
 -- (generate_disbursement_batch) never reads this function.
 --
+-- Renumbered from 20260907120000 to 130000: #754 landed a migration at that
+-- exact timestamp (20260907120000_ach_enrollment_inferred_from_payment.sql,
+-- two triggers on contractor_payment). Nothing about the two interacts — it
+-- touches no function this file reads or writes — but two migrations sharing a
+-- timestamp leaves the ordering to alphabetical luck, and this one is the one
+-- that moved.
+--
 -- ── ONE OTHER FUNCTION IS PATCHED, AT THE FOOT OF THIS FILE ─────────────────
 -- get_payout_runs.unconfirmed_days is wrong TODAY, independently of this flag:
 -- it sums days by day_source, which is one label for a whole row, so every day

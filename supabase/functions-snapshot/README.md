@@ -33,4 +33,4 @@ no warning when it has.** It is a photo. A migration under
 LATER one (not yet applied) — neither is authoritative for what is running.
 Only `pg_get_functiondef` in the database is. Read that before changing a
 function, and prefer patching the live text over re-emitting a copy: see
-`20260904130000`, `20260905140200` and `20260907120000` for the pattern.
+`20260904130000`, `20260905140200` and `20260907130000` for the pattern.

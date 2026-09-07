@@ -6,7 +6,7 @@
 --   md5    95f5041ea76ef020d7b9c961e19a3ca1
 --   length 8362
 --
--- This is the text 20260907120000_payout_preview_approved_days_only.sql patches.
+-- This is the text 20260907130000_payout_preview_approved_days_only.sql patches.
 -- It is copied in verbatim so a throwaway cluster patches the same bytes
 -- production has: if a needle in that migration were transcribed wrongly, its
 -- match-count assertion would RAISE here first, which is the point of writing

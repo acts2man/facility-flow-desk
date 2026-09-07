@@ -590,7 +590,7 @@ export default function StaffDetail() {
           the company by name, days, gross, adjustments, net, and how the money
           moved. Each row links to the payout run it belongs to; nothing is
           editable from the profile. */}
-      {showPayroll && <StaffPayoutRunsCard staffId={id} />}
+      {showPayroll && <StaffPayoutRunsCard staffId={id} staff={staff} />}
 
       {/* Timesheet History — this caregiver's own timecards, newest first.
           "View" opens the exact same drawer used on the Timesheets page

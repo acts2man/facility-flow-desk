@@ -88,11 +88,6 @@ export const ALL_NAV_ITEMS = [
   { group: "Workforce", label: "Attendance Exceptions", path: "/attendance-exceptions",          icon: AlertTriangle },
   { group: "Workforce", label: "Attendance Alerts",     path: "/attendance-alerts",              icon: Bell, attendanceBadge: true },
   { group: "Workforce", label: "Staff Data Health",     path: "/staff-data-health",              icon: Stethoscope },
-  // Recording contractor money. Grouped with Workforce because that is where
-  // the office is when a caregiver needs paying, but gated with the rest of
-  // the pay-rate tier: /payments is in PAYROLL_PATHS and the page itself sits
-  // behind PayrollAccessGuard, so a scheduler never sees the entry at all.
-  { group: "Workforce", label: "Payments",              path: "/payments",                       icon: Banknote },
 
   // ── Payroll (pay-rate tier only — gated by canViewPayRates / PAYROLL_PATHS) ──
   // Moved out of Workforce so pay data is a distinct, role-locked section.
@@ -105,6 +100,15 @@ export const ALL_NAV_ITEMS = [
   // their contractor_payment ledger row, so the money shows up in
   // reconciliation and on the 1099 without a second hand-entry.
   { group: "Payroll", label: "Payout Runs",          path: "/payout-runs",                    icon: Banknote },
+  // Recording contractor money, one payment at a time: the Outstanding tab, the
+  // payment history and the unreconciled backlog. It sat under Workforce
+  // "because that is where the office is when a caregiver needs paying" — and
+  // it took a read of this file to find it. An operator recording a payment is
+  // doing payroll work; it is gated exactly like the rest of this group
+  // (/payments is in PAYROLL_PATHS, the page sits behind PayrollAccessGuard)
+  // and it lives next to Payout Runs, which records the same money in bulk.
+  // Label and route are unchanged.
+  { group: "Payroll", label: "Payments",             path: "/payments",                       icon: Banknote },
   // Repayable worker advances. Listed here rather than under Workforce because
   // the lending company decides which payout the repayment comes off and which
   // 1099 it lands on — it is a payroll question, not an HR one.
