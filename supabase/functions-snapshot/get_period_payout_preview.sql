@@ -46,9 +46,12 @@ begin
   ranked as (select a.*, row_number() over (partition by a.sid order by a.d desc, a.pl) rn from agg a),
   primary_row as (select r.sid, r.pl from ranked r where r.rn = 1),
   ln_src as (
-    select l.id lid, l.staff_id lsid, l.llc_id lllc, l.installment_amount amt
+    select l.id lid, l.staff_id lsid, l.llc_id lllc,
+           least(l.installment_amount, l.balance_remaining) amt
     from staff_loan l
     where l.status='active'
+      and l.balance_remaining > 0
+      and (l.first_period_start is null or l.first_period_start <= s)
       and not exists (select 1 from staff_loan_installment i
                       where i.loan_id = l.id and i.period_start = s and i.period_end = e)
   ),

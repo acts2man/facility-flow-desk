@@ -13,15 +13,24 @@ WHERE n.nspname = 'public' ORDER BY p.proname, args;
 
 This snapshot includes the email-fallback fix (added al.invoice_email, res.responsible_party_email to the email coalesce) in generate_discharge_final_invoice, run_recuperative_autostop, and generate_transfer_final_invoice, matching generate_invoices_for_profile.
 
-## get_period_payout_preview — refreshed 2026-09-05
+## get_period_payout_preview — refreshed 2026-09-07
 
-This one had drifted badly: the snapshot still held the 14-column version while
-production was on 20 columns, having been dropped and recreated twice on
-2026-09-05 (LLC-aware attribution, then supplemental lines). It is now a
-byte-exact copy of the live definition (md5 `d09ed89ce0ae4c96b9e57c9f5219b312`).
+This one keeps drifting, and each drift has nearly cost somebody's work.
 
-Note what that means for a reader: this file is the PRODUCTION function, and a
-migration under `supabase/migrations/` may already describe a LATER shape that
-has not been applied yet. Neither file is authoritative for "what is running
-right now" — only `pg_get_functiondef` in the database is. Read that before
-changing a function, not a migration and not this snapshot.
+* The snapshot held the **14-column** version while production was on **20**,
+  after two drop-and-recreates on 2026-09-05 (LLC-aware attribution, then
+  supplemental lines). Refreshed to `d09ed89ce0ae4c96b9e57c9f5219b312`.
+* Within two days production had moved again: 20260905140200 patched the loan
+  CTE in place (the over-collection cap, the `balance_remaining > 0` guard and
+  `first_period_start`), and that snapshot was stale the moment it was written.
+
+It is now a byte-exact copy of live as of 2026-09-07:
+**md5 `95f5041ea76ef020d7b9c961e19a3ca1`, 8362 chars.**
+
+⚠️ **This file goes stale the moment anybody patches the function, and it gives
+no warning when it has.** It is a photo. A migration under
+`supabase/migrations/` may describe an EARLIER shape (already superseded) or a
+LATER one (not yet applied) — neither is authoritative for what is running.
+Only `pg_get_functiondef` in the database is. Read that before changing a
+function, and prefer patching the live text over re-emitting a copy: see
+`20260904130000`, `20260905140200` and `20260907120000` for the pattern.

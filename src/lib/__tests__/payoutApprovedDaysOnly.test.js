@@ -8,100 +8,277 @@
 //   sched  schedule_assignment rows with NO timecard AT ALL behind them
 //
 //   1. `sched` makes the schedule BOARD the pay record. Nobody confirmed the
-//      person was there. Measured read-only against production on 2026-09-05
-//      for 08/22–09/04: 481 day-rows behind an approved report, 41 paid purely
-//      off the board, worth $7,100.00.
+//      person was there. On 2026-09-07: 12 day-rows worth $2,060.00 in the
+//      closing 08/22–09/04 period, and 27 already-past day-rows worth $4,670.00
+//      in the current one.
 //
 //   2. A timecard that EXISTS but is not approved is in NEITHER branch: not in
 //      `tc` (not approved) and not in `sched` (a timecard exists). The day pays
-//      ZERO today, silently. All 8 such day-rows in 08/22–09/04 were scheduled
-//      days whose only report was pending — Serupepeli Tuidekei 09/02 and
-//      09/03, Emi Ucanibaravi 09/02, and five more on 09/04.
+//      ZERO today, silently — and a worker whose WHOLE period is unapproved
+//      reports has no preview row at all. Mereoni Rakula on 2026-09-05 is
+//      exactly that: the live function returns nothing for her.
 //
-// ── WHAT WAS MEASURED, READ-ONLY, AGAINST PRODUCTION ────────────────────────
-// The repo's suite has no Postgres, so the SQL assertions below are STRUCTURAL:
-// they pin the clauses that encode the rule, and each one names the mistake it
-// prevents. The BEHAVIOUR was verified by running the rewritten query read-only
-// against production (project ntkmjjfjlipdqxkykrtw) on 2026-09-05:
+// ── WHY THE MIGRATION IS SURGERY, AND WHY THAT IS TESTED HERE ───────────────
+// get_period_payout_preview has been dropped and recreated three times in three
+// days. An earlier draft of this change was a DROP-and-recreate written against
+// the definition as it stood on 2026-09-05 — BEFORE 20260905140200 patched the
+// loan CTE — and executing it would have silently reverted the over-collection
+// cap, the balance_remaining guard and first_period_start.
 //
-//   FLAG OFF, 2026-08-22 – 2026-09-04 — IDENTICAL to the live function:
-//     rows 60 → 60, rows differing on ANY column: 0
-//     days 522 → 522   gross $91,380.00 → $91,380.00
-//     loans $1,700.00 → $1,700.00   adjustments $671.19 → $671.19
-//     net $90,351.19 → $90,351.19
-//     new counts: 481 approved + 41 unconfirmed = 522, and 8 unapproved
+// So these are not string-presence assertions. The suite READS THE MIGRATION'S
+// OWN NEEDLES out of its VALUES block, decodes the Postgres literals, and
+// applies them to a verbatim copy of the live function
+// (supabase/tests/payout_approved_days/00_live_function.sql, md5
+// 95f5041ea76ef020d7b9c961e19a3ca1). Every count, every length, and the
+// survival of every loan expression is checked by running the substitution,
+// not by grepping for it. A needle transcribed wrongly fails here.
 //
-//   FLAG ON, same period:
-//     rows 60 → 60 — NOBODY disappears; old rows lost: 0
-//     days 522 → 481 (= approved_days)   gross $91,380.00 → $84,280.00
-//     loans and adjustments UNMOVED: $1,700.00 and $671.19
+// ── WHAT WAS MEASURED, READ-ONLY, AGAINST PRODUCTION (2026-09-07) ───────────
+//   Live pg_get_functiondef: md5 95f5041ea76ef020d7b9c961e19a3ca1, 8362 chars.
+//   All 8 needles found exactly once, with the lengths this file re-derives.
 //
-//   FLAG ON, 2026-09-05 – 2026-09-18 (a period still in flight, every day
-//   projected): rows 46 → 46, days 76 → 0, 40 worker rows drop to 0 days and
-//   all 40 stay on the screen; the 6 supplemental rows are unchanged, $671.19.
+//   FLAG OFF, 2026-08-22 – 2026-09-04 — EVERY ROW IDENTICAL:
+//     md5 over all 20 pre-existing columns of all 30 rows is
+//     d6400c2ef7b8637d5a8f16baf1ad6018 both before and after.
+//     net $40,496.15, loans $1,500.00 (with the cap in effect), days 241
+//     = 229 approved + 12 unconfirmed.
 //
-//   THE ORPHAN BRANCH, window 2026-09-03 – 2026-09-03: the live function
-//   returns 44 rows and Serupepeli Tuidekei is not one of them. The rewrite
-//   returns their row: 0 days, $0.00, unapproved_days 1, and the line
-//   {date: 2026-09-03, home: "#11 Loving Legacy Senior Care II",
-//    status: "pending"}.
+//   ORPHAN BRANCH, window 2026-09-05: the live function returns NOTHING for
+//     Mereoni Rakula; the patched one returns her row at 0 days and $0.00 with
+//     {date: 2026-09-05, home: "#9 Golden Heritage Senior Care IV",
+//      status: "pending"}.
 //
 // The pure JS helpers that read these rows ARE executed, below.
 // ============================================================================
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import {
   dayConfirmationTotals, rowConfirmationTone, payoutBlockReason,
   hasDayConfirmationIssues, isReportOnlyRow,
 } from '@/lib/payoutDayConfirmation';
 
-const MIGRATIONS = path.join(process.cwd(), 'supabase/migrations');
-const read = (f) => fs.readFileSync(path.join(MIGRATIONS, f), 'utf8');
+const ROOT = process.cwd();
+const SQL = fs.readFileSync(
+  path.join(ROOT, 'supabase/migrations/20260907120000_payout_preview_approved_days_only.sql'), 'utf8');
+// The live definition, verbatim. Everything below is applied to THIS.
+const EVIDENCE = fs.readFileSync(
+  path.join(ROOT, 'supabase/tests/payout_approved_days/00_live_function.sql'), 'utf8');
 
-const SQL = read('20260905130000_payout_preview_approved_days_only.sql');
+// The evidence file carries a prose header and a trailing semicolon; the
+// function definition itself is what production returned.
+const LIVE = EVIDENCE.slice(EVIDENCE.indexOf('CREATE OR REPLACE FUNCTION')).replace(/;\n?$/, '');
+
+const md5 = (t) => crypto.createHash('md5').update(t, 'utf8').digest('hex');
 // The prose quotes clauses and names things this change leaves alone, so a
-// "must not appear" assertion has to be about the CODE, not the comments.
+// "must not appear" assertion has to be about the CODE.
 const code = (sql) => sql.replace(/^\s*--.*$/gm, '');
 
-// ── THE FLAG ────────────────────────────────────────────────────────────────
+// ── Decoding the migration's own needles ────────────────────────────────────
 
-describe('the rule ships dark', () => {
-  it('names one flag and seeds it OFF', () => {
-    expect(SQL).toContain("VALUES ('payout_require_approved_timecard', 'off')");
-    expect(SQL).toContain('ON CONFLICT (key) DO NOTHING');
+/**
+ * Read one Postgres string-literal chain — E'..\n' || '..' || .. — starting at
+ * `i`, returning the decoded text and the position just past it. Only the
+ * escapes this migration actually uses are handled; anything else would be a
+ * literal the generator did not emit.
+ */
+function readChain(src, i) {
+  let out = '';
+  for (;;) {
+    while (i < src.length && /\s/.test(src[i])) i += 1;
+    let esc = false;
+    if (src[i] === 'E' && src[i + 1] === "'") { esc = true; i += 1; }
+    if (src[i] !== "'") break;
+    i += 1;
+    for (;;) {
+      if (i >= src.length) throw new Error('unterminated literal');
+      if (src[i] === "'" && src[i + 1] === "'") { out += "'"; i += 2; continue; }
+      if (src[i] === "'") { i += 1; break; }
+      if (esc && src[i] === '\\') {
+        const c = src[i + 1];
+        out += c === 'n' ? '\n' : c === 't' ? '\t' : c;
+        i += 2;
+        continue;
+      }
+      out += src[i]; i += 1;
+    }
+    // Another literal only continues the chain when joined by ||.
+    let j = i;
+    while (j < src.length && /\s/.test(src[j])) j += 1;
+    if (src[j] === '|' && src[j + 1] === '|') { i = j + 2; continue; }
+    break;
+  }
+  return [out, i];
+}
+
+/** Every (label, needle, replacement, expected) tuple in the migration. */
+function parseNeedles(sql) {
+  const block = sql.slice(
+    sql.indexOf('SELECT * FROM (VALUES\n') + 'SELECT * FROM (VALUES\n'.length,
+    sql.indexOf('\n    ) AS t(label,'),
+  );
+  // Fields are comma-separated at the top level. readChain skips leading
+  // whitespace and detects the E prefix itself, so each field is handed the
+  // position just past the previous comma — pointing AT the quote would lose
+  // the E and with it every \n in the needle.
+  const afterComma = (chunk, pos) => chunk.indexOf(',', pos) + 1;
+  return block.split(/,\n\n/).map((chunk) => {
+    const [label, a] = readChain(chunk, chunk.indexOf("('") + 1);
+    const [needle, b] = readChain(chunk, afterComma(chunk, a));
+    const [replacement, c] = readChain(chunk, afterComma(chunk, b));
+    const expected = Number(chunk.slice(afterComma(chunk, c)).match(/(\d+)/)[1]);
+    return { label, needle, replacement, expected };
+  });
+}
+
+const NEEDLES = parseNeedles(SQL);
+
+// ── THE EVIDENCE ────────────────────────────────────────────────────────────
+
+describe('the text being patched is the live function, not a copy of one', () => {
+  it('is the exact definition production returned on 2026-09-07', () => {
+    expect(md5(LIVE)).toBe('95f5041ea76ef020d7b9c961e19a3ca1');
+    expect(LIVE.length).toBe(8362);
   });
 
-  it('reads OFF when the row is absent, blank or unreadable', () => {
-    // coalesce(..., false) is the whole fail-safe: a missing row, RLS hiding
-    // app_config, a typo in the value — every one of them lands on today's
-    // behaviour rather than an unannounced payroll cut.
-    expect(SQL).toMatch(
-      /v_require boolean := coalesce\(\s*\n\s*\(select lower\(btrim\(c\.value\)\) in \('on','true','enforce','1','yes'\)/,
-    );
-    expect(SQL).toMatch(/where c\.key = 'payout_require_approved_timecard'\),\s*\n\s*false\);/);
+  it('carries 20260905140200 loan work — the reason this is surgery', () => {
+    expect(LIVE).toContain('least(l.installment_amount, l.balance_remaining) amt');
+    expect(LIVE).toContain('and l.balance_remaining > 0');
+    expect(LIVE).toContain('and (l.first_period_start is null or l.first_period_start <= s)');
   });
 
-  it('returns the flag it actually used, so no screen has to read it again', () => {
-    expect(SQL).toContain('require_approved  boolean');
+  it('carries 20260905120100 supplemental work too', () => {
+    expect(LIVE).toContain('supp_src as (');
+    expect(LIVE).toContain('order by 2, 4, 18;');
   });
 });
 
-describe('the flag is a WEIGHT on the day, never a filter on the day set', () => {
-  // This is the entire safety argument. Filtering `sched` out would change
-  // which (worker, LLC) GROUPS exist, which would move primary_row, which would
-  // move a loan or an adjustment onto a different company and flip a
-  // supplemental line into an ordinary one. Weighting cannot.
+// ── THE SURGERY, ACTUALLY RUN ───────────────────────────────────────────────
+
+describe('the migration patches the live definition, needle by needle', () => {
+  it('carries eight substitutions and reads them from the catalog', () => {
+    expect(NEEDLES).toHaveLength(8);
+    // Not a copy from anywhere: the text it patches is the function's own.
+    expect(SQL).toContain('v_def    := pg_get_functiondef(v_oid);');
+  });
+
+  it('applies every needle exactly once, with exact length arithmetic', () => {
+    let cur = LIVE;
+    for (const { label, needle, replacement, expected } of NEEDLES) {
+      const found = cur.split(needle).length - 1;
+      expect(found, `[${label}] occurrences in the live text`).toBe(expected);
+      const before = cur.length;
+      cur = cur.split(needle).join(replacement);
+      expect(cur.length, `[${label}] length arithmetic`).toBe(
+        before + expected * (replacement.length - needle.length),
+      );
+      expect(cur.split(needle).length - 1, `[${label}] old text left behind`).toBe(0);
+      expect(cur.split(replacement).length - 1, `[${label}] replacement count`).toBe(expected);
+    }
+    expect(cur.length).toBe(14179);
+  });
+
+  it('removes exactly nine lines, every one of them intentional', () => {
+    const patched = NEEDLES.reduce((t, n) => t.split(n.needle).join(n.replacement), LIVE);
+    const after = new Set(patched.split('\n'));
+    const removed = LIVE.split('\n').filter((l) => !after.has(l));
+    expect(removed).toEqual([
+      ' RETURNS TABLE(out_staff_id uuid, worker text, aka text, paying_llc text, worked_at text, days bigint, rate numeric, gross numeric, loan_deduction numeric, adjustments numeric, net_payout numeric, payment_method text, rate_missing boolean, day_source text, llc_unassigned boolean, open_days integer, open_dates date[], supplemental boolean, supplemental_note text, adjustment_lines jsonb)',
+      "    select sid, fid, wd, 'timecard'::text src from tc",
+      "    union all select sid, fid, wd, 'schedule'::text src from sched",
+      '           coalesce(st.payout_llc_override, f.llc_id) as pl, f.name as loc, a.wd, a.src,',
+      '           count(*) d,',
+      "           case when count(*) filter (where b.src='timecard') = count(*) then 'timecard'",
+      "                when count(*) filter (where b.src='schedule') = count(*) then 'schedule'",
+      "         coalesce(adj.lines, '[]'::jsonb)",
+      '         x.lines',
+    ]);
+  });
+});
+
+describe('the loan work survives the surgery — the whole point', () => {
+  const patched = NEEDLES.reduce((t, n) => t.split(n.needle).join(n.replacement), LIVE);
+
+  it.each([
+    ['the over-collection cap', 'least(l.installment_amount, l.balance_remaining) amt'],
+    ['the balance_remaining guard', 'and l.balance_remaining > 0'],
+    ['first_period_start', 'and (l.first_period_start is null or l.first_period_start <= s)'],
+  ])('%s survives, and its count is unmoved', (_label, expr) => {
+    const before = LIVE.split(expr).length - 1;
+    const after = patched.split(expr).length - 1;
+    expect(before).toBe(1);
+    expect(after).toBe(before);
+  });
+
+  it('leaves the whole loan CTE byte-identical', () => {
+    const cut = (t) => t.slice(t.indexOf('  ln_src as ('), t.indexOf('  ln_att as ('));
+    expect(cut(patched)).toBe(cut(LIVE));
+    expect(cut(LIVE)).toContain('least(l.installment_amount, l.balance_remaining)');
+  });
+
+  it('no needle so much as mentions a loan', () => {
+    NEEDLES.forEach(({ label, needle, replacement }) => {
+      expect(needle, `${label} needle`).not.toContain('staff_loan');
+      expect(needle, `${label} needle`).not.toContain('installment');
+      expect(replacement, `${label} replacement`).not.toContain('staff_loan');
+      expect(replacement, `${label} replacement`).not.toContain('installment');
+    });
+  });
+});
+
+describe('the supplemental branch and the ORDER BY survive too', () => {
+  const patched = NEEDLES.reduce((t, n) => t.split(n.needle).join(n.replacement), LIVE);
+
+  it('keeps the supplemental CTEs and both note wordings', () => {
+    ['supp_src as (', 'supp as (', "'Unapplied from the '", "' earlier pay periods, '",
+      'pay it as its own transaction',
+      'or not exists (select 1 from primary_row p2 where p2.sid = a3.staff_id)',
+    ].forEach((needle) => expect(patched).toContain(needle));
+  });
+
+  it('leaves the supp_src CTE byte-identical', () => {
+    const cut = (t) => t.slice(t.indexOf('  supp_src as ('), t.indexOf('  supp as ('));
+    expect(cut(patched)).toBe(cut(LIVE));
+  });
+
+  it('keeps the ORDER BY, and open_days untouched', () => {
+    expect(patched).toContain('order by 2, 4, 18;');
+    // open_days answers a DIFFERENT question — a scheduled day already PAST
+    // with no approved or paid timecard at that facility — and the Confirmed
+    // badge and the Payments screen both read it. Compare from open_src up to
+    // the end of open_agg's body; what follows differs only because the new
+    // counting CTEs are inserted after it.
+    const cut = (t) => t.slice(t.indexOf('  open_src as ('),
+                               t.indexOf('    group by x.osid, x.opl'));
+    expect(cut(patched)).toBe(cut(LIVE));
+    expect(cut(LIVE)).toContain('and sa.status <> \'cancelled\'');
+    expect(cut(LIVE)).toContain('count(distinct (x.ofid, x.od))::int as n');
+  });
+
+  it('a supplemental line gains zero in all three day counts', () => {
+    expect(patched).toMatch(
+      /x\.lines,\n\s*0::bigint,\n\s*0,\n\s*'\[\]'::jsonb,\n\s*0,\n\s*'\[\]'::jsonb,\n\s*v_require/,
+    );
+  });
+});
+
+// ── THE RULE ITSELF ─────────────────────────────────────────────────────────
+
+describe('the flag is a WEIGHT on the day row, never a filter on the day set', () => {
+  const patched = NEEDLES.reduce((t, n) => t.split(n.needle).join(n.replacement), LIVE);
+
   it('keeps every schedule row in the union and weights it 0', () => {
-    expect(SQL).toContain("union all select sid, fid, wd, 'schedule'::text src,\n"
+    expect(patched).toContain("union all select sid, fid, wd, 'schedule'::text src,\n"
       + '                     case when v_require then 0 else 1 end from sched');
   });
 
   it('uses the flag in exactly one computation, and it is the weight', () => {
     // Every other mention just RETURNS it. If the flag ever appears in a where,
-    // a join or a having, it has become a filter and the identity argument
-    // above is void.
-    const uses = code(SQL).split('\n').map((l) => l.trim())
+    // a join or a having, it has become a filter — and then it could change
+    // which (worker, LLC) groups exist, move a loan onto another company, and
+    // make a worker vanish from the screen.
+    const uses = code(patched).split('\n').map((l) => l.trim())
       .filter((l) => /\bv_require\b/.test(l));
     expect(uses).toEqual([
       'v_require boolean := coalesce(',
@@ -115,213 +292,139 @@ describe('the flag is a WEIGHT on the day, never a filter on the day set', () =>
   it('leaves the `sched` predicate itself byte-identical', () => {
     // If this drifts, "days the flag stops paying" and "days reported as
     // unconfirmed" stop being the same set.
-    expect(SQL).toContain(
-      'and not exists (select 1 from timecard t2\n'
-      + '                      where t2.staff_id = sa.staff_id and t2.work_date = sa.service_date)',
-    );
+    const cut = (t) => t.slice(t.indexOf('  sched as ('), t.indexOf('  alldays as ('));
+    expect(cut(patched)).toBe(cut(LIVE));
   });
 
   it('counts days as the weighted count, which with the flag off IS count(*)', () => {
-    expect(SQL).toContain('count(*) filter (where b.paid = 1) d,');
+    expect(patched).toContain('count(*) filter (where b.paid = 1) d,');
   });
 
-  it('sources day_source off the days that count, keeping the original three arms', () => {
-    expect(SQL).toContain("when count(*) filter (where b.paid = 1 and b.src='timecard') = count(*) filter (where b.paid = 1) then 'timecard'");
-    expect(SQL).toContain("when count(*) filter (where b.paid = 1 and b.src='schedule') = count(*) filter (where b.paid = 1) then 'schedule'");
-    expect(SQL).toContain("else 'mixed' end as src");
+  it('counts approved days off the timecard branch, never by subtraction', () => {
+    expect(patched).toContain("count(*) filter (where b.src = 'timecard') ad,");
+    expect(code(patched)).not.toMatch(/r\.d\s*-\s*coalesce\(uc\.n/);
   });
 });
 
-// ── THE THREE COUNTS ────────────────────────────────────────────────────────
-
-describe('the three counts are counted, not inferred', () => {
-  it('counts approved days straight off the timecard branch', () => {
-    expect(SQL).toContain("count(*) filter (where b.src = 'timecard') ad,");
-  });
-
-  it('never derives approved days by subtracting unconfirmed from days', () => {
-    // The moment those two are subtracted, a disagreement between them stops
-    // being visible and starts being absorbed into a number nobody can check.
-    expect(code(SQL)).not.toMatch(/r\.d\s*-\s*coalesce\(uc\.n/);
-  });
+describe('the three counts', () => {
+  const patched = NEEDLES.reduce((t, n) => t.split(n.needle).join(n.replacement), LIVE);
 
   it('defines unconfirmed with the SAME predicate as the paying branch', () => {
-    expect(SQL).toContain(
-      'and not exists (select 1 from timecard t4\n'
-      + '                      where t4.staff_id = sa.staff_id and t4.work_date = sa.service_date)',
-    );
-    // Same staff/facility joins `base` makes, so a row `base` drops is a day
-    // this does not count either.
-    expect(SQL).toContain('join facility f4 on f4.id = sa.facility_id');
-    expect(SQL).toContain('join staff st4 on st4.id = sa.staff_id');
+    const sched = LIVE.slice(LIVE.indexOf('  sched as ('), LIVE.indexOf('  alldays as ('));
+    const pred = 'and not exists (select 1 from timecard t2\n'
+      + '                      where t2.staff_id = sa.staff_id and t2.work_date = sa.service_date)';
+    expect(sched).toContain(pred);
+    expect(patched).toContain(pred.replace(/t2/g, 't4'));
+    expect(patched).toContain('join facility f4 on f4.id = sa.facility_id');
+    expect(patched).toContain('join staff st4 on st4.id = sa.staff_id');
   });
 
   it('does NOT dedupe the unconfirmed COUNT — a split shift is paid twice today', () => {
-    // The count is the money. Deduping it would under-report what the flag
-    // stops paying by exactly the number of split shifts.
-    expect(SQL).toContain('select x.usid, x.upl, count(*)::int n from unconf_src x group by x.usid, x.upl');
-    // The LIST is deduped, because naming the same shift twice helps nobody.
-    expect(SQL).toContain('unconf_day as (select distinct x.usid, x.upl, x.ud, x.uhome from unconf_src x)');
+    expect(patched).toContain('select x.usid, x.upl, count(*)::int n from unconf_src x group by x.usid, x.upl');
+    expect(patched).toContain('unconf_day as (select distinct x.usid, x.upl, x.ud, x.uhome from unconf_src x)');
   });
 
   it('defines unapproved as a report that EXISTS and is pending or rejected', () => {
-    expect(SQL).toContain("and t5.status in ('pending','rejected')");
-  });
-
-  it('never counts an approved or already-paid report as unapproved', () => {
-    // 'paid' is a real timecard status (2,190 rows carry it). Counting it here
-    // would report a settled period as blocked forever.
-    const un = SQL.slice(SQL.indexOf('unappr_src as ('), SQL.indexOf('unappr as ('));
+    expect(patched).toContain("and t5.status in ('pending','rejected')");
+    const un = patched.slice(patched.indexOf('unappr_src as ('), patched.indexOf('  unappr as ('));
+    // 'paid' is a real timecard status. Counting it would report a settled
+    // period as blocked forever.
     expect(un).not.toContain("'approved'");
     expect(un).not.toContain("'paid'");
-  });
-
-  it('restricts unapproved to what WOULD have been a paid day', () => {
-    // Same two filters `tc` applies. Time off and a non-regular pay code are
-    // not days this preview pays, approved or not, so flagging them as money
-    // being withheld would be a false alarm.
-    expect(SQL).toContain('and coalesce(t5.is_time_off,false) = false');
-    expect(SQL).toContain("and coalesce(t5.pay_code,'regular') = 'regular'");
+    expect(un).toContain('and coalesce(t5.is_time_off,false) = false');
+    expect(un).toContain("and coalesce(t5.pay_code,'regular') = 'regular'");
   });
 
   it('names the home and the date on every line, not just a count', () => {
-    expect(SQL).toContain("jsonb_build_object('date', d.ud, 'home', d.uhome)");
-    expect(SQL).toContain("jsonb_build_object('date', x.nd, 'home', x.nhome, 'status', x.nstat)");
+    expect(patched).toContain("jsonb_build_object('date', d.ud, 'home', d.uhome)");
+    expect(patched).toContain("jsonb_build_object('date', x.nd, 'home', x.nhome, 'status', x.nstat)");
+  });
+
+  it('gives a worker with no ranked row a row of their own, worth nothing', () => {
+    expect(patched).toContain('and not exists (select 1 from ranked r2 where r2.sid = p.psid and r2.pl = p.ppl)');
+    const branch = patched.slice(patched.indexOf('  from orphan o'), patched.indexOf('  from supp x'));
+    // It reads none of the money CTEs, so it cannot move a total or an
+    // attachment.
+    ['ln.', 'adj.', 'primary_row'].forEach((cte) => expect(branch).not.toContain(cte));
   });
 });
 
-// ── THE WORKER WITH NO ROW AT ALL ───────────────────────────────────────────
+// ── THE MIGRATION'S OWN GUARD RAILS ─────────────────────────────────────────
 
-describe('a worker whose whole period is unapproved reports gets a row', () => {
-  it('picks up exactly the (worker, company) pairs with no ranked row', () => {
-    expect(SQL).toContain('and not exists (select 1 from ranked r2 where r2.sid = p.psid and r2.pl = p.ppl)');
+describe('the migration refuses rather than guesses', () => {
+  it('RAISEs when a needle does not match exactly, and says why', () => {
+    expect(SQL).toContain('IF v_n_old <> r.expected THEN');
+    expect(SQL).toContain('The live function is not what this migration was written against');
   });
 
-  it('carries ZERO in every money column, which is what makes it safe', () => {
-    // It cannot move a subtotal, and it does not touch ranked, primary_row, ln,
-    // adj or supp — so it cannot move an attachment either.
-    const branch = SQL.slice(SQL.indexOf('  from orphan o'), SQL.indexOf('  union all\n\n  -- The SUPPLEMENTAL'));
-    expect(SQL).toContain('  from orphan o\n  join staff st6 on st6.id = o.psid');
-    expect(branch).not.toContain('ln.');
-    expect(branch).not.toContain('adj.');
+  it('checks the length moved by exactly the substitution arithmetic', () => {
+    expect(SQL).toContain('IF length(v_next) <> v_len + r.expected * (length(r.replacement) - length(r.needle)) THEN');
   });
 
-  it('does not join the loan or adjustment CTEs into the orphan set', () => {
-    const orphan = SQL.slice(SQL.indexOf('orphan as ('), SQL.indexOf('supp_src as ('));
-    ['ln_att', 'adj_att', 'primary_row', 'supp'].forEach((cte) =>
-      expect(orphan, `orphan must not read ${cte}`).not.toContain(cte));
-  });
-});
-
-// ── WHAT MUST NOT MOVE ──────────────────────────────────────────────────────
-
-describe('the supplemental branch is untouched', () => {
-  it('still emits its note, both wordings', () => {
-    expect(SQL).toContain("'Unapplied from the '");
-    expect(SQL).toContain("' earlier pay periods, '");
-    expect(SQL).toContain('pay it as its own transaction');
+  it('refuses outright on a definition that predates the loan caps', () => {
+    expect(SQL).toContain("does not carry the loan deduction caps (20260905140200). Refusing to patch");
   });
 
-  it('still selects the exact complement of what the join takes', () => {
-    expect(SQL).toContain('a3.period_start < s');
-    expect(SQL).toContain('or a3.period_end <> e');
-    expect(SQL).toContain('or not exists (select 1 from primary_row p2 where p2.sid = a3.staff_id)');
-    expect(SQL).toContain('and a3.period_start <= e');
+  it('asserts the loan expressions survive BEFORE it executes anything', () => {
+    const patchAt = SQL.indexOf('DROP FUNCTION public.get_period_payout_preview(date, date);');
+    expect(SQL.indexOf("the loan cap changed count during the patch")).toBeLessThan(patchAt);
+    expect(SQL.indexOf("least(l.installment_amount, l.balance_remaining) amt'")).toBeLessThan(patchAt);
   });
 
-  it('carries 0 in all three new day counts', () => {
-    // "a supplemental line has 0 days and must not be affected by any of this"
-    const supp = SQL.slice(SQL.indexOf('  from supp x\n  join staff st3'));
-    expect(SQL).toMatch(/x\.lines,\s*\n\s*0::bigint,\s*\n\s*0,\s*\n\s*'\[\]'::jsonb,\s*\n\s*0,\s*\n\s*'\[\]'::jsonb,/);
-    expect(supp).toContain('join staff st3 on st3.id = x.asid');
-  });
-});
-
-describe('the loan and adjustment attachment rules are preserved verbatim', () => {
-  it('still attaches on (staff_id, llc_id) and still falls back to rn = 1', () => {
-    expect(SQL).toContain('left join ranked      m on m.sid = x.asid and m.pl = x.allc');
-    expect(SQL).toContain('left join ranked      m on m.sid = x.lsid and m.pl = x.lllc');
-    expect(SQL).toContain('left join primary_row p on p.sid = x.asid');
-    expect(SQL).toContain('(x.allc is null or m.pl is null) as unassigned');
+  it('re-checks the RECREATED function and RAISEs if the loan work is gone', () => {
+    ['REVERTED the loan over-collection cap', 'REVERTED the balance_remaining > 0 guard',
+      'REVERTED the first_period_start guard', 'lost the supplemental branch',
+      'lost the ORDER BY',
+    ].forEach((msg) => expect(SQL).toContain(msg));
   });
 
-  it('still joins both totals on the llc as well as the worker', () => {
-    expect(SQL).toContain('left join ln  on ln.lsid  = r.sid and ln.pl  = r.pl');
-    expect(SQL).toContain('left join adj on adj.asid = r.sid and adj.pl = r.pl');
+  it('captures the ACL before the DROP and replays it after', () => {
+    const capture = SQL.indexOf('INTO v_acl');
+    const drop = SQL.indexOf('DROP FUNCTION public.get_period_payout_preview(date, date);');
+    const replay = SQL.indexOf('EXECUTE v_acl;');
+    expect(capture).toBeGreaterThan(-1);
+    expect(capture).toBeLessThan(drop);
+    expect(replay).toBeGreaterThan(drop);
+    // And proves it came back.
+    expect(SQL).toContain('the ACL was not replayed');
   });
 
-  it('does not change a single loan rule — loans are a separate PR', () => {
-    expect(SQL).toContain("where l.status='active'");
-    expect(SQL).toContain('and not exists (select 1 from staff_loan_installment i');
-    expect(code(SQL)).not.toMatch(/insert\s+into\s+staff_loan/i);
-    expect(code(SQL)).not.toMatch(/update\s+staff_loan/i);
-  });
-});
-
-describe('open_days is a different question and is left alone', () => {
-  it('still counts already-passed scheduled days, in Pacific, per facility', () => {
-    expect(SQL).toContain("v_today date := (now() at time zone 'America/Los_Angeles')::date");
-    expect(SQL).toContain('and sa.service_date < v_today');
-    expect(SQL).toContain("and sa.status <> 'cancelled'");
-    expect(SQL).toContain("and t3.status in ('approved','paid')");
+  it('is re-runnable', () => {
+    expect(SQL).toContain("IF v_def LIKE '%v_require%' THEN");
+    expect(SQL).toContain("already counts approved days only — left alone");
   });
 
-  it('never derives a calendar date from a UTC clock — CLAUDE.md rule 10', () => {
-    expect(code(SQL)).not.toMatch(/current_date|now\(\)::date|CURRENT_TIMESTAMP::date/i);
-  });
-});
-
-describe('the function keeps its shape', () => {
-  it('drops the old signature explicitly before creating', () => {
-    // CREATE OR REPLACE cannot change a return type, and the return type gains
-    // six columns.
-    const dropAt = SQL.indexOf('DROP FUNCTION IF EXISTS public.get_period_payout_preview(date, date);');
-    const createAt = SQL.indexOf('CREATE FUNCTION public.get_period_payout_preview(');
-    expect(dropAt).toBeGreaterThan(-1);
-    expect(createAt).toBeGreaterThan(dropAt);
-    expect(SQL).not.toContain('CREATE OR REPLACE FUNCTION public.get_period_payout_preview(');
-  });
-
-  it('keeps every existing output column, in order, with its type', () => {
-    // get_payout_runs and the payroll screens read these. Renaming, removing or
-    // reordering one silently moves a money column.
-    const existing = [
-      'out_staff_id   uuid', 'worker         text', 'aka            text',
-      'paying_llc     text', 'worked_at      text', 'days           bigint',
-      'rate           numeric', 'gross          numeric', 'loan_deduction numeric',
-      'adjustments    numeric', 'net_payout     numeric', 'payment_method text',
-      'rate_missing   boolean', 'day_source     text', 'llc_unassigned boolean',
-      'open_days      int', 'open_dates     date[]', 'supplemental      boolean',
-      'supplemental_note text', 'adjustment_lines  jsonb',
-    ];
-    let cursor = -1;
-    existing.forEach((col) => {
-      const at = SQL.indexOf(col);
-      expect(at, `${col} missing from the return type`).toBeGreaterThan(cursor);
-      cursor = at;
-    });
-  });
-
-  it('APPENDS the six new columns after adjustment_lines', () => {
-    const after = SQL.indexOf('adjustment_lines  jsonb');
-    let cursor = after;
-    ['approved_days     bigint', 'unconfirmed_days  int', 'unconfirmed_lines jsonb',
-      'unapproved_days   int', 'unapproved_lines  jsonb', 'require_approved  boolean',
-    ].forEach((col) => {
-      const at = SQL.indexOf(col);
-      expect(at, `${col} not appended`).toBeGreaterThan(cursor);
-      cursor = at;
-    });
-  });
-
-  it('restores the ACL the DROP took away, exactly as it was', () => {
-    expect(SQL).toContain(
-      'GRANT EXECUTE ON FUNCTION public.get_period_payout_preview(date, date) TO anon, authenticated, service_role;',
-    );
+  it('seeds the flag OFF, and reads OFF when it cannot read it at all', () => {
+    expect(SQL).toContain("VALUES ('payout_require_approved_timecard', 'off')");
+    expect(SQL).toContain('ON CONFLICT (key) DO NOTHING');
+    expect(SQL).toContain("in (''on'',''true'',''enforce'',''1'',''yes'')");
+    expect(SQL).toContain("    false);");
   });
 
   it('reloads PostgREST so the new columns are visible', () => {
     expect(SQL).toContain("NOTIFY pgrst, 'reload schema'");
+  });
+});
+
+describe('the output contract', () => {
+  const patched = NEEDLES.reduce((t, n) => t.split(n.needle).join(n.replacement), LIVE);
+  const RETURNS = patched.slice(patched.indexOf(' RETURNS TABLE('), patched.indexOf('\n LANGUAGE'));
+
+  it('keeps every existing column, in order, with its type', () => {
+    // get_payout_runs and the payroll screens read these. Renaming, removing or
+    // reordering one silently moves a money column.
+    const existing = 'out_staff_id uuid, worker text, aka text, paying_llc text, worked_at text, '
+      + 'days bigint, rate numeric, gross numeric, loan_deduction numeric, adjustments numeric, '
+      + 'net_payout numeric, payment_method text, rate_missing boolean, day_source text, '
+      + 'llc_unassigned boolean, open_days integer, open_dates date[], supplemental boolean, '
+      + 'supplemental_note text, adjustment_lines jsonb';
+    expect(RETURNS).toContain(`RETURNS TABLE(${existing},`);
+  });
+
+  it('APPENDS the six new columns, after all of them', () => {
+    expect(RETURNS).toContain('adjustment_lines jsonb, approved_days bigint, '
+      + 'unconfirmed_days integer, unconfirmed_lines jsonb, unapproved_days integer, '
+      + 'unapproved_lines jsonb, require_approved boolean)');
   });
 });
 
@@ -332,7 +435,9 @@ describe('nothing outside the brief is touched', () => {
     ].forEach((needle) => expect(code(SQL), `${needle} is out of scope`).not.toContain(needle));
   });
 
-  it('writes nothing but the flag row', () => {
+  it('patches ONE function and writes exactly one row', () => {
+    expect(SQL.match(/DROP FUNCTION/g)).toHaveLength(1);
+    expect(SQL).toContain('DROP FUNCTION public.get_period_payout_preview(date, date);');
     const writes = code(SQL).match(/\b(insert into|update|delete from)\s+\w+/gi) || [];
     expect(writes.map((w) => w.toLowerCase().replace(/\s+/g, ' '))).toEqual(['insert into app_config']);
   });
