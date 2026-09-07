@@ -22,6 +22,10 @@ import { getPayRateVisibility } from '@/lib/payRateVisibility';
 // across DST; shiftDateDays shifts a YYYY-MM-DD by N days. These are the crux of
 // PR #485's time-faithful "Copy last week" and are reused verbatim here.
 import { laTimestamp, defaultShiftEnd, shiftTimestampDays, shiftDateDays } from '@/lib/schedulerV7Data';
+// Pure intent/plan logic shared with the guardrail dialogs. Importing the split
+// rules from one place is what keeps a dialog that says "15 minutes is enough"
+// and a write that says it is not from ever both being shipped.
+import { MIN_TRAVEL_MINUTES, hmMinutes, validateSplitPlan } from '@/lib/scheduleIntent';
 import { fetchAcknowledgedUnavailability, buildUnavailabilityIndex, findUnavailabilityConflict, unavailabilityOverrideNote } from '@/lib/unavailabilityConflicts';
 // Double-booking (same caregiver, two homes, OVERLAPPING times) — the pure
 // classifier. Times decide, never a row count: a caregiver handing over mid-day
@@ -405,6 +409,18 @@ export function plannedShiftWindow({ service_date, shift_start, shift_end }) {
   return {
     shift_start: shift_start || laTimestamp(service_date, 7),
     shift_end: shift_end || defaultShiftEnd(service_date),
+  };
+}
+
+// The window the SECOND leg of a split will store: from the Pacific arrival time
+// on the service date to the documented overnight boundary (next-day 06:59 PT).
+// Exported so the double-booking guard can be run against the instants
+// createSplitDay will actually write, rather than a guess at them — a check that
+// tests different times from the write it guards is worse than no check.
+export function plannedSplitLegWindow(service_date, arriveTime) {
+  return {
+    shift_start: laTimeStampHM(service_date, arriveTime),
+    shift_end: laTimeStampHM(shiftDateDays(service_date, 1), '06:59'),
   };
 }
 
@@ -1044,16 +1060,9 @@ function laTimeStampHM(dateISO, hhmm) {
   return new Date(new Date(base).getTime() + (Number.isFinite(m) ? m : 0) * 60000).toISOString();
 }
 
-// Minutes-since-midnight for an 'HH:MM' string (for the overlap check).
-function hmMinutes(hhmm) {
-  const [h, m] = String(hhmm || '').split(':').map((n) => parseInt(n, 10));
-  return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
-}
-
-// A caregiver needs at least this many minutes to travel between two homes, so
-// the arrival at the second home must be at least this far after the departure
-// from the first. (Mirrors MIN_TRAVEL_MINUTES in SplitShiftDialog — keep in step.)
-const MIN_TRAVEL_MINUTES = 15;
+// Travel-gap math now lives in @/lib/scheduleIntent (MIN_TRAVEL_MINUTES,
+// validateSplitPlan) so the dialog's live validation and this module's refusal
+// are the SAME rule rather than two copies that have to be kept in step.
 
 // A Supabase error that means the split columns aren't in the table yet.
 function isMissingSplitColumn(err) {
@@ -1091,6 +1100,32 @@ export async function getPeriodSplitMeta(startISO, endISO) {
   }
 }
 
+// The travel-gap refusal, in ONE place, thrown identically by every split write
+// (markDayAsSplit for an existing pair, createSplitDay for a brand-new one). The
+// codes are load-bearing: SplitShiftDialog and MoveOrSplitDialog both turn them
+// into the sentence the scheduler reads.
+function assertSplitTimes(leaveTime, arriveTime) {
+  if (!leaveTime || !arriveTime) throw new Error('Enter both the leave time and the arrival time.');
+  const leave = hmMinutes(leaveTime);
+  const arrive = hmMinutes(arriveTime);
+  if (leave === null || arrive === null) throw new Error('Enter both the leave time and the arrival time.');
+  const travelGap = arrive - leave;
+  if (travelGap < 0) {
+    const err = new Error(
+      `Times overlap: they arrive at the second home (${arriveTime}) before they leave the first (${leaveTime}). A caregiver can’t be in two homes at once.`,
+    );
+    err.code = 'SPLIT_TIME_OVERLAP';
+    throw err;
+  }
+  if (travelGap < MIN_TRAVEL_MINUTES) {
+    const err = new Error(
+      'They need time to travel between homes — the arrival must be at least 15 minutes after they leave.',
+    );
+    err.code = 'SPLIT_TRAVEL_GAP';
+    throw err;
+  }
+}
+
 // Mark a caregiver's day as a split across two homes.
 //   payAssignmentId  — the START / PAY home row (the 07:00 clock)
 //   moveAssignmentId — the SECOND home row (covered later the same day)
@@ -1106,22 +1141,7 @@ export async function markDayAsSplit({ payAssignmentId, moveAssignmentId, servic
   if (!payAssignmentId || !moveAssignmentId || payAssignmentId === moveAssignmentId) {
     throw new Error('A split needs two distinct assignments (a start home and a second home).');
   }
-  if (!leaveTime || !arriveTime) throw new Error('Enter both the leave time and the arrival time.');
-  const travelGap = hmMinutes(arriveTime) - hmMinutes(leaveTime);
-  if (travelGap < 0) {
-    const err = new Error(
-      `Times overlap: they arrive at the second home (${arriveTime}) before they leave the first (${leaveTime}). A caregiver can’t be in two homes at once.`,
-    );
-    err.code = 'SPLIT_TIME_OVERLAP';
-    throw err;
-  }
-  if (travelGap < MIN_TRAVEL_MINUTES) {
-    const err = new Error(
-      'They need time to travel between homes — the arrival must be at least 15 minutes after they leave.',
-    );
-    err.code = 'SPLIT_TRAVEL_GAP';
-    throw err;
-  }
+  assertSplitTimes(leaveTime, arriveTime);
 
   const splitGroupId = (typeof crypto !== 'undefined' && crypto.randomUUID)
     ? crypto.randomUUID()
@@ -1157,6 +1177,209 @@ export async function markDayAsSplit({ payAssignmentId, moveAssignmentId, servic
   } catch (err) {
     if (isMissingSplitColumn(err)) throw splitColumnsError();
     throw err;
+  }
+}
+
+// ── Build a split day from a board drag (guardrails PR) ─────────────────────
+//
+// markDayAsSplit above links TWO ROWS THAT ALREADY EXIST. This builds the pair
+// from a drag: the caregiver is on `stayRow` at one home and the scheduler has
+// just dropped them on a second home for the same date and answered "this is a
+// split shift, not a move".
+//
+// WHAT IT WRITES
+//   stayRow   shift_end  -> the time they leave the first home
+//   new row   at `toFacilityId`, shift_start = the time they arrive
+//   both      split_group_id = one new uuid; is_pay_home = true on the home the
+//             scheduler chose to pay the day, false on the other.
+//
+// THE PAYING HOME IS MANDATORY, and it is not inferred from which home they
+// started at. Either home can be the payer — the office decides — and a split
+// that does not say which is exactly the unmarked pair this PR exists to stop.
+// validateSplitPlan (the same function the dialog disables its save button on)
+// is re-checked here so a caller that skipped the dialog cannot write one.
+//
+// WHAT IT DOES NOT DO: it never touches timesheet_link. Creating the second row
+// and changing nothing else is precisely what trg_timesheet_link_on_schedule_change
+// is waiting for — a back-dated insert enqueues its own dispatch, and the stay
+// row keeps the link it already has because neither its staff nor its home
+// changed. Revocation and re-issue belong to the database.
+//
+// ROLLBACK. The new row is created first, then the three column writes. Any
+// failure after the insert deletes the row again and restores the stay row's
+// original shift_end, so a half-built split is never left on the board.
+export async function createSplitDay({
+  stayRow,
+  toFacilityId,
+  slot,
+  payHomeId,
+  leaveTime,
+  arriveTime,
+  staff_id,
+  source_name,
+  unavailability_override,
+  unavailability_override_reason,
+}) {
+  if (!stayRow?.id || !toFacilityId || !slot) {
+    throw new Error('A split needs the existing shift, the second home, and a free slot.');
+  }
+  const check = validateSplitPlan({
+    payHomeId,
+    homeIds: [stayRow.facility_id, toFacilityId],
+    leaveTime,
+    arriveTime,
+  });
+  if (!check.ok) {
+    const err = new Error(
+      check.error === 'pay_home_required' || check.error === 'pay_home_unknown'
+        ? 'Choose which home pays the day before saving the split.'
+        : check.error === 'same_home'
+          ? 'A split needs two different homes.'
+          : 'Enter a leave time and an arrival time at least 15 minutes apart.',
+    );
+    err.code = check.error === 'time_overlap'
+      ? 'SPLIT_TIME_OVERLAP'
+      : check.error === 'travel_gap'
+        ? 'SPLIT_TRAVEL_GAP'
+        : 'SPLIT_PAY_HOME_REQUIRED';
+    throw err;
+  }
+  // Belt and braces: the same thrower every other split write uses, so the
+  // messages the scheduler sees are identical whichever path produced them.
+  assertSplitTimes(leaveTime, arriveTime);
+
+  const serviceDate = stayRow.service_date;
+  const leaveTs = laTimeStampHM(serviceDate, leaveTime);
+  const arriveTs = laTimeStampHM(serviceDate, arriveTime);
+  // The second leg runs from the arrival to the documented overnight boundary
+  // (next-day 06:59 PT), which is what every other write in this file uses and
+  // always satisfies shift_end > shift_start.
+  const moveEnd = laTimeStampHM(shiftDateDays(serviceDate, 1), '06:59');
+
+  const created = await createAssignment({
+    facility_id: toFacilityId,
+    service_date: serviceDate,
+    slot,
+    staff_id: staff_id || stayRow.staff_id || null,
+    source_name: source_name || stayRow.source_name || null,
+    shift_start: arriveTs,
+    shift_end: moveEnd,
+    unavailability_override,
+    unavailability_override_reason,
+  });
+
+  const splitGroupId = (typeof crypto !== 'undefined' && crypto.randomUUID)
+    ? crypto.randomUUID()
+    : `${stayRow.id}-${created.id}`;
+
+  const rollback = async () => {
+    try { await supabase.from('schedule_assignment').delete().eq('id', created.id); } catch { /* best effort */ }
+    try {
+      await supabase.from('schedule_assignment')
+        .update(pick({ shift_end: stayRow.shift_end }, ASSIGNMENT_SPLIT_COLS))
+        .eq('id', stayRow.id);
+    } catch { /* best effort */ }
+  };
+
+  try {
+    const stayPayload = pick({
+      split_group_id: splitGroupId,
+      is_pay_home: payHomeId === stayRow.facility_id,
+      shift_end: leaveTs,
+    }, ASSIGNMENT_SPLIT_COLS);
+    const stayR = await supabase.from('schedule_assignment').update(stayPayload).eq('id', stayRow.id).select('id').single();
+    if (stayR.error) throw stayR.error;
+
+    const newPayload = pick({
+      split_group_id: splitGroupId,
+      is_pay_home: payHomeId === toFacilityId,
+    }, ASSIGNMENT_SPLIT_COLS);
+    const newR = await supabase.from('schedule_assignment').update(newPayload).eq('id', created.id).select('id').single();
+    if (newR.error) throw newR.error;
+
+    return { split_group_id: splitGroupId, created, pay_facility_id: payHomeId };
+  } catch (err) {
+    await rollback();
+    if (isMissingSplitColumn(err)) throw splitColumnsError();
+    throw err;
+  }
+}
+
+// ── Has this shift already been submitted against? ──────────────────────────
+//
+// The question every guardrail in this PR has to answer before it lets a shift
+// change hands or disappear. Two independent kinds of evidence, both read at the
+// moment of the change rather than from the period map the board loaded minutes
+// ago — a stale "nobody has submitted" is the one answer that must never be
+// given confidently.
+//
+//   timesheet_link.status = 'used'  the portal accepted a submission against
+//                                   THIS shift. Carries the submitter's own
+//                                   staff_id, snapshotted when the link was
+//                                   minted, which is how it can differ from the
+//                                   person now on the board.
+//   timecard                        hours already recorded for (staff, home,
+//                                   date) by any route, including an office
+//                                   entry that never used a link at all.
+//
+// READ ONLY. Nothing here writes to timesheet_link, and nothing may: revoking a
+// stranded link is trg_timesheet_link_on_schedule_change's job, and a 'used' row
+// is never revoked by anyone — it is the only record of who filed the hours.
+//
+// `nameFor(staffId)` resolves a display name from the board's own directory (the
+// caller has it; this module does not). Best-effort on failure: an unreadable
+// answer degrades to "not submitted" and the write proceeds as it did before —
+// this guard may never be the reason a scheduler cannot fix the board.
+export async function getShiftSubmissionEvidence(row, nameFor) {
+  const empty = { submitted: false, submitterName: null, via: null, status: null };
+  if (!row?.id) return empty;
+  try {
+    const [linkR, cardR] = await Promise.all([
+      supabase
+        .from('timesheet_link')
+        .select('id,staff_id,status,used_at')
+        .eq('schedule_assignment_id', row.id)
+        .eq('status', 'used')
+        .order('used_at', { ascending: false })
+        .limit(1),
+      row.staff_id && row.facility_id && row.service_date
+        ? supabase
+            .from('timecard')
+            .select('id,staff_id,status,signature_name')
+            .eq('staff_id', row.staff_id)
+            .eq('facility_id', row.facility_id)
+            .eq('work_date', row.service_date)
+            .limit(1)
+        : Promise.resolve({ data: [], error: null }),
+    ]);
+    if (linkR.error) throw linkR.error;
+    if (cardR.error) throw cardR.error;
+
+    const link = (linkR.data || [])[0] || null;
+    if (link) {
+      return {
+        submitted: true,
+        via: 'link',
+        status: link.status,
+        usedAt: link.used_at || null,
+        submitterStaffId: link.staff_id || null,
+        submitterName: (nameFor && nameFor(link.staff_id)) || null,
+      };
+    }
+    const card = (cardR.data || [])[0] || null;
+    if (card) {
+      return {
+        submitted: true,
+        via: 'timecard',
+        status: card.status || null,
+        submitterStaffId: card.staff_id || null,
+        submitterName: card.signature_name || (nameFor && nameFor(card.staff_id)) || null,
+      };
+    }
+    return empty;
+  } catch (err) {
+    console.error('[Scheduling] submission evidence read failed:', err);
+    return empty;
   }
 }
 

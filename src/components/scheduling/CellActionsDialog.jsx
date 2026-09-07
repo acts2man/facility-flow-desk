@@ -16,7 +16,6 @@ import StaffPicker from "@/components/scheduling/StaffPicker";
 import {
   createAssignment,
   reassignCellStaff,
-  removeAssignmentGuarded,
   setLeadNote,
   setCellConfirmed,
   setCellLocked,
@@ -155,11 +154,14 @@ function nextFreeSlot(rows) {
   return 0;
 }
 
-function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, siblings = [], warned, onWrite, busy, onMarkSplit, onMarkHandover, home, day, periodEnd, onChanged, withUnavailabilityOverride, confirmNotDoubleBooked }) {
-  // Removing a shift is destructive with no undo here, so the trash button arms
-  // an inline confirmation (naming caregiver, home, and date) instead of
-  // deleting on the first click.
-  const [confirmingRemove, setConfirmingRemove] = useState(false);
+function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, siblings = [], warned, onWrite, busy, onMarkSplit, onMarkHandover, periodEnd, onChanged, withUnavailabilityOverride, confirmNotDoubleBooked, confirmSwap, onRequestRemove }) {
+  // Removing a shift is destructive with no undo, and the confirmation that
+  // gates it belongs to the PAGE (RemoveShiftConfirmDialog), not to this
+  // dialog. There used to be a second, inline confirmation here with its own
+  // wording and its own idea of what a removal costs — and it asked neither
+  // whether the caregiver's document should be cancelled nor whether they had
+  // already submitted. Two removal paths meant two answers to the same
+  // question; the trash button now opens the one dialog.
   const { toast } = useToast();
 
   // ── Trainee toggle (per shift) ──────────────────────────────────────────────
@@ -417,7 +419,7 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, sib
                 className="text-red-600 hover:text-red-700"
                 disabled={busy}
                 title="Remove from this shift"
-                onClick={() => setConfirmingRemove(true)}
+                onClick={() => onRequestRemove?.(row)}
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </Button>
@@ -425,46 +427,6 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, sib
           )}
         </div>
       </div>
-
-      {confirmingRemove && (
-        <div className="mb-2 rounded-md border-l-4 border-red-600 bg-red-50 px-3 py-2 dark:bg-red-500/10">
-          <p className="text-sm font-semibold text-red-900 dark:text-red-200">
-            Remove this shift?
-          </p>
-          <p className="mt-0.5 text-xs text-red-800 dark:text-red-300">
-            {label}
-            {home ? ` · H${home.home_number} ${home.name}` : ""}
-            {day ? ` · ${day.dow || ""} ${day.label || ""}`.trimEnd() : ""}
-          </p>
-          <p className="mt-0.5 text-xs text-red-700/80 dark:text-red-300/80">
-            This cannot be undone from this screen.
-          </p>
-          <div className="mt-2 flex items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onClick={() => setConfirmingRemove(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              className="bg-red-600 text-white hover:bg-red-700"
-              disabled={busy}
-              onClick={() => {
-                setConfirmingRemove(false);
-                onWrite(() => removeAssignmentGuarded(row), "Removed from shift");
-              }}
-            >
-              <Trash2 className="mr-1 h-3.5 w-3.5" />
-              Remove shift
-            </Button>
-          </div>
-        </div>
-      )}
 
       {warned && (
         <div className="mb-2 flex items-center gap-1 text-xs text-red-700">
@@ -538,6 +500,19 @@ function AssignmentRow({ row, staffList, staffById, caps, userEmail, userId, sib
                     source_name: s?.name || row.source_name,
                     ...override,
                   });
+                  // CONFIRMATION 4 — changing WHO is on a shift. The scheduler is
+                  // told plainly that the outgoing caregiver's document link stops
+                  // working and a new one goes to the incoming one (the trigger
+                  // does both; nothing here writes to timesheet_link). A shift the
+                  // outgoing caregiver has ALREADY submitted against is refused,
+                  // naming them: that submission may be approved already and on
+                  // the wrong company, and it is not a scheduler's call to make.
+                  if (confirmSwap) {
+                    const maySwap = await confirmSwap({
+                      row, incomingStaffId: s?.id || null, incomingName: s?.name || null,
+                    });
+                    if (!maySwap) return SKIPPED;
+                  }
                   // Putting a DIFFERENT caregiver on an existing shift is a
                   // creation as far as double-booking goes: the hours are this
                   // row's own, and the question is whether the incoming person is
@@ -738,6 +713,15 @@ export default function CellActionsDialog({
   // warning dialog. Resolves false when the scheduler backs out; a split day
   // (non-overlapping hours at a second home) resolves true without asking.
   confirmNotDoubleBooked,
+  // ({ row, incomingStaffId, incomingName }) => Promise<boolean>. Supplied by the
+  // page, which owns the dialog and the point read behind it. Resolves false
+  // when the scheduler backs out AND when the swap is refused because the
+  // outgoing caregiver has already submitted.
+  confirmSwap,
+  // (row) => void. Opens the page's single removal confirmation, which asks
+  // what to do with the caregiver's document and refuses a shift that has
+  // already been submitted against.
+  onRequestRemove,
   onChanged,
   onMarkSplit,
   onMarkHandover,
@@ -860,12 +844,12 @@ export default function CellActionsDialog({
               busy={busy}
               onMarkSplit={onMarkSplit}
               onMarkHandover={onMarkHandover}
-              home={home}
-              day={day}
               periodEnd={periodEnd}
               onChanged={onChanged}
               withUnavailabilityOverride={withUnavailabilityOverride}
               confirmNotDoubleBooked={confirmNotDoubleBooked}
+              confirmSwap={confirmSwap}
+              onRequestRemove={onRequestRemove}
             />
           ))}
 

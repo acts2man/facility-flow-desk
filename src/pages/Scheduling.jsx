@@ -30,6 +30,8 @@ import SameDayTimesheetPrompt from "@/components/scheduling/SameDayTimesheetProm
 import UnavailabilityBlockDialog from "@/components/scheduling/UnavailabilityBlockDialog";
 import DoubleBookedWarningDialog from "@/components/scheduling/DoubleBookedWarningDialog";
 import RemoveShiftConfirmDialog from "@/components/scheduling/RemoveShiftConfirmDialog";
+import MoveOrSplitDialog from "@/components/scheduling/MoveOrSplitDialog";
+import SwapCaregiverDialog from "@/components/scheduling/SwapCaregiverDialog";
 import {
   fetchAcknowledgedUnavailability,
   buildUnavailableDayKeySet,
@@ -44,6 +46,16 @@ import { exportCSV } from "@/lib/reportExporters";
 import { exportSchedulePdf } from "@/lib/schedulePdf";
 import { computeDoublePayWarnings } from "@/lib/schedulingValidation";
 import { conflictingRowsFor, formatShiftWindow } from "@/lib/doubleBooking";
+import {
+  planDrop,
+  resolveDropAnswer,
+  planRemoval,
+  planSwap,
+  DROP_ACTION,
+  REMOVE_ACTION,
+  SWAP_ACTION,
+  homeLabel as homeLabelOf,
+} from "@/lib/scheduleIntent";
 import { detectIssues, indexOrphanTimecards, ISSUE_TYPES, shiftIsWork, isCancelledShift } from "@/lib/schedulingIssues";
 import { isInsideLinkWindow } from "@/lib/timesheetLinkSend";
 import { MAX_SLOTS } from "@/lib/schedulingConstants";
@@ -62,6 +74,9 @@ import {
   getUserDisplayNames,
   plannedShiftWindow,
   plannedMoveWindow,
+  createSplitDay,
+  getShiftSubmissionEvidence,
+  plannedSplitLegWindow,
 } from "@/lib/schedulingData";
 
 // The board is scoped to the selected pay period (period_start → period_end, 14
@@ -192,6 +207,7 @@ export default function Scheduling() {
   // Cell dialog + side panels.
   const [selectedCell, setSelectedCell] = useState(null); // { home, day }
   const [removeTarget, setRemoveTarget] = useState(null); // { row, caregiverName, homeLabel, dateLabel }
+  const [removeChecking, setRemoveChecking] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [manualOnly, setManualOnly] = useState(false); // review filter: manual break overrides only
   const [copyOpen, setCopyOpen] = useState(false);
@@ -359,6 +375,15 @@ export default function Scheduling() {
   // own terms rather than one silently standing in for the other.
   const [doubleBookRequest, setDoubleBookRequest] = useState(null);
   const doubleBookResolverRef = useRef(null);
+  // Move-or-split (confirmations 1 + 2) and caregiver-swap (confirmation 4) use
+  // the SAME promise-bridge pattern, each with its own resolver. Separate
+  // bridges on purpose: these are different questions about different facts, and
+  // more than one of them can apply to a single write. One answer must never be
+  // allowed to stand in for another.
+  const [moveSplitRequest, setMoveSplitRequest] = useState(null);
+  const moveSplitResolverRef = useRef(null);
+  const [swapRequest, setSwapRequest] = useState(null);
+  const swapResolverRef = useRef(null);
   const openOverrideDialog = (request) => new Promise((resolve) => {
     overrideResolverRef.current = resolve;
     setOverrideRequest(request);
@@ -408,6 +433,173 @@ export default function Scheduling() {
     doubleBookResolverRef.current = null;
     setDoubleBookRequest(null);
     if (r) r(value);
+  };
+
+  const askMoveOrSplit = (request) => new Promise((resolve) => {
+    moveSplitResolverRef.current = resolve;
+    setMoveSplitRequest(request);
+  });
+  const resolveMoveOrSplit = (value) => {
+    const r = moveSplitResolverRef.current;
+    moveSplitResolverRef.current = null;
+    setMoveSplitRequest(null);
+    if (r) r(value);
+  };
+
+  const askSwap = (request) => new Promise((resolve) => {
+    swapResolverRef.current = resolve;
+    setSwapRequest(request);
+  });
+  const resolveSwap = (value) => {
+    const r = swapResolverRef.current;
+    swapResolverRef.current = null;
+    setSwapRequest(null);
+    if (r) r(value);
+  };
+
+  // ── Move-or-split, at the point of the drag (confirmations 1 + 2) ──────────
+  // Changing who or where on a shift used to strand the caregiver's document
+  // link silently. The database side is fixed —
+  // trg_timesheet_link_on_schedule_change revokes a link that no longer names
+  // the person on the board and queues a replacement — but it cannot know
+  // whether a same-day hop between two homes was a MOVE (one shift, new home)
+  // or a SPLIT (two shifts, one paying home). The rows look identical
+  // afterwards. This asks, and the answer is written as split_group_id +
+  // is_pay_home rather than left for something downstream to infer.
+  //
+  // Nothing here touches timesheet_link. The popups capture intent; the
+  // database acts on it.
+
+  // A home as the dialogs name it: number AND name, its company by name, and
+  // that company's own word for the caregiver document.
+  const homeInfoFor = (facilityId) => {
+    const f = facById[facilityId];
+    if (!f) return { id: facilityId, label: "another home", llcLabel: null, docNoun: "Timesheet" };
+    return {
+      id: facilityId,
+      label: homeLabelOf({ home_number: f.home_number, name: f.name }),
+      llcLabel: f.llc_label || null,
+      docNoun: docNounForFacility(facilityId),
+    };
+  };
+
+  const dayLabelFor = (iso) => {
+    const d = days.find((x) => x.iso === iso);
+    if (d) return `${d.dow} ${d.label}`;
+    try { return format(parseISO(iso), "EEE, MMM d"); } catch { return iso; }
+  };
+
+  /**
+   * Ask "is this a move, or a split shift?" when the change warrants it, and
+   * return the write to perform.
+   *
+   *   null                      no question applied — the caller proceeds exactly
+   *                             as it did before this PR.
+   *   { action: 'none' }        cancelled out, or answered incompletely (a split
+   *                             with no paying home). NOTHING is written and the
+   *                             board is left untouched.
+   *   { action: 'move' }        move `pairRow` to the dropped-on cell.
+   *   { action: 'split' }       keep `pairRow` and build the second leg, linked,
+   *                             with the chosen paying home.
+   *   { action: 'create' }      "keep both, separately" — the pre-existing
+   *                             behaviour, now a stated choice.
+   *
+   * Only LIVE shifts are considered: a cancelled shift is one nobody will work,
+   * so it can be neither the other half of a split nor the thing being moved.
+   */
+  const askHomeChangeIntent = async ({ kind, row, target, caregiverName, allowKeepBoth }) => {
+    const plan = planDrop({ kind, row, target, dayRows: liveAssignments });
+    if (!plan) return null;
+    const answer = await askMoveOrSplit({
+      kind: plan.kind,
+      caregiverName,
+      dayLabel: dayLabelFor(plan.serviceDate),
+      toHome: homeInfoFor(plan.toFacilityId),
+      candidates: plan.candidates.map((r) => ({ row: r, home: homeInfoFor(r.facility_id) })),
+      defaultLeaveTime: "15:00",
+      defaultArriveTime: "15:30",
+      allowKeepBoth: !!allowKeepBoth,
+    });
+    return resolveDropAnswer({ plan, answer });
+  };
+
+  // Build the second leg of a split from an answered move-or-split question.
+  // Returns true when the split was written. The unavailability trigger can
+  // still refuse the insert, and it gets the same override treatment every other
+  // creation path gets — createSplitDay does nothing else before that insert, so
+  // a refusal leaves no half-built split behind.
+  const writeSplitFromIntent = async (intent, home, day, staffName) => {
+    const slot = nextFreeSlot(cellIndex[`${home.id}|${day.iso}`] || []);
+    if (!slot) {
+      toast({ variant: "destructive", title: "Cell is full", description: `All ${MAX_SLOTS} slots are filled — free one first.` });
+      return false;
+    }
+    const stay = intent.pairRow;
+    // Check the SECOND leg against the rest of the caregiver's day using the
+    // instants createSplitDay will actually store. The paired home cannot clash
+    // (the travel gap was just validated against it); a THIRD home on the same
+    // day still can.
+    const leg = plannedSplitLegWindow(day.iso, intent.arriveTime);
+    const okToBook = await confirmNotDoubleBooked({
+      staffId: stay.staff_id, staffName, serviceDate: day.iso, facilityId: home.id,
+      ...leg, excludeId: stay.id,
+    });
+    if (!okToBook) return false;
+    const r = await withOverride(stay.staff_id, staffName, day.iso, (override) => createSplitDay({
+      stayRow: stay,
+      toFacilityId: home.id,
+      slot,
+      payHomeId: intent.payHomeId,
+      leaveTime: intent.leaveTime,
+      arriveTime: intent.arriveTime,
+      staff_id: stay.staff_id,
+      source_name: stay.source_name,
+      ...override,
+    }));
+    if (!r.ok) return false; // blocked and not overridden — already explained
+    const payHome = homeInfoFor(intent.payHomeId);
+    toast({
+      title: "Saved as a split shift",
+      description: `${payHome.label}${payHome.llcLabel ? ` — ${payHome.llcLabel}` : ""} pays the day.`,
+    });
+    return true;
+  };
+
+  // ── Swapping the person on a shift (confirmation 4) ────────────────────────
+  // Handed to the cell dialog, which owns the staff picker. Returns true when
+  // the reassignment may proceed. A shift the outgoing caregiver has ALREADY
+  // submitted against is refused outright and names them: that submission is
+  // somebody's hours, it may already be approved, and it may already be on the
+  // wrong company. The trigger takes the same position on a 'used' link, so
+  // letting it through here would only produce a critical alert after the fact.
+  const confirmSwap = async ({ row, incomingStaffId, incomingName }) => {
+    if (!row) return true;
+    const first = planSwap({ outgoingStaffId: row.staff_id, incomingStaffId });
+    // Filling an empty slot is a creation, not a swap; picking the same person
+    // again is not a change. Neither needs a question.
+    if (first.action === SWAP_ACTION.SWAP && first.kind === "fill_empty") return true;
+    if (first.action === SWAP_ACTION.NONE && first.reason === "no_change") return true;
+
+    const submission = await getShiftSubmissionEvidence(row, (id) => staffById[id]?.name || null);
+    const home = facById[row.facility_id];
+    const request = {
+      outgoingName: staffById[row.staff_id]?.name || row.source_name || "The caregiver on this shift",
+      incomingName: incomingName || null,
+      homeLabel: home ? homeLabelOf({ home_number: home.home_number, name: home.name }) : "",
+      llcLabel: home?.llc_label || null,
+      dayLabel: dayLabelFor(row.service_date),
+      docNoun: docNounForFacility(row.facility_id),
+      submission,
+    };
+    const decided = planSwap({ outgoingStaffId: row.staff_id, incomingStaffId, submission });
+    if (decided.action === SWAP_ACTION.REFUSE) {
+      await askSwap(request); // refusal has no confirm button; whatever it resolves, we stop
+      return false;
+    }
+    const confirmed = await askSwap(request);
+    return planSwap({
+      outgoingStaffId: row.staff_id, incomingStaffId, submission, confirmed: !!confirmed,
+    }).action === SWAP_ACTION.SWAP;
   };
 
   /**
@@ -709,11 +901,41 @@ export default function Scheduling() {
       caregiverName: (row.staff_id && staffById[row.staff_id]?.name) || row.source_name || "Unassigned",
       homeLabel: home ? `H${home.home_number} ${home.name}` : "",
       dateLabel,
+      // The LLC's own word for the document, because the dialog now asks what to
+      // do with it and the word "timesheet" is not this company's word for it.
+      docNoun: docNounForFacility(row.facility_id),
+      submission: null,
     });
+    // CONFIRMATION 3 — read whether this shift has ALREADY been submitted
+    // against, at the moment of the removal rather than from the period map the
+    // board loaded minutes ago. The dialog opens straight away and the answer
+    // lands on it; until it does it shows the ordinary question, and
+    // removeAssignmentGuarded is still the backstop at the database.
+    setRemoveChecking(true);
+    getShiftSubmissionEvidence(row, (id) => staffById[id]?.name || null)
+      .then((submission) => {
+        setRemoveTarget((prev) => (prev && prev.row.id === row.id ? { ...prev, submission } : prev));
+      })
+      .finally(() => setRemoveChecking(false));
   };
 
-  const performRemove = async () => {
+  const performRemove = async (cancelReport = true) => {
     if (!removeTarget?.row) return;
+    // The pure plan is what decides, not the button: "no, they still need to
+    // submit for this day" removes nothing, and an already-submitted shift is
+    // never removed from here at all.
+    const plan = planRemoval({ cancelReport, submission: removeTarget.submission });
+    if (plan.action !== REMOVE_ACTION.REMOVE) {
+      if (plan.action === REMOVE_ACTION.BLOCKED) {
+        toast({
+          variant: "destructive",
+          title: `${plan.submitterName || "Someone"} has already submitted`,
+          description: "Handle the submission on the Timesheets screen — the shift has not been removed.",
+        });
+      }
+      setRemoveTarget(null);
+      return;
+    }
     setRemoving(true);
     try {
       await removeAssignmentGuarded(removeTarget.row);
@@ -764,6 +986,45 @@ export default function Scheduling() {
       if (payload.type === "assign") {
         const staff = staffById[payload.staffId];
         if (!staff) return;
+        // CONFIRMATION 2 — adding somebody who is already scheduled elsewhere
+        // that day, asked BEFORE the row is created. Backing out here leaves the
+        // board exactly as it was, because nothing has been written yet.
+        const addIntent = await askHomeChangeIntent({
+          kind: "add",
+          target: { staff_id: staff.id, service_date: day.iso, facility_id: home.id },
+          caregiverName: staff.name,
+          allowKeepBoth: true,
+        });
+        if (addIntent?.action === DROP_ACTION.NONE) return;
+        if (addIntent?.action === DROP_ACTION.SPLIT) {
+          if (await writeSplitFromIntent(addIntent, home, day, staff.name)) await refreshAssignments();
+          return;
+        }
+        if (addIntent?.action === DROP_ACTION.MOVE) {
+          // They meant "they're working HERE now, not there" — move the shift
+          // they already hold rather than creating a second one.
+          const mover = addIntent.pairRow;
+          const slotForMove = nextFreeSlot(targetRows);
+          if (!slotForMove) {
+            toast({ variant: "destructive", title: "Cell is full", description: `All ${MAX_SLOTS} slots are filled — free one first.` });
+            return;
+          }
+          const moveWin2 = plannedMoveWindow(mover, day.iso);
+          const okMove = await confirmNotDoubleBooked({
+            staffId: mover.staff_id, staffName: staff.name, serviceDate: day.iso,
+            facilityId: home.id, shift_start: moveWin2.shift_start, shift_end: moveWin2.shift_end,
+            excludeId: mover.id,
+          });
+          if (!okMove) return;
+          const moved = await withOverride(mover.staff_id, staff.name, day.iso, (override) => moveAssignment(mover, {
+            facility_id: home.id, service_date: day.iso, slot: slotForMove, ...override,
+          }));
+          if (!moved.ok) return;
+          toast({ title: "Assignment moved" });
+          await refreshAssignments();
+          return;
+        }
+        // No question applied, or "keep both, separately" — the original path.
         const slot = nextFreeSlot(targetRows);
         if (!slot) {
           toast({ variant: "destructive", title: "Cell is full", description: `All ${MAX_SLOTS} slots are filled — free one first.` });
@@ -789,12 +1050,26 @@ export default function Scheduling() {
         const row = assignmentsById[payload.id];
         if (!row) return;
         if (row.facility_id === home.id && row.service_date === day.iso) return;
+        const moveName = row.staff_id ? (staffById[row.staff_id]?.name || row.source_name || "Caregiver") : null;
+        // CONFIRMATION 1 — dragged to a DIFFERENT HOME on the same day. Move, or
+        // split? Only the scheduler knows, and the rows look the same after.
+        const moveIntent = await askHomeChangeIntent({
+          kind: "move",
+          row,
+          target: { facility_id: home.id, service_date: day.iso },
+          caregiverName: moveName,
+          allowKeepBoth: false,
+        });
+        if (moveIntent?.action === DROP_ACTION.NONE) return;
+        if (moveIntent?.action === DROP_ACTION.SPLIT) {
+          if (await writeSplitFromIntent(moveIntent, home, day, moveName)) await refreshAssignments();
+          return;
+        }
         const slot = nextFreeSlot(targetRows);
         if (!slot) {
           toast({ variant: "destructive", title: "Cell is full", description: `All ${MAX_SLOTS} slots are filled — free one first.` });
           return;
         }
-        const moveName = row.staff_id ? (staffById[row.staff_id]?.name || row.source_name || "Caregiver") : null;
         // The moved row keeps its own hours, shifted by the whole-day delta, so
         // the check uses the instants moveAssignment will actually store. The row
         // itself is excluded — moving a shift can't clash with where it just was.
@@ -817,9 +1092,13 @@ export default function Scheduling() {
     } catch (err) {
       console.error("[Scheduling] drop failed:", err);
       const conflict = err?.code === "23505" || /duplicate key|unique/i.test(err?.message || "");
+      const splitErr = String(err?.code || "").startsWith("SPLIT_");
       toast({
         variant: "destructive",
-        title: conflict ? "Slot conflict" : "Move failed",
+        title: conflict ? "Slot conflict"
+          : err?.code === "SPLIT_COLUMNS_MISSING" ? "Database update needed"
+          : splitErr ? "Couldn’t save the split"
+          : "Move failed",
         description: conflict ? "That slot is already taken for this home and day. Try again." : err?.message || err?.details || String(err),
       });
     }
@@ -1369,8 +1648,10 @@ export default function Scheduling() {
         caregiverName={removeTarget?.caregiverName}
         homeLabel={removeTarget?.homeLabel}
         dateLabel={removeTarget?.dateLabel}
-        onConfirm={performRemove}
-        busy={removing}
+        docNoun={removeTarget?.docNoun}
+        submission={removeTarget?.submission}
+        onConfirm={(cancelReport) => performRemove(cancelReport)}
+        busy={removing || removeChecking}
       />
 
       <CellActionsDialog
@@ -1392,6 +1673,11 @@ export default function Scheduling() {
         warnedStaffIds={selectedCell ? warnByDate[selectedCell.day.iso] : undefined}
         withUnavailabilityOverride={withOverride}
         confirmNotDoubleBooked={confirmNotDoubleBooked}
+        confirmSwap={confirmSwap}
+        // The cell dialog's trash button opens the page's ONE removal
+        // confirmation rather than a second inline one with its own wording.
+        // The cell dialog closes so the confirmation is unobstructed.
+        onRequestRemove={(row) => { setSelectedCell(null); requestRemove(row); }}
         onChanged={refreshAssignments}
         onMarkSplit={openSplitForRow}
         onMarkHandover={openHandoverForRow}
@@ -1467,6 +1753,23 @@ export default function Scheduling() {
         request={overrideRequest}
         onConfirm={(reason) => resolveOverride(reason)}
         onCancel={() => resolveOverride(null)}
+      />
+
+      {/* "Is this a move, or a split shift?" — asked on a same-day hop between
+          two homes (drag) and before a caregiver is added at a second home the
+          same day. Cancelling resolves null and nothing is written. */}
+      <MoveOrSplitDialog
+        request={moveSplitRequest}
+        onResolve={(answer) => resolveMoveOrSplit(answer)}
+      />
+
+      {/* Changing WHO is on a shift: states that the outgoing caregiver's link
+          stops working and a new one goes out, and refuses outright when they
+          have already submitted. */}
+      <SwapCaregiverDialog
+        request={swapRequest}
+        onConfirm={() => resolveSwap(true)}
+        onCancel={() => resolveSwap(false)}
       />
     </div>
   );
