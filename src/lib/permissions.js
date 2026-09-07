@@ -423,6 +423,11 @@ const PAYROLL_PATHS = new Set([
   // and 1099-ledger rows behind them. Same pay-rate tier, and can_run_payout()
   // re-checks it in Postgres so the RPCs are not reachable by a typed URL.
   "/payout-runs",
+  // Loans records repayable worker advances and takes the repayment off a
+  // contractor's payout. Same pay-rate tier as the rest of the group, and every
+  // write goes through a staff_loan_* RPC that re-checks finance access in
+  // Postgres, so the operations are not reachable by a typed URL either.
+  "/loans",
   "/contractors",
   // Year-end payout summary: per-person totals across the disbursement ledger
   // and the cash allocations. Same pay-rate tier as the rest of this group.
