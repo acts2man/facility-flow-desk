@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { canAccess, canAccessAchSetup, ACH_SETUP_PATH } from '@/lib/permissions';
 import { buildNavGroups } from '@/lib/navConfig';
 
-// ACH Setup Needed is gated on the PLATFORM role, mirroring Administrative
+// ACH Setups is gated on the PLATFORM role, mirroring Administrative
 // Personnel. It sits in the Payroll nav group but must NOT inherit the payroll
 // tier: canAccessPayroll includes office_manager, and these rows carry pay
 // exposure and bank account last-4 across companies. Accounting roles in
@@ -30,7 +30,7 @@ describe('canAccessAchSetup', () => {
   });
 });
 
-describe('/ach-setup-needed route gating', () => {
+describe('/ach-setup route gating', () => {
   it('denies every functional role when the platform role is not admin', () => {
     for (const role of ALL_ROLES) {
       expect(canAccess(role, 'user', P, [], []), String(role)).toBe(false);
@@ -65,7 +65,7 @@ describe('/ach-setup-needed route gating', () => {
   });
 });
 
-describe('/ach-setup-needed nav gating', () => {
+describe('/ach-setup nav gating', () => {
   it('hides the nav item for non-admin platform roles', () => {
     for (const role of ALL_ROLES) {
       expect(navCount(role, 'user'), String(role)).toBe(0);

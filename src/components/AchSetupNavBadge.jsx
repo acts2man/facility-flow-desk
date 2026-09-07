@@ -7,7 +7,7 @@ import { fetchAchGaps } from "@/lib/achEnrollmentData";
 
 /**
  * AchSetupNavBadge
- * Sidebar badge for the "ACH Setup Needed" nav item — the count of open gaps
+ * Sidebar badge for the "ACH Setups" nav item — the count of open gaps
  * (people not yet approved as an ACH payee at a company they're scheduled to
  * work for), across every company.
  *

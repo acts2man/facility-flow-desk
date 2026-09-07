@@ -407,7 +407,10 @@ export default function AuthenticatedRoutes() {
             ACH_SETUP_PATHS in src/lib/permissions.js denies anyone whose
             PLATFORM role is not 'admin' (accounting roles included), so Layout
             renders Access Denied and this element never mounts for them. */}
-        <Route path="/ach-setup-needed" element={<AchSetupNeeded />} />
+        <Route path="/ach-setup" element={<AchSetupNeeded />} />
+        {/* The screen lived at /ach-setup-needed until Sep 2026. Old bookmarks and
+            task links still resolve; the alert sweep now writes /ach-setup. */}
+        <Route path="/ach-setup-needed" element={<Navigate to="/ach-setup" replace />} />
         {/* Executive-only. Blocked by the same route ACL as every other page —
             ADMIN_PERSONNEL_PATHS in src/lib/permissions.js denies anyone whose
             PLATFORM role is not 'admin', so Layout renders Access Denied and
