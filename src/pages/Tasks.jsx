@@ -1888,20 +1888,21 @@ export function humaniseAlertType(alertType) {
 // Where an auto-raised task's work is actually done, when the app has a screen
 // dedicated to it.
 //
-// ACH enrollment gaps are the case that matters: the work belongs on ACH Setup
-// Needed, and since 20260904133000 a trigger on staff_llc_ach_enrollment keeps
-// this task in step with what happens there. The task is only a NOTIFICATION
-// that the screen was missed — so this is a POINTER and nothing else. The chip
-// deliberately gains no action of its own; adding one would make the task a
-// second place to do the same job, which is exactly what was being fixed.
+// ACH enrollment gaps are the case that matters: the work belongs on ACH
+// Setups, and triggers on staff_llc_ach_enrollment keep the task in step with
+// what happens there. The task is only a NOTIFICATION that the screen was
+// missed — so this is a POINTER and nothing else. The chip deliberately gains
+// no action of its own; adding one would make the task a second place to do
+// the same job, which is exactly what was being fixed.
 //
-// The alert id rides on source_entity_id (promote_alerts_to_tasks writes it), and
-// the ACH screen resolves it back to the exact person and company through the
-// detector's own context_key — no name matching anywhere.
+// Since Sep 2026 the database keeps ONE rollup task (ach_enrollment_gap_rollup)
+// covering every open gap, so the pointer is simply the ACH Setups screen. The
+// older per-worker tasks (ach_enrollment_gap) are all closed but still render
+// in history, and point at the same screen.
 function autoTaskWorkHref(task) {
-  if (task?.task_type !== "ach_enrollment_gap") return null;
-  if (task?.source_entity_type !== "system_alert" || !task?.source_entity_id) return null;
-  return `${ACH_SETUP_PATH}?alert=${encodeURIComponent(task.source_entity_id)}`;
+  if (task?.task_type === "ach_enrollment_gap_rollup") return ACH_SETUP_PATH;
+  if (task?.task_type === "ach_enrollment_gap") return ACH_SETUP_PATH;
+  return null;
 }
 
 // "Auto" chip for a task the system raised from a system_alert, rather than a
@@ -1913,7 +1914,10 @@ function autoTaskWorkHref(task) {
 // this come from?", and the tooltip says which check produced it.
 function AutoChip({ task }) {
   const { user } = useAuth();
-  if (task?.source !== "system_alert") return null;
+  // 'system_alert' is what promote_alerts_to_tasks writes; 'auto' is what the
+  // ACH rollup maintainer (sync_ach_setup_rollup_task) writes. Both are the
+  // system, not a person.
+  if (task?.source !== "system_alert" && task?.source !== "auto") return null;
   const detector = humaniseAlertType(task?.task_type);
   const base = "border-0 bg-amber-100 text-amber-800 gap-1 inline-flex items-center";
   const inner = (
@@ -1928,7 +1932,7 @@ function AutoChip({ task }) {
   if (href) {
     return (
       <Link to={href} className="no-underline" onClick={(e) => e.stopPropagation()}>
-        <Badge className={`${base} hover:bg-amber-200`} title="Open this worker on ACH Setup Needed — the screen where this is actioned">
+        <Badge className={`${base} hover:bg-amber-200`} title="Open ACH Setups — the screen where this is actioned">
           {inner}
         </Badge>
       </Link>
