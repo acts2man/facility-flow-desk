@@ -12,6 +12,9 @@ import MarkPaidDialog from "@/components/payroll/MarkPaidDialog";
 import VoidPaymentDialog from "@/components/payroll/VoidPaymentDialog";
 import DiscardDraftRunDialog from "@/components/payroll/DiscardDraftRunDialog";
 import RecordPaymentDialog from "@/components/payments/RecordPaymentDialog";
+import { getStaffOverrides, getLlcs } from "@/lib/paymentsData";
+import { overrideMap, overrideExplanation, llcNamer, homeList } from "@/lib/paymentDecisions";
+import { OverrideNote } from "@/components/payments/PaymentContextNotes";
 import { getPayoutPreview } from "@/lib/schedulingData";
 import {
   getPayoutRuns, getPayoutRunEntries, openPayoutRun, approvePayoutRun, closePayoutRun,
@@ -104,6 +107,30 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
     enabled: !!run?.batch_id,
   });
   const entries = useMemo(() => entriesQ.data || [], [entriesQ.data]);
+
+  // DEFECT 4 — who carries a paying-company override, from staff directly.
+  const overridesQ = useQuery({ queryKey: ["staff-overrides"], queryFn: getStaffOverrides, staleTime: 5 * 60 * 1000 });
+  const overrides = useMemo(() => overrideMap(overridesQ.data || []), [overridesQ.data]);
+  const llcQ = useQuery({ queryKey: ["payments-llcs"], queryFn: getLlcs, staleTime: 5 * 60 * 1000 });
+  const llcNameFor = useMemo(() => llcNamer(llcQ.data || []), [llcQ.data]);
+  // DEFECT 3 — the OTHER companies with days for each worker this period. The
+  // unfiltered preview has every company; this run has one of them.
+  const otherCompaniesByStaff = useMemo(() => {
+    const m = new Map();
+    (previewQ.data || []).forEach((r) => {
+      if (r.supplemental || r.paying_llc === llcId) return;
+      const id = r.out_staff_id || r.staff_id;
+      if (!m.has(id)) m.set(id, []);
+      m.get(id).push({ llc: r.paying_llc, days: Number(r.days) || 0 });
+    });
+    return m;
+  }, [previewQ.data, llcId]);
+  const contextFor = (staffId, workerName, home) => ({
+    overrideText: overrides.get(staffId) && overrides.get(staffId) === llcId
+      ? overrideExplanation({ workerName, overrideLlcId: overrides.get(staffId), llcLabelFor: llcNameFor, homes: homeList(home) })
+      : null,
+    others: otherCompaniesByStaff.get(staffId) || [],
+  });
 
   const { awaiting, directDeposit } = useMemo(() => splitEntriesForPayment(entries), [entries]);
 
@@ -353,6 +380,8 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
         </div>
       ) : started ? (
         <RunEntriesTable
+          contextFor={contextFor}
+          llcLabelFor={llcLabelFor}
           entries={entries}
           selected={selected}
           onToggle={toggle}
@@ -623,6 +652,8 @@ function RunEntriesTable({
   entries, selected, onToggle, selectable,
   shortfallByEntry = {}, openByEntry = {}, onPayRow,
   canUnwind, onVoid, onReissue,
+  contextFor = () => ({ overrideText: null, others: [] }),
+  llcLabelFor = (x) => x,
 }) {
   // A voided payout is not a payout — it drops out of the run total exactly as
   // it drops out of v_payout_summary.
@@ -704,6 +735,27 @@ function RunEntriesTable({
                   {e.reissued_from_entry_id && (
                     <div className="text-xs text-muted-foreground">Reissue of an earlier payment</div>
                   )}
+                  {(() => {
+                    const ctx = contextFor(e.staff_id, e.staff_name, e.facility_name);
+                    return (
+                      <>
+                        {/* DEFECT 3 — this run pays one company; the other half is
+                            named here so a paid row never reads as settled. */}
+                        {ctx.others.length > 0 && !isVoided(e) && (
+                          <div className="mt-0.5 text-xs font-medium text-sky-800 dark:text-sky-300">
+                            Also owed by {ctx.others.map((c) => `${llcLabelFor(c.llc)} (${c.days} day${c.days === 1 ? "" : "s"})`).join(", ")} this period
+                            — not on this run; {ctx.others.length + 1} payments in all.
+                          </div>
+                        )}
+                        {/* DEFECT 4 — the override, where the company and home disagree. */}
+                        {ctx.overrideText && (
+                          <div className="mt-0.5 max-w-sm">
+                            <OverrideNote compact text={ctx.overrideText} />
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                 </td>
                 <td className="p-2">{e.facility_name || "—"}</td>
                 <td className="p-2 text-right">

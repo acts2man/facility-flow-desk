@@ -143,7 +143,9 @@ export async function getPaymentHistory({ limit = 500 } = {}) {
 export async function getLlcs() {
   const { data, error } = await supabase
     .from('llc')
-    .select('llc_id, name')
+    // dba_name too: "Diana Garcia (Sole Proprietor), dba Golden Legacy Senior
+    // Care" is how the paying-company override is explained on screen.
+    .select('llc_id, name, dba_name')
     .eq('status', 'active')
     .order('name');
   if (error) throw error;
@@ -267,6 +269,91 @@ export async function getStaffPaymentMethod(staffId) {
     .maybeSingle();
   if (error) throw error;
   return data?.payment_method || null;
+}
+
+/**
+ * The facts about ONE worker the payment dialog has to say out loud:
+ * payment_method (the per-worker default), payout_llc_override (Defect 4 — read
+ * from staff directly, never inferred from payout_paying_llc's answer, which
+ * returns the company without saying an override produced it) and aka_names
+ * (so a bank payee spelled the way the worker is also known is not flagged as
+ * somebody else).
+ */
+export async function getStaffPayoutFacts(staffId) {
+  if (!staffId) return null;
+  const { data, error } = await supabase
+    .from('staff')
+    .select('id, first_name, last_name, payment_method, payout_llc_override, aka_names')
+    .eq('id', staffId)
+    .maybeSingle();
+  if (error) throw error;
+  return data ? { ...data, name: `${data.first_name || ''} ${data.last_name || ''}`.trim() } : null;
+}
+
+/**
+ * Which workers carry a paying-company override, for the screens that list
+ * many payouts at once (the preview, a payout run, the Outstanding tab). Only
+ * rows WITH an override come back; everyone else has nothing to explain.
+ */
+export async function getStaffOverrides() {
+  const { data, error } = await supabase
+    .from('staff')
+    .select('id, first_name, last_name, payout_llc_override')
+    .not('payout_llc_override', 'is', null);
+  if (error) throw error;
+  return data || [];
+}
+
+/**
+ * The loan installments that fall due in a pay period, and which company each
+ * comes off — get_period_loan_attachment, the SAME function payout_run_close
+ * reads when it records installments. The dialog preselects from this rather
+ * than from its own reading of staff_loan, so what it offers cannot drift from
+ * what the close would take. Returns rows for every worker; callers filter.
+ */
+export async function getLoanAttachmentsForPeriod(periodStart, periodEnd) {
+  if (!periodStart || !periodEnd) return [];
+  const { data, error } = await supabase.rpc('get_period_loan_attachment', {
+    p_start: periodStart,
+    p_end: periodEnd,
+  });
+  if (error) throw error;
+  return data || [];
+}
+
+/**
+ * The bank payee for ONE worker at ONE company — staff_llc_ach_enrollment,
+ * which is per worker per company. Null when there is no row, and the caller
+ * says so rather than falling back to the worker's own name.
+ */
+export async function getAchEnrollment(staffId, llcId) {
+  if (!staffId || !llcId) return null;
+  const { data, error } = await supabase
+    .from('staff_llc_ach_enrollment')
+    .select('id, staff_id, llc_id, status, account_last4, bank_name, payee_name_at_bank, submitted_on, approved_on')
+    .eq('staff_id', staffId)
+    .eq('llc_id', llcId)
+    .maybeSingle();
+  if (error) throw error;
+  return data || null;
+}
+
+/**
+ * Every payment already recorded for this worker and period, at ANY company —
+ * the other half of Defect 3. Same reader as the History tab, for the same RLS
+ * reason getPaymentsForPeriod gives. Voided rows are excluded.
+ */
+export async function getPaymentsForStaffPeriod({ staffId, periodStart, periodEnd }) {
+  if (!staffId || !periodStart || !periodEnd) return [];
+  const { data, error } = await supabase.rpc('get_contractor_payments', {
+    p_staff_id: staffId,
+    p_llc_id: null,
+    p_period_start: periodStart,
+    p_period_end: periodEnd,
+    p_include_voided: false,
+  });
+  if (error) throw error;
+  return data || [];
 }
 
 /**

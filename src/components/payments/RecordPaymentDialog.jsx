@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Loader2, AlertTriangle, ArrowLeft, Info } from "lucide-react";
+import { Loader2, AlertTriangle, ArrowLeft, Info, HandCoins } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,8 +14,22 @@ import { defaultPaymentReference, ledgerMethodForStaff } from "@/lib/paymentDefa
 import {
   PAYMENT_METHODS, PAYMENT_TYPES, methodConfig,
   getLlcs, getBankAccounts, getUnappliedAdjustments, getStaffLoans,
-  getPaymentsForPeriod, getActiveStaff, getStaffPaymentMethod, recordContractorPayment,
+  getPaymentsForPeriod, getActiveStaff, recordContractorPayment,
+  getStaffPayoutFacts, getLoanAttachmentsForPeriod, getAchEnrollment,
+  getOutstandingPayouts, getPaymentsForStaffPeriod,
 } from "@/lib/paymentsData";
+// The decisions this dialog used to leave to the operator's memory — which
+// loan attaches and why the others don't, which adjustments belong to THIS
+// period, who else owes this worker for it, whether the paying company is an
+// override, who the bank payee actually is, and which method to preselect.
+// Pure functions, tested in src/lib/__tests__/paymentDecisions.test.js.
+import {
+  LOAN_STATE, classifyLoansForPayment, loanSkipNote, composeNotes,
+  partitionAdjustments, adjustmentPeriodLabel, companiesForPeriod,
+  overrideExplanation, payeeNotice, defaultLedgerMethod, defaultPayoutRunMethod,
+  llcNamer, homeList,
+} from "@/lib/paymentDecisions";
+import { OverrideNote, PayeeNoticeBox, CompaniesForPeriodBox } from "./PaymentContextNotes";
 // The payout run speaks its own vocabulary — 'live_check' where the ledger says
 // 'check' — and its own method/status lists are the ones
 // disbursement_entry's CHECK constraints allow. Aliased rather than merged:
@@ -48,6 +62,29 @@ const fmtDate = (iso) => {
 function signedAmount(adj) {
   const n = Math.abs(Number(adj.amount) || 0);
   return adj.adjustment_type === "deduction" ? -n : n;
+}
+
+/**
+ * One adjustment line. The period is ALWAYS on it — Torika Cowa had two rides
+ * both reading "a Lyft ride", differing only by period and company.
+ */
+function AdjustmentLine({ adj, periodStart, periodEnd, checked, onChange, other = false }) {
+  const neg = signedAmount(adj) < 0;
+  return (
+    <label className="flex cursor-pointer items-start gap-2 text-sm">
+      <Checkbox checked={checked} onCheckedChange={onChange} />
+      <span className="flex-1">
+        <span className={neg ? "text-red-700 dark:text-red-400" : ""}>
+          {neg ? "−" : "+"}{money(Math.abs(signedAmount(adj)))}
+        </span>{" "}
+        {adj.description}
+        <span className={`block text-xs ${other && periodStart ? "font-medium text-amber-800 dark:text-amber-300" : "text-muted-foreground"}`}>
+          {adjustmentPeriodLabel(adj, periodStart, periodEnd)}
+          {adj.service_date && <span className="font-medium"> · for {fmtDate(adj.service_date)}</span>}
+        </span>
+      </span>
+    </label>
+  );
 }
 
 /**
@@ -100,8 +137,9 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
   const [payDate, setPayDate] = useState(() => todayLA());
   // The worker's file says how they are normally paid. 'live_check' is the
   // scheduling vocabulary; this dialog speaks the ledger's. A row carries the
-  // worker's method with it; opened from a staff profile, or once a worker is
-  // picked in the dialog, it is read below (staffMethodQ) instead.
+  // worker's method with it as a first guess; once the enrolment at the
+  // selected company and the worker's file are read (factsQ / enrolQ below),
+  // defaultLedgerMethod decides — the enrolment first, the file as fallback.
   const [method, setMethod] = useState(() => ledgerMethodForStaff(row?.payment_method));
   const [methodTouched, setMethodTouched] = useState(false);
   const [reference, setReference] = useState("");
@@ -113,8 +151,19 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
   const [gross, setGross] = useState(() =>
     row?.gross != null ? String(Number(row.gross).toFixed(2)) : "");
   const [adjIds, setAdjIds] = useState([]);
+  // Whether the operator has ticked or unticked an adjustment themselves.
+  // Until they do, the ticks follow the rule: this period's lines at this
+  // company are ON, every other period's line is OFF.
+  const [adjTouched, setAdjTouched] = useState(false);
   const [loanId, setLoanId] = useState("");
   const [loanAmount, setLoanAmount] = useState("");
+  // Whether the operator has changed the loan selection themselves. Until they
+  // do, the loan that get_period_loan_attachment says is due at this company
+  // is preselected — skipping it is the deliberate act, not taking it.
+  const [loanTouched, setLoanTouched] = useState(false);
+  // Required when a loan attaches and the operator records no deduction. It
+  // lands on the payment's notes, so the skip is on the record, not in memory.
+  const [loanSkipReason, setLoanSkipReason] = useState("");
   const [paymentType, setPaymentType] = useState("contractor_payout");
   const [notes, setNotes] = useState("");
 
@@ -142,14 +191,42 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
     queryFn: () => getStaffLoans(effectiveStaffId),
     enabled: !!effectiveStaffId,
   });
-  // How this worker is normally paid, when the caller did not hand it over on a
-  // row — the staff profile opens this dialog with a worker and nothing else,
-  // and a worker picked in the dialog arrives the same way.
-  const staffMethodQ = useQuery({
-    queryKey: ["payments-staff-method", effectiveStaffId],
-    queryFn: () => getStaffPaymentMethod(effectiveStaffId),
-    enabled: !!effectiveStaffId && !row?.payment_method,
+  // The worker's file: how they are normally paid, whether a paying-company
+  // OVERRIDE is set, and the other names they go by at the bank. Read for
+  // every worker, however the dialog was opened — the override and the aliases
+  // are not on any row.
+  const factsQ = useQuery({
+    queryKey: ["payments-staff-facts", effectiveStaffId],
+    queryFn: () => getStaffPayoutFacts(effectiveStaffId),
+    enabled: !!effectiveStaffId,
     staleTime: 5 * 60 * 1000,
+  });
+  // Which loan installments fall due in this period and which company each
+  // comes off — the SAME function payout_run_close records from, so what is
+  // preselected here is what the close would take.
+  const attachQ = useQuery({
+    queryKey: ["payments-loan-attachments", periodStart, periodEnd],
+    queryFn: () => getLoanAttachmentsForPeriod(periodStart, periodEnd),
+    enabled: !!periodStart && !!periodEnd,
+  });
+  // The bank payee for this worker AT THIS COMPANY. Per worker per company:
+  // the same person is active at one company and pending at the next.
+  const enrolQ = useQuery({
+    queryKey: ["payments-ach-enrolment", effectiveStaffId, llcId],
+    queryFn: () => getAchEnrollment(effectiveStaffId, llcId),
+    enabled: !!effectiveStaffId && !!llcId,
+  });
+  // Everyone who owes, or has paid, this worker for this period — so paying
+  // one company never reads as settling the fortnight.
+  const owedQ = useQuery({
+    queryKey: ["outstanding-payouts", "staff", effectiveStaffId],
+    queryFn: () => getOutstandingPayouts({ staffId: effectiveStaffId }),
+    enabled: !!effectiveStaffId && !!periodStart && !!periodEnd,
+  });
+  const periodPayQ = useQuery({
+    queryKey: ["payments-period-any-llc", effectiveStaffId, periodStart, periodEnd],
+    queryFn: () => getPaymentsForStaffPeriod({ staffId: effectiveStaffId, periodStart, periodEnd }),
+    enabled: !!effectiveStaffId && !!periodStart && !!periodEnd,
   });
   // The duplicate WARNING (never a block). A period legitimately goes out as
   // two checks; the database has no unique constraint here for that reason.
@@ -161,36 +238,109 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
     enabled: !!effectiveStaffId && !!llcId && !!periodStart && !!periodEnd,
   });
 
-  const activeLoans = useMemo(
-    () => (loanQ.data || []).filter((l) => l.status === "active" && Number(l.balance_remaining) > 0),
-    [loanQ.data],
+  const llcLabelFor = useMemo(() => llcNamer(llcQ.data || []), [llcQ.data]);
+  const facts = factsQ.data || null;
+  const workerName = lockedStaffName || facts?.name
+    || (staffQ.data || []).find((x) => x.id === pickedStaffId)?.name || null;
+
+  // Every non-closed loan, each with WHY it does or does not attach here.
+  const loanView = useMemo(() => classifyLoansForPayment({
+    loans: loanQ.data || [],
+    attachments: attachQ.data || [],
+    llcId, periodStart, periodEnd, llcLabelFor,
+  }), [loanQ.data, attachQ.data, llcId, periodStart, periodEnd, llcLabelFor]);
+  const attachedLoan = loanView.attached;
+  const loanEntries = loanView.entries;
+  const selectableLoans = loanEntries.filter((e) => e.state !== LOAN_STATE.PAUSED
+    && e.state !== LOAN_STATE.ALREADY_TAKEN && e.state !== LOAN_STATE.BEFORE_FIRST_PERIOD);
+  const selectedEntry = loanEntries.find((e) => e.loan.id === loanId) || null;
+  const selectedLoan = selectedEntry?.loan || null;
+
+  // This period's adjustments preselect; every other period's are offered
+  // unchecked and say which period they belong to.
+  const adjParts = useMemo(
+    () => partitionAdjustments(adjQ.data || [], periodStart, periodEnd),
+    [adjQ.data, periodStart, periodEnd],
   );
-  const selectedLoan = activeLoans.find((l) => l.id === loanId) || null;
+
+  const companies = useMemo(() => companiesForPeriod({
+    outstanding: owedQ.data || [], payments: periodPayQ.data || [],
+    staffId: effectiveStaffId, periodStart, periodEnd, currentLlcId: llcId,
+  }), [owedQ.data, periodPayQ.data, effectiveStaffId, periodStart, periodEnd, llcId]);
+
+  // The homes this period's days were at, for the override sentence.
+  const homesThisPeriod = useMemo(() => homeList(
+    (owedQ.data || [])
+      .filter((r) => r.staff_id === effectiveStaffId && r.period_start === periodStart
+        && r.period_end === periodEnd && r.llc_id === llcId)
+      .map((r) => r.worked_at).join(", "),
+  ), [owedQ.data, effectiveStaffId, periodStart, periodEnd, llcId]);
+  const overrideText = overrideExplanation({
+    workerName, overrideLlcId: facts?.payout_llc_override, llcLabelFor, homes: homesThisPeriod,
+  });
+  const overrideMismatch = facts?.payout_llc_override && llcId && llcId !== facts.payout_llc_override
+    ? `This payment is from ${llcLabelFor(llcId)}, not the override company. Check before recording.`
+    : null;
+
+  const enrolment = enrolQ.data || null;
+  const payee = method === "ach" && llcId && enrolQ.isFetched
+    ? payeeNotice({ enrolment, workerName, akaNames: facts?.aka_names || [], companyName: llcLabelFor(llcId) })
+    : null;
 
   // A bank account belonging to another company is refused by the RPC, so drop
   // the selection whenever the company changes rather than sending it and
   // failing on the round trip.
   useEffect(() => { setBankAccountId(""); }, [llcId]);
   // Same for adjustments: the list is company-scoped, and a stale tick would be
-  // an id the RPC rejects as belonging elsewhere.
-  useEffect(() => { setAdjIds([]); }, [llcId, effectiveStaffId]);
-  // Choosing a loan defaults the amount to its installment, capped at what is
-  // actually still owed — the last installment of a loan is usually smaller.
+  // an id the RPC rejects as belonging elsewhere. A change of company, worker
+  // or period also hands the ticks back to the rule.
+  useEffect(() => { setAdjIds([]); setAdjTouched(false); }, [llcId, effectiveStaffId, periodStart, periodEnd]);
+  // THE RULE: this period's adjustments at this company are ticked; a line from
+  // any other period is offered unticked and must be chosen on purpose. Torika
+  // Cowa's 09/05–09/18 Lyft ride rode along on her 08/22–09/04 payment because
+  // nothing said which fortnight it belonged to.
   useEffect(() => {
-    if (!selectedLoan) { setLoanAmount(""); return; }
-    const inst = Number(selectedLoan.installment_amount) || 0;
-    const bal = Number(selectedLoan.balance_remaining) || 0;
-    setLoanAmount(String(Math.min(inst, bal).toFixed(2)));
-  }, [loanId]);
+    if (adjTouched) return;
+    setAdjIds(adjParts.defaultIds);
+  }, [adjParts.defaultIds.join("|"), adjTouched]);
 
-  // The worker's standing method, once it is known. Applied only while the
-  // operator has not chosen one themselves — this is a default, not a rule: a
-  // direct-deposit worker is sometimes handed a check.
-  const staffDefaultMethod = ledgerMethodForStaff(staffMethodQ.data);
+  // A change of company, worker or period hands the loan back to the rule.
+  useEffect(() => { setLoanTouched(false); setLoanSkipReason(""); }, [llcId, effectiveStaffId, periodStart, periodEnd]);
+  // THE RULE: the loan get_period_loan_attachment says is due at this company
+  // is PRESELECTED, with its amount. Skipping it is the deliberate act. Four
+  // active loans went undeducted for 08/22–09/04 because the field opened at
+  // "No deduction" and remembering was the only safeguard.
   useEffect(() => {
-    if (methodTouched || !staffDefaultMethod) return;
-    setMethod(staffDefaultMethod);
-  }, [staffDefaultMethod, methodTouched]);
+    if (loanTouched) return;
+    if (attachedLoan) {
+      setLoanId(attachedLoan.loan.id);
+      setLoanAmount(String(Number(attachedLoan.amount).toFixed(2)));
+    } else {
+      setLoanId("");
+      setLoanAmount("");
+    }
+  }, [attachedLoan?.loan?.id, attachedLoan?.amount, loanTouched]);
+  // Choosing a loan by hand defaults the amount to its installment, capped at
+  // what is actually still owed — the last installment is usually smaller.
+  useEffect(() => {
+    if (!loanTouched) return;
+    if (!selectedEntry) { setLoanAmount(""); return; }
+    setLoanAmount(String(Number(selectedEntry.amount).toFixed(2)));
+  }, [loanId, loanTouched]);
+
+  // The method to preselect. The enrolment at the SELECTED company is the more
+  // precise fact — an active payee there means the bank routes ACH from this
+  // account — and the worker's file is the fallback. Applied only while the
+  // operator has not chosen one themselves: a direct-deposit worker is
+  // sometimes handed a check.
+  const methodDefault = defaultLedgerMethod({
+    enrolment: enrolQ.isFetched ? enrolment : null,
+    staffMethod: facts?.payment_method || row?.payment_method,
+  });
+  useEffect(() => {
+    if (methodTouched || !methodDefault.method) return;
+    setMethod(methodDefault.method);
+  }, [methodDefault.method, methodTouched]);
 
   const selectedBank = (bankQ.data || []).find((b) => b.id === bankAccountId) || null;
   const selectedLlcName = (llcQ.data || []).find((l) => l.llc_id === llcId)?.name || null;
@@ -226,8 +376,12 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
 
   const cfg = methodConfig(method);
   const referenceMissing = cfg.referenceRequired && reference.trim().length === 0;
+  // A loan is due here and nothing is being deducted: that is a skip, and a
+  // skip needs its reason typed before Review is enabled.
+  const skippingLoan = !!attachedLoan && loanNum <= 0;
+  const skipReasonMissing = skippingLoan && loanSkipReason.trim().length === 0;
   const canSubmit = !!effectiveStaffId && !!llcId && !!method && !!payDate
-    && !referenceMissing && grossNum >= 0 && net >= 0 && !busy;
+    && !referenceMissing && !skipReasonMissing && grossNum >= 0 && net >= 0 && !busy;
 
   const args = () => ({
     staffId: effectiveStaffId,
@@ -245,7 +399,9 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
     loanId: loanNum > 0 ? (loanId || null) : null,
     loanAmount: loanNum,
     paymentType,
-    notes: notes.trim(),
+    // The skip reason travels on the payment's notes — the only record of why
+    // a due installment was not taken.
+    notes: composeNotes(notes, skippingLoan ? loanSkipNote(loanSkipReason) : ""),
   });
 
   async function runDryRun() {
@@ -330,7 +486,10 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
                 <li>
                   {preview.loan_installment_id
                     ? `take a ${money(preview.loan_deduction)} loan installment`
-                    : "take no loan installment"}
+                      + (selectedEntry?.isFinal && loanNum >= selectedEntry.balance ? " — the FINAL one; this closes the loan" : "")
+                    : skippingLoan
+                      ? `take no loan installment — skipped on purpose: ${loanSkipReason.trim()}`
+                      : "take no loan installment"}
                 </li>
                 <li>write the matching check-register row and the 1099 ledger row</li>
                 {!preview.taxable_1099 && (
@@ -387,8 +546,19 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
                     ))}
                   </SelectContent>
                 </Select>
+                {/* DEFECT 4 — an override reads as an error unless it is
+                    explained where it is seen. Read straight off staff. */}
+                <div className="mt-1">
+                  <OverrideNote text={overrideText} mismatch={overrideMismatch} />
+                </div>
               </div>
             </div>
+
+            {/* DEFECT 3 — two companies, two payments, two bank accounts. */}
+            <CompaniesForPeriodBox
+              summary={companies} workerName={workerName}
+              periodStart={periodStart} periodEnd={periodEnd}
+            />
 
             <div className="grid grid-cols-3 gap-3">
               <div>
@@ -435,6 +605,13 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
                     ))}
                   </SelectContent>
                 </Select>
+                {!methodTouched && methodDefault.source && (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {methodDefault.source === "enrolment"
+                      ? `ACH — the payee is active at ${llcLabelFor(llcId)}.`
+                      : "From the worker's file."}
+                  </p>
+                )}
               </div>
               <div>
                 <Label className="text-xs">
@@ -475,6 +652,10 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
               </div>
             </div>
 
+            {/* DEFECT 5 — who the bank will actually pay, said before the
+                money moves. Never the worker's name by assumption. */}
+            <PayeeNoticeBox notice={payee} />
+
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <Label className="text-xs">Gross</Label>
@@ -497,7 +678,9 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
             </div>
 
             {/* Adjustments — only ever the UNAPPLIED ones. An adjustment already
-                applied has already been paid, and the RPC aborts on one. */}
+                applied has already been paid, and the RPC aborts on one.
+                DEFECT 2 — this period's lines are ticked; any other period's
+                line is offered unticked and names its own period, always. */}
             <div>
               <Label className="text-xs">Adjustments</Label>
               {!effectiveStaffId || !llcId ? (
@@ -507,72 +690,157 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
                   Nothing unapplied for this worker at this company.
                 </p>
               ) : (
-                <div className="max-h-40 space-y-1.5 overflow-y-auto rounded-md border border-border p-2">
-                  {(adjQ.data || []).map((a) => (
-                    <label key={a.id} className="flex cursor-pointer items-start gap-2 text-sm">
-                      <Checkbox
-                        checked={adjIds.includes(a.id)}
-                        onCheckedChange={(on) =>
-                          setAdjIds((prev) => (on ? [...prev, a.id] : prev.filter((x) => x !== a.id)))}
-                      />
-                      <span className="flex-1">
-                        <span className={signedAmount(a) < 0 ? "text-red-700 dark:text-red-400" : ""}>
-                          {signedAmount(a) < 0 ? "−" : "+"}{money(Math.abs(signedAmount(a)))}
-                        </span>{" "}
-                        {a.description}
-                        <span className="block text-xs text-muted-foreground">
-                          {fmtDate(a.period_start)} – {fmtDate(a.period_end)}
-                          {a.service_date && (
-                            <span className="font-medium"> · for {fmtDate(a.service_date)}</span>
-                          )}
-                        </span>
-                      </span>
-                    </label>
-                  ))}
+                <div className="max-h-48 space-y-2 overflow-y-auto rounded-md border border-border p-2">
+                  {adjParts.thisPeriod.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                        This period — applied unless you untick
+                      </div>
+                      {adjParts.thisPeriod.map((a) => (
+                        <AdjustmentLine key={a.id} adj={a} periodStart={periodStart} periodEnd={periodEnd}
+                          checked={adjIds.includes(a.id)}
+                          onChange={(on) => {
+                            setAdjTouched(true);
+                            setAdjIds((prev) => (on ? [...prev, a.id] : prev.filter((x) => x !== a.id)));
+                          }} />
+                      ))}
+                    </div>
+                  )}
+                  {adjParts.otherPeriods.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                        {periodStart && periodEnd ? "Other periods — not ticked; each says its period" : "Unapplied — pick what this payment settles"}
+                      </div>
+                      {adjParts.otherPeriods.map((a) => (
+                        <AdjustmentLine key={a.id} adj={a} periodStart={periodStart} periodEnd={periodEnd}
+                          checked={adjIds.includes(a.id)} other
+                          onChange={(on) => {
+                            setAdjTouched(true);
+                            setAdjIds((prev) => (on ? [...prev, a.id] : prev.filter((x) => x !== a.id)));
+                          }} />
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
 
-            {/* Loan. Nothing is ever deducted automatically — an installment is
-                written only when a payment is recorded against the loan. */}
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <Label className="text-xs">Loan</Label>
-                <Select value={loanId} onValueChange={setLoanId} disabled={!activeLoans.length}>
-                  <SelectTrigger>
-                    <SelectValue placeholder={activeLoans.length ? "No deduction" : "No active loans"} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {activeLoans.map((l) => (
-                      <SelectItem key={l.id} value={l.id}>
-                        {l.description || "Loan"} · {money(l.balance_remaining)} left
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                {loanId && (
-                  <button
-                    type="button"
-                    className="mt-1 text-xs underline text-muted-foreground"
-                    onClick={() => { setLoanId(""); setLoanAmount(""); }}
-                  >
-                    No deduction on this payment
-                  </button>
-                )}
+            {/* Loan. DEFECT 1 — the installment get_period_loan_attachment says
+                is due at this company is PRESELECTED with its amount; taking it
+                is the default and skipping it needs a typed reason. A loan that
+                is deliberately NOT attaching says which rule skipped it. */}
+            <div className="rounded-md border border-border p-3">
+              <div className="flex items-center gap-1.5">
+                <HandCoins className="h-3.5 w-3.5 text-muted-foreground" />
+                <Label className="text-xs">Loan deduction</Label>
               </div>
-              <div>
-                <Label className="text-xs">Loan amount</Label>
-                <Input
-                  type="number" step="0.01" min="0" inputMode="decimal"
-                  value={loanAmount} onChange={(e) => setLoanAmount(e.target.value)}
-                  disabled={!loanId}
-                />
-                {selectedLoan && loanNum > Number(selectedLoan.balance_remaining) && (
-                  <p className="mt-1 text-xs text-red-600">
-                    More than the {money(selectedLoan.balance_remaining)} still owed.
-                  </p>
-                )}
-              </div>
+              {!effectiveStaffId ? (
+                <p className="mt-1 text-xs text-muted-foreground">Pick a worker first.</p>
+              ) : loanQ.isLoading || (periodStart && periodEnd && attachQ.isLoading) ? (
+                <p className="mt-1 text-xs text-muted-foreground">Checking for loans…</p>
+              ) : loanEntries.length === 0 ? (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  No active loan for {workerName || "this worker"}.
+                </p>
+              ) : (
+                <div className="mt-2 space-y-2">
+                  {loanEntries.map((e) => {
+                    const selectable = selectableLoans.includes(e);
+                    const on = loanId === e.loan.id;
+                    return (
+                      <label
+                        key={e.loan.id}
+                        className={`flex items-start gap-2 rounded-md border p-2 text-sm ${
+                          e.state === LOAN_STATE.ATTACHES
+                            ? "border-emerald-400 bg-emerald-50 dark:bg-emerald-950/30"
+                            : "border-border"
+                        } ${selectable ? "cursor-pointer" : "opacity-80"}`}
+                      >
+                        <input
+                          type="radio" name="loan-choice" className="mt-1"
+                          checked={on} disabled={!selectable}
+                          onChange={() => { setLoanTouched(true); setLoanId(e.loan.id); }}
+                        />
+                        <span className="flex-1">
+                          <span className="font-medium">{e.loan.description || "Loan"}</span>
+                          {" · "}{money(e.balance)} left
+                          {e.loan.llc_id && <span className="text-muted-foreground"> · lent by {llcLabelFor(e.loan.llc_id)}</span>}
+                          <span className={`block text-xs ${
+                            e.state === LOAN_STATE.ATTACHES
+                              ? (e.isFinal ? "font-semibold text-emerald-900 dark:text-emerald-200" : "text-emerald-900 dark:text-emerald-200")
+                              : "text-muted-foreground"
+                          }`}>
+                            {e.state === LOAN_STATE.ATTACHES ? "Due on this payment. " : ""}{e.message}
+                          </span>
+                        </span>
+                      </label>
+                    );
+                  })}
+
+                  <label className={`flex items-start gap-2 rounded-md border p-2 text-sm ${
+                    loanId === "" ? "border-amber-400 bg-amber-50 dark:bg-amber-950/30" : "border-border"
+                  } cursor-pointer`}>
+                    <input
+                      type="radio" name="loan-choice" className="mt-1"
+                      checked={loanId === ""}
+                      onChange={() => { setLoanTouched(true); setLoanId(""); setLoanAmount(""); }}
+                    />
+                    <span className="flex-1">
+                      <span className="font-medium">No deduction on this payment</span>
+                      {attachedLoan && (
+                        <span className="block text-xs text-amber-900 dark:text-amber-200">
+                          {money(attachedLoan.amount)} is due on this payment. Skipping it needs a reason,
+                          which is written on the payment.
+                        </span>
+                      )}
+                    </span>
+                  </label>
+
+                  {selectedLoan && (
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <Label className="text-xs">Loan amount</Label>
+                        <Input
+                          type="number" step="0.01" min="0" inputMode="decimal"
+                          value={loanAmount}
+                          onChange={(e) => { setLoanTouched(true); setLoanAmount(e.target.value); }}
+                        />
+                        {loanNum > Number(selectedLoan.balance_remaining) && (
+                          <p className="mt-1 text-xs text-red-600">
+                            More than the {money(selectedLoan.balance_remaining)} still owed.
+                          </p>
+                        )}
+                        {selectedEntry && loanNum > 0 && loanNum >= selectedEntry.balance
+                          && loanNum <= Number(selectedLoan.balance_remaining) && (
+                          <p className="mt-1 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+                            Final installment — this closes the loan.
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {skippingLoan && (
+                    <div>
+                      <Label className="text-xs">
+                        Why is the {money(attachedLoan.amount)} installment not being taken?
+                        <span className="text-red-600"> *</span>
+                      </Label>
+                      <Textarea
+                        rows={2}
+                        value={loanSkipReason}
+                        onChange={(e) => setLoanSkipReason(e.target.value)}
+                        placeholder="e.g. Paid in cash on 9/6 — record it on the Loans screen"
+                      />
+                      {skipReasonMissing && (
+                        <p className="mt-1 text-xs text-red-600">
+                          A skipped installment needs its reason before this can be reviewed.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div>
@@ -684,10 +952,16 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
  * the decision down rather than removing it, because a worker occasionally does
  * have to be paid before a timesheet lands, and that is a judgement made one
  * person at a time.
+ *
+ * It also says, in place, the three things the ledger form says: the override
+ * behind the paying company, who the bank payee is at THIS company (and
+ * whether that is the worker), and whether another company owes this worker
+ * for the same period — see PaymentContextNotes.jsx.
  */
 function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded }) {
   const { toast } = useToast();
   const [method, setMethod] = useState(() => defaultMethodForEntry(entry) || "");
+  const [methodTouched, setMethodTouched] = useState(false);
   const [paidDate, setPaidDate] = useState(() => todayLA());
   const [reference, setReference] = useState("");
   const [paymentStatus, setPaymentStatus] = useState("sent");
@@ -697,6 +971,64 @@ function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded
   const [acknowledged, setAcknowledged] = useState(false);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
+
+  // The same three facts the ledger form says in place: the override behind
+  // the paying company, who the bank payee is at THIS company, and whether
+  // another company owes this worker for the same period.
+  const staffId = entry?.staff_id || null;
+  const llcQ = useQuery({ queryKey: ["payments-llcs"], queryFn: getLlcs, staleTime: 5 * 60 * 1000 });
+  const llcLabelFor = useMemo(() => llcNamer(llcQ.data || []), [llcQ.data]);
+  const factsQ = useQuery({
+    queryKey: ["payments-staff-facts", staffId],
+    queryFn: () => getStaffPayoutFacts(staffId),
+    enabled: !!staffId, staleTime: 5 * 60 * 1000,
+  });
+  const enrolQ = useQuery({
+    queryKey: ["payments-ach-enrolment", staffId, payoutRun?.llcId],
+    queryFn: () => getAchEnrollment(staffId, payoutRun.llcId),
+    enabled: !!staffId && !!payoutRun?.llcId,
+  });
+  const owedQ = useQuery({
+    queryKey: ["outstanding-payouts", "staff", staffId],
+    queryFn: () => getOutstandingPayouts({ staffId }),
+    enabled: !!staffId,
+  });
+  const periodPayQ = useQuery({
+    queryKey: ["payments-period-any-llc", staffId, payoutRun?.periodStart, payoutRun?.periodEnd],
+    queryFn: () => getPaymentsForStaffPeriod({
+      staffId, periodStart: payoutRun.periodStart, periodEnd: payoutRun.periodEnd,
+    }),
+    enabled: !!staffId && !!payoutRun?.periodStart,
+  });
+  const facts = factsQ.data || null;
+  const enrolment = enrolQ.data || null;
+  // The parent already resolved the company's display name; the dba-aware
+  // namer is used for the override sentence, not to replace it.
+  const companyName = payoutRun?.companyName || llcLabelFor(payoutRun?.llcId);
+  const overrideText = overrideExplanation({
+    workerName: entry?.staff_name, overrideLlcId: facts?.payout_llc_override, llcLabelFor,
+    homes: entry?.facility_name || [],
+  });
+  const companies = useMemo(() => companiesForPeriod({
+    outstanding: owedQ.data || [], payments: periodPayQ.data || [],
+    staffId, periodStart: payoutRun?.periodStart, periodEnd: payoutRun?.periodEnd,
+    currentLlcId: payoutRun?.llcId,
+  }), [owedQ.data, periodPayQ.data, staffId, payoutRun?.periodStart, payoutRun?.periodEnd, payoutRun?.llcId]);
+  const payee = method === "direct_deposit" && enrolQ.isFetched
+    ? payeeNotice({ enrolment, workerName: entry?.staff_name, akaNames: facts?.aka_names || [], companyName })
+    : null;
+
+  // The method to preselect: an ACTIVE enrolment at this run's company wins,
+  // then the run's own default (the worker's file). Only until the operator
+  // chooses one themselves.
+  const methodDefault = defaultPayoutRunMethod({
+    enrolment: enrolQ.isFetched ? enrolment : null,
+    entryMethod: defaultMethodForEntry(entry),
+  });
+  useEffect(() => {
+    if (methodTouched || !methodDefault.method) return;
+    setMethod(methodDefault.method);
+  }, [methodDefault.method, methodTouched]);
 
   const cfg = payoutMethodConfig(method);
   const referenceMissing = cfg.referenceRequired && reference.trim().length === 0;
@@ -776,6 +1108,18 @@ function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded
             Locked when this run was approved. Change an amount by voiding the run's approval, not
             here.
           </p>
+          {overrideText && (
+            <div className="mt-2">
+              <OverrideNote text={overrideText} />
+            </div>
+          )}
+        </div>
+
+        <div className="mt-3">
+          <CompaniesForPeriodBox
+            summary={companies} workerName={entry?.staff_name}
+            periodStart={payoutRun.periodStart} periodEnd={payoutRun.periodEnd}
+          />
         </div>
 
         {confirming ? (
@@ -825,6 +1169,8 @@ function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded
               </div>
             )}
 
+            {payee && payee.tone !== "quiet" && <PayeeNoticeBox notice={payee} />}
+
             {warnings.length > 0 && (
               <div className="rounded-md border border-amber-400 bg-amber-50 p-3 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
                 <div className="flex items-center gap-1.5 font-semibold">
@@ -847,7 +1193,7 @@ function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <Label className="text-xs">Method</Label>
-                <Select value={method} onValueChange={setMethod}>
+                <Select value={method} onValueChange={(v) => { setMethodTouched(true); setMethod(v); }}>
                   <SelectTrigger><SelectValue placeholder="Choose a method" /></SelectTrigger>
                   <SelectContent>
                     {PAYOUT_METHODS.map((m) => (
@@ -856,7 +1202,9 @@ function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded
                   </SelectContent>
                 </Select>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  Defaults from the worker's file; override it when the money went out another way.
+                  {!methodTouched && methodDefault.source === "enrolment"
+                    ? `Direct deposit — the payee is active at ${companyName}.`
+                    : "Defaults from the worker's file; override it when the money went out another way."}
                 </p>
               </div>
               <div>
@@ -864,6 +1212,8 @@ function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded
                 <Input type="date" value={paidDate} onChange={(e) => setPaidDate(e.target.value)} />
               </div>
             </div>
+
+            <PayeeNoticeBox notice={payee} />
 
             <div className="grid grid-cols-2 gap-3">
               <div>
