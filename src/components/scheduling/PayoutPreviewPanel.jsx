@@ -9,8 +9,10 @@ import { MultiSelect } from "@/components/ui/multi-select";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import RecordPaymentDialog from "@/components/payments/RecordPaymentDialog";
 import { getPayoutPreview } from "@/lib/schedulingData";
+import { getStaffOverrides, getLlcs } from "@/lib/paymentsData";
 import { exportCSV } from "@/lib/reportExporters";
-import { workedAtLlc } from "@/lib/schedulingValidation";
+import { overrideMap, overrideExplanation, llcNamer, homeList } from "@/lib/paymentDecisions";
+import { OverrideNote } from "@/components/payments/PaymentContextNotes";
 
 const money = (v) =>
   `$${(Number(v) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -224,6 +226,31 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
   });
 
   const rows = q.data || [];
+
+  // DEFECT 4 — which workers carry a paying-company override, read from staff
+  // directly. The old badge compared an "(LLC-xxxx)" token in worked_at with
+  // paying_llc; live worked_at is the home's NAME and carries no such token, so
+  // the badge never rendered and Sera Nakalevu's Golden Legacy row under Vita
+  // Bella homes read as an error.
+  const overridesQ = useQuery({ queryKey: ["staff-overrides"], queryFn: getStaffOverrides, staleTime: 5 * 60 * 1000 });
+  const overrides = useMemo(() => overrideMap(overridesQ.data || []), [overridesQ.data]);
+  const llcQ = useQuery({ queryKey: ["payments-llcs"], queryFn: getLlcs, staleTime: 5 * 60 * 1000 });
+  const llcNameFor = useMemo(() => llcNamer(llcQ.data || []), [llcQ.data]);
+
+  // DEFECT 3 — a worker with days at MORE THAN ONE paying company this period.
+  // Keyed by worker, listing every company with days, so each of their rows
+  // can name the other. Read off the preview itself: it already has one row
+  // per (worker, paying company).
+  const companiesByWorker = useMemo(() => {
+    const m = new Map();
+    rows.forEach((r) => {
+      if (r.supplemental) return;
+      const id = r.out_staff_id || r.staff_id;
+      if (!m.has(id)) m.set(id, []);
+      m.get(id).push({ llc: r.paying_llc, days: Number(r.days) || 0 });
+    });
+    return m;
+  }, [rows]);
 
   // ── Filters (FIX 5) ─────────────────────────────────────────────────────────
   const [llcSel, setLlcSel] = useState([]);   // selected paying_llc codes; [] = all
@@ -564,7 +591,10 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
                   </td>
                 </tr>
                 {g.list.map((r, i) => {
-                  const overridden = workedAtLlc(r.worked_at) && workedAtLlc(r.worked_at) !== r.paying_llc;
+                  const staffKey = r.out_staff_id || r.staff_id;
+                  const overrideLlc = overrides.get(staffKey) || null;
+                  const overridden = !!overrideLlc && overrideLlc === r.paying_llc;
+                  const otherCompanies = (companiesByWorker.get(staffKey) || []).filter((c) => c.llc !== r.paying_llc);
                   const supp = !!r.supplemental;
                   return (
                     <tr
@@ -587,17 +617,35 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
                         {supp && r.supplemental_note && (
                           <div className="text-xs text-sky-800 dark:text-sky-300">{r.supplemental_note}</div>
                         )}
+                        {/* DEFECT 3 — the other half, named where this half is. */}
+                        {!supp && otherCompanies.length > 0 && (
+                          <div className="text-xs font-medium text-sky-800 dark:text-sky-300">
+                            Also paid by {otherCompanies.map((c) => `${llcLabelFor(c.llc)} (${c.days} day${c.days === 1 ? "" : "s"})`).join(", ")} this period
+                            — {otherCompanies.length + 1} payments owed, one per company.
+                          </div>
+                        )}
                       </td>
                       <td className="p-2">
                         {supp ? (
                           <span className="text-xs text-muted-foreground">No days this period</span>
                         ) : (
-                          <div className="flex items-center gap-1">
-                            {r.worked_at}
+                          <div>
+                            <div className="flex items-center gap-1">
+                              {r.worked_at}
+                              {overridden && (
+                                <Badge variant="secondary" className="text-[10px]">
+                                  Paid by {llcLabelFor(r.paying_llc)}
+                                </Badge>
+                              )}
+                            </div>
+                            {/* DEFECT 4 — said in place, for the four workers it applies to. */}
                             {overridden && (
-                              <Badge variant="secondary" className="text-[10px]">
-                                Paid by {llcLabelFor(r.paying_llc)}
-                              </Badge>
+                              <div className="mt-0.5 max-w-xs">
+                                <OverrideNote compact text={overrideExplanation({
+                                  workerName: r.worker, overrideLlcId: overrideLlc,
+                                  llcLabelFor: llcNameFor, homes: homeList(r.worked_at),
+                                })} />
+                              </div>
                             )}
                           </div>
                         )}

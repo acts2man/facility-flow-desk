@@ -1,0 +1,441 @@
+// The decisions RecordPaymentDialog used to leave to the operator's memory,
+// stated once, as pure functions, so vitest can pin every one of them without
+// a Supabase client (src/lib/__tests__/paymentDecisions.test.js).
+//
+// ── THE PRINCIPLE ───────────────────────────────────────────────────────────
+// Six defects on the payment dialog were one defect: the database knew
+// something that would have changed what the operator did — an active loan, an
+// adjustment from a different fortnight, a second paying company, a paying-
+// company override, a bank payee who is not the worker — and did not say it at
+// the moment of the decision. Each was caught only because somebody remembered.
+//
+// Every function here answers "how would they know?" with text that goes ON
+// THE SCREEN, at the field, before Review is pressed. Nothing here writes, and
+// nothing here re-derives a money rule that Postgres already owns: the loan
+// attachment comes from get_period_loan_attachment (what payout_run_close
+// records), the adjustment sign from the same rule record_contractor_payment
+// applies, the paying company from staff.payout_llc_override read directly.
+//
+// Companies are always named. A bare LLC-0004 never reaches a sentence here;
+// the code is used only when the llc row itself is missing.
+
+import { ledgerMethodForStaff } from './paymentDefaults';
+
+const money = (v) =>
+  `$${(Number(v) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/** 'YYYY-MM-DD' → 'MM/DD/YYYY', from the string, never through a Date. */
+export function fmtDateUS(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
+  return m ? `${m[2]}/${m[3]}/${m[1]}` : '—';
+}
+
+/**
+ * A company's name for a sentence: registered name, then its trading name when
+ * it has one — 'Diana Garcia (Sole Proprietor), dba Golden Legacy Senior Care'.
+ * Falls back to the code only when there is no row to name.
+ */
+export function llcDisplayName(llc, fallbackId = null) {
+  const name = String(llc?.name || '').trim();
+  const dba = String(llc?.dba_name || '').trim();
+  if (!name) return fallbackId || dba || '';
+  return dba && dba.toLowerCase() !== name.toLowerCase() ? `${name}, dba ${dba}` : name;
+}
+
+/** Build a code → display-name lookup from llc rows. */
+export function llcNamer(llcs = []) {
+  const map = new Map((llcs || []).map((l) => [l.llc_id, llcDisplayName(l, l.llc_id)]));
+  return (id) => (id ? map.get(id) || id : '');
+}
+
+/* ────────────────────────────── DEFECT 1 — LOANS ────────────────────────── */
+
+export const LOAN_STATE = Object.freeze({
+  ATTACHES: 'attaches',                     // preselected, amount prefilled
+  ATTACHES_ELSEWHERE: 'attaches_elsewhere', // due this period, off another company's payout
+  PAUSED: 'paused',
+  ALREADY_TAKEN: 'already_taken',
+  BEFORE_FIRST_PERIOD: 'before_first_period',
+  NO_PERIOD: 'no_period',                   // an adjustment-only payment or an advance
+  NOT_ON_PREVIEW: 'not_on_preview',         // active, but the close would not take it
+});
+
+/**
+ * Every non-closed loan of the worker, each with WHY it does or does not
+ * attach to this payment.
+ *
+ * The attachment itself is NOT decided here. `attachments` is the output of
+ * get_period_loan_attachment(period) — the exact rule payout_run_close applies,
+ * so the dialog cannot drift from what the close records. This function only
+ * puts words to the rows that function skipped, reading the same facts it
+ * reads: status, first_period_start, an installment already taken for the
+ * period, and whether the worker has days at the loan's company.
+ *
+ * @param {object} args
+ * @param {Array}  args.loans        staff_loan rows for the worker, with
+ *                                   `installments` (period_start, period_end,
+ *                                   taken_on, amount) and paused_at/pause_reason
+ * @param {Array}  args.attachments  get_period_loan_attachment rows for the
+ *                                   period (loan_id, attached_llc_id, amount)
+ * @param {string} args.llcId        the paying company on the dialog
+ * @param {string|null} args.periodStart
+ * @param {string|null} args.periodEnd
+ * @param {(id:string)=>string} [args.llcLabelFor]
+ * @returns {{ attached: object|null, entries: object[] }}
+ */
+export function classifyLoansForPayment({
+  loans = [], attachments = [], llcId, periodStart, periodEnd, llcLabelFor = (x) => x,
+} = {}) {
+  const hasPeriod = !!(periodStart && periodEnd);
+  const byLoan = new Map((attachments || []).map((a) => [a.loan_id, a]));
+
+  const entries = [];
+  for (const loan of loans || []) {
+    const balance = Number(loan.balance_remaining) || 0;
+    if (loan.status === 'paid' || loan.status === 'written_off' || balance <= 0) continue;
+
+    const installment = Number(loan.installment_amount) || 0;
+    const capped = Math.min(installment, balance);
+    const base = {
+      loan,
+      amount: capped,
+      isFinal: capped >= balance,
+      balance,
+    };
+
+    if (loan.status === 'paused') {
+      const reason = String(loan.pause_reason || '').trim();
+      entries.push({
+        ...base, state: LOAN_STATE.PAUSED, amount: 0,
+        message: `Paused${loan.paused_at ? ` on ${fmtDateUS(String(loan.paused_at).slice(0, 10))}` : ''}`
+          + `${reason ? ` — ${reason}` : ''}. Nothing comes off until it is resumed on the Loans screen.`,
+      });
+      continue;
+    }
+
+    if (!hasPeriod) {
+      entries.push({
+        ...base, state: LOAN_STATE.NO_PERIOD,
+        message: 'This payment has no pay period, so no installment falls due on it. '
+          + 'Pick the loan to deduct one anyway.',
+      });
+      continue;
+    }
+
+    const taken = (loan.installments || []).find(
+      (i) => i.period_start === periodStart && i.period_end === periodEnd,
+    );
+    if (taken) {
+      entries.push({
+        ...base, state: LOAN_STATE.ALREADY_TAKEN, amount: 0,
+        message: `Already taken for this period — ${money(taken.amount)} on ${fmtDateUS(taken.taken_on)}.`,
+      });
+      continue;
+    }
+
+    if (loan.first_period_start && loan.first_period_start > periodStart) {
+      entries.push({
+        ...base, state: LOAN_STATE.BEFORE_FIRST_PERIOD, amount: 0,
+        message: `Repayments start with the ${fmtDateUS(loan.first_period_start)} – `
+          + `${fmtDateUS(loan.first_period_end)} period. Nothing is due on this one.`,
+      });
+      continue;
+    }
+
+    const att = byLoan.get(loan.id);
+    if (att && att.attached_llc_id === llcId) {
+      const amount = Number(att.amount) || 0;
+      entries.push({
+        ...base, state: LOAN_STATE.ATTACHES, amount,
+        isFinal: amount >= balance,
+        message: amount >= balance
+          ? `Final installment — ${money(amount)} closes the loan.`
+          : `${money(amount)} of ${money(balance)} still owed.`,
+      });
+      continue;
+    }
+    if (att) {
+      // Not preselected here — but still choosable, so the installment is kept
+      // as the amount an operator who picks it on purpose starts from.
+      entries.push({
+        ...base, state: LOAN_STATE.ATTACHES_ELSEWHERE,
+        message: `Due this period, but it comes off the ${llcLabelFor(att.attached_llc_id)} payout, `
+          + 'not this one.',
+      });
+      continue;
+    }
+
+    entries.push({
+      ...base, state: LOAN_STATE.NOT_ON_PREVIEW,
+      message: 'Not on the payout preview for this period — the worker has no approved or scheduled '
+        + 'days in it — so the payout close would not take it. Pick the loan to deduct one anyway.',
+    });
+  }
+
+  const rank = (e) => (e.state === LOAN_STATE.ATTACHES ? 0 : 1);
+  entries.sort((a, b) => rank(a) - rank(b)
+    || String(a.loan.created_at || '').localeCompare(String(b.loan.created_at || '')));
+
+  return {
+    attached: entries.find((e) => e.state === LOAN_STATE.ATTACHES) || null,
+    entries,
+  };
+}
+
+/** The note a deliberate skip leaves on the payment. */
+export function loanSkipNote(reason) {
+  const r = String(reason || '').trim();
+  return r ? `Loan deduction skipped: ${r}` : '';
+}
+
+/** The operator's notes plus the skip note, one per line, nothing doubled. */
+export function composeNotes(notes, skipNote) {
+  return [String(notes || '').trim(), String(skipNote || '').trim()].filter(Boolean).join('\n');
+}
+
+/* ─────────────────────────── DEFECT 2 — ADJUSTMENTS ─────────────────────── */
+
+/**
+ * Where an adjustment's period sits relative to the payment's.
+ * @returns {'this_period'|'earlier_period'|'later_period'|'no_period'}
+ */
+export function adjustmentPeriodRelation(adj, periodStart, periodEnd) {
+  if (!periodStart || !periodEnd) return 'no_period';
+  if (adj?.period_start === periodStart && adj?.period_end === periodEnd) return 'this_period';
+  if (adj?.period_start && adj.period_start > periodEnd) return 'later_period';
+  return 'earlier_period';
+}
+
+/** The words that go on the line: the period, always, and where it sits. */
+export function adjustmentPeriodLabel(adj, periodStart, periodEnd) {
+  const range = `${fmtDateUS(adj?.period_start)} – ${fmtDateUS(adj?.period_end)}`;
+  switch (adjustmentPeriodRelation(adj, periodStart, periodEnd)) {
+    case 'this_period':    return `${range} · this period`;
+    case 'later_period':   return `${range} · a LATER period — not this payment's`;
+    case 'earlier_period': return `${range} · an earlier period`;
+    default:               return `${range} · this payment has no period`;
+  }
+}
+
+/**
+ * Same-period adjustments at this company PRESELECT. Anything else is offered
+ * unchecked and says its own period. A payment with no period preselects
+ * nothing — that is an adjustment-only payment, where the operator chooses.
+ */
+export function partitionAdjustments(adjs = [], periodStart, periodEnd) {
+  const thisPeriod = [];
+  const otherPeriods = [];
+  for (const a of adjs || []) {
+    if (adjustmentPeriodRelation(a, periodStart, periodEnd) === 'this_period') thisPeriod.push(a);
+    else otherPeriods.push(a);
+  }
+  return { thisPeriod, otherPeriods, defaultIds: thisPeriod.map((a) => a.id) };
+}
+
+/* ─────────────────────── DEFECT 3 — MORE THAN ONE COMPANY ───────────────── */
+
+/**
+ * Every company that owes, or has paid, this worker for this period.
+ *
+ * `outstanding` is get_outstanding_payouts output (one row per worker × paying
+ * company × period, unpaid only). `payments` is get_contractor_payments output
+ * for the worker. A company appears if it has either — so the half already
+ * recorded does not make the other half disappear.
+ */
+export function companiesForPeriod({
+  outstanding = [], payments = [], staffId, periodStart, periodEnd, currentLlcId = null,
+} = {}) {
+  if (!staffId || !periodStart || !periodEnd) return { companies: [], others: [], multi: false };
+  const map = new Map();
+  const get = (llcId, name) => {
+    if (!map.has(llcId)) {
+      map.set(llcId, { llcId, name: name || llcId, days: 0, estNet: 0, recorded: [], owing: false,
+        isCurrent: llcId === currentLlcId });
+    }
+    const c = map.get(llcId);
+    if (name && c.name === llcId) c.name = name;
+    return c;
+  };
+  for (const r of outstanding || []) {
+    if (r.staff_id !== staffId || r.period_start !== periodStart || r.period_end !== periodEnd) continue;
+    const c = get(r.llc_id, r.llc_name);
+    c.days += Number(r.days) || 0;
+    c.estNet += Number(r.est_net) || 0;
+    c.owing = true;
+  }
+  for (const p of payments || []) {
+    if (p.staff_id && p.staff_id !== staffId) continue;
+    if (p.period_start !== periodStart || p.period_end !== periodEnd) continue;
+    if (p.status === 'voided') continue;
+    const c = get(p.llc_id, p.llc_name);
+    c.recorded.push({
+      id: p.id, payDate: p.pay_date, method: p.method, reference: p.reference,
+      net: Number(p.net_amount) || 0,
+    });
+  }
+  const companies = [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
+  return {
+    companies,
+    others: companies.filter((c) => !c.isCurrent),
+    multi: companies.length > 1,
+  };
+}
+
+/* ───────────────────── DEFECT 4 — THE PAYING-COMPANY OVERRIDE ───────────── */
+
+/** Split a worked_at string ('Home A, Home B') or array into distinct names. */
+export function homeList(homes) {
+  const arr = Array.isArray(homes) ? homes : String(homes || '').split(',');
+  return [...new Set(arr.map((h) => String(h || '').trim()).filter(Boolean))];
+}
+
+/**
+ * The sentence that goes next to the Paying company field for a worker whose
+ * staff.payout_llc_override is set. Null for everyone else — the override is
+ * the only thing this explains.
+ *
+ *   "Sera Nakalevu is always paid by Diana Garcia (Sole Proprietor), dba Golden
+ *    Legacy Senior Care, whichever home the work was at. This period's days
+ *    were at Abounding Peace."
+ */
+export function overrideExplanation({ workerName, overrideLlcId, llcLabelFor = (x) => x, homes = [] } = {}) {
+  if (!overrideLlcId) return null;
+  const who = String(workerName || 'This worker').trim() || 'This worker';
+  const list = homeList(homes);
+  let s = `${who} is always paid by ${llcLabelFor(overrideLlcId)}, whichever home the work was at.`;
+  if (list.length === 1) s += ` This period's days were at ${list[0]}.`;
+  else if (list.length > 1) s += ` This period's days were at ${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}.`;
+  return s;
+}
+
+/** staff rows → id → payout_llc_override (only rows that carry one). */
+export function overrideMap(staffRows = []) {
+  const m = new Map();
+  for (const s of staffRows || []) if (s?.payout_llc_override) m.set(s.id, s.payout_llc_override);
+  return m;
+}
+
+/* ───────────────────────── DEFECT 5 — THE BANK PAYEE ────────────────────── */
+
+/** Letters only, lower-cased, 'Last, First' put back in reading order. */
+export function nameTokens(name) {
+  let s = String(name || '').toLowerCase();
+  // "Dokonivalu, Alifereti" → "alifereti dokonivalu"
+  const comma = s.indexOf(',');
+  if (comma > 0 && !/\(/.test(s)) s = `${s.slice(comma + 1)} ${s.slice(0, comma)}`;
+  return s
+    .replace(/['’.]/g, '')
+    .split(/[^a-z]+/)
+    .filter(Boolean);
+}
+
+/**
+ * Is the payee at the bank the worker?
+ *
+ * Surname-first, punctuation, case and a stray middle initial are the SAME
+ * person and must not be flagged. Extra whole words ('spouse', another
+ * surname) or a missing half of the name are a DIFFERENT person.
+ *
+ * @returns {'match'|'different'|'blank'}
+ */
+export function comparePayeeName(workerName, payeeName, akaNames = []) {
+  const payee = nameTokens(payeeName);
+  if (payee.length === 0) return 'blank';
+  const candidates = [workerName, ...(Array.isArray(akaNames) ? akaNames : [])]
+    .map(nameTokens)
+    .filter((t) => t.length > 0);
+  for (const worker of candidates) {
+    const w = new Set(worker);
+    const p = new Set(payee);
+    const shared = [...p].filter((t) => w.has(t)).length;
+    // Every word of the payee is in the worker's name, and at least two of them
+    // (a first name alone is not an identity), or vice versa with only initials
+    // left over.
+    const payeeWithinWorker = shared === p.size && shared >= Math.min(2, w.size);
+    const extras = [...p].filter((t) => !w.has(t));
+    const workerWithinPayee = worker.every((t) => p.has(t)) && extras.every((t) => t.length <= 2);
+    if (payeeWithinWorker || workerWithinPayee) return 'match';
+  }
+  return 'different';
+}
+
+/**
+ * What to say about the bank payee BEFORE an ACH is recorded. Three states,
+ * worded differently, and 'pending' never looks like 'active'.
+ *
+ * @returns {{ state, tone: 'quiet'|'prominent'|'warn', title, detail }}
+ */
+export function payeeNotice({ enrolment, workerName, akaNames = [], companyName } = {}) {
+  const who = String(workerName || 'this worker').trim();
+  const co = companyName || 'this company';
+  if (!enrolment) {
+    return {
+      state: 'none', tone: 'warn',
+      title: `No ACH payee on file for ${who} at ${co}.`,
+      detail: 'Nothing says the bank can route this. Set the payee up at this company before '
+        + 'sending, or pay another way. No name is assumed.',
+    };
+  }
+  const payee = String(enrolment.payee_name_at_bank || '').trim();
+  const last4 = enrolment.account_last4 ? ` · ..${enrolment.account_last4}` : '';
+  const cmp = comparePayeeName(workerName, payee, akaNames);
+  const sendTo = payee ? `Send to: ${payee}${last4}` : `Payee name not recorded${last4}`;
+
+  if (enrolment.status === 'pending') {
+    return {
+      state: 'pending', tone: 'warn',
+      title: `${sendTo} · enrolment PENDING at ${co}`,
+      detail: `Submitted${enrolment.submitted_on ? ` ${fmtDateUS(enrolment.submitted_on)}` : ''}, not yet `
+        + 'approved by the bank. An ACH sent now may be rejected — pending is not active.',
+    };
+  }
+  if (enrolment.status !== 'active') {
+    return {
+      state: 'inactive', tone: 'warn',
+      title: `${sendTo} · enrolment ${String(enrolment.status || 'inactive').toUpperCase()} at ${co}`,
+      detail: 'This payee is not active at the bank for this company. Set it up again before sending.',
+    };
+  }
+  if (cmp === 'different') {
+    return {
+      state: 'different', tone: 'prominent',
+      title: `${sendTo} · enrolment active at ${co}`,
+      detail: `This account is NOT in ${who}'s name. Send the ACH to the payee exactly as written above — `
+        + 'sending it to the worker\'s name gets it rejected or misrouted.',
+    };
+  }
+  if (cmp === 'blank') {
+    return {
+      state: 'match', tone: 'quiet',
+      title: `${sendTo} · enrolment active at ${co}`,
+      detail: `No payee name is recorded for this account. Confirm it is ${who}'s before sending.`,
+    };
+  }
+  return {
+    state: 'match', tone: 'quiet',
+    title: `${sendTo} · enrolment active at ${co}`,
+    detail: null,
+  };
+}
+
+/* ────────────────────── DEFECT 6 — THE METHOD DEFAULT ───────────────────── */
+
+/**
+ * The ledger method to preselect. The per-company enrolment is the more
+ * precise fact: an ACTIVE enrolment at the selected company means the bank
+ * routes ACH there, whatever the worker's file says. Anything else falls back
+ * to staff.payment_method. Always overridable by the operator.
+ *
+ * @returns {{ method: string, source: 'enrolment'|'staff'|null }}
+ */
+export function defaultLedgerMethod({ enrolment, staffMethod } = {}) {
+  if (enrolment?.status === 'active') return { method: 'ach', source: 'enrolment' };
+  const m = ledgerMethodForStaff(staffMethod);
+  return { method: m, source: m ? 'staff' : null };
+}
+
+/** Same rule in the payout run's vocabulary ('direct_deposit', 'live_check'). */
+export function defaultPayoutRunMethod({ enrolment, entryMethod } = {}) {
+  if (enrolment?.status === 'active') return { method: 'direct_deposit', source: 'enrolment' };
+  return { method: entryMethod || '', source: entryMethod ? 'staff' : null };
+}

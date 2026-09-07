@@ -6,7 +6,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { getStaffPayoutEntries } from "@/lib/payoutRunsData";
+import { getLlcs } from "@/lib/paymentsData";
 import { paymentMethodLabel, payoutRunStateLabel, isLegacyBatchStatus } from "@/lib/payoutRunState";
+import { llcNamer, overrideExplanation } from "@/lib/paymentDecisions";
+import { OverrideNote } from "@/components/payments/PaymentContextNotes";
 
 const money = (v) =>
   `$${(Number(v) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -73,14 +76,37 @@ const LEGACY_NOTE = "Paid before payment tracking existed — method and referen
  * sits alongside the Payout History card, which reads the contractor payment
  * ledger and additionally covers money cut straight through the check register.
  */
-export default function StaffPayoutRunsCard({ staffId }) {
+export default function StaffPayoutRunsCard({ staffId, staff = null }) {
   const q = useQuery({
     queryKey: ["staff-payout-entries", staffId],
     queryFn: () => getStaffPayoutEntries(staffId),
     enabled: !!staffId,
   });
+  // Company names, for the override sentence. Cached with the payments screens.
+  const llcQ = useQuery({
+    queryKey: ["payments-llcs"], queryFn: getLlcs, staleTime: 5 * 60 * 1000,
+    enabled: !!staff?.payout_llc_override,
+  });
 
   const rows = useMemo(() => q.data || [], [q.data]);
+
+  // DEFECT 4 — staff.payout_llc_override, read straight off the staff row the
+  // profile already loaded. On the statement the company column would
+  // otherwise disagree with the home column for four workers and read as an
+  // error. The homes named are the ones on the statement's own rows.
+  const overrideText = useMemo(() => {
+    if (!staff?.payout_llc_override) return null;
+    const homes = rows
+      .filter((r) => r.llc_id === staff.payout_llc_override)
+      .map((r) => r.facility_name)
+      .filter(Boolean);
+    return overrideExplanation({
+      workerName: `${staff.first_name || ""} ${staff.last_name || ""}`.trim(),
+      overrideLlcId: staff.payout_llc_override,
+      llcLabelFor: llcNamer(llcQ.data || []),
+      homes: [...new Set(homes)].slice(0, 3),
+    })?.replace("This period's days were at", "Recent days on this statement were at") || null;
+  }, [staff, rows, llcQ.data]);
 
   // The vendor record every active caregiver already has. Shown, never created
   // or altered from this screen.
@@ -94,6 +120,11 @@ export default function StaffPayoutRunsCard({ staffId }) {
         </CardTitle>
         {vendorName && (
           <p className="text-xs text-muted-foreground">Linked vendor record: {vendorName}</p>
+        )}
+        {overrideText && (
+          <div className="pt-1">
+            <OverrideNote text={overrideText} />
+          </div>
         )}
       </CardHeader>
       <CardContent className="p-0">

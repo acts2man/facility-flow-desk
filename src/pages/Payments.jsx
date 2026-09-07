@@ -15,9 +15,11 @@ import RecordPaymentDialog from "@/components/payments/RecordPaymentDialog";
 import UnreconciledTab from "@/components/payments/UnreconciledTab";
 import VoidContractorPaymentDialog from "@/components/payments/VoidContractorPaymentDialog";
 import {
-  getOutstandingPayouts, getPaymentHistory, getLlcs, getUnbackedPaid,
+  getOutstandingPayouts, getPaymentHistory, getLlcs, getUnbackedPaid, getStaffOverrides,
   PAYMENT_METHODS, PAYMENT_TYPES, methodLabel, paymentTypeLabel,
 } from "@/lib/paymentsData";
+import { overrideMap, overrideExplanation, llcNamer, homeList, companiesForPeriod } from "@/lib/paymentDecisions";
+import { OverrideNote } from "@/components/payments/PaymentContextNotes";
 
 const money = (v) =>
   `$${(Number(v) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -128,10 +130,22 @@ function OutstandingTab() {
     queryFn: () => getOutstandingPayouts(),
   });
   const llcQ = useQuery({ queryKey: ["payments-llcs"], queryFn: getLlcs, staleTime: 5 * 60 * 1000 });
+  // DEFECT 4 — who carries a paying-company override, from staff directly.
+  const overridesQ = useQuery({ queryKey: ["staff-overrides"], queryFn: getStaffOverrides, staleTime: 5 * 60 * 1000 });
+  const overrides = useMemo(() => overrideMap(overridesQ.data || []), [overridesQ.data]);
+  const llcNameFor = useMemo(() => llcNamer(llcQ.data || []), [llcQ.data]);
+  // DEFECT 3 — the payments already recorded, so a worker whose OTHER company
+  // has already paid still shows as owed two payments, one of them done. The
+  // same read the History tab makes, shared through the query cache.
+  const historyQ = useQuery({ queryKey: ["payment-history"], queryFn: () => getPaymentHistory() });
 
   const rows = q.data || [];
   const keyOf = (r) => `${r.staff_id}|${r.llc_id}|${r.period_start}`;
   const isReady = (r) => (Number(r.days_unsettled) || 0) === 0;
+  const companiesFor = (r) => companiesForPeriod({
+    outstanding: rows, payments: historyQ.data || [],
+    staffId: r.staff_id, periodStart: r.period_start, periodEnd: r.period_end, currentLlcId: r.llc_id,
+  });
 
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase();
@@ -302,8 +316,32 @@ function OutstandingTab() {
                             aria-label={`Select ${r.worker}`}
                           />
                         </td>
-                        <td className="p-2 font-medium">{r.worker}</td>
-                        <td className="p-2">{r.worked_at || "—"}</td>
+                        <td className="p-2">
+                          <div className="font-medium">{r.worker}</div>
+                          {(() => {
+                            const c = companiesFor(r);
+                            if (!c.multi) return null;
+                            return (
+                              <div className="mt-0.5 max-w-xs text-xs font-medium text-sky-800 dark:text-sky-300">
+                                Paid by {c.companies.length} companies this period —{" "}
+                                {c.others.map((o) => `${o.name}: ${o.recorded.length > 0
+                                  ? `recorded ${money(o.recorded.reduce((s2, p) => s2 + p.net, 0))} on ${fmtDate(o.recorded[0].payDate)}`
+                                  : "NOT yet recorded"}`).join("; ")}
+                              </div>
+                            );
+                          })()}
+                        </td>
+                        <td className="p-2">
+                          <div>{r.worked_at || "—"}</div>
+                          {overrides.get(r.staff_id) === r.llc_id && (
+                            <div className="mt-0.5 max-w-xs">
+                              <OverrideNote compact text={overrideExplanation({
+                                workerName: r.worker, overrideLlcId: r.llc_id,
+                                llcLabelFor: llcNameFor, homes: homeList(r.worked_at),
+                              })} />
+                            </div>
+                          )}
+                        </td>
                         <td className="p-2 whitespace-nowrap">{fmtPeriod(r.period_start, r.period_end)}</td>
                         <td className="p-2 text-right tabular-nums">{r.days ?? 0}</td>
                         <td className="p-2 text-right tabular-nums">{r.rate == null ? "—" : money(r.rate)}</td>
