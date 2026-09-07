@@ -21,6 +21,7 @@ import {
   Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription, SheetFooter,
 } from '@/components/ui/sheet';
 import * as api from '@/lib/timesheetsData';
+import { boardChipLabel } from '@/lib/timecardBoardGuard';
 
 // `statusKey` is a timecard status for a submitted row and a DUE STATE for a row
 // with no timecard (see rowState in timesheetsData). Only past_due is coloured as
@@ -87,6 +88,12 @@ export const CHIP_TONE = {
 // existing note-based flags; each renders as its own chip and its own filter with
 // an independent count.
 export const ATTENTION_FLAGS = [
+  // The board disagrees about who was at this home on this day, so this card
+  // cannot be approved until that is resolved (see lib/timecardBoardGuard.js).
+  // First in the list because it is the only flag that BLOCKS rather than warns.
+  // The label stays the same for both kinds of mismatch so the filter and its
+  // count are stable; which kind it is, and what to do, is on the row itself.
+  { key: 'board_mismatch', label: 'Not on the board', tone: 'red', sev: 2, get: (a) => a.boardMismatch },
   { key: 'break_implausible', label: 'Break implausible', tone: 'red', sev: 2, get: (a) => a.breakImplausible },
   { key: 'hours_short', label: 'Hours short', tone: 'red', sev: 2, get: (a) => a.hoursShort },
   { key: 'dispute', label: 'Dispute', tone: 'red', sev: 2, get: (a) => a.dispute },
@@ -167,6 +174,43 @@ export function AttentionChips({ attention }) {
   );
 }
 
+// ── The approval block, said out loud ───────────────────────────────────────
+// On 2026-08-31 a lead approved Shanice Downer's timecard for a shift at
+// #29 Legacy Lane Senior Living II that had been swapped back to Deaja Colline
+// Malcolm that morning; Shanice submitted with the stale link she had been
+// emailed the day before. The approval screen showed a name, a date and hours,
+// and nothing else — there was nothing to notice.
+//
+// The refusal itself lives in Postgres, where it cannot be bypassed
+// (supabase/migrations/20260905140000_timecard_approval_requires_board.sql).
+// This is the same sentence, on the row, BEFORE the button is pressed — so the
+// block is a considered answer rather than a mystery toast after the fact.
+//
+// `compact` renders it as one line inside a table row; the drawer and the
+// attention cards get the full panel.
+export function BoardBlockNotice({ boardCheck, compact = false }) {
+  if (!boardCheck?.blocked || !boardCheck.message) return null;
+  const heading = boardChipLabel(boardCheck.kind) || 'Not on the board';
+  if (compact) {
+    return (
+      <span className="block text-xs text-red-700 dark:text-red-400 mt-0.5" title={boardCheck.message}>
+        {heading} — cannot be approved.
+      </span>
+    );
+  }
+  return (
+    <div className="rounded-md border border-red-300 bg-red-50 dark:border-red-900 dark:bg-red-950/40 p-3">
+      <div className="flex items-start gap-2">
+        <FileWarning className="w-4 h-4 mt-0.5 shrink-0 text-red-700 dark:text-red-400" aria-hidden="true" />
+        <div>
+          <div className="text-xs font-semibold text-red-800 dark:text-red-300">{heading}</div>
+          <p className="text-xs text-red-800 dark:text-red-300 mt-1 leading-relaxed">{boardCheck.message}</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // "1h 30m" / "45m" from a minute count — the wall-clock span helpers a reviewer reads.
 export function fmtDuration(min) {
   if (min == null) return '—';
@@ -197,6 +241,9 @@ export function TimesheetDrawer({ row, onClose, onApprove, onReject, onDownloadD
   // The one label the badge, the body copy and the Status row all read, so the
   // drawer can never contradict the grid row that opened it.
   const state = r ? api.rowState(r) : { key: null, label: '' };
+  // The board does not put this caregiver at this home on this date, so the
+  // database will refuse the approval — see BoardBlockNotice.
+  const boardBlocked = !!r?.boardCheck?.blocked;
   const tcId = r && tc && (r.statusKey === 'submitted' || r.statusKey === 'admin_manual') ? tc.id : null;
   const dlBusy = tc ? dlDaily?.has(tc.id) : false;
 
@@ -409,6 +456,10 @@ export function TimesheetDrawer({ row, onClose, onApprove, onReject, onDownloadD
                   </div>
                 </div>
               )}
+              {/* The approval block, in full, above the buttons it disables. */}
+              {r?.boardCheck?.blocked && (
+                <div className="mt-4"><BoardBlockNotice boardCheck={r.boardCheck} /></div>
+              )}
             </div>
 
             <SheetFooter className="mt-5 gap-2">
@@ -423,7 +474,10 @@ export function TimesheetDrawer({ row, onClose, onApprove, onReject, onDownloadD
                   <Button variant="outline" className="text-red-700 dark:text-red-400" onClick={() => onReject(tcId)}>
                     <XCircle className="w-4 h-4 mr-1" />Reject
                   </Button>
-                  <Button onClick={() => onApprove(tcId)}>
+                  {/* Reject stays available on a blocked card — rejecting it is one
+                      of the two resolutions the message names. Only Approve is
+                      withheld, and the reason is on screen directly above. */}
+                  <Button onClick={() => onApprove(tcId)} disabled={boardBlocked} title={boardBlocked ? r.boardCheck.message : undefined}>
                     <CheckCircle2 className="w-4 h-4 mr-1" />Approve
                   </Button>
                 </>
