@@ -3,6 +3,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, AlertTriangle, Pill, FileText, User as UserIcon } from "lucide-react";
 import { base44 } from "@/api/base44Client";
+import { telHref } from "@/lib/telHref";
 import { useMobileTitle } from "@/contexts/MobileTitleContext";
 import OverviewTab from "@/components/mobile/residents/tabs/OverviewTab";
 import NotesTab from "@/components/mobile/residents/tabs/NotesTab";
@@ -78,6 +79,10 @@ export default function MobileResidentDetail() {
     : "";
   const facilityName = placement?.facility?.name?.replace(/^#\d+\s*/, "") || "Unassigned";
   const roomBed = [placement?.room?.room_number, placement?.bed?.bed_label].filter(Boolean).join(" / ");
+  // Facility phone (public.facility.phone). Rendered only when dialable; NULL /
+  // "" / whitespace (common for outside/partner homes) renders nothing at all.
+  const facilityTel = telHref(placement?.facility?.phone);
+  const facilityPhone = facilityTel ? String(placement.facility.phone).trim() : null;
 
   if (isLoading || !resident) {
     return (
@@ -118,6 +123,14 @@ export default function MobileResidentDetail() {
             <p className="text-xs text-muted-foreground truncate">
               {facilityName}{roomBed ? ` · ${roomBed}` : ""}
             </p>
+            {facilityPhone && (
+              <a
+                href={facilityTel}
+                className="block text-xs text-muted-foreground hover:text-foreground underline-offset-2 hover:underline truncate mt-0.5"
+              >
+                {facilityPhone}
+              </a>
+            )}
           </div>
         </div>
 
