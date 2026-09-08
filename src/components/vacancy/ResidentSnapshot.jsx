@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { useOccupancyData } from "@/hooks/useOccupancyData";
+import { telHref } from "@/lib/telHref";
 import {
   isMCRecup, isMCLongTerm, isMasterCare, isASC, isILS, isKaiser, isAlta, isPrivatePay,
 } from "@/lib/payerCanonical";
@@ -13,6 +15,7 @@ import {
  *   • useOccupancyData() → facilities / rooms / beds / activeAssignments /
  *     perFacility (source of truth: Assignment → Bed → Room → Facility).
  *   • Residents fetched by id via base44.entities.Resident.filter({ id:{ $in } })
+ *     (select * — id is included; the name on each row links to /residents/:id)
  *     built from the active assignments (mirrors FinanceCollections.jsx:63-71).
  *   • Payer per resident derived through the canonical PayerAlias helpers
  *     (payerCanonical.js) off the resident's active BillingProfile — same
@@ -64,13 +67,6 @@ function cleanFacilityName(name) {
 function facilityAddress(f) {
   const cityState = f.city ? `${f.city}, ${f.state || "CA"}` : (f.state || "");
   return [f.address, cityState, f.zip].filter(Boolean).join(" · ");
-}
-
-// Digits-only tel: href; null when there's no dialable number.
-function telHref(phone) {
-  if (!phone) return null;
-  const digits = String(phone).replace(/[^\d+]/g, "");
-  return digits ? `tel:${digits}` : null;
 }
 
 function initials(name) {
@@ -322,7 +318,11 @@ export default function ResidentSnapshot() {
                     {list.map((r) => (
                       <div className={`bed b-${r.code}`} key={r.id}>
                         <div className="avatar">{initials(r.name)}</div>
-                        <div className="vt-nm"><Highlighted text={r.name} q={q} /></div>
+                        {/* Only the name is the click target — the card body and
+                            chips stay non-interactive. Same route the Residents
+                            list / Occupancy grid use (/residents/:id), via the
+                            router so it stays in-app, same tab. */}
+                        <Link className="vt-nm" to={`/residents/${r.id}`}><Highlighted text={r.name} q={q} /></Link>
                         <div className="vt-chips">
                           {r.flags.map((fl, k) => (
                             <span className={flagClass(fl)} key={k}>{fl}</span>
