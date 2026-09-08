@@ -1,4 +1,5 @@
 import { isApprovalRequest } from "./taskApprovals";
+import { isErrorFound } from "./taskTypes";
 
 // Shared task display vocabulary — the SINGLE source of truth for how a task's
 // status and priority are labelled and coloured. Used by the Tasks page and by
@@ -38,6 +39,15 @@ export const APPROVAL_STATUS_LABEL = {
   cancelled: "Cancelled",
 };
 
+// An Error Found report reuses the status column too. It has no reviewer and
+// no rework: 'pending' is "Operations has not closed it yet" and 'approved' is
+// simply "closed". Colours are unchanged — only the wording differs.
+export const ERROR_FOUND_STATUS_LABEL = {
+  pending: "Open",
+  approved: "Closed",
+  cancelled: "Cancelled",
+};
+
 /**
  * The label for a task's status, approval-aware. Takes the TASK (not the bare
  * status) because the wording depends on task_type. Every surface that shows a
@@ -47,6 +57,7 @@ export const APPROVAL_STATUS_LABEL = {
 export function statusLabelFor(task) {
   return (
     (isApprovalRequest(task) ? APPROVAL_STATUS_LABEL[task?.status] : null) ||
+    (isErrorFound(task) ? ERROR_FOUND_STATUS_LABEL[task?.status] : null) ||
     STATUS_LABEL[task?.status] ||
     task?.status
   );

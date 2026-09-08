@@ -50,6 +50,9 @@ const ALERT = {
   APPROVAL_REQUESTED: "task_approval_requested",
   APPROVAL_GRANTED: "task_approval_granted",
   APPROVAL_DECLINED: "task_approval_declined",
+  // Error Found flow (see src/lib/taskErrorFound.js).
+  ERROR_REPORTED: "task_error_reported",
+  ERROR_CLOSED: "task_error_closed",
 };
 
 // Trim a comment body to a sane length for the email preview so a long update
@@ -252,6 +255,34 @@ function buildEmail(alertType, { task, recipient, actorName, commentBody }) {
           `Category: ${approvalCategory}`,
           `Amount: ${approvalAmount}`,
           `Reason: ${task.review_note?.trim() || "(no reason left)"}`,
+          `View it here: ${link}`,
+        ],
+      };
+
+    // ── Error Found flow ─────────────────────────────────────────────────────
+    // REPORTED goes to every Operations seat. It is an internal correction
+    // record, not an approval: the recipient reviews it and closes it.
+    case ALERT.ERROR_REPORTED:
+      return {
+        subject: `Error found: ${title}`,
+        lines: [
+          `Hi ${first},`,
+          `${actor} reported an error.`,
+          `Error: ${title}`,
+          `What was wrong: ${task.error_what_wrong?.trim() || "(not given)"}`,
+          `What it affected: ${task.error_what_affected?.trim() || "(not given)"}`,
+          `Corrected: ${task.error_corrected ? "yes" : "not yet"}`,
+          `Done when: ${doneWhen}`,
+          `Review and close it here: ${link}`,
+        ],
+      };
+    case ALERT.ERROR_CLOSED:
+      return {
+        subject: `Error closed: ${title}`,
+        lines: [
+          `Hi ${first},`,
+          `${actor} closed your error report${task.error_corrected ? " as corrected" : ""}.`,
+          `Error: ${title}`,
           `View it here: ${link}`,
         ],
       };
