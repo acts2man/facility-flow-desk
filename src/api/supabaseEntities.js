@@ -419,6 +419,9 @@ const KNOWN_TABLES = new Set([
   "v_payout_summary",
   // Read-only view: in-flight ACH payments per invoice (display only).
   "v_invoice_pending_payment",
+  // Telemetry: errors the hosted pay page showed payers (read-only in the CRM;
+  // written only by pay-portal's client_error action). See SystemHealth.
+  "pay_portal_client_error",
 ]);
 
 // Base44 field names that differ from the Supabase column names. Applied to

@@ -34,7 +34,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { loadStripe } from '@stripe/stripe-js';
 import { Elements, PaymentElement, useElements, useStripe } from '@stripe/react-stripe-js';
-import { callPortal, money } from '@/lib/payPortalClient';
+import { callPortal, money, reportClientError } from '@/lib/payPortalClient';
+import PayErrorBoundary from '@/components/hostedpay/PayErrorBoundary';
 
 /** The token is the whole identity: /pay-pni/<40 hex chars>. */
 function tokenFromPath() {
@@ -117,6 +118,12 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
   const [prepared, setPrepared] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  // Every error the payer is shown is also reported, with the SAME string, so
+  // the office can see what the browser saw. Reporting is fire-and-forget.
+  const showError = (stage, message, errorCode) => {
+    setError(message);
+    reportClientError({ token, payableType: 'pni', stage, message, errorCode });
+  };
 
   const [amountInput, setAmountInput] = useState(() => (quote.balance_cents / 100).toFixed(2));
   const [payingFull, setPayingFull] = useState(true);
@@ -155,12 +162,12 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
     try {
       const submitResult = await elements.submit();
       if (submitResult.error) {
-        setError(submitResult.error.message || 'Please check your payment details.');
+        showError('stripe_elements', submitResult.error.message || 'Please check your payment details.', submitResult.error.code);
         return;
       }
       const { confirmationToken, error: ctError } = await stripe.createConfirmationToken({ elements });
       if (ctError || !confirmationToken?.id) {
-        setError(ctError?.message || 'We could not read your payment details. Please try again.');
+        showError('stripe_elements', ctError?.message || 'We could not read your payment details. Please try again.', ctError?.code);
         return;
       }
       const result = await callPortal('pni_prepare', {
@@ -169,13 +176,13 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
         amount_to_pay_cents: amountCents,
       });
       if (!result.ok) {
-        setError(result.message || 'We could not work out the fee for that payment method. Please try another.');
+        showError('prepare', result.message || 'We could not work out the fee for that payment method. Please try another.', result.error);
         return;
       }
       setPrepared({ ...result, confirmation_token_id: confirmationToken.id });
       setStep('review');
     } catch (err) {
-      setError(err?.message || 'Something went wrong. Please try again.');
+      showError('prepare', err?.message || 'Something went wrong. Please try again.', err?.code || err?.name);
     } finally {
       setBusy(false);
     }
@@ -194,7 +201,7 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
       });
 
       if (!result.ok) {
-        setError(result.message || 'That payment did not go through. Please try again.');
+        showError('confirm', result.message || 'That payment did not go through. Please try again.', result.error);
         // A declined card is fixable in place — go back rather than reloading.
         setStep('entry');
         setPrepared(null);
@@ -208,7 +215,7 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
           clientSecret: result.client_secret,
         });
         if (actionError) {
-          setError(actionError.message || 'Your bank did not approve that payment. Please try again or use another method.');
+          showError('next_action', actionError.message || 'Your bank did not approve that payment. Please try again or use another method.', actionError.decline_code || actionError.code);
           setStep('entry');
           setPrepared(null);
           return;
@@ -226,7 +233,7 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
           });
           return;
         }
-        setError('That payment did not complete. Please try again.');
+        showError('next_action', 'That payment did not complete. Please try again.', paymentIntent?.status);
         setStep('entry');
         setPrepared(null);
         return;
@@ -234,7 +241,7 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
 
       onPaid(result);
     } catch (err) {
-      setError(err?.message || 'Something went wrong. Please try again.');
+      showError('confirm', err?.message || 'Something went wrong. Please try again.', err?.code || err?.name);
     } finally {
       setBusy(false);
     }
@@ -344,7 +351,12 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
 
       <div>
         <span className="block text-sm font-medium text-slate-700 mb-2">Payment method</span>
-        <PaymentElement options={{ layout: 'tabs' }} />
+        <PaymentElement
+          options={{ layout: 'tabs' }}
+          // stripe.js failing to mount the form is the failure that never
+          // reaches our server on its own.
+          onLoadError={(e) => showError('stripe_elements', e?.error?.message || 'We could not load the secure payment form. Please reload the page or contact the billing office.', e?.error?.code)}
+        />
       </div>
 
       {/* Disclosure BEFORE payment, naming the card brands — required reading,
@@ -419,6 +431,16 @@ function SuccessPanel({ quote, receipt }) {
 
 export default function PniPayPage() {
   const token = useMemo(tokenFromPath, []);
+  // The boundary sits OUTSIDE everything that can render, so a crash anywhere
+  // below is shown as a notice and reported, rather than a blank screen.
+  return (
+    <PayErrorBoundary token={token} payableType="pni">
+      <PniPayPageBody token={token} />
+    </PayErrorBoundary>
+  );
+}
+
+function PniPayPageBody({ token }) {
   const [quote, setQuote] = useState(null);
   const [failure, setFailure] = useState(null);
   const [amountCents, setAmountCents] = useState(0);
@@ -427,23 +449,46 @@ export default function PniPayPage() {
 
   useEffect(() => {
     let cancelled = false;
+    // Same string on screen and in the report, always.
+    const fail = (stage, title, message, errorCode) => {
+      setFailure({ title, message });
+      reportClientError({ token, payableType: 'pni', stage, message, errorCode });
+    };
     if (!token) {
-      setFailure({ title: 'This link is not valid', message: 'Please use the payment link you were sent.' });
+      fail('load', 'This link is not valid', 'Please use the payment link you were sent.', 'missing_token');
       return undefined;
     }
     (async () => {
-      const result = await callPortal('pni_quote', { token });
+      let result;
+      try {
+        result = await callPortal('pni_quote', { token });
+      } catch (err) {
+        // fetch itself failed (offline, blocked, DNS) — the page used to spin
+        // forever here with nothing on our side. Say so, and report it.
+        if (cancelled) return;
+        fail('quote', 'We could not open this payment link', err?.message || 'Please check your connection and try again.', err?.name);
+        return;
+      }
       if (cancelled) return;
       if (!result.ok) {
-        setFailure({
-          title: result.error === 'pni_paid' ? 'Nothing is owed' : 'We could not open this payment link',
-          message: result.message || 'Please contact the home.',
-        });
+        fail(
+          'quote',
+          result.error === 'pni_paid' ? 'Nothing is owed' : 'We could not open this payment link',
+          result.message || 'Please contact the home.',
+          result.error,
+        );
         return;
       }
       // One Stripe instance, created with THIS LLC's publishable key — each LLC
       // is a separate standalone Stripe account, so the key comes from the quote.
-      stripePromiseRef.current = loadStripe(result.publishable_key);
+      // If stripe.js itself cannot load, show a notice rather than a dead form —
+      // and report it.
+      stripePromiseRef.current = loadStripe(result.publishable_key).catch((err) => {
+        if (!cancelled) {
+          fail('load', 'We could not open the payment form', 'The secure payment form could not be loaded in this browser. Please try another browser or contact the home.', err?.message);
+        }
+        return null;
+      });
       setAmountCents(result.balance_cents);
       setQuote(result);
     })();

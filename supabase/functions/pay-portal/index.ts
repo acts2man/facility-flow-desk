@@ -1398,6 +1398,81 @@ async function resolveBillerName(
 
 // ── Handler ──────────────────────────────────────────────────────────────────
 
+// ── client_error ─────────────────────────────────────────────────────────────
+// TELEMETRY, NOT LOGIC. The pay page calls this whenever it shows the payer an
+// error — including the ones Stripe Elements raises in the browser that never
+// reach this function otherwise. It writes one pay_portal_client_error row and
+// nothing else: it never throws, always answers 200 {ok:true}, and cannot touch
+// whether a payment succeeds. See the migration for what the table may hold
+// (no payer identity, ever).
+const CLIENT_ERROR_STAGES = new Set(["load", "quote", "prepare", "confirm", "stripe_elements", "next_action", "receipt", "render"]);
+const CLIENT_ERROR_MAX_PER_MINUTE = 10;
+// Crude per-isolate throttle keyed by the raw token string, so a broken render
+// loop cannot flood the table. Backed by a DB count for resolvable tokens.
+const clientErrorBuckets = new Map<string, { at: number; n: number }>();
+
+async function handleClientError(supabase: ReturnType<typeof createClient>, body: any, req: Request): Promise<Response> {
+  try {
+    const clip = (v: unknown, max: number): string | null => {
+      if (v === null || v === undefined) return null;
+      const s = String(v);
+      return s.length > max ? s.slice(0, max) : s;
+    };
+    const rawToken = typeof body?.token === "string" ? body.token : "";
+    const key = rawToken || "no-token";
+    const now = Date.now();
+    const bucket = clientErrorBuckets.get(key);
+    if (bucket && now - bucket.at < 60_000) {
+      if (bucket.n >= CLIENT_ERROR_MAX_PER_MINUTE) return json({ ok: true });
+      bucket.n += 1;
+    } else {
+      clientErrorBuckets.set(key, { at: now, n: 1 });
+      if (clientErrorBuckets.size > 5000) clientErrorBuckets.clear();
+    }
+
+    const row: Record<string, unknown> = {
+      token_id: null,
+      invoice_id: null,
+      resident_id: null,
+      llc_id: null,
+      payable_type: ["invoice", "pni"].includes(body?.payable_type) ? body.payable_type : null,
+      stage: CLIENT_ERROR_STAGES.has(body?.stage) ? body.stage : "unknown",
+      message: clip(body?.message, 500) || "(empty)",
+      error_code: clip(body?.error_code, 200),
+      user_agent: clip(body?.user_agent ?? req.headers.get("user-agent"), 300),
+    };
+
+    // Resolve the token if it can be resolved. Best effort — an unresolvable
+    // token is recorded with nulls, because an invalid link is itself a failure.
+    if (isToken(rawToken)) {
+      const { data: link } = await supabase
+        .from("invoice_pay_link").select("id, invoice_id").eq("token", rawToken).maybeSingle();
+      if (link) {
+        row.token_id = link.id; row.invoice_id = link.invoice_id; row.payable_type = "invoice";
+        const { data: inv } = await supabase
+          .from("accounting_invoice").select("llc_id, resident_id").eq("id", link.invoice_id).maybeSingle();
+        if (inv) { row.llc_id = inv.llc_id ?? null; row.resident_id = inv.resident_id ?? null; }
+      } else {
+        const { data: pni } = await supabase
+          .from("pni_pay_link").select("id, resident_id, llc_id").eq("token", rawToken).maybeSingle();
+        if (pni) { row.token_id = pni.id; row.resident_id = pni.resident_id; row.llc_id = pni.llc_id; row.payable_type = "pni"; }
+      }
+      if (row.token_id) {
+        const { count } = await supabase
+          .from("pay_portal_client_error").select("id", { count: "exact", head: true })
+          .eq("token_id", row.token_id).gte("created_at", new Date(now - 60_000).toISOString());
+        if ((count ?? 0) >= CLIENT_ERROR_MAX_PER_MINUTE) return json({ ok: true });
+      }
+    }
+
+    const { error } = await supabase.from("pay_portal_client_error").insert(row);
+    if (error) console.error("[pay-portal] client_error insert failed:", error.message);
+  } catch (err) {
+    console.error("[pay-portal] client_error failed:", (err as Error)?.message ?? err);
+  }
+  return json({ ok: true });
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
 
@@ -1410,6 +1485,13 @@ Deno.serve(async (req) => {
   try { body = await req.json(); } catch { return json({ ok: false, error: "bad_json" }, 400); }
 
   const action = String(body?.action ?? "");
+
+  // ── client_error ──────────────────────────────────────────────────────────
+  // Dispatched FIRST, before any token loading: it must record a report even
+  // when the token is invalid, and it must never be able to fail the caller.
+  if (action === "client_error") {
+    return await handleClientError(supabase, body, req);
+  }
 
   // ── autopay_consent ───────────────────────────────────────────────────────
   // The authorization sentence for a given day, composed HERE so the words the

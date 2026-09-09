@@ -61,7 +61,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { loadStripe } from '@stripe/stripe-js';
 import { Elements, PaymentElement, useElements, useStripe } from '@stripe/react-stripe-js';
-import { callPortal, money } from '@/lib/payPortalClient';
+import { callPortal, money, reportClientError } from '@/lib/payPortalClient';
+import PayErrorBoundary from '@/components/hostedpay/PayErrorBoundary';
 import AutopayOptIn, { EMPTY_AUTOPAY } from '@/components/hostedpay/AutopayOptIn';
 import InvoiceChooser from '@/components/hostedpay/InvoiceChooser';
 import { paySummary, PENDING_CLEARING_NOTE } from '@/lib/pendingPayments';
@@ -237,6 +238,12 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
   const [prepared, setPrepared] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  // Every error the payer is shown is also reported, with the SAME string, so
+  // the office can see what the browser saw. Reporting is fire-and-forget.
+  const showError = (stage, message, errorCode) => {
+    setError(message);
+    reportClientError({ token, payableType: 'invoice', stage, message, errorCode });
+  };
 
   // { on, day, consentText } — see AutopayOptIn. consentText is the server's
   // own wording, fetched by that component and handed back unmodified.
@@ -359,12 +366,12 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
     try {
       const submitResult = await elements.submit();
       if (submitResult.error) {
-        setError(submitResult.error.message || 'Please check your payment details.');
+        showError('stripe_elements', submitResult.error.message || 'Please check your payment details.', submitResult.error.code);
         return;
       }
       const { confirmationToken, error: ctError } = await stripe.createConfirmationToken({ elements });
       if (ctError || !confirmationToken?.id) {
-        setError(ctError?.message || 'We could not read your payment details. Please try again.');
+        showError('stripe_elements', ctError?.message || 'We could not read your payment details. Please try again.', ctError?.code);
         return;
       }
       // ONE of the two shapes, never both. `allocations` present is what puts
@@ -378,13 +385,13 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
           : { amount_to_pay_cents: amountCents }),
       });
       if (!result.ok) {
-        setError(result.message || 'We could not work out the fee for that payment method. Please try another.');
+        showError('prepare', result.message || 'We could not work out the fee for that payment method. Please try another.', result.error);
         return;
       }
       setPrepared({ ...result, confirmation_token_id: confirmationToken.id });
       setStep('review');
     } catch (err) {
-      setError(err?.message || 'Something went wrong. Please try again.');
+      showError('prepare', err?.message || 'Something went wrong. Please try again.', err?.code || err?.name);
     } finally {
       setBusy(false);
     }
@@ -411,7 +418,7 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
       });
 
       if (!result.ok) {
-        setError(result.message || 'That payment did not go through. Please try again.');
+        showError('confirm', result.message || 'That payment did not go through. Please try again.', result.error);
         // A declined card is fixable in place — go back so they can edit or
         // switch method rather than reloading the page.
         setStep('entry');
@@ -426,7 +433,7 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
           clientSecret: result.client_secret,
         });
         if (actionError) {
-          setError(actionError.message || 'Your bank did not approve that payment. Please try again or use another method.');
+          showError('next_action', actionError.message || 'Your bank did not approve that payment. Please try again or use another method.', actionError.decline_code || actionError.code);
           setStep('entry');
           setPrepared(null);
           return;
@@ -455,7 +462,7 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
           });
           return;
         }
-        setError('That payment did not complete. Please try again.');
+        showError('next_action', 'That payment did not complete. Please try again.', paymentIntent?.status);
         setStep('entry');
         setPrepared(null);
         return;
@@ -463,7 +470,7 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
 
       onPaid(result);
     } catch (err) {
-      setError(err?.message || 'Something went wrong. Please try again.');
+      showError('confirm', err?.message || 'Something went wrong. Please try again.', err?.code || err?.name);
     } finally {
       setBusy(false);
     }
@@ -708,6 +715,9 @@ function PaymentForm({ token, quote, amountCents, setAmountCents, onPaid }) {
         <PaymentElement
           options={{ layout: 'tabs' }}
           onChange={(e) => setMethodComplete(Boolean(e?.complete))}
+          // stripe.js failing to mount the form (blocked script, Radar, a bad
+          // key) is the failure that never reaches our server on its own.
+          onLoadError={(e) => showError('stripe_elements', e?.error?.message || 'We could not load the secure payment form. Please reload the page or contact the billing office.', e?.error?.code)}
         />
       </div>
 
@@ -810,7 +820,9 @@ function SuccessPanel({ token, quote, receipt }) {
         payment_intent_id: receipt.payment_intent_id,
       });
       if (!result.ok || !result.pdf_base64) {
-        setError('We could not build your receipt. Please contact the billing office.');
+        const message = 'We could not build your receipt. Please contact the billing office.';
+        setError(message);
+        reportClientError({ token, payableType: 'invoice', stage: 'receipt', message, errorCode: result.error });
         return;
       }
       // The server read this off the posted payment rows where they exist, so
@@ -828,7 +840,9 @@ function SuccessPanel({ token, quote, receipt }) {
       a.remove();
       URL.revokeObjectURL(url);
     } catch (err) {
-      setError(err?.message || 'We could not build your receipt.');
+      const message = err?.message || 'We could not build your receipt.';
+      setError(message);
+      reportClientError({ token, payableType: 'invoice', stage: 'receipt', message, errorCode: err?.code || err?.name });
     } finally {
       setDownloading(false);
     }
@@ -910,6 +924,16 @@ function SuccessPanel({ token, quote, receipt }) {
 
 export default function PayPage() {
   const token = useMemo(tokenFromPath, []);
+  // The boundary sits OUTSIDE everything that can render, so a crash anywhere
+  // below is shown as a notice and reported, rather than a blank screen.
+  return (
+    <PayErrorBoundary token={token} payableType="invoice">
+      <PayPageBody token={token} />
+    </PayErrorBoundary>
+  );
+}
+
+function PayPageBody({ token }) {
   const [quote, setQuote] = useState(null);
   const [failure, setFailure] = useState(null);
   const [amountCents, setAmountCents] = useState(0);
@@ -918,24 +942,49 @@ export default function PayPage() {
 
   useEffect(() => {
     let cancelled = false;
+    // Same string on screen and in the report, always.
+    const fail = (stage, title, message, errorCode) => {
+      setFailure({ title, message });
+      reportClientError({ token, payableType: 'invoice', stage, message, errorCode });
+    };
     if (!token) {
-      setFailure({ title: 'This link is not valid', message: 'Please use the payment link in your invoice email.' });
+      fail('load', 'This link is not valid', 'Please use the payment link in your invoice email.', 'missing_token');
       return undefined;
     }
     (async () => {
-      const result = await callPortal('quote', { token });
+      let result;
+      try {
+        result = await callPortal('quote', { token });
+      } catch (err) {
+        // fetch itself failed (offline, blocked, DNS) — the page used to spin
+        // forever here with nothing on our side. Say so, and report it.
+        if (cancelled) return;
+        fail('quote', 'We could not open this payment link', err?.message || 'Please check your connection and try again.', err?.name);
+        return;
+      }
       if (cancelled) return;
       if (!result.ok) {
-        setFailure({
-          title: result.error === 'invoice_paid' || result.error === 'invoice_closed' ? 'Nothing is due' : 'We could not open this payment link',
-          message: result.message || 'Please contact the billing office.',
-        });
+        fail(
+          'quote',
+          result.error === 'invoice_paid' || result.error === 'invoice_closed' ? 'Nothing is due' : 'We could not open this payment link',
+          result.message || 'Please contact the billing office.',
+          result.error,
+        );
         return;
       }
       // One Stripe instance, created with THIS LLC's publishable key. Each LLC
       // is a separate standalone Stripe account, so the key must come from the
       // quote — there is no single platform key to fall back on.
-      stripePromiseRef.current = loadStripe(result.publishable_key);
+      //
+      // If stripe.js itself cannot load (blocked by an extension or a network
+      // filter), the form would otherwise sit there with a Continue button that
+      // does nothing. Show a notice instead — and report it.
+      stripePromiseRef.current = loadStripe(result.publishable_key).catch((err) => {
+        if (!cancelled) {
+          fail('load', 'We could not open the payment form', 'The secure payment form could not be loaded in this browser. Please try another browser or contact the billing office.', err?.message);
+        }
+        return null;
+      });
       // Seed the amount with what is left AFTER anything already in flight.
       // With nothing pending this is result.balance_cents, unchanged.
       setAmountCents(paySummary(result).remainingCents);
