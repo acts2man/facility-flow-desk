@@ -194,6 +194,14 @@ do $$ begin
   assert (select additional_roles from functional_assignment where user_email = 'ninaj1984@gmail.com')
          = '["operations"]'::jsonb, 'seed must be idempotent';
 end $$;
+-- On a database with NO Operations account (a preview branch) the seed must be
+-- a no-op that does not raise — nothing to verify there.
+delete from functional_assignment where user_email = 'ninaj1984@gmail.com';
+\i :seed_path
+do $$ begin
+  assert (select count(*) from functional_assignment where coalesce(additional_roles,'[]'::jsonb) ? 'operations') = 0,
+         'seed must not invent a holder on a database without the account';
+end $$;
 \echo '9. operations token seed ................... ok'
 \echo
 \echo 'ALL TASK-FLOW PROOFS PASSED'
