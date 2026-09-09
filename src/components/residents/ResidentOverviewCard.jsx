@@ -9,6 +9,7 @@ import { calcAge } from "@/lib/residentStatus";
 import { format, parseISO } from "date-fns";
 import { User, Phone, Mail, Calendar, Building2, Tag, Pencil, CreditCard, AlertTriangle } from "lucide-react";
 import { codeStatusLabel } from "@/lib/codeStatus";
+import { telHref } from "@/lib/telHref";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -97,6 +98,10 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
   const placementStr = activeFacility
     ? `${activeFacility.name}${activeRoom ? ` · Room ${activeRoom.room_number}` : ""}${activeBed ? ` · Bed ${activeBed.bed_label}` : ""}`
     : null;
+  // Facility phone (public.facility.phone, free text). Trimmed so a
+  // whitespace-only value is treated as "no phone on file".
+  const facilityTel = telHref(activeFacility?.phone);
+  const facilityPhone = facilityTel ? String(activeFacility.phone).trim() : null;
   
 
 
@@ -128,6 +133,18 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
                 <div className="text-right shrink-0">
                   <p className="text-xs text-muted-foreground uppercase tracking-wide font-semibold mb-0.5">Facility Address</p>
                   <p className="text-sm text-foreground font-medium">{activeFacility.address}</p>
+                  {/* Facility phone — secondary line under the address, tappable
+                      on mobile via tel:. Rendered ONLY when public.facility.phone
+                      holds a dialable value; NULL / "" / whitespace (common for
+                      outside/partner homes) renders nothing — no label, no dash. */}
+                  {facilityPhone && (
+                    <a
+                      href={facilityTel}
+                      className="block text-xs text-muted-foreground hover:text-foreground hover:underline underline-offset-2 mt-0.5"
+                    >
+                      {facilityPhone}
+                    </a>
+                  )}
                 </div>
               )}
             </div>

@@ -137,6 +137,14 @@
   display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
   overflow:hidden;
 }
+/* The name is a router <Link> to the resident account. It inherits the row's
+   typography above; these rules only add link affordance — hover/focus tint
+   to the brand gold plus an underline — and keep the resting state identical
+   to the old plain <div> in both themes. */
+.vt-snapshot a.vt-nm{ text-decoration:none; color:var(--nm); transition:color .16s; cursor:pointer; }
+.vt-snapshot a.vt-nm:hover,
+.vt-snapshot a.vt-nm:focus-visible{ color:var(--gold); text-decoration:underline; text-underline-offset:3px; text-decoration-thickness:1px; }
+.vt-snapshot a.vt-nm:focus-visible{ outline:2px solid rgba(212,162,59,.55); outline-offset:2px; border-radius:4px; }
 .vt-snapshot .vt-chips{
   flex:0 0 auto; display:flex; flex-wrap:wrap;
   gap:6px; justify-content:flex-end; align-items:center;
