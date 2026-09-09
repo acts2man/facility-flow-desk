@@ -80,6 +80,16 @@ const ENTITY_ALIASES = {
   TaskComment: "task_comment",
   // Read-only per-task cycle-time view (days to submit/close, days late, etc.).
   VTaskMetrics: "v_task_metrics",
+  // An assignee's "please move this" on a task; Operations reassigns or
+  // declines. snakeCase() would yield task_reassignment_request correctly;
+  // pinned for parity with the other task_* tables above.
+  TaskReassignmentRequest: "task_reassignment_request",
+  // Read-only view: the MasterCare billing profiles the monthly Anthem
+  // verification covers (has_anthem = true) and the ones missing an Anthem
+  // policy (System Health data-quality list). snakeCase('VInsurance…') would
+  // collapse the leading "VI" run to "vinsurance_…", so pin it — same reason
+  // as VTaskMetrics above.
+  VInsuranceVerificationTargets: "v_insurance_verification_targets",
   // Temporary task-queue coverage (a designated backup works someone's queue
   // while they are out). snakeCase('UserCoverage') yields user_coverage
   // correctly; pinned for parity with the other user_* tables above.
@@ -287,6 +297,8 @@ const KNOWN_TABLES = new Set([
   "task_event",
   "task_comment",
   "v_task_metrics",
+  "task_reassignment_request",
+  "v_insurance_verification_targets",
   "user_coverage",
   "incident_report",
   "care_home",

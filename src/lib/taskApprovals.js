@@ -31,7 +31,7 @@
  * unit-testable in a node environment — same convention as userVisibility.js.
  */
 
-import { TASK_TYPE_APPROVAL, isErrorFound } from "./taskTypes";
+import { TASK_TYPE_APPROVAL, isErrorFound, isInsuranceVerification } from "./taskTypes";
 
 /** The task_type value that marks a task as an approval request. Defined in
  *  src/lib/taskTypes.js alongside the other manual types; re-exported here so
@@ -264,6 +264,10 @@ export function canCloseFromAssigneeSeat({ task, userId, coveredIds }) {
   if (!task) return false;
   if (isApprovalRequest(task)) return false;
   if (isErrorFound(task)) return false;
+  // Closes by recording an outcome (src/lib/insuranceVerification.js), never
+  // from the queue — same reason as the two above: no reviewer, so "Mark done"
+  // would self-close it with nothing recorded.
+  if (isInsuranceVerification(task)) return false;
   if (!["pending", "rework"].includes(task.status)) return false;
   const isAssignee = !!userId && userId === task.assigned_to;
   const isCovering = !!task.assigned_to && !!coveredIds?.has?.(task.assigned_to);

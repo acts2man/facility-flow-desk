@@ -18,6 +18,8 @@ Rules that apply today:
 
 **Before any bulk operation or destructive action:** back up first (CSV/SQL export of the affected Supabase tables), dry-run any destructive function, and confirm you are pointed at the intended Supabase project/environment before mutating.
 
+**Before any work on the task module (acknowledge, reassignment, department routing, insurance verification, Error Found), read [`docs/TASK_ROUTING_AND_VERIFICATION.md`](docs/TASK_ROUTING_AND_VERIFICATION.md) and [`docs/TASK_ERROR_FOUND_ROUTING.md`](docs/TASK_ERROR_FOUND_ROUTING.md).** Only `executive_director`, `app_manager` or the `operations` token may change `task.assigned_to`.
+
 **Before any work on payments, vendors, CheckRegister, staff payouts, or 1099 reporting, read [`docs/PAYMENT_1099_ARCHITECTURE.md`](docs/PAYMENT_1099_ARCHITECTURE.md).** It defines the single source of truth (the sacred quad on payment records) and the non-negotiable rules. **Do not add stored derived totals.**
 
 **Conversational rule for every working session:**

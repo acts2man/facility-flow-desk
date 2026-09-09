@@ -1404,6 +1404,41 @@ export function canDeleteTask(functionalRole) {
 }
 
 /**
+ * Who may CHANGE A TASK'S ASSIGNEE — the executive_director / app_manager
+ * tier, or the holder of the operations routing token (OPERATIONS_ROLE, held
+ * as an ADDITIONAL role on functional_assignment — see
+ * src/lib/taskErrorFound.js).
+ *
+ * This is deliberately NARROWER than canEditTask. A task's creator and its
+ * reviewer keep every other edit (title, due date, criteria, reviewer,
+ * priority, description, links) but can no longer move the work to a different
+ * person: reassignment is Operations' call, reached through the assignee's
+ * "Request reassignment" (src/lib/taskReassignment.js). The same predicate
+ * gates redirecting a department task (src/lib/taskDepartments.js).
+ *
+ * Exactly ONE seat is consulted for the operations token: the caller must pass
+ * the signed-in user's additional_roles (AuthContext exposes them) — the
+ * primary functionalRole alone never carries it.
+ *
+ * @param {string|null|undefined} functionalRole  primary functional role
+ * @param {string[]} [additionalRoles]            functional_assignment.additional_roles
+ * @returns {boolean}
+ */
+export function canReassignTask(functionalRole, additionalRoles = []) {
+  if (isTaskAdminRole(functionalRole)) return true;
+  const held = [functionalRole, ...(Array.isArray(additionalRoles) ? additionalRoles : [])]
+    .map((r) => (typeof r === "string" ? r.trim().toLowerCase() : ""))
+    .filter(Boolean);
+  return held.includes(TASK_REASSIGN_TOKEN);
+}
+
+// The operations routing token, spelled here rather than imported so this
+// module's import graph stays exactly as it is (taskErrorFound.js is the owner
+// of the constant; src/lib/__tests__/permissions.tasks.test.js pins the two
+// strings together).
+const TASK_REASSIGN_TOKEN = "operations";
+
+/**
  * Who may MANUALLY ESCALATE a task — raise it to the person who owns the
  * outcome without waiting for the daily sweep's overdue threshold.
  *

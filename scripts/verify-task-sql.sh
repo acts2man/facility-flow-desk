@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run the Error Found / self-close task migration and its behavioural proof
+# Run the task-module migrations (Error Found / self-close, then acknowledge /
+# reassignment / departments / insurance verification) and their behavioural proofs
 # against a throwaway PostgreSQL cluster. Nothing here touches the live database.
 #
 #   ./scripts/verify-task-sql.sh
@@ -39,4 +40,18 @@ done
 echo "→ behaviour"
 run -v seed_path="$REPO/supabase/migrations/20260908120100_operations_routing_token.sql" \
     -f "$REPO/supabase/tests/task_flow/02_behaviour.sql" 2>&1 |
+  grep -v '^INSERT\|^UPDATE\|^SET\|^DO\|^$'
+
+# ── Additions: acknowledge / reassignment / departments / insurance ─────────
+echo "→ fixture (routing seats, billing profiles, policies, alerts)"
+run -q -f "$REPO/supabase/tests/task_flow/03_additions_fixture.sql" >/dev/null
+
+for m in 20260909120000_task_ack_reassign_department \
+         20260909120100_insurance_verification_tasks; do
+  echo "→ $m"
+  run -q -f "$REPO/supabase/migrations/$m.sql" >/dev/null
+done
+
+echo "→ behaviour (additions)"
+run -f "$REPO/supabase/tests/task_flow/04_additions_behaviour.sql" 2>&1 |
   grep -v '^INSERT\|^UPDATE\|^SET\|^DO\|^$'
