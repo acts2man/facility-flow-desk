@@ -423,11 +423,20 @@ $$;
 
 grant execute on function public.insurance_verification_month_summary(text) to authenticated, service_role;
 
--- ── 7. Schedule ──────────────────────────────────────────────────────────────
+-- ── 7. Schedule — registered DISABLED ────────────────────────────────────────
 -- pg_cron evaluates in UTC. '15 14 * * *' = 07:15 PT (06:15 PT during standard
 -- time) — before the 08:50 PT alert-email digest, so the day's new tasks are in
 -- that morning's email. The function itself decides whether today opens a slot;
 -- outside business days 1–5 it only raises profiles that became affected since.
+--
+-- The job is created with active = false. It creates NOTHING until it is
+-- switched on, which is a separate, deliberate step AFTER the dry-run plan
+-- (`select * from generate_insurance_verification_tasks(true);`) has been
+-- reviewed:
+--     update cron.job set active = true  where jobname = 'insurance-verification-daily';
+-- and back off again with:
+--     update cron.job set active = false where jobname = 'insurance-verification-daily';
+--
 -- Guarded so a database without pg_cron (a local verification cluster) still
 -- applies the rest of this file.
 do $$
@@ -444,6 +453,8 @@ begin
     '15 14 * * *',
     $job$ select public.generate_insurance_verification_tasks(false); $job$
   );
+  update cron.job set active = false where jobname = 'insurance-verification-daily';
+  raise notice 'insurance-verification-daily registered but INACTIVE — enable it after reviewing the dry run';
 end $$;
 
 commit;
