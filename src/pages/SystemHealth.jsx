@@ -5,6 +5,7 @@ import { ShieldCheck, AlertTriangle, AlertCircle, Wrench } from "lucide-react";
 import QueuedInvoiceFlush from "@/components/invoice/QueuedInvoiceFlush";
 import AutomationHealthMonitor from "@/components/system/AutomationHealthMonitor";
 import BillingAlertsSection from "@/components/system/BillingAlertsSection";
+import PayPortalClientErrors from "@/components/system/PayPortalClientErrors";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -290,6 +291,8 @@ export default function SystemHealth() {
       <AutomationHealthMonitor />
 
       <BillingAlertsSection />
+
+      <PayPortalClientErrors />
 
       <QueuedInvoiceFlush />
 
