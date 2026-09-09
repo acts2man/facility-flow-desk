@@ -62,6 +62,12 @@ create table public.task (
   constraint task_priority_check check (priority in ('low','normal','high')),
   constraint task_source_check   check (source in ('manual','auto','timecard_reject','system_alert')));
 
+-- functional_assignment: the routing-token seed (20260908120100) targets it.
+create table public.functional_assignment (
+  id uuid primary key default gen_random_uuid(),
+  user_email text, assigned_role text, additional_roles jsonb, care_home_id text,
+  created_at timestamptz default now(), updated_at timestamptz default now());
+
 -- Roles the migration grants the view to.
 do $$ begin
   if not exists (select 1 from pg_roles where rolname = 'authenticated') then create role authenticated; end if;
@@ -107,7 +113,13 @@ from public.task t;
 insert into public.user_profile (id, email, first_name, last_name, role) values
   ('aaaaaaaa-0000-0000-0000-000000000001', 'assignee@example.com', 'Ava', 'Assignee', 'user'),
   ('aaaaaaaa-0000-0000-0000-000000000002', 'reviewer@example.com', 'Rey', 'Reviewer', 'user'),
-  ('aaaaaaaa-0000-0000-0000-000000000003', 'ops@example.com',      'Nina', 'Operations', 'admin');
+  ('aaaaaaaa-0000-0000-0000-000000000003', 'NinaJ1984@gmail.com',  'Nina', 'Johnson', 'admin');
+
+-- Live shape: Nina is executive_director with NO additional roles yet; a
+-- second exec holds the same primary role and must NOT pick up the token.
+insert into public.functional_assignment (user_email, assigned_role, additional_roles) values
+  ('ninaj1984@gmail.com', 'executive_director', '[]'::jsonb),
+  ('reviewer@example.com', 'executive_director', '[]'::jsonb);
 
 insert into public.task (id, title, acceptance_criteria, due_date, source, task_type, assigned_to, assigned_by, reviewer_id) values
   ('11111111-0000-0000-0000-000000000001', 'manual, no type',       'done', '2026-09-30', 'manual',          null,                     'aaaaaaaa-0000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0000-000000000002', 'aaaaaaaa-0000-0000-0000-000000000002'),

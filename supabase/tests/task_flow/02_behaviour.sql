@@ -13,7 +13,8 @@
 --   5. the compare-and-set close works, and a second closer matches nothing;
 --   6. the Error Found columns are refused on any other task type;
 --   7. reopen clears the completion timestamp, and re-approval re-stamps it;
---   8. the view carries task_type and the Pacific month buckets.
+--   8. the view carries task_type and the Pacific month buckets;
+--   9. the operations token seed lands on exactly one row and is idempotent.
 \set ON_ERROR_STOP on
 \pset pager off
 set client_min_messages = warning;
@@ -174,5 +175,25 @@ do $$ declare r record; begin
   assert r.days_late is not null and r.is_overdue = false,  'pre-existing columns must still be there';
 end $$;
 \echo '8. v_task_metrics .......................... ok'
+
+-- 9 ── operations routing token seed ────────────────────────────────────────
+do $$ declare n int; begin
+  select count(*) into n from functional_assignment
+   where coalesce(additional_roles,'[]'::jsonb) ? 'operations';
+  assert n = 1, 'exactly one row must hold the operations token';
+  assert (select additional_roles from functional_assignment where user_email = 'ninaj1984@gmail.com')
+         = '["operations"]'::jsonb, 'token must be on Nina, appended to her additional roles';
+  assert (select assigned_role from functional_assignment where user_email = 'ninaj1984@gmail.com')
+         = 'executive_director', 'primary role must be untouched';
+  assert (select additional_roles from functional_assignment where user_email = 'reviewer@example.com')
+         = '[]'::jsonb, 'the other exec must not get the token';
+end $$;
+-- Idempotent: running the seed again adds nothing and its guard still passes.
+\i :seed_path
+do $$ begin
+  assert (select additional_roles from functional_assignment where user_email = 'ninaj1984@gmail.com')
+         = '["operations"]'::jsonb, 'seed must be idempotent';
+end $$;
+\echo '9. operations token seed ................... ok'
 \echo
 \echo 'ALL TASK-FLOW PROOFS PASSED'

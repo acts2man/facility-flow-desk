@@ -42,6 +42,17 @@
  * holds the token receives the report; nobody else does — in particular it
  * NEVER fans out to the executive tier.
  *
+ * The healthy state is EXACTLY ONE active holder (operationsRoutingHealth):
+ *   • 0 holders  → 'unassigned'. The report goes to the platform owner alone,
+ *                  a routing_warning event is written, and the Tasks page /
+ *                  System Health page show a warning until the token is set.
+ *   • 2+ holders → 'multiple'. EVERY holder is alerted (a report is never
+ *                  dropped), AND it is treated as a misconfiguration: a
+ *                  routing_warning event is written and the same two pages
+ *                  warn that ownership is ambiguous until it is one person.
+ * Moving the seat is a data change on Admin Users (Additional Roles); see
+ * docs/TASK_ERROR_FOUND_ROUTING.md.
+ *
  * Everything above the CLAIM section is PURE (no React, no data layer).
  */
 
@@ -73,6 +84,32 @@ export const ERROR_FOUND_CLOSER_ROLES = [OPERATIONS_ROLE, OPERATIONS_FALLBACK_RO
 
 function normRole(role) {
   return typeof role === "string" ? role.trim().toLowerCase() : "";
+}
+
+function normEmail(email) {
+  return typeof email === "string" ? email.trim().toLowerCase() : "";
+}
+
+/**
+ * Build the all-roles resolver the routing helpers take, from raw
+ * functional_assignment rows: primary assigned_role first, then every
+ * additional_roles entry. Case-insensitive email join, same as
+ * makeUserVisibility. Shared by the Tasks page (routing) and System Health
+ * (the routing check) so the two can never disagree about who holds the token.
+ *
+ * @param {Array<object>} assignments  functional_assignment rows
+ * @returns {(u:object)=>string[]}
+ */
+export function rolesForFromAssignments(assignments) {
+  const byEmail = {};
+  for (const a of assignments || []) {
+    const email = normEmail(a?.user_email);
+    if (!email) continue;
+    byEmail[email] = [a.assigned_role, ...(Array.isArray(a.additional_roles) ? a.additional_roles : [])]
+      .map(normRole)
+      .filter(Boolean);
+  }
+  return (u) => byEmail[normEmail(u?.email)] || [];
 }
 
 /** Every role a user holds, normalised: primary first, then additional. */
@@ -109,9 +146,36 @@ export function operationsRecipients(users, rolesFor) {
 }
 
 /**
+ * Is Error Found routing configured correctly RIGHT NOW? Read by the Tasks
+ * page banner and the System Health check. `users` should be the ACTIVE
+ * profiles — a deactivated holder does not count.
+ *
+ * @returns {{status: "ok"|"unassigned"|"multiple", holders: Array<object>}}
+ */
+export function operationsRoutingHealth(users, rolesFor) {
+  const holders = operationsRecipients(users, rolesFor);
+  if (holders.length === 0) return { status: "unassigned", holders };
+  if (holders.length > 1) return { status: "multiple", holders };
+  return { status: "ok", holders };
+}
+
+/** The wording the banner and the health check both use. */
+export function operationsRoutingMessage(health, nameOf = (u) => u?.email || u?.id) {
+  if (!health || health.status === "ok") return null;
+  if (health.status === "unassigned") {
+    return `No active user holds the "${OPERATIONS_ROLE}" role. Error Found reports are going to the platform owner instead of Operations. Fix: Admin Users → Additional Roles → add "Operations" to the Operations lead.`;
+  }
+  const names = health.holders.map(nameOf).join(", ");
+  return `${health.holders.length} users hold the "${OPERATIONS_ROLE}" role (${names}). Every one of them is alerted on each Error Found report, but ownership is ambiguous — it should be exactly one person. Fix: Admin Users → Additional Roles → remove it from all but the Operations lead.`;
+}
+
+/**
  * Who gets alerted when an Error Found report is raised.
  *
- *   • Every active holder of OPERATIONS_ROLE, minus the reporter.
+ *   • Every active holder of OPERATIONS_ROLE, minus the reporter. With more
+ *     than one holder EVERY holder is alerted — a report is never dropped on
+ *     a misconfiguration — and `multiple: true` comes back so the caller can
+ *     record the ambiguity.
  *   • If that leaves NOBODY (the role is unassigned, or the reporter is the
  *     only holder) → every active holder of OPERATIONS_FALLBACK_ROLE, minus
  *     the reporter, and `fallback: true` so the caller can write the warning
@@ -121,7 +185,7 @@ export function operationsRecipients(users, rolesFor) {
  * internal correction, not an owner-level event, so the executive tier is
  * deliberately not on this list.
  *
- * @returns {{recipients: Array<object>, fallback: boolean, reason: string|null}}
+ * @returns {{recipients: Array<object>, fallback: boolean, multiple: boolean, reason: string|null}}
  *          reason: "unassigned" (nobody holds the role) | "requester" (the
  *          reporter is the only holder) | null when Operations was reached.
  */
@@ -129,7 +193,9 @@ export function errorFoundRecipients({ users, rolesFor, requesterId }) {
   const notRequester = (u) => !!u?.id && u.id !== requesterId;
   const ops = operationsRecipients(users, rolesFor);
   const opsToNotify = ops.filter(notRequester);
-  if (opsToNotify.length > 0) return { recipients: opsToNotify, fallback: false, reason: null };
+  if (opsToNotify.length > 0) {
+    return { recipients: opsToNotify, fallback: false, multiple: ops.length > 1, reason: null };
+  }
 
   const owners = (users || [])
     .filter((u) => normRoles(rolesFor?.(u)).includes(OPERATIONS_FALLBACK_ROLE))
@@ -137,6 +203,7 @@ export function errorFoundRecipients({ users, rolesFor, requesterId }) {
   return {
     recipients: owners,
     fallback: true,
+    multiple: false,
     reason: ops.length === 0 ? "unassigned" : "requester",
   };
 }

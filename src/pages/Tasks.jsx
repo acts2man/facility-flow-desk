@@ -122,6 +122,9 @@ import {
 import {
   OPERATIONS_ROLE,
   errorFoundRecipients,
+  rolesForFromAssignments,
+  operationsRoutingHealth,
+  operationsRoutingMessage,
   canCloseErrorFound,
   claimErrorFoundClose,
   errorFoundByMonth,
@@ -419,26 +422,22 @@ export default function Tasks() {
   // holds OPERATIONS_ROLE in either place (src/lib/taskErrorFound.js); the
   // additional_roles list is the same one the Admin Users page edits and
   // AuthContext resolves for the signed-in user.
-  const additionalRolesByEmail = useMemo(() => {
-    const m = {};
-    for (const a of assignments) {
-      const email = String(a?.user_email || "").trim().toLowerCase();
-      if (!email) continue;
-      m[email] = Array.isArray(a.additional_roles) ? a.additional_roles : [];
-    }
-    return m;
-  }, [assignments]);
-  const rolesForRouting = useCallback(
-    (u) => [
-      vis.roleFor(u),
-      ...(additionalRolesByEmail[String(u?.email || "").trim().toLowerCase()] || []),
-    ].filter(Boolean),
-    [vis, additionalRolesByEmail],
-  );
+  const rolesForRouting = useMemo(() => rolesForFromAssignments(assignments), [assignments]);
   // May the signed-in user CLOSE an Error Found report? Operations seat or the
   // platform owner — never the exec tier at large. Gates the Errors tab, the
   // close controls and the close mutation itself.
   const mayCloseErrors = canCloseErrorFound(functionalRole, additionalRoles);
+  // Is the Operations seat configured — exactly one active holder of the
+  // routing token? Anything else is surfaced as a banner below (to the people
+  // who can fix it) and on System Health, not just as an event row.
+  const routingHealth = useMemo(
+    () => operationsRoutingHealth(activeUsers, rolesForRouting),
+    [activeUsers, rolesForRouting],
+  );
+  const routingWarning = operationsRoutingMessage(routingHealth, (u) => displayName(u));
+  // Who sees the routing banner: whoever can fix it (platform admins, via
+  // Admin Users) and whoever works the reports (the closers).
+  const seesRoutingWarning = !!routingWarning && (actualUser?.role === "admin" || mayCloseErrors);
   // Task attribution shows a SPECIFIC user's role, so the per-user
   // display-only label override applies. `activeUsers` are user_profile rows
   // (the adapter selects *), so the override rides along on the existing read —
@@ -539,7 +538,7 @@ export default function Tasks() {
         // widens to the exec tier: when nobody holds the token the report goes
         // to the platform owner alone and the event log says why — see
         // errorFoundRecipients in src/lib/taskErrorFound.js.
-        const { recipients, fallback, reason } = errorFoundRecipients({
+        const { recipients, fallback, multiple, reason } = errorFoundRecipients({
           users: activeUsers,
           rolesFor: rolesForRouting,
           requesterId: user?.id,
@@ -564,7 +563,8 @@ export default function Tasks() {
         });
         if (fallback) {
           // The one thing an error report must never do is route to nobody
-          // silently. This line outlives the toast.
+          // silently. This line outlives the toast, and the same condition
+          // shows as a banner above the tabs and on System Health.
           await writeTaskEvent(base44, {
             taskId: created.id,
             event: "routing_warning",
@@ -574,8 +574,17 @@ export default function Tasks() {
                 ? `the reporter is the only holder of the ${OPERATIONS_ROLE} role — ${recipients.length ? "sent to the platform owner instead" : "nobody was notified"}`
                 : `no active user holds the ${OPERATIONS_ROLE} role — ${recipients.length ? "sent to the platform owner instead" : "nobody was notified"}`,
           });
+        } else if (multiple) {
+          // Every holder WAS alerted (above), but two people owning the seat
+          // is a misconfiguration and the record should say so.
+          await writeTaskEvent(base44, {
+            taskId: created.id,
+            event: "routing_warning",
+            actorId: user?.id,
+            detail: `${recipients.length} users hold the ${OPERATIONS_ROLE} role — all were notified, but ownership of error reports is ambiguous`,
+          });
         }
-        return { created, isError, recipientCount: recipients.length, fallback };
+        return { created, isError, recipientCount: recipients.length, fallback, multiple };
       }
 
       if (isApproval) {
@@ -648,6 +657,11 @@ export default function Tasks() {
             title: "Error report sent to the platform owner",
             description: `No active user holds the ${OPERATIONS_ROLE} role, so it went to the platform owner instead. Assign the role on Admin Users to fix routing.`,
             variant: "destructive",
+          });
+        } else if (res.multiple) {
+          toast({
+            title: `Error report sent to ${res.recipientCount} Operations holders`,
+            description: `More than one person holds the ${OPERATIONS_ROLE} role, so all of them were notified. An admin should narrow it to one on Admin Users.`,
           });
         } else {
           toast({
@@ -1776,6 +1790,20 @@ export default function Tasks() {
         </button>
       )}
 
+      {/* Error Found routing is only healthy with EXACTLY ONE active holder of
+          the operations token. Shown to whoever can fix it (platform admins)
+          and whoever works the reports, so a broken route is never just an
+          event row nobody reads. Same check as System Health. */}
+      {seesRoutingWarning && (
+        <div className="w-full mt-2 flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3">
+          <Bug className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
+          <div className="text-sm">
+            <span className="font-semibold text-red-800">Error Found routing needs attention. </span>
+            <span className="text-red-700">{routingWarning}</span>
+          </div>
+        </div>
+      )}
+
       {/* One switch for the whole page. Off (the default), a snoozed task is
           hidden from every list, count and badge here; on, it comes back with a
           "Snoozed until …" mark so it is obvious why it is in the list. */}
@@ -1972,6 +2000,7 @@ export default function Tasks() {
         seed={createSeed}
         onSubmit={(form) => createMutation.mutate(form)}
         submitting={createMutation.isPending}
+        routingWarning={routingWarning}
       />
 
       <TaskDetailDialog
@@ -3362,6 +3391,7 @@ function ResidentCombobox({ residents, value, onChange }) {
 function TaskFormFields({
   form, set, activeUsers, roleFor, approverOptions = [],
   residents = [], facilities = [], facilityForResident, lockTaskType = false,
+  routingWarning = null,
 }) {
   const acCritEmpty = !form.acceptance_criteria.trim();
   const isApproval = form.task_type === TASK_TYPE_APPROVAL;
@@ -3433,6 +3463,9 @@ function TaskFormFields({
           <p className="text-xs text-muted-foreground mt-1">
             Goes to Operations, who review and close it. You stay on it as the reporter.
           </p>
+        )}
+        {isError && routingWarning && (
+          <p className="text-xs text-red-600 mt-1">{routingWarning}</p>
         )}
       </div>
 
@@ -3723,7 +3756,7 @@ function TaskFormFields({
 function CreateTaskDialog({
   open, onOpenChange, activeUsers, roleFor, approverOptions,
   residents, facilities, facilityForResident, seed,
-  onSubmit, submitting,
+  onSubmit, submitting, routingWarning = null,
 }) {
   const [form, setForm] = useState(EMPTY_TASK_FORM);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
@@ -3772,6 +3805,7 @@ function CreateTaskDialog({
           residents={residents}
           facilities={facilities}
           facilityForResident={facilityForResident}
+          routingWarning={routingWarning}
         />
 
         <DialogFooter>

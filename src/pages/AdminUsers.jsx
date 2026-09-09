@@ -30,6 +30,13 @@ const FUNCTIONAL_ROLES = [
   "resident_services_coordinator", "it_department"
 ];
 
+// Tokens that may ONLY be held as an additional role — never as the primary
+// functional role, because they grant no access and a user whose primary role
+// was one of these would be locked out. "operations" is the Error Found
+// routing token (src/lib/taskErrorFound.js, docs/TASK_ERROR_FOUND_ROUTING.md).
+const ADDITIONAL_ONLY_ROLES = ["operations"];
+const ADDITIONAL_ROLE_OPTIONS = [...FUNCTIONAL_ROLES, ...ADDITIONAL_ONLY_ROLES];
+
 function FacilitySelector({ userEmail, userId, allFacilities, facilityAccessRecords, onSave, saving }) {
   const current = useMemo(() =>
     new Set(facilityAccessRecords.filter(r => r.user_email === userEmail).map(r => r.facility_id)),
@@ -492,7 +499,7 @@ export default function AdminUsers() {
                                 </button>
                               </PopoverTrigger>
                               <PopoverContent className="w-52 p-1" align="start">
-                                {FUNCTIONAL_ROLES.filter(r => r !== funcRole && !additionalRoles.includes(r)).map(role => (
+                                {ADDITIONAL_ROLE_OPTIONS.filter(r => r !== funcRole && !additionalRoles.includes(r)).map(role => (
                                   <button
                                     key={role}
                                     onClick={() => handleAdditionalRolesChange(u.email, [...additionalRoles, role])}

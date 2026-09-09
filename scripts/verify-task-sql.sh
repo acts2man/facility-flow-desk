@@ -30,9 +30,13 @@ run() { psql -h "$WORK/run" -p "$PORT" -U postgres -v ON_ERROR_STOP=1 "$@"; }
 echo "→ fixture (pre-migration task table, trigger and view)"
 run -q -f "$REPO/supabase/tests/task_flow/01_fixture.sql" >/dev/null
 
-echo "→ 20260908120000_task_error_found_and_self_close"
-run -q -f "$REPO/supabase/migrations/20260908120000_task_error_found_and_self_close.sql" >/dev/null
+for m in 20260908120000_task_error_found_and_self_close \
+         20260908120100_operations_routing_token; do
+  echo "→ $m"
+  run -q -f "$REPO/supabase/migrations/$m.sql" >/dev/null
+done
 
 echo "→ behaviour"
-run -f "$REPO/supabase/tests/task_flow/02_behaviour.sql" 2>&1 |
+run -v seed_path="$REPO/supabase/migrations/20260908120100_operations_routing_token.sql" \
+    -f "$REPO/supabase/tests/task_flow/02_behaviour.sql" 2>&1 |
   grep -v '^INSERT\|^UPDATE\|^SET\|^DO\|^$'

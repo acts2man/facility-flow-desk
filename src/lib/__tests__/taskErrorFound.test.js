@@ -19,6 +19,9 @@ import {
   errorFoundByMonth,
   monthLabel,
   claimErrorFoundClose,
+  rolesForFromAssignments,
+  operationsRoutingHealth,
+  operationsRoutingMessage,
 } from "@/lib/taskErrorFound";
 import {
   TASK_TYPE_APPROVAL as REEXPORTED_APPROVAL,
@@ -199,6 +202,61 @@ describe("routing", () => {
     expect(canCloseErrorFound("executive_director", [])).toBe(false);
     expect(canCloseErrorFound("office_manager")).toBe(false);
     expect(canCloseErrorFound(null)).toBe(false);
+  });
+});
+
+describe("routing health (exactly one holder is healthy)", () => {
+  const nina = { id: "u-nina", email: "Nina@Example.com", first_name: "Nina", last_name: "J" };
+  const mark = { id: "u-mark", email: "mark@example.com" };
+  const troy = { id: "u-troy", email: "troy@example.com" };
+  const assignments = [
+    { user_email: "ninaj@example.com", assigned_role: "executive_director", additional_roles: [] },
+    { user_email: "nina@example.com", assigned_role: "executive_director", additional_roles: ["operations"] },
+    { user_email: "MARK@example.com", assigned_role: "executive_director", additional_roles: null },
+    { user_email: "troy@example.com", assigned_role: "app_manager", additional_roles: [] },
+  ];
+
+  it("resolves primary + additional roles from functional_assignment rows, case-insensitively", () => {
+    const rolesFor = rolesForFromAssignments(assignments);
+    expect(rolesFor(nina)).toEqual(["executive_director", "operations"]);
+    expect(rolesFor(mark)).toEqual(["executive_director"]);
+    expect(rolesFor({ email: "nobody@example.com" })).toEqual([]);
+    expect(rolesFor(null)).toEqual([]);
+  });
+
+  it("is ok with one holder", () => {
+    const h = operationsRoutingHealth([nina, mark, troy], rolesForFromAssignments(assignments));
+    expect(h.status).toBe("ok");
+    expect(h.holders).toEqual([nina]);
+    expect(operationsRoutingMessage(h)).toBeNull();
+  });
+
+  it("is unassigned with none, and the message names the fix", () => {
+    const h = operationsRoutingHealth([mark, troy], rolesForFromAssignments(assignments));
+    expect(h.status).toBe("unassigned");
+    expect(operationsRoutingMessage(h)).toMatch(/No active user holds the "operations" role/);
+    expect(operationsRoutingMessage(h)).toMatch(/Admin Users/);
+  });
+
+  it("is multiple with two, names both, and every holder is still alerted", () => {
+    const two = [
+      ...assignments,
+      { user_email: "mark@example.com", assigned_role: "executive_director", additional_roles: ["operations"] },
+    ];
+    const rolesFor = rolesForFromAssignments(two);
+    const h = operationsRoutingHealth([nina, mark, troy], rolesFor);
+    expect(h.status).toBe("multiple");
+    expect(h.holders).toEqual([nina, mark]);
+    expect(operationsRoutingMessage(h, (u) => u.id)).toMatch(/2 users hold .* \(u-nina, u-mark\)/);
+    const r = errorFoundRecipients({ users: [nina, mark, troy], rolesFor, requesterId: troy.id });
+    expect(r.recipients).toEqual([nina, mark]);
+    expect(r.multiple).toBe(true);
+    expect(r.fallback).toBe(false);
+  });
+
+  it("a deactivated holder does not count (callers pass ACTIVE users only)", () => {
+    const h = operationsRoutingHealth([mark, troy], rolesForFromAssignments(assignments));
+    expect(h.status).toBe("unassigned");
   });
 });
 

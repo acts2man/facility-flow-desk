@@ -1781,6 +1781,10 @@ export const ROLE_LABELS = {
   // functional_assignment.assigned_role, dashboards, banners, tests) — no user
   // is assigned to it and nothing functional changed; only the visible text.
   compliance_manager: "Team Lead",
+  // ROUTING TOKEN, not a seat. Held as an ADDITIONAL role by the Operations
+  // lead so Error Found reports route to them — see src/lib/taskErrorFound.js
+  // and docs/TASK_ERROR_FOUND_ROUTING.md. Grants no access on its own.
+  operations: "Operations",
 };
 
 /**
