@@ -26,9 +26,12 @@ const mock = {
   payPeriod: vi.fn(),
   links: vi.fn(),
   thread: vi.fn(),
-  // The ONE write this module makes: a status-guarded retire of a dead or
-  // superseded link row. Captured as (table, patch, filters) so a test can
-  // assert BOTH that the right row was retired and that nothing else was.
+  activity: vi.fn(),
+  // The writes this module makes through the raw client — a status-guarded
+  // retire of a dead or superseded link row, and (only after an explicit
+  // confirmation) a lock-guarded move of pay_period.lock_at. Captured as
+  // (table, patch, filters) so a test can assert BOTH that the right row was
+  // written and that nothing else was — in particular that valid_until never is.
   update: vi.fn(),
 };
 
@@ -43,6 +46,10 @@ vi.mock('@/api/base44Client', () => ({
       PayPeriod: { filter: (...a) => mock.payPeriod(...a) },
       TimesheetLink: { filter: (...a) => mock.links(...a) },
       CommunicationThread: { filter: (...a) => mock.thread(...a) },
+      // The reopen record. pay_period has no audit trigger and audit_log is
+      // read-only from the browser, so this is where "who reopened it and why"
+      // lands.
+      ActivityLog: { create: (...a) => mock.activity(...a) },
     },
     functions: { invoke: (...a) => mock.invoke(...a) },
   },
@@ -73,6 +80,11 @@ vi.mock('@/lib/timesheetLinkSend', async (importOriginal) => {
 
 import {
   resendTimesheetLink,
+  periodLockState,
+  reopenLockAt,
+  reopenWarningMessage,
+  validUntilSentence,
+  REOPEN_HOURS,
   chooseResendLink,
   hasReusableLink,
   rowHasReusableLink,
@@ -125,6 +137,26 @@ const liveLink = (over = {}) => ({
 
 const row = { assignmentId: ASSIGNMENT, caregiverName: 'Hellen Conteh', docNoun: 'Service Log' };
 
+// The pay period the shift falls in. Every row on the live database sits at
+// status 'open' years ahead, so in practice a period closes when lock_at passes.
+const PERIOD = 'pp-1';
+const openPeriod = (over = {}) => ({
+  id: PERIOD, period_start: '2026-08-15', period_end: '2026-08-28', status: 'open', lock_at: FUTURE, ...over,
+});
+const lapsedPeriod = (over = {}) => openPeriod({ lock_at: PAST, ...over });
+
+// The row the dispatcher just minted, as the read-back sees it: a NEW id, and
+// the valid_until the grace trigger actually stored.
+const mintedLink = (over = {}) => ({
+  id: 'l-new', token: 't-new', status: 'issued', staff_id: STAFF, sent_at: new Date().toISOString(),
+  valid_from: new Date().toISOString(), valid_until: FUTURE, ...over,
+});
+
+const REOPEN = { reopenPeriod: { confirmed: true, reason: 'Caregiver in the office with four past-due days', userEmail: 'office@example.com' } };
+const writesTo = (table) => mock.update.mock.calls.filter((c) => c[0] === table);
+const noWriteEverTouchesValidUntil = () =>
+  mock.update.mock.calls.forEach((c) => expect(Object.keys(c[1] || {})).not.toContain('valid_until'));
+
 beforeEach(() => {
   Object.values(mock).forEach((m) => m.mockReset());
   mock.assignment.mockResolvedValue([shiftRow()]);
@@ -143,8 +175,9 @@ beforeEach(() => {
     contact_email: 'hellen@example.com', email_bounced_at: null,
   }]);
   mock.timecard.mockResolvedValue([]);
-  mock.payPeriod.mockResolvedValue([{ period_start: '2026-08-15', period_end: '2026-08-28', status: 'open' }]);
+  mock.payPeriod.mockResolvedValue([openPeriod()]);
   mock.links.mockResolvedValue([]);
+  mock.activity.mockResolvedValue({ id: 'act-1' });
   mock.thread.mockResolvedValue([{ id: 'thr-1' }]);
   mock.invoke.mockResolvedValue({ data: { id: 'resend-abc' } });
   mock.sendLinkNow.mockResolvedValue({ ok: true, sent: 1, results: [{ to: 'hellen@example.com', resend_id: 'resend-new' }] });
@@ -328,7 +361,7 @@ describe('resendTimesheetLink', () => {
 
     expect(res.ok).toBe(true);
     expect(res.mode).toBe('reused');
-    expect(res.message).toBe('Sent again — the earlier email still works too.');
+    expect(res.message).toMatch(/^Sent again — the earlier email still works too\./);
     // The dispatcher — the only thing that can mint or revoke — is never called.
     expect(mock.sendLinkNow).not.toHaveBeenCalled();
 
@@ -436,7 +469,7 @@ describe('resendTimesheetLink', () => {
 
     expect(res.ok).toBe(true);
     expect(res.mode).toBe('reused');
-    expect(res.message).toBe('Sent again — the earlier email still works too.');
+    expect(res.message).toMatch(/^Sent again — the earlier email still works too\./);
     // The SAME token. Her original email keeps opening the portal.
     expect(mock.invoke.mock.calls[0][1].body_html).toContain('https://golden.example/t/t-live');
     // Nothing minted, nothing revoked.
@@ -670,5 +703,257 @@ describe('resendTimesheetLink', () => {
     expect(res.message).toBeTruthy();
     expect(res.message).not.toContain('no_email');
     expect(res.title).toContain('Service Log');
+  });
+});
+
+// ── THE PERIOD'S OWN CLOCK ──────────────────────────────────────────────────
+describe('periodLockState — status AND lock_at, the two things the portal reads', () => {
+  it('is open while lock_at is ahead', () => {
+    expect(periodLockState(openPeriod())).toBe('open');
+  });
+  it('is lapsed once lock_at has passed, even though status still says open', () => {
+    expect(periodLockState(lapsedPeriod())).toBe('lapsed');
+  });
+  it('is closed when status is not open, whatever the clock says', () => {
+    expect(periodLockState(openPeriod({ status: 'locked' }))).toBe('closed');
+    expect(periodLockState(lapsedPeriod({ status: 'finalized' }))).toBe('closed');
+  });
+  it('is none with no period, and open on a lock it cannot read', () => {
+    expect(periodLockState(null)).toBe('none');
+    expect(periodLockState(openPeriod({ lock_at: null }))).toBe('open');
+    expect(periodLockState(openPeriod({ lock_at: 'not a date' }))).toBe('open');
+  });
+  it('reopens for 48 hours from NOW, not from the old lock', () => {
+    const now = Date.parse('2026-09-09T21:00:00Z');
+    expect(reopenLockAt(now)).toBe(new Date(now + 48 * 3600 * 1000).toISOString());
+    expect(REOPEN_HOURS).toBe(48);
+  });
+  it('warns that a reopen is period-wide and may cost a correction payment', () => {
+    const m = reopenWarningMessage(lapsedPeriod({ lock_at: '2026-09-06T13:59:00Z' }));
+    expect(m).toMatch(/^This pay period closed on Sep 6, 2026, 6:59 AM PT\./);
+    expect(m).toContain('lets anyone in the period submit');
+    expect(m).toContain('correction payment');
+  });
+  it('says when the link is valid until, in Pacific time, and nothing when unknown', () => {
+    expect(validUntilSentence('2026-09-11T21:30:00Z')).toBe('Valid until Sep 11, 2026, 2:30 PM PT.');
+    expect(validUntilSentence(null)).toBe('');
+  });
+});
+
+// ── THE CASE THAT FAILED ON 2026-09-09 ──────────────────────────────────────
+// Four past-due days, links delivered, every one reading "period closed".
+// Extending the links by hand did nothing: the portal gates on pay_period.lock_at
+// as well, and a link minted into a lapsed period is born expired.
+describe('resendTimesheetLink — the pay period gate', () => {
+  it('expired link, period OPEN: mints, no period write, and reports the stored expiry', async () => {
+    mock.links
+      .mockResolvedValueOnce([liveLink({ valid_until: PAST })])                       // before the mint
+      .mockResolvedValueOnce([liveLink({ valid_until: PAST, status: 'revoked' }), mintedLink()]); // read-back
+    const res = await resendTimesheetLink(row);
+    expect(res.ok).toBe(true);
+    expect(res.mode).toBe('minted');
+    expect(res.validUntil).toBe(FUTURE);
+    expect(res.reopenedUntil).toBeNull();
+    expect(res.message).toContain('the earlier email no longer works');
+    expect(res.message).toContain('Valid until ');
+    expect(res.message).not.toContain('reopened');
+    expect(writesTo('pay_period')).toHaveLength(0);
+    expect(mock.activity).not.toHaveBeenCalled();
+    noWriteEverTouchesValidUntil();
+  });
+
+  it('expired link, period LOCKED: stops and asks — nothing written, nothing sent', async () => {
+    mock.payPeriod.mockResolvedValue([lapsedPeriod()]);
+    mock.links.mockResolvedValue([liveLink({ valid_until: PAST })]);
+    const res = await resendTimesheetLink(row);
+    expect(res.ok).toBe(false);
+    expect(res.needsReopen).toBe(true);
+    expect(res.reason).toBe('period_lock_lapsed');
+    expect(res.period).toEqual({ id: PERIOD, period_start: '2026-08-15', period_end: '2026-08-28', lock_at: PAST });
+    expect(res.message).toContain('Reopening it lets anyone in the period submit');
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.sendLinkNow).not.toHaveBeenCalled();
+    expect(mock.invoke).not.toHaveBeenCalled();
+    expect(mock.activity).not.toHaveBeenCalled();
+  });
+
+  it('a bare `reopenPeriod` without confirmed:true is not a confirmation', async () => {
+    mock.payPeriod.mockResolvedValue([lapsedPeriod()]);
+    mock.links.mockResolvedValue([liveLink({ valid_until: PAST })]);
+    const res = await resendTimesheetLink(row, { reopenPeriod: { reason: 'x' } });
+    expect(res.needsReopen).toBe(true);
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.sendLinkNow).not.toHaveBeenCalled();
+  });
+
+  it('expired link, period LOCKED, confirmed: moves lock_at 48 h out, records who and why, then mints inside the window', async () => {
+    mock.payPeriod.mockResolvedValue([lapsedPeriod()]);
+    mock.links
+      .mockResolvedValueOnce([liveLink({ valid_until: PAST })])
+      .mockResolvedValueOnce([liveLink({ valid_until: PAST, status: 'revoked' }), mintedLink()]);
+    const before = Date.now();
+    const res = await resendTimesheetLink(row, REOPEN);
+    expect(res.ok).toBe(true);
+    expect(res.mode).toBe('minted');
+    expect(res.why).toBe('expired');
+
+    // The period write: guarded on the lock it was read at, lock_at only.
+    const pp = writesTo('pay_period');
+    expect(pp).toHaveLength(1);
+    const [, patch, filters] = pp[0];
+    expect(Object.keys(patch)).toEqual(['lock_at']);
+    expect(filters).toEqual({ id: PERIOD, lock_at: PAST });
+    const newLock = Date.parse(patch.lock_at);
+    expect(newLock).toBeGreaterThanOrEqual(before + 48 * 3600 * 1000 - 5000);
+    expect(newLock).toBeLessThanOrEqual(Date.now() + 48 * 3600 * 1000);
+    expect(res.reopenedUntil).toBe(patch.lock_at);
+    expect(res.message).toContain('The pay period was reopened until ');
+
+    // The record: who, which period, from what lock to what, whose shift, why.
+    expect(mock.activity).toHaveBeenCalledTimes(1);
+    const rec = mock.activity.mock.calls[0][0];
+    expect(rec.action_type).toBe('pay_period_reopened');
+    expect(rec.entity_type).toBe('PayPeriod');
+    expect(rec.entity_id).toBe(PERIOD);
+    expect(rec.user_email).toBe('office@example.com');
+    expect(rec.description).toContain('2026-08-15 – 2026-08-28');
+    expect(rec.description).toContain('Hellen Conteh');
+    expect(rec.description).toContain('2026-08-24');
+    expect(rec.description).toContain('Reason: Caregiver in the office with four past-due days');
+
+    // Order: the reopen happens BEFORE the mint, so the trigger sees the open window.
+    const reopenOrder = mock.update.mock.invocationCallOrder[pp.length - 1];
+    expect(mock.sendLinkNow.mock.invocationCallOrder[0]).toBeGreaterThan(reopenOrder);
+    // Her lapsed row was retired (#697) and the dispatcher minted.
+    expect(writesTo('timesheet_link')).toEqual([['timesheet_link', { status: 'revoked' }, { id: 'l-1', status: 'issued' }]]);
+    expect(mock.sendLinkNow).toHaveBeenCalledWith(ASSIGNMENT);
+    noWriteEverTouchesValidUntil();
+  });
+
+  it('LIVE link, period LOCKED: the same gate — a working token re-sent into a closed period opens a page that refuses', async () => {
+    // The 2026-09-09 shape exactly: links extended by hand, period still closed.
+    mock.payPeriod.mockResolvedValue([lapsedPeriod()]);
+    mock.links.mockResolvedValue([liveLink()]);
+    const asked = await resendTimesheetLink(row);
+    expect(asked.needsReopen).toBe(true);
+    expect(mock.invoke).not.toHaveBeenCalled();
+
+    const res = await resendTimesheetLink(row, REOPEN);
+    expect(res.ok).toBe(true);
+    expect(res.mode).toBe('reused');
+    // The same token, nothing revoked (#679) — only the period moved.
+    expect(mock.invoke.mock.calls[0][1].body_html).toContain('https://golden.example/t/t-live');
+    expect(mock.sendLinkNow).not.toHaveBeenCalled();
+    expect(writesTo('timesheet_link')).toHaveLength(0);
+    expect(writesTo('pay_period')).toHaveLength(1);
+    expect(res.message).toMatch(/^Sent again — the earlier email still works too\. Valid until .* The pay period was reopened until /);
+    noWriteEverTouchesValidUntil();
+  });
+
+  it('live link, period OPEN: re-sends the same token and says nothing about periods (#679)', async () => {
+    mock.links.mockResolvedValue([liveLink()]);
+    const res = await resendTimesheetLink(row);
+    expect(res.ok).toBe(true);
+    expect(res.mode).toBe('reused');
+    expect(res.reopenedUntil).toBeNull();
+    expect(res.message).not.toContain('reopened');
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.activity).not.toHaveBeenCalled();
+  });
+
+  it('loses the reopen race rather than sending a link into a period someone else just changed', async () => {
+    mock.payPeriod.mockResolvedValue([lapsedPeriod()]);
+    mock.links.mockResolvedValue([liveLink({ valid_until: PAST })]);
+    mock.update.mockImplementation((table) => Promise.resolve({ data: table === 'pay_period' ? [] : [{ id: 'x' }], error: null }));
+    const res = await resendTimesheetLink(row, REOPEN);
+    expect(res.ok).toBe(false);
+    expect(res.reason).toBe('reopen_raced');
+    expect(res.message).toContain('nothing was sent');
+    expect(mock.sendLinkNow).not.toHaveBeenCalled();
+    expect(mock.invoke).not.toHaveBeenCalled();
+    expect(mock.activity).not.toHaveBeenCalled();
+    // The retire is AFTER the gate, so a lost reopen leaves her row untouched too.
+    expect(writesTo('timesheet_link')).toHaveLength(0);
+  });
+
+  it('a failed reopen sends nothing — a link minted into a closed period is dead on arrival', async () => {
+    mock.payPeriod.mockResolvedValue([lapsedPeriod()]);
+    mock.links.mockResolvedValue([]);
+    mock.update.mockResolvedValue({ data: null, error: { message: 'permission denied for table pay_period' } });
+    const res = await resendTimesheetLink(row, REOPEN);
+    expect(res.ok).toBe(false);
+    expect(res.reason).toBe('reopen_failed');
+    expect(res.message).toContain('permission denied for table pay_period');
+    expect(mock.sendLinkNow).not.toHaveBeenCalled();
+  });
+
+  it('a send that fails AFTER the reopen says the period is open anyway', async () => {
+    mock.payPeriod.mockResolvedValue([lapsedPeriod()]);
+    mock.links.mockResolvedValue([]);
+    mock.sendLinkNow.mockResolvedValue({ ok: true, sent: 0, skipped: 1, reason: 'no_resend_key', results: [] });
+    const res = await resendTimesheetLink(row, REOPEN);
+    expect(res.ok).toBe(false);
+    expect(res.reason).toBe('no_resend_key');
+    expect(res.message).toContain('The pay period was reopened until ');
+    expect(res.message).toContain('even though nothing was sent');
+    expect(writesTo('pay_period')).toHaveLength(1);
+    expect(mock.activity).toHaveBeenCalledTimes(1);
+  });
+
+  it('still refuses a finalized period outright — the trigger ignores non-open periods, so a reopen would do nothing', async () => {
+    mock.payPeriod.mockResolvedValue([lapsedPeriod({ status: 'locked' })]);
+    mock.links.mockResolvedValue([liveLink({ valid_until: PAST })]);
+    const res = await resendTimesheetLink(row, REOPEN);
+    expect(res.ok).toBe(false);
+    expect(res.needsReopen).toBeUndefined();
+    expect(res.reason).toBe('period_closed');
+    expect(mock.update).not.toHaveBeenCalled();
+  });
+
+  it('never asks to reopen a payroll for a shift it must refuse anyway', async () => {
+    mock.payPeriod.mockResolvedValue([lapsedPeriod()]);
+
+    mock.assignment.mockResolvedValue([shiftRow({ status: 'cancelled' })]);
+    expect((await resendTimesheetLink(row)).reason).toBe('shift_cancelled');
+
+    mock.assignment.mockResolvedValue([shiftRow()]);
+    expect((await resendTimesheetLink({ ...row, noShift: true })).reason).toBe('no_shift');
+
+    mock.timecard.mockResolvedValue([{ id: 'tc-1', status: 'rejected' }]);
+    expect((await resendTimesheetLink(row)).reason).toBe('already_submitted');
+    mock.timecard.mockResolvedValue([]);
+
+    mock.links.mockResolvedValue([liveLink({ id: 'l-used', status: 'used', valid_until: PAST })]);
+    expect((await resendTimesheetLink(row)).reason).toBe('link_already_used');
+
+    expect(mock.update).not.toHaveBeenCalled();
+    expect(mock.sendLinkNow).not.toHaveBeenCalled();
+    expect(mock.invoke).not.toHaveBeenCalled();
+  });
+
+  it('reports a link that came back already expired as a FAILURE, not a send', async () => {
+    // No period row covers the date: the trigger falls back to shift_end + 24 h,
+    // which for a shift that ended two hours ago is still ahead — but a row
+    // that reads back dead must never be reported as "sent".
+    mock.payPeriod.mockResolvedValue([]);
+    mock.links
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([mintedLink({ valid_until: PAST })]);
+    const res = await resendTimesheetLink(row);
+    expect(res.ok).toBe(false);
+    expect(res.reason).toBe('link_born_expired');
+    expect(res.message).toContain('already expired');
+    expect(res.message).toContain('No pay period covers this date');
+  });
+
+  it('does not mistake the row it just retired for the new one', async () => {
+    // The read-back returns the same rows as before (a stale replica, say): the
+    // retired row still carries its dead valid_until. It is a KNOWN id, so it is
+    // not the new link, and the expiry is simply not reported.
+    mock.links.mockResolvedValue([liveLink({ valid_until: PAST })]);
+    const res = await resendTimesheetLink(row);
+    expect(res.ok).toBe(true);
+    expect(res.validUntil).toBeNull();
+    expect(res.message).not.toContain('Valid until');
   });
 });
