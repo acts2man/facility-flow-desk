@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { supabase } from "@/lib/supabaseClient";
 import { emailError, EMAIL_ERROR_MESSAGE } from "@/lib/emailValidation";
+import { resolveBillingRecipient } from "@/lib/billingRecipient";
 import {
   termsFromDays,
   payTermsStringFromDays,
@@ -799,11 +800,11 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
         // explicitly clears the field (matches the `|| null` pattern in handleSave).
         // billing_contact_* move as a unit via BillingContactSelector, so clearing
         // the selector — or picking a contact missing a field — correctly blanks each.
-        // payer_email is safe to clear: invoice delivery falls back through
-        // billing_contact email → payer_email → alias.invoice_email →
-        // customer.contact_email (see resolveInvoiceDeliveryEmail), and the resolver
-        // treats null/undefined identically. Date fields above intentionally stay
-        // `|| undefined` because Base44 rejects "" for format:"date".
+        // payer_email is safe to clear: the billing recipient is derived at
+        // read/send time by resolveBillingRecipient (src/lib/billingRecipient.js)
+        // — alias.invoice_email → billing_contact_email → payer_email — and the
+        // resolver treats null/undefined identically. Date fields above
+        // intentionally stay `|| undefined` because Base44 rejects "" for format:"date".
         payer_email: data.payer_email || null,
         billing_contact_id: contactId || null,
         billing_contact_name: data.billing_contact_name || null,
@@ -970,17 +971,24 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
 
   // Save gate. Two UI-only checks run before the mutation:
   //   1. billing_contact_email must be blank or a valid address (format only —
-  //      existing rows are never read or rewritten by this).
-  //   2. a blank billing contact email raises a warning dialog naming the
-  //      fallback recipient, so the person saving sees where invoices will go.
+  //      existing rows are never read or rewritten by this). Skipped when the
+  //      payer alias locks the billing email: the contact input is not rendered
+  //      then, so a stale value could not be corrected by the operator.
+  //   2. a profile whose resolved recipient is `none` raises a warning dialog
+  //      naming the delivery-time fallback, so the person saving sees where
+  //      invoices will go. A profile whose alias supplies the email can never
+  //      reach this dialog.
   // Neither changes the email resolution order in the invoice pipeline.
   const responsiblePartyEmail = (resident?.responsible_party_email || "").trim();
 
   const handleSaveClick = () => {
-    const problem = emailError(form.billing_contact_email);
-    if (problem) { setContactEmailError(problem); return; }
+    const recipient = resolveBillingRecipient(form, formAlias);
+    if (!recipient.locked) {
+      const problem = emailError(form.billing_contact_email);
+      if (problem) { setContactEmailError(problem); return; }
+    }
     setContactEmailError(null);
-    if (!(form.billing_contact_email || "").trim()) {
+    if (recipient.source === "none") {
       // Close the editor first so the two Radix dialogs never stack their
       // focus traps. `form` and `editing` are left intact, so "Enter a
       // billing contact" reopens the editor exactly where it was.
@@ -1129,6 +1137,10 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
   // Resolve form alias: payer_alias_id is now primary (set directly from PayerAlias dropdown)
   // Fall back to findAlias for legacy profiles that predate this change
   const formAlias = payerAliases.find(a => a.id === form.payer_alias_id) || findAlias(form.payer_name, payerAliases, form.payer_type);
+  // Where this profile's invoices go, and whether the operator may change it.
+  // locked === true means the payer alias owns the address (alias.invoice_email
+  // is set): the contact selector and payer-email input are not rendered.
+  const formRecipient = resolveBillingRecipient(form, formAlias);
   // ── Authorization period ──────────────────────────────────────────────────
   // Which auth fields this payer has, which are required, and what they are
   // called — all from the canonical, never a substring match on the alias name.
@@ -1346,6 +1358,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                 // formAlias / the payer label), NOT the denormalized payer_type.
                 const profileAlias = payerAliases.find(a => a.id === profile.payer_alias_id);
                 const isMCRecuperative = isMCRecup(profileAlias);
+                const profileRecipient = resolveBillingRecipient(profile, profileAlias);
                 const drift = aliasPayTermsDrift(profile, payerAliases);
                 const missingPayer = !profile.payer_alias_id;
                 return (
@@ -1397,18 +1410,36 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                             ⚠ No Payer Assigned
                           </Badge>
                         )}
-                        {/* Fallback visibility: with no billing contact
-                            email on the profile, invoices reach the
-                            responsible party instead. Display only — the
-                            resolution order in the invoice pipeline is
-                            untouched. */}
-                        {!profile.billing_contact_email && (
+                        {/* Recipient visibility, from resolveBillingRecipient.
+                            A profile whose payer alias supplies the email is
+                            labelled with the alias and can NEVER read
+                            "Billed to Responsible Party". That wording is
+                            reserved for source === "none", where delivery
+                            falls through to the resident's responsible
+                            party. Display only — no writes. */}
+                        {profileRecipient.locked ? (
+                          <Badge
+                            variant="outline"
+                            className="text-xs bg-blue-50 text-blue-700 border-blue-200"
+                            title={`Billing email is set on the payer alias (${profileRecipient.aliasName}): ${profileRecipient.email}`}
+                          >
+                            {profileRecipient.label}
+                          </Badge>
+                        ) : profileRecipient.source === "none" ? (
                           <Badge
                             variant="outline"
                             className="text-xs bg-gray-100 text-gray-600 border-gray-300"
-                            title="No billing contact email on this profile."
+                            title="No billing email on this profile or its payer alias."
                           >
                             Billed to Responsible Party
+                          </Badge>
+                        ) : (
+                          <Badge
+                            variant="outline"
+                            className="text-xs bg-gray-100 text-gray-600 border-gray-300"
+                            title={profileRecipient.email}
+                          >
+                            {profileRecipient.label}
                           </Badge>
                         )}
                         <CustomRateChip profile={profile} />
@@ -1522,10 +1553,13 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                       </div>
                     )}
 
-                    {profile.payer_email && (
+                    {profileRecipient.email && (
                       <div className="text-xs text-muted-foreground">
                         <span>Invoice email: </span>
-                        <span className="font-medium text-foreground">{profile.payer_email}</span>
+                        <span className="font-medium text-foreground">{profileRecipient.email}</span>
+                        {profileRecipient.locked && (
+                          <span className="ml-1">(from payer alias {profileRecipient.aliasName})</span>
+                        )}
                       </div>
                     )}
 
@@ -1731,37 +1765,52 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
               ) : null}
             </div>
 
-            {/* Billing Contact Selector */}
-            <BillingContactSelector
-              value={{ id: form.billing_contact_id, name: form.billing_contact_name, email: form.billing_contact_email, type: form.billing_contact_type, phone: form.billing_contact_phone }}
-              onChange={(contact) => {
-                setContactEmailError(null);
-                setForm({
-                  ...form,
-                  billing_contact_id: contact?.id || "",
-                  billing_contact_name: contact?.name || "",
-                  billing_contact_email: contact?.email || "",
-                  billing_contact_type: contact?.type || "",
-                  billing_contact_phone: contact?.phone || "",
-                  saveToDirectory: contact?.saveToDirectory || false,
-                });
-              }}
-            />
-            {contactEmailError && (
-              <p className="text-xs text-red-600 -mt-2">Billing contact email: {EMAIL_ERROR_MESSAGE}</p>
-            )}
+            {formRecipient.locked ? (
+              /* The payer alias owns the billing email. No editable email input
+                 and no contact-type picker are offered for this profile — the
+                 address is derived, never copied onto the row. */
+              <div className="border rounded-lg p-3 bg-blue-50/50 space-y-1">
+                <Label className="text-sm font-semibold">Billing Email</Label>
+                <Input type="email" value={formRecipient.email} readOnly disabled className="bg-white" />
+                <p className="text-xs text-muted-foreground">
+                  Billing email is set on the payer alias ({formRecipient.aliasName}) and cannot be overridden here.
+                </p>
+              </div>
+            ) : (
+              <>
+                {/* Billing Contact Selector */}
+                <BillingContactSelector
+                  value={{ id: form.billing_contact_id, name: form.billing_contact_name, email: form.billing_contact_email, type: form.billing_contact_type, phone: form.billing_contact_phone }}
+                  onChange={(contact) => {
+                    setContactEmailError(null);
+                    setForm({
+                      ...form,
+                      billing_contact_id: contact?.id || "",
+                      billing_contact_name: contact?.name || "",
+                      billing_contact_email: contact?.email || "",
+                      billing_contact_type: contact?.type || "",
+                      billing_contact_phone: contact?.phone || "",
+                      saveToDirectory: contact?.saveToDirectory || false,
+                    });
+                  }}
+                />
+                {contactEmailError && (
+                  <p className="text-xs text-red-600 -mt-2">Billing contact email: {EMAIL_ERROR_MESSAGE}</p>
+                )}
 
-            {/* Invoice Email */}
-            <div>
-              <Label>Invoice Email (Payer)</Label>
-              <Input
-                type="email"
-                value={form.payer_email}
-                onChange={e => setForm({ ...form, payer_email: e.target.value })}
-                placeholder="billing@payer.com"
-              />
-              <p className="text-xs text-muted-foreground mt-1">Direct payer contact (optional, if different from billing contact)</p>
-            </div>
+                {/* Invoice Email */}
+                <div>
+                  <Label>Invoice Email (Payer)</Label>
+                  <Input
+                    type="email"
+                    value={form.payer_email}
+                    onChange={e => setForm({ ...form, payer_email: e.target.value })}
+                    placeholder="billing@payer.com"
+                  />
+                  <p className="text-xs text-muted-foreground mt-1">Direct payer contact (optional, if different from billing contact)</p>
+                </div>
+              </>
+            )}
 
             {/* Sutter / payer-specific fields */}
             {formAlias?.canonical === 'sutter' && (
@@ -2319,13 +2368,16 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      {/* Blank billing-contact-email warning. WARNS, never blocks: the operator
-          can save either way. It reports where invoices will land under the
-          EXISTING resolution order — it does not alter that order. */}
+      {/* No-recipient warning. Opens only when resolveBillingRecipient returns
+          source === "none" (no alias invoice_email, no billing contact email,
+          no payer email) — a profile whose payer alias supplies the address can
+          never reach it. WARNS, never blocks: the operator can save either way.
+          It reports where invoices will land under the delivery-time fallback
+          — it does not alter that order. */}
       <AlertDialog open={blankEmailWarning} onOpenChange={setBlankEmailWarning}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>No billing contact email is set</AlertDialogTitle>
+            <AlertDialogTitle>No billing email is set</AlertDialogTitle>
             <AlertDialogDescription>
               {responsiblePartyEmail ? (
                 <>
