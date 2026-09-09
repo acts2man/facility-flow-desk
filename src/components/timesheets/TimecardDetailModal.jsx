@@ -25,7 +25,9 @@ export default function TimecardDetailModal({ row, onClose, onSaved }) {
   const cols = [['break1_out', 'break1_in'], ['break2_out', 'break2_in'], ['break3_out', 'break3_in']];
   const nBreaks = Math.min(row.breakCount || 0, cols.length);
   const [breaks, setBreaks] = useState(
-    cols.slice(0, nBreaks).map(([o, i]) => ({ out: api.laHHMM(tc[o]) || '', in: api.laHHMM(tc[i]) || '' }))
+    // Break columns are bare Postgres `time` ("11:00:00"); wall24 reads those
+    // as-is (laHHMM only understands timestamps and would blank them).
+    cols.slice(0, nBreaks).map(([o, i]) => ({ out: api.wall24(tc[o]) || '', in: api.wall24(tc[i]) || '' }))
   );
   const [saving, setSaving] = useState(false);
   const setBreak = (idx, key, val) => setBreaks(prev => prev.map((b, i) => (i === idx ? { ...b, [key]: val } : b)));
@@ -38,12 +40,15 @@ export default function TimecardDetailModal({ row, onClose, onSaved }) {
       const co = clockOut ? api.anchorWall(row.workDate, clockOut, startHHMM) : null;
       if (ci !== tc.clock_in) changes.clock_in = ci;
       if (co !== tc.clock_out) changes.clock_out = co;
+      // Breaks are `time` columns: send "HH:MM:SS" (or null), never the
+      // anchorWall timestamp used for clock_in/clock_out above. Compare on the
+      // same normalised form so an untouched "11:00:00" is not re-written.
       breaks.forEach((b, i) => {
         const [o, inn] = cols[i];
-        const outv = b.out ? api.anchorWall(row.workDate, b.out, null) : null;
-        const inv = b.in ? api.anchorWall(row.workDate, b.in, null) : null;
-        if (outv !== tc[o]) changes[o] = outv;
-        if (inv !== tc[inn]) changes[inn] = inv;
+        const outv = api.toTimeOnly(b.out);
+        const inv = api.toTimeOnly(b.in);
+        if (outv !== api.toTimeOnly(tc[o])) changes[o] = outv;
+        if (inv !== api.toTimeOnly(tc[inn])) changes[inn] = inv;
       });
       await api.updateTimecardWithAudit(tc, changes, user);
       toast({ title: 'Timecard updated', description: 'Original values preserved; change recorded in the audit trail.' });

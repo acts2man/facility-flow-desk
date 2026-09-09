@@ -248,6 +248,33 @@ export function anchorWall(workDate, hhmm, startHHMM) {
   const date = (startHHMM && hhmm < startHHMM) ? addDaysISO(workDate, 1) : workDate;
   return laWallToISO(date, hhmm);
 }
+// Postgres `time without time zone` columns (break1_out … break3_in,
+// expected_arrival) take a bare "HH:MM:SS" wall-clock string. They must NEVER
+// go through anchorWall/laWallToISO: a timestamp such as
+// "2026-08-28T19:00:00.000Z" is rejected by Postgres with
+//   invalid input syntax for type time
+// Accepts what the entry forms produce — a 24h "HH:MM" / "H:MM" / "HH:MM:SS"
+// from <input type="time">, or a 12h "7:00 AM" / "07:00 pm" — and returns
+// 24-hour "HH:MM:SS". Blank / unparseable input returns null (never "" and
+// never a timestamp) so an empty break saves as NULL.
+export function toTimeOnly(v) {
+  if (v == null) return null;
+  const s = String(v).trim();
+  if (!s) return null;
+  const m = /^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?\s*([AaPp][Mm])?$/.exec(s);
+  if (!m) return null;
+  let h = Number(m[1]);
+  const mm = Number(m[2]);
+  const ss = m[3] != null ? Number(m[3]) : 0;
+  if (m[4]) {
+    if (h < 1 || h > 12) return null;
+    const pm = m[4].toLowerCase() === 'pm';
+    h = (h % 12) + (pm ? 12 : 0);
+  }
+  if (h > 23 || mm > 59 || ss > 59) return null;
+  const pad = n => String(n).padStart(2, '0');
+  return `${pad(h)}:${pad(mm)}:${pad(ss)}`;
+}
 
 // ── home labels ─────────────────────────────────────────────────────────────
 // Every conversation in the business names a home by its NUMBER — "home 2",
@@ -1634,15 +1661,19 @@ export async function createManualTimecard({ row, reasonCode, reasonNote, times,
   };
   // Write only fully-populated break pairs. A row with just one side filled is a
   // data-entry slip, not a break — drop it rather than persist a half break
-  // (break_out set with a NULL break_in, or vice-versa). Blank rows are dropped.
+  // (break_out set with a NULL break_in, or vice-versa). Blank rows save as NULL.
+  //
+  // The break columns are Postgres `time` (no date, no zone), NOT timestamptz
+  // like clock_in/clock_out above, so they take a bare "HH:MM:SS" via
+  // toTimeOnly — never the anchorWall timestamp, which Postgres rejects with
+  // "invalid input syntax for type time".
   BREAK_COLS.forEach(([outCol, inCol], i) => {
     const b = breaks && breaks[i];
-    const out = typeof b?.out === 'string' ? b.out.trim() : '';
-    const back = typeof b?.in === 'string' ? b.in.trim() : '';
-    if (out && back) {
-      payload[outCol] = anchorWall(row.workDate, out, null);
-      payload[inCol] = anchorWall(row.workDate, back, null);
-    }
+    const out = toTimeOnly(b?.out);
+    const back = toTimeOnly(b?.in);
+    const full = Boolean(out && back);
+    payload[outCol] = full ? out : null;
+    payload[inCol] = full ? back : null;
   });
   try {
     return await base44.entities.Timecard.create(payload);
