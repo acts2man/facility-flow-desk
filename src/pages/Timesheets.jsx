@@ -1354,8 +1354,15 @@ export default function Timesheets() {
   // send the mail service did not confirm leaves the row resendable.
   const [resending, setResending] = useState(() => new Set());
   const [resentOk, setResentOk] = useState(() => new Set());
+  // A send that stopped at the pay-period gate: the period's lock_at has passed,
+  // so the link — new or re-sent — would open a page that says "period closed".
+  // Held here until the office confirms the reopen (with a reason) or cancels;
+  // nothing has been written at this point. See timesheetLinkResend.js.
+  const [reopenAsk, setReopenAsk] = useState(null); // { row, period, message }
 
-  const doResendLink = async (row) => {
+  // `reopenPeriod` is the office's explicit answer to that gate, passed straight
+  // through to resendTimesheetLink; the first press never carries it.
+  const doResendLink = async (row, { reopenPeriod = null } = {}) => {
     const id = row?.assignmentId;
     if (!id || resending.has(id) || resentOk.has(id)) return;
     // Never issue a link for a cancelled shift. The Not-submitted tab no longer
@@ -1419,7 +1426,14 @@ export default function Timesheets() {
       // when there is nothing usable. `res.message` is the difference the person
       // on the phone needs — "the earlier email still works too" versus "the
       // earlier email no longer works" — so it is shown verbatim.
-      const res = await resendTimesheetLink(row);
+      const res = await resendTimesheetLink(row, reopenPeriod ? { reopenPeriod } : {});
+      if (res.needsReopen) {
+        // Not a refusal and not a send: the period closed, and reopening it is
+        // a payroll decision the office has to make on purpose. The dialog
+        // below asks; nothing was changed, nothing was sent.
+        setReopenAsk({ row, period: res.period, message: res.message });
+        return;
+      }
       if (res.ok) {
         // Name the address. "I never got it" is most often a wrong address on
         // file, and the office cannot spot that unless the confirmation says
@@ -1893,7 +1907,77 @@ export default function Timesheets() {
         onClose={() => { if (!rejecting) setRejectRow(null); }}
         onConfirm={submitReject}
       />
+      {reopenAsk && (
+        <ReopenPayPeriodDialog
+          ask={reopenAsk}
+          busy={resending.has(reopenAsk.row?.assignmentId)}
+          userEmail={user?.email || ''}
+          onClose={() => setReopenAsk(null)}
+          onConfirm={async (reason) => {
+            const { row } = reopenAsk;
+            setReopenAsk(null);
+            await doResendLink(row, { reopenPeriod: { confirmed: true, reason, userEmail: user?.email || '' } });
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+// ── REOPEN A CLOSED PAY PERIOD TO RESEND A LINK ─────────────────────────────
+// The portal refuses a submission once pay_period.lock_at has passed, whatever
+// the link says, and a link minted after that moment is born expired (the grace
+// trigger caps valid_until at the OPEN period's lock_at). So the only way to
+// give this caregiver a working link is to move the period's lock — which
+// reopens it for EVERYONE in the period and can turn a closed payroll into a
+// correction payment. That is a decision, not a side effect: it is made here,
+// by name, with a reason, and recorded on the activity log by the send.
+function ReopenPayPeriodDialog({ ask, busy, userEmail, onClose, onConfirm }) {
+  const [reason, setReason] = useState('');
+  const { row, period, message } = ask || {};
+  const docNoun = (row?.docNoun && String(row.docNoun).trim()) || 'Timesheet';
+  const ready = reason.trim().length >= 3 && !busy;
+  return (
+    <Dialog open onOpenChange={o => { if (!o && !busy) onClose(); }}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2"><Lock className="w-5 h-5" />Reopen this pay period?</DialogTitle>
+          <DialogDescription>
+            {row?.caregiverName} · {api.fmtDate(row?.workDate)}
+            {period?.period_start ? ` · pay period ${api.fmtDate(period.period_start)} – ${api.fmtDate(period.period_end)}` : ''}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3">
+          <div className="rounded-md border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 px-3 py-2 text-sm text-amber-800 dark:text-amber-200 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+            <span>{message}</span>
+          </div>
+          <p className="text-sm text-muted-foreground">
+            Confirming moves the period’s lock to 48 hours from now and sends {row?.caregiverName} a {docNoun.toLowerCase()} link that works until then.
+            Cancelling sends nothing and changes nothing.
+          </p>
+          <div className="space-y-1">
+            <Label htmlFor="reopen-reason">Why is this period being reopened?</Label>
+            <Textarea
+              id="reopen-reason"
+              value={reason}
+              onChange={e => setReason(e.target.value)}
+              placeholder="e.g. Caregiver in the office to submit four past-due days; links had expired."
+              rows={3}
+              disabled={busy}
+            />
+            <p className="text-xs text-muted-foreground">Recorded on the activity log with {userEmail || 'your account'}.</p>
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
+          <Button onClick={() => onConfirm(reason.trim())} disabled={!ready}>
+            {busy ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <Send className="w-4 h-4 mr-1" />}
+            Reopen and send link
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
