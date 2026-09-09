@@ -13,6 +13,12 @@ import PageHeader from "@/components/PageHeader";
 import { calcRecuperativeStatus, calcRecuperativeDays, RECUPERATIVE_STATUS_LABELS } from "@/lib/recuperative";
 import { format } from "date-fns";
 import { useToast } from "@/components/ui/use-toast";
+import {
+  OPERATIONS_ROLE,
+  rolesForFromAssignments,
+  operationsRoutingHealth,
+  operationsRoutingMessage,
+} from "@/lib/taskErrorFound";
 
 function IssueRow({ level, title, detail, onFix }) {
   const colors = {
@@ -80,6 +86,29 @@ export default function SystemHealth() {
   const { data: facilities = [] }      = useQuery({ queryKey: ["facilities"],           queryFn: () => base44.entities.Facility.list() });
   const { data: billingProfiles = [] } = useQuery({ queryKey: ["all-billing-profiles"], queryFn: () => base44.entities.BillingProfile.list() });
   const { data: timeLogs = [] }        = useQuery({ queryKey: ["all-timelogs"],         queryFn: () => base44.entities.TimeLog.list("-clock_in_time") });
+  // Error Found routing: the same two reads the Tasks page routes off.
+  const { data: activeUsers = [] }     = useQuery({ queryKey: ["active-users"],          queryFn: () => base44.entities.User.filter({ is_active: true }) });
+  const { data: functionalAssignments = [] } = useQuery({ queryKey: ["functional-assignments"], queryFn: () => base44.entities.FunctionalAssignment.list() });
+
+  // Healthy = EXACTLY ONE active holder of the operations token. Zero means
+  // reports fall back to the platform owner; two or more means everyone is
+  // alerted but nobody owns it. Same predicate as the Tasks page banner.
+  const routingIssues = useMemo(() => {
+    const rolesFor = rolesForFromAssignments(Array.isArray(functionalAssignments) ? functionalAssignments : []);
+    const health = operationsRoutingHealth(Array.isArray(activeUsers) ? activeUsers : [], rolesFor);
+    const message = operationsRoutingMessage(
+      health,
+      (u) => `${u?.first_name || ""} ${u?.last_name || ""}`.trim() || u?.email || u?.id,
+    );
+    if (!message) return [];
+    return [{
+      level: health.status === "unassigned" ? "error" : "warning",
+      title: health.status === "unassigned"
+        ? `Error Found reports have no Operations recipient`
+        : `Error Found routing has ${health.holders.length} owners`,
+      detail: message,
+    }];
+  }, [activeUsers, functionalAssignments]);
 
   const residentMap = useMemo(() => Object.fromEntries(residents.map(r => [r.id, r])), [residents]);
   const bedMap      = useMemo(() => Object.fromEntries(beds.map(b => [b.id, b])),      [beds]);
@@ -321,6 +350,11 @@ export default function SystemHealth() {
           title="Open Time Logs"
           issues={openLogs}
           emptyMessage="All time logs have clock-out times."
+        />
+        <HealthSection
+          title="Error Found Routing"
+          issues={routingIssues}
+          emptyMessage={`Exactly one active user holds the "${OPERATIONS_ROLE}" role — Error Found reports route to Operations.`}
         />
       </div>
 

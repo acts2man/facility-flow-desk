@@ -49,6 +49,12 @@ export const TASK_ALERT_TYPES = {
   APPROVAL_REQUESTED: "task_approval_requested",
   APPROVAL_GRANTED: "task_approval_granted",
   APPROVAL_DECLINED: "task_approval_declined",
+  // Error Found flow (src/lib/taskErrorFound.js). ERROR_REPORTED goes to every
+  // Operations seat — one alert each, per-recipient context_key exactly like
+  // APPROVAL_REQUESTED. ERROR_CLOSED goes back to the single reporter once
+  // Operations has closed it.
+  ERROR_REPORTED: "task_error_reported",
+  ERROR_CLOSED: "task_error_closed",
 };
 
 // Deep-link target for a task alert. The Tasks page reads ?task=<id> to focus a
@@ -133,6 +139,20 @@ function copyFor(alertType, task) {
         description: task.review_note
           ? `Reason: ${task.review_note}`
           : `Your ${category.toLowerCase()} request was declined.`,
+      };
+    case TASK_ALERT_TYPES.ERROR_REPORTED:
+      return {
+        title: `Error found: ${title}`,
+        description: task.error_what_wrong
+          ? `What was wrong: ${task.error_what_wrong}`
+          : "An error was reported and is waiting for Operations to review and close it.",
+      };
+    case TASK_ALERT_TYPES.ERROR_CLOSED:
+      return {
+        title: `Error closed: ${title}`,
+        description: task.error_corrected
+          ? "Operations closed your error report as corrected."
+          : "Operations closed your error report.",
       };
     default:
       return { title, description: "" };

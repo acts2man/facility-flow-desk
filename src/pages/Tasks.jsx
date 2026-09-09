@@ -9,7 +9,7 @@ import {
   Inbox, ListChecks, Loader2, MessageSquare, Pencil, X, Link2, Ban, Trash2,
   ArrowUpCircle, RotateCcw, HelpCircle,
   User, Home, Check, ChevronsUpDown,
-  UserCheck, ShieldCheck, ThumbsDown, Bot,
+  UserCheck, ShieldCheck, ThumbsDown, Bot, Bug,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -63,7 +63,6 @@ import {
 import {
   postTaskComment,
   editTaskComment,
-  stampActivity,
   markTaskCommentsViewed,
   canEditComment,
 } from "@/lib/taskComments";
@@ -111,7 +110,26 @@ import {
   approvalRecipients,
   claimApprovalDecision,
   canCloseFromAssigneeSeat,
+  selfClosesOnSubmit,
 } from "@/lib/taskApprovals";
+import {
+  TASK_TYPE_TASK,
+  TASK_TYPE_ERROR_FOUND,
+  TASK_TYPE_OPTIONS,
+  isErrorFound,
+  taskTypeBucket,
+} from "@/lib/taskTypes";
+import {
+  OPERATIONS_ROLE,
+  errorFoundRecipients,
+  rolesForFromAssignments,
+  operationsRoutingHealth,
+  operationsRoutingMessage,
+  canCloseErrorFound,
+  claimErrorFoundClose,
+  errorFoundByMonth,
+  monthLabel,
+} from "@/lib/taskErrorFound";
 
 const todayStr = () => format(new Date(), "yyyy-MM-dd");
 const isOverdue = (t) =>
@@ -398,6 +416,28 @@ export default function Tasks() {
     () => approverTierOptions(activeUsers, vis.roleFor),
     [activeUsers, vis],
   );
+  // EVERY role a user holds — primary (vis.roleFor) plus
+  // functional_assignment.additional_roles — for routing that keys on a role
+  // TOKEN rather than a primary role. The Error Found flow routes to whoever
+  // holds OPERATIONS_ROLE in either place (src/lib/taskErrorFound.js); the
+  // additional_roles list is the same one the Admin Users page edits and
+  // AuthContext resolves for the signed-in user.
+  const rolesForRouting = useMemo(() => rolesForFromAssignments(assignments), [assignments]);
+  // May the signed-in user CLOSE an Error Found report? Operations seat or the
+  // platform owner — never the exec tier at large. Gates the Errors tab, the
+  // close controls and the close mutation itself.
+  const mayCloseErrors = canCloseErrorFound(functionalRole, additionalRoles);
+  // Is the Operations seat configured — exactly one active holder of the
+  // routing token? Anything else is surfaced as a banner below (to the people
+  // who can fix it) and on System Health, not just as an event row.
+  const routingHealth = useMemo(
+    () => operationsRoutingHealth(activeUsers, rolesForRouting),
+    [activeUsers, rolesForRouting],
+  );
+  const routingWarning = operationsRoutingMessage(routingHealth, (u) => displayName(u));
+  // Who sees the routing banner: whoever can fix it (platform admins, via
+  // Admin Users) and whoever works the reports (the closers).
+  const seesRoutingWarning = !!routingWarning && (actualUser?.role === "admin" || mayCloseErrors);
   // Task attribution shows a SPECIFIC user's role, so the per-user
   // display-only label override applies. `activeUsers` are user_profile rows
   // (the adapter selects *), so the override rides along on the existing read —
@@ -447,18 +487,21 @@ export default function Tasks() {
   const createMutation = useMutation({
     mutationFn: async (form) => {
       const isApproval = form.task_type === TASK_TYPE_APPROVAL;
+      const isError = form.task_type === TASK_TYPE_ERROR_FOUND;
 
       // An approval request has NO single assignee: it is raised BY the
       // requester (assigned_to = them, so it stays on their own list) and has
       // no reviewer — it goes to the whole exec tier instead. See
-      // src/lib/taskApprovals.js.
+      // src/lib/taskApprovals.js. An Error Found report has the same shape —
+      // reporter as assignee, no reviewer — and goes to Operations instead
+      // (src/lib/taskErrorFound.js).
       const created = await base44.entities.Task.create({
         title: form.title.trim(),
         description: form.description?.trim() || null,
         acceptance_criteria: form.acceptance_criteria.trim(),
-        assigned_to: isApproval ? user?.id || null : form.assigned_to,
+        assigned_to: isApproval || isError ? user?.id || null : form.assigned_to,
         assigned_by: user?.id || null,
-        reviewer_id: isApproval ? null : form.reviewer_id || null,
+        reviewer_id: isApproval || isError ? null : form.reviewer_id || null,
         priority: form.priority,
         due_date: form.due_date,
         // Optional record links. Empty string from the pickers means "none" —
@@ -477,8 +520,72 @@ export default function Tasks() {
               // never "", so the uuid column stays clean.
               requested_approver_id: form.requested_approver_id || null,
             }
-          : {}),
+          : isError
+            ? {
+                task_type: TASK_TYPE_ERROR_FOUND,
+                // All three optional. "" from the inputs means "not given" —
+                // store NULL, never "", so the columns stay clean.
+                error_what_wrong: form.error_what_wrong?.trim() || null,
+                error_what_affected: form.error_what_affected?.trim() || null,
+                error_corrected: !!form.error_corrected,
+              }
+            : { task_type: TASK_TYPE_TASK }),
       });
+
+      if (isError) {
+        // Who to alert — every holder of the Operations role token, resolved
+        // live off functional_assignment (primary OR additional role). It never
+        // widens to the exec tier: when nobody holds the token the report goes
+        // to the platform owner alone and the event log says why — see
+        // errorFoundRecipients in src/lib/taskErrorFound.js.
+        const { recipients, fallback, multiple, reason } = errorFoundRecipients({
+          users: activeUsers,
+          rolesFor: rolesForRouting,
+          requesterId: user?.id,
+        });
+        for (const r of recipients) {
+          await createTaskAlert(base44, {
+            task: created,
+            alertType: TASK_ALERT_TYPES.ERROR_REPORTED,
+            severity: "warning",
+            assignedToUserId: r.id,
+            actorName: displayName(user),
+            // Per-recipient key, same reason as the approval fan-out.
+            contextKeySuffix: r.id,
+          });
+        }
+        await writeTaskEvent(base44, {
+          taskId: created.id,
+          event: "created",
+          toStatus: "pending",
+          actorId: user?.id,
+          detail: `error reported · ${recipients.length} ${fallback ? "owner" : "Operations"} ${recipients.length === 1 ? "seat" : "seats"} notified`,
+        });
+        if (fallback) {
+          // The one thing an error report must never do is route to nobody
+          // silently. This line outlives the toast, and the same condition
+          // shows as a banner above the tabs and on System Health.
+          await writeTaskEvent(base44, {
+            taskId: created.id,
+            event: "routing_warning",
+            actorId: user?.id,
+            detail:
+              reason === "requester"
+                ? `the reporter is the only holder of the ${OPERATIONS_ROLE} role — ${recipients.length ? "sent to the platform owner instead" : "nobody was notified"}`
+                : `no active user holds the ${OPERATIONS_ROLE} role — ${recipients.length ? "sent to the platform owner instead" : "nobody was notified"}`,
+          });
+        } else if (multiple) {
+          // Every holder WAS alerted (above), but two people owning the seat
+          // is a misconfiguration and the record should say so.
+          await writeTaskEvent(base44, {
+            taskId: created.id,
+            event: "routing_warning",
+            actorId: user?.id,
+            detail: `${recipients.length} users hold the ${OPERATIONS_ROLE} role — all were notified, but ownership of error reports is ambiguous`,
+          });
+        }
+        return { created, isError, recipientCount: recipients.length, fallback, multiple };
+      }
 
       if (isApproval) {
         // Who to alert — resolved live off functional_assignment via the same
@@ -538,7 +645,31 @@ export default function Tasks() {
     onSuccess: (res) => {
       invalidateAll();
       setCreateOpen(false);
-      if (!res?.isApproval) {
+      if (res?.isError) {
+        if (res.recipientCount === 0) {
+          toast({
+            title: "Error report saved — nobody notified",
+            description: `No active user holds the ${OPERATIONS_ROLE} role and there is no platform owner to fall back to. The report is still on your list and on the All Tasks tab.`,
+            variant: "destructive",
+          });
+        } else if (res.fallback) {
+          toast({
+            title: "Error report sent to the platform owner",
+            description: `No active user holds the ${OPERATIONS_ROLE} role, so it went to the platform owner instead. Assign the role on Admin Users to fix routing.`,
+            variant: "destructive",
+          });
+        } else if (res.multiple) {
+          toast({
+            title: `Error report sent to ${res.recipientCount} Operations holders`,
+            description: `More than one person holds the ${OPERATIONS_ROLE} role, so all of them were notified. An admin should narrow it to one on Admin Users.`,
+          });
+        } else {
+          toast({
+            title: "Error report sent to Operations",
+            description: "Operations will review and close it. It stays on your list until then.",
+          });
+        }
+      } else if (!res?.isApproval) {
         toast({ title: "Task created" });
       } else if (res.execCount === 0) {
         // No exec to route to — the request is saved and visible on the
@@ -578,6 +709,16 @@ export default function Tasks() {
           "An approval request is closed by an executive on the Approvals tab, not from the queue.",
         );
       }
+      // Same hole, same plug: an Error Found report also has no reviewer, so
+      // the legacy self-close branch below would approve it on submit. The
+      // control is hidden (canCloseFromAssigneeSeat), this refuses the write,
+      // and the database trigger refuses status='approved' on an error_found
+      // row without error_closed_by — three layers, one rule.
+      if (isErrorFound(task)) {
+        throw new Error(
+          "An Error Found report is closed by Operations on the Errors tab, not from the queue.",
+        );
+      }
       const nowIso = new Date().toISOString();
       // Working someone else's queue under a coverage window? The actor stays
       // ME (actorId below); this only records whose queue it came out of.
@@ -585,7 +726,36 @@ export default function Tasks() {
       // first_submitted_at is stamped on the FIRST submit only, never overwritten
       // on a resubmit-after-rework (submitted_at tracks the latest submit).
       const firstSubmit = task.first_submitted_at ? {} : { first_submitted_at: nowIso };
-      if (task.reviewer_id) {
+      if (selfClosesOnSubmit(task)) {
+        // SELF-APPROVAL COLLAPSE. The reviewer IS the assignee, so "submit for
+        // review" would only be this person approving their own submission.
+        // Written straight to 'approved' — and the database trigger (Rule 1 in
+        // 20260908120000_task_error_found_and_self_close) does the same to any
+        // 'submitted' row whose reviewer = assignee, whatever wrote it, so the
+        // rule holds outside this button too. WHO closed it is on the event
+        // rows below; WHEN is completed_datetime, stamped by the trigger.
+        await base44.entities.Task.update(task.id, {
+          status: "approved",
+          submitted_at: nowIso,
+          reviewed_at: nowIso,
+          closed_at: nowIso,
+          last_activity_at: nowIso,
+          ...firstSubmit,
+          ...CLEAR_SNOOZE,
+        });
+        const who = `self-closed (assignee is the reviewer) by ${displayName(user)}`;
+        await writeTaskEvent(base44, {
+          taskId: task.id, event: "submitted",
+          fromStatus: task.status, toStatus: "approved", actorId: user?.id,
+          detail: mergeDetail(who, cover),
+        });
+        await writeTaskEvent(base44, {
+          taskId: task.id, event: "approved",
+          fromStatus: task.status, toStatus: "approved", actorId: user?.id,
+          detail: mergeDetail(who, cover),
+        });
+        await resolveTaskAlerts(base44, task.id, { resolvedBy: user?.email });
+      } else if (task.reviewer_id) {
         await base44.entities.Task.update(task.id, {
           status: "submitted",
           submitted_at: nowIso,
@@ -643,7 +813,9 @@ export default function Tasks() {
     },
     onSuccess: (_d, task) => {
       invalidateAll();
-      toast({ title: task.reviewer_id ? "Submitted for review" : "Task marked done" });
+      toast({
+        title: task.reviewer_id && !selfClosesOnSubmit(task) ? "Submitted for review" : "Task marked done",
+      });
     },
     onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
@@ -836,11 +1008,18 @@ export default function Tasks() {
         // is the permanent audit and is never deleted. No-op on an ordinary task,
         // which never had the column set.
         approved_by: null,
+        // Same for an Error Found report: error_closed_by is the record that
+        // Operations closed it, and a reopened report is no longer closed.
+        error_closed_by: null,
       });
       await writeTaskEvent(base44, {
         taskId: task.id, event: "reopened",
         fromStatus: task.status, toStatus: "pending", actorId: user?.id,
-        detail: isApprovalRequest(task) ? "approval revoked on reopen" : null,
+        detail: isApprovalRequest(task)
+          ? "approval revoked on reopen"
+          : isErrorFound(task)
+            ? "error report reopened"
+            : null,
       });
       // Re-alert the assignee: it is live work again, so it needs the same
       // "this is yours" alert a fresh assignment gets. The approve step resolved
@@ -1015,6 +1194,84 @@ export default function Tasks() {
       invalidateAll();
       if (res?.claimed) toast({ title: "Declined", description: "The requester has been notified." });
       else toast({ title: "Already actioned by someone else", variant: "destructive" });
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  // ── Error Found close (compare-and-set) ─────────────────────────────────
+  // The ONLY way an Error Found report reaches 'approved'. Same first-wins
+  // shape as the approval decisions: conditional on status='pending' AND
+  // task_type='error_found', so two Operations seats closing at once cannot
+  // overwrite each other's error_closed_by. The patch carries error_closed_by,
+  // which the database trigger requires before it lets the row be approved.
+  const closeErrorMutation = useMutation({
+    mutationFn: async ({ task, corrected }) => {
+      if (!mayCloseErrors) {
+        throw new Error("Only Operations can close an error report.");
+      }
+      const nowIso = new Date().toISOString();
+      const { claimed } = await claimErrorFoundClose(supabase, {
+        taskId: task.id,
+        patch: {
+          status: "approved",
+          error_closed_by: user?.id || null,
+          error_corrected: !!corrected,
+          closed_at: nowIso,
+          reviewed_at: nowIso,
+          last_activity_at: nowIso,
+          ...CLEAR_SNOOZE,
+        },
+      });
+      if (!claimed) return { claimed: false };
+
+      await writeTaskEvent(base44, {
+        taskId: task.id,
+        event: "approved",
+        fromStatus: "pending",
+        toStatus: "approved",
+        actorId: user?.id,
+        detail: `error closed by ${displayName(user)} · ${corrected ? "corrected" : "not corrected"}`,
+      });
+      await resolveTaskAlerts(base44, task.id, { resolvedBy: user?.email });
+      await createTaskAlert(base44, {
+        task: { ...task, status: "approved", error_corrected: !!corrected },
+        alertType: TASK_ALERT_TYPES.ERROR_CLOSED,
+        severity: "info",
+        assignedToUserId: task.assigned_to,
+        actorName: displayName(user),
+      });
+      return { claimed: true };
+    },
+    onSuccess: (res) => {
+      invalidateAll();
+      if (res?.claimed) toast({ title: "Error report closed", description: "The reporter has been notified." });
+      else toast({ title: "Already closed by someone else", variant: "destructive" });
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  // "Corrected?" can be flipped on an open report without closing it — by the
+  // reporter (it is their own row) or by anyone who may close it.
+  const setCorrectedMutation = useMutation({
+    mutationFn: async ({ task, corrected }) => {
+      if (!(mayCloseErrors || task.assigned_to === user?.id)) {
+        throw new Error("Only the reporter or Operations can change this.");
+      }
+      await base44.entities.Task.update(task.id, {
+        error_corrected: !!corrected,
+        last_activity_at: new Date().toISOString(),
+      });
+      await writeTaskEvent(base44, {
+        taskId: task.id,
+        event: "edited",
+        actorId: user?.id,
+        detail: `corrected ${task.error_corrected ? "yes" : "no"} → ${corrected ? "yes" : "no"}`,
+      });
+    },
+    onSuccess: (_d, { task }) => {
+      invalidateAll();
+      qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
+      toast({ title: "Updated" });
     },
     onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
@@ -1202,6 +1459,27 @@ export default function Tasks() {
               `approver ${task.requested_approver_id ? nameFor(task.requested_approver_id) : "any executive"} → ${nextApprover ? nameFor(nextApprover) : "any executive"}`,
             );
           }
+        }
+      }
+
+      // Error Found only: the three descriptive fields. task_type itself is
+      // locked for the same reason as an approval request — its routing
+      // already fired.
+      if (isErrorFound(task)) {
+        const nextWrong = form.error_what_wrong?.trim() || null;
+        if (nextWrong !== (task.error_what_wrong || null)) {
+          patch.error_what_wrong = nextWrong;
+          parts.push("what was wrong updated");
+        }
+        const nextAffected = form.error_what_affected?.trim() || null;
+        if (nextAffected !== (task.error_what_affected || null)) {
+          patch.error_what_affected = nextAffected;
+          parts.push("what it affected updated");
+        }
+        const nextCorrected = !!form.error_corrected;
+        if (nextCorrected !== !!task.error_corrected) {
+          patch.error_corrected = nextCorrected;
+          parts.push(`corrected ${task.error_corrected ? "yes" : "no"} → ${nextCorrected ? "yes" : "no"}`);
         }
       }
 
@@ -1407,6 +1685,20 @@ export default function Tasks() {
   // may qualify for one, the other, both, or neither — see the PR notes.
   const mayApprove = isApprovalGeneralTier || pendingApprovals.length > 0;
 
+  // The Error Found reports waiting on Operations. Visible on the Errors tab
+  // to whoever may close them (mayCloseErrors); everyone else sees their own
+  // reports on My Queue (read-only card) and on All Tasks.
+  const openErrors = useMemo(
+    () =>
+      tasks
+        .filter((t) => isErrorFound(t) && t.status === "pending")
+        .sort((a, b) => String(a.created_at || "").localeCompare(String(b.created_at || ""))),
+    [tasks],
+  );
+  React.useEffect(() => {
+    if (tab === "errors" && !mayCloseErrors) setTab("queue");
+  }, [tab, mayCloseErrors]);
+
   // The Approvals gate is now DYNAMIC for a named-only approver: it opens when a
   // request names them and closes again once they have decided their last one.
   // Without this the tab and its panel would unmount while still selected,
@@ -1498,6 +1790,20 @@ export default function Tasks() {
         </button>
       )}
 
+      {/* Error Found routing is only healthy with EXACTLY ONE active holder of
+          the operations token. Shown to whoever can fix it (platform admins)
+          and whoever works the reports, so a broken route is never just an
+          event row nobody reads. Same check as System Health. */}
+      {seesRoutingWarning && (
+        <div className="w-full mt-2 flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3">
+          <Bug className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
+          <div className="text-sm">
+            <span className="font-semibold text-red-800">Error Found routing needs attention. </span>
+            <span className="text-red-700">{routingWarning}</span>
+          </div>
+        </div>
+      )}
+
       {/* One switch for the whole page. Off (the default), a snoozed task is
           hidden from every list, count and badge here; on, it comes back with a
           "Snoozed until …" mark so it is obvious why it is in the list. */}
@@ -1534,6 +1840,16 @@ export default function Tasks() {
               <ShieldCheck className="w-4 h-4" /> Approvals
               {pendingApprovals.length > 0 && (
                 <Badge className="ml-1 bg-amber-100 text-amber-700 border-0">{pendingApprovals.length}</Badge>
+              )}
+            </TabsTrigger>
+          )}
+          {/* Operations seat (or the platform owner) only — the people who
+              close Error Found reports. */}
+          {mayCloseErrors && (
+            <TabsTrigger value="errors" className="gap-1.5">
+              <Bug className="w-4 h-4" /> Errors
+              {openErrors.length > 0 && (
+                <Badge className="ml-1 bg-red-100 text-red-700 border-0">{openErrors.length}</Badge>
               )}
             </TabsTrigger>
           )}
@@ -1623,6 +1939,21 @@ export default function Tasks() {
           </TabsContent>
         )}
 
+        {/* ── Errors (Operations) ──────────────────────────────────────────── */}
+        {mayCloseErrors && (
+          <TabsContent value="errors" className="mt-4">
+            <ErrorsQueue
+              reports={openErrors}
+              nameFor={nameFor}
+              focusTaskId={focusTaskId}
+              onOpen={(id) => setDetailTaskId(id)}
+              onClose={(t, corrected) => closeErrorMutation.mutate({ task: t, corrected })}
+              onSetCorrected={(t, corrected) => setCorrectedMutation.mutate({ task: t, corrected })}
+              busy={closeErrorMutation.isPending || setCorrectedMutation.isPending}
+            />
+          </TabsContent>
+        )}
+
         {/* ── All Tasks ────────────────────────────────────────────────────── */}
         <TabsContent value="all" className="mt-4">
           <AllTasksTable
@@ -1669,6 +2000,7 @@ export default function Tasks() {
         seed={createSeed}
         onSubmit={(form) => createMutation.mutate(form)}
         submitting={createMutation.isPending}
+        routingWarning={routingWarning}
       />
 
       <TaskDetailDialog
@@ -1709,6 +2041,13 @@ export default function Tasks() {
           requestChangeMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), request })
         }
         onReopenTask={() => reopenMutation.mutate(tasks.find((t) => t.id === detailTaskId))}
+        mayCloseErrors={mayCloseErrors}
+        onCloseError={(corrected) =>
+          closeErrorMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), corrected })
+        }
+        onSetCorrected={(corrected) =>
+          setCorrectedMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), corrected })
+        }
         onEscalate={() => escalateMutation.mutate(tasks.find((t) => t.id === detailTaskId))}
         onSnooze={(until) =>
           snoozeMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), until })
@@ -1737,7 +2076,9 @@ export default function Tasks() {
           attachMutation.isPending ||
           editMutation.isPending ||
           cancelMutation.isPending ||
-          deleteMutation.isPending
+          deleteMutation.isPending ||
+          closeErrorMutation.isPending ||
+          setCorrectedMutation.isPending
         }
       />
     </div>
@@ -1794,6 +2135,35 @@ function ApprovalBadge({ task }) {
         {formatApprovalAmount(task.approval_amount, task.approval_recurrence)}
       </Badge>
     </>
+  );
+}
+
+// The distinct marker for an Error Found report: the type, and whether the
+// error has been corrected. Renders nothing on any other task.
+function ErrorFoundBadge({ task }) {
+  if (!isErrorFound(task)) return null;
+  return (
+    <>
+      <Badge className="border-0 bg-red-100 text-red-700 gap-1 inline-flex items-center">
+        <Bug className="w-3 h-3" /> Error Found
+      </Badge>
+      <Badge
+        className={`border-0 ${task.error_corrected ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}
+      >
+        {task.error_corrected ? "Corrected" : "Not corrected"}
+      </Badge>
+    </>
+  );
+}
+
+// The permanent record that Operations closed an error report. Shown on any
+// closed report; a reopen clears error_closed_by, so nothing renders then.
+function ErrorClosedByLine({ task, nameFor }) {
+  if (!isErrorFound(task) || !task.error_closed_by || task.status !== "approved") return null;
+  return (
+    <p className="text-xs text-emerald-700 mt-0.5">
+      Closed by {nameFor(task.error_closed_by)} on {fmtApprovalWhen(task.closed_at || task.reviewed_at)}
+    </p>
   );
 }
 
@@ -1999,6 +2369,100 @@ function LinkChip({ to, tone, hoverTone, title, children }) {
   );
 }
 
+// The three descriptive fields on an Error Found report. Shown on the queue
+// card, the Errors tab card and the detail dialog; renders nothing when all
+// three are unset (they are optional).
+function ErrorFacts({ task }) {
+  if (!isErrorFound(task)) return null;
+  if (!task.error_what_wrong && !task.error_what_affected) return null;
+  return (
+    <div className="text-xs mt-1 space-y-0.5">
+      {task.error_what_wrong && (
+        <p><span className="font-medium">What was wrong:</span> {task.error_what_wrong}</p>
+      )}
+      {task.error_what_affected && (
+        <p><span className="font-medium">What it affected:</span> {task.error_what_affected}</p>
+      )}
+    </div>
+  );
+}
+
+// Close controls for an open Error Found report. `canClose` is the Operations
+// gate (mayCloseErrors); without it only the "corrected" switch renders, which
+// the reporter may flip on their own report.
+function ErrorCloseControls({ task, canClose, busy, onClose, onSetCorrected }) {
+  const [corrected, setCorrected] = useState(!!task.error_corrected);
+  React.useEffect(() => setCorrected(!!task.error_corrected), [task.id, task.error_corrected]);
+  return (
+    <div className="flex flex-wrap items-center gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2">
+      <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
+        <input
+          type="checkbox"
+          className="w-4 h-4"
+          checked={corrected}
+          disabled={busy}
+          onChange={(e) => {
+            setCorrected(e.target.checked);
+            onSetCorrected?.(e.target.checked);
+          }}
+        />
+        Corrected?
+      </label>
+      <div className="flex-1" />
+      {canClose && (
+        <Button
+          size="sm"
+          disabled={busy}
+          onClick={() => onClose?.(corrected)}
+          className="gap-1.5 bg-emerald-600 hover:bg-emerald-700"
+          title="Close this error report. The reporter is notified."
+        >
+          <CheckCircle2 className="w-4 h-4" /> Close error report
+        </Button>
+      )}
+    </div>
+  );
+}
+
+// Error Found reports per month, for reporting. Computed from the rows already
+// on the page (created_at reduced to the Pacific month — see
+// errorFoundByMonth). Renders nothing until the first report exists.
+function ErrorsByMonth({ tasks }) {
+  const rows = useMemo(() => errorFoundByMonth(tasks), [tasks]);
+  if (rows.length === 0) return null;
+  return (
+    <Card className="mb-4">
+      <CardContent className="pt-5">
+        <p className="text-xs font-semibold text-muted-foreground mb-2 inline-flex items-center gap-1.5">
+          <Bug className="w-3.5 h-3.5" /> Errors found by month
+        </p>
+        <div className="overflow-x-auto">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Month</TableHead>
+                <TableHead className="text-right">Reported</TableHead>
+                <TableHead className="text-right">Corrected</TableHead>
+                <TableHead className="text-right">Closed</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((r) => (
+                <TableRow key={r.month}>
+                  <TableCell className="text-sm">{monthLabel(r.month)}</TableCell>
+                  <TableCell className="text-sm text-right">{r.reported}</TableCell>
+                  <TableCell className="text-sm text-right">{r.corrected}</TableCell>
+                  <TableCell className="text-sm text-right">{r.closed}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 function AttachmentsRow({ task }) {
   const files = Array.isArray(task.attachments) ? task.attachments : [];
   if (files.length === 0) return null;
@@ -2084,6 +2548,11 @@ function QueueCard({ task, coveringFor, focused, daysSinceActivity, onSubmit, on
   // requester and, under a coverage window, their backup. Closing one is the
   // Approvals tab's job alone.
   const approval = isApprovalRequest(task);
+  // An Error Found report sits on the reporter's list read-only for the same
+  // reason: it has no reviewer, and only Operations closes it.
+  const errorReport = isErrorFound(task);
+  // Reviewer = assignee: "Mark done" closes it outright (no review round trip).
+  const selfCloses = selfClosesOnSubmit(task);
   return (
     <Card className={focused ? "ring-2 ring-primary" : ""}>
       <CardContent className="pt-5">
@@ -2100,6 +2569,7 @@ function QueueCard({ task, coveringFor, focused, daysSinceActivity, onSubmit, on
               <PriorityBadge priority={task.priority} />
               <StatusBadge task={task} />
               <ApprovalBadge task={task} />
+              <ErrorFoundBadge task={task} />
               <SourceChip task={task} />
               <AutoChip task={task} />
               <TaskLinkChips task={task} />
@@ -2130,13 +2600,20 @@ function QueueCard({ task, coveringFor, focused, daysSinceActivity, onSubmit, on
                 rule can genuinely have no reviewer and self-closes. */}
             <p className="text-xs text-muted-foreground mt-1">
               Due {task.due_date || "—"}
-              {approval ? " · awaiting an executive decision" : " · needs review to close"}
+              {approval
+                ? " · awaiting an executive decision"
+                : errorReport
+                  ? " · awaiting Operations"
+                  : selfCloses
+                    ? " · you are the reviewer — Mark done closes it"
+                    : " · needs review to close"}
             </p>
+            {errorReport && <ErrorFacts task={task} />}
             <AttachmentsRow task={task} />
           </div>
-          {!approval && (
+          {!approval && !errorReport && (
             <Button size="sm" onClick={onSubmit} disabled={busy} className="gap-1.5 flex-shrink-0">
-              {task.reviewer_id ? (
+              {task.reviewer_id && !selfCloses ? (
                 <>
                   <Send className="w-4 h-4" /> Submit
                 </>
@@ -2370,6 +2847,85 @@ function PerPersonRollup({ metrics, nameFor }) {
 // Either way the first Approve or Decline resolves a request for everyone (the
 // conditional update in claimApprovalDecision is what makes that safe — see the
 // mutations above), and `canDecide` decides per row whether the controls render.
+// The Errors tab — every open Error Found report, oldest first, for the
+// Operations seat. Closing one is first-wins (closeErrorMutation).
+function ErrorsQueue({ reports, nameFor, focusTaskId, onOpen, onClose, onSetCorrected, busy }) {
+  if (reports.length === 0) {
+    return <EmptyState text="No open error reports. 🎉" />;
+  }
+  return (
+    <div className="space-y-3">
+      <p className="text-xs text-muted-foreground">
+        Errors reported by the team, waiting for Operations to review and close. Tick
+        &ldquo;Corrected?&rdquo; when the fix is in, then close the report — the reporter is told.
+      </p>
+      {reports.map((t) => (
+        <ErrorReportCard
+          key={t.id}
+          task={t}
+          reporterName={nameFor(t.assigned_to)}
+          focused={t.id === focusTaskId}
+          onOpen={() => onOpen?.(t.id)}
+          onClose={(corrected) => onClose(t, corrected)}
+          onSetCorrected={(corrected) => onSetCorrected(t, corrected)}
+          busy={busy}
+        />
+      ))}
+    </div>
+  );
+}
+
+function ErrorReportCard({ task, reporterName, focused, onOpen, onClose, onSetCorrected, busy }) {
+  const age = approvalAgeDays(task);
+  return (
+    <Card className={focused ? "ring-2 ring-primary" : ""}>
+      <CardContent className="pt-5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <button type="button" onClick={onOpen} className="font-semibold hover:underline text-left">
+                {task.title}
+              </button>
+              <ErrorFoundBadge task={task} />
+              <PriorityBadge priority={task.priority} />
+              <TaskLinkChips task={task} />
+            </div>
+            <p className="text-xs text-muted-foreground mt-1">
+              reported by <span className="font-medium text-foreground">{reporterName}</span>
+              {age == null ? "" : ` · ${age === 0 ? "today" : `${age} day${age === 1 ? "" : "s"} ago`}`}
+              {task.due_date ? ` · due ${task.due_date}` : ""}
+            </p>
+            <ErrorFacts task={task} />
+            {task.description && (
+              <p className="text-sm mt-2 whitespace-pre-wrap">{task.description}</p>
+            )}
+            <p className="text-xs text-muted-foreground mt-1">
+              <span className="font-medium text-foreground">Done when:</span> {task.acceptance_criteria}
+            </p>
+            <AttachmentsRow task={task} />
+            <div className="mt-3">
+              <ErrorCloseControls
+                task={task}
+                canClose
+                busy={busy}
+                onClose={onClose}
+                onSetCorrected={onSetCorrected}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={onOpen}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground mt-2"
+            >
+              <MessageSquare className="w-3.5 h-3.5" /> Open thread
+            </button>
+          </div>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 function ApprovalsQueue({
   approvals, generalTier = true, canDecide, nameFor, focusTaskId,
   onOpen, onApprove, onDecline, busy,
@@ -2525,6 +3081,7 @@ function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics =
   const { canOpenResident } = React.useContext(TaskLinkNames);
   const [assigneeFilter, setAssigneeFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [typeFilter, setTypeFilter] = useState("all");
   const [residentFilter, setResidentFilter] = useState("all");
   const [sortBy, setSortBy] = useState("due_date");
   const [sortDir, setSortDir] = useState("asc");
@@ -2549,6 +3106,9 @@ function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics =
     let r = filterSnoozed(tasks, { showSnoozed });
     if (assigneeFilter !== "all") r = r.filter((t) => t.assigned_to === assigneeFilter);
     if (statusFilter !== "all") r = r.filter((t) => t.status === statusFilter);
+    // By BUCKET, not raw task_type: a null (pre-backfill) or detector-name
+    // task_type is an ordinary task — see taskTypeBucket.
+    if (typeFilter !== "all") r = r.filter((t) => taskTypeBucket(t) === typeFilter);
     if (residentFilter === "none") r = r.filter((t) => !t.resident_id);
     else if (residentFilter !== "all") r = r.filter((t) => t.resident_id === residentFilter);
     // resident_id sorts by the NAME shown in the column, not by the raw uuid —
@@ -2560,7 +3120,7 @@ function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics =
       return sortDir === "asc" ? cmp : -cmp;
     });
     return r;
-  }, [tasks, showSnoozed, assigneeFilter, statusFilter, residentFilter, residentNameFor, sortBy, sortDir]);
+  }, [tasks, showSnoozed, assigneeFilter, statusFilter, typeFilter, residentFilter, residentNameFor, sortBy, sortDir]);
 
   const toggleSort = (col) => {
     if (sortBy === col) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
@@ -2578,6 +3138,7 @@ function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics =
   return (
     <div>
       <PerPersonRollup metrics={metrics} nameFor={nameFor} />
+      <ErrorsByMonth tasks={tasks} />
 
       <div className="flex flex-wrap gap-3 items-center mb-4">
         <div className="flex items-center gap-2">
@@ -2600,6 +3161,18 @@ function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics =
               <SelectItem value="all">All statuses</SelectItem>
               {["pending", "submitted", "approved", "rework", "cancelled"].map((s) => (
                 <SelectItem key={s} value={s}>{STATUS_LABEL[s]}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="flex items-center gap-2">
+          <Label className="text-xs">Type</Label>
+          <Select value={typeFilter} onValueChange={setTypeFilter}>
+            <SelectTrigger className="w-40 h-8 text-xs"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All types</SelectItem>
+              {TASK_TYPE_OPTIONS.map((o) => (
+                <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
               ))}
             </SelectContent>
           </Select>
@@ -2660,13 +3233,15 @@ function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics =
                       {t.title}
                     </button>
                     <div className="text-xs text-muted-foreground line-clamp-1">{t.acceptance_criteria}</div>
-                    {(isApprovalRequest(t) || isSnoozed(t)) && (
+                    {(isApprovalRequest(t) || isErrorFound(t) || isSnoozed(t)) && (
                       <div className="flex items-center gap-1.5 flex-wrap mt-1">
                         <ApprovalBadge task={t} />
+                        <ErrorFoundBadge task={t} />
                         <SnoozedBadge task={t} />
                       </div>
                     )}
                     <ApprovedByLine task={t} nameFor={nameFor} />
+                    <ErrorClosedByLine task={t} nameFor={nameFor} />
                     <div className="mt-0.5">
                       <SilenceMarker status={t.status} daysSinceActivity={daysSinceActivityByTask[t.id]} />
                     </div>
@@ -2675,6 +3250,9 @@ function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics =
                     {nameFor(t.assigned_to)}
                     {isApprovalRequest(t) && (
                       <div className="text-xs text-muted-foreground">requester</div>
+                    )}
+                    {isErrorFound(t) && (
+                      <div className="text-xs text-muted-foreground">reporter</div>
                     )}
                   </TableCell>
                   <TableCell className="text-sm">
@@ -2721,6 +3299,10 @@ const EMPTY_TASK_FORM = {
   approval_amount: "",
   approval_recurrence: DEFAULT_RECURRENCE,
   requested_approver_id: "",
+  // Error Found only. All optional; "" / false are stored as NULL / false.
+  error_what_wrong: "",
+  error_what_affected: "",
+  error_corrected: false,
 };
 
 // Required for EVERY task: title, due date, acceptance criteria. The
@@ -2736,9 +3318,14 @@ const EMPTY_TASK_FORM = {
 //                         a reviewer. It is not handed to one person, and its
 //                         reviewer is the exec tier as a group — naming one
 //                         would be wrong, so requiring one would be too.
+//   • error_found       → nothing beyond the three common fields. Its three
+//                         descriptive fields are optional by design, and like an
+//                         approval request it has neither an assignee nor a
+//                         reviewer — it is routed to Operations, who close it.
 const taskFormValid = (form) => {
   if (!(form.title.trim() && form.due_date && form.acceptance_criteria.trim())) return false;
   if (form.task_type === TASK_TYPE_APPROVAL) return approvalFormValid(form);
+  if (form.task_type === TASK_TYPE_ERROR_FOUND) return true;
   return !!(form.assigned_to && form.reviewer_id);
 };
 
@@ -2804,9 +3391,11 @@ function ResidentCombobox({ residents, value, onChange }) {
 function TaskFormFields({
   form, set, activeUsers, roleFor, approverOptions = [],
   residents = [], facilities = [], facilityForResident, lockTaskType = false,
+  routingWarning = null,
 }) {
   const acCritEmpty = !form.acceptance_criteria.trim();
   const isApproval = form.task_type === TASK_TYPE_APPROVAL;
+  const isError = form.task_type === TASK_TYPE_ERROR_FOUND;
   // Two categories (policy exception, other) routinely have no dollar figure, so
   // the Amount field's asterisk, red border and error text are all driven off
   // the CATEGORY rather than being unconditional. When the amount is optional a
@@ -2857,8 +3446,10 @@ function TaskFormFields({
         <Select value={form.task_type} onValueChange={(v) => set("task_type", v)} disabled={lockTaskType}>
           <SelectTrigger><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="task">Task</SelectItem>
-            <SelectItem value={TASK_TYPE_APPROVAL}>Approval request</SelectItem>
+            {/* Order is fixed: Task, Approval request, Error Found. */}
+            {TASK_TYPE_OPTIONS.map((o) => (
+              <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+            ))}
           </SelectContent>
         </Select>
         {isApproval && (
@@ -2868,11 +3459,19 @@ function TaskFormFields({
               : "Goes to every executive at once — the first one to decide closes it. You stay on it as the requester."}
           </p>
         )}
+        {isError && (
+          <p className="text-xs text-muted-foreground mt-1">
+            Goes to Operations, who review and close it. You stay on it as the reporter.
+          </p>
+        )}
+        {isError && routingWarning && (
+          <p className="text-xs text-red-600 mt-1">{routingWarning}</p>
+        )}
       </div>
 
-      {/* Assign to (required) — hidden for an approval request, which is not
-          handed to one person. */}
-      {!isApproval && (
+      {/* Assign to (required) — hidden for an approval request or an error
+          report, neither of which is handed to one person. */}
+      {!isApproval && !isError && (
         <div>
           <Label>Assign to <span className="text-red-500">*</span></Label>
           <Select value={form.assigned_to} onValueChange={(v) => set("assigned_to", v)}>
@@ -2998,6 +3597,41 @@ function TaskFormFields({
         </>
       )}
 
+      {/* What was wrong / what it affected / corrected — Error Found only.
+          All three are optional: a quick report with just a title is better
+          than one that never gets filed. */}
+      {isError && (
+        <>
+          <div>
+            <Label>What was wrong <span className="text-muted-foreground text-xs">(optional)</span></Label>
+            <Textarea
+              value={form.error_what_wrong}
+              onChange={(e) => set("error_what_wrong", e.target.value)}
+              placeholder="e.g. Payment posted to the wrong invoice."
+              rows={2}
+            />
+          </div>
+          <div>
+            <Label>What it affected <span className="text-muted-foreground text-xs">(optional)</span></Label>
+            <Textarea
+              value={form.error_what_affected}
+              onChange={(e) => set("error_what_affected", e.target.value)}
+              placeholder="e.g. The resident's September statement."
+              rows={2}
+            />
+          </div>
+          <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
+            <input
+              type="checkbox"
+              className="w-4 h-4"
+              checked={!!form.error_corrected}
+              onChange={(e) => set("error_corrected", e.target.checked)}
+            />
+            Corrected?
+          </label>
+        </>
+      )}
+
       {/* Title (required) */}
       <div>
         <Label>Title <span className="text-red-500">*</span></Label>
@@ -3035,8 +3669,11 @@ function TaskFormFields({
           HIDDEN for an approval request: its reviewer is the exec tier as a
           GROUP, so naming one person would be wrong. That is not a hole in the
           rule above — an approval request can never self-close either (see
-          canCloseFromAssigneeSeat and the guard in submitMutation). */}
-      {!isApproval && (
+          canCloseFromAssigneeSeat and the guard in submitMutation).
+
+          HIDDEN for an Error Found report for the same reason: Operations is
+          its reviewer, as a group, and it never self-closes either. */}
+      {!isApproval && !isError && (
         <div>
           <Label>Reviewer <span className="text-red-500">*</span></Label>
           <Select value={form.reviewer_id} onValueChange={(v) => set("reviewer_id", v)}>
@@ -3119,13 +3756,14 @@ function TaskFormFields({
 function CreateTaskDialog({
   open, onOpenChange, activeUsers, roleFor, approverOptions,
   residents, facilities, facilityForResident, seed,
-  onSubmit, submitting,
+  onSubmit, submitting, routingWarning = null,
 }) {
   const [form, setForm] = useState(EMPTY_TASK_FORM);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
 
   const canSubmit = taskFormValid(form) && !submitting;
   const isApproval = form.task_type === TASK_TYPE_APPROVAL;
+  const isError = form.task_type === TASK_TYPE_ERROR_FOUND;
 
   const seedResidentId = seed?.resident_id || "";
 
@@ -3153,7 +3791,9 @@ function CreateTaskDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{isApproval ? "New Approval Request" : "New Task"}</DialogTitle>
+          <DialogTitle>
+            {isApproval ? "New Approval Request" : isError ? "Report an Error" : "New Task"}
+          </DialogTitle>
         </DialogHeader>
 
         <TaskFormFields
@@ -3165,14 +3805,15 @@ function CreateTaskDialog({
           residents={residents}
           facilities={facilities}
           facilityForResident={facilityForResident}
+          routingWarning={routingWarning}
         />
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button disabled={!canSubmit} onClick={() => onSubmit(form)}>
             {submitting
-              ? isApproval ? "Sending…" : "Creating…"
-              : isApproval ? "Send for approval" : "Create Task"}
+              ? isApproval || isError ? "Sending…" : "Creating…"
+              : isApproval ? "Send for approval" : isError ? "Report error" : "Create Task"}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -3194,7 +3835,11 @@ function EditTaskDialog({
     if (!open || !task) return;
     setForm({
       // Seeded, never editable — see lockTaskType on TaskFormFields below.
-      task_type: isApprovalRequest(task) ? TASK_TYPE_APPROVAL : "task",
+      task_type: isApprovalRequest(task)
+        ? TASK_TYPE_APPROVAL
+        : isErrorFound(task)
+          ? TASK_TYPE_ERROR_FOUND
+          : TASK_TYPE_TASK,
       assigned_to: task.assigned_to || "",
       title: task.title || "",
       due_date: task.due_date || "",
@@ -3210,6 +3855,9 @@ function EditTaskDialog({
       // reads as one-time — seed the select the same way the display does.
       approval_recurrence: task.approval_recurrence || DEFAULT_RECURRENCE,
       requested_approver_id: task.requested_approver_id || "",
+      error_what_wrong: task.error_what_wrong || "",
+      error_what_affected: task.error_what_affected || "",
+      error_corrected: !!task.error_corrected,
     });
   }, [open, task?.id]);
 
@@ -3478,13 +4126,26 @@ function eventLine(ev, nameOf) {
   // The coverage segment is rendered by `cov`; strip it from any detail we echo.
   const detail = detailWithoutCovering(ev.detail);
   switch (ev.event) {
-    case "created": return `${who} created this task`;
-    case "submitted": return selfClosed ? `${who} completed this task (no reviewer)${cov}` : `${who} submitted for review${cov}`;
+    case "created":
+      return (detail || "").startsWith("error reported")
+        ? `${who} reported this error${detail ? ` (${detail.replace(/^error reported · /, "")})` : ""}`
+        : `${who} created this task`;
+    case "submitted":
+      if (!selfClosed) return `${who} submitted for review${cov}`;
+      return (detail || "").includes("assignee is the reviewer")
+        ? `${who} completed this task (own reviewer — no review step)${cov}`
+        : `${who} completed this task (no reviewer)${cov}`;
     case "approved":
       if (selfClosed) return null;
+      if ((detail || "").startsWith("error closed")) {
+        return `${who} closed this error report${cov}${detail.includes("not corrected") ? " — not corrected" : " — corrected"}`;
+      }
       return detail === "approval granted"
         ? `${who} approved this request${cov}`
         : `${who} approved this task${cov}`;
+    // Written when an error report could not reach Operations. Kept loud on
+    // purpose — it is the record that routing was broken at the time.
+    case "routing_warning": return `⚠ Routing warning: ${detail || ev.detail || "unrouted"}`;
     case "declined": return `${who} declined this request${cov}${detail ? `: ${detail}` : ""}`;
     case "sent_back": return `${who} sent it back${cov}${detail ? `: ${detail}` : ""}`;
     // A question is NOT a rework — the wording keeps that distinction visible on
@@ -3494,7 +4155,9 @@ function eventLine(ev, nameOf) {
     case "reopened":
       return detail === "approval revoked on reopen"
         ? `${who} reopened this request — the earlier approval no longer stands${cov}`
-        : `${who} reopened this task${cov}`;
+        : detail === "error report reopened"
+          ? `${who} reopened this error report${cov}`
+          : `${who} reopened this task${cov}`;
     case "edited": return `${who} edited this task${detail ? `: ${detail}` : ""}`;
     case "reminded": return `Reminder sent${ev.detail ? ` (${ev.detail})` : ""}`;
     case "escalated": return `Escalated${ev.detail ? ` (${ev.detail})` : ""}`;
@@ -3513,6 +4176,7 @@ function TaskDetailDialog({
   daysSinceActivity, coveredIds, onPostUpdate, onEditComment, onSubmit, onApprove, onSendBack,
   onAskQuestion, onRequestChange, onReopenTask, onEscalate, onSnooze,
   onAttachToTask, onEditTask, onCancelTask, onDeleteTask, busy,
+  mayCloseErrors = false, onCloseError, onSetCorrected,
 }) {
   const qc = useQueryClient();
   const taskId = task?.id || null;
@@ -3575,6 +4239,7 @@ function TaskDetailDialog({
   const coveringAssignee = !isAssignee && covers(task.assigned_to);
   const coveringReviewer = !isReviewer && covers(task.reviewer_id);
   const approval = isApprovalRequest(task);
+  const errorReport = isErrorFound(task);
   // Closing from the assignee seat. This is the SAME predicate the queue card
   // uses, and it refuses an approval request for EVERYONE — the requester and,
   // under a coverage window, their backup. An approval request has no reviewer,
@@ -3640,6 +4305,7 @@ function TaskDetailDialog({
             <PriorityBadge priority={task.priority} />
             <StatusBadge task={task} />
             <ApprovalBadge task={task} />
+            <ErrorFoundBadge task={task} />
             <SourceChip task={task} />
             <AutoChip task={task} />
             <TaskLinkChips task={task} />
@@ -3727,15 +4393,24 @@ function TaskDetailDialog({
             <p className="text-xs text-muted-foreground whitespace-pre-wrap">{task.description}</p>
           )}
           <p className="text-xs text-muted-foreground">
-            {approval ? "Requested by: " : "Assignee: "}
+            {approval ? "Requested by: " : errorReport ? "Reported by: " : "Assignee: "}
             {nameFor(task.assigned_to)}
             {approval
               ? " · Decided by: the executive tier (first decision wins)"
-              : ` · Reviewer: ${task.reviewer_id ? nameFor(task.reviewer_id) : "— (self-close)"}`}
+              : errorReport
+                ? " · Closed by: Operations"
+                : ` · Reviewer: ${
+                    task.reviewer_id
+                      ? `${nameFor(task.reviewer_id)}${selfClosesOnSubmit(task) ? " (self — closes on Mark done)" : ""}`
+                      : "— (self-close)"
+                  }`}
             {" · "}Due {task.due_date || "—"}
           </p>
+          {errorReport && <ErrorFacts task={task} />}
           {/* The permanent record that the approval existed. */}
           <ApprovedByLine task={task} nameFor={nameFor} />
+          {/* …and that Operations closed the error report. */}
+          <ErrorClosedByLine task={task} nameFor={nameFor} />
           {approval && task.status === "rework" && task.review_note && (
             <p className="text-xs font-medium text-red-600">Declined: {task.review_note}</p>
           )}
@@ -3786,6 +4461,20 @@ function TaskDetailDialog({
           </p>
         )}
 
+        {/* Error Found: Operations' close controls, and the reporter's own
+            "corrected" switch on a report still open. The close is a
+            compare-and-set (closeErrorMutation), so two seats cannot
+            overwrite each other. */}
+        {errorReport && task.status === "pending" && (mayCloseErrors || isAssignee) && (
+          <ErrorCloseControls
+            task={task}
+            canClose={mayCloseErrors}
+            busy={busy}
+            onClose={onCloseError}
+            onSetCorrected={onSetCorrected}
+          />
+        )}
+
         {/* Composer + role actions */}
         <TaskComposer
           key={taskId}
@@ -3793,7 +4482,7 @@ function TaskDetailDialog({
           canSubmit={canSubmit}
           canReview={canReview}
           canRequestChange={mayRequestChange}
-          hasReviewer={!!task.reviewer_id}
+          hasReviewer={!!task.reviewer_id && !selfClosesOnSubmit(task)}
           onPostUpdate={onPostUpdate}
           onSubmit={onSubmit}
           onApprove={onApprove}

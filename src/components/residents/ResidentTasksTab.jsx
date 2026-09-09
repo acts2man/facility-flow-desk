@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { STATUS_BADGE, statusLabelFor } from "@/lib/taskDisplay";
+import { taskTypeBucket, taskTypeLabel, TASK_TYPE_TASK } from "@/lib/taskTypes";
 import { todayLA } from "@/lib/dateLA";
 import { filterSnoozed, snoozedCount } from "@/lib/taskSnooze";
 import { SnoozedBadge } from "@/components/tasks/SnoozeMenu";
@@ -142,6 +143,13 @@ export default function ResidentTasksTab({ residentId }) {
                         <div className="text-xs text-muted-foreground line-clamp-1">
                           {t.acceptance_criteria}
                         </div>
+                      )}
+                      {/* Approval requests and Error Found reports are named
+                          here so the resident's list reads the same as /tasks. */}
+                      {taskTypeBucket(t) !== TASK_TYPE_TASK && (
+                        <Badge className="border-0 mt-1 bg-purple-100 text-purple-700">
+                          {taskTypeLabel(t)}
+                        </Badge>
                       )}
                       <SnoozedBadge task={t} />
                     </TableCell>

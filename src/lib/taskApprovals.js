@@ -31,8 +31,12 @@
  * unit-testable in a node environment — same convention as userVisibility.js.
  */
 
-/** The task_type value that marks a task as an approval request. */
-export const TASK_TYPE_APPROVAL = "approval_request";
+import { TASK_TYPE_APPROVAL, isErrorFound } from "./taskTypes";
+
+/** The task_type value that marks a task as an approval request. Defined in
+ *  src/lib/taskTypes.js alongside the other manual types; re-exported here so
+ *  every existing import keeps working. */
+export { TASK_TYPE_APPROVAL };
 
 /**
  * The approval categories, grouped for display. The form renders one section
@@ -239,13 +243,18 @@ export function approvalFormValid(form) {
  *      self-closes* — which would set status='approved' with no exec involved
  *      and forge the very approval the flow exists to record. Only an exec on
  *      the Approvals tab may close one.
+ *   1b. An Error Found report is refused for exactly the same reason: it too
+ *      has no reviewer, and it closes ONLY through Operations
+ *      (src/lib/taskErrorFound.js). The database enforces this as well — the
+ *      task trigger refuses status='approved' on an error_found row without
+ *      error_closed_by — so this predicate is the UI half of a two-layer guard.
  *   2. Otherwise the seat belongs to the assignee OR to whoever is actively
  *      covering for them (src/lib/coverage.js), on live work only.
  *
- * Rule 1 is checked FIRST and short-circuits, so it holds for the assignee and
- * the covering backup alike — coverage widens WHO occupies the assignee seat, it
- * never widens WHAT that seat may do. Kept here, as one pure predicate, so the
- * property is testable and cannot drift apart between the two call sites.
+ * Rules 1 and 1b are checked FIRST and short-circuit, so they hold for the
+ * assignee and the covering backup alike — coverage widens WHO occupies the
+ * assignee seat, it never widens WHAT that seat may do. Kept here, as one pure
+ * predicate, so the property is testable and cannot drift between call sites.
  *
  * @param opts.task        the task row
  * @param opts.userId      the acting user's id
@@ -254,10 +263,36 @@ export function approvalFormValid(form) {
 export function canCloseFromAssigneeSeat({ task, userId, coveredIds }) {
   if (!task) return false;
   if (isApprovalRequest(task)) return false;
+  if (isErrorFound(task)) return false;
   if (!["pending", "rework"].includes(task.status)) return false;
   const isAssignee = !!userId && userId === task.assigned_to;
   const isCovering = !!task.assigned_to && !!coveredIds?.has?.(task.assigned_to);
   return isAssignee || isCovering;
+}
+
+/**
+ * SELF-APPROVAL COLLAPSE — does closing this task from the assignee seat land
+ * it straight on 'approved', skipping the 'submitted' (In review) state?
+ *
+ * True when the reviewer IS the assignee: the review step would be the same
+ * person approving their own submission, so there is nothing to wait for. The
+ * CREATOR is deliberately not consulted — a task someone created for themselves
+ * with an OUTSIDE reviewer keeps its review step.
+ *
+ * This is the UI twin of Rule 1 in the task trigger
+ * (20260908120000_task_error_found_and_self_close): the database rewrites any
+ * 'submitted' row whose reviewer = assignee to 'approved' regardless of what
+ * wrote it, so this predicate only decides what the button says and which
+ * events/alerts the client records — it is never the enforcement point.
+ *
+ * A null reviewer is NOT a self-close here: that is the legacy reviewer-less
+ * branch in submitMutation, kept for rows created before a reviewer was
+ * required. Keeping the two apart matters because an Error Found report also
+ * has a null reviewer and must never close from this seat at all.
+ */
+export function selfClosesOnSubmit(task) {
+  if (!task?.reviewer_id || !task?.assigned_to) return false;
+  return task.reviewer_id === task.assigned_to;
 }
 
 /**

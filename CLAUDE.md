@@ -340,6 +340,8 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 | Compliance Manager | Documents, compliance queue |
 | Operations Supervisor | Admin department + personal inbox only |
 
+**Error Found task routing** follows the `operations` token in `functional_assignment.additional_roles`, not a functional role — see [`docs/TASK_ERROR_FOUND_ROUTING.md`](docs/TASK_ERROR_FOUND_ROUTING.md). When the Operations position changes hands, move the token on Admin Users; no code changes.
+
 ### is_active Flag
 - All new users default to `is_active = false` (Under Construction screen)
 - Troy Johnson is always `is_active = true` and cannot be changed
