@@ -1771,7 +1771,15 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                  address is derived, never copied onto the row. */
               <div className="border rounded-lg p-3 bg-blue-50/50 space-y-1">
                 <Label className="text-sm font-semibold">Billing Email</Label>
-                <Input type="email" value={formRecipient.email} readOnly disabled className="bg-white" />
+                {/* Same read-only treatment as the alias-sourced Rate Type box
+                    below: full-contrast value, "From … alias" chip. Not a
+                    disabled <Input> — that renders at 50% opacity and reads
+                    as an empty field. */}
+                <div className="mt-1 flex items-center gap-2 h-9 px-3 rounded-md border border-input bg-muted/50 text-sm">
+                  <Lock className="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
+                  <span className="font-medium text-foreground truncate">{formRecipient.email}</span>
+                  <span className="text-xs text-emerald-700 ml-auto shrink-0">From payer alias</span>
+                </div>
                 <p className="text-xs text-muted-foreground">
                   Billing email is set on the payer alias ({formRecipient.aliasName}) and cannot be overridden here.
                 </p>
