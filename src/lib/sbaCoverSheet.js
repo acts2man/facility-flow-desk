@@ -28,11 +28,6 @@
 //                the resident pays their own portion straight to the home, so
 //                the home's total is New SSC Rate + resident portion even though
 //                SSC only remits the first part.
-//
-// When a resident's stored payout is a SPECIAL APPROVED RATE that does not match
-// the standard 60/70 arithmetic (a negotiated figure), the caller detects it with
-// isSpecialApprovedRate() and prompts the user for the exact figures to print;
-// those are passed back in as `overrides`.
 
 import { jsPDF } from "jspdf";
 import { todayLA } from "@/lib/dateLA";
@@ -144,30 +139,6 @@ function combinedRateOf(rate) {
 }
 
 /**
- * Does the stored payout match the standard 60/70 calculation for this rate?
- *
- * The caller uses this BEFORE generating: when the answer is "no", the stored
- * monthly_payout is a special approved (negotiated) rate, and the user is
- * prompted for the exact figures to print rather than the standard math.
- *
- * charity      expected = combined × 0.60 + pp_portion
- * non-charity  expected = combined × 0.70
- *
- * @returns {boolean} true when the stored payout is a special approved rate
- *   (differs from the standard calc by more than $1). Legacy rows with no
- *   combined rate on file are treated as standard (false).
- */
-export function isSpecialApprovedRate(rate) {
-  if (!rate) return false;
-  const combined = combinedRateOf(rate);
-  const stored = rate.monthly_payout == null ? null : Number(rate.monthly_payout);
-  if (combined == null || combined <= 0 || stored == null || !Number.isFinite(stored)) return false;
-  const pp = rate.pp_portion == null ? 0 : Number(rate.pp_portion);
-  const expected = isCharityRate(rate) ? combined * 0.6 + (Number.isFinite(pp) ? pp : 0) : combined * 0.7;
-  return Math.abs(round2(expected) - round2(stored)) > 1;
-}
-
-/**
  * Everything the cover sheet prints, derived from one wrapped rate row.
  *
  * @param {object}  args.rate          the active wrapped bed_lease_payout_rate row
@@ -175,12 +146,9 @@ export function isSpecialApprovedRate(rate) {
  * @param {string}  args.residentName  resolved by the caller (discharged residents included)
  * @param {string}  args.homeName      leased home, "#NN " prefix already stripped
  * @param {string=} args.preparedOn    YYYY-MM-DD; defaults to today in Pacific time
- * @param {object=} args.overrides     special approved rate figures the user entered:
- *                                     { newSscRate, totalToFacility, residentPortion }.
- *                                     Any finite field replaces the computed value.
  * @returns {object} model, or `{ error }` when the rate carries no usable figures
  */
-export function buildSbaCoverSheetModel({ rate, previousRate = null, residentName, homeName, preparedOn = null, overrides = null }) {
+export function buildSbaCoverSheetModel({ rate, previousRate = null, residentName, homeName, preparedOn = null }) {
   if (!rate) return { error: "This resident has no active wrapped payout rate to build a cover sheet from." };
 
   const isCharity = isCharityRate(rate);
@@ -213,16 +181,13 @@ export function buildSbaCoverSheetModel({ rate, previousRate = null, residentNam
   // non-charity → SSC remits New SSC Rate and the resident pays their part.
   const totalToFacility = round2(newSscRate + (hasResidentPortion ? residentPortion : 0));
 
+  // Previous SSC Rate is the immediately-prior rate segment's monthly_payout,
+  // falling back to the standard $4,500 bed-lease rate only when the resident
+  // has no earlier segment on file.
   const previousSscRate =
     previousRate && Number.isFinite(Number(previousRate.monthly_payout))
       ? round2(Number(previousRate.monthly_payout))
       : DEFAULT_PREVIOUS_SSC_RATE;
-
-  // Special approved rate: print the figures the user entered, unchanged.
-  const o = overrides || {};
-  const overNew = Number.isFinite(Number(o.newSscRate)) ? round2(Number(o.newSscRate)) : null;
-  const overTotal = Number.isFinite(Number(o.totalToFacility)) ? round2(Number(o.totalToFacility)) : null;
-  const overPortion = Number.isFinite(Number(o.residentPortion)) ? round2(Number(o.residentPortion)) : null;
 
   return {
     residentName: residentName || "—",
@@ -230,12 +195,11 @@ export function buildSbaCoverSheetModel({ rate, previousRate = null, residentNam
     isCharity,
     effectiveDate: rate.effective_start || null,
     preparedOn: preparedOn || todayLA(),
-    residentPortion: overPortion != null ? overPortion : (hasResidentPortion ? residentPortion : null),
-    newSscRate: overNew != null ? overNew : newSscRate,
+    residentPortion: hasResidentPortion ? residentPortion : null,
+    newSscRate,
     previousSscRate,
     previousRateIsDefault: !previousRate,
-    totalToFacility: overTotal != null ? overTotal : totalToFacility,
-    isOverride: overNew != null || overTotal != null || overPortion != null,
+    totalToFacility,
   };
 }
 
