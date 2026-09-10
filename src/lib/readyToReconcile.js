@@ -160,8 +160,19 @@ export function compareReadyItems(a, b) {
 //      card reference is identical (or all blank) → genuinely arbitrary: the
 //      three $4,356.46 MasterCare transfers ("Acct 1364" on every payment).
 //      Qualifies, paired deterministically by id on both sides.
+//   4b. None resolved, AND every card belongs to ONE resident (non-null), AND
+//      no card carries a usable reference (blank, or a literal from
+//      NON_DISTINGUISHING_REFERENCES such as "ACH") → same-resident arbitrary.
+//      The deposit descriptions MAY differ here — that is the point: the bank
+//      distinguishes the transfers (Bill.com ids) and the CRM does not, so
+//      there is no correct pairing to discover and, with one resident, any
+//      pairing is accounting-neutral. Live: six Golden Heritage / Abounding
+//      Peace clusters whose payments all read "ACH" or nothing. Paired by id.
+//      Two or more resident ids NEVER qualify as arbitrary, whatever the
+//      references look like (Lopez / Swindell, 2026-07-03 $1,216.20).
 //   Anything else (distinct descriptions or references with no token linking
-//   them) does not qualify.
+//   them, and no single resident to make the order irrelevant) does not
+//   qualify.
 //
 // A cluster deposit can never ALSO be an unambiguous match: D >= 2 means at
 // least two same-day same-amount cards, which is a tie for that rule. The two
@@ -175,8 +186,34 @@ export const REFERENCE_TOKEN_MIN = 8;
 
 export const CLUSTER_PAIRING = Object.freeze({
   REFERENCE: "reference",
-  ARBITRARY: "arbitrary",
+  ARBITRARY: "arbitrary",           // identical descriptions AND identical references
+  SAME_RESIDENT: "same_resident",   // one resident, no usable reference on any card
 });
+
+/**
+ * Card references that distinguish nothing: the payment method written where
+ * a reference should be. An EXPLICIT list, compared case-insensitively after
+ * trimming — never "any short string" — so a real reference can never be
+ * waved through as non-distinguishing.
+ */
+export const NON_DISTINGUISHING_REFERENCES = Object.freeze(["ACH", "CHECK", "WIRE", "EFT"]);
+
+/** Does this reference distinguish the row: non-blank and not a method literal? */
+export function isUsableReference(ref) {
+  const r = String(ref ?? "").trim();
+  if (!r) return false;
+  return !NON_DISTINGUISHING_REFERENCES.includes(r.toUpperCase());
+}
+
+/** The resident ids on a card's members (null/blank kept as null). */
+export function cardResidentIds(card) {
+  const out = new Set();
+  for (const m of card?.members || []) {
+    const rid = m?.row?.resident_id;
+    out.add(rid == null || String(rid).trim() === "" ? null : String(rid));
+  }
+  return out;
+}
 
 function centsOf(n) {
   return Math.round(Math.abs(Number(n) || 0) * 100);
@@ -299,14 +336,22 @@ export function pairClusterSides(deposits, cards) {
   if (anyTokenHit) return null;
 
   // 4. Nothing links them. Arbitrary only when NOTHING distinguishes them.
-  const descriptions = new Set(deposits.map(d => String(d.description || "").trim()));
-  if (descriptions.size > 1) return null;
-  const refs = new Set(refsByCard.map(set => [...set].sort().join("|")));
-  if (refs.size > 1) return null;
-  return {
-    pairing: CLUSTER_PAIRING.ARBITRARY,
+  const byId = (pairing) => ({
+    pairing,
     pairs: deposits.map((deposit, i) => ({ deposit, card: cards[i], ref: null })),
-  };
+  });
+  const descriptions = new Set(deposits.map(d => String(d.description || "").trim()));
+  const refs = new Set(refsByCard.map(set => [...set].sort().join("|")));
+  if (descriptions.size <= 1 && refs.size <= 1) return byId(CLUSTER_PAIRING.ARBITRARY);
+
+  // 4b. One resident on every card and no usable reference on any of them:
+  //     the bank tells the transfers apart, the CRM cannot, and the money all
+  //     lands on the same resident whichever way it is paired.
+  const residents = new Set(cards.flatMap(c => [...cardResidentIds(c)]));
+  if (residents.size !== 1 || residents.has(null)) return null;
+  const anyUsableRef = cards.some(c => (c.members || []).some(m => isUsableReference(m?.ref)));
+  if (anyUsableRef) return null;
+  return byId(CLUSTER_PAIRING.SAME_RESIDENT);
 }
 
 /**

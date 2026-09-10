@@ -50,8 +50,10 @@ function gapTitle(dayGap) {
  * deposits against exactly N matching cards) is ONE collapsible row that ticks
  * and unticks as a unit — never partially. It is labelled by how its sides
  * were paired: "matched by reference" when each deposit's bank description
- * names its card's reference, or "identical — order doesn't matter" when
- * nothing distinguishes either side. Expanding it shows both sides.
+ * names its card's reference, "identical — order doesn't matter" when nothing
+ * distinguishes either side, or "same resident — order doesn't matter" when
+ * the bank distinguishes the transfers but every payment is one resident's
+ * with no reference to pair against. Expanding it shows both sides.
  *
  * Props
  *   items          planReadyToReconcile output (already LLC-filtered, sorted);
@@ -225,6 +227,7 @@ export default function ReadyToReconcilePanel({
     const ticked = selectedIds.has(it.key);
     const open = expanded.has(it.key);
     const byRef = it.pairing === CLUSTER_PAIRING.REFERENCE;
+    const sameResident = it.pairing === CLUSTER_PAIRING.SAME_RESIDENT;
     const names = [...new Set(it.cards.flatMap(cardResidents))];
     const hasPni = it.cards.some(c => c.pniCount > 0);
     const cardRefs = [...new Set(it.cards.map(c => c.ref).filter(Boolean))];
@@ -257,6 +260,13 @@ export default function ReadyToReconcilePanel({
                   title="Each deposit's bank description carries the reference on exactly one of the matching payments. Expand to see the shared reference on every pair."
                 >
                   matched by reference
+                </Badge>
+              ) : sameResident ? (
+                <Badge
+                  className="bg-sky-100 text-sky-800 text-[10px] shrink-0"
+                  title="These transfers all belong to one resident and the payments carry no reference to pair against. Which deposit links to which payment does not change the accounting."
+                >
+                  same resident — order doesn't matter
                 </Badge>
               ) : (
                 <Badge
