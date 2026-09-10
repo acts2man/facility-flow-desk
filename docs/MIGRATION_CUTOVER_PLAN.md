@@ -25,8 +25,18 @@ vanishing. Per `MIGRATION_CI_GATE.md` → *One-time setup*:
 
 1. Set the `SUPABASE_DB_URL` secret (IPv4 session-mode pooler string, URL-encoded password).
 2. Turn OFF the Supabase GitHub integration's auto-apply (and any Lovable schema-push path).
-3. Run the history reconcile (`scripts/reconcile-migration-history.sh`) — marks the
-   already-live migrations applied so `db push` won't try to re-run them.
+3. Run the history reconcile — marks the already-live migrations applied so
+   `db push` won't try to re-run them. **DONE 2026-09-10** — executed directly
+   against prod via the Supabase MCP (not `scripts/reconcile-migration-history.sh`,
+   which needs the CLI + `SUPABASE_DB_URL` that a web session lacks). The MCP path
+   is equivalent: it inserted the same 90-version marker rows into
+   `supabase_migrations.schema_migrations` (`statements='{}'`, no SQL executed).
+   Result: ledger 244 → 327 (83 inserted, 7 already present); `20260910170000`
+   correctly left pending; the 5 suppressed versions now recorded as applied so
+   they never run (`20260703000000`, `20260720130100`, `20260731000000`,
+   `20260731120000`, `20260824140400`). Pre-reconcile snapshot committed at
+   `docs/ledger-snapshot-pre-reconcile.txt` (244 rows, md5-verified) for reversal.
+   Idempotent — safe if ever re-run.
 4. Arm the interlock: set repo variable `APPLY_PROD_ENABLED=true`.
 
 **Gate:** `supabase migration list --db-url "$SUPABASE_DB_URL"` shows the repaired
@@ -112,7 +122,7 @@ Design decisions already made (build only after (c)):
 
 ## Status checklist (update as steps complete)
 
-- [ ] (a) CI-gate cutover finished — `SUPABASE_DB_URL` set, integration auto-apply OFF, reconcile run, `APPLY_PROD_ENABLED=true`
+- [ ] (a) CI-gate cutover finished — `SUPABASE_DB_URL` set, integration auto-apply OFF, ~~reconcile run~~ **✅ reconcile done 2026-09-10 (via MCP; 244→327)**, `APPLY_PROD_ENABLED=true`
 - [ ] (b) Held PRs merged one at a time, each migration verified present in live: `#753` · `#788` · `#793` · `#796` · `#801`
 - [ ] (c) Baseline + squash PR merged (archived history, CI-generated dump, RLS/functions/triggers/indexes confirmed, empty-DB replay succeeds)
 - [ ] (d) Daily drift sentinel + capture backstop live
