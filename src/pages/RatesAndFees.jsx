@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { llcShortName } from "@/lib/llcLabel";
 import { useQuery } from "@tanstack/react-query";
 import { format, parseISO, addDays, differenceInDays, isAfter } from "date-fns";
 import { Download, TrendingUp } from "lucide-react";
@@ -140,7 +141,7 @@ export default function RatesAndFees() {
                       </TableCell>
                       <TableCell className="text-sm text-muted-foreground">{profile?.payer_name || "—"}</TableCell>
                       <TableCell className="hidden md:table-cell">
-                        {llc && <Badge variant="outline" className="text-xs">{llc.name}</Badge>}
+                        {llc && <Badge variant="outline" className="text-xs">{llcShortName(llc)}</Badge>}
                       </TableCell>
                       <TableCell className="font-mono text-sm">{fmt(r.current_rate)}</TableCell>
                       <TableCell className="font-mono text-sm text-emerald-600">{fmt(r.new_rate)}</TableCell>

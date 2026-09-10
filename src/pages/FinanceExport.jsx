@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { llcShortName } from "@/lib/llcLabel";
 import { format, startOfYear, endOfYear } from "date-fns";
 import { Download, Loader2, CheckCircle } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -116,7 +117,7 @@ function FinanceExportInner() {
                 <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Select LLC..." /></SelectTrigger>
                 <SelectContent>
                   {/* Value = canonical custom llc_id (CLAUDE.md §3 rule 3); falls back to entity id only when custom code missing. */}
-                  {allLLCs.map(l => <SelectItem key={l.id} value={l.llc_id || l.id}>{l.name}</SelectItem>)}
+                  {allLLCs.map(l => <SelectItem key={l.id} value={l.llc_id || l.id}>{llcShortName(l)}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>

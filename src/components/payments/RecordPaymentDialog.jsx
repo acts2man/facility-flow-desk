@@ -18,6 +18,7 @@ import {
   getStaffPayoutFacts, getLoanAttachmentsForPeriod, getAchEnrollment,
   getOutstandingPayouts, getPaymentsForStaffPeriod,
 } from "@/lib/paymentsData";
+import { llcShortName } from "@/lib/llcLabel";
 // Every query that lists who is owed is keyed under one root, and the two
 // writes below refresh that root from their onSuccess. Neither this dialog
 // nor its parent lists keys to invalidate — see src/lib/payoutQueries.js for
@@ -657,7 +658,7 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
                   <SelectTrigger><SelectValue placeholder="Choose a company" /></SelectTrigger>
                   <SelectContent>
                     {(llcQ.data || []).map((l) => (
-                      <SelectItem key={l.llc_id} value={l.llc_id}>{l.name}</SelectItem>
+                      <SelectItem key={l.llc_id} value={l.llc_id}>{llcShortName(l)}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>

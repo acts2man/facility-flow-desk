@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useToast } from '@/components/ui/use-toast';
+import { llcCombinedName } from '@/lib/llcLabel';
 
 function ImportDialog({ isOpen, onClose, onSuccess }) {
   const fileRef = useRef(null);
@@ -177,7 +178,7 @@ export default function LLCDirectory() {
                 <div>
                   <CardTitle className="flex items-center gap-2">
                     <Building2 className="w-5 h-5 text-primary" />
-                    {llc.name}
+                    {llcCombinedName(llc)}
                   </CardTitle>
                   {llc.llc_id && <Badge variant="outline" className="mt-2">{llc.llc_id}</Badge>}
                 </div>

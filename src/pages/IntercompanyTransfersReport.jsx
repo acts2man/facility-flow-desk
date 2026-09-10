@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
+import { llcShortName } from "@/lib/llcLabel";
 import { format, parseISO, startOfYear } from "date-fns";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -107,7 +108,7 @@ export default function IntercompanyTransfersReport() {
   // Batched lookups (id/code → display), not per-row queries.
   const llcName = useMemo(() => {
     const m = {};
-    for (const l of llcs) m[l.llc_id] = l.name || l.llc_id;
+    for (const l of llcs) m[l.llc_id] = llcShortName(l);
     return (code) => m[code] || code || "—";
   }, [llcs]);
   const residentName = useMemo(() => {
