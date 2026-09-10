@@ -291,17 +291,23 @@ comment on table public.payout_check_list_dispatch is
 -- most days it finds no payout tomorrow and does nothing.
 --
 -- Created active = false. It sends NOTHING until switched on — a deliberate step
--- AFTER a reviewed dry run:
+-- AFTER a reviewed dry run. Toggle it through the supported pg_cron API, NOT a
+-- direct write to the cron.job catalog: that catalog is owned by a privileged
+-- role, so a direct DML write ('update cron.job set active …') fails under the
+-- non-superuser migration applier — the exact silent-drop the migration CI lint
+-- guards against.
 --     -- preview a period, writes nothing:
 --     select * from public.payout_check_list('2026-09-05','2026-09-18');
 --     -- then, to enable:
---     update cron.job set active = true  where jobname = 'payout-check-list-daily';
+--     select cron.alter_job((select jobid from cron.job where jobname = 'payout-check-list-daily'), active := true);
 --     -- to pause:
---     update cron.job set active = false where jobname = 'payout-check-list-daily';
+--     select cron.alter_job((select jobid from cron.job where jobname = 'payout-check-list-daily'), active := false);
 --
 -- The net.http_post shape (service-role key + shared cron token from vault) is
 -- this repo's established cron→edge pattern (send-alert-task-emails / send-invoices).
 do $$
+declare
+  v_jobid bigint;
 begin
   if not exists (select 1 from pg_extension where extname = 'pg_cron') then
     raise notice 'pg_cron is not installed here — payout-check-list-daily not scheduled';
@@ -314,7 +320,7 @@ begin
   if exists (select 1 from cron.job where jobname = 'payout-check-list-daily') then
     perform cron.unschedule('payout-check-list-daily');
   end if;
-  perform cron.schedule(
+  v_jobid := cron.schedule(
     'payout-check-list-daily',
     '5 14 * * *',
     $job$
@@ -331,7 +337,8 @@ begin
       timeout_milliseconds := 110000);
     $job$
   );
-  update cron.job set active = false where jobname = 'payout-check-list-daily';
+  -- Register the job DISABLED via the supported API (never a direct cron.job write).
+  perform cron.alter_job(v_jobid, active := false);
   raise notice 'payout-check-list-daily registered but INACTIVE — enable it after a reviewed dry run';
 end $$;
 
