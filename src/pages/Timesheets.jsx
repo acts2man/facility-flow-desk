@@ -19,7 +19,7 @@ import {
   AlertTriangle, Download, Clock, CheckCircle2, XCircle, PenLine,
   Moon, UserPlus, Send, ClipboardCheck, Lock, ShieldAlert, FileWarning,
   ChevronUp, ChevronDown, ChevronsUpDown, RotateCcw, FileText,
-  MailCheck, Loader2, Ban, FileDown, ExternalLink, Layers, Eye, Wallet,
+  MailCheck, Loader2, Ban, FileDown, ExternalLink, Layers, Eye, Wallet, Phone,
 } from 'lucide-react';
 import * as api from '@/lib/timesheetsData';
 import PayPeriodBanner from '@/components/scheduling/PayPeriodBanner';
@@ -2088,6 +2088,10 @@ function LinkCell({ row }) {
   // The headline already shows the send time on a "Sent" row; on every other
   // state surface it here, because a late send is the signal being hunted.
   if (s.sentAt && s.key !== 'sent') detail.push(`Sent ${api.fmtDayTime(s.sentAt)}`);
+  // The re-send trace, spelled out in the tooltip too: a token re-sent to a lost
+  // inbox reuses itself and cannot move the send time, so the headline can look
+  // unchanged even after several sends. The count is what makes that visible.
+  if (s.emailCount > 1) detail.push(`Emailed ${s.emailCount} times${s.lastEmailedAt ? `, last ${api.fmtDayTime(s.lastEmailedAt)}` : ''}`);
   detail.push(s.reminders === 0 ? 'No reminders sent' : `${s.reminders} reminder${s.reminders === 1 ? '' : 's'} sent`);
   if (s.reissued) detail.push('Reissued');
   if (s.revokedBeforeSend) detail.push('Revoked before it was ever sent');
@@ -2098,9 +2102,29 @@ function LinkCell({ row }) {
       : `Arrives from ${row.senderAddress}`)
     : null;
 
+  // The second line ("Re-sent today 1:51 PM (2x)") appears only when the token
+  // was actually emailed again after issuance; the call-them treatment fires when
+  // the chasing has clearly stopped working — see isOverEmailed. row.tc is the
+  // gate: a link that produced a timecard is never flagged.
+  const resentLine = api.linkResentText(s);
+  const overEmailed = api.isOverEmailed(s, !!row.tc);
+
   const cell = (
-    <span className={`text-xs whitespace-nowrap ${LINK_TONE[s.tone] || LINK_TONE.muted}`}>
-      {api.linkStateText(s)}
+    <span className="inline-flex flex-col items-start leading-tight gap-0.5">
+      <span className={`text-xs whitespace-nowrap ${LINK_TONE[s.tone] || LINK_TONE.muted}`}>
+        {api.linkStateText(s)}
+      </span>
+      {resentLine && (
+        <span className="text-xs whitespace-nowrap text-blue-700 dark:text-blue-400">
+          {resentLine}
+        </span>
+      )}
+      {overEmailed && (
+        <span className="text-xs whitespace-nowrap font-semibold text-red-700 dark:text-red-400 inline-flex items-center gap-1">
+          <Phone className="w-3 h-3 shrink-0" aria-hidden="true" />
+          {api.overEmailedText(s)}
+        </span>
+      )}
     </span>
   );
 

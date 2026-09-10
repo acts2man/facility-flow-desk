@@ -428,15 +428,15 @@ async function reopenPayPeriod({ period, shift, staff, docNoun, reason, userEmai
   return { ok: true, lockAt: newLockAt };
 }
 
-// The expiry the trigger ACTUALLY stored on the link that just went out. Read
-// back rather than trusted: the dispatcher's response carries no link id and
-// echoes only what it ASKED for, and enforce_timesheet_link_grace overwrites
-// that on insert. The new row is the 'issued' row for this caregiver that was
-// NOT on the shift before the mint (`knownIds`) — the rows retired a moment ago
-// are still there, still carrying their dead valid_until, and must not be
-// mistaken for it. Null when it cannot be found; the confirmation then simply
-// omits the expiry rather than inventing one.
-async function readBackValidUntil(assignmentId, staffId, knownIds) {
+// The link row the dispatcher just minted. Read back rather than trusted: the
+// dispatcher's response carries no link id and echoes only what it ASKED for,
+// and enforce_timesheet_link_grace overwrites valid_until on insert. The new row
+// is the 'issued' row for this caregiver that was NOT on the shift before the
+// mint (`knownIds`) — the rows retired a moment ago are still there, still
+// carrying their dead valid_until, and must not be mistaken for it. Null when it
+// cannot be found; the caller then omits the expiry rather than inventing one,
+// and skips the delivery stamp rather than guessing which row to write.
+async function readBackNewLink(assignmentId, staffId, knownIds) {
   try {
     const rows = await base44.entities.TimesheetLink.filter(
       { schedule_assignment_id: assignmentId }, '-valid_until', 50,
@@ -447,10 +447,58 @@ async function readBackValidUntil(assignmentId, staffId, knownIds) {
     );
     const ms = (l) => (l?.valid_from ? new Date(l.valid_from).getTime() : 0);
     fresh.sort((a, b) => ms(b) - ms(a));
-    return fresh[0]?.valid_until || null;
+    return fresh[0] || null;
   } catch (e) {
-    console.warn('[timesheetLinkResend] valid_until read-back failed', e);
+    console.warn('[timesheetLinkResend] new-link read-back failed', e);
     return null;
+  }
+}
+
+// ── RECORD THAT AN EMAIL WENT OUT ───────────────────────────────────────────
+//
+// After a CONFIRMED send — a provider id came back (mailExistingToken's
+// messageId on reuse, result.resend_id on a mint), NOT merely that the call
+// returned — stamp the two columns the Link column reads to show a re-send:
+//
+//   last_emailed_at  — when the token was most recently EMAILED, including
+//                      re-sends of the same live token
+//   email_count      — how many times it has been emailed (a plain +1)
+//
+// sent_at is deliberately NOT touched. It records when the token was ISSUED
+// (PR #679), and a re-send reuses the same token; moving sent_at would destroy
+// the record of when the caregiver first received the link. That gap is the very
+// reason these columns exist — sent_at could not move, so a re-send was invisible
+// and read as a failed one.
+//
+// Only ever reached after a confirmed send: a send with no provider id returns
+// before this runs, so a FAILED send leaves BOTH columns untouched and the row
+// still looks unsent and stays resendable.
+//
+// Best-effort. The email has already left; if this write fails the caregiver
+// still got her link, so it is never reported as a send failure — the column
+// simply lags until the next successful stamp or the next refetch. Guarded on the
+// count it was read at so two sends racing cannot both write the same number; a
+// lost guard is logged, not surfaced.
+async function stampEmailed(link, nowMs = Date.now()) {
+  if (!link?.id) return;
+  const current = Number(link.email_count) || 0;
+  try {
+    // Guarded on the count it was read at (like retireBlockingLinks) so two sends
+    // racing cannot both write the same number; `.select('id')` makes a lost guard
+    // visible as zero rows rather than an error. A miss is logged, not surfaced —
+    // the email already left, so this never becomes a send failure.
+    const { data, error } = await supabase
+      .from('timesheet_link')
+      .update({ last_emailed_at: new Date(nowMs).toISOString(), email_count: current + 1 })
+      .eq('id', link.id)
+      .eq('email_count', current)
+      .select('id');
+    if (error) console.warn('[timesheetLinkResend] last_emailed_at stamp failed', error.message);
+    else if (!Array.isArray(data) || data.length === 0) {
+      console.warn('[timesheetLinkResend] last_emailed_at stamp raced — count moved under it');
+    }
+  } catch (e) {
+    console.warn('[timesheetLinkResend] last_emailed_at stamp threw', e);
   }
 }
 
@@ -810,6 +858,11 @@ export async function resendTimesheetLink(row, opts = {}) {
           ? 'The mail service did not confirm the send, so treat it as NOT delivered. Nothing was revoked — her existing link still works, and you can try again.'
           : null);
     }
+    // Confirmed (mailExistingToken required a provider id). Record the re-send on
+    // the link — last_emailed_at moves to now, email_count += 1 — WITHOUT touching
+    // sent_at, so the Link column can show "Re-sent …" while still reading the
+    // original issue time. See stampEmailed.
+    await stampEmailed(choice.link);
     const hadPriorSend = !!choice.link.sent_at;
     return {
       ok: true, mode: 'reused', why: 'reusable', reason: null, to: sendResult.to,
@@ -865,7 +918,14 @@ export async function resendTimesheetLink(row, opts = {}) {
   // (no period row covers the date, or the lock moved under us), and reported as
   // a failure so the row stays resendable.
   const knownIds = new Set((links || []).map((l) => l?.id).filter(Boolean));
-  const validUntil = await readBackValidUntil(assignmentId, shift.staff_id, knownIds);
+  const newLink = await readBackNewLink(assignmentId, shift.staff_id, knownIds);
+  const validUntil = newLink?.valid_until || null;
+  // The dispatcher owns sent_at + resend_email_id, but knows nothing of the
+  // office Resend button's delivery columns, so stamp them here on the row it just
+  // created. We are past the resend_id check, so the email is confirmed; a fresh
+  // row starts at email_count 0, so this reads 1. Stamp before the born-expired
+  // check below: that email still reached her inbox and still has to be counted.
+  if (newLink) await stampEmailed(newLink);
   const untilMs = validUntil ? new Date(validUntil).getTime() : NaN;
   if (!Number.isNaN(untilMs) && untilMs <= Date.now()) {
     return refuse('link_born_expired',

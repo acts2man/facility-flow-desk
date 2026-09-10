@@ -10,7 +10,10 @@ import { describe, it, expect, vi } from 'vitest';
 // imports the Supabase-backed client at load time, so stub it out.
 vi.mock('@/api/base44Client', () => ({ base44: {} }));
 
-import { pickLink, linkState, linkStateText, fmtDayTime, rowsToCsv } from '@/lib/timesheetsData';
+import {
+  pickLink, linkState, linkStateText, fmtDayTime, rowsToCsv,
+  linkResentText, fmtRelDayTime, isOverEmailed, overEmailedText, OVER_EMAILED_THRESHOLD,
+} from '@/lib/timesheetsData';
 
 // Fixed points either side of "now" so the expiry branch is deterministic.
 const PAST = new Date(Date.now() - 86400000).toISOString();
@@ -105,6 +108,114 @@ describe('linkState', () => {
     expect(linkState({ sent_at: PAST, reissue_of: 'other-id' }).reissued).toBe(true);
     expect(linkState({ sent_at: PAST }).reissued).toBe(false);
   });
+
+  // ── the re-send trace ───────────────────────────────────────────────────────
+  // A re-send reuses the SAME token and deliberately never moves sent_at
+  // (PR #679), so last_emailed_at running later than sent_at is the ONLY signal
+  // that the office re-sent — and without surfacing it the unchanged "Sent …"
+  // reads as a re-send that failed. This is the exact five-row case from the
+  // brief: sent_at Sep 8, last_emailed_at Sep 10, email_count 2.
+  it('detects a re-send when last_emailed_at is meaningfully later than sent_at', () => {
+    const s = linkState({
+      status: 'issued', sent_at: '2026-09-08T23:00:00Z', valid_until: FUTURE,
+      last_emailed_at: '2026-09-10T20:51:00Z', email_count: 2,
+    });
+    expect(s.resent).toBe(true);
+    expect(s.emailCount).toBe(2);
+    expect(s.resentAt).toBe('2026-09-10T20:51:00Z');
+  });
+
+  it('does NOT read a link sent only once as a re-send', () => {
+    // email_count 1, last_emailed_at == sent_at (the backfill shape for a link the
+    // office never re-sent). One line, exactly as before this change.
+    const s = linkState({
+      status: 'issued', sent_at: '2026-09-08T23:00:00Z', valid_until: FUTURE,
+      last_emailed_at: '2026-09-08T23:00:00Z', email_count: 1,
+    });
+    expect(s.resent).toBe(false);
+    expect(s.resentAt).toBeNull();
+  });
+
+  it('does not fire on a second count that lands within a minute of issuance', () => {
+    // A hair of clock skew between minting and the first email must never read as
+    // a re-send — the gap has to be meaningful.
+    const s = linkState({
+      status: 'issued', sent_at: '2026-09-08T23:00:00Z', valid_until: FUTURE,
+      last_emailed_at: '2026-09-08T23:00:30Z', email_count: 2,
+    });
+    expect(s.resent).toBe(false);
+  });
+
+  it('carries emailCount 0 and no re-send for a row that predates the columns', () => {
+    const s = linkState({ status: 'issued', sent_at: PAST, valid_until: FUTURE });
+    expect(s.emailCount).toBe(0);
+    expect(s.resent).toBe(false);
+  });
+});
+
+describe('linkResentText — the Link cell’s second line', () => {
+  const resentToday = linkState({
+    status: 'issued', sent_at: '2026-09-08T23:00:00Z', valid_until: FUTURE,
+    last_emailed_at: '2026-09-10T20:51:00Z', email_count: 2,
+  });
+
+  it('reads "Re-sent today 1:51 PM (2x)" when the re-send was today', () => {
+    // 2026-09-10 20:51Z === 1:51 PM PDT. `now` pinned to that day so "today" holds.
+    const now = Date.parse('2026-09-10T22:00:00Z');
+    expect(linkResentText(resentToday, now)).toBe('Re-sent today 1:51 PM (2x)');
+  });
+
+  it('carries the date when the re-send was on an earlier day', () => {
+    const now = Date.parse('2026-09-12T22:00:00Z');
+    expect(linkResentText(resentToday, now)).toBe('Re-sent Sep 10, 1:51 PM (2x)');
+  });
+
+  it('is empty for a link that was only ever sent once', () => {
+    const once = linkState({ status: 'issued', sent_at: PAST, valid_until: FUTURE, email_count: 1, last_emailed_at: PAST });
+    expect(linkResentText(once)).toBe('');
+  });
+});
+
+describe('fmtRelDayTime', () => {
+  it('says "today" for an instant on the current Pacific day', () => {
+    const now = Date.parse('2026-09-10T22:00:00Z');
+    expect(fmtRelDayTime('2026-09-10T20:51:00Z', now)).toBe('today 1:51 PM');
+  });
+  it('falls back to the plain day for any other day', () => {
+    const now = Date.parse('2026-09-11T22:00:00Z');
+    expect(fmtRelDayTime('2026-09-10T20:51:00Z', now)).toBe('Sep 10, 1:51 PM');
+  });
+  it('is empty for a missing timestamp', () => {
+    expect(fmtRelDayTime(null)).toBe('');
+  });
+});
+
+describe('isOverEmailed / overEmailedText — repeated chasing that is not working', () => {
+  const chased = linkState({
+    status: 'issued', sent_at: PAST, valid_until: FUTURE,
+    last_emailed_at: FUTURE, email_count: 6,
+  });
+
+  it('flags a link emailed the threshold number of times with no timecard', () => {
+    expect(OVER_EMAILED_THRESHOLD).toBe(4);
+    expect(isOverEmailed(chased, false)).toBe(true);
+    expect(overEmailedText(chased)).toBe('Emailed 6 times — not working. Call them.');
+  });
+
+  it('never flags a link that produced a timecard, however many times it was emailed', () => {
+    // A submission exists — the emails did their job; the count is history, not a
+    // problem to surface.
+    expect(isOverEmailed(chased, true)).toBe(false);
+  });
+
+  it('does not flag below the threshold', () => {
+    const three = linkState({ status: 'issued', sent_at: PAST, valid_until: FUTURE, email_count: 3, last_emailed_at: FUTURE });
+    expect(isOverEmailed(three, false)).toBe(false);
+  });
+
+  it('is safe on a null state', () => {
+    expect(isOverEmailed(null, false)).toBe(false);
+  });
 });
 
 describe('fmtDayTime', () => {
@@ -150,5 +261,19 @@ describe('rowsToCsv link columns', () => {
     // linkState null means UNKNOWN. It must not export a false "Not sent".
     const csv = rowsToCsv([{ ...row, link: null, linkState: null }]);
     expect(csv).not.toContain('Not sent');
+  });
+
+  it('exports the re-send trace — the last re-send time and the total emailed count', () => {
+    const resent = {
+      ...row,
+      link: {
+        status: 'issued', sent_at: '2026-09-08T23:00:00Z', valid_until: FUTURE,
+        last_emailed_at: '2026-09-10T20:51:00Z', email_count: 2, token: 'SECRET-TOKEN',
+      },
+    };
+    resent.linkState = linkState(resent.link);
+    const csv = rowsToCsv([resent]);
+    expect(csv).toContain('Re-sent');       // the header
+    expect(csv).toContain('Sep 10, 1:51 PM'); // the last re-send time
   });
 });

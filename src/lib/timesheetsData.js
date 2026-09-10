@@ -817,6 +817,16 @@ export function pickLink(links) {
   }, null);
 }
 
+// A re-send has to land at least this long after the link was issued to count as
+// one — see linkState. Guards against a backfilled last_emailed_at equal to
+// sent_at, and against the seconds between minting a link and its first email.
+const RESEND_MIN_GAP_MS = 60 * 1000;
+
+// Repeated chasing with nothing to show for it: at this many emails on a link
+// whose shift STILL has no timecard, another email is not the answer — see
+// isOverEmailed. Four is where "keep trying" becomes "pick up the phone".
+export const OVER_EMAILED_THRESHOLD = 4;
+
 // The one-line answer to "did she get it?", derived from the row's timesheet_link.
 //
 //   not_sent  no link row, or sent_at is null — nothing reached her inbox
@@ -843,9 +853,30 @@ export function linkState(link) {
     sentAt: link?.sent_at || null,
     validUntil: link?.valid_until || null,
     expiresPassed: false,
+    // How many times the link has been EMAILED (re-sends of the same token
+    // included) and when it last was — the office Resend button stamps these on
+    // every confirmed send (see stampEmailed in lib/timesheetLinkResend.js).
+    // NOT NULL DEFAULT 0 in Postgres, so a plain Number() is always a real count.
+    emailCount: Number(link?.email_count) || 0,
+    lastEmailedAt: link?.last_emailed_at || null,
+    resent: false,
+    resentAt: null,
   };
   const until = toDate(link?.valid_until);
   base.expiresPassed = !!(until && until.getTime() < Date.now());
+
+  // A re-send reuses the SAME token and deliberately never moves sent_at
+  // (PR #679), so the only trace of it is last_emailed_at running meaningfully
+  // later than the issue time. "Meaningfully" = more than a minute, so a backfill
+  // that set last_emailed_at == sent_at, and the few seconds between minting and
+  // the first email, never read as a re-send. email_count >= 2 is the same fact
+  // from the other side — a link only ever sent once is one line, as today.
+  const emailedMs = toDate(base.lastEmailedAt)?.getTime();
+  const issuedMs = toDate(base.sentAt)?.getTime();
+  base.resent = base.emailCount >= 2
+    && Number.isFinite(emailedMs) && Number.isFinite(issuedMs)
+    && emailedMs - issuedMs > RESEND_MIN_GAP_MS;
+  base.resentAt = base.resent ? base.lastEmailedAt : null;
 
   if (!link || !link.sent_at) {
     return { ...base, key: 'not_sent', label: 'Not sent', at: null, tone: 'danger', revokedBeforeSend: base.revoked };
@@ -861,6 +892,51 @@ export function linkStateText(state) {
   if (!state) return '';
   const when = state.at ? fmtDayTime(state.at) : '';
   return when ? `${state.label} ${when}` : state.label;
+}
+
+// "today 1:51 PM" when the instant is today in Pacific, otherwise the plain
+// "Sep 8, 1:51 PM" fmtDayTime gives. The re-sent line reads "today" because that
+// is what the office says out loud — a link re-sent this afternoon is the case
+// the button exists for — while a re-send from last week still carries its date.
+export function fmtRelDayTime(ts, now = Date.now()) {
+  const d = toDate(ts);
+  if (!d) return '';
+  const day = d.toLocaleDateString('en-CA', { timeZone: LA_TZ });
+  const today = new Date(now).toLocaleDateString('en-CA', { timeZone: LA_TZ });
+  if (day !== today) return fmtDayTime(ts);
+  const time = d.toLocaleTimeString('en-US', { timeZone: LA_TZ, hour: 'numeric', minute: '2-digit', hour12: true });
+  return `today ${time}`;
+}
+
+// The Link cell's SECOND line: "Re-sent today 1:51 PM (2x)". Empty unless the
+// link has actually been emailed again after it was issued (state.resent). The
+// "(Nx)" is email_count — the whole point of showing it is that a re-send reuses
+// the same token and cannot move sent_at, so without this line the office reads
+// the unchanged "Sent …" and thinks the re-send failed. `now` is threaded only so
+// "today" is testable.
+export function linkResentText(state, now = Date.now()) {
+  if (!state || !state.resent || !state.resentAt) return '';
+  const n = state.emailCount || 0;
+  const times = n > 1 ? ` (${n}x)` : '';
+  const when = fmtRelDayTime(state.resentAt, now);
+  return when ? `Re-sent ${when}${times}` : `Re-sent${times}`;
+}
+
+// Repeated chasing that is not working: a link emailed OVER_EMAILED_THRESHOLD
+// times or more whose shift STILL has no timecard. This is the signal buried in
+// the count — one caregiver was emailed nine times for a single date across two
+// days — and surfacing it is the point: past this line, another email only makes
+// the inbox harder to read, and the answer is a phone call. `hasTimecard` is the
+// row's own card; a link that produced a submission is never flagged, however
+// many times it was emailed on the way there.
+export function isOverEmailed(state, hasTimecard) {
+  return !!state && !hasTimecard && (state.emailCount || 0) >= OVER_EMAILED_THRESHOLD;
+}
+
+// "Emailed 6 times — not working. Call them." — the words the flag above carries.
+export function overEmailedText(state) {
+  const n = state?.emailCount || 0;
+  return `Emailed ${n} times — not working. Call them.`;
 }
 
 // ── loaders ─────────────────────────────────────────────────────────────────
@@ -1806,6 +1882,7 @@ export function rowsToCsv(rows, { now = Date.now() } = {}) {
     'Break 1 out', 'Break 1 in', 'Break 2 out', 'Break 2 in', 'Break 3 out', 'Break 3 in',
     'Status', 'Due state', 'Shift cancelled', 'Cancellation note',
     'Link', 'Link sent', 'Link opened', 'Link expires', 'Reminders sent', 'Link reissued',
+    'Re-sent', 'Times emailed',
     'Sent from', 'Called (as caregiver sees it)',
     'Signature name', 'Signed at', 'Source', 'Pay days', 'Double shift', 'Double shift reason',
   ];
@@ -1849,6 +1926,10 @@ export function rowsToCsv(rows, { now = Date.now() } = {}) {
       ls ? fmtDayTime(ls.validUntil) : '',
       ls ? String(ls.reminders) : '',
       ls && ls.reissued ? 'YES' : '',
+      // The re-send the screen shows as a second line, so a spreadsheet tally
+      // sees it too: when it was last emailed again, and how many times in all.
+      ls && ls.resent ? fmtDayTime(ls.resentAt) : '',
+      ls ? String(ls.emailCount) : '',
       r.senderAddress || '',
       r.docNoun || '',
       r.signatureName || '', fmtDateTime(r.signedAt),
