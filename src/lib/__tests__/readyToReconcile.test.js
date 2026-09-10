@@ -223,6 +223,102 @@ describe("unambiguousReconcileCard — grouped checks score on the GROUP total",
 
 // ── Planning ────────────────────────────────────────────────────────────────
 
+describe("unambiguousReconcileCard — legacy multi-resident checks grouped by check number", () => {
+  const AP = "LLC-0002"; // Abundant Peace
+  // The observed live case: deposit $2,901.53 on 2026-05-13. Two candidate rows
+  // — Richard Peltier $1,481.46 and Linda Golsong $1,420.07 — same date, same
+  // ref 1416149, both check_group_id NULL (legacy import). Neither matches the
+  // deposit alone; together they match it exactly.
+  const LIVE_2901 = {
+    deposit: dep({ id: "d-2901", amount: 2901.53, transaction_date: "2026-05-13", llc_id: AP }),
+    peltier: pay({ id: "p-peltier", amount: 1481.46, payment_date: "2026-05-13", reference_number: "1416149", llc_id: AP, resident_id: "r-peltier", method: "check" }),
+    golsong: pay({ id: "p-golsong", amount: 1420.07, payment_date: "2026-05-13", reference_number: "1416149", llc_id: AP, resident_id: "r-golsong", method: "check" }),
+  };
+
+  it("the live case: two LLC-0002 rows sharing ref 1416149 on 2026-05-13 form one card at $2,901.53 and qualify as the unambiguous match", () => {
+    const ranked = rankFor(LIVE_2901.deposit, [LIVE_2901.peltier, LIVE_2901.golsong]);
+    expect(ranked).toHaveLength(1);
+    const only = ranked[0];
+    expect(only.card).toMatchObject({ type: "group", derived: true, total: 2901.53, ref: "1416149" });
+    expect(only.exactAmount).toBe(true);
+    expect(only.dayGap).toBe(0);
+    expect(unambiguousReconcileCard(ranked)?.card.key).toBe(`derived:${AP}|1416149|2026-05-13`);
+    expect(bestReconcileCard(ranked)?.card.key).toBe(`derived:${AP}|1416149|2026-05-13`);
+  });
+
+  it("without the derived grouping neither row alone could ever match (regression guard on the premise)", () => {
+    // Same rows, but on different dates: no derived group forms, both are
+    // singles, and nothing is at the deposit amount.
+    const ranked = rankFor(LIVE_2901.deposit, [LIVE_2901.peltier, { ...LIVE_2901.golsong, payment_date: "2026-05-14" }]);
+    expect(ranked).toHaveLength(2);
+    expect(ranked.every(r => r.card.type === "single")).toBe(true);
+    expect(ranked.every(r => !r.exactAmount)).toBe(true);
+    expect(unambiguousReconcileCard(ranked)).toBeNull();
+  });
+
+  it("planReadyToReconcile includes the live deposit, scoped to its own LLC, with both member ids", () => {
+    const items = planReadyToReconcile({
+      deposits: [LIVE_2901.deposit],
+      payments: [
+        LIVE_2901.peltier,
+        LIVE_2901.golsong,
+        // Same ref + date in ANOTHER LLC: never merged in, never in scope.
+        pay({ id: "p-other", amount: 2901.53 - 1481.46 - 1420.07 + 5, payment_date: "2026-05-13", reference_number: "1416149", llc_id: "LLC-0001" }),
+      ],
+    });
+    expect(items).toHaveLength(1);
+    expect(items[0].deposit.id).toBe("d-2901");
+    expect(items[0].card.derived).toBe(true);
+    expect(items[0].card.paymentIds).toEqual(["p-peltier", "p-golsong"]);
+    expect(items[0].memberKeys).toEqual(["payment:p-peltier", "payment:p-golsong"]);
+    expect(items[0].date).toBe("2026-05-13");
+    expect(items[0].dayGap).toBe(0);
+  });
+
+  it("a competing same-amount single card 3 days away still makes it a tie — no special rule for derived groups", () => {
+    const ranked = rankFor(LIVE_2901.deposit, [
+      LIVE_2901.peltier,
+      LIVE_2901.golsong,
+      pay({ id: "p-tie", amount: 2901.53, payment_date: "2026-05-10", reference_number: "77", llc_id: AP }),
+    ]);
+    expect(ranked).toHaveLength(2);
+    expect(unambiguousReconcileCard(ranked)).toBeNull();
+  });
+
+  it("the batch passes the derived group's member payment ids to the same RPC, exactly as a real group", async () => {
+    const pool = { payments: [LIVE_2901.peltier, LIVE_2901.golsong], pniTransactions: [] };
+    const items = planReadyToReconcile({ deposits: [LIVE_2901.deposit], ...pool });
+    const reconcile = vi.fn(async () => ({ ok: true }));
+    const result = await runReadyToReconcileBatch({
+      items,
+      selectedIds: [LIVE_2901.deposit.id],
+      loadPool: async () => pool,
+      reconcile,
+    });
+    expect(result.succeeded).toHaveLength(1);
+    expect(result.failed).toHaveLength(0);
+    expect(reconcile).toHaveBeenCalledTimes(1);
+    expect(reconcile.mock.calls[0][0].id).toBe("d-2901");
+    expect(reconcile.mock.calls[0][1]).toEqual({ paymentIds: ["p-peltier", "p-golsong"], pniIds: [] });
+  });
+
+  it("at run time, if one member was linked elsewhere the derived group no longer forms and the deposit is reported, not force-linked", async () => {
+    const items = planReadyToReconcile({ deposits: [LIVE_2901.deposit], payments: [LIVE_2901.peltier, LIVE_2901.golsong] });
+    expect(items).toHaveLength(1);
+    const reconcile = vi.fn(async () => ({ ok: true }));
+    const result = await runReadyToReconcileBatch({
+      items,
+      selectedIds: [LIVE_2901.deposit.id],
+      // Fresh pool: Golsong's row got reconciled to another deposit meanwhile.
+      loadPool: async () => ({ payments: [LIVE_2901.peltier, { ...LIVE_2901.golsong, bank_transaction_id: "bt-x" }], pniTransactions: [] }),
+      reconcile,
+    });
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(result.failed).toHaveLength(1);
+    expect(result.failed[0].reason).toBe(BATCH_REASONS.NO_LONGER_UNAMBIGUOUS);
+  });
+});
+
 describe("scopedReconcileCards / evaluateDepositMatch", () => {
   it("scopes candidates to the deposit's LLC and applies the dialog's row guards", () => {
     const pool = {
