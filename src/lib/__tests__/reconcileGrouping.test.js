@@ -259,14 +259,28 @@ describe("pniMatchesLlcScope", () => {
     expect(pniMatchesLlcScope({ llc_id: "LLC-0007" }, "LLC-0003")).toBe(false);
   });
 
-  it("keeps an unattributed (null llc_id) row — absent, not foreign", () => {
-    expect(pniMatchesLlcScope({ llc_id: null }, "LLC-0003")).toBe(true);
-    expect(pniMatchesLlcScope({}, "LLC-0003")).toBe(true);
+  // The live leak: Daniel Sloan's $124.83 Legacy Lane (LLC-0006) reimbursement,
+  // written with llc_id NULL, was offered on an Abundant Peace (LLC-0002)
+  // deposit. A row that cannot be attributed to a company is EXCLUDED from a
+  // scoped list, never offered with a badge.
+  it("EXCLUDES an unattributed (null / blank llc_id) row when scoped — not a wildcard", () => {
+    expect(pniMatchesLlcScope({ llc_id: null }, "LLC-0002")).toBe(false);
+    expect(pniMatchesLlcScope({ llc_id: "" }, "LLC-0002")).toBe(false);
+    expect(pniMatchesLlcScope({ llc_id: "   " }, "LLC-0002")).toBe(false);
+    expect(pniMatchesLlcScope({}, "LLC-0002")).toBe(false);
+    expect(pniMatchesLlcScope(null, "LLC-0002")).toBe(false);
   });
 
-  it("keeps everything when the scope is cleared (All LLCs)", () => {
+  it("drops the Sloan row from an LLC-0002 deposit once it carries its real LLC", () => {
+    const sloan = { id: "t-sloan", llc_id: "LLC-0006", amount: 124.83, transaction_date: "2026-06-05", reference_number: "1419411" };
+    expect(pniMatchesLlcScope(sloan, "LLC-0002")).toBe(false);
+    expect(pniMatchesLlcScope(sloan, "LLC-0006")).toBe(true);
+  });
+
+  it("keeps everything when the scope is cleared (All LLCs) — including unattributed rows", () => {
     expect(pniMatchesLlcScope({ llc_id: "LLC-0007" }, undefined)).toBe(true);
     expect(pniMatchesLlcScope({ llc_id: "LLC-0007" }, null)).toBe(true);
+    expect(pniMatchesLlcScope({ llc_id: null }, undefined)).toBe(true);
   });
 });
 
