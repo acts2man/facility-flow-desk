@@ -19,6 +19,10 @@
  *      look unambiguous against the SAME card; the second must be dropped and
  *      reported, never force-linked.
  *
+ * A SECOND qualifying route — balancedClusterMatch — lives beside the first
+ * (see the section below). It is additive: unambiguousReconcileCard, its
+ * thresholds, the scoring and the write path are untouched.
+ *
  * Framework-free (no React, no Supabase) so both halves are unit-testable: the
  * runner takes the pool loader and the RPC call as functions.
  */
@@ -81,29 +85,300 @@ export function evaluateDepositMatch(deposit, pool, excluded) {
   return unambiguousReconcileCard(rankReconcileCards(cards, deposit));
 }
 
+/** The id a plan item is ticked by: the deposit id, or the cluster key. */
+export function readyItemId(item) {
+  return item?.kind === "cluster" ? item.key : item?.deposit?.id;
+}
+
+/** Every deposit a plan item stands for (one, or a whole cluster). */
+export function readyItemDeposits(item) {
+  if (item?.kind === "cluster") return item.deposits || [];
+  return item?.deposit ? [item.deposit] : [];
+}
+
+/** How many DEPOSITS a plan covers — the number the tab and header report. */
+export function countReadyDeposits(items) {
+  return (items || []).reduce((n, it) => n + readyItemDeposits(it).length, 0);
+}
+
+/** The deposit an item is ordered by: its own, or a cluster's first (by id). */
+function representativeDeposit(item) {
+  return item?.kind === "cluster" ? (item.deposits?.[0] || null) : (item?.deposit || null);
+}
+
 /**
  * Order the batch reads naturally: LLC, then deposit date ascending, then
- * amount, then id as a stable tiebreak.
+ * amount, then id as a stable tiebreak. A cluster sorts by its first deposit.
  */
 export function compareReadyItems(a, b) {
-  const la = a.deposit?.llc_id || "";
-  const lb = b.deposit?.llc_id || "";
+  const ra = representativeDeposit(a);
+  const rb = representativeDeposit(b);
+  const la = ra?.llc_id || "";
+  const lb = rb?.llc_id || "";
   if (la !== lb) return la < lb ? -1 : 1;
-  const da = a.deposit?.transaction_date || "";
-  const db = b.deposit?.transaction_date || "";
+  const da = ra?.transaction_date || "";
+  const db = rb?.transaction_date || "";
   if (da !== db) return da < db ? -1 : 1;
-  const aa = Math.abs(Number(a.deposit?.amount) || 0);
-  const ab = Math.abs(Number(b.deposit?.amount) || 0);
+  const aa = Math.abs(Number(ra?.amount) || 0);
+  const ab = Math.abs(Number(rb?.amount) || 0);
   if (aa !== ab) return aa - ab;
-  return String(a.deposit?.id || "").localeCompare(String(b.deposit?.id || ""));
+  return String(ra?.id || "").localeCompare(String(rb?.id || ""));
+}
+
+// ── balancedClusterMatch ────────────────────────────────────────────────────
+//
+// THE CASE. Abundant Peace, 2026-01-12: MasterCare sent one batch as many
+// separate ACH transfers — three deposits at $4,356.46, three at $4,307.02,
+// three at $4,288.00, all the same day — and the CRM holds exactly three
+// matching payments for each amount. unambiguousReconcileCard refuses every
+// one of them, correctly: three identical same-day candidates is a tie by its
+// rule. So the operator opened nine dialogs to pick one of three identical
+// rows each time.
+//
+// A CLUSTER is (llc_id, transaction_date, amount):
+//   D = open deposits at exactly that llc + date + amount (within $0.005)
+//   P = candidate CARDS at that llc + date + amount — cards, not rows, so a
+//       check group counts once and is judged on its group total
+// It qualifies only when D >= 2 AND D === P, and every card passes the same
+// per-card guards the dialog applies (scopedReconcileCards) plus the
+// periodMismatch flag. D !== P is left entirely to the dialog — a cluster is
+// never partially cleared.
+//
+// HOW THE SIDES ARE PAIRED — reference first, arbitrary only when nothing
+// distinguishes them:
+//   1. REFERENCE. Tokens are read off each deposit's bank description —
+//      alphanumeric runs of >= 8 characters, which is what a Bill.com id looks
+//      like (026MVBRZZ1TS8H9). A token equal to a card's reference (trimmed,
+//      case-insensitive) pairs the two. Live: two $4,288.00 Richard Peltier
+//      deposits on 2026-02-25 carry ids 026MVBRZZ1TS8H9 / 026LCGLGL1TS8HA and
+//      the two payments carry the same two ids; an earlier reconcile crossed
+//      them. Pairing by id order would do that again.
+//   2. Every deposit resolved to a distinct card → qualifies, paired that way.
+//   3. Some resolved, not all → does NOT qualify. A partially-referenced
+//      cluster is exactly where a silent mistake hides.
+//   4. None resolved, AND every deposit description is identical, AND every
+//      card reference is identical (or all blank) → genuinely arbitrary: the
+//      three $4,356.46 MasterCare transfers ("Acct 1364" on every payment).
+//      Qualifies, paired deterministically by id on both sides.
+//   Anything else (distinct descriptions or references with no token linking
+//   them) does not qualify.
+//
+// A cluster deposit can never ALSO be an unambiguous match: D >= 2 means at
+// least two same-day same-amount cards, which is a tie for that rule. The two
+// routes are disjoint by construction.
+
+/** A cluster needs at least this many deposits. */
+export const BALANCED_CLUSTER_MIN = 2;
+
+/** A description token must be at least this long to count as a reference. */
+export const REFERENCE_TOKEN_MIN = 8;
+
+export const CLUSTER_PAIRING = Object.freeze({
+  REFERENCE: "reference",
+  ARBITRARY: "arbitrary",
+});
+
+function centsOf(n) {
+  return Math.round(Math.abs(Number(n) || 0) * 100);
+}
+
+/** The cluster key: llc, date and amount in cents. */
+export function clusterKey(llcId, date, amount) {
+  return `cluster:${llcId}|${date}|${centsOf(amount)}`;
+}
+
+/**
+ * Candidate reference tokens in a bank description: alphanumeric runs of at
+ * least REFERENCE_TOKEN_MIN characters, upper-cased. "MASTER?CARE, INC
+ * BILL_PAY 010826 …" yields only "ABUNDANT"; "Bill.com 026MVBRZZ1TS8H9" yields
+ * the id. Shorter runs (a 6-digit date, "Acct") are never references.
+ */
+export function referenceTokens(description) {
+  const out = new Set();
+  const re = /[A-Za-z0-9]+/g;
+  let m;
+  while ((m = re.exec(String(description || ""))) !== null) {
+    if (m[0].length >= REFERENCE_TOKEN_MIN) out.add(m[0].toUpperCase());
+  }
+  return out;
+}
+
+/** A card's references, normalised for comparison (every member's, distinct). */
+export function cardReferenceSet(card) {
+  const out = new Set();
+  for (const m of card?.members || []) {
+    const r = String(m?.ref || "").trim().toUpperCase();
+    if (r) out.add(r);
+  }
+  return out;
+}
+
+/** The one guard a card carries that scopedReconcileCards cannot see. */
+function cardPassesGuards(card) {
+  if (!card) return false;
+  if (card.flags?.periodMismatch) return false;
+  return !(card.members || []).some(m => m?.flags?.periodMismatch || m?.row?.flags?.periodMismatch);
+}
+
+/**
+ * The candidate CARDS at exactly (llc, date, amount) in the pool — the same
+ * LLC-scoped, guard-filtered cards the dialog shows, kept only when the card's
+ * competing date equals the deposit date and its total equals the amount.
+ * Sorted by card key so the order is deterministic.
+ */
+export function clusterCards(pool, llcId, date, amount, excluded) {
+  if (!llcId || !date) return [];
+  const cents = centsOf(amount);
+  return scopedReconcileCards(pool, llcId, excluded)
+    .filter(card => reconcileCardDate(card) === date && centsOf(card.total) === cents)
+    .sort((a, b) => String(a.key).localeCompare(String(b.key)));
+}
+
+/**
+ * Group open deposits into candidate clusters by (llc, date, amount). Deposits
+ * with no LLC or no date are never clustered. Returns Map<key, deposits[]>,
+ * each list sorted by id.
+ */
+export function groupDepositClusters(deposits) {
+  const map = new Map();
+  for (const d of deposits || []) {
+    if (!d?.llc_id || !d?.transaction_date) continue;
+    const k = clusterKey(d.llc_id, d.transaction_date, d.amount);
+    if (!map.has(k)) map.set(k, []);
+    map.get(k).push(d);
+  }
+  for (const list of map.values()) list.sort((a, b) => String(a.id).localeCompare(String(b.id)));
+  return map;
+}
+
+/**
+ * Pair deposits to cards by the rule above. Returns
+ *   { pairing: 'reference'|'arbitrary', pairs: [{ deposit, card, ref }] }
+ * or null when the cluster must be left to the dialog.
+ *
+ * `deposits` and `cards` are already sorted by id / key and equal in length.
+ */
+export function pairClusterSides(deposits, cards) {
+  const refsByCard = cards.map(cardReferenceSet);
+
+  // 1. Reference pairing. A deposit resolves only when its tokens name exactly
+  //    one card and no other deposit names that same card.
+  const claims = new Map(); // card index -> deposit indexes claiming it
+  const resolvedCard = new Array(deposits.length).fill(null);
+  let anyTokenHit = false;
+  deposits.forEach((d, di) => {
+    const tokens = referenceTokens(d.description);
+    if (tokens.size === 0) return;
+    const hits = [];
+    refsByCard.forEach((refs, ci) => {
+      for (const t of tokens) if (refs.has(t)) { hits.push(ci); break; }
+    });
+    if (hits.length === 0) return;
+    anyTokenHit = true;
+    if (hits.length === 1) {
+      resolvedCard[di] = hits[0];
+      if (!claims.has(hits[0])) claims.set(hits[0], []);
+      claims.get(hits[0]).push(di);
+    }
+  });
+  const resolvedCount = resolvedCard.filter(ci => ci !== null && claims.get(ci).length === 1).length;
+
+  // 2. Every deposit resolved to a distinct card.
+  if (resolvedCount === deposits.length) {
+    return {
+      pairing: CLUSTER_PAIRING.REFERENCE,
+      pairs: deposits.map((deposit, di) => {
+        const card = cards[resolvedCard[di]];
+        const tokens = referenceTokens(deposit.description);
+        const ref = [...cardReferenceSet(card)].find(r => tokens.has(r)) || null;
+        return { deposit, card, ref };
+      }),
+    };
+  }
+  // 3. Some resolved (or a token hit that did not resolve cleanly) — not all.
+  if (anyTokenHit) return null;
+
+  // 4. Nothing links them. Arbitrary only when NOTHING distinguishes them.
+  const descriptions = new Set(deposits.map(d => String(d.description || "").trim()));
+  if (descriptions.size > 1) return null;
+  const refs = new Set(refsByCard.map(set => [...set].sort().join("|")));
+  if (refs.size > 1) return null;
+  return {
+    pairing: CLUSTER_PAIRING.ARBITRARY,
+    pairs: deposits.map((deposit, i) => ({ deposit, card: cards[i], ref: null })),
+  };
+}
+
+/**
+ * Evaluate ONE candidate cluster — the open deposits sharing (llc, date,
+ * amount) — against a pool: the cluster item, or null when it does not
+ * qualify. `excluded` drops cards consumed earlier in a run, exactly as
+ * evaluateDepositMatch does.
+ *
+ * The cluster item:
+ *   { kind:'cluster', key, llcId, date, amount, count, total, pairing,
+ *     deposits, cards, pairs:[{deposit, card, ref}], memberKeys, dayGap:0 }
+ */
+export function evaluateBalancedCluster(deposits, pool, excluded) {
+  const list = (deposits || []).filter(d => d?.llc_id && d?.transaction_date);
+  if (list.length < BALANCED_CLUSTER_MIN) return null;
+  const first = list[0];
+  const key = clusterKey(first.llc_id, first.transaction_date, first.amount);
+  if (list.some(d => clusterKey(d.llc_id, d.transaction_date, d.amount) !== key)) return null;
+
+  const cards = clusterCards(pool, first.llc_id, first.transaction_date, first.amount, excluded);
+  // D === P, over CARDS — a check group counts once. Anything else is the
+  // dialog's, whole.
+  if (cards.length !== list.length) return null;
+  if (!cards.every(cardPassesGuards)) return null;
+
+  const sorted = [...list].sort((a, b) => String(a.id).localeCompare(String(b.id)));
+  const paired = pairClusterSides(sorted, cards);
+  if (!paired) return null;
+
+  const amount = Math.abs(Number(first.amount) || 0);
+  return {
+    kind: "cluster",
+    key,
+    llcId: first.llc_id,
+    date: first.transaction_date,
+    amount,
+    count: sorted.length,
+    total: round2(sorted.reduce((s, d) => s + Math.abs(Number(d.amount) || 0), 0)),
+    pairing: paired.pairing,
+    deposits: sorted,
+    cards,
+    pairs: paired.pairs,
+    memberKeys: cards.flatMap(cardMemberKeys),
+    dayGap: 0,
+  };
+}
+
+/**
+ * PLAN the balanced clusters: every (llc, date, amount) with at least two open
+ * deposits whose candidate cards balance them one-to-one and pair cleanly.
+ * `deposits` must be EVERY open deposit in scope — D is counted from it.
+ */
+export function planBalancedClusters({ deposits = [], payments = [], pniTransactions = [] } = {}) {
+  const pool = { payments, pniTransactions };
+  const out = [];
+  for (const group of groupDepositClusters(deposits).values()) {
+    const cluster = evaluateBalancedCluster(group, pool);
+    if (cluster) out.push(cluster);
+  }
+  return out.sort(compareReadyItems);
 }
 
 /**
  * PLAN the batch: every deposit in `deposits` (already narrowed to OPEN rows in
  * the current LLC filter by the caller) that has an unambiguous match in its
- * own LLC. One item per deposit:
+ * own LLC, plus every balanced identical cluster (planBalancedClusters). One
+ * item per deposit:
  *
- *   { deposit, match, card, amount, dayGap, date, memberKeys }
+ *   { kind:'single', deposit, match, card, amount, dayGap, date, memberKeys }
+ *
+ * and one item per cluster (see evaluateBalancedCluster). Pass
+ * `clusters: false` to plan the unambiguous route alone.
  *
  * `match` is the ranked entry; `card` the card it names; `date` the card's
  * competing date (newest member); `dayGap` signed deposit-minus-card days
@@ -114,13 +389,16 @@ export function compareReadyItems(a, b) {
  * @param {Array} [args.payments]       Unlinked accounting_payment rows (all LLCs).
  * @param {Array} [args.pniTransactions] Live pni_transaction rows (all LLCs).
  */
-export function planReadyToReconcile({ deposits = [], payments = [], pniTransactions = [] } = {}) {
+export function planReadyToReconcile({
+  deposits = [], payments = [], pniTransactions = [], clusters = true,
+} = {}) {
   const pool = { payments, pniTransactions };
   const items = [];
   for (const deposit of deposits || []) {
     const match = evaluateDepositMatch(deposit, pool);
     if (!match) continue;
     items.push({
+      kind: "single",
       deposit,
       match,
       card: match.card,
@@ -130,6 +408,7 @@ export function planReadyToReconcile({ deposits = [], payments = [], pniTransact
       memberKeys: cardMemberKeys(match.card),
     });
   }
+  if (clusters) items.push(...planBalancedClusters({ deposits, payments, pniTransactions }));
   return items.sort(compareReadyItems);
 }
 
@@ -139,9 +418,14 @@ export function summarizeSelection(items, selectedIds) {
   let count = 0;
   let total = 0;
   for (const it of items || []) {
-    if (!set.has(it.deposit.id)) continue;
-    count += 1;
-    total += it.amount;
+    if (!set.has(readyItemId(it))) continue;
+    if (it.kind === "cluster") {
+      count += it.count;
+      total += it.total;
+    } else {
+      count += 1;
+      total += it.amount;
+    }
   }
   return { count, total: round2(total) };
 }
@@ -155,14 +439,28 @@ export const BATCH_REASONS = Object.freeze({
   MATCH_CHANGED:
     "Re-checked at run time: the best match is now a different card than the one shown. Review it in the Reconcile dialog.",
   NOT_OPEN: "This deposit is no longer open.",
+  CLUSTER_NOT_BALANCED:
+    "Re-checked at run time: this identical cluster is no longer balanced — a deposit or a matching "
+    + "payment was consumed since the list was built. The whole cluster was skipped; nothing in it was linked.",
+  CLUSTER_CHANGED:
+    "Re-checked at run time: the matching payments for this identical cluster are not the ones shown. "
+    + "The whole cluster was skipped; review it in the Reconcile dialog.",
 });
 
 /**
  * RUN the batch, sequentially, never aborting on an individual failure.
  *
+ * A CLUSTER item is one unit: it is re-derived from the fresh pool minus what
+ * this run consumed, and if it no longer balances one-to-one against the SAME
+ * cards the operator saw, the whole cluster is skipped and every deposit in it
+ * reported — never partially reconciled. When it does still balance, each
+ * pair goes to the RPC exactly as a single would, and an individual rejection
+ * does not stop the other pairs.
+ *
  * @param {object} args
  * @param {Array}  args.items        Plan items (planReadyToReconcile output).
- * @param {Set|Array} args.selectedIds  Deposit ids the operator left ticked.
+ * @param {Set|Array} args.selectedIds  Deposit ids (and cluster keys) the
+ *                                   operator left ticked.
  * @param {Function} args.loadPool   async () => ({ payments, pniTransactions }) —
  *                                   FRESH rows from the server, fetched once at
  *                                   run start. The client's list may be stale.
@@ -188,8 +486,8 @@ export async function runReadyToReconcileBatch({
   onProgress,
 } = {}) {
   const set = selectedIds instanceof Set ? selectedIds : new Set(selectedIds || []);
-  const queue = (items || []).filter(it => set.has(it.deposit.id));
-  const total = queue.length;
+  const queue = (items || []).filter(it => set.has(readyItemId(it)));
+  const total = countReadyDeposits(queue);
   const succeeded = [];
   const failed = [];
   if (total === 0) return { succeeded, failed, total };
@@ -201,7 +499,7 @@ export async function runReadyToReconcileBatch({
 
   let openIds = null;
   if (typeof loadDeposits === "function") {
-    const fresh = await loadDeposits(queue.map(it => it.deposit.id));
+    const fresh = await loadDeposits(queue.flatMap(it => readyItemDeposits(it).map(d => d.id)));
     openIds = new Set(
       (fresh || [])
         .filter(d => !d.has_matched_payments && d.status !== "reconciled" && d.status !== "coded")
@@ -215,7 +513,74 @@ export async function runReadyToReconcileBatch({
     if (typeof onProgress === "function") onProgress({ done, total, current });
   };
 
+  // One reconcile call, shared by singles and cluster pairs. Consumes the
+  // card's members on success; never throws.
+  const reconcileOne = async (item, card) => {
+    try {
+      const result = await reconcile(item.deposit, {
+        paymentIds: [...card.paymentIds],
+        pniIds: [...card.pniIds],
+      });
+      if (!result?.ok) {
+        failed.push({
+          item,
+          reason: result?.error || "Reconcile was rejected — no changes saved.",
+          transport: false,
+        });
+      } else {
+        for (const k of cardMemberKeys(card)) consumed.add(k);
+        succeeded.push({ item, result });
+      }
+    } catch (err) {
+      failed.push({
+        item,
+        reason: err?.message || "The reconcile request failed to reach the server. No changes saved.",
+        transport: true,
+      });
+    }
+  };
+
   for (const item of queue) {
+    if (item.kind === "cluster") {
+      // Per-deposit items for reporting, so the summary and "Open Reconcile"
+      // work on each deposit exactly as they do for a single.
+      const pairItems = item.pairs.map(({ deposit, card, ref }) => ({
+        kind: "single", deposit, card, ref, amount: item.amount, dayGap: 0, date: item.date,
+        memberKeys: cardMemberKeys(card), cluster: item,
+      }));
+      const skipCluster = (reason) => {
+        for (const p of pairItems) {
+          report(p);
+          failed.push({ item: p, reason, transport: false });
+          done += 1;
+        }
+      };
+      // A deposit resolved since planning means D dropped: no longer balanced.
+      if (openIds && item.deposits.some(d => !openIds.has(d.id))) {
+        skipCluster(BATCH_REASONS.CLUSTER_NOT_BALANCED);
+        continue;
+      }
+      const fresh = evaluateBalancedCluster(item.deposits, pool, consumed);
+      if (!fresh) {
+        skipCluster(BATCH_REASONS.CLUSTER_NOT_BALANCED);
+        continue;
+      }
+      const plannedKeys = item.cards.map(c => c.key).sort().join("\n");
+      const freshKeys = fresh.cards.map(c => c.key).sort().join("\n");
+      if (plannedKeys !== freshKeys || fresh.pairing !== item.pairing) {
+        // Balanced, but not against the cards the operator saw.
+        skipCluster(BATCH_REASONS.CLUSTER_CHANGED);
+        continue;
+      }
+      for (const pair of fresh.pairs) {
+        const p = pairItems.find(x => x.deposit.id === pair.deposit.id);
+        report(p);
+        await reconcileOne(p, pair.card);
+        done += 1;
+      }
+      continue;
+    }
+
     report(item);
     const deposit = item.deposit;
 
@@ -245,28 +610,7 @@ export async function runReadyToReconcileBatch({
       continue;
     }
 
-    try {
-      const result = await reconcile(deposit, {
-        paymentIds: [...match.card.paymentIds],
-        pniIds: [...match.card.pniIds],
-      });
-      if (!result?.ok) {
-        failed.push({
-          item,
-          reason: result?.error || "Reconcile was rejected — no changes saved.",
-          transport: false,
-        });
-      } else {
-        for (const k of cardMemberKeys(match.card)) consumed.add(k);
-        succeeded.push({ item, result });
-      }
-    } catch (err) {
-      failed.push({
-        item,
-        reason: err?.message || "The reconcile request failed to reach the server. No changes saved.",
-        transport: true,
-      });
-    }
+    await reconcileOne(item, match.card);
     done += 1;
   }
   report(null);
