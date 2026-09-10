@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { STATUS_BADGE, statusLabelFor } from "@/lib/taskDisplay";
 import { taskTypeBucket, taskTypeLabel, TASK_TYPE_TASK } from "@/lib/taskTypes";
+import { departmentLabel } from "@/lib/taskDepartments";
 import { todayLA } from "@/lib/dateLA";
 import { filterSnoozed, snoozedCount } from "@/lib/taskSnooze";
 import { SnoozedBadge } from "@/components/tasks/SnoozeMenu";
@@ -22,6 +23,9 @@ const userDisplayName = (u) =>
 // forward after ~4pm PT and would mark tasks late a day early.
 const isOverdue = (t) =>
   t.due_date && ["pending", "rework"].includes(t.status) && t.due_date < todayLA();
+
+// Still owed: open, sent back, or waiting on review.
+const OPEN_STATUSES = new Set(["pending", "rework", "submitted"]);
 
 /**
  * Every task linked to this resident (task.resident_id), newest first.
@@ -65,10 +69,21 @@ export default function ResidentTasksTab({ residentId }) {
     [activeUsers],
   );
 
-  const tasks = useMemo(
-    () => filterSnoozed(allTasks, { showSnoozed }),
-    [allTasks, showSnoozed],
-  );
+  // Open work first (soonest due at the top), then everything closed, newest
+  // first — so what is still owed for this resident is visible without a
+  // filter, and history sits under it.
+  const tasks = useMemo(() => {
+    const visible = filterSnoozed(allTasks, { showSnoozed });
+    const open = (t) => OPEN_STATUSES.has(t.status);
+    return [...visible].sort((a, b) => {
+      const ao = open(a);
+      const bo = open(b);
+      if (ao !== bo) return ao ? -1 : 1;
+      if (ao) return String(a.due_date || "9999").localeCompare(String(b.due_date || "9999"));
+      return String(b.created_at || "").localeCompare(String(a.created_at || ""));
+    });
+  }, [allTasks, showSnoozed]);
+  const openCount = tasks.filter((t) => OPEN_STATUSES.has(t.status)).length;
   const hiddenSnoozed = showSnoozed ? 0 : snoozedCount(allTasks);
 
   const newTaskHref = `/tasks?new=1&resident=${residentId}`;
@@ -87,7 +102,7 @@ export default function ResidentTasksTab({ residentId }) {
         <p className="text-sm text-muted-foreground">
           {tasks.length === 0
             ? "No tasks are linked to this resident yet."
-            : `${tasks.length} task${tasks.length === 1 ? "" : "s"} linked to this resident.`}
+            : `${tasks.length} task${tasks.length === 1 ? "" : "s"} linked to this resident · ${openCount} open.`}
         </p>
         <label className="inline-flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
           <input
@@ -124,6 +139,7 @@ export default function ResidentTasksTab({ residentId }) {
               <TableHeader>
                 <TableRow>
                   <TableHead>Task</TableHead>
+                  <TableHead>Type</TableHead>
                   <TableHead>Assignee</TableHead>
                   <TableHead>Due</TableHead>
                   <TableHead>Status</TableHead>
@@ -144,14 +160,18 @@ export default function ResidentTasksTab({ residentId }) {
                           {t.acceptance_criteria}
                         </div>
                       )}
-                      {/* Approval requests and Error Found reports are named
-                          here so the resident's list reads the same as /tasks. */}
-                      {taskTypeBucket(t) !== TASK_TYPE_TASK && (
-                        <Badge className="border-0 mt-1 bg-purple-100 text-purple-700">
-                          {taskTypeLabel(t)}
-                        </Badge>
-                      )}
                       <SnoozedBadge task={t} />
+                    </TableCell>
+                    {/* The same buckets the /tasks Type filter uses, so the
+                        resident's list reads the same as /tasks. A department
+                        task also says which department it came through. */}
+                    <TableCell className="text-sm">
+                      <Badge className={`border-0 ${taskTypeBucket(t) === TASK_TYPE_TASK ? "bg-slate-100 text-slate-600" : "bg-purple-100 text-purple-700"}`}>
+                        {taskTypeLabel(t)}
+                      </Badge>
+                      {t.department && (
+                        <div className="text-xs text-cyan-800 mt-0.5">{departmentLabel(t.department)} dept.</div>
+                      )}
                     </TableCell>
                     <TableCell className="text-sm">
                       {t.assigned_to ? userDisplayName(userMap[t.assigned_to]) : "—"}
