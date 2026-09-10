@@ -72,6 +72,8 @@ export default function AchSetupNeeded() {
 
   // The row the "Mark Submitted" dialog is open for, or null.
   const [submitTarget, setSubmitTarget] = useState(null);
+  // The row the "Mark Approved" dialog is open for, or null.
+  const [approveTarget, setApproveTarget] = useState(null);
 
   const gapsQuery = useQuery({
     queryKey: ["ach-gaps"],
@@ -133,7 +135,12 @@ export default function AchSetupNeeded() {
   const approveMutation = useMutation({
     mutationFn: markApproved,
     onSuccess: (_data, vars) => {
-      toast({ title: `${vars.worker} marked as approved` });
+      setApproveTarget(null);
+      const named = String(vars.payee_name_at_bank || "").trim();
+      toast({
+        title: `${vars.worker} marked as approved`,
+        description: named ? `Bank payee recorded as "${named}"` : undefined,
+      });
       refresh();
     },
     onError: writeError,
@@ -211,11 +218,7 @@ export default function AchSetupNeeded() {
                           row={row}
                           busy={busy}
                           onSubmit={() => setSubmitTarget(row)}
-                          onApprove={() => approveMutation.mutate({
-                            staff_id: row.staff_id,
-                            llc_id: row.llc_id,
-                            worker: row.worker,
-                          })}
+                          onApprove={() => setApproveTarget(row)}
                         />
                       ))}
                     </ul>
@@ -235,6 +238,18 @@ export default function AchSetupNeeded() {
           staff_id: submitTarget.staff_id,
           llc_id: submitTarget.llc_id,
           worker: submitTarget.worker,
+          ...fields,
+        })}
+      />
+
+      <MarkApprovedDialog
+        row={approveTarget}
+        busy={approveMutation.isPending}
+        onClose={() => { if (!approveMutation.isPending) setApproveTarget(null); }}
+        onConfirm={(fields) => approveMutation.mutate({
+          staff_id: approveTarget.staff_id,
+          llc_id: approveTarget.llc_id,
+          worker: approveTarget.worker,
           ...fields,
         })}
       />
@@ -466,6 +481,69 @@ function MarkSubmittedDialog({ row, busy, onClose, onConfirm }) {
           >
             <Send className="w-3.5 h-3.5 mr-1.5" />
             Mark Submitted
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * Mark Approved, with the one thing worth capturing at that moment: the payee
+ * name exactly as the bank's list shows it. The operator has the bank portal
+ * open when they press this, which is the only time the question can actually
+ * be answered — the payment dialog later can only warn. Optional; a blank is
+ * not written, so approving never wipes a name captured at submission.
+ */
+function MarkApprovedDialog({ row, busy, onClose, onConfirm }) {
+  const [payeeName, setPayeeName] = useState("");
+
+  // Reset for each new row, seeded with what this company's record already says.
+  const rowKey = row ? achPairKey(row.staff_id, row.llc_id) : null;
+  const [seededFor, setSeededFor] = useState(null);
+  if (row && seededFor !== rowKey) {
+    setSeededFor(rowKey);
+    setPayeeName(row.enrollment?.payee_name_at_bank || "");
+  }
+
+  return (
+    <Dialog open={Boolean(row)} onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Mark approved by the bank</DialogTitle>
+          <DialogDescription>
+            {row ? (
+              <>
+                <strong>{row.worker}</strong> at <strong>{row.llc_name}</strong>. Today's date
+                is recorded as the approval date and the payee becomes active for ACH.
+              </>
+            ) : null}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="grid gap-1.5">
+          <Label htmlFor="ach-approved-payee-name">Payee name as it reads at the bank</Label>
+          <Input
+            id="ach-approved-payee-name"
+            value={payeeName}
+            onChange={(e) => setPayeeName(e.target.value)}
+            placeholder="Optional"
+            disabled={busy}
+            autoComplete="off"
+          />
+          <p className="text-xs text-muted-foreground">
+            Copy it exactly, including the order and any misspelling — this is what appears on the statement.
+          </p>
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
+          <Button
+            disabled={busy}
+            onClick={() => onConfirm({ payee_name_at_bank: payeeName })}
+          >
+            <CheckCircle2 className="w-3.5 h-3.5 mr-1.5" />
+            Mark Approved
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -23,6 +23,7 @@ import ShiftFormDialog from "@/components/workforce/ShiftFormDialog";
 import StaffDocumentsTab from "@/components/workforce/StaffDocumentsTab";
 import StaffPayoutRunsCard from "@/components/payroll/StaffPayoutRunsCard";
 import StaffLoansCard from "@/components/payments/StaffLoansCard";
+import StaffAchPayeeCard from "@/components/payments/StaffAchPayeeCard";
 import RecordPaymentDialog from "@/components/payments/RecordPaymentDialog";
 import TimecardDetailModal from "@/components/timesheets/TimecardDetailModal";
 import { akaList } from "@/lib/staffAka";
@@ -450,6 +451,13 @@ export default function StaffDetail() {
             </div>
           </CardContent>
         </Card>
+      )}
+
+      {/* ACH Payees — payroll-restricted. One row per company the worker is
+          set up at; the payee name as the bank shows it is editable on active
+          rows, so the blanks get filled in as they come up. */}
+      {showPayroll && (
+        <StaffAchPayeeCard staffId={id} staffName={caregiverFullName} akaNames={akaNames} />
       )}
 
       {/* Payout History — payroll-restricted, read-only; sourced from the

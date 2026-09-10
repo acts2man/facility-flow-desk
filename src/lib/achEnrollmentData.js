@@ -181,21 +181,126 @@ export async function markSubmitted(args) {
 }
 
 /**
+ * The payee name exactly as the operator typed it, whitespace trimmed, or null
+ * when they typed nothing. NOTHING else is normalised: the value is what the
+ * bank's payee list shows, and a transposition or misspelling there is the
+ * whole point of recording it — "Peti, Ateilaite" is right if that is what the
+ * statement will say.
+ *
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+export function normalizePayeeName(value) {
+  const s = String(value ?? "").trim();
+  return s || null;
+}
+
+/**
+ * Build the upsert payload for "Mark Approved".
+ *
+ * The payee name is optional and written only when supplied, so approving
+ * without it never blanks a name that was captured at submission.
+ *
+ * @param {{staff_id:string, llc_id:string, payee_name_at_bank?:string}} args
+ * @param {string} today  'YYYY-MM-DD' (Pacific)
+ * @returns {{ok:true, payload:object}|{ok:false, error:string}}
+ */
+export function buildApprovedPayload({ staff_id, llc_id, payee_name_at_bank }, today = todayLA()) {
+  if (!staff_id || !llc_id) return { ok: false, error: "This row has no staff or company id." };
+  const payload = { staff_id, llc_id, status: "active", approved_on: today };
+  const payee = normalizePayeeName(payee_name_at_bank);
+  if (payee) payload.payee_name_at_bank = payee;
+  return { ok: true, payload };
+}
+
+/**
  * Record that the bank has approved the payee — the person can now be paid by
  * ACH from this company. Same upsert reasoning as markSubmitted. Works whether
  * or not the row was ever marked submitted.
  *
- * @param {{staff_id:string, llc_id:string}} ids
+ * The operator is looking at the bank's payee list at this moment, so this is
+ * also where the name the bank shows for the account is captured (optional).
+ *
+ * @param {{staff_id:string, llc_id:string, payee_name_at_bank?:string}} args
  */
-export async function markApproved({ staff_id, llc_id }) {
-  if (!staff_id || !llc_id) throw new Error("This row has no staff or company id.");
+export async function markApproved(args) {
+  const built = buildApprovedPayload(args);
+  if (!built.ok) throw new Error(built.error);
   const { error } = await supabase
     .from(TABLE)
-    .upsert(
-      { staff_id, llc_id, status: "active", approved_on: todayLA() },
-      { onConflict: "staff_id,llc_id" },
-    );
+    .upsert(built.payload, { onConflict: "staff_id,llc_id" });
   if (error) throw error;
+}
+
+/**
+ * Build the UPDATE for the payee name alone, keyed on (staff, company).
+ *
+ * This is an UPDATE, not an upsert: it only ever corrects the name on an
+ * enrollment that already exists. It must never create an enrollment row —
+ * a row's existence is what says the bank has (or is processing) this payee,
+ * and a name typed into a payment dialog is not that.
+ *
+ * A blank value clears the name (null). The callers decide whether blank is
+ * allowed: the profile lets an operator clear a wrong entry, the payment
+ * dialog disables its Save until something is typed.
+ *
+ * @param {{staff_id:string, llc_id:string, payee_name_at_bank?:string}} args
+ * @returns {{ok:true, match:{staff_id:string, llc_id:string}, payload:{payee_name_at_bank:string|null}}
+ *   |{ok:false, error:string}}
+ */
+export function buildPayeeNamePayload({ staff_id, llc_id, payee_name_at_bank }) {
+  if (!staff_id || !llc_id) return { ok: false, error: "This row has no staff or company id." };
+  return {
+    ok: true,
+    match: { staff_id, llc_id },
+    payload: { payee_name_at_bank: normalizePayeeName(payee_name_at_bank) },
+  };
+}
+
+/**
+ * Record (or correct) the name the bank's payee list shows for this worker's
+ * account at this company. UPDATE only — see buildPayeeNamePayload. Resolves
+ * to the row as it now stands; throws if no enrollment exists for the pair,
+ * so a caller can never believe a name was saved when nothing was there to
+ * carry it.
+ *
+ * @param {{staff_id:string, llc_id:string, payee_name_at_bank?:string}} args
+ * @returns {Promise<{staff_id:string, llc_id:string, status:string, payee_name_at_bank:string|null}>}
+ */
+export async function savePayeeNameAtBank(args) {
+  const built = buildPayeeNamePayload(args);
+  if (!built.ok) throw new Error(built.error);
+  const { data, error } = await supabase
+    .from(TABLE)
+    .update(built.payload)
+    .eq("staff_id", built.match.staff_id)
+    .eq("llc_id", built.match.llc_id)
+    .select("staff_id, llc_id, status, payee_name_at_bank")
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) throw new Error("No ACH enrollment exists for this worker at this company, so there is nothing to record the name on.");
+  return data;
+}
+
+/**
+ * Every enrollment for ONE worker, at every company they have ever been set
+ * up at — the staff profile's banking view. Ordered by company code so the
+ * list is stable between refreshes.
+ *
+ * @param {string} staffId
+ * @returns {Promise<Array<{id:string, staff_id:string, llc_id:string, status:string,
+ *   submitted_on:string|null, approved_on:string|null, bank_name:string|null,
+ *   account_last4:string|null, payee_name_at_bank:string|null}>>}
+ */
+export async function fetchAchEnrollmentsForStaff(staffId) {
+  if (!staffId) return [];
+  const { data, error } = await supabase
+    .from(TABLE)
+    .select("id, staff_id, llc_id, status, submitted_on, approved_on, bank_name, account_last4, payee_name_at_bank")
+    .eq("staff_id", staffId)
+    .order("llc_id");
+  if (error) throw error;
+  return data || [];
 }
 
 /**
