@@ -102,10 +102,13 @@
 -- (generate_disbursement_batch) never reads this function. open_days and its
 -- shared definition (public.payout_unsettled_days) are read, never rewritten.
 --
--- Numbered 20260907130000. #754 took 20260907120000 while this was in review;
--- nothing about the two interacts, but a shared timestamp collides on
--- schema_migrations' primary key, which is exactly what scripts/
--- lint-migrations.mjs now fails the build for.
+-- Numbered 20260910221710, restamped twice while this sat in review. #754 took
+-- 20260907120000 (a shared timestamp collides on schema_migrations' primary
+-- key — what scripts/lint-migrations.mjs now fails the build for), and
+-- 20260907130000 was in turn older than the live ledger max (20260910170000),
+-- which the incremental production deploy refuses. A pending migration's
+-- version must be later than max(version) in the ledger at merge time; if this
+-- sits long enough for the ledger to pass it again, it needs restamping again.
 --
 -- ── ONE OTHER FUNCTION IS PATCHED, AT THE FOOT OF THIS FILE ─────────────────
 -- get_payout_runs.unconfirmed_days is wrong TODAY, independently of this flag:

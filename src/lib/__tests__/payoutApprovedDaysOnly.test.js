@@ -65,7 +65,7 @@ import {
 
 const ROOT = process.cwd();
 const SQL = fs.readFileSync(
-  path.join(ROOT, 'supabase/migrations/20260907130000_payout_preview_approved_days_only.sql'), 'utf8');
+  path.join(ROOT, 'supabase/migrations/20260910221710_payout_preview_approved_days_only.sql'), 'utf8');
 // The live definitions, verbatim. Everything below is applied to THESE.
 const EVIDENCE = fs.readFileSync(
   path.join(ROOT, 'supabase/tests/payout_approved_days/00_live_function.sql'), 'utf8');

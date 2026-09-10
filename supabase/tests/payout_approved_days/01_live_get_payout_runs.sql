@@ -4,7 +4,7 @@
 --   md5    1a0a6ef58e6a29862bf566df1791b80a
 --   length 2891
 --
--- The second half of 20260907130000_payout_preview_approved_days_only.sql
+-- The second half of 20260910221710_payout_preview_approved_days_only.sql
 -- patches this text. Note `pv_agg`:
 --
 --     sum(case when pv.day_source='timecard' then 0 else coalesce(pv.days,0) end)

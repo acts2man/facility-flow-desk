@@ -11,7 +11,7 @@
 -- the two — 132 bytes — and none of the migration's eight needles touches it,
 -- so all eight still match exactly once.
 --
--- This is the text 20260907130000_payout_preview_approved_days_only.sql patches.
+-- This is the text 20260910221710_payout_preview_approved_days_only.sql patches.
 -- It is copied in verbatim so a throwaway cluster patches the same bytes
 -- production has: if a needle in that migration were transcribed wrongly, its
 -- match-count assertion would RAISE here first, which is the point of writing
