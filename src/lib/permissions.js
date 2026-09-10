@@ -240,9 +240,7 @@ export const ROLE_NAV_ACCESS = {
     "/bulk-vendor-setup",
     "/finance/recurring",
     "/finance-revenue",
-    "/finance-collections",
-    "/finance-reconciliation",
-    "/finance-gl",
+    "/finance-collections",    "/finance-gl",
     "/finance-reports",
     "/mastercare-outstanding",
     "/reports/pni-outstanding",
@@ -325,9 +323,7 @@ export const ROLE_NAV_ACCESS = {
     "/bulk-vendor-setup",
     "/finance/recurring",
     "/finance-revenue",
-    "/finance-collections",
-    "/finance-reconciliation",
-    "/finance-gl",
+    "/finance-collections",    "/finance-gl",
     "/finance-reports",
     "/mastercare-outstanding",
     "/reports/pni-outstanding",
@@ -480,8 +476,8 @@ const TAB_ACCESS_PATHS = {
   ],
   // Derived from TAB_CHILDREN (union of child paths) — same as Facilities /
   // Workforce — so the granular child registry and the route gate cannot drift.
-  // The union reproduces the exact former hardcoded lists (incl. the two
-  // nav-less routes /finance-reconciliation and /finance/recurring).
+  // The union reproduces the exact former hardcoded lists (incl. the
+  // nav-less route /finance/recurring).
   "Bank Activity": flattenChildPaths("Bank Activity"),
   "Setup": flattenChildPaths("Setup"),
   // Legacy alias — kept for backward compatibility with stored tab_access grants.
@@ -499,9 +495,7 @@ const TAB_ACCESS_PATHS = {
     "/bulk-vendor-setup",
     "/finance/recurring",
     "/finance-revenue",
-    "/finance-collections",
-    "/finance-reconciliation",
-    "/finance-gl",
+    "/finance-collections",    "/finance-gl",
     "/finance-reports",
     "/mastercare-outstanding",
     "/reports/pni-outstanding",

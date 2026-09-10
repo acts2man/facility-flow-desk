@@ -133,7 +133,6 @@ import BillingEntityAudit from '@/pages/BillingEntityAudit';
 import InvoiceAutomation from '@/pages/InvoiceAutomation';
 import RevenueLedger from '@/pages/RevenueLedger';
 import FinanceCollections from '@/pages/FinanceCollections';
-import FinanceReconciliation from '@/pages/FinanceReconciliation';
 import FinanceGL from '@/pages/FinanceGL';
 import FinanceReports from '@/pages/FinanceReports';
 import FinanceExport from '@/pages/FinanceExport';
@@ -489,7 +488,6 @@ export default function AuthenticatedRoutes() {
         <Route path="/invoice-automation" element={<InvoiceAutomation />} />
         <Route path="/finance-revenue" element={<RevenueLedger />} />
         <Route path="/finance-collections" element={<FinanceCollections />} />
-        <Route path="/finance-reconciliation" element={<FinanceReconciliation />} />
         <Route path="/finance-gl" element={<FinanceGL />} />
         <Route path="/finance-reports" element={<FinanceReports />} />
         <Route path="/finance-export" element={<FinanceExport />} />

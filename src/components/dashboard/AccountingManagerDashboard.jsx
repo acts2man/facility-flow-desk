@@ -285,7 +285,7 @@ export default function AccountingManagerDashboard() {
         {[
           { label: "Revenue Ledger",      to: "/finance-revenue",        icon: DollarSign },
           { label: "Collections",         to: "/finance-collections",    icon: AlertTriangle },
-          { label: "Reconciliation",      to: "/finance-reconciliation", icon: Receipt },
+          { label: "Reconciliation",      to: "/transaction-reconciliation", icon: Receipt },
           { label: "GL Coding",           to: "/finance-gl",             icon: FileText },
           { label: "Billing Profiles",    to: "/billing-profiles",       icon: Users },
           { label: "Invoice Automation",  to: "/invoice-automation",     icon: CreditCard },

@@ -578,9 +578,8 @@ Entities
 - VendorRule — auto-coding rules: if vendor matches pattern → assign category/facility
 - ChartOfAccounts — accounting chart of accounts
 - JournalEntry / JournalLine — double-entry GL records
-- FinancialLedger — ledger balance records
-- BankReconciliation — reconciliation sessions
-- BankTransactionPairing — links bank transactions to invoices/payments
+- BankStatementBalance — per-account, per-period opening/closing statement balances (basis of reconciliation; source 'manual' | 'plaid')
+- (removed) FinancialLedger / BankReconciliation / BankTransactionPairing — never existed as Supabase tables; the pages that referenced them were non-functional and have been removed
 - DefaultExpenseProfile / FacilityBudget / BudgetAlert — budget management
 
 Transaction Lifecycle
@@ -589,7 +588,7 @@ Transaction Lifecycle
 2. autoCodeTransaction attempts automatic coding via VendorRule matching
 3. Staff reviews in /expense-coding
 4. Transactions coded with category, facility, LLC
-5. Reconciliation via /transaction-reconciliation and /finance-reconciliation
+5. Reconciliation via /transaction-reconciliation (balance-based)
 6. Budget variance calculated via calculateBudgetVariance
 
 Key Pages
