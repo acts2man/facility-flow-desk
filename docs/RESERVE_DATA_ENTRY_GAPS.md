@@ -50,9 +50,9 @@ Legend: **lease** = no `facility_lease` row · **insurance** = no `facility_insu
 
 ## Summary
 
-- **28 homes** missing all three (lease + insurance + utilities): every operating home except #8.
-- **1 home** (#8 Golden Residence) has all three rows, but its utilities figure is incomplete until
-  the two blank `typical_amount`s are filled.
+- **28 homes** missing all three (lease + insurance + utilities): every operating home except home 8.
+- **1 home** (home 8, Golden Residence) has all three rows, but its utilities figure is incomplete
+  until the two blank `typical_amount`s are filled.
 - Once a home has a `facility_lease` row, a `facility_insurance_policy` row, and a `typical_amount`
   on every active `facility_utility_account`, it flips from "reserve ≥ $X (incomplete)" to a
   complete 3-month target automatically — no code change.
