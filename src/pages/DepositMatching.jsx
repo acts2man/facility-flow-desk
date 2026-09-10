@@ -13,12 +13,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import PostPaymentSplitDialog from "@/components/billing/PostPaymentSplitDialog";
 import PayerLumpBatchDialog from "@/components/billing/PayerLumpBatchDialog";
 import CandidateInvoiceDialog from "@/components/billing/CandidateInvoiceDialog";
+import ReadyToReconcilePanel from "@/components/billing/ReadyToReconcilePanel";
+import { planReadyToReconcile } from "@/lib/readyToReconcile";
 import { isDepositTransaction, accountTypeOf } from "@/lib/financeUtils";
 import { llcDisplayName } from "@/lib/llcDisplayNames";
 import {
@@ -32,9 +35,12 @@ import {
   scoreReconcileRow,
   rankReconcileCards,
   bestReconcileCard,
+  bestReconcileCardByScore,
   isNearDepositDate,
   isAtMostDeposit,
   NEAR_DATE_DAYS,
+  UNAMBIGUOUS_NEAR_DAYS,
+  UNAMBIGUOUS_CLEAR_DAYS,
 } from "@/lib/reconcileGrouping";
 
 function fmt(n) {
@@ -72,17 +78,12 @@ const EMPTY_QUEUE = { transactions: [], loaded: 0, total: 0, cappedOut: false };
 // tuned below 1000 that would stop early — the count() comparison in the query
 // below is what catches it, and the amber banner says so out loud rather than
 // quietly hiding rows the way the old capped fetch did.
-async function fetchAllDeposits(query) {
+async function fetchAllPages(entity, query, sort) {
   const seen = new Set();
   const out = [];
   let offset = 0;
   for (let page = 0; page < MAX_DEPOSIT_PAGES; page++) {
-    const rows = await base44.entities.BankTransaction.filter(
-      query,
-      "-transaction_date",
-      DEPOSIT_PAGE_SIZE,
-      offset,
-    );
+    const rows = await entity.filter(query, sort, DEPOSIT_PAGE_SIZE, offset);
     rows.forEach(row => {
       if (seen.has(row.id)) return;
       seen.add(row.id);
@@ -93,6 +94,45 @@ async function fetchAllDeposits(query) {
   }
   return { rows: out, cappedOut: true };
 }
+
+function fetchAllDeposits(query) {
+  return fetchAllPages(base44.entities.BankTransaction, query, "-transaction_date");
+}
+
+// The candidate pool behind "Ready to reconcile": EVERY unlinked payment and
+// live PNI deposit row, across all LLCs, read to completion. The filters are
+// the SAME server-side guards ReconcileDepositDialog applies to its own two
+// queries (see the comments there) minus the per-deposit LLC scope, which
+// planReadyToReconcile re-applies per deposit so each one is judged against
+// exactly the pool its dialog would show. ~2,800 rows live: three pages.
+async function fetchReconcilePool() {
+  const [payments, pni] = await Promise.all([
+    fetchAllPages(
+      base44.entities.AccountingPayment,
+      { bank_transaction_id: null, cash_not_deposited: false },
+      "-payment_date",
+    ),
+    fetchAllPages(
+      base44.entities.PniTransaction,
+      {
+        bank_transaction_id: null,
+        written_off_at: null,
+        voided_at: null,
+        deleted_at: null,
+        txn_type: "deposit",
+        cash_not_deposited: false,
+      },
+      "-transaction_date",
+    ),
+  ]);
+  return {
+    payments: payments.rows,
+    pniTransactions: pni.rows,
+    cappedOut: payments.cappedOut || pni.cappedOut,
+  };
+}
+
+const EMPTY_POOL = { payments: [], pniTransactions: [], cappedOut: false };
 
 // Filter selections survive a reload: the operator works one LLC at a time,
 // often across sessions. Only the LLC pick and the open-only toggle persist —
@@ -461,9 +501,13 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
   // row on the same footing. See rankReconcileCards.
   const rankedCards = useMemo(() => rankReconcileCards(cards, deposit), [cards, deposit]);
 
-  // The one card confident enough to surface on its own — a clear winner by more
-  // than 40 points. Two plausible candidates produce NO callout.
+  // The one card confident enough to surface on its own. Two routes, either is
+  // enough: a clear score winner by more than 40 points (unchanged), OR the
+  // unambiguousMatch rule — the only card at this amount within 2 days with
+  // nothing else at this amount within 14. Two plausible candidates still
+  // produce NO callout. bestByScore is kept only to label WHICH route fired.
   const bestMatch = useMemo(() => bestReconcileCard(rankedCards), [rankedCards]);
+  const bestByScore = useMemo(() => bestReconcileCardByScore(rankedCards), [rankedCards]);
 
   // Pre-check the best match once per deposit + LLC scope. Never auto-submits,
   // and a deliberate deselect sticks (the ref is not re-armed on re-render).
@@ -858,7 +902,9 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
             </div>
           ) : (
             <div>
-              {/* Best match — one card, a clear winner by more than 40 points.
+              {/* Best match — one card: a clear score winner by more than 40
+                  points, OR the only card at this amount within 2 days with no
+                  other same-amount card inside 14 (unambiguousMatch).
                   Pre-checked, NEVER auto-submitted. Two plausible candidates
                   show nothing here: ambiguity is safe, a confident wrong answer
                   is not. It is omitted from the list below so it appears once. */}
@@ -867,6 +913,11 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
                   <Label className="text-xs text-emerald-700 flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5" />
                     Best match — check it before you reconcile
+                    {!bestByScore && (
+                      <span className="font-normal text-muted-foreground">
+                        · only card at this amount within {UNAMBIGUOUS_NEAR_DAYS} days, none other within {UNAMBIGUOUS_CLEAR_DAYS}
+                      </span>
+                    )}
                   </Label>
                   <div className="mt-1.5 rounded-md ring-1 ring-emerald-300 bg-emerald-50/40 p-1">
                     {renderCard(bestMatch.card)}
@@ -1015,6 +1066,10 @@ export default function DepositMatching() {
   // an array => that exact set, as picked in step 1.
   const [batchDeposit, setBatchDeposit] = useState(null);
   const [batchInvoices, setBatchInvoices] = useState(null);
+  // Which panel is showing: the working queue, or the review-and-approve batch
+  // of deposits whose match is not in doubt. Never persisted — the batch is a
+  // deliberate act each visit.
+  const [view, setView] = useState("queue");
 
   useEffect(() => {
     try {
@@ -1074,6 +1129,13 @@ export default function DepositMatching() {
     queryFn: () => base44.entities.TransactionAllocation.list("", 10000),
   });
 
+  // Candidate pool for the "Ready to reconcile" count + list. Read at page level
+  // so the tab can carry its count; the batch RE-READS it fresh at run time.
+  const { data: pool = EMPTY_POOL, isLoading: poolLoading } = useQuery({
+    queryKey: ["ready-reconcile-pool"],
+    queryFn: fetchReconcilePool,
+  });
+
   // Open invoices for the resident chosen in the match flow.
   const { data: residentInvoices = [] } = useQuery({
     queryKey: ["accounting-invoices", "by-resident", residentId],
@@ -1121,21 +1183,25 @@ export default function DepositMatching() {
     [allOpenDeposits]
   );
 
-  // The visible list: LLC → state → text search, over the FULL loaded set.
-  // Resolved rows are kept when "Open only" is off (badged with their state).
-  const deposits = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    // Records store the canonical custom llc_id (CLAUDE.md §3 rule 3); match an
-    // entity id on either side defensively, same as Expense Coding.
+  // The LLC filter as a predicate, shared by the queue and the batch. Records
+  // store the canonical custom llc_id (CLAUDE.md §3 rule 3); match an entity id
+  // on either side defensively, same as Expense Coding.
+  const matchesLlc = useMemo(() => {
     const filterLlc = llcFilter === "all"
       ? null
       : llcs.find(l => l.llc_id === llcFilter || l.id === llcFilter);
-    const matchesLlc = (t) => {
+    return (t) => {
       if (llcFilter === "all") return true;
       if (t.llc_id === llcFilter) return true;
       const rowLlc = llcs.find(l => l.llc_id === t.llc_id || l.id === t.llc_id);
       return !!filterLlc && !!rowLlc && filterLlc.id === rowLlc.id;
     };
+  }, [llcFilter, llcs]);
+
+  // The visible list: LLC → state → text search, over the FULL loaded set.
+  // Resolved rows are kept when "Open only" is off (badged with their state).
+  const deposits = useMemo(() => {
+    const q = search.trim().toLowerCase();
     return allDeposits
       .filter(matchesLlc)
       .filter(t => !openOnly || depositState(t, codedTxIds) === "open")
@@ -1143,7 +1209,20 @@ export default function DepositMatching() {
         || (t.description || "").toLowerCase().includes(q)
         || (t.vendor_name || "").toLowerCase().includes(q)
         || (t.check_number || "").toLowerCase().includes(q));
-  }, [allDeposits, search, llcFilter, openOnly, llcs, codedTxIds]);
+  }, [allDeposits, search, matchesLlc, openOnly, codedTxIds]);
+
+  // "Ready to reconcile": every OPEN deposit in the current LLC filter (the text
+  // search and Open-only toggle do not apply — the batch is about the queue,
+  // not the view) that has an unambiguous match in its own LLC.
+  const llcOpenDeposits = useMemo(() => allOpenDeposits.filter(matchesLlc), [allOpenDeposits, matchesLlc]);
+  const readyItems = useMemo(
+    () => planReadyToReconcile({
+      deposits: llcOpenDeposits,
+      payments: pool.payments,
+      pniTransactions: pool.pniTransactions,
+    }),
+    [llcOpenDeposits, pool],
+  );
 
   // Open subtotal for what's on screen — what the operator is actually working
   // through once they've narrowed to one LLC.
@@ -1238,7 +1317,47 @@ export default function DepositMatching() {
     // The candidate picker's reconcile-first hint counts these same unlinked rows.
     qc.invalidateQueries({ queryKey: ["candidate-unlinked-payments"] });
     qc.invalidateQueries({ queryKey: ["pni-transactions"] });
+    qc.invalidateQueries({ queryKey: ["ready-reconcile-pool"] });
   };
+
+  // ── "Ready to reconcile" batch plumbing ─────────────────────────────────
+  // ONE call of the EXISTING RPC per deposit — the same call the dialog makes,
+  // so every guard in reconcile_deposit_to_payments runs for every deposit.
+  // Throws on transport error; returns the RPC's jsonb (ok:false = rejection).
+  const reconcileOne = async (deposit, { paymentIds, pniIds }) => {
+    const { data, error } = await supabase.rpc("reconcile_deposit_to_payments", {
+      p_deposit_id: deposit.id,
+      p_payment_ids: paymentIds,
+      p_pni_transaction_ids: pniIds,
+    });
+    if (error) throw new Error(error.message || "The reconcile request failed to reach the server. No changes saved.");
+    return data;
+  };
+  // Fresh state of the selected deposits at run start, in chunks so the `in`
+  // clause stays a sane URL length.
+  const loadDepositsById = async (ids) => {
+    const out = [];
+    for (let i = 0; i < ids.length; i += 100) {
+      const chunk = ids.slice(i, i + 100);
+      const rows = await base44.entities.BankTransaction.filter({ id: { $in: chunk } }, "-transaction_date", chunk.length);
+      out.push(...rows);
+    }
+    return out;
+  };
+  const onBatchRunComplete = ({ succeeded = [], failed = [] } = {}) => {
+    if (succeeded.length > 0) {
+      const total = succeeded.reduce((s, r) => s + (Number(r.result?.total) || r.item.amount), 0);
+      toast({
+        title: `${succeeded.length} deposit${succeeded.length === 1 ? "" : "s"} reconciled`,
+        description: `${fmt(total)} linked to posted rows. No new payments created.` +
+          (failed.length > 0 ? ` ${failed.length} not reconciled — see the summary.` : ""),
+      });
+    } else if (failed.length > 0) {
+      toast({ title: "No deposits reconciled", description: `${failed.length} could not be linked — see the summary.`, variant: "destructive" });
+    }
+    onReconcileSuccess();
+  };
+  const openReconcileFromBatch = (deposit) => setReconcileDeposit(deposit);
 
   // MasterCare lump from inside the fallback picker: no chosen set, so the
   // dialog discovers the open MasterCare invoices itself (unchanged behaviour).
@@ -1359,7 +1478,35 @@ export default function DepositMatching() {
         </div>
       </div>
 
-      {!isLoading && allDeposits.length > 0 && (
+      <Tabs value={view} onValueChange={setView} className="mb-3">
+        <TabsList>
+          <TabsTrigger value="queue">Queue</TabsTrigger>
+          <TabsTrigger value="ready" className="gap-1.5">
+            <Sparkles className="w-3.5 h-3.5" />
+            Ready to reconcile ({isLoading || poolLoading ? "…" : readyItems.length.toLocaleString()})
+          </TabsTrigger>
+        </TabsList>
+      </Tabs>
+
+      {view === "ready" && (
+        <Card>
+          <CardContent className="p-4">
+            <ReadyToReconcilePanel
+              items={readyItems}
+              isLoading={isLoading || poolLoading}
+              residentById={residentById}
+              llcLabel={llcLabel}
+              loadPool={fetchReconcilePool}
+              loadDeposits={loadDepositsById}
+              reconcile={reconcileOne}
+              onRunComplete={onBatchRunComplete}
+              onOpenReconcile={openReconcileFromBatch}
+            />
+          </CardContent>
+        </Card>
+      )}
+
+      {view === "queue" && !isLoading && allDeposits.length > 0 && (
         <div className="mb-3 text-xs text-muted-foreground">
           {isNarrowed
             ? `Showing ${deposits.length.toLocaleString()} of ${allDeposits.length.toLocaleString()} deposits`
@@ -1370,6 +1517,7 @@ export default function DepositMatching() {
         </div>
       )}
 
+      {view === "queue" && (
       <Card>
         <CardContent className="p-0">
           {isLoading ? (
@@ -1534,6 +1682,7 @@ export default function DepositMatching() {
           )}
         </CardContent>
       </Card>
+      )}
 
       {/* AR-match — Step 1: the RANKED candidate invoices for this deposit. */}
       {matchDeposit && !residentPickerOpen && !residentId && (
