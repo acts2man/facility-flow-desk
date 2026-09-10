@@ -20,6 +20,56 @@ function ProfitBadge({ profit }) {
   return <Badge className="bg-gray-100 text-gray-600 border-0 text-xs">$0</Badge>;
 }
 
+const BLANK_TRUST = { uncodedDebits: 0, uncodedCount: 0, uncat999: 0 };
+
+// Per-LLC trust map: uncoded debits (money out not yet coded, so excluded from
+// coded expense) and 999/Uncategorized spend (coded but P&L-neutral). When
+// `month` is a "yyyy-MM" string, both are scoped to that period via
+// bank_transaction.transaction_date — the SAME date driver the coded-expense
+// side uses, so the uncoded figure and the expense figure agree exactly. When
+// `month` is null, it is the all-time backlog. Keyed by canonical llc_id code;
+// a null code rolls up to __unattributed__.
+function computeTrustMap({ transactions, allocations, ids999, txMap, month }) {
+  const m = {};
+  const ensure = (k) => (m[k] ||= { uncodedDebits: 0, uncodedCount: 0, uncat999: 0 });
+  for (const t of transactions) {
+    if (month && !t.transaction_date?.startsWith(month)) continue;
+    // A debit is "not a deposit" (isDepositTransaction honors direction first,
+    // then amount sign) — matches how expense outflow is detected elsewhere.
+    if (t.status === "pending_coding" && !isDepositTransaction(t)) {
+      const rec = ensure(t.llc_id || "__unattributed__");
+      rec.uncodedDebits += Math.abs(Number(t.amount) || 0);
+      rec.uncodedCount += 1;
+    }
+  }
+  if (ids999.size) {
+    for (const a of allocations) {
+      if (!ids999.has(a.expense_category_id)) continue;
+      const tx = txMap[a.bank_transaction_id];
+      if (month && !tx?.transaction_date?.startsWith(month)) continue;
+      ensure(tx?.llc_id || "__unattributed__").uncat999 += Number(a.amount) || 0;
+    }
+  }
+  return m;
+}
+
+// Turn a trust map into display rows, scoped to the LLC filter. LLC-level ONLY:
+// an uncoded debit has no allocation and bank_transaction.facility_id is null on
+// essentially every row, so it cannot be split across facilities.
+function scopedTrustRows(llcs, selectedLlcId, map) {
+  const out = llcs
+    .filter(l => selectedLlcId === "all" || (l.llc_id || l.id) === selectedLlcId)
+    .map(l => {
+      const code = l.llc_id || l.id;
+      return { id: l.id, code, name: l.name || code, ...(map[code] || BLANK_TRUST) };
+    });
+  const un = map["__unattributed__"];
+  if (selectedLlcId === "all" && un && (un.uncodedDebits > 0 || un.uncat999 > 0)) {
+    out.push({ id: "__unattributed__", code: "__unattributed__", name: "(No LLC assigned)", ...un });
+  }
+  return out.sort((a, b) => b.uncodedDebits - a.uncodedDebits);
+}
+
 export default function ProfitabilityReport() {
   const [month, setMonth] = useState(format(new Date(), "yyyy-MM"));
   const [view, setView] = useState("facility"); // "facility" | "llc"
@@ -69,43 +119,30 @@ export default function ProfitabilityReport() {
   const txMap = useMemo(() => Object.fromEntries(transactions.map(t => [t.id, t])), [transactions]);
 
   // ── Trust / data-completeness signal, per LLC ──────────────────────────────
-  // Two numbers that decide whether an LLC's P&L can be believed:
-  //   • uncodedDebits — money OUT that has not been coded yet (bank_transaction
-  //     status = 'pending_coding', debit direction). Coded expense EXCLUDES these
-  //     entirely, so an LLC with a large uncoded backlog shows an inflated profit
-  //     / margin. This is the whole point of the indicator.
-  //   • uncat999 — spend coded to category 999 (Uncategorized/Unknown). It is
-  //     account_type 'non_expense', so it is P&L-neutral (never hits expense) —
-  //     known money parked in limbo, surfaced so it is not invisible.
-  // NOT month-scoped: a backlog is a backlog regardless of the period selected,
-  // so this reflects the entity's whole uncoded position. Keyed by the canonical
-  // llc_id code (bank_transaction.llc_id); a null code rolls up to __unattributed__.
-  const trustByLlc = useMemo(() => {
-    const m = {};
-    const ensure = (k) => (m[k] ||= { uncodedDebits: 0, uncodedCount: 0, uncat999: 0 });
-    transactions.forEach(t => {
-      // A debit is "not a deposit" (isDepositTransaction honors direction first,
-      // then amount sign) — matches how expense outflow is detected elsewhere.
-      if (t.status === "pending_coding" && !isDepositTransaction(t)) {
-        const rec = ensure(t.llc_id || "__unattributed__");
-        rec.uncodedDebits += Math.abs(Number(t.amount) || 0);
-        rec.uncodedCount += 1;
-      }
-    });
-    const ids999 = new Set(
-      categories.filter(c => String(c.code ?? "").trim() === "999").map(c => c.id),
-    );
-    if (ids999.size) {
-      allocations.forEach(a => {
-        if (!ids999.has(a.expense_category_id)) return;
-        const tx = txMap[a.bank_transaction_id];
-        ensure(tx?.llc_id || "__unattributed__").uncat999 += Number(a.amount) || 0;
-      });
-    }
-    return m;
-  }, [transactions, allocations, categories, txMap]);
+  // uncodedDebits = money out not yet coded (excluded from coded expense, so it
+  // inflates profit); uncat999 = spend coded to 999/Uncategorized (P&L-neutral).
+  // We build TWO maps:
+  //   • trustPeriod — scoped to the SELECTED MONTH (same transaction_date driver
+  //     as coded expense). This is what sits beside the month's P&L: the panel,
+  //     the row flag, and the worst-case floor all use it, so a one-month P&L is
+  //     never judged against six months of backlog.
+  //   • trustAllTime — the full backlog across every period, shown separately in
+  //     the top banner and as context, clearly labeled.
+  const ids999 = useMemo(
+    () => new Set(categories.filter(c => String(c.code ?? "").trim() === "999").map(c => c.id)),
+    [categories],
+  );
+  const trustPeriod = useMemo(
+    () => computeTrustMap({ transactions, allocations, ids999, txMap, month }),
+    [transactions, allocations, ids999, txMap, month],
+  );
+  const trustAllTime = useMemo(
+    () => computeTrustMap({ transactions, allocations, ids999, txMap, month: null }),
+    [transactions, allocations, ids999, txMap],
+  );
 
-  const trustFor = (code) => trustByLlc[code] || { uncodedDebits: 0, uncodedCount: 0, uncat999: 0 };
+  // Row-bound flag uses the PERIOD map (matches the month's profit).
+  const trustFor = (code) => trustPeriod[code] || BLANK_TRUST;
 
   // Revenue: invoices (non-void, non-credit-memo) in selected month
   const monthRevenue = useMemo(() => {
@@ -229,32 +266,34 @@ export default function ProfitabilityReport() {
   const totalProfit = totalIncome - totalExpenses;
   const margin = totalIncome > 0 ? ((totalProfit / totalIncome) * 100).toFixed(1) : "0.0";
 
-  // Per-LLC trust rows, scoped to the LLC filter. This is LLC-level ONLY: an
-  // uncoded debit has no allocation and bank_transaction.facility_id is null on
-  // essentially every row, so it cannot be split across facilities — it lives on
-  // its LLC. Shown in BOTH views so the warning never depends on the view toggle.
-  const trustRows = useMemo(() => {
-    const out = llcs
-      .filter(l => selectedLlcId === "all" || (l.llc_id || l.id) === selectedLlcId)
-      .map(l => {
-        const code = l.llc_id || l.id;
-        return { id: l.id, code, name: l.name || code, ...trustFor(code) };
-      });
-    const un = trustByLlc["__unattributed__"];
-    if (selectedLlcId === "all" && un && (un.uncodedDebits > 0 || un.uncat999 > 0)) {
-      out.push({ id: "__unattributed__", code: "__unattributed__", name: "(No LLC assigned)", ...un });
-    }
-    return out.sort((a, b) => b.uncodedDebits - a.uncodedDebits);
-  }, [llcs, trustByLlc, selectedLlcId]);
+  // Trust rows, scoped to the LLC filter — one set for the selected PERIOD (drives
+  // the panel, the row flag and the worst-case floor) and one ALL-TIME (the banner
+  // backlog). LLC-level only: uncoded debits can't be split across facilities.
+  const periodRows = useMemo(
+    () => scopedTrustRows(llcs, selectedLlcId, trustPeriod),
+    [llcs, selectedLlcId, trustPeriod],
+  );
+  const allTimeRows = useMemo(
+    () => scopedTrustRows(llcs, selectedLlcId, trustAllTime),
+    [llcs, selectedLlcId, trustAllTime],
+  );
 
-  const flaggedRows = trustRows.filter(r => r.uncodedDebits > 0);
-  const scopedUncodedTotal = trustRows.reduce((s, r) => s + r.uncodedDebits, 0);
-  const scoped999Total = trustRows.reduce((s, r) => s + r.uncat999, 0);
-  // Worst-case FLOOR: coded net profit minus every uncoded debit in scope. The
-  // most this scope could lose once the backlog is classified — real net sits
-  // between totalProfit and this. Display-only.
-  const floorProfit = totalProfit - scopedUncodedTotal;
+  // Selected-period figures (beside the month's P&L).
+  const flaggedPeriod = periodRows.filter(r => r.uncodedDebits > 0);
+  const scopedUncodedPeriod = periodRows.reduce((s, r) => s + r.uncodedDebits, 0);
+  const scoped999Period = periodRows.reduce((s, r) => s + r.uncat999, 0);
+  // All-time backlog figures (the banner).
+  const flaggedAllTime = allTimeRows.filter(r => r.uncodedDebits > 0);
+  const scopedUncodedAllTime = allTimeRows.reduce((s, r) => s + r.uncodedDebits, 0);
+  const scopedUncodedAllTimeCount = allTimeRows.reduce((s, r) => s + r.uncodedCount, 0);
+
+  // Worst-case FLOOR: coded net profit minus the SELECTED PERIOD's uncoded debits
+  // only — never the all-time backlog (that would subtract many months of spend
+  // from one month's profit). The most this scope could lose once the period's
+  // backlog is classified; real net sits between totalProfit and this. Display-only.
+  const floorProfit = totalProfit - scopedUncodedPeriod;
   const floorMargin = totalIncome > 0 ? ((floorProfit / totalIncome) * 100).toFixed(1) : "0.0";
+  const monthLabel = format(parseISO(month + "-01"), "MMMM yyyy");
 
   const chartData = rows.filter(r => r.revenue > 0 || r.otherIncome > 0 || r.expenses > 0).map(r => ({
     name: r.name.length > 18 ? r.name.slice(0, 16) + "…" : r.name,
@@ -284,26 +323,37 @@ export default function ProfitabilityReport() {
       </Alert>
 
       {/* TRUST BANNER — unmissable. Coded expense excludes uncoded debits, so any
-          LLC with a backlog shows an inflated profit. Say so, loudly, up top. */}
-      {flaggedRows.length > 0 && (
+          LLC with a backlog shows an inflated profit. Shows the SELECTED MONTH's
+          uncoded (what affects the P&L below) AND the full all-time backlog,
+          clearly distinguished so a one-month P&L is never read against the whole
+          backlog. Triggers whenever a backlog exists in any period. */}
+      {flaggedAllTime.length > 0 && (
         <Alert className="mb-6 border-red-300 bg-red-50">
           <ShieldAlert className="h-4 w-4 !text-red-600" />
           <AlertTitle className="text-red-800">
-            Profit below is NOT trustworthy for {flaggedRows.length} {flaggedRows.length === 1 ? "LLC" : "LLCs"}
+            Uncoded spend is excluded from the profit below
           </AlertTitle>
           <AlertDescription className="text-red-700 text-sm">
-            {fmt(scopedUncodedTotal)} of bank spend is <strong>not yet coded</strong> and is therefore
-            excluded from the expense and net-profit figures shown. Any high margin for these entities is an
-            artifact of missing data, not performance:
+            <span className="block">
+              <strong>{format(parseISO(month + "-01"), "MMMM yyyy")}:</strong> {fmt(scopedUncodedPeriod)} of
+              bank spend is not yet coded {flaggedPeriod.length > 0 ? `across ${flaggedPeriod.length} ${flaggedPeriod.length === 1 ? "LLC" : "LLCs"}` : ""} —
+              the net profit shown for this month excludes it.
+            </span>
+            <span className="block mt-1">
+              <strong>All periods (full backlog):</strong> {fmt(scopedUncodedAllTime)} across {scopedUncodedAllTimeCount} lines.
+            </span>
             <ul className="mt-2 space-y-0.5">
-              {flaggedRows.map(r => (
-                <li key={r.code} className="font-medium">
-                  • {r.name} — {fmt(r.uncodedDebits)} uncoded ({r.uncodedCount} {r.uncodedCount === 1 ? "line" : "lines"})
-                </li>
-              ))}
+              {flaggedAllTime.map(r => {
+                const periodAmt = (trustPeriod[r.code] || BLANK_TRUST).uncodedDebits;
+                return (
+                  <li key={r.code} className="font-medium">
+                    • {r.name} — {fmt(periodAmt)} this month · {fmt(r.uncodedDebits)} all periods ({r.uncodedCount} {r.uncodedCount === 1 ? "line" : "lines"})
+                  </li>
+                );
+              })}
             </ul>
             <span className="block mt-2 text-xs">
-              Code these in Expense Coding to make their P&L real, or switch on the worst-case floor below to see the downside.
+              Code these in Expense Coding to make the P&L real. The worst-case floor below subtracts this month's uncoded only.
             </span>
           </AlertDescription>
         </Alert>
@@ -358,16 +408,16 @@ export default function ProfitabilityReport() {
           { label: "Other Income", value: fmt(totalOtherIncome), color: "text-emerald-600", icon: TrendingUp },
           {
             label: worstCase ? "Expenses (Floor)" : "Total Expenses",
-            value: fmt(worstCase ? totalExpenses + scopedUncodedTotal : totalExpenses),
+            value: fmt(worstCase ? totalExpenses + scopedUncodedPeriod : totalExpenses),
             color: "text-red-600", icon: TrendingDown,
-            sub: worstCase ? `${fmt(totalExpenses)} coded + ${fmt(scopedUncodedTotal)} uncoded` : null,
+            sub: worstCase ? `${fmt(totalExpenses)} coded + ${fmt(scopedUncodedPeriod)} uncoded (this month)` : null,
           },
           {
             label: worstCase ? "Net Profit (Floor)" : "Net Profit",
             value: fmt(worstCase ? floorProfit : totalProfit),
             color: (worstCase ? floorProfit : totalProfit) >= 0 ? "text-emerald-600" : "text-red-600",
             icon: DollarSign,
-            sub: worstCase ? "worst case — all uncoded debits as expense" : null,
+            sub: worstCase ? "worst case — this month's uncoded debits as expense" : null,
           },
           {
             label: worstCase ? "Margin (Floor)" : "Profit Margin",
@@ -399,9 +449,10 @@ export default function ProfitabilityReport() {
             Data Completeness by LLC — can you trust this P&amp;L?
           </CardTitle>
           <p className="text-xs text-muted-foreground">
-            Uncoded debits are money out that has not been categorized yet; it is excluded from the expense and
-            profit figures above. An LLC with a large uncoded total has an unreliable P&amp;L until it is coded.
-            Category-999 spend is coded but parked as "Uncategorized" and stays P&amp;L-neutral.
+            "Not Yet Coded — {monthLabel}" is money out dated this month that has not been categorized; it is
+            excluded from the expense and profit figures above, so an LLC with a large amount here has an
+            unreliable P&amp;L for this month. "All Periods" is the full uncoded backlog across every month, for
+            context. Category-999 spend is coded but parked as "Uncategorized" and stays P&amp;L-neutral.
           </p>
         </CardHeader>
         <CardContent className="p-0">
@@ -410,31 +461,40 @@ export default function ProfitabilityReport() {
               <thead>
                 <tr className="border-b bg-muted/30">
                   <th className="text-left py-2.5 px-4 font-semibold text-muted-foreground">LLC</th>
-                  <th className="text-right py-2.5 px-4 font-semibold text-muted-foreground">Not Yet Coded (debits)</th>
-                  <th className="text-right py-2.5 px-4 font-semibold text-muted-foreground">Uncategorized (999)</th>
-                  {worstCase && <th className="text-right py-2.5 px-4 font-semibold text-muted-foreground">Net Floor</th>}
+                  <th className="text-right py-2.5 px-4 font-semibold text-muted-foreground">Not Yet Coded — {monthLabel}</th>
+                  <th className="text-right py-2.5 px-4 font-semibold text-muted-foreground">All Periods (backlog)</th>
+                  <th className="text-right py-2.5 px-4 font-semibold text-muted-foreground">Uncategorized 999 ({monthLabel})</th>
+                  {worstCase && <th className="text-right py-2.5 px-4 font-semibold text-muted-foreground">Net Floor (this month)</th>}
                   <th className="text-right py-2.5 px-4 font-semibold text-muted-foreground">P&amp;L Trust</th>
                 </tr>
               </thead>
               <tbody>
-                {trustRows.map(r => {
-                  const flagged = r.uncodedDebits > 0;
+                {periodRows.map(r => {
+                  const at = trustAllTime[r.code] || BLANK_TRUST;
+                  const flaggedPeriodRow = r.uncodedDebits > 0;   // uncoded THIS month
+                  const backlogElsewhere = !flaggedPeriodRow && at.uncodedDebits > 0;
                   return (
-                    <tr key={r.code} className={`border-b ${flagged ? "bg-red-50/50" : ""}`}>
+                    <tr key={r.code} className={`border-b ${flaggedPeriodRow ? "bg-red-50/50" : ""}`}>
                       <td className="py-2.5 px-4 font-medium text-foreground">{r.name}</td>
-                      <td className={`text-right py-2.5 px-4 font-medium ${flagged ? "text-red-700" : "text-muted-foreground"}`}>
+                      <td className={`text-right py-2.5 px-4 font-medium ${flaggedPeriodRow ? "text-red-700" : "text-muted-foreground"}`}>
                         {fmt(r.uncodedDebits)}
-                        {flagged && <span className="block text-[10px] font-normal text-red-500">{r.uncodedCount} {r.uncodedCount === 1 ? "line" : "lines"}</span>}
+                        {flaggedPeriodRow && <span className="block text-[10px] font-normal text-red-500">{r.uncodedCount} {r.uncodedCount === 1 ? "line" : "lines"}</span>}
+                      </td>
+                      <td className={`text-right py-2.5 px-4 ${at.uncodedDebits > 0 ? "text-foreground" : "text-muted-foreground"}`}>
+                        {fmt(at.uncodedDebits)}
+                        {at.uncodedDebits > 0 && <span className="block text-[10px] font-normal text-muted-foreground">{at.uncodedCount} {at.uncodedCount === 1 ? "line" : "lines"}</span>}
                       </td>
                       <td className="text-right py-2.5 px-4 text-muted-foreground">{fmt(r.uncat999)}</td>
                       {worstCase && (
                         <td className="text-right py-2.5 px-4 text-xs text-amber-700 font-medium">
-                          {flagged ? `≥ −${fmt(r.uncodedDebits)} downside` : "—"}
+                          {flaggedPeriodRow ? `≥ −${fmt(r.uncodedDebits)} downside` : "—"}
                         </td>
                       )}
                       <td className="text-right py-2.5 px-4">
-                        {flagged ? (
+                        {flaggedPeriodRow ? (
                           <Badge className="bg-red-100 text-red-700 border-0 text-xs"><ShieldAlert className="w-3 h-3 mr-1" />Not trustworthy</Badge>
+                        ) : backlogElsewhere ? (
+                          <Badge className="bg-amber-100 text-amber-700 border-0 text-xs"><AlertTriangle className="w-3 h-3 mr-1" />Coded this month</Badge>
                         ) : (
                           <Badge className="bg-emerald-100 text-emerald-700 border-0 text-xs"><ShieldCheck className="w-3 h-3 mr-1" />Fully coded</Badge>
                         )}
@@ -442,19 +502,20 @@ export default function ProfitabilityReport() {
                     </tr>
                   );
                 })}
-                {trustRows.length === 0 && (
-                  <tr><td colSpan={worstCase ? 5 : 4} className="py-8 text-center text-muted-foreground text-sm">No LLCs in scope</td></tr>
+                {periodRows.length === 0 && (
+                  <tr><td colSpan={worstCase ? 6 : 5} className="py-8 text-center text-muted-foreground text-sm">No LLCs in scope</td></tr>
                 )}
               </tbody>
-              {trustRows.length > 0 && (
+              {periodRows.length > 0 && (
                 <tfoot>
                   <tr className="border-t-2 bg-muted/30 font-semibold">
                     <td className="py-2.5 px-4">Total</td>
-                    <td className={`text-right py-2.5 px-4 ${scopedUncodedTotal > 0 ? "text-red-700" : "text-muted-foreground"}`}>{fmt(scopedUncodedTotal)}</td>
-                    <td className="text-right py-2.5 px-4 text-muted-foreground">{fmt(scoped999Total)}</td>
-                    {worstCase && <td className="text-right py-2.5 px-4 text-amber-700">{scopedUncodedTotal > 0 ? `−${fmt(scopedUncodedTotal)}` : "—"}</td>}
+                    <td className={`text-right py-2.5 px-4 ${scopedUncodedPeriod > 0 ? "text-red-700" : "text-muted-foreground"}`}>{fmt(scopedUncodedPeriod)}</td>
+                    <td className="text-right py-2.5 px-4 text-muted-foreground">{fmt(scopedUncodedAllTime)}</td>
+                    <td className="text-right py-2.5 px-4 text-muted-foreground">{fmt(scoped999Period)}</td>
+                    {worstCase && <td className="text-right py-2.5 px-4 text-amber-700">{scopedUncodedPeriod > 0 ? `−${fmt(scopedUncodedPeriod)}` : "—"}</td>}
                     <td className="text-right py-2.5 px-4 text-xs text-muted-foreground">
-                      {flaggedRows.length > 0 ? `${flaggedRows.length} flagged` : "all coded"}
+                      {flaggedPeriod.length > 0 ? `${flaggedPeriod.length} flagged this month` : "coded this month"}
                     </td>
                   </tr>
                 </tfoot>
@@ -522,7 +583,7 @@ export default function ProfitabilityReport() {
                         {r.name}
                         {rowFlagged && (
                           <span className="flex items-center gap-1 text-[10px] font-normal text-red-600 mt-0.5">
-                            <AlertTriangle className="w-3 h-3" />{fmt(rowUncoded)} uncoded — profit understated
+                            <AlertTriangle className="w-3 h-3" />{fmt(rowUncoded)} uncoded this month — profit understated
                           </span>
                         )}
                       </td>
