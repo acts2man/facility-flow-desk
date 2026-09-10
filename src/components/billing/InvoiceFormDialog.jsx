@@ -21,6 +21,7 @@ import InvoiceDeliveryOverride from "@/components/invoice/InvoiceDeliveryOverrid
 import { Mail, MailX } from "lucide-react";
 import { AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter, AlertDialogCancel, AlertDialogAction } from "@/components/ui/alert-dialog";
 import BillingContactSelector from "@/components/billing/BillingContactSelector";
+import { resolveBillingRecipient } from "@/lib/billingRecipient";
 import ValidatedDateInput from "@/components/ui/ValidatedDateInput";
 import { validateInvoiceDate } from "@/lib/dateValidation";
 import { recomputeInvoiceBalance } from "@/lib/invoiceBalance";
@@ -640,19 +641,17 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
             }
           : {};
 
-        // When the payer/profile changes, re-derive the delivery email from the
-        // NEW profile's billing contact — same precedence as create mode — unless
-        // the operator has typed an explicit override. Keeps the delivery target
-        // in step with the payer chip and statements.
+        // When the payer/profile changes, re-derive the delivery email through
+        // resolveBillingRecipient (alias.invoice_email → billing contact →
+        // payer_email) — same precedence as create mode — unless the operator
+        // has typed an explicit override. Keeps the delivery target in step
+        // with the payer chip and statements.
         const selectedProfileForEdit = profiles?.find(p => p.id === form.billing_profile_id);
         const editAlias = payer_alias_id ? payerAliases?.find(a => a.id === payer_alias_id) : null;
         const editCustomer = editAlias ? customers?.find(c => c.canonical_key === editAlias.canonical) : null;
         const editDeliveryEmail =
           deliveryEmailOverride ||
-          selectedProfileForEdit?.billing_contact_email ||
-          selectedProfileForEdit?.payer_email ||
-          editAlias?.invoice_email ||
-          editAlias?.default_invoice_email ||
+          resolveBillingRecipient(selectedProfileForEdit, editAlias).email ||
           editCustomer?.contact_email ||
           null;
 
@@ -709,17 +708,15 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
         // New invoice — claim number atomically first
         const draft = await claimNumber();
 
-        // Resolve delivery email: override → alias default → customer fallback
+        // Resolve delivery email: override → resolveBillingRecipient
+        // (alias.invoice_email → billing contact → payer_email) → customer fallback
         const alias = payer_alias_id ? (await base44.entities.PayerAlias.filter({ id: payer_alias_id }))?.[0] : null;
         const customer = customer_id ? (await base44.entities.AccountingCustomer.filter({ id: customer_id }))?.[0] : null;
-        
+
         const selectedProfile = profiles?.find(p => p.id === form.billing_profile_id);
-        const resolvedDeliveryEmail = 
+        const resolvedDeliveryEmail =
           deliveryEmailOverride ||
-          selectedProfile?.billing_contact_email ||
-          selectedProfile?.payer_email ||
-          alias?.invoice_email ||
-          alias?.default_invoice_email ||
+          resolveBillingRecipient(selectedProfile, alias).email ||
           customer?.contact_email ||
           null;
 
@@ -1375,9 +1372,12 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
               onChange={setDeliveryEmailOverride}
               resolvedDefault={
                 !deliveryEmailOverride
-                  ? profiles?.find(p => p.id === form.billing_profile_id)?.payer_email ||
-                    (payer_alias_id && (payerAliases?.find(a => a.id === payer_alias_id)?.invoice_email || payerAliases?.find(a => a.id === payer_alias_id)?.default_invoice_email)) || 
-                    (customer_id && customers?.find(c => c.id === customer_id)?.contact_email)
+                  ? resolveBillingRecipient(
+                      profiles?.find(p => p.id === form.billing_profile_id),
+                      payer_alias_id ? payerAliases?.find(a => a.id === payer_alias_id) : null,
+                    ).email ||
+                    (customer_id && customers?.find(c => c.id === customer_id)?.contact_email) ||
+                    null
                   : null
               }
               label="Delivery Email Override"
@@ -1416,25 +1416,18 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
             const alias = payer_alias_id ? payerAliases?.find(a => a.id === payer_alias_id) : null;
             const customer = customer_id ? customers?.find(c => c.id === customer_id) : null;
             
-            // Resolve delivery email with explicit priority chain
+            // Resolve delivery email: override → resolveBillingRecipient
+            // (alias.invoice_email → billing contact → payer_email) → customer
             let previewEmail = null;
             let emailSource = null;
-            
+
+            const recipient = resolveBillingRecipient(selectedProfile, alias);
             if (deliveryEmailOverride) {
               previewEmail = deliveryEmailOverride;
               emailSource = "override";
-            } else if (selectedProfile?.billing_contact_email) {
-              previewEmail = selectedProfile.billing_contact_email;
-              emailSource = "billing_contact";
-            } else if (selectedProfile?.payer_email) {
-              previewEmail = selectedProfile.payer_email;
-              emailSource = "profile";
-            } else if (alias?.invoice_email) {
-              previewEmail = alias.invoice_email;
-              emailSource = "alias.invoice_email";
-            } else if (alias?.default_invoice_email) {
-              previewEmail = alias.default_invoice_email;
-              emailSource = "alias.default_invoice_email";
+            } else if (recipient.email) {
+              previewEmail = recipient.email;
+              emailSource = recipient.source;
             } else if (customer?.contact_email) {
               previewEmail = customer.contact_email;
               emailSource = "customer";
