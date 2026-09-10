@@ -17,7 +17,7 @@ permission-class failures before merge. That gap is tracked as a follow-up (see
 
 | Piece | File | When | What it does |
 |---|---|---|---|
-| **apply-prod** | `.github/workflows/apply-prod.yml` | push → `main` | The **only** applier. Runs `supabase db push` against prod. A migration error fails the run (main goes red). |
+| **apply-prod** | `.github/workflows/apply-prod.yml` | push → `main` | The **only** applier. Runs `supabase db push --db-url "$SUPABASE_DB_URL"` against prod (a direct connection string — **no access token**). A migration error fails the run (main goes red). |
 | **verify** | `.github/workflows/verify-migrations.yml` (job `verify`) | pull request | Replays the repo's SQL proof suites on a throwaway Postgres as a **local superuser**. Catches syntax / bad refs / ordering / behavioural regressions. **Does NOT catch permission errors** (it is a superuser). |
 | **lint** | `.github/workflows/verify-migrations.yml` (job `lint`) → `scripts/lint-migrations.mjs` | pull request | Static guard. Fails on (a) direct writes to a privileged catalog (`cron.job`), and (b) new duplicate migration versions. |
 
@@ -67,6 +67,92 @@ migration must have a unique version so `supabase db push` applies it.
 
 ---
 
+## Credentials
+
+**apply-prod uses a direct database connection string (`SUPABASE_DB_URL`), not a
+Supabase account access token. There is no expiring credential and nothing to
+renew.**
+
+### Why not the access token
+
+`supabase db push` can authenticate two ways:
+
+1. A **linked project + account access token** (`supabase link` +
+   `SUPABASE_ACCESS_TOKEN`) — the token is an *account-wide* personal access
+   token, and Supabase caps its lifetime at **one year maximum** (there is no
+   "never expire" option). That means an annual manual renewal, and a silent
+   time-bomb: when it lapses, apply-prod starts failing on an auth error a year
+   after anyone last thought about it.
+2. A **direct connection string** (`db push --db-url "$SUPABASE_DB_URL"`) — the
+   CLI connects straight to Postgres. No `link`, no account token. Supabase's own
+   docs confirm this path (`db push`/`db pull` accept `--db-url`).
+
+We use (2). The connection string carries the **database password**, which does
+**not** expire on a clock — it only changes if someone deliberately rotates it.
+So there is no annual renewal and no credential that quietly ages out.
+
+This is not a security trade-down — it's the tighter option. An account access
+token would act across the **entire Supabase account** via the Management API
+(create/delete projects, read settings, etc.); the connection string is scoped
+to **one database**. No access token was ever provisioned for this project, so
+`SUPABASE_DB_URL` is the whole credential surface — one secret, scoped to one
+database, with nothing that expires.
+
+### Building `SUPABASE_DB_URL` (do this once, carefully)
+
+Use the **Supavisor session-mode pooler** string, not the direct host:
+
+```
+postgresql://postgres.<PROJECT_REF>:<URL-ENCODED-PASSWORD>@aws-<REGION>.pooler.supabase.com:5432/postgres
+```
+
+Get it from **Supabase dashboard → Connect → Session pooler** and substitute the
+password. Two gotchas that will otherwise bite:
+
+- **It must be the pooler host, port 5432 (session mode) — not
+  `db.<ref>.supabase.co`.** GitHub-hosted runners are **IPv4-only** (Supabase
+  lists GitHub Actions explicitly), and the direct `db.<ref>` host is IPv6-only
+  unless the paid IPv4 add-on is enabled. The session pooler is IPv4 on every
+  tier. Do **not** use transaction mode (port `6543`): it does not support the
+  prepared statements the migration tooling issues.
+- **URL-encode the password.** If it contains `@ : / ? # & % +` etc., encode them
+  (`@`→`%40`, `#`→`%23`, `/`→`%2F`, …) or the URL parses wrong and you get a
+  confusing auth/connection error.
+
+Test it before arming, without touching prod, via
+**Actions → apply-prod → Run workflow** (`workflow_dispatch`) while
+`APPLY_PROD_ENABLED` is still unset — the job is skipped by the interlock, so use
+the reconcile/`supabase migration list --db-url "$SUPABASE_DB_URL"` locally to
+confirm the string connects.
+
+### If apply-prod fails on connection/auth
+
+The workflow distinguishes the two failure classes in its log so a red run is
+legible:
+
+- **"could NOT CONNECT / auth"** → the `SUPABASE_DB_URL` secret is wrong or
+  stale. Usual causes: the DB password was rotated, the project moved region (the
+  pooler hostname changed), or someone pasted a non-pooler/IPv6 host. Rebuild the
+  secret from **Connect → Session pooler** and re-encode the password. **This is
+  not a token-expiry problem — there is no token.**
+- **"MIGRATION FAILED"** → it connected fine; a migration's SQL or permission
+  failed. Fix forward with a new migration.
+
+### Legacy access-token path (fallback only — not used)
+
+This project has **never** provisioned a Supabase access token, and apply-prod
+does not use one. `SUPABASE_DB_URL` is the entire credential story. There is
+nothing to revoke and nothing to delete.
+
+The `link` + `SUPABASE_ACCESS_TOKEN` approach is documented only as a fallback in
+case someone ever deliberately needs it. If you go that route, be aware that a
+Supabase access token expires **at most one year out** (there is no "never"
+option), so it becomes a credential that must be manually renewed on a clock, and
+apply-prod would fail with an auth error the day it lapses. That is exactly what
+the `--db-url` path avoids — prefer it and provision no token at all.
+
+---
+
 ## One-time setup (do these in order)
 
 > ⚠️ Order matters. Do **not** merge these workflows to `main` with
@@ -76,13 +162,16 @@ migration must have a unique version so `supabase db push` applies it.
 
 **Repo → Settings → Secrets and variables → Actions.**
 
-**Secrets** (tab: *Secrets*):
+**Secret** (tab: *Secrets*):
 
 | Secret | Value | Where to get it |
 |---|---|---|
-| `SUPABASE_ACCESS_TOKEN` | A Supabase personal access token | supabase.com/dashboard → Account → Access Tokens |
-| `SUPABASE_DB_PASSWORD` | The production project's **database password** | Supabase → Project → Settings → Database → Database password (reset if unknown) |
-| `SUPABASE_PROJECT_ID` | The production **project ref** | Supabase → Project → Settings → General → *Reference ID* (also the `db.<ref>.supabase.co` subdomain) |
+| `SUPABASE_DB_URL` | The production project's **IPv4 session-mode pooler connection string** (see [Credentials](#credentials)) | Supabase → Project → **Connect** → *Session pooler*. Replace `[YOUR-PASSWORD]` with the DB password, **URL-encoded**. |
+
+That is the **only** secret apply-prod needs. It replaces the old
+`SUPABASE_ACCESS_TOKEN` + `SUPABASE_DB_PASSWORD` + `SUPABASE_PROJECT_ID` trio —
+see [Credentials](#credentials) for why, and for the exact string format and its
+gotchas.
 
 **Variable** (tab: *Variables*):
 
@@ -108,12 +197,15 @@ numbers, so `db push` would otherwise try to re-run everything. Mark the repo's
 migrations as already-applied (records history only; runs no SQL):
 
 ```bash
-export SUPABASE_ACCESS_TOKEN=...      # same token as the secret
-export SUPABASE_DB_PASSWORD=...        # same db password as the secret
-export SUPABASE_PROJECT_REF=...        # same ref as SUPABASE_PROJECT_ID
+export SUPABASE_DB_URL='...'           # same connection string as the secret
 ./scripts/reconcile-migration-history.sh
-supabase migration list                # confirm: nothing pending
+supabase migration list --db-url "$SUPABASE_DB_URL"   # confirm: nothing pending
 ```
+
+(The script still accepts the legacy `SUPABASE_ACCESS_TOKEN` +
+`SUPABASE_DB_PASSWORD` + `SUPABASE_PROJECT_REF` trio as a fallback if
+`SUPABASE_DB_URL` is unset, but `SUPABASE_DB_URL` is preferred — it is token-free
+and matches apply-prod.)
 
 The script does **not** blindly repair everything. It splits the migrations into
 two columns (see the appendix for the full reasoning and evidence):
