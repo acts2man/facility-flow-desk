@@ -433,9 +433,14 @@ grant execute on function public.insurance_verification_month_summary(text) to a
 -- switched on, which is a separate, deliberate step AFTER the dry-run plan
 -- (`select * from generate_insurance_verification_tasks(true);`) has been
 -- reviewed:
---     update cron.job set active = true  where jobname = 'insurance-verification-daily';
+--     select cron.alter_job((select jobid from cron.job
+--       where jobname = 'insurance-verification-daily'), active := true);
 -- and back off again with:
---     update cron.job set active = false where jobname = 'insurance-verification-daily';
+--     select cron.alter_job((select jobid from cron.job
+--       where jobname = 'insurance-verification-daily'), active := false);
+-- (cron.alter_job is pg_cron's supported API; a direct UPDATE on cron.job is
+--  denied to every role but the table owner, which is why the original line here
+--  failed to apply and this migration was silently skipped.)
 --
 -- Guarded so a database without pg_cron (a local verification cluster) still
 -- applies the rest of this file.
@@ -453,7 +458,14 @@ begin
     '15 14 * * *',
     $job$ select public.generate_insurance_verification_tasks(false); $job$
   );
-  update cron.job set active = false where jobname = 'insurance-verification-daily';
+  -- Disable via pg_cron's supported API. A direct `update cron.job` is denied to
+  -- every role but the table owner (that failure is what silently skipped this
+  -- migration before); cron.alter_job is callable by the job's owner, which is
+  -- the role that just scheduled it.
+  perform cron.alter_job(
+    (select jobid from cron.job where jobname = 'insurance-verification-daily'),
+    active := false
+  );
   raise notice 'insurance-verification-daily registered but INACTIVE — enable it after reviewing the dry run';
 end $$;
 

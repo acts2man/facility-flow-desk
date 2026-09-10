@@ -1,0 +1,200 @@
+name: Database migrations
+
+# WHY THIS EXISTS
+# --------------------------------------------------------------------------
+# The Supabase GitHub integration silently DROPPED migrations from July
+# through September 2026 — a migration would merge to main and simply never
+# reach production, with no error anywhere. Two were caught by hand
+# (bank_statement_balance, and this batch); an audit found eight in total,
+# some two months stale. A silent drop is the worst possible failure: the
+# app ships expecting schema that isn't there.
+#
+# This workflow replaces "trust the integration" with a deterministic,
+# LOUD apply that cannot skip silently:
+#
+#   * verify (on every PR to main)  — applies the branch's pending migrations
+#     to a STAGING project that shares production's restricted role model, so
+#     a migration that ERRORS (bad SQL, or a permission error like the
+#     `update cron.job` that skipped insurance_verification_tasks) fails the
+#     PR check and BLOCKS THE MERGE. This is the required status check.
+#
+#   * apply-prod (on push to main, i.e. after merge) — applies pending
+#     migrations to PRODUCTION with `supabase db push`. A migration that
+#     errors turns the main pipeline RED instead of vanishing.
+#
+# HARD REQUIREMENTS (do not weaken):
+#   1. Every step FAILS the build on error — never `|| true`, never warn-only.
+#   2. Missing configuration FAILS CLOSED (the job errors telling you to fix
+#      it) — a gate that silently no-ops without its secrets is exactly the
+#      failure mode this workflow exists to kill.
+#
+# SETUP — see the block at the bottom of this file for the exact secrets,
+# variables, and the one-time `supabase migration repair` reconcile.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "supabase/migrations/**"
+      - ".github/workflows/db-migrations.yml"
+  push:
+    branches: [main]
+    paths:
+      - "supabase/migrations/**"
+      - ".github/workflows/db-migrations.yml"
+
+# Never let two prod applies (or two staging applies) run at once.
+concurrency:
+  group: db-migrations-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # ── PR gate: prove the migrations apply on a prod-equivalent DB ───────────
+  verify:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fail closed if staging is not configured
+        env:
+          STAGING_REF: ${{ vars.SUPABASE_STAGING_PROJECT_REF }}
+          ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          STAGING_DB_PASSWORD: ${{ secrets.SUPABASE_STAGING_DB_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=""
+          [ -z "${STAGING_REF:-}" ] && missing="$missing SUPABASE_STAGING_PROJECT_REF(var)"
+          [ -z "${ACCESS_TOKEN:-}" ] && missing="$missing SUPABASE_ACCESS_TOKEN(secret)"
+          [ -z "${STAGING_DB_PASSWORD:-}" ] && missing="$missing SUPABASE_STAGING_DB_PASSWORD(secret)"
+          if [ -n "$missing" ]; then
+            echo "::error::DB migration gate is not configured. Missing:$missing"
+            echo "This check fails closed on purpose — a migration gate that skips"
+            echo "silently is the exact failure it exists to prevent. Configure the"
+            echo "secrets/variables documented at the bottom of db-migrations.yml."
+            exit 1
+          fi
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Apply migrations to STAGING (fails the PR on any migration error)
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_STAGING_DB_PASSWORD }}
+          STAGING_REF: ${{ vars.SUPABASE_STAGING_PROJECT_REF }}
+        run: |
+          set -euo pipefail
+          supabase link --project-ref "$STAGING_REF"
+          echo "── migration status BEFORE push ──"
+          supabase migration list --linked
+          echo "── applying pending migrations to staging ──"
+          # Non-interactive; exits non-zero if ANY migration errors. Staging
+          # shares production's role model, so a permission error (e.g. a direct
+          # UPDATE on cron.job) fails HERE, before merge.
+          supabase db push --linked --include-all
+
+      - name: Assert no migration is left unapplied on staging
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_STAGING_DB_PASSWORD }}
+          STAGING_REF: ${{ vars.SUPABASE_STAGING_PROJECT_REF }}
+        run: |
+          set -euo pipefail
+          supabase link --project-ref "$STAGING_REF"
+          # `migration list` prints one row per migration with Local | Remote
+          # columns. A row that has a Local timestamp but a BLANK Remote column
+          # is a migration that did not apply. Fail if any such row exists.
+          supabase migration list --linked | tee /tmp/mig.txt
+          if awk -F'|' 'NR>2 && $2 ~ /[0-9]/ && $3 !~ /[0-9]/ { found=1 } END { exit(found?0:1) }' /tmp/mig.txt; then
+            echo "::error::A migration is present locally but NOT applied on staging (see the blank Remote column above)."
+            exit 1
+          fi
+          echo "All migrations applied on staging."
+
+  # ── Post-merge: deterministically apply to PRODUCTION, loudly ────────────
+  apply-prod:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fail closed if production is not configured
+        env:
+          PROD_REF: ${{ vars.SUPABASE_PROD_PROJECT_REF }}
+          ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          PROD_DB_PASSWORD: ${{ secrets.SUPABASE_PROD_DB_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=""
+          [ -z "${PROD_REF:-}" ] && missing="$missing SUPABASE_PROD_PROJECT_REF(var)"
+          [ -z "${ACCESS_TOKEN:-}" ] && missing="$missing SUPABASE_ACCESS_TOKEN(secret)"
+          [ -z "${PROD_DB_PASSWORD:-}" ] && missing="$missing SUPABASE_PROD_DB_PASSWORD(secret)"
+          if [ -n "$missing" ]; then
+            echo "::error::Production apply is not configured. Missing:$missing"
+            exit 1
+          fi
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Apply migrations to PRODUCTION (turns main RED on any error)
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_PROD_DB_PASSWORD }}
+          PROD_REF: ${{ vars.SUPABASE_PROD_PROJECT_REF }}
+        run: |
+          set -euo pipefail
+          supabase link --project-ref "$PROD_REF"
+          echo "── migration status BEFORE push ──"
+          supabase migration list --linked
+          echo "── applying pending migrations to production ──"
+          supabase db push --linked --include-all
+          echo "── migration status AFTER push ──"
+          supabase migration list --linked | tee /tmp/mig.txt
+          if awk -F'|' 'NR>2 && $2 ~ /[0-9]/ && $3 !~ /[0-9]/ { found=1 } END { exit(found?0:1) }' /tmp/mig.txt; then
+            echo "::error::A migration is still unapplied on production after push."
+            exit 1
+          fi
+
+# ============================================================================
+# SETUP (one time)
+# ----------------------------------------------------------------------------
+# Repository VARIABLES (Settings → Secrets and variables → Actions → Variables):
+#   SUPABASE_PROD_PROJECT_REF     production project ref (ntkmjjfjlipdqxkykrtw)
+#   SUPABASE_STAGING_PROJECT_REF  a staging project's ref
+#
+# Repository SECRETS (same screen → Secrets):
+#   SUPABASE_ACCESS_TOKEN         a Supabase personal access token (account →
+#                                 Access Tokens). Used to link both projects.
+#   SUPABASE_PROD_DB_PASSWORD     production database password
+#   SUPABASE_STAGING_DB_PASSWORD  staging database password
+#
+# Branch protection (Settings → Branches → main):
+#   Require the "verify" status check to pass before merging. That is what
+#   turns a bad migration into a blocked merge.
+#
+# Turn OFF the Supabase GitHub integration's automatic migration apply once
+# this is live, or the two will race. This workflow becomes the single applier.
+#
+# WHY STAGING, not a throwaway Postgres: a local `supabase db reset` runs as a
+# superuser and would NOT reproduce production's permission model — the exact
+# `update cron.job` error that skipped a migration this month passes as
+# superuser. A staging project mirrors production's roles, so it catches that
+# class of error before merge. If you truly cannot run staging, the weakest
+# acceptable fallback is a local shadow DB in `verify` (catches SQL/logic
+# errors, misses permission errors) — but prefer staging.
+#
+# FIRST RUN — reconcile history: migrations applied by hand or by the old
+# integration may be recorded under names the CLI does not recognise, so the
+# first `supabase db push` may try to re-run them. Run once, locally, against
+# each project:
+#     supabase link --project-ref <ref>
+#     supabase migration list          # see which show Local-only
+#     supabase migration repair --status applied <version>   # for each already-applied one
+# Because every migration in this repo is written idempotently
+# (IF NOT EXISTS / CREATE OR REPLACE / guarded DO blocks), a re-run is safe
+# even if a repair is missed, but repair keeps the ledger honest.
+# ============================================================================
