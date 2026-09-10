@@ -85,13 +85,16 @@ update public.expense_category set reserve_class='reserve',       cost_scope='fa
 update public.expense_category set reserve_class='reserve',       cost_scope='facility', reserve_smoothing_months=12 where code = '530';
 update public.expense_category set reserve_class='reserve',       cost_scope='corporate' where code in ('400','410','550');
 update public.expense_category set reserve_class='discretionary', cost_scope='facility'  where code in ('120','225','330','3700','3710','3720','420','250');
--- 560 Consulting Fees is classified discretionary+corporate on its NAME, but its
--- CONTENTS are under review: ~$45,000 coded to 560 in LLC-0002 (1 North American
--- Investment Company LLC) in March 2026 has bank descriptions like "CHECK" and
--- "WF Direct Pay ... INVESTMENT", which look like owner draw / intercompany
--- (account 900/910/920), not consulting. A separate review of those six lines is
--- pending; 560's classification may move once that lands. Because 560 is
--- discretionary it does NOT affect any reserve target either way today.
+-- 560 Consulting Fees: coding is CONFIRMED correct — these are genuine consulting
+-- fees (consulting agreements are being put in place). It is NOT under review and
+-- nothing gets recoded. Classified discretionary+corporate for now.
+-- OPEN QUESTION for Troy, once the agreements are signed and the recurring amount
+-- is known: if consulting becomes a STANDING MONTHLY obligation, 560 is a RESERVE
+-- cost, not discretionary, and belongs inside the 3-month cash target. It is
+-- material — LLC-0002 alone ran $135,000 across four months (Jan $25k, Mar $45k,
+-- Apr $40k, May $25k); if that recurs monthly it materially raises that LLC's
+-- reserve target. Leave 560 discretionary until the recurring amount is confirmed,
+-- then flip reserve_class to 'reserve' (a one-line data change, no engine change).
 update public.expense_category set reserve_class='discretionary', cost_scope='corporate' where code in ('430','560');
 update public.expense_category set reserve_class='exclude',       cost_scope=null        where code in ('150','226','540','999');
 -- Income (6xx, 970) and non-expense (9xx) are never part of the reserve model.
