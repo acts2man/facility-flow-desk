@@ -1,5 +1,17 @@
 # Migration CI Gate
 
+> **⚠️ SUPERSEDED IN PART (2026-09-10).** The premise below — that `apply-prod`
+> (`supabase db push --db-url`) is the single production applier *instead of* the
+> Supabase GitHub integration — was **reversed**. Diagnosis showed the integration
+> is live and correct; it was failing only because the repo's migration history
+> could not build from empty (see [`MIGRATION_CUTOVER_PLAN.md`](MIGRATION_CUTOVER_PLAN.md)).
+> The fix is a committed **baseline**, after which the integration applies cleanly.
+> **`apply-prod.yml` has been removed** (a second applier would race the
+> integration). `verify-migrations.yml` and `scripts/lint-migrations.mjs` remain.
+> This document is retained for the **credential/history** detail (how
+> `SUPABASE_DB_URL` is built, the reconcile split) — treat its "single applier"
+> framing as historical. Current plan: `MIGRATION_CUTOVER_PLAN.md`.
+
 This repo applies Postgres migrations to the production Supabase project through
 **GitHub Actions**, not through Supabase's GitHub integration. The goal is a
 single, deterministic applier so a broken migration turns `main` **red** instead

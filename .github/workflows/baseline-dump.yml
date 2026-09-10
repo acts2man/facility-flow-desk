@@ -1,0 +1,98 @@
+name: baseline-dump (one-time prod schema → committed baseline)
+
+# ONE-TIME, MANUAL. Generates the baseline migration from production's live
+# schema and commits it, so the repo's migration history is self-consistent and a
+# from-empty replay (which is exactly what Supabase branching does for every
+# preview branch, and for the production `main` branch) can build the schema
+# instead of dying on the first ALTER of a base table that no committed migration
+# creates. See docs/MIGRATION_CUTOVER_PLAN.md.
+#
+# CREDENTIAL: this uses SUPABASE_DB_URL (the IPv4 session-mode pooler connection
+# string) ONLY to run `supabase db dump` against prod. Nothing else in the repo
+# needs it once apply-prod is removed — set it, run this once, then DELETE it.
+# See docs/MIGRATION_CI_GATE.md → Credentials for how to build the string.
+#
+# Output: commits supabase/migrations/20250101000000_baseline.sql to the branch
+# named by the `target_branch` input (default baseline/prod-schema-dump), pushed
+# so it can be fetched, verified (empty-Postgres replay), and folded into the
+# baseline PR. The dump is committed UNMODIFIED — no hand-editing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_branch:
+        description: "Branch to commit the baseline dump to"
+        required: true
+        default: "baseline/prod-schema-dump"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: baseline-dump
+  cancel-in-progress: false
+
+jobs:
+  dump:
+    name: dump prod schema → baseline migration
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+      BASELINE: supabase/migrations/20250101000000_baseline.sql
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Guard — required secret present
+        run: |
+          if [ -z "$SUPABASE_DB_URL" ]; then
+            echo "::error::Missing SUPABASE_DB_URL. Set it (repo Settings → Secrets and variables → Actions) to the production IPv4 session-mode pooler connection string, run this workflow once, then delete it. See docs/MIGRATION_CI_GATE.md → Credentials."
+            exit 1
+          fi
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Dump production schema (schema-only, unmodified)
+        run: |
+          set -euo pipefail
+          mkdir -p supabase/migrations
+          # Schema only. Captures tables, columns, constraints, indexes, sequences,
+          # defaults, functions, triggers, and RLS policies for the user schemas.
+          supabase db dump --db-url "$SUPABASE_DB_URL" -f "$BASELINE"
+          echo "Wrote $BASELINE"
+
+      - name: Report size + object counts, and FAIL if the model is incomplete
+        run: |
+          set -euo pipefail
+          echo "──────────── baseline dump report ────────────"
+          bytes=$(wc -c < "$BASELINE"); lines=$(wc -l < "$BASELINE")
+          echo "size: ${bytes} bytes, ${lines} lines"
+          tables=$(grep -ciE '^\s*create table' "$BASELINE" || true)
+          policies=$(grep -ciE '^\s*create policy' "$BASELINE" || true)
+          funcs=$(grep -ciE '^\s*create (or replace )?function' "$BASELINE" || true)
+          triggers=$(grep -ciE '^\s*create (constraint )?trigger' "$BASELINE" || true)
+          indexes=$(grep -ciE '^\s*create (unique )?index' "$BASELINE" || true)
+          rls=$(grep -ciE 'enable row level security' "$BASELINE" || true)
+          printf 'tables=%s policies=%s functions=%s triggers=%s indexes=%s enable-rls=%s\n' \
+            "$tables" "$policies" "$funcs" "$triggers" "$indexes" "$rls"
+          # A baseline missing RLS/functions/triggers/indexes is worse than none.
+          fail=0
+          for pair in "tables:$tables" "policies:$policies" "functions:$funcs" "triggers:$triggers" "indexes:$indexes"; do
+            k=${pair%%:*}; v=${pair##*:}
+            if [ "${v:-0}" -eq 0 ]; then echo "::error::baseline dump contains ZERO ${k} — the dump is incomplete, refusing to commit."; fail=1; fi
+          done
+          [ "$fail" -eq 0 ] || exit 1
+          echo "───────────────────────────────────────────────"
+
+      - name: Commit the baseline to the target branch (unmodified)
+        run: |
+          set -euo pipefail
+          br="${{ github.event.inputs.target_branch }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$br"
+          git add "$BASELINE"
+          git commit -m "baseline: production schema dump ($(date -u +%FT%TZ)), committed unmodified"
+          git push -u origin "$br" --force-with-lease
+          echo "Pushed $BASELINE to $br. Next: fetch it, replay onto an empty Postgres to prove it succeeds, mark it applied on prod, archive the applied migrations, and open the baseline PR."
