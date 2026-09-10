@@ -80,7 +80,6 @@ export const SEARCHABLE_PAGES = [
   { label: "Payee Matching", path: "/payee-matching", section: "Bank Activity", keywords: ["payee", "auto-match", "vendor matching", "ach"] },
   { label: "Intercompany Transfers", path: "/intercompany-transfers", section: "Bank Activity", keywords: ["intercompany", "inter-company", "llc transfer", "cross-llc", "money movement"] },
   { label: "Coded Transactions", path: "/coded-transactions", section: "Bank Activity", keywords: ["coded transactions"] },
-  { label: "Journal Entries", path: "/finance-gl", section: "Bank Activity", keywords: ["journal entries", "gl", "general ledger", "gl coding"] },
   { label: "Recurring Expenses", path: "/finance/recurring", section: "Bank Activity", keywords: ["recurring", "subscriptions"] },
   { label: "Bank Rec Health Check", path: "/bank-activity/health-check", section: "Bank Activity", keywords: ["health check", "bank rec", "reconciliation integrity", "invariant", "audit", "double linked", "crossed reference", "integrity check"] },
 

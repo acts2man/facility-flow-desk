@@ -3,15 +3,14 @@ import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { differenceInDays, parseISO } from "date-fns";
 import { Link } from "react-router-dom";
-import { DollarSign, Users, AlertTriangle, TrendingUp, FileText, CreditCard, BarChart2, AlertCircle } from "lucide-react";
+import { DollarSign, Users, AlertTriangle, CreditCard, BarChart2, AlertCircle } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import PageHeader from "@/components/PageHeader";
 import FinanceWrapper from "@/components/finance/FinanceWrapper";
 import ScopeSelector from "@/components/finance/ScopeSelector";
 import { useLLC } from "@/components/finance/LLCContext";
-import { formatCurrency, safeFormat } from "@/lib/financeUtils";
+import { formatCurrency } from "@/lib/financeUtils";
 import { LIVE_RESIDENT_STATUSES } from "@/lib/residentStatus";
 
 const AGING_COLORS = {
@@ -202,11 +201,6 @@ function RevenueLedgerInner() {
               <Link to="/transaction-reconciliation">
                 <Button variant="outline" className="w-full justify-start gap-2 text-sm h-9">
                   <CreditCard className="w-4 h-4" /> Reconciliation
-                </Button>
-              </Link>
-              <Link to="/finance-gl">
-                <Button variant="outline" className="w-full justify-start gap-2 text-sm h-9">
-                  <FileText className="w-4 h-4" /> GL Journal Entries
                 </Button>
               </Link>
             </CardContent>

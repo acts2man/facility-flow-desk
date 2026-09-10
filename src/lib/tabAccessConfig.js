@@ -94,7 +94,10 @@ export const TAB_CHILDREN = {
     { key: "payee-matching",         label: "Payee Matching",         paths: ["/payee-matching"] },
     { key: "intercompany-transfers", label: "Intercompany Transfers", paths: ["/intercompany-transfers"] },
     { key: "coded-transactions",     label: "Coded Transactions",     paths: ["/coded-transactions"] },
-    { key: "journal-entries",        label: "Journal Entries",        paths: ["/finance-gl", "/finance/recurring"] },
+    // key kept as "journal-entries" for backward-compat with stored tab_access
+    // tokens; the /finance-gl (Journal Entries) page was retired, so this child
+    // now gates only the live Recurring Expenses page.
+    { key: "journal-entries",        label: "Recurring Expenses",     paths: ["/finance/recurring"] },
     { key: "health-check",           label: "Health Check",           paths: ["/bank-activity/health-check"] },
   ],
   Setup: [
