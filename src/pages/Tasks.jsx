@@ -2,6 +2,7 @@ import React, { useCallback, useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
+import { seesAllTasks, canSeeTask } from "@/lib/taskVisibility";
 import { useSearchParams, Link } from "react-router-dom";
 import { format } from "date-fns";
 import {
@@ -303,7 +304,7 @@ export default function Tasks() {
   const [showSnoozed, setShowSnoozed] = useState(false);
 
   // ── Data ────────────────────────────────────────────────────────────────
-  const { data: tasks = [], isLoading: tasksLoading } = useQuery({
+  const { data: allTasks = [], isLoading: tasksLoading } = useQuery({
     queryKey: ["tasks"],
     queryFn: async () => {
       const rows = await base44.entities.Task.list("-created_at", 2000);
@@ -573,6 +574,27 @@ export default function Tasks() {
     () => coveredUserIds(coverageRows, user?.id, today),
     [coverageRows, user?.id, today],
   );
+
+  // ── Visibility ────────────────────────────────────────────────────────────
+  // Mirror the database's can_see_task() RLS client-side against the EFFECTIVE
+  // "Viewing as" identity. RLS keys on the REAL login, so without this an exec
+  // viewing as someone else would still be handed their own tasks. Filter the
+  // loaded list ONCE here so every tab (My Queue, Review Inbox, All Tasks,
+  // Insurance, Reassignments, …) reads the same visible set. See taskVisibility.js.
+  const canSeeAllTasks = seesAllTasks({ user, functionalRole, additionalRoles });
+  const tasks = useMemo(
+    () => (canSeeAllTasks
+      ? allTasks
+      : allTasks.filter((t) => canSeeTask(t, user?.id, coveredIds))),
+    [allTasks, canSeeAllTasks, user?.id, coveredIds],
+  );
+  // Per-person performance rollups on All Tasks must reflect only visible tasks,
+  // so restrict the v_task_metrics rows to task ids that survived the filter.
+  const visibleMetrics = useMemo(() => {
+    if (canSeeAllTasks) return metrics;
+    const visibleIds = new Set(tasks.map((t) => t.id));
+    return metrics.filter((m) => visibleIds.has(m.task_id));
+  }, [metrics, tasks, canSeeAllTasks]);
   // The covered person's name when a task reached me through coverage, else null
   // — drives the "Covering for X" mark on the card and the audit detail below.
   const coveringName = (partyId) =>
@@ -2530,7 +2552,7 @@ export default function Tasks() {
             activeUsers={visibleUsers}
             nameFor={nameFor}
             residentNameFor={residentNameFor}
-            metrics={metrics}
+            metrics={visibleMetrics}
             focusTaskId={focusTaskId}
             daysSinceActivityByTask={daysSinceActivityByTask}
             reassignRequests={reassignRequests}
