@@ -18,7 +18,9 @@ import {
  * an invented shape.
  */
 const PAYLOAD = {
-  total_recovered: 3483930.48,
+  total_recovered: 17897.0,
+  recovered_count: 14,
+  attribution_days: 21,
   active_cases: 142,
   closed_cases: 190,
   outstanding_balance: 792916.88,
@@ -33,13 +35,22 @@ const PAYLOAD = {
     { outcome: "payment_promised", count: 4 },
   ],
   leaderboard: [
-    { person: "Desiree Morales", efforts: 141, cases_touched: 98, calls: 69, emails: 44, promises: 3 },
-    { person: "Unattributed", efforts: 42, cases_touched: 40, calls: 18, emails: 14, promises: 1 },
+    { person: "Desiree Morales", efforts: 141, cases_touched: 98, calls: 69, emails: 44, statements: 21, promises: 3 },
+    { person: "Unattributed", efforts: 42, cases_touched: 40, calls: 18, emails: 14, statements: 0, promises: 1 },
   ],
   past_cadence: [
     { track: "MasterCare", cases: 36, balance: 298858.26 },
     { track: "Private Pay", cases: 37, balance: 98138.71 },
   ],
+  promises: {
+    keep_rate: 0.62,
+    kept: 8,
+    kept_late: 3,
+    partial: 2,
+    broken: 4,
+    broken_amount: 15200.5,
+    pending: 5,
+  },
 };
 
 describe("normalizePerformance", () => {
@@ -49,6 +60,39 @@ describe("normalizePerformance", () => {
     expect(p.outstanding_balance).toBeCloseTo(792916.88, 2);
     expect(p.leaderboard).toHaveLength(2);
     expect(p.past_cadence[0]).toEqual({ track: "MasterCare", cases: 36, balance: 298858.26 });
+  });
+
+  it("carries the recovered count and attribution window", () => {
+    const p = normalizePerformance(PAYLOAD);
+    expect(p.total_recovered).toBe(17897);
+    expect(p.recovered_count).toBe(14);
+    expect(p.attribution_days).toBe(21);
+  });
+
+  it("carries per-person statements distinct from calls and emails", () => {
+    const p = normalizePerformance(PAYLOAD);
+    const row = p.leaderboard[0];
+    expect(row.statements).toBe(21);
+    expect(row.calls).toBe(69);
+    expect(row.emails).toBe(44);
+    // Statements are never folded into calls or emails.
+    expect(row.statements).not.toBe(row.calls);
+  });
+
+  it("reads promise outcomes nested under a promises key", () => {
+    const p = normalizePerformance(PAYLOAD);
+    expect(p.promises).toEqual({
+      keep_rate: 0.62, kept: 8, kept_late: 3, partial: 2, broken: 4, broken_amount: 15200.5, pending: 5,
+    });
+    // kept_late is tracked apart from kept — honoured late is not honoured on time.
+    expect(p.promises.kept_late).not.toBe(p.promises.kept);
+  });
+
+  it("also reads promise outcomes when the RPC returns them flat at the top level", () => {
+    const p = normalizePerformance({ keep_rate: 0.5, kept: 4, kept_late: 1, partial: 0, broken: 2, broken_amount: 900, pending: 3 });
+    expect(p.promises).toEqual({
+      keep_rate: 0.5, kept: 4, kept_late: 1, partial: 0, broken: 2, broken_amount: 900, pending: 3,
+    });
   });
 
   it("returns the zeroed shape for null / non-object results", () => {
@@ -61,8 +105,11 @@ describe("normalizePerformance", () => {
     const p = normalizePerformance({ active_cases: 3 });
     expect(p.active_cases).toBe(3);
     expect(p.total_recovered).toBe(0);
+    expect(p.recovered_count).toBe(0);
+    expect(p.attribution_days).toBe(0);
     expect(p.weekly_recovery).toEqual([]);
     expect(p.leaderboard).toEqual([]);
+    expect(p.promises).toEqual(EMPTY_PERFORMANCE.promises);
   });
 
   it("coerces numerics that arrive as strings", () => {

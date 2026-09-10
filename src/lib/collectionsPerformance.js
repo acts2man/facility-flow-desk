@@ -20,6 +20,17 @@
  * and turn machine values into labels (`payment_promised` → "Payment promised",
  * a week's Monday `2026-08-10` → "Aug 10"). Pure functions, no fetching.
  *
+ * WHAT "RECOVERED" MEANS
+ * `total_recovered` / `recovered_count` count only payments where ALL THREE of
+ * these held: the invoice was past its due date PLUS its grace period when paid,
+ * a non-statement contact was logged on the case within `attribution_days` days
+ * before the payment, and the payment is counted once even when several calls
+ * preceded it. The MasterCare weekly statement is a report sent to every case
+ * automatically, not a collections approach, so it never qualifies a payment.
+ * This is a much narrower figure than the old "any payment after the case
+ * opened" — a routine on-time payment no longer reads as a recovery. The window
+ * length lives in the payload as `attribution_days`; never hardcode it.
+ *
  * ATTRIBUTION
  * The leaderboard is keyed on `collection_effort.performed_by`, a TEXT display
  * name, because that is the only attribution the data actually carries. There is
@@ -27,6 +38,10 @@
  * figure and never appears in a per-person row. `performed_by` is empty on 42
  * efforts logged before attribution was enforced; the RPC surfaces those as the
  * person "Unattributed", which is real data and must be rendered, not dropped.
+ *
+ * Statements (MasterCare weekly reports) are surfaced per person as their own
+ * leaderboard column. They are real work but are NOT calls or emails, so they
+ * are never folded into either count.
  */
 
 /** The person bucket the RPC uses for efforts logged with no `performed_by`. */
@@ -38,6 +53,8 @@ export const UNATTRIBUTED_NOTE = "Logged before contact attribution was enforced
 /** Empty payload — the shape every consumer can render without guarding. */
 export const EMPTY_PERFORMANCE = {
   total_recovered: 0,
+  recovered_count: 0,
+  attribution_days: 0,
   active_cases: 0,
   closed_cases: 0,
   outstanding_balance: 0,
@@ -47,6 +64,15 @@ export const EMPTY_PERFORMANCE = {
   outcomes: [],
   leaderboard: [],
   past_cadence: [],
+  promises: {
+    keep_rate: 0,
+    kept: 0,
+    kept_late: 0,
+    partial: 0,
+    broken: 0,
+    broken_amount: 0,
+    pending: 0,
+  },
 };
 
 /** Number coercion that tolerates the strings Postgres numerics arrive as. */
@@ -60,6 +86,30 @@ function arr(value) {
 }
 
 /**
+ * Promise-outcome rollup for the period.
+ *
+ * The RPC may carry these either nested under a `promises` object or flat at the
+ * top level; read whichever is present so a shape change on the database side
+ * cannot silently zero the card. `keep_rate` is a fraction (0–1); the rest are
+ * counts, except `broken_amount`, which is the dollars sitting in broken
+ * promises. `kept_late` is kept distinct from `kept` on purpose — a promise
+ * honoured late is not the same as one honoured on time.
+ */
+function normalizePromises(p) {
+  const nested = p?.promises;
+  const src = nested && typeof nested === "object" && !Array.isArray(nested) ? nested : p;
+  return {
+    keep_rate: num(src?.keep_rate),
+    kept: num(src?.kept),
+    kept_late: num(src?.kept_late),
+    partial: num(src?.partial),
+    broken: num(src?.broken),
+    broken_amount: num(src?.broken_amount),
+    pending: num(src?.pending),
+  };
+}
+
+/**
  * Normalize the RPC's jsonb into a fully-defaulted, numerically-typed object.
  *
  * Supabase hands a jsonb-returning RPC back as the object itself; a null result
@@ -69,6 +119,8 @@ export function normalizePerformance(raw) {
   const p = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   return {
     total_recovered: num(p.total_recovered),
+    recovered_count: num(p.recovered_count),
+    attribution_days: num(p.attribution_days),
     active_cases: num(p.active_cases),
     closed_cases: num(p.closed_cases),
     outstanding_balance: num(p.outstanding_balance),
@@ -88,6 +140,7 @@ export function normalizePerformance(raw) {
       cases_touched: num(l?.cases_touched),
       calls: num(l?.calls),
       emails: num(l?.emails),
+      statements: num(l?.statements),
       promises: num(l?.promises),
     })),
     past_cadence: arr(p.past_cadence).map((t) => ({
@@ -95,6 +148,7 @@ export function normalizePerformance(raw) {
       cases: num(t?.cases),
       balance: num(t?.balance),
     })),
+    promises: normalizePromises(p),
   };
 }
 
