@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { LIVE_RESIDENT_STATUSES } from "@/lib/residentStatus";
+import { invoiceServiceMonth } from "@/lib/financeUtils";
 import {
   LayoutDashboard, Users, Building2, DollarSign, RefreshCw,
   UserCog, AlertTriangle, CheckCircle2, TrendingUp
@@ -77,7 +78,10 @@ export default function ExecutiveOverview() {
   const openIncidents = incidents.filter(i => ["Open", "In Progress", "Escalated"].includes(i.status)).length;
 
   // Billed revenue for the current month — same basis as /profitability:
-  // invoice.total for non-void, non-credit-memo invoices dated this month.
+  // invoice.total for non-void, non-credit-memo invoices whose SERVICE PERIOD
+  // falls in this month. Bucketing by service period (COALESCE(period_start,date))
+  // — not by the issue `date` — keeps revenue in the month it was earned; an
+  // invoice billed ahead or in arrears no longer lands in the wrong month.
   // Previously read FinancialLedger, a table that does NOT exist, so this tile
   // (and Avg Rev/Resident below) rendered a permanent $0 next to a real AR
   // figure. Now scoped to the selected LLC like the rest of the dashboard.
@@ -87,7 +91,7 @@ export default function ExecutiveOverview() {
   [invoices, selectedLLC]);
 
   const monthRevenue = scopedInvoices
-    .filter(i => i.date && i.date.startsWith(monthPrefix) && i.status !== "void" && i.invoice_type !== "credit_memo")
+    .filter(i => invoiceServiceMonth(i) === monthPrefix && i.status !== "void" && i.invoice_type !== "credit_memo")
     .reduce((s, i) => s + (i.total || 0), 0);
 
   const arBalance = scopedInvoices
