@@ -170,8 +170,10 @@ export const ALL_NAV_ITEMS = [
   { group: "Bank Activity", label: "Payee Matching",         path: "/payee-matching",             icon: Zap },
   { group: "Bank Activity", label: "Intercompany Transfers", path: "/intercompany-transfers",     icon: ArrowLeftRight },
   { group: "Bank Activity", label: "Coded Transactions",     path: "/coded-transactions",         icon: CheckCircle },
-  // Renamed from "GL Coding" (label only; route /finance-gl unchanged).
-  { group: "Bank Activity", label: "Journal Entries",        path: "/finance-gl",                 icon: FileText },
+  // "Journal Entries" (/finance-gl) retired: this business does not run a
+  // double-entry general ledger — accounting is category-coded bank transactions
+  // plus AR invoices. journal_entry/journal_line never existed as tables, so the
+  // page threw on every write. Removed (page, route, nav, search).
   { group: "Bank Activity", label: "Health Check",           path: "/bank-activity/health-check", icon: Stethoscope },
 
   // ── Setup ───────────────────────────────────────────────────────────────────

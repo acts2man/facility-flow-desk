@@ -154,7 +154,7 @@ describe("route gate (canAccess)", () => {
 
   it("other groups behave exactly as before (bare-only)", () => {
     expect(asUser("/billing-profiles", ["Billing"])).toBe(true);
-    expect(asUser("/finance-gl", ["Bank Activity"])).toBe(true);
+    expect(asUser("/coded-transactions", ["Bank Activity"])).toBe(true);
     expect(asUser("/billing-profiles", ["Residents"])).toBe(false);
   });
 });
