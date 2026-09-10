@@ -12,6 +12,7 @@ import { useToast } from "@/components/ui/use-toast";
 import RecordPaymentDialog from "@/components/payments/RecordPaymentDialog";
 import RevertToApprovedDialog from "@/components/payments/RevertToApprovedDialog";
 import ImportPaymentsCsvDialog from "@/components/payments/ImportPaymentsCsvDialog";
+import { payoutKeys, invalidatePayoutQueries } from "@/lib/payoutQueries";
 import { getUnbackedPaid, revertUnbackedPaid, getLlcs } from "@/lib/paymentsData";
 
 const money = (v) =>
@@ -64,7 +65,7 @@ export default function UnreconciledTab() {
   const [preparing, setPreparing] = useState(false);
   const [importing, setImporting] = useState(false);
 
-  const q = useQuery({ queryKey: ["unbacked-paid"], queryFn: () => getUnbackedPaid() });
+  const q = useQuery({ queryKey: payoutKeys.unbackedPaid(), queryFn: () => getUnbackedPaid() });
   const llcQ = useQuery({ queryKey: ["payments-llcs"], queryFn: getLlcs, staleTime: 5 * 60 * 1000 });
 
   const rows = q.data || [];
@@ -110,11 +111,10 @@ export default function UnreconciledTab() {
 
   const grandTotal = filtered.reduce((s, r) => s + (Number(r.estimated) || 0), 0);
 
-  const refresh = () => {
-    qc.invalidateQueries({ queryKey: ["unbacked-paid"] });
-    qc.invalidateQueries({ queryKey: ["outstanding-payouts"] });
-    qc.invalidateQueries({ queryKey: ["payment-history"] });
-  };
+  // For the writes that are NOT a payment (a revert to approved). Recording a
+  // payment — from the dialog or the CSV import — refreshes the same root from
+  // the mutation side (src/hooks/usePayoutMutations.js, ImportPaymentsCsvDialog).
+  const refresh = () => invalidatePayoutQueries(qc);
 
   // Return the days to approved, then hand the group to RecordPaymentDialog,
   // which settles them for real against the payment being recorded.
@@ -328,7 +328,8 @@ export default function UnreconciledTab() {
         <RecordPaymentDialog
           row={recordRow}
           onClose={() => setRecordRow(null)}
-          onRecorded={() => { refresh(); setRecordRow(null); }}
+          // Already refetched by the mutation's onSuccess.
+          onRecorded={() => setRecordRow(null)}
         />
       )}
 
@@ -344,7 +345,6 @@ export default function UnreconciledTab() {
         <ImportPaymentsCsvDialog
           groups={rows}
           onClose={() => setImporting(false)}
-          onDone={refresh}
         />
       )}
     </div>

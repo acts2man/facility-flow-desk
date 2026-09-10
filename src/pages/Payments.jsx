@@ -19,6 +19,10 @@ import {
   PAYMENT_METHODS, PAYMENT_TYPES, methodLabel, paymentTypeLabel,
 } from "@/lib/paymentsData";
 import { overrideMap, overrideExplanation, llcNamer, homeList, companiesForPeriod } from "@/lib/paymentDecisions";
+// Every who-is-owed query is keyed under one root; recording a payment
+// refreshes the root from the mutation's onSuccess. This screen builds its
+// keys from payoutKeys and never invalidates one by name.
+import { payoutKeys, invalidatePayoutQueries } from "@/lib/payoutQueries";
 import { OverrideNote } from "@/components/payments/PaymentContextNotes";
 
 const money = (v) =>
@@ -77,7 +81,7 @@ function PaymentsContent() {
   const setTab = (v) => setSearchParams(v === "outstanding" ? {} : { tab: v }, { replace: true });
 
   const unreconciledQ = useQuery({
-    queryKey: ["unbacked-paid"],
+    queryKey: payoutKeys.unbackedPaid(),
     queryFn: () => getUnbackedPaid(),
     staleTime: 60 * 1000,
   });
@@ -113,7 +117,6 @@ function PaymentsContent() {
 /* ────────────────────────────── Outstanding ────────────────────────────── */
 
 function OutstandingTab() {
-  const qc = useQueryClient();
   const [llcFilter, setLlcFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [readyOnly, setReadyOnly] = useState(false);
@@ -126,7 +129,7 @@ function OutstandingTab() {
   const [queue, setQueue] = useState([]);
 
   const q = useQuery({
-    queryKey: ["outstanding-payouts"],
+    queryKey: payoutKeys.outstanding(),
     queryFn: () => getOutstandingPayouts(),
   });
   const llcQ = useQuery({ queryKey: ["payments-llcs"], queryFn: getLlcs, staleTime: 5 * 60 * 1000 });
@@ -137,7 +140,7 @@ function OutstandingTab() {
   // DEFECT 3 — the payments already recorded, so a worker whose OTHER company
   // has already paid still shows as owed two payments, one of them done. The
   // same read the History tab makes, shared through the query cache.
-  const historyQ = useQuery({ queryKey: ["payment-history"], queryFn: () => getPaymentHistory() });
+  const historyQ = useQuery({ queryKey: payoutKeys.history(), queryFn: () => getPaymentHistory() });
 
   const rows = q.data || [];
   const keyOf = (r) => `${r.staff_id}|${r.llc_id}|${r.period_start}`;
@@ -187,18 +190,17 @@ function OutstandingTab() {
     return next;
   });
 
-  const refresh = () => {
-    qc.invalidateQueries({ queryKey: ["outstanding-payouts"] });
-    qc.invalidateQueries({ queryKey: ["payment-history"] });
-  };
-
   // Advance the bulk queue: the dialog that just recorded closes, the next
   // row's opens. Cancelling drops the whole queue rather than silently walking
   // on to someone else's payment.
+  //
+  // No invalidation here. The record mutation's onSuccess has already refetched
+  // this list (and every other who-is-owed screen) by the time onRecorded
+  // fires — see src/hooks/usePayoutMutations.js. Keeping a second, hand-kept
+  // list of keys in this handler is exactly what went stale before.
   const activeRow = dialogRow || queue[0] || null;
   const closeDialog = () => { setDialogRow(null); setQueue([]); };
   const afterRecorded = () => {
-    refresh();
     setSelected(new Set());
     setQueue((rest) => rest.slice(1));
   };
@@ -433,7 +435,7 @@ function HistoryTab() {
   const [to, setTo] = useState("");
   const [voiding, setVoiding] = useState(null);
 
-  const q = useQuery({ queryKey: ["payment-history"], queryFn: () => getPaymentHistory() });
+  const q = useQuery({ queryKey: payoutKeys.history(), queryFn: () => getPaymentHistory() });
   const llcQ = useQuery({ queryKey: ["payments-llcs"], queryFn: getLlcs, staleTime: 5 * 60 * 1000 });
 
   const rows = q.data || [];
@@ -599,10 +601,8 @@ function HistoryTab() {
         <VoidContractorPaymentDialog
           payment={voiding}
           onClose={() => setVoiding(null)}
-          onDone={() => {
-            qc.invalidateQueries({ queryKey: ["payment-history"] });
-            qc.invalidateQueries({ queryKey: ["outstanding-payouts"] });
-          }}
+          // A void puts the days back on the owed lists — every one of them.
+          onDone={() => invalidatePayoutQueries(qc)}
         />
       )}
     </div>

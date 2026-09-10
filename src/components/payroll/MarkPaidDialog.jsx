@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
-import { markPayoutRunPaid } from "@/lib/payoutRunsData";
+import { useMarkPayoutRunPaid } from "@/hooks/usePayoutMutations";
 import { PAYMENT_METHODS, PAYMENT_STATUSES, defaultMethodForEntry } from "@/lib/payoutRunState";
 import { methodConfig, referenceRequiredFor, entryWarnings, REGISTER_METHOD } from "@/lib/payoutRun";
 import { todayLA } from "@/lib/dateLA";
@@ -34,6 +34,9 @@ export default function MarkPaidDialog({
   batchId, companyName, entries, presetMethod, onClose, onRecorded,
 }) {
   const { toast } = useToast();
+  // The write. Its onSuccess refreshes every who-is-owed screen by prefix
+  // (src/lib/payoutQueries.js) — the parent does no invalidating of its own.
+  const markM = useMarkPayoutRunPaid();
   const [method, setMethod] = useState(
     presetMethod || (entries.length === 1 ? defaultMethodForEntry(entries[0]) : "") || "",
   );
@@ -70,7 +73,11 @@ export default function MarkPaidDialog({
     if (!canSave) return;
     setSubmitting(true);
     try {
-      const result = await markPayoutRunPaid({
+      // Resolves after the hook's onSuccess has refetched every who-is-owed
+      // query, so the run's table already shows these workers as paid when
+      // the toast appears — a row still reading "pending" is a bug, not a
+      // failed save.
+      const result = await markM.mutateAsync({
         batchId,
         entryIds: entries.map((e) => e.entry_id),
         method,
@@ -79,9 +86,13 @@ export default function MarkPaidDialog({
         paymentStatus,
         note: note.trim(),
       });
+      const paidCount = result?.entries_paid ?? entries.length;
       toast({
-        title: `${result?.entries_paid ?? entries.length} payment${(result?.entries_paid ?? entries.length) === 1 ? "" : "s"} recorded`,
+        title: entries.length === 1
+          ? `Recorded. ${entries[0].staff_name} has been removed from the to-pay list.`
+          : `Recorded. ${paidCount} workers have been removed from the to-pay list.`,
         description:
+          `${paidCount} payment${paidCount === 1 ? "" : "s"} · ` +
           `${result?.payments?.length ?? 0} check-register row(s) written · ` +
           `${result?.timecards_settled ?? 0} time report day(s) settled to this run` +
           (result?.entries_awaiting_payment

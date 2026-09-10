@@ -12,6 +12,7 @@ import MarkPaidDialog from "@/components/payroll/MarkPaidDialog";
 import VoidPaymentDialog from "@/components/payroll/VoidPaymentDialog";
 import DiscardDraftRunDialog from "@/components/payroll/DiscardDraftRunDialog";
 import RecordPaymentDialog from "@/components/payments/RecordPaymentDialog";
+import { payoutKeys, invalidatePayoutQueries } from "@/lib/payoutQueries";
 import { getStaffOverrides, getLlcs } from "@/lib/paymentsData";
 import { overrideMap, overrideExplanation, llcNamer, homeList } from "@/lib/paymentDecisions";
 import { OverrideNote } from "@/components/payments/PaymentContextNotes";
@@ -78,7 +79,7 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
   const periodKey = [period?.period_start, period?.period_end];
 
   const runsQ = useQuery({
-    queryKey: ["payout-runs", ...periodKey],
+    queryKey: payoutKeys.runs(...periodKey),
     queryFn: () => getPayoutRuns(period.period_start, period.period_end),
     enabled: !!period?.period_start,
   });
@@ -92,7 +93,7 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
   // The draft table. Also the source of the day-confirmation counts at ANY
   // state, since the run's own entries don't carry day_source.
   const previewQ = useQuery({
-    queryKey: ["sched-payout", ...periodKey],
+    queryKey: payoutKeys.preview(...periodKey),
     queryFn: () => getPayoutPreview(period.period_start, period.period_end),
     enabled: !!period?.period_start,
   });
@@ -102,7 +103,7 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
   );
 
   const entriesQ = useQuery({
-    queryKey: ["payout-run-entries", run?.batch_id],
+    queryKey: payoutKeys.runEntries(run?.batch_id),
     queryFn: () => getPayoutRunEntries(run.batch_id),
     enabled: !!run?.batch_id,
   });
@@ -178,13 +179,10 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
 
   const companyName = llcLabelFor(llcId) || run?.llc_name || llcId;
 
-  const refresh = async () => {
-    await Promise.all([
-      qc.invalidateQueries({ queryKey: ["payout-runs"] }),
-      qc.invalidateQueries({ queryKey: ["payout-run-entries"] }),
-      qc.invalidateQueries({ queryKey: ["sched-payout"] }),
-    ]);
-  };
+  // For the run's OTHER actions (open, approve, close, discard, void). The
+  // two payment writes refresh the same root from their own onSuccess —
+  // src/hooks/usePayoutMutations.js — so their dialogs do not call this.
+  const refresh = () => invalidatePayoutQueries(qc);
 
   // Every action funnels through here so a database refusal — the state machine
   // saying no, or a caller without finance access — always reaches the operator
@@ -428,10 +426,11 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
           entry={rowPayDialog}
           openDays={openByEntry[rowPayDialog.entry_id] || null}
           onClose={() => setRowPayDialog(null)}
-          onRecorded={async () => {
+          // Already refetched by the mutation's onSuccess; only local UI state
+          // is left to clear.
+          onRecorded={() => {
             setRowPayDialog(null);
             setSelected((prev) => prev.filter((x) => x !== rowPayDialog.entry_id));
-            await refresh();
           }}
         />
       )}
@@ -453,10 +452,11 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
           entries={payDialog.entries}
           presetMethod={payDialog.presetMethod}
           onClose={() => setPayDialog(null)}
-          onRecorded={async () => {
+          // Already refetched by the mutation's onSuccess; only local UI state
+          // is left to clear.
+          onRecorded={() => {
             setPayDialog(null);
             setSelected([]);
-            await refresh();
           }}
         />
       )}

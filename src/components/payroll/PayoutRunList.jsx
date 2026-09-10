@@ -4,6 +4,7 @@ import { Loader2, AlertTriangle, ChevronRight, Clock, CheckCircle2 } from "lucid
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { getPayoutRuns } from "@/lib/payoutRunsData";
+import { payoutKeys } from "@/lib/payoutQueries";
 import {
   payoutRunStateLabel,
   payoutRunNextActionLabel,
@@ -43,7 +44,7 @@ function StateBadge({ status }) {
 export default function PayoutRunList({ period, llcLabelFor = (x) => x, onOpen }) {
   const enabled = !!period?.period_start && !!period?.period_end;
   const q = useQuery({
-    queryKey: ["payout-runs", period?.period_start, period?.period_end],
+    queryKey: payoutKeys.runs(period?.period_start, period?.period_end),
     queryFn: () => getPayoutRuns(period.period_start, period.period_end),
     enabled,
   });
