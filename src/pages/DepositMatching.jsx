@@ -21,7 +21,7 @@ import PostPaymentSplitDialog from "@/components/billing/PostPaymentSplitDialog"
 import PayerLumpBatchDialog from "@/components/billing/PayerLumpBatchDialog";
 import CandidateInvoiceDialog from "@/components/billing/CandidateInvoiceDialog";
 import ReadyToReconcilePanel from "@/components/billing/ReadyToReconcilePanel";
-import { planReadyToReconcile } from "@/lib/readyToReconcile";
+import { planReadyToReconcile, countReadyDeposits } from "@/lib/readyToReconcile";
 import { isDepositTransaction, accountTypeOf } from "@/lib/financeUtils";
 import { llcDisplayName } from "@/lib/llcDisplayNames";
 import {
@@ -1245,7 +1245,9 @@ export default function DepositMatching() {
 
   // "Ready to reconcile": every OPEN deposit in the current LLC filter (the text
   // search and Open-only toggle do not apply — the batch is about the queue,
-  // not the view) that has an unambiguous match in its own LLC.
+  // not the view) that has an unambiguous match in its own LLC, plus every
+  // balanced identical cluster. The deposits list must be COMPLETE for the
+  // scope: a cluster's D is counted from it.
   const llcOpenDeposits = useMemo(() => allOpenDeposits.filter(matchesLlc), [allOpenDeposits, matchesLlc]);
   const readyItems = useMemo(
     () => planReadyToReconcile({
@@ -1515,7 +1517,7 @@ export default function DepositMatching() {
           <TabsTrigger value="queue">Queue</TabsTrigger>
           <TabsTrigger value="ready" className="gap-1.5">
             <Sparkles className="w-3.5 h-3.5" />
-            Ready to reconcile ({isLoading || poolLoading ? "…" : readyItems.length.toLocaleString()})
+            Ready to reconcile ({isLoading || poolLoading ? "…" : countReadyDeposits(readyItems).toLocaleString()})
           </TabsTrigger>
         </TabsList>
       </Tabs>

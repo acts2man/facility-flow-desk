@@ -16,6 +16,15 @@ import {
   compareReadyItems,
   runReadyToReconcileBatch,
   BATCH_REASONS,
+  planBalancedClusters,
+  evaluateBalancedCluster,
+  pairClusterSides,
+  referenceTokens,
+  clusterCards,
+  readyItemId,
+  countReadyDeposits,
+  CLUSTER_PAIRING,
+  REFERENCE_TOKEN_MIN,
 } from "@/lib/readyToReconcile";
 
 // ── Fixtures ────────────────────────────────────────────────────────────────
@@ -585,5 +594,392 @@ describe("runReadyToReconcileBatch", () => {
     expect(calls).toEqual([["dg", { paymentIds: ["g-a", "g-b"], pniIds: ["g-t"] }]]);
     expect(res.failed[0].item.deposit.id).toBe("dg2");
     expect(res.failed[0].reason).toBe(BATCH_REASONS.CARD_CONSUMED);
+  });
+});
+
+// ── balancedClusterMatch ────────────────────────────────────────────────────
+
+const AP2 = "LLC-0002"; // Abundant Peace
+const MC_DESC = "MASTER?CARE, INC BILL_PAY   010826 MASTER?CARE, IN ABUNDANT PEACE";
+
+// The live 2026-01-12 case: three identical MasterCare transfers at $4,356.46
+// (byte-identical descriptions) and three payments all reading "Acct 1364".
+const mcDeposits = () => ["d-mc-1", "d-mc-2", "d-mc-3"].map(id =>
+  dep({ id, amount: 4356.46, transaction_date: "2026-01-12", llc_id: AP2, description: MC_DESC }));
+const mcPayments = () => ["p-mc-1", "p-mc-2", "p-mc-3"].map(id =>
+  pay({ id, amount: 4356.46, payment_date: "2026-01-12", llc_id: AP2, reference_number: "Acct 1364", resident_id: "r-mc" }));
+
+// The live 2026-02-25 case: two $4,288.00 Richard Peltier deposits whose
+// descriptions carry Bill.com ids that the two payments carry as references.
+const bcDeposits = () => [
+  dep({ id: "d-bc-a", amount: 4288, transaction_date: "2026-02-25", llc_id: AP2,
+    description: "Mastercare       Bill.com          026MVBRZZ1TS8H9       Mastercare Bill.com 026MVBRZZ1TS" }),
+  dep({ id: "d-bc-b", amount: 4288, transaction_date: "2026-02-25", llc_id: AP2,
+    description: "Mastercare       Bill.com          026LCGLGL1TS8HA       Mastercare Bill.com 026LCGLGL1TS" }),
+];
+// Deliberately id-ordered the OTHER way round from the deposits, so id-order
+// pairing would cross them exactly as the earlier reconcile did.
+const bcPayments = () => [
+  pay({ id: "p-bc-a", amount: 4288, payment_date: "2026-02-25", llc_id: AP2, reference_number: "026LCGLGL1TS8HA", resident_id: "r-rp" }),
+  pay({ id: "p-bc-b", amount: 4288, payment_date: "2026-02-25", llc_id: AP2, reference_number: "026MVBRZZ1TS8H9", resident_id: "r-rp" }),
+];
+
+const rpcOk = () => vi.fn(async (deposit) => ({ ok: true, total: Math.abs(deposit.amount) }));
+
+describe("balancedClusterMatch — qualification", () => {
+  it("the live case: 3 deposits + 3 payment cards at $4,356.46 on 2026-01-12 in LLC-0002 qualify as ONE arbitrary cluster", () => {
+    const clusters = planBalancedClusters({ deposits: mcDeposits(), payments: mcPayments() });
+    expect(clusters).toHaveLength(1);
+    const c = clusters[0];
+    expect(c.kind).toBe("cluster");
+    expect(c.pairing).toBe(CLUSTER_PAIRING.ARBITRARY);
+    expect(c.count).toBe(3);
+    expect(c.total).toBe(13069.38);
+    expect(c.deposits.map(d => d.id)).toEqual(["d-mc-1", "d-mc-2", "d-mc-3"]);
+    expect(c.cards.map(k => k.key)).toEqual(["payment:p-mc-1", "payment:p-mc-2", "payment:p-mc-3"]);
+    // Deterministic by id on both sides; every payment used exactly once.
+    expect(c.pairs.map(p => [p.deposit.id, p.card.key])).toEqual([
+      ["d-mc-1", "payment:p-mc-1"], ["d-mc-2", "payment:p-mc-2"], ["d-mc-3", "payment:p-mc-3"],
+    ]);
+    expect(new Set(c.pairs.map(p => p.card.key)).size).toBe(3);
+  });
+
+  it("unambiguousMatch still refuses each of those deposits on its own (the two routes are disjoint)", () => {
+    for (const d of mcDeposits()) {
+      expect(evaluateDepositMatch(d, { payments: mcPayments(), pniTransactions: [] })).toBeNull();
+    }
+    expect(planReadyToReconcile({ deposits: mcDeposits(), payments: mcPayments(), clusters: false })).toEqual([]);
+  });
+
+  it("planReadyToReconcile carries the cluster as one item counted as three deposits", () => {
+    const items = planReadyToReconcile({ deposits: mcDeposits(), payments: mcPayments() });
+    expect(items).toHaveLength(1);
+    expect(items[0].kind).toBe("cluster");
+    expect(countReadyDeposits(items)).toBe(3);
+    expect(readyItemId(items[0])).toBe(items[0].key);
+    expect(summarizeSelection(items, [items[0].key])).toEqual({ count: 3, total: 13069.38 });
+    expect(summarizeSelection(items, [])).toEqual({ count: 0, total: 0 });
+  });
+
+  it("3 deposits + 2 payments does not qualify", () => {
+    expect(planBalancedClusters({ deposits: mcDeposits(), payments: mcPayments().slice(0, 2) })).toEqual([]);
+  });
+
+  it("2 deposits + 3 payments does not qualify", () => {
+    expect(planBalancedClusters({ deposits: mcDeposits().slice(0, 2), payments: mcPayments() })).toEqual([]);
+  });
+
+  it("a single deposit with a single match is NOT a cluster — it goes through unambiguousMatch unchanged", () => {
+    const deposits = mcDeposits().slice(0, 1);
+    const payments = mcPayments().slice(0, 1);
+    expect(planBalancedClusters({ deposits, payments })).toEqual([]);
+    const items = planReadyToReconcile({ deposits, payments });
+    expect(items).toHaveLength(1);
+    expect(items[0].kind).toBe("single");
+    expect(items[0].card.key).toBe("payment:p-mc-1");
+  });
+
+  it("same amount on DIFFERENT dates is not one cluster", () => {
+    const deposits = mcDeposits();
+    deposits[2].transaction_date = "2026-01-13";
+    const payments = mcPayments();
+    payments[2].payment_date = "2026-01-13";
+    // Two deposits on the 12th vs two cards on the 12th → that pair balances;
+    // the 13th has one deposit and one card → a single, not a cluster.
+    const clusters = planBalancedClusters({ deposits, payments });
+    expect(clusters).toHaveLength(1);
+    expect(clusters[0].count).toBe(2);
+    expect(clusters[0].date).toBe("2026-01-12");
+    // A card dated a day off never counts toward P even though it is "near".
+    expect(clusterCards({ payments, pniTransactions: [] }, AP2, "2026-01-12", 4356.46).map(c => c.key))
+      .toEqual(["payment:p-mc-1", "payment:p-mc-2"]);
+  });
+
+  it("same amount and date in a different LLC is not one cluster, and never counts toward P", () => {
+    const deposits = mcDeposits();
+    deposits[2].llc_id = GH;
+    const clusters = planBalancedClusters({ deposits, payments: mcPayments() });
+    // LLC-0002: D=2 vs P=3 → no. GH: D=1 → no.
+    expect(clusters).toEqual([]);
+    const payments = mcPayments();
+    payments[2].llc_id = GH;
+    const again = planBalancedClusters({ deposits, payments });
+    // LLC-0002: D=2 vs P=2 → yes. GH: D=1 → still not a cluster.
+    expect(again).toHaveLength(1);
+    expect(again[0].llcId).toBe(AP2);
+    expect(again[0].count).toBe(2);
+  });
+
+  it("a card carrying periodMismatch disqualifies the whole cluster", () => {
+    const deposits = mcDeposits();
+    const pool = { payments: mcPayments(), pniTransactions: [] };
+    const cards = clusterCards(pool, AP2, "2026-01-12", 4356.46);
+    expect(cards).toHaveLength(3);
+    cards[1].flags = { periodMismatch: true };
+    // evaluateBalancedCluster rebuilds cards from the pool, so decorate the pool
+    // row's card through the same path the dialog would: flag on the member.
+    const flaggedPool = { payments: mcPayments().map((p, i) => (i === 1 ? { ...p, flags: { periodMismatch: true } } : p)), pniTransactions: [] };
+    expect(evaluateBalancedCluster(deposits, flaggedPool)).toBeNull();
+    expect(evaluateBalancedCluster(deposits, pool)).not.toBeNull();
+  });
+
+  it("a PNI card counts toward P like any other card, and D === P is required over the combined count", () => {
+    const deposits = mcDeposits().slice(0, 2);
+    const payments = mcPayments().slice(0, 1);
+    const pniRow = pni({ id: "t-mc", amount: 4356.46, transaction_date: "2026-01-12", llc_id: AP2, reference_number: "Acct 1364" });
+    const one = planBalancedClusters({ deposits, payments, pniTransactions: [pniRow] });
+    expect(one).toHaveLength(1);
+    expect(one[0].cards.map(c => c.key)).toEqual(["payment:p-mc-1", "pni:t-mc"]);
+    // A second PNI row tips P to 3 against D=2 → no cluster.
+    const two = planBalancedClusters({ deposits, payments, pniTransactions: [pniRow, { ...pniRow, id: "t-mc-2" }] });
+    expect(two).toEqual([]);
+  });
+
+  it("the guards apply to every card: a consumed or soft-deleted row is not a candidate, so the count drops and the cluster fails", () => {
+    const payments = mcPayments();
+    payments[0].bank_transaction_id = "some-other-deposit";
+    expect(planBalancedClusters({ deposits: mcDeposits(), payments })).toEqual([]);
+    const soft = mcPayments();
+    soft[0].is_soft_deleted = true;
+    expect(planBalancedClusters({ deposits: mcDeposits(), payments: soft })).toEqual([]);
+  });
+
+  it("a check group is ONE card, judged on its group total", () => {
+    // Two deposits of $200; two cards: a single $200 payment and a real check
+    // group whose two members sum to $200.
+    const deposits = [
+      dep({ id: "d-g-1", amount: 200, transaction_date: "2026-05-13", llc_id: AP2, description: "MOBILE DEPOSIT" }),
+      dep({ id: "d-g-2", amount: 200, transaction_date: "2026-05-13", llc_id: AP2, description: "MOBILE DEPOSIT" }),
+    ];
+    const payments = [
+      pay({ id: "p-g-single", amount: 200, payment_date: "2026-05-13", llc_id: AP2 }),
+      pay({ id: "p-g-m1", amount: 120, payment_date: "2026-05-13", llc_id: AP2, check_group_id: "grp-1" }),
+      pay({ id: "p-g-m2", amount: 80, payment_date: "2026-05-13", llc_id: AP2, check_group_id: "grp-1" }),
+    ];
+    const clusters = planBalancedClusters({ deposits, payments });
+    expect(clusters).toHaveLength(1);
+    expect(clusters[0].cards.map(c => c.key).sort()).toEqual(["group:grp-1", "payment:p-g-single"]);
+    expect(clusters[0].memberKeys.sort()).toEqual(["payment:p-g-m1", "payment:p-g-m2", "payment:p-g-single"]);
+  });
+});
+
+describe("balancedClusterMatch — pairing by reference, arbitrary only when nothing distinguishes the sides", () => {
+  it("reads reference tokens off a bank description: alphanumeric runs of >= 8 characters only", () => {
+    expect(REFERENCE_TOKEN_MIN).toBe(8);
+    expect([...referenceTokens("Mastercare       Bill.com          026MVBRZZ1TS8H9       Mastercare Bill.com 026MVBRZZ1TS")])
+      .toEqual(["MASTERCARE", "026MVBRZZ1TS8H9", "026MVBRZZ1TS"]);
+    // A 6-digit date, "Acct", "1364", "BILL", "PAY" are all too short.
+    expect([...referenceTokens(MC_DESC)]).toEqual(["ABUNDANT"]);
+    expect([...referenceTokens("Acct 1364")]).toEqual([]);
+    expect([...referenceTokens("ABC1234")]).toEqual([]);   // 7 chars: not a reference
+    expect([...referenceTokens("ABC12345")]).toEqual(["ABC12345"]);
+    expect([...referenceTokens(null)]).toEqual([]);
+  });
+
+  it("a token shorter than 8 characters never pairs, even when it equals a card reference exactly", () => {
+    const deposits = [
+      dep({ id: "d-s-1", amount: 100, transaction_date: "2026-06-01", llc_id: AP2, description: "ACH 1234567" }),
+      dep({ id: "d-s-2", amount: 100, transaction_date: "2026-06-01", llc_id: AP2, description: "ACH 7654321" }),
+    ];
+    const payments = [
+      pay({ id: "p-s-1", amount: 100, payment_date: "2026-06-01", llc_id: AP2, reference_number: "7654321" }),
+      pay({ id: "p-s-2", amount: 100, payment_date: "2026-06-01", llc_id: AP2, reference_number: "1234567" }),
+    ];
+    // No token → no reference pairing; descriptions differ → not arbitrary either.
+    expect(planBalancedClusters({ deposits, payments })).toEqual([]);
+  });
+
+  it("reference pairing: distinct Bill.com ids on both sides pair by reference, NOT by id order — the reverse of id order", () => {
+    const clusters = planBalancedClusters({ deposits: bcDeposits(), payments: bcPayments() });
+    expect(clusters).toHaveLength(1);
+    const c = clusters[0];
+    expect(c.pairing).toBe(CLUSTER_PAIRING.REFERENCE);
+    expect(c.pairs.map(p => [p.deposit.id, p.card.key, p.ref])).toEqual([
+      ["d-bc-a", "payment:p-bc-b", "026MVBRZZ1TS8H9"],
+      ["d-bc-b", "payment:p-bc-a", "026LCGLGL1TS8HA"],
+    ]);
+    // Id order would have produced the crossed links the earlier reconcile made.
+    const byIdOrder = c.deposits.map((d, i) => [d.id, c.cards[i].key]);
+    expect(byIdOrder).toEqual([["d-bc-a", "payment:p-bc-a"], ["d-bc-b", "payment:p-bc-b"]]);
+    expect(c.pairs.map(p => [p.deposit.id, p.card.key])).not.toEqual(byIdOrder);
+  });
+
+  it("reference matching is case-insensitive and trims the card reference", () => {
+    const payments = bcPayments().map(p => ({ ...p, reference_number: `  ${p.reference_number.toLowerCase()} ` }));
+    const c = planBalancedClusters({ deposits: bcDeposits(), payments })[0];
+    expect(c?.pairing).toBe(CLUSTER_PAIRING.REFERENCE);
+    expect(c.pairs.map(p => p.card.key)).toEqual(["payment:p-bc-b", "payment:p-bc-a"]);
+  });
+
+  it("partial: 3 deposits where only 2 descriptions carry matching tokens → the cluster does not qualify at all", () => {
+    const deposits = [
+      ...bcDeposits(),
+      dep({ id: "d-bc-c", amount: 4288, transaction_date: "2026-02-25", llc_id: AP2, description: "Mastercare Bill.com" }),
+    ];
+    const payments = [
+      ...bcPayments(),
+      pay({ id: "p-bc-c", amount: 4288, payment_date: "2026-02-25", llc_id: AP2, reference_number: "026ZZZZZZ1TS8HZ", resident_id: "r-rp" }),
+    ];
+    expect(planBalancedClusters({ deposits, payments })).toEqual([]);
+    expect(pairClusterSides(deposits, clusterCards({ payments, pniTransactions: [] }, AP2, "2026-02-25", 4288))).toBeNull();
+  });
+
+  it("two deposits naming the SAME card reference do not resolve — that is a token hit that did not pair, so the cluster is left to the dialog", () => {
+    const deposits = bcDeposits().map(d => ({ ...d, description: "Mastercare Bill.com 026MVBRZZ1TS8H9" }));
+    expect(planBalancedClusters({ deposits, payments: bcPayments() })).toEqual([]);
+  });
+
+  it("arbitrary: the live 2026-01-12 $4,356.46 case (identical descriptions, every ref 'Acct 1364') qualifies via route 4", () => {
+    const c = planBalancedClusters({ deposits: mcDeposits(), payments: mcPayments() })[0];
+    expect(c.pairing).toBe(CLUSTER_PAIRING.ARBITRARY);
+    expect(c.pairs.every(p => p.ref === null)).toBe(true);
+    // All-blank references are as indistinguishable as all-identical ones.
+    const blank = planBalancedClusters({ deposits: mcDeposits(), payments: mcPayments().map(p => ({ ...p, reference_number: null })) })[0];
+    expect(blank?.pairing).toBe(CLUSTER_PAIRING.ARBITRARY);
+  });
+
+  it("not arbitrary when the deposit descriptions differ but no token links them to a card (live Golden Heritage 2026-07-03: Bill.com ids on the bank side, 'ACH' on every payment)", () => {
+    const deposits = [
+      dep({ id: "d-gh-1", amount: 1216.2, transaction_date: "2026-07-03", llc_id: GH, description: "Mastercare Bill.com 996UZFOMJ133WXK Mastercare Bill.com 996UZFOMJ133WXK Inv E" }),
+      dep({ id: "d-gh-2", amount: 1216.2, transaction_date: "2026-07-03", llc_id: GH, description: "Mastercare Bill.com 996MTQKZX133WXJ Mastercare Bill.com 996MTQKZX133WXJ Inv V" }),
+    ];
+    const payments = [
+      pay({ id: "p-gh-1", amount: 1216.2, payment_date: "2026-07-03", llc_id: GH, reference_number: "ach", resident_id: "r-a" }),
+      pay({ id: "p-gh-2", amount: 1216.2, payment_date: "2026-07-03", llc_id: GH, reference_number: "ach", resident_id: "r-b" }),
+    ];
+    // Two different residents: an arbitrary pairing here could be a real error.
+    expect(planBalancedClusters({ deposits, payments })).toEqual([]);
+  });
+
+  it("not arbitrary when the card references differ and nothing on the bank side names them", () => {
+    const payments = mcPayments();
+    payments[0].reference_number = "Acct 9999";
+    expect(planBalancedClusters({ deposits: mcDeposits(), payments })).toEqual([]);
+  });
+});
+
+describe("balancedClusterMatch — execution", () => {
+  it("the live case: three RPC calls, one per deposit, each with a distinct payment id, every payment consumed exactly once", async () => {
+    const items = planReadyToReconcile({ deposits: mcDeposits(), payments: mcPayments() });
+    const reconcile = rpcOk();
+    const progress = [];
+    const res = await runReadyToReconcileBatch({
+      items,
+      selectedIds: [items[0].key],
+      loadPool: async () => ({ payments: mcPayments(), pniTransactions: [] }),
+      loadDeposits: async () => mcDeposits(),
+      reconcile,
+      onProgress: (p) => progress.push(p.done),
+    });
+    expect(res.total).toBe(3);
+    expect(res.succeeded).toHaveLength(3);
+    expect(res.failed).toEqual([]);
+    expect(reconcile).toHaveBeenCalledTimes(3);
+    const calls = reconcile.mock.calls.map(([d, ids]) => [d.id, ids.paymentIds, ids.pniIds]);
+    expect(calls).toEqual([
+      ["d-mc-1", ["p-mc-1"], []], ["d-mc-2", ["p-mc-2"], []], ["d-mc-3", ["p-mc-3"], []],
+    ]);
+    expect(new Set(calls.map(c => c[1][0])).size).toBe(3);
+    expect(progress).toEqual([0, 1, 2, 3]);
+  });
+
+  it("reference-paired clusters are executed by reference, not id order", async () => {
+    const items = planReadyToReconcile({ deposits: bcDeposits(), payments: bcPayments() });
+    const reconcile = rpcOk();
+    await runReadyToReconcileBatch({
+      items, selectedIds: [items[0].key],
+      loadPool: async () => ({ payments: bcPayments(), pniTransactions: [] }),
+      loadDeposits: async () => bcDeposits(),
+      reconcile,
+    });
+    expect(reconcile.mock.calls.map(([d, ids]) => [d.id, ids.paymentIds[0]]))
+      .toEqual([["d-bc-a", "p-bc-b"], ["d-bc-b", "p-bc-a"]]);
+  });
+
+  it("at run time, one payment consumed since planning → the whole cluster is skipped and reported, zero RPC calls", async () => {
+    const items = planReadyToReconcile({ deposits: mcDeposits(), payments: mcPayments() });
+    const reconcile = rpcOk();
+    const freshPayments = mcPayments();
+    freshPayments[1].bank_transaction_id = "linked-elsewhere-meanwhile";
+    const res = await runReadyToReconcileBatch({
+      items, selectedIds: [items[0].key],
+      loadPool: async () => ({ payments: freshPayments, pniTransactions: [] }),
+      loadDeposits: async () => mcDeposits(),
+      reconcile,
+    });
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(res.succeeded).toEqual([]);
+    expect(res.failed).toHaveLength(3);
+    expect(res.failed.map(f => f.item.deposit.id)).toEqual(["d-mc-1", "d-mc-2", "d-mc-3"]);
+    expect(res.failed.every(f => f.reason === BATCH_REASONS.CLUSTER_NOT_BALANCED)).toBe(true);
+    expect(res.total).toBe(3);
+  });
+
+  it("at run time, one deposit resolved since planning → the whole cluster is skipped, zero RPC calls", async () => {
+    const items = planReadyToReconcile({ deposits: mcDeposits(), payments: mcPayments() });
+    const reconcile = rpcOk();
+    const fresh = mcDeposits();
+    fresh[2].has_matched_payments = true;
+    const res = await runReadyToReconcileBatch({
+      items, selectedIds: [items[0].key],
+      loadPool: async () => ({ payments: mcPayments(), pniTransactions: [] }),
+      loadDeposits: async () => fresh,
+      reconcile,
+    });
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(res.failed).toHaveLength(3);
+    expect(res.failed.every(f => f.reason === BATCH_REASONS.CLUSTER_NOT_BALANCED)).toBe(true);
+  });
+
+  it("a cluster consumed by an EARLIER item in the same run is skipped whole, and a card the operator never saw is never linked", async () => {
+    // A single that consumes p-mc-1 first (its own deposit on the 12th at the
+    // same amount would make it a cluster, so give it a different amount pool):
+    // simulate by planning the cluster, then letting the fresh pool swap one
+    // card for a new one the operator never saw.
+    const items = planReadyToReconcile({ deposits: mcDeposits(), payments: mcPayments() });
+    const reconcile = rpcOk();
+    const swapped = mcPayments();
+    swapped[2] = pay({ id: "p-mc-NEW", amount: 4356.46, payment_date: "2026-01-12", llc_id: AP2, reference_number: "Acct 1364", resident_id: "r-mc" });
+    const res = await runReadyToReconcileBatch({
+      items, selectedIds: [items[0].key],
+      loadPool: async () => ({ payments: swapped, pniTransactions: [] }),
+      loadDeposits: async () => mcDeposits(),
+      reconcile,
+    });
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(res.failed.every(f => f.reason === BATCH_REASONS.CLUSTER_CHANGED)).toBe(true);
+  });
+
+  it("an RPC rejection inside a cluster does not abort the remaining pairs or the rest of the run", async () => {
+    const single = dep({ id: "d-one", amount: 50, transaction_date: "2026-01-20", llc_id: AP2 });
+    const singlePay = pay({ id: "p-one", amount: 50, payment_date: "2026-01-20", llc_id: AP2 });
+    const allDeposits = [...mcDeposits(), single];
+    const allPayments = [...mcPayments(), singlePay];
+    const items = planReadyToReconcile({ deposits: allDeposits, payments: allPayments });
+    expect(items.map(it => it.kind)).toEqual(["cluster", "single"]);
+    const reconcile = vi.fn(async (deposit) =>
+      deposit.id === "d-mc-2" ? { ok: false, error: "Deposit is locked" } : { ok: true, total: Math.abs(deposit.amount) });
+    const res = await runReadyToReconcileBatch({
+      items, selectedIds: items.map(readyItemId),
+      loadPool: async () => ({ payments: allPayments, pniTransactions: [] }),
+      loadDeposits: async () => allDeposits,
+      reconcile,
+    });
+    expect(reconcile).toHaveBeenCalledTimes(4);
+    expect(res.total).toBe(4);
+    expect(res.succeeded.map(r => r.item.deposit.id)).toEqual(["d-mc-1", "d-mc-3", "d-one"]);
+    expect(res.failed.map(f => [f.item.deposit.id, f.reason])).toEqual([["d-mc-2", "Deposit is locked"]]);
+  });
+
+  it("an unticked cluster is skipped entirely, and ticking is all-or-nothing (there is no per-deposit id to tick)", async () => {
+    const items = planReadyToReconcile({ deposits: mcDeposits(), payments: mcPayments() });
+    const reconcile = rpcOk();
+    const res = await runReadyToReconcileBatch({
+      items, selectedIds: ["d-mc-1", "d-mc-2"], // deposit ids are not a cluster's tick
+      loadPool: async () => ({ payments: mcPayments(), pniTransactions: [] }),
+      reconcile,
+    });
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(res.total).toBe(0);
   });
 });
