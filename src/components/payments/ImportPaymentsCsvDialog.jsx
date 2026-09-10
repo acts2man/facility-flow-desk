@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, AlertTriangle, CheckCircle2, HelpCircle, XCircle, Download } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -13,9 +13,10 @@ import {
   ROW_STATUS, IMPORT_COLUMNS, CSV_TEMPLATE,
 } from "@/lib/paymentReconciliation";
 import {
-  getStaffForMatching, getLlcsForMatching,
-  recordContractorPayment, revertUnbackedPaid, methodLabel,
+  getStaffForMatching, getLlcsForMatching, revertUnbackedPaid, methodLabel,
 } from "@/lib/paymentsData";
+import { invalidatePayoutQueries } from "@/lib/payoutQueries";
+import { useRecordContractorPayment } from "@/hooks/usePayoutMutations";
 
 const money = (v) =>
   `$${(Number(v) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -54,6 +55,14 @@ const IMPORT_REVERT_REASON =
  */
 export default function ImportPaymentsCsvDialog({ groups, onClose, onDone }) {
   const { toast } = useToast();
+  const qc = useQueryClient();
+  // The same write the dialog uses, so every recorded row refreshes the
+  // who-is-owed screens from the mutation's onSuccess. Each row waits for that
+  // refetch before the next begins — sequential and bounded to the queries on
+  // screen — which keeps the queue behind this dialog truthful while the import
+  // runs. A final invalidation below covers the reverts as well.
+  const recordM = useRecordContractorPayment();
+
   const [preview, setPreview] = useState(null);
   const [parsing, setParsing] = useState(false);
   const [parseError, setParseError] = useState(null);
@@ -138,7 +147,7 @@ export default function ImportPaymentsCsvDialog({ groups, onClose, onDone }) {
           setProgress((p) => ({ ...p, done: p.done + 1 }));
           continue;
         }
-        const res = await recordContractorPayment({
+        const res = await recordM.mutateAsync({
           staffId: r.staffId,
           llcId: r.llcId,
           periodStart: group.period_start,
@@ -168,6 +177,10 @@ export default function ImportPaymentsCsvDialog({ groups, onClose, onDone }) {
         ? `${done.length - okCount} row${done.length - okCount === 1 ? "" : "s"} could not be recorded — see the list.`
         : "Those days are now backed by a payment.",
     });
+    // The reverts above changed who is owed too, and a row that failed AFTER
+    // its revert left days approved with no payment. One refresh of the root
+    // covers both, whatever the mix of outcomes.
+    await invalidatePayoutQueries(qc);
     await onDone?.();
   }
 

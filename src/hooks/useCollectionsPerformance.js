@@ -15,8 +15,10 @@ import { normalizePerformance, EMPTY_PERFORMANCE } from "@/lib/collectionsPerfor
  * `p_llc` is the TEXT llc code (`collection_case.llc_id`, e.g. "LLC-0012"), NOT
  * the LLC table's uuid — pass null for "All LLCs".
  *
- * The RPC's `recovered` CTE counts only payments that landed AFTER the case was
- * opened, which is why this cannot be a client-side sum over payments.
+ * "Recovered" is deliberately narrow: the RPC counts a payment only when the
+ * invoice was past due plus its grace period when paid, a non-statement contact
+ * was logged on the case within `attribution_days` days before it, and it counts
+ * once per payment. This is why it cannot be a client-side sum over payments.
  */
 export function collectionsPerformanceQueryKey(start, end, llc) {
   return ["collections-performance", start, end, llc || "all"];

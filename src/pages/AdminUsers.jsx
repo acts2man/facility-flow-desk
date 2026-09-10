@@ -17,6 +17,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { AlertTriangle, Loader2, Building2, ChevronDown, ChevronUp, KeyRound, Pencil, X } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { roleDisplayName } from "@/lib/permissions";
+import TaskRoutingConfigCard from "@/components/tasks/TaskRoutingConfigCard";
 
 // Roles that require facility assignment
 // home_director / care_home_director removed: they are all-facility back-office
@@ -29,6 +30,13 @@ const FUNCTIONAL_ROLES = [
   "care_home_director", "executive_director", "office_manager", "app_manager", "compliance_manager",
   "resident_services_coordinator", "it_department"
 ];
+
+// Tokens that may ONLY be held as an additional role — never as the primary
+// functional role, because they grant no access and a user whose primary role
+// was one of these would be locked out. "operations" is the Error Found
+// routing token (src/lib/taskErrorFound.js, docs/TASK_ERROR_FOUND_ROUTING.md).
+const ADDITIONAL_ONLY_ROLES = ["operations"];
+const ADDITIONAL_ROLE_OPTIONS = [...FUNCTIONAL_ROLES, ...ADDITIONAL_ONLY_ROLES];
 
 function FacilitySelector({ userEmail, userId, allFacilities, facilityAccessRecords, onSave, saving }) {
   const current = useMemo(() =>
@@ -492,7 +500,7 @@ export default function AdminUsers() {
                                 </button>
                               </PopoverTrigger>
                               <PopoverContent className="w-52 p-1" align="start">
-                                {FUNCTIONAL_ROLES.filter(r => r !== funcRole && !additionalRoles.includes(r)).map(role => (
+                                {ADDITIONAL_ROLE_OPTIONS.filter(r => r !== funcRole && !additionalRoles.includes(r)).map(role => (
                                   <button
                                     key={role}
                                     onClick={() => handleAdditionalRolesChange(u.email, [...additionalRoles, role])}
@@ -547,6 +555,10 @@ export default function AdminUsers() {
           </div>
         </CardContent>
       </Card>
+
+      {/* Department default assignees + the insurance verification default —
+          the app_config seats task routing reads (src/lib/taskDepartments.js). */}
+      <TaskRoutingConfigCard />
     </>
   );
 }

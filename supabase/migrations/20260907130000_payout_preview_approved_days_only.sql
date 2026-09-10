@@ -11,9 +11,12 @@
 --   sched  schedule_assignment rows with NO timecard AT ALL behind them
 --
 -- 1. `sched` makes the schedule BOARD the pay record. Nobody confirmed the
---    person was there; the board said they would be, so they get paid. On
---    2026-09-07 that is 12 day-rows worth $2,060.00 in the closing 08/22–09/04
---    period, and 27 already-past day-rows worth $4,670.00 in the current one.
+--    person was there; the board said they would be, so they get paid.
+--    Measured 2026-09-10 for the current 09/05–09/18 period: 100 scheduled
+--    day-rows carry no timecard at all, worth $17,300. 24 of those have
+--    ALREADY PASSED — 11 caregivers, 6 companies, $3,980 — and are the ones
+--    that are unambiguously wrong today; the other 76 are future-dated shifts
+--    that cannot have a report yet but are being counted as paid days anyway.
 --
 -- 2. A timecard that EXISTS but is not approved — pending, or rejected and
 --    never resubmitted — is excluded from `tc` AND switches off the `sched`
@@ -55,11 +58,26 @@
 -- ACL is read out of pg_proc.proacl BEFORE the drop and replayed verbatim
 -- afterwards (then asserted), and the COMMENT is re-stated below.
 --
--- Verified against production (ntkmjjfjlipdqxkykrtw) on 2026-09-07, reading
--- pg_get_functiondef at md5 95f5041ea76ef020d7b9c961e19a3ca1, 8362 chars:
--- applying these eight substitutions offline yields 14,179 chars, removes nine
+-- ⚠️ RE-DERIVED 2026-09-10. get_period_payout_preview moved again after this
+-- was first written: 20260910130000_unsettled_day_guard_shared_definition.sql
+-- replaced the inline open_src CTE with a call to the new shared
+-- public.payout_unsettled_days(s, e), taking the definition from
+-- md5 95f5041ea76ef020d7b9c961e19a3ca1 / 8362 chars to
+-- md5 274d425c13ee375548fac4377c10131b / 8230 chars — 132 bytes shorter, and
+-- that CTE is the ONLY thing that moved. All eight needles below still match
+-- exactly once, because none of them touches open_src. What DID have to change
+-- is one assertion: this file used to require `sa.status <> ''cancelled''` to
+-- survive, and that predicate now lives inside payout_unsettled_days. It is
+-- replaced by an assertion on the DELEGATION — requiring the old text would
+-- refuse a definition that is correct, which is the failure mode these guards
+-- exist to prevent in the other direction.
+--
+-- Verified against production (ntkmjjfjlipdqxkykrtw) on 2026-09-10, reading
+-- pg_get_functiondef at md5 274d425c13ee375548fac4377c10131b, 8230 chars:
+-- applying these eight substitutions offline yields 14,047 chars, removes nine
 -- lines — every one of them a line this migration means to rewrite — and
--- touches no loan line, no supplemental line and not the ORDER BY. With the
+-- touches no loan line, no supplemental line, not the ORDER BY and not the
+-- open-days delegation. With the
 -- flag OFF, the md5 over all twenty pre-existing columns of all thirty rows of
 -- the 2026-08-22–2026-09-04 preview is d6400c2ef7b8637d5a8f16baf1ad6018 both
 -- before and after: EVERY ROW IDENTICAL, net $40,496.15, loans $1,500.00.
@@ -81,23 +99,24 @@
 -- Approval rules, the resubmit flow, timesheet links, the dispatch queue, the
 -- issuer, billing. Loans are not changed either: every loan rule in this
 -- function is carried through verbatim and asserted, and the payout run itself
--- (generate_disbursement_batch) never reads this function.
+-- (generate_disbursement_batch) never reads this function. open_days and its
+-- shared definition (public.payout_unsettled_days) are read, never rewritten.
 --
--- Renumbered from 20260907120000 to 130000: #754 landed a migration at that
--- exact timestamp (20260907120000_ach_enrollment_inferred_from_payment.sql,
--- two triggers on contractor_payment). Nothing about the two interacts — it
--- touches no function this file reads or writes — but two migrations sharing a
--- timestamp leaves the ordering to alphabetical luck, and this one is the one
--- that moved.
+-- Numbered 20260907130000. #754 took 20260907120000 while this was in review;
+-- nothing about the two interacts, but a shared timestamp collides on
+-- schema_migrations' primary key, which is exactly what scripts/
+-- lint-migrations.mjs now fails the build for.
 --
 -- ── ONE OTHER FUNCTION IS PATCHED, AT THE FOOT OF THIS FILE ─────────────────
 -- get_payout_runs.unconfirmed_days is wrong TODAY, independently of this flag:
 -- it sums days by day_source, which is one label for a whole row, so every day
--- of a partly-unconfirmed worker is counted. It reads 56 for 2026-08-22-
--- 2026-09-04 where the truth is 12 — 44 already-signed days. Left alone, the
--- run LIST would say 56 while the run DETAIL this PR adds says 12. It is fixed
+-- of a partly-unconfirmed worker is counted. Left alone, the run LIST would
+-- say one number while the run DETAIL this PR adds says another. It is fixed
 -- to read the per-row counts added above, by the same asserted surgery, so the
 -- two screens agree by construction rather than by coincidence.
+-- get_payout_runs is UNCHANGED in production since this was written
+-- (md5 1a0a6ef58e6a29862bf566df1791b80a, 2891 chars), so that half applies
+-- exactly as it was.
 -- ============================================================================
 
 -- The flag. Seeded OFF explicitly so the row is visible in app_config and can
@@ -146,6 +165,16 @@ BEGIN
      OR v_def NOT LIKE '%and l.balance_remaining > 0%'
      OR v_def NOT LIKE '%l.first_period_start is null or l.first_period_start <= s%' THEN
     RAISE EXCEPTION 'get_period_payout_preview does not carry the loan deduction caps (20260905140200). Refusing to patch — apply that migration first.';
+  END IF;
+
+  -- ── AND ONE THAT PREDATES THE SHARED OPEN-DAYS DEFINITION ────────────────
+  -- 20260910130000 moved open_src onto public.payout_unsettled_days. The
+  -- needles below do not touch open_src either way, but a definition still
+  -- carrying the inline CTE is a database that has not had that migration,
+  -- and patching it would leave the two payout functions disagreeing about
+  -- which days are open. Stop instead.
+  IF v_def NOT LIKE '%public.payout_unsettled_days(s, e)%' THEN
+    RAISE EXCEPTION 'get_period_payout_preview still carries the inline open_src CTE — 20260910130000 (unsettled-day shared definition) has not been applied. Refusing to patch.';
   END IF;
 
   FOR r IN
@@ -423,8 +452,11 @@ BEGIN
   IF position('not exists (select 1 from primary_row p2 where p2.sid = a3.staff_id)' in v_def) = 0 THEN
     RAISE EXCEPTION 'the patched definition lost: not exists (select 1 from primary_row p2 where p2.sid = a3.staff_id)';
   END IF;
-  IF position('and sa.status <> ''cancelled''' in v_def) = 0 THEN
-    RAISE EXCEPTION 'the patched definition lost: and sa.status <> ''cancelled''';
+  IF position('from public.payout_unsettled_days(s, e) u' in v_def) = 0 THEN
+    RAISE EXCEPTION 'the patched definition lost: from public.payout_unsettled_days(s, e) u';
+  END IF;
+  IF position('where u.open_timecard or u.service_date < v_today' in v_def) = 0 THEN
+    RAISE EXCEPTION 'the patched definition lost: where u.open_timecard or u.service_date < v_today';
   END IF;
   IF position('count(distinct (x.ofid, x.od))::int as n' in v_def) = 0 THEN
     RAISE EXCEPTION 'the patched definition lost: count(distinct (x.ofid, x.od))::int as n';

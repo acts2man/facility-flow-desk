@@ -50,6 +50,13 @@ const ALERT = {
   APPROVAL_REQUESTED: "task_approval_requested",
   APPROVAL_GRANTED: "task_approval_granted",
   APPROVAL_DECLINED: "task_approval_declined",
+  // Error Found flow (see src/lib/taskErrorFound.js).
+  ERROR_REPORTED: "task_error_reported",
+  ERROR_CLOSED: "task_error_closed",
+  // Request Reassignment flow (see src/lib/taskReassignment.js).
+  REASSIGN_REQUESTED: "task_reassign_requested",
+  REASSIGNED: "task_reassigned",
+  REASSIGN_DECLINED: "task_reassign_declined",
 };
 
 // Trim a comment body to a sane length for the email preview so a long update
@@ -253,6 +260,76 @@ function buildEmail(alertType, { task, recipient, actorName, commentBody }) {
           `Amount: ${approvalAmount}`,
           `Reason: ${task.review_note?.trim() || "(no reason left)"}`,
           `View it here: ${link}`,
+        ],
+      };
+
+    // ── Error Found flow ─────────────────────────────────────────────────────
+    // REPORTED goes to every Operations seat. It is an internal correction
+    // record, not an approval: the recipient reviews it and closes it.
+    case ALERT.ERROR_REPORTED:
+      return {
+        subject: `Error found: ${title}`,
+        lines: [
+          `Hi ${first},`,
+          `${actor} reported an error.`,
+          `Error: ${title}`,
+          `What was wrong: ${task.error_what_wrong?.trim() || "(not given)"}`,
+          `What it affected: ${task.error_what_affected?.trim() || "(not given)"}`,
+          `Corrected: ${task.error_corrected ? "yes" : "not yet"}`,
+          `Done when: ${doneWhen}`,
+          `Review and close it here: ${link}`,
+        ],
+      };
+    case ALERT.ERROR_CLOSED:
+      return {
+        subject: `Error closed: ${title}`,
+        lines: [
+          `Hi ${first},`,
+          `${actor} closed your error report${task.error_corrected ? " as corrected" : ""}.`,
+          `Error: ${title}`,
+          `View it here: ${link}`,
+        ],
+      };
+
+    // ── Request Reassignment flow ────────────────────────────────────────────
+    // REQUESTED goes to every Operations seat. The "stays with them" line is
+    // load-bearing: nothing has moved, and the task keeps ageing until they act.
+    case ALERT.REASSIGN_REQUESTED:
+      return {
+        subject: `Reassignment requested: ${title}`,
+        lines: [
+          `Hi ${first},`,
+          `${actor} asks for a task to be reassigned.`,
+          `Task: ${title}`,
+          `Done when: ${doneWhen}`,
+          `Due: ${due}`,
+          `Where they think it belongs: ${task.reassign_reason?.trim() || "(no reason given)"}`,
+          `The task stays with them, and keeps its due date, until you reassign it or decline.`,
+          `Reassign or decline here: ${link}`,
+        ],
+      };
+    case ALERT.REASSIGNED:
+      return {
+        subject: `Reassigned: ${title}`,
+        lines: [
+          `Hi ${first},`,
+          `${actor} reassigned the task you asked about${task.reassign_new_assignee_name ? ` to ${task.reassign_new_assignee_name}` : ""}.`,
+          `Task: ${title}`,
+          `It is no longer on your list.`,
+          `View it here: ${link}`,
+        ],
+      };
+    case ALERT.REASSIGN_DECLINED:
+      return {
+        subject: `Reassignment declined: ${title} — due ${due}`,
+        lines: [
+          `Hi ${first},`,
+          `${actor} declined to reassign this task. It stays with you.`,
+          `Task: ${title}`,
+          `Done when: ${doneWhen}`,
+          `Due: ${due}`,
+          `Reason: ${task.reassign_decline_reason?.trim() || "(no reason given)"}`,
+          `Open it here: ${link}`,
         ],
       };
     default:

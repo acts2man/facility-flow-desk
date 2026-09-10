@@ -13,7 +13,7 @@ WHERE n.nspname = 'public' ORDER BY p.proname, args;
 
 This snapshot includes the email-fallback fix (added al.invoice_email, res.responsible_party_email to the email coalesce) in generate_discharge_final_invoice, run_recuperative_autostop, and generate_transfer_final_invoice, matching generate_invoices_for_profile.
 
-## get_period_payout_preview — refreshed 2026-09-07
+## get_period_payout_preview — refreshed 2026-09-10
 
 This one keeps drifting, and each drift has nearly cost somebody's work.
 
@@ -24,8 +24,12 @@ This one keeps drifting, and each drift has nearly cost somebody's work.
   CTE in place (the over-collection cap, the `balance_remaining > 0` guard and
   `first_period_start`), and that snapshot was stale the moment it was written.
 
-It is now a byte-exact copy of live as of 2026-09-07:
-**md5 `95f5041ea76ef020d7b9c961e19a3ca1`, 8362 chars.**
+* And again on 2026-09-10: `20260910130000` replaced the inline `open_src` CTE
+  with a call to the shared `public.payout_unsettled_days(s, e)`, so the
+  2026-09-07 capture (`95f5041e…`) lasted three days.
+
+It is now a byte-exact copy of live as of 2026-09-10:
+**md5 `274d425c13ee375548fac4377c10131b`, 8230 chars.**
 
 ⚠️ **This file goes stale the moment anybody patches the function, and it gives
 no warning when it has.** It is a photo. A migration under

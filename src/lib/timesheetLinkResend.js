@@ -84,6 +84,32 @@
 // other caregiver email in the browser bundle already uses (so the server-side
 // TEST_MODE sandbox applies for free).
 //
+// ── AND WHEN THE PAY PERIOD ITSELF HAS CLOSED ───────────────────────────────
+// The portal gates a submission on TWO clocks, not one:
+//     timesheet_link.valid_until   — the link
+//     pay_period.lock_at           — the period
+// (timesheet-portal/index.ts: `periodLocked` is checked BEFORE `expired`, so a
+// lapsed period answers "period closed" whatever the link says.) Renewing the
+// link alone therefore produces a link that opens and still refuses — which is
+// exactly what a caregiver saw in the office on 2026-09-09: four past-due days,
+// links extended by hand, every one reading "period closed — contact the office".
+//
+// The link cannot be renewed around the period either. enforce_timesheet_link_grace
+// (BEFORE INSERT on timesheet_link) owns valid_until and stores the LATER of
+// shift_end + 24 h and the OPEN period's lock_at; nothing this module writes to
+// that column survives. So a link minted into a period whose lock_at has passed
+// is born dead, and the only lever is the period's lock_at itself.
+//
+// Moving lock_at is a payroll act, not a convenience: it reopens the period for
+// EVERY caregiver in it and can turn a closed payroll into a correction payment.
+// So it is never a side effect. When the lock has lapsed the send stops and asks
+// (needsReopen); only an explicit confirmation — with who and why — moves
+// lock_at, by REOPEN_HOURS from now, and the link is then minted (or re-sent)
+// inside the window the trigger reads. The reopen is recorded on activity_log:
+// pay_period has no audit trigger and audit_log is read-only from the browser.
+// A period whose status is not 'open' is still refused outright (period_closed):
+// the trigger ignores non-open periods, so extending one would achieve nothing.
+//
 // COPY RULE: caregivers are 1099 contractors. The word "timesheet" is never
 // shown to them; every noun comes from the LLC's own llc_sender.doc_noun.
 // ============================================================================
@@ -96,7 +122,8 @@ import { base44 } from '@/api/base44Client';
 import { supabase } from '@/lib/supabaseClient';
 import { sendLinkNow, resendSkipMessage } from '@/lib/timesheetLinkSend';
 import { resolveLlcSenderIdentity } from '@/lib/llcSenders';
-import { isCancelledShift, shiftDueState, DUE_NOT_YET, fmtDayTime } from '@/lib/timesheetsData';
+import { logActivity } from '@/lib/activityLog';
+import { isCancelledShift, shiftDueState, DUE_NOT_YET, fmtDayTime, fmtLockAt } from '@/lib/timesheetsData';
 // The SAME renderer issue-timesheet-links uses for the "your <doc> is ready"
 // email. Imported, never reimplemented — see the header.
 import { renderLinkEmail } from '../../supabase/functions/_shared/caregiverEmails.ts';
@@ -276,11 +303,21 @@ async function retireBlockingLinks(rows) {
 // as mark_failed_error). The token IS live and re-sending it is right, but
 // telling her "the earlier email still works too" would be a lie: there was no
 // earlier email.
-export function resendOutcomeMessage({ mode, why, hadPriorSend = true, priorHolder = null } = {}) {
+//
+// `validUntil` is the expiry READ BACK off the link row after the send — what
+// the grace trigger actually stored, never what was asked for — so the office
+// can tell the caregiver how long she has. `reopenedUntil` is set only when this
+// send moved the pay period's lock, and says so: the person who confirmed the
+// reopen needs to see in the confirmation that it happened.
+export function resendOutcomeMessage({
+  mode, why, hadPriorSend = true, priorHolder = null, validUntil = null, reopenedUntil = null,
+} = {}) {
+  const tail = [validUntilSentence(validUntil), reopenedSentence(reopenedUntil)]
+    .filter(Boolean).map((t) => ` ${t}`).join('');
   if (mode === 'reused') {
-    return hadPriorSend
+    return (hadPriorSend
       ? 'Sent again — the earlier email still works too.'
-      : 'Sent — no earlier email for this shift ever left, so this is the first one to reach her.';
+      : 'Sent — no earlier email for this shift ever left, so this is the first one to reach her.') + tail;
   }
   // 'reassigned' is not "her earlier link died" at all — she never had one. The
   // sentence has to say whose link it was, because the office's next question is
@@ -288,14 +325,181 @@ export function resendOutcomeMessage({ mode, why, hadPriorSend = true, priorHold
   // cannot: the row was retired on the way to this send.
   if (why === 'reassigned') {
     const who = trimmed(priorHolder) || 'the caregiver who held it before';
-    return `New link sent — this is her first link for this shift. The link on it had gone to ${who} before the shift was reassigned, and has been retired.`;
+    return `New link sent — this is her first link for this shift. The link on it had gone to ${who} before the shift was reassigned, and has been retired.${tail}`;
   }
   const because = {
     none: ' There was no link for this shift before now.',
     expired: ' The earlier link had expired.',
     revoked: ' The earlier link had been revoked.',
   }[why] || '';
-  return `New link sent — the earlier email no longer works.${because}`;
+  return `New link sent — the earlier email no longer works.${because}${tail}`;
+}
+
+// "Valid until Sep 11, 2026, 2:30 PM PT." — Pacific, because that is the only
+// clock the homes run on. Empty when the expiry could not be read.
+export function validUntilSentence(validUntil) {
+  const s = validUntil ? fmtLockAt(validUntil) : '';
+  return s ? `Valid until ${s}.` : '';
+}
+
+function reopenedSentence(reopenedUntil) {
+  const s = reopenedUntil ? fmtLockAt(reopenedUntil) : '';
+  return s ? `The pay period was reopened until ${s}.` : '';
+}
+
+// ── THE PERIOD'S OWN CLOCK ──────────────────────────────────────────────────
+//
+// pay_period carries two locks and the portal reads BOTH: `status` ('open' or
+// not) and `lock_at` (a timestamp that passes on its own). Every row on this
+// database sits at status 'open' years into the future, so in practice a period
+// "closes" when lock_at passes — the state timesheet-portal calls period_locked
+// and the one the office met on 2026-09-09.
+//
+//   'none'   — no period row covers the shift (the trigger falls back to
+//              shift_end + 24 h; nothing here can help that)
+//   'closed' — status is not 'open': refused outright, as before
+//   'lapsed' — status 'open' but lock_at has passed: the case that needs a
+//              deliberate reopen before any link can work
+//   'open'   — lock_at still ahead: a fresh link lives until it
+//
+// An unreadable lock_at is 'open' — this only ever stops a send on a date it can
+// positively read as past, the same rule isUsableLink applies to valid_until.
+export function periodLockState(period, nowMs = Date.now()) {
+  if (!period) return 'none';
+  if ((period.status || 'open') !== 'open') return 'closed';
+  const t = period.lock_at ? new Date(period.lock_at).getTime() : NaN;
+  if (Number.isNaN(t)) return 'open';
+  return t <= nowMs ? 'lapsed' : 'open';
+}
+
+// How long a reopened period stays open: long enough for the caregiver standing
+// in the office to submit today or tomorrow, short enough that the period is
+// not quietly left open for a month. From NOW, not from the old lock — the old
+// lock is in the past by definition.
+export const REOPEN_HOURS = 48;
+
+export function reopenLockAt(nowMs = Date.now()) {
+  return new Date(nowMs + REOPEN_HOURS * 3600 * 1000).toISOString();
+}
+
+// What the office is shown before anything moves. It has to say the two things
+// that make this a decision rather than a click: the reopen is period-wide, and
+// it can cost a correction payment.
+export function reopenWarningMessage(period) {
+  const closed = period?.lock_at ? fmtLockAt(period.lock_at) : 'earlier';
+  return `This pay period closed on ${closed}. Reopening it lets anyone in the period submit, and may mean a correction payment.`;
+}
+
+// Move the period's lock_at forward so the grace trigger has an open window to
+// mint into. This is the ONE write to pay_period in the browser bundle, and it
+// is guarded on the lock it was read at: of two people confirming a reopen at
+// the same moment only one moves it, and the other is told rather than both
+// stacking. Nothing else on the row is touched — status stays 'open', locked_at
+// is left alone, and valid_until on timesheet_link is never written by anyone
+// but the trigger.
+//
+// The record goes to activity_log (pay_period has no audit trigger, and
+// audit_log is SELECT-only for the browser): who, which period, from what lock
+// to what lock, for whose shift, and why.
+async function reopenPayPeriod({ period, shift, staff, docNoun, reason, userEmail, nowMs = Date.now() }) {
+  if (!period?.id) return { ok: false, reason: 'reopen_failed', detail: 'period has no id' };
+  const newLockAt = reopenLockAt(nowMs);
+  const { data, error } = await supabase
+    .from('pay_period')
+    .update({ lock_at: newLockAt })
+    .eq('id', period.id)
+    .eq('lock_at', period.lock_at)
+    .select('id, lock_at');
+  if (error) return { ok: false, reason: 'reopen_failed', detail: error.message };
+  if (!Array.isArray(data) || data.length === 0) return { ok: false, reason: 'reopen_raced' };
+
+  const who = `${trimmed(staff?.first_name)} ${trimmed(staff?.last_name)}`.trim() || 'a caregiver';
+  await logActivity({
+    action_type: 'pay_period_reopened',
+    entity_type: 'PayPeriod',
+    entity_id: period.id,
+    user_email: userEmail || '',
+    description:
+      `Reopened pay period ${period.period_start} – ${period.period_end}: lock moved from ` +
+      `${fmtLockAt(period.lock_at) || period.lock_at} to ${fmtLockAt(newLockAt)} to resend ${who}'s ` +
+      `${trimmed(docNoun) || 'Timesheet'} link for ${shift?.service_date || 'an unknown date'}. ` +
+      `Reason: ${trimmed(reason) || '(none given)'}`,
+  });
+  return { ok: true, lockAt: newLockAt };
+}
+
+// The link row the dispatcher just minted. Read back rather than trusted: the
+// dispatcher's response carries no link id and echoes only what it ASKED for,
+// and enforce_timesheet_link_grace overwrites valid_until on insert. The new row
+// is the 'issued' row for this caregiver that was NOT on the shift before the
+// mint (`knownIds`) — the rows retired a moment ago are still there, still
+// carrying their dead valid_until, and must not be mistaken for it. Null when it
+// cannot be found; the caller then omits the expiry rather than inventing one,
+// and skips the delivery stamp rather than guessing which row to write.
+async function readBackNewLink(assignmentId, staffId, knownIds) {
+  try {
+    const rows = await base44.entities.TimesheetLink.filter(
+      { schedule_assignment_id: assignmentId }, '-valid_until', 50,
+    );
+    const fresh = (rows || []).filter(
+      (l) => l && l.id && !knownIds.has(l.id) && l.status === 'issued'
+        && (!staffId || !l.staff_id || l.staff_id === staffId),
+    );
+    const ms = (l) => (l?.valid_from ? new Date(l.valid_from).getTime() : 0);
+    fresh.sort((a, b) => ms(b) - ms(a));
+    return fresh[0] || null;
+  } catch (e) {
+    console.warn('[timesheetLinkResend] new-link read-back failed', e);
+    return null;
+  }
+}
+
+// ── RECORD THAT AN EMAIL WENT OUT ───────────────────────────────────────────
+//
+// After a CONFIRMED send — a provider id came back (mailExistingToken's
+// messageId on reuse, result.resend_id on a mint), NOT merely that the call
+// returned — stamp the two columns the Link column reads to show a re-send:
+//
+//   last_emailed_at  — when the token was most recently EMAILED, including
+//                      re-sends of the same live token
+//   email_count      — how many times it has been emailed (a plain +1)
+//
+// sent_at is deliberately NOT touched. It records when the token was ISSUED
+// (PR #679), and a re-send reuses the same token; moving sent_at would destroy
+// the record of when the caregiver first received the link. That gap is the very
+// reason these columns exist — sent_at could not move, so a re-send was invisible
+// and read as a failed one.
+//
+// Only ever reached after a confirmed send: a send with no provider id returns
+// before this runs, so a FAILED send leaves BOTH columns untouched and the row
+// still looks unsent and stays resendable.
+//
+// Best-effort. The email has already left; if this write fails the caregiver
+// still got her link, so it is never reported as a send failure — the column
+// simply lags until the next successful stamp or the next refetch. Guarded on the
+// count it was read at so two sends racing cannot both write the same number; a
+// lost guard is logged, not surfaced.
+async function stampEmailed(link, nowMs = Date.now()) {
+  if (!link?.id) return;
+  const current = Number(link.email_count) || 0;
+  try {
+    // Guarded on the count it was read at (like retireBlockingLinks) so two sends
+    // racing cannot both write the same number; `.select('id')` makes a lost guard
+    // visible as zero rows rather than an error. A miss is logged, not surfaced —
+    // the email already left, so this never becomes a send failure.
+    const { data, error } = await supabase
+      .from('timesheet_link')
+      .update({ last_emailed_at: new Date(nowMs).toISOString(), email_count: current + 1 })
+      .eq('id', link.id)
+      .eq('email_count', current)
+      .select('id');
+    if (error) console.warn('[timesheetLinkResend] last_emailed_at stamp failed', error.message);
+    else if (!Array.isArray(data) || data.length === 0) {
+      console.warn('[timesheetLinkResend] last_emailed_at stamp raced — count moved under it');
+    }
+  } catch (e) {
+    console.warn('[timesheetLinkResend] last_emailed_at stamp threw', e);
+  }
 }
 
 // Title for the toast, in the LLC's own vocabulary.
@@ -498,21 +702,31 @@ async function mailExistingToken({ link, shift, facility, sender, staff, row, pe
  *
  * @param row a /timesheets screen row (assignmentId, staffId, caregiverName,
  *            caregiverEmail, docNoun, scheduledStart/End, workDate, cancelled)
+ * @param opts.reopenPeriod `{ confirmed: true, reason, userEmail }` — the
+ *            office's explicit answer to a `needsReopen` result. Absent, a shift
+ *            in a period whose lock_at has passed is NOT sent: the result comes
+ *            back with `needsReopen: true` and the period, and nothing is written.
  * @returns {Promise<{ok: boolean, mode: 'reused'|'minted'|null, why: string|null,
  *                     reason: string|null, to: string|null, title: string,
- *                     message: string}>}
+ *                     message: string, needsReopen?: true, period?: object,
+ *                     validUntil?: string|null, reopenedUntil?: string|null}>}
  *          `ok:false` always leaves the row resendable — nothing is latched.
  */
-export async function resendTimesheetLink(row) {
+export async function resendTimesheetLink(row, opts = {}) {
   const assignmentId = row?.assignmentId;
   const docNoun = trimmed(row?.docNoun) || 'Timesheet';
   // Every refusal keeps its own words. `message: null` defers to
   // resendSkipMessage — the office-facing vocabulary that already covers every
   // reason code the issuer can return, so there is one wording, not two.
+  // Set once the office's confirmed reopen has actually moved the period's
+  // lock. A refusal AFTER that point must say so: the period is open now
+  // whether or not the link went out, and the office needs to know that.
+  let reopenedUntil = null;
   const refuse = (reason, message) => ({
     ok: false, mode: null, why: null, reason, to: null,
     title: `${docNoun} link not sent`,
-    message: message || resendSkipMessage(reason, docNoun),
+    message: (message || resendSkipMessage(reason, docNoun))
+      + (reopenedUntil ? ` ${reopenedSentence(reopenedUntil)} That stands even though nothing was sent.` : ''),
   });
   if (!assignmentId) throw new Error('Missing shift id.');
   // An orphan row is a TIMECARD with no schedule row behind it (#677). The row
@@ -541,12 +755,16 @@ export async function resendTimesheetLink(row) {
       `That shift was cancelled, so no ${docNoun.toLowerCase()} is owed for it and no link was sent.`);
   }
 
-  // A locked or finalized period must never be re-opened by a link — the same
-  // gate the issuer applies to every targeted send.
+  // A finalized period (status not 'open') must never be re-opened by a link —
+  // the same gate the issuer applies to every targeted send, and the trigger
+  // would not honour its lock_at anyway. A period that is still 'open' but whose
+  // lock_at has PASSED is a different thing and is decided below, once every
+  // refusal that does not depend on the clock has had its say.
   const period = await one('PayPeriod', {
     period_start: { $lte: shift.service_date }, period_end: { $gte: shift.service_date },
   });
-  if (period && (period.status || 'open') !== 'open') return refuse('period_closed', null);
+  const lockState = periodLockState(period);
+  if (lockState === 'closed') return refuse('period_closed', null);
 
   // A timecard at ANY status means this shift is not awaiting a first
   // submission. 'rejected' is the one the office trips over: only Reject Again
@@ -579,6 +797,55 @@ export async function resendTimesheetLink(row) {
     }
   }
 
+  // What stands between this caregiver and a mint, decided BEFORE the period
+  // question so that a shift which must be refused anyway (a used link, a live
+  // link that was somehow passed over) is refused without ever asking the office
+  // to reopen a payroll for it.
+  const blockers = choice.link ? null : classifyMintBlockers(links, { staffId: shift.staff_id });
+  if (blockers?.blockedBy === 'used') {
+    const priorName = blockers.reassignedFrom
+      ? await staffDisplayName(blockers.reassignedFrom) : null;
+    return refuse('link_already_used', priorName
+      ? `This shift's link was already used by ${priorName}, who held the shift before it was reassigned — her ${docNoun.toLowerCase()} is the one on file for it. Nothing was sent; move or reject that timecard on Timecard Approval first.`
+      : `This shift's link has already been used to submit, but no timecard is on file against it. Nothing was sent — this shift needs looking at before another link goes out.`);
+  }
+  if (blockers?.blockedBy === 'own_live') {
+    // Unreachable by construction (chooseResendLink would have re-sent it), and
+    // reported rather than worked around: the alternative is revoking a token
+    // she is holding, which is the harm this module was written to stop.
+    return refuse('live_link_not_reused',
+      `Her link for this shift is still live, so nothing was replaced and nothing was sent. Refresh the page and press Resend link again.`);
+  }
+
+  // ── THE PERIOD GATE ───────────────────────────────────────────────────────
+  // Applies to BOTH paths. A live token re-sent into a lapsed period opens a
+  // page that says "period closed" — that is precisely what happened on
+  // 2026-09-09 after the links had been extended by hand — and a token minted
+  // into one is born expired (see the header). Neither is a send that helps, so
+  // neither is made until the office has confirmed the reopen, with a reason.
+  if (lockState === 'lapsed') {
+    const answer = opts?.reopenPeriod;
+    if (answer?.confirmed !== true) {
+      return {
+        ok: false, needsReopen: true, mode: null, why: choice.why, reason: 'period_lock_lapsed', to: null,
+        period: {
+          id: period.id, period_start: period.period_start, period_end: period.period_end, lock_at: period.lock_at,
+        },
+        title: 'This pay period has closed',
+        message: reopenWarningMessage(period),
+      };
+    }
+    const reopened = await reopenPayPeriod({
+      period, shift, staff, docNoun, reason: answer.reason, userEmail: answer.userEmail,
+    });
+    if (!reopened.ok) {
+      return refuse(reopened.reason, reopened.reason === 'reopen_raced'
+        ? 'Someone else changed this pay period at the same moment, so it was not reopened here and nothing was sent. Refresh the page and try again.'
+        : `The pay period could not be reopened${reopened.detail ? ` (${reopened.detail})` : ''}, so no link was sent — it would have been dead on arrival. Nothing was changed.`);
+    }
+    reopenedUntil = reopened.lockAt;
+  }
+
   // ── REUSE ─────────────────────────────────────────────────────────────────
   if (choice.link) {
     const sendResult = await mailExistingToken({
@@ -591,11 +858,19 @@ export async function resendTimesheetLink(row) {
           ? 'The mail service did not confirm the send, so treat it as NOT delivered. Nothing was revoked — her existing link still works, and you can try again.'
           : null);
     }
+    // Confirmed (mailExistingToken required a provider id). Record the re-send on
+    // the link — last_emailed_at moves to now, email_count += 1 — WITHOUT touching
+    // sent_at, so the Link column can show "Re-sent …" while still reading the
+    // original issue time. See stampEmailed.
+    await stampEmailed(choice.link);
     const hadPriorSend = !!choice.link.sent_at;
     return {
       ok: true, mode: 'reused', why: 'reusable', reason: null, to: sendResult.to,
+      validUntil: choice.link.valid_until || null, reopenedUntil,
       title: resendOutcomeTitle({ mode: 'reused', docNoun }),
-      message: resendOutcomeMessage({ mode: 'reused', hadPriorSend }),
+      message: resendOutcomeMessage({
+        mode: 'reused', hadPriorSend, validUntil: choice.link.valid_until || null, reopenedUntil,
+      }),
     };
   }
 
@@ -607,21 +882,6 @@ export async function resendTimesheetLink(row) {
   // First, clear what the dispatcher would refuse around. Without this the mint
   // dies on link_exists and the office is told a link "was already issued" for a
   // shift whose caregiver has none — see classifyMintBlockers.
-  const blockers = classifyMintBlockers(links, { staffId: shift.staff_id });
-  if (blockers.blockedBy === 'used') {
-    const priorName = blockers.reassignedFrom
-      ? await staffDisplayName(blockers.reassignedFrom) : null;
-    return refuse('link_already_used', priorName
-      ? `This shift's link was already used by ${priorName}, who held the shift before it was reassigned — her ${docNoun.toLowerCase()} is the one on file for it. Nothing was sent; move or reject that timecard on Timecard Approval first.`
-      : `This shift's link has already been used to submit, but no timecard is on file against it. Nothing was sent — this shift needs looking at before another link goes out.`);
-  }
-  if (blockers.blockedBy === 'own_live') {
-    // Unreachable by construction (chooseResendLink would have re-sent it), and
-    // reported rather than worked around: the alternative is revoking a token
-    // she is holding, which is the harm this module was written to stop.
-    return refuse('live_link_not_reused',
-      `Her link for this shift is still live, so nothing was replaced and nothing was sent. Refresh the page and press Resend link again.`);
-  }
   if (blockers.retire.length) {
     const retired = await retireBlockingLinks(blockers.retire);
     if (!retired.ok) {
@@ -650,10 +910,36 @@ export async function resendTimesheetLink(row) {
   const why = blockers.reassignedFrom ? 'reassigned' : choice.why;
   const priorHolder = blockers.reassignedFrom
     ? await staffDisplayName(blockers.reassignedFrom) : null;
+
+  // The window the trigger actually gave the new link. If it is already in the
+  // past the email has gone out with a dead token — the failure this change
+  // exists to make impossible — and the office must hear THAT, not "sent".
+  // Reachable only if the period lock is still behind us after everything above
+  // (no period row covers the date, or the lock moved under us), and reported as
+  // a failure so the row stays resendable.
+  const knownIds = new Set((links || []).map((l) => l?.id).filter(Boolean));
+  const newLink = await readBackNewLink(assignmentId, shift.staff_id, knownIds);
+  const validUntil = newLink?.valid_until || null;
+  // The dispatcher owns sent_at + resend_email_id, but knows nothing of the
+  // office Resend button's delivery columns, so stamp them here on the row it just
+  // created. We are past the resend_id check, so the email is confirmed; a fresh
+  // row starts at email_count 0, so this reads 1. Stamp before the born-expired
+  // check below: that email still reached her inbox and still has to be counted.
+  if (newLink) await stampEmailed(newLink);
+  const untilMs = validUntil ? new Date(validUntil).getTime() : NaN;
+  if (!Number.isNaN(untilMs) && untilMs <= Date.now()) {
+    return refuse('link_born_expired',
+      `A new link went out, but it is already expired — the ${docNoun.toLowerCase()} window on it ended ${fmtLockAt(validUntil)}. ` +
+      (period
+        ? `The pay period ${period.period_start} – ${period.period_end} locks at ${fmtLockAt(period.lock_at) || 'an unknown time'}; that lock has to be moved before a link can work.`
+        : 'No pay period covers this date, so the link only got the 24 hours after the shift ended.'));
+  }
+
   return {
     ok: true, mode: 'minted', why, reason: null,
     to: result?.to || trimmed(staff.contact_email) || null,
+    validUntil, reopenedUntil,
     title: resendOutcomeTitle({ mode: 'minted', docNoun }),
-    message: resendOutcomeMessage({ mode: 'minted', why, priorHolder }),
+    message: resendOutcomeMessage({ mode: 'minted', why, priorHolder, validUntil, reopenedUntil }),
   };
 }

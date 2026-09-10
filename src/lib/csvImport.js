@@ -238,6 +238,30 @@ function occurrenceFingerprint(row) {
 }
 
 /**
+ * Count how many EXISTING (already-in-CRM) rows fall under each occurrence
+ * fingerprint. Same fingerprint shape assignOccurrenceOrdinals uses, so the two
+ * line up. Used by the "Import anyway" override to start the occurrence counter
+ * ABOVE the copies already stored, so a forced row lands as a genuinely new
+ * occurrence rather than colliding with (and being dropped by) the server's
+ * import_seq-in-key dedup.
+ *
+ * @returns {Map<string, number>} fingerprint -> existing count
+ */
+export function fingerprintCounts(existingTxns) {
+  const out = new Map();
+  for (const t of existingTxns || []) {
+    const fp = occurrenceFingerprint({
+      transaction_date: t.transaction_date,
+      amount: t.amount,
+      external_id: t.external_id,
+      description: t.description,
+    });
+    out.set(fp, (out.get(fp) || 0) + 1);
+  }
+  return out;
+}
+
+/**
  * Walk the normalized rows in file order and assign each a 0-based occurrence
  * ordinal WITHIN its fingerprint group (import_seq). MasterCare frequently pays
  * several residents the same rate, same day, with an identical description —
@@ -247,16 +271,21 @@ function occurrenceFingerprint(row) {
  * lets the server's import_seq-in-key dedup catch accidental re-imports without
  * dropping genuine same-day duplicates.
  *
+ * `baseCounts` (optional) seeds each fingerprint's counter — pass
+ * fingerprintCounts(existingTxns) so the first forced occurrence starts one
+ * past the copies already stored. Omit it (default) for the normal path where
+ * seq counts from 0 and the server catches the overlap.
+ *
  * Returns a Map: rowIndex -> import_seq. Skipped/invalid rows are omitted.
  */
-export function assignOccurrenceOrdinals(normalizedRows) {
+export function assignOccurrenceOrdinals(normalizedRows, baseCounts = null) {
   const out = new Map();
   if (!normalizedRows?.length) return out;
   const counters = new Map();
   normalizedRows.forEach((r, i) => {
     if (!r?.ok) return;
     const fp = occurrenceFingerprint(r.row);
-    const seq = counters.get(fp) || 0;
+    const seq = counters.has(fp) ? counters.get(fp) : (baseCounts?.get(fp) || 0);
     out.set(i, seq);
     counters.set(fp, seq + 1);
   });

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import LoanFormDialog from "@/components/loans/LoanFormDialog";
 import LoanDetail from "@/components/loans/LoanDetail";
 import { getStaffLoansDetail } from "@/lib/loansData";
+import { payoutKeys, invalidatePayoutQueries } from "@/lib/payoutQueries";
 import {
   formatMoney, loanStatusLabel, loanStatusTone, loanDiscrepancies, nextDeductionSentence,
 } from "@/lib/loanDisplay";
@@ -29,18 +30,16 @@ export default function StaffLoansCard({ staffId, staffName }) {
   const [openId, setOpenId] = useState(null);
 
   const q = useQuery({
-    queryKey: ["staff-loans-detail", staffId],
+    queryKey: payoutKeys.staffLoansDetail(staffId),
     queryFn: () => getStaffLoansDetail(staffId),
     enabled: !!staffId,
   });
 
   const loans = q.data || [];
-  const refresh = () => {
-    qc.invalidateQueries({ queryKey: ["staff-loans-detail", staffId] });
-    // The Payments screen and the payout preview both read loan balances.
-    qc.invalidateQueries({ queryKey: ["staff-loans", staffId] });
-    qc.invalidateQueries({ queryKey: ["loans-overview"] });
-  };
+  // A loan created or edited here changes what is owed back, and the Payments
+  // screen and the payout preview both read loan balances — so refresh the
+  // whole payout root, the same prefix a recorded payment refreshes.
+  const refresh = () => invalidatePayoutQueries(qc);
 
   return (
     <Card className="mb-4">

@@ -2,6 +2,7 @@ import React, { useCallback, useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
+import { seesAllTasks, canSeeTask, isOwnTask } from "@/lib/taskVisibility";
 import { useSearchParams, Link } from "react-router-dom";
 import { format } from "date-fns";
 import {
@@ -9,7 +10,8 @@ import {
   Inbox, ListChecks, Loader2, MessageSquare, Pencil, X, Link2, Ban, Trash2,
   ArrowUpCircle, RotateCcw, HelpCircle,
   User, Home, Check, ChevronsUpDown,
-  UserCheck, ShieldCheck, ThumbsDown, Bot,
+  UserCheck, ShieldCheck, ThumbsDown, Bot, Bug,
+  Eye, Shuffle, Building2, ClipboardCheck,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -40,7 +42,7 @@ import { useToast } from "@/components/ui/use-toast";
 import {
   displayRoleFor, canEditTask, canCancelTask, canDeleteTask, canEscalateTask,
   canAccess, canManageCoverage, canActOnApproval, canDecideApproval,
-  canAccessAchSetup, ACH_SETUP_PATH,
+  canAccessAchSetup, ACH_SETUP_PATH, canReassignTask,
 } from "@/lib/permissions";
 import { makeUserVisibility } from "@/lib/userVisibility";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
@@ -63,7 +65,6 @@ import {
 import {
   postTaskComment,
   editTaskComment,
-  stampActivity,
   markTaskCommentsViewed,
   canEditComment,
 } from "@/lib/taskComments";
@@ -111,11 +112,89 @@ import {
   approvalRecipients,
   claimApprovalDecision,
   canCloseFromAssigneeSeat,
+  selfClosesOnSubmit,
 } from "@/lib/taskApprovals";
+import {
+  TASK_TYPE_TASK,
+  TASK_TYPE_ERROR_FOUND,
+  TASK_TYPE_OPTIONS,
+  TASK_TYPE_FILTER_OPTIONS,
+  isErrorFound,
+  isInsuranceVerification,
+  taskTypeBucket,
+} from "@/lib/taskTypes";
+import {
+  needsAcknowledgment,
+  isAcknowledged,
+  isUnacknowledged,
+  canAcknowledge,
+  acknowledgePatch,
+  ACK_FILTER_ALL,
+  ACK_FILTER_OPTIONS,
+  ackFilterMatches,
+} from "@/lib/taskAcknowledge";
+import {
+  DEPARTMENTS,
+  departmentAssigneeValue,
+  parseDepartmentValue,
+  departmentLabel,
+  departmentByKey,
+  configMapFromRows,
+  resolveDepartmentAssignee,
+  departmentFallbackDetail,
+  taskRoutingHealth,
+  taskRoutingIssueMessage,
+} from "@/lib/taskDepartments";
+import {
+  REASSIGN_STATUS_REASSIGNED,
+  REASSIGN_STATUS_DECLINED,
+  pendingRequestFor,
+  pendingRequests,
+  canRequestReassignment,
+  reassignmentRecipients,
+  newRequestRow,
+  claimReassignmentDecision,
+} from "@/lib/taskReassignment";
+import {
+  VERIFICATION_OUTCOMES,
+  VERIFICATION_OUTCOME_ACTIVE,
+  outcomeLabel,
+  periodOf,
+  periodLabel,
+  canRecordOutcome,
+  recordOutcomePatch,
+  verificationRollup,
+  verificationPeriods,
+} from "@/lib/insuranceVerification";
+import {
+  OPERATIONS_ROLE,
+  errorFoundRecipients,
+  rolesForFromAssignments,
+  operationsRoutingHealth,
+  operationsRoutingMessage,
+  canCloseErrorFound,
+  claimErrorFoundClose,
+  errorFoundByMonth,
+  monthLabel,
+} from "@/lib/taskErrorFound";
 
 const todayStr = () => format(new Date(), "yyyy-MM-dd");
 const isOverdue = (t) =>
   t.due_date && ["pending", "rework"].includes(t.status) && t.due_date < todayStr();
+
+// How far back the "Recently decided" section on My Queue looks.
+const RECENTLY_DECIDED_DAYS = 14;
+
+// When an approval request was decided, in epoch ms, or null if unparseable.
+// Approve stamps closed_at; decline sends the task back to 'rework' WITHOUT a
+// closed_at (repo convention — closed_at is only for 'approved'/'cancelled'), so
+// fall back to reviewed_at, which the decline path always sets.
+const decisionTimeMs = (t) => {
+  const raw = t.closed_at || t.reviewed_at;
+  if (!raw) return null;
+  const ms = Date.parse(raw);
+  return Number.isNaN(ms) ? null : ms;
+};
 
 const displayName = (u) =>
   u?.display_name || [u?.first_name, u?.last_name].filter(Boolean).join(" ") || u?.email || "Unknown";
@@ -231,15 +310,25 @@ export default function Tasks() {
     // fight any other navigation that legitimately sets these.
   }, []);
   // Which task's detail/timeline dialog is open. A ?task=<id> deep link (from a
-  // task alert email) opens it straight away.
+  // task alert email, e.g. the "Approved"/"Declined" alert) opens it straight
+  // away.
   const [detailTaskId, setDetailTaskId] = useState(focusTaskId || null);
+  // Keep the open dialog in sync with the ?task param. useState above only reads
+  // it at MOUNT, so an alert clicked while the Tasks page is already open (a
+  // client-side nav that swaps only the query string, no remount) would
+  // otherwise change the URL without opening anything. This effect focuses the
+  // task whenever the param appears or changes; the close handler on the dialog
+  // strips the param so it can't immediately re-open.
+  React.useEffect(() => {
+    if (focusTaskId) setDetailTaskId(focusTaskId);
+  }, [focusTaskId]);
   // Snoozed tasks are hidden from every list on this page until this is on.
   // One switch for the whole page, so a task cannot be visible on one tab and
   // invisible on the next.
   const [showSnoozed, setShowSnoozed] = useState(false);
 
   // ── Data ────────────────────────────────────────────────────────────────
-  const { data: tasks = [], isLoading: tasksLoading } = useQuery({
+  const { data: allTasks = [], isLoading: tasksLoading } = useQuery({
     queryKey: ["tasks"],
     queryFn: async () => {
       const rows = await base44.entities.Task.list("-created_at", 2000);
@@ -320,6 +409,40 @@ export default function Tasks() {
     staleTime: 30000,
   });
 
+  // Task routing config (department default assignees + the insurance
+  // verification default), read straight from app_config — the same rows the
+  // Admin Users → Task routing card edits. Best-effort: a failure reads as
+  // "nothing configured", which the routing code treats as the fallback case
+  // and says so, rather than breaking the page.
+  const { data: appConfigRows = [] } = useQuery({
+    queryKey: ["app-config"],
+    queryFn: async () => {
+      try {
+        const rows = await base44.entities.AppConfig.list();
+        return Array.isArray(rows) ? rows : [];
+      } catch {
+        return [];
+      }
+    },
+    staleTime: 30000,
+  });
+
+  // Reassignment requests. Read by EVERY user: the assignee needs to see
+  // "requested, awaiting Operations" on their own card, and Operations needs
+  // the whole open list. Best-effort pre-migration, like coverage above.
+  const { data: reassignRequests = [] } = useQuery({
+    queryKey: ["task-reassignment-requests"],
+    queryFn: async () => {
+      try {
+        const rows = await base44.entities.TaskReassignmentRequest.list("-requested_at", 500);
+        return Array.isArray(rows) ? rows : [];
+      } catch {
+        return [];
+      }
+    },
+    staleTime: 5000,
+  });
+
   const userMap = useMemo(
     () => Object.fromEntries(activeUsers.map((u) => [u.id, u])),
     [activeUsers],
@@ -398,6 +521,58 @@ export default function Tasks() {
     () => approverTierOptions(activeUsers, vis.roleFor),
     [activeUsers, vis],
   );
+  // EVERY role a user holds — primary (vis.roleFor) plus
+  // functional_assignment.additional_roles — for routing that keys on a role
+  // TOKEN rather than a primary role. The Error Found flow routes to whoever
+  // holds OPERATIONS_ROLE in either place (src/lib/taskErrorFound.js); the
+  // additional_roles list is the same one the Admin Users page edits and
+  // AuthContext resolves for the signed-in user.
+  const rolesForRouting = useMemo(() => rolesForFromAssignments(assignments), [assignments]);
+  // May the signed-in user CLOSE an Error Found report? Operations seat or the
+  // platform owner — never the exec tier at large. Gates the Errors tab, the
+  // close controls and the close mutation itself.
+  const mayCloseErrors = canCloseErrorFound(functionalRole, additionalRoles);
+  // Is the Operations seat configured — exactly one active holder of the
+  // routing token? Anything else is surfaced as a banner below (to the people
+  // who can fix it) and on System Health, not just as an event row.
+  const routingHealth = useMemo(
+    () => operationsRoutingHealth(activeUsers, rolesForRouting),
+    [activeUsers, rolesForRouting],
+  );
+  const routingWarning = operationsRoutingMessage(routingHealth, (u) => displayName(u));
+  // Who sees the routing banner: whoever can fix it (platform admins, via
+  // Admin Users) and whoever works the reports (the closers).
+  const seesRoutingWarning = !!routingWarning && (actualUser?.role === "admin" || mayCloseErrors);
+  // May the signed-in user CHANGE assigned_to — reassign on request, redirect a
+  // department task, or pick a new assignee in Edit? Executive tier or the
+  // operations token, nobody else (canReassignTask, src/lib/permissions.js).
+  const mayReassign = canReassignTask(functionalRole, additionalRoles);
+  // Department default assignees + the insurance default, as a key → email
+  // map, and their health. A department whose seat is unset or inactive is
+  // never dropped: the task goes to the platform owner and this warns, same
+  // as Error Found routing.
+  const departmentConfig = useMemo(() => configMapFromRows(appConfigRows), [appConfigRows]);
+  const routingRows = useMemo(
+    () => taskRoutingHealth({ config: departmentConfig, users: activeUsers }),
+    [departmentConfig, activeUsers],
+  );
+  const routingRowIssues = useMemo(() => routingRows.filter((r) => r.status !== "ok"), [routingRows]);
+  const seesTaskRoutingWarning =
+    routingRowIssues.length > 0 && (actualUser?.role === "admin" || mayReassign);
+  // Where a department task would land RIGHT NOW — read by the create form's
+  // hint and by createMutation, so the person sees exactly who will get it.
+  const departmentPreview = useCallback(
+    (departmentKey) =>
+      resolveDepartmentAssignee({
+        departmentKey,
+        config: departmentConfig,
+        users: activeUsers,
+        rolesFor: rolesForRouting,
+      }),
+    [departmentConfig, activeUsers, rolesForRouting],
+  );
+  // The open reassignment requests, oldest first — the Operations queue.
+  const openReassignRequests = useMemo(() => pendingRequests(reassignRequests), [reassignRequests]);
   // Task attribution shows a SPECIFIC user's role, so the per-user
   // display-only label override applies. `activeUsers` are user_profile rows
   // (the adapter selects *), so the override rides along on the existing read —
@@ -423,6 +598,45 @@ export default function Tasks() {
     () => coveredUserIds(coverageRows, user?.id, today),
     [coverageRows, user?.id, today],
   );
+
+  // ── Visibility ────────────────────────────────────────────────────────────
+  // Mirror the database's can_see_task() RLS client-side against the EFFECTIVE
+  // "Viewing as" identity. RLS keys on the REAL login, so without this an exec
+  // viewing as someone else would still be handed their own tasks. Filter the
+  // loaded list ONCE here so every tab (My Queue, Review Inbox, All Tasks,
+  // Insurance, Reassignments, …) reads the same visible set. See taskVisibility.js.
+  const canSeeAllTasks = seesAllTasks({ user, functionalRole, additionalRoles });
+  const tasks = useMemo(
+    () => (canSeeAllTasks
+      ? allTasks
+      : allTasks.filter((t) => canSeeTask(t, user?.id, coveredIds))),
+    [allTasks, canSeeAllTasks, user?.id, coveredIds],
+  );
+  // The SCREEN set for the general lists (All Tasks, Insurance, per-month
+  // errors): only the person's OWN work. `tasks` above stays wider so Review
+  // Inbox, Approvals, and the detail-dialog lookup still have their rows; these
+  // lists narrow to isOwnTask so a regular staffer never sees a task just
+  // because they created it, review it, or were named its approver. Execs
+  // (seesAllTasks) get the full list unchanged.
+  const ownTasks = useMemo(
+    () => (canSeeAllTasks
+      ? tasks
+      : tasks.filter((t) => isOwnTask(t, user?.id, coveredIds))),
+    [tasks, canSeeAllTasks, user?.id, coveredIds],
+  );
+  // Per-person performance rollup: an exec sees everyone; a regular staffer sees
+  // ONLY their own row. Restrict the v_task_metrics rows to the viewer's own
+  // assignments so the rollup collapses to that single person.
+  const visibleMetrics = useMemo(() => {
+    if (canSeeAllTasks) return metrics;
+    return metrics.filter((m) => m.assignee === user?.id);
+  }, [metrics, canSeeAllTasks, user?.id]);
+  // Assignee filter options on All Tasks: an exec picks from everyone; a regular
+  // staffer can only ever filter to themselves.
+  const allTasksAssignees = useMemo(
+    () => (canSeeAllTasks ? visibleUsers : activeUsers.filter((u) => u.id === user?.id)),
+    [canSeeAllTasks, visibleUsers, activeUsers, user?.id],
+  );
   // The covered person's name when a task reached me through coverage, else null
   // — drives the "Covering for X" mark on the card and the audit detail below.
   const coveringName = (partyId) =>
@@ -447,18 +661,41 @@ export default function Tasks() {
   const createMutation = useMutation({
     mutationFn: async (form) => {
       const isApproval = form.task_type === TASK_TYPE_APPROVAL;
+      const isError = form.task_type === TASK_TYPE_ERROR_FOUND;
+
+      // A DEPARTMENT task resolves to that department's default assignee HERE,
+      // at creation — it is a normal assigned task from its first second, and
+      // task.department records how it arrived. See src/lib/taskDepartments.js.
+      // With no configured (active) default it goes to the platform owner and
+      // the event log + toast + System Health all say so; it is never dropped.
+      const departmentKey = !isApproval && !isError ? parseDepartmentValue(form.assigned_to) : null;
+      const departmentRoute = departmentKey ? departmentPreview(departmentKey) : null;
+      if (departmentKey && !departmentRoute?.user) {
+        throw new Error(
+          `${departmentLabel(departmentKey)} has no default assignee and there is no platform owner to fall back to. Set one on Admin Users → Task routing, or assign a person.`,
+        );
+      }
+      const assigneeId = isApproval || isError
+        ? user?.id || null
+        : departmentKey
+          ? departmentRoute.user.id
+          : form.assigned_to;
 
       // An approval request has NO single assignee: it is raised BY the
       // requester (assigned_to = them, so it stays on their own list) and has
       // no reviewer — it goes to the whole exec tier instead. See
-      // src/lib/taskApprovals.js.
+      // src/lib/taskApprovals.js. An Error Found report has the same shape —
+      // reporter as assignee, no reviewer — and goes to Operations instead
+      // (src/lib/taskErrorFound.js).
       const created = await base44.entities.Task.create({
         title: form.title.trim(),
         description: form.description?.trim() || null,
         acceptance_criteria: form.acceptance_criteria.trim(),
-        assigned_to: isApproval ? user?.id || null : form.assigned_to,
+        assigned_to: assigneeId,
         assigned_by: user?.id || null,
-        reviewer_id: isApproval ? null : form.reviewer_id || null,
+        // Set only when the task was handed to a department; null otherwise.
+        department: departmentKey || null,
+        reviewer_id: isApproval || isError ? null : form.reviewer_id || null,
         priority: form.priority,
         due_date: form.due_date,
         // Optional record links. Empty string from the pickers means "none" —
@@ -477,8 +714,72 @@ export default function Tasks() {
               // never "", so the uuid column stays clean.
               requested_approver_id: form.requested_approver_id || null,
             }
-          : {}),
+          : isError
+            ? {
+                task_type: TASK_TYPE_ERROR_FOUND,
+                // All three optional. "" from the inputs means "not given" —
+                // store NULL, never "", so the columns stay clean.
+                error_what_wrong: form.error_what_wrong?.trim() || null,
+                error_what_affected: form.error_what_affected?.trim() || null,
+                error_corrected: !!form.error_corrected,
+              }
+            : { task_type: TASK_TYPE_TASK }),
       });
+
+      if (isError) {
+        // Who to alert — every holder of the Operations role token, resolved
+        // live off functional_assignment (primary OR additional role). It never
+        // widens to the exec tier: when nobody holds the token the report goes
+        // to the platform owner alone and the event log says why — see
+        // errorFoundRecipients in src/lib/taskErrorFound.js.
+        const { recipients, fallback, multiple, reason } = errorFoundRecipients({
+          users: activeUsers,
+          rolesFor: rolesForRouting,
+          requesterId: user?.id,
+        });
+        for (const r of recipients) {
+          await createTaskAlert(base44, {
+            task: created,
+            alertType: TASK_ALERT_TYPES.ERROR_REPORTED,
+            severity: "warning",
+            assignedToUserId: r.id,
+            actorName: displayName(user),
+            // Per-recipient key, same reason as the approval fan-out.
+            contextKeySuffix: r.id,
+          });
+        }
+        await writeTaskEvent(base44, {
+          taskId: created.id,
+          event: "created",
+          toStatus: "pending",
+          actorId: user?.id,
+          detail: `error reported · ${recipients.length} ${fallback ? "owner" : "Operations"} ${recipients.length === 1 ? "seat" : "seats"} notified`,
+        });
+        if (fallback) {
+          // The one thing an error report must never do is route to nobody
+          // silently. This line outlives the toast, and the same condition
+          // shows as a banner above the tabs and on System Health.
+          await writeTaskEvent(base44, {
+            taskId: created.id,
+            event: "routing_warning",
+            actorId: user?.id,
+            detail:
+              reason === "requester"
+                ? `the reporter is the only holder of the ${OPERATIONS_ROLE} role — ${recipients.length ? "sent to the platform owner instead" : "nobody was notified"}`
+                : `no active user holds the ${OPERATIONS_ROLE} role — ${recipients.length ? "sent to the platform owner instead" : "nobody was notified"}`,
+          });
+        } else if (multiple) {
+          // Every holder WAS alerted (above), but two people owning the seat
+          // is a misconfiguration and the record should say so.
+          await writeTaskEvent(base44, {
+            taskId: created.id,
+            event: "routing_warning",
+            actorId: user?.id,
+            detail: `${recipients.length} users hold the ${OPERATIONS_ROLE} role — all were notified, but ownership of error reports is ambiguous`,
+          });
+        }
+        return { created, isError, recipientCount: recipients.length, fallback, multiple };
+      }
 
       if (isApproval) {
         // Who to alert — resolved live off functional_assignment via the same
@@ -524,7 +825,7 @@ export default function Tasks() {
         task: created,
         alertType: TASK_ALERT_TYPES.ASSIGNED,
         severity: "info",
-        assignedToUserId: form.assigned_to,
+        assignedToUserId: assigneeId,
         actorName: displayName(user),
       });
       await writeTaskEvent(base44, {
@@ -532,13 +833,77 @@ export default function Tasks() {
         event: "created",
         toStatus: "pending",
         actorId: user?.id,
+        // The routing is part of the record: WHICH department, and WHO it
+        // resolved to at the time — the seat may change hands later.
+        detail: departmentKey
+          ? `department task · ${departmentLabel(departmentKey)} → ${nameFor(assigneeId)}${departmentRoute?.fallback ? " (platform owner — department default not set)" : ""}`
+          : null,
       });
-      return { created, isApproval };
+      if (departmentKey && departmentRoute?.fallback) {
+        // Same rule as an Error Found report: a route that could not reach its
+        // department is recorded loudly, not just toasted. System Health shows
+        // the same condition until the seat is configured.
+        await writeTaskEvent(base44, {
+          taskId: created.id,
+          event: "routing_warning",
+          actorId: user?.id,
+          detail: departmentFallbackDetail({
+            departmentKey,
+            reason: departmentRoute.reason,
+            configuredEmail: departmentRoute.configuredEmail,
+            routedToName: nameFor(assigneeId),
+          }),
+        });
+      }
+      return {
+        created,
+        isApproval,
+        departmentKey,
+        departmentFallback: !!departmentRoute?.fallback,
+        assigneeName: nameFor(assigneeId),
+      };
     },
     onSuccess: (res) => {
       invalidateAll();
       setCreateOpen(false);
-      if (!res?.isApproval) {
+      if (res?.departmentKey) {
+        if (res.departmentFallback) {
+          toast({
+            title: `${departmentLabel(res.departmentKey)} has no default assignee`,
+            description: `The task went to the platform owner (${res.assigneeName}) instead. Set the department's default on Admin Users → Task routing.`,
+            variant: "destructive",
+          });
+        } else {
+          toast({
+            title: `Task created for ${departmentLabel(res.departmentKey)}`,
+            description: `Assigned to ${res.assigneeName}, the department's default. Only Operations or an Executive can redirect it.`,
+          });
+        }
+      } else if (res?.isError) {
+        if (res.recipientCount === 0) {
+          toast({
+            title: "Error report saved — nobody notified",
+            description: `No active user holds the ${OPERATIONS_ROLE} role and there is no platform owner to fall back to. The report is still on your list and on the All Tasks tab.`,
+            variant: "destructive",
+          });
+        } else if (res.fallback) {
+          toast({
+            title: "Error report sent to the platform owner",
+            description: `No active user holds the ${OPERATIONS_ROLE} role, so it went to the platform owner instead. Assign the role on Admin Users to fix routing.`,
+            variant: "destructive",
+          });
+        } else if (res.multiple) {
+          toast({
+            title: `Error report sent to ${res.recipientCount} Operations holders`,
+            description: `More than one person holds the ${OPERATIONS_ROLE} role, so all of them were notified. An admin should narrow it to one on Admin Users.`,
+          });
+        } else {
+          toast({
+            title: "Error report sent to Operations",
+            description: "Operations will review and close it. It stays on your list until then.",
+          });
+        }
+      } else if (!res?.isApproval) {
         toast({ title: "Task created" });
       } else if (res.execCount === 0) {
         // No exec to route to — the request is saved and visible on the
@@ -578,6 +943,24 @@ export default function Tasks() {
           "An approval request is closed by an executive on the Approvals tab, not from the queue.",
         );
       }
+      // Same hole, same plug: an Error Found report also has no reviewer, so
+      // the legacy self-close branch below would approve it on submit. The
+      // control is hidden (canCloseFromAssigneeSeat), this refuses the write,
+      // and the database trigger refuses status='approved' on an error_found
+      // row without error_closed_by — three layers, one rule.
+      if (isErrorFound(task)) {
+        throw new Error(
+          "An Error Found report is closed by Operations on the Errors tab, not from the queue.",
+        );
+      }
+      // And a third: an insurance verification has no reviewer either, and it
+      // closes ONLY by recording an outcome (recordOutcomeMutation). The
+      // trigger's Rule 3 refuses status='approved' without one.
+      if (isInsuranceVerification(task)) {
+        throw new Error(
+          "An insurance verification is closed by recording its outcome (active / lapsed / unable to verify), not from the queue.",
+        );
+      }
       const nowIso = new Date().toISOString();
       // Working someone else's queue under a coverage window? The actor stays
       // ME (actorId below); this only records whose queue it came out of.
@@ -585,7 +968,36 @@ export default function Tasks() {
       // first_submitted_at is stamped on the FIRST submit only, never overwritten
       // on a resubmit-after-rework (submitted_at tracks the latest submit).
       const firstSubmit = task.first_submitted_at ? {} : { first_submitted_at: nowIso };
-      if (task.reviewer_id) {
+      if (selfClosesOnSubmit(task)) {
+        // SELF-APPROVAL COLLAPSE. The reviewer IS the assignee, so "submit for
+        // review" would only be this person approving their own submission.
+        // Written straight to 'approved' — and the database trigger (Rule 1 in
+        // 20260908120000_task_error_found_and_self_close) does the same to any
+        // 'submitted' row whose reviewer = assignee, whatever wrote it, so the
+        // rule holds outside this button too. WHO closed it is on the event
+        // rows below; WHEN is completed_datetime, stamped by the trigger.
+        await base44.entities.Task.update(task.id, {
+          status: "approved",
+          submitted_at: nowIso,
+          reviewed_at: nowIso,
+          closed_at: nowIso,
+          last_activity_at: nowIso,
+          ...firstSubmit,
+          ...CLEAR_SNOOZE,
+        });
+        const who = `self-closed (assignee is the reviewer) by ${displayName(user)}`;
+        await writeTaskEvent(base44, {
+          taskId: task.id, event: "submitted",
+          fromStatus: task.status, toStatus: "approved", actorId: user?.id,
+          detail: mergeDetail(who, cover),
+        });
+        await writeTaskEvent(base44, {
+          taskId: task.id, event: "approved",
+          fromStatus: task.status, toStatus: "approved", actorId: user?.id,
+          detail: mergeDetail(who, cover),
+        });
+        await resolveTaskAlerts(base44, task.id, { resolvedBy: user?.email });
+      } else if (task.reviewer_id) {
         await base44.entities.Task.update(task.id, {
           status: "submitted",
           submitted_at: nowIso,
@@ -643,7 +1055,9 @@ export default function Tasks() {
     },
     onSuccess: (_d, task) => {
       invalidateAll();
-      toast({ title: task.reviewer_id ? "Submitted for review" : "Task marked done" });
+      toast({
+        title: task.reviewer_id && !selfClosesOnSubmit(task) ? "Submitted for review" : "Task marked done",
+      });
     },
     onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
@@ -836,11 +1250,18 @@ export default function Tasks() {
         // is the permanent audit and is never deleted. No-op on an ordinary task,
         // which never had the column set.
         approved_by: null,
+        // Same for an Error Found report: error_closed_by is the record that
+        // Operations closed it, and a reopened report is no longer closed.
+        error_closed_by: null,
       });
       await writeTaskEvent(base44, {
         taskId: task.id, event: "reopened",
         fromStatus: task.status, toStatus: "pending", actorId: user?.id,
-        detail: isApprovalRequest(task) ? "approval revoked on reopen" : null,
+        detail: isApprovalRequest(task)
+          ? "approval revoked on reopen"
+          : isErrorFound(task)
+            ? "error report reopened"
+            : null,
       });
       // Re-alert the assignee: it is live work again, so it needs the same
       // "this is yours" alert a fresh assignment gets. The approve step resolved
@@ -951,8 +1372,14 @@ export default function Tasks() {
         detail: "approval granted",
       });
       // Clear EVERY exec's "approval needed" alert — the decision is made, so
-      // nobody else should still be holding an actionable item for it.
-      await resolveTaskAlerts(base44, task.id, { resolvedBy: user?.email });
+      // nobody else should still be holding an actionable item for it. Resolve
+      // ONLY the approval-requested alerts: a "task_comment" alert the requester
+      // is holding for the approver's note must stay open until they open the
+      // task, so the outcome (and its comment thread) stays visible to them.
+      await resolveTaskAlerts(base44, task.id, {
+        types: [TASK_ALERT_TYPES.APPROVAL_REQUESTED],
+        resolvedBy: user?.email,
+      });
       await createTaskAlert(base44, {
         task: { ...task, status: "approved", approved_by: user?.id || null },
         alertType: TASK_ALERT_TYPES.APPROVAL_GRANTED,
@@ -1001,7 +1428,13 @@ export default function Tasks() {
         actorId: user?.id,
         detail: reason,
       });
-      await resolveTaskAlerts(base44, task.id, { resolvedBy: user?.email });
+      // Same as approve: clear only the approval-requested alerts across the
+      // exec group. The requester's comment alert (the decline note) stays open
+      // until they open the task, so the outcome remains visible on their queue.
+      await resolveTaskAlerts(base44, task.id, {
+        types: [TASK_ALERT_TYPES.APPROVAL_REQUESTED],
+        resolvedBy: user?.email,
+      });
       await createTaskAlert(base44, {
         task: { ...task, status: "rework", review_note: reason },
         alertType: TASK_ALERT_TYPES.APPROVAL_DECLINED,
@@ -1015,6 +1448,369 @@ export default function Tasks() {
       invalidateAll();
       if (res?.claimed) toast({ title: "Declined", description: "The requester has been notified." });
       else toast({ title: "Already actioned by someone else", variant: "destructive" });
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  // ── Error Found close (compare-and-set) ─────────────────────────────────
+  // The ONLY way an Error Found report reaches 'approved'. Same first-wins
+  // shape as the approval decisions: conditional on status='pending' AND
+  // task_type='error_found', so two Operations seats closing at once cannot
+  // overwrite each other's error_closed_by. The patch carries error_closed_by,
+  // which the database trigger requires before it lets the row be approved.
+  const closeErrorMutation = useMutation({
+    mutationFn: async ({ task, corrected }) => {
+      if (!mayCloseErrors) {
+        throw new Error("Only Operations can close an error report.");
+      }
+      const nowIso = new Date().toISOString();
+      const { claimed } = await claimErrorFoundClose(supabase, {
+        taskId: task.id,
+        patch: {
+          status: "approved",
+          error_closed_by: user?.id || null,
+          error_corrected: !!corrected,
+          closed_at: nowIso,
+          reviewed_at: nowIso,
+          last_activity_at: nowIso,
+          ...CLEAR_SNOOZE,
+        },
+      });
+      if (!claimed) return { claimed: false };
+
+      await writeTaskEvent(base44, {
+        taskId: task.id,
+        event: "approved",
+        fromStatus: "pending",
+        toStatus: "approved",
+        actorId: user?.id,
+        detail: `error closed by ${displayName(user)} · ${corrected ? "corrected" : "not corrected"}`,
+      });
+      await resolveTaskAlerts(base44, task.id, { resolvedBy: user?.email });
+      await createTaskAlert(base44, {
+        task: { ...task, status: "approved", error_corrected: !!corrected },
+        alertType: TASK_ALERT_TYPES.ERROR_CLOSED,
+        severity: "info",
+        assignedToUserId: task.assigned_to,
+        actorName: displayName(user),
+      });
+      return { claimed: true };
+    },
+    onSuccess: (res) => {
+      invalidateAll();
+      if (res?.claimed) toast({ title: "Error report closed", description: "The reporter has been notified." });
+      else toast({ title: "Already closed by someone else", variant: "destructive" });
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  // "Corrected?" can be flipped on an open report without closing it — by the
+  // reporter (it is their own row) or by anyone who may close it.
+  const setCorrectedMutation = useMutation({
+    mutationFn: async ({ task, corrected }) => {
+      if (!(mayCloseErrors || task.assigned_to === user?.id)) {
+        throw new Error("Only the reporter or Operations can change this.");
+      }
+      await base44.entities.Task.update(task.id, {
+        error_corrected: !!corrected,
+        last_activity_at: new Date().toISOString(),
+      });
+      await writeTaskEvent(base44, {
+        taskId: task.id,
+        event: "edited",
+        actorId: user?.id,
+        detail: `corrected ${task.error_corrected ? "yes" : "no"} → ${corrected ? "yes" : "no"}`,
+      });
+    },
+    onSuccess: (_d, { task }) => {
+      invalidateAll();
+      qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
+      toast({ title: "Updated" });
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  // ── Acknowledge — the assignee's read receipt ────────────────────────────
+  // ONE write, two columns, nothing else: not the status, not last_activity_at
+  // (a receipt is not progress), no alert, no email. It gates nothing — every
+  // other action on the task is unchanged whether or not this ever happens.
+  // See src/lib/taskAcknowledge.js.
+  const acknowledgeMutation = useMutation({
+    mutationFn: async (task) => {
+      if (!canAcknowledge({ task, userId: user?.id, coveredIds })) {
+        throw new Error("Only the assignee can acknowledge this task.");
+      }
+      await base44.entities.Task.update(task.id, acknowledgePatch(user?.id));
+      await writeTaskEvent(base44, {
+        taskId: task.id,
+        event: "acknowledged",
+        actorId: user?.id,
+        detail: coveringNote(task.assigned_to),
+      });
+    },
+    onSuccess: (_d, task) => {
+      invalidateAll();
+      qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
+      toast({ title: "Acknowledged", description: "The creator can see you have this." });
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  // ── Request reassignment — the assignee's "this belongs elsewhere" ──────
+  // Writes a task_reassignment_request row and alerts Operations. It changes
+  // NOTHING on the task: not assigned_to, not the due date, not the status.
+  // The task keeps ageing with its current assignee until Operations acts.
+  // See src/lib/taskReassignment.js.
+  const requestReassignMutation = useMutation({
+    mutationFn: async ({ task, reason }) => {
+      if (!canRequestReassignment({ task, userId: user?.id, coveredIds, requests: reassignRequests })) {
+        throw new Error("Only the assignee can request reassignment, and only once while a request is open.");
+      }
+      const row = newRequestRow({ task, userId: user?.id, reason });
+      const request = await base44.entities.TaskReassignmentRequest.create(row);
+      await writeTaskEvent(base44, {
+        taskId: task.id,
+        event: "reassignment_requested",
+        actorId: user?.id,
+        detail: mergeDetail(row.reason, coveringNote(task.assigned_to)),
+      });
+      // Same seat as Error Found — every Operations token holder, else the
+      // platform owner with a warning on the record.
+      const { recipients, fallback, reason: routeReason } = reassignmentRecipients({
+        users: activeUsers,
+        rolesFor: rolesForRouting,
+        requesterId: user?.id,
+      });
+      for (const r of recipients) {
+        await createTaskAlert(base44, {
+          task: { ...task, reassign_reason: row.reason },
+          alertType: TASK_ALERT_TYPES.REASSIGN_REQUESTED,
+          severity: "warning",
+          assignedToUserId: r.id,
+          actorName: displayName(user),
+          // Per-recipient key, and per-request so a later request re-alerts.
+          contextKeySuffix: `${r.id}_${request.id}`,
+        });
+      }
+      if (fallback) {
+        await writeTaskEvent(base44, {
+          taskId: task.id,
+          event: "routing_warning",
+          actorId: user?.id,
+          detail:
+            routeReason === "requester"
+              ? `the requester is the only holder of the ${OPERATIONS_ROLE} role — reassignment request ${recipients.length ? "sent to the platform owner instead" : "reached nobody"}`
+              : `no active user holds the ${OPERATIONS_ROLE} role — reassignment request ${recipients.length ? "sent to the platform owner instead" : "reached nobody"}`,
+        });
+      }
+      return { recipientCount: recipients.length, fallback };
+    },
+    onSuccess: (res, { task }) => {
+      invalidateAll();
+      qc.invalidateQueries({ queryKey: ["task-reassignment-requests"] });
+      qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
+      if (res?.recipientCount === 0) {
+        toast({
+          title: "Request saved — nobody notified",
+          description: `No active user holds the ${OPERATIONS_ROLE} role and there is no platform owner to fall back to. The task stays with you.`,
+          variant: "destructive",
+        });
+      } else if (res?.fallback) {
+        toast({
+          title: "Request sent to the platform owner",
+          description: `No active user holds the ${OPERATIONS_ROLE} role. The task stays with you, and keeps its due date, until it is reassigned.`,
+          variant: "destructive",
+        });
+      } else {
+        toast({
+          title: "Reassignment requested",
+          description: "Operations has been notified. The task stays with you, and keeps its due date, until they reassign it.",
+        });
+      }
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  // ── Reassign (Operations / exec) — the ONLY write that moves assigned_to ─
+  // Resolves the pending request first-wins (claimReassignmentDecision), then
+  // re-points the task, re-points its alerts, tells the new assignee (an
+  // ordinary ASSIGNED alert) and tells the requester. Also used with no
+  // request at all — redirecting a department task, or plain reassignment
+  // from the detail dialog — by the same narrow tier.
+  const reassignMutation = useMutation({
+    mutationFn: async ({ task, newAssigneeId, request }) => {
+      if (!mayReassign) {
+        throw new Error("Only Operations or an Executive can change who a task is assigned to.");
+      }
+      if (!newAssigneeId) throw new Error("Choose who the task should go to.");
+      if (newAssigneeId === task.assigned_to) {
+        throw new Error(`${nameFor(newAssigneeId)} already has this task.`);
+      }
+      const nowIso = new Date().toISOString();
+      const pending = request || pendingRequestFor(reassignRequests, task.id);
+      if (pending) {
+        const { claimed } = await claimReassignmentDecision(supabase, {
+          requestId: pending.id,
+          patch: {
+            status: REASSIGN_STATUS_REASSIGNED,
+            resolved_by: user?.id || null,
+            resolved_at: nowIso,
+            new_assignee_id: newAssigneeId,
+          },
+        });
+        if (!claimed) return { claimed: false };
+      }
+      await base44.entities.Task.update(task.id, {
+        assigned_to: newAssigneeId,
+        // A new person has not seen it yet — the receipt starts over.
+        acknowledged_at: null,
+        acknowledged_by: null,
+        last_activity_at: nowIso,
+        ...CLEAR_SNOOZE,
+      });
+      await writeTaskEvent(base44, {
+        taskId: task.id,
+        event: "reassigned",
+        actorId: user?.id,
+        detail: `${nameFor(task.assigned_to)} → ${nameFor(newAssigneeId)}${pending ? " (on the assignee's request)" : task.department ? ` (redirected ${departmentLabel(task.department)} task)` : ""}`,
+      });
+      // Old assignee's actionable alerts are void; the Operations "requested"
+      // alerts are done; the new person gets a fresh ASSIGNED alert (+ email).
+      await resolveTaskAlerts(base44, task.id, {
+        types: [
+          TASK_ALERT_TYPES.ASSIGNED,
+          TASK_ALERT_TYPES.REWORK,
+          TASK_ALERT_TYPES.OVERDUE,
+          TASK_ALERT_TYPES.REMINDER,
+          TASK_ALERT_TYPES.REASSIGN_REQUESTED,
+        ],
+        resolvedBy: user?.email,
+      });
+      await createTaskAlert(base44, {
+        task: { ...task, assigned_to: newAssigneeId },
+        alertType: TASK_ALERT_TYPES.ASSIGNED,
+        severity: "info",
+        assignedToUserId: newAssigneeId,
+        actorName: displayName(user),
+      });
+      if (pending?.requested_by && pending.requested_by !== newAssigneeId) {
+        await createTaskAlert(base44, {
+          task: { ...task, reassign_new_assignee_name: nameFor(newAssigneeId) },
+          alertType: TASK_ALERT_TYPES.REASSIGNED,
+          severity: "info",
+          assignedToUserId: pending.requested_by,
+          actorName: displayName(user),
+          contextKeySuffix: pending.id,
+        });
+      }
+      return { claimed: true, newAssigneeName: nameFor(newAssigneeId), hadRequest: !!pending };
+    },
+    onSuccess: (res, { task }) => {
+      invalidateAll();
+      qc.invalidateQueries({ queryKey: ["task-reassignment-requests"] });
+      qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
+      qc.invalidateQueries({ queryKey: ["task-metrics"] });
+      if (res?.claimed) {
+        toast({
+          title: `Reassigned to ${res.newAssigneeName}`,
+          description: res.hadRequest
+            ? "The new assignee and the requester have been notified."
+            : "The new assignee has been notified.",
+        });
+      } else {
+        toast({ title: "Already actioned by someone else", variant: "destructive" });
+      }
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  // Decline a reassignment request. The task is untouched — it was never
+  // moved — and the requester is told why. A reason is required.
+  const declineReassignMutation = useMutation({
+    mutationFn: async ({ task, request, reason }) => {
+      if (!mayReassign) {
+        throw new Error("Only Operations or an Executive can decide a reassignment request.");
+      }
+      const text = String(reason || "").trim();
+      if (!text) throw new Error("Say why the task is staying where it is — a reason is required.");
+      const nowIso = new Date().toISOString();
+      const { claimed } = await claimReassignmentDecision(supabase, {
+        requestId: request.id,
+        patch: {
+          status: REASSIGN_STATUS_DECLINED,
+          resolved_by: user?.id || null,
+          resolved_at: nowIso,
+          resolution_note: text,
+        },
+      });
+      if (!claimed) return { claimed: false };
+      await writeTaskEvent(base44, {
+        taskId: task.id,
+        event: "reassignment_declined",
+        actorId: user?.id,
+        detail: text,
+      });
+      await resolveTaskAlerts(base44, task.id, {
+        types: [TASK_ALERT_TYPES.REASSIGN_REQUESTED],
+        resolvedBy: user?.email,
+      });
+      await createTaskAlert(base44, {
+        task: { ...task, reassign_decline_reason: text },
+        alertType: TASK_ALERT_TYPES.REASSIGN_DECLINED,
+        severity: "warning",
+        assignedToUserId: request.requested_by,
+        actorName: displayName(user),
+        contextKeySuffix: request.id,
+      });
+      return { claimed: true };
+    },
+    onSuccess: (res, { task }) => {
+      invalidateAll();
+      qc.invalidateQueries({ queryKey: ["task-reassignment-requests"] });
+      qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
+      if (res?.claimed) toast({ title: "Declined", description: "The requester has been notified. The task stays where it is." });
+      else toast({ title: "Already actioned by someone else", variant: "destructive" });
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  // ── Record an insurance verification outcome ─────────────────────────────
+  // The ONLY way an insurance_verification task closes: outcome + note land
+  // with status='approved' in one write (the trigger's Rule 3 refuses the
+  // status without the outcome). See src/lib/insuranceVerification.js.
+  const recordOutcomeMutation = useMutation({
+    mutationFn: async ({ task, outcome, note }) => {
+      const mayEdit = canEditTask(task, user, functionalRole);
+      if (!canRecordOutcome({ task, userId: user?.id, coveredIds, mayEdit })) {
+        throw new Error("Only the assignee (or someone with edit standing) can record this outcome.");
+      }
+      const patch = recordOutcomePatch({ outcome, note });
+      await base44.entities.Task.update(task.id, { ...patch, ...CLEAR_SNOOZE });
+      await writeTaskEvent(base44, {
+        taskId: task.id,
+        event: "verification_recorded",
+        fromStatus: task.status,
+        toStatus: "approved",
+        actorId: user?.id,
+        detail: mergeDetail(
+          `${outcomeLabel(outcome)}${patch.verification_note ? ` — ${patch.verification_note}` : ""}`,
+          coveringNote(task.assigned_to),
+        ),
+      });
+      await resolveTaskAlerts(base44, task.id, { resolvedBy: user?.email });
+      return { outcome };
+    },
+    onSuccess: (res, { task }) => {
+      invalidateAll();
+      qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
+      qc.invalidateQueries({ queryKey: ["task-metrics"] });
+      qc.invalidateQueries({ queryKey: ["insurance-verification-summary"] });
+      toast({
+        title: `Recorded: ${outcomeLabel(res?.outcome)}`,
+        description: res?.outcome === VERIFICATION_OUTCOME_ACTIVE
+          ? "Coverage verified for this month."
+          : "Recorded. Follow up on the resident's Insurance tab if coverage needs re-establishing.",
+      });
     },
     onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
@@ -1094,7 +1890,18 @@ export default function Tasks() {
       const nextAssignee = form.assigned_to;
       const assigneeChanged = nextAssignee !== task.assigned_to;
       if (assigneeChanged) {
+        // The assignee select is disabled in the dialog for everyone outside
+        // canReassignTask; this refuses the write itself so no future path can
+        // reopen it. Creator / reviewer keep every OTHER edit below.
+        if (!mayReassign) {
+          throw new Error(
+            "Only Operations or an Executive can change who a task is assigned to. The assignee can request reassignment from their queue.",
+          );
+        }
         patch.assigned_to = nextAssignee;
+        // A new person has not seen it yet — the receipt starts over.
+        patch.acknowledged_at = null;
+        patch.acknowledged_by = null;
         parts.push(`assignee ${nameFor(task.assigned_to)} → ${nameFor(nextAssignee)}`);
       }
 
@@ -1205,6 +2012,27 @@ export default function Tasks() {
         }
       }
 
+      // Error Found only: the three descriptive fields. task_type itself is
+      // locked for the same reason as an approval request — its routing
+      // already fired.
+      if (isErrorFound(task)) {
+        const nextWrong = form.error_what_wrong?.trim() || null;
+        if (nextWrong !== (task.error_what_wrong || null)) {
+          patch.error_what_wrong = nextWrong;
+          parts.push("what was wrong updated");
+        }
+        const nextAffected = form.error_what_affected?.trim() || null;
+        if (nextAffected !== (task.error_what_affected || null)) {
+          patch.error_what_affected = nextAffected;
+          parts.push("what it affected updated");
+        }
+        const nextCorrected = !!form.error_corrected;
+        if (nextCorrected !== !!task.error_corrected) {
+          patch.error_corrected = nextCorrected;
+          parts.push(`corrected ${task.error_corrected ? "yes" : "no"} → ${nextCorrected ? "yes" : "no"}`);
+        }
+      }
+
       if (parts.length === 0) return { changed: false, assigneeChanged: false };
 
       await base44.entities.Task.update(task.id, { ...patch, last_activity_at: nowIso, ...CLEAR_SNOOZE });
@@ -1226,6 +2054,7 @@ export default function Tasks() {
             TASK_ALERT_TYPES.REWORK,
             TASK_ALERT_TYPES.OVERDUE,
             TASK_ALERT_TYPES.REMINDER,
+            TASK_ALERT_TYPES.REASSIGN_REQUESTED,
           ],
           resolvedBy: user?.email,
         });
@@ -1236,6 +2065,31 @@ export default function Tasks() {
           assignedToUserId: nextAssignee,
           actorName: displayName(user),
         });
+        // An exec reassigning through Edit while the assignee's request is
+        // open resolves that request too — the record must not show a
+        // "pending" request on a task that has already moved.
+        const pending = pendingRequestFor(reassignRequests, task.id);
+        if (pending) {
+          const { claimed } = await claimReassignmentDecision(supabase, {
+            requestId: pending.id,
+            patch: {
+              status: REASSIGN_STATUS_REASSIGNED,
+              resolved_by: user?.id || null,
+              resolved_at: nowIso,
+              new_assignee_id: nextAssignee,
+            },
+          });
+          if (claimed && pending.requested_by && pending.requested_by !== nextAssignee) {
+            await createTaskAlert(base44, {
+              task: { ...task, ...patch, reassign_new_assignee_name: nameFor(nextAssignee) },
+              alertType: TASK_ALERT_TYPES.REASSIGNED,
+              severity: "info",
+              assignedToUserId: pending.requested_by,
+              actorName: displayName(user),
+              contextKeySuffix: pending.id,
+            });
+          }
+        }
       }
       return { changed: true, assigneeChanged };
     },
@@ -1243,6 +2097,7 @@ export default function Tasks() {
       invalidateAll();
       qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
       qc.invalidateQueries({ queryKey: ["task-metrics"] });
+      if (res?.assigneeChanged) qc.invalidateQueries({ queryKey: ["task-reassignment-requests"] });
       toast({
         title: res?.changed ? "Task updated" : "No changes",
         description: res?.assigneeChanged ? "The new assignee has been notified." : undefined,
@@ -1367,6 +2222,56 @@ export default function Tasks() {
     [myQueueAll, reviewInboxAll, showSnoozed],
   );
 
+  // ── Recently decided (approval outcomes for the requester) ─────────────────
+  // The requester's own approval requests that were DECIDED in the last 14 days,
+  // newest first. Approve stamps status='approved' + closed_at; decline sends it
+  // back as status='rework' with a review_note and NO closed_at (the repo
+  // convention stamps closed_at only on 'approved'/'cancelled' — see the task
+  // reminders migration), so the decision time is closed_at ?? reviewed_at. Both
+  // execs and staff see their OWN decided requests here; assigned_to is the
+  // requester on an approval task (that is who the GRANTED/DECLINED alert goes
+  // to). It reads from `tasks`, which always includes the viewer's own tasks.
+  const recentlyDecided = useMemo(() => {
+    const cutoff = Date.now() - RECENTLY_DECIDED_DAYS * 24 * 60 * 60 * 1000;
+    return tasks
+      .filter(
+        (t) =>
+          isApprovalRequest(t) &&
+          t.assigned_to === user?.id &&
+          (t.status === "approved" || t.status === "rework"),
+      )
+      .map((t) => ({ task: t, decidedMs: decisionTimeMs(t) }))
+      .filter((r) => r.decidedMs != null && r.decidedMs >= cutoff)
+      .sort((a, b) => b.decidedMs - a.decidedMs)
+      .map((r) => r.task);
+  }, [tasks, user?.id]);
+
+  // Comment counts for the recently-decided rows, so each shows "💬 N". The page
+  // never loads all comments (the detail dialog fetches per task), so this reads
+  // just the handful of decided tasks. Keyed on the sorted id list so it refetches
+  // when the set changes but not on every render.
+  const recentlyDecidedIdsKey = useMemo(
+    () => recentlyDecided.map((t) => t.id).sort().join(","),
+    [recentlyDecided],
+  );
+  const { data: recentlyDecidedCommentCounts = {} } = useQuery({
+    queryKey: ["task-decided-comment-counts", recentlyDecidedIdsKey],
+    enabled: recentlyDecided.length > 0,
+    staleTime: 5000,
+    queryFn: async () => {
+      const ids = recentlyDecidedIdsKey ? recentlyDecidedIdsKey.split(",") : [];
+      if (ids.length === 0) return {};
+      const rows = await base44.entities.TaskComment
+        .filter({ task_id: { $in: ids } }, "created_at", 5000)
+        .catch(() => []);
+      const counts = {};
+      for (const r of Array.isArray(rows) ? rows : []) {
+        counts[r.task_id] = (counts[r.task_id] || 0) + 1;
+      }
+      return counts;
+    },
+  });
+
   // Is this user in the GENERAL tier — the people who work the whole pending
   // queue (canActOnApproval, unchanged: executive_director / app_manager)? Two
   // different populations reach the Approvals tab and they see different lists,
@@ -1407,6 +2312,24 @@ export default function Tasks() {
   // may qualify for one, the other, both, or neither — see the PR notes.
   const mayApprove = isApprovalGeneralTier || pendingApprovals.length > 0;
 
+  // The Error Found reports waiting on Operations. Visible on the Errors tab
+  // to whoever may close them (mayCloseErrors); everyone else sees their own
+  // reports on My Queue (read-only card) and on All Tasks.
+  const openErrors = useMemo(
+    () =>
+      tasks
+        .filter((t) => isErrorFound(t) && t.status === "pending")
+        .sort((a, b) => String(a.created_at || "").localeCompare(String(b.created_at || ""))),
+    [tasks],
+  );
+  React.useEffect(() => {
+    if (tab === "errors" && !mayCloseErrors) setTab("queue");
+  }, [tab, mayCloseErrors]);
+  // The Reassignments tab is Operations' / the exec tier's (mayReassign).
+  React.useEffect(() => {
+    if (tab === "reassignments" && !mayReassign) setTab("queue");
+  }, [tab, mayReassign]);
+
   // The Approvals gate is now DYNAMIC for a named-only approver: it opens when a
   // request names them and closes again once they have decided their last one.
   // Without this the tab and its panel would unmount while still selected,
@@ -1431,18 +2354,24 @@ export default function Tasks() {
   // Passive oversight visibility (from day zero, no alert/email/escalation
   // needed): overdue tasks belonging to OTHER people that the current user
   // reviews or assigned. View only.
+  // Only the sees-all tier gets the passive oversight banner. For everyone else
+  // the screen shows their own work only, so a banner about OTHER people's
+  // overdue tasks (ones they assigned or review) has no place — it would be the
+  // one spot a regular staffer still saw another person's task.
   const overseenOverdue = useMemo(
     () =>
-      filterSnoozed(
-        tasks.filter(
-          (t) =>
-            (t.reviewer_id === user?.id || t.assigned_by === user?.id) &&
-            t.assigned_to !== user?.id &&
-            isOverdue(t),
-        ),
-        { showSnoozed },
-      ),
-    [tasks, user?.id, showSnoozed],
+      (canSeeAllTasks
+        ? filterSnoozed(
+          tasks.filter(
+            (t) =>
+              (t.reviewer_id === user?.id || t.assigned_by === user?.id) &&
+              t.assigned_to !== user?.id &&
+              isOverdue(t),
+          ),
+          { showSnoozed },
+        )
+        : []),
+    [tasks, user?.id, showSnoozed, canSeeAllTasks],
   );
 
   if (tasksLoading) {
@@ -1498,6 +2427,35 @@ export default function Tasks() {
         </button>
       )}
 
+      {/* Error Found routing is only healthy with EXACTLY ONE active holder of
+          the operations token. Shown to whoever can fix it (platform admins)
+          and whoever works the reports, so a broken route is never just an
+          event row nobody reads. Same check as System Health. */}
+      {seesRoutingWarning && (
+        <div className="w-full mt-2 flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3">
+          <Bug className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
+          <div className="text-sm">
+            <span className="font-semibold text-red-800">Error Found routing needs attention. </span>
+            <span className="text-red-700">{routingWarning}</span>
+          </div>
+        </div>
+      )}
+
+      {/* Department / insurance routing: a seat that is unset or points at an
+          inactive user. New tasks for it fall back to the platform owner; this
+          says so to whoever can fix it. Same check as System Health. */}
+      {seesTaskRoutingWarning && (
+        <div className="w-full mt-2 flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3">
+          <Building2 className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+          <div className="text-sm space-y-0.5">
+            <span className="font-semibold text-amber-800">Task routing needs attention. </span>
+            {routingRowIssues.map((r) => (
+              <p key={r.key} className="text-amber-700">{taskRoutingIssueMessage(r)}</p>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* One switch for the whole page. Off (the default), a snoozed task is
           hidden from every list, count and badge here; on, it comes back with a
           "Snoozed until …" mark so it is obvious why it is in the list. */}
@@ -1537,8 +2495,32 @@ export default function Tasks() {
               )}
             </TabsTrigger>
           )}
+          {/* Operations seat (or the platform owner) only — the people who
+              close Error Found reports. */}
+          {mayCloseErrors && (
+            <TabsTrigger value="errors" className="gap-1.5">
+              <Bug className="w-4 h-4" /> Errors
+              {openErrors.length > 0 && (
+                <Badge className="ml-1 bg-red-100 text-red-700 border-0">{openErrors.length}</Badge>
+              )}
+            </TabsTrigger>
+          )}
+          {/* Operations seat or the exec tier — the people who may move a
+              task. Pending requests from assignees land here. */}
+          {mayReassign && (
+            <TabsTrigger value="reassignments" className="gap-1.5">
+              <Shuffle className="w-4 h-4" /> Reassignments
+              {openReassignRequests.length > 0 && (
+                <Badge className="ml-1 bg-amber-100 text-amber-700 border-0">{openReassignRequests.length}</Badge>
+              )}
+            </TabsTrigger>
+          )}
           <TabsTrigger value="all" className="gap-1.5">
             <ListChecks className="w-4 h-4" /> All Tasks
+          </TabsTrigger>
+          {/* Month-to-date Anthem verification: counts + the month's rows. */}
+          <TabsTrigger value="insurance" className="gap-1.5">
+            <ClipboardCheck className="w-4 h-4" /> Insurance
           </TabsTrigger>
           {/* Exec tier only — the same gate RLS enforces on user_coverage writes. */}
           {mayManageCoverage && (
@@ -1566,15 +2548,35 @@ export default function Tasks() {
                   coveringFor={coveringName(t.assigned_to)}
                   focused={t.id === focusTaskId}
                   daysSinceActivity={daysSinceActivityByTask[t.id]}
+                  canAcknowledge={canAcknowledge({ task: t, userId: user?.id, coveredIds })}
+                  pendingReassignment={pendingRequestFor(reassignRequests, t.id)}
+                  canRequestReassignment={canRequestReassignment({
+                    task: t, userId: user?.id, coveredIds, requests: reassignRequests,
+                  })}
+                  onAcknowledge={() => acknowledgeMutation.mutate(t)}
+                  onRequestReassignment={(reason) => requestReassignMutation.mutate({ task: t, reason })}
                   onSubmit={() => submitMutation.mutate(t)}
                   onAttach={(file) => attachMutation.mutate({ task: t, file })}
                   onSnooze={(until) => snoozeMutation.mutate({ task: t, until })}
                   onOpen={() => setDetailTaskId(t.id)}
-                  busy={submitMutation.isPending || attachMutation.isPending || snoozeMutation.isPending}
+                  busy={
+                    submitMutation.isPending ||
+                    attachMutation.isPending ||
+                    snoozeMutation.isPending ||
+                    acknowledgeMutation.isPending ||
+                    requestReassignMutation.isPending
+                  }
                 />
               ))}
             </div>
           )}
+
+          <RecentlyDecidedSection
+            tasks={recentlyDecided}
+            nameFor={nameFor}
+            commentCounts={recentlyDecidedCommentCounts}
+            onOpen={(id) => setDetailTaskId(id)}
+          />
         </TabsContent>
 
         {/* ── Review Inbox ─────────────────────────────────────────────────── */}
@@ -1623,19 +2625,68 @@ export default function Tasks() {
           </TabsContent>
         )}
 
+        {/* ── Errors (Operations) ──────────────────────────────────────────── */}
+        {mayCloseErrors && (
+          <TabsContent value="errors" className="mt-4">
+            <ErrorsQueue
+              reports={openErrors}
+              nameFor={nameFor}
+              focusTaskId={focusTaskId}
+              onOpen={(id) => setDetailTaskId(id)}
+              onClose={(t, corrected) => closeErrorMutation.mutate({ task: t, corrected })}
+              onSetCorrected={(t, corrected) => setCorrectedMutation.mutate({ task: t, corrected })}
+              busy={closeErrorMutation.isPending || setCorrectedMutation.isPending}
+            />
+          </TabsContent>
+        )}
+
+        {/* ── Reassignments (Operations / exec) ────────────────────────────── */}
+        {mayReassign && (
+          <TabsContent value="reassignments" className="mt-4">
+            <ReassignmentsQueue
+              requests={openReassignRequests}
+              tasks={tasks}
+              nameFor={nameFor}
+              assignableUsers={assignableUsers}
+              roleFor={roleFor}
+              focusTaskId={focusTaskId}
+              onOpen={(id) => setDetailTaskId(id)}
+              onReassign={(t, request, newAssigneeId) =>
+                reassignMutation.mutate({ task: t, request, newAssigneeId })
+              }
+              onDecline={(t, request, reason) =>
+                declineReassignMutation.mutate({ task: t, request, reason })
+              }
+              busy={reassignMutation.isPending || declineReassignMutation.isPending}
+            />
+          </TabsContent>
+        )}
+
         {/* ── All Tasks ────────────────────────────────────────────────────── */}
         <TabsContent value="all" className="mt-4">
           <AllTasksTable
-            tasks={tasks}
-            activeUsers={visibleUsers}
+            tasks={ownTasks}
+            activeUsers={allTasksAssignees}
             nameFor={nameFor}
             residentNameFor={residentNameFor}
-            metrics={metrics}
+            metrics={visibleMetrics}
             focusTaskId={focusTaskId}
             daysSinceActivityByTask={daysSinceActivityByTask}
+            reassignRequests={reassignRequests}
             onOpen={(id) => setDetailTaskId(id)}
             showSnoozed={showSnoozed}
             onShowSnoozedChange={setShowSnoozed}
+          />
+        </TabsContent>
+
+        {/* ── Insurance verification (month-to-date) ───────────────────────── */}
+        <TabsContent value="insurance" className="mt-4">
+          <InsuranceVerificationTab
+            tasks={ownTasks}
+            nameFor={nameFor}
+            residentNameFor={residentNameFor}
+            defaultAssigneeRow={routingRows.find((r) => r.seat === "default assignee")}
+            onOpen={(id) => setDetailTaskId(id)}
           />
         </TabsContent>
 
@@ -1669,12 +2720,24 @@ export default function Tasks() {
         seed={createSeed}
         onSubmit={(form) => createMutation.mutate(form)}
         submitting={createMutation.isPending}
+        routingWarning={routingWarning}
+        departmentPreview={departmentPreview}
       />
 
       <TaskDetailDialog
         task={tasks.find((t) => t.id === detailTaskId) || null}
         open={!!detailTaskId}
-        onOpenChange={(v) => setDetailTaskId(v ? detailTaskId : null)}
+        onOpenChange={(v) => {
+          if (v) return;
+          setDetailTaskId(null);
+          // Drop ?task so the focus effect above doesn't reopen the dialog we
+          // just closed (and so a refresh doesn't reopen it either).
+          if (searchParams.get("task")) {
+            const next = new URLSearchParams(searchParams);
+            next.delete("task");
+            setSearchParams(next, { replace: true });
+          }
+        }}
         currentUser={user}
         functionalRole={functionalRole}
         nameFor={nameFor}
@@ -1687,6 +2750,21 @@ export default function Tasks() {
         facilityForResident={facilityForResident}
         daysSinceActivity={detailTaskId ? daysSinceActivityByTask[detailTaskId] : undefined}
         coveredIds={coveredIds}
+        mayReassign={mayReassign}
+        reassignRequests={reassignRequests}
+        onAcknowledge={() => acknowledgeMutation.mutate(tasks.find((t) => t.id === detailTaskId))}
+        onRequestReassignment={(reason) =>
+          requestReassignMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), reason })
+        }
+        onReassign={(newAssigneeId, request) =>
+          reassignMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), newAssigneeId, request })
+        }
+        onDeclineReassignment={(request, reason) =>
+          declineReassignMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), request, reason })
+        }
+        onRecordOutcome={(outcome, note) =>
+          recordOutcomeMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), outcome, note })
+        }
         onPostUpdate={(body, attachments) =>
           postUpdateMutation.mutateAsync({
             task: tasks.find((t) => t.id === detailTaskId),
@@ -1709,6 +2787,13 @@ export default function Tasks() {
           requestChangeMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), request })
         }
         onReopenTask={() => reopenMutation.mutate(tasks.find((t) => t.id === detailTaskId))}
+        mayCloseErrors={mayCloseErrors}
+        onCloseError={(corrected) =>
+          closeErrorMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), corrected })
+        }
+        onSetCorrected={(corrected) =>
+          setCorrectedMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), corrected })
+        }
         onEscalate={() => escalateMutation.mutate(tasks.find((t) => t.id === detailTaskId))}
         onSnooze={(until) =>
           snoozeMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), until })
@@ -1737,7 +2822,14 @@ export default function Tasks() {
           attachMutation.isPending ||
           editMutation.isPending ||
           cancelMutation.isPending ||
-          deleteMutation.isPending
+          deleteMutation.isPending ||
+          closeErrorMutation.isPending ||
+          setCorrectedMutation.isPending ||
+          acknowledgeMutation.isPending ||
+          requestReassignMutation.isPending ||
+          reassignMutation.isPending ||
+          declineReassignMutation.isPending ||
+          recordOutcomeMutation.isPending
         }
       />
     </div>
@@ -1794,6 +2886,99 @@ function ApprovalBadge({ task }) {
         {formatApprovalAmount(task.approval_amount, task.approval_recurrence)}
       </Badge>
     </>
+  );
+}
+
+// The distinct marker for an Error Found report: the type, and whether the
+// error has been corrected. Renders nothing on any other task.
+function ErrorFoundBadge({ task }) {
+  if (!isErrorFound(task)) return null;
+  return (
+    <>
+      <Badge className="border-0 bg-red-100 text-red-700 gap-1 inline-flex items-center">
+        <Bug className="w-3 h-3" /> Error Found
+      </Badge>
+      <Badge
+        className={`border-0 ${task.error_corrected ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}
+      >
+        {task.error_corrected ? "Corrected" : "Not corrected"}
+      </Badge>
+    </>
+  );
+}
+
+// Read-receipt state. Renders nothing where no receipt is owed (the creator
+// is the assignee, or the task is closed) — the control and the mark are
+// hidden entirely for a task someone created for themselves.
+function AckBadge({ task }) {
+  if (!needsAcknowledgment(task)) return null;
+  if (isAcknowledged(task)) {
+    return (
+      <Badge className="border-0 bg-emerald-50 text-emerald-700 gap-1 inline-flex items-center" title="The assignee has seen this task">
+        <Eye className="w-3 h-3" /> Acknowledged
+      </Badge>
+    );
+  }
+  if (!isUnacknowledged(task)) return null;
+  return (
+    <Badge className="border-0 bg-slate-100 text-slate-600 gap-1 inline-flex items-center" title="The assignee has not acknowledged this task yet">
+      <Eye className="w-3 h-3" /> Not acknowledged
+    </Badge>
+  );
+}
+
+// The routing record for a task that arrived through a department. Stays on
+// the task for life, whoever it is redirected to later.
+function DepartmentChip({ task }) {
+  if (!task?.department) return null;
+  return (
+    <Badge
+      className="border-0 bg-cyan-100 text-cyan-800 gap-1 inline-flex items-center"
+      title={`Handed to the ${departmentLabel(task.department)} department and routed to its default assignee`}
+    >
+      <Building2 className="w-3 h-3" /> {departmentLabel(task.department)}
+    </Badge>
+  );
+}
+
+// "The assignee has asked for this to move." Shown while a request is open.
+function ReassignPendingBadge({ request }) {
+  if (!request) return null;
+  return (
+    <Badge className="border-0 bg-amber-100 text-amber-800 gap-1 inline-flex items-center" title={`Reassignment requested: ${request.reason}`}>
+      <Shuffle className="w-3 h-3" /> Reassignment requested
+    </Badge>
+  );
+}
+
+// The distinct marker for a monthly insurance verification, plus its outcome
+// once one is recorded. Renders nothing on any other task.
+function VerificationBadge({ task }) {
+  if (!isInsuranceVerification(task)) return null;
+  const outcome = task.verification_outcome;
+  const tone =
+    outcome === "active" ? "bg-emerald-50 text-emerald-700"
+      : outcome === "lapsed" ? "bg-red-100 text-red-700"
+        : outcome ? "bg-amber-50 text-amber-700" : null;
+  return (
+    <>
+      <Badge className="border-0 bg-sky-100 text-sky-800 gap-1 inline-flex items-center">
+        <ClipboardCheck className="w-3 h-3" /> Insurance verification
+        {task.verification_period ? ` · ${periodLabel(task.verification_period)}` : ""}
+      </Badge>
+      {tone && <Badge className={`border-0 ${tone}`}>{outcomeLabel(outcome)}</Badge>}
+    </>
+  );
+}
+
+// The permanent record that Operations closed an error report. Shown on any
+// closed report; a reopen clears error_closed_by, so nothing renders then.
+function ErrorClosedByLine({ task, nameFor }) {
+  if (!isErrorFound(task) || !task.error_closed_by || task.status !== "approved") return null;
+  return (
+    <p className="text-xs text-emerald-700 mt-0.5">
+      Closed by {nameFor(task.error_closed_by)} on {fmtApprovalWhen(task.closed_at || task.reviewed_at)}
+    </p>
   );
 }
 
@@ -1888,20 +3073,21 @@ export function humaniseAlertType(alertType) {
 // Where an auto-raised task's work is actually done, when the app has a screen
 // dedicated to it.
 //
-// ACH enrollment gaps are the case that matters: the work belongs on ACH Setup
-// Needed, and since 20260904133000 a trigger on staff_llc_ach_enrollment keeps
-// this task in step with what happens there. The task is only a NOTIFICATION
-// that the screen was missed — so this is a POINTER and nothing else. The chip
-// deliberately gains no action of its own; adding one would make the task a
-// second place to do the same job, which is exactly what was being fixed.
+// ACH enrollment gaps are the case that matters: the work belongs on ACH
+// Setups, and triggers on staff_llc_ach_enrollment keep the task in step with
+// what happens there. The task is only a NOTIFICATION that the screen was
+// missed — so this is a POINTER and nothing else. The chip deliberately gains
+// no action of its own; adding one would make the task a second place to do
+// the same job, which is exactly what was being fixed.
 //
-// The alert id rides on source_entity_id (promote_alerts_to_tasks writes it), and
-// the ACH screen resolves it back to the exact person and company through the
-// detector's own context_key — no name matching anywhere.
+// Since Sep 2026 the database keeps ONE rollup task (ach_enrollment_gap_rollup)
+// covering every open gap, so the pointer is simply the ACH Setups screen. The
+// older per-worker tasks (ach_enrollment_gap) are all closed but still render
+// in history, and point at the same screen.
 function autoTaskWorkHref(task) {
-  if (task?.task_type !== "ach_enrollment_gap") return null;
-  if (task?.source_entity_type !== "system_alert" || !task?.source_entity_id) return null;
-  return `${ACH_SETUP_PATH}?alert=${encodeURIComponent(task.source_entity_id)}`;
+  if (task?.task_type === "ach_enrollment_gap_rollup") return ACH_SETUP_PATH;
+  if (task?.task_type === "ach_enrollment_gap") return ACH_SETUP_PATH;
+  return null;
 }
 
 // "Auto" chip for a task the system raised from a system_alert, rather than a
@@ -1913,7 +3099,10 @@ function autoTaskWorkHref(task) {
 // this come from?", and the tooltip says which check produced it.
 function AutoChip({ task }) {
   const { user } = useAuth();
-  if (task?.source !== "system_alert") return null;
+  // 'system_alert' is what promote_alerts_to_tasks writes; 'auto' is what the
+  // ACH rollup maintainer (sync_ach_setup_rollup_task) writes. Both are the
+  // system, not a person.
+  if (task?.source !== "system_alert" && task?.source !== "auto") return null;
   const detector = humaniseAlertType(task?.task_type);
   const base = "border-0 bg-amber-100 text-amber-800 gap-1 inline-flex items-center";
   const inner = (
@@ -1928,7 +3117,7 @@ function AutoChip({ task }) {
   if (href) {
     return (
       <Link to={href} className="no-underline" onClick={(e) => e.stopPropagation()}>
-        <Badge className={`${base} hover:bg-amber-200`} title="Open this worker on ACH Setup Needed — the screen where this is actioned">
+        <Badge className={`${base} hover:bg-amber-200`} title="Open ACH Setups — the screen where this is actioned">
           {inner}
         </Badge>
       </Link>
@@ -1995,6 +3184,166 @@ function LinkChip({ to, tone, hoverTone, title, children }) {
   );
 }
 
+// The three descriptive fields on an Error Found report. Shown on the queue
+// card, the Errors tab card and the detail dialog; renders nothing when all
+// three are unset (they are optional).
+function ErrorFacts({ task }) {
+  if (!isErrorFound(task)) return null;
+  if (!task.error_what_wrong && !task.error_what_affected) return null;
+  return (
+    <div className="text-xs mt-1 space-y-0.5">
+      {task.error_what_wrong && (
+        <p><span className="font-medium">What was wrong:</span> {task.error_what_wrong}</p>
+      )}
+      {task.error_what_affected && (
+        <p><span className="font-medium">What it affected:</span> {task.error_what_affected}</p>
+      )}
+    </div>
+  );
+}
+
+// Close controls for an open Error Found report. `canClose` is the Operations
+// gate (mayCloseErrors); without it only the "corrected" switch renders, which
+// the reporter may flip on their own report.
+function ErrorCloseControls({ task, canClose, busy, onClose, onSetCorrected }) {
+  const [corrected, setCorrected] = useState(!!task.error_corrected);
+  React.useEffect(() => setCorrected(!!task.error_corrected), [task.id, task.error_corrected]);
+  return (
+    <div className="flex flex-wrap items-center gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2">
+      <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
+        <input
+          type="checkbox"
+          className="w-4 h-4"
+          checked={corrected}
+          disabled={busy}
+          onChange={(e) => {
+            setCorrected(e.target.checked);
+            onSetCorrected?.(e.target.checked);
+          }}
+        />
+        Corrected?
+      </label>
+      <div className="flex-1" />
+      {canClose && (
+        <Button
+          size="sm"
+          disabled={busy}
+          onClick={() => onClose?.(corrected)}
+          className="gap-1.5 bg-emerald-600 hover:bg-emerald-700"
+          title="Close this error report. The reporter is notified."
+        >
+          <CheckCircle2 className="w-4 h-4" /> Close error report
+        </Button>
+      )}
+    </div>
+  );
+}
+
+// Error Found reports per month, for reporting. Computed from the rows already
+// on the page (created_at reduced to the Pacific month — see
+// errorFoundByMonth). Renders nothing until the first report exists.
+function ErrorsByMonth({ tasks }) {
+  const rows = useMemo(() => errorFoundByMonth(tasks), [tasks]);
+  if (rows.length === 0) return null;
+  return (
+    <Card className="mb-4">
+      <CardContent className="pt-5">
+        <p className="text-xs font-semibold text-muted-foreground mb-2 inline-flex items-center gap-1.5">
+          <Bug className="w-3.5 h-3.5" /> Errors found by month
+        </p>
+        <div className="overflow-x-auto">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Month</TableHead>
+                <TableHead className="text-right">Reported</TableHead>
+                <TableHead className="text-right">Corrected</TableHead>
+                <TableHead className="text-right">Closed</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((r) => (
+                <TableRow key={r.month}>
+                  <TableCell className="text-sm">{monthLabel(r.month)}</TableCell>
+                  <TableCell className="text-sm text-right">{r.reported}</TableCell>
+                  <TableCell className="text-sm text-right">{r.corrected}</TableCell>
+                  <TableCell className="text-sm text-right">{r.closed}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// "Recently decided" — the requester's own approval requests decided in the last
+// 14 days (approved or denied). A record, so an outcome stays visible after its
+// alert is cleared. Each row opens the task's detail (and its comment thread).
+// "Denied" is the repo's status='rework' outcome of a decline; the decliner is
+// not stored on the row, so only approvals show a "by …" attribution.
+function RecentlyDecidedSection({ tasks, nameFor, commentCounts = {}, onOpen }) {
+  if (!tasks || tasks.length === 0) return null;
+  const fmtDecided = (iso) => {
+    try {
+      return iso ? format(new Date(iso), "MMM d, yyyy") : "";
+    } catch {
+      return "";
+    }
+  };
+  return (
+    <div className="mt-6">
+      <p className="text-xs font-semibold text-muted-foreground mb-2 inline-flex items-center gap-1.5">
+        <ShieldCheck className="w-3.5 h-3.5" /> Recently decided
+      </p>
+      <div className="space-y-2">
+        {tasks.map((t) => {
+          const approved = t.status === "approved";
+          const deciderName = approved && t.approved_by ? nameFor(t.approved_by) : null;
+          const amount =
+            t.approval_amount == null ? null : formatApprovalAmount(t.approval_amount);
+          const decidedAt = fmtDecided(t.closed_at || t.reviewed_at);
+          const count = commentCounts[t.id] || 0;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => onOpen?.(t.id)}
+              className="w-full text-left rounded-lg border border-border bg-background px-4 py-3 hover:bg-muted/50 transition-colors flex items-center gap-3 flex-wrap"
+            >
+              <Badge
+                className={
+                  approved
+                    ? "bg-emerald-100 text-emerald-700 border-0"
+                    : "bg-red-100 text-red-700 border-0"
+                }
+              >
+                {approved ? "Approved" : "Denied"}
+              </Badge>
+              <span className="font-medium">{t.title}</span>
+              {amount && <span className="text-sm text-muted-foreground">{amount}</span>}
+              <div className="flex-1" />
+              {deciderName && (
+                <span className="text-xs text-muted-foreground">by {deciderName}</span>
+              )}
+              {decidedAt && (
+                <span className="text-xs text-muted-foreground">{decidedAt}</span>
+              )}
+              <span
+                className="inline-flex items-center gap-1 text-xs text-muted-foreground"
+                title={`${count} comment${count === 1 ? "" : "s"}`}
+              >
+                <MessageSquare className="w-3.5 h-3.5" /> {count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function AttachmentsRow({ task }) {
   const files = Array.isArray(task.attachments) ? task.attachments : [];
   if (files.length === 0) return null;
@@ -2030,7 +3379,7 @@ function SilenceMarker({ status, daysSinceActivity }) {
 
 // Card footer: attach a file, open the discussion thread, and put the task down
 // until a date (snooze). Snooze is offered only where a handler is passed.
-function CardFooterActions({ task, onAttach, onOpen, onSnooze, busy }) {
+function CardFooterActions({ task, onAttach, onOpen, onSnooze, busy, children }) {
   return (
     <div className="flex flex-wrap items-center gap-3 mt-3">
       <label className="inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer text-muted-foreground hover:text-foreground">
@@ -2054,6 +3403,7 @@ function CardFooterActions({ task, onAttach, onOpen, onSnooze, busy }) {
         <MessageSquare className="w-3.5 h-3.5" /> Open thread / post update
       </button>
       {onSnooze && <SnoozeMenu task={task} onSnooze={onSnooze} busy={busy} variant="link" />}
+      {children}
     </div>
   );
 }
@@ -2072,14 +3422,29 @@ function CoveringBadge({ coveringFor }) {
   );
 }
 
-function QueueCard({ task, coveringFor, focused, daysSinceActivity, onSubmit, onAttach, onSnooze, onOpen, busy }) {
+function QueueCard({
+  task, coveringFor, focused, daysSinceActivity, onSubmit, onAttach, onSnooze, onOpen, busy,
+  canAcknowledge: mayAck = false, onAcknowledge,
+  pendingReassignment = null, canRequestReassignment: mayRequestReassign = false, onRequestReassignment,
+}) {
   const overdue = isOverdue(task);
+  // Inline "where does this belong?" input for a reassignment request.
+  const [requesting, setRequesting] = useState(false);
+  const [reassignReason, setReassignReason] = useState("");
+  // An insurance verification is worked from the detail dialog (outcome +
+  // note); the queue card only points there.
+  const verification = isInsuranceVerification(task);
   // An approval request has no reviewer, and submitMutation treats "no reviewer"
   // as self-close — so an unguarded button here would set status='approved' with
   // no exec involved. Suppressed for EVERYONE who can reach this card: the
   // requester and, under a coverage window, their backup. Closing one is the
   // Approvals tab's job alone.
   const approval = isApprovalRequest(task);
+  // An Error Found report sits on the reporter's list read-only for the same
+  // reason: it has no reviewer, and only Operations closes it.
+  const errorReport = isErrorFound(task);
+  // Reviewer = assignee: "Mark done" closes it outright (no review round trip).
+  const selfCloses = selfClosesOnSubmit(task);
   return (
     <Card className={focused ? "ring-2 ring-primary" : ""}>
       <CardContent className="pt-5">
@@ -2096,10 +3461,15 @@ function QueueCard({ task, coveringFor, focused, daysSinceActivity, onSubmit, on
               <PriorityBadge priority={task.priority} />
               <StatusBadge task={task} />
               <ApprovalBadge task={task} />
+              <ErrorFoundBadge task={task} />
+              <VerificationBadge task={task} />
+              <DepartmentChip task={task} />
               <SourceChip task={task} />
               <AutoChip task={task} />
               <TaskLinkChips task={task} />
               <CoveringBadge coveringFor={coveringFor} />
+              <AckBadge task={task} />
+              <ReassignPendingBadge request={pendingReassignment} />
               <SnoozedBadge task={task} />
               {overdue && (
                 <Badge className="bg-red-100 text-red-700 border-0 gap-1">
@@ -2126,23 +3496,52 @@ function QueueCard({ task, coveringFor, focused, daysSinceActivity, onSubmit, on
                 rule can genuinely have no reviewer and self-closes. */}
             <p className="text-xs text-muted-foreground mt-1">
               Due {task.due_date || "—"}
-              {approval ? " · awaiting an executive decision" : " · needs review to close"}
+              {approval
+                ? " · awaiting an executive decision"
+                : errorReport
+                  ? " · awaiting Operations"
+                  : verification
+                    ? " · closes when you record the outcome (open the task)"
+                    : selfCloses
+                      ? " · you are the reviewer — Mark done closes it"
+                      : " · needs review to close"}
             </p>
+            {pendingReassignment && (
+              <p className="text-xs text-amber-700 mt-1">
+                Reassignment requested — awaiting Operations. This stays with you, and stays due, until they act.
+              </p>
+            )}
+            {errorReport && <ErrorFacts task={task} />}
             <AttachmentsRow task={task} />
           </div>
-          {!approval && (
-            <Button size="sm" onClick={onSubmit} disabled={busy} className="gap-1.5 flex-shrink-0">
-              {task.reviewer_id ? (
-                <>
-                  <Send className="w-4 h-4" /> Submit
-                </>
-              ) : (
-                <>
-                  <CheckCircle2 className="w-4 h-4" /> Mark done
-                </>
-              )}
-            </Button>
-          )}
+          <div className="flex flex-col gap-2 flex-shrink-0 items-end">
+            {!approval && !errorReport && !verification && (
+              <Button size="sm" onClick={onSubmit} disabled={busy} className="gap-1.5">
+                {task.reviewer_id && !selfCloses ? (
+                  <>
+                    <Send className="w-4 h-4" /> Submit
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-4 h-4" /> Mark done
+                  </>
+                )}
+              </Button>
+            )}
+            {verification && (
+              <Button size="sm" onClick={onOpen} disabled={busy} className="gap-1.5">
+                <ClipboardCheck className="w-4 h-4" /> Record outcome
+              </Button>
+            )}
+            {/* One click, no dialog. A read receipt — it unlocks nothing and
+                blocks nothing. Hidden where the creator is the assignee. */}
+            {mayAck && (
+              <Button size="sm" variant="outline" onClick={onAcknowledge} disabled={busy} className="gap-1.5"
+                title="Let the creator know you have seen this. Changes nothing else.">
+                <Eye className="w-4 h-4" /> Acknowledge
+              </Button>
+            )}
+          </div>
         </div>
         <CardFooterActions
           task={task}
@@ -2150,7 +3549,46 @@ function QueueCard({ task, coveringFor, focused, daysSinceActivity, onSubmit, on
           onOpen={onOpen}
           onSnooze={onSnooze}
           busy={busy}
-        />
+        >
+          {mayRequestReassign && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setRequesting((v) => !v)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+              title="Ask Operations to move this task. It stays with you until they do."
+            >
+              <Shuffle className="w-3.5 h-3.5" /> Request reassignment
+            </button>
+          )}
+        </CardFooterActions>
+        {mayRequestReassign && requesting && (
+          <div className="mt-3 space-y-1">
+            <div className="flex items-center gap-2">
+              <Input
+                value={reassignReason}
+                onChange={(e) => setReassignReason(e.target.value)}
+                placeholder="Where do you think this belongs, and why? (required)"
+                className="h-9 text-sm"
+              />
+              <Button
+                size="sm"
+                disabled={busy || !reassignReason.trim()}
+                onClick={() => {
+                  onRequestReassignment?.(reassignReason.trim());
+                  setReassignReason("");
+                  setRequesting(false);
+                }}
+              >
+                Send request
+              </Button>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Goes to Operations. Nothing moves until they reassign it — the task stays on your
+              list with its current due date.
+            </p>
+          </div>
+        )}
       </CardContent>
     </Card>
   );
@@ -2366,6 +3804,523 @@ function PerPersonRollup({ metrics, nameFor }) {
 // Either way the first Approve or Decline resolves a request for everyone (the
 // conditional update in claimApprovalDecision is what makes that safe — see the
 // mutations above), and `canDecide` decides per row whether the controls render.
+// The Errors tab — every open Error Found report, oldest first, for the
+// Operations seat. Closing one is first-wins (closeErrorMutation).
+function ErrorsQueue({ reports, nameFor, focusTaskId, onOpen, onClose, onSetCorrected, busy }) {
+  if (reports.length === 0) {
+    return <EmptyState text="No open error reports. 🎉" />;
+  }
+  return (
+    <div className="space-y-3">
+      <p className="text-xs text-muted-foreground">
+        Errors reported by the team, waiting for Operations to review and close. Tick
+        &ldquo;Corrected?&rdquo; when the fix is in, then close the report — the reporter is told.
+      </p>
+      {reports.map((t) => (
+        <ErrorReportCard
+          key={t.id}
+          task={t}
+          reporterName={nameFor(t.assigned_to)}
+          focused={t.id === focusTaskId}
+          onOpen={() => onOpen?.(t.id)}
+          onClose={(corrected) => onClose(t, corrected)}
+          onSetCorrected={(corrected) => onSetCorrected(t, corrected)}
+          busy={busy}
+        />
+      ))}
+    </div>
+  );
+}
+
+function ErrorReportCard({ task, reporterName, focused, onOpen, onClose, onSetCorrected, busy }) {
+  const age = approvalAgeDays(task);
+  return (
+    <Card className={focused ? "ring-2 ring-primary" : ""}>
+      <CardContent className="pt-5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <button type="button" onClick={onOpen} className="font-semibold hover:underline text-left">
+                {task.title}
+              </button>
+              <ErrorFoundBadge task={task} />
+              <PriorityBadge priority={task.priority} />
+              <TaskLinkChips task={task} />
+            </div>
+            <p className="text-xs text-muted-foreground mt-1">
+              reported by <span className="font-medium text-foreground">{reporterName}</span>
+              {age == null ? "" : ` · ${age === 0 ? "today" : `${age} day${age === 1 ? "" : "s"} ago`}`}
+              {task.due_date ? ` · due ${task.due_date}` : ""}
+            </p>
+            <ErrorFacts task={task} />
+            {task.description && (
+              <p className="text-sm mt-2 whitespace-pre-wrap">{task.description}</p>
+            )}
+            <p className="text-xs text-muted-foreground mt-1">
+              <span className="font-medium text-foreground">Done when:</span> {task.acceptance_criteria}
+            </p>
+            <AttachmentsRow task={task} />
+            <div className="mt-3">
+              <ErrorCloseControls
+                task={task}
+                canClose
+                busy={busy}
+                onClose={onClose}
+                onSetCorrected={onSetCorrected}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={onOpen}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground mt-2"
+            >
+              <MessageSquare className="w-3.5 h-3.5" /> Open thread
+            </button>
+          </div>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// ── Reassignment requests (Operations / exec) ───────────────────────────────
+// Every open request, oldest first. Deciding one is first-wins
+// (claimReassignmentDecision). The task itself is untouched until "Reassign".
+function ReassignmentsQueue({
+  requests, tasks, nameFor, assignableUsers, roleFor, focusTaskId,
+  onOpen, onReassign, onDecline, busy,
+}) {
+  const taskById = useMemo(() => Object.fromEntries((tasks || []).map((t) => [t.id, t])), [tasks]);
+  if (requests.length === 0) {
+    return <EmptyState text="No reassignment requests waiting. 🎉" />;
+  }
+  return (
+    <div className="space-y-3">
+      <p className="text-xs text-muted-foreground">
+        Assignees asking for a task to be moved. Nothing has moved yet: each task is still with
+        the person who asked, still due when it was due. Reassign it, or decline with a reason —
+        either way they are told.
+      </p>
+      {requests.map((r) => {
+        const t = taskById[r.task_id];
+        if (!t) return null;
+        return (
+          <ReassignmentRequestCard
+            key={r.id}
+            request={r}
+            task={t}
+            nameFor={nameFor}
+            assignableUsers={assignableUsers}
+            roleFor={roleFor}
+            focused={t.id === focusTaskId}
+            onOpen={() => onOpen?.(t.id)}
+            onReassign={(newAssigneeId) => onReassign(t, r, newAssigneeId)}
+            onDecline={(reason) => onDecline(t, r, reason)}
+            busy={busy}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+function ReassignmentRequestCard({
+  request, task, nameFor, assignableUsers, roleFor, focused, onOpen, onReassign, onDecline, busy,
+}) {
+  const age = approvalAgeDays({ created_at: request.requested_at });
+  return (
+    <Card className={focused ? "ring-2 ring-primary" : ""}>
+      <CardContent className="pt-5">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button type="button" onClick={onOpen} className="font-semibold hover:underline text-left">
+            {task.title}
+          </button>
+          <PriorityBadge priority={task.priority} />
+          <StatusBadge task={task} />
+          <DepartmentChip task={task} />
+          <TaskLinkChips task={task} />
+          {isOverdue(task) && (
+            <Badge className="bg-red-100 text-red-700 border-0 gap-1">
+              <Clock className="w-3 h-3" /> Overdue
+            </Badge>
+          )}
+        </div>
+        <p className="text-xs text-muted-foreground mt-1">
+          Currently with <span className="font-medium text-foreground">{nameFor(task.assigned_to)}</span>
+          {" · requested by "}
+          <span className="font-medium text-foreground">{nameFor(request.requested_by)}</span>
+          {age == null ? "" : ` · ${age === 0 ? "today" : `${age} day${age === 1 ? "" : "s"} ago`}`}
+          {task.due_date ? ` · due ${task.due_date}` : ""}
+        </p>
+        <p className="text-sm mt-2">
+          <span className="font-medium">Where they think it belongs:</span> {request.reason}
+        </p>
+        <p className="text-xs text-muted-foreground mt-1">
+          <span className="font-medium text-foreground">Done when:</span> {task.acceptance_criteria}
+        </p>
+        <div className="mt-3">
+          <ReassignDecisionControls
+            task={task}
+            nameFor={nameFor}
+            assignableUsers={assignableUsers}
+            roleFor={roleFor}
+            busy={busy}
+            onReassign={onReassign}
+            onDecline={onDecline}
+          />
+        </div>
+        <button
+          type="button"
+          onClick={onOpen}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground mt-2"
+        >
+          <MessageSquare className="w-3.5 h-3.5" /> Open thread
+        </button>
+      </CardContent>
+    </Card>
+  );
+}
+
+// Reassign-to picker + decline-with-reason. `onDecline` is optional: without
+// a pending request (plain reassignment / department redirect from the detail
+// dialog) there is nothing to decline and only the picker renders.
+function ReassignDecisionControls({ task, nameFor, assignableUsers, roleFor, busy, onReassign, onDecline }) {
+  const [target, setTarget] = useState("");
+  const [declining, setDeclining] = useState(false);
+  const [reason, setReason] = useState("");
+  const options = (assignableUsers || []).filter((u) => u.id !== task.assigned_to);
+  return (
+    <div className="space-y-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <Select value={target} onValueChange={setTarget}>
+          <SelectTrigger className="h-9 w-64 text-sm"><SelectValue placeholder="Reassign to…" /></SelectTrigger>
+          <SelectContent>
+            {options.map((u) => (
+              <SelectItem key={u.id} value={u.id}>
+                <div className="flex flex-col">
+                  <span>{displayName(u)}</span>
+                  <span className="text-xs text-muted-foreground">{roleFor?.(u)}</span>
+                </div>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Button
+          size="sm"
+          disabled={busy || !target}
+          onClick={() => { onReassign?.(target); setTarget(""); }}
+          className="gap-1.5"
+        >
+          <Shuffle className="w-4 h-4" /> Reassign
+        </Button>
+        {onDecline && (
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => setDeclining((v) => !v)} className="gap-1.5">
+            <ThumbsDown className="w-4 h-4" /> Decline
+          </Button>
+        )}
+        <span className="text-xs text-muted-foreground">
+          Currently with {nameFor(task.assigned_to)}.
+        </span>
+      </div>
+      {onDecline && declining && (
+        <div className="flex items-center gap-2">
+          <Input
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="Why is it staying where it is? (required — the requester is told)"
+            className="h-9 text-sm"
+          />
+          <Button
+            size="sm"
+            variant="destructive"
+            disabled={busy || !reason.trim()}
+            onClick={() => { onDecline(reason.trim()); setReason(""); setDeclining(false); }}
+          >
+            Decline
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Detail-dialog reassignment section. Three audiences, one panel:
+//   • the requester (or anyone) sees the open request and that it is waiting;
+//   • Operations / exec decide it, or reassign outright with no request;
+//   • the assignee files a request when none is open.
+function ReassignmentPanel({
+  task, request, nameFor, assignableUsers, userMap, roleFor,
+  canDecide, canRequest, busy, onRequest, onReassign, onDecline,
+}) {
+  const [reason, setReason] = useState("");
+  const [showRequest, setShowRequest] = useState(false);
+  const [showReassign, setShowReassign] = useState(false);
+  // The picker is the assignable set plus whoever holds the task now (so a
+  // since-excluded holder still resolves by name in "Currently with").
+  const pickerUsers = useMemo(() => {
+    const list = [...(assignableUsers || [])];
+    const id = task?.assigned_to;
+    if (id && userMap?.[id] && !list.some((u) => u.id === id)) list.push(userMap[id]);
+    return list;
+  }, [assignableUsers, userMap, task?.assigned_to]);
+
+  return (
+    <div className="space-y-2">
+      {request && (
+        <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm">
+          <p className="font-medium text-amber-900 inline-flex items-center gap-1.5">
+            <Shuffle className="w-4 h-4" /> Reassignment requested by {nameFor(request.requested_by)} on {fmtWhen(request.requested_at)}
+          </p>
+          <p className="text-amber-900 mt-1">{request.reason}</p>
+          <p className="text-xs text-amber-800 mt-1">
+            The task is still with {nameFor(task.assigned_to)} and still due {task.due_date || "—"}. It moves only when Operations reassigns it.
+          </p>
+        </div>
+      )}
+      {request && canDecide && (
+        <ReassignDecisionControls
+          task={task}
+          nameFor={nameFor}
+          assignableUsers={pickerUsers}
+          roleFor={roleFor}
+          busy={busy}
+          onReassign={onReassign}
+          onDecline={onDecline}
+        />
+      )}
+      {!request && canDecide && (
+        showReassign ? (
+          <ReassignDecisionControls
+            task={task}
+            nameFor={nameFor}
+            assignableUsers={pickerUsers}
+            roleFor={roleFor}
+            busy={busy}
+            onReassign={onReassign}
+          />
+        ) : (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => setShowReassign(true)}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+            title={task.department ? "Redirect this department task to someone else" : "Move this task to someone else"}
+          >
+            <Shuffle className="w-3.5 h-3.5" /> {task.department ? "Redirect to someone else" : "Reassign"}
+          </button>
+        )
+      )}
+      {!request && canRequest && (
+        showRequest ? (
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <Input
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="Where do you think this belongs, and why? (required)"
+                className="h-9 text-sm"
+              />
+              <Button
+                size="sm"
+                disabled={busy || !reason.trim()}
+                onClick={() => { onRequest?.(reason.trim()); setReason(""); setShowRequest(false); }}
+              >
+                Send request
+              </Button>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Goes to Operations. Nothing moves until they reassign it — the task stays on your list
+              with its current due date.
+            </p>
+          </div>
+        ) : (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => setShowRequest(true)}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+            title="Ask Operations to move this task. It stays with you until they do."
+          >
+            <Shuffle className="w-3.5 h-3.5" /> Request reassignment
+          </button>
+        )
+      )}
+    </div>
+  );
+}
+
+// ── Insurance verification ──────────────────────────────────────────────────
+// Outcome + note. Recording it closes the task (recordOutcomeMutation); the
+// trigger refuses a close without it, so this is the only door.
+function VerificationOutcomePanel({ task, busy, onRecord }) {
+  const [outcome, setOutcome] = useState("");
+  const [note, setNote] = useState("");
+  const noteRequired = !!outcome && outcome !== VERIFICATION_OUTCOME_ACTIVE;
+  const canRecord = !!outcome && !busy && (!noteRequired || note.trim());
+  return (
+    <div className="rounded-md border border-sky-200 bg-sky-50 px-3 py-3 space-y-2">
+      <p className="text-sm font-medium text-sky-900 inline-flex items-center gap-1.5">
+        <ClipboardCheck className="w-4 h-4" /> Record the Anthem verification outcome
+        {task.verification_period ? ` for ${periodLabel(task.verification_period)}` : ""}
+      </p>
+      <div className="flex flex-wrap gap-3">
+        {VERIFICATION_OUTCOMES.map((o) => (
+          <label key={o.value} className="inline-flex items-center gap-1.5 text-sm cursor-pointer" title={o.hint}>
+            <input
+              type="radio"
+              name={`verification-outcome-${task.id}`}
+              value={o.value}
+              checked={outcome === o.value}
+              onChange={() => setOutcome(o.value)}
+              disabled={busy}
+            />
+            {o.label}
+          </label>
+        ))}
+      </div>
+      <Textarea
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        placeholder={noteRequired ? "What did Anthem say? (required for this outcome)" : "Note (optional) — e.g. confirmation number, who you spoke to."}
+        rows={2}
+        className="text-sm bg-white"
+      />
+      <div className="flex items-center gap-2">
+        <Button size="sm" disabled={!canRecord} onClick={() => onRecord?.(outcome, note.trim())} className="gap-1.5">
+          <CheckCircle2 className="w-4 h-4" /> Record and close
+        </Button>
+        <span className="text-xs text-muted-foreground">
+          Recording the outcome closes this task. There is no other way to close it.
+        </span>
+      </div>
+    </div>
+  );
+}
+
+// Month-to-date view: verified / outstanding / lapsed counts, and the month's
+// rows. The COUNTS come from insurance_verification_month_summary() (SECURITY
+// DEFINER — correct even when the viewer cannot see every row); the ROW LIST
+// is whatever this viewer can read. Pre-migration the rpc fails and the
+// client-side rollup (verificationRollup) carries the counts instead.
+function InsuranceVerificationTab({ tasks, nameFor, residentNameFor, defaultAssigneeRow, onOpen }) {
+  const { canOpenResident } = React.useContext(TaskLinkNames);
+  const periods = useMemo(() => verificationPeriods(tasks), [tasks]);
+  const currentPeriod = periodOf();
+  const [period, setPeriod] = useState(currentPeriod);
+  const periodOptions = useMemo(
+    () => (periods.includes(currentPeriod) ? periods : [currentPeriod, ...periods]),
+    [periods, currentPeriod],
+  );
+  const local = useMemo(() => verificationRollup(tasks, period), [tasks, period]);
+
+  const { data: summary } = useQuery({
+    queryKey: ["insurance-verification-summary", period],
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("insurance_verification_month_summary", { p_period: period });
+      if (error) throw error;
+      return Array.isArray(data) ? data[0] || null : data || null;
+    },
+    staleTime: 15000,
+    retry: false,
+  });
+
+  const n = (server, fallback) => (summary && server != null ? Number(server) : fallback);
+  const raised = n(summary?.raised, local.raised);
+  const verified = n(summary?.verified_active, local.verifiedActive);
+  const lapsed = n(summary?.lapsed, local.lapsed);
+  const unable = n(summary?.unable_to_verify, local.unableToVerify);
+  const outstanding = n(summary?.outstanding, local.outstanding);
+  const targets = summary?.targets != null ? Number(summary.targets) : null;
+  const notYetRaised = targets != null && period === currentPeriod ? Math.max(0, targets - raised) : null;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <p className="text-sm text-muted-foreground flex-1 min-w-[16rem]">
+          Anthem requires monthly confirmation that coverage is still active. One task per affected
+          MasterCare billing profile is raised automatically, spread over the first five business
+          days of the month, and closes when its outcome is recorded.
+        </p>
+        <div className="flex items-center gap-2">
+          <Label className="text-xs">Month</Label>
+          <Select value={period} onValueChange={setPeriod}>
+            <SelectTrigger className="w-44 h-8 text-xs"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {periodOptions.map((p) => (
+                <SelectItem key={p} value={p}>{periodLabel(p)}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+
+      {defaultAssigneeRow && defaultAssigneeRow.status !== "ok" && (
+        <p className="text-xs text-red-600">{taskRoutingIssueMessage(defaultAssigneeRow)}</p>
+      )}
+      {defaultAssigneeRow?.status === "ok" && (
+        <p className="text-xs text-muted-foreground">
+          New verification tasks go to {displayName(defaultAssigneeRow.user)} (Admin Users → Task routing).
+        </p>
+      )}
+
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+        <CountCard label="Verified active" value={verified} icon={CheckCircle2} color="text-emerald-600" />
+        <CountCard label="Outstanding" value={outstanding} icon={Clock} color="text-amber-600" />
+        <CountCard label="Lapsed" value={lapsed} icon={AlertTriangle} color="text-red-600" />
+        <CountCard label="Unable to verify" value={unable} icon={HelpCircle} color="text-slate-600" />
+        <CountCard
+          label={notYetRaised != null ? `Raised (${notYetRaised} still to come)` : "Raised"}
+          value={raised}
+          icon={ClipboardCheck}
+          color="text-sky-600"
+        />
+      </div>
+
+      {local.rows.length === 0 ? (
+        <EmptyState text={period === currentPeriod ? "No verification tasks raised yet this month." : "No verification tasks for this month."} />
+      ) : (
+        <Card>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Resident</TableHead>
+                <TableHead>Assignee</TableHead>
+                <TableHead>Due</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead>Note</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {local.rows.map((t) => (
+                <TableRow key={t.id}>
+                  <TableCell className="text-sm">
+                    <button type="button" onClick={() => onOpen?.(t.id)} className="font-medium hover:underline text-left">
+                      {residentNameFor?.(t.resident_id) || t.client_name || "Resident"}
+                    </button>
+                    {t.resident_id && canOpenResident && (
+                      <div>
+                        <Link to={`/residents/${t.resident_id}?tab=insurance`} className="text-xs text-blue-600 hover:underline">
+                          Insurance tab
+                        </Link>
+                      </div>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-sm">{nameFor(t.assigned_to)}</TableCell>
+                  <TableCell className={`text-sm ${isOverdue(t) ? "text-red-600 font-medium" : ""}`}>{t.due_date || "—"}</TableCell>
+                  <TableCell><StatusBadge task={t} /></TableCell>
+                  <TableCell className="text-xs text-muted-foreground max-w-xs truncate" title={t.verification_note || ""}>
+                    {t.verification_note || "—"}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </Card>
+      )}
+    </div>
+  );
+}
+
 function ApprovalsQueue({
   approvals, generalTier = true, canDecide, nameFor, focusTaskId,
   onOpen, onApprove, onDecline, busy,
@@ -2515,13 +4470,16 @@ function ApprovalRequestCard({
   );
 }
 
-function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics = [], focusTaskId, daysSinceActivityByTask = {}, onOpen, showSnoozed, onShowSnoozedChange }) {
+function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics = [], focusTaskId, daysSinceActivityByTask = {}, reassignRequests = [], onOpen, showSnoozed, onShowSnoozedChange }) {
   // Same rule as the chips: the Resident cell is a link only for a viewer whose
   // role can actually open /residents/:id.
   const { canOpenResident } = React.useContext(TaskLinkNames);
   const [assigneeFilter, setAssigneeFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [typeFilter, setTypeFilter] = useState("all");
   const [residentFilter, setResidentFilter] = useState("all");
+  // "Assigned but not acknowledged" is the lever this filter exists for.
+  const [ackFilter, setAckFilter] = useState(ACK_FILTER_ALL);
   const [sortBy, setSortBy] = useState("due_date");
   const [sortDir, setSortDir] = useState("asc");
 
@@ -2545,8 +4503,12 @@ function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics =
     let r = filterSnoozed(tasks, { showSnoozed });
     if (assigneeFilter !== "all") r = r.filter((t) => t.assigned_to === assigneeFilter);
     if (statusFilter !== "all") r = r.filter((t) => t.status === statusFilter);
+    // By BUCKET, not raw task_type: a null (pre-backfill) or detector-name
+    // task_type is an ordinary task — see taskTypeBucket.
+    if (typeFilter !== "all") r = r.filter((t) => taskTypeBucket(t) === typeFilter);
     if (residentFilter === "none") r = r.filter((t) => !t.resident_id);
     else if (residentFilter !== "all") r = r.filter((t) => t.resident_id === residentFilter);
+    if (ackFilter !== ACK_FILTER_ALL) r = r.filter((t) => ackFilterMatches(t, ackFilter));
     // resident_id sorts by the NAME shown in the column, not by the raw uuid —
     // a uuid ordering would look random to the reader.
     const sortValue = (t) =>
@@ -2556,7 +4518,7 @@ function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics =
       return sortDir === "asc" ? cmp : -cmp;
     });
     return r;
-  }, [tasks, showSnoozed, assigneeFilter, statusFilter, residentFilter, residentNameFor, sortBy, sortDir]);
+  }, [tasks, showSnoozed, assigneeFilter, statusFilter, typeFilter, residentFilter, ackFilter, residentNameFor, sortBy, sortDir]);
 
   const toggleSort = (col) => {
     if (sortBy === col) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
@@ -2574,6 +4536,7 @@ function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics =
   return (
     <div>
       <PerPersonRollup metrics={metrics} nameFor={nameFor} />
+      <ErrorsByMonth tasks={tasks} />
 
       <div className="flex flex-wrap gap-3 items-center mb-4">
         <div className="flex items-center gap-2">
@@ -2596,6 +4559,31 @@ function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics =
               <SelectItem value="all">All statuses</SelectItem>
               {["pending", "submitted", "approved", "rework", "cancelled"].map((s) => (
                 <SelectItem key={s} value={s}>{STATUS_LABEL[s]}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="flex items-center gap-2">
+          <Label className="text-xs">Type</Label>
+          <Select value={typeFilter} onValueChange={setTypeFilter}>
+            <SelectTrigger className="w-40 h-8 text-xs"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All types</SelectItem>
+              {/* The FILTER list: the creatable types plus the system-raised
+                  buckets (insurance verification). */}
+              {TASK_TYPE_FILTER_OPTIONS.map((o) => (
+                <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="flex items-center gap-2">
+          <Label className="text-xs">Acknowledgment</Label>
+          <Select value={ackFilter} onValueChange={setAckFilter}>
+            <SelectTrigger className="w-52 h-8 text-xs"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {ACK_FILTER_OPTIONS.map((o) => (
+                <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
               ))}
             </SelectContent>
           </Select>
@@ -2656,13 +4644,18 @@ function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics =
                       {t.title}
                     </button>
                     <div className="text-xs text-muted-foreground line-clamp-1">{t.acceptance_criteria}</div>
-                    {(isApprovalRequest(t) || isSnoozed(t)) && (
+                    {(isApprovalRequest(t) || isErrorFound(t) || isInsuranceVerification(t) || t.department || isSnoozed(t) || pendingRequestFor(reassignRequests, t.id)) && (
                       <div className="flex items-center gap-1.5 flex-wrap mt-1">
                         <ApprovalBadge task={t} />
+                        <ErrorFoundBadge task={t} />
+                        <VerificationBadge task={t} />
+                        <DepartmentChip task={t} />
+                        <ReassignPendingBadge request={pendingRequestFor(reassignRequests, t.id)} />
                         <SnoozedBadge task={t} />
                       </div>
                     )}
                     <ApprovedByLine task={t} nameFor={nameFor} />
+                    <ErrorClosedByLine task={t} nameFor={nameFor} />
                     <div className="mt-0.5">
                       <SilenceMarker status={t.status} daysSinceActivity={daysSinceActivityByTask[t.id]} />
                     </div>
@@ -2671,6 +4664,17 @@ function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics =
                     {nameFor(t.assigned_to)}
                     {isApprovalRequest(t) && (
                       <div className="text-xs text-muted-foreground">requester</div>
+                    )}
+                    {isErrorFound(t) && (
+                      <div className="text-xs text-muted-foreground">reporter</div>
+                    )}
+                    {/* The receipt, where one is owed. */}
+                    {needsAcknowledgment(t) && (
+                      <div className={`text-xs ${isAcknowledged(t) ? "text-emerald-700" : isUnacknowledged(t) ? "text-amber-700" : "text-muted-foreground"}`}>
+                        {isAcknowledged(t)
+                          ? `acknowledged ${fmtDay(t.acknowledged_at)}`
+                          : isUnacknowledged(t) ? "not acknowledged" : ""}
+                      </div>
                     )}
                   </TableCell>
                   <TableCell className="text-sm">
@@ -2717,6 +4721,10 @@ const EMPTY_TASK_FORM = {
   approval_amount: "",
   approval_recurrence: DEFAULT_RECURRENCE,
   requested_approver_id: "",
+  // Error Found only. All optional; "" / false are stored as NULL / false.
+  error_what_wrong: "",
+  error_what_affected: "",
+  error_corrected: false,
 };
 
 // Required for EVERY task: title, due date, acceptance criteria. The
@@ -2732,9 +4740,14 @@ const EMPTY_TASK_FORM = {
 //                         a reviewer. It is not handed to one person, and its
 //                         reviewer is the exec tier as a group — naming one
 //                         would be wrong, so requiring one would be too.
+//   • error_found       → nothing beyond the three common fields. Its three
+//                         descriptive fields are optional by design, and like an
+//                         approval request it has neither an assignee nor a
+//                         reviewer — it is routed to Operations, who close it.
 const taskFormValid = (form) => {
   if (!(form.title.trim() && form.due_date && form.acceptance_criteria.trim())) return false;
   if (form.task_type === TASK_TYPE_APPROVAL) return approvalFormValid(form);
+  if (form.task_type === TASK_TYPE_ERROR_FOUND) return true;
   return !!(form.assigned_to && form.reviewer_id);
 };
 
@@ -2800,9 +4813,19 @@ function ResidentCombobox({ residents, value, onChange }) {
 function TaskFormFields({
   form, set, activeUsers, roleFor, approverOptions = [],
   residents = [], facilities = [], facilityForResident, lockTaskType = false,
+  routingWarning = null,
+  // Create only: offer the three departments alongside people. A department
+  // resolves to its default assignee at save time (createMutation).
+  allowDepartments = false, departmentPreview = null,
+  // Edit only: true for everyone outside canReassignTask — the select shows
+  // the current assignee and cannot be changed (see EditTaskDialog).
+  assigneeLocked = false,
 }) {
   const acCritEmpty = !form.acceptance_criteria.trim();
   const isApproval = form.task_type === TASK_TYPE_APPROVAL;
+  const isError = form.task_type === TASK_TYPE_ERROR_FOUND;
+  const chosenDepartment = allowDepartments ? parseDepartmentValue(form.assigned_to) : null;
+  const departmentRoute = chosenDepartment && departmentPreview ? departmentPreview(chosenDepartment) : null;
   // Two categories (policy exception, other) routinely have no dollar figure, so
   // the Amount field's asterisk, red border and error text are all driven off
   // the CATEGORY rather than being unconditional. When the amount is optional a
@@ -2853,8 +4876,10 @@ function TaskFormFields({
         <Select value={form.task_type} onValueChange={(v) => set("task_type", v)} disabled={lockTaskType}>
           <SelectTrigger><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem value="task">Task</SelectItem>
-            <SelectItem value={TASK_TYPE_APPROVAL}>Approval request</SelectItem>
+            {/* Order is fixed: Task, Approval request, Error Found. */}
+            {TASK_TYPE_OPTIONS.map((o) => (
+              <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+            ))}
           </SelectContent>
         </Select>
         {isApproval && (
@@ -2864,26 +4889,88 @@ function TaskFormFields({
               : "Goes to every executive at once — the first one to decide closes it. You stay on it as the requester."}
           </p>
         )}
+        {isError && (
+          <p className="text-xs text-muted-foreground mt-1">
+            Goes to Operations, who review and close it. You stay on it as the reporter.
+          </p>
+        )}
+        {isError && routingWarning && (
+          <p className="text-xs text-red-600 mt-1">{routingWarning}</p>
+        )}
       </div>
 
-      {/* Assign to (required) — hidden for an approval request, which is not
-          handed to one person. */}
-      {!isApproval && (
+      {/* Assign to (required) — hidden for an approval request or an error
+          report, neither of which is handed to one person. */}
+      {!isApproval && !isError && (
         <div>
           <Label>Assign to <span className="text-red-500">*</span></Label>
-          <Select value={form.assigned_to} onValueChange={(v) => set("assigned_to", v)}>
-            <SelectTrigger><SelectValue placeholder="Choose a person" /></SelectTrigger>
+          <Select value={form.assigned_to} onValueChange={(v) => set("assigned_to", v)} disabled={assigneeLocked}>
+            <SelectTrigger><SelectValue placeholder={allowDepartments ? "Choose a person or a department" : "Choose a person"} /></SelectTrigger>
             <SelectContent>
-              {activeUsers.map((u) => (
-                <SelectItem key={u.id} value={u.id}>
-                  <div className="flex flex-col">
-                    <span>{displayName(u)}</span>
-                    <span className="text-xs text-muted-foreground">{roleFor(u)}</span>
-                  </div>
-                </SelectItem>
-              ))}
+              {allowDepartments ? (
+                <>
+                  {/* People first, then the three departments. A department
+                      is not a queue: it resolves to one named person on save,
+                      and that person is shown below before anything is
+                      written. */}
+                  <SelectGroup>
+                    <SelectLabel>People</SelectLabel>
+                    {activeUsers.map((u) => (
+                      <SelectItem key={u.id} value={u.id}>
+                        <div className="flex flex-col">
+                          <span>{displayName(u)}</span>
+                          <span className="text-xs text-muted-foreground">{roleFor(u)}</span>
+                        </div>
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                  <SelectGroup>
+                    <SelectLabel>Departments</SelectLabel>
+                    {DEPARTMENTS.map((d) => (
+                      <SelectItem key={d.key} value={departmentAssigneeValue(d.key)}>
+                        <div className="flex flex-col">
+                          <span className="inline-flex items-center gap-1.5">
+                            <Building2 className="w-3.5 h-3.5 text-cyan-700" /> {d.label}
+                          </span>
+                          <span className="text-xs text-muted-foreground">department → its {d.seat}</span>
+                        </div>
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </>
+              ) : (
+                activeUsers.map((u) => (
+                  <SelectItem key={u.id} value={u.id}>
+                    <div className="flex flex-col">
+                      <span>{displayName(u)}</span>
+                      <span className="text-xs text-muted-foreground">{roleFor(u)}</span>
+                    </div>
+                  </SelectItem>
+                ))
+              )}
             </SelectContent>
           </Select>
+          {assigneeLocked && (
+            <p className="text-xs text-muted-foreground mt-1">
+              Only Operations or an Executive can change the assignee. Everything else here is yours to edit.
+            </p>
+          )}
+          {chosenDepartment && departmentRoute && (
+            departmentRoute.user && !departmentRoute.fallback ? (
+              <p className="text-xs text-muted-foreground mt-1">
+                Goes to <span className="font-medium text-foreground">{displayName(departmentRoute.user)}</span>,
+                the {departmentByKey(chosenDepartment)?.seat}. It becomes an ordinary task on their list the
+                moment it is saved; only Operations or an Executive can redirect it.
+              </p>
+            ) : (
+              <p className="text-xs text-red-600 mt-1">
+                {departmentLabel(chosenDepartment)} has no active default assignee.{" "}
+                {departmentRoute.user
+                  ? `This task will go to the platform owner (${displayName(departmentRoute.user)}) instead, and System Health will flag it.`
+                  : "There is no platform owner to fall back to, so it cannot be saved this way — assign a person."}
+              </p>
+            )
+          )}
         </div>
       )}
 
@@ -2994,6 +5081,41 @@ function TaskFormFields({
         </>
       )}
 
+      {/* What was wrong / what it affected / corrected — Error Found only.
+          All three are optional: a quick report with just a title is better
+          than one that never gets filed. */}
+      {isError && (
+        <>
+          <div>
+            <Label>What was wrong <span className="text-muted-foreground text-xs">(optional)</span></Label>
+            <Textarea
+              value={form.error_what_wrong}
+              onChange={(e) => set("error_what_wrong", e.target.value)}
+              placeholder="e.g. Payment posted to the wrong invoice."
+              rows={2}
+            />
+          </div>
+          <div>
+            <Label>What it affected <span className="text-muted-foreground text-xs">(optional)</span></Label>
+            <Textarea
+              value={form.error_what_affected}
+              onChange={(e) => set("error_what_affected", e.target.value)}
+              placeholder="e.g. The resident's September statement."
+              rows={2}
+            />
+          </div>
+          <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
+            <input
+              type="checkbox"
+              className="w-4 h-4"
+              checked={!!form.error_corrected}
+              onChange={(e) => set("error_corrected", e.target.checked)}
+            />
+            Corrected?
+          </label>
+        </>
+      )}
+
       {/* Title (required) */}
       <div>
         <Label>Title <span className="text-red-500">*</span></Label>
@@ -3031,8 +5153,11 @@ function TaskFormFields({
           HIDDEN for an approval request: its reviewer is the exec tier as a
           GROUP, so naming one person would be wrong. That is not a hole in the
           rule above — an approval request can never self-close either (see
-          canCloseFromAssigneeSeat and the guard in submitMutation). */}
-      {!isApproval && (
+          canCloseFromAssigneeSeat and the guard in submitMutation).
+
+          HIDDEN for an Error Found report for the same reason: Operations is
+          its reviewer, as a group, and it never self-closes either. */}
+      {!isApproval && !isError && (
         <div>
           <Label>Reviewer <span className="text-red-500">*</span></Label>
           <Select value={form.reviewer_id} onValueChange={(v) => set("reviewer_id", v)}>
@@ -3115,13 +5240,14 @@ function TaskFormFields({
 function CreateTaskDialog({
   open, onOpenChange, activeUsers, roleFor, approverOptions,
   residents, facilities, facilityForResident, seed,
-  onSubmit, submitting,
+  onSubmit, submitting, routingWarning = null, departmentPreview = null,
 }) {
   const [form, setForm] = useState(EMPTY_TASK_FORM);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
 
   const canSubmit = taskFormValid(form) && !submitting;
   const isApproval = form.task_type === TASK_TYPE_APPROVAL;
+  const isError = form.task_type === TASK_TYPE_ERROR_FOUND;
 
   const seedResidentId = seed?.resident_id || "";
 
@@ -3149,7 +5275,9 @@ function CreateTaskDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{isApproval ? "New Approval Request" : "New Task"}</DialogTitle>
+          <DialogTitle>
+            {isApproval ? "New Approval Request" : isError ? "Report an Error" : "New Task"}
+          </DialogTitle>
         </DialogHeader>
 
         <TaskFormFields
@@ -3161,14 +5289,17 @@ function CreateTaskDialog({
           residents={residents}
           facilities={facilities}
           facilityForResident={facilityForResident}
+          routingWarning={routingWarning}
+          allowDepartments
+          departmentPreview={departmentPreview}
         />
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button disabled={!canSubmit} onClick={() => onSubmit(form)}>
             {submitting
-              ? isApproval ? "Sending…" : "Creating…"
-              : isApproval ? "Send for approval" : "Create Task"}
+              ? isApproval || isError ? "Sending…" : "Creating…"
+              : isApproval ? "Send for approval" : isError ? "Report error" : "Create Task"}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -3182,6 +5313,9 @@ function CreateTaskDialog({
 function EditTaskDialog({
   open, onOpenChange, task, activeUsers, userMap, roleFor, approverOptions,
   residents, facilities, facilityForResident, onSave, saving,
+  // canReassignTask for the signed-in user. False locks the assignee select;
+  // the mutation refuses the write regardless (defence in depth).
+  canReassign = false,
 }) {
   const [form, setForm] = useState(EMPTY_TASK_FORM);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
@@ -3190,7 +5324,11 @@ function EditTaskDialog({
     if (!open || !task) return;
     setForm({
       // Seeded, never editable — see lockTaskType on TaskFormFields below.
-      task_type: isApprovalRequest(task) ? TASK_TYPE_APPROVAL : "task",
+      task_type: isApprovalRequest(task)
+        ? TASK_TYPE_APPROVAL
+        : isErrorFound(task)
+          ? TASK_TYPE_ERROR_FOUND
+          : TASK_TYPE_TASK,
       assigned_to: task.assigned_to || "",
       title: task.title || "",
       due_date: task.due_date || "",
@@ -3206,6 +5344,9 @@ function EditTaskDialog({
       // reads as one-time — seed the select the same way the display does.
       approval_recurrence: task.approval_recurrence || DEFAULT_RECURRENCE,
       requested_approver_id: task.requested_approver_id || "",
+      error_what_wrong: task.error_what_wrong || "",
+      error_what_affected: task.error_what_affected || "",
+      error_corrected: !!task.error_corrected,
     });
   }, [open, task?.id]);
 
@@ -3250,11 +5391,13 @@ function EditTaskDialog({
           facilities={facilities}
           facilityForResident={facilityForResident}
           lockTaskType
+          assigneeLocked={!canReassign}
         />
 
         <p className="text-xs text-muted-foreground">
-          Changing the assignee notifies the new person by email. Any other edit is
-          recorded on the timeline only — nobody is emailed.
+          {canReassign
+            ? "Changing the assignee notifies the new person by email. Any other edit is recorded on the timeline only — nobody is emailed."
+            : "Edits are recorded on the timeline only — nobody is emailed."}
         </p>
 
         <DialogFooter>
@@ -3474,13 +5617,39 @@ function eventLine(ev, nameOf) {
   // The coverage segment is rendered by `cov`; strip it from any detail we echo.
   const detail = detailWithoutCovering(ev.detail);
   switch (ev.event) {
-    case "created": return `${who} created this task`;
-    case "submitted": return selfClosed ? `${who} completed this task (no reviewer)${cov}` : `${who} submitted for review${cov}`;
+    case "created":
+      if ((detail || "").startsWith("error reported")) {
+        return `${who} reported this error${detail ? ` (${detail.replace(/^error reported · /, "")})` : ""}`;
+      }
+      if ((detail || "").startsWith("department task")) {
+        return `${who} created this task for a department (${detail.replace(/^department task · /, "")})`;
+      }
+      if ((detail || "").startsWith("insurance verification")) {
+        return `Raised automatically — ${detail}`;
+      }
+      return `${who} created this task`;
+    // The read receipt. One line, no status change.
+    case "acknowledged": return `${who} acknowledged this task${cov}`;
+    case "reassignment_requested": return `${who} requested reassignment${cov}${detail ? `: ${detail}` : ""}`;
+    case "reassigned": return `${who} reassigned this task${detail ? ` (${detail})` : ""}`;
+    case "reassignment_declined": return `${who} declined the reassignment request${detail ? `: ${detail}` : ""}`;
+    case "verification_recorded": return `${who} recorded the verification outcome${cov}${detail ? `: ${detail}` : ""}`;
+    case "submitted":
+      if (!selfClosed) return `${who} submitted for review${cov}`;
+      return (detail || "").includes("assignee is the reviewer")
+        ? `${who} completed this task (own reviewer — no review step)${cov}`
+        : `${who} completed this task (no reviewer)${cov}`;
     case "approved":
       if (selfClosed) return null;
+      if ((detail || "").startsWith("error closed")) {
+        return `${who} closed this error report${cov}${detail.includes("not corrected") ? " — not corrected" : " — corrected"}`;
+      }
       return detail === "approval granted"
         ? `${who} approved this request${cov}`
         : `${who} approved this task${cov}`;
+    // Written when an error report could not reach Operations. Kept loud on
+    // purpose — it is the record that routing was broken at the time.
+    case "routing_warning": return `⚠ Routing warning: ${detail || ev.detail || "unrouted"}`;
     case "declined": return `${who} declined this request${cov}${detail ? `: ${detail}` : ""}`;
     case "sent_back": return `${who} sent it back${cov}${detail ? `: ${detail}` : ""}`;
     // A question is NOT a rework — the wording keeps that distinction visible on
@@ -3490,7 +5659,9 @@ function eventLine(ev, nameOf) {
     case "reopened":
       return detail === "approval revoked on reopen"
         ? `${who} reopened this request — the earlier approval no longer stands${cov}`
-        : `${who} reopened this task${cov}`;
+        : detail === "error report reopened"
+          ? `${who} reopened this error report${cov}`
+          : `${who} reopened this task${cov}`;
     case "edited": return `${who} edited this task${detail ? `: ${detail}` : ""}`;
     case "reminded": return `Reminder sent${ev.detail ? ` (${ev.detail})` : ""}`;
     case "escalated": return `Escalated${ev.detail ? ` (${ev.detail})` : ""}`;
@@ -3509,6 +5680,9 @@ function TaskDetailDialog({
   daysSinceActivity, coveredIds, onPostUpdate, onEditComment, onSubmit, onApprove, onSendBack,
   onAskQuestion, onRequestChange, onReopenTask, onEscalate, onSnooze,
   onAttachToTask, onEditTask, onCancelTask, onDeleteTask, busy,
+  mayCloseErrors = false, onCloseError, onSetCorrected,
+  mayReassign = false, reassignRequests = [],
+  onAcknowledge, onRequestReassignment, onReassign, onDeclineReassignment, onRecordOutcome,
 }) {
   const qc = useQueryClient();
   const taskId = task?.id || null;
@@ -3571,6 +5745,7 @@ function TaskDetailDialog({
   const coveringAssignee = !isAssignee && covers(task.assigned_to);
   const coveringReviewer = !isReviewer && covers(task.reviewer_id);
   const approval = isApprovalRequest(task);
+  const errorReport = isErrorFound(task);
   // Closing from the assignee seat. This is the SAME predicate the queue card
   // uses, and it refuses an approval request for EVERYONE — the requester and,
   // under a coverage window, their backup. An approval request has no reviewer,
@@ -3627,6 +5802,18 @@ function TaskDetailDialog({
     !terminal &&
     !!(isAssignee || coveringAssignee || isReviewer || coveringReviewer || mayEdit);
 
+  // The read receipt: assignee seat only, hidden where none is owed.
+  const mayAck = canAcknowledge({ task, userId: currentUser?.id, coveredIds });
+  // The open reassignment request on this task, if any.
+  const pendingReassign = pendingRequestFor(reassignRequests, task.id);
+  const mayRequestReassign = canRequestReassignment({
+    task, userId: currentUser?.id, coveredIds, requests: reassignRequests,
+  });
+  const verification = isInsuranceVerification(task);
+  const mayRecordOutcome = canRecordOutcome({
+    task, userId: currentUser?.id, coveredIds, mayEdit,
+  });
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
@@ -3636,10 +5823,15 @@ function TaskDetailDialog({
             <PriorityBadge priority={task.priority} />
             <StatusBadge task={task} />
             <ApprovalBadge task={task} />
+            <ErrorFoundBadge task={task} />
+            <VerificationBadge task={task} />
+            <DepartmentChip task={task} />
             <SourceChip task={task} />
             <AutoChip task={task} />
             <TaskLinkChips task={task} />
             <CoveringBadge coveringFor={coveringFor} />
+            <AckBadge task={task} />
+            <ReassignPendingBadge request={pendingReassign} />
             <SnoozedBadge task={task} />
             {isOverdue(task) && (
               <Badge className="bg-red-100 text-red-700 border-0 gap-1">
@@ -3648,8 +5840,17 @@ function TaskDetailDialog({
             )}
             <SilenceMarker status={task.status} daysSinceActivity={daysSinceActivity} />
           </DialogTitle>
-          {(mayEdit || mayCancel || mayDelete || mayReopen || mayEscalate || maySnooze) && (
+          {(mayEdit || mayCancel || mayDelete || mayReopen || mayEscalate || maySnooze || mayAck) && (
             <div className="flex flex-wrap items-center gap-1 pt-1">
+              {mayAck && onAcknowledge && (
+                <Button
+                  size="sm" variant="ghost" disabled={busy}
+                  onClick={onAcknowledge} className="h-7 gap-1.5 px-2 text-xs"
+                  title="Let the creator know you have seen this. Changes nothing else."
+                >
+                  <Eye className="w-3.5 h-3.5" /> Acknowledge
+                </Button>
+              )}
               {maySnooze && onSnooze && (
                 <SnoozeMenu task={task} onSnooze={onSnooze} busy={busy} />
               )}
@@ -3723,15 +5924,48 @@ function TaskDetailDialog({
             <p className="text-xs text-muted-foreground whitespace-pre-wrap">{task.description}</p>
           )}
           <p className="text-xs text-muted-foreground">
-            {approval ? "Requested by: " : "Assignee: "}
+            {approval ? "Requested by: " : errorReport ? "Reported by: " : "Assignee: "}
             {nameFor(task.assigned_to)}
             {approval
               ? " · Decided by: the executive tier (first decision wins)"
-              : ` · Reviewer: ${task.reviewer_id ? nameFor(task.reviewer_id) : "— (self-close)"}`}
+              : errorReport
+                ? " · Closed by: Operations"
+                : ` · Reviewer: ${
+                    task.reviewer_id
+                      ? `${nameFor(task.reviewer_id)}${selfClosesOnSubmit(task) ? " (self — closes on Mark done)" : ""}`
+                      : "— (self-close)"
+                  }`}
             {" · "}Due {task.due_date || "—"}
           </p>
+          {/* The read receipt, where one is owed. Display only. */}
+          {needsAcknowledgment(task) && (
+            <p className={`text-xs ${isAcknowledged(task) ? "text-emerald-700" : "text-muted-foreground"}`}>
+              {isAcknowledged(task)
+                ? `Acknowledged by ${nameFor(task.acknowledged_by)} on ${fmtWhen(task.acknowledged_at)}`
+                : isUnacknowledged(task)
+                  ? "Not yet acknowledged by the assignee."
+                  : null}
+            </p>
+          )}
+          {/* How a department task arrived, for life. */}
+          {task.department && (
+            <p className="text-xs text-cyan-800">
+              Handed to the {departmentLabel(task.department)} department and routed to its default
+              assignee. Only Operations or an Executive can redirect it.
+            </p>
+          )}
+          {errorReport && <ErrorFacts task={task} />}
+          {/* A recorded verification outcome is the permanent record. */}
+          {verification && task.verification_outcome && (
+            <p className="text-xs font-medium text-foreground">
+              Outcome: {outcomeLabel(task.verification_outcome)}
+              {task.verification_note ? ` — ${task.verification_note}` : ""}
+            </p>
+          )}
           {/* The permanent record that the approval existed. */}
           <ApprovedByLine task={task} nameFor={nameFor} />
+          {/* …and that Operations closed the error report. */}
+          <ErrorClosedByLine task={task} nameFor={nameFor} />
           {approval && task.status === "rework" && task.review_note && (
             <p className="text-xs font-medium text-red-600">Declined: {task.review_note}</p>
           )}
@@ -3782,6 +6016,45 @@ function TaskDetailDialog({
           </p>
         )}
 
+        {/* Error Found: Operations' close controls, and the reporter's own
+            "corrected" switch on a report still open. The close is a
+            compare-and-set (closeErrorMutation), so two seats cannot
+            overwrite each other. */}
+        {errorReport && task.status === "pending" && (mayCloseErrors || isAssignee) && (
+          <ErrorCloseControls
+            task={task}
+            canClose={mayCloseErrors}
+            busy={busy}
+            onClose={onCloseError}
+            onSetCorrected={onSetCorrected}
+          />
+        )}
+
+        {/* Reassignment: the open request (for Operations to decide, or for
+            the requester to see it is waiting), the assignee's "request"
+            form, or — for the narrow tier — a plain reassign control. */}
+        {!terminal && (pendingReassign || mayRequestReassign || mayReassign) && (
+          <ReassignmentPanel
+            task={task}
+            request={pendingReassign}
+            nameFor={nameFor}
+            assignableUsers={assignableUsers}
+            userMap={userMap}
+            roleFor={roleFor}
+            canDecide={mayReassign}
+            canRequest={mayRequestReassign}
+            busy={busy}
+            onRequest={onRequestReassignment}
+            onReassign={(newAssigneeId) => onReassign?.(newAssigneeId, pendingReassign)}
+            onDecline={(reason) => onDeclineReassignment?.(pendingReassign, reason)}
+          />
+        )}
+
+        {/* Insurance verification: outcome + note, the ONLY way it closes. */}
+        {verification && mayRecordOutcome && (
+          <VerificationOutcomePanel task={task} busy={busy} onRecord={onRecordOutcome} />
+        )}
+
         {/* Composer + role actions */}
         <TaskComposer
           key={taskId}
@@ -3789,7 +6062,7 @@ function TaskDetailDialog({
           canSubmit={canSubmit}
           canReview={canReview}
           canRequestChange={mayRequestChange}
-          hasReviewer={!!task.reviewer_id}
+          hasReviewer={!!task.reviewer_id && !selfClosesOnSubmit(task)}
           onPostUpdate={onPostUpdate}
           onSubmit={onSubmit}
           onApprove={onApprove}
@@ -3815,6 +6088,7 @@ function TaskDetailDialog({
             facilityForResident={facilityForResident}
             onSave={onEditTask}
             saving={busy}
+            canReassign={mayReassign}
           />
         )}
         {mayCancel && (

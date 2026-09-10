@@ -1,5 +1,7 @@
-import React from "react";
-import { AlertTriangle, Landmark, Building2 } from "lucide-react";
+import React, { useState } from "react";
+import { AlertTriangle, Landmark, Building2, Loader2 } from "lucide-react";
+import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
 import { fmtDateUS } from "@/lib/paymentDecisions";
 
 // The three facts a payout screen has to say IN PLACE, rendered the same way
@@ -41,10 +43,17 @@ export function OverrideNote({ text, mismatch = null, compact = false }) {
 /**
  * DEFECT 5 — the bank payee, before the ACH is recorded. Three tones:
  *   quiet      the payee is the worker (surname-first and punctuation allowed)
- *   prominent  the payee is a DIFFERENT PERSON
+ *   prominent  the payee is a DIFFERENT PERSON, or the stored name does not
+ *              read as the worker (a transposition at the bank counts)
  *   warn       no enrolment, or one that is pending / inactive
+ *
+ * `onRecordName(name)` — when given and the notice says no payee name is
+ * recorded (`needsName`), an inline "Record it now" field is offered so the
+ * operator, who is looking at the bank's payee list at that moment, can save
+ * the name without leaving the dialog. It resolves once the name is written;
+ * the caller refreshes the enrolment so the box re-reads as match/different.
  */
-export function PayeeNoticeBox({ notice }) {
+export function PayeeNoticeBox({ notice, onRecordName = null }) {
   if (!notice) return null;
   const cls = notice.tone === "prominent"
     ? "border-red-400 bg-red-50 text-red-900 dark:bg-red-950/40 dark:text-red-200"
@@ -60,6 +69,58 @@ export function PayeeNoticeBox({ notice }) {
         <span className={notice.tone === "prominent" ? "text-base" : ""}>{notice.title}</span>
       </div>
       {notice.detail && <p className="mt-1 pl-5.5 text-xs">{notice.detail}</p>}
+      {notice.needsName && onRecordName && <RecordPayeeNameInline onRecordName={onRecordName} />}
+    </div>
+  );
+}
+
+/**
+ * The inline capture. Save is disabled until something is typed — a blank
+ * here must never write a blank. The real database error is shown in place
+ * when the write fails; the field keeps what was typed so it can be retried.
+ */
+function RecordPayeeNameInline({ onRecordName }) {
+  const [name, setName] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(null);
+  const trimmed = name.trim();
+
+  async function save() {
+    if (!trimmed || saving) return;
+    setSaving(true); setError(null);
+    try {
+      await onRecordName(trimmed);
+    } catch (e) {
+      setError(e?.message || String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="mt-2 pl-5.5" data-payee-record-inline>
+      <label className="text-xs font-medium" htmlFor="payee-name-inline">
+        Record it now — payee name as it reads at the bank
+      </label>
+      <div className="mt-1 flex items-center gap-2">
+        <Input
+          id="payee-name-inline"
+          className="h-8 text-sm"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); save(); } }}
+          placeholder='e.g. "Peti, Ateilaite"'
+          disabled={saving}
+          autoComplete="off"
+        />
+        <Button type="button" size="sm" variant="outline" className="h-8 shrink-0" disabled={!trimmed || saving} onClick={save}>
+          {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Save"}
+        </Button>
+      </div>
+      <p className="mt-1 text-[11px] text-muted-foreground">
+        Copy it exactly, including the order and any misspelling — this is what appears on the statement.
+      </p>
+      {error && <p className="mt-1 text-xs text-red-700 dark:text-red-300">{error}</p>}
     </div>
   );
 }

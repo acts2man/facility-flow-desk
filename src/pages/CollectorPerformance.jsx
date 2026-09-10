@@ -7,7 +7,7 @@ import {
   Tooltip as UiTooltip, TooltipContent, TooltipProvider, TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { LineChart, Line, PieChart, Pie, Cell, XAxis, YAxis, Tooltip, Legend, ResponsiveContainer } from "recharts";
-import { Trophy, DollarSign, Target, CheckCircle, Clock, AlarmClock, Info } from "lucide-react";
+import { Trophy, DollarSign, Target, CheckCircle, Clock, AlarmClock, Info, Handshake } from "lucide-react";
 import { todayLA } from "@/lib/dateLA";
 import { useCollectionsPerformance } from "@/hooks/useCollectionsPerformance";
 import {
@@ -34,11 +34,18 @@ import {
  * every date range, against 142 genuinely active cases and $792,917 actually
  * outstanding, and the leaderboard could never populate at all.
  *
- * The leaderboard is now keyed on `collection_effort.performed_by` — a TEXT
- * display name, the only attribution the data carries. It deliberately has NO
- * "Total Recovered" or "Promise Kept %" column: there is no link from a payment
- * to the person who chased it, and an always-empty column reads as a broken
- * screen rather than as missing data.
+ * The leaderboard is keyed on `collection_effort.performed_by` — a TEXT display
+ * name, the only attribution the data carries. It has NO per-person "Recovered"
+ * column: there is no link from a payment to the person who chased it, so
+ * recovery is reported company-wide only. Statements (MasterCare weekly reports)
+ * get their own leaderboard column — real work, but not a call or an email.
+ *
+ * "Recovered" (the KPI) counts only delinquent balances paid within
+ * `attribution_days` of a logged, non-statement contact — deduped per payment.
+ * A routine on-time payment is no longer a recovery, which is why the figure is
+ * far smaller than the old "any payment after the case opened". No total-collected
+ * or gross-received figure appears here: a cash total on a person's scoreboard
+ * reads as their achievement; total collected belongs on a finance dashboard.
  *
  * The "Collector" filter that used to sit next to Period and LLC is gone. It had
  * nothing to populate from, and scoping only the leaderboard table while every
@@ -52,6 +59,13 @@ const money = (n) =>
   }).format(n || 0);
 
 const count = (n) => new Intl.NumberFormat("en-US").format(n || 0);
+
+// keep_rate arrives as a fraction (0–1); tolerate a value already expressed as a
+// percentage so a shape change on the database side can't render "8200%".
+const percent = (r) => {
+  const v = (r || 0) > 1 ? r : (r || 0) * 100;
+  return `${Math.round(v)}%`;
+};
 
 const rankLabel = (i) => ["🥇", "🥈", "🥉"][i] || `${i + 1}`;
 
@@ -105,13 +119,31 @@ export default function CollectorPerformance() {
   const outcomes = useMemo(() => outcomeSlices(performance), [performance]);
   const cadenceTotals = useMemo(() => pastCadenceTotals(performance), [performance]);
 
+  const attributionDays = performance.attribution_days;
+  const recoveredCount = performance.recovered_count;
+
   const kpis = [
-    { label: "Total Recovered", value: money(performance.total_recovered), icon: DollarSign, color: "text-green-600", bg: "bg-green-50",
-      note: "Payments received after the case opened" },
+    // "Recovered", not "Total Recovered": this is delinquent balances paid within
+    // the attribution window of a logged contact, not gross cash received. The
+    // window length (N) is read from the payload — never hardcoded.
+    { label: "Recovered", value: money(performance.total_recovered), icon: DollarSign, color: "text-green-600", bg: "bg-green-50",
+      note: `Delinquent balances paid within ${attributionDays} days of a logged contact`,
+      sub: `${count(recoveredCount)} ${recoveredCount === 1 ? "payment" : "payments"}` },
     { label: "Active Cases", value: count(performance.active_cases), icon: Target, color: "text-blue-600", bg: "bg-blue-50" },
     { label: "Closed Cases", value: count(performance.closed_cases), icon: CheckCircle, color: "text-gray-600", bg: "bg-gray-100" },
     { label: "Outstanding Balance", value: money(performance.outstanding_balance), icon: Clock, color: "text-orange-600", bg: "bg-orange-50",
       note: "Balance across all cases not yet closed" },
+  ];
+
+  // Promise outcomes for the period — company-level, from the RPC. kept_late is
+  // shown apart from kept: a promise honoured late is not the same as one kept.
+  const pr = performance.promises;
+  const promiseStats = [
+    { label: "Kept", value: count(pr.kept), color: "text-emerald-600" },
+    { label: "Kept late", value: count(pr.kept_late), color: "text-amber-600" },
+    { label: "Partial", value: count(pr.partial), color: "text-blue-600" },
+    { label: "Broken", value: count(pr.broken), color: "text-red-600", sub: money(pr.broken_amount) },
+    { label: "Pending", value: count(pr.pending), color: "text-gray-500" },
   ];
 
   return (
@@ -179,6 +211,7 @@ export default function CollectorPerformance() {
                       {isLoading ? "—" : c.value}
                     </p>
                     {c.note && <p className="text-[11px] text-gray-400 mt-1">{c.note}</p>}
+                    {c.sub && <p className="text-xs font-semibold text-green-700 mt-1">{isLoading ? "" : c.sub}</p>}
                   </div>
                   <div className={`p-2 rounded-lg shrink-0 ${c.bg}`}>
                     <c.icon className={`w-5 h-5 ${c.color}`} />
@@ -250,12 +283,43 @@ export default function CollectorPerformance() {
           </CardContent>
         </Card>
 
+        {/* Payment promises — company-level promise outcomes for the period */}
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base flex items-center gap-2">
+              <Handshake className="w-4 h-4 text-emerald-600" /> Payment Promises
+            </CardTitle>
+            <p className="text-xs text-gray-500">
+              What became of promises made in this period. A promise honoured late is counted apart
+              from one kept on time.
+            </p>
+          </CardHeader>
+          <CardContent>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
+              <div className="lg:border-r lg:pr-4">
+                <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">Keep rate</p>
+                <p className="text-2xl font-bold mt-1 text-emerald-600">
+                  {isLoading ? "—" : percent(pr.keep_rate)}
+                </p>
+                <p className="text-[11px] text-gray-400 mt-1">Kept on time ÷ resolved</p>
+              </div>
+              {promiseStats.map((s) => (
+                <div key={s.label}>
+                  <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">{s.label}</p>
+                  <p className={`text-2xl font-bold mt-1 ${s.color}`}>{isLoading ? "—" : s.value}</p>
+                  {s.sub && <p className="text-[11px] text-gray-400 mt-1">{isLoading ? "" : s.sub}</p>}
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+
         {/* Charts */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <Card>
             <CardHeader className="pb-2">
               <CardTitle className="text-base">Weekly Recovery Trend</CardTitle>
-              <p className="text-xs text-gray-500">Payments received after their case opened, by week.</p>
+              <p className="text-xs text-gray-500">Delinquent balances recovered within the attribution window of a logged contact, by week.</p>
             </CardHeader>
             <CardContent>
               {weekly.length === 0 ? (
@@ -333,7 +397,7 @@ export default function CollectorPerformance() {
                 <tr className="border-b border-gray-200 bg-gray-50">
                   <th className="text-left py-3 px-3 text-xs font-semibold text-gray-500 uppercase whitespace-nowrap">Rank</th>
                   <th className="text-left py-3 px-3 text-xs font-semibold text-gray-500 uppercase whitespace-nowrap">Person</th>
-                  {["Efforts", "Cases touched", "Calls", "Emails", "Promises"].map((h) => (
+                  {["Efforts", "Cases touched", "Calls", "Emails", "Statements", "Promises"].map((h) => (
                     <th key={h} className="text-right py-3 px-3 text-xs font-semibold text-gray-500 uppercase whitespace-nowrap">{h}</th>
                   ))}
                 </tr>
@@ -363,12 +427,13 @@ export default function CollectorPerformance() {
                       <td className="py-3 px-3 text-right tabular-nums">{count(row.cases_touched)}</td>
                       <td className="py-3 px-3 text-right tabular-nums">{count(row.calls)}</td>
                       <td className="py-3 px-3 text-right tabular-nums">{count(row.emails)}</td>
+                      <td className="py-3 px-3 text-right tabular-nums">{count(row.statements)}</td>
                       <td className="py-3 px-3 text-right tabular-nums">{count(row.promises)}</td>
                     </tr>
                 ))}
                 {leaderboardRows.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="py-10 text-center text-gray-400">
+                    <td colSpan={8} className="py-10 text-center text-gray-400">
                       {isLoading ? "Loading…" : "No contact efforts logged in this period"}
                     </td>
                   </tr>

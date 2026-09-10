@@ -3,24 +3,38 @@ import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { format, parseISO, differenceInCalendarDays } from "date-fns";
-import { Search, ArrowDownToLine, Building2, Loader2, Plus, X, Tag, Link2, Unlink, CheckCircle2, Layers, ChevronRight, ChevronDown, Wallet, AlertTriangle, Sparkles } from "lucide-react";
+import { Search, ArrowDownToLine, Building2, Loader2, Plus, X, Tag, Link2, Unlink, CheckCircle2, Layers, ChevronRight, ChevronDown, Wallet, AlertTriangle, Sparkles, ArrowUp, ArrowDown, ArrowUpDown } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup, SelectLabel } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import PostPaymentSplitDialog from "@/components/billing/PostPaymentSplitDialog";
 import PayerLumpBatchDialog from "@/components/billing/PayerLumpBatchDialog";
 import CandidateInvoiceDialog from "@/components/billing/CandidateInvoiceDialog";
+import ReadyToReconcilePanel from "@/components/billing/ReadyToReconcilePanel";
+import { planReadyToReconcile, countReadyDeposits } from "@/lib/readyToReconcile";
 import { isDepositTransaction, accountTypeOf } from "@/lib/financeUtils";
+import { facilityOptionsForTransaction } from "@/lib/codingSort";
+import { groupCodingCategories } from "@/lib/workerAdvances";
 import { llcDisplayName } from "@/lib/llcDisplayNames";
+import {
+  NEXT_STEP,
+  NEXT_STEP_LABELS,
+  NEXT_STEP_ORDER,
+  buildReconcileIndex,
+  buildInvoiceBalanceIndex,
+  computeNextStep,
+  emptyNextStepCounts,
+} from "@/lib/depositNextStep";
 import {
   buildReconcileCards,
   sumSelectedCards,
@@ -32,9 +46,12 @@ import {
   scoreReconcileRow,
   rankReconcileCards,
   bestReconcileCard,
+  bestReconcileCardByScore,
   isNearDepositDate,
   isAtMostDeposit,
   NEAR_DATE_DAYS,
+  UNAMBIGUOUS_NEAR_DAYS,
+  UNAMBIGUOUS_CLEAR_DAYS,
 } from "@/lib/reconcileGrouping";
 
 function fmt(n) {
@@ -72,17 +89,12 @@ const EMPTY_QUEUE = { transactions: [], loaded: 0, total: 0, cappedOut: false };
 // tuned below 1000 that would stop early — the count() comparison in the query
 // below is what catches it, and the amber banner says so out loud rather than
 // quietly hiding rows the way the old capped fetch did.
-async function fetchAllDeposits(query) {
+async function fetchAllPages(entity, query, sort) {
   const seen = new Set();
   const out = [];
   let offset = 0;
   for (let page = 0; page < MAX_DEPOSIT_PAGES; page++) {
-    const rows = await base44.entities.BankTransaction.filter(
-      query,
-      "-transaction_date",
-      DEPOSIT_PAGE_SIZE,
-      offset,
-    );
+    const rows = await entity.filter(query, sort, DEPOSIT_PAGE_SIZE, offset);
     rows.forEach(row => {
       if (seen.has(row.id)) return;
       seen.add(row.id);
@@ -93,6 +105,83 @@ async function fetchAllDeposits(query) {
   }
   return { rows: out, cappedOut: true };
 }
+
+function fetchAllDeposits(query) {
+  return fetchAllPages(base44.entities.BankTransaction, query, "-transaction_date");
+}
+
+// The candidate pool behind "Ready to reconcile": EVERY unlinked payment and
+// live PNI deposit row, across all LLCs, read to completion. The filters are
+// the SAME server-side guards ReconcileDepositDialog applies to its own two
+// queries (see the comments there) minus the per-deposit LLC scope, which
+// planReadyToReconcile re-applies per deposit so each one is judged against
+// exactly the pool its dialog would show. ~2,800 rows live: three pages.
+async function fetchReconcilePool() {
+  const [payments, pni] = await Promise.all([
+    fetchAllPages(
+      base44.entities.AccountingPayment,
+      { bank_transaction_id: null, cash_not_deposited: false },
+      "-payment_date",
+    ),
+    fetchAllPages(
+      base44.entities.PniTransaction,
+      {
+        bank_transaction_id: null,
+        written_off_at: null,
+        voided_at: null,
+        deleted_at: null,
+        txn_type: "deposit",
+        cash_not_deposited: false,
+      },
+      "-transaction_date",
+    ),
+  ]);
+  return {
+    payments: payments.rows,
+    pniTransactions: pni.rows,
+    cappedOut: payments.cappedOut || pni.cappedOut,
+  };
+}
+
+const EMPTY_POOL = { payments: [], pniTransactions: [], cappedOut: false };
+
+// Open/overdue invoices, read to completion, for the "Match to invoice"
+// next-step hint: a deposit whose amount equals an open invoice balance in its
+// LLC. This is a SINGLE bulk read (one paged query, ~450 rows live), NOT a
+// per-row query — the same shape as the reconcile pool above. The status filter
+// mirrors CandidateInvoiceDialog's own candidate pool.
+async function fetchOpenInvoices() {
+  const { rows } = await fetchAllPages(
+    base44.entities.AccountingInvoice,
+    { status: { $in: ["open", "overdue"] } },
+    "-date",
+  );
+  return rows;
+}
+
+// Quiet next-step badge styles — low-saturation tints so the column reads as a
+// hint, never a call to action. See DO-NOT: this is display + filtering only.
+const NEXT_STEP_BADGE = {
+  [NEXT_STEP.RECONCILE]: "bg-emerald-50 text-emerald-700 border border-emerald-100",
+  [NEXT_STEP.MATCH]: "bg-blue-50 text-blue-700 border border-blue-100",
+  [NEXT_STEP.CODE]: "bg-violet-50 text-violet-700 border border-violet-100",
+  [NEXT_STEP.RESEARCH]: "bg-slate-50 text-slate-500 border border-slate-100",
+};
+
+// Sortable columns and their persisted defaults. Default is newest-first, which
+// is the order the queue query already returns (-transaction_date).
+const SORT_KEYS = new Set(["date", "amount", "description", "status", "llc"]);
+const DEFAULT_SORT = { sortKey: "date", sortDir: "desc" };
+
+// Status ordering for the "Status" column sort: unresolved first, then coded,
+// then matched/reconciled.
+const STATUS_RANK = { open: 0, coded: 1, ar_matched: 2 };
+const STATUS_LABEL = { open: "Open", coded: "Coded", ar_matched: "Matched" };
+const STATUS_BADGE = {
+  open: "bg-amber-100 text-amber-700",
+  coded: "bg-blue-100 text-blue-700",
+  ar_matched: "bg-emerald-100 text-emerald-700",
+};
 
 // Filter selections survive a reload: the operator works one LLC at a time,
 // often across sessions. Only the LLC pick and the open-only toggle persist —
@@ -129,13 +218,37 @@ function CodeDepositDialog({ deposit, facilities, categories, onClose, onSuccess
   const { toast } = useToast();
   const depositAmount = useMemo(() => Math.abs(Number(deposit?.amount) || 0), [deposit]);
 
+  // Scope the Facility picker to the deposit's LLC and auto-select when the LLC
+  // has exactly one facility — the SAME helper (and single-facility auto-select
+  // rule) ExpenseCoding uses via facilityOptionsForTransaction(). Coding this
+  // company's deposit to another company's facility is exactly what the scope
+  // prevents. When the deposit has no llc_id (or none match), the helper falls
+  // back to the full list without auto-selecting, and unscopedFacilities drives
+  // the hint that says so.
+  const { options: facilityOptions, autoFacilityId } = useMemo(
+    () => facilityOptionsForTransaction(facilities, deposit),
+    [facilities, deposit]
+  );
+  const unscopedFacilities = !autoFacilityId && facilityOptions === facilities;
+
   const [lines, setLines] = useState([
-    { facility_id: deposit?.facility_id || "", category_id: "", amount: depositAmount.toFixed(2), notes: "" },
+    { facility_id: autoFacilityId || deposit?.facility_id || "", category_id: "", amount: depositAmount.toFixed(2), notes: "" },
   ]);
 
   const setLine = (i, patch) => setLines(prev => prev.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
-  const addLine = () => setLines(prev => [...prev, { facility_id: "", category_id: "", amount: "", notes: "" }]);
+  const addLine = () => setLines(prev => [...prev, { facility_id: autoFacilityId || "", category_id: "", amount: "", notes: "" }]);
   const removeLine = (i) => setLines(prev => prev.filter((_, idx) => idx !== i));
+
+  // Split the codeable categories into the income/expense list (shown flat, with
+  // per-item badges) and the non-expense holding buckets (999 Uncategorized,
+  // etc.), which get their own "Non-expense" heading — the same grouped
+  // treatment the Check Register coding dropdown uses (groupCodingCategories).
+  // 999 is the P&L-neutral home for a deposit whose purpose can't be determined
+  // (e.g. an ACCTVERIFY micro-deposit); without this group it was unreachable.
+  const { expense: incomeExpenseCats, nonExpense: nonExpenseCats } = useMemo(
+    () => groupCodingCategories(categories),
+    [categories]
+  );
 
   const totalAllocated = useMemo(
     () => lines.reduce((s, l) => s + (parseFloat(l.amount) || 0), 0),
@@ -215,9 +328,20 @@ function CodeDepositDialog({ deposit, facilities, categories, onClose, onSuccess
             </span>
           </div>
           <p className="text-xs text-muted-foreground">
-            Pick an <strong>income</strong> category for real income (placement / consulting / etc.), or the matching{" "}
-            <strong>expense</strong> category for a refund — a refund nets that expense down in the reports.
+            Pick an <strong>income</strong> category for real income (placement / consulting / etc.), the matching{" "}
+            <strong>expense</strong> category for a refund — a refund nets that expense down in the reports — or a{" "}
+            <strong>non-expense</strong> holding bucket (e.g. 999 Uncategorized) for money whose purpose can't be
+            determined, which stays off the P&amp;L.
           </p>
+          {unscopedFacilities && (
+            <p className="flex items-start gap-1.5 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+              <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+              <span>
+                This deposit has no LLC recorded, so the facility list can't be scoped to one company —{" "}
+                <strong>all facilities</strong> are shown. Confirm the facility belongs to the right company before coding.
+              </span>
+            </p>
+          )}
 
           <div className="space-y-3">
             {lines.map((l, i) => (
@@ -237,7 +361,7 @@ function CodeDepositDialog({ deposit, facilities, categories, onClose, onSuccess
                     <Select value={l.facility_id} onValueChange={v => setLine(i, { facility_id: v })}>
                       <SelectTrigger className="mt-1 h-8 text-xs"><SelectValue placeholder="Select facility..." /></SelectTrigger>
                       <SelectContent>
-                        {[...facilities].sort((a, b) => (a.name || "").localeCompare(b.name || "")).map(f => (
+                        {[...facilityOptions].sort((a, b) => (a.name || "").localeCompare(b.name || "")).map(f => (
                           <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>
                         ))}
                       </SelectContent>
@@ -246,9 +370,9 @@ function CodeDepositDialog({ deposit, facilities, categories, onClose, onSuccess
                   <div>
                     <Label className="text-xs">Category *</Label>
                     <Select value={l.category_id} onValueChange={v => setLine(i, { category_id: v })}>
-                      <SelectTrigger className="mt-1 h-8 text-xs"><SelectValue placeholder="Income or expense..." /></SelectTrigger>
+                      <SelectTrigger className="mt-1 h-8 text-xs"><SelectValue placeholder="Income, refund, or holding..." /></SelectTrigger>
                       <SelectContent>
-                        {categories.map(c => (
+                        {incomeExpenseCats.map(c => (
                           <SelectItem key={c.id} value={c.id}>
                             {c.code} — {c.name}
                             <span className={`ml-1 text-[10px] ${accountTypeOf(c) === "income" ? "text-emerald-600" : "text-muted-foreground"}`}>
@@ -256,6 +380,19 @@ function CodeDepositDialog({ deposit, facilities, categories, onClose, onSuccess
                             </span>
                           </SelectItem>
                         ))}
+                        {nonExpenseCats.length > 0 && (
+                          <SelectGroup>
+                            <SelectLabel className="text-[11px] uppercase tracking-wide text-muted-foreground border-t border-border mt-1 pt-2">
+                              Non-expense
+                            </SelectLabel>
+                            {nonExpenseCats.map(c => (
+                              <SelectItem key={c.id} value={c.id}>
+                                {c.code} — {c.name}
+                                <span className="ml-1 text-[10px] text-muted-foreground">· non-expense</span>
+                              </SelectItem>
+                            ))}
+                          </SelectGroup>
+                        )}
                       </SelectContent>
                     </Select>
                   </div>
@@ -347,6 +484,12 @@ function scoreCandidate(payment, deposit) {
   );
 }
 
+// Shown on a DERIVED group card (reconcileGrouping.js derivedGroupKey): members
+// tied only by a shared check number + date, never by a recorded check_group_id.
+const DERIVED_GROUP_TOOLTIP =
+  "These payments share a check number and date but were imported without a check group. " +
+  "Expand to confirm they belong together before reconciling.";
+
 function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, onClose, onSuccess }) {
   const { toast } = useToast();
   const [search, setSearch] = useState("");
@@ -387,12 +530,17 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
   });
 
   // Live PNI deposits are the other half, and they obey the SAME LLC scope +
-  // All-LLCs toggle the payments above do. pni_transaction.llc_id is the same
-  // `LLC-NNNN` text code as bank_transaction.llc_id, but it is nullable and
-  // mostly null in practice, so the scope is applied client-side by
-  // pniMatchesLlcScope (different LLC = excluded, no LLC = unattributed and kept,
-  // badged in the row). Filtering llc_id server-side here would drop every
-  // unattributed row and empty the picker.
+  // All-LLCs toggle the payments above do, applied the SAME way: server-side,
+  // `llc_id = <deposit's LLC>`. pni_transaction.llc_id is the same `LLC-NNNN`
+  // text code as bank_transaction.llc_id, and every live row carries one (it is
+  // stamped from resident.llc_id on every insert and the database refuses a
+  // live NULL). A row with no LLC is therefore never offered under a scope —
+  // Postgres equality excludes NULL, and pniMatchesLlcScope re-applies the same
+  // rule client-side below. This replaces the old client-only scope that let a
+  // NULL row through as "unattributed": that is how a Legacy Lane (LLC-0006)
+  // resident's reimbursement was offered on an Abundant Peace (LLC-0002)
+  // deposit. A row that cannot be attributed to a company must not be
+  // selectable for reconciliation at all.
   //
   // The server-side guards mirror the RPC's per-row rejections so the dialog can
   // never offer a row that fails on submit: not already linked, not written off,
@@ -404,7 +552,7 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
   // the equality filter is safe; isLivePniDeposit re-checks it below for any
   // legacy NULL rows.
   const { data: pniRows = [], isLoading: loadingPni } = useQuery({
-    queryKey: ["reconcile-pni-candidates", deposit?.id],
+    queryKey: ["reconcile-pni-candidates", deposit?.id, scopedLlcId || "all"],
     queryFn: () => base44.entities.PniTransaction.filter(
       {
         bank_transaction_id: null,
@@ -413,6 +561,7 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
         deleted_at: null,
         txn_type: "deposit",
         cash_not_deposited: false,
+        ...(scopedLlcId ? { llc_id: scopedLlcId } : {}),
       },
       "-transaction_date",
       1000,
@@ -436,11 +585,15 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
 
   // Assemble both candidate lists into selectable CARDS: rows sharing a
   // check_group_id collapse into one group card totalling every member (payments
-  // + PNI); ungrouped rows render individually. Defensive re-filter mirrors the
+  // + PNI); ungrouped payment rows that share a (llc, reference, date) triple
+  // with another such row collapse into a DERIVED group card (legacy
+  // multi-resident checks imported without a check_group_id); everything else
+  // renders individually. Defensive re-filter mirrors the
   // query guards (payment not soft-deleted and not cash-not-deposited; PNI live
   // and a deposit per isLivePniDeposit). `!p.cash_not_deposited` also catches any
   // legacy NULL rows the equality filter would miss. The PNI LLC scope is applied
-  // HERE rather than in the query — see pniMatchesLlcScope.
+  // in the query AND re-checked here by pniMatchesLlcScope: under a scope a row
+  // must carry that exact LLC — a NULL llc_id is excluded, never a wildcard.
   const cards = useMemo(() => {
     const visiblePayments = (payments || []).filter(p => !p.is_soft_deleted && !p.cash_not_deposited);
     const livePni = (pniRows || []).filter(
@@ -454,9 +607,13 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
   // row on the same footing. See rankReconcileCards.
   const rankedCards = useMemo(() => rankReconcileCards(cards, deposit), [cards, deposit]);
 
-  // The one card confident enough to surface on its own — a clear winner by more
-  // than 40 points. Two plausible candidates produce NO callout.
+  // The one card confident enough to surface on its own. Two routes, either is
+  // enough: a clear score winner by more than 40 points (unchanged), OR the
+  // unambiguousMatch rule — the only card at this amount within 2 days with
+  // nothing else at this amount within 14. Two plausible candidates still
+  // produce NO callout. bestByScore is kept only to label WHICH route fired.
   const bestMatch = useMemo(() => bestReconcileCard(rankedCards), [rankedCards]);
+  const bestByScore = useMemo(() => bestReconcileCardByScore(rankedCards), [rankedCards]);
 
   // Pre-check the best match once per deposit + LLC scope. Never auto-submits,
   // and a deliberate deselect sticks (the ref is not re-armed on re-render).
@@ -679,13 +836,21 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
 
   // A group card: one selectable unit for a whole physical check. Header states
   // the composition; an expander reveals the members.
+  //
+  // A DERIVED group (card.derived) is the same unit, but inferred at read time:
+  // its members share a check number and date and were imported without a
+  // check_group_id (legacy multi-resident checks). It is labelled as inferred so
+  // the operator expands it to confirm the members belong together before
+  // reconciling. Nothing about how it is selected, summed, or submitted differs.
   const renderGroupCard = (card) => {
     const checked = selectedKeys.has(card.key);
     const open = expandedGroups.has(card.key);
     const exact = isExactSum(depAmount, card.total, 0.005);
+    const derived = !!card.derived;
     const parts = [];
     if (card.paymentCount > 0) parts.push(`${card.paymentCount} invoice payment${card.paymentCount === 1 ? "" : "s"}`);
     if (card.pniCount > 0) parts.push(`${card.pniCount} PNI`);
+    const title = card.ref ? `Check #${card.ref}` : "Check group";
     return (
       <div
         key={card.key}
@@ -699,16 +864,31 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
             className="mt-1 shrink-0"
             checked={checked}
             onChange={() => toggle(card.key)}
-            aria-label="Select whole check group"
+            aria-label={derived ? "Select payments grouped by check number" : "Select whole check group"}
           />
           <div className="flex-1 min-w-0">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <Layers className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <Layers className={`w-3.5 h-3.5 shrink-0 ${derived ? "text-amber-600" : "text-emerald-600"}`} />
                 <span className="text-sm font-medium truncate">
-                  {card.ref ? `Check #${card.ref}` : "Check group"}
+                  {derived ? `${title} · grouped by check number` : title}
                 </span>
-                <Badge className="bg-violet-100 text-violet-700 text-[10px] shrink-0">group</Badge>
+                {derived ? (
+                  <TooltipProvider>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span tabIndex={0} className="shrink-0">
+                          <Badge className="bg-amber-100 text-amber-800 text-[10px]">inferred group</Badge>
+                        </span>
+                      </TooltipTrigger>
+                      <TooltipContent className="max-w-xs">
+                        {DERIVED_GROUP_TOOLTIP}
+                      </TooltipContent>
+                    </Tooltip>
+                  </TooltipProvider>
+                ) : (
+                  <Badge className="bg-violet-100 text-violet-700 text-[10px] shrink-0">group</Badge>
+                )}
               </div>
               <span className={`text-sm font-semibold shrink-0 ${exact ? "text-emerald-700" : "text-foreground"}`}>
                 {fmt(card.total)}
@@ -851,7 +1031,9 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
             </div>
           ) : (
             <div>
-              {/* Best match — one card, a clear winner by more than 40 points.
+              {/* Best match — one card: a clear score winner by more than 40
+                  points, OR the only card at this amount within 2 days with no
+                  other same-amount card inside 14 (unambiguousMatch).
                   Pre-checked, NEVER auto-submitted. Two plausible candidates
                   show nothing here: ambiguity is safe, a confident wrong answer
                   is not. It is omitted from the list below so it appears once. */}
@@ -860,6 +1042,11 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
                   <Label className="text-xs text-emerald-700 flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5" />
                     Best match — check it before you reconcile
+                    {!bestByScore && (
+                      <span className="font-normal text-muted-foreground">
+                        · only card at this amount within {UNAMBIGUOUS_NEAR_DAYS} days, none other within {UNAMBIGUOUS_CLEAR_DAYS}
+                      </span>
+                    )}
                   </Label>
                   <div className="mt-1.5 rounded-md ring-1 ring-emerald-300 bg-emerald-50/40 p-1">
                     {renderCard(bestMatch.card)}
@@ -988,6 +1175,21 @@ export default function DepositMatching() {
   // queue's job is the unresolved deposits; coded/reconciled rows are history.
   const [llcFilter, setLlcFilter] = useState(() => loadStoredFilters().llcFilter || "all");
   const [openOnly, setOpenOnly] = useState(() => loadStoredFilters().openOnly !== false);
+  // "Next step" filter — narrows the queue to the deposits that need one action.
+  const [nextStepFilter, setNextStepFilter] = useState(() => {
+    const v = loadStoredFilters().nextStepFilter;
+    return v && NEXT_STEP_ORDER.includes(v) ? v : "all";
+  });
+  // Column sort, persisted with the other filters. Guarded against a stale /
+  // hand-edited localStorage value.
+  const [sortKey, setSortKey] = useState(() => {
+    const v = loadStoredFilters().sortKey;
+    return SORT_KEYS.has(v) ? v : DEFAULT_SORT.sortKey;
+  });
+  const [sortDir, setSortDir] = useState(() => {
+    const v = loadStoredFilters().sortDir;
+    return v === "asc" || v === "desc" ? v : DEFAULT_SORT.sortDir;
+  });
   // AR-match flow: deposit → RANKED CANDIDATE INVOICES → posting dialog.
   // Step 1 used to be a Select listing every resident in the building, with no
   // hint of who a $1,444.07 deposit was for; invoices only appeared in step 2,
@@ -1008,14 +1210,21 @@ export default function DepositMatching() {
   // an array => that exact set, as picked in step 1.
   const [batchDeposit, setBatchDeposit] = useState(null);
   const [batchInvoices, setBatchInvoices] = useState(null);
+  // Which panel is showing: the working queue, or the review-and-approve batch
+  // of deposits whose match is not in doubt. Never persisted — the batch is a
+  // deliberate act each visit.
+  const [view, setView] = useState("queue");
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(FILTER_STORAGE_KEY, JSON.stringify({ llcFilter, openOnly }));
+      window.localStorage.setItem(
+        FILTER_STORAGE_KEY,
+        JSON.stringify({ llcFilter, openOnly, nextStepFilter, sortKey, sortDir }),
+      );
     } catch {
       // Private-mode / quota failures are not worth breaking the page over.
     }
-  }, [llcFilter, openOnly]);
+  }, [llcFilter, openOnly, nextStepFilter, sortKey, sortDir]);
 
   // Credit deposits in any of the three relevant states so resolved deposits stay
   // visible with their state (the hard-block affordance), not just the open ones.
@@ -1067,6 +1276,20 @@ export default function DepositMatching() {
     queryFn: () => base44.entities.TransactionAllocation.list("", 10000),
   });
 
+  // Candidate pool for the "Ready to reconcile" count + list. Read at page level
+  // so the tab can carry its count; the batch RE-READS it fresh at run time.
+  const { data: pool = EMPTY_POOL, isLoading: poolLoading } = useQuery({
+    queryKey: ["ready-reconcile-pool"],
+    queryFn: fetchReconcilePool,
+  });
+
+  // Open/overdue invoices for the "Match to invoice" next-step hint. One bulk
+  // read at page level; the values are computed client-side in a single memo.
+  const { data: openInvoices = [], isLoading: invoicesLoading } = useQuery({
+    queryKey: ["deposit-next-step-invoices"],
+    queryFn: fetchOpenInvoices,
+  });
+
   // Open invoices for the resident chosen in the match flow.
   const { data: residentInvoices = [] } = useQuery({
     queryKey: ["accounting-invoices", "by-resident", residentId],
@@ -1080,10 +1303,16 @@ export default function DepositMatching() {
   const codedTxIds = useMemo(() => new Set(allocations.map(a => a.bank_transaction_id)), [allocations]);
   // Categories codeable for a deposit: income (real income) + expense (refunds).
   // non_expense (9xx) is excluded — those are transfers/AR-settlement, not coding targets.
+  // Income (real other-income), expense (refunds net an expense down), AND
+  // non-expense holding buckets (999 Uncategorized and the other 9xx codes) are
+  // all valid homes for a deposit — the server permits any of them on a credit.
+  // Non-expense used to be filtered out here, so 999 was unreachable even though
+  // it exists precisely for a deposit whose purpose can't be determined; the
+  // CodeDepositDialog groups it under its own heading.
   const codeableCategories = useMemo(() => {
     const seen = new Map();
     allCategories
-      .filter(c => { const t = accountTypeOf(c); return t === "income" || t === "expense"; })
+      .filter(c => { const t = accountTypeOf(c); return t === "income" || t === "expense" || t === "non_expense"; })
       .forEach(c => { const k = `${c.code}-${c.name}`.toLowerCase(); if (!seen.has(k)) seen.set(k, c); });
     return [...seen.values()].sort((a, b) => (a.code || 0) - (b.code || 0));
   }, [allCategories]);
@@ -1114,21 +1343,45 @@ export default function DepositMatching() {
     [allOpenDeposits]
   );
 
-  // The visible list: LLC → state → text search, over the FULL loaded set.
-  // Resolved rows are kept when "Open only" is off (badged with their state).
-  const deposits = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    // Records store the canonical custom llc_id (CLAUDE.md §3 rule 3); match an
-    // entity id on either side defensively, same as Expense Coding.
+  // The LLC filter as a predicate, shared by the queue and the batch. Records
+  // store the canonical custom llc_id (CLAUDE.md §3 rule 3); match an entity id
+  // on either side defensively, same as Expense Coding.
+  const matchesLlc = useMemo(() => {
     const filterLlc = llcFilter === "all"
       ? null
       : llcs.find(l => l.llc_id === llcFilter || l.id === llcFilter);
-    const matchesLlc = (t) => {
+    return (t) => {
       if (llcFilter === "all") return true;
       if (t.llc_id === llcFilter) return true;
       const rowLlc = llcs.find(l => l.llc_id === t.llc_id || l.id === t.llc_id);
       return !!filterLlc && !!rowLlc && filterLlc.id === rowLlc.id;
     };
+  }, [llcFilter, llcs]);
+
+  // ── Next-step hint ────────────────────────────────────────────────────────
+  // Reuse the SAME pool the Ready-to-reconcile planner loaded (payments + live
+  // PNI) plus the open-invoice read above, indexed once, then classify every
+  // loaded deposit in ONE memo. No per-row query. The value is only meaningful
+  // for OPEN deposits — a coded/matched/reconciled deposit is already resolved,
+  // so it carries no next step (shown as "—", never counted, never filtered in).
+  const nextStepReady = !poolLoading && !invoicesLoading;
+  const reconcileIndex = useMemo(() => buildReconcileIndex(pool), [pool]);
+  const invoiceIndex = useMemo(() => buildInvoiceBalanceIndex(openInvoices), [openInvoices]);
+  const nextStepById = useMemo(() => {
+    const map = new Map();
+    if (!nextStepReady) return map;
+    for (const t of allDeposits) {
+      if (depositState(t, codedTxIds) !== "open") continue;
+      map.set(t.id, computeNextStep(t, { reconcileIndex, invoiceIndex }));
+    }
+    return map;
+  }, [allDeposits, codedTxIds, reconcileIndex, invoiceIndex, nextStepReady]);
+
+  // Everything EXCEPT the next-step filter: LLC → state → text search. This is
+  // the base the dropdown counts are measured against, so "Reconcile (46)" says
+  // how many the operator would see if they picked it, given the other filters.
+  const filteredBeforeNextStep = useMemo(() => {
+    const q = search.trim().toLowerCase();
     return allDeposits
       .filter(matchesLlc)
       .filter(t => !openOnly || depositState(t, codedTxIds) === "open")
@@ -1136,7 +1389,102 @@ export default function DepositMatching() {
         || (t.description || "").toLowerCase().includes(q)
         || (t.vendor_name || "").toLowerCase().includes(q)
         || (t.check_number || "").toLowerCase().includes(q));
-  }, [allDeposits, search, llcFilter, openOnly, llcs, codedTxIds]);
+  }, [allDeposits, search, matchesLlc, openOnly, codedTxIds]);
+
+  const nextStepCounts = useMemo(() => {
+    const counts = emptyNextStepCounts();
+    for (const t of filteredBeforeNextStep) {
+      const step = nextStepById.get(t.id);
+      if (step) counts[step] += 1;
+    }
+    return counts;
+  }, [filteredBeforeNextStep, nextStepById]);
+
+  // The visible list: the base above, narrowed by the next-step filter. While
+  // the pool/invoices are still loading the filter is a no-op — nothing is ever
+  // hidden on incomplete data.
+  const deposits = useMemo(() => {
+    if (nextStepFilter === "all" || !nextStepReady) return filteredBeforeNextStep;
+    return filteredBeforeNextStep.filter(t => nextStepById.get(t.id) === nextStepFilter);
+  }, [filteredBeforeNextStep, nextStepFilter, nextStepReady, nextStepById]);
+
+  // Sorted for display only — every filter above is order-independent, so the
+  // sort never changes which rows show, just their order.
+  const sortedDeposits = useMemo(() => {
+    const dir = sortDir === "asc" ? 1 : -1;
+    const keyVal = (t) => {
+      switch (sortKey) {
+        case "amount": return Math.abs(Number(t.amount) || 0);
+        case "description": return (t.description || "").toLowerCase();
+        case "llc": return (llcLabel(t.llc_id) || "").toLowerCase();
+        case "status": return STATUS_RANK[depositState(t, codedTxIds)] ?? 0;
+        case "date":
+        default: return t.transaction_date || "";
+      }
+    };
+    return [...deposits].sort((a, b) => {
+      const va = keyVal(a);
+      const vb = keyVal(b);
+      let cmp;
+      if (typeof va === "number" && typeof vb === "number") cmp = va - vb;
+      else cmp = String(va).localeCompare(String(vb));
+      if (cmp !== 0) return dir * cmp;
+      // Stable tiebreak: newest date first, then id.
+      const da = a.transaction_date || "";
+      const db = b.transaction_date || "";
+      if (da !== db) return da < db ? 1 : -1;
+      return String(a.id).localeCompare(String(b.id));
+    });
+  }, [deposits, sortKey, sortDir, llcLabel, codedTxIds]);
+
+  const toggleSort = (key) => {
+    if (sortKey === key) {
+      setSortDir(d => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setSortKey(key);
+      // Numbers and dates read best largest/newest-first on first click; text
+      // reads best A→Z.
+      setSortDir(key === "date" || key === "amount" ? "desc" : "asc");
+    }
+  };
+
+  // A clickable, sortable column header with a direction indicator on the active
+  // column and a faint idle glyph on the others.
+  const SortHeader = ({ column, children, className = "", align = "left" }) => {
+    const active = sortKey === column;
+    return (
+      <TableHead className={className}>
+        <button
+          type="button"
+          onClick={() => toggleSort(column)}
+          aria-sort={active ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+          className={`inline-flex items-center gap-1 hover:text-foreground transition-colors ${
+            active ? "text-foreground font-medium" : ""
+          } ${align === "right" ? "flex-row-reverse" : ""}`}
+        >
+          <span>{children}</span>
+          {active
+            ? (sortDir === "asc" ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />)
+            : <ArrowUpDown className="w-3 h-3 opacity-30" />}
+        </button>
+      </TableHead>
+    );
+  };
+
+  // "Ready to reconcile": every OPEN deposit in the current LLC filter (the text
+  // search and Open-only toggle do not apply — the batch is about the queue,
+  // not the view) that has an unambiguous match in its own LLC, plus every
+  // balanced identical cluster. The deposits list must be COMPLETE for the
+  // scope: a cluster's D is counted from it.
+  const llcOpenDeposits = useMemo(() => allOpenDeposits.filter(matchesLlc), [allOpenDeposits, matchesLlc]);
+  const readyItems = useMemo(
+    () => planReadyToReconcile({
+      deposits: llcOpenDeposits,
+      payments: pool.payments,
+      pniTransactions: pool.pniTransactions,
+    }),
+    [llcOpenDeposits, pool],
+  );
 
   // Open subtotal for what's on screen — what the operator is actually working
   // through once they've narrowed to one LLC.
@@ -1149,7 +1497,7 @@ export default function DepositMatching() {
     [viewOpenDeposits]
   );
   const isNarrowed = deposits.length !== allDeposits.length;
-  const hasActiveFilters = llcFilter !== "all" || openOnly || !!search.trim();
+  const hasActiveFilters = llcFilter !== "all" || openOnly || !!search.trim() || nextStepFilter !== "all";
 
   const selectedResident = useMemo(
     () => residents.find(r => r.id === residentId) || null,
@@ -1231,7 +1579,47 @@ export default function DepositMatching() {
     // The candidate picker's reconcile-first hint counts these same unlinked rows.
     qc.invalidateQueries({ queryKey: ["candidate-unlinked-payments"] });
     qc.invalidateQueries({ queryKey: ["pni-transactions"] });
+    qc.invalidateQueries({ queryKey: ["ready-reconcile-pool"] });
   };
+
+  // ── "Ready to reconcile" batch plumbing ─────────────────────────────────
+  // ONE call of the EXISTING RPC per deposit — the same call the dialog makes,
+  // so every guard in reconcile_deposit_to_payments runs for every deposit.
+  // Throws on transport error; returns the RPC's jsonb (ok:false = rejection).
+  const reconcileOne = async (deposit, { paymentIds, pniIds }) => {
+    const { data, error } = await supabase.rpc("reconcile_deposit_to_payments", {
+      p_deposit_id: deposit.id,
+      p_payment_ids: paymentIds,
+      p_pni_transaction_ids: pniIds,
+    });
+    if (error) throw new Error(error.message || "The reconcile request failed to reach the server. No changes saved.");
+    return data;
+  };
+  // Fresh state of the selected deposits at run start, in chunks so the `in`
+  // clause stays a sane URL length.
+  const loadDepositsById = async (ids) => {
+    const out = [];
+    for (let i = 0; i < ids.length; i += 100) {
+      const chunk = ids.slice(i, i + 100);
+      const rows = await base44.entities.BankTransaction.filter({ id: { $in: chunk } }, "-transaction_date", chunk.length);
+      out.push(...rows);
+    }
+    return out;
+  };
+  const onBatchRunComplete = ({ succeeded = [], failed = [] } = {}) => {
+    if (succeeded.length > 0) {
+      const total = succeeded.reduce((s, r) => s + (Number(r.result?.total) || r.item.amount), 0);
+      toast({
+        title: `${succeeded.length} deposit${succeeded.length === 1 ? "" : "s"} reconciled`,
+        description: `${fmt(total)} linked to posted rows. No new payments created.` +
+          (failed.length > 0 ? ` ${failed.length} not reconciled — see the summary.` : ""),
+      });
+    } else if (failed.length > 0) {
+      toast({ title: "No deposits reconciled", description: `${failed.length} could not be linked — see the summary.`, variant: "destructive" });
+    }
+    onReconcileSuccess();
+  };
+  const openReconcileFromBatch = (deposit) => setReconcileDeposit(deposit);
 
   // MasterCare lump from inside the fallback picker: no chosen set, so the
   // dialog discovers the open MasterCare invoices itself (unchanged behaviour).
@@ -1341,6 +1729,17 @@ export default function DepositMatching() {
         >
           Open only
         </button>
+        <Select value={nextStepFilter} onValueChange={setNextStepFilter}>
+          <SelectTrigger className="w-56 h-8 text-xs"><SelectValue placeholder="Next step" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All next steps</SelectItem>
+            {NEXT_STEP_ORDER.map(step => (
+              <SelectItem key={step} value={step}>
+                {NEXT_STEP_LABELS[step]}{" "}({nextStepReady ? nextStepCounts[step].toLocaleString() : "…"})
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <div className="relative flex-1 min-w-48">
           <Search className="absolute left-2.5 top-2.5 w-3.5 h-3.5 text-muted-foreground" />
           <Input
@@ -1352,7 +1751,35 @@ export default function DepositMatching() {
         </div>
       </div>
 
-      {!isLoading && allDeposits.length > 0 && (
+      <Tabs value={view} onValueChange={setView} className="mb-3">
+        <TabsList>
+          <TabsTrigger value="queue">Queue</TabsTrigger>
+          <TabsTrigger value="ready" className="gap-1.5">
+            <Sparkles className="w-3.5 h-3.5" />
+            Ready to reconcile ({isLoading || poolLoading ? "…" : countReadyDeposits(readyItems).toLocaleString()})
+          </TabsTrigger>
+        </TabsList>
+      </Tabs>
+
+      {view === "ready" && (
+        <Card>
+          <CardContent className="p-4">
+            <ReadyToReconcilePanel
+              items={readyItems}
+              isLoading={isLoading || poolLoading}
+              residentById={residentById}
+              llcLabel={llcLabel}
+              loadPool={fetchReconcilePool}
+              loadDeposits={loadDepositsById}
+              reconcile={reconcileOne}
+              onRunComplete={onBatchRunComplete}
+              onOpenReconcile={openReconcileFromBatch}
+            />
+          </CardContent>
+        </Card>
+      )}
+
+      {view === "queue" && !isLoading && allDeposits.length > 0 && (
         <div className="mb-3 text-xs text-muted-foreground">
           {isNarrowed
             ? `Showing ${deposits.length.toLocaleString()} of ${allDeposits.length.toLocaleString()} deposits`
@@ -1363,6 +1790,7 @@ export default function DepositMatching() {
         </div>
       )}
 
+      {view === "queue" && (
       <Card>
         <CardContent className="p-0">
           {isLoading ? (
@@ -1384,18 +1812,21 @@ export default function DepositMatching() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Date</TableHead>
-                  <TableHead className="text-right">Amount</TableHead>
-                  <TableHead>Description / Reference</TableHead>
+                  <SortHeader column="date">Date</SortHeader>
+                  <SortHeader column="amount" className="text-right" align="right">Amount</SortHeader>
+                  <SortHeader column="description">Description / Reference</SortHeader>
+                  <TableHead>Next step</TableHead>
+                  <SortHeader column="status">Status</SortHeader>
                   <TableHead>Source Account</TableHead>
-                  <TableHead>LLC</TableHead>
+                  <SortHeader column="llc">LLC</SortHeader>
                   <TableHead className="w-80">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {deposits.map(t => {
+                {sortedDeposits.map(t => {
                   const ba = bankAccountById[t.bank_account_id];
                   const state = depositState(t, codedTxIds);
+                  const nextStep = nextStepById.get(t.id);
                   return (
                     <TableRow key={t.id}>
                       <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
@@ -1414,6 +1845,23 @@ export default function DepositMatching() {
                             Ref: {t.check_number}
                           </div>
                         )}
+                      </TableCell>
+                      <TableCell>
+                        {/* Quiet hint, not an instruction — the operator still
+                            opens the dialog and decides. Resolved deposits and
+                            still-loading data carry no step. */}
+                        {!nextStepReady ? (
+                          <span className="text-xs text-muted-foreground">…</span>
+                        ) : nextStep ? (
+                          <Badge className={`text-[10px] font-normal ${NEXT_STEP_BADGE[nextStep]}`}>
+                            {NEXT_STEP_LABELS[nextStep]}
+                          </Badge>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <Badge className={`text-xs ${STATUS_BADGE[state]}`}>{STATUS_LABEL[state]}</Badge>
                       </TableCell>
                       <TableCell className="text-sm">
                         {/* bank_account stores last_four, not account_number. */}
@@ -1527,6 +1975,7 @@ export default function DepositMatching() {
           )}
         </CardContent>
       </Card>
+      )}
 
       {/* AR-match — Step 1: the RANKED candidate invoices for this deposit. */}
       {matchDeposit && !residentPickerOpen && !residentId && (

@@ -75,14 +75,13 @@ export const SEARCHABLE_PAGES = [
   { label: "Expense Coding", path: "/expense-coding", section: "Bank Activity", keywords: ["coding", "expenses"] },
   { label: "Deposit Matching", path: "/deposit-matching", section: "Bank Activity", keywords: ["deposit", "deposits", "match deposit", "receipts", "incoming payment", "apply deposit", "cash receipt"] },
   { label: "Receipts Review", path: "/receipts-review", section: "Bank Activity", keywords: ["receipts", "receipt review", "review receipts"] },
-  { label: "Reconciliation", path: "/transaction-reconciliation", section: "Bank Activity", keywords: ["reconciliation", "reconcile", "bank rec", "transaction reconciliation"] },
-  { label: "Bank Reconciliation", path: "/finance-reconciliation", section: "Bank Activity", keywords: ["reconciliation", "bank rec", "reconcile"] },
+  { label: "Bank Reconciliation", path: "/transaction-reconciliation", section: "Bank Activity", keywords: ["reconciliation", "reconcile", "bank rec", "transaction reconciliation", "variance", "statement balance"] },
   { label: "Check Register", path: "/check-register", section: "Bank Activity", keywords: ["check", "register", "checks", "deborah"] },
   { label: "Payee Matching", path: "/payee-matching", section: "Bank Activity", keywords: ["payee", "auto-match", "vendor matching", "ach"] },
   { label: "Intercompany Transfers", path: "/intercompany-transfers", section: "Bank Activity", keywords: ["intercompany", "inter-company", "llc transfer", "cross-llc", "money movement"] },
   { label: "Coded Transactions", path: "/coded-transactions", section: "Bank Activity", keywords: ["coded transactions"] },
-  { label: "Journal Entries", path: "/finance-gl", section: "Bank Activity", keywords: ["journal entries", "gl", "general ledger", "gl coding"] },
   { label: "Recurring Expenses", path: "/finance/recurring", section: "Bank Activity", keywords: ["recurring", "subscriptions"] },
+  { label: "Bank Rec Health Check", path: "/bank-activity/health-check", section: "Bank Activity", keywords: ["health check", "bank rec", "reconciliation integrity", "invariant", "audit", "double linked", "crossed reference", "integrity check"] },
 
   // ── Setup ──────────────────────────────────────────────────────────────────
   { label: "Bank Accounts", path: "/bank-accounts", section: "Setup", keywords: ["banks", "accounts"] },

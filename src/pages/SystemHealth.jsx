@@ -5,6 +5,7 @@ import { ShieldCheck, AlertTriangle, AlertCircle, Wrench } from "lucide-react";
 import QueuedInvoiceFlush from "@/components/invoice/QueuedInvoiceFlush";
 import AutomationHealthMonitor from "@/components/system/AutomationHealthMonitor";
 import BillingAlertsSection from "@/components/system/BillingAlertsSection";
+import PayPortalClientErrors from "@/components/system/PayPortalClientErrors";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -13,6 +14,17 @@ import PageHeader from "@/components/PageHeader";
 import { calcRecuperativeStatus, calcRecuperativeDays, RECUPERATIVE_STATUS_LABELS } from "@/lib/recuperative";
 import { format } from "date-fns";
 import { useToast } from "@/components/ui/use-toast";
+import {
+  OPERATIONS_ROLE,
+  rolesForFromAssignments,
+  operationsRoutingHealth,
+  operationsRoutingMessage,
+} from "@/lib/taskErrorFound";
+import {
+  configMapFromRows,
+  taskRoutingHealth,
+  taskRoutingIssueMessage,
+} from "@/lib/taskDepartments";
 
 function IssueRow({ level, title, detail, onFix }) {
   const colors = {
@@ -80,6 +92,70 @@ export default function SystemHealth() {
   const { data: facilities = [] }      = useQuery({ queryKey: ["facilities"],           queryFn: () => base44.entities.Facility.list() });
   const { data: billingProfiles = [] } = useQuery({ queryKey: ["all-billing-profiles"], queryFn: () => base44.entities.BillingProfile.list() });
   const { data: timeLogs = [] }        = useQuery({ queryKey: ["all-timelogs"],         queryFn: () => base44.entities.TimeLog.list("-clock_in_time") });
+  // Error Found routing: the same two reads the Tasks page routes off.
+  const { data: activeUsers = [] }     = useQuery({ queryKey: ["active-users"],          queryFn: () => base44.entities.User.filter({ is_active: true }) });
+  const { data: functionalAssignments = [] } = useQuery({ queryKey: ["functional-assignments"], queryFn: () => base44.entities.FunctionalAssignment.list() });
+  // Department / insurance task routing: the app_config seats the Tasks page
+  // resolves against (src/lib/taskDepartments.js).
+  const { data: appConfigRows = [] }   = useQuery({ queryKey: ["app-config"],            queryFn: () => base44.entities.AppConfig.list() });
+  // MasterCare billing profiles with NO Anthem policy on file. They are
+  // excluded from the monthly verification on purpose (nothing to verify
+  // against) and listed here so the missing policy gets entered.
+  const { data: mastercareNoAnthem = [] } = useQuery({
+    queryKey: ["insurance-verification-targets", "no-anthem"],
+    queryFn: async () => {
+      try {
+        const rows = await base44.entities.VInsuranceVerificationTargets.filter({ has_anthem: false });
+        return Array.isArray(rows) ? rows : [];
+      } catch {
+        return [];
+      }
+    },
+  });
+
+  // Every routing seat must name an active user. An unset or inactive seat
+  // sends new tasks to the platform owner — never dropped, always flagged.
+  const taskRoutingIssues = useMemo(() => {
+    const config = configMapFromRows(Array.isArray(appConfigRows) ? appConfigRows : []);
+    return taskRoutingHealth({ config, users: Array.isArray(activeUsers) ? activeUsers : [] })
+      .filter((r) => r.status !== "ok")
+      .map((r) => ({
+        level: r.status === "unconfigured" ? "error" : "warning",
+        title: r.status === "unconfigured"
+          ? `${r.label} has no ${r.seat}`
+          : `${r.label}: ${r.seat} is not an active user`,
+        detail: taskRoutingIssueMessage(r),
+      }));
+  }, [appConfigRows, activeUsers]);
+
+  const anthemDataQuality = useMemo(
+    () => (Array.isArray(mastercareNoAnthem) ? mastercareNoAnthem : []).map((v) => ({
+      level: "warning",
+      title: `${v.resident_name || "Resident"} — ${v.payer_alias || "MasterCare"} profile with no Anthem policy on file`,
+      detail: "No insurance policy in status active or renewed named Anthem Blue Cross (Medi-Cal). This profile gets no monthly verification task until one is entered on the resident's Insurance tab.",
+    })),
+    [mastercareNoAnthem],
+  );
+
+  // Healthy = EXACTLY ONE active holder of the operations token. Zero means
+  // reports fall back to the platform owner; two or more means everyone is
+  // alerted but nobody owns it. Same predicate as the Tasks page banner.
+  const routingIssues = useMemo(() => {
+    const rolesFor = rolesForFromAssignments(Array.isArray(functionalAssignments) ? functionalAssignments : []);
+    const health = operationsRoutingHealth(Array.isArray(activeUsers) ? activeUsers : [], rolesFor);
+    const message = operationsRoutingMessage(
+      health,
+      (u) => `${u?.first_name || ""} ${u?.last_name || ""}`.trim() || u?.email || u?.id,
+    );
+    if (!message) return [];
+    return [{
+      level: health.status === "unassigned" ? "error" : "warning",
+      title: health.status === "unassigned"
+        ? `Error Found reports have no Operations recipient`
+        : `Error Found routing has ${health.holders.length} owners`,
+      detail: message,
+    }];
+  }, [activeUsers, functionalAssignments]);
 
   const residentMap = useMemo(() => Object.fromEntries(residents.map(r => [r.id, r])), [residents]);
   const bedMap      = useMemo(() => Object.fromEntries(beds.map(b => [b.id, b])),      [beds]);
@@ -262,6 +338,8 @@ export default function SystemHealth() {
 
       <BillingAlertsSection />
 
+      <PayPortalClientErrors />
+
       <QueuedInvoiceFlush />
 
       <div className="grid gap-4">
@@ -321,6 +399,21 @@ export default function SystemHealth() {
           title="Open Time Logs"
           issues={openLogs}
           emptyMessage="All time logs have clock-out times."
+        />
+        <HealthSection
+          title="Error Found Routing"
+          issues={routingIssues}
+          emptyMessage={`Exactly one active user holds the "${OPERATIONS_ROLE}" role — Error Found reports route to Operations.`}
+        />
+        <HealthSection
+          title="Department & Insurance Task Routing"
+          issues={taskRoutingIssues}
+          emptyMessage="Every department default and the insurance verification default name an active user."
+        />
+        <HealthSection
+          title="Insurance Verification Coverage"
+          issues={anthemDataQuality}
+          emptyMessage="Every active MasterCare billing profile has an Anthem policy on file — all are covered by the monthly verification."
         />
       </div>
 

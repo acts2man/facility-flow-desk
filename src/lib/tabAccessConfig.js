@@ -80,22 +80,25 @@ export const TAB_CHILDREN = {
   // The child `paths` unions below reproduce EXACTLY the former hardcoded
   // TAB_ACCESS_PATHS["Bank Activity"] / ["Setup"] lists (now derived from here),
   // so exposing these groups as grantable changes no route access — only who can
-  // be granted them, and how granularly. Two Bank Activity routes have no nav
-  // item of their own (/finance-reconciliation, /finance/recurring); they are
-  // folded into the reconciliation and journal-entries children respectively so
-  // the union stays complete.
+  // be granted them, and how granularly. One Bank Activity route has no nav
+  // item of its own (/finance/recurring); it is folded into the journal-entries
+  // child so the union stays complete.
   "Bank Activity": [
     { key: "overview",               label: "Overview",               paths: ["/bank-activity"] },
     { key: "bank-import",            label: "Import Bank CSV",        paths: ["/bank-import"] },
     { key: "expense-coding",         label: "Expense Coding",         paths: ["/expense-coding"] },
     { key: "deposit-matching",       label: "Deposit Matching",       paths: ["/deposit-matching"] },
     { key: "receipts-review",        label: "Receipts Review",        paths: ["/receipts-review"] },
-    { key: "reconciliation",         label: "Reconciliation",         paths: ["/transaction-reconciliation", "/finance-reconciliation"] },
+    { key: "reconciliation",         label: "Reconciliation",         paths: ["/transaction-reconciliation"] },
     { key: "check-register",         label: "Check Register",         paths: ["/check-register"] },
     { key: "payee-matching",         label: "Payee Matching",         paths: ["/payee-matching"] },
     { key: "intercompany-transfers", label: "Intercompany Transfers", paths: ["/intercompany-transfers"] },
     { key: "coded-transactions",     label: "Coded Transactions",     paths: ["/coded-transactions"] },
-    { key: "journal-entries",        label: "Journal Entries",        paths: ["/finance-gl", "/finance/recurring"] },
+    // key kept as "journal-entries" for backward-compat with stored tab_access
+    // tokens; the /finance-gl (Journal Entries) page was retired, so this child
+    // now gates only the live Recurring Expenses page.
+    { key: "journal-entries",        label: "Recurring Expenses",     paths: ["/finance/recurring"] },
+    { key: "health-check",           label: "Health Check",           paths: ["/bank-activity/health-check"] },
   ],
   Setup: [
     { key: "bank-accounts",      label: "Bank Accounts",      paths: ["/bank-accounts"] },

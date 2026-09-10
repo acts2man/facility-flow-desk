@@ -2,14 +2,15 @@ import React, { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { format, startOfMonth } from "date-fns";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { LIVE_RESIDENT_STATUSES } from "@/lib/residentStatus";
+import { invoiceServiceMonth } from "@/lib/financeUtils";
 import {
   LayoutDashboard, Users, Building2, DollarSign, RefreshCw,
-  UserCog, AlertTriangle, CheckCircle2, TrendingUp, Bed
+  UserCog, AlertTriangle, CheckCircle2, TrendingUp
 } from "lucide-react";
 
 function MetricCard({ title, value, subtitle, color, icon: Icon, bg }) {
@@ -58,8 +59,7 @@ export default function ExecutiveOverview() {
   const { data: facilities = [], isLoading: loadingF } = useQuery({ queryKey: ["exec-facilities", refreshKey], queryFn: () => base44.entities.Facility.list() });
   const { data: llcs = [] } = useQuery({ queryKey: ["exec-llcs"], queryFn: () => base44.entities.LLC.list() });
   const { data: staff = [] } = useQuery({ queryKey: ["exec-staff", refreshKey], queryFn: () => base44.entities.Staff.filter({ status: "active" }) });
-  const { data: invoices = [] } = useQuery({ queryKey: ["accounting-invoices", "exec", refreshKey], queryFn: () => base44.entities.AccountingInvoice.list() });
-  const { data: ledger = [] } = useQuery({ queryKey: ["exec-ledger", refreshKey], queryFn: () => base44.entities.FinancialLedger.list() });
+  const { data: invoices = [] } = useQuery({ queryKey: ["accounting-invoices", "exec", refreshKey], queryFn: () => base44.entities.AccountingInvoice.list("-date", 5000) });
   const { data: incidents = [] } = useQuery({ queryKey: ["exec-incidents", refreshKey], queryFn: () => base44.entities.IncidentReport.list() });
 
   const isLoading = loadingR || loadingF;
@@ -77,11 +77,24 @@ export default function ExecutiveOverview() {
   const hospitalized = scopedResidents.filter(r => ["hospitalized", "er"].includes(r.status)).length;
   const openIncidents = incidents.filter(i => ["Open", "In Progress", "Escalated"].includes(i.status)).length;
 
-  const monthRevenue = ledger
-    .filter(l => l.transaction_type === "revenue" && l.start_date >= monthStart)
-    .reduce((s, l) => s + (l.amount || 0), 0);
+  // Billed revenue for the current month — same basis as /profitability:
+  // invoice.total for non-void, non-credit-memo invoices whose SERVICE PERIOD
+  // falls in this month. Bucketing by service period (COALESCE(period_start,date))
+  // — not by the issue `date` — keeps revenue in the month it was earned; an
+  // invoice billed ahead or in arrears no longer lands in the wrong month.
+  // Previously read FinancialLedger, a table that does NOT exist, so this tile
+  // (and Avg Rev/Resident below) rendered a permanent $0 next to a real AR
+  // figure. Now scoped to the selected LLC like the rest of the dashboard.
+  const monthPrefix = monthStart.slice(0, 7); // "yyyy-MM"
+  const scopedInvoices = useMemo(() =>
+    selectedLLC === "all" ? invoices : invoices.filter(i => i.llc_id === selectedLLC),
+  [invoices, selectedLLC]);
 
-  const arBalance = invoices
+  const monthRevenue = scopedInvoices
+    .filter(i => invoiceServiceMonth(i) === monthPrefix && i.status !== "void" && i.invoice_type !== "credit_memo")
+    .reduce((s, i) => s + (i.total || 0), 0);
+
+  const arBalance = scopedInvoices
     .filter(i => ["open", "overdue"].includes(i.status))
     .reduce((s, i) => s + (i.balance || 0), 0);
 

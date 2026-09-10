@@ -354,7 +354,9 @@ export async function stampAndClear(bankRowId, entryId, chosenNumber) {
  *      a re-run never duplicates.
  *
  * Never throws to its caller in a way that could unwind the clear — callers wrap
- * it best-effort. `staff_id` is intentionally NOT written (deferred phase).
+ * it best-effort. `staff_id` is carried across: a check line coded to 150
+ * Worker Advances (Repayable) names the staff member the advance went to, and
+ * that link is what makes the advance trackable on the bank row.
  *
  * @param {object} entry - the just-cleared check_register row (carries allocations).
  * @param {string} txId - bank_transaction id the check cleared against.
@@ -378,9 +380,9 @@ async function replayCheckCodingOntoBankRow(entry, txId) {
       facility_id: toUuidOrNull(a.facility_id),
       expense_category_id: toUuidOrNull(a.expense_category_id),
       resident_id: toUuidOrNull(a.resident_id),
+      staff_id: toUuidOrNull(a.staff_id),
       amount: Number(a.amount) || 0,
       notes: a.notes || "",
-      // staff_id intentionally omitted — deferred until the 1099-reader phase.
     });
   }
 

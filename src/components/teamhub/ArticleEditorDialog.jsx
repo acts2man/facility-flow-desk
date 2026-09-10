@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter,
@@ -127,6 +127,29 @@ export default function ArticleEditorDialog({ open, onOpenChange, article, categ
     setTargetRoles((prev) => (prev.includes(value) ? prev.filter((r) => r !== value) : [...prev, value]));
   };
 
+  // Flat, ordered category options for the select: each top-level category,
+  // followed by its child boxes labelled "Parent › Box" (e.g. "Your Role ›
+  // Accountant"), so boxes read as nested even in a flat <Select>. Orphan boxes
+  // (parent missing) fall back to their own name.
+  const categoryOptions = useMemo(() => {
+    const list = Array.isArray(categories) ? categories : [];
+    const tops = list.filter((c) => !c.parent_id);
+    const topIds = new Set(tops.map((t) => t.id));
+    const opts = [];
+    tops.forEach((top) => {
+      opts.push({ id: top.id, label: top.name });
+      list
+        .filter((c) => c.parent_id === top.id)
+        .forEach((box) => opts.push({ id: box.id, label: `${top.name} › ${box.name}` }));
+    });
+    // Boxes whose parent isn't a known top-level category — list them plainly so
+    // they stay selectable rather than disappearing from the picker.
+    list
+      .filter((c) => c.parent_id && !topIds.has(c.parent_id))
+      .forEach((box) => opts.push({ id: box.id, label: box.name }));
+    return opts;
+  }, [categories]);
+
   const insertAtCursor = (text) => {
     const el = bodyRef.current;
     if (!el) { setBody((b) => b + text); return; }
@@ -204,8 +227,13 @@ export default function ArticleEditorDialog({ open, onOpenChange, article, categ
     try {
       let saved;
       if (isEdit) {
-        // Editing bumps the version (drives re-acknowledgment) and stamps the
-        // editor. Slug is intentionally NOT changed so existing links stay valid.
+        // Only a CONTENT change (title or body) bumps the version and drives
+        // re-acknowledgment. Metadata-only edits (status, pinned, category,
+        // target roles, requires_acknowledgment) keep the same version so readers
+        // are not re-prompted. Slug is intentionally NOT changed so links stay valid.
+        const contentChanged =
+          title.trim() !== (article.title || "") || body !== (article.body_markdown || "");
+        const nextVersion = contentChanged ? (article.version || 1) + 1 : (article.version || 1);
         saved = await base44.entities.KbArticle.update(article.id, {
           title: title.trim(),
           category_id: categoryId,
@@ -214,11 +242,14 @@ export default function ArticleEditorDialog({ open, onOpenChange, article, categ
           requires_acknowledgment: requiresAck,
           target_roles: targetRoles,
           body_markdown: body,
-          version: (article.version || 1) + 1,
+          version: nextVersion,
           updated_by: userId,
           updated_at: new Date().toISOString(),
         });
-        toast({ title: "Article updated", description: `Now version ${saved.version}.` });
+        toast({
+          title: "Article updated",
+          description: contentChanged ? `Now version ${saved.version}.` : undefined,
+        });
       } else {
         const slug = await uniqueSlug(slugifyTitle(title), null);
         saved = await base44.entities.KbArticle.create({
@@ -269,8 +300,8 @@ export default function ArticleEditorDialog({ open, onOpenChange, article, categ
               <Select value={categoryId} onValueChange={setCategoryId}>
                 <SelectTrigger><SelectValue placeholder="Select a category" /></SelectTrigger>
                 <SelectContent>
-                  {(categories || []).map((c) => (
-                    <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
+                  {categoryOptions.map((c) => (
+                    <SelectItem key={c.id} value={c.id}>{c.label}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
@@ -300,11 +331,12 @@ export default function ArticleEditorDialog({ open, onOpenChange, article, categ
             </div>
           </div>
 
-          {/* Target roles */}
+          {/* Who can see this */}
           <div>
-            <Label>Target roles</Label>
+            <Label>Who can see this</Label>
             <p className="text-xs text-muted-foreground mb-2">
-              Leave all unchecked to prioritize this article for everyone. Checked roles see it sorted first.
+              Leave all unchecked and everyone who can see this category can see it. Check roles to limit it further.
+              Executives and the Home Director always see everything.
             </p>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {KB_ROLE_OPTIONS.map((role) => (

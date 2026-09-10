@@ -626,8 +626,36 @@ async function handlePniSettlement(
     return json({ received: true, skipped: "pni_no_resident", event_id: eventId });
   }
   // The LLC on the intent, falling back to the routing param. Both are the same
-  // value in every case pay-portal produces.
+  // value in every case pay-portal produces. This is the LLC the pni_payment
+  // row (the Stripe-side record) is stamped with.
   const pniLlc = String(metadata?.llc_id ?? "").trim() || llcCode;
+
+  // ── THE LEDGER ROW'S LLC COMES FROM THE RESIDENT ────────────────────────────
+  // pni_transaction.llc_id is stamped from resident.llc_id on EVERY insert path
+  // (Add PNI dialog, check posting, and here) — never from the intent, the
+  // routing param, a facility or the page. The resident is the authority: a
+  // NULL llc_id escaped ReconcileDepositDialog's per-LLC scope and offered one
+  // company's PNI money against another company's bank deposit, and the
+  // database now refuses a live NULL outright. Read BEFORE the claim below so
+  // a resident with no LLC claims nothing: we throw → 500 → Stripe retries,
+  // and the retry succeeds once the resident record is fixed. Never write a
+  // NULL, never fall back to another source.
+  const { data: residentRow, error: residentErr } = await supabase
+    .from("resident")
+    .select("id, llc_id")
+    .eq("id", residentId)
+    .maybeSingle();
+  if (residentErr) throw new Error(`resident read failed: ${residentErr.message}`);
+  const residentLlc = String(residentRow?.llc_id ?? "").trim();
+  if (!residentLlc) {
+    throw new Error(`pni deposit refused: resident ${residentId} has no llc_id on the resident record`);
+  }
+  if (residentLlc !== pniLlc) {
+    // Not fatal — the payment settled and the money is the resident's — but it
+    // is worth a line in the logs: the link was minted for a different LLC than
+    // the resident record now says.
+    console.warn(`[stripe-webhook] pni llc mismatch: resident ${residentId} is ${residentLlc}, intent says ${pniLlc}; ledger row stamped ${residentLlc}`);
+  }
 
   // ── THE SPLIT IS READ, NEVER RE-DERIVED ────────────────────────────────────
   // Exactly as the invoice path does it. pay-portal computed the fee from
@@ -723,7 +751,8 @@ async function handlePniSettlement(
     .from("pni_transaction")
     .insert({
       resident_id: residentId,
-      llc_id: pniLlc,
+      // From the RESIDENT record — see the block above. Never pniLlc.
+      llc_id: residentLlc,
       txn_type: "deposit",
       // DOLLARS, to match every other row in this ledger. The CARE amount only.
       amount: round2(careCentsRaw / 100),

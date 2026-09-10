@@ -1,10 +1,15 @@
 -- get_period_payout_preview exactly as pg_get_functiondef returned it from the
--- live database (ntkmjjfjlipdqxkykrtw) on 2026-09-07, AFTER 20260905140200
--- patched the loan CTE with the over-collection cap, the balance_remaining
--- guard and first_period_start.
+-- live database (ntkmjjfjlipdqxkykrtw) on 2026-09-10.
 --
---   md5    95f5041ea76ef020d7b9c961e19a3ca1
---   length 8362
+--   md5    274d425c13ee375548fac4377c10131b
+--   length 8230
+--
+-- RE-CAPTURED. The 2026-09-07 copy (95f5041ea76ef020d7b9c961e19a3ca1, 8362
+-- chars) is superseded: 20260910130000_unsettled_day_guard_shared_definition
+-- replaced the inline open_src CTE with a call to the shared
+-- public.payout_unsettled_days(s, e). That CTE is the ONLY difference between
+-- the two — 132 bytes — and none of the migration's eight needles touches it,
+-- so all eight still match exactly once.
 --
 -- This is the text 20260907130000_payout_preview_approved_days_only.sql patches.
 -- It is copied in verbatim so a throwaway cluster patches the same bytes
@@ -12,10 +17,10 @@
 -- match-count assertion would RAISE here first, which is the point of writing
 -- the harness this way round.
 --
--- Applying that migration's eight substitutions to this text yields a 14,179
+-- Applying that migration's eight substitutions to this text yields a 14,047
 -- character definition and removes exactly nine lines — every one of them a
 -- line the migration means to rewrite. It touches no loan line, no supplemental
--- line, and not the ORDER BY.
+-- line, not the ORDER BY, and not the open-days delegation.
 --
 -- ⚠️ DO NOT "TIDY" THIS. It is evidence, not source.
 
@@ -121,24 +126,15 @@ begin
              order by a.asvc nulls last, a.acr) lines
     from adj_att a where a.pl is not null group by a.asid, a.pl
   ),
+  -- OPEN DAYS. The same definition get_outstanding_payouts counts
+  -- days_unsettled from: public.payout_unsettled_days. A scheduled day only
+  -- becomes open once it has passed (a shift that has not started yet is not
+  -- overdue); a timecard that exists and is neither approved nor paid is open
+  -- from the moment it exists, whatever its date.
   open_src as (
-    select sa.staff_id osid,
-           coalesce(st2.payout_llc_override, f2.llc_id) as opl,
-           sa.facility_id ofid,
-           sa.service_date od
-    from schedule_assignment sa
-    join facility f2 on f2.id = sa.facility_id
-    join staff st2 on st2.id = sa.staff_id
-    where sa.service_date between s and e
-      and sa.service_date < v_today
-      and sa.staff_id is not null
-      and sa.status <> 'cancelled'
-      and not exists (
-        select 1 from timecard t3
-         where t3.staff_id = sa.staff_id
-           and t3.facility_id = sa.facility_id
-           and t3.work_date = sa.service_date
-           and t3.status in ('approved','paid'))
+    select u.staff_id osid, u.llc_id opl, u.facility_id ofid, u.service_date od
+    from public.payout_unsettled_days(s, e) u
+    where u.open_timecard or u.service_date < v_today
   ),
   open_agg as (
     select x.osid, x.opl,

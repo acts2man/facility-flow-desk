@@ -1,4 +1,4 @@
-import React, { useRef } from "react";
+import React from "react";
 import { Button } from "@/components/ui/button";
 import { Download } from "lucide-react";
 
@@ -555,7 +555,6 @@ Key Pages
 ----------
 /finance-reports         — Unified report workspace
 /finance-dashboard       — Finance KPI dashboard
-/finance-gl              — General ledger
 /collector-performance   — Individual collector performance metrics
 /finance-alerts          — Automated finance alerts
 
@@ -577,10 +576,8 @@ Entities
 - TransactionAllocation — splits a transaction across multiple categories/facilities
 - VendorRule — auto-coding rules: if vendor matches pattern → assign category/facility
 - ChartOfAccounts — accounting chart of accounts
-- JournalEntry / JournalLine — double-entry GL records
-- FinancialLedger — ledger balance records
-- BankReconciliation — reconciliation sessions
-- BankTransactionPairing — links bank transactions to invoices/payments
+- BankStatementBalance — per-account, per-period opening/closing statement balances (basis of reconciliation; source 'manual' | 'plaid')
+- (removed) JournalEntry / JournalLine / FinancialLedger / BankReconciliation / BankTransactionPairing — never existed as Supabase tables. This business does not run a double-entry general ledger; accounting is category-coded bank transactions plus AR invoices. The pages that referenced them (including /finance-gl "Journal Entries") were non-functional and have been removed
 - DefaultExpenseProfile / FacilityBudget / BudgetAlert — budget management
 
 Transaction Lifecycle
@@ -589,7 +586,7 @@ Transaction Lifecycle
 2. autoCodeTransaction attempts automatic coding via VendorRule matching
 3. Staff reviews in /expense-coding
 4. Transactions coded with category, facility, LLC
-5. Reconciliation via /transaction-reconciliation and /finance-reconciliation
+5. Reconciliation via /transaction-reconciliation (balance-based)
 6. Budget variance calculated via calculateBudgetVariance
 
 Key Pages
@@ -599,7 +596,6 @@ Key Pages
 /coded-transactions        — Completed transactions
 /bank-accounts             — Bank account management
 /transaction-reconciliation — Reconciliation workspace
-/finance-gl                — General ledger
 /finance-export            — Export financial data
 /profitability             — Profitability report by facility/LLC
 

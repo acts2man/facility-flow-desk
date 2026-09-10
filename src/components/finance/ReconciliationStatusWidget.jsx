@@ -6,6 +6,14 @@ import { Badge } from "@/components/ui/badge";
 import { differenceInDays } from "date-fns";
 import { AlertTriangle, CheckCircle2, AlertCircle } from "lucide-react";
 
+// Per-LLC "how current is our bank reconciliation" widget.
+//
+// This used to read base44.entities.BankReconciliation — a table that does NOT
+// exist in Supabase — so the query returned empty and EVERY LLC showed "Never"
+// / 999 days / critical on two live dashboards. It now reads the real
+// bank_statement_balance table: per LLC, the most recent period whose CLOSING
+// balance has actually been entered is the last statement reconciled. LLCs with
+// no entered closing still show "Never", but now truthfully.
 export default function ReconciliationStatusWidget() {
   const { data: llcs = [] } = useQuery({
     queryKey: ["llcs-status"],
@@ -13,24 +21,33 @@ export default function ReconciliationStatusWidget() {
     staleTime: 5 * 60 * 1000,
   });
 
-  const { data: reconciliations = [] } = useQuery({
+  const { data: balances = [] } = useQuery({
     queryKey: ["bank-reconciliations"],
-    queryFn: () => base44.entities.BankReconciliation.list("-statement_end", 500),
+    queryFn: () => base44.entities.BankStatementBalance.list("-period_end", 1000),
     staleTime: 5 * 60 * 1000,
   });
 
   const statusByLLC = useMemo(() => {
+    // Most recent period_end with a closing balance entered, per llc_id.
+    const lastByLLC = {};
+    for (const b of balances) {
+      if (b.closing_balance === null || b.closing_balance === undefined) continue;
+      const key = b.llc_id;
+      if (!key || !b.period_end) continue;
+      if (!lastByLLC[key] || b.period_end > lastByLLC[key]) lastByLLC[key] = b.period_end;
+    }
     const map = {};
     for (const llc of llcs) {
+      // bank_statement_balance.llc_id stores the canonical code (e.g. LLC-0002),
+      // matching how bank_account/bank_transaction store it; fall back to id.
       const key = llc.llc_id || llc.id;
-      const lastRecon = reconciliations.find(r => r.llc_id === key);
       map[key] = {
         llc_name: llc.name,
-        last_reconciled: lastRecon ? lastRecon.statement_end : null,
+        last_reconciled: lastByLLC[llc.llc_id] || lastByLLC[llc.id] || null,
       };
     }
     return map;
-  }, [llcs, reconciliations]);
+  }, [llcs, balances]);
 
   const now = new Date();
   const statuses = Object.entries(statusByLLC).map(([key, data]) => {
@@ -87,7 +104,7 @@ export default function ReconciliationStatusWidget() {
                   <div className="min-w-0">
                     <p className="font-medium truncate">{s.llc_name}</p>
                     <p className="text-muted-foreground">
-                      {s.last_reconciled ? `Last: ${new Date(s.last_reconciled).toLocaleDateString()}` : "Never"}
+                      {s.last_reconciled ? `Last statement: ${new Date(s.last_reconciled).toLocaleDateString()}` : "Never"}
                     </p>
                   </div>
                 </div>

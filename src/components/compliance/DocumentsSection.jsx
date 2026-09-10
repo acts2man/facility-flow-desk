@@ -38,6 +38,7 @@ const DOC_TYPE_LABELS = {
   poi_charity_letter:            "POI / Charity Letter",
   loa:                           "LOA / Authorization",
   sba:                           "SBA (Statement of Benefits Authorization)",
+  sba_cover_sheet:               "SBA Cover Sheet (Bed Lease)",
   recuperative_agreement:        "Recuperative Agreement",
   income_packet:                 "Income Packet (Payee)",
   calaim_contract:               "CalAIM Contract",
@@ -93,6 +94,7 @@ const DOC_TYPE_GROUPS = [
     label: "Agreements / Authorizations",
     options: [
       "sba",
+      "sba_cover_sheet",
       "recuperative_agreement",
       "loa",
       "calaim_contract",
@@ -136,6 +138,7 @@ const DOC_TYPE_COLORS = {
   poi_charity_letter:            "bg-lime-100 text-lime-700",
   loa:                           "bg-emerald-100 text-emerald-700",
   sba:                           "bg-rose-100 text-rose-700",
+  sba_cover_sheet:               "bg-rose-50 text-rose-700",
   recuperative_agreement:        "bg-slate-100 text-slate-700",
   face_sheet:                    "bg-amber-100 text-amber-700",
   lic_603_personal_rights:       "bg-indigo-100 text-indigo-700",

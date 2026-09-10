@@ -15,6 +15,7 @@ import { applyDepositAcrossInvoices, markDepositReconciled } from "@/lib/applyDe
 import { formatFacilityDisplayName } from "@/lib/facilityNames";
 import { CASHED_BY_OPTIONS } from "@/lib/cashNotDeposited";
 import { resolveResidentLlc } from "@/lib/residentLlcChain";
+import { requireResidentLlcId } from "@/lib/pniResidentLlc";
 import PaymentAllocationEditor from "@/components/billing/PaymentAllocationEditor";
 import {
   computeSectionSplit,
@@ -147,6 +148,10 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   // dialog behaves exactly as it did before this field existed.
   const [manualCheckInput, setManualCheckInput] = useState("");
   const [manualCheckTouched, setManualCheckTouched] = useState(false);
+  // Posting error shown INLINE (in addition to the toast) so a save-blocking
+  // message the operator must act on — e.g. a resident with no LLC on their
+  // record, which blocks their PNI carve — does not just slide away.
+  const [postError, setPostError] = useState(null);
 
   // ── Resident SECTIONS ──────────────────────────────────────────────────────
   // { residentId, resident, subtotal(str), allocations {invoiceId: str}, pniEnabled, pniAmount(str) }
@@ -191,6 +196,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     setCashedByOther("");
     setManualCheckInput("");
     setManualCheckTouched(false);
+    setPostError(null);
     setShowPaid(false);
     setPickerOpen(false);
     setPickerQuery("");
@@ -850,22 +856,31 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     };
 
     try {
-      // PNI carves first (per resident) — carved out of that resident's portion
-      // and stamped with the LLC of the SECTION it belongs to, so the carve
-      // deposits into the SAME LLC's bank account as the invoices it rode in with
-      // (pni_transaction routes by llc_id; there is no facility_id column). The
-      // per-resident reference follows that section's check number too.
+      // PNI carves first (per resident) — carved out of that resident's portion.
+      // The SECTION (pniTargets) decides which LLC's bank account the carve is
+      // routed to and which check number it follows; the ROW's llc_id is stamped
+      // from the RESIDENT record (resident.llc_id), the single authority for a
+      // PNI transaction — never from the section's chosen LLC, a facility or the
+      // page. The two must agree: if the operator routed a resident's PNI carve
+      // to a different company than their record says, posting is refused
+      // rather than stamping something other than what was chosen. (A NULL /
+      // foreign llc_id on a PNI row is how one company's money got offered
+      // against another company's bank deposit in reconciliation.)
       for (const d of pniSections) {
         const rid = d.sec.residentId;
         const target = pniTargets[rid];
         if (!target || !target.llcId) {
           throw new Error(`Cannot route ${residentName(d.sec.resident)}'s PNI deposit — no LLC section resolved. Allocate their resident's-portion invoice, or choose the LLC for the PNI deposit.`);
         }
+        const residentLlc = await requireResidentLlcId(rid, d.sec.resident);
+        if (residentLlc !== target.llcId) {
+          throw new Error(`${residentName(d.sec.resident)}'s resident record is on ${residentLlc}, but this PNI deposit is routed to ${target.llcId}. A PNI row carries the resident's LLC only — fix the resident's LLC or the routing before posting.`);
+        }
         const pniRef = (sectionRefs[target.llcId] || "").trim() || referenceNumber;
         const payerAlias = payerAliases.find(a => a.id === payerAliasId) || null;
         const pniTxn = await base44.entities.PniTransaction.create({
           resident_id: rid,
-          llc_id: target.llcId,
+          llc_id: residentLlc,
           txn_type: "deposit",
           amount: d.pni,
           transaction_date: paymentDate,
@@ -1035,6 +1050,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   };
 
   const submitMutation = useMutation({
+    onMutate: () => setPostError(null),
     mutationFn: async ({ holdRemainders }) => {
       const user = await resolveCurrentActor(base44);
       const attachmentUrls = attachments.length > 0 ? await uploadAttachments() : [];
@@ -1098,10 +1114,20 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
           const rid = d.sec.residentId;
 
           if (d.pni > 0) {
+            // llc_id from the RESIDENT record — this path used to write NULL,
+            // which is where the unattributed live rows came from. The carve is
+            // being linked to THIS bank deposit, so the resident's LLC must be
+            // the deposit's LLC: anything else links one company's PNI money to
+            // another company's bank account, and is refused.
+            const residentLlc = await requireResidentLlcId(rid, d.sec.resident);
+            const depositLlc = String(bankTransaction?.llc_id || "").trim();
+            if (depositLlc && residentLlc !== depositLlc) {
+              throw new Error(`${residentName(d.sec.resident)}'s resident record is on ${residentLlc}, but this bank deposit belongs to ${depositLlc}. Their PNI deposit can't be posted against it.`);
+            }
             const payerAlias = payerAliases.find(a => a.id === payerAliasId) || null;
             const pniTxn = await base44.entities.PniTransaction.create({
               resident_id: rid,
-              llc_id: null,
+              llc_id: residentLlc,
               txn_type: "deposit",
               amount: d.pni,
               transaction_date: paymentDate,
@@ -1242,6 +1268,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     },
     onError: (err) => {
       setStep("entry");
+      setPostError(err?.message || "Could not post this payment.");
       toast({ title: "Error posting payment", description: err.message, variant: "destructive" });
     },
   });
@@ -2190,6 +2217,15 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
             {isDepositMatch && !reconciliation.matchesTotal && parsedTotal > 0 && !singleSection && (
               <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-1.5">
                 ✗ The check total must equal the sum of every resident's subtotal. Adjust the subtotals or the total.
+              </p>
+            )}
+
+            {/* The last post attempt's error, kept on screen until the next
+                attempt. Names the resident when their record has no LLC and so
+                blocks their PNI carve. */}
+            {postError && (
+              <p role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-1.5">
+                ✗ {postError}
               </p>
             )}
 

@@ -10,6 +10,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import LoanFormDialog from "@/components/loans/LoanFormDialog";
 import LoanDetail from "@/components/loans/LoanDetail";
 import { getLoansOverview, getLendingLlcs } from "@/lib/loansData";
+import { payoutKeys } from "@/lib/payoutQueries";
 import {
   formatMoney, loanStatusLabel, loanStatusTone, loanDiscrepancies,
   nextDeductionSentence, loanListTotals, LOAN_STATUS_LABELS,
@@ -55,7 +56,7 @@ function LoansContent() {
 
   const llcQ = useQuery({ queryKey: ["loan-llcs"], queryFn: getLendingLlcs, staleTime: 5 * 60 * 1000 });
   const q = useQuery({
-    queryKey: ["loans-overview", llcId, status],
+    queryKey: payoutKeys.loansOverview(llcId, status),
     queryFn: () => getLoansOverview({
       llcId: llcId === ALL ? null : llcId,
       status: status === ALL ? null : status,
@@ -64,7 +65,7 @@ function LoansContent() {
 
   const rows = useMemo(() => q.data || [], [q.data]);
   const totals = useMemo(() => loanListTotals(rows), [rows]);
-  const refresh = () => qc.invalidateQueries({ queryKey: ["loans-overview"] });
+  const refresh = () => qc.invalidateQueries({ queryKey: payoutKeys.loansOverview() });
 
   return (
     <div className="space-y-4 p-4 md:p-6">

@@ -100,24 +100,15 @@ begin
              order by a.asvc nulls last, a.acr) lines
     from adj_att a where a.pl is not null group by a.asid, a.pl
   ),
+  -- OPEN DAYS. The same definition get_outstanding_payouts counts
+  -- days_unsettled from: public.payout_unsettled_days. A scheduled day only
+  -- becomes open once it has passed (a shift that has not started yet is not
+  -- overdue); a timecard that exists and is neither approved nor paid is open
+  -- from the moment it exists, whatever its date.
   open_src as (
-    select sa.staff_id osid,
-           coalesce(st2.payout_llc_override, f2.llc_id) as opl,
-           sa.facility_id ofid,
-           sa.service_date od
-    from schedule_assignment sa
-    join facility f2 on f2.id = sa.facility_id
-    join staff st2 on st2.id = sa.staff_id
-    where sa.service_date between s and e
-      and sa.service_date < v_today
-      and sa.staff_id is not null
-      and sa.status <> 'cancelled'
-      and not exists (
-        select 1 from timecard t3
-         where t3.staff_id = sa.staff_id
-           and t3.facility_id = sa.facility_id
-           and t3.work_date = sa.service_date
-           and t3.status in ('approved','paid'))
+    select u.staff_id osid, u.llc_id opl, u.facility_id ofid, u.service_date od
+    from public.payout_unsettled_days(s, e) u
+    where u.open_timecard or u.service_date < v_today
   ),
   open_agg as (
     select x.osid, x.opl,

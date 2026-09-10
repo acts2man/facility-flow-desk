@@ -49,6 +49,20 @@ export const TASK_ALERT_TYPES = {
   APPROVAL_REQUESTED: "task_approval_requested",
   APPROVAL_GRANTED: "task_approval_granted",
   APPROVAL_DECLINED: "task_approval_declined",
+  // Error Found flow (src/lib/taskErrorFound.js). ERROR_REPORTED goes to every
+  // Operations seat — one alert each, per-recipient context_key exactly like
+  // APPROVAL_REQUESTED. ERROR_CLOSED goes back to the single reporter once
+  // Operations has closed it.
+  ERROR_REPORTED: "task_error_reported",
+  ERROR_CLOSED: "task_error_closed",
+  // Request Reassignment flow (src/lib/taskReassignment.js). REASSIGN_REQUESTED
+  // goes to every Operations seat — one alert each, per-recipient context_key
+  // exactly like ERROR_REPORTED. REASSIGNED / REASSIGN_DECLINED go back to the
+  // single requester once Operations has acted; the NEW assignee gets an
+  // ordinary ASSIGNED alert through the same path an edit-reassignment uses.
+  REASSIGN_REQUESTED: "task_reassign_requested",
+  REASSIGNED: "task_reassigned",
+  REASSIGN_DECLINED: "task_reassign_declined",
 };
 
 // Deep-link target for a task alert. The Tasks page reads ?task=<id> to focus a
@@ -133,6 +147,44 @@ function copyFor(alertType, task) {
         description: task.review_note
           ? `Reason: ${task.review_note}`
           : `Your ${category.toLowerCase()} request was declined.`,
+      };
+    case TASK_ALERT_TYPES.ERROR_REPORTED:
+      return {
+        title: `Error found: ${title}`,
+        description: task.error_what_wrong
+          ? `What was wrong: ${task.error_what_wrong}`
+          : "An error was reported and is waiting for Operations to review and close it.",
+      };
+    case TASK_ALERT_TYPES.ERROR_CLOSED:
+      return {
+        title: `Error closed: ${title}`,
+        description: task.error_corrected
+          ? "Operations closed your error report as corrected."
+          : "Operations closed your error report.",
+      };
+    // The reassignment fields ride in on transient properties the caller
+    // spreads onto the task (reassign_reason / reassign_decline_reason /
+    // reassign_new_assignee_name), the same trick QUESTION uses.
+    case TASK_ALERT_TYPES.REASSIGN_REQUESTED:
+      return {
+        title: `Reassignment requested: ${title}${due}`,
+        description: task.reassign_reason
+          ? `The assignee asks for this to be reassigned: ${task.reassign_reason}`
+          : "The assignee asks for this task to be reassigned. It stays with them until you act.",
+      };
+    case TASK_ALERT_TYPES.REASSIGNED:
+      return {
+        title: `Reassigned: ${title}`,
+        description: task.reassign_new_assignee_name
+          ? `Operations moved this task to ${task.reassign_new_assignee_name}. It is no longer on your list.`
+          : "Operations reassigned this task. It is no longer on your list.",
+      };
+    case TASK_ALERT_TYPES.REASSIGN_DECLINED:
+      return {
+        title: `Reassignment declined: ${title}${due}`,
+        description: task.reassign_decline_reason
+          ? `Reason: ${task.reassign_decline_reason}`
+          : "Operations declined to reassign this task. It stays with you.",
       };
     default:
       return { title, description: "" };

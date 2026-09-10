@@ -13,9 +13,10 @@ import { useAuth } from "@/lib/AuthContext";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { CASHED_BY_OPTIONS, cashDispositionLabel, deriveCashedByChoice } from "@/lib/cashNotDeposited";
 import { resolveResidentLlc } from "@/lib/residentLlcChain";
+import { requireResidentLlcId } from "@/lib/pniResidentLlc";
 import { formatFacilityDisplayName } from "@/lib/facilityNames";
 import { format } from "date-fns";
-import { Loader2, X, FileText, Lock, Wallet } from "lucide-react";
+import { Loader2, X, FileText, Lock, Wallet, AlertTriangle } from "lucide-react";
 import AttachImageButtons from "./AttachImageButtons";
 import PaymentAllocationEditor from "@/components/billing/PaymentAllocationEditor";
 
@@ -93,8 +94,14 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
   const [alloc, setAlloc] = useState({ rows: [], dirty: false, valid: true, manual: false });
   const handleAllocChange = useCallback((next) => setAlloc(next), []);
 
+  // Save-blocking error shown INLINE in the dialog (kept open), in addition to
+  // the toast — chiefly "this resident has no LLC", which the operator has to
+  // read and act on rather than watch slide away.
+  const [inlineError, setInlineError] = useState(null);
+
   useEffect(() => {
     if (!open) return;
+    setInlineError(null);
     if (editEntry) {
       // EDIT: prefill from the existing row.
       setTxnType(editEntry.txn_type || mode);
@@ -198,6 +205,7 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
   );
 
   const saveMutation = useMutation({
+    onMutate: () => setInlineError(null),
     mutationFn: async () => {
       const parsed = parseFloat(amount);
       if (isNaN(parsed) || parsed <= 0) throw new Error("Amount must be greater than $0");
@@ -268,18 +276,25 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
       const flagCash = !isPurchase && cashNotDeposited;
       if (flagCash && !cashSelectionValid) throw new Error("Choose who took the cash");
 
+      // ── llc_id: from the RESIDENT, always, or the save is blocked ──────────
+      // pni_transaction.llc_id is what ReconcileDepositDialog scopes candidates
+      // by. This dialog used to write NULL on an ordinary deposit/purchase, and
+      // a NULL row escaped that per-LLC scope — a Legacy Lane (LLC-0006)
+      // resident's reimbursement was offered against an Abundant Peace
+      // (LLC-0002) bank deposit. The resident record (resident.llc_id) is the
+      // single authority: not the page's LLC, not a facility, not the placement
+      // chain. No LLC on the resident → clear inline error naming them, nothing
+      // written (the database refuses a live NULL as well).
+      const llcId = await requireResidentLlcId(residentId);
+
       // Cash — not deposited: stamp the notes exactly like the payment flow
-      // (applyDepositAcrossInvoices), and attribute the row to an LLC so it lands
-      // in the right bucket of the owner-draw / 1099 report. A PNI row has no
-      // invoice to take llc_id from, so it comes from the resident's
-      // Assignment → Bed → Room → Facility chain (CLAUDE.md §3). Unresolvable
-      // placement does NOT block the deposit — the row still posts to the PNI
-      // ledger and simply reports as unattributed.
-      let cashLlcId = null;
+      // (applyDepositAcrossInvoices). The home named in the stamp still comes
+      // from the placement chain (Assignment → Bed → Room → Facility) — it is a
+      // label for the owner-draw / 1099 report, not the row's LLC. Unresolvable
+      // placement does NOT block the deposit.
       let finalNotes = notes || "";
       if (flagCash) {
         const resolved = await resolveResidentLlc(residentId);
-        cashLlcId = resolved.llcId || null;
         let facName = "—";
         if (resolved.facilityId) {
           try {
@@ -299,8 +314,8 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
 
       await base44.entities.PniTransaction.create({
         resident_id: residentId,
-        // Unflagged rows keep the existing null-LLC behavior byte for byte.
-        llc_id: flagCash ? cashLlcId : null,
+        // Always the resident's LLC code — see requireResidentLlcId above.
+        llc_id: llcId,
         txn_type: txnType,
         amount: parsed,
         transaction_date: date,
@@ -337,7 +352,10 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
       // only for new transactions — best-effort, non-blocking, handled by parent.
       if (!isEdit) Promise.resolve(onRecorded?.(txnType)).catch(() => {});
     },
-    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+    onError: (err) => {
+      setInlineError(err?.message || "Could not save this transaction.");
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    },
   });
 
   const parsedAmount = parseFloat(amount) || 0;
@@ -642,6 +660,16 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
             </div>
           )}
         </div>
+
+        {/* Inline save error — stays until the next attempt. The one that
+            matters most: the resident has no LLC, so no PNI row can be written
+            for them until the resident record is fixed. */}
+        {inlineError && (
+          <div role="alert" className="flex items-start gap-2 rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-700">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{inlineError}</span>
+          </div>
+        )}
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>

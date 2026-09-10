@@ -1,186 +1,238 @@
 import { describe, it, expect } from 'vitest';
 import {
   needsBankingDetails,
-  resolveGapIds,
+  normalizeGapRow,
+  isPastCutoff,
+  isValidLast4,
+  buildSubmittedPayload,
+  buildApprovedPayload,
+  buildPayeeNamePayload,
+  normalizePayeeName,
   groupByCompany,
-  groupByPerson,
-  parseAchGapContextKey,
-  addBusinessDays,
-  recheckDate,
+  achPairKey,
+  describeWriteError,
 } from '@/lib/achEnrollmentData';
 
-// Lookups shaped exactly as fetchAchLookups builds them: keys are the two
-// expressions the sweep selects — `first_name || ' ' || last_name` and
-// `coalesce(dba_name, name)`.
-const lookups = {
-  staffByName: new Map([
-    ['Samantha Keni Makire', [{ id: 'staff-1', contact_email: 'sam@example.com', contact_phone: '555-0101' }]],
-    ['Winna Toka', [{ id: 'staff-2', contact_email: null, contact_phone: '555-0102' }]],
-    // Two active people sharing a name — must never resolve to either of them.
-    ['Twin Name', [{ id: 'staff-3' }, { id: 'staff-4' }]],
-  ]),
-  llcByName: new Map([
-    ['Love and Serenity LLC', [{ llc_id: 'LLC-0008', status: 'active' }]],
-    // The real-world collision: a retired entity whose legal name equals the
-    // active company's public DBA name.
-    ['Golden Legacy Elderly Care', [
-      { llc_id: 'LLC-0020', status: 'inactive' },
-      { llc_id: 'LLC-0004', status: 'active' },
-    ]],
-    // Two live companies sharing a name would be genuinely ambiguous.
-    ['Twin Co', [{ llc_id: 'LLC-1', status: 'active' }, { llc_id: 'LLC-2', status: 'active' }]],
-  ]),
-};
-
+// A row shaped exactly as check_ach_enrollment_gaps(true) returns it, after
+// normalizeGapRow. staff_id / llc_id are the function's own columns — the only
+// keys a write is ever addressed with.
 const row = (over = {}) => ({
-  llc_name: 'Love and Serenity LLC',
-  worker: 'Samantha Keni Makire',
-  days: 6,
-  exposure: 960,
+  staff_id: 'f80c75f9-6e42-4280-a120-90da4a75cbbd',
+  llc_id: 'LLC-0002',
+  llc_name: 'Abundant Peace',
+  worker: 'Mereisi Tubetabua',
+  contact_email: null,
+  contact_phone: null,
+  days: 4,
+  exposure: 640,
   gap: 'pending',
-  note: 'has ...2001 elsewhere - just add the payee',
+  note: 'Submitted to the bank Sep 03 - awaiting approval',
+  account_last4: '1187',
+  payday: '2026-09-25',
+  setup_by: '2026-09-22',
+  days_left: 15,
   ...over,
+});
+
+describe('normalizeGapRow', () => {
+  it('turns the numeric columns into numbers and keeps the ids and strings', () => {
+    const r = normalizeGapRow({ ...row(), exposure: '1330', days: 7, days_left: '15' });
+    expect(r).toMatchObject({
+      staff_id: 'f80c75f9-6e42-4280-a120-90da4a75cbbd',
+      llc_id: 'LLC-0002',
+      exposure: 1330,
+      days: 7,
+      days_left: 15,
+      note: 'Submitted to the bank Sep 03 - awaiting approval',
+    });
+  });
+
+  it('is safe on junk', () => {
+    expect(normalizeGapRow({ exposure: null, days: undefined, days_left: null }))
+      .toMatchObject({ exposure: 0, days: 0, days_left: null });
+  });
 });
 
 describe('needsBankingDetails', () => {
   it('is true only for the no-account-anywhere note', () => {
     expect(needsBankingDetails(row({ note: 'NO ACCOUNT ANYWHERE - chase banking details' }))).toBe(true);
-    expect(needsBankingDetails(row())).toBe(false);
+    expect(needsBankingDetails(row({ note: 'has ...2001 elsewhere - just add the payee' }))).toBe(false);
+    expect(needsBankingDetails(row({ note: '' }))).toBe(false);
     expect(needsBankingDetails({})).toBe(false);
   });
 });
 
-describe('resolveGapIds', () => {
-  it('resolves a clean single match', () => {
-    expect(resolveGapIds(row(), lookups)).toMatchObject({
-      resolved: true, staff_id: 'staff-1', llc_id: 'LLC-0008',
+describe('isPastCutoff', () => {
+  const today = '2026-09-07';
+  it('is true when the function says no days are left', () => {
+    expect(isPastCutoff(row({ days_left: 0, setup_by: '2026-09-22' }), today)).toBe(true);
+    expect(isPastCutoff(row({ days_left: -3, setup_by: '2026-09-22' }), today)).toBe(true);
+  });
+  it('is true when setup_by is before today, whatever days_left says', () => {
+    expect(isPastCutoff(row({ days_left: 15, setup_by: '2026-09-06' }), today)).toBe(true);
+  });
+  it('is false while the cutoff is today or later and days remain', () => {
+    expect(isPastCutoff(row({ days_left: 15, setup_by: '2026-09-22' }), today)).toBe(false);
+    expect(isPastCutoff(row({ days_left: 1, setup_by: '2026-09-07' }), today)).toBe(false);
+  });
+  it('does not flag a row with no cutoff at all', () => {
+    expect(isPastCutoff(row({ days_left: null, setup_by: null }), today)).toBe(false);
+  });
+});
+
+describe('isValidLast4', () => {
+  it('accepts exactly four digits and nothing else', () => {
+    expect(isValidLast4('1187')).toBe(true);
+    expect(isValidLast4('0000')).toBe(true);
+    expect(isValidLast4('118')).toBe(false);
+    expect(isValidLast4('11875')).toBe(false);
+    expect(isValidLast4('11a7')).toBe(false);
+    expect(isValidLast4('')).toBe(false);
+    expect(isValidLast4(null)).toBe(false);
+  });
+});
+
+describe('buildSubmittedPayload', () => {
+  const ids = { staff_id: 'staff-1', llc_id: 'LLC-0002' };
+  const today = '2026-09-07';
+
+  it('writes status pending and today as the submission date, keyed on the ids', () => {
+    const r = buildSubmittedPayload(ids, today);
+    expect(r).toEqual({
+      ok: true,
+      payload: { staff_id: 'staff-1', llc_id: 'LLC-0002', status: 'pending', submitted_on: '2026-09-07' },
     });
   });
 
-  it('breaks a company-name tie in favour of the active company', () => {
-    // The retired entity has no facilities and no payout override pointing at
-    // it, so the sweep can never emit a row for it.
-    expect(resolveGapIds(row({ llc_name: 'Golden Legacy Elderly Care' }), lookups))
-      .toMatchObject({ resolved: true, llc_id: 'LLC-0004' });
+  it('writes the optional banking details only when supplied', () => {
+    const r = buildSubmittedPayload(
+      { ...ids, bank_name: ' Wells Fargo ', account_last4: '1187', payee_name_at_bank: 'M Tubetabua' },
+      today,
+    );
+    expect(r.ok).toBe(true);
+    expect(r.payload).toMatchObject({
+      bank_name: 'Wells Fargo',
+      account_last4: '1187',
+      payee_name_at_bank: 'M Tubetabua',
+    });
   });
 
-  it('refuses to guess when two live companies share a name', () => {
-    expect(resolveGapIds(row({ llc_name: 'Twin Co' }), lookups).resolved).toBe(false);
+  it('never writes a blank field, so a re-submission cannot wipe what is on file', () => {
+    const r = buildSubmittedPayload(
+      { ...ids, bank_name: '   ', account_last4: '', payee_name_at_bank: undefined },
+      today,
+    );
+    expect(r.ok).toBe(true);
+    expect(Object.keys(r.payload).sort()).toEqual(['llc_id', 'staff_id', 'status', 'submitted_on']);
   });
 
-  it('refuses to guess when two active staff share a name', () => {
-    expect(resolveGapIds(row({ worker: 'Twin Name' }), lookups).resolved).toBe(false);
+  it('rejects a last-4 that is not exactly four digits', () => {
+    expect(buildSubmittedPayload({ ...ids, account_last4: '118' }, today)).toEqual({
+      ok: false,
+      error: 'Account last 4 must be exactly four digits.',
+    });
+    expect(buildSubmittedPayload({ ...ids, account_last4: '11a7' }, today).ok).toBe(false);
   });
 
-  it('refuses when either side is unknown', () => {
-    expect(resolveGapIds(row({ worker: 'Nobody At All' }), lookups).resolved).toBe(false);
-    expect(resolveGapIds(row({ llc_name: 'No Such Co' }), lookups).resolved).toBe(false);
+  it('refuses to build a write with no ids', () => {
+    expect(buildSubmittedPayload({ staff_id: '', llc_id: 'LLC-0002' }, today).ok).toBe(false);
+    expect(buildSubmittedPayload({ staff_id: 'staff-1', llc_id: null }, today).ok).toBe(false);
+  });
+});
+
+describe('normalizePayeeName', () => {
+  it('trims and otherwise leaves the name exactly as typed — a transposition is the point', () => {
+    expect(normalizePayeeName('  Peti, Ateilaite ')).toBe('Peti, Ateilaite');
+    expect(normalizePayeeName('NAKAUCIRI, RUPENI')).toBe('NAKAUCIRI, RUPENI');
+  });
+  it('is null for nothing', () => {
+    expect(normalizePayeeName('')).toBeNull();
+    expect(normalizePayeeName('   ')).toBeNull();
+    expect(normalizePayeeName(null)).toBeNull();
+    expect(normalizePayeeName(undefined)).toBeNull();
+  });
+});
+
+describe('buildApprovedPayload', () => {
+  const ids = { staff_id: 'f80c75f9-6e42-4280-a120-90da4a75cbbd', llc_id: 'LLC-0002' };
+  const today = '2026-09-10';
+
+  it('writes status active and today as the approval date, keyed on the ids', () => {
+    expect(buildApprovedPayload(ids, today)).toEqual({
+      ok: true,
+      payload: { ...ids, status: 'active', approved_on: today },
+    });
+  });
+  it('writes the payee name as the bank shows it when supplied', () => {
+    const r = buildApprovedPayload({ ...ids, payee_name_at_bank: ' Peti, Ateilaite ' }, today);
+    expect(r.ok).toBe(true);
+    expect(r.payload.payee_name_at_bank).toBe('Peti, Ateilaite');
+  });
+  it('never writes a blank name, so approving cannot wipe one captured at submission', () => {
+    const r = buildApprovedPayload({ ...ids, payee_name_at_bank: '   ' }, today);
+    expect(r.ok).toBe(true);
+    expect(r.payload).not.toHaveProperty('payee_name_at_bank');
+  });
+  it('refuses to build a write with no ids', () => {
+    expect(buildApprovedPayload({ staff_id: ids.staff_id }, today).ok).toBe(false);
+    expect(buildApprovedPayload({ llc_id: ids.llc_id }, today).ok).toBe(false);
+  });
+});
+
+describe('buildPayeeNamePayload', () => {
+  const ids = { staff_id: 'f80c75f9-6e42-4280-a120-90da4a75cbbd', llc_id: 'LLC-0002' };
+
+  it('is an update addressed by the ids, carrying ONLY the payee name', () => {
+    expect(buildPayeeNamePayload({ ...ids, payee_name_at_bank: 'Peti, Ateilaite' })).toEqual({
+      ok: true,
+      match: ids,
+      payload: { payee_name_at_bank: 'Peti, Ateilaite' },
+    });
+  });
+  it('a blank clears the name to null — the profile lets an operator undo a wrong entry', () => {
+    expect(buildPayeeNamePayload({ ...ids, payee_name_at_bank: '' }).payload).toEqual({ payee_name_at_bank: null });
+  });
+  it('never touches status or dates', () => {
+    const r = buildPayeeNamePayload({ ...ids, payee_name_at_bank: 'x', status: 'active', approved_on: '2026-09-10' });
+    expect(Object.keys(r.payload)).toEqual(['payee_name_at_bank']);
+  });
+  it('refuses to build a write with no ids', () => {
+    expect(buildPayeeNamePayload({ staff_id: ids.staff_id, payee_name_at_bank: 'x' }).ok).toBe(false);
   });
 });
 
 describe('groupByCompany', () => {
-  it('orders companies by TOTAL exposure, not by their largest single row', () => {
+  it('groups on llc_name, orders companies by TOTAL exposure and people by their own', () => {
     // B Co's one person (350) out-exposes either of A Co's individually, but
     // A Co is the bigger trip to the bank portal (400) and must come first.
     const grouped = groupByCompany([
-      row({ llc_name: 'A Co', worker: 'Small', exposure: 100 }),
-      row({ llc_name: 'B Co', worker: 'Big', exposure: 350 }),
-      row({ llc_name: 'A Co', worker: 'Medium', exposure: 300 }),
+      row({ llc_name: 'A Co', llc_id: 'LLC-1', worker: 'Small', exposure: 100 }),
+      row({ llc_name: 'B Co', llc_id: 'LLC-2', worker: 'Big', exposure: 350 }),
+      row({ llc_name: 'A Co', llc_id: 'LLC-1', worker: 'Medium', exposure: 300 }),
     ]);
     expect(grouped.map(g => g.llc_name)).toEqual(['A Co', 'B Co']);
     expect(grouped[0].exposure).toBe(400);
     expect(grouped[0].rows.map(r => r.worker)).toEqual(['Medium', 'Small']);
   });
-});
 
-describe('groupByPerson', () => {
-  const chase = [
-    row({ worker: 'Winna Toka', llc_name: 'Love and Serenity LLC', exposure: 960, days: 6, note: 'NO ACCOUNT ANYWHERE - chase banking details' }),
-    row({ worker: 'Winna Toka', llc_name: 'Golden Legacy Elderly Care', exposure: 160, days: 1, note: 'NO ACCOUNT ANYWHERE - chase banking details' }),
-    row({ worker: 'Samantha Keni Makire', llc_name: 'Twin Co', exposure: 200, days: 2, note: 'NO ACCOUNT ANYWHERE - chase banking details' }),
-  ];
-
-  it('rolls every company a person is short at into one entry', () => {
-    const people = groupByPerson(chase, lookups);
-    expect(people.map(p => p.worker)).toEqual(['Winna Toka', 'Samantha Keni Makire']);
-    expect(people[0]).toMatchObject({ exposure: 1120, days: 7, contact_phone: '555-0102' });
-    expect(people[0].companies.map(c => c.llc_name))
-      .toEqual(['Love and Serenity LLC', 'Golden Legacy Elderly Care']);
-  });
-
-  it('leaves contact details null when the person cannot be matched', () => {
-    const people = groupByPerson([row({ worker: 'Twin Name', note: 'NO ACCOUNT ANYWHERE - x' })], lookups);
-    expect(people[0]).toMatchObject({ contact_email: null, contact_phone: null });
+  it('is empty for no rows', () => {
+    expect(groupByCompany([])).toEqual([]);
   });
 });
 
-// ── The alert → task link ───────────────────────────────────────────────────
-// These back the muted "Task: due … · assigned to …" label on the worklist and
-// the Auto-chip deep link from Tasks. The ids come out of the detector's own
-// context_key, never out of a title or a name match.
-
-describe('parseAchGapContextKey', () => {
-  it('pulls the ids out of the key check_ach_enrollment_gaps writes', () => {
-    expect(parseAchGapContextKey('ach_gap:f80c75f9-6e42-4280-a120-90da4a75cbbd:LLC-0011')).toEqual({
-      staff_id: 'f80c75f9-6e42-4280-a120-90da4a75cbbd',
-      llc_id: 'LLC-0011',
-    });
-  });
-
-  it('refuses anything that is not that key', () => {
-    expect(parseAchGapContextKey('task_comment_abc_def')).toBeNull();
-    expect(parseAchGapContextKey('ach_gap:only-one-part')).toBeNull();
-    expect(parseAchGapContextKey('ach_gap::LLC-0011')).toBeNull();
-    expect(parseAchGapContextKey('ach_gap:staff-1:')).toBeNull();
-    expect(parseAchGapContextKey('')).toBeNull();
-    expect(parseAchGapContextKey(null)).toBeNull();
+describe('achPairKey', () => {
+  it('is stable for the same ids', () => {
+    expect(achPairKey('s', 'LLC-1')).toBe(achPairKey('s', 'LLC-1'));
+    expect(achPairKey('s', 'LLC-1')).not.toBe(achPairKey('s', 'LLC-2'));
   });
 });
 
-describe('addBusinessDays', () => {
-  // The client twin of public.add_business_days. Weekends only — this repo has
-  // no holiday calendar, so a bank holiday makes both sides optimistic by a day.
-  it('skips the weekend', () => {
-    expect(addBusinessDays('2026-09-04', 3)).toBe('2026-09-09'); // Fri -> Wed
-    expect(addBusinessDays('2026-09-03', 3)).toBe('2026-09-08'); // Thu -> Tue
-    expect(addBusinessDays('2026-09-07', 3)).toBe('2026-09-10'); // Mon -> Thu
-    expect(addBusinessDays('2026-09-05', 1)).toBe('2026-09-07'); // Sat -> Mon
-  });
-
-  it('is a no-op for zero and safe for junk', () => {
-    expect(addBusinessDays('2026-09-05', 0)).toBe('2026-09-05');
-    expect(addBusinessDays(null, 3)).toBeNull();
-    expect(addBusinessDays('not-a-date', 3)).toBeNull();
-  });
-
-  it('crosses a month and a year end', () => {
-    expect(addBusinessDays('2026-12-31', 1)).toBe('2027-01-01'); // Thu -> Fri
-    expect(addBusinessDays('2026-10-30', 1)).toBe('2026-11-02'); // Fri -> Mon
-  });
-});
-
-describe('recheckDate', () => {
-  const today = '2026-09-04';
-
-  it('uses the task due date the trigger already settled', () => {
-    // The screen must never name a different day than the duty list does.
-    expect(recheckDate({ submitted_on: today, setup_by: '2026-09-30' }, { due_date: '2026-09-09' }, today))
-      .toBe('2026-09-09');
-  });
-
-  it('falls back to three business days when there is no task', () => {
-    expect(recheckDate({ submitted_on: today, setup_by: '2026-09-30' }, null, today)).toBe('2026-09-09');
-  });
-
-  it('never points past the bank cutoff', () => {
-    expect(recheckDate({ submitted_on: today, setup_by: '2026-09-08' }, null, today)).toBe('2026-09-08');
-  });
-
-  it('never points into the past', () => {
-    expect(recheckDate({ submitted_on: '2026-08-10', setup_by: '2026-08-25' }, null, today)).toBe(today);
-  });
-
-  it('is null when nothing was submitted', () => {
-    expect(recheckDate({ submitted_on: null, setup_by: '2026-09-08' }, null, today)).toBeNull();
+describe('describeWriteError', () => {
+  it('surfaces the real database message, with details and hint when present', () => {
+    expect(describeWriteError({ message: 'new row violates check constraint "x"', details: 'Failing row', hint: null }))
+      .toBe('new row violates check constraint "x" — Failing row');
+    expect(describeWriteError(new Error('Network down'))).toBe('Network down');
+    expect(describeWriteError('plain')).toBe('plain');
+    expect(describeWriteError(null)).toBe('Unknown error.');
   });
 });

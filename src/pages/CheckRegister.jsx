@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
-  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup, SelectLabel,
 } from "@/components/ui/select";
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription,
@@ -23,6 +23,10 @@ import {
 import { findCheckClearingMatches, clearCheck, findNullCheckCandidates, stampAndClear } from "@/lib/checkClearingMatch";
 import { accountTypeOf } from "@/lib/financeUtils";
 import { matchesCheckSearch, findDuplicateCheck } from "@/lib/checkRegisterSearch";
+import {
+  groupCodingCategories, workerAdvanceRowMissingStaff, workerAdvanceStaffError,
+  staffPickerOptions, staffOptionLabels, isWorkerAdvanceCategoryId,
+} from "@/lib/workerAdvances";
 
 const STATUS_LABEL = {
   outstanding: "Outstanding",
@@ -233,6 +237,14 @@ export default function CheckRegister() {
   const { data: residents = [] } = useQuery({
     queryKey: ["residents", "all"],
     queryFn: () => base44.entities.Resident.list(),
+    enabled: allowed,
+  });
+  // Staff feed the per-row Staff picker (active only in the dropdown). A line
+  // coded to 150 Worker Advances (Repayable) MUST name the staff member the
+  // advance went to — see validateAllocationSplit / src/lib/workerAdvances.js.
+  const { data: staff = [] } = useQuery({
+    queryKey: ["staff"],
+    queryFn: () => base44.entities.Staff.list(),
     enabled: allowed,
   });
   const { data: payerAliases = [] } = useQuery({
@@ -496,6 +508,7 @@ export default function CheckRegister() {
           categories={categories}
           facilities={facilities}
           residents={residents}
+          staff={staff}
           payerAliases={payerAliases}
           billingContacts={billingContacts}
           invoices={invoices}
@@ -521,6 +534,7 @@ export default function CheckRegister() {
           categories={categories}
           facilities={facilities}
           residents={residents}
+          staff={staff}
           payerAliases={payerAliases}
           billingContacts={billingContacts}
           invoices={invoices}
@@ -982,19 +996,37 @@ function SearchCombo({ options, value, onChange, placeholder = "Select…", sear
 
 /**
  * One line of the Add Check allocation split — a trimmed mirror of ExpenseCoding
- * AllocationRow: facility + category + optional resident + amount + notes, with
- * NO staff/contractor column this phase (PR 2 of 4). `facilities` is already
- * constrained to the check's LLC and `categories` already filtered by
- * account_type (expense for payment, income for refund) and deduped. The row
- * shape {facility_id, expense_category_id, resident_id, amount, notes} matches
- * what a manual coding produces, so PR 4 can replay it onto the bank row.
+ * AllocationRow: facility + category + optional resident + optional staff +
+ * amount + notes. `facilities` is already constrained to the check's LLC and
+ * `categories` already filtered by account_type (expense AND non-expense for a
+ * payment, income for a refund) and deduped. The row shape
+ * {facility_id, expense_category_id, resident_id, staff_id, amount, notes}
+ * matches what a manual coding produces, so clearing can replay it onto the
+ * bank row (transaction_allocation carries all of these columns).
+ *
+ * Staff is REQUIRED when the category is 150 Worker Advances (Repayable): an
+ * advance that isn't attached to a person is untrackable. Every other category
+ * leaves it optional. Resident is optional and unchanged.
  */
-function CheckAllocationRow({ alloc, categories, facilities, residents, onChange, onRemove, canRemove }) {
+function CheckAllocationRow({ alloc, categories, facilities, residents, staff, onChange, onRemove, canRemove }) {
   const sortedResidents = useMemo(
     () => [...residents].sort((a, b) =>
       `${a.first_name || ""} ${a.last_name || ""}`.localeCompare(`${b.first_name || ""} ${b.last_name || ""}`)),
     [residents]
   );
+  // Active staff only, sorted by last name; keep a now-inactive selection
+  // visible so editing an old advance still shows who it went to.
+  const staffOptions = useMemo(() => staffPickerOptions(staff, { keepId: alloc.staff_id }), [staff, alloc.staff_id]);
+  // "Last, First" labels (matching the sort). No facility/LLC suffix — see
+  // staffOptionLabel; identical names get a job-title suffix instead.
+  const staffLabels = useMemo(() => staffOptionLabels(staffOptions), [staffOptions]);
+  // Payment coding shows non-expense categories (150 advances, 9xx intercompany /
+  // owner draw / reimbursables) under their own heading so nobody picks one by
+  // accident. Refund (income) coding has no non-expense group.
+  const { expense: expenseCats, nonExpense: nonExpenseCats } = useMemo(() => groupCodingCategories(categories), [categories]);
+  const isAdvance = isWorkerAdvanceCategoryId(categories, alloc.expense_category_id);
+  const staffMissing = workerAdvanceRowMissingStaff(categories, alloc);
+  const catLabel = c => (c.code ? `${c.code} - ${c.name}` : c.name);
 
   return (
     <div className="space-y-3 p-3 border border-border rounded-md bg-muted/20">
@@ -1015,9 +1047,22 @@ function CheckAllocationRow({ alloc, categories, facilities, residents, onChange
           <Select value={alloc.expense_category_id || ""} onValueChange={v => onChange({ ...alloc, expense_category_id: v })}>
             <SelectTrigger className="h-9 text-sm"><SelectValue placeholder="Select category" /></SelectTrigger>
             <SelectContent>
-              {categories.map(c => (
-                <SelectItem key={c.id} value={c.id}>{c.code ? `${c.code} - ${c.name}` : c.name}</SelectItem>
-              ))}
+              {nonExpenseCats.length === 0 ? (
+                expenseCats.map(c => <SelectItem key={c.id} value={c.id}>{catLabel(c)}</SelectItem>)
+              ) : (
+                <>
+                  <SelectGroup>
+                    <SelectLabel className="text-[11px] uppercase tracking-wide text-muted-foreground">Expense</SelectLabel>
+                    {expenseCats.map(c => <SelectItem key={c.id} value={c.id}>{catLabel(c)}</SelectItem>)}
+                  </SelectGroup>
+                  <SelectGroup>
+                    <SelectLabel className="text-[11px] uppercase tracking-wide text-muted-foreground border-t border-border mt-1 pt-2">
+                      Non-expense
+                    </SelectLabel>
+                    {nonExpenseCats.map(c => <SelectItem key={c.id} value={c.id}>{catLabel(c)}</SelectItem>)}
+                  </SelectGroup>
+                </>
+              )}
             </SelectContent>
           </Select>
         </div>
@@ -1034,6 +1079,28 @@ function CheckAllocationRow({ alloc, categories, facilities, residents, onChange
             </SelectContent>
           </Select>
         </div>
+        <div>
+          <label className={`text-xs mb-1 block font-semibold ${staffMissing ? "text-red-600" : ""}`}>
+            Staff {isAdvance ? "*" : "(optional)"}
+          </label>
+          <Select value={alloc.staff_id || "none"} onValueChange={v => onChange({ ...alloc, staff_id: v === "none" ? null : v })}>
+            <SelectTrigger className={`h-9 text-sm ${staffMissing ? "border-red-400 ring-1 ring-red-300" : ""}`}>
+              <SelectValue placeholder="None" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none">None</SelectItem>
+              {staffOptions.map(s => <SelectItem key={s.id} value={s.id}>{staffLabels.get(s.id)}</SelectItem>)}
+            </SelectContent>
+          </Select>
+          {staffMissing && (
+            <p className="text-[11px] text-red-600 mt-1">
+              A worker advance must name the staff member it went to.
+            </p>
+          )}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3">
         <div>
           <label className="text-xs mb-1 block font-semibold">Amount *</label>
           <Input
@@ -1080,14 +1147,17 @@ function buildLlcFacilities(facilities, derivedLlc) {
     .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
 }
 
-// Allocation category vocabulary: expense categories for a payment, income
-// (refund) categories for a refund. Active only; deduped by code+name; ordered by
-// numeric code (mirrors ExpenseCoding AllocationRow).
+// Allocation category vocabulary: expense AND non-expense categories for a
+// payment (a check absolutely can be a worker advance, an owner draw or an
+// intercompany transfer — those are non_expense, not invisible), income (refund)
+// categories for a refund. The refund vocabulary is unchanged: income only.
+// Active only; deduped by code+name; ordered by numeric code (mirrors
+// ExpenseCoding AllocationRow). The row groups non-expense under its own heading.
 function buildGridCategories(categories, isRefund) {
-  const catType = isRefund ? "income" : "expense";
+  const allowed = isRefund ? ["income"] : ["expense", "non_expense"];
   const deduped = new Map();
   categories
-    .filter(c => c.active !== false && accountTypeOf(c) === catType)
+    .filter(c => c.active !== false && allowed.includes(accountTypeOf(c)))
     .forEach(c => {
       const key = `${c.code}-${c.name}`.toLowerCase();
       if (!deduped.has(key)) deduped.set(key, c);
@@ -1125,7 +1195,8 @@ function buildInvoiceOptions(invoices, derivedLlc) {
 }
 
 // Allocation split validation, identical for Add and Edit: each line needs a
-// facility + category + positive amount, the lines must sum to the check amount
+// facility + category + positive amount, a 150 Worker Advances line needs a
+// staff member (named by line number), the lines must sum to the check amount
 // (within a cent), and refund lines must use income categories. Returns an error
 // string or null.
 function validateAllocationSplit({ allocations, amountNum, isRefund, gridCategories }) {
@@ -1134,6 +1205,9 @@ function validateAllocationSplit({ allocations, amountNum, isRefund, gridCategor
     if (!a.expense_category_id) return "Every coding line needs a category";
     if (!(Number(a.amount) > 0)) return "Every coding line needs a positive amount";
   }
+  // HARD BLOCK: an advance with nobody attached is money nobody owes back.
+  const advanceError = workerAdvanceStaffError(gridCategories, allocations);
+  if (advanceError) return advanceError;
   const totalAllocated = allocations.reduce((s, a) => s + (Number(a.amount) || 0), 0);
   const remaining = Math.round((amountNum - totalAllocated) * 100) / 100;
   if (Math.abs(remaining) > 0.01) {
@@ -1273,13 +1347,13 @@ function InvoiceLinkField({ invoiceOptions, value, onChange, derivedLlc }) {
  * identically in both. `facilities` is already constrained to the check's LLC and
  * `categories` already filtered by account_type per the toggle.
  */
-function CheckAllocationGrid({ isRefund, derivedLlc, allocations, setAllocations, gridCategories, llcFacilities, residents, amountNum }) {
+function CheckAllocationGrid({ isRefund, derivedLlc, allocations, setAllocations, gridCategories, llcFacilities, residents, staff, amountNum }) {
   const totalAllocated = allocations.reduce((s, a) => s + (Number(a.amount) || 0), 0);
   const remaining = Math.round((amountNum - totalAllocated) * 100) / 100;
   const balanced = Math.abs(remaining) <= 0.01;
 
   const addRow = () => setAllocations(prev => [...prev, {
-    facility_id: "", expense_category_id: "", resident_id: null,
+    facility_id: "", expense_category_id: "", resident_id: null, staff_id: null,
     amount: remaining > 0 ? remaining : 0, notes: "",
   }]);
 
@@ -1302,6 +1376,7 @@ function CheckAllocationGrid({ isRefund, derivedLlc, allocations, setAllocations
             categories={gridCategories}
             facilities={llcFacilities}
             residents={residents}
+            staff={staff}
             onChange={updated => setAllocations(prev => prev.map((x, j) => j === i ? updated : x))}
             onRemove={() => setAllocations(prev => prev.filter((_, j) => j !== i))}
             canRemove={allocations.length > 1}
@@ -1333,7 +1408,7 @@ function CheckAllocationGrid({ isRefund, derivedLlc, allocations, setAllocations
  */
 function AddCheckDialog({
   open, onOpenChange, bankAccounts, vendors, categories,
-  facilities, residents, payerAliases, billingContacts, invoices,
+  facilities, residents, staff = [], payerAliases, billingContacts, invoices,
   existingEntries, onCreated,
 }) {
   const { toast } = useToast();
@@ -1357,7 +1432,7 @@ function AddCheckDialog({
     memo: "",
   });
   const [allocations, setAllocations] = useState([
-    { facility_id: "", expense_category_id: "", resident_id: null, amount: 0, notes: "" },
+    { facility_id: "", expense_category_id: "", resident_id: null, staff_id: null, amount: 0, notes: "" },
   ]);
 
   const set = (k, v) => setForm(prev => ({ ...prev, [k]: v }));
@@ -1482,6 +1557,7 @@ function AddCheckDialog({
         facility_id: a.facility_id,
         expense_category_id: a.expense_category_id,
         resident_id: a.resident_id || null,
+        staff_id: a.staff_id || null,
         amount: Number(a.amount) || 0,
         notes: a.notes?.trim() || "",
       }));
@@ -1611,6 +1687,7 @@ function AddCheckDialog({
             gridCategories={gridCategories}
             llcFacilities={llcFacilities}
             residents={residents}
+            staff={staff}
             amountNum={amountNum}
           />
 
@@ -1645,6 +1722,7 @@ function seedEditAllocations(entry) {
       facility_id: a.facility_id || "",
       expense_category_id: a.expense_category_id || "",
       resident_id: a.resident_id || null,
+      staff_id: a.staff_id || null,
       amount: Number(a.amount) || 0,
       notes: a.notes || "",
     }));
@@ -1653,6 +1731,7 @@ function seedEditAllocations(entry) {
     facility_id: "",
     expense_category_id: entry.category_id || "",
     resident_id: null,
+    staff_id: null,
     amount: Number(entry.amount) || 0,
     notes: "",
   }];
@@ -1674,7 +1753,7 @@ function seedEditAllocations(entry) {
  */
 function EditCheckDialog({
   entry, open, onOpenChange, bankAccounts, vendors, categories,
-  facilities, residents, payerAliases, billingContacts, invoices, onSaved,
+  facilities, residents, staff = [], payerAliases, billingContacts, invoices, onSaved,
 }) {
   const { toast } = useToast();
   const [saving, setSaving] = useState(false);
@@ -1807,6 +1886,7 @@ function EditCheckDialog({
         facility_id: a.facility_id,
         expense_category_id: a.expense_category_id,
         resident_id: a.resident_id || null,
+        staff_id: a.staff_id || null,
         amount: Number(a.amount) || 0,
         notes: a.notes?.trim() || "",
       }));
@@ -1965,6 +2045,7 @@ function EditCheckDialog({
             gridCategories={gridCategories}
             llcFacilities={llcFacilities}
             residents={residents}
+            staff={staff}
             amountNum={amountNum}
           />
 

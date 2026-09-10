@@ -241,8 +241,6 @@ export const ROLE_NAV_ACCESS = {
     "/finance/recurring",
     "/finance-revenue",
     "/finance-collections",
-    "/finance-reconciliation",
-    "/finance-gl",
     "/finance-reports",
     "/mastercare-outstanding",
     "/reports/pni-outstanding",
@@ -326,8 +324,6 @@ export const ROLE_NAV_ACCESS = {
     "/finance/recurring",
     "/finance-revenue",
     "/finance-collections",
-    "/finance-reconciliation",
-    "/finance-gl",
     "/finance-reports",
     "/mastercare-outstanding",
     "/reports/pni-outstanding",
@@ -480,8 +476,8 @@ const TAB_ACCESS_PATHS = {
   ],
   // Derived from TAB_CHILDREN (union of child paths) — same as Facilities /
   // Workforce — so the granular child registry and the route gate cannot drift.
-  // The union reproduces the exact former hardcoded lists (incl. the two
-  // nav-less routes /finance-reconciliation and /finance/recurring).
+  // The union reproduces the exact former hardcoded lists (incl. the
+  // nav-less route /finance/recurring).
   "Bank Activity": flattenChildPaths("Bank Activity"),
   "Setup": flattenChildPaths("Setup"),
   // Legacy alias — kept for backward compatibility with stored tab_access grants.
@@ -500,8 +496,6 @@ const TAB_ACCESS_PATHS = {
     "/finance/recurring",
     "/finance-revenue",
     "/finance-collections",
-    "/finance-reconciliation",
-    "/finance-gl",
     "/finance-reports",
     "/mastercare-outstanding",
     "/reports/pni-outstanding",
@@ -664,7 +658,7 @@ export function canAccessAdminPersonnel(platformRole) {
   return platformRole === "admin";
 }
 
-// ACH Setup Needed — the worklist of people who are not yet approved as an ACH
+// ACH Setups (/ach-setup) — the worklist of people who are not yet approved as an ACH
 // payee at a company they are scheduled to work for. Restricted to the same
 // executive tier as Administrative Personnel, and for the same kind of reason:
 // every row carries a worker's pay exposure and, in its note, the last 4 of a
@@ -679,11 +673,11 @@ export function canAccessAdminPersonnel(platformRole) {
 // return true there on functional role alone, and office_manager in particular
 // sits inside canAccessPayroll, so leaning on PAYROLL_PATHS would let a
 // non-exec Operations Supervisor straight in.
-export const ACH_SETUP_PATH = "/ach-setup-needed";
+export const ACH_SETUP_PATH = "/ach-setup";
 const ACH_SETUP_PATHS = new Set([ACH_SETUP_PATH]);
 
 /**
- * Whether this seat may reach the ACH Setup Needed worklist.
+ * Whether this seat may reach the ACH Setups worklist.
  * Same predicate as canAccessAdminPersonnel — platform role 'admin' only.
  *
  * @param {string|null|undefined} platformRole  "admin" | "user"
@@ -1404,6 +1398,41 @@ export function canDeleteTask(functionalRole) {
 }
 
 /**
+ * Who may CHANGE A TASK'S ASSIGNEE — the executive_director / app_manager
+ * tier, or the holder of the operations routing token (OPERATIONS_ROLE, held
+ * as an ADDITIONAL role on functional_assignment — see
+ * src/lib/taskErrorFound.js).
+ *
+ * This is deliberately NARROWER than canEditTask. A task's creator and its
+ * reviewer keep every other edit (title, due date, criteria, reviewer,
+ * priority, description, links) but can no longer move the work to a different
+ * person: reassignment is Operations' call, reached through the assignee's
+ * "Request reassignment" (src/lib/taskReassignment.js). The same predicate
+ * gates redirecting a department task (src/lib/taskDepartments.js).
+ *
+ * Exactly ONE seat is consulted for the operations token: the caller must pass
+ * the signed-in user's additional_roles (AuthContext exposes them) — the
+ * primary functionalRole alone never carries it.
+ *
+ * @param {string|null|undefined} functionalRole  primary functional role
+ * @param {string[]} [additionalRoles]            functional_assignment.additional_roles
+ * @returns {boolean}
+ */
+export function canReassignTask(functionalRole, additionalRoles = []) {
+  if (isTaskAdminRole(functionalRole)) return true;
+  const held = [functionalRole, ...(Array.isArray(additionalRoles) ? additionalRoles : [])]
+    .map((r) => (typeof r === "string" ? r.trim().toLowerCase() : ""))
+    .filter(Boolean);
+  return held.includes(TASK_REASSIGN_TOKEN);
+}
+
+// The operations routing token, spelled here rather than imported so this
+// module's import graph stays exactly as it is (taskErrorFound.js is the owner
+// of the constant; src/lib/__tests__/permissions.tasks.test.js pins the two
+// strings together).
+const TASK_REASSIGN_TOKEN = "operations";
+
+/**
  * Who may MANUALLY ESCALATE a task — raise it to the person who owns the
  * outcome without waiting for the daily sweep's overdue threshold.
  *
@@ -1508,7 +1537,7 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   // that list and be denied a page the server is happy to serve them. One rule,
   // byte-for-byte the same predicate as is_exec().
   if (ADMIN_PERSONNEL_PATHS.has(path)) return canAccessAdminPersonnel(platformRole);
-  // ACH Setup Needed resolves the same way, and for the same reasons — see the
+  // ACH Setups resolves the same way, and for the same reasons — see the
   // comment on ACH_SETUP_PATH. It sits in the Payroll nav group but is NOT in
   // PAYROLL_PATHS: returning here means the payroll deny-guard below never runs
   // for it, which is intended. Exec-only is strictly narrower than the payroll
@@ -1781,6 +1810,10 @@ export const ROLE_LABELS = {
   // functional_assignment.assigned_role, dashboards, banners, tests) — no user
   // is assigned to it and nothing functional changed; only the visible text.
   compliance_manager: "Team Lead",
+  // ROUTING TOKEN, not a seat. Held as an ADDITIONAL role by the Operations
+  // lead so Error Found reports route to them — see src/lib/taskErrorFound.js
+  // and docs/TASK_ERROR_FOUND_ROUTING.md. Grants no access on its own.
+  operations: "Operations",
 };
 
 /**

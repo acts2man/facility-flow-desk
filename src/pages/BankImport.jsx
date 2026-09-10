@@ -33,6 +33,7 @@ import {
   normalizeRow,
   buildDedupMap,
   assignOccurrenceOrdinals,
+  fingerprintCounts,
   DATE_FORMAT_CHOICES,
 } from "@/lib/csvImport";
 import { handleImportedTransactionForReceipt } from "@/lib/cardReceiptMatch";
@@ -104,6 +105,12 @@ export default function BankImportPage() {
   const [committing, setCommitting] = useState(false);
   const [result, setResult] = useState(null);
   const [manualEntryOpen, setManualEntryOpen] = useState(false);
+  // Amendment 1a: operator override for the already-present rows. Default OFF
+  // (skip). When ON, the flagged rows are imported too — with import_seq bumped
+  // past the copies already stored so each lands as a genuinely new occurrence.
+  // Genuine same-day/same-amount duplicates DO exist in this data, so the
+  // operator must be able to say "no, that one really is missing — import it".
+  const [importAnyway, setImportAnyway] = useState(false);
   const fileRef = useRef(null);
 
   // ── BankAccount list (for step 1) ──────────────────────────────────────
@@ -152,6 +159,24 @@ export default function BankImportPage() {
     [normalized]
   );
 
+  // Alternate ordinals for the "Import anyway" path: seeded with how many copies
+  // already exist per fingerprint, so a forced row's import_seq starts one past
+  // them and the server accepts it as a new occurrence instead of deduping it.
+  const anywayOrdinalMap = useMemo(
+    () => assignOccurrenceOrdinals(normalized, fingerprintCounts(existingForDedup)),
+    [normalized, existingForDedup]
+  );
+
+  // The already-present rows, listed in full (not just within the 25-row sample)
+  // so the operator can see exactly what is being skipped — never a silent drop.
+  const alreadyPresentRows = useMemo(
+    () => Array.from(dedupMap.keys())
+      .map((idx) => ({ idx, r: normalized[idx] }))
+      .filter(({ r }) => r?.ok)
+      .sort((a, b) => a.idx - b.idx),
+    [dedupMap, normalized]
+  );
+
   // ── Step transitions ───────────────────────────────────────────────────
   function reset() {
     setStep(1);
@@ -162,6 +187,7 @@ export default function BankImportPage() {
     setMapping(BLANK_MAPPING);
     setParseError(null);
     setResult(null);
+    setImportAnyway(false);
   }
 
   async function handleFileChosen(f) {
@@ -196,13 +222,17 @@ export default function BankImportPage() {
     if (committing) return;
     setCommitting(true);
 
+    // Default: skip rows that already look present. With "Import anyway" on, the
+    // flagged rows are included too (their import_seq is bumped below).
     const eligible = normalized
       .map((r, idx) => ({ r, idx }))
-      .filter(({ r, idx }) => r.ok && !dedupMap.has(idx));
+      .filter(({ r, idx }) => r.ok && (importAnyway || !dedupMap.has(idx)));
 
     let createdCount = 0;
     const skipped = []; // { reason }
-    const dedupedCount = Array.from(dedupMap.values()).length;
+    // When forcing the flagged rows through, they are being imported, not
+    // deduped — so they don't count as "already in CRM" on the result screen.
+    const dedupedCount = importAnyway ? 0 : Array.from(dedupMap.values()).length;
     const errors = []; // { rowIndex, error }
 
     // Track skipped (status filter, invalid rows)
@@ -220,7 +250,11 @@ export default function BankImportPage() {
           vendor_name: r.row.vendor_name,
           external_id: r.row.external_id,
           check_number: r.row.check_number,
-          import_seq: ordinalMap.get(idx) ?? 0,
+          // Flagged rows forced through with "Import anyway" use the bumped
+          // ordinal so they don't collide with the copies already stored.
+          import_seq: (importAnyway && dedupMap.has(idx)
+            ? anywayOrdinalMap.get(idx)
+            : ordinalMap.get(idx)) ?? 0,
         });
         const data = res?.data ?? res;
         if (!data?.success) {
@@ -390,6 +424,9 @@ export default function BankImportPage() {
           rawRows={rawRows}
           normalized={normalized}
           dedupMap={dedupMap}
+          alreadyPresentRows={alreadyPresentRows}
+          importAnyway={importAnyway}
+          setImportAnyway={setImportAnyway}
           committing={committing}
           onBack={() => setStep(3)}
           onCommit={commitImport}
@@ -406,6 +443,7 @@ export default function BankImportPage() {
             setHeaders([]);
             setRawRows([]);
             setResult(null);
+            setImportAnyway(false);
             setStep(2);
           }}
           onReset={reset}
@@ -630,12 +668,14 @@ function ColumnPicker({ label, value, options, onChange }) {
   );
 }
 
-function StepPreview({ mapping, rawRows, normalized, dedupMap, committing, onBack, onCommit }) {
+function StepPreview({ mapping, rawRows, normalized, dedupMap, alreadyPresentRows, importAnyway, setImportAnyway, committing, onBack, onCommit }) {
   const okCount = normalized.filter(r => r.ok).length;
   const skipCount = normalized.length - okCount;
   const dupCount = dedupMap.size;
-  const eligible = okCount - dupCount;
+  // With the override on, the already-present rows are imported too.
+  const eligible = importAnyway ? okCount : okCount - dupCount;
   const showSample = rawRows.slice(0, 25);
+  const [showDupList, setShowDupList] = useState(false);
 
   return (
     <Card>
@@ -646,9 +686,71 @@ function StepPreview({ mapping, rawRows, normalized, dedupMap, committing, onBac
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           <SummaryStat label="Parsed rows" value={normalized.length} />
           <SummaryStat label="Will import" value={eligible} positive />
-          <SummaryStat label="Already in CRM (skipped)" value={dupCount} muted />
+          <SummaryStat label={importAnyway ? "Already present (forcing in)" : "Already present (skipped)"} value={dupCount} muted />
           <SummaryStat label="Skipped / invalid" value={skipCount} muted />
         </div>
+
+        {/* Already-present rows: listed in full, defaulting to skip, with an
+            explicit override. Never a silent insert, never a silent drop. */}
+        {dupCount > 0 && (
+          <div className="rounded-md border border-amber-200 bg-amber-50/60 p-3 space-y-2">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <div className="text-xs text-amber-900">
+                <p className="font-semibold">
+                  {dupCount} row{dupCount === 1 ? "" : "s"} already look present in this account.
+                </p>
+                <p className="mt-0.5">
+                  By default these are <strong>skipped</strong> (matched on date + amount + description).
+                  Genuine same-day, same-amount duplicates do exist — if you've verified some of these
+                  are genuinely missing, turn on <em>Import anyway</em> and they'll be imported as new
+                  occurrences. Nothing is dropped or inserted without your choice.
+                </p>
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2 text-xs cursor-pointer font-medium text-amber-900">
+              <input
+                type="checkbox"
+                checked={importAnyway}
+                onChange={(e) => setImportAnyway(e.target.checked)}
+                className="w-3.5 h-3.5"
+              />
+              Import anyway — include the {dupCount} already-present row{dupCount === 1 ? "" : "s"}
+            </label>
+
+            <button
+              type="button"
+              onClick={() => setShowDupList((s) => !s)}
+              className="text-xs text-amber-800 underline hover:text-amber-900"
+            >
+              {showDupList ? "Hide" : "Show"} the {dupCount} already-present row{dupCount === 1 ? "" : "s"}
+            </button>
+
+            {showDupList && (
+              <div className="border rounded-md overflow-hidden bg-background max-h-64 overflow-y-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Date</TableHead>
+                      <TableHead className="text-right">Amount</TableHead>
+                      <TableHead>Description</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {alreadyPresentRows.map(({ idx, r }) => (
+                      <TableRow key={idx}>
+                        <TableCell className="text-xs">{r.row.transaction_date}</TableCell>
+                        <TableCell className="text-right text-xs font-mono">{fmtMoney(r.row.amount)}</TableCell>
+                        <TableCell className="text-xs max-w-md truncate">{r.row.description}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="border rounded-md overflow-hidden">
           <Table>

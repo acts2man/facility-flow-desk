@@ -1,5 +1,5 @@
 import React, { useMemo, useState, useEffect } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Download, Loader2, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -9,6 +9,7 @@ import { MultiSelect } from "@/components/ui/multi-select";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import RecordPaymentDialog from "@/components/payments/RecordPaymentDialog";
 import DayConfirmationSummary from "@/components/payroll/DayConfirmationSummary";
+import { payoutKeys } from "@/lib/payoutQueries";
 import { getPayoutPreview } from "@/lib/schedulingData";
 import { getStaffOverrides, getLlcs } from "@/lib/paymentsData";
 import { exportCSV } from "@/lib/reportExporters";
@@ -219,10 +220,13 @@ function ColumnFilter({ label, options, value, onChange }) {
  * from the screen the operator is already reading it on.
  */
 export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
-  const qc = useQueryClient();
   const enabled = !!period?.period_start && !!period?.period_end;
   const q = useQuery({
-    queryKey: ["sched-payout", period?.period_start, period?.period_end],
+    // Keyed under the shared payout root, so recording a payment anywhere
+    // refetches this grid — Pene Rokovada's $380 row stayed on this screen
+    // after her $260 payment because this key was refreshed only by a handler
+    // on this screen, and only for the keys it remembered.
+    queryKey: payoutKeys.preview(period?.period_start, period?.period_end),
     queryFn: () => getPayoutPreview(period.period_start, period.period_end),
     enabled,
   });
@@ -752,14 +756,11 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
         <RecordPaymentDialog
           row={paymentRow}
           onClose={() => setPaymentRow(null)}
-          onRecorded={() => {
-            // The preview is derived from approved timecards and unapplied
-            // adjustments, both of which the payment just changed. Refetch
-            // rather than leave the row saying money is still owed.
-            qc.invalidateQueries({ queryKey: ["sched-payout"] });
-            qc.invalidateQueries({ queryKey: ["outstanding-payouts"] });
-            qc.invalidateQueries({ queryKey: ["payment-history"] });
-          }}
+          // The preview is derived from approved timecards and unapplied
+          // adjustments, both of which the payment just changed. The record
+          // mutation's onSuccess refetches this grid — and every other list
+          // of who is owed — before onRecorded fires, so nothing is
+          // invalidated here (src/hooks/usePayoutMutations.js).
         />
       )}
     </div>

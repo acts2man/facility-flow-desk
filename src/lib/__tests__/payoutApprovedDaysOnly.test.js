@@ -8,9 +8,10 @@
 //   sched  schedule_assignment rows with NO timecard AT ALL behind them
 //
 //   1. `sched` makes the schedule BOARD the pay record. Nobody confirmed the
-//      person was there. On 2026-09-07: 12 day-rows worth $2,060.00 in the
-//      closing 08/22–09/04 period, and 27 already-past day-rows worth $4,670.00
-//      in the current one.
+//      person was there. Measured 2026-09-10, current 09/05–09/18 period: 100
+//      scheduled day-rows with no timecard at all, worth $17,300 — of which 24
+//      have ALREADY PASSED (11 caregivers, 6 companies, $3,980). The rest are
+//      future-dated shifts, counted as paid days before they happen.
 //
 //   2. A timecard that EXISTS but is not approved is in NEITHER branch: not in
 //      `tc` (not approved) and not in `sched` (a timecard exists). The day pays
@@ -29,12 +30,15 @@
 // OWN NEEDLES out of its VALUES block, decodes the Postgres literals, and
 // applies them to a verbatim copy of the live function
 // (supabase/tests/payout_approved_days/00_live_function.sql, md5
-// 95f5041ea76ef020d7b9c961e19a3ca1). Every count, every length, and the
+// 274d425c13ee375548fac4377c10131b). Every count, every length, and the
 // survival of every loan expression is checked by running the substitution,
 // not by grepping for it. A needle transcribed wrongly fails here.
 //
-// ── WHAT WAS MEASURED, READ-ONLY, AGAINST PRODUCTION (2026-09-07) ───────────
-//   Live pg_get_functiondef: md5 95f5041ea76ef020d7b9c961e19a3ca1, 8362 chars.
+// ── WHAT WAS MEASURED, READ-ONLY, AGAINST PRODUCTION (2026-09-10) ───────────
+//   Live pg_get_functiondef: md5 274d425c13ee375548fac4377c10131b, 8230 chars.
+//   Re-derived after 20260910130000 moved open_src onto the shared
+//   public.payout_unsettled_days — the only change, 132 bytes, and no needle
+//   touches it.
 //   All 8 needles found exactly once, with the lengths this file re-derives.
 //
 //   FLAG OFF, 2026-08-22 – 2026-09-04 — EVERY ROW IDENTICAL:
@@ -146,9 +150,17 @@ const applyAll = (text, needles) =>
 // ── THE EVIDENCE ────────────────────────────────────────────────────────────
 
 describe('the text being patched is the live function, not a copy of one', () => {
-  it('is the exact definition production returned on 2026-09-07', () => {
-    expect(md5(LIVE)).toBe('95f5041ea76ef020d7b9c961e19a3ca1');
-    expect(LIVE.length).toBe(8362);
+  it('is the exact definition production returned on 2026-09-10', () => {
+    expect(md5(LIVE)).toBe('274d425c13ee375548fac4377c10131b');
+    expect(LIVE.length).toBe(8230);
+  });
+
+  it('carries the SHARED open-days definition, not the old inline CTE', () => {
+    // 20260910130000 moved open_src onto public.payout_unsettled_days so the
+    // preview and get_outstanding_payouts cannot disagree about which days are
+    // open. The migration refuses a definition still carrying the inline CTE.
+    expect(LIVE).toContain('from public.payout_unsettled_days(s, e) u');
+    expect(LIVE).not.toContain("and sa.status <> 'cancelled'");
   });
 
   it('carries 20260905140200 loan work — the reason this is surgery', () => {
@@ -185,7 +197,7 @@ describe('the migration patches the live definition, needle by needle', () => {
       expect(cur.split(needle).length - 1, `[${label}] old text left behind`).toBe(0);
       expect(cur.split(replacement).length - 1, `[${label}] replacement count`).toBe(expected);
     }
-    expect(cur.length).toBe(14179);
+    expect(cur.length).toBe(14047);
   });
 
   it('removes exactly nine lines, every one of them intentional', () => {
@@ -251,17 +263,19 @@ describe('the supplemental branch and the ORDER BY survive too', () => {
     expect(cut(patched)).toBe(cut(LIVE));
   });
 
-  it('keeps the ORDER BY, and open_days untouched', () => {
+  it('keeps the ORDER BY, and the open-days delegation untouched', () => {
     expect(patched).toContain('order by 2, 4, 18;');
-    // open_days answers a DIFFERENT question — a scheduled day already PAST
-    // with no approved or paid timecard at that facility — and the Confirmed
-    // badge and the Payments screen both read it. Compare from open_src up to
-    // the end of open_agg's body; what follows differs only because the new
-    // counting CTEs are inserted after it.
+    // open_days answers a DIFFERENT question from unconfirmed_days — is a day
+    // unsettled — and since 20260910130000 it is answered by ONE shared
+    // function that get_outstanding_payouts reads too. This branch reads it and
+    // never rewrites it. Compare from open_src up to the end of open_agg's
+    // body; what follows differs only because the new counting CTEs are
+    // inserted after it.
     const cut = (t) => t.slice(t.indexOf('  open_src as ('),
                                t.indexOf('    group by x.osid, x.opl'));
     expect(cut(patched)).toBe(cut(LIVE));
-    expect(cut(LIVE)).toContain('and sa.status <> \'cancelled\'');
+    expect(cut(LIVE)).toContain('from public.payout_unsettled_days(s, e) u');
+    expect(cut(LIVE)).toContain('where u.open_timecard or u.service_date < v_today');
     expect(cut(LIVE)).toContain('count(distinct (x.ofid, x.od))::int as n');
   });
 
@@ -446,7 +460,9 @@ describe('the output contract', () => {
 // LLC-0003 14/1, LLC-0005 14/1, LLC-0010 14/4, LLC-0009 10/4, LLC-0012 4/2.
 
 describe('get_payout_runs is patched off the same live text', () => {
-  it('is the exact definition production returned on 2026-09-07', () => {
+  it('is the exact definition production returned, still unchanged on 2026-09-10', () => {
+    // Unlike the preview, get_payout_runs has not moved since this was written,
+    // so this half of the migration applies exactly as it was.
     expect(md5(LIVE_RUNS)).toBe('1a0a6ef58e6a29862bf566df1791b80a');
     expect(LIVE_RUNS.length).toBe(2891);
   });
