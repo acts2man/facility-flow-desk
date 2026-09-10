@@ -40,6 +40,26 @@ The following described the retired Base44 backend. Kept for historical context;
 
 ---
 
+## 0A. DATABASE DRIFT — MANDATORY (schema capture, detection & keeping this file current)
+
+> **Why this exists.** The Supabase→GitHub integration failed **silently** for ~2 months (from ~2026-07-07). The repo holds ~90 unique migrations; the live DB has ~240 applied. Base tables (`accounting_invoice`, `task`, `staff`, `llc`, `vendor`, and ~20 others) were created by migrations that only ever lived in Lovable and were **never committed**, so replaying the repo's migrations from empty dies on the **2nd file** with `relation "public.accounting_invoice" does not exist` — the exact error that sat unread on **PR #788** for two months. Mechanics live in **[`docs/MIGRATION_CI_GATE.md`](docs/MIGRATION_CI_GATE.md)** — read it before touching migrations, capture, or drift detection.
+
+1. **Direct SQL is ALLOWED — deliberately.** The owner and Claude both keep making schema/data changes directly in Supabase (dashboard, MCP, psql). It is fast and it is how missing migrations and data fixes get applied. **Do NOT propose banning it, restricting it, or routing it through a process.** The problem is never that direct changes happen — it is that they go **unrecorded and undetected**. Design around it.
+
+2. **EVERY direct change must be CAPTURED in the SAME session.** Whenever the live DB is changed directly — by anyone, through any route — a matching migration file is committed **and** the change is recorded in the live migration ledger, before the session ends. Not optional, not a follow-up. Today's exact procedure (works with no new tooling): make schema DDL through the **Supabase MCP `apply_migration`** tool — it applies the SQL to prod **and** records it in `supabase_migrations.schema_migrations` in one step so `apply-prod`'s `db push` never re-runs it — then commit the *identical* SQL as `supabase/migrations/<unique-14-digit-stamp>_<name>.sql` in this session. Data-only fixes need no migration but must be stated in the session summary. (The zero-touch/scheduled capture backstop is tracked in `docs/MIGRATION_CI_GATE.md`.)
+
+3. **VERIFY after every merge that carries a migration.** Merging ≠ applied. After a migration reaches `main`, confirm the object actually exists in the **live** DB (`list_migrations` / `list_tables` / a `select`) and report it. Eight migrations failed silently between July and September 2026 and were found only because someone happened to look.
+
+4. **READ the Supabase bot comment on PRs.** The failure behind all of this was printed in plain text on PR #788 and scrolled past repeatedly. If a PR touches `supabase/`, read the bot/CI comment before calling anything done.
+
+5. **VERIFY schema claims against the live DB BEFORE stating them.** In one day, multiple recons described columns/tables that do not exist, and multiple chat assertions were wrong (`vendor.active`, `resident.discharge_date`, `llc.dba_name`). Check first (`list_tables` verbose, or a `select`), then say it. Correcting a wrong claim costs a session; **acting** on one costs data.
+
+6. **Watch for the PATTERN, not the instance.** This app has several screens built against schema that was never created (`financial_ledger`, `journal_entry`, `general_ledger_transaction`, `bank_reconciliation`) and config flags nothing reads. When you find one, **ask whether there are others** — don't fix only the single instance in front of you.
+
+7. **KEEP CLAUDE.md CURRENT — standing rule.** Any time a convention, constraint, or hard-won lesson changes, update CLAUDE.md in the **same session and the same PR** as the change — not later. A rulebook that lags reality is worse than none: someone reads it cold and acts on something that stopped being true weeks ago. Applies to: a new or changed standing rule; a schema fact that would surprise someone (a table nothing writes to, a column no migration created, a flag nothing reads); a page or feature retired; a failure mode found the hard way and how to avoid it; anything a future session would otherwise rediscover by breaking something. **If a PR changes how the system works and CLAUDE.md does not mention it, the PR is not finished.** (This rule lives in CLAUDE.md so the requirement to maintain it is written where it will be read.)
+
+---
+
 ## WHAT THIS SYSTEM IS
 
 A **Senior Care / RCFE (Residential Care Facility for the Elderly) Operations & Finance CRM** built for a multi-facility, multi-LLC senior care organization operating in California. It manages the full business lifecycle: prospect intake → clinical assessment → resident placement → daily care operations → workforce management → multi-entity billing → AR/collections → executive reporting.
