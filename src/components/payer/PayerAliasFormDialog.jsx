@@ -53,19 +53,12 @@ const empty = {
   rate_locked: false,
 };
 
-function CheckField({ id, label, checked, onChange, description, disabled }) {
+function CheckField({ id, label, checked, onChange, description }) {
   return (
-    <div className={`flex items-start gap-2${disabled ? " opacity-60" : ""}`}>
-      <input
-        type="checkbox"
-        id={id}
-        checked={!!checked}
-        disabled={disabled}
-        onChange={e => onChange(e.target.checked)}
-        className="w-4 h-4 mt-0.5"
-      />
+    <div className="flex items-start gap-2">
+      <input type="checkbox" id={id} checked={!!checked} onChange={e => onChange(e.target.checked)} className="w-4 h-4 mt-0.5" />
       <div>
-        <Label htmlFor={id} className={`text-sm${disabled ? "" : " cursor-pointer"}`}>{label}</Label>
+        <Label htmlFor={id} className="cursor-pointer text-sm">{label}</Label>
         {description && <p className="text-xs text-muted-foreground">{description}</p>}
       </div>
     </div>
@@ -318,11 +311,10 @@ export default function PayerAliasFormDialog({ alias, onClose, onSaved }) {
                 />
                 <CheckField
                   id="move_out_proration_allowed"
-                  label="Move-Out Proration Allowed (NOT YET IMPLEMENTED)"
+                  label="Move-Out Proration Allowed"
                   checked={!!form.move_out_proration_allowed}
                   onChange={v => set("move_out_proration_allowed", v)}
-                  disabled
-                  description="Not wired into billing yet — NO code reads this flag, so setting it has no effect. Discharge proration is currently driven by billing type / prepaid, and the discharge final invoice is day-count prorated regardless of this box. Disabled to prevent a false sense that toggling it changes billing. Wiring it into the engine is tracked as a follow-up."
+                  description="If enabled, refunds/credits unused days when a resident is discharged before period end. Insurance payers (ASC, CalAIM, ILS, Kaiser, Alta) typically true. Private Pay and MasterCare typically false (facility retains; MC handled by hold rules)."
                 />
               </div>
             </div>
