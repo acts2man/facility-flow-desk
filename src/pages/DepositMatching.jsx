@@ -387,12 +387,17 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
   });
 
   // Live PNI deposits are the other half, and they obey the SAME LLC scope +
-  // All-LLCs toggle the payments above do. pni_transaction.llc_id is the same
-  // `LLC-NNNN` text code as bank_transaction.llc_id, but it is nullable and
-  // mostly null in practice, so the scope is applied client-side by
-  // pniMatchesLlcScope (different LLC = excluded, no LLC = unattributed and kept,
-  // badged in the row). Filtering llc_id server-side here would drop every
-  // unattributed row and empty the picker.
+  // All-LLCs toggle the payments above do, applied the SAME way: server-side,
+  // `llc_id = <deposit's LLC>`. pni_transaction.llc_id is the same `LLC-NNNN`
+  // text code as bank_transaction.llc_id, and every live row carries one (it is
+  // stamped from resident.llc_id on every insert and the database refuses a
+  // live NULL). A row with no LLC is therefore never offered under a scope —
+  // Postgres equality excludes NULL, and pniMatchesLlcScope re-applies the same
+  // rule client-side below. This replaces the old client-only scope that let a
+  // NULL row through as "unattributed": that is how a Legacy Lane (LLC-0006)
+  // resident's reimbursement was offered on an Abundant Peace (LLC-0002)
+  // deposit. A row that cannot be attributed to a company must not be
+  // selectable for reconciliation at all.
   //
   // The server-side guards mirror the RPC's per-row rejections so the dialog can
   // never offer a row that fails on submit: not already linked, not written off,
@@ -404,7 +409,7 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
   // the equality filter is safe; isLivePniDeposit re-checks it below for any
   // legacy NULL rows.
   const { data: pniRows = [], isLoading: loadingPni } = useQuery({
-    queryKey: ["reconcile-pni-candidates", deposit?.id],
+    queryKey: ["reconcile-pni-candidates", deposit?.id, scopedLlcId || "all"],
     queryFn: () => base44.entities.PniTransaction.filter(
       {
         bank_transaction_id: null,
@@ -413,6 +418,7 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
         deleted_at: null,
         txn_type: "deposit",
         cash_not_deposited: false,
+        ...(scopedLlcId ? { llc_id: scopedLlcId } : {}),
       },
       "-transaction_date",
       1000,
@@ -440,7 +446,8 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
   // query guards (payment not soft-deleted and not cash-not-deposited; PNI live
   // and a deposit per isLivePniDeposit). `!p.cash_not_deposited` also catches any
   // legacy NULL rows the equality filter would miss. The PNI LLC scope is applied
-  // HERE rather than in the query — see pniMatchesLlcScope.
+  // in the query AND re-checked here by pniMatchesLlcScope: under a scope a row
+  // must carry that exact LLC — a NULL llc_id is excluded, never a wildcard.
   const cards = useMemo(() => {
     const visiblePayments = (payments || []).filter(p => !p.is_soft_deleted && !p.cash_not_deposited);
     const livePni = (pniRows || []).filter(

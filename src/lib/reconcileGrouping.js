@@ -143,23 +143,31 @@ export function isLivePniDeposit(row) {
  * already use (deposit.llc_id, cleared by the "All LLCs" toggle).
  *
  * pni_transaction.llc_id is the same `LLC-NNNN` text code as
- * bank_transaction.llc_id — but it is NULLABLE and, on the live data, mostly
- * null: rows written by the Add PNI Deposit dialog and by the deposit-match
- * posting path store no LLC at all. A strict equality filter would therefore
- * hide the overwhelming majority of real candidates and leave the picker empty.
+ * bank_transaction.llc_id. When a scope is set, a row is offered ONLY if its
+ * LLC equals the scope. A row with no LLC is NOT a wildcard: it cannot be
+ * attributed to a company, so it must not be selectable for reconciliation at
+ * all — reconciling it would link money of unknown (possibly another company's)
+ * ownership to this company's bank deposit. That is exactly what happened on
+ * the live data: a Legacy Lane (LLC-0006) resident's PNI reimbursement written
+ * with a NULL llc_id was offered on an Abundant Peace (LLC-0002) deposit,
+ * wearing a "no LLC" badge that read as a harmless annotation.
  *
- * So the rule is: a row belonging to a DIFFERENT LLC is excluded; a row with no
- * LLC is unattributed, not foreign, and stays visible (badged "no LLC" in the
- * picker) because there is no evidence on which to exclude it. Turning on
- * "All LLCs" drops the scope entirely, exactly as it does for payments.
+ * (The earlier rule kept NULL rows visible because most live rows were NULL at
+ * the time. Every live row now carries an llc_id — backfilled from
+ * resident.llc_id and stamped on every insert path since — and the database
+ * refuses a live NULL, so there is no longer anything to keep.)
+ *
+ * Turning on "All LLCs" drops the scope entirely, exactly as it does for
+ * payments; only then can an unattributed row appear, and it still shows the
+ * "no LLC" badge.
  *
  * @param {object} row          Raw pni_transaction row.
  * @param {string|undefined} scopedLlcId  undefined => no scoping (All LLCs).
  */
 export function pniMatchesLlcScope(row, scopedLlcId) {
   if (!scopedLlcId) return true;
-  const rowLlc = row?.llc_id || null;
-  return rowLlc === null || rowLlc === scopedLlcId;
+  const rowLlc = typeof row?.llc_id === "string" ? row.llc_id.trim() : "";
+  return rowLlc !== "" && rowLlc === scopedLlcId;
 }
 
 /**
