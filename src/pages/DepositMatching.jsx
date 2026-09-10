@@ -387,6 +387,12 @@ function scoreCandidate(payment, deposit) {
   );
 }
 
+// Shown on a DERIVED group card (reconcileGrouping.js derivedGroupKey): members
+// tied only by a shared check number + date, never by a recorded check_group_id.
+const DERIVED_GROUP_TOOLTIP =
+  "These payments share a check number and date but were imported without a check group. " +
+  "Expand to confirm they belong together before reconciling.";
+
 function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, onClose, onSuccess }) {
   const { toast } = useToast();
   const [search, setSearch] = useState("");
@@ -482,7 +488,10 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
 
   // Assemble both candidate lists into selectable CARDS: rows sharing a
   // check_group_id collapse into one group card totalling every member (payments
-  // + PNI); ungrouped rows render individually. Defensive re-filter mirrors the
+  // + PNI); ungrouped payment rows that share a (llc, reference, date) triple
+  // with another such row collapse into a DERIVED group card (legacy
+  // multi-resident checks imported without a check_group_id); everything else
+  // renders individually. Defensive re-filter mirrors the
   // query guards (payment not soft-deleted and not cash-not-deposited; PNI live
   // and a deposit per isLivePniDeposit). `!p.cash_not_deposited` also catches any
   // legacy NULL rows the equality filter would miss. The PNI LLC scope is applied
@@ -730,13 +739,21 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
 
   // A group card: one selectable unit for a whole physical check. Header states
   // the composition; an expander reveals the members.
+  //
+  // A DERIVED group (card.derived) is the same unit, but inferred at read time:
+  // its members share a check number and date and were imported without a
+  // check_group_id (legacy multi-resident checks). It is labelled as inferred so
+  // the operator expands it to confirm the members belong together before
+  // reconciling. Nothing about how it is selected, summed, or submitted differs.
   const renderGroupCard = (card) => {
     const checked = selectedKeys.has(card.key);
     const open = expandedGroups.has(card.key);
     const exact = isExactSum(depAmount, card.total, 0.005);
+    const derived = !!card.derived;
     const parts = [];
     if (card.paymentCount > 0) parts.push(`${card.paymentCount} invoice payment${card.paymentCount === 1 ? "" : "s"}`);
     if (card.pniCount > 0) parts.push(`${card.pniCount} PNI`);
+    const title = card.ref ? `Check #${card.ref}` : "Check group";
     return (
       <div
         key={card.key}
@@ -750,16 +767,31 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
             className="mt-1 shrink-0"
             checked={checked}
             onChange={() => toggle(card.key)}
-            aria-label="Select whole check group"
+            aria-label={derived ? "Select payments grouped by check number" : "Select whole check group"}
           />
           <div className="flex-1 min-w-0">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <Layers className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <Layers className={`w-3.5 h-3.5 shrink-0 ${derived ? "text-amber-600" : "text-emerald-600"}`} />
                 <span className="text-sm font-medium truncate">
-                  {card.ref ? `Check #${card.ref}` : "Check group"}
+                  {derived ? `${title} · grouped by check number` : title}
                 </span>
-                <Badge className="bg-violet-100 text-violet-700 text-[10px] shrink-0">group</Badge>
+                {derived ? (
+                  <TooltipProvider>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span tabIndex={0} className="shrink-0">
+                          <Badge className="bg-amber-100 text-amber-800 text-[10px]">inferred group</Badge>
+                        </span>
+                      </TooltipTrigger>
+                      <TooltipContent className="max-w-xs">
+                        {DERIVED_GROUP_TOOLTIP}
+                      </TooltipContent>
+                    </Tooltip>
+                  </TooltipProvider>
+                ) : (
+                  <Badge className="bg-violet-100 text-violet-700 text-[10px] shrink-0">group</Badge>
+                )}
               </div>
               <span className={`text-sm font-semibold shrink-0 ${exact ? "text-emerald-700" : "text-foreground"}`}>
                 {fmt(card.total)}

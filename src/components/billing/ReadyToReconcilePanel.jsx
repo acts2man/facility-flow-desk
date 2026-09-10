@@ -306,6 +306,10 @@ export default function ReadyToReconcilePanel({
                 const { deposit: t, card } = it;
                 const ticked = selectedIds.has(t.id);
                 const isGroup = card.type === "group";
+                // Inferred at read time from a shared check number + date
+                // (legacy rows with no check_group_id) — say so, since the
+                // operator is being asked to trust a grouping nobody recorded.
+                const isDerived = isGroup && !!card.derived;
                 const isPniOnly = card.pniCount > 0 && card.paymentCount === 0;
                 const hasPni = card.pniCount > 0;
                 const open = expanded.has(t.id);
@@ -331,8 +335,16 @@ export default function ReadyToReconcilePanel({
                       </TableCell>
                       <TableCell className="text-xs max-w-[18rem]">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          {isGroup && <Layers className="w-3.5 h-3.5 text-emerald-600 shrink-0" />}
+                          {isGroup && <Layers className={`w-3.5 h-3.5 shrink-0 ${isDerived ? "text-amber-600" : "text-emerald-600"}`} />}
                           <span className="font-medium truncate">{names.join(", ")}</span>
+                          {isDerived && (
+                            <Badge
+                              className="bg-amber-100 text-amber-800 text-[10px] shrink-0"
+                              title="These payments share a check number and date but were imported without a check group. Expand to confirm they belong together before reconciling."
+                            >
+                              grouped by check number
+                            </Badge>
+                          )}
                           {hasPni && (
                             <Badge className="bg-violet-100 text-violet-700 text-[10px] shrink-0">
                               {isPniOnly ? "PNI reimbursement" : "includes PNI"}
