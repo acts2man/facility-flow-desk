@@ -1,9 +1,14 @@
 // SSC Bed Lease Program — SBA Cover Sheet.
 //
 // The cover sheet is the one-page summary SSC hands the leased home after a
-// resident is wrapped: it states the combined SBA rate, what SSC keeps, what
-// SSC pays the home each month, and who is responsible for the resident's
-// private-pay portion. The home signs it.
+// resident is wrapped: it states the combined SBA rate, the monthly rate the
+// home receives, and who is responsible for the resident's private-pay portion.
+// The home signs it.
+//
+// It is FACILITY-FACING, which sets two hard rules on what may appear on it:
+// SSC's retention of the combined rate is never shown (see the sscRatePct
+// comment below), and nothing may promise a payout schedule (see
+// BED_LEASE_REMINDERS). Both are load-bearing, not stylistic.
 //
 // SOURCE OF TRUTH: the resident's active wrapped `bed_lease_payout_rate` row,
 // which is written by the wrap_bed_lease_resident RPC. This module RE-DISPLAYS
@@ -139,9 +144,11 @@ export function buildSbaCoverSheetModel({ rate, previousRate = null, residentNam
     return { error: "This wrapped rate has no combined SBA rate on file, so the cover-sheet math cannot be shown. Add the MC and resident portions to the rate first." };
   }
 
-  const sscKeptPct = isCharity ? 0.4 : 0.3;
-  const newSscRate = round2(combined * (isCharity ? 0.6 : 0.7));
-  const sscAdminPortion = round2(combined * sscKeptPct);
+  // The share of the combined rate that SSC PAYS. SSC's retention (the
+  // complement) is internal and is deliberately NOT modelled or printed — this
+  // sheet is facility-facing.
+  const sscRatePct = isCharity ? 60 : 70;
+  const newSscRate = round2(combined * (sscRatePct / 100));
 
   // Resident portion. On a charity wrap the RPC's identity
   // (monthly_payout = combined × 0.60 + pp) lets us recover it from the stored
@@ -180,8 +187,7 @@ export function buildSbaCoverSheetModel({ rate, previousRate = null, residentNam
     mcPortion: mc,
     residentPortion: hasResidentPortion ? residentPortion : null,
     combined: round2(combined),
-    sscKeptPct,
-    sscAdminPortion,
+    sscRatePct,
     newSscRate,
     previousSscRate,
     previousRateIsDefault: !previousRate,
@@ -200,12 +206,18 @@ export function sbaCoverSheetFilename(model) {
 // ---------------------------------------------------------------------------
 // Boilerplate
 //
-// ⚠️ WORDING PENDING VERBATIM CONFIRMATION. These paragraphs were written to the
-// intent of the WITH-LOA and NO-LOA SBA cover-sheet templates
-// (kb-images/articles/…SBA_Cover_Sheet_Instructions_CORRECTED.docx) but have not
-// been diffed against them character for character. The NUMBERS above come from
-// the payout rate and are authoritative; the prose below is safe to reword.
-// If the source templates differ, edit them HERE — this is the only copy.
+// Confirmed against the real WITH-LOA and NO-LOA SBA cover-sheet templates. This
+// is the only copy of the prose — edit it HERE, and mind the two standing rules:
+//
+//   1. NO SSC-retention figure. What SSC withholds from the combined rate is
+//      internal. The sheet shows the combined rate and what the facility gets;
+//      it never shows the withhold amount or percentage.
+//   2. NO payout-schedule language. The Master•Care reminder in
+//      BED_LEASE_REMINDERS is the only payment-timing statement allowed. Do not
+//      add "issued monthly", a due date, or a day of the month — payment timing
+//      genuinely depends on Master•Care, so promising a schedule here would
+//      commit SSC to something it does not control.
+//
 // ---------------------------------------------------------------------------
 
 /** Charity/LOA only — SSC fronts the resident's portion. */
@@ -215,7 +227,7 @@ export function temporaryPrivatePayAdvanceText(model) {
   return (
     `This resident has an approved Letter of Authorization (LOA). Sacramento Senior Care advances ` +
     `${portion} to the facility on the resident's behalf, and that advance is already included in the Total ` +
-    `Monthly Resident Rate above — the facility receives the full amount in a single monthly payment from SSC ` +
+    `Monthly Resident Rate above — the facility receives the full amount in a single payment from SSC ` +
     `and does not bill the resident separately.\n\n` +
     `The advance is a temporary accommodation, not a waiver of the resident's obligation. If the resident's ` +
     `income, benefits, or eligibility change, SSC may discontinue the advance and the resident's portion reverts ` +
@@ -229,7 +241,7 @@ export function residentPortionDirectText(model) {
   const portion = model?.residentPortion == null ? "the resident's monthly portion" : `the resident's monthly portion of ${money(model.residentPortion)}`;
   return (
     `This resident does not have a Letter of Authorization. Sacramento Senior Care pays the facility the New SSC ` +
-    `Rate of ${money(model?.newSscRate)} per month and nothing further.\n\n` +
+    `Rate of ${money(model?.newSscRate)} and nothing further.\n\n` +
     `The facility is solely responsible for billing and collecting ${portion} directly from the resident or their ` +
     `responsible party. SSC does not advance, guarantee, or collect the resident portion, and non-payment by the ` +
     `resident does not increase SSC's monthly obligation to the facility.`
@@ -237,9 +249,14 @@ export function residentPortionDirectText(model) {
 }
 
 export const BED_LEASE_REMINDERS_HEADING = "Important Bed Lease Reminders";
+// PAYMENT TIMING: the Master•Care reminder below is the ONLY payment-timing
+// language allowed on this sheet. Nothing here may promise a payout schedule —
+// no "payouts are issued monthly", no due dates, no day-of-month. If you add a
+// reminder, check it against that rule first.
 export const BED_LEASE_REMINDERS = Object.freeze([
   "The amounts above are the complete monthly rate for this resident's bed. No additional charges may be billed to Sacramento Senior Care without prior written approval.",
-  "Payouts are issued monthly. A partial first or final month — move-in, move-out, or a rate change mid-month — is prorated by days.",
+  'Facility understands that payment timing is dependent on Master•Care and that "when SSC gets paid, Facility gets paid."',
+  "A partial first or final month — move-in, move-out, or a rate change mid-month — is prorated by days.",
   "Notify SSC immediately of any hospitalization, discharge, move-out, or change in the resident's level of care. Each of these affects the payout.",
   "The bed remains under the SSC Bed Lease Agreement. The resident may not be discharged or transferred without notifying SSC first.",
   "A rate change takes effect only when a new SBA is signed and a new cover sheet is issued. Verbal changes are not honored.",
@@ -365,18 +382,16 @@ export function buildSbaCoverSheetPdf(model) {
   if (model.mcPortion != null) amountRow("MasterCare Portion", money(model.mcPortion));
   if (model.residentPortion != null) amountRow("Resident Private Pay Portion", money(model.residentPortion));
   amountRow("Full Combined Rate (per SBA)", money(model.combined), { bold: true });
-  amountRow(
-    `SSC Administrative Portion (${Math.round(model.sscKeptPct * 100)}%) — retained by SSC`,
-    money(model.sscAdminPortion),
-  );
   y += 1;
   rule(0.2, 4);
 
+  // No SSC-retention row here, in EITHER variant. What SSC withholds is internal
+  // and must never appear on a sheet the facility reads.
   amountRow(
     model.previousRateIsDefault ? "Previous SSC Rate (standard bed-lease rate)" : "Previous SSC Rate",
     money(model.previousSscRate),
   );
-  amountRow(`New SSC Rate (${Math.round((1 - model.sscKeptPct) * 100)}% of combined rate)`, money(model.newSscRate), { bold: true });
+  amountRow(`New SSC Rate (${model.sscRatePct}% of combined rate)`, money(model.newSscRate), { bold: true });
   amountRow(
     "Resident Monthly Contribution",
     money(model.residentPortion),
@@ -393,9 +408,11 @@ export function buildSbaCoverSheetPdf(model) {
   rule(0.4, 4);
 
   pdf.setFont("helvetica", "italic").setFontSize(8);
+  // States WHAT the facility receives and from WHOM — never when. "in a single
+  // payment" is about how the two parts are bundled, not a payout schedule.
   const totalNote = model.isCharity
-    ? `Paid to the facility by SSC in one monthly payment: New SSC Rate ${money(model.newSscRate)} + resident portion ${money(model.residentPortion)} advanced by SSC.`
-    : `SSC pays the facility ${money(model.newSscRate)} per month; the resident pays ${money(model.residentPortion)} directly to the facility.`;
+    ? `Paid to the facility by SSC in a single payment: New SSC Rate ${money(model.newSscRate)} + resident portion ${money(model.residentPortion)} advanced by SSC.`
+    : `Of this, SSC pays the facility ${money(model.newSscRate)}; the resident pays ${money(model.residentPortion)} directly to the facility.`;
   const noteLines = pdf.splitTextToSize(totalNote, contentWidth);
   pdf.text(noteLines, MARGIN, y);
   y += noteLines.length * 3.6 + 5;

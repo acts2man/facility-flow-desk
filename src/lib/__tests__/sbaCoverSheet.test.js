@@ -46,8 +46,7 @@ describe("buildSbaCoverSheetModel — charity (LOA)", () => {
 
   it("takes the percentage off the full combined rate", () => {
     expect(m.combined).toBe(7900);
-    expect(m.sscKeptPct).toBe(0.4);
-    expect(m.sscAdminPortion).toBe(3160);
+    expect(m.sscRatePct).toBe(60);
   });
 
   it("sets New SSC Rate to 60% of the combined rate", () => {
@@ -70,10 +69,9 @@ describe("buildSbaCoverSheetModel — non-charity (no LOA)", () => {
   const rate = wrappedRate({ mc: 7400, pp: 1500, isCharity: false });
   const m = model(rate);
 
-  it("takes 30% off the full combined rate", () => {
+  it("pays 70% of the full combined rate", () => {
     expect(m.combined).toBe(8900);
-    expect(m.sscKeptPct).toBe(0.3);
-    expect(m.sscAdminPortion).toBe(2670);
+    expect(m.sscRatePct).toBe(70);
   });
 
   it("sets New SSC Rate to 70% — exactly what the RPC pays out", () => {
@@ -218,6 +216,38 @@ describe("buildSbaCoverSheetPdf", () => {
       .join("\n")
       .replace(/\\\(/g, "(")
       .replace(/\\\)/g, ")");
+
+  const BOTH_VARIANTS = [
+    wrappedRate({ mc: 7400, pp: 500, isCharity: true }),
+    wrappedRate({ mc: 7400, pp: 1500, isCharity: false }),
+  ];
+
+  // This sheet goes to the facility. SSC's cut of the combined rate is internal:
+  // it must not appear as a row, an amount, or a percentage, in either variant.
+  // ($3,160 is 40% of the charity example; $2,670 is 30% of the non-charity one.)
+  it("never discloses SSC's retention, in either variant", () => {
+    for (const rate of BOTH_VARIANTS) {
+      const text = textOf(buildSbaCoverSheetPdf(model(rate)));
+      expect(text).not.toMatch(/Administrative Portion/i);
+      expect(text).not.toMatch(/retained by SSC/i);
+      expect(text).not.toMatch(/\b(40|30)%/);
+      expect(text).not.toContain("$3,160.00");
+      expect(text).not.toContain("$2,670.00");
+    }
+  });
+
+  // Payment timing genuinely depends on Master•Care, so the sheet must not
+  // promise a schedule — the Master•Care reminder is the only timing statement.
+  it("promises no payout schedule, in either variant", () => {
+    for (const rate of BOTH_VARIANTS) {
+      const text = textOf(buildSbaCoverSheetPdf(model(rate)));
+      expect(text).toMatch(/payment timing is dependent on Master/i);
+      expect(text).toMatch(/when SSC gets paid, Facility gets paid/i);
+      expect(text).not.toMatch(/issued monthly/i);
+      expect(text).not.toMatch(/monthly payment/i);
+      expect(text).not.toMatch(/paid (on|by) the \d/i);
+    }
+  });
 
   // The home signs this and sends it back. If the signature block slides onto a
   // second page it comes back unsigned, so both variants must fit on one page —
