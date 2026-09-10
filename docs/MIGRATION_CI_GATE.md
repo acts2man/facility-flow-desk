@@ -1,5 +1,16 @@
 # Migration CI Gate
 
+> **⚠️ HISTORICAL — NOT CURRENT (superseded 2026-09-10).** The `apply-prod`
+> GitHub Action described below was **never used** and has been **removed**. The
+> real production applier is the **Supabase GitHub integration's "Deploy to
+> production"** (incremental `db push` on merge to `main`); branching is OFF.
+> There is **no `SUPABASE_DB_URL` secret** and none should be added. See
+> [`MIGRATION_CUTOVER_PLAN.md`](MIGRATION_CUTOVER_PLAN.md) and CLAUDE.md §0A for the
+> verified record. What remains accurate here: `verify-migrations.yml` (SQL proofs)
+> and `scripts/lint-migrations.mjs` (privileged-catalog + duplicate-version guards,
+> now with no grandfathering and a frozen recovered-file content-guard exemption).
+> Read the rest as background only.
+
 This repo applies Postgres migrations to the production Supabase project through
 **GitHub Actions**, not through Supabase's GitHub integration. The goal is a
 single, deterministic applier so a broken migration turns `main` **red** instead
