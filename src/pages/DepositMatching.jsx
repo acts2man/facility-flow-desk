@@ -3,7 +3,7 @@ import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { format, parseISO, differenceInCalendarDays } from "date-fns";
-import { Search, ArrowDownToLine, Building2, Loader2, Plus, X, Tag, Link2, Unlink, CheckCircle2, Layers, ChevronRight, ChevronDown, Wallet, AlertTriangle, Sparkles } from "lucide-react";
+import { Search, ArrowDownToLine, Building2, Loader2, Plus, X, Tag, Link2, Unlink, CheckCircle2, Layers, ChevronRight, ChevronDown, Wallet, AlertTriangle, Sparkles, ArrowUp, ArrowDown, ArrowUpDown } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,6 +26,15 @@ import { isDepositTransaction, accountTypeOf } from "@/lib/financeUtils";
 import { facilityOptionsForTransaction } from "@/lib/codingSort";
 import { groupCodingCategories } from "@/lib/workerAdvances";
 import { llcDisplayName } from "@/lib/llcDisplayNames";
+import {
+  NEXT_STEP,
+  NEXT_STEP_LABELS,
+  NEXT_STEP_ORDER,
+  buildReconcileIndex,
+  buildInvoiceBalanceIndex,
+  computeNextStep,
+  emptyNextStepCounts,
+} from "@/lib/depositNextStep";
 import {
   buildReconcileCards,
   sumSelectedCards,
@@ -135,6 +144,44 @@ async function fetchReconcilePool() {
 }
 
 const EMPTY_POOL = { payments: [], pniTransactions: [], cappedOut: false };
+
+// Open/overdue invoices, read to completion, for the "Match to invoice"
+// next-step hint: a deposit whose amount equals an open invoice balance in its
+// LLC. This is a SINGLE bulk read (one paged query, ~450 rows live), NOT a
+// per-row query — the same shape as the reconcile pool above. The status filter
+// mirrors CandidateInvoiceDialog's own candidate pool.
+async function fetchOpenInvoices() {
+  const { rows } = await fetchAllPages(
+    base44.entities.AccountingInvoice,
+    { status: { $in: ["open", "overdue"] } },
+    "-date",
+  );
+  return rows;
+}
+
+// Quiet next-step badge styles — low-saturation tints so the column reads as a
+// hint, never a call to action. See DO-NOT: this is display + filtering only.
+const NEXT_STEP_BADGE = {
+  [NEXT_STEP.RECONCILE]: "bg-emerald-50 text-emerald-700 border border-emerald-100",
+  [NEXT_STEP.MATCH]: "bg-blue-50 text-blue-700 border border-blue-100",
+  [NEXT_STEP.CODE]: "bg-violet-50 text-violet-700 border border-violet-100",
+  [NEXT_STEP.RESEARCH]: "bg-slate-50 text-slate-500 border border-slate-100",
+};
+
+// Sortable columns and their persisted defaults. Default is newest-first, which
+// is the order the queue query already returns (-transaction_date).
+const SORT_KEYS = new Set(["date", "amount", "description", "status", "llc"]);
+const DEFAULT_SORT = { sortKey: "date", sortDir: "desc" };
+
+// Status ordering for the "Status" column sort: unresolved first, then coded,
+// then matched/reconciled.
+const STATUS_RANK = { open: 0, coded: 1, ar_matched: 2 };
+const STATUS_LABEL = { open: "Open", coded: "Coded", ar_matched: "Matched" };
+const STATUS_BADGE = {
+  open: "bg-amber-100 text-amber-700",
+  coded: "bg-blue-100 text-blue-700",
+  ar_matched: "bg-emerald-100 text-emerald-700",
+};
 
 // Filter selections survive a reload: the operator works one LLC at a time,
 // often across sessions. Only the LLC pick and the open-only toggle persist —
@@ -1128,6 +1175,21 @@ export default function DepositMatching() {
   // queue's job is the unresolved deposits; coded/reconciled rows are history.
   const [llcFilter, setLlcFilter] = useState(() => loadStoredFilters().llcFilter || "all");
   const [openOnly, setOpenOnly] = useState(() => loadStoredFilters().openOnly !== false);
+  // "Next step" filter — narrows the queue to the deposits that need one action.
+  const [nextStepFilter, setNextStepFilter] = useState(() => {
+    const v = loadStoredFilters().nextStepFilter;
+    return v && NEXT_STEP_ORDER.includes(v) ? v : "all";
+  });
+  // Column sort, persisted with the other filters. Guarded against a stale /
+  // hand-edited localStorage value.
+  const [sortKey, setSortKey] = useState(() => {
+    const v = loadStoredFilters().sortKey;
+    return SORT_KEYS.has(v) ? v : DEFAULT_SORT.sortKey;
+  });
+  const [sortDir, setSortDir] = useState(() => {
+    const v = loadStoredFilters().sortDir;
+    return v === "asc" || v === "desc" ? v : DEFAULT_SORT.sortDir;
+  });
   // AR-match flow: deposit → RANKED CANDIDATE INVOICES → posting dialog.
   // Step 1 used to be a Select listing every resident in the building, with no
   // hint of who a $1,444.07 deposit was for; invoices only appeared in step 2,
@@ -1155,11 +1217,14 @@ export default function DepositMatching() {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(FILTER_STORAGE_KEY, JSON.stringify({ llcFilter, openOnly }));
+      window.localStorage.setItem(
+        FILTER_STORAGE_KEY,
+        JSON.stringify({ llcFilter, openOnly, nextStepFilter, sortKey, sortDir }),
+      );
     } catch {
       // Private-mode / quota failures are not worth breaking the page over.
     }
-  }, [llcFilter, openOnly]);
+  }, [llcFilter, openOnly, nextStepFilter, sortKey, sortDir]);
 
   // Credit deposits in any of the three relevant states so resolved deposits stay
   // visible with their state (the hard-block affordance), not just the open ones.
@@ -1216,6 +1281,13 @@ export default function DepositMatching() {
   const { data: pool = EMPTY_POOL, isLoading: poolLoading } = useQuery({
     queryKey: ["ready-reconcile-pool"],
     queryFn: fetchReconcilePool,
+  });
+
+  // Open/overdue invoices for the "Match to invoice" next-step hint. One bulk
+  // read at page level; the values are computed client-side in a single memo.
+  const { data: openInvoices = [], isLoading: invoicesLoading } = useQuery({
+    queryKey: ["deposit-next-step-invoices"],
+    queryFn: fetchOpenInvoices,
   });
 
   // Open invoices for the resident chosen in the match flow.
@@ -1286,9 +1358,29 @@ export default function DepositMatching() {
     };
   }, [llcFilter, llcs]);
 
-  // The visible list: LLC → state → text search, over the FULL loaded set.
-  // Resolved rows are kept when "Open only" is off (badged with their state).
-  const deposits = useMemo(() => {
+  // ── Next-step hint ────────────────────────────────────────────────────────
+  // Reuse the SAME pool the Ready-to-reconcile planner loaded (payments + live
+  // PNI) plus the open-invoice read above, indexed once, then classify every
+  // loaded deposit in ONE memo. No per-row query. The value is only meaningful
+  // for OPEN deposits — a coded/matched/reconciled deposit is already resolved,
+  // so it carries no next step (shown as "—", never counted, never filtered in).
+  const nextStepReady = !poolLoading && !invoicesLoading;
+  const reconcileIndex = useMemo(() => buildReconcileIndex(pool), [pool]);
+  const invoiceIndex = useMemo(() => buildInvoiceBalanceIndex(openInvoices), [openInvoices]);
+  const nextStepById = useMemo(() => {
+    const map = new Map();
+    if (!nextStepReady) return map;
+    for (const t of allDeposits) {
+      if (depositState(t, codedTxIds) !== "open") continue;
+      map.set(t.id, computeNextStep(t, { reconcileIndex, invoiceIndex }));
+    }
+    return map;
+  }, [allDeposits, codedTxIds, reconcileIndex, invoiceIndex, nextStepReady]);
+
+  // Everything EXCEPT the next-step filter: LLC → state → text search. This is
+  // the base the dropdown counts are measured against, so "Reconcile (46)" says
+  // how many the operator would see if they picked it, given the other filters.
+  const filteredBeforeNextStep = useMemo(() => {
     const q = search.trim().toLowerCase();
     return allDeposits
       .filter(matchesLlc)
@@ -1298,6 +1390,86 @@ export default function DepositMatching() {
         || (t.vendor_name || "").toLowerCase().includes(q)
         || (t.check_number || "").toLowerCase().includes(q));
   }, [allDeposits, search, matchesLlc, openOnly, codedTxIds]);
+
+  const nextStepCounts = useMemo(() => {
+    const counts = emptyNextStepCounts();
+    for (const t of filteredBeforeNextStep) {
+      const step = nextStepById.get(t.id);
+      if (step) counts[step] += 1;
+    }
+    return counts;
+  }, [filteredBeforeNextStep, nextStepById]);
+
+  // The visible list: the base above, narrowed by the next-step filter. While
+  // the pool/invoices are still loading the filter is a no-op — nothing is ever
+  // hidden on incomplete data.
+  const deposits = useMemo(() => {
+    if (nextStepFilter === "all" || !nextStepReady) return filteredBeforeNextStep;
+    return filteredBeforeNextStep.filter(t => nextStepById.get(t.id) === nextStepFilter);
+  }, [filteredBeforeNextStep, nextStepFilter, nextStepReady, nextStepById]);
+
+  // Sorted for display only — every filter above is order-independent, so the
+  // sort never changes which rows show, just their order.
+  const sortedDeposits = useMemo(() => {
+    const dir = sortDir === "asc" ? 1 : -1;
+    const keyVal = (t) => {
+      switch (sortKey) {
+        case "amount": return Math.abs(Number(t.amount) || 0);
+        case "description": return (t.description || "").toLowerCase();
+        case "llc": return (llcLabel(t.llc_id) || "").toLowerCase();
+        case "status": return STATUS_RANK[depositState(t, codedTxIds)] ?? 0;
+        case "date":
+        default: return t.transaction_date || "";
+      }
+    };
+    return [...deposits].sort((a, b) => {
+      const va = keyVal(a);
+      const vb = keyVal(b);
+      let cmp;
+      if (typeof va === "number" && typeof vb === "number") cmp = va - vb;
+      else cmp = String(va).localeCompare(String(vb));
+      if (cmp !== 0) return dir * cmp;
+      // Stable tiebreak: newest date first, then id.
+      const da = a.transaction_date || "";
+      const db = b.transaction_date || "";
+      if (da !== db) return da < db ? 1 : -1;
+      return String(a.id).localeCompare(String(b.id));
+    });
+  }, [deposits, sortKey, sortDir, llcLabel, codedTxIds]);
+
+  const toggleSort = (key) => {
+    if (sortKey === key) {
+      setSortDir(d => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setSortKey(key);
+      // Numbers and dates read best largest/newest-first on first click; text
+      // reads best A→Z.
+      setSortDir(key === "date" || key === "amount" ? "desc" : "asc");
+    }
+  };
+
+  // A clickable, sortable column header with a direction indicator on the active
+  // column and a faint idle glyph on the others.
+  const SortHeader = ({ column, children, className = "", align = "left" }) => {
+    const active = sortKey === column;
+    return (
+      <TableHead className={className}>
+        <button
+          type="button"
+          onClick={() => toggleSort(column)}
+          aria-sort={active ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+          className={`inline-flex items-center gap-1 hover:text-foreground transition-colors ${
+            active ? "text-foreground font-medium" : ""
+          } ${align === "right" ? "flex-row-reverse" : ""}`}
+        >
+          <span>{children}</span>
+          {active
+            ? (sortDir === "asc" ? <ArrowUp className="w-3 h-3" /> : <ArrowDown className="w-3 h-3" />)
+            : <ArrowUpDown className="w-3 h-3 opacity-30" />}
+        </button>
+      </TableHead>
+    );
+  };
 
   // "Ready to reconcile": every OPEN deposit in the current LLC filter (the text
   // search and Open-only toggle do not apply — the batch is about the queue,
@@ -1325,7 +1497,7 @@ export default function DepositMatching() {
     [viewOpenDeposits]
   );
   const isNarrowed = deposits.length !== allDeposits.length;
-  const hasActiveFilters = llcFilter !== "all" || openOnly || !!search.trim();
+  const hasActiveFilters = llcFilter !== "all" || openOnly || !!search.trim() || nextStepFilter !== "all";
 
   const selectedResident = useMemo(
     () => residents.find(r => r.id === residentId) || null,
@@ -1557,6 +1729,17 @@ export default function DepositMatching() {
         >
           Open only
         </button>
+        <Select value={nextStepFilter} onValueChange={setNextStepFilter}>
+          <SelectTrigger className="w-56 h-8 text-xs"><SelectValue placeholder="Next step" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All next steps</SelectItem>
+            {NEXT_STEP_ORDER.map(step => (
+              <SelectItem key={step} value={step}>
+                {NEXT_STEP_LABELS[step]}{" "}({nextStepReady ? nextStepCounts[step].toLocaleString() : "…"})
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <div className="relative flex-1 min-w-48">
           <Search className="absolute left-2.5 top-2.5 w-3.5 h-3.5 text-muted-foreground" />
           <Input
@@ -1629,18 +1812,21 @@ export default function DepositMatching() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Date</TableHead>
-                  <TableHead className="text-right">Amount</TableHead>
-                  <TableHead>Description / Reference</TableHead>
+                  <SortHeader column="date">Date</SortHeader>
+                  <SortHeader column="amount" className="text-right" align="right">Amount</SortHeader>
+                  <SortHeader column="description">Description / Reference</SortHeader>
+                  <TableHead>Next step</TableHead>
+                  <SortHeader column="status">Status</SortHeader>
                   <TableHead>Source Account</TableHead>
-                  <TableHead>LLC</TableHead>
+                  <SortHeader column="llc">LLC</SortHeader>
                   <TableHead className="w-80">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {deposits.map(t => {
+                {sortedDeposits.map(t => {
                   const ba = bankAccountById[t.bank_account_id];
                   const state = depositState(t, codedTxIds);
+                  const nextStep = nextStepById.get(t.id);
                   return (
                     <TableRow key={t.id}>
                       <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
@@ -1659,6 +1845,23 @@ export default function DepositMatching() {
                             Ref: {t.check_number}
                           </div>
                         )}
+                      </TableCell>
+                      <TableCell>
+                        {/* Quiet hint, not an instruction — the operator still
+                            opens the dialog and decides. Resolved deposits and
+                            still-loading data carry no step. */}
+                        {!nextStepReady ? (
+                          <span className="text-xs text-muted-foreground">…</span>
+                        ) : nextStep ? (
+                          <Badge className={`text-[10px] font-normal ${NEXT_STEP_BADGE[nextStep]}`}>
+                            {NEXT_STEP_LABELS[nextStep]}
+                          </Badge>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <Badge className={`text-xs ${STATUS_BADGE[state]}`}>{STATUS_LABEL[state]}</Badge>
                       </TableCell>
                       <TableCell className="text-sm">
                         {/* bank_account stores last_four, not account_number. */}
