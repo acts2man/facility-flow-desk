@@ -9,7 +9,6 @@ import {
   buildSbaCoverSheetModel,
   buildSbaCoverSheetPdf,
   formatDateLong,
-  isSpecialApprovedRate,
   pickActiveWrappedRate,
   pickPreviousRate,
   sbaCoverSheetFilename,
@@ -42,8 +41,8 @@ function wrappedRate({ mc, pp, isCharity, ...rest }) {
   };
 }
 
-const model = (rate, previousRate = null, overrides = null) =>
-  buildSbaCoverSheetModel({ rate, previousRate, residentName: "Jane Doe", homeName: "Abundant Peace", overrides });
+const model = (rate, previousRate = null) =>
+  buildSbaCoverSheetModel({ rate, previousRate, residentName: "Jane Doe", homeName: "Abundant Peace" });
 
 describe("buildSbaCoverSheetModel — charity (LOA)", () => {
   // The Team Hub worked example: $7,400 MC + $500 resident.
@@ -99,11 +98,12 @@ describe("buildSbaCoverSheetModel — agrees with the RPC across many splits", (
 describe("buildSbaCoverSheetModel — previous SSC rate", () => {
   const rate = wrappedRate({ mc: 7400, pp: 500, isCharity: true });
 
-  it("uses the immediately-prior segment when one exists", () => {
-    const prior = { id: "rate-0", effective_start: "2026-03-01", monthly_payout: 4500 };
+  it("prints the immediately-prior segment's monthly_payout, not the $4,500 default", () => {
+    // A non-default value proves the rate comes from the prior segment, not a constant.
+    const prior = { id: "rate-0", effective_start: "2026-03-01", monthly_payout: 5100 };
     const older = { id: "rate-x", effective_start: "2026-01-01", monthly_payout: 3000 };
     const m = model(rate, pickPreviousRate([rate, prior, older], rate));
-    expect(m.previousSscRate).toBe(4500);
+    expect(m.previousSscRate).toBe(5100);
     expect(m.previousRateIsDefault).toBe(false);
   });
 
@@ -142,50 +142,6 @@ describe("buildSbaCoverSheetModel — legacy rows", () => {
 
   it("has no rate to describe when the resident was never wrapped", () => {
     expect(buildSbaCoverSheetModel({ rate: null, residentName: "X", homeName: "Y" }).error).toBeTruthy();
-  });
-});
-
-describe("isSpecialApprovedRate — negotiated payouts", () => {
-  it("is false when the stored payout matches the standard charity calc", () => {
-    expect(isSpecialApprovedRate(wrappedRate({ mc: 7400, pp: 500, isCharity: true }))).toBe(false);
-  });
-
-  it("is false when the stored payout matches the standard non-charity calc", () => {
-    expect(isSpecialApprovedRate(wrappedRate({ mc: 7400, pp: 1500, isCharity: false }))).toBe(false);
-  });
-
-  it("is true for a negotiated payout that differs from the standard calc", () => {
-    // Laura Scott: combined would compute 70% = 6230, but the approved payout is 7500.
-    const rate = wrappedRate({ mc: 7400, pp: 1500, isCharity: false, monthly_payout: 7500 });
-    expect(isSpecialApprovedRate(rate)).toBe(true);
-  });
-
-  it("tolerates rounding within $1", () => {
-    const rate = wrappedRate({ mc: 7400, pp: 1500, isCharity: false });
-    expect(isSpecialApprovedRate({ ...rate, monthly_payout: rate.monthly_payout + 0.75 })).toBe(false);
-  });
-
-  it("treats legacy rows with no combined rate as standard", () => {
-    const rate = wrappedRate({ mc: 7400, pp: 1500, isCharity: false });
-    expect(isSpecialApprovedRate({ ...rate, combined_rate: null, mc_portion: null, pp_portion: null })).toBe(false);
-  });
-});
-
-describe("buildSbaCoverSheetModel — special approved rate overrides", () => {
-  it("prints the entered figures unchanged, ignoring the standard calc", () => {
-    const rate = wrappedRate({ mc: 7400, pp: 1500, isCharity: false, monthly_payout: 7500 });
-    const m = model(rate, null, { newSscRate: 7500, totalToFacility: 9000, residentPortion: 1500 });
-    expect(m.newSscRate).toBe(7500);
-    expect(m.totalToFacility).toBe(9000);
-    expect(m.residentPortion).toBe(1500);
-    expect(m.isOverride).toBe(true);
-  });
-
-  it("leaves computed values in place when no override is passed", () => {
-    const rate = wrappedRate({ mc: 7400, pp: 1500, isCharity: false });
-    const m = model(rate);
-    expect(m.isOverride).toBe(false);
-    expect(m.newSscRate).toBe(6230);
   });
 });
 
@@ -365,11 +321,17 @@ describe("buildSbaCoverSheetPdf", () => {
     expect(text).toMatch(/Purpose of SBA Signature/i);
   });
 
-  it("prints the entered figures on the special-approved-rate override path", () => {
-    const rate = wrappedRate({ mc: 7400, pp: 1500, isCharity: false, monthly_payout: 7500 });
-    const m = model(rate, null, { newSscRate: 7500, totalToFacility: 9000, residentPortion: 1500 });
+  it("prints the prior segment's rate as Previous SSC Rate, not the $4,500 default", () => {
+    const rate = wrappedRate({ mc: 7400, pp: 500, isCharity: true });
+    const prior = { id: "rate-0", effective_start: "2026-03-01", monthly_payout: 5100 };
+    const m = buildSbaCoverSheetModel({
+      rate,
+      previousRate: pickPreviousRate([rate, prior], rate),
+      residentName: "Jane Doe",
+      homeName: "Abundant Peace",
+    });
     const text = textOf(buildSbaCoverSheetPdf(m));
-    expect(text).toContain("$7,500");   // entered New SSC Rate
-    expect(text).toContain("$9,000");   // entered total
+    expect(text).toContain("Previous SSC Rate: $5,100");
+    expect(text).not.toContain("Previous SSC Rate: $4,500");
   });
 });
