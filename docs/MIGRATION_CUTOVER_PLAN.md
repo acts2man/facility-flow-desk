@@ -76,6 +76,14 @@ canary: if it lands, the integration is fixed.
 merge: confirm the migration's object exists in the **live** DB before merging the
 next. Merging ≠ applied.
 
+> **#801 has a pre-existing blocker unrelated to the baseline:** its `verify`/`lint`
+> was failing because its migration writes `cron.job` **directly**, which
+> `scripts/lint-migrations.mjs` rejects (privileged catalog). Fix it before merge
+> regardless of the baseline — replace the direct write with the pg_cron API
+> (`cron.schedule` / `cron.unschedule` / `cron.alter_job(jobid, active := …)`), per
+> `MIGRATION_CI_GATE.md` → *The privileged-catalog lint*. A green baseline does not
+> make this migration safe; the lint must pass on its own.
+
 ### 4. Drift detection — daily
 Stand up detection only once the baseline makes a clean diff possible. See below.
 
@@ -164,6 +172,6 @@ lets the production branch skip the already-live history).
 - [x] Reconcile done 2026-09-10 (via MCP; 244→327)
 - [ ] 1. Baseline PR merged (CI-generated dump, RLS/functions/triggers/indexes confirmed, history archived, empty-DB replay succeeds, baseline marked applied on prod, apply-prod removed, docs updated)
 - [ ] 2. #788 `20260910150000` re-run and confirmed present in live
-- [ ] 3. Remaining held PRs merged one at a time, each verified in live: `#753` · `#793` · `#796` · `#801`
+- [ ] 3. Remaining held PRs merged one at a time, each verified in live: `#753` · `#793` · `#796` · `#801` (⚠️ `#801` must first fix its direct `cron.job` write to pass the lint)
 - [ ] 4. Daily drift detection (failure→issue) live
 - [ ] `SUPABASE_DB_URL` deleted after the baseline dump
