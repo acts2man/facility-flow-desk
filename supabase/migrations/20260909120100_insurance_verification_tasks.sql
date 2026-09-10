@@ -432,14 +432,17 @@ grant execute on function public.insurance_verification_month_summary(text) to a
 -- The job is created with active = false. It creates NOTHING until it is
 -- switched on, which is a separate, deliberate step AFTER the dry-run plan
 -- (`select * from generate_insurance_verification_tasks(true);`) has been
--- reviewed:
---     update cron.job set active = true  where jobname = 'insurance-verification-daily';
+-- reviewed. Toggle it through the supported pg_cron API (NOT a direct write to
+-- the cron.job catalog, which the migration role is not privileged to do):
+--     select cron.alter_job((select jobid from cron.job where jobname = 'insurance-verification-daily'), active := true);
 -- and back off again with:
---     update cron.job set active = false where jobname = 'insurance-verification-daily';
+--     select cron.alter_job((select jobid from cron.job where jobname = 'insurance-verification-daily'), active := false);
 --
 -- Guarded so a database without pg_cron (a local verification cluster) still
 -- applies the rest of this file.
 do $$
+declare
+  v_jobid bigint;
 begin
   if not exists (select 1 from pg_extension where extname = 'pg_cron') then
     raise notice 'pg_cron is not installed here — insurance-verification-daily not scheduled';
@@ -448,12 +451,16 @@ begin
   if exists (select 1 from cron.job where jobname = 'insurance-verification-daily') then
     perform cron.unschedule('insurance-verification-daily');
   end if;
-  perform cron.schedule(
+  v_jobid := cron.schedule(
     'insurance-verification-daily',
     '15 14 * * *',
     $job$ select public.generate_insurance_verification_tasks(false); $job$
   );
-  update cron.job set active = false where jobname = 'insurance-verification-daily';
+  -- Register the job DISABLED. Use the supported pg_cron API rather than a
+  -- direct write to the cron.job catalog: that catalog is owned by a privileged
+  -- role, so a direct DML write fails under the deterministic migration applier
+  -- (the exact failure class the migration CI lint guards against).
+  perform cron.alter_job(v_jobid, active := false);
   raise notice 'insurance-verification-daily registered but INACTIVE — enable it after reviewing the dry run';
 end $$;
 

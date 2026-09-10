@@ -10,6 +10,7 @@
     "test": "vitest run",
     "lint": "eslint . --quiet",
     "lint:fix": "eslint . --fix",
+    "lint:migrations": "node scripts/lint-migrations.mjs",
     "typecheck": "tsc -p ./jsconfig.json",
     "preview": "vite preview"
   },

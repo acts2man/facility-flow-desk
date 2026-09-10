@@ -1,0 +1,66 @@
+name: apply-prod (migrations → production)
+
+# The single deterministic applier of database migrations to production.
+#
+# When a push lands on main, this applies any pending supabase/migrations to the
+# production Supabase project with `supabase db push`. If a migration errors, the
+# push FAILS LOUDLY here (main goes red) instead of vanishing — which is the whole
+# point: it replaces the retired Supabase GitHub integration's silent auto-apply.
+#
+# SAFETY INTERLOCK: this job only runs when the repository variable
+# APPLY_PROD_ENABLED is set to the string "true". Leave it unset until the
+# one-time history reconcile (scripts/reconcile-migration-history.sh) has run;
+# otherwise the first push would see the whole repo as "pending" and try to
+# re-apply migrations that are already live. See docs/MIGRATION_CI_GATE.md.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "supabase/migrations/**"
+      - ".github/workflows/apply-prod.yml"
+  workflow_dispatch: {}
+
+# Never let two applies race each other.
+concurrency:
+  group: apply-prod
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    name: apply-prod (push → main is the only applier)
+    runs-on: ubuntu-latest
+    if: ${{ vars.APPLY_PROD_ENABLED == 'true' }}
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Guard — required secrets present
+        run: |
+          missing=
+          [ -n "$SUPABASE_ACCESS_TOKEN" ] || missing="$missing SUPABASE_ACCESS_TOKEN"
+          [ -n "$SUPABASE_DB_PASSWORD" ]  || missing="$missing SUPABASE_DB_PASSWORD"
+          [ -n "$SUPABASE_PROJECT_ID" ]   || missing="$missing SUPABASE_PROJECT_ID"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing required secret(s):$missing — set them in repo Settings → Secrets and variables → Actions."
+            exit 1
+          fi
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Link to production project
+        run: supabase link --project-ref "$SUPABASE_PROJECT_ID"
+
+      - name: Show migration state before apply
+        run: supabase migration list || true
+
+      - name: Apply pending migrations to production
+        run: supabase db push
+
+      - name: Show migration state after apply
+        run: supabase migration list || true
