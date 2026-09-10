@@ -15,12 +15,19 @@
 #
 # RUN ONCE, from the repo root, AFTER:
 #   1. the Supabase GitHub integration's auto-apply is turned OFF, and
-#   2. the apply-prod secrets exist locally in your shell.
+#   2. the apply-prod secret exists locally in your shell.
 #
-# Required environment:
+# Required environment (PREFERRED — token-free, matches apply-prod):
+#   SUPABASE_DB_URL         — the production IPv4 session-mode pooler connection
+#                             string (Supabase dashboard → Connect → Session
+#                             pooler; URL-encode the password). Nothing expires.
+#
+# Legacy fallback (only if SUPABASE_DB_URL is not set): the old access-token path.
 #   SUPABASE_ACCESS_TOKEN   — personal access token (supabase.com/dashboard/account/tokens)
 #   SUPABASE_DB_PASSWORD    — the project's database password
 #   SUPABASE_PROJECT_REF    — the production project ref (e.g. the db subdomain)
+# Prefer SUPABASE_DB_URL: the token path exists only for continuity and relies on
+# a credential that expires (max 1 year).
 #
 # Safe to re-run: repairing an already-applied version is a no-op.
 # ─────────────────────────────────────────────────────────────────────────────
@@ -28,9 +35,17 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-: "${SUPABASE_PROJECT_REF:?set SUPABASE_PROJECT_REF to the production project ref}"
-: "${SUPABASE_ACCESS_TOKEN:?set SUPABASE_ACCESS_TOKEN}"
-: "${SUPABASE_DB_PASSWORD:?set SUPABASE_DB_PASSWORD}"
+# Pick the auth mode. SUPABASE_DB_URL (direct connection string) is preferred and
+# needs no `supabase link` and no access token. If it is absent, fall back to the
+# legacy link + access-token path so an in-flight setup does not break.
+USE_DB_URL=0
+if [ -n "${SUPABASE_DB_URL:-}" ]; then
+  USE_DB_URL=1
+else
+  : "${SUPABASE_PROJECT_REF:?set SUPABASE_DB_URL (preferred) or SUPABASE_PROJECT_REF for the legacy token path}"
+  : "${SUPABASE_ACCESS_TOKEN:?set SUPABASE_DB_URL (preferred) or SUPABASE_ACCESS_TOKEN for the legacy token path}"
+  : "${SUPABASE_DB_PASSWORD:?set SUPABASE_DB_URL (preferred) or SUPABASE_DB_PASSWORD for the legacy token path}"
+fi
 
 command -v supabase >/dev/null 2>&1 || {
   echo "error: the Supabase CLI is not installed — https://supabase.com/docs/guides/cli" >&2
@@ -73,15 +88,25 @@ for v in "${versions[@]}"; do
   fi
 done
 
-echo "Reconciling ${#to_repair[@]} migration versions as 'applied' on ${SUPABASE_PROJECT_REF}"
+if [ "$USE_DB_URL" -eq 1 ]; then
+  echo "Reconciling ${#to_repair[@]} migration versions as 'applied' via SUPABASE_DB_URL (token-free)"
+else
+  echo "Reconciling ${#to_repair[@]} migration versions as 'applied' on ${SUPABASE_PROJECT_REF} (legacy token path)"
+fi
 echo "(${#WILL_RUN[@]} version(s) held back to will-run). This records history only; no SQL is executed."
 echo
 
-supabase link --project-ref "$SUPABASE_PROJECT_REF"
+# In db-url mode, `migration repair` connects directly with --db-url — no link,
+# no access token. In legacy mode, link first so repair can find the project.
+repair() { supabase migration repair --status applied "$1" --db-url "$SUPABASE_DB_URL"; }
+if [ "$USE_DB_URL" -ne 1 ]; then
+  supabase link --project-ref "$SUPABASE_PROJECT_REF"
+  repair() { supabase migration repair --status applied "$1"; }
+fi
 
 for v in "${to_repair[@]}"; do
   echo "  → repair --status applied ${v}"
-  supabase migration repair --status applied "$v"
+  repair "$v"
 done
 
 echo
