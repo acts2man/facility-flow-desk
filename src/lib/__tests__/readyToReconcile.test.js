@@ -25,6 +25,8 @@ import {
   countReadyDeposits,
   CLUSTER_PAIRING,
   REFERENCE_TOKEN_MIN,
+  NON_DISTINGUISHING_REFERENCES,
+  isUsableReference,
 } from "@/lib/readyToReconcile";
 
 // ── Fixtures ────────────────────────────────────────────────────────────────
@@ -838,23 +840,142 @@ describe("balancedClusterMatch — pairing by reference, arbitrary only when not
     expect(blank?.pairing).toBe(CLUSTER_PAIRING.ARBITRARY);
   });
 
-  it("not arbitrary when the deposit descriptions differ but no token links them to a card (live Golden Heritage 2026-07-03: Bill.com ids on the bank side, 'ACH' on every payment)", () => {
+  it("TWO residents never qualify as arbitrary, whatever the references look like (live Golden Heritage 2026-07-03 $1,216.20, Lopez / Swindell)", () => {
     const deposits = [
       dep({ id: "d-gh-1", amount: 1216.2, transaction_date: "2026-07-03", llc_id: GH, description: "Mastercare Bill.com 996UZFOMJ133WXK Mastercare Bill.com 996UZFOMJ133WXK Inv E" }),
       dep({ id: "d-gh-2", amount: 1216.2, transaction_date: "2026-07-03", llc_id: GH, description: "Mastercare Bill.com 996MTQKZX133WXJ Mastercare Bill.com 996MTQKZX133WXJ Inv V" }),
     ];
     const payments = [
-      pay({ id: "p-gh-1", amount: 1216.2, payment_date: "2026-07-03", llc_id: GH, reference_number: "ach", resident_id: "r-a" }),
-      pay({ id: "p-gh-2", amount: 1216.2, payment_date: "2026-07-03", llc_id: GH, reference_number: "ach", resident_id: "r-b" }),
+      pay({ id: "p-gh-1", amount: 1216.2, payment_date: "2026-07-03", llc_id: GH, reference_number: "ach", resident_id: "r-lopez" }),
+      pay({ id: "p-gh-2", amount: 1216.2, payment_date: "2026-07-03", llc_id: GH, reference_number: "ach", resident_id: "r-swindell" }),
     ];
     // Two different residents: an arbitrary pairing here could be a real error.
     expect(planBalancedClusters({ deposits, payments })).toEqual([]);
+    // Even with identical descriptions and identical blank refs it is still
+    // two residents — but that IS the original route 4, which never looked at
+    // residents. Pin that the original route is unchanged: identical on both
+    // sides qualifies regardless of resident.
+    const identical = deposits.map(d => ({ ...d, description: "SAME" }));
+    const blank = payments.map(p => ({ ...p, reference_number: null }));
+    expect(planBalancedClusters({ deposits: identical, payments: blank })[0]?.pairing).toBe(CLUSTER_PAIRING.ARBITRARY);
   });
 
   it("not arbitrary when the card references differ and nothing on the bank side names them", () => {
     const payments = mcPayments();
     payments[0].reference_number = "Acct 9999";
     expect(planBalancedClusters({ deposits: mcDeposits(), payments })).toEqual([]);
+  });
+});
+
+describe("balancedClusterMatch — route 4b: one resident, no usable reference", () => {
+  const AB = "LLC-0001"; // Abounding Peace
+  const bc = (id) => `Mastercare Bill.com ${id} Mastercare Bill.com ${id} Inv X`;
+  // A live single-resident cluster: n deposits with distinct Bill.com ids, n
+  // payments for one resident whose references are blank or a method literal.
+  const live = ({ llc, date, amount, ids, ref, resident }) => ({
+    deposits: ids.map((bid, i) => dep({ id: `d-${resident}-${i}`, amount, transaction_date: date, llc_id: llc, description: bc(bid) })),
+    payments: ids.map((_, i) => pay({ id: `p-${resident}-${i}`, amount, payment_date: date, llc_id: llc, reference_number: ref, resident_id: `r-${resident}` })),
+  });
+  const LIVE_SIX = [
+    live({ llc: AB, date: "2026-03-10", amount: 8500, ids: ["11210304061", "11210304222", "11210179230"], ref: null, resident: "pecor" }),
+    live({ llc: AB, date: "2026-04-08", amount: 5085.8, ids: ["015EHHHOAKXUH77", "015IQVOPRAXUH76"], ref: null, resident: "havens" }),
+    live({ llc: GH, date: "2026-07-03", amount: 4550, ids: ["996DLUOYG133WY2", "996WSTKCC133WY1"], ref: "ACH", resident: "eggen" }),
+    live({ llc: GH, date: "2026-07-03", amount: 8592.8, ids: ["996VNRFME133WYR", "996NXXEXD133WYQ"], ref: "ACH", resident: "pathak" }),
+    live({ llc: GH, date: "2026-07-06", amount: 5128.5, ids: ["996HIZFJI13A4D7", "996COUQNT13A4D6", "996AGNBRF13A4D5"], ref: "ACH", resident: "yates" }),
+    live({ llc: GH, date: "2026-07-06", amount: 7500, ids: ["996AAXRAW13A4DD", "996GUODRV13A4DB"], ref: "ach", resident: "neptune" }),
+  ];
+
+  it("each of the six live single-resident clusters qualifies via the same-resident branch, paired by id", () => {
+    for (const c of LIVE_SIX) {
+      const clusters = planBalancedClusters(c);
+      expect(clusters).toHaveLength(1);
+      expect(clusters[0].pairing).toBe(CLUSTER_PAIRING.SAME_RESIDENT);
+      expect(clusters[0].count).toBe(c.deposits.length);
+      expect(clusters[0].pairs.map(p => [p.deposit.id, p.card.key]))
+        .toEqual(c.deposits.map((d, i) => [d.id, `payment:${c.payments[i].id}`]));
+      expect(clusters[0].pairs.every(p => p.ref === null)).toBe(true);
+    }
+    // All six together, in one pool, are six clusters and fourteen deposits.
+    const all = planBalancedClusters({
+      deposits: LIVE_SIX.flatMap(c => c.deposits),
+      payments: LIVE_SIX.flatMap(c => c.payments),
+    });
+    expect(all).toHaveLength(6);
+    expect(countReadyDeposits(all)).toBe(14);
+  });
+
+  it("the descriptions differing is exactly the point — the original route 4 would refuse these", () => {
+    const c = LIVE_SIX[2];
+    expect(new Set(c.deposits.map(d => d.description)).size).toBe(2);
+    expect(pairClusterSides(c.deposits, clusterCards({ payments: c.payments, pniTransactions: [] }, GH, "2026-07-03", 4550))?.pairing)
+      .toBe(CLUSTER_PAIRING.SAME_RESIDENT);
+  });
+
+  it("a single-resident cluster where one card carries a REAL reference does not qualify via this branch", () => {
+    const c = live({ llc: GH, date: "2026-07-03", amount: 4550, ids: ["996DLUOYG133WY2", "996WSTKCC133WY1"], ref: "ACH", resident: "eggen" });
+    // A Bill.com id on one payment that names neither deposit: it is a usable
+    // reference, so reference pairing is the only route — and it fails.
+    c.payments[0].reference_number = "015ROZQKIOXUH70";
+    expect(planBalancedClusters(c)).toEqual([]);
+    // When that reference DOES name a deposit, it is partial (1 of 2) → still excluded.
+    c.payments[0].reference_number = "996DLUOYG133WY2";
+    expect(planBalancedClusters(c)).toEqual([]);
+    // Both referenced → reference pairing, not this branch.
+    c.payments[1].reference_number = "996WSTKCC133WY1";
+    expect(planBalancedClusters(c)[0]?.pairing).toBe(CLUSTER_PAIRING.REFERENCE);
+  });
+
+  it("a card with a null resident_id disqualifies the cluster", () => {
+    const c = live({ llc: GH, date: "2026-07-06", amount: 7500, ids: ["996AAXRAW13A4DD", "996GUODRV13A4DB"], ref: "ACH", resident: "neptune" });
+    c.payments[1].resident_id = null;
+    expect(planBalancedClusters(c)).toEqual([]);
+    c.payments[1].resident_id = "";
+    expect(planBalancedClusters(c)).toEqual([]);
+  });
+
+  it("a check group spanning two residents is two residents, not one card's worth of one", () => {
+    const deposits = [
+      dep({ id: "d-g-1", amount: 200, transaction_date: "2026-05-13", llc_id: GH, description: bc("996AAAAAAAAAAA1") }),
+      dep({ id: "d-g-2", amount: 200, transaction_date: "2026-05-13", llc_id: GH, description: bc("996BBBBBBBBBBB2") }),
+    ];
+    const payments = [
+      pay({ id: "p-g-single", amount: 200, payment_date: "2026-05-13", llc_id: GH, reference_number: "ACH", resident_id: "r-one" }),
+      pay({ id: "p-g-m1", amount: 120, payment_date: "2026-05-13", llc_id: GH, check_group_id: "grp-1", reference_number: "ACH", resident_id: "r-one" }),
+      pay({ id: "p-g-m2", amount: 80, payment_date: "2026-05-13", llc_id: GH, check_group_id: "grp-1", reference_number: "ACH", resident_id: "r-two" }),
+    ];
+    expect(planBalancedClusters({ deposits, payments })).toEqual([]);
+    payments[2].resident_id = "r-one";
+    expect(planBalancedClusters({ deposits, payments })[0]?.pairing).toBe(CLUSTER_PAIRING.SAME_RESIDENT);
+  });
+
+  it("the non-distinguishing list is explicit: EFT / CHECK / WIRE / ACH in any case are not references; a Bill.com id or any other string is", () => {
+    expect(NON_DISTINGUISHING_REFERENCES).toEqual(["ACH", "CHECK", "WIRE", "EFT"]);
+    for (const r of ["EFT", "eft", " Eft ", "ACH", "ach", "CHECK", "WIRE", "", "   ", null, undefined]) {
+      expect(isUsableReference(r)).toBe(false);
+    }
+    for (const r of ["015ROZQKIOXUH70", "Acct 1364", "ACH1", "X", "1234", "ACH transfer"]) {
+      expect(isUsableReference(r)).toBe(true);
+    }
+    const eft = live({ llc: GH, date: "2026-07-06", amount: 7500, ids: ["996AAXRAW13A4DD", "996GUODRV13A4DB"], ref: "EFT", resident: "neptune" });
+    expect(planBalancedClusters(eft)[0]?.pairing).toBe(CLUSTER_PAIRING.SAME_RESIDENT);
+    const real = live({ llc: GH, date: "2026-07-06", amount: 7500, ids: ["996AAXRAW13A4DD", "996GUODRV13A4DB"], ref: "015ROZQKIOXUH70", resident: "neptune" });
+    expect(planBalancedClusters(real)).toEqual([]);
+  });
+
+  it("the runner executes a same-resident cluster like any other, and re-derives it with the same pairing at run time", async () => {
+    const c = LIVE_SIX[4]; // Yates, 3 × $5,128.50
+    const items = planReadyToReconcile(c);
+    expect(items).toHaveLength(1);
+    const reconcile = rpcOk();
+    const res = await runReadyToReconcileBatch({
+      items, selectedIds: [items[0].key],
+      loadPool: async () => ({ payments: c.payments, pniTransactions: [] }),
+      loadDeposits: async () => c.deposits,
+      reconcile,
+    });
+    expect(reconcile).toHaveBeenCalledTimes(3);
+    expect(res.succeeded).toHaveLength(3);
+    expect(new Set(reconcile.mock.calls.map(([, ids]) => ids.paymentIds[0])).size).toBe(3);
   });
 });
 
