@@ -447,6 +447,83 @@ export function defaultPayoutRunMethod({ enrolment, entryMethod } = {}) {
   return { method: entryMethod || '', source: entryMethod ? 'staff' : null };
 }
 
+// ── The duplicate-payment notice ────────────────────────────────────────────
+//
+// Payments already recorded for the same worker, company and period have
+// always been WARNED about, never blocked: a fortnight legitimately goes out as
+// two checks (John Conteh's 08/08–08/21 Vita Bella payout did), and an
+// adjustment-only top-up settles no days by design. The database has no unique
+// constraint here for that reason.
+//
+// But one shape is not a split payout. 2026-09-08, Rupeni Nakauciri, Loving
+// Legacy, 08/22–09/04: a $960 payment settled all four of his timecards; his
+// row stayed on screen; a second $320 payment went in 29 seconds later and
+// settled ZERO. An existing payment that settled days, plus a new one that
+// would settle none, is a re-entry — and the amber "split payouts are normal"
+// note read as reassurance at exactly the wrong moment.
+//
+// So: when an existing payment for this worker/company/period settled days
+// AND this payment would settle none, the notice turns red and says so. Still
+// a warning — a second real check with only adjustments on it is legitimate —
+// but one that reads as "stop and look", not "carry on".
+
+export const DUPLICATE_TONE = Object.freeze({
+  NONE: 'none',       // nothing recorded for this worker/company/period
+  SPLIT: 'split',     // something is recorded; a second check is plausible
+  REENTRY: 'reentry', // the days are already settled and this would settle none
+});
+
+/**
+ * Which duplicate notice to show, and what it says.
+ *
+ * @param {object[]} existing  rows from get_contractor_payments for this
+ *   (worker, company, period), voided rows excluded. `days` on a row is the
+ *   pay-days the payment settled — record_contractor_payment stores
+ *   SUM(timecard.pay_days) there and NULL when it settled none.
+ * @param {number|null} wouldSettleDays  how many days THIS payment would
+ *   settle: the dry run's timecards_covered once it has run, else the
+ *   outstanding row's days for this worker/company/period; null while unknown
+ *   (no red notice on a guess).
+ * @returns {{ tone: string, title: string|null, body: string|null }}
+ */
+export function duplicateNotice({ existing = [], wouldSettleDays = null } = {}) {
+  const rows = Array.isArray(existing) ? existing : [];
+  if (rows.length === 0) return { tone: DUPLICATE_TONE.NONE, title: null, body: null };
+
+  const settledBefore = rows.some((p) => (Number(p?.days) || 0) > 0);
+  const known = wouldSettleDays !== null && wouldSettleDays !== undefined
+    && Number.isFinite(Number(wouldSettleDays));
+  const wouldSettleNone = known && Number(wouldSettleDays) <= 0;
+
+  if (settledBefore && wouldSettleNone) {
+    return {
+      tone: DUPLICATE_TONE.REENTRY,
+      title: 'A payment for this worker, company and period already settled all their days.',
+      body: 'This payment would settle no days at all. If you are recording a second real check, '
+        + 'continue — otherwise cancel.',
+    };
+  }
+  return {
+    tone: DUPLICATE_TONE.SPLIT,
+    title: 'A payment for this worker, company and period already exists',
+    body: 'Split payouts are normal — confirm this is a second check, not a duplicate.',
+  };
+}
+
+/**
+ * The days an outstanding row says are still owed for one worker, company and
+ * period — the pre-dry-run estimate of what a payment would settle. Zero when
+ * the list has been read and has no such row (nothing left to settle); null
+ * while the list has not been read yet.
+ */
+export function outstandingDaysFor({ outstanding, fetched = true, staffId, llcId, periodStart, periodEnd } = {}) {
+  if (!fetched || !Array.isArray(outstanding)) return null;
+  if (!staffId || !llcId || !periodStart || !periodEnd) return null;
+  const row = outstanding.find((r) => r.staff_id === staffId && r.llc_id === llcId
+    && r.period_start === periodStart && r.period_end === periodEnd);
+  return row ? (Number(row.days) || 0) : 0;
+}
+
 /* ─────────────────────── THE BANK ACCOUNT DEFAULT ──────────────────────── */
 
 /**

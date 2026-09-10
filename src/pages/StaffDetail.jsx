@@ -25,6 +25,7 @@ import StaffPayoutRunsCard from "@/components/payroll/StaffPayoutRunsCard";
 import StaffLoansCard from "@/components/payments/StaffLoansCard";
 import StaffAchPayeeCard from "@/components/payments/StaffAchPayeeCard";
 import RecordPaymentDialog from "@/components/payments/RecordPaymentDialog";
+import { payoutKeys } from "@/lib/payoutQueries";
 import TimecardDetailModal from "@/components/timesheets/TimecardDetailModal";
 import { akaList } from "@/lib/staffAka";
 import { loadStaffTimecards } from "@/lib/timesheetsData";
@@ -110,7 +111,7 @@ export default function StaffDetail() {
   });
   // This caregiver's own timecards, newest first, shaped for the shared viewer.
   const { data: timecardData = { rows: [], total: 0 } } = useQuery({
-    queryKey: ["staff-timecards", id],
+    queryKey: payoutKeys.staffTimecards(id),
     queryFn: () => loadStaffTimecards(id, TIMECARD_PREVIEW_LIMIT),
     enabled: !!id,
   });
@@ -127,7 +128,7 @@ export default function StaffDetail() {
   // backfilled from disbursement_entry AND everything cut through the check
   // register since, which the old disbursement-only source could never show.
   const { data: paymentRows = [] } = useQuery({
-    queryKey: ["staff-payment-history", id],
+    queryKey: payoutKeys.staffHistory(id),
     queryFn: async () => {
       const { data, error } = await supabase.rpc("get_staff_payment_history", { p_staff_id: id });
       if (error) throw error;
@@ -139,7 +140,7 @@ export default function StaffDetail() {
   // worker advances (taxable_1099 = false) and voided rows are excluded by the
   // function, so these chips are deliberately not the sum of the table below.
   const { data: taxableTotals = [] } = useQuery({
-    queryKey: ["staff-1099-totals", id],
+    queryKey: payoutKeys.staff1099(id),
     queryFn: async () => {
       const { data, error } = await supabase.rpc("get_staff_1099_totals", { p_staff_id: id });
       if (error) throw error;
@@ -582,14 +583,11 @@ export default function StaffDetail() {
         <RecordPaymentDialog
           staffId={id}
           staffName={caregiverFullName}
+          // Payout History, the 1099 chips, the Loans card, the timesheet
+          // table and the Outstanding tab are all keyed under the shared
+          // payout root, which the record mutation's onSuccess refetches
+          // (src/hooks/usePayoutMutations.js). Nothing to invalidate here.
           onClose={() => setRecordingPayment(false)}
-          onRecorded={() => {
-            qc.invalidateQueries({ queryKey: ["staff-payment-history", id] });
-            qc.invalidateQueries({ queryKey: ["staff-1099-totals", id] });
-            qc.invalidateQueries({ queryKey: ["staff-loans", id] });
-            qc.invalidateQueries({ queryKey: ["staff-timecards", id] });
-            qc.invalidateQueries({ queryKey: ["outstanding-payouts"] });
-          }}
         />
       )}
 
@@ -751,7 +749,7 @@ export default function StaffDetail() {
         <TimecardDetailModal
           row={timecardRow}
           onClose={() => setTimecardRow(null)}
-          onSaved={() => { setTimecardRow(null); qc.invalidateQueries({ queryKey: ["staff-timecards", id] }); }}
+          onSaved={() => { setTimecardRow(null); qc.invalidateQueries({ queryKey: payoutKeys.staffTimecards(id) }); }}
         />
       )}
     </div>

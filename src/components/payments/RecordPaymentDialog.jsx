@@ -14,10 +14,16 @@ import { defaultPaymentReference, ledgerMethodForStaff } from "@/lib/paymentDefa
 import {
   PAYMENT_METHODS, PAYMENT_TYPES, methodConfig,
   getLlcs, getBankAccounts, getUnappliedAdjustments, getStaffLoans,
-  getPaymentsForPeriod, getActiveStaff, recordContractorPayment,
+  getPaymentsForPeriod, getActiveStaff,
   getStaffPayoutFacts, getLoanAttachmentsForPeriod, getAchEnrollment,
   getOutstandingPayouts, getPaymentsForStaffPeriod,
 } from "@/lib/paymentsData";
+// Every query that lists who is owed is keyed under one root, and the two
+// writes below refresh that root from their onSuccess. Neither this dialog
+// nor its parent lists keys to invalidate — see src/lib/payoutQueries.js for
+// the double payment that rule comes from.
+import { payoutKeys } from "@/lib/payoutQueries";
+import { useRecordContractorPayment, useMarkPayoutRunPaid } from "@/hooks/usePayoutMutations";
 // The decisions this dialog used to leave to the operator's memory — which
 // loan attaches and why the others don't, which adjustments belong to THIS
 // period, who else owes this worker for it, whether the paying company is an
@@ -28,6 +34,7 @@ import {
   partitionAdjustments, adjustmentPeriodLabel, companiesForPeriod,
   overrideExplanation, payeeNotice, defaultLedgerMethod, defaultPayoutRunMethod,
   llcNamer, homeList, defaultBankAccount,
+  DUPLICATE_TONE, duplicateNotice, outstandingDaysFor,
 } from "@/lib/paymentDecisions";
 import { OverrideNote, PayeeNoticeBox, CompaniesForPeriodBox } from "./PaymentContextNotes";
 import { BankAccountField } from "./BankAccountField";
@@ -49,7 +56,6 @@ import {
 import {
   methodConfig as payoutMethodConfig, entryWarnings, REGISTER_METHOD,
 } from "@/lib/payoutRun";
-import { markPayoutRunPaid } from "@/lib/payoutRunsData";
 
 const money = (v) =>
   `$${(Number(v) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -94,6 +100,62 @@ function AdjustmentLine({ adj, periodStart, periodEnd, checked, onChange, other 
 }
 
 /**
+ * What the success toast leads with. The row the operator recorded from is
+ * behind the toast, and until this fix it was still there: the toast said
+ * "recorded" and the screen said "owed", and the screen won. Now the queries
+ * behind that screen have been refetched before the toast fires, so the toast
+ * says what to EXPECT — and a row that is still there reads as a bug to
+ * report, not as a save to repeat.
+ *
+ * Opened from a list row: the row is gone once the payment settled anything
+ * (days or adjustments). Settled nothing: the row stays only if something is
+ * still owed, and the toast says so rather than promising a removal. Opened
+ * from a staff profile: there is no list, so it names what did refresh.
+ */
+function recordedTitle({ row, worker, result }) {
+  const name = worker || row?.worker || "This worker";
+  if (!row) return `Recorded. ${name}'s Payout History and 1099 totals have been refreshed.`;
+  const settled = (Number(result?.timecards_marked) || 0) > 0
+    || (Number(result?.adjustments_applied) || 0) > 0;
+  if (settled) return `Recorded. ${name} has been removed from this list.`;
+  return `Recorded. This payment settled no days — ${name} stays on this list only if something is still owed.`;
+}
+
+/**
+ * The duplicate-payment notice. A warning, never a block — the Review and
+ * Record buttons stay enabled either way. Tone comes from duplicateNotice():
+ * amber for "a second check is plausible", red for "the days are already
+ * settled and this would settle none".
+ */
+function DuplicateNotice({ notice, dupes }) {
+  if (!notice || notice.tone === DUPLICATE_TONE.NONE || dupes.length === 0) return null;
+  const red = notice.tone === DUPLICATE_TONE.REENTRY;
+  const box = red
+    ? "rounded-md border border-red-400 bg-red-50 p-3 text-xs text-red-900 dark:bg-red-950/40 dark:text-red-200"
+    : "rounded-md border border-amber-400 bg-amber-50 p-3 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200";
+  return (
+    <div className={box} role={red ? "alert" : "status"} data-tone={notice.tone}>
+      <div className="flex items-center gap-1.5 font-semibold">
+        <AlertTriangle className="h-3.5 w-3.5" />
+        {notice.title}
+      </div>
+      <ul className="mt-1 list-disc pl-5">
+        {dupes.map((d) => (
+          <li key={d.id}>
+            {methodConfig(d.method).label}
+            {d.reference ? ` #${d.reference}` : ""} · {money(d.net_amount)} on {fmtDate(d.pay_date)}
+            {(Number(d.days) || 0) > 0
+              ? ` · settled ${Number(d.days)} day${Number(d.days) === 1 ? "" : "s"}`
+              : " · settled no days"}
+          </li>
+        ))}
+      </ul>
+      <p className={`mt-1${red ? " font-medium" : ""}`}>{notice.body}</p>
+    </div>
+  );
+}
+
+/**
  * Record one payment to one contractor.
  *
  * TWO MODES, one dialog, so the operator meets the same screen wherever they
@@ -131,6 +193,9 @@ export default function RecordPaymentDialog(props) {
  */
 function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded }) {
   const { toast } = useToast();
+  // The write. Its onSuccess refreshes every who-is-owed screen by prefix —
+  // this component and its parent do no invalidating of their own.
+  const recordM = useRecordContractorPayment();
   const queryClient = useQueryClient();
 
   // Locked to the row it was opened from, when there is one.
@@ -194,12 +259,12 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
     queryKey: ["payments-banks", llcId], queryFn: () => getBankAccounts(llcId), enabled: !!llcId,
   });
   const adjQ = useQuery({
-    queryKey: ["payments-adjustments", effectiveStaffId, llcId],
+    queryKey: payoutKeys.adjustments(effectiveStaffId, llcId),
     queryFn: () => getUnappliedAdjustments(effectiveStaffId, llcId),
     enabled: !!effectiveStaffId && !!llcId,
   });
   const loanQ = useQuery({
-    queryKey: ["payments-loans", effectiveStaffId],
+    queryKey: payoutKeys.staffLoans(effectiveStaffId),
     queryFn: () => getStaffLoans(effectiveStaffId),
     enabled: !!effectiveStaffId,
   });
@@ -217,7 +282,7 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
   // comes off — the SAME function payout_run_close records from, so what is
   // preselected here is what the close would take.
   const attachQ = useQuery({
-    queryKey: ["payments-loan-attachments", periodStart, periodEnd],
+    queryKey: payoutKeys.loanAttachments(periodStart, periodEnd),
     queryFn: () => getLoanAttachmentsForPeriod(periodStart, periodEnd),
     enabled: !!periodStart && !!periodEnd,
   });
@@ -231,19 +296,19 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
   // Everyone who owes, or has paid, this worker for this period — so paying
   // one company never reads as settling the fortnight.
   const owedQ = useQuery({
-    queryKey: ["outstanding-payouts", "staff", effectiveStaffId],
+    queryKey: payoutKeys.outstandingForStaff(effectiveStaffId),
     queryFn: () => getOutstandingPayouts({ staffId: effectiveStaffId }),
     enabled: !!effectiveStaffId && !!periodStart && !!periodEnd,
   });
   const periodPayQ = useQuery({
-    queryKey: ["payments-period-any-llc", effectiveStaffId, periodStart, periodEnd],
+    queryKey: payoutKeys.paymentsForPeriod({ staffId: effectiveStaffId, periodStart, periodEnd }),
     queryFn: () => getPaymentsForStaffPeriod({ staffId: effectiveStaffId, periodStart, periodEnd }),
     enabled: !!effectiveStaffId && !!periodStart && !!periodEnd,
   });
   // The duplicate WARNING (never a block). A period legitimately goes out as
   // two checks; the database has no unique constraint here for that reason.
   const dupQ = useQuery({
-    queryKey: ["payments-dupes", effectiveStaffId, llcId, periodStart, periodEnd],
+    queryKey: payoutKeys.paymentsForPeriod({ staffId: effectiveStaffId, llcId, periodStart, periodEnd }),
     queryFn: () => getPaymentsForPeriod({
       staffId: effectiveStaffId, llcId, periodStart, periodEnd,
     }),
@@ -438,7 +503,7 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
   async function runDryRun() {
     setBusy(true); setError(null);
     try {
-      const res = await recordContractorPayment({ ...args(), dryRun: true });
+      const res = await recordM.mutateAsync({ ...args(), dryRun: true });
       if (res?.ok) setPreview(res); else setError(res?.error || "The payment could not be checked.");
     } catch (e) {
       setError(e?.message || String(e));
@@ -448,12 +513,15 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
   async function commit() {
     setBusy(true); setError(null);
     try {
-      const res = await recordContractorPayment({ ...args(), dryRun: false });
+      // mutateAsync resolves AFTER the hook's onSuccess has refetched every
+      // who-is-owed query, so by the time this toast shows, the row it was
+      // opened from has already gone from the list behind it.
+      const res = await recordM.mutateAsync({ ...args(), dryRun: false });
       if (!res?.ok) { setError(res?.error || "The payment could not be recorded."); return; }
       toast({
-        title: `Payment recorded · ${money(res.net)}`,
+        title: recordedTitle({ row, worker: res.worker, result: res }),
         description:
-          `${res.worker} · ${res.llc_name} · ${cfg.label}${res.reference ? ` ${res.reference}` : ""}`
+          `${money(res.net)} · ${res.llc_name} · ${cfg.label}${res.reference ? ` ${res.reference}` : ""}`
           + ` — ${res.timecards_marked} day${res.timecards_marked === 1 ? "" : "s"} settled`
           + `, ${res.adjustments_applied} adjustment${res.adjustments_applied === 1 ? "" : "s"} applied`
           + (res.loan_installment_id ? ", loan installment taken" : ""),
@@ -466,6 +534,18 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
   }
 
   const dupes = dupQ.data || [];
+  // THE SECOND GUARD. How many days this payment would settle: the dry run's
+  // own count once it has run (authoritative), else what the outstanding list
+  // still shows for this worker, company and period (the estimate). An
+  // existing payment that settled days plus a new one that would settle none
+  // is Rupeni's shape — a re-entry, not a split — and the notice turns red.
+  const wouldSettleDays = preview
+    ? Number(preview.timecards_covered ?? preview.timecards_marked ?? 0)
+    : outstandingDaysFor({
+      outstanding: owedQ.data, fetched: owedQ.isFetched,
+      staffId: effectiveStaffId, llcId, periodStart, periodEnd,
+    });
+  const dupNotice = duplicateNotice({ existing: dupes, wouldSettleDays });
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose?.(); }}>
@@ -541,6 +621,10 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
                 </ul>
               </div>
             )}
+
+            {/* The duplicate notice again, now with the dry run's own count of
+                what this would settle — the Record button is on this step. */}
+            <DuplicateNotice notice={dupNotice} dupes={dupes} />
 
             {error && (
               <div className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-800 dark:bg-red-950/40 dark:text-red-200">
@@ -890,26 +974,10 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
               )}
             </div>
 
-            {/* DUPLICATE WARNING — a warning, never a block. */}
-            {dupes.length > 0 && (
-              <div className="rounded-md border border-amber-400 bg-amber-50 p-3 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
-                <div className="flex items-center gap-1.5 font-semibold">
-                  <AlertTriangle className="h-3.5 w-3.5" />
-                  A payment for this worker, company and period already exists
-                </div>
-                <ul className="mt-1 list-disc pl-5">
-                  {dupes.map((d) => (
-                    <li key={d.id}>
-                      {methodConfig(d.method).label}
-                      {d.reference ? ` #${d.reference}` : ""} · {money(d.net_amount)} on {fmtDate(d.pay_date)}
-                    </li>
-                  ))}
-                </ul>
-                <p className="mt-1">
-                  Split payouts are normal — confirm this is a second check, not a duplicate.
-                </p>
-              </div>
-            )}
+            {/* DUPLICATE WARNING — a warning, never a block. Red when the
+                existing payment settled the days and this one would settle
+                none; amber for the ordinary split-payout case. */}
+            <DuplicateNotice notice={dupNotice} dupes={dupes} />
 
             {error && (
               <div className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-800 dark:bg-red-950/40 dark:text-red-200">
@@ -985,6 +1053,8 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
  */
 function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded }) {
   const { toast } = useToast();
+  // The write. Its onSuccess refreshes every who-is-owed screen by prefix.
+  const markM = useMarkPayoutRunPaid();
   const queryClient = useQueryClient();
   const [method, setMethod] = useState(() => defaultMethodForEntry(entry) || "");
   const [methodTouched, setMethodTouched] = useState(false);
@@ -1020,12 +1090,14 @@ function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded
     enabled: !!staffId && !!payoutRun?.llcId,
   });
   const owedQ = useQuery({
-    queryKey: ["outstanding-payouts", "staff", staffId],
+    queryKey: payoutKeys.outstandingForStaff(staffId),
     queryFn: () => getOutstandingPayouts({ staffId }),
     enabled: !!staffId,
   });
   const periodPayQ = useQuery({
-    queryKey: ["payments-period-any-llc", staffId, payoutRun?.periodStart, payoutRun?.periodEnd],
+    queryKey: payoutKeys.paymentsForPeriod({
+      staffId, periodStart: payoutRun?.periodStart, periodEnd: payoutRun?.periodEnd,
+    }),
     queryFn: () => getPaymentsForStaffPeriod({
       staffId, periodStart: payoutRun.periodStart, periodEnd: payoutRun.periodEnd,
     }),
@@ -1093,7 +1165,10 @@ function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded
     setBusy(true);
     setError(null);
     try {
-      const res = await markPayoutRunPaid({
+      // Resolves after the hook's onSuccess has refetched every who-is-owed
+      // query: the run's table, the preview and the Outstanding tab already
+      // show this worker as paid when the toast appears.
+      const res = await markM.mutateAsync({
         batchId: payoutRun.batchId,
         // ONE entry. The whole point.
         entryIds: [entry.entry_id],
@@ -1105,11 +1180,11 @@ function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded
         bankAccountId: bankAccountId || null,
       });
       toast({
-        title: `Payment recorded · ${money(entry.net_disbursement)}`,
+        title: `Recorded. ${entry.staff_name} has been removed from the to-pay list.`,
         description:
-          `${entry.staff_name} · ${payoutRun.companyName} · ${cfg.referenceLabel}`
+          `${money(entry.net_disbursement)} · ${payoutRun.companyName} · ${cfg.referenceLabel}`
           + `${reference.trim() ? ` ${reference.trim()}` : ""}`
-          + ` — ${res?.timecards_settled ?? 0} time report day(s) settled`
+          + ` — this row now shows as paid; ${res?.timecards_settled ?? 0} time report day(s) settled`
           + (res?.entries_awaiting_payment
             ? `, ${res.entries_awaiting_payment} worker(s) still to pay on this run`
             : ", every worker on this run is now paid"),
