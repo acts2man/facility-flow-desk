@@ -7,6 +7,7 @@ import {
   groupCodingCategories,
   staffPickerOptions,
   staffOptionLabel,
+  staffOptionLabels,
 } from "@/lib/workerAdvances";
 
 // The live category rows this rule is about (codes and names as verified live).
@@ -89,13 +90,54 @@ describe("staffPickerOptions", () => {
 });
 
 describe("staffOptionLabel", () => {
-  const FAC = { "f1": { id: "f1", home_number: 23, name: "#23 Vita Bella" } };
-  it("appends the facility in the #NN Name convention, stripping a duplicated prefix", () => {
-    expect(staffOptionLabel({ first_name: "Ann", last_name: "Baker", assigned_facility_id: "f1" }, FAC))
-      .toBe("Ann Baker · #23 Vita Bella");
+  it('renders "Last, First" so the label reads in sort order', () => {
+    expect(staffOptionLabel({ first_name: "Veniana", last_name: "Banuve" })).toBe("Banuve, Veniana");
+    expect(staffOptionLabel({ first_name: "Luisa", last_name: "Biu" })).toBe("Biu, Luisa");
   });
-  it("is just the name when the facility is unknown", () => {
-    expect(staffOptionLabel({ first_name: "Ann", last_name: "Baker", assigned_facility_id: "nope" }, FAC)).toBe("Ann Baker");
-    expect(staffOptionLabel({ full_name: "Ann Baker" }, FAC)).toBe("Ann Baker");
+  it("never appends a facility or LLC, even when the staff row carries one", () => {
+    const label = staffOptionLabel({
+      first_name: "Shanice", last_name: "Bryan",
+      assigned_facility_id: "f20", llc_id: "LLC-0003",
+    });
+    expect(label).toBe("Bryan, Shanice");
+    expect(label).not.toMatch(/#\d+|LLC/);
+  });
+  it("derives the surname from full_name the way the sort does", () => {
+    expect(staffOptionLabel({ full_name: "Ann Baker" })).toBe("Baker, Ann");
+    expect(staffOptionLabel({ full_name: "Colline Malcolm Conteh" })).toBe("Conteh, Colline Malcolm");
+    expect(staffOptionLabel({ full_name: "Cher" })).toBe("Cher");
+    expect(staffOptionLabel({ last_name: "Solo" })).toBe("Solo");
+    expect(staffOptionLabel({})).toBe("Staff");
+  });
+  it("labels read in the same visible order the picker sorts them", () => {
+    const options = staffPickerOptions([
+      { id: "s1", first_name: "Shanice", last_name: "Bryan", status: "active" },
+      { id: "s2", first_name: "Veniana", last_name: "Banuve", status: "active" },
+      { id: "s3", first_name: "Luisa", last_name: "Biu", status: "active" },
+    ]);
+    expect(options.map(staffOptionLabel)).toEqual(["Banuve, Veniana", "Biu, Luisa", "Bryan, Shanice"]);
+  });
+});
+
+describe("staffOptionLabels", () => {
+  it("leaves unique names bare", () => {
+    const labels = staffOptionLabels([
+      { id: "s1", first_name: "Ann", last_name: "Baker", role: "caregiver", assigned_facility_id: "f1" },
+      { id: "s2", first_name: "Zed", last_name: "Young", role: "caregiver", assigned_facility_id: "f2" },
+    ]);
+    expect(labels.get("s1")).toBe("Baker, Ann");
+    expect(labels.get("s2")).toBe("Young, Zed");
+  });
+  it("disambiguates identical names with the job title, never the facility", () => {
+    const labels = staffOptionLabels([
+      { id: "s1", first_name: "Ann", last_name: "Baker", role: "caregiver", assigned_facility_id: "f1" },
+      { id: "s2", first_name: "Ann", last_name: "Baker", role: "team_lead", assigned_facility_id: "f2" },
+      { id: "s3", first_name: "Ann", last_name: "Baker", assigned_facility_id: "f3" },
+    ]);
+    expect(labels.get("s1")).toBe("Baker, Ann · Caregiver");
+    expect(labels.get("s2")).toBe("Baker, Ann · Team Lead");
+    // No role to disambiguate with: stays bare rather than falling back to a home.
+    expect(labels.get("s3")).toBe("Baker, Ann");
+    for (const v of labels.values()) expect(v).not.toMatch(/#\d+|LLC|f[123]/);
   });
 });

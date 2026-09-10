@@ -12,6 +12,7 @@
 
 import { accountTypeOf } from "@/lib/financeUtils";
 import { byStaffName } from "@/lib/codingSort";
+import { staffRoleLabel } from "@/lib/staffRoles";
 
 export const WORKER_ADVANCES_CODE = 150;
 export const WORKER_ADVANCES_NAME = "Worker Advances (Repayable)";
@@ -77,13 +78,52 @@ export function staffPickerOptions(staff, { keepId = null } = {}) {
     .sort(byStaffName);
 }
 
-// Display name for a staff member, with their facility in the "#NN Name"
-// convention used elsewhere in the app when the facility is known.
-export function staffOptionLabel(s, facilityById) {
-  const name = (s?.full_name || `${s?.first_name || ""} ${s?.last_name || ""}`).trim() || "Staff";
-  const f = s?.assigned_facility_id ? facilityById?.[s.assigned_facility_id] : null;
-  if (!f) return name;
-  const fname = (f.name || "").replace(/^#\d+\s*/, "").trim();
-  const label = f.home_number ? `#${f.home_number} ${fname}` : fname;
-  return label ? `${name} · ${label}` : name;
+// Display name for a staff member in the picker: "Last, First", so the label
+// reads in the same order the list is sorted (byStaffName sorts by last name).
+// First-name-first labels on a last-name-sorted list read as random order to
+// the operator, especially with unfamiliar surnames.
+//
+// The facility is deliberately NOT part of the label. Most active staff work
+// across several homes (verified live: 49 of 82 span more than one company,
+// 20 have no enrolment at all), so a single "#NN Home" suffix is wrong or
+// misleading for most of the list — and on a worker-advance line it wrongly
+// implies the advance belongs to that home. Never append a facility or an LLC.
+//
+// Same "Last, First" convention as the resident picker on Deposit Matching.
+export function staffOptionLabel(s) {
+  const first = (s?.first_name || "").trim();
+  let last = (s?.last_name || "").trim();
+  if (!last) {
+    // No last_name: derive it the way byStaffName does — the final token of the
+    // full/display name — so the label still matches the sort key.
+    const full = (s?.full_name || s?.display_name || first).trim();
+    const parts = full.split(/\s+/).filter(Boolean);
+    last = parts.pop() || "";
+    const rest = parts.join(" ");
+    return last ? (rest ? `${last}, ${rest}` : last) : "Staff";
+  }
+  return first ? `${last}, ${first}` : last;
+}
+
+// Labels for a whole option list, keyed by staff id. When two options would
+// read identically ("Smith, Ann" twice) each gets a STABLE, non-misleading
+// suffix — the HR job title (" · Caregiver") — so they can be told apart.
+// Facility and LLC are never used for this (see staffOptionLabel).
+export function staffOptionLabels(options) {
+  const list = options || [];
+  const counts = new Map();
+  for (const s of list) {
+    const base = staffOptionLabel(s);
+    counts.set(base, (counts.get(base) || 0) + 1);
+  }
+  const labels = new Map();
+  for (const s of list) {
+    const base = staffOptionLabel(s);
+    if (counts.get(base) > 1 && s?.role) {
+      labels.set(s.id, `${base} · ${staffRoleLabel(s.role)}`);
+    } else {
+      labels.set(s.id, base);
+    }
+  }
+  return labels;
 }
