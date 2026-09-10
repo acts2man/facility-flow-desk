@@ -1,0 +1,15 @@
+# Minimal Supabase CLI project config.
+#
+# This exists so `supabase link` / `supabase db push` (used by the apply-prod
+# workflow and the one-time reconcile script) have a project to run against.
+# The real production project ref is supplied at link time from the
+# SUPABASE_PROJECT_ID secret — `project_id` below is only a local label and is
+# NOT the source of truth for which project is targeted.
+#
+# major_version matches the production Postgres engine (17) so any local
+# `supabase start` is consistent with prod. It does not affect `db push`.
+
+project_id = "facility-flow-desk"
+
+[db]
+major_version = 17
