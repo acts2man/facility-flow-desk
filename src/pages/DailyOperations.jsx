@@ -337,7 +337,7 @@ export default function DailyOperations() {
           <AlertRow icon={FileX} iconColor="bg-orange-100 text-orange-600" title="Missing Receipts"
             count={missingReceiptCount} amount={0} actionLabel="Review" onAction={() => navigate("/coded-transactions")} />
           <AlertRow icon={RefreshCw} iconColor="bg-blue-100 text-blue-600" title="Unreconciled Deposits"
-            count={unreconciledDeposits} amount={0} actionLabel="Reconcile" onAction={() => navigate("/finance-reconciliation")} />
+            count={unreconciledDeposits} amount={0} actionLabel="Reconcile" onAction={() => navigate("/transaction-reconciliation")} />
           <AlertRow icon={Clock} iconColor="bg-purple-100 text-purple-600" title="Collection Cases — No Contact 7+ Days"
             count={staleCases} amount={0} actionLabel="Follow Up" onAction={() => navigate("/finance-collections")} />
         </div>

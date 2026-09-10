@@ -199,7 +199,7 @@ function RevenueLedgerInner() {
                   <AlertCircle className="w-4 h-4" /> Collections
                 </Button>
               </Link>
-              <Link to="/finance-reconciliation">
+              <Link to="/transaction-reconciliation">
                 <Button variant="outline" className="w-full justify-start gap-2 text-sm h-9">
                   <CreditCard className="w-4 h-4" /> Reconciliation
                 </Button>

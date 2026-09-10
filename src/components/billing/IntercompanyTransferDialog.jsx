@@ -26,8 +26,7 @@ const DEFAULT_REASON_LABEL = "Paid into wrong bank account";
 /**
  * IntercompanyTransferDialog — records (create) or amends (edit) a cross-LLC
  * payment that will be applied to an EXISTING invoice once the funds land
- * (status pending). Layout models TransactionPairingDialog; invoice/amount
- * selection models PostPaymentSplitDialog.
+ * (status pending). Invoice/amount selection models PostPaymentSplitDialog.
  *
  * Props:
  *   open, onOpenChange

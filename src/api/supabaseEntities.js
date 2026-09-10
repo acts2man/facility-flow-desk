@@ -181,6 +181,12 @@ const KNOWN_TABLES = new Set([
   "bank_transaction",
   "bank_payment_match",
   "transaction_allocation",
+  // Bank statement balances the reconciliation view ties out against (per bank
+  // account per period; source 'manual' | 'plaid'). BankStatementBalance
+  // snake_cases cleanly to bank_statement_balance, so no ENTITY_ALIASES pin is
+  // needed. Registering it flips isMigrated true so /transaction-reconciliation
+  // can read balances and the balance-entry form's create()/update() work.
+  "bank_statement_balance",
   "expense_category",
   "vendor",
   "vendor_rule",
