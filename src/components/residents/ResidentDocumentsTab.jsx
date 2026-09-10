@@ -27,6 +27,7 @@ const RD_TYPE_LABELS = {
   poi_charity_letter:            "POI / Charity Letter",
   loa:                           "LOA / Authorization",
   sba:                           "SBA (Statement of Benefits Authorization)",
+  sba_cover_sheet:               "SBA Cover Sheet (Bed Lease)",
   recuperative_agreement:        "Recuperative Agreement",
   face_sheet:                    "Face Sheet",
   lic_603_personal_rights:       "LIC 603 Personal Rights",
