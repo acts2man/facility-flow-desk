@@ -172,6 +172,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Bank Activity", label: "Coded Transactions",     path: "/coded-transactions",         icon: CheckCircle },
   // Renamed from "GL Coding" (label only; route /finance-gl unchanged).
   { group: "Bank Activity", label: "Journal Entries",        path: "/finance-gl",                 icon: FileText },
+  { group: "Bank Activity", label: "Health Check",           path: "/bank-activity/health-check", icon: Stethoscope },
 
   // ── Setup ───────────────────────────────────────────────────────────────────
   { group: "Setup", label: "Bank Accounts",      path: "/bank-accounts",      icon: CreditCard },

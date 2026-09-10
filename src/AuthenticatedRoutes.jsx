@@ -140,6 +140,7 @@ import FinanceExport from '@/pages/FinanceExport';
 import FinanceDashboard from '@/pages/FinanceDashboard';
 import TransactionReconciliation from '@/pages/TransactionReconciliation';
 import BankImport from '@/pages/BankImport';
+import HealthCheck from '@/pages/HealthCheck';
 import Documents from '@/pages/Documents';
 import ReportCenter from '@/pages/ReportCenter';
 import AgentMetrics from '@/pages/AgentMetrics';
@@ -459,6 +460,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/transfers" element={<ResidentTransfers />} />
         <Route path="/transactions" element={<Transactions />} />
         <Route path="/bank-activity" element={<BankActivityHub />} />
+        <Route path="/bank-activity/health-check" element={<HealthCheck />} />
         <Route
           path="/expense-coding"
           element={<ResponsiveContainer mobileView={<MobileExpenseCoding />} desktopView={<ExpenseCoding />} />}
