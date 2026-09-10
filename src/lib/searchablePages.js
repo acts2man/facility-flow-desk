@@ -83,6 +83,7 @@ export const SEARCHABLE_PAGES = [
   { label: "Coded Transactions", path: "/coded-transactions", section: "Bank Activity", keywords: ["coded transactions"] },
   { label: "Journal Entries", path: "/finance-gl", section: "Bank Activity", keywords: ["journal entries", "gl", "general ledger", "gl coding"] },
   { label: "Recurring Expenses", path: "/finance/recurring", section: "Bank Activity", keywords: ["recurring", "subscriptions"] },
+  { label: "Bank Rec Health Check", path: "/bank-activity/health-check", section: "Bank Activity", keywords: ["health check", "bank rec", "reconciliation integrity", "invariant", "audit", "double linked", "crossed reference", "integrity check"] },
 
   // ── Setup ──────────────────────────────────────────────────────────────────
   { label: "Bank Accounts", path: "/bank-accounts", section: "Setup", keywords: ["banks", "accounts"] },

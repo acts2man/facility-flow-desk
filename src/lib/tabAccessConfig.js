@@ -96,6 +96,7 @@ export const TAB_CHILDREN = {
     { key: "intercompany-transfers", label: "Intercompany Transfers", paths: ["/intercompany-transfers"] },
     { key: "coded-transactions",     label: "Coded Transactions",     paths: ["/coded-transactions"] },
     { key: "journal-entries",        label: "Journal Entries",        paths: ["/finance-gl", "/finance/recurring"] },
+    { key: "health-check",           label: "Health Check",           paths: ["/bank-activity/health-check"] },
   ],
   Setup: [
     { key: "bank-accounts",      label: "Bank Accounts",      paths: ["/bank-accounts"] },
