@@ -1,8 +1,7 @@
 import React, { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { format, startOfYear, endOfYear } from "date-fns";
-import { Download, CheckSquare, Square, Loader2, CheckCircle } from "lucide-react";
+import { Download, Loader2, CheckCircle } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,38 +11,24 @@ import { Progress } from "@/components/ui/progress";
 import PageHeader from "@/components/PageHeader";
 import FinanceWrapper from "@/components/finance/FinanceWrapper";
 import { useLLC } from "@/components/finance/LLCContext";
-import { exportToCSV } from "@/lib/financeUtils";
-
-const REPORTS = [
-  { id: "pl",            label: "Profit & Loss" },
-  { id: "ar_aging",      label: "AR Aging" },
-  { id: "ap_aging",      label: "AP Aging" },
-  { id: "gl",            label: "General Ledger" },
-  { id: "trial_balance", label: "Trial Balance" },
-];
 
 function FinanceExportInner() {
   const { allLLCs } = useLLC();
   const [selectedLLC, setSelectedLLC] = useState("");
   const [startDate, setStartDate] = useState(format(startOfYear(new Date()), "yyyy-MM-dd"));
   const [endDate,   setEndDate]   = useState(format(endOfYear(new Date()),   "yyyy-MM-dd"));
-  const [enabledReports, setEnabledReports] = useState(new Set(REPORTS.map(r => r.id)));
   const [progress, setProgress] = useState(0);
   const [status, setStatus] = useState("");
   const [isExporting, setIsExporting] = useState(false);
   const [files, setFiles] = useState([]);
 
-  function toggleReport(id) {
-    setEnabledReports(prev => {
-      const next = new Set(prev);
-      next.has(id) ? next.delete(id) : next.add(id);
-      return next;
-    });
-  }
-
-  async function downloadCSV(entity, filename, filter = {}) {
+  // scoped=false skips the llc_id filter — for GLOBAL tables (e.g. the chart of
+  // accounts / expense_category, which is shared across all LLCs and has no
+  // llc_id column, so filtering on it would error and yield an empty file).
+  async function downloadCSV(entity, filename, { scoped = true, filter = {} } = {}) {
     try {
-      const data = await base44.entities[entity].filter({ llc_id: selectedLLC, ...filter }, undefined, 5000);
+      const query = scoped ? { llc_id: selectedLLC, ...filter } : { ...filter };
+      const data = await base44.entities[entity].filter(query, undefined, 5000);
       if (data && data.length > 0) {
         const csvRows = data.map(row => ({ ...row }));
         const headers = Object.keys(csvRows[0]);
@@ -61,17 +46,18 @@ function FinanceExportInner() {
     }
   }
 
+  // Only tables that actually exist in Supabase. The former Bills / Journal
+  // Entries / Journal Lines / Reconciliations / Ledger steps targeted tables that
+  // do NOT exist (accounting_bill, journal_entry, journal_line, bank_reconciliation,
+  // financial_ledger); the adapter returned [] for each, so they shipped empty
+  // CSVs with no error — worse than omitting them from an audit export. Removed.
+  // Chart of Accounts is exported UNSCOPED (expense_category is global, no llc_id).
   const STEPS = [
-    { label: "Exporting Chart of Accounts...",  fn: () => downloadCSV("ChartOfAccounts", "chart_of_accounts.csv") },
+    { label: "Exporting Chart of Accounts...",  fn: () => downloadCSV("ChartOfAccounts", "chart_of_accounts.csv", { scoped: false }) },
     { label: "Exporting Customers...",           fn: () => downloadCSV("AccountingCustomer", "customers.csv") },
     { label: "Exporting Invoices...",            fn: () => downloadCSV("AccountingInvoice", "invoices.csv") },
     { label: "Exporting Payments...",            fn: () => downloadCSV("AccountingPayment", "payments.csv") },
-    { label: "Exporting Bills...",               fn: () => downloadCSV("AccountingBill", "bills.csv") },
-    { label: "Exporting Journal Entries...",     fn: () => downloadCSV("JournalEntry", "journal_entries.csv") },
-    { label: "Exporting Journal Lines...",       fn: () => downloadCSV("JournalLine", "journal_lines.csv") },
     { label: "Exporting Bank Accounts...",       fn: () => downloadCSV("BankAccount", "bank_accounts.csv") },
-    { label: "Exporting Reconciliations...",     fn: () => downloadCSV("BankReconciliation", "reconciliations.csv") },
-    { label: "Exporting Ledger...",              fn: () => downloadCSV("FinancialLedger", "financial_ledger.csv") },
   ];
 
   async function runExport() {
@@ -117,9 +103,9 @@ function FinanceExportInner() {
 
   return (
     <div>
-      <PageHeader title="Export Wizard" description="Generate IRS-compliant audit files for a single LLC" />
+      <PageHeader title="Export Wizard" description="Export raw accounting data (CSV) for a single LLC" />
 
-      <div className="grid md:grid-cols-2 gap-6 mb-6">
+      <div className="mb-6">
         {/* Config */}
         <Card>
           <CardHeader className="pb-3"><CardTitle className="text-sm">Export Configuration</CardTitle></CardHeader>
@@ -146,49 +132,22 @@ function FinanceExportInner() {
             </div>
           </CardContent>
         </Card>
-
-        {/* Reports to include */}
-        <Card>
-          <CardHeader className="pb-3"><CardTitle className="text-sm">Include Reports</CardTitle></CardHeader>
-          <CardContent className="space-y-2">
-            {REPORTS.map(r => (
-              <button key={r.id} onClick={() => toggleReport(r.id)} className="flex items-center gap-2 w-full text-left py-1 hover:opacity-80">
-                {enabledReports.has(r.id)
-                  ? <CheckSquare className="w-4 h-4 text-primary shrink-0" />
-                  : <Square className="w-4 h-4 text-muted-foreground shrink-0" />
-                }
-                <span className="text-sm">{r.label}</span>
-              </button>
-            ))}
-          </CardContent>
-        </Card>
       </div>
 
       {/* Data Files Preview */}
       <Card className="mb-6">
         <CardHeader className="pb-3"><CardTitle className="text-sm">Export Contents</CardTitle></CardHeader>
         <CardContent>
-          <div className="grid md:grid-cols-2 gap-6">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground mb-2">Data Files (CSV) — always included</p>
-              <ul className="space-y-1 text-xs text-foreground">
-                {["Chart of Accounts", "Customers", "Invoices", "Payments", "Bills", "Journal Entries", "Journal Lines", "Bank Accounts", "Reconciliations", "Financial Ledger", "README.txt"].map(f => (
-                  <li key={f} className="flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-primary shrink-0" />{f}</li>
-                ))}
-              </ul>
-            </div>
-            <div>
-              <p className="text-xs font-medium text-muted-foreground mb-2">Included Reports</p>
-              <ul className="space-y-1 text-xs">
-                {REPORTS.map(r => (
-                  <li key={r.id} className={`flex items-center gap-1.5 ${enabledReports.has(r.id) ? "text-foreground" : "text-muted-foreground line-through"}`}>
-                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${enabledReports.has(r.id) ? "bg-primary" : "bg-muted-foreground"}`} />
-                    {r.label}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </div>
+          <p className="text-xs font-medium text-muted-foreground mb-2">Data Files (CSV)</p>
+          <ul className="space-y-1 text-xs text-foreground">
+            {["Chart of Accounts", "Customers", "Invoices", "Payments", "Bank Accounts", "README.txt"].map(f => (
+              <li key={f} className="flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-primary shrink-0" />{f}</li>
+            ))}
+          </ul>
+          <p className="text-[11px] text-muted-foreground mt-3">
+            Each file lists only rows with content; empty tables are skipped. Files reflect all data for the
+            selected LLC (the date range is recorded in the README but does not yet filter the rows).
+          </p>
         </CardContent>
       </Card>
 
