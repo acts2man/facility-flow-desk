@@ -7,6 +7,7 @@ import {
   detectGap,
   fixVarianceGuidance,
   duplicateGroups,
+  batchSummary,
   monthlyRollups,
   carryForwardOpening,
   isDispositioned,
@@ -204,6 +205,66 @@ describe("duplicateGroups", () => {
     expect(groups[0].count).toBe(2);
     expect(groups[0].dispositionedCount).toBe(1);
     expect(groups[0].matchedCount).toBe(1);
+  });
+
+  it("carries the human-readable fields off the bank_transaction row", () => {
+    const txns = [
+      { id: "1", bank_account_id: "a", transaction_date: "2026-03-05", amount: 8000, direction: "debit", description: "INVESTMENT", status: "coded", check_number: "1042", vendor_name: "Sacramento Senior Care", import_batch_id: "batch-A", facility_id: "fac31", external_id: "ext-1" },
+      { id: "2", bank_account_id: "a", transaction_date: "2026-03-05", amount: 8000, direction: "debit", description: "INVESTMENT", status: "coded", check_number: "1043", vendor_name: "Sacramento Senior Care", import_batch_id: "batch-B", facility_id: "fac31" },
+    ];
+    const [g] = duplicateGroups(txns);
+    expect(g.rows.map((r) => r.check_number)).toEqual(["1042", "1043"]);
+    expect(g.rows[0].vendor_name).toBe("Sacramento Senior Care");
+    expect(g.rows[0].facility_id).toBe("fac31");
+    expect(g.rows[0].external_id).toBe("ext-1");
+    expect(g.rows[1].external_id).toBeNull();
+  });
+
+  it("flags a group whose rows span DIFFERENT import batches (repeated entry), and one that shares ONE batch (double-loaded file)", () => {
+    // The live 5× $8,000 INVESTMENT case: every row a different batch.
+    const different = Array.from({ length: 5 }, (_, i) => ({
+      id: `x${i}`, bank_account_id: "a", transaction_date: "2026-03-05", amount: 8000,
+      direction: "debit", description: "INVESTMENT", status: "coded", import_batch_id: `batch-${i}`,
+    }));
+    const [gDiff] = duplicateGroups(different);
+    expect(gDiff.multiBatch).toBe(true);
+    expect(gDiff.distinctSourceCount).toBe(5);
+    expect(gDiff.batchIds).toHaveLength(5);
+    expect(gDiff.hasManualEntry).toBe(false);
+
+    // Same file loaded twice: both rows share one batch.
+    const same = [
+      { id: "s1", bank_account_id: "a", transaction_date: "2026-05-01", amount: 100, direction: "debit", description: "rent", status: "coded", import_batch_id: "batch-Z" },
+      { id: "s2", bank_account_id: "a", transaction_date: "2026-05-01", amount: 100, direction: "debit", description: "rent", status: "coded", import_batch_id: "batch-Z" },
+    ];
+    const [gSame] = duplicateGroups(same);
+    expect(gSame.multiBatch).toBe(false);
+    expect(gSame.distinctSourceCount).toBe(1);
+    expect(gSame.hasManualEntry).toBe(false);
+  });
+});
+
+describe("batchSummary", () => {
+  it("counts a hand-entered row (no batch) as its own source", () => {
+    const s = batchSummary([
+      { import_batch_id: "batch-1" },
+      { import_batch_id: null },
+    ]);
+    expect(s.batchIds).toEqual(["batch-1"]);
+    expect(s.hasManualEntry).toBe(true);
+    expect(s.distinctSourceCount).toBe(2);
+    expect(s.multiBatch).toBe(true);
+  });
+
+  it("de-dupes repeated batch ids and preserves first-seen order", () => {
+    const s = batchSummary([
+      { import_batch_id: "b2" },
+      { import_batch_id: "b1" },
+      { import_batch_id: "b2" },
+    ]);
+    expect(s.batchIds).toEqual(["b2", "b1"]);
+    expect(s.distinctSourceCount).toBe(2);
+    expect(s.multiBatch).toBe(true);
   });
 });
 
