@@ -71,6 +71,14 @@ const GRANDFATHERED_DUPLICATE_VERSIONS = new Set([
 ]);
 
 // Strip SQL comments so patterns in `-- …` and `/* … */` never trip the lint.
+//
+// Comments are stripped everywhere they can legally appear, INCLUDING inside a
+// dollar-quoted PL/pgSQL body (`do $$ … $$`, `create function … $$ … $$`),
+// where `--` and `/* … */` are still comments. `resumeDollar` remembers that a
+// comment interrupted a dollar body so we return to it when the comment ends.
+// Stripping only ever REMOVES text from what the write-statement scan sees, so
+// it can never invent a match — a real `update cron.job` statement (not itself
+// commented out) is never inside a comment and is always still caught.
 function stripComments(sql) {
   let out = "";
   let i = 0;
@@ -80,11 +88,14 @@ function stripComments(sql) {
   let inSingle = false; // '…'
   let inDollar = false;
   let dollarTag = "";
+  let resumeDollar = false; // a comment interrupted a dollar body; return to it after
   while (i < n) {
     const two = sql.slice(i, i + 2);
     if (inLine) {
       if (sql[i] === "\n") {
         inLine = false;
+        inDollar = resumeDollar;
+        resumeDollar = false;
         out += "\n";
       }
       i += 1;
@@ -93,6 +104,8 @@ function stripComments(sql) {
     if (inBlock) {
       if (two === "*/") {
         inBlock = false;
+        inDollar = resumeDollar;
+        resumeDollar = false;
         i += 2;
       } else {
         if (sql[i] === "\n") out += "\n";
@@ -107,6 +120,23 @@ function stripComments(sql) {
       continue;
     }
     if (inDollar) {
+      // A `--` or `/* … */` inside a PL/pgSQL body is a comment — strip it, then
+      // resume the dollar body (checked before the closing-tag test so a comment
+      // that contains the tag text can't be mistaken for the end of the body).
+      if (two === "--") {
+        inLine = true;
+        resumeDollar = true;
+        inDollar = false;
+        i += 2;
+        continue;
+      }
+      if (two === "/*") {
+        inBlock = true;
+        resumeDollar = true;
+        inDollar = false;
+        i += 2;
+        continue;
+      }
       if (sql.startsWith(dollarTag, i)) {
         out += dollarTag;
         i += dollarTag.length;
