@@ -23,7 +23,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import {
   CheckCircle2, AlertTriangle, Calendar, Plus, Pencil, Copy,
-  ArrowRight, Info, Activity, ChevronDown, ChevronRight,
+  ArrowRight, Info, Activity, ChevronDown, ChevronRight, Layers, FileStack,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -32,7 +32,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Table, TableBody, TableCell, TableRow } from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableRow, TableHead, TableHeader } from "@/components/ui/table";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
@@ -217,12 +217,126 @@ function BalanceEntryDialog({ open, onClose, bankAccountId, llcId, month, existi
 // ── Duplicate-candidate report (read-only) ───────────────────────────────────
 // Rows identical on (account, date, |amount|, direction, description). Some are
 // legitimate (several same-amount MasterCare ACHs on one day), so this REPORTS
-// and never deletes. Each group shows its coded/matched state so the operator
-// can see the consequence before touching anything.
+// and never deletes. Each row shows what an operator actually needs to judge a
+// group — check #, payee, category (code + name), facility, allocation note and
+// the import batch it arrived on — plus its coded/matched state. The internal
+// row id is technical noise, so it lives on hover and behind a per-group
+// "Technical IDs" expander, never as a column.
+//
+// The import batch is the whole story on a group like the 5× / 3× $8,000
+// "INVESTMENT" entries: same batch across a group means the same file was loaded
+// twice (a double-loaded import); different batches mean the same item was
+// entered on separate occasions (repeated manual entry / re-import). Those are
+// different problems, so the group header labels which shape it is and the batch
+// column colours each distinct batch so an all-different group is obvious.
+
+// Colour for an import-batch chip, keyed off the batch's index WITHIN its group
+// (the rows are labelled "Batch 1", "Batch 2"… in first-seen order per group).
+// The point is contrast inside one group — so an all-different group lights up as
+// many colours and a double-loaded group stays a single colour. A hand-entered
+// row (no batch) reads "Manual entry" instead.
+function batchTagClasses(idx) {
+  // Distinct, colour-blind-friendly hues so different batches in one group are
+  // instantly distinguishable. Cycles if a group somehow spans more than these.
+  const palette = [
+    "bg-sky-50 text-sky-700 border-sky-200",
+    "bg-violet-50 text-violet-700 border-violet-200",
+    "bg-amber-50 text-amber-800 border-amber-200",
+    "bg-rose-50 text-rose-700 border-rose-200",
+    "bg-teal-50 text-teal-700 border-teal-200",
+    "bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200",
+  ];
+  return palette[idx % palette.length];
+}
+
 function DuplicateReport({ transactions }) {
   const [openState, setOpenState] = useState(false);
+  const [idsOpen, setIdsOpen] = useState({}); // per-group "Technical IDs" toggle
   const groups = useMemo(() => duplicateGroups(transactions), [transactions]);
   const rowsInvolved = groups.reduce((s, g) => s + g.count, 0);
+
+  // The transaction ids caught in duplicate groups — a small subset. We join
+  // their coded facility / category / note from TransactionAllocation (a coded
+  // transaction carries none of these on the bank_transaction row itself; they
+  // live on its allocation split(s), and a transaction can be split).
+  const dupTxIds = useMemo(
+    () => groups.flatMap((g) => g.rows.map((r) => r.id)),
+    [groups]
+  );
+
+  const { data: allocations = [] } = useQuery({
+    queryKey: ["dup-allocations", dupTxIds],
+    queryFn: () =>
+      base44.entities.TransactionAllocation.filter(
+        { bank_transaction_id: { $in: dupTxIds } },
+        "",
+        5000
+      ),
+    enabled: openState && dupTxIds.length > 0,
+  });
+  const { data: categories = [] } = useQuery({
+    queryKey: ["expense-categories"],
+    queryFn: () => base44.entities.ExpenseCategory.filter({ active: true }, "code", 1000),
+    enabled: openState,
+  });
+  const { data: facilities = [] } = useQuery({
+    queryKey: ["facilities"],
+    queryFn: () => base44.entities.Facility.list(),
+    enabled: openState,
+  });
+
+  const catById = useMemo(() => {
+    const m = new Map();
+    categories.forEach((c) => m.set(c.id, c));
+    return m;
+  }, [categories]);
+  const facById = useMemo(() => {
+    const m = new Map();
+    facilities.forEach((f) => m.set(f.id, f));
+    return m;
+  }, [facilities]);
+  const allocsByTx = useMemo(() => {
+    const m = new Map();
+    allocations.forEach((a) => {
+      if (!a.bank_transaction_id) return;
+      if (!m.has(a.bank_transaction_id)) m.set(a.bank_transaction_id, []);
+      m.get(a.bank_transaction_id).push(a);
+    });
+    return m;
+  }, [allocations]);
+
+  // UI facility label keeps the "#NN " prefix (CLAUDE.md §15 — prefix is a
+  // UI-only label; PDFs strip it, screens keep it).
+  const facilityLabel = (f) =>
+    f ? `${f.home_number ? `#${f.home_number} ` : ""}${f.name}` : null;
+
+  // Coded facility/category/note for one row, from its allocation split(s).
+  // Falls back to the bank_transaction's own facility_id for a row that isn't
+  // coded yet (allocations only exist once coded).
+  const codingForRow = (r) => {
+    const allocs = allocsByTx.get(r.id) || [];
+    const catLabels = [];
+    const facNames = new Set();
+    const notes = [];
+    for (const a of allocs) {
+      const cat = catById.get(a.expense_category_id);
+      if (cat) catLabels.push(`${cat.code ? `${cat.code} ` : ""}${cat.name || ""}`.trim());
+      const f = facById.get(a.facility_id);
+      if (f) facNames.add(facilityLabel(f));
+      if (a.notes) notes.push(a.notes);
+    }
+    if (facNames.size === 0 && r.facility_id) {
+      const f = facById.get(r.facility_id);
+      if (f) facNames.add(facilityLabel(f));
+    }
+    const uniq = (arr) => [...new Set(arr.filter(Boolean))];
+    return {
+      category: uniq(catLabels).join(", ") || null,
+      facility:
+        facNames.size > 1 ? "Multiple" : [...facNames][0] || null,
+      note: uniq(notes).join(" · ") || null,
+    };
+  };
 
   return (
     <Card>
@@ -247,41 +361,126 @@ function DuplicateReport({ transactions }) {
             <>
               <p className="text-xs text-muted-foreground mb-3">
                 These rows look identical. Some are legitimate (e.g. several same-amount MasterCare
-                ACHs on one day), so nothing is removed automatically — this is a report. Check each
-                group's coded/matched state before deciding.
+                ACHs on one day), so nothing is removed automatically — this is a report. Compare the
+                columns below, and note the import batch: a group that shares <em>one</em> batch is
+                usually a double-loaded file, while a group spanning <em>different</em> batches is
+                usually the same item entered more than once.
               </p>
-              <div className="space-y-3">
+              <div className="space-y-4">
                 {groups.map((g) => (
                   <div key={g.key} className="border rounded-md overflow-hidden">
-                    <div className="flex items-center justify-between bg-muted/40 px-3 py-2 text-xs">
-                      <span className="font-medium truncate">
-                        {g.count}× · {safeFormat(g.transaction_date)} · {money(g.amount)} · {g.direction} · {g.description}
-                      </span>
-                      <span className="text-muted-foreground shrink-0 ml-2">
-                        {g.dispositionedCount} coded/reconciled · {g.matchedCount} payment-matched
-                      </span>
+                    {/* Shared identity of the group (date/amount are identical for
+                        every row by definition), plus the batch story + counts. */}
+                    <div className="bg-muted/40 px-3 py-2 text-xs space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium truncate">
+                          {g.count}× · {safeFormat(g.transaction_date)} · {money(g.amount)} · {g.direction} · {g.description}
+                        </span>
+                        <span className="text-muted-foreground shrink-0">
+                          {g.dispositionedCount} coded/reconciled · {g.matchedCount} payment-matched
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {g.multiBatch ? (
+                          <Badge variant="outline" className="bg-rose-50 text-rose-700 border-rose-200 gap-1">
+                            <Layers className="w-3 h-3" />
+                            {g.distinctSourceCount} different import batches — likely repeated manual entry
+                          </Badge>
+                        ) : (
+                          <Badge variant="outline" className="bg-sky-50 text-sky-700 border-sky-200 gap-1">
+                            <FileStack className="w-3 h-3" />
+                            {g.hasManualEntry ? "All hand-entered" : "Same import batch — likely a double-loaded file"}
+                          </Badge>
+                        )}
+                        <button
+                          type="button"
+                          className="text-[11px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                          onClick={() => setIdsOpen((s) => ({ ...s, [g.key]: !s[g.key] }))}
+                        >
+                          {idsOpen[g.key] ? "Hide technical IDs" : "Technical IDs"}
+                        </button>
+                      </div>
                     </div>
-                    <Table>
-                      <TableBody>
-                        {g.rows.map((r) => (
-                          <TableRow key={r.id}>
-                            <TableCell className="text-xs text-muted-foreground w-40">{r.id.slice(0, 8)}…</TableCell>
-                            <TableCell className="text-xs">
-                              <Badge variant="outline" className={
-                                r.status === "pending_coding"
-                                  ? "bg-amber-50 text-amber-800 border-amber-200"
-                                  : "bg-emerald-50 text-emerald-700 border-emerald-200"
-                              }>
-                                {r.status}
-                              </Badge>
-                            </TableCell>
-                            <TableCell className="text-xs">
-                              {r.has_matched_payments ? "payment-matched" : ""}
-                            </TableCell>
+
+                    <div className="overflow-x-auto">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead className="text-[11px] h-8">Check #</TableHead>
+                            <TableHead className="text-[11px] h-8">Payee</TableHead>
+                            <TableHead className="text-[11px] h-8">Category</TableHead>
+                            <TableHead className="text-[11px] h-8">Facility</TableHead>
+                            <TableHead className="text-[11px] h-8">Note</TableHead>
+                            <TableHead className="text-[11px] h-8">Import batch</TableHead>
+                            <TableHead className="text-[11px] h-8">Status</TableHead>
                           </TableRow>
-                        ))}
-                      </TableBody>
-                    </Table>
+                        </TableHeader>
+                        <TableBody>
+                          {g.rows.map((r) => {
+                            const coding = codingForRow(r);
+                            // Batch index within THIS group → colour + "Batch N".
+                            const batchIdx = r.import_batch_id
+                              ? g.batchIds.indexOf(r.import_batch_id)
+                              : -1;
+                            return (
+                              <React.Fragment key={r.id}>
+                                <TableRow
+                                  title={`Row ID ${r.id}${r.external_id ? ` · External ID ${r.external_id}` : ""}${r.import_batch_id ? ` · Import batch ${r.import_batch_id}` : ""}`}
+                                >
+                                  <TableCell className="text-xs font-mono">{r.check_number || <span className="text-muted-foreground">—</span>}</TableCell>
+                                  <TableCell className="text-xs">{r.vendor_name || <span className="text-muted-foreground italic">Not set</span>}</TableCell>
+                                  <TableCell className="text-xs">{coding.category || <span className="text-muted-foreground">—</span>}</TableCell>
+                                  <TableCell className="text-xs">{coding.facility || <span className="text-muted-foreground">—</span>}</TableCell>
+                                  <TableCell className="text-xs max-w-[16rem] truncate" title={coding.note || undefined}>
+                                    {coding.note || <span className="text-muted-foreground">—</span>}
+                                  </TableCell>
+                                  <TableCell className="text-xs">
+                                    {r.import_batch_id ? (
+                                      <Badge
+                                        variant="outline"
+                                        className={batchTagClasses(batchIdx)}
+                                        title={r.import_batch_id}
+                                      >
+                                        Batch {batchIdx + 1}
+                                      </Badge>
+                                    ) : (
+                                      <Badge variant="outline" className="text-muted-foreground">
+                                        Manual entry
+                                      </Badge>
+                                    )}
+                                  </TableCell>
+                                  <TableCell className="text-xs">
+                                    <span className="flex items-center gap-1.5 flex-wrap">
+                                      <Badge variant="outline" className={
+                                        r.status === "pending_coding"
+                                          ? "bg-amber-50 text-amber-800 border-amber-200"
+                                          : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                      }>
+                                        {r.status}
+                                      </Badge>
+                                      {r.has_matched_payments && (
+                                        <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200">
+                                          payment-matched
+                                        </Badge>
+                                      )}
+                                    </span>
+                                  </TableCell>
+                                </TableRow>
+                                {idsOpen[g.key] && (
+                                  <TableRow className="bg-muted/20">
+                                    <TableCell colSpan={7} className="text-[11px] font-mono text-muted-foreground py-1.5">
+                                      Row ID {r.id}
+                                      {r.import_batch_id ? ` · Import batch ${r.import_batch_id}` : ""}
+                                      {r.external_id ? ` · External ID ${r.external_id}` : ""}
+                                    </TableCell>
+                                  </TableRow>
+                                )}
+                              </React.Fragment>
+                            );
+                          })}
+                        </TableBody>
+                      </Table>
+                    </div>
                   </div>
                 ))}
               </div>
