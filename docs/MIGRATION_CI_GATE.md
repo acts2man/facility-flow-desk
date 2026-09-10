@@ -115,14 +115,45 @@ export SUPABASE_PROJECT_REF=...        # same ref as SUPABASE_PROJECT_ID
 supabase migration list                # confirm: nothing pending
 ```
 
-The script repairs the **90 unique versions** currently in `supabase/migrations/`
-(see the appendix). It is safe to re-run.
+The script does **not** blindly repair everything. It splits the migrations into
+two columns (see the appendix for the full reasoning and evidence):
+
+- **mark-applied (90 versions)** — repaired so they never re-run. This includes
+  ~85 already live under integration-renamed versions, **plus 5 that were never
+  applied and must never run** (verified against prod 2026-09-10):
+  - `20260703000000_med_import_staging` — abandoned half-built feature (edge fn
+    exists, no PR-2 UI, tables never created). Suppress; resurrect via a fresh
+    migration + the missing UI if ever wanted.
+  - `20260731000000_vendor_active_deprecated` — renames `vendor.active`, which
+    `record_contractor_payment` and `mark_disbursement_entry_paid` still read
+    (`COALESCE(v.is_active, v.active, true)`). Running it **breaks contractor
+    payments**. Needs a coordinated fix that updates those functions too.
+  - `20260731120000_atomic_discharge_resident` — repo/live divergence; needs a
+    coordinated frontend release.
+  - `20260720130100_cash_not_deposited_reconcile_guard` — superseded (see below).
+  - `20260824140400_pni_cash_not_deposited_reconcile_guard` — superseded (below).
+- **will-run (1 version)** — held back so `db push` applies it:
+  - `20260910170000_reconcile_deposit_guard_pni_and_payment_cash` — installs the
+    payment + PNI cash-not-deposited guards **on top of the current live**
+    `reconcile_deposit_to_payments`. Verified: the live function already has the
+    written-off / voided / deleted / txn_type PNI guards and the payment
+    is_soft_deleted guard; this migration's only delta from live is the two
+    cash-not-deposited guards, so no live hand-fix is rolled back. It supersedes
+    the two guard migrations above.
+
+Not part of this repo/reconcile, but **will-run when their PRs merge** (do this
+only AFTER the reconcile + arming): `#753 20260907130000_payout_preview_approved_days_only`,
+`#788 20260910150000_discharge_accounting_task`, `#793 20260910160000_reserve_budget_engine`.
+(#793 was already renamed off its original `20260910150000` collision with #788;
+nothing further to rename.) It is safe to re-run the reconcile.
 
 ### 4. Arm apply-prod
 
-Only after step 3 shows nothing pending, set the `APPLY_PROD_ENABLED` variable to
-`true`. The next push to `main` that touches `supabase/migrations/**` will apply
-through GitHub Actions.
+Only after step 3 shows the 90 repaired versions applied and the will-run
+version(s) still pending, set the `APPLY_PROD_ENABLED` variable to `true`. The
+next push to `main` that touches `supabase/migrations/**` applies the will-run
+migration(s) through GitHub Actions. Merge the held PRs (#753/#788/#793) only
+after this point.
 
 ---
 
@@ -168,10 +199,17 @@ privileged-catalog case.
 
 ---
 
-## Appendix — versions repaired by the reconcile
+## Appendix — versions repaired (mark-applied) by the reconcile
 
-The 90 unique migration versions marked applied by
-`scripts/reconcile-migration-history.sh` (derived from the files, so this list
+How the split was derived: every repo migration filename was matched against
+prod's `schema_migrations` history; the 35 that had no name match were then
+**schema-verified against the live DB** (does the migration's table/column/
+function/constraint actually exist?). Only 5 came back genuinely absent — the
+suppressed set listed in step 3. The 14-digit prefixes that share a version (10
+grandfathered collisions) are repaired once each.
+
+The 90 unique versions marked applied by `scripts/reconcile-migration-history.sh`
+(it excludes the will-run `20260910170000`; derived from the files, so the list
 stays in sync automatically):
 
 ```
