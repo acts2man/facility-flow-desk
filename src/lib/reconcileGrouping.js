@@ -304,6 +304,29 @@ export const BEST_MATCH_MARGIN = 40;
 /** Default "near this date" narrowing window, in days either side of the deposit. */
 export const NEAR_DATE_DAYS = 45;
 
+// ── unambiguousMatch ────────────────────────────────────────────────────────
+//
+// A second, independent way for a card to be THE answer, shared by the dialog's
+// best-match callout and the "Ready to reconcile" batch. It is defined in terms
+// of amount and date only — never the score — so it cannot drift when weights
+// are tuned:
+//
+//   exactly ONE card matches the deposit amount (within $0.005) with an
+//   absolute date gap of <= UNAMBIGUOUS_NEAR_DAYS, AND every OTHER card at that
+//   amount sits >= UNAMBIGUOUS_CLEAR_DAYS away.
+//
+// A competing same-amount card anywhere in between (3–13 days) is a real tie
+// and a human must look. This is what the score-margin route missed on the
+// live $571.50 deposit (2026-07-27, Golden Heritage): the same-day card scored
+// ~120 and a 17-day-early card ~83 — a 37-point gap, three under the margin —
+// so no callout rendered even though the answer was never in doubt.
+
+/** Absolute day gap at or under which a same-amount card counts as "right there". */
+export const UNAMBIGUOUS_NEAR_DAYS = 2;
+
+/** Every OTHER same-amount card must be at least this many days away. */
+export const UNAMBIGUOUS_CLEAR_DAYS = 14;
+
 function dayGapBetween(depositDate, rowDate) {
   if (!depositDate || !rowDate) return null;
   try {
@@ -403,20 +426,69 @@ export function rankReconcileCards(cards = [], deposit) {
 /**
  * The ONE card confident enough to surface as "Best match", or null.
  *
- * Requires exactly one card at or above BEST_MATCH_MIN_SCORE, AND a clear gap of
- * more than BEST_MATCH_MARGIN points to every other card. Two plausible
- * candidates produce NO callout: ambiguity is safe, a confident wrong answer is
- * not. The callout is a pre-check, never a submit.
+ * Two independent routes qualify a card; either is enough:
+ *
+ *   1. SCORE MARGIN (bestReconcileCardByScore, unchanged): exactly one card at
+ *      or above BEST_MATCH_MIN_SCORE, AND a clear gap of more than
+ *      BEST_MATCH_MARGIN points to every other card.
+ *   2. UNAMBIGUOUS MATCH (unambiguousReconcileCard): the only same-amount card
+ *      within UNAMBIGUOUS_NEAR_DAYS, with every other same-amount card at least
+ *      UNAMBIGUOUS_CLEAR_DAYS away.
+ *
+ * Neither threshold is lowered by the other. Two plausible candidates produce
+ * NO callout: ambiguity is safe, a confident wrong answer is not. The callout
+ * is a pre-check, never a submit.
  *
  * @param {Array} ranked  Output of rankReconcileCards.
  */
 export function bestReconcileCard(ranked = []) {
+  return bestReconcileCardByScore(ranked) || unambiguousReconcileCard(ranked);
+}
+
+/**
+ * The ORIGINAL score-margin route, unchanged: exactly one card at or above
+ * BEST_MATCH_MIN_SCORE, beating every other card by more than BEST_MATCH_MARGIN.
+ * Exported so a caller can tell which route produced the callout.
+ */
+export function bestReconcileCardByScore(ranked = []) {
   const rows = ranked || [];
   const strong = rows.filter(r => r.score >= BEST_MATCH_MIN_SCORE);
   if (strong.length !== 1) return null;
   const best = strong[0];
   const beatsField = rows.every(r => r === best || best.score - r.score > BEST_MATCH_MARGIN);
   return beatsField ? best : null;
+}
+
+/**
+ * unambiguousMatch — the ONE card that is the deposit's answer on amount and
+ * date alone, or null. See the rule above UNAMBIGUOUS_NEAR_DAYS.
+ *
+ * Works over the output of rankReconcileCards, so a group card is judged on
+ * its GROUP total and its newest member date, exactly as it is scored.
+ *
+ *   - A card with no usable date can never be near; and because its gap is
+ *     unknown it also fails the ">= 14 days away" clearance, so it BLOCKS —
+ *     unknown is not the same as far.
+ *   - A card flagged `flags.periodMismatch` (an invoice-candidate flag; reconcile
+ *     cards do not carry it today, but a caller may decorate one) can never be
+ *     the unambiguous match. It still counts as a competitor.
+ *
+ * @param {Array} ranked  Output of rankReconcileCards.
+ */
+export function unambiguousReconcileCard(ranked = []) {
+  const sameAmount = (ranked || []).filter(r => r?.exactAmount);
+  if (sameAmount.length === 0) return null;
+  const gapOf = (r) => (typeof r.dayGap === "number" && !Number.isNaN(r.dayGap) ? Math.abs(r.dayGap) : null);
+  const near = sameAmount.filter(r => { const g = gapOf(r); return g !== null && g <= UNAMBIGUOUS_NEAR_DAYS; });
+  if (near.length !== 1) return null;
+  const best = near[0];
+  if (best.flags?.periodMismatch || best.card?.flags?.periodMismatch) return null;
+  const clear = sameAmount.every(r => {
+    if (r === best) return true;
+    const g = gapOf(r);
+    return g !== null && g >= UNAMBIGUOUS_CLEAR_DAYS;
+  });
+  return clear ? best : null;
 }
 
 /**
