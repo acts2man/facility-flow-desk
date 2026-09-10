@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { format, parseISO } from "date-fns";
@@ -13,7 +13,12 @@ import { roleDisplayName } from "@/lib/permissions";
 import MarkdownView from "@/components/teamhub/MarkdownView";
 import ArticleEditorDialog from "@/components/teamhub/ArticleEditorDialog";
 import {
+  AlertDialog, AlertDialogTrigger, AlertDialogContent, AlertDialogHeader, AlertDialogFooter,
+  AlertDialogTitle, AlertDialogDescription, AlertDialogAction, AlertDialogCancel,
+} from "@/components/ui/alert-dialog";
+import {
   ArrowLeft, CheckCircle2, Pencil, ChevronDown, ChevronRight, Loader2, AlertTriangle, Users,
+  Archive, ArchiveRestore, Trash2, Pin,
 } from "lucide-react";
 
 const fmtDate = (d) => { try { return d ? format(parseISO(d), "MMM d, yyyy") : "—"; } catch { return d || "—"; } };
@@ -27,6 +32,7 @@ const userName = (u) => {
 
 export default function TeamHubArticle() {
   const { slug } = useParams();
+  const navigate = useNavigate();
   const qc = useQueryClient();
   const { toast } = useToast();
   const { user, functionalRole, additionalRoles } = useAuth();
@@ -35,6 +41,7 @@ export default function TeamHubArticle() {
   const [editorOpen, setEditorOpen] = useState(false);
   const [rosterOpen, setRosterOpen] = useState(false);
   const [acking, setAcking] = useState(false);
+  const [busy, setBusy] = useState(false);
 
   const { data: article, isLoading } = useQuery({
     queryKey: ["kb-article", slug],
@@ -161,6 +168,88 @@ export default function TeamHubArticle() {
     qc.invalidateQueries({ queryKey: ["kb-article-myacks", article?.id] });
   };
 
+  // Archive: hide the article from staff without deleting it. Writes ONLY status +
+  // editor stamp — deliberately NOT the version, so archiving never triggers a
+  // re-acknowledgment when the article is later restored.
+  const handleArchive = async () => {
+    if (!article) return;
+    setBusy(true);
+    try {
+      await base44.entities.KbArticle.update(article.id, {
+        status: "archived",
+        updated_by: user?.id,
+        updated_at: new Date().toISOString(),
+      });
+      toast({ title: "Article archived" });
+      qc.invalidateQueries({ queryKey: ["kb-articles"] });
+      navigate("/team-hub");
+    } catch (err) {
+      toast({ title: "Could not archive article", description: err.message, variant: "destructive" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Restore an archived article back to published. Like archive, this does NOT
+  // bump the version. Stays on the page and refreshes the article.
+  const handleRestore = async () => {
+    if (!article) return;
+    setBusy(true);
+    try {
+      await base44.entities.KbArticle.update(article.id, {
+        status: "published",
+        updated_by: user?.id,
+        updated_at: new Date().toISOString(),
+      });
+      toast({ title: "Article restored" });
+      qc.invalidateQueries({ queryKey: ["kb-articles"] });
+      qc.invalidateQueries({ queryKey: ["kb-article", slug] });
+    } catch (err) {
+      toast({ title: "Could not restore article", description: err.message, variant: "destructive" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Permanently delete the article row. The database cascades kb_acknowledgment
+  // rows, so we do NOT delete read receipts manually here.
+  const handleDelete = async () => {
+    if (!article) return;
+    setBusy(true);
+    try {
+      await base44.entities.KbArticle.delete(article.id);
+      toast({ title: "Article deleted" });
+      qc.invalidateQueries({ queryKey: ["kb-articles"] });
+      navigate("/team-hub");
+    } catch (err) {
+      toast({ title: "Could not delete article", description: err.message, variant: "destructive" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Pin / unpin the article. Writes ONLY pinned + editor stamp — no version bump —
+  // and stays on the page. Pinned articles surface in the Team Hub "Pinned" band.
+  const handleTogglePin = async () => {
+    if (!article) return;
+    const nextPinned = !article.pinned;
+    setBusy(true);
+    try {
+      await base44.entities.KbArticle.update(article.id, {
+        pinned: nextPinned,
+        updated_by: user?.id,
+        updated_at: new Date().toISOString(),
+      });
+      toast({ title: nextPinned ? "Pinned" : "Unpinned" });
+      qc.invalidateQueries({ queryKey: ["kb-articles"] });
+      qc.invalidateQueries({ queryKey: ["kb-article", slug] });
+    } catch (err) {
+      toast({ title: "Could not update pin", description: err.message, variant: "destructive" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (isLoading) {
     return <div className="p-6 flex items-center justify-center text-muted-foreground"><Loader2 className="w-5 h-5 animate-spin mr-2" /> Loading…</div>;
   }
@@ -181,9 +270,69 @@ export default function TeamHubArticle() {
           <Link to="/team-hub"><ArrowLeft className="w-4 h-4 mr-1" /> Team Hub</Link>
         </Button>
         {admin && (
-          <Button variant="outline" size="sm" onClick={() => setEditorOpen(true)}>
-            <Pencil className="w-4 h-4 mr-1" /> Edit
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => setEditorOpen(true)}>
+              <Pencil className="w-4 h-4 mr-1" /> Edit
+            </Button>
+
+            <Button variant="outline" size="sm" disabled={busy} onClick={handleTogglePin}>
+              <Pin className="w-4 h-4 mr-1" /> {article.pinned ? "Unpin" : "Pin"}
+            </Button>
+
+            {(article.status === "published" || article.status === "draft") && (
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <Button variant="outline" size="sm" disabled={busy}>
+                    <Archive className="w-4 h-4 mr-1" /> Archive
+                  </Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Archive this article?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      It will be hidden from staff. You can restore it any time from Drafts &amp; Archived.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
+                    <AlertDialogAction onClick={handleArchive} disabled={busy}>Archive</AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            )}
+
+            {article.status === "archived" && (
+              <Button variant="outline" size="sm" disabled={busy} onClick={handleRestore}>
+                <ArchiveRestore className="w-4 h-4 mr-1" /> Restore
+              </Button>
+            )}
+
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <Button variant="destructive" size="sm" disabled={busy}>
+                  <Trash2 className="w-4 h-4 mr-1" /> Delete
+                </Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Delete this article permanently?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    This removes the article and its read receipts and cannot be undone. To hide it but keep the record, use Archive instead.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
+                  <AlertDialogAction
+                    onClick={handleDelete}
+                    disabled={busy}
+                    className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                  >
+                    Delete
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          </div>
         )}
       </div>
 

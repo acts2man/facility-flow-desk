@@ -18,13 +18,12 @@ export const KB_ROLE_OPTIONS = Object.keys(ROLE_PERMISSIONS).map((value) => ({
 }));
 
 // Functional roles allowed to create/edit KB articles and see the acknowledgment
-// roster. Per the Phase 1 brief: Executive Director, Office Manager, App Manager,
-// IT Department.
+// roster. Executives, App Manager, and Home Director only. Enforced in the
+// database by RLS (is_exec_or_home_director).
 export const KB_ADMIN_ROLES = new Set([
   "executive_director",
-  "office_manager",
   "app_manager",
-  "it_department",
+  "home_director",
 ]);
 
 /**

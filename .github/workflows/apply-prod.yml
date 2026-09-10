@@ -1,0 +1,83 @@
+name: apply-prod (migrations → production)
+
+# The single deterministic applier of database migrations to production.
+#
+# When a push lands on main, this applies any pending supabase/migrations to the
+# production Supabase project with `supabase db push`. If a migration errors, the
+# push FAILS LOUDLY here (main goes red) instead of vanishing — which is the whole
+# point: it replaces the retired Supabase GitHub integration's silent auto-apply.
+#
+# CREDENTIAL: this workflow authenticates with a DIRECT DATABASE CONNECTION
+# STRING (SUPABASE_DB_URL), not a Supabase account access token. `db push
+# --db-url` connects straight to Postgres, so there is no `supabase link` and no
+# SUPABASE_ACCESS_TOKEN — and therefore NOTHING that expires. A database password
+# does not expire the way an access token does (max 1 year). See the "Credentials"
+# section of docs/MIGRATION_CI_GATE.md for how to build SUPABASE_DB_URL (it must be
+# the IPv4 session-mode pooler string — GitHub runners are IPv4-only).
+#
+# SAFETY INTERLOCK: this job only runs when the repository variable
+# APPLY_PROD_ENABLED is set to the string "true". Leave it unset until the
+# one-time history reconcile (scripts/reconcile-migration-history.sh) has run;
+# otherwise the first push would see the whole repo as "pending" and try to
+# re-apply migrations that are already live. See docs/MIGRATION_CI_GATE.md.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "supabase/migrations/**"
+      - ".github/workflows/apply-prod.yml"
+  workflow_dispatch: {}
+
+# Never let two applies race each other.
+concurrency:
+  group: apply-prod
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    name: apply-prod (push → main is the only applier)
+    runs-on: ubuntu-latest
+    if: ${{ vars.APPLY_PROD_ENABLED == 'true' }}
+    env:
+      # Full Postgres connection string for the production project, IPv4
+      # session-mode pooler. Contains the DB password (URL-encoded). No account
+      # access token is used anywhere in this workflow.
+      SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Guard — required secret present
+        run: |
+          if [ -z "$SUPABASE_DB_URL" ]; then
+            echo "::error::Missing required secret SUPABASE_DB_URL — set it in repo Settings → Secrets and variables → Actions. It is the production project's IPv4 session-mode pooler connection string (Supabase dashboard → Connect → Session pooler). See docs/MIGRATION_CI_GATE.md → Credentials."
+            exit 1
+          fi
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Show migration state before apply
+        run: supabase migration list --db-url "$SUPABASE_DB_URL" || true
+
+      - name: Apply pending migrations to production
+        run: |
+          set +e
+          out="$(supabase db push --db-url "$SUPABASE_DB_URL" 2>&1)"
+          code=$?
+          echo "$out"
+          if [ "$code" -ne 0 ]; then
+            # Distinguish a connection/auth problem (bad or stale SUPABASE_DB_URL)
+            # from a genuine migration SQL error, so whoever reads the red run
+            # knows which one it is instead of a raw CLI dump.
+            if printf '%s' "$out" | grep -qiE 'password authentication failed|authentication failed|SASL|permission denied|connection refused|could not connect|no such host|could not translate host name|i/o timeout|dial tcp|network is unreachable|SSL'; then
+              echo "::error::apply-prod could NOT CONNECT to the production database. The SUPABASE_DB_URL secret is likely wrong or stale — most often a rotated DB password, a project region change (pooler hostname changed), or a non-pooler/IPv6 host used on the IPv4-only GitHub runner. This workflow uses NO Supabase access token, so this is NOT a token-expiry failure. Rebuild the secret from Supabase dashboard → Connect → Session pooler and URL-encode the password. See docs/MIGRATION_CI_GATE.md → Credentials."
+            else
+              echo "::error::apply-prod connected but a MIGRATION FAILED while applying to production. This is a SQL/permission error in a migration, not a credential problem. Read the CLI output above for the failing statement, then fix forward with a new migration. See docs/MIGRATION_CI_GATE.md."
+            fi
+            exit "$code"
+          fi
+
+      - name: Show migration state after apply
+        run: supabase migration list --db-url "$SUPABASE_DB_URL" || true
