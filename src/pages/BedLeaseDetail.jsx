@@ -13,6 +13,7 @@ import WrapResidentModal from "@/components/bedlease/WrapResidentModal";
 import PlacementModal from "@/components/bedlease/PlacementModal";
 import StopPayoutModal from "@/components/bedlease/StopPayoutModal";
 import EditHomeDialog from "@/components/bedlease/EditHomeDialog";
+import SbaCoverSheetButton from "@/components/bedlease/SbaCoverSheetButton";
 
 // Mirror the outreach_status badge colors used on the Bed Lease list page.
 const STATUS_COLORS = {
@@ -203,6 +204,18 @@ export default function BedLeaseDetail() {
       if (r.status === "active" && !r.effective_end && !m[r.resident_id]) m[r.resident_id] = r;
     }
     return m;
+  }, [payoutRates]);
+  // Residents already on a wrapped payout — they get the "Generate SBA Cover
+  // Sheet" button. Matches pickActiveWrappedRate's filter (status='active' +
+  // a wrapped model) so the button never appears for a rate the generator
+  // would then refuse to build a sheet from.
+  const wrappedResidentIds = useMemo(() => {
+    const WRAPPED_MODELS = new Set(["wrapped_loa", "wrapped_no_loa"]);
+    return new Set(
+      payoutRates
+        .filter(r => r.status === "active" && WRAPPED_MODELS.has(r.payout_model))
+        .map(r => r.resident_id),
+    );
   }, [payoutRates]);
   const monthlyOwed = useMemo(
     () => activeRates.reduce((s, r) => s + (Number(r.monthly_payout) || 0), 0),
@@ -620,6 +633,15 @@ export default function BedLeaseDetail() {
                         >
                           <Repeat className="w-3.5 h-3.5 mr-1" /> Mark as Wrapped
                         </Button>
+                      )}
+                      {wrappedResidentIds.has(r.id) && (
+                        <SbaCoverSheetButton
+                          residentId={r.id}
+                          facilityId={residentFacilityId}
+                          homeName={cleanHomeName}
+                          className="h-7 text-xs"
+                          label="Generate SBA Cover Sheet"
+                        />
                       )}
                       {activeRateByResident[r.id] && (
                         <Button

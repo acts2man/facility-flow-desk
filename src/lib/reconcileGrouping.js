@@ -7,6 +7,14 @@
  * WHOLE group, so the reconcile picker treats a group as ONE selectable card
  * whose total is the sum of every member.
  *
+ * Legacy imports never wrote a check_group_id, so one physical check that paid
+ * several residents arrived as unlinked rows tied only by a shared reference
+ * number and date. Those are grouped at READ time by (llc_id, reference_number,
+ * payment_date) into a *derived* group card (see derivedGroupKey) — inferred,
+ * never written back to the rows. Only method 'check' rows whose reference is
+ * shaped like a check number qualify: for ACH and card payments the reference
+ * is an account number or batch id shared by many unrelated transfers.
+ *
  * Kept framework-free (no React, no base44) so the grouping + running-total math
  * is unit-testable in isolation, mirroring checkGroupPosting.js. The dialog owns
  * the queries and the RPC call; this module normalizes rows into cards, scores
@@ -44,10 +52,93 @@ export function normalizeCandidate(row, kind) {
 }
 
 /**
+ * A reference_number that looks like a PHYSICAL check number: digits only,
+ * 3 to 10 characters after trimming. Exported so the tests and the dialog copy
+ * read one definition.
+ *
+ * Anything else — "Acct 1364" (a bank account), "QB Payments 251539",
+ * "996XRSOZI15B5NL" (a processor id), "P26080402 - 3944280" (a Bill.com batch),
+ * "12" (too short to be a check), "12345678901" (too long) — is NOT a check
+ * number and can never tie two rows into one physical check.
+ */
+export const CHECK_NUMBER_RE = /^[0-9]{3,10}$/;
+
+/** Is this (already trimmed) reference shaped like a physical check number? */
+export function looksLikeCheckNumber(ref) {
+  return typeof ref === "string" && CHECK_NUMBER_RE.test(ref);
+}
+
+/**
+ * Derived-group key for a payment candidate, or null when the row must NOT be
+ * grouped by inference.
+ *
+ * Legacy imports carry no check_group_id even when one physical check paid
+ * several residents' invoices: the live $2,901.53 Abundant Peace deposit
+ * (2026-05-13) is two rows — Richard Peltier $1,481.46 and Linda Golsong
+ * $1,420.07 — both dated 2026-05-13, both ref 1416149, both check_group_id
+ * NULL. Neither matches the deposit alone; together they match it exactly. The
+ * only thing that ties them is the shared (llc_id, reference_number,
+ * payment_date) triple, so that triple becomes the key.
+ *
+ * That inference is sound ONLY for a physical check, where a shared check
+ * number on one date means one piece of paper. It is WRONG for every other
+ * method: an ACH row's reference_number holds a bank account number or a
+ * Bill.com batch id that many separate transfers share. Live failure: three
+ * MasterCare ACH payments to Mary McCracken, all 2026-01-12, all $4,356.46,
+ * all ref "Acct 1364", LLC-0002 — three separate $4,356.46 deposits on that
+ * date — were merged into one $13,069.38 card that exceeded every deposit, so
+ * the "this amount or smaller" filter hid it and the operator saw no candidate
+ * at all. Across the live pool 60 of 118 inferred groups were of that kind,
+ * hiding 252 rows (~$1.06M) from the picker.
+ *
+ * Every one of these must hold, or the row stays a single card exactly as today:
+ *   - it is an invoice PAYMENT row (a PNI row has its own identity and joins a
+ *     group only through a real check_group_id — never by inference)
+ *   - check_group_id IS NULL (a recorded group always wins)
+ *   - method === 'check'. No other method — ach, credit_card, other, or a NULL
+ *     method — may ever form a derived group.
+ *   - reference_number, after trimming, looks like a check number: digits only,
+ *     3 to 10 characters (CHECK_NUMBER_RE). This is ANDed with the method rule,
+ *     so a check-method row carrying "QB Payments 251539" stays single too.
+ *   - llc_id and payment_date are both present: the key is scoped to ONE LLC and
+ *     ONE date, because a repeated check number in a later month is a different
+ *     physical check — reference numbers demonstrably repeat in this data — and
+ *     money must never be merged across companies. An unknown LLC or date is not
+ *     "the same" as another unknown, so those rows are never inferred together.
+ *
+ * A real check_group_id is unaffected by the method and reference rules: that
+ * grouping was recorded by a person, not inferred, and still wins regardless of
+ * method or reference format.
+ *
+ * Exported for the tests; the dialog never calls it directly.
+ */
+export function derivedGroupKey(candidate) {
+  if (!candidate || candidate.kind !== "payment" || candidate.checkGroupId) return null;
+  const row = candidate.row || {};
+  if (row.method !== "check") return null;
+  const ref = typeof row.reference_number === "string" ? row.reference_number.trim() : "";
+  if (!looksLikeCheckNumber(ref)) return null;
+  const llc = typeof row.llc_id === "string" ? row.llc_id.trim() : "";
+  const date = typeof row.payment_date === "string" ? row.payment_date.trim() : "";
+  if (!llc || !date) return null;
+  return `${llc}|${ref}|${date}`;
+}
+
+/**
  * Assemble normalized candidates into selectable CARDS. Rows that share a
  * non-null check_group_id collapse into ONE group card (selected/deselected as a
- * unit); rows with a null check_group_id each render as their own single card.
- * Group order follows first appearance in the input; members keep input order.
+ * unit). Physical-check payment rows (method 'check', check-number-shaped
+ * reference) with a null check_group_id that share a derivable
+ * (llc_id, reference_number, payment_date) triple with at least one OTHER such
+ * row in the pool collapse into ONE *derived* group card — see derivedGroupKey.
+ * Everything else renders as its own single card. Group order follows first
+ * appearance in the input; members keep input order.
+ *
+ * A derived group is marked `derived: true` (real groups carry `derived: false`
+ * and a `groupId`) so the UI can label it as inferred rather than recorded.
+ * Nothing is written back: the underlying rows stay as imported, and a
+ * reconcile of a derived group passes its member payment ids to the RPC exactly
+ * as a real group does.
  *
  * Each card exposes a stable `key`, its `total`, and the `paymentIds`/`pniIds`
  * it contributes so the caller can sum a selection and split it into the RPC's
@@ -57,53 +148,90 @@ export function normalizeCandidate(row, kind) {
  * @returns {Array} cards
  */
 export function groupReconcileCandidates(candidates) {
+  const list = candidates || [];
+
+  // First pass: how many unlinked, ungrouped payment rows share each derivable
+  // triple. A triple seen only once never becomes a group.
+  const tripleCounts = new Map();
+  for (const c of list) {
+    const k = derivedGroupKey(c);
+    if (k) tripleCounts.set(k, (tripleCounts.get(k) || 0) + 1);
+  }
+
   const groupCards = new Map();
   const cards = [];
 
-  for (const c of candidates || []) {
+  const newGroupCard = ({ key, groupId, derived, ref }) => ({
+    type: "group",
+    key,
+    groupId,
+    derived,
+    ref,
+    total: 0,
+    members: [],
+    paymentIds: [],
+    pniIds: [],
+    paymentCount: 0,
+    pniCount: 0,
+  });
+
+  const addMember = (card, c) => {
+    card.members.push(c);
+    card.total = round2(card.total + c.amount);
+    if (c.kind === "payment") {
+      card.paymentIds.push(c.id);
+      card.paymentCount += 1;
+    } else {
+      card.pniIds.push(c.id);
+      card.pniCount += 1;
+    }
+    if (!card.ref && c.ref) card.ref = c.ref;
+  };
+
+  for (const c of list) {
     if (c.checkGroupId) {
-      let card = groupCards.get(c.checkGroupId);
+      const mapKey = `group:${c.checkGroupId}`;
+      let card = groupCards.get(mapKey);
       if (!card) {
-        card = {
-          type: "group",
-          key: `group:${c.checkGroupId}`,
-          groupId: c.checkGroupId,
-          ref: null,
-          total: 0,
-          members: [],
-          paymentIds: [],
-          pniIds: [],
-          paymentCount: 0,
-          pniCount: 0,
-        };
-        groupCards.set(c.checkGroupId, card);
+        card = newGroupCard({ key: mapKey, groupId: c.checkGroupId, derived: false, ref: null });
+        groupCards.set(mapKey, card);
         cards.push(card);
       }
-      card.members.push(c);
-      card.total = round2(card.total + c.amount);
-      if (c.kind === "payment") {
-        card.paymentIds.push(c.id);
-        card.paymentCount += 1;
-      } else {
-        card.pniIds.push(c.id);
-        card.pniCount += 1;
-      }
-      if (!card.ref && c.ref) card.ref = c.ref;
-    } else {
-      cards.push({
-        type: "single",
-        key: `${c.kind}:${c.id}`,
-        kind: c.kind,
-        ref: c.ref,
-        total: c.amount,
-        member: c,
-        members: [c],
-        paymentIds: c.kind === "payment" ? [c.id] : [],
-        pniIds: c.kind === "pni" ? [c.id] : [],
-        paymentCount: c.kind === "payment" ? 1 : 0,
-        pniCount: c.kind === "pni" ? 1 : 0,
-      });
+      addMember(card, c);
+      continue;
     }
+
+    const triple = derivedGroupKey(c);
+    if (triple && tripleCounts.get(triple) >= 2) {
+      const mapKey = `derived:${triple}`;
+      let card = groupCards.get(mapKey);
+      if (!card) {
+        card = newGroupCard({
+          key: mapKey,
+          groupId: null,
+          derived: true,
+          ref: (c.row?.reference_number || "").trim() || c.ref,
+        });
+        groupCards.set(mapKey, card);
+        cards.push(card);
+      }
+      addMember(card, c);
+      continue;
+    }
+
+    cards.push({
+      type: "single",
+      key: `${c.kind}:${c.id}`,
+      kind: c.kind,
+      ref: c.ref,
+      total: c.amount,
+      member: c,
+      members: [c],
+      paymentIds: c.kind === "payment" ? [c.id] : [],
+      pniIds: c.kind === "pni" ? [c.id] : [],
+      paymentCount: c.kind === "payment" ? 1 : 0,
+      pniCount: c.kind === "pni" ? 1 : 0,
+    });
   }
   return cards;
 }

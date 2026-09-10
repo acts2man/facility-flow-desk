@@ -1,5 +1,5 @@
 import { isApprovalRequest } from "./taskApprovals";
-import { isErrorFound } from "./taskTypes";
+import { isErrorFound, isInsuranceVerification } from "./taskTypes";
 
 // Shared task display vocabulary — the SINGLE source of truth for how a task's
 // status and priority are labelled and coloured. Used by the Tasks page and by
@@ -58,9 +58,26 @@ export function statusLabelFor(task) {
   return (
     (isApprovalRequest(task) ? APPROVAL_STATUS_LABEL[task?.status] : null) ||
     (isErrorFound(task) ? ERROR_FOUND_STATUS_LABEL[task?.status] : null) ||
+    (isInsuranceVerification(task) ? insuranceVerificationStatusLabel(task) : null) ||
     STATUS_LABEL[task?.status] ||
     task?.status
   );
+}
+
+// An insurance verification closes by recording an OUTCOME, so a closed one
+// reads by that outcome ("Verified: active", "Lapsed") rather than "Done".
+const VERIFICATION_OUTCOME_STATUS_LABEL = {
+  active: "Verified: active",
+  lapsed: "Lapsed",
+  unable_to_verify: "Unable to verify",
+};
+
+function insuranceVerificationStatusLabel(task) {
+  if (task?.status === "approved") {
+    return VERIFICATION_OUTCOME_STATUS_LABEL[task?.verification_outcome] || "Recorded";
+  }
+  if (task?.status === "pending" || task?.status === "rework") return "To verify";
+  return null;
 }
 
 // Resident display name, matching the convention used across the resident pages.

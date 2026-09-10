@@ -5,6 +5,8 @@ import {
   companiesForPeriod, overrideExplanation, overrideMap, homeList,
   nameTokens, comparePayeeName, payeeNotice,
   defaultLedgerMethod, defaultPayoutRunMethod, llcDisplayName, llcNamer,
+  DUPLICATE_TONE, duplicateNotice, outstandingDaysFor,
+  defaultBankAccount, bankAccountLabel,
 } from '../paymentDecisions';
 
 // The live facts these defects were found on, 2026-09-07. Names are real
@@ -280,6 +282,12 @@ describe('DEFECT 5 — the bank payee is not always the worker', () => {
     expect(comparePayeeName('Donnovan Williams', 'Donovan Williams', ['Donovan Williams'])).toBe('match');
     expect(comparePayeeName('Torika Cowa', '')).toBe('blank');
   });
+  it('a transposition at the bank is DIFFERENT, not silently accepted', () => {
+    // "Peti, Ateilaite" is what Sacramento Senior Living's payee list shows
+    // for Atelaite Peti. The statement will carry it as stored.
+    expect(comparePayeeName('Atelaite Peti', 'Peti, Ateilaite')).toBe('different');
+    expect(comparePayeeName('Atelaite Peti', 'Peti, Atelaite')).toBe('match');
+  });
 
   const ratu = { status: 'active', payee_name_at_bank: 'ALITI WAQALALA (spouse) - Ratu is NOT on this account', account_last4: '4765' };
   it('a different-person payee is PROMINENT and tells the operator exactly what to send', () => {
@@ -287,7 +295,21 @@ describe('DEFECT 5 — the bank payee is not always the worker', () => {
     expect(n.state).toBe('different');
     expect(n.tone).toBe('prominent');
     expect(n.title).toBe('Send to: ALITI WAQALALA (spouse) - Ratu is NOT on this account · ..4765 · enrolment active at Abounding Peace LLC');
-    expect(n.detail).toMatch(/NOT in Ratu Peceli Bainitabua's name/);
+    expect(n.detail).toMatch(/^Bank payee reads "ALITI WAQALALA \(spouse\) - Ratu is NOT on this account" for Ratu Peceli Bainitabua\. Confirm this is the right account\./);
+    expect(n.detail).toMatch(/exactly as written/);
+    expect(n.needsName).toBeUndefined();
+  });
+  it('a stored name that does not read as the worker says what the bank reads, not "not recorded"', () => {
+    const n = payeeNotice({
+      enrolment: { status: 'active', payee_name_at_bank: 'Peti, Ateilaite', account_last4: '2210' },
+      workerName: 'Atelaite Peti', companyName: 'Sacramento Senior Living',
+    });
+    expect(n.state).toBe('different');
+    expect(n.tone).toBe('prominent');
+    expect(n.title).toBe('Send to: Peti, Ateilaite · ..2210 · enrolment active at Sacramento Senior Living');
+    expect(n.detail).toMatch(/^Bank payee reads "Peti, Ateilaite" for Atelaite Peti\. Confirm this is the right account\./);
+    expect(n.detail).not.toMatch(/not recorded/i);
+    expect(n.needsName).toBeUndefined();
   });
   it('a matching payee is a quiet confirmation', () => {
     const n = payeeNotice({
@@ -298,6 +320,7 @@ describe('DEFECT 5 — the bank payee is not always the worker', () => {
     expect(n.tone).toBe('quiet');
     expect(n.title).toBe('Send to: Dokonivalu, Alifereti · ..8538 · enrolment active at Sacramento Senior Living');
     expect(n.detail).toBeNull();
+    expect(n.needsName).toBeUndefined();
   });
   it('PENDING never reads as active', () => {
     const n = payeeNotice({
@@ -322,6 +345,13 @@ describe('DEFECT 5 — the bank payee is not always the worker', () => {
     expect(n.tone).toBe('quiet');
     expect(n.title).toBe('Payee name not recorded · ..5886 · enrolment active at Loving Legacy Senior Care LLC');
     expect(n.detail).toMatch(/Confirm it is Torika Cowa's/);
+    // The screen offers "Record it now" on exactly this notice and no other.
+    expect(n.needsName).toBe(true);
+  });
+  it('only the blank-name notice asks to record a name', () => {
+    expect(payeeNotice({ enrolment: null, workerName: 'Torika Cowa', companyName: 'X' }).needsName).toBeUndefined();
+    expect(payeeNotice({ enrolment: { status: 'pending' }, workerName: 'Torika Cowa', companyName: 'X' }).needsName).toBeUndefined();
+    expect(payeeNotice({ enrolment: { status: 'inactive' }, workerName: 'Torika Cowa', companyName: 'X' }).needsName).toBeUndefined();
   });
 });
 
@@ -351,7 +381,6 @@ describe('DEFECT 6 — the method default reads the enrolment for the selected c
 // settled four days; his row stayed on screen; $320 went in 29 seconds later
 // and settled none. The existing amber "split payouts are normal" note was
 // showing at the moment it happened.
-import { DUPLICATE_TONE, duplicateNotice, outstandingDaysFor } from '../paymentDecisions';
 
 describe('duplicateNotice', () => {
   const first = { id: 'p1', method: 'ach', reference: 'LL-0908', net_amount: 960, pay_date: '2026-09-08', days: 4 };
@@ -410,5 +439,30 @@ describe('outstandingDaysFor — the pre-dry-run estimate of what a payment woul
   it('is ZERO once the list has been read and has no such row — nothing left to settle', () => {
     expect(outstandingDaysFor({ outstanding: [], ...scope })).toBe(0);
     expect(outstandingDaysFor({ outstanding: [{ ...row, llc_id: 'LLC-0004' }], ...scope })).toBe(0);
+  });
+});
+
+describe('the bank account default', () => {
+  const wells = { id: 'ba-1', account_name: 'Operating', bank_name: 'Wells Fargo', last_four: '7959' };
+  const chase = { id: 'ba-2', account_name: 'Chase Checking', bank_name: 'Chase', last_four: '1234' };
+  it('preselects the only active account — what payout_default_bank_account() resolves', () => {
+    expect(defaultBankAccount([wells])).toEqual({ account: wells, single: true });
+  });
+  it('preselects nothing when the company has two: the operator picks', () => {
+    expect(defaultBankAccount([wells, chase])).toEqual({ account: null, single: false });
+  });
+  it('preselects nothing when the company has none, or the list has not loaded', () => {
+    expect(defaultBankAccount([])).toEqual({ account: null, single: false });
+    expect(defaultBankAccount(undefined)).toEqual({ account: null, single: false });
+    expect(defaultBankAccount(null)).toEqual({ account: null, single: false });
+  });
+  it('names the account with its bank and last four, without saying the bank twice', () => {
+    expect(bankAccountLabel(wells)).toBe('Operating · Wells Fargo ····7959');
+    expect(bankAccountLabel(chase)).toBe('Chase Checking ····1234');
+    expect(bankAccountLabel({ id: 'x', account_name: 'Payroll' })).toBe('Payroll');
+    expect(bankAccountLabel(null)).toBe('');
+  });
+  it('uses a payout-run entry label as SQL built it', () => {
+    expect(bankAccountLabel({ id: 'ba-1', label: 'Operating ••7959' })).toBe('Operating ••7959');
   });
 });

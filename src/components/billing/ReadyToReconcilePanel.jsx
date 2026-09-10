@@ -1,13 +1,15 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { format, parseISO } from "date-fns";
-import { CheckCircle2, ChevronDown, ChevronRight, Layers, Link2, Loader2, Sparkles, Wallet, XCircle } from "lucide-react";
+import { ArrowLeftRight, CheckCircle2, ChevronDown, ChevronRight, Copy, Layers, Link2, Loader2, Sparkles, Wallet, XCircle } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import EmptyState from "@/components/EmptyState";
 import { llcDisplayName } from "@/lib/llcDisplayNames";
-import { summarizeSelection, runReadyToReconcileBatch } from "@/lib/readyToReconcile";
+import {
+  summarizeSelection, runReadyToReconcileBatch, readyItemId, countReadyDeposits, CLUSTER_PAIRING,
+} from "@/lib/readyToReconcile";
 import { UNAMBIGUOUS_NEAR_DAYS, UNAMBIGUOUS_CLEAR_DAYS } from "@/lib/reconcileGrouping";
 
 function fmt(n) {
@@ -44,8 +46,18 @@ function gapTitle(dayGap) {
  * reconcile_deposit_to_payments RPC once per deposit, sequentially, and keeps
  * going past individual failures.
  *
+ * A balanced IDENTICAL CLUSTER (planBalancedClusters: N same-day same-amount
+ * deposits against exactly N matching cards) is ONE collapsible row that ticks
+ * and unticks as a unit — never partially. It is labelled by how its sides
+ * were paired: "matched by reference" when each deposit's bank description
+ * names its card's reference, "identical — order doesn't matter" when nothing
+ * distinguishes either side, or "same resident — order doesn't matter" when
+ * the bank distinguishes the transfers but every payment is one resident's
+ * with no reference to pair against. Expanding it shows both sides.
+ *
  * Props
- *   items          planReadyToReconcile output (already LLC-filtered, sorted)
+ *   items          planReadyToReconcile output (already LLC-filtered, sorted);
+ *                  single items and cluster items
  *   isLoading      pool still loading
  *   residentById   id -> resident, for names
  *   llcLabel       llc_id -> legal name
@@ -74,7 +86,8 @@ export default function ReadyToReconcilePanel({
   const [progress, setProgress] = useState(null);   // { done, total, current } while running
   const [summary, setSummary] = useState(null);     // { succeeded, failed, total } after a run
 
-  const itemIds = useMemo(() => new Set(items.map(it => it.deposit.id)), [items]);
+  const itemIds = useMemo(() => new Set(items.map(readyItemId)), [items]);
+  const readyCount = useMemo(() => countReadyDeposits(items), [items]);
   // Drop stale unticks for deposits that have left the list, so the set can't
   // grow without bound across refetches.
   useEffect(() => {
@@ -84,8 +97,9 @@ export default function ReadyToReconcilePanel({
     });
   }, [itemIds]);
 
+  // Deposit ids and cluster keys — a cluster is one tick.
   const selectedIds = useMemo(
-    () => new Set(items.filter(it => !unticked.has(it.deposit.id)).map(it => it.deposit.id)),
+    () => new Set(items.map(readyItemId).filter(id => !unticked.has(id))),
     [items, unticked],
   );
   const { count: selectedCount, total: selectedTotal } = useMemo(
@@ -99,7 +113,9 @@ export default function ReadyToReconcilePanel({
     if (next.has(id)) next.delete(id); else next.add(id);
     return next;
   });
-  const setAll = (ticked) => setUnticked(ticked ? new Set() : new Set(items.map(it => it.deposit.id)));
+  const setAll = (ticked) => setUnticked(ticked ? new Set() : new Set(items.map(readyItemId)));
+  const allTicked = items.length > 0 && selectedIds.size === items.length;
+  const someTicked = selectedIds.size > 0 && selectedIds.size < items.length;
   const toggleExpand = (id) => setExpanded(prev => {
     const next = new Set(prev);
     if (next.has(id)) next.delete(id); else next.add(id);
@@ -176,6 +192,124 @@ export default function ReadyToReconcilePanel({
     </div>
   );
 
+  // A balanced identical cluster, expanded: both sides, pair by pair, so the
+  // operator can see the counts match and — when paired by reference — the
+  // shared reference that links each pair.
+  const renderClusterPairs = (cluster) => {
+    const byRef = cluster.pairing === CLUSTER_PAIRING.REFERENCE;
+    return (
+      <div className="space-y-1.5 py-1">
+        <div className="grid grid-cols-[1fr_auto_1fr] gap-2 px-1 text-[10px] uppercase tracking-wide text-muted-foreground">
+          <span>{cluster.count} deposits</span>
+          <span />
+          <span>{cluster.cards.length} matching {cluster.cards.every(c => c.pniCount > 0 && c.paymentCount === 0) ? "PNI rows" : "payments"}</span>
+        </div>
+        {cluster.pairs.map(({ deposit, card, ref }) => (
+          <div key={deposit.id} className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 rounded border bg-white px-2 py-1.5 text-xs">
+            <div className="min-w-0">
+              <div className="truncate" title={deposit.description || ""}>{deposit.description || "—"}</div>
+              <div className="text-muted-foreground">
+                {fmtDate(deposit.transaction_date)}{deposit.check_number ? ` · Ref ${deposit.check_number}` : ""} · <span className="font-semibold text-emerald-600">+{fmt(deposit.amount)}</span>
+              </div>
+            </div>
+            <div className="flex flex-col items-center text-[10px] text-muted-foreground" title={byRef ? `Both sides carry ${ref}` : "Any pairing gives the same result"}>
+              <ArrowLeftRight className={`w-3.5 h-3.5 ${byRef ? "text-sky-600" : "text-slate-400"}`} />
+              {byRef ? <span className="font-mono text-sky-800">{ref}</span> : <span>any order</span>}
+            </div>
+            <div className="min-w-0">{renderMembers(card)}</div>
+          </div>
+        ))}
+      </div>
+    );
+  };
+
+  const renderClusterRow = (it) => {
+    const ticked = selectedIds.has(it.key);
+    const open = expanded.has(it.key);
+    const byRef = it.pairing === CLUSTER_PAIRING.REFERENCE;
+    const sameResident = it.pairing === CLUSTER_PAIRING.SAME_RESIDENT;
+    const names = [...new Set(it.cards.flatMap(cardResidents))];
+    const hasPni = it.cards.some(c => c.pniCount > 0);
+    const cardRefs = [...new Set(it.cards.map(c => c.ref).filter(Boolean))];
+    const first = it.deposits[0];
+    return (
+      <React.Fragment key={it.key}>
+        <TableRow className={`${ticked ? "" : "opacity-60"} bg-sky-50/40`} data-cluster={it.pairing}>
+          <TableCell>
+            <input
+              type="checkbox"
+              checked={ticked}
+              onChange={() => toggle(it.key)}
+              disabled={isRunning}
+              aria-label={`Reconcile ${it.count} identical deposits of ${fmt(it.amount)} on ${fmtDate(it.date)} as one unit`}
+            />
+          </TableCell>
+          <TableCell className="text-xs whitespace-nowrap">{llcName(it.llcId)}</TableCell>
+          <TableCell className="text-xs text-muted-foreground whitespace-nowrap">{fmtDate(it.date)}</TableCell>
+          <TableCell className="text-right whitespace-nowrap">
+            <div className="font-semibold text-sm text-emerald-600">+{fmt(it.total)}</div>
+            <div className="text-[11px] text-muted-foreground">{it.count} × {fmt(it.amount)}</div>
+          </TableCell>
+          <TableCell className="text-xs max-w-[16rem]">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <Copy className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+              <span className="font-medium">{it.count} identical deposits</span>
+              {byRef ? (
+                <Badge
+                  className="bg-sky-100 text-sky-800 text-[10px] shrink-0"
+                  title="Each deposit's bank description carries the reference on exactly one of the matching payments. Expand to see the shared reference on every pair."
+                >
+                  matched by reference
+                </Badge>
+              ) : sameResident ? (
+                <Badge
+                  className="bg-sky-100 text-sky-800 text-[10px] shrink-0"
+                  title="These transfers all belong to one resident and the payments carry no reference to pair against. Which deposit links to which payment does not change the accounting."
+                >
+                  same resident — order doesn't matter
+                </Badge>
+              ) : (
+                <Badge
+                  className="bg-sky-100 text-sky-800 text-[10px] shrink-0"
+                  title="Several transfers of the same amount arrived the same day and the CRM holds the same number of matching payments. They pair one-to-one; which goes with which makes no difference to the accounting."
+                >
+                  identical — order doesn't matter
+                </Badge>
+              )}
+            </div>
+            <div className="text-muted-foreground truncate mt-0.5" title={first?.description || ""}>{first?.description || "—"}</div>
+          </TableCell>
+          <TableCell className="text-xs max-w-[18rem]">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="font-medium">{it.cards.length} matching {hasPni ? "cards" : "payments"}</span>
+              <span className="text-muted-foreground truncate">· {names.join(", ")}</span>
+              {hasPni && <Badge className="bg-violet-100 text-violet-700 text-[10px] shrink-0">includes PNI</Badge>}
+            </div>
+            <button
+              type="button"
+              className="inline-flex items-center gap-0.5 text-sky-700 hover:underline mt-0.5"
+              onClick={() => toggleExpand(it.key)}
+            >
+              {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+              {open ? "Hide" : "Show"} both sides ({it.count} ↔ {it.cards.length})
+            </button>
+          </TableCell>
+          <TableCell className="text-xs whitespace-nowrap">{fmtDate(it.date)}</TableCell>
+          <TableCell className="text-xs whitespace-nowrap" title="Same day as the deposits">same day</TableCell>
+          <TableCell className="text-xs whitespace-nowrap">
+            {byRef ? "by reference" : (cardRefs.length === 1 ? cardRefs[0] : "—")}
+          </TableCell>
+        </TableRow>
+        {open && (
+          <TableRow className="bg-muted/20 hover:bg-muted/20">
+            <TableCell />
+            <TableCell colSpan={8}>{renderClusterPairs(it)}</TableCell>
+          </TableRow>
+        )}
+      </React.Fragment>
+    );
+  };
+
   if (isLoading) {
     return (
       <div className="flex justify-center py-12">
@@ -189,7 +323,9 @@ export default function ReadyToReconcilePanel({
       <p className="text-xs text-muted-foreground">
         Each deposit below has <strong>exactly one</strong> posted card at its amount within{" "}
         {UNAMBIGUOUS_NEAR_DAYS} days, and nothing else at that amount within {UNAMBIGUOUS_CLEAR_DAYS} days,
-        in its own LLC. Scan the pairs and <strong>untick anything that looks wrong</strong>. Nothing is
+        in its own LLC. A blue <strong>identical cluster</strong> row is several same-day transfers of
+        one amount against exactly that many matching payments — it ticks as one unit and pairs
+        one-to-one. Scan the pairs and <strong>untick anything that looks wrong</strong>. Nothing is
         linked until you click Reconcile selected; each deposit then goes through the same reconcile
         check as the dialog, one at a time.
       </p>
@@ -198,7 +334,7 @@ export default function ReadyToReconcilePanel({
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-emerald-50/50 px-3 py-2">
         <div className="text-sm">
           <strong>{selectedCount.toLocaleString()}</strong> selected · <strong>{fmt(selectedTotal)}</strong>
-          <span className="text-xs text-muted-foreground"> of {items.length.toLocaleString()} ready</span>
+          <span className="text-xs text-muted-foreground"> of {readyCount.toLocaleString()} ready</span>
         </div>
         <div className="flex items-center gap-2">
           <Button variant="ghost" size="sm" className="h-7 text-xs" disabled={isRunning || items.length === 0} onClick={() => setAll(true)}>
@@ -285,8 +421,8 @@ export default function ReadyToReconcilePanel({
                   <input
                     type="checkbox"
                     aria-label="Tick or untick every row"
-                    checked={selectedCount === items.length && items.length > 0}
-                    ref={el => { if (el) el.indeterminate = selectedCount > 0 && selectedCount < items.length; }}
+                    checked={allTicked}
+                    ref={el => { if (el) el.indeterminate = someTicked; }}
                     onChange={e => setAll(e.target.checked)}
                     disabled={isRunning}
                   />
@@ -303,9 +439,14 @@ export default function ReadyToReconcilePanel({
             </TableHeader>
             <TableBody>
               {items.map(it => {
+                if (it.kind === "cluster") return renderClusterRow(it);
                 const { deposit: t, card } = it;
                 const ticked = selectedIds.has(t.id);
                 const isGroup = card.type === "group";
+                // Inferred at read time from a shared check number + date
+                // (legacy rows with no check_group_id) — say so, since the
+                // operator is being asked to trust a grouping nobody recorded.
+                const isDerived = isGroup && !!card.derived;
                 const isPniOnly = card.pniCount > 0 && card.paymentCount === 0;
                 const hasPni = card.pniCount > 0;
                 const open = expanded.has(t.id);
@@ -331,8 +472,16 @@ export default function ReadyToReconcilePanel({
                       </TableCell>
                       <TableCell className="text-xs max-w-[18rem]">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          {isGroup && <Layers className="w-3.5 h-3.5 text-emerald-600 shrink-0" />}
+                          {isGroup && <Layers className={`w-3.5 h-3.5 shrink-0 ${isDerived ? "text-amber-600" : "text-emerald-600"}`} />}
                           <span className="font-medium truncate">{names.join(", ")}</span>
+                          {isDerived && (
+                            <Badge
+                              className="bg-amber-100 text-amber-800 text-[10px] shrink-0"
+                              title="These payments share a check number and date but were imported without a check group. Expand to confirm they belong together before reconciling."
+                            >
+                              grouped by check number
+                            </Badge>
+                          )}
                           {hasPni && (
                             <Badge className="bg-violet-100 text-violet-700 text-[10px] shrink-0">
                               {isPniOnly ? "PNI reimbursement" : "includes PNI"}

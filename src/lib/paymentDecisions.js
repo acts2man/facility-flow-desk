@@ -363,7 +363,7 @@ export function comparePayeeName(workerName, payeeName, akaNames = []) {
  * What to say about the bank payee BEFORE an ACH is recorded. Three states,
  * worded differently, and 'pending' never looks like 'active'.
  *
- * @returns {{ state, tone: 'quiet'|'prominent'|'warn', title, detail }}
+ * @returns {{ state, tone: 'quiet'|'prominent'|'warn', title, detail, needsName?: true }}
  */
 export function payeeNotice({ enrolment, workerName, akaNames = [], companyName } = {}) {
   const who = String(workerName || 'this worker').trim();
@@ -397,16 +397,23 @@ export function payeeNotice({ enrolment, workerName, akaNames = [], companyName 
     };
   }
   if (cmp === 'different') {
+    // The stored name does not read as the worker. That covers a spouse on the
+    // account AND a one-letter transposition the bank has on file ("Peti,
+    // Ateilaite" for Atelaite Peti) — both are surfaced, never silently
+    // accepted, because the statement will carry the name exactly as stored.
     return {
       state: 'different', tone: 'prominent',
       title: `${sendTo} · enrolment active at ${co}`,
-      detail: `This account is NOT in ${who}'s name. Send the ACH to the payee exactly as written above — `
-        + 'sending it to the worker\'s name gets it rejected or misrouted.',
+      detail: `Bank payee reads "${payee}" for ${who}. Confirm this is the right account. `
+        + 'Send the ACH to the payee exactly as written — sending it to the worker\'s name gets it '
+        + 'rejected or misrouted.',
     };
   }
   if (cmp === 'blank') {
+    // needsName tells the screen this is the moment to capture the name: the
+    // operator is looking at the bank's payee list right now.
     return {
-      state: 'match', tone: 'quiet',
+      state: 'match', tone: 'quiet', needsName: true,
       title: `${sendTo} · enrolment active at ${co}`,
       detail: `No payee name is recorded for this account. Confirm it is ${who}'s before sending.`,
     };
@@ -515,4 +522,47 @@ export function outstandingDaysFor({ outstanding, fetched = true, staffId, llcId
   const row = outstanding.find((r) => r.staff_id === staffId && r.llc_id === llcId
     && r.period_start === periodStart && r.period_end === periodEnd);
   return row ? (Number(row.days) || 0) : 0;
+}
+
+/* ─────────────────────── THE BANK ACCOUNT DEFAULT ──────────────────────── */
+
+/**
+ * The bank account to preselect for a paying company: the SAME one
+ * public.payout_default_bank_account(p_llc_id) resolves when the dialog sends
+ * null — exactly one active account, and nothing otherwise. Two accounts on a
+ * company means the operator picks; there is no "probably the first one" for
+ * money leaving a bank.
+ *
+ * record_contractor_payment already falls back to this rule, so nothing has
+ * ever been recorded without an account. What was wrong was the screen: an
+ * empty "Choose" dropdown on a field the operator did not need to fill in.
+ *
+ * @param {Array<{id:string}>} accounts the company's ACTIVE accounts, as
+ *   getBankAccounts() or a payout-run entry's bank_accounts return them
+ * @returns {{ account: object|null, single: boolean }} the account to
+ *   preselect (null when ambiguous or absent) and whether the field has only
+ *   one possible value — the case with no decision in it.
+ */
+export function defaultBankAccount(accounts = []) {
+  const list = Array.isArray(accounts) ? accounts.filter((a) => a && a.id) : [];
+  if (list.length === 1) return { account: list[0], single: true };
+  return { account: null, single: false };
+}
+
+/**
+ * How a bank account is named on the payment screens: the account, then the
+ * bank when the account's own name does not already say it, then the last four
+ * — "Operating ····7959", "Wells Fargo Checking ····7959". Payout-run entries
+ * arrive with a `label` already built in SQL, which is used as-is.
+ */
+export function bankAccountLabel(account) {
+  if (!account) return '';
+  if (account.label) return account.label;
+  const name = (account.account_name || '').trim();
+  const bank = (account.bank_name || '').trim();
+  const head = bank && !name.toLowerCase().includes(bank.toLowerCase())
+    ? [name, bank].filter(Boolean).join(' · ')
+    : name || bank;
+  const last4 = account.last_four ? ` ····${account.last_four}` : '';
+  return `${head}${last4}`.trim();
 }

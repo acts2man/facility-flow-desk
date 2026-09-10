@@ -5,6 +5,9 @@ import {
   isPastCutoff,
   isValidLast4,
   buildSubmittedPayload,
+  buildApprovedPayload,
+  buildPayeeNamePayload,
+  normalizePayeeName,
   groupByCompany,
   achPairKey,
   describeWriteError,
@@ -134,6 +137,67 @@ describe('buildSubmittedPayload', () => {
   it('refuses to build a write with no ids', () => {
     expect(buildSubmittedPayload({ staff_id: '', llc_id: 'LLC-0002' }, today).ok).toBe(false);
     expect(buildSubmittedPayload({ staff_id: 'staff-1', llc_id: null }, today).ok).toBe(false);
+  });
+});
+
+describe('normalizePayeeName', () => {
+  it('trims and otherwise leaves the name exactly as typed — a transposition is the point', () => {
+    expect(normalizePayeeName('  Peti, Ateilaite ')).toBe('Peti, Ateilaite');
+    expect(normalizePayeeName('NAKAUCIRI, RUPENI')).toBe('NAKAUCIRI, RUPENI');
+  });
+  it('is null for nothing', () => {
+    expect(normalizePayeeName('')).toBeNull();
+    expect(normalizePayeeName('   ')).toBeNull();
+    expect(normalizePayeeName(null)).toBeNull();
+    expect(normalizePayeeName(undefined)).toBeNull();
+  });
+});
+
+describe('buildApprovedPayload', () => {
+  const ids = { staff_id: 'f80c75f9-6e42-4280-a120-90da4a75cbbd', llc_id: 'LLC-0002' };
+  const today = '2026-09-10';
+
+  it('writes status active and today as the approval date, keyed on the ids', () => {
+    expect(buildApprovedPayload(ids, today)).toEqual({
+      ok: true,
+      payload: { ...ids, status: 'active', approved_on: today },
+    });
+  });
+  it('writes the payee name as the bank shows it when supplied', () => {
+    const r = buildApprovedPayload({ ...ids, payee_name_at_bank: ' Peti, Ateilaite ' }, today);
+    expect(r.ok).toBe(true);
+    expect(r.payload.payee_name_at_bank).toBe('Peti, Ateilaite');
+  });
+  it('never writes a blank name, so approving cannot wipe one captured at submission', () => {
+    const r = buildApprovedPayload({ ...ids, payee_name_at_bank: '   ' }, today);
+    expect(r.ok).toBe(true);
+    expect(r.payload).not.toHaveProperty('payee_name_at_bank');
+  });
+  it('refuses to build a write with no ids', () => {
+    expect(buildApprovedPayload({ staff_id: ids.staff_id }, today).ok).toBe(false);
+    expect(buildApprovedPayload({ llc_id: ids.llc_id }, today).ok).toBe(false);
+  });
+});
+
+describe('buildPayeeNamePayload', () => {
+  const ids = { staff_id: 'f80c75f9-6e42-4280-a120-90da4a75cbbd', llc_id: 'LLC-0002' };
+
+  it('is an update addressed by the ids, carrying ONLY the payee name', () => {
+    expect(buildPayeeNamePayload({ ...ids, payee_name_at_bank: 'Peti, Ateilaite' })).toEqual({
+      ok: true,
+      match: ids,
+      payload: { payee_name_at_bank: 'Peti, Ateilaite' },
+    });
+  });
+  it('a blank clears the name to null — the profile lets an operator undo a wrong entry', () => {
+    expect(buildPayeeNamePayload({ ...ids, payee_name_at_bank: '' }).payload).toEqual({ payee_name_at_bank: null });
+  });
+  it('never touches status or dates', () => {
+    const r = buildPayeeNamePayload({ ...ids, payee_name_at_bank: 'x', status: 'active', approved_on: '2026-09-10' });
+    expect(Object.keys(r.payload)).toEqual(['payee_name_at_bank']);
+  });
+  it('refuses to build a write with no ids', () => {
+    expect(buildPayeeNamePayload({ staff_id: ids.staff_id, payee_name_at_bank: 'x' }).ok).toBe(false);
   });
 });
 

@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import {
   normalizeCandidate,
+  derivedGroupKey,
+  looksLikeCheckNumber,
   groupReconcileCandidates,
   buildReconcileCards,
   sumSelectedCards,
@@ -94,6 +96,237 @@ describe("groupReconcileCandidates", () => {
     expect(cards).toHaveLength(1);
     expect(cards[0].type).toBe("group");
     expect(cards[0].total).toBe(500);
+  });
+});
+
+describe("groupReconcileCandidates — derived groups (legacy multi-resident checks)", () => {
+  const AP = "LLC-0002"; // Abundant Peace
+  // The live case: one physical check, ref 1416149, dated 2026-05-13, paying two
+  // residents' invoices; both rows imported with check_group_id NULL.
+  const peltier = { id: "p-peltier", amount: 1481.46, payment_date: "2026-05-13", reference_number: "1416149", check_group_id: null, llc_id: AP, resident_id: "r-peltier", method: "check" };
+  const golsong = { id: "p-golsong", amount: 1420.07, payment_date: "2026-05-13", reference_number: "1416149", check_group_id: null, llc_id: AP, resident_id: "r-golsong", method: "check" };
+
+  it("derivedGroupKey is (llc | trimmed ref | date) for an ungrouped payment, null otherwise", () => {
+    expect(derivedGroupKey(normalizeCandidate({ ...peltier, reference_number: " 1416149 " }, "payment"))).toBe(`${AP}|1416149|2026-05-13`);
+    expect(derivedGroupKey(normalizeCandidate({ ...peltier, check_group_id: "g1" }, "payment"))).toBeNull();
+    expect(derivedGroupKey(normalizeCandidate({ ...peltier, reference_number: "   " }, "payment"))).toBeNull();
+    expect(derivedGroupKey(normalizeCandidate({ ...peltier, reference_number: null }, "payment"))).toBeNull();
+    expect(derivedGroupKey(normalizeCandidate({ ...peltier, llc_id: null }, "payment"))).toBeNull();
+    expect(derivedGroupKey(normalizeCandidate({ ...peltier, payment_date: null }, "payment"))).toBeNull();
+    expect(derivedGroupKey(normalizeCandidate({ id: "t1", amount: 50, reference_number: "1416149", transaction_date: "2026-05-13", llc_id: AP }, "pni"))).toBeNull();
+  });
+
+  it("two ungrouped rows sharing (llc, ref, date) form ONE derived group card totalling both", () => {
+    const cards = buildReconcileCards({ payments: [peltier, golsong] });
+    expect(cards).toHaveLength(1);
+    const g = cards[0];
+    expect(g.type).toBe("group");
+    expect(g.derived).toBe(true);
+    expect(g.groupId).toBeNull();
+    expect(g.key).toBe(`derived:${AP}|1416149|2026-05-13`);
+    expect(g.ref).toBe("1416149");
+    expect(g.total).toBe(2901.53);
+    expect(g.paymentCount).toBe(2);
+    expect(g.pniCount).toBe(0);
+    expect(g.paymentIds).toEqual(["p-peltier", "p-golsong"]);
+    expect(g.pniIds).toEqual([]);
+    expect(g.members.map(m => m.id)).toEqual(["p-peltier", "p-golsong"]);
+    // Selection helpers see a derived group exactly like a real one.
+    expect(sumSelectedCards(cards, [g.key])).toBe(2901.53);
+    expect(collectSelectedIds(cards, [g.key])).toEqual({ paymentIds: ["p-peltier", "p-golsong"], pniIds: [] });
+  });
+
+  it("a real check_group_id group is marked derived: false", () => {
+    const cards = buildReconcileCards({ payments: [{ ...peltier, check_group_id: "g1" }, { ...golsong, check_group_id: "g1" }] });
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({ type: "group", derived: false, groupId: "g1", key: "group:g1", total: 2901.53 });
+  });
+
+  it("a row alone under its triple stays a single card, exactly as before", () => {
+    const cards = buildReconcileCards({ payments: [peltier, { ...golsong, reference_number: "1416150" }] });
+    expect(cards).toHaveLength(2);
+    expect(cards.every(c => c.type === "single")).toBe(true);
+    expect(cards[0]).toMatchObject({ key: "payment:p-peltier", total: 1481.46 });
+    expect(cards[1]).toMatchObject({ key: "payment:p-golsong", total: 1420.07 });
+  });
+
+  it("never merges across llc_id", () => {
+    const cards = buildReconcileCards({ payments: [peltier, { ...golsong, llc_id: "LLC-0001" }] });
+    expect(cards).toHaveLength(2);
+    expect(cards.every(c => c.type === "single")).toBe(true);
+  });
+
+  it("never merges across payment_date — a repeated check number in a later month is a different check", () => {
+    const cards = buildReconcileCards({ payments: [peltier, { ...golsong, payment_date: "2026-06-13" }] });
+    expect(cards).toHaveLength(2);
+    expect(cards.every(c => c.type === "single")).toBe(true);
+  });
+
+  it("never merges rows with a blank or null reference_number that merely share a date", () => {
+    const blank = buildReconcileCards({ payments: [{ ...peltier, reference_number: "" }, { ...golsong, reference_number: "  " }] });
+    expect(blank).toHaveLength(2);
+    expect(blank.every(c => c.type === "single")).toBe(true);
+    const nul = buildReconcileCards({ payments: [{ ...peltier, reference_number: null }, { ...golsong, reference_number: null }] });
+    expect(nul).toHaveLength(2);
+    expect(nul.every(c => c.type === "single")).toBe(true);
+  });
+
+  it("never merges rows with no llc_id together, even when ref and date match", () => {
+    const cards = buildReconcileCards({ payments: [{ ...peltier, llc_id: null }, { ...golsong, llc_id: null }] });
+    expect(cards).toHaveLength(2);
+    expect(cards.every(c => c.type === "single")).toBe(true);
+  });
+
+  it("matches on the trimmed reference, so ' 1416149' and '1416149' are the same check", () => {
+    const cards = buildReconcileCards({ payments: [{ ...peltier, reference_number: " 1416149" }, { ...golsong, reference_number: "1416149 " }] });
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({ type: "group", derived: true, ref: "1416149", total: 2901.53 });
+  });
+
+  it("never pulls a PNI row into a derived group, even with the same ref, date and LLC", () => {
+    const pniRow = { id: "t-1", amount: 25, reference_number: "1416149", transaction_date: "2026-05-13", llc_id: AP, txn_type: "deposit" };
+    const cards = buildReconcileCards({ payments: [peltier, golsong], pniTransactions: [pniRow] });
+    expect(cards).toHaveLength(2);
+    const g = cards.find(c => c.type === "group");
+    expect(g.derived).toBe(true);
+    expect(g.total).toBe(2901.53);
+    expect(g.pniCount).toBe(0);
+    expect(cards.find(c => c.type === "single")).toMatchObject({ kind: "pni", key: "pni:t-1", total: 25 });
+  });
+
+  it("a PNI row joins a group ONLY through a real check_group_id", () => {
+    const pniRow = { id: "t-1", amount: 25, reference_number: "1416149", transaction_date: "2026-05-13", llc_id: AP, check_group_id: "g1" };
+    const cards = buildReconcileCards({
+      payments: [{ ...peltier, check_group_id: "g1" }, { ...golsong, check_group_id: "g1" }],
+      pniTransactions: [pniRow],
+    });
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({ derived: false, pniCount: 1, paymentCount: 2, total: 2926.53 });
+  });
+
+  it("a recorded check_group_id always wins over the triple: a grouped row never joins a derived group", () => {
+    // Three rows share the triple, but one already belongs to a real group.
+    const cards = buildReconcileCards({
+      payments: [peltier, golsong, { id: "p-3", amount: 10, payment_date: "2026-05-13", reference_number: "1416149", llc_id: AP, check_group_id: "g9" }],
+    });
+    expect(cards).toHaveLength(2);
+    expect(cards.find(c => c.derived)).toMatchObject({ total: 2901.53, paymentIds: ["p-peltier", "p-golsong"] });
+    expect(cards.find(c => !c.derived)).toMatchObject({ groupId: "g9", total: 10 });
+  });
+
+  it("keeps separate derived groups separate and preserves first-appearance order", () => {
+    const cards = buildReconcileCards({
+      payments: [
+        { ...peltier, id: "a1", reference_number: "2002" },
+        { ...peltier, id: "a2", reference_number: "1001" },
+        { ...peltier, id: "a3", reference_number: "2002" },
+        { ...peltier, id: "a4", reference_number: "1001" },
+      ],
+    });
+    expect(cards.map(c => c.ref)).toEqual(["2002", "1001"]);
+    expect(cards.map(c => c.paymentIds)).toEqual([["a1", "a3"], ["a2", "a4"]]);
+  });
+
+  // ── Physical checks ONLY ────────────────────────────────────────────────────
+  // A shared reference on one date means "one piece of paper" only for a check.
+  // For ACH the reference is a bank account number or a Bill.com batch id that
+  // many separate transfers share, so inferring a group there merges money that
+  // arrived as separate deposits.
+
+  describe("derived groups form for physical checks only", () => {
+    // The live over-merge: three MasterCare ACH payments to Mary McCracken, all
+    // 2026-01-12, all $4,356.46, all ref "Acct 1364" (an ACCOUNT number), same
+    // LLC. The bank shows three separate $4,356.46 deposits that day.
+    const mccracken = (id) => ({
+      id, amount: 4356.46, payment_date: "2026-01-12", reference_number: "Acct 1364",
+      check_group_id: null, llc_id: AP, resident_id: "r-mccracken", method: "ach",
+    });
+    const mccrackenRows = [mccracken("m1"), mccracken("m2"), mccracken("m3")];
+
+    it("three same-day ACH rows sharing an account-number reference stay three single cards, never one $13,069.38 group", () => {
+      const cards = buildReconcileCards({ payments: mccrackenRows });
+      expect(cards).toHaveLength(3);
+      expect(cards.every(c => c.type === "single")).toBe(true);
+      expect(cards.map(c => c.total)).toEqual([4356.46, 4356.46, 4356.46]);
+      expect(cards.map(c => c.key)).toEqual(["payment:m1", "payment:m2", "payment:m3"]);
+      expect(cards.some(c => c.total === 13069.38)).toBe(false);
+    });
+
+    it("each McCracken single card is an exact match for its own $4,356.46 deposit", () => {
+      const deposit = { amount: 4356.46, transaction_date: "2026-01-12", check_number: null };
+      const ranked = rankReconcileCards(buildReconcileCards({ payments: mccrackenRows }), deposit);
+      expect(ranked).toHaveLength(3);
+      expect(ranked.every(r => r.exactAmount && r.dayGap === 0)).toBe(true);
+      // Each is at most the deposit, so the "this amount or smaller" narrowing keeps all three visible.
+      expect(ranked.every(r => isAtMostDeposit(r.card, deposit))).toBe(true);
+    });
+
+    it("derivedGroupKey is null for every ACH row, even a numeric reference", () => {
+      expect(derivedGroupKey(normalizeCandidate(mccracken("m1"), "payment"))).toBeNull();
+      expect(derivedGroupKey(normalizeCandidate({ ...mccracken("m1"), reference_number: "1416149" }, "payment"))).toBeNull();
+    });
+
+    it("method 'check' with reference 1416149 still groups — the original Peltier/Golsong case", () => {
+      expect(peltier.method).toBe("check");
+      const cards = buildReconcileCards({ payments: [peltier, golsong] });
+      expect(cards).toHaveLength(1);
+      expect(cards[0]).toMatchObject({ type: "group", derived: true, ref: "1416149", total: 2901.53, paymentIds: ["p-peltier", "p-golsong"] });
+    });
+
+    it("method 'check' with a non-numeric reference does not group", () => {
+      for (const ref of ["QB Payments 251539", "996XRSOZI15B5NL", "P26080402 - 3944280", "Acct 1364", "1416149A", "14 16149"]) {
+        const cards = buildReconcileCards({ payments: [{ ...peltier, reference_number: ref }, { ...golsong, reference_number: ref }] });
+        expect(cards, ref).toHaveLength(2);
+        expect(cards.every(c => c.type === "single"), ref).toBe(true);
+        expect(derivedGroupKey(normalizeCandidate({ ...peltier, reference_number: ref }, "payment")), ref).toBeNull();
+      }
+    });
+
+    it("method credit_card, other, ach, intercompany, or null with a numeric reference does not group", () => {
+      for (const method of ["credit_card", "other", "ach", "intercompany", null, undefined]) {
+        const cards = buildReconcileCards({ payments: [{ ...peltier, method }, { ...golsong, method }] });
+        expect(cards, String(method)).toHaveLength(2);
+        expect(cards.every(c => c.type === "single"), String(method)).toBe(true);
+        expect(derivedGroupKey(normalizeCandidate({ ...peltier, method }, "payment")), String(method)).toBeNull();
+      }
+    });
+
+    it("a numeric reference of 2 or 11 characters does not group; 3 and 10 do (boundary)", () => {
+      const pair = (ref) => buildReconcileCards({ payments: [{ ...peltier, reference_number: ref }, { ...golsong, reference_number: ref }] });
+      expect(pair("12").every(c => c.type === "single")).toBe(true);
+      expect(pair("12345678901").every(c => c.type === "single")).toBe(true);
+      expect(pair("123")).toHaveLength(1);
+      expect(pair("123")[0]).toMatchObject({ type: "group", derived: true, ref: "123" });
+      expect(pair("1234567890")).toHaveLength(1);
+      expect(pair("1234567890")[0]).toMatchObject({ type: "group", derived: true, ref: "1234567890" });
+      expect(looksLikeCheckNumber("12")).toBe(false);
+      expect(looksLikeCheckNumber("123")).toBe(true);
+      expect(looksLikeCheckNumber("1234567890")).toBe(true);
+      expect(looksLikeCheckNumber("12345678901")).toBe(false);
+      expect(looksLikeCheckNumber("")).toBe(false);
+      expect(looksLikeCheckNumber(null)).toBe(false);
+      expect(looksLikeCheckNumber(1416149)).toBe(false); // must be the trimmed string
+    });
+
+    it("a real check_group_id still groups regardless of method or reference shape", () => {
+      const cards = buildReconcileCards({
+        payments: [
+          { ...mccracken("m1"), check_group_id: "g-real" },
+          { ...mccracken("m2"), check_group_id: "g-real", method: "credit_card", reference_number: "QB Payments 251539" },
+        ],
+      });
+      expect(cards).toHaveLength(1);
+      expect(cards[0]).toMatchObject({ type: "group", derived: false, groupId: "g-real", total: 8712.92, paymentIds: ["m1", "m2"] });
+    });
+  });
+
+  it("scores a derived group on its TOTAL and newest member date, like any group", () => {
+    const deposit = { amount: 2901.53, transaction_date: "2026-05-13", check_number: null };
+    const ranked = rankReconcileCards(buildReconcileCards({ payments: [peltier, golsong] }), deposit);
+    expect(ranked).toHaveLength(1);
+    expect(ranked[0].exactAmount).toBe(true);
+    expect(ranked[0].dayGap).toBe(0);
+    expect(ranked[0].date).toBe("2026-05-13");
   });
 });
 

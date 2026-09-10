@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, AlertTriangle, ArrowLeft, Info, HandCoins } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -33,9 +33,16 @@ import {
   LOAN_STATE, classifyLoansForPayment, loanSkipNote, composeNotes,
   partitionAdjustments, adjustmentPeriodLabel, companiesForPeriod,
   overrideExplanation, payeeNotice, defaultLedgerMethod, defaultPayoutRunMethod,
-  llcNamer, homeList, DUPLICATE_TONE, duplicateNotice, outstandingDaysFor,
+  llcNamer, homeList, defaultBankAccount,
+  DUPLICATE_TONE, duplicateNotice, outstandingDaysFor,
 } from "@/lib/paymentDecisions";
 import { OverrideNote, PayeeNoticeBox, CompaniesForPeriodBox } from "./PaymentContextNotes";
+import { BankAccountField } from "./BankAccountField";
+// The one write this dialog makes OUTSIDE record_contractor_payment: the name
+// the bank shows for an account, captured from the payee notice while the
+// operator is looking at the bank screen. An UPDATE on the existing enrolment
+// row only — it never creates one.
+import { savePayeeNameAtBank } from "@/lib/achEnrollmentData";
 // The payout run speaks its own vocabulary — 'live_check' where the ledger says
 // 'check' — and its own method/status lists are the ones
 // disbursement_entry's CHECK constraints allow. Aliased rather than merged:
@@ -189,6 +196,7 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
   // The write. Its onSuccess refreshes every who-is-owed screen by prefix —
   // this component and its parent do no invalidating of their own.
   const recordM = useRecordContractorPayment();
+  const queryClient = useQueryClient();
 
   // Locked to the row it was opened from, when there is one.
   const lockedStaffId = row?.staff_id || staffId || null;
@@ -212,6 +220,11 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
   // first keystroke it is theirs and is never written over.
   const [referenceTouched, setReferenceTouched] = useState(false);
   const [bankAccountId, setBankAccountId] = useState("");
+  // Whether the operator has chosen a bank account themselves. Until they do
+  // the field carries the company's default — the one account when there is
+  // only one, the same answer payout_default_bank_account() gives the RPC —
+  // and is recomputed when the company changes. A choice is never overwritten.
+  const [bankTouched, setBankTouched] = useState(false);
   const [gross, setGross] = useState(() =>
     row?.gross != null ? String(Number(row.gross).toFixed(2)) : "");
   const [adjIds, setAdjIds] = useState([]);
@@ -350,11 +363,30 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
   const payee = method === "ach" && llcId && enrolQ.isFetched
     ? payeeNotice({ enrolment, workerName, akaNames: facts?.aka_names || [], companyName: llcLabelFor(llcId) })
     : null;
+  // "Record it now" on the payee notice when no name is on file. Offered only
+  // while an enrolment row exists to carry it; the refetch re-reads the notice
+  // as match or different, so a transposed name is surfaced straight away.
+  const recordPayeeName = enrolment
+    ? async (name) => {
+      await savePayeeNameAtBank({ staff_id: effectiveStaffId, llc_id: llcId, payee_name_at_bank: name });
+      await queryClient.invalidateQueries({ queryKey: ["payments-ach-enrolment", effectiveStaffId, llcId] });
+      queryClient.invalidateQueries({ queryKey: ["ach-enrollments"] });
+      queryClient.invalidateQueries({ queryKey: ["staff-ach-enrollments", effectiveStaffId] });
+      toast({ title: "Payee name recorded", description: `${llcLabelFor(llcId)} · ${name}` });
+    }
+    : null;
 
   // A bank account belonging to another company is refused by the RPC, so drop
   // the selection whenever the company changes rather than sending it and
   // failing on the round trip.
-  useEffect(() => { setBankAccountId(""); }, [llcId]);
+  useEffect(() => { setBankAccountId(""); setBankTouched(false); }, [llcId]);
+  // THE DEFAULT: the company's only active account, preselected. Two accounts
+  // means the operator picks; none means there is nothing to pick.
+  const bankDefault = useMemo(() => defaultBankAccount(bankQ.data), [bankQ.data]);
+  useEffect(() => {
+    if (bankTouched) return;
+    setBankAccountId(bankDefault.account?.id || "");
+  }, [bankDefault.account?.id, bankTouched]);
   // Same for adjustments: the list is company-scoped, and a stale tick would be
   // an id the RPC rejects as belonging elsewhere. A change of company, worker
   // or period also hands the ticks back to the rule.
@@ -718,26 +750,20 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
                   </p>
                 )}
               </div>
-              <div>
-                <Label className="text-xs">Bank account</Label>
-                <Select value={bankAccountId} onValueChange={setBankAccountId} disabled={!llcId}>
-                  <SelectTrigger>
-                    <SelectValue placeholder={llcId ? "Choose" : "Pick a company first"} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {(bankQ.data || []).map((b) => (
-                      <SelectItem key={b.id} value={b.id}>
-                        {b.account_name}{b.last_four ? ` ····${b.last_four}` : ""}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+              <BankAccountField
+                accounts={bankQ.data || []}
+                value={bankAccountId}
+                onChange={(id) => { setBankTouched(true); setBankAccountId(id); }}
+                loading={!!llcId && bankQ.isLoading}
+                emptyText={llcId
+                  ? `No active bank account on ${llcLabelFor(llcId)}.`
+                  : "Pick a company first."}
+              />
             </div>
 
             {/* DEFECT 5 — who the bank will actually pay, said before the
                 money moves. Never the worker's name by assumption. */}
-            <PayeeNoticeBox notice={payee} />
+            <PayeeNoticeBox notice={payee} onRecordName={recordPayeeName} />
 
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -1029,12 +1055,18 @@ function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded
   const { toast } = useToast();
   // The write. Its onSuccess refreshes every who-is-owed screen by prefix.
   const markM = useMarkPayoutRunPaid();
+  const queryClient = useQueryClient();
   const [method, setMethod] = useState(() => defaultMethodForEntry(entry) || "");
   const [methodTouched, setMethodTouched] = useState(false);
   const [paidDate, setPaidDate] = useState(() => todayLA());
   const [reference, setReference] = useState("");
   const [paymentStatus, setPaymentStatus] = useState("sent");
+  // entry.bank_account_id is already payout_default_bank_account()'s answer for
+  // the entry's company — the one account when there is one — resolved in
+  // get_payout_run_entries. It is the starting value; the effect below keeps
+  // the field on the default until the operator chooses, never after.
   const [bankAccountId, setBankAccountId] = useState(() => entry?.bank_account_id || "");
+  const [bankTouched, setBankTouched] = useState(false);
   const [note, setNote] = useState("");
   const [confirming, setConfirming] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
@@ -1088,6 +1120,16 @@ function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded
   const payee = method === "direct_deposit" && enrolQ.isFetched
     ? payeeNotice({ enrolment, workerName: entry?.staff_name, akaNames: facts?.aka_names || [], companyName })
     : null;
+  // Same inline capture as the ledger form — see recordPayeeName there.
+  const recordPayeeName = enrolment
+    ? async (name) => {
+      await savePayeeNameAtBank({ staff_id: staffId, llc_id: payoutRun.llcId, payee_name_at_bank: name });
+      await queryClient.invalidateQueries({ queryKey: ["payments-ach-enrolment", staffId, payoutRun.llcId] });
+      queryClient.invalidateQueries({ queryKey: ["ach-enrollments"] });
+      queryClient.invalidateQueries({ queryKey: ["staff-ach-enrollments", staffId] });
+      toast({ title: "Payee name recorded", description: `${companyName} · ${name}` });
+    }
+    : null;
 
   // The method to preselect: an ACTIVE enrolment at this run's company wins,
   // then the run's own default (the worker's file). Only until the operator
@@ -1108,6 +1150,11 @@ function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded
     () => (Array.isArray(entry?.bank_accounts) ? entry.bank_accounts : []),
     [entry],
   );
+  const bankDefault = useMemo(() => defaultBankAccount(accounts), [accounts]);
+  useEffect(() => {
+    if (bankTouched) return;
+    setBankAccountId(bankDefault.account?.id || entry?.bank_account_id || "");
+  }, [bankDefault.account?.id, entry?.bank_account_id, bankTouched]);
   const open = Number(openDays?.n) > 0 ? openDays : null;
   const openDateList = (open?.dates || []).map(fmtDate).join(", ");
 
@@ -1287,7 +1334,7 @@ function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded
               </div>
             </div>
 
-            <PayeeNoticeBox notice={payee} />
+            <PayeeNoticeBox notice={payee} onRecordName={recordPayeeName} />
 
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -1318,25 +1365,12 @@ function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded
               </div>
             </div>
 
-            <div>
-              <Label className="text-xs">Bank account</Label>
-              <Select value={bankAccountId} onValueChange={setBankAccountId}>
-                <SelectTrigger>
-                  <SelectValue placeholder={
-                    accounts.length ? "Choose" : `No active account on ${payoutRun.companyName}`
-                  } />
-                </SelectTrigger>
-                <SelectContent>
-                  {accounts.map((b) => (
-                    <SelectItem key={b.id} value={b.id}>{b.label}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Only accounts belonging to {payoutRun.companyName}. Left blank, the run resolves the
-                company's single active account.
-              </p>
-            </div>
+            <BankAccountField
+              accounts={accounts}
+              value={bankAccountId}
+              onChange={(id) => { setBankTouched(true); setBankAccountId(id); }}
+              emptyText={`No active bank account on ${payoutRun.companyName}.`}
+            />
 
             <div>
               <Label className="text-xs">Note (optional)</Label>

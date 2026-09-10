@@ -1,12 +1,13 @@
 import React, { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabaseClient";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, CheckCircle2 } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/use-toast";
+import SbaCoverSheetButton from "@/components/bedlease/SbaCoverSheetButton";
 
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 
@@ -50,15 +51,20 @@ export default function WrapResidentModal({ facilityId, homeName, resident, onCl
   const [isCharity, setIsCharity] = useState(false);
   const [wrapDate, setWrapDate] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  // Set once the RPC succeeds — flips the modal to its confirmation step, which
+  // offers the SBA Cover Sheet. Holds the RPC's return payload.
+  const [saved, setSaved] = useState(null);
 
   const mcNum = Number(mcPortion) || 0;
   const ppNum = Number(ppPortion) || 0;
   const combined = mcNum + ppNum;
 
-  // Mirror of the RPC: charity → 60% + $500 (wrapped_loa); non-charity → 70%.
+  // Mirror of wrap_bed_lease_resident: charity → 60% of the combined rate PLUS
+  // the resident's own portion, which SSC advances (wrapped_loa); non-charity →
+  // 70%, with the resident paying their portion directly (wrapped_no_loa).
   const monthly = useMemo(
-    () => (isCharity ? round2(combined * 0.6 + 500) : round2(combined * 0.7)),
-    [combined, isCharity],
+    () => (isCharity ? round2(combined * 0.6 + ppNum) : round2(combined * 0.7)),
+    [combined, isCharity, ppNum],
   );
 
   const dateParts = useMemo(() => parseDateParts(wrapDate), [wrapDate]);
@@ -119,11 +125,67 @@ export default function WrapResidentModal({ facilityId, homeName, resident, onCl
       qc.invalidateQueries({ queryKey: key });
     }
 
-    onClose();
+    // Stay open on a confirmation step so the SBA Cover Sheet can be generated
+    // straight from the wrap that just saved, rather than making staff find the
+    // resident again on the detail page.
+    setSaved(data || {});
   }
 
-  const arrangementLabel = isCharity ? "charity 60% + $500" : "non-charity 70%";
+  const arrangementLabel = isCharity ? "charity 60% + resident portion" : "non-charity 70%";
 
+  // ---- Step 2: wrapped, offer the cover sheet ------------------------------
+  if (saved) {
+    return (
+      <Dialog open onOpenChange={onClose}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+              Resident wrapped
+              {resident?.name ? ` — ${resident.name}` : ""}
+            </DialogTitle>
+          </DialogHeader>
+
+          <div className="space-y-4 py-1">
+            <div className="rounded-lg border bg-emerald-50/60 p-3 space-y-1">
+              <p className="text-sm">
+                <span className="font-semibold">{money(Number(saved.monthly_payout) || monthly)}/mo</span>{" "}
+                <span className="text-muted-foreground">
+                  ({arrangementLabel}){homeName ? ` · ${homeName}` : ""}
+                </span>
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {saved.wrap_obligations_created ?? 0} wrap month
+                {saved.wrap_obligations_created === 1 ? "" : "s"} created.
+              </p>
+            </div>
+
+            <div className="rounded-lg border p-3 space-y-2">
+              <p className="text-sm font-medium">Generate the SBA Cover Sheet?</p>
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                Fills in the payment summary from the rate just saved, files it under the resident's
+                documents, and downloads a copy for the home to sign. You can also generate it later
+                from the resident's row on this page.
+              </p>
+              <SbaCoverSheetButton
+                residentId={resident?.id}
+                facilityId={facilityId}
+                homeName={homeName}
+                size="sm"
+                variant="default"
+              />
+            </div>
+          </div>
+
+          <DialogFooter>
+            <Button variant="outline" onClick={onClose}>Done</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    );
+  }
+
+  // ---- Step 1: enter the SBA figures ---------------------------------------
   return (
     <Dialog open onOpenChange={onClose}>
       <DialogContent className="max-w-lg">

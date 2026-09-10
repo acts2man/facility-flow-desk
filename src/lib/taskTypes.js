@@ -22,6 +22,10 @@
 export const TASK_TYPE_TASK = "task";
 export const TASK_TYPE_APPROVAL = "approval_request";
 export const TASK_TYPE_ERROR_FOUND = "error_found";
+// Raised by the database (generate_insurance_verification_tasks), never from
+// the New Task dialog — so it is a FILTER bucket, not a creatable type. See
+// src/lib/insuranceVerification.js.
+export const TASK_TYPE_INSURANCE_VERIFICATION = "insurance_verification";
 
 /** The "Task type" dropdown, in display order. Do not reorder. */
 export const TASK_TYPE_OPTIONS = [
@@ -30,23 +34,40 @@ export const TASK_TYPE_OPTIONS = [
   { value: TASK_TYPE_ERROR_FOUND, label: "Error Found" },
 ];
 
-const TYPE_LABELS = Object.fromEntries(TASK_TYPE_OPTIONS.map((o) => [o.value, o.label]));
+/**
+ * The All Tasks "Type" FILTER: the three creatable types plus the buckets the
+ * system raises on its own. A system-raised type is listed here so it can be
+ * found, but never in TASK_TYPE_OPTIONS, so it can never be created by hand.
+ */
+export const TASK_TYPE_FILTER_OPTIONS = [
+  ...TASK_TYPE_OPTIONS,
+  { value: TASK_TYPE_INSURANCE_VERIFICATION, label: "Insurance verification" },
+];
+
+const TYPE_LABELS = Object.fromEntries(TASK_TYPE_FILTER_OPTIONS.map((o) => [o.value, o.label]));
 
 /** True when this task row is an Error Found report. */
 export function isErrorFound(task) {
   return task?.task_type === TASK_TYPE_ERROR_FOUND;
 }
 
+/** True when this task row is a monthly insurance verification. */
+export function isInsuranceVerification(task) {
+  return task?.task_type === TASK_TYPE_INSURANCE_VERIFICATION;
+}
+
 /**
- * Which of the three manual buckets a row belongs to — the Type filter on the
- * All Tasks tab and the per-month reporting both read this, never the raw
- * column. Approval requests and Error Found reports are their own buckets;
+ * Which bucket a row belongs to — the Type filter on the All Tasks tab and the
+ * per-month reporting both read this, never the raw column. Approval requests,
+ * Error Found reports and insurance verifications are their own buckets;
  * EVERYTHING else (the literal 'task', a detector's alert_type, null) is an
  * ordinary task.
  */
 export function taskTypeBucket(task) {
   const t = task?.task_type;
-  if (t === TASK_TYPE_APPROVAL || t === TASK_TYPE_ERROR_FOUND) return t;
+  if (t === TASK_TYPE_APPROVAL || t === TASK_TYPE_ERROR_FOUND || t === TASK_TYPE_INSURANCE_VERIFICATION) {
+    return t;
+  }
   return TASK_TYPE_TASK;
 }
 
