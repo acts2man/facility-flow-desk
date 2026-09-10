@@ -10,6 +10,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
 import { isKbAdmin } from "@/lib/kbRoles";
 import { roleDisplayName } from "@/lib/permissions";
+import { myKbRoles, canSeeArticle } from "@/lib/kbVisibility";
 import MarkdownView from "@/components/teamhub/MarkdownView";
 import ArticleEditorDialog from "@/components/teamhub/ArticleEditorDialog";
 import {
@@ -37,6 +38,7 @@ export default function TeamHubArticle() {
   const { toast } = useToast();
   const { user, functionalRole, additionalRoles } = useAuth();
   const admin = isKbAdmin(functionalRole, additionalRoles);
+  const myRoles = myKbRoles({ functionalRole, additionalRoles });
 
   const [editorOpen, setEditorOpen] = useState(false);
   const [rosterOpen, setRosterOpen] = useState(false);
@@ -52,15 +54,42 @@ export default function TeamHubArticle() {
     staleTime: 15000,
   });
 
-  const { data: categories = [] } = useQuery({
+  const { data: categories = [], isLoading: categoriesLoading } = useQuery({
     queryKey: ["kb-categories"],
     queryFn: () => base44.entities.KbCategory.list("sort_order", 200),
     staleTime: 60000,
   });
+  const categoriesById = useMemo(
+    () => Object.fromEntries((categories || []).map((c) => [c.id, c])),
+    [categories],
+  );
   const category = useMemo(
     () => (categories || []).find((c) => c.id === article?.category_id) || null,
     [categories, article],
   );
+  // The parent category when this article's category is a box; null otherwise.
+  const parentCategory = useMemo(
+    () => (category?.parent_id ? categoriesById[category.parent_id] || null : null),
+    [category, categoriesById],
+  );
+
+  // A non-admin who reaches an article they cannot see gets the same "not found"
+  // wall as a bad slug. Wait until categories load before deciding, so a
+  // categorized article does not flash "not found" mid-load. The database
+  // enforces the same rule; this is the client mirror against the effective role.
+  const hiddenForViewer =
+    !!article && !admin && !categoriesLoading && !canSeeArticle(article, categoriesById, myRoles, admin);
+
+  // Admin "Visible to" line: the union of the article's target_roles and the
+  // restrictions on its box and that box's parent. Empty everywhere → Everyone.
+  const visibleToRoles = useMemo(() => {
+    const roles = new Set([
+      ...(Array.isArray(article?.target_roles) ? article.target_roles : []),
+      ...(Array.isArray(category?.visible_roles) ? category.visible_roles : []),
+      ...(Array.isArray(parentCategory?.visible_roles) ? parentCategory.visible_roles : []),
+    ]);
+    return [...roles];
+  }, [article, category, parentCategory]);
 
   // The current user's acknowledgments for THIS article (any version).
   const { data: myAcks = [] } = useQuery({
@@ -254,7 +283,7 @@ export default function TeamHubArticle() {
     return <div className="p-6 flex items-center justify-center text-muted-foreground"><Loader2 className="w-5 h-5 animate-spin mr-2" /> Loading…</div>;
   }
 
-  if (!article) {
+  if (!article || hiddenForViewer) {
     return (
       <div className="p-6 max-w-3xl mx-auto text-center">
         <p className="text-muted-foreground mb-4">Article not found.</p>
@@ -265,6 +294,32 @@ export default function TeamHubArticle() {
 
   return (
     <div className="p-6 max-w-3xl mx-auto">
+      {/* Breadcrumb: Team Hub › Parent › Box (or just the category) */}
+      <div className="flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground mb-3">
+        <Link to="/team-hub" className="hover:text-foreground transition-colors">Team Hub</Link>
+        {parentCategory && (
+          <>
+            <ChevronRight className="w-3.5 h-3.5" />
+            <Link to={`/team-hub?cat=${parentCategory.id}`} className="hover:text-foreground transition-colors">
+              {parentCategory.name}
+            </Link>
+          </>
+        )}
+        {category && (
+          <>
+            <ChevronRight className="w-3.5 h-3.5" />
+            <Link
+              to={parentCategory
+                ? `/team-hub?cat=${parentCategory.id}&box=${category.id}`
+                : `/team-hub?cat=${category.id}`}
+              className="hover:text-foreground transition-colors"
+            >
+              {category.name}
+            </Link>
+          </>
+        )}
+      </div>
+
       <div className="flex items-center justify-between mb-4">
         <Button asChild variant="ghost" size="sm">
           <Link to="/team-hub"><ArrowLeft className="w-4 h-4 mr-1" /> Team Hub</Link>
@@ -343,8 +398,10 @@ export default function TeamHubArticle() {
         <span>Version {article.version}</span>
         <span>·</span>
         <span>Last updated {fmtDate(article.updated_at)}</span>
-        {Array.isArray(article.target_roles) && article.target_roles.length > 0 && (
-          <span className="hidden sm:inline">· For {article.target_roles.map(roleDisplayName).join(", ")}</span>
+        {admin && (
+          <span>
+            · Visible to {visibleToRoles.length === 0 ? "Everyone" : visibleToRoles.map(roleDisplayName).join(", ")}
+          </span>
         )}
       </div>
 
