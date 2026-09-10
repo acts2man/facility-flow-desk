@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup, SelectLabel } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
@@ -23,6 +23,8 @@ import CandidateInvoiceDialog from "@/components/billing/CandidateInvoiceDialog"
 import ReadyToReconcilePanel from "@/components/billing/ReadyToReconcilePanel";
 import { planReadyToReconcile, countReadyDeposits } from "@/lib/readyToReconcile";
 import { isDepositTransaction, accountTypeOf } from "@/lib/financeUtils";
+import { facilityOptionsForTransaction } from "@/lib/codingSort";
+import { groupCodingCategories } from "@/lib/workerAdvances";
 import { llcDisplayName } from "@/lib/llcDisplayNames";
 import {
   buildReconcileCards,
@@ -169,13 +171,37 @@ function CodeDepositDialog({ deposit, facilities, categories, onClose, onSuccess
   const { toast } = useToast();
   const depositAmount = useMemo(() => Math.abs(Number(deposit?.amount) || 0), [deposit]);
 
+  // Scope the Facility picker to the deposit's LLC and auto-select when the LLC
+  // has exactly one facility — the SAME helper (and single-facility auto-select
+  // rule) ExpenseCoding uses via facilityOptionsForTransaction(). Coding this
+  // company's deposit to another company's facility is exactly what the scope
+  // prevents. When the deposit has no llc_id (or none match), the helper falls
+  // back to the full list without auto-selecting, and unscopedFacilities drives
+  // the hint that says so.
+  const { options: facilityOptions, autoFacilityId } = useMemo(
+    () => facilityOptionsForTransaction(facilities, deposit),
+    [facilities, deposit]
+  );
+  const unscopedFacilities = !autoFacilityId && facilityOptions === facilities;
+
   const [lines, setLines] = useState([
-    { facility_id: deposit?.facility_id || "", category_id: "", amount: depositAmount.toFixed(2), notes: "" },
+    { facility_id: autoFacilityId || deposit?.facility_id || "", category_id: "", amount: depositAmount.toFixed(2), notes: "" },
   ]);
 
   const setLine = (i, patch) => setLines(prev => prev.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
-  const addLine = () => setLines(prev => [...prev, { facility_id: "", category_id: "", amount: "", notes: "" }]);
+  const addLine = () => setLines(prev => [...prev, { facility_id: autoFacilityId || "", category_id: "", amount: "", notes: "" }]);
   const removeLine = (i) => setLines(prev => prev.filter((_, idx) => idx !== i));
+
+  // Split the codeable categories into the income/expense list (shown flat, with
+  // per-item badges) and the non-expense holding buckets (999 Uncategorized,
+  // etc.), which get their own "Non-expense" heading — the same grouped
+  // treatment the Check Register coding dropdown uses (groupCodingCategories).
+  // 999 is the P&L-neutral home for a deposit whose purpose can't be determined
+  // (e.g. an ACCTVERIFY micro-deposit); without this group it was unreachable.
+  const { expense: incomeExpenseCats, nonExpense: nonExpenseCats } = useMemo(
+    () => groupCodingCategories(categories),
+    [categories]
+  );
 
   const totalAllocated = useMemo(
     () => lines.reduce((s, l) => s + (parseFloat(l.amount) || 0), 0),
@@ -255,9 +281,20 @@ function CodeDepositDialog({ deposit, facilities, categories, onClose, onSuccess
             </span>
           </div>
           <p className="text-xs text-muted-foreground">
-            Pick an <strong>income</strong> category for real income (placement / consulting / etc.), or the matching{" "}
-            <strong>expense</strong> category for a refund — a refund nets that expense down in the reports.
+            Pick an <strong>income</strong> category for real income (placement / consulting / etc.), the matching{" "}
+            <strong>expense</strong> category for a refund — a refund nets that expense down in the reports — or a{" "}
+            <strong>non-expense</strong> holding bucket (e.g. 999 Uncategorized) for money whose purpose can't be
+            determined, which stays off the P&amp;L.
           </p>
+          {unscopedFacilities && (
+            <p className="flex items-start gap-1.5 text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+              <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+              <span>
+                This deposit has no LLC recorded, so the facility list can't be scoped to one company —{" "}
+                <strong>all facilities</strong> are shown. Confirm the facility belongs to the right company before coding.
+              </span>
+            </p>
+          )}
 
           <div className="space-y-3">
             {lines.map((l, i) => (
@@ -277,7 +314,7 @@ function CodeDepositDialog({ deposit, facilities, categories, onClose, onSuccess
                     <Select value={l.facility_id} onValueChange={v => setLine(i, { facility_id: v })}>
                       <SelectTrigger className="mt-1 h-8 text-xs"><SelectValue placeholder="Select facility..." /></SelectTrigger>
                       <SelectContent>
-                        {[...facilities].sort((a, b) => (a.name || "").localeCompare(b.name || "")).map(f => (
+                        {[...facilityOptions].sort((a, b) => (a.name || "").localeCompare(b.name || "")).map(f => (
                           <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>
                         ))}
                       </SelectContent>
@@ -286,9 +323,9 @@ function CodeDepositDialog({ deposit, facilities, categories, onClose, onSuccess
                   <div>
                     <Label className="text-xs">Category *</Label>
                     <Select value={l.category_id} onValueChange={v => setLine(i, { category_id: v })}>
-                      <SelectTrigger className="mt-1 h-8 text-xs"><SelectValue placeholder="Income or expense..." /></SelectTrigger>
+                      <SelectTrigger className="mt-1 h-8 text-xs"><SelectValue placeholder="Income, refund, or holding..." /></SelectTrigger>
                       <SelectContent>
-                        {categories.map(c => (
+                        {incomeExpenseCats.map(c => (
                           <SelectItem key={c.id} value={c.id}>
                             {c.code} — {c.name}
                             <span className={`ml-1 text-[10px] ${accountTypeOf(c) === "income" ? "text-emerald-600" : "text-muted-foreground"}`}>
@@ -296,6 +333,19 @@ function CodeDepositDialog({ deposit, facilities, categories, onClose, onSuccess
                             </span>
                           </SelectItem>
                         ))}
+                        {nonExpenseCats.length > 0 && (
+                          <SelectGroup>
+                            <SelectLabel className="text-[11px] uppercase tracking-wide text-muted-foreground border-t border-border mt-1 pt-2">
+                              Non-expense
+                            </SelectLabel>
+                            {nonExpenseCats.map(c => (
+                              <SelectItem key={c.id} value={c.id}>
+                                {c.code} — {c.name}
+                                <span className="ml-1 text-[10px] text-muted-foreground">· non-expense</span>
+                              </SelectItem>
+                            ))}
+                          </SelectGroup>
+                        )}
                       </SelectContent>
                     </Select>
                   </div>
@@ -1181,10 +1231,16 @@ export default function DepositMatching() {
   const codedTxIds = useMemo(() => new Set(allocations.map(a => a.bank_transaction_id)), [allocations]);
   // Categories codeable for a deposit: income (real income) + expense (refunds).
   // non_expense (9xx) is excluded — those are transfers/AR-settlement, not coding targets.
+  // Income (real other-income), expense (refunds net an expense down), AND
+  // non-expense holding buckets (999 Uncategorized and the other 9xx codes) are
+  // all valid homes for a deposit — the server permits any of them on a credit.
+  // Non-expense used to be filtered out here, so 999 was unreachable even though
+  // it exists precisely for a deposit whose purpose can't be determined; the
+  // CodeDepositDialog groups it under its own heading.
   const codeableCategories = useMemo(() => {
     const seen = new Map();
     allCategories
-      .filter(c => { const t = accountTypeOf(c); return t === "income" || t === "expense"; })
+      .filter(c => { const t = accountTypeOf(c); return t === "income" || t === "expense" || t === "non_expense"; })
       .forEach(c => { const k = `${c.code}-${c.name}`.toLowerCase(); if (!seen.has(k)) seen.set(k, c); });
     return [...seen.values()].sort((a, b) => (a.code || 0) - (b.code || 0));
   }, [allCategories]);
