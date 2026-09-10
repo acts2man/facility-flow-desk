@@ -91,12 +91,12 @@ We use (2). The connection string carries the **database password**, which does
 **not** expire on a clock — it only changes if someone deliberately rotates it.
 So there is no annual renewal and no credential that quietly ages out.
 
-This is not a security trade-down — it's a scope *reduction*. The account access
-token can act across the **entire Supabase account** via the Management API
+This is not a security trade-down — it's the tighter option. An account access
+token would act across the **entire Supabase account** via the Management API
 (create/delete projects, read settings, etc.); the connection string is scoped
-to **one database**. And the DB password was already a required secret under the
-old setup, so no new secret surface is introduced — the token was the redundant,
-expiring part, and it's now gone.
+to **one database**. No access token was ever provisioned for this project, so
+`SUPABASE_DB_URL` is the whole credential surface — one secret, scoped to one
+database, with nothing that expires.
 
 ### Building `SUPABASE_DB_URL` (do this once, carefully)
 
@@ -138,15 +138,18 @@ legible:
 - **"MIGRATION FAILED"** → it connected fine; a migration's SQL or permission
   failed. Fix forward with a new migration.
 
-### Legacy access-token path (only if you deliberately keep it)
+### Legacy access-token path (fallback only — not used)
 
-If for some reason you revert to the `link` + `SUPABASE_ACCESS_TOKEN` approach
-(not recommended), note that the access token currently provisioned is set to
-**expire 2027-09-10** (Supabase's one-year maximum; there is no "never" option).
-On that date apply-prod would begin failing with an auth error until the token is
-regenerated and the `SUPABASE_ACCESS_TOKEN` secret updated. The `--db-url` path
-above exists precisely so this date never matters — prefer it and let the token
-be revoked.
+This project has **never** provisioned a Supabase access token, and apply-prod
+does not use one. `SUPABASE_DB_URL` is the entire credential story. There is
+nothing to revoke and nothing to delete.
+
+The `link` + `SUPABASE_ACCESS_TOKEN` approach is documented only as a fallback in
+case someone ever deliberately needs it. If you go that route, be aware that a
+Supabase access token expires **at most one year out** (there is no "never"
+option), so it becomes a credential that must be manually renewed on a clock, and
+apply-prod would fail with an auth error the day it lapses. That is exactly what
+the `--db-url` path avoids — prefer it and provision no token at all.
 
 ---
 
