@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import {
   ArrowLeft, CheckCircle2, Pencil, ChevronDown, ChevronRight, Loader2, AlertTriangle, Users,
-  Archive, ArchiveRestore, Trash2,
+  Archive, ArchiveRestore, Trash2, Pin,
 } from "lucide-react";
 
 const fmtDate = (d) => { try { return d ? format(parseISO(d), "MMM d, yyyy") : "—"; } catch { return d || "—"; } };
@@ -228,6 +228,28 @@ export default function TeamHubArticle() {
     }
   };
 
+  // Pin / unpin the article. Writes ONLY pinned + editor stamp — no version bump —
+  // and stays on the page. Pinned articles surface in the Team Hub "Pinned" band.
+  const handleTogglePin = async () => {
+    if (!article) return;
+    const nextPinned = !article.pinned;
+    setBusy(true);
+    try {
+      await base44.entities.KbArticle.update(article.id, {
+        pinned: nextPinned,
+        updated_by: user?.id,
+        updated_at: new Date().toISOString(),
+      });
+      toast({ title: nextPinned ? "Pinned" : "Unpinned" });
+      qc.invalidateQueries({ queryKey: ["kb-articles"] });
+      qc.invalidateQueries({ queryKey: ["kb-article", slug] });
+    } catch (err) {
+      toast({ title: "Could not update pin", description: err.message, variant: "destructive" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (isLoading) {
     return <div className="p-6 flex items-center justify-center text-muted-foreground"><Loader2 className="w-5 h-5 animate-spin mr-2" /> Loading…</div>;
   }
@@ -251,6 +273,10 @@ export default function TeamHubArticle() {
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" size="sm" onClick={() => setEditorOpen(true)}>
               <Pencil className="w-4 h-4 mr-1" /> Edit
+            </Button>
+
+            <Button variant="outline" size="sm" disabled={busy} onClick={handleTogglePin}>
+              <Pin className="w-4 h-4 mr-1" /> {article.pinned ? "Unpin" : "Pin"}
             </Button>
 
             {(article.status === "published" || article.status === "draft") && (
