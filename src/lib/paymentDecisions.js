@@ -363,7 +363,7 @@ export function comparePayeeName(workerName, payeeName, akaNames = []) {
  * What to say about the bank payee BEFORE an ACH is recorded. Three states,
  * worded differently, and 'pending' never looks like 'active'.
  *
- * @returns {{ state, tone: 'quiet'|'prominent'|'warn', title, detail }}
+ * @returns {{ state, tone: 'quiet'|'prominent'|'warn', title, detail, needsName?: true }}
  */
 export function payeeNotice({ enrolment, workerName, akaNames = [], companyName } = {}) {
   const who = String(workerName || 'this worker').trim();
@@ -397,16 +397,23 @@ export function payeeNotice({ enrolment, workerName, akaNames = [], companyName 
     };
   }
   if (cmp === 'different') {
+    // The stored name does not read as the worker. That covers a spouse on the
+    // account AND a one-letter transposition the bank has on file ("Peti,
+    // Ateilaite" for Atelaite Peti) — both are surfaced, never silently
+    // accepted, because the statement will carry the name exactly as stored.
     return {
       state: 'different', tone: 'prominent',
       title: `${sendTo} · enrolment active at ${co}`,
-      detail: `This account is NOT in ${who}'s name. Send the ACH to the payee exactly as written above — `
-        + 'sending it to the worker\'s name gets it rejected or misrouted.',
+      detail: `Bank payee reads "${payee}" for ${who}. Confirm this is the right account. `
+        + 'Send the ACH to the payee exactly as written — sending it to the worker\'s name gets it '
+        + 'rejected or misrouted.',
     };
   }
   if (cmp === 'blank') {
+    // needsName tells the screen this is the moment to capture the name: the
+    // operator is looking at the bank's payee list right now.
     return {
-      state: 'match', tone: 'quiet',
+      state: 'match', tone: 'quiet', needsName: true,
       title: `${sendTo} · enrolment active at ${co}`,
       detail: `No payee name is recorded for this account. Confirm it is ${who}'s before sending.`,
     };

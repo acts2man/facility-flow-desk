@@ -281,6 +281,12 @@ describe('DEFECT 5 — the bank payee is not always the worker', () => {
     expect(comparePayeeName('Donnovan Williams', 'Donovan Williams', ['Donovan Williams'])).toBe('match');
     expect(comparePayeeName('Torika Cowa', '')).toBe('blank');
   });
+  it('a transposition at the bank is DIFFERENT, not silently accepted', () => {
+    // "Peti, Ateilaite" is what Sacramento Senior Living's payee list shows
+    // for Atelaite Peti. The statement will carry it as stored.
+    expect(comparePayeeName('Atelaite Peti', 'Peti, Ateilaite')).toBe('different');
+    expect(comparePayeeName('Atelaite Peti', 'Peti, Atelaite')).toBe('match');
+  });
 
   const ratu = { status: 'active', payee_name_at_bank: 'ALITI WAQALALA (spouse) - Ratu is NOT on this account', account_last4: '4765' };
   it('a different-person payee is PROMINENT and tells the operator exactly what to send', () => {
@@ -288,7 +294,21 @@ describe('DEFECT 5 — the bank payee is not always the worker', () => {
     expect(n.state).toBe('different');
     expect(n.tone).toBe('prominent');
     expect(n.title).toBe('Send to: ALITI WAQALALA (spouse) - Ratu is NOT on this account · ..4765 · enrolment active at Abounding Peace LLC');
-    expect(n.detail).toMatch(/NOT in Ratu Peceli Bainitabua's name/);
+    expect(n.detail).toMatch(/^Bank payee reads "ALITI WAQALALA \(spouse\) - Ratu is NOT on this account" for Ratu Peceli Bainitabua\. Confirm this is the right account\./);
+    expect(n.detail).toMatch(/exactly as written/);
+    expect(n.needsName).toBeUndefined();
+  });
+  it('a stored name that does not read as the worker says what the bank reads, not "not recorded"', () => {
+    const n = payeeNotice({
+      enrolment: { status: 'active', payee_name_at_bank: 'Peti, Ateilaite', account_last4: '2210' },
+      workerName: 'Atelaite Peti', companyName: 'Sacramento Senior Living',
+    });
+    expect(n.state).toBe('different');
+    expect(n.tone).toBe('prominent');
+    expect(n.title).toBe('Send to: Peti, Ateilaite · ..2210 · enrolment active at Sacramento Senior Living');
+    expect(n.detail).toMatch(/^Bank payee reads "Peti, Ateilaite" for Atelaite Peti\. Confirm this is the right account\./);
+    expect(n.detail).not.toMatch(/not recorded/i);
+    expect(n.needsName).toBeUndefined();
   });
   it('a matching payee is a quiet confirmation', () => {
     const n = payeeNotice({
@@ -299,6 +319,7 @@ describe('DEFECT 5 — the bank payee is not always the worker', () => {
     expect(n.tone).toBe('quiet');
     expect(n.title).toBe('Send to: Dokonivalu, Alifereti · ..8538 · enrolment active at Sacramento Senior Living');
     expect(n.detail).toBeNull();
+    expect(n.needsName).toBeUndefined();
   });
   it('PENDING never reads as active', () => {
     const n = payeeNotice({
@@ -323,6 +344,13 @@ describe('DEFECT 5 — the bank payee is not always the worker', () => {
     expect(n.tone).toBe('quiet');
     expect(n.title).toBe('Payee name not recorded · ..5886 · enrolment active at Loving Legacy Senior Care LLC');
     expect(n.detail).toMatch(/Confirm it is Torika Cowa's/);
+    // The screen offers "Record it now" on exactly this notice and no other.
+    expect(n.needsName).toBe(true);
+  });
+  it('only the blank-name notice asks to record a name', () => {
+    expect(payeeNotice({ enrolment: null, workerName: 'Torika Cowa', companyName: 'X' }).needsName).toBeUndefined();
+    expect(payeeNotice({ enrolment: { status: 'pending' }, workerName: 'Torika Cowa', companyName: 'X' }).needsName).toBeUndefined();
+    expect(payeeNotice({ enrolment: { status: 'inactive' }, workerName: 'Torika Cowa', companyName: 'X' }).needsName).toBeUndefined();
   });
 });
 

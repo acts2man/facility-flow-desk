@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, AlertTriangle, ArrowLeft, Info, HandCoins } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -31,6 +31,11 @@ import {
 } from "@/lib/paymentDecisions";
 import { OverrideNote, PayeeNoticeBox, CompaniesForPeriodBox } from "./PaymentContextNotes";
 import { BankAccountField } from "./BankAccountField";
+// The one write this dialog makes OUTSIDE record_contractor_payment: the name
+// the bank shows for an account, captured from the payee notice while the
+// operator is looking at the bank screen. An UPDATE on the existing enrolment
+// row only — it never creates one.
+import { savePayeeNameAtBank } from "@/lib/achEnrollmentData";
 // The payout run speaks its own vocabulary — 'live_check' where the ledger says
 // 'check' — and its own method/status lists are the ones
 // disbursement_entry's CHECK constraints allow. Aliased rather than merged:
@@ -126,6 +131,7 @@ export default function RecordPaymentDialog(props) {
  */
 function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded }) {
   const { toast } = useToast();
+  const queryClient = useQueryClient();
 
   // Locked to the row it was opened from, when there is one.
   const lockedStaffId = row?.staff_id || staffId || null;
@@ -291,6 +297,18 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
   const enrolment = enrolQ.data || null;
   const payee = method === "ach" && llcId && enrolQ.isFetched
     ? payeeNotice({ enrolment, workerName, akaNames: facts?.aka_names || [], companyName: llcLabelFor(llcId) })
+    : null;
+  // "Record it now" on the payee notice when no name is on file. Offered only
+  // while an enrolment row exists to carry it; the refetch re-reads the notice
+  // as match or different, so a transposed name is surfaced straight away.
+  const recordPayeeName = enrolment
+    ? async (name) => {
+      await savePayeeNameAtBank({ staff_id: effectiveStaffId, llc_id: llcId, payee_name_at_bank: name });
+      await queryClient.invalidateQueries({ queryKey: ["payments-ach-enrolment", effectiveStaffId, llcId] });
+      queryClient.invalidateQueries({ queryKey: ["ach-enrollments"] });
+      queryClient.invalidateQueries({ queryKey: ["staff-ach-enrollments", effectiveStaffId] });
+      toast({ title: "Payee name recorded", description: `${llcLabelFor(llcId)} · ${name}` });
+    }
     : null;
 
   // A bank account belonging to another company is refused by the RPC, so drop
@@ -661,7 +679,7 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
 
             {/* DEFECT 5 — who the bank will actually pay, said before the
                 money moves. Never the worker's name by assumption. */}
-            <PayeeNoticeBox notice={payee} />
+            <PayeeNoticeBox notice={payee} onRecordName={recordPayeeName} />
 
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -967,6 +985,7 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
  */
 function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded }) {
   const { toast } = useToast();
+  const queryClient = useQueryClient();
   const [method, setMethod] = useState(() => defaultMethodForEntry(entry) || "");
   const [methodTouched, setMethodTouched] = useState(false);
   const [paidDate, setPaidDate] = useState(() => todayLA());
@@ -1028,6 +1047,16 @@ function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded
   }), [owedQ.data, periodPayQ.data, staffId, payoutRun?.periodStart, payoutRun?.periodEnd, payoutRun?.llcId]);
   const payee = method === "direct_deposit" && enrolQ.isFetched
     ? payeeNotice({ enrolment, workerName: entry?.staff_name, akaNames: facts?.aka_names || [], companyName })
+    : null;
+  // Same inline capture as the ledger form — see recordPayeeName there.
+  const recordPayeeName = enrolment
+    ? async (name) => {
+      await savePayeeNameAtBank({ staff_id: staffId, llc_id: payoutRun.llcId, payee_name_at_bank: name });
+      await queryClient.invalidateQueries({ queryKey: ["payments-ach-enrolment", staffId, payoutRun.llcId] });
+      queryClient.invalidateQueries({ queryKey: ["ach-enrollments"] });
+      queryClient.invalidateQueries({ queryKey: ["staff-ach-enrollments", staffId] });
+      toast({ title: "Payee name recorded", description: `${companyName} · ${name}` });
+    }
     : null;
 
   // The method to preselect: an ACTIVE enrolment at this run's company wins,
@@ -1230,7 +1259,7 @@ function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded
               </div>
             </div>
 
-            <PayeeNoticeBox notice={payee} />
+            <PayeeNoticeBox notice={payee} onRecordName={recordPayeeName} />
 
             <div className="grid grid-cols-2 gap-3">
               <div>
