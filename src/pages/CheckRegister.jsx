@@ -25,7 +25,7 @@ import { accountTypeOf } from "@/lib/financeUtils";
 import { matchesCheckSearch, findDuplicateCheck } from "@/lib/checkRegisterSearch";
 import {
   groupCodingCategories, workerAdvanceRowMissingStaff, workerAdvanceStaffError,
-  staffPickerOptions, staffOptionLabel, isWorkerAdvanceCategoryId,
+  staffPickerOptions, staffOptionLabels, isWorkerAdvanceCategoryId,
 } from "@/lib/workerAdvances";
 
 const STATUS_LABEL = {
@@ -1008,7 +1008,7 @@ function SearchCombo({ options, value, onChange, placeholder = "Select…", sear
  * advance that isn't attached to a person is untrackable. Every other category
  * leaves it optional. Resident is optional and unchanged.
  */
-function CheckAllocationRow({ alloc, categories, facilities, residents, staff, facilityById, onChange, onRemove, canRemove }) {
+function CheckAllocationRow({ alloc, categories, facilities, residents, staff, onChange, onRemove, canRemove }) {
   const sortedResidents = useMemo(
     () => [...residents].sort((a, b) =>
       `${a.first_name || ""} ${a.last_name || ""}`.localeCompare(`${b.first_name || ""} ${b.last_name || ""}`)),
@@ -1017,6 +1017,9 @@ function CheckAllocationRow({ alloc, categories, facilities, residents, staff, f
   // Active staff only, sorted by last name; keep a now-inactive selection
   // visible so editing an old advance still shows who it went to.
   const staffOptions = useMemo(() => staffPickerOptions(staff, { keepId: alloc.staff_id }), [staff, alloc.staff_id]);
+  // "Last, First" labels (matching the sort). No facility/LLC suffix — see
+  // staffOptionLabel; identical names get a job-title suffix instead.
+  const staffLabels = useMemo(() => staffOptionLabels(staffOptions), [staffOptions]);
   // Payment coding shows non-expense categories (150 advances, 9xx intercompany /
   // owner draw / reimbursables) under their own heading so nobody picks one by
   // accident. Refund (income) coding has no non-expense group.
@@ -1086,7 +1089,7 @@ function CheckAllocationRow({ alloc, categories, facilities, residents, staff, f
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="none">None</SelectItem>
-              {staffOptions.map(s => <SelectItem key={s.id} value={s.id}>{staffOptionLabel(s, facilityById)}</SelectItem>)}
+              {staffOptions.map(s => <SelectItem key={s.id} value={s.id}>{staffLabels.get(s.id)}</SelectItem>)}
             </SelectContent>
           </Select>
           {staffMissing && (
@@ -1344,7 +1347,7 @@ function InvoiceLinkField({ invoiceOptions, value, onChange, derivedLlc }) {
  * identically in both. `facilities` is already constrained to the check's LLC and
  * `categories` already filtered by account_type per the toggle.
  */
-function CheckAllocationGrid({ isRefund, derivedLlc, allocations, setAllocations, gridCategories, llcFacilities, residents, staff, facilityById, amountNum }) {
+function CheckAllocationGrid({ isRefund, derivedLlc, allocations, setAllocations, gridCategories, llcFacilities, residents, staff, amountNum }) {
   const totalAllocated = allocations.reduce((s, a) => s + (Number(a.amount) || 0), 0);
   const remaining = Math.round((amountNum - totalAllocated) * 100) / 100;
   const balanced = Math.abs(remaining) <= 0.01;
@@ -1374,7 +1377,6 @@ function CheckAllocationGrid({ isRefund, derivedLlc, allocations, setAllocations
             facilities={llcFacilities}
             residents={residents}
             staff={staff}
-            facilityById={facilityById}
             onChange={updated => setAllocations(prev => prev.map((x, j) => j === i ? updated : x))}
             onRemove={() => setAllocations(prev => prev.filter((_, j) => j !== i))}
             canRemove={allocations.length > 1}
@@ -1444,9 +1446,6 @@ function AddCheckDialog({
   // Shared coding vocabularies (see the helpers above CheckTypeToggle) — identical
   // to what Edit uses, so Add and Edit stay in lockstep.
   const llcFacilities = useMemo(() => buildLlcFacilities(facilities, derivedLlc), [facilities, derivedLlc]);
-  // ALL facilities (not LLC-scoped): the Staff picker labels each worker with
-  // their assigned facility in the "#NN Name" convention.
-  const facilityById = useMemo(() => Object.fromEntries((facilities || []).map(f => [f.id, f])), [facilities]);
   const gridCategories = useMemo(() => buildGridCategories(categories, isRefund), [categories, isRefund]);
   const refundCategory970 = useMemo(() => find970Category(gridCategories), [gridCategories]);
   const refundPayeeOptions = useMemo(
@@ -1689,7 +1688,6 @@ function AddCheckDialog({
             llcFacilities={llcFacilities}
             residents={residents}
             staff={staff}
-            facilityById={facilityById}
             amountNum={amountNum}
           />
 
@@ -1791,9 +1789,6 @@ function EditCheckDialog({
   // Shared coding vocabularies — the exact helpers Add uses, so Edit's grid and
   // toggle behave identically.
   const llcFacilities = useMemo(() => buildLlcFacilities(facilities, derivedLlc), [facilities, derivedLlc]);
-  // ALL facilities (not LLC-scoped): the Staff picker labels each worker with
-  // their assigned facility in the "#NN Name" convention.
-  const facilityById = useMemo(() => Object.fromEntries((facilities || []).map(f => [f.id, f])), [facilities]);
   const gridCategories = useMemo(() => buildGridCategories(categories, isRefund), [categories, isRefund]);
   const refundCategory970 = useMemo(() => find970Category(gridCategories), [gridCategories]);
   const refundPayeeOptions = useMemo(
@@ -2051,7 +2046,6 @@ function EditCheckDialog({
             llcFacilities={llcFacilities}
             residents={residents}
             staff={staff}
-            facilityById={facilityById}
             amountNum={amountNum}
           />
 
