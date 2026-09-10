@@ -439,3 +439,46 @@ export function defaultPayoutRunMethod({ enrolment, entryMethod } = {}) {
   if (enrolment?.status === 'active') return { method: 'direct_deposit', source: 'enrolment' };
   return { method: entryMethod || '', source: entryMethod ? 'staff' : null };
 }
+
+/* ─────────────────────── THE BANK ACCOUNT DEFAULT ──────────────────────── */
+
+/**
+ * The bank account to preselect for a paying company: the SAME one
+ * public.payout_default_bank_account(p_llc_id) resolves when the dialog sends
+ * null — exactly one active account, and nothing otherwise. Two accounts on a
+ * company means the operator picks; there is no "probably the first one" for
+ * money leaving a bank.
+ *
+ * record_contractor_payment already falls back to this rule, so nothing has
+ * ever been recorded without an account. What was wrong was the screen: an
+ * empty "Choose" dropdown on a field the operator did not need to fill in.
+ *
+ * @param {Array<{id:string}>} accounts the company's ACTIVE accounts, as
+ *   getBankAccounts() or a payout-run entry's bank_accounts return them
+ * @returns {{ account: object|null, single: boolean }} the account to
+ *   preselect (null when ambiguous or absent) and whether the field has only
+ *   one possible value — the case with no decision in it.
+ */
+export function defaultBankAccount(accounts = []) {
+  const list = Array.isArray(accounts) ? accounts.filter((a) => a && a.id) : [];
+  if (list.length === 1) return { account: list[0], single: true };
+  return { account: null, single: false };
+}
+
+/**
+ * How a bank account is named on the payment screens: the account, then the
+ * bank when the account's own name does not already say it, then the last four
+ * — "Operating ····7959", "Wells Fargo Checking ····7959". Payout-run entries
+ * arrive with a `label` already built in SQL, which is used as-is.
+ */
+export function bankAccountLabel(account) {
+  if (!account) return '';
+  if (account.label) return account.label;
+  const name = (account.account_name || '').trim();
+  const bank = (account.bank_name || '').trim();
+  const head = bank && !name.toLowerCase().includes(bank.toLowerCase())
+    ? [name, bank].filter(Boolean).join(' · ')
+    : name || bank;
+  const last4 = account.last_four ? ` ····${account.last_four}` : '';
+  return `${head}${last4}`.trim();
+}

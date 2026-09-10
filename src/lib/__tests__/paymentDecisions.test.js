@@ -5,6 +5,7 @@ import {
   companiesForPeriod, overrideExplanation, overrideMap, homeList,
   nameTokens, comparePayeeName, payeeNotice,
   defaultLedgerMethod, defaultPayoutRunMethod, llcDisplayName, llcNamer,
+  defaultBankAccount, bankAccountLabel,
 } from '../paymentDecisions';
 
 // The live facts these defects were found on, 2026-09-07. Names are real
@@ -343,5 +344,30 @@ describe('DEFECT 6 — the method default reads the enrolment for the selected c
       .toEqual({ method: 'direct_deposit', source: 'enrolment' });
     expect(defaultPayoutRunMethod({ enrolment: { status: 'pending' }, entryMethod: 'live_check' }))
       .toEqual({ method: 'live_check', source: 'staff' });
+  });
+});
+
+describe('the bank account default', () => {
+  const wells = { id: 'ba-1', account_name: 'Operating', bank_name: 'Wells Fargo', last_four: '7959' };
+  const chase = { id: 'ba-2', account_name: 'Chase Checking', bank_name: 'Chase', last_four: '1234' };
+  it('preselects the only active account — what payout_default_bank_account() resolves', () => {
+    expect(defaultBankAccount([wells])).toEqual({ account: wells, single: true });
+  });
+  it('preselects nothing when the company has two: the operator picks', () => {
+    expect(defaultBankAccount([wells, chase])).toEqual({ account: null, single: false });
+  });
+  it('preselects nothing when the company has none, or the list has not loaded', () => {
+    expect(defaultBankAccount([])).toEqual({ account: null, single: false });
+    expect(defaultBankAccount(undefined)).toEqual({ account: null, single: false });
+    expect(defaultBankAccount(null)).toEqual({ account: null, single: false });
+  });
+  it('names the account with its bank and last four, without saying the bank twice', () => {
+    expect(bankAccountLabel(wells)).toBe('Operating · Wells Fargo ····7959');
+    expect(bankAccountLabel(chase)).toBe('Chase Checking ····1234');
+    expect(bankAccountLabel({ id: 'x', account_name: 'Payroll' })).toBe('Payroll');
+    expect(bankAccountLabel(null)).toBe('');
+  });
+  it('uses a payout-run entry label as SQL built it', () => {
+    expect(bankAccountLabel({ id: 'ba-1', label: 'Operating ••7959' })).toBe('Operating ••7959');
   });
 });
