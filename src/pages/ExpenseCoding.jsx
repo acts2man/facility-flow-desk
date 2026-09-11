@@ -36,6 +36,7 @@ import {
   isDuplicateRuleError,
   normalizeRulePattern,
 } from "@/lib/vendorRules";
+import { previewCensusSplit, splitTransactionByCensus } from "@/lib/censusSplit";
 
 function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -85,6 +86,53 @@ function allocationsFromCheck(check, defaultFacilityId, txAmount) {
       notes: check.memo || "",
     },
   ];
+}
+
+// Preview panel for "Split across homes by census" — shown next to (in place
+// of) the manual Facility picker once the toggle is on. Calls
+// census_by_facility (via previewCensusSplit) and computes the SAME rounding
+// the split_transaction_by_census RPC will apply server-side (see
+// src/lib/censusSplit.js) so the coder sees the real dollar amounts before
+// saving — never just raw census counts.
+function CensusSplitPreview({ llcId, month, totalAmount, categoryId }) {
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["census-split-preview", llcId, month, totalAmount],
+    queryFn: () => previewCensusSplit({ llcId, month, totalAmount }),
+    enabled: !!llcId && !!month && totalAmount > 0,
+  });
+
+  if (!llcId) {
+    return <p className="text-xs text-muted-foreground">No LLC could be determined for this transaction.</p>;
+  }
+  if (isLoading) {
+    return <p className="text-xs text-muted-foreground flex items-center gap-1"><Loader2 className="w-3 h-3 animate-spin" />Loading census…</p>;
+  }
+  if (error) {
+    return <p className="text-xs text-red-600">{error.message}</p>;
+  }
+  if (!data?.ok || !data.rows.length) {
+    return (
+      <div className="p-3 rounded-md bg-red-50 text-red-700 text-xs flex items-start gap-2">
+        <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+        {data?.reason || "No census data available — cannot split by census."}
+      </div>
+    );
+  }
+  if (!categoryId) {
+    return <p className="text-xs text-amber-600">Select a category above to code this split.</p>;
+  }
+  return (
+    <div className="space-y-1.5">
+      {data.rows.map((r) => (
+        <div key={r.facility_id} className="flex items-center justify-between text-xs px-3 py-1.5 rounded-md bg-muted/30">
+          <span className="truncate">
+            {r.facility_name} <span className="text-muted-foreground">· {r.resident_count} of {data.totalResidents} residents</span>
+          </span>
+          <span className="font-semibold shrink-0 ml-2">{fmt(r.amount)}</span>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 function NotesDialog({ isOpen, notes, onClose, onSave }) {
@@ -402,6 +450,23 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
   const [ruleVendor, setRuleVendor] = useState("");
   const [ruleVendorId, setRuleVendorId] = useState(null);
   const [ruleCategoryId, setRuleCategoryId] = useState("");
+
+  // "Split across homes by census" — an alternative to the manual Facility
+  // picker/allocation rows, for expenses that can't be tied to one home
+  // (Walmart, consulting fees, etc.). Only offered when the transaction's LLC
+  // has more than one facility (a single-home company just assigns directly).
+  const [censusSplitMode, setCensusSplitMode] = useState(false);
+  const [censusCategoryId, setCensusCategoryId] = useState("");
+  const llcHasMultipleFacilities = facilityOptions.length > 1;
+  const txAmountForCensus = Math.abs(transaction.amount || 0);
+  // Same cache key as CensusSplitPreview below — this is a read of the same
+  // query, used only to gate the Save button on "census data exists".
+  const { data: censusPreviewForGate } = useQuery({
+    queryKey: ["census-split-preview", llcId, transaction.transaction_date, txAmountForCensus],
+    queryFn: () => previewCensusSplit({ llcId, month: transaction.transaction_date, totalAmount: txAmountForCensus }),
+    enabled: censusSplitMode && !!llcId && !!transaction.transaction_date && txAmountForCensus > 0,
+  });
+  const censusSplitReady = censusSplitMode && !!censusCategoryId && !!censusPreviewForGate?.ok;
 
   const totalAllocated = allocations.reduce((s, a) => s + (a.amount || 0), 0);
   const txAmount = Math.abs(transaction.amount || 0);
@@ -740,6 +805,35 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
     onError: err => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
 
+  // Census-split save path — bypasses the manual allocations array entirely.
+  // Vendor + receipt are still synced first (same as manual save), then the
+  // split_transaction_by_census RPC writes one allocation row per home and
+  // flips the transaction to 'coded' server-side.
+  const censusSaveMutation = useMutation({
+    mutationFn: async () => {
+      if (transaction.reconciled) {
+        throw new Error("Reconciled transactions cannot be modified");
+      }
+      await base44.entities.BankTransaction.update(transaction.id, {
+        vendor_name: vendorName,
+        payee_vendor_id: payeeVendorId || null,
+        receipt_url: receiptUrl || null,
+      });
+      return splitTransactionByCensus({
+        bankTransactionId: transaction.id,
+        expenseCategoryId: censusCategoryId,
+      });
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["bank-transactions"] });
+      qc.invalidateQueries({ queryKey: ["transaction-allocations"] });
+      qc.invalidateQueries({ queryKey: ["finance-alerts"] });
+      toast({ title: "Transaction split by census and coded" });
+      onSaved();
+    },
+    onError: err => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
   return (
     <Dialog open onOpenChange={onClose}>
       <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
@@ -913,55 +1007,98 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
             </div>
           </div>
 
-          <div>
-           <div className="flex items-center justify-between mb-2">
-             <Label className="text-xs font-semibold">Allocations</Label>
-             <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() =>
-               setAllocations(a => [...a, { facility_id: defaultFacilityId, expense_category_id: "", resident_id: null, staff_id: null, amount: remaining > 0 ? remaining : 0, notes: "" }])
-             }>
-               <Plus className="w-3 h-3" />Add Row
-             </Button>
-           </div>
-           <div className="space-y-2 mb-3">
-             {allocations.map((a, i) => (
-               <AllocationRow
-                 key={i}
-                 alloc={a}
-                 categories={categories}
-                 facilities={facilityOptions}
-                 residents={residents}
-                 staff={staff}
-                 onChange={updated => setAllocations(prev => prev.map((x, j) => j === i ? updated : x))}
-                 onRemove={() => setAllocations(prev => prev.filter((_, j) => j !== i))}
-               />
-             ))}
-           </div>
-            <div className="text-xs font-semibold text-muted-foreground">
-              Remaining: <span className={remaining > 0.01 ? "text-amber-600" : "text-emerald-600"}>{fmt(remaining)}</span>
+          {llcHasMultipleFacilities && (
+            <div className="flex items-center gap-2 p-2.5 rounded-md border border-border bg-muted/20">
+              <Switch id="census-split-mode" checked={censusSplitMode} onCheckedChange={setCensusSplitMode} />
+              <Label htmlFor="census-split-mode" className="text-xs cursor-pointer font-medium">
+                Split across homes by census
+              </Label>
+              <span className="text-[11px] text-muted-foreground">
+                — for expenses that can't be tied to one home (Walmart, consulting fees, supplies…)
+              </span>
             </div>
-          </div>
+          )}
 
-          <div className={`flex items-center justify-between p-3 rounded-md text-sm font-medium ${balanced ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
-            {balanced ? (
-              <span className="flex items-center gap-1"><CheckCircle2 className="w-4 h-4" />Balanced — ready to save</span>
-            ) : (
-              <span className="flex items-center gap-1"><AlertTriangle className="w-4 h-4" />Remaining: {fmt(remaining)}</span>
-            )}
-            <span>Total: {fmt(txAmount)}</span>
-          </div>
-
-          {giftCardWorkerGap && (
-            <div className="flex items-center gap-2 p-3 rounded-md bg-red-50 text-red-700 text-sm">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              A gift-card/cash (1099) allocation needs the worker it was for. Select a staff member on each flagged row.
+          {censusSplitMode ? (
+            <div className="space-y-3">
+              <div>
+                <Label className="text-xs mb-2 block font-semibold">Category</Label>
+                <Select value={censusCategoryId} onValueChange={setCensusCategoryId}>
+                  <SelectTrigger className="h-9 text-sm"><SelectValue placeholder="Select category" /></SelectTrigger>
+                  <SelectContent>
+                    {categories.map(c => (
+                      <SelectItem key={c.id} value={c.id}>{c.code ? `${c.code} - ${c.name}` : c.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <Label className="text-xs font-semibold block">Preview — split by resident census</Label>
+              <CensusSplitPreview
+                llcId={llcId}
+                month={transaction.transaction_date}
+                totalAmount={txAmount}
+                categoryId={censusCategoryId}
+              />
             </div>
+          ) : (
+            <>
+              <div>
+               <div className="flex items-center justify-between mb-2">
+                 <Label className="text-xs font-semibold">Allocations</Label>
+                 <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() =>
+                   setAllocations(a => [...a, { facility_id: defaultFacilityId, expense_category_id: "", resident_id: null, staff_id: null, amount: remaining > 0 ? remaining : 0, notes: "" }])
+                 }>
+                   <Plus className="w-3 h-3" />Add Row
+                 </Button>
+               </div>
+               <div className="space-y-2 mb-3">
+                 {allocations.map((a, i) => (
+                   <AllocationRow
+                     key={i}
+                     alloc={a}
+                     categories={categories}
+                     facilities={facilityOptions}
+                     residents={residents}
+                     staff={staff}
+                     onChange={updated => setAllocations(prev => prev.map((x, j) => j === i ? updated : x))}
+                     onRemove={() => setAllocations(prev => prev.filter((_, j) => j !== i))}
+                   />
+                 ))}
+               </div>
+                <div className="text-xs font-semibold text-muted-foreground">
+                  Remaining: <span className={remaining > 0.01 ? "text-amber-600" : "text-emerald-600"}>{fmt(remaining)}</span>
+                </div>
+              </div>
+
+              <div className={`flex items-center justify-between p-3 rounded-md text-sm font-medium ${balanced ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
+                {balanced ? (
+                  <span className="flex items-center gap-1"><CheckCircle2 className="w-4 h-4" />Balanced — ready to save</span>
+                ) : (
+                  <span className="flex items-center gap-1"><AlertTriangle className="w-4 h-4" />Remaining: {fmt(remaining)}</span>
+                )}
+                <span>Total: {fmt(txAmount)}</span>
+              </div>
+
+              {giftCardWorkerGap && (
+                <div className="flex items-center gap-2 p-3 rounded-md bg-red-50 text-red-700 text-sm">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  A gift-card/cash (1099) allocation needs the worker it was for. Select a staff member on each flagged row.
+                </div>
+              )}
+            </>
           )}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button disabled={!balanced || giftCardWorkerGap || saveMutation.isPending} onClick={() => saveMutation.mutate()}>
-            {saveMutation.isPending ? "Saving..." : "Save & Mark Coded"}
-          </Button>
+          {censusSplitMode ? (
+            <Button disabled={!censusSplitReady || censusSaveMutation.isPending} onClick={() => censusSaveMutation.mutate()}>
+              {censusSaveMutation.isPending ? "Splitting..." : "Save Census Split & Mark Coded"}
+            </Button>
+          ) : (
+            <Button disabled={!balanced || giftCardWorkerGap || saveMutation.isPending} onClick={() => saveMutation.mutate()}>
+              {saveMutation.isPending ? "Saving..." : "Save & Mark Coded"}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
 
@@ -1044,6 +1181,7 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
   const [payeeVendorId, setPayeeVendorId] = useState(null);
   const [vendorName, setVendorName] = useState("");
   const [useRuleSuggested, setUseRuleSuggested] = useState(false);
+  const [useCensusSplit, setUseCensusSplit] = useState(false);
   const [progress, setProgress] = useState(null); // { done, total }
   const [result, setResult] = useState(null);
 
@@ -1059,6 +1197,10 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
 
   const count = selectedTransactions.length;
   const canApply = count > 0 && (useRuleSuggested || !!categoryId) && !progress;
+  // Census split needs its own fixed category (rule-suggested category picks
+  // per-row and is out of scope for a census sweep) and is mutually
+  // exclusive with rule-suggested mode.
+  const canApplyCensus = count > 0 && !!categoryId && !useRuleSuggested && !progress;
 
   // Vendors, for the rule → vendor → staff hop in rule-suggested mode. Shares
   // VendorCombobox's cache key (the picker rendered in this very bar populates
@@ -1076,6 +1218,29 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
   async function codeOne(t) {
     try {
       if (t.reconciled) return { reason: "reconciled — cannot modify" };
+
+      // Census-split path — entirely separate from the single-facility flow
+      // below. Vendor is still stamped (bar's hand-picked vendor, same as
+      // fixed-category mode), then the whole allocation write + status flip
+      // is delegated to split_transaction_by_census.
+      if (useCensusSplit) {
+        if (!categoryId) return { reason: "no category" };
+        if (isGiftCard1099CategoryId(categories, categoryId)) {
+          return { reason: "1099 gift-card category — code individually to assign the worker" };
+        }
+        if (payeeVendorId || vendorName) {
+          await base44.entities.BankTransaction.update(t.id, {
+            payee_vendor_id: payeeVendorId || null,
+            vendor_name: vendorName || t.vendor_name || null,
+          });
+        }
+        try {
+          await splitTransactionByCensus({ bankTransactionId: t.id, expenseCategoryId: categoryId });
+          return { coded: true };
+        } catch (err) {
+          return { reason: err?.message || "census split failed" };
+        }
+      }
 
       // Facility: resolve from the transaction's own LLC via the single-facility
       // auto-select rule (feed the effective LLC key so the bank-account
@@ -1233,15 +1398,31 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
           </div>
 
           <div className="flex items-center gap-2 pb-1.5">
-            <Switch id="use-rule" checked={useRuleSuggested} onCheckedChange={setUseRuleSuggested} />
+            <Switch
+              id="use-rule"
+              checked={useRuleSuggested}
+              onCheckedChange={(v) => { setUseRuleSuggested(v); if (v) setUseCensusSplit(false); }}
+            />
             <Label htmlFor="use-rule" className="text-xs cursor-pointer">
               Use each transaction's rule-suggested category
             </Label>
           </div>
 
+          <div className="flex items-center gap-2 pb-1.5">
+            <Checkbox
+              id="use-census-split"
+              checked={useCensusSplit}
+              disabled={useRuleSuggested}
+              onCheckedChange={(v) => setUseCensusSplit(!!v)}
+            />
+            <Label htmlFor="use-census-split" className="text-xs cursor-pointer">
+              Split across homes by census
+            </Label>
+          </div>
+
           <Button
             className="h-8 text-xs gap-1.5 ml-auto"
-            disabled={!canApply || applyMutation.isPending}
+            disabled={!(useCensusSplit ? canApplyCensus : canApply) || applyMutation.isPending}
             onClick={() => applyMutation.mutate()}
           >
             {progress ? (
@@ -1260,6 +1441,12 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
         {useRuleSuggested && (
           <p className="text-[11px] text-muted-foreground mt-2">
             Each transaction uses its own vendor-rule match. Transactions with no rule match are skipped.
+          </p>
+        )}
+        {useCensusSplit && !useRuleSuggested && (
+          <p className="text-[11px] text-muted-foreground mt-2">
+            Each selected transaction is split across its company's homes in proportion to resident census
+            that month — one allocation row per home. Transactions whose company has no census data are skipped.
           </p>
         )}
       </div>

@@ -67,6 +67,7 @@ const EMPTY_FORM = {
   priority: 0,
   active: true,
   notes: "",
+  split_by_census: false,
 };
 
 export default function VendorRulesPage() {
@@ -183,10 +184,13 @@ export default function VendorRulesPage() {
         match_type: formData.match_type || DEFAULT_MATCH_TYPE,
         category_id: formData.category_id,
         vendor_id: formData.vendor_id || null,
-        facility_id: formData.facility_id || null,
+        // A rule that splits by census never resolves a single facility — the
+        // RPC computes each home's facility_id from that month's census.
+        facility_id: formData.split_by_census ? null : (formData.facility_id || null),
         priority: priorityNum,
         active: formData.active,
         notes: formData.notes || null,
+        split_by_census: !!formData.split_by_census,
       };
 
       if (!filterGlobal) {
@@ -240,6 +244,7 @@ export default function VendorRulesPage() {
       priority: rule.priority ?? 0,
       active: rule.active !== false,
       notes: rule.notes || "",
+      split_by_census: !!rule.split_by_census,
     });
     setEditingId(rule.id);
     setShowModal(true);
@@ -345,7 +350,11 @@ export default function VendorRulesPage() {
                         {rule.vendor_id ? (vendorById[rule.vendor_id]?.display_name || "—") : "Any"}
                       </TableCell>
                       <TableCell className="text-sm text-muted-foreground">
-                        {rule.facility_id ? (facilityById[rule.facility_id]?.name || "—") : "Any"}
+                        {rule.split_by_census ? (
+                          <Badge variant="outline" className="text-xs bg-violet-50 text-violet-700 border-violet-200">
+                            Split by census
+                          </Badge>
+                        ) : rule.facility_id ? (facilityById[rule.facility_id]?.name || "—") : "Any"}
                       </TableCell>
                       <TableCell className="text-sm text-muted-foreground">
                         {rule.llc_id ? llcShortName(llcByCode[rule.llc_id] || rule.llc_id) : "Global"}
@@ -461,14 +470,30 @@ export default function VendorRulesPage() {
               </Select>
             </div>
 
+            <div className="flex items-center justify-between rounded-md border border-violet-200 bg-violet-50 p-3">
+              <div>
+                <Label>Split across homes by census</Label>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  For recurring vendors that can't be tied to one home (e.g. Walmart) — each future match is
+                  split across this LLC's homes in proportion to resident census that month, instead of
+                  resolving a single facility.
+                </p>
+              </div>
+              <Switch
+                checked={formData.split_by_census}
+                onCheckedChange={v => setFormData({ ...formData, split_by_census: v, facility_id: v ? "" : formData.facility_id })}
+              />
+            </div>
+
             <div>
               <Label>Facility (optional)</Label>
               <Select
                 value={formData.facility_id || ANY}
+                disabled={formData.split_by_census}
                 onValueChange={v => setFormData({ ...formData, facility_id: v === ANY ? "" : v })}
               >
                 <SelectTrigger className="mt-1">
-                  <SelectValue placeholder="Any" />
+                  <SelectValue placeholder={formData.split_by_census ? "N/A — split by census" : "Any"} />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value={ANY}>Any</SelectItem>
