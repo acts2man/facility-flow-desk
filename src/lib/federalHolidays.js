@@ -1,5 +1,5 @@
 // US federal banking (Federal Reserve) holidays — the client mirror of the SQL
-// helpers in 20260910190000_payout_check_list.sql. It answers one question for
+// helpers in 20260911050404_payout_check_list.sql. It answers one question for
 // the payout screen: is this pay_date a day banks are closed, so live checks
 // can't be cashed and ACH won't settle? We FLAG such a date; we never move it.
 //
