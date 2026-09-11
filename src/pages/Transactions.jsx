@@ -7,6 +7,7 @@ import ReportFilters from "@/components/transactions/ReportFilters";
 import ReportSummaryMetrics from "@/components/transactions/ReportSummaryMetrics";
 import ReportResultsTable from "@/components/transactions/ReportResultsTable";
 import { getPrimaryProfile, aliasForProfile } from "@/lib/payerCanonical";
+import { getOperatingFacilities } from "@/lib/facilityPicker";
 
 const DEFAULT_FILTERS = {
   resident_id: "all",
@@ -109,6 +110,10 @@ export default function Transactions() {
     queryKey: ["facilities"],
     queryFn: () => base44.entities.Facility.list("name"),
   });
+  // Dropdown options only (operating homes, sorted numerically by
+  // home_number) — facilityMap below still resolves every facility, bed-lease
+  // included, so rows coded to a bed-lease home still display correctly.
+  const operatingFacilities = useMemo(() => getOperatingFacilities(facilities), [facilities]);
   const { data: llcs = [] } = useQuery({
     queryKey: ["llcs"],
     queryFn: () => base44.entities.LLC.list("name"),
@@ -407,7 +412,7 @@ export default function Transactions() {
         onRun={handleRun}
         onReset={handleReset}
         residents={residents}
-        facilities={facilities}
+        facilities={operatingFacilities}
         llcs={llcs}
         payerAliases={payerAliases}
         isLoading={isLoading}
