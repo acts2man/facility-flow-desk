@@ -366,7 +366,9 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 | Caregiver | Clock in/out, own timesheet, care notes |
 | Placement Coordinator | Pipeline, leads, assessments + placement inbox only |
 | Compliance Manager | Documents, compliance queue |
-| Operations Supervisor | Admin department + personal inbox only |
+| Operations Supervisor (`office_manager`) | Owner/executive tier — full system access, in `FULL_ACCESS_ROLES`, and included in `canViewPayRates` (see `src/lib/permissions.js`). Not merely "Admin department + personal inbox only" despite the title. |
+
+> **Confirmed intentional (2026-09-11).** The `office_manager` functional role was flagged as a possible documentation/code mismatch during the check-entry-safeguards work (`#819`): the role name "Operations Supervisor" reads as a limited role, but the code grants it owner-level access everywhere `canViewPayRates`/`FULL_ACCESS_ROLES` is checked, including the payroll-guard override on Check Register/Record Payment. The owner (Troy) confirmed this is intentional — the role was designed with owner-level access and is assigned on purpose — and it may change later. This table row and the note above were updated to match the code, not the other way around.
 
 **Error Found task routing** follows the `operations` token in `functional_assignment.additional_roles`, not a functional role — see [`docs/TASK_ERROR_FOUND_ROUTING.md`](docs/TASK_ERROR_FOUND_ROUTING.md). When the Operations position changes hands, move the token on Admin Users; no code changes.
 
