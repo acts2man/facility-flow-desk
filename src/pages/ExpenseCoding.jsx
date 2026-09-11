@@ -23,6 +23,7 @@ import EmptyState from "@/components/EmptyState";
 import VendorCombobox, { vendorLabel } from "@/components/finance/VendorCombobox";
 import { findRegisterMatchesForTransaction, clearCheck } from "@/lib/checkClearingMatch";
 import { byResidentName, byStaffName, byFacilityOrder, facilityOptionsForTransaction, matchVendorRuleForTransaction, resolveRuleVendorLink } from "@/lib/codingSort";
+import { PENDING_CODING_STATUS } from "@/lib/codingQueue";
 import { llcShortName } from "@/lib/llcLabel";
 import { isDepositTransaction } from "@/lib/financeUtils";
 import { isGiftCard1099Category, isGiftCard1099CategoryId, giftCardRowMissingWorker, allocationsHaveGiftCardWorkerGap } from "@/lib/contractorWelfare";
@@ -549,6 +550,51 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
 
   const matchedPayeeName = matchedCheck ? vendorById[matchedCheck.vendor_id]?.display_name || "" : "";
 
+  // ── Shared payee-matching engine suggestion (task: Expense Coding
+  // suggestion-on-open) ───────────────────────────────────────────────────
+  // Calls the SAME check#/ACH-tail engine the Payee Matching screen's "Run
+  // Scan" uses (get_payee_match_suggestion -> find_payee_matches, see
+  // supabase/migrations/20260911073933_shared_payee_matching_engine.sql) —
+  // not a second, reimplemented matcher. Deliberately lower priority than
+  // the check-register banner above (checkClearingMatch's amount+date-window
+  // match is more specific than the engine's exact check_number join, and is
+  // already what the coder sees/expects for written checks) — only shown
+  // when no check banner is up and no vendor is selected yet.
+  const engineSuggestionEnabled = !payeeVendorId && !matchedCheck && !isCheckTxn && !!transaction.id;
+  const { data: engineSuggestion } = useQuery({
+    queryKey: ["payee-match-suggestion", transaction.id],
+    queryFn: async () => {
+      const res = await base44.functions.invoke("getPayeeMatchSuggestion", { transaction_id: transaction.id });
+      return res?.data || null;
+    },
+    enabled: engineSuggestionEnabled,
+    staleTime: 60_000,
+  });
+  const [engineSuggestionDismissed, setEngineSuggestionDismissed] = useState(false);
+  const engineTopVendorId = engineSuggestion?.top_vendor_id || null;
+  const engineTopVendorName = engineTopVendorId ? vendorById[engineTopVendorId]?.display_name : null;
+  const showEngineSuggestion =
+    engineSuggestionEnabled &&
+    !engineSuggestionDismissed &&
+    engineTopVendorId &&
+    (engineSuggestion.state === "confident" || engineSuggestion.state === "needs_review");
+
+  const acceptEngineSuggestion = () => {
+    if (!engineTopVendorId) return;
+    setPayeeVendorId(engineTopVendorId);
+    if (engineTopVendorName) setVendorName(engineTopVendorName);
+    setAllocations(prev =>
+      prev.length === 1
+        ? [{
+            ...prev[0],
+            facility_id: engineSuggestion.suggested_facility_id || prev[0].facility_id,
+            expense_category_id: engineSuggestion.suggested_category_id || prev[0].expense_category_id,
+          }]
+        : prev
+    );
+    setEngineSuggestionDismissed(true);
+  };
+
   const uploadReceiptMutation = useMutation({
     mutationFn: async (file) => {
       const ext = (file.name || "file").split(".").pop();
@@ -728,6 +774,36 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
                 onClick={() => { setMatchedCheck(null); setMatchDismissed(true); }}
               >
                 Not a match
+              </Button>
+            </div>
+          )}
+
+          {/* Shared engine suggestion (ACH tail / no-check-number path) — same
+              engine as Payee Matching's "Run Scan". One click to accept. */}
+          {showEngineSuggestion && (
+            <div className="flex items-start gap-2 p-3 rounded-md bg-violet-50 text-violet-800 border border-violet-200 text-sm">
+              <Wand2 className="w-4 h-4 mt-0.5 shrink-0" />
+              <div className="flex-1 min-w-0">
+                <p className="font-medium">
+                  Suggested payee: {engineTopVendorName || engineTopVendorId}
+                  {engineSuggestion.state === "needs_review" ? " (ambiguous — top match shown)" : ""}
+                </p>
+                <p className="text-xs text-violet-700 mt-0.5">
+                  Via {engineSuggestion.mechanism === "ach_tail" ? "ACH tail" : engineSuggestion.mechanism}
+                  {engineSuggestion.extracted_tail ? ` ••${engineSuggestion.extracted_tail}` : ""} — accepting also
+                  fills category/facility from this vendor's defaults where known.
+                </p>
+              </div>
+              <Button size="sm" className="h-7 text-xs shrink-0" onClick={acceptEngineSuggestion}>
+                Accept
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 text-xs text-violet-700 hover:text-violet-900 shrink-0"
+                onClick={() => setEngineSuggestionDismissed(true)}
+              >
+                Dismiss
               </Button>
             </div>
           )}
@@ -1341,7 +1417,12 @@ export default function ExpenseCoding() {
       // below stays the authority on that edge, so this prefilter cannot drop a
       // row the page would otherwise show; it just stops ~475 pending credits
       // being paged across the wire and thrown away (1,762 rows fetched -> 1,287).
-      const pending = { status: "pending_coding", direction: { $ne: "credit" } };
+      // PENDING_CODING_STATUS (src/lib/codingQueue.js) is the SAME "still
+      // needs coding" literal the Payee Matching queue's RPC filters on
+      // (bt.status = 'pending_coding' in run_payee_auto_match /
+      // find_payee_matches) — one flag, both queues, so coding a transaction
+      // here also removes it from Payee Matching's scan and vice versa.
+      const pending = { status: PENDING_CODING_STATUS, direction: { $ne: "credit" } };
       const [rows, pendingTotal] = await Promise.all([
         fetchAllPending(pending),
         // Counted with the SAME filter as the fetch, so loadedPending and
