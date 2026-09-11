@@ -246,7 +246,7 @@ two columns (see the appendix for the full reasoning and evidence):
 
 Not part of this repo/reconcile, but **will-run when their PRs merge** (do this
 only AFTER the reconcile + arming): `#753 20260907130000_payout_preview_approved_days_only`,
-`#788 20260910150000_discharge_accounting_task`, `#793 20260910160000_reserve_budget_engine`.
+`#788 20260910150000_discharge_accounting_task`, `#793 20260911042413_reserve_budget_engine`.
 (#793 was already renamed off its original `20260910150000` collision with #788;
 nothing further to rename.) It is safe to re-run the reconcile.
 
