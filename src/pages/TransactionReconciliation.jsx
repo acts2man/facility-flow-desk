@@ -25,6 +25,7 @@ import { base44 } from "@/api/base44Client";
 import {
   CheckCircle2, AlertTriangle, Calendar, Plus, Pencil, Copy,
   ArrowRight, Info, Activity, ChevronDown, ChevronRight, Layers, FileStack,
+  FileText, Upload, Eye, Trash2, XCircle,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -53,6 +54,19 @@ import {
   computeReconciliation,
   filterByDateRange,
 } from "@/lib/bankReconciliation";
+import {
+  listBankStatementDocuments,
+  groupStatementsByMonth,
+  getStatementSignedUrl,
+  uploadBankStatementDocument,
+  softDeleteStatement,
+  formatFileSize,
+  STATEMENT_DELETE_ROLES,
+} from "@/lib/bankStatementDocumentsData";
+
+// Earliest month the "statement on file" indicator applies to — per spec,
+// Jan 2026 onward. Months before this never show the dot either way.
+const STATEMENT_TRACKING_START_MONTH = "2026-01";
 
 // Same gate as /bank-import for the manual "add transaction" path.
 const MANUAL_ENTRY_ROLES = new Set([
@@ -571,11 +585,204 @@ function DriftPanel({ account, transactions, balances }) {
   );
 }
 
+// ── Bank statement card ──────────────────────────────────────────────────────
+// One PDF per (bank_account, statement_month), permanently retained. Never
+// hard-deleted — a "delete" is a soft-delete restricted to the Leadership
+// tier (app_manager, executive_director, office_manager) and the row stays
+// as a prior version forever.
+function BankStatementCard({ bankAccountId, llcId, month, statementsForMonth, canDelete, currentUserId }) {
+  const { toast } = useToast();
+  const qc = useQueryClient();
+  const [priorOpen, setPriorOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null); // row being soft-deleted
+  const [deleteReason, setDeleteReason] = useState("");
+  const fileInputRef = React.useRef(null);
+
+  const rows = statementsForMonth || [];
+  const current = rows[0] || null;
+  const priorVersions = rows.slice(1);
+
+  const invalidate = () => {
+    qc.invalidateQueries({ queryKey: ["bank-statement-documents", bankAccountId] });
+  };
+
+  const uploadMutation = useMutation({
+    mutationFn: (file) => uploadBankStatementDocument({ bankAccountId, llcId, monthKey: month, file }),
+    onSuccess: () => {
+      invalidate();
+      toast({ title: "Statement uploaded" });
+    },
+    onError: (err) => toast({ title: "Could not upload statement", description: err.message, variant: "destructive" }),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: () => softDeleteStatement(deleteTarget.id, { deletedBy: currentUserId, reason: deleteReason || null }),
+    onSuccess: () => {
+      invalidate();
+      toast({ title: "Statement removed" });
+      setDeleteTarget(null);
+      setDeleteReason("");
+    },
+    onError: (err) => toast({ title: "Could not remove statement", description: err.message, variant: "destructive" }),
+  });
+
+  const [viewing, setViewing] = useState(false);
+  const viewStatement = async (doc) => {
+    setViewing(true);
+    try {
+      const url = await getStatementSignedUrl(doc);
+      window.open(url, "_blank", "noopener,noreferrer");
+    } catch (err) {
+      toast({ title: "Could not open statement", description: err.message, variant: "destructive" });
+    } finally {
+      setViewing(false);
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="text-sm flex items-center justify-between">
+          <span className="flex items-center gap-2"><FileText className="w-4 h-4" /> Bank statement</span>
+          {!current && (
+            <Badge variant="outline" className="bg-amber-50 text-amber-800 border-amber-200 gap-1">
+              <AlertTriangle className="w-3 h-3" /> No statement on file
+            </Badge>
+          )}
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="application/pdf,.pdf"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) uploadMutation.mutate(file);
+          }}
+        />
+        <div className="flex items-center gap-2">
+          <Button
+            size="sm" variant="outline" className="h-8 text-xs gap-1.5"
+            disabled={uploadMutation.isPending || !bankAccountId || !month}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Upload className="w-3.5 h-3.5" /> {uploadMutation.isPending ? "Uploading…" : current ? "Upload new version" : "Upload PDF"}
+          </Button>
+          {current && (
+            <Button size="sm" variant="outline" className="h-8 text-xs gap-1.5" disabled={viewing} onClick={() => viewStatement(current)}>
+              <Eye className="w-3.5 h-3.5" /> View
+            </Button>
+          )}
+        </div>
+
+        {current ? (
+          <div className="text-xs space-y-1">
+            <div className="font-medium truncate" title={current.file_name}>{current.file_name}</div>
+            <div className="text-muted-foreground">
+              {current.file_size ? `${formatFileSize(current.file_size)} · ` : ""}
+              Uploaded by {current.uploaded_by || "—"} on {safeFormat(current.uploaded_at)}
+            </div>
+          </div>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            No bank statement PDF has been uploaded for this account and month yet.
+          </p>
+        )}
+
+        {priorVersions.length > 0 && (
+          <div className="pt-1 border-t">
+            <button
+              type="button"
+              className="text-[11px] text-muted-foreground underline underline-offset-2 hover:text-foreground flex items-center gap-1"
+              onClick={() => setPriorOpen((o) => !o)}
+            >
+              {priorOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+              {priorVersions.length} prior version{priorVersions.length === 1 ? "" : "s"}
+            </button>
+            {priorOpen && (
+              <ul className="mt-2 space-y-2">
+                {priorVersions.map((v) => (
+                  <li key={v.id} className="flex items-center justify-between gap-2 text-[11px] bg-muted/30 rounded px-2 py-1.5">
+                    <span className="truncate">
+                      <span className="font-medium">{v.file_name}</span>
+                      <span className="text-muted-foreground"> — {v.uploaded_by || "—"}, {safeFormat(v.uploaded_at)}</span>
+                    </span>
+                    <span className="flex items-center gap-1 shrink-0">
+                      <Button size="sm" variant="ghost" className="h-6 px-1.5 text-[11px]" onClick={() => viewStatement(v)}>
+                        View
+                      </Button>
+                      {canDelete && (
+                        <Button size="sm" variant="ghost" className="h-6 px-1.5 text-[11px] text-red-600" onClick={() => setDeleteTarget(v)}>
+                          <Trash2 className="w-3 h-3" />
+                        </Button>
+                      )}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {current && canDelete && (
+          <div className="pt-1">
+            <Button size="sm" variant="ghost" className="h-7 text-[11px] text-red-600 gap-1" onClick={() => setDeleteTarget(current)}>
+              <Trash2 className="w-3.5 h-3.5" /> Remove current statement
+            </Button>
+          </div>
+        )}
+      </CardContent>
+
+      <Dialog open={!!deleteTarget} onOpenChange={(v) => { if (!v) { setDeleteTarget(null); setDeleteReason(""); } }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Remove statement</DialogTitle>
+            <DialogDescription>
+              This is a soft delete — the file "{deleteTarget?.file_name}" is kept on record and never actually
+              removed; it will just stop showing as on file. Leadership tier only.
+            </DialogDescription>
+          </DialogHeader>
+          <div>
+            <Label className="text-xs mb-1 block">Reason (optional)</Label>
+            <Input value={deleteReason} onChange={(e) => setDeleteReason(e.target.value)} className="h-8 text-xs" />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeleteTarget(null)}>Cancel</Button>
+            <Button variant="destructive" disabled={deleteMutation.isPending} onClick={() => deleteMutation.mutate()}>
+              {deleteMutation.isPending ? "Removing…" : "Remove"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </Card>
+  );
+}
+
 function Row({ label, value, strong, tone }) {
   return (
     <div className="flex items-center justify-between">
       <span className="text-muted-foreground">{label}</span>
       <span className={`font-mono ${strong ? "font-bold" : ""} ${tone || ""}`}>{value}</span>
+    </div>
+  );
+}
+
+// One of the three closing checks (ties out / dispositioned / statement on
+// file). `ok` may be undefined (no month selected yet) — renders as unknown.
+function ClosingCheckBadge({ ok, okLabel, notOkLabel }) {
+  const Icon = ok ? CheckCircle2 : ok === false ? XCircle : Info;
+  const classes = ok
+    ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+    : ok === false
+      ? "bg-amber-50 text-amber-800 border-amber-200"
+      : "bg-muted/40 text-muted-foreground border-transparent";
+  return (
+    <div className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium ${classes}`}>
+      <Icon className="w-3.5 h-3.5 shrink-0" />
+      <span>{ok ? okLabel : ok === false ? notOkLabel : "—"}</span>
     </div>
   );
 }
@@ -600,6 +807,13 @@ function TransactionReconciliationInner() {
     },
   });
   const canAddManually = MANUAL_ENTRY_ROLES.has(functionalRole);
+  const canDeleteStatement = STATEMENT_DELETE_ROLES.has(functionalRole);
+
+  const { data: currentUser = null } = useQuery({
+    queryKey: ["me-for-bank-statements"],
+    queryFn: () => base44.auth.me().catch(() => null),
+  });
+  const currentUserIdentity = currentUser?.email || currentUser?.id || null;
 
   // Bank accounts for the LLC. Same format-agnostic resolution as elsewhere:
   // BankAccount.llc_id may store the canonical code or (legacy) the entity id.
@@ -639,6 +853,13 @@ function TransactionReconciliationInner() {
     enabled: !!selectedAccountId,
   });
 
+  const { data: statementDocs = [] } = useQuery({
+    queryKey: ["bank-statement-documents", selectedAccountId],
+    queryFn: () => listBankStatementDocuments(selectedAccountId),
+    enabled: !!selectedAccountId,
+  });
+  const statementsByMonth = useMemo(() => groupStatementsByMonth(statementDocs), [statementDocs]);
+
   const rollups = useMemo(() => monthlyRollups(transactions, balances), [transactions, balances]);
 
   // Default month = most recent with data.
@@ -653,6 +874,23 @@ function TransactionReconciliationInner() {
     [selectedMonth, balances]
   );
   const guidance = monthData ? fixVarianceGuidance(monthData.variance) : [];
+
+  const statementsForSelectedMonth = (selectedMonth && statementsByMonth.get(selectedMonth)) || [];
+  const hasStatementForSelectedMonth = statementsForSelectedMonth.length > 0;
+
+  // A month is "Closed" only when ALL THREE hold: it ties out, every row is
+  // dispositioned (both already in monthData.monthClosed — the existing
+  // balance + coding check), AND a bank statement PDF is on file. Each is
+  // shown as its own badge below rather than collapsing straight to one
+  // computed label.
+  const closedChecks = monthData
+    ? {
+        tiesOut: !!monthData.balanced,
+        allDispositioned: !!monthData.allDispositioned,
+        statementOnFile: hasStatementForSelectedMonth,
+      }
+    : null;
+  const monthFullyClosed = !!(closedChecks && closedChecks.tiesOut && closedChecks.allDispositioned && closedChecks.statementOnFile);
 
   // Fail-loud on all / facility scope until proper facility-level filtering exists.
   if (selectedLLCId === "all" || !selectedLLCId || (typeof selectedLLCId === "string" && selectedLLCId.startsWith("fac:"))) {
@@ -691,11 +929,24 @@ function TransactionReconciliationInner() {
         <Select value={selectedMonth || ""} onValueChange={setSelectedMonth} disabled={rollups.length === 0}>
           <SelectTrigger className="w-52 h-8 text-xs"><SelectValue placeholder="Statement month" /></SelectTrigger>
           <SelectContent>
-            {rollups.map((r) => (
-              <SelectItem key={r.month} value={r.month}>
-                {r.month} {r.monthClosed ? "✓" : r.balanced ? "· ties out" : r.variance !== null ? "· variance" : ""}
-              </SelectItem>
-            ))}
+            {rollups.map((r) => {
+              // "Statement on file" dot applies from Jan 2026 onward only.
+              const showStatementDot = r.month >= STATEMENT_TRACKING_START_MONTH;
+              const hasStatement = (statementsByMonth.get(r.month) || []).length > 0;
+              return (
+                <SelectItem key={r.month} value={r.month}>
+                  <span className="inline-flex items-center gap-1.5">
+                    {r.month} {r.monthClosed ? "✓" : r.balanced ? "· ties out" : r.variance !== null ? "· variance" : ""}
+                    {showStatementDot && (
+                      <span
+                        title={hasStatement ? "Statement on file" : "No statement on file"}
+                        className={`inline-block w-1.5 h-1.5 rounded-full ${hasStatement ? "bg-emerald-500" : "bg-amber-500"}`}
+                      />
+                    )}
+                  </span>
+                </SelectItem>
+              );
+            })}
           </SelectContent>
         </Select>
 
@@ -716,28 +967,39 @@ function TransactionReconciliationInner() {
         <EmptyState icon={Calendar} title="No transactions" description="No imported transactions for this account yet." />
       ) : (
         <div className="space-y-6">
-          {/* The proof */}
-          <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm flex items-center justify-between">
-                <span>The proof — {monthData.month}</span>
-                <Button size="sm" variant="outline" className="h-7 text-xs gap-1.5" onClick={() => setBalanceDialogOpen(true)}>
-                  <Pencil className="w-3.5 h-3.5" /> {monthData.balance ? "Edit balances" : "Enter balances"}
-                </Button>
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="max-w-md space-y-2 text-sm">
-                <Row label="Opening balance" value={monthData.openingEntered ? money(monthData.opening) : NOT_ENTERED} />
-                <Row label="+ Deposits in period" value={money(monthData.deposits)} tone="text-emerald-600" />
-                <Row label="− Withdrawals in period" value={money(monthData.withdrawals)} tone="text-red-600" />
-                <div className="border-t pt-2">
-                  <Row label="= Calculated closing" value={monthData.calculatedClosing !== null ? money(monthData.calculatedClosing) : NOT_ENTERED} strong />
+          {/* The proof + the statement it ties out against, side by side */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-sm flex items-center justify-between">
+                  <span>The proof — {monthData.month}</span>
+                  <Button size="sm" variant="outline" className="h-7 text-xs gap-1.5" onClick={() => setBalanceDialogOpen(true)}>
+                    <Pencil className="w-3.5 h-3.5" /> {monthData.balance ? "Edit balances" : "Enter balances"}
+                  </Button>
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <div className="max-w-md space-y-2 text-sm">
+                  <Row label="Opening balance" value={monthData.openingEntered ? money(monthData.opening) : NOT_ENTERED} />
+                  <Row label="+ Deposits in period" value={money(monthData.deposits)} tone="text-emerald-600" />
+                  <Row label="− Withdrawals in period" value={money(monthData.withdrawals)} tone="text-red-600" />
+                  <div className="border-t pt-2">
+                    <Row label="= Calculated closing" value={monthData.calculatedClosing !== null ? money(monthData.calculatedClosing) : NOT_ENTERED} strong />
+                  </div>
+                  <Row label="vs Statement closing" value={monthData.closingEntered ? money(monthData.closing) : NOT_ENTERED} />
                 </div>
-                <Row label="vs Statement closing" value={monthData.closingEntered ? money(monthData.closing) : NOT_ENTERED} />
-              </div>
-            </CardContent>
-          </Card>
+              </CardContent>
+            </Card>
+
+            <BankStatementCard
+              bankAccountId={selectedAccountId}
+              llcId={account?.llc_id || scopedLlcId}
+              month={selectedMonth}
+              statementsForMonth={statementsForSelectedMonth}
+              canDelete={canDeleteStatement}
+              currentUserId={currentUserIdentity}
+            />
+          </div>
 
           {/* Two separate figures — never conflated */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -788,16 +1050,39 @@ function TransactionReconciliationInner() {
             </Card>
           </div>
 
-          {/* Closed banner — needs BOTH clean */}
-          <div className={`flex items-center gap-2 p-3 rounded-md text-sm font-medium ${
-            monthData.monthClosed ? "bg-emerald-50 text-emerald-700" : "bg-muted/40 text-muted-foreground"
-          }`}>
-            {monthData.monthClosed ? (
-              <><CheckCircle2 className="w-4 h-4" /> Month closed — ties out and every row is explained.</>
-            ) : (
-              <><Info className="w-4 h-4" /> Not closed yet — a month closes only when the money ties out AND every row is dispositioned.</>
-            )}
-          </div>
+          {/* Three checks, shown individually — a month can only show as
+              "Closed" when ALL THREE are true. Never collapsed to a single
+              computed label with no visible breakdown. */}
+          <Card>
+            <CardContent className="p-4 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <ClosingCheckBadge
+                  ok={closedChecks?.tiesOut}
+                  okLabel="Ties out"
+                  notOkLabel="Doesn't tie out"
+                />
+                <ClosingCheckBadge
+                  ok={closedChecks?.allDispositioned}
+                  okLabel="Every row dispositioned"
+                  notOkLabel="Rows still need coding"
+                />
+                <ClosingCheckBadge
+                  ok={closedChecks?.statementOnFile}
+                  okLabel="Statement on file"
+                  notOkLabel="No statement on file"
+                />
+              </div>
+              <div className={`flex items-center gap-2 p-2.5 rounded-md text-sm font-medium ${
+                monthFullyClosed ? "bg-emerald-50 text-emerald-700" : "bg-muted/40 text-muted-foreground"
+              }`}>
+                {monthFullyClosed ? (
+                  <><CheckCircle2 className="w-4 h-4" /> Month closed — ties out, every row is explained, and the statement is on file.</>
+                ) : (
+                  <><Info className="w-4 h-4" /> Not closed yet — a month closes only when all three checks above are clean.</>
+                )}
+              </div>
+            </CardContent>
+          </Card>
 
           {/* Gap detection */}
           {monthData.gap?.hasGap && (
