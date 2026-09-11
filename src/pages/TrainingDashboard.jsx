@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
-import { llcShortName } from "@/lib/llcLabel";
+import { llcShortName, sortLlcsByLabel } from "@/lib/llcLabel";
 import PageHeader from "@/components/PageHeader";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -150,7 +150,7 @@ export default function TrainingDashboard() {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All LLCs</SelectItem>
-            {llcs.map(llc => (
+            {sortLlcsByLabel(llcs).map(llc => (
               <SelectItem key={llc.id} value={llc.id}>{llcShortName(llc)}</SelectItem>
             ))}
           </SelectContent>

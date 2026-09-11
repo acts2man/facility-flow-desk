@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
-import { llcShortName } from "@/lib/llcLabel";
+import { llcShortName, sortLlcsByLabel } from "@/lib/llcLabel";
 import { format, startOfMonth } from "date-fns";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -122,7 +122,7 @@ export default function ExecutiveOverview() {
             <SelectContent>
               <SelectItem value="all">All LLCs</SelectItem>
               {/* Value = canonical custom llc_id (CLAUDE.md §3 rule 3); falls back to entity id only when custom code missing. */}
-              {llcs.map(l => <SelectItem key={l.id} value={l.llc_id || l.id}>{llcShortName(l)}</SelectItem>)}
+              {sortLlcsByLabel(llcs).map(l => <SelectItem key={l.id} value={l.llc_id || l.id}>{llcShortName(l)}</SelectItem>)}
             </SelectContent>
           </Select>
           <Button variant="outline" size="icon" onClick={() => setRefreshKey(k => k + 1)}>

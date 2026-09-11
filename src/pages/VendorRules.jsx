@@ -36,7 +36,7 @@ import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/use-toast";
 import { Plus, Pencil, Trash2, AlertCircle } from "lucide-react";
 import VendorRuleCleanupTool from "@/components/admin/VendorRuleCleanupTool";
-import { llcShortName } from "@/lib/llcLabel";
+import { llcShortName, sortLlcsByLabel } from "@/lib/llcLabel";
 import { DEFAULT_MATCH_TYPE, DUPLICATE_RULE_MESSAGE, isDuplicateRuleError } from "@/lib/vendorRules";
 
 // match_type drives how match_pattern is tested against the bank-transaction
@@ -289,7 +289,7 @@ export default function VendorRulesPage() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="global">Global Rules (all LLCs)</SelectItem>
-                  {llcs.map(llc => (
+                  {sortLlcsByLabel(llcs).map(llc => (
                     <SelectItem key={llc.id} value={llc.llc_id || llc.id}>
                       {llcShortName(llc)} — LLC Rules
                     </SelectItem>

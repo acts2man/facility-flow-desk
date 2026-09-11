@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
-import { llcShortName } from "@/lib/llcLabel";
+import { llcShortName, sortLlcsByLabel } from "@/lib/llcLabel";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import PageHeader from "@/components/PageHeader";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -215,7 +215,7 @@ export default function RecurringExpenses() {
               <SelectValue placeholder="Choose an LLC..." />
             </SelectTrigger>
             <SelectContent>
-              {llcs.map(llc => (
+              {sortLlcsByLabel(llcs).map(llc => (
                 <SelectItem key={llc.id} value={llc.llc_id || llc.id}>
                   {llcShortName(llc)}
                 </SelectItem>
