@@ -163,21 +163,11 @@ export default function ProfitabilityReport() {
   // the window entirely. Because legacy (QuickBooks-imported) invoices carry
   // an issue `date` well before their non-legacy counterparts, the truncated
   // top-1000-by-date window quietly excluded nearly all legacy revenue from
-  // every month's P&L, making imported history look like $0 revenue. Range-
-  // paginated reads (mirroring the BankTransaction load below) are the only
-  // way past the cap.
+  // every month's P&L, making imported history look like $0 revenue. listAll()
+  // (src/lib/paginatedFetch.js) pages past the cap — see docs/PAGINATED_FETCH_AUDIT.md.
   const { data: invoices = [] } = useQuery({
     queryKey: ["accounting-invoices", "profitability-all"],
-    queryFn: async () => {
-      const pageSize = 1000;
-      const all = [];
-      for (let offset = 0; ; offset += pageSize) {
-        const page = await base44.entities.AccountingInvoice.list("", pageSize, offset);
-        all.push(...page);
-        if (page.length < pageSize) break;
-      }
-      return all;
-    },
+    queryFn: () => listAll("AccountingInvoice", ""),
   });
   const { data: allocations = [] } = useQuery({
     queryKey: ["transaction-allocations", "all"],
@@ -187,24 +177,15 @@ export default function ProfitabilityReport() {
   // capped at the PostgREST 1000-row ceiling (see src/api/supabaseEntities.js),
   // and there are >2,000 rows — so the trust indicator's uncoded-debit totals
   // would be undercounted, and txMap could miss a coded allocation's parent txn.
-  // Range-paginated reads are the only way past the cap. Classification logic for
-  // coded expense is unchanged; this only ensures it sees the complete data set.
+  // listAll() pages past the cap. Classification logic for coded expense is
+  // unchanged; this only ensures it sees the complete data set.
   const { data: transactions = [] } = useQuery({
     queryKey: ["bank-transactions", "profitability-all"],
-    queryFn: async () => {
-      const pageSize = 1000;
-      const all = [];
-      for (let offset = 0; ; offset += pageSize) {
-        const page = await base44.entities.BankTransaction.list("", pageSize, offset);
-        all.push(...page);
-        if (page.length < pageSize) break;
-      }
-      return all;
-    },
+    queryFn: () => listAll("BankTransaction", ""),
   });
   const { data: categories = [] } = useQuery({
     queryKey: ["expense-categories"],
-    queryFn: () => base44.entities.ExpenseCategory.list(),
+    queryFn: () => listAll("ExpenseCategory", ""),
   });
   const { data: facilities = [] } = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list() });
   const { data: llcs = [] } = useQuery({ queryKey: ["llcs"], queryFn: () => base44.entities.LLC.list() });
