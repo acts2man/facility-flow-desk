@@ -34,6 +34,34 @@ describe("llcShortName", () => {
   });
 });
 
+// The column ships nullable and 18 of 20 LLCs have dba_name = null in live
+// (only LLC-0002 "Abundant Peace" and LLC-0004 "Golden Legacy Senior Care" are
+// set). A null dba_name must degrade to the legal name — never blank, never
+// "null (Legal Name)". This is the whole reason #796 carries no migration: the
+// column already exists; the app just has to render it and fall back cleanly.
+describe("null dba_name falls back to the legal name (live shape)", () => {
+  const LIVE = {
+    "LLC-0002": { llc_id: "LLC-0002", name: "1 North American Investment Company LLC", dba_name: "Abundant Peace" },
+    "LLC-0003": { llc_id: "LLC-0003", name: "Golden Heritage Senior Care LLC", dba_name: null },
+  };
+  it("renders the legal name when dba_name is null", () => {
+    expect(llcShortName("LLC-0003", LIVE)).toBe("Golden Heritage Senior Care LLC");
+    expect(llcCombinedName("LLC-0003", LIVE)).toBe("Golden Heritage Senior Care LLC");
+    expect(llcProseName("LLC-0003", LIVE)).toBe("Golden Heritage Senior Care LLC");
+    expect(llcDbaName("LLC-0003", LIVE)).toBe(null);
+  });
+  it("never yields blank or a 'null (...)' string", () => {
+    for (const fn of [llcShortName, llcCombinedName, llcProseName, llcLegalName]) {
+      const out = fn("LLC-0003", LIVE);
+      expect(out).toBeTruthy();
+      expect(out).not.toContain("null");
+    }
+  });
+  it("still shows the DBA where one is set", () => {
+    expect(llcShortName("LLC-0002", LIVE)).toBe("Abundant Peace");
+  });
+});
+
 describe("llcCombinedName", () => {
   it("puts the DBA first, legal name in parentheses", () => {
     expect(llcCombinedName("LLC-0002", LLCS))

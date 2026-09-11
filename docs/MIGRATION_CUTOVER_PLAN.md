@@ -78,10 +78,9 @@ Merge order, each re-checked against the live ledger max immediately before merg
   ledger max → renamed to a current stamp; patches `get_period_payout_preview` +
   `get_payout_runs`, seeds `app_config.payout_require_approved_timecard='off'`).
 - [ ] **#793**
-- [ ] **#796** — LLC `dba_name` display via one shared helper (migration
-  `20260911043738_llc_dba_name.sql`; idempotent `add column if not exists`, no
-  data change — re-stamp to a fresh current UTC timestamp at merge if older than
-  the ledger max).
+- [ ] **#796** — display-only (LLC DBA-name UI); carries no migration. The
+  `llc.dba_name` column already ships via the recovered
+  `20260730091031_add_dba_name_to_llc.sql`, so nothing here to sequence.
 - [ ] **#801** — must first replace its direct `cron.job` write with
   `cron.alter_job(...)` (or `cron.schedule`/`cron.unschedule`); the lint fails on it.
 
