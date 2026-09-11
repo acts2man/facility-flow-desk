@@ -1,6 +1,6 @@
 import React, { useMemo, useState, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Download, Loader2, AlertTriangle, CheckCircle2, Clock } from "lucide-react";
+import { Download, Loader2, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
@@ -8,12 +8,14 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { MultiSelect } from "@/components/ui/multi-select";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import RecordPaymentDialog from "@/components/payments/RecordPaymentDialog";
+import DayConfirmationSummary from "@/components/payroll/DayConfirmationSummary";
 import { payoutKeys } from "@/lib/payoutQueries";
 import { getPayoutPreview } from "@/lib/schedulingData";
 import { getStaffOverrides, getLlcs } from "@/lib/paymentsData";
 import { exportCSV } from "@/lib/reportExporters";
 import { overrideMap, overrideExplanation, llcNamer, homeList } from "@/lib/paymentDecisions";
 import { OverrideNote } from "@/components/payments/PaymentContextNotes";
+import { rowConfirmationTone, isReportOnlyRow } from "@/lib/payoutDayConfirmation";
 
 const money = (v) =>
   `$${(Number(v) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -245,10 +247,17 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
   // Keyed by worker, listing every company with days, so each of their rows
   // can name the other. Read off the preview itself: it already has one row
   // per (worker, paying company).
+  //
+  // A REPORT-ONLY row is excluded alongside a supplemental one. Those are the
+  // zero-money rows this branch adds for a worker whose whole period at a
+  // company is unapproved reports; counting one would tell the operator
+  // "2 payments owed" when the second company owes nothing at all. Excluded by
+  // isReportOnlyRow rather than by `days > 0`, because a worker CAN legitimately
+  // have 0 days and still be owed an adjustment at that company.
   const companiesByWorker = useMemo(() => {
     const m = new Map();
     rows.forEach((r) => {
-      if (r.supplemental) return;
+      if (r.supplemental || isReportOnlyRow(r)) return;
       const id = r.out_staff_id || r.staff_id;
       if (!m.has(id)) m.set(id, []);
       m.get(id).push({ llc: r.paying_llc, days: Number(r.days) || 0 });
@@ -369,24 +378,6 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
     [groups],
   );
 
-  // Day-confirmation summary over the filtered rows, bucketed by the SAME rule
-  // the row badges use — a row with nothing open counts as confirmed however its
-  // days were sourced. Counting these one way and badging rows another is how a
-  // summary line and the table under it end up contradicting each other.
-  const dayStats = useMemo(() => {
-    const s = { total: 0, confirmed: 0, projected: 0, mixed: 0, openDays: 0 };
-    filteredRows.forEach((r) => {
-      const d = Number(r.days) || 0;
-      s.total += d;
-      s.openDays += Number(r.open_days) || 0;
-      const state = confirmState(r);
-      if (state === "confirmed") s.confirmed += d;
-      else if (state === "mixed") s.mixed += d;
-      else s.projected += d;
-    });
-    return s;
-  }, [filteredRows]);
-
   const missingCount = filteredRows.filter((r) => r.rate_missing).length;
 
   // Unapplied adjustments from an earlier period, or for somebody with no days
@@ -407,7 +398,8 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
     // open sends the reader straight back to the screen.
     const headers = [
       "Paying LLC", "Worker", "Worked At", "Days", "Day Source", "Status",
-      "Open Days", "Rate", "Gross", "Loan", "Adjustments", "Net", "Pay Method", "Flag",
+      "Open Days", "Approved Days", "Unconfirmed Days", "Awaiting Approval",
+      "Rate", "Gross", "Loan", "Adjustments", "Net", "Pay Method", "Flag",
       // A supplemental line looks like a data error in a spreadsheet — a worker
       // with no days and an amount — unless the export says what it is and
       // which period the money came from.
@@ -417,17 +409,24 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
     groups.forEach((g) => {
       g.list.forEach((r) => {
         const supp = !!r.supplemental;
+        // A report-only row exported as "Confirmed" with 0 days would read as a
+        // worker who simply did not work. It is the opposite: a worker whose
+        // reports are all stuck, being paid nothing.
+        const reportOnly = isReportOnlyRow(r);
         out.push([
           g.label,
           r.worker || "",
-          supp ? "(no days this period)" : (r.worked_at || ""),
-          supp ? "" : (r.days ?? ""),
-          supp ? "" : (DAY_SOURCE_META[r.day_source]?.label || r.day_source || ""),
-          supp ? "Supplemental" : CONFIRM_META[confirmState(r)].label,
+          supp || reportOnly ? "(no days this period)" : (r.worked_at || ""),
+          supp || reportOnly ? "" : (r.days ?? ""),
+          supp || reportOnly ? "" : (DAY_SOURCE_META[r.day_source]?.label || r.day_source || ""),
+          supp ? "Supplemental" : reportOnly ? "Nothing payable" : CONFIRM_META[confirmState(r)].label,
           (r.open_dates || []).map(fmtDate).join(" ") || "",
-          supp ? "" : (r.rate ?? ""),
-          supp ? "" : (Number(r.gross) || 0),
-          supp ? "" : (Number(r.loan_deduction) || 0),
+          supp ? "" : (r.approved_days ?? ""),
+          supp ? "" : (r.unconfirmed_days ?? ""),
+          supp ? "" : (r.unapproved_days ?? ""),
+          supp || reportOnly ? "" : (r.rate ?? ""),
+          supp || reportOnly ? "" : (Number(r.gross) || 0),
+          supp || reportOnly ? "" : (Number(r.loan_deduction) || 0),
           Number(r.adjustments) || 0,
           Number(r.net_payout) || 0,
           prettyMethod(r.payment_method),
@@ -436,9 +435,9 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
           r.supplemental_note || "",
         ]);
       });
-      out.push([`${g.label} subtotal`, "", "", "", "", "", "", "", g.subtotal.gross, g.subtotal.loan, g.subtotal.adj, g.subtotal.net, "", "", "", ""]);
+      out.push([`${g.label} subtotal`, "", "", "", "", "", "", "", "", "", "", g.subtotal.gross, g.subtotal.loan, g.subtotal.adj, g.subtotal.net, "", "", "", ""]);
     });
-    out.push(["GRAND TOTAL", "", "", "", "", "", "", "", grand.gross, grand.loan, grand.adj, grand.net, "", "", "", ""]);
+    out.push(["GRAND TOTAL", "", "", "", "", "", "", "", "", "", "", grand.gross, grand.loan, grand.adj, grand.net, "", "", "", ""]);
     exportCSV({
       filename: `payout_preview_${period.period_start}_to_${period.period_end}`,
       headers,
@@ -462,36 +461,21 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
     );
   }
 
-  const pctConfirmed = dayStats.total ? Math.round((dayStats.confirmed / dayStats.total) * 100) : 0;
-
   return (
     <TooltipProvider delayDuration={150}>
     <div className="space-y-3">
-      {/* FIX 6 — confirmed-vs-projected summary. */}
-      <div
-        className={`flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border p-3 text-sm ${
-          dayStats.total && dayStats.confirmed === 0
-            ? "border-amber-400 bg-amber-50 text-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
-            : "border-border bg-muted/40"
-        }`}
-      >
-        <span className="flex items-center gap-1.5 font-semibold">
-          <CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400" />
-          {dayStats.confirmed} of {dayStats.total} days on fully-settled rows
-        </span>
-        <span className="flex items-center gap-1.5 text-muted-foreground">
-          <Clock className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-          {dayStats.openDays} scheduled day{dayStats.openDays === 1 ? "" : "s"} already past with no
-          approved timecard
-        </span>
-        <span className="text-xs text-muted-foreground">({pctConfirmed}% confirmed)</span>
-        {dayStats.total > 0 && dayStats.confirmed === 0 && (
-          <span className="flex items-center gap-1 text-xs font-semibold text-amber-800 dark:text-amber-300">
-            <AlertTriangle className="h-3.5 w-3.5" />
-            Projected only — no timecards behind these amounts.
-          </span>
-        )}
-      </div>
+      {/* The day-confirmation header. Total days, how many carry a signed and
+          approved time report, how many are unconfirmed and how many are still
+          waiting on an approval — then the days themselves, each naming the
+          worker, the home and the date.
+
+          This REPLACES the old confirmed-vs-projected strip. That strip
+          bucketed the same days by open_days and reported a percentage, which
+          answered a weaker version of the same question and could read
+          differently from these counts on the same period. open_days has not
+          gone anywhere: it is still what the per-row Confirmed badge and its
+          tooltip show, and what the Payments screen reads. */}
+      <DayConfirmationSummary rows={filteredRows} />
 
       {/* FIX 5 — LLC + Home multi-select filters. */}
       <div className="flex flex-wrap items-end gap-3">
@@ -600,12 +584,24 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
                   const overridden = !!overrideLlc && overrideLlc === r.paying_llc;
                   const otherCompanies = (companiesByWorker.get(staffKey) || []).filter((c) => c.llc !== r.paying_llc);
                   const supp = !!r.supplemental;
+                  // Red for a day the board invented; amber for one whose
+                  // report is filed and waiting. Both pay nothing when the
+                  // approved-report rule is on, and the second pays nothing
+                  // TODAY either — see payoutDayConfirmation.js.
+                  const tone = rowConfirmationTone(r);
+                  // A worker with nothing but unapproved reports. Zero days,
+                  // zero money, no home — it is on the screen to be SEEN, and
+                  // rendering it as a $0.00 payable would invite somebody to
+                  // pay it.
+                  const reportOnly = isReportOnlyRow(r);
                   return (
                     <tr
                       key={`${r.out_staff_id || r.staff_id}-${r.paying_llc}-${supp ? "s" : "n"}-${i}`}
                       className={`border-t border-border ${
                         r.rate_missing ? "bg-red-50 text-red-800"
-                          : supp ? "bg-sky-50/70 dark:bg-sky-950/20" : ""
+                          : supp ? "bg-sky-50/70 dark:bg-sky-950/20"
+                            : tone === "unconfirmed" ? "bg-red-50/70 dark:bg-red-950/20"
+                              : tone === "unapproved" ? "bg-amber-50/70 dark:bg-amber-950/20" : ""
                       }`}
                     >
                       <td className="p-2">
@@ -621,16 +617,34 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
                         {supp && r.supplemental_note && (
                           <div className="text-xs text-sky-800 dark:text-sky-300">{r.supplemental_note}</div>
                         )}
-                        {/* DEFECT 3 — the other half, named where this half is. */}
+                        {/* #754 DEFECT 3 — the other half, named where this half
+                            is. Sky: this is about WHO PAYS, not about the days. */}
                         {!supp && otherCompanies.length > 0 && (
                           <div className="text-xs font-medium text-sky-800 dark:text-sky-300">
                             Also paid by {otherCompanies.map((c) => `${llcLabelFor(c.llc)} (${c.days} day${c.days === 1 ? "" : "s"})`).join(", ")} this period
                             — {otherCompanies.length + 1} payments owed, one per company.
                           </div>
                         )}
+                        {/* What is BEHIND the days on this row. A different
+                            question from the one above, and coloured apart from
+                            it: red for a day the board invented, amber for one
+                            whose report is filed and waiting. Both can be true
+                            of a worker who is also paid by another company. */}
+                        {!supp && Number(r.unconfirmed_days) > 0 && (
+                          <div className="text-xs font-medium text-red-700 dark:text-red-400">
+                            {r.unconfirmed_days} unconfirmed day{Number(r.unconfirmed_days) === 1 ? "" : "s"}
+                            {r.require_approved ? " — paying nothing" : " — paid off the schedule board"}
+                          </div>
+                        )}
+                        {!supp && Number(r.unapproved_days) > 0 && (
+                          <div className="text-xs font-medium text-amber-700 dark:text-amber-400">
+                            {r.unapproved_days} time report{Number(r.unapproved_days) === 1 ? "" : "s"} awaiting
+                            approval — paying nothing
+                          </div>
+                        )}
                       </td>
                       <td className="p-2">
-                        {supp ? (
+                        {supp || reportOnly ? (
                           <span className="text-xs text-muted-foreground">No days this period</span>
                         ) : (
                           <div>
@@ -654,24 +668,28 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
                           </div>
                         )}
                       </td>
-                      <td className="p-2 text-right">{supp ? "—" : r.days}</td>
+                      <td className="p-2 text-right">{supp || reportOnly ? "—" : r.days}</td>
                       {/* No days, no day source. A "Projected" badge on a row
                           with nothing projected would be a false signal. */}
-                      <td className="p-2">{supp ? "—" : <DaySourceBadge source={r.day_source} />}</td>
+                      <td className="p-2">{supp || reportOnly ? "—" : <DaySourceBadge source={r.day_source} />}</td>
                       <td className="p-2">
                         {supp ? (
                           <span className="inline-flex items-center rounded border border-sky-300 bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800 dark:border-sky-800 dark:bg-sky-950 dark:text-sky-300">
                             Supplemental
                           </span>
+                        ) : reportOnly ? (
+                          <span className="inline-flex items-center rounded border border-amber-400 bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                            Nothing payable
+                          </span>
                         ) : (
                           <ConfirmBadge row={r} />
                         )}
                       </td>
-                      <td className="p-2 text-right">{supp || r.rate_missing ? "—" : money(r.rate)}</td>
-                      <td className="p-2 text-right">{supp ? "—" : money(r.gross)}</td>
-                      <td className="p-2 text-right">{supp ? "—" : money(r.loan_deduction)}</td>
+                      <td className="p-2 text-right">{supp || reportOnly || r.rate_missing ? "—" : money(r.rate)}</td>
+                      <td className="p-2 text-right">{supp || reportOnly ? "—" : money(r.gross)}</td>
+                      <td className="p-2 text-right">{supp || reportOnly ? "—" : money(r.loan_deduction)}</td>
                       <td className="p-2 text-right"><AdjustmentsCell row={r} /></td>
-                      <td className="p-2 text-right font-medium">{money(r.net_payout)}</td>
+                      <td className="p-2 text-right font-medium">{reportOnly ? "—" : money(r.net_payout)}</td>
                       <td className="p-2">{prettyMethod(r.payment_method)}</td>
                       <td className="p-2 text-right">
                         {/* Prefilled from this row, but the amount is NOT taken on
@@ -684,7 +702,7 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
                         <Button
                           size="sm"
                           variant="outline"
-                          disabled={r.rate_missing}
+                          disabled={r.rate_missing || reportOnly}
                           onClick={() => setPaymentRow({
                             staff_id: r.out_staff_id || r.staff_id,
                             worker: r.worker,

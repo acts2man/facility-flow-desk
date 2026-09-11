@@ -289,7 +289,6 @@ const KNOWN_TABLES = new Set([
   "resident_income_pathway",
   "resident_income_step",
   "resident_alert",
-  "budget_alert",
   "insurance_alert",
   "insurance_policy",
   "security_alert",
@@ -569,9 +568,9 @@ const ENTITY_FIELD_MAP = {
   health_flag: exposeCreatedDate,
   resident_health_flag: exposeCreatedDate,
   resident_alert: exposeCreatedDate,
-  // Alert-engine tables: BudgetAlertsList / InsuranceAlertsBanner / SecurityAlerts
-  // sort/read by created_date; columns are created_at. Mirrors resident_alert.
-  budget_alert: exposeCreatedDate,
+  // Alert-engine tables: InsuranceAlertsBanner / SecurityAlerts sort/read by
+  // created_date; columns are created_at. Mirrors resident_alert. (budget_alert
+  // was retired with the dead FacilityBudget surface — see the reserve engine.)
   insurance_alert: exposeCreatedDate,
   // Insurance policies: InsuranceTab sorts/reads by created_date; column is
   // created_at. Table columns otherwise match entity field names, so no

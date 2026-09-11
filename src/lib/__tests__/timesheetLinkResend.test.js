@@ -156,6 +156,27 @@ const REOPEN = { reopenPeriod: { confirmed: true, reason: 'Caregiver in the offi
 const writesTo = (table) => mock.update.mock.calls.filter((c) => c[0] === table);
 const noWriteEverTouchesValidUntil = () =>
   mock.update.mock.calls.forEach((c) => expect(Object.keys(c[1] || {})).not.toContain('valid_until'));
+// The two kinds of write this module makes to timesheet_link: retiring a dead or
+// superseded row (status → revoked), and stamping the delivery columns after a
+// confirmed send (last_emailed_at + email_count, and NOTHING that would change
+// which token she holds). Split so a test can assert the stamp happened without
+// re-asserting the retire, and vice versa.
+const retireWrites = () =>
+  mock.update.mock.calls.filter((c) => c[0] === 'timesheet_link' && c[1] && c[1].status === 'revoked');
+const stampWrites = () =>
+  mock.update.mock.calls.filter((c) => c[0] === 'timesheet_link' && c[1] && 'email_count' in c[1]);
+// A stamp must move ONLY last_emailed_at + email_count — never sent_at, the
+// token, valid_until or status. sent_at not moving is the whole point (PR #679):
+// the token is reused, so the Link column can show "Re-sent …" while still
+// reading the original issue time.
+const stampTouchesOnlyDeliveryColumns = () =>
+  stampWrites().forEach((c) => {
+    expect(Object.keys(c[1]).sort()).toEqual(['email_count', 'last_emailed_at']);
+    expect(c[1]).not.toHaveProperty('sent_at');
+    expect(c[1]).not.toHaveProperty('token');
+    expect(c[1]).not.toHaveProperty('valid_until');
+    expect(c[1]).not.toHaveProperty('status');
+  });
 
 beforeEach(() => {
   Object.values(mock).forEach((m) => m.mockReset());
@@ -426,6 +447,9 @@ describe('resendTimesheetLink', () => {
     expect(res.ok).toBe(false);
     expect(res.reason).toBe('send_unconfirmed');
     expect(res.message).toContain('NOT delivered');
+    // An unconfirmed send leaves BOTH new columns untouched, so the row still
+    // looks unsent and stays resendable.
+    expect(stampWrites()).toHaveLength(0);
   });
 
   it('reports a MINT with a null resend_email_id as a FAILURE, not a send', async () => {
@@ -435,6 +459,25 @@ describe('resendTimesheetLink', () => {
     const res = await resendTimesheetLink(row);
     expect(res.ok).toBe(false);
     expect(res.reason).toBe('send_unconfirmed');
+    // The mint returned before the read-back and stamp, so nothing was stamped.
+    expect(stampWrites()).toHaveLength(0);
+  });
+
+  it('stamps the FRESHLY MINTED link as emailed — email_count 0 → 1, delivery columns only', async () => {
+    // Nothing usable exists, so a new token is minted through the dispatcher. The
+    // dispatcher owns sent_at + resend_email_id; this module stamps the office
+    // Resend button's own columns on the row it created, read back by id.
+    mock.links
+      .mockResolvedValueOnce([])                 // no link before the mint
+      .mockResolvedValueOnce([mintedLink()]);    // the read-back finds the new row
+    const res = await resendTimesheetLink(row);
+    expect(res.ok).toBe(true);
+    expect(res.mode).toBe('minted');
+    expect(stampWrites()).toHaveLength(1);
+    const [, patch, filters] = stampWrites()[0];
+    expect(patch.email_count).toBe(1);          // fresh row starts at 0
+    expect(filters).toEqual({ id: 'l-new', email_count: 0 });
+    stampTouchesOnlyDeliveryColumns();
   });
 
   it('refuses a cancelled shift, reading the CURRENT assignment not the screen row', async () => {
@@ -472,9 +515,14 @@ describe('resendTimesheetLink', () => {
     expect(res.message).toMatch(/^Sent again — the earlier email still works too\./);
     // The SAME token. Her original email keeps opening the portal.
     expect(mock.invoke.mock.calls[0][1].body_html).toContain('https://golden.example/t/t-live');
-    // Nothing minted, nothing revoked.
+    // Nothing minted, nothing revoked. The one write is the delivery stamp — and
+    // it moves ONLY last_emailed_at + email_count, so sent_at (the issue time the
+    // Link column still reads) is untouched.
     expect(mock.sendLinkNow).not.toHaveBeenCalled();
-    expect(mock.update).not.toHaveBeenCalled();
+    expect(retireWrites()).toHaveLength(0);
+    expect(stampWrites()).toHaveLength(1);
+    expect(stampWrites()[0][2]).toEqual({ id: 'l-1', email_count: 0 });
+    stampTouchesOnlyDeliveryColumns();
   });
 
   // #671 suppressed Resend on not-due rows to stop an early MINT racing the
@@ -490,7 +538,10 @@ describe('resendTimesheetLink', () => {
     expect(res.mode).toBe('reused');
     expect(mock.invoke.mock.calls[0][1].body_html).toContain('https://golden.example/t/t-live');
     expect(mock.sendLinkNow).not.toHaveBeenCalled();
-    expect(mock.update).not.toHaveBeenCalled();
+    // Reuse stamps the delivery columns and nothing else — no mint, no revoke.
+    expect(retireWrites()).toHaveLength(0);
+    expect(stampWrites()).toHaveLength(1);
+    stampTouchesOnlyDeliveryColumns();
   });
 
   // The other half of #671, intact: no token yet on a shift that has not started
@@ -633,13 +684,25 @@ describe('resendTimesheetLink', () => {
     expect(mock.update.mock.calls[0][2]).toEqual({ id: 'l-old', status: 'issued' });
   });
 
-  it('re-sending a LIVE token still writes nothing at all', async () => {
+  it('re-sending a LIVE token stamps the delivery columns but never moves the token or its dates', async () => {
+    // PR #679: reuse leaves the token, valid_until and sent_at exactly as they
+    // are — her older email keeps working. What it DOES now do (this PR) is record
+    // that an email went out, so the Link column can show the re-send: it writes
+    // last_emailed_at + email_count and nothing else.
     mock.links.mockResolvedValue([
-      { id: 'l-1', token: 't-live', status: 'issued', valid_until: FUTURE, staff_id: STAFF, sent_at: PAST },
+      { id: 'l-1', token: 't-live', status: 'issued', valid_until: FUTURE, staff_id: STAFF, sent_at: PAST, email_count: 1 },
     ]);
     const res = await resendTimesheetLink(row);
     expect(res.mode).toBe('reused');
-    expect(mock.update).not.toHaveBeenCalled();
+    expect(retireWrites()).toHaveLength(0);
+    expect(stampWrites()).toHaveLength(1);
+    const [table, patch, filters] = stampWrites()[0];
+    expect(table).toBe('timesheet_link');
+    // email_count read at 1 → written 2, guarded on the 1 it was read at.
+    expect(patch.email_count).toBe(2);
+    expect(typeof patch.last_emailed_at).toBe('string');
+    expect(filters).toEqual({ id: 'l-1', email_count: 1 });
+    stampTouchesOnlyDeliveryColumns();
   });
 
   it('sends NOTHING when the retire fails — no half-done state', async () => {
@@ -825,7 +888,10 @@ describe('resendTimesheetLink — the pay period gate', () => {
     const reopenOrder = mock.update.mock.invocationCallOrder[pp.length - 1];
     expect(mock.sendLinkNow.mock.invocationCallOrder[0]).toBeGreaterThan(reopenOrder);
     // Her lapsed row was retired (#697) and the dispatcher minted.
-    expect(writesTo('timesheet_link')).toEqual([['timesheet_link', { status: 'revoked' }, { id: 'l-1', status: 'issued' }]]);
+    expect(retireWrites()).toEqual([['timesheet_link', { status: 'revoked' }, { id: 'l-1', status: 'issued' }]]);
+    // The freshly minted link was then stamped as emailed — delivery columns only.
+    expect(stampWrites()).toHaveLength(1);
+    stampTouchesOnlyDeliveryColumns();
     expect(mock.sendLinkNow).toHaveBeenCalledWith(ASSIGNMENT);
     noWriteEverTouchesValidUntil();
   });
@@ -841,10 +907,13 @@ describe('resendTimesheetLink — the pay period gate', () => {
     const res = await resendTimesheetLink(row, REOPEN);
     expect(res.ok).toBe(true);
     expect(res.mode).toBe('reused');
-    // The same token, nothing revoked (#679) — only the period moved.
+    // The same token, nothing revoked (#679) — only the period moved, plus the
+    // delivery stamp that records the re-send went out.
     expect(mock.invoke.mock.calls[0][1].body_html).toContain('https://golden.example/t/t-live');
     expect(mock.sendLinkNow).not.toHaveBeenCalled();
-    expect(writesTo('timesheet_link')).toHaveLength(0);
+    expect(retireWrites()).toHaveLength(0);
+    expect(stampWrites()).toHaveLength(1);
+    stampTouchesOnlyDeliveryColumns();
     expect(writesTo('pay_period')).toHaveLength(1);
     expect(res.message).toMatch(/^Sent again — the earlier email still works too\. Valid until .* The pay period was reopened until /);
     noWriteEverTouchesValidUntil();
@@ -857,7 +926,11 @@ describe('resendTimesheetLink — the pay period gate', () => {
     expect(res.mode).toBe('reused');
     expect(res.reopenedUntil).toBeNull();
     expect(res.message).not.toContain('reopened');
-    expect(mock.update).not.toHaveBeenCalled();
+    // No retire and no period write — only the delivery stamp.
+    expect(retireWrites()).toHaveLength(0);
+    expect(writesTo('pay_period')).toHaveLength(0);
+    expect(stampWrites()).toHaveLength(1);
+    stampTouchesOnlyDeliveryColumns();
     expect(mock.activity).not.toHaveBeenCalled();
   });
 

@@ -1,0 +1,16 @@
+# Minimal Supabase CLI project config.
+#
+# This exists so `supabase db push` (used by the apply-prod workflow and the
+# one-time reconcile script) has a project root to discover supabase/migrations.
+# apply-prod targets production via a direct connection string
+# (`db push --db-url "$SUPABASE_DB_URL"`), NOT via `supabase link` — so `project_id`
+# below is only a local label and is NOT the source of truth for which project is
+# targeted. See docs/MIGRATION_CI_GATE.md → Credentials.
+#
+# major_version matches the production Postgres engine (17) so any local
+# `supabase start` is consistent with prod. It does not affect `db push`.
+
+project_id = "facility-flow-desk"
+
+[db]
+major_version = 17

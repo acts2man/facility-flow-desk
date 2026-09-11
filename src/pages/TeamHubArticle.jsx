@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { format, parseISO } from "date-fns";
@@ -10,10 +10,16 @@ import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
 import { isKbAdmin } from "@/lib/kbRoles";
 import { roleDisplayName } from "@/lib/permissions";
+import { myKbRoles, canSeeArticle } from "@/lib/kbVisibility";
 import MarkdownView from "@/components/teamhub/MarkdownView";
 import ArticleEditorDialog from "@/components/teamhub/ArticleEditorDialog";
 import {
+  AlertDialog, AlertDialogTrigger, AlertDialogContent, AlertDialogHeader, AlertDialogFooter,
+  AlertDialogTitle, AlertDialogDescription, AlertDialogAction, AlertDialogCancel,
+} from "@/components/ui/alert-dialog";
+import {
   ArrowLeft, CheckCircle2, Pencil, ChevronDown, ChevronRight, Loader2, AlertTriangle, Users,
+  Archive, ArchiveRestore, Trash2, Pin,
 } from "lucide-react";
 
 const fmtDate = (d) => { try { return d ? format(parseISO(d), "MMM d, yyyy") : "—"; } catch { return d || "—"; } };
@@ -27,14 +33,17 @@ const userName = (u) => {
 
 export default function TeamHubArticle() {
   const { slug } = useParams();
+  const navigate = useNavigate();
   const qc = useQueryClient();
   const { toast } = useToast();
   const { user, functionalRole, additionalRoles } = useAuth();
   const admin = isKbAdmin(functionalRole, additionalRoles);
+  const myRoles = myKbRoles({ functionalRole, additionalRoles });
 
   const [editorOpen, setEditorOpen] = useState(false);
   const [rosterOpen, setRosterOpen] = useState(false);
   const [acking, setAcking] = useState(false);
+  const [busy, setBusy] = useState(false);
 
   const { data: article, isLoading } = useQuery({
     queryKey: ["kb-article", slug],
@@ -45,15 +54,42 @@ export default function TeamHubArticle() {
     staleTime: 15000,
   });
 
-  const { data: categories = [] } = useQuery({
+  const { data: categories = [], isLoading: categoriesLoading } = useQuery({
     queryKey: ["kb-categories"],
     queryFn: () => base44.entities.KbCategory.list("sort_order", 200),
     staleTime: 60000,
   });
+  const categoriesById = useMemo(
+    () => Object.fromEntries((categories || []).map((c) => [c.id, c])),
+    [categories],
+  );
   const category = useMemo(
     () => (categories || []).find((c) => c.id === article?.category_id) || null,
     [categories, article],
   );
+  // The parent category when this article's category is a box; null otherwise.
+  const parentCategory = useMemo(
+    () => (category?.parent_id ? categoriesById[category.parent_id] || null : null),
+    [category, categoriesById],
+  );
+
+  // A non-admin who reaches an article they cannot see gets the same "not found"
+  // wall as a bad slug. Wait until categories load before deciding, so a
+  // categorized article does not flash "not found" mid-load. The database
+  // enforces the same rule; this is the client mirror against the effective role.
+  const hiddenForViewer =
+    !!article && !admin && !categoriesLoading && !canSeeArticle(article, categoriesById, myRoles, admin);
+
+  // Admin "Visible to" line: the union of the article's target_roles and the
+  // restrictions on its box and that box's parent. Empty everywhere → Everyone.
+  const visibleToRoles = useMemo(() => {
+    const roles = new Set([
+      ...(Array.isArray(article?.target_roles) ? article.target_roles : []),
+      ...(Array.isArray(category?.visible_roles) ? category.visible_roles : []),
+      ...(Array.isArray(parentCategory?.visible_roles) ? parentCategory.visible_roles : []),
+    ]);
+    return [...roles];
+  }, [article, category, parentCategory]);
 
   // The current user's acknowledgments for THIS article (any version).
   const { data: myAcks = [] } = useQuery({
@@ -161,11 +197,93 @@ export default function TeamHubArticle() {
     qc.invalidateQueries({ queryKey: ["kb-article-myacks", article?.id] });
   };
 
+  // Archive: hide the article from staff without deleting it. Writes ONLY status +
+  // editor stamp — deliberately NOT the version, so archiving never triggers a
+  // re-acknowledgment when the article is later restored.
+  const handleArchive = async () => {
+    if (!article) return;
+    setBusy(true);
+    try {
+      await base44.entities.KbArticle.update(article.id, {
+        status: "archived",
+        updated_by: user?.id,
+        updated_at: new Date().toISOString(),
+      });
+      toast({ title: "Article archived" });
+      qc.invalidateQueries({ queryKey: ["kb-articles"] });
+      navigate("/team-hub");
+    } catch (err) {
+      toast({ title: "Could not archive article", description: err.message, variant: "destructive" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Restore an archived article back to published. Like archive, this does NOT
+  // bump the version. Stays on the page and refreshes the article.
+  const handleRestore = async () => {
+    if (!article) return;
+    setBusy(true);
+    try {
+      await base44.entities.KbArticle.update(article.id, {
+        status: "published",
+        updated_by: user?.id,
+        updated_at: new Date().toISOString(),
+      });
+      toast({ title: "Article restored" });
+      qc.invalidateQueries({ queryKey: ["kb-articles"] });
+      qc.invalidateQueries({ queryKey: ["kb-article", slug] });
+    } catch (err) {
+      toast({ title: "Could not restore article", description: err.message, variant: "destructive" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Permanently delete the article row. The database cascades kb_acknowledgment
+  // rows, so we do NOT delete read receipts manually here.
+  const handleDelete = async () => {
+    if (!article) return;
+    setBusy(true);
+    try {
+      await base44.entities.KbArticle.delete(article.id);
+      toast({ title: "Article deleted" });
+      qc.invalidateQueries({ queryKey: ["kb-articles"] });
+      navigate("/team-hub");
+    } catch (err) {
+      toast({ title: "Could not delete article", description: err.message, variant: "destructive" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Pin / unpin the article. Writes ONLY pinned + editor stamp — no version bump —
+  // and stays on the page. Pinned articles surface in the Team Hub "Pinned" band.
+  const handleTogglePin = async () => {
+    if (!article) return;
+    const nextPinned = !article.pinned;
+    setBusy(true);
+    try {
+      await base44.entities.KbArticle.update(article.id, {
+        pinned: nextPinned,
+        updated_by: user?.id,
+        updated_at: new Date().toISOString(),
+      });
+      toast({ title: nextPinned ? "Pinned" : "Unpinned" });
+      qc.invalidateQueries({ queryKey: ["kb-articles"] });
+      qc.invalidateQueries({ queryKey: ["kb-article", slug] });
+    } catch (err) {
+      toast({ title: "Could not update pin", description: err.message, variant: "destructive" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (isLoading) {
     return <div className="p-6 flex items-center justify-center text-muted-foreground"><Loader2 className="w-5 h-5 animate-spin mr-2" /> Loading…</div>;
   }
 
-  if (!article) {
+  if (!article || hiddenForViewer) {
     return (
       <div className="p-6 max-w-3xl mx-auto text-center">
         <p className="text-muted-foreground mb-4">Article not found.</p>
@@ -176,14 +294,100 @@ export default function TeamHubArticle() {
 
   return (
     <div className="p-6 max-w-3xl mx-auto">
+      {/* Breadcrumb: Team Hub › Parent › Box (or just the category) */}
+      <div className="flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground mb-3">
+        <Link to="/team-hub" className="hover:text-foreground transition-colors">Team Hub</Link>
+        {parentCategory && (
+          <>
+            <ChevronRight className="w-3.5 h-3.5" />
+            <Link to={`/team-hub?cat=${parentCategory.id}`} className="hover:text-foreground transition-colors">
+              {parentCategory.name}
+            </Link>
+          </>
+        )}
+        {category && (
+          <>
+            <ChevronRight className="w-3.5 h-3.5" />
+            <Link
+              to={parentCategory
+                ? `/team-hub?cat=${parentCategory.id}&box=${category.id}`
+                : `/team-hub?cat=${category.id}`}
+              className="hover:text-foreground transition-colors"
+            >
+              {category.name}
+            </Link>
+          </>
+        )}
+      </div>
+
       <div className="flex items-center justify-between mb-4">
         <Button asChild variant="ghost" size="sm">
           <Link to="/team-hub"><ArrowLeft className="w-4 h-4 mr-1" /> Team Hub</Link>
         </Button>
         {admin && (
-          <Button variant="outline" size="sm" onClick={() => setEditorOpen(true)}>
-            <Pencil className="w-4 h-4 mr-1" /> Edit
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => setEditorOpen(true)}>
+              <Pencil className="w-4 h-4 mr-1" /> Edit
+            </Button>
+
+            <Button variant="outline" size="sm" disabled={busy} onClick={handleTogglePin}>
+              <Pin className="w-4 h-4 mr-1" /> {article.pinned ? "Unpin" : "Pin"}
+            </Button>
+
+            {(article.status === "published" || article.status === "draft") && (
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <Button variant="outline" size="sm" disabled={busy}>
+                    <Archive className="w-4 h-4 mr-1" /> Archive
+                  </Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Archive this article?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      It will be hidden from staff. You can restore it any time from Drafts &amp; Archived.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
+                    <AlertDialogAction onClick={handleArchive} disabled={busy}>Archive</AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            )}
+
+            {article.status === "archived" && (
+              <Button variant="outline" size="sm" disabled={busy} onClick={handleRestore}>
+                <ArchiveRestore className="w-4 h-4 mr-1" /> Restore
+              </Button>
+            )}
+
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <Button variant="destructive" size="sm" disabled={busy}>
+                  <Trash2 className="w-4 h-4 mr-1" /> Delete
+                </Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Delete this article permanently?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    This removes the article and its read receipts and cannot be undone. To hide it but keep the record, use Archive instead.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
+                  <AlertDialogAction
+                    onClick={handleDelete}
+                    disabled={busy}
+                    className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                  >
+                    Delete
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          </div>
         )}
       </div>
 
@@ -194,8 +398,10 @@ export default function TeamHubArticle() {
         <span>Version {article.version}</span>
         <span>·</span>
         <span>Last updated {fmtDate(article.updated_at)}</span>
-        {Array.isArray(article.target_roles) && article.target_roles.length > 0 && (
-          <span className="hidden sm:inline">· For {article.target_roles.map(roleDisplayName).join(", ")}</span>
+        {admin && (
+          <span>
+            · Visible to {visibleToRoles.length === 0 ? "Everyone" : visibleToRoles.map(roleDisplayName).join(", ")}
+          </span>
         )}
       </div>
 
