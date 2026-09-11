@@ -1,9 +1,10 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { llcShortName, sortLlcsByLabel } from "@/lib/llcLabel";
 import { format, parseISO, subMonths, addMonths } from "date-fns";
-import { TrendingUp, TrendingDown, DollarSign, Building2, BarChart3, AlertTriangle, ShieldCheck, ShieldAlert, Info, LineChart as LineChartIcon } from "lucide-react";
+import { TrendingUp, TrendingDown, DollarSign, Building2, BarChart3, AlertTriangle, ShieldCheck, ShieldAlert, Info, LineChart as LineChartIcon, X, ExternalLink } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -11,8 +12,9 @@ import { Switch } from "@/components/ui/switch";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from "recharts";
 import PageHeader from "@/components/PageHeader";
-import { accountTypeOf, isDepositTransaction, invoiceServiceMonth, marginPct } from "@/lib/financeUtils";
+import { accountTypeOf, isDepositTransaction, invoiceServiceMonth, marginPct, safeFormat } from "@/lib/financeUtils";
 import { isConsultingFeeCategory } from "@/lib/consultingFeeCategories";
+import { buildExpenseCategoryBreakdown, getCategoryCellTransactions } from "@/lib/expenseBreakdown";
 
 const fmt = (n) => "$" + (n || 0).toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 0 });
 
@@ -471,15 +473,10 @@ export default function ProfitabilityReport() {
   }), [months, invoices, allocations, txMap, catById, selectedLlcId, transactions, ids999, llcs, beforeConsulting]);
 
   const rangeRevenue = monthlySeries.reduce((s, r) => s + r.revenue, 0);
-  const rangeOtherIncome = monthlySeries.reduce((s, r) => s + r.otherIncome, 0);
   const rangeExpenses = monthlySeries.reduce((s, r) => s + r.expenses, 0);
   const rangeUncoded = monthlySeries.reduce((s, r) => s + r.uncoded, 0);
   const rangeConsultingExpense = monthlySeries.reduce((s, r) => s + r.consultingExpense, 0);
   const rangeConsultingIncome = monthlySeries.reduce((s, r) => s + r.consultingIncome, 0);
-  const rangeIncome = rangeRevenue + rangeOtherIncome;
-  const rangeProfit = rangeIncome - rangeExpenses;
-  const rangeFloorProfit = rangeProfit - rangeUncoded;
-  const rangeMargin = marginPct(worstCase ? rangeFloorProfit : rangeProfit, rangeIncome);
   const flaggedMonths = monthlySeries.filter(r => r.uncoded > 0);
   // Months with zero imported bank data — must not count toward "every month
   // in this range is fully coded" and must not be presented as trustworthy.
@@ -487,6 +484,89 @@ export default function ProfitabilityReport() {
   const rangeLabel = months.length
     ? `${format(parseISO(months[0] + "-01"), "MMM yyyy")} – ${format(parseISO(months[months.length - 1] + "-01"), "MMM yyyy")}`
     : "";
+
+  // ── Headline fix ────────────────────────────────────────────────────────────
+  // Net Profit and Margin must be computed ONLY over months that have imported
+  // bank data. A no-bank-data month contributes $0 coded expense not because it
+  // was a good month, but because nothing was ever imported for it — including
+  // its revenue in the profit/margin denominator falsely inflates margin (e.g.
+  // Abundant Peace YTD counted Jul–Sep revenue against $0 Jul–Sep expenses).
+  // Revenue from those months can still be shown, but always labeled separately
+  // and never folded into margin.
+  const bankDataMonths = monthlySeries.filter(r => r.hasBankData);
+  const bankRevenue = bankDataMonths.reduce((s, r) => s + r.revenue, 0);
+  const bankOtherIncome = bankDataMonths.reduce((s, r) => s + r.otherIncome, 0);
+  const bankExpenses = bankDataMonths.reduce((s, r) => s + r.expenses, 0);
+  const bankUncoded = bankDataMonths.reduce((s, r) => s + r.uncoded, 0);
+  const bankIncome = bankRevenue + bankOtherIncome;
+  const rangeProfit = bankIncome - bankExpenses;
+  const rangeFloorProfit = rangeProfit - bankUncoded;
+  const rangeMargin = marginPct(worstCase ? rangeFloorProfit : rangeProfit, bankIncome);
+  const noBankDataRevenue = noBankDataMonths.reduce((s, r) => s + r.revenue, 0);
+  const bankDataRangeLabel = bankDataMonths.length
+    ? `${format(parseISO(bankDataMonths[0].month + "-01"), "MMM")}–${format(parseISO(bankDataMonths[bankDataMonths.length - 1].month + "-01"), "MMM yyyy")}`
+    : null;
+
+  // ── Expense breakdown (category x month) ────────────────────────────────────
+  // Built from data the page already loaded (allocations already carry category
+  // via expense_category_id) — no new fetches. The "Uncoded" row uses the SAME
+  // per-month uncoded figures the rest of the page already computed, so the
+  // breakdown's rows sum exactly to the Expenses column/KPI above.
+  const monthlyUncodedMap = useMemo(
+    () => Object.fromEntries(monthlySeries.map(r => [r.month, r.uncoded])),
+    [monthlySeries],
+  );
+  const monthHasBankDataMap = useMemo(
+    () => Object.fromEntries(monthlySeries.map(r => [r.month, r.hasBankData])),
+    [monthlySeries],
+  );
+  const expenseBreakdown = useMemo(() => buildExpenseCategoryBreakdown({
+    months,
+    allocations,
+    transactions,
+    categories,
+    selectedLlcId,
+    beforeConsulting,
+    monthlyUncoded: monthlyUncodedMap,
+  }), [months, allocations, transactions, categories, selectedLlcId, beforeConsulting, monthlyUncodedMap]);
+  const breakdownGrandTotal = expenseBreakdown.reduce((s, r) => s + r.total, 0);
+
+  // Drill-down panel state — which cell (category x month, or category x Range
+  // Total when month is null) is currently open.
+  const [drillDown, setDrillDown] = useState(null);
+  const drillDownTransactions = useMemo(() => {
+    if (!drillDown) return [];
+    return getCategoryCellTransactions({
+      categoryId: drillDown.categoryId,
+      month: drillDown.month,
+      months,
+      allocations,
+      transactions,
+      selectedLlcId,
+    });
+  }, [drillDown, months, allocations, transactions, selectedLlcId]);
+  const openDrillDown = (row, month) => {
+    const cellTotal = month ? (row.byMonth[month] || 0) : row.total;
+    setDrillDown({
+      categoryId: row.id,
+      categoryName: row.name,
+      code: row.code,
+      month,
+      label: month ? format(parseISO(month + "-01"), "MMMM yyyy") : "Range Total",
+      cellTotal,
+    });
+  };
+
+  // "Clicking a month's Expenses cell in Month by Month scrolls to/highlights
+  // that month's column in the breakdown" — a ref per month column plus a
+  // transient highlight flag.
+  const monthColRefs = useRef({});
+  const [highlightedMonth, setHighlightedMonth] = useState(null);
+  const scrollToBreakdownMonth = (m) => {
+    setHighlightedMonth(m);
+    monthColRefs.current[m]?.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+    window.setTimeout(() => setHighlightedMonth((cur) => (cur === m ? null : cur)), 2000);
+  };
 
   // Trend chart: one grouped set of bars per month. Worst-case folds each month's
   // uncoded into its expenses and net so the floor is visible across the range.
@@ -947,7 +1027,14 @@ export default function ProfitabilityReport() {
           {/* Range summary cards */}
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 mb-6">
             {[
-              { label: "Invoice Revenue", value: fmt(rangeRevenue), color: "text-emerald-600", icon: TrendingUp, sub: rangeLabel },
+              {
+                label: "Invoice Revenue",
+                value: fmt(rangeRevenue),
+                color: "text-emerald-600", icon: TrendingUp,
+                sub: noBankDataRevenue > 0
+                  ? `${rangeLabel} · incl. ${fmt(noBankDataRevenue)} from no-bank-data months, excluded from margin`
+                  : rangeLabel,
+              },
               {
                 label: worstCase ? "Expenses (Floor)" : "Total Expenses",
                 value: fmt(worstCase ? rangeExpenses + rangeUncoded : rangeExpenses),
@@ -961,13 +1048,16 @@ export default function ProfitabilityReport() {
                 value: fmt(worstCase ? rangeFloorProfit : rangeProfit),
                 color: (worstCase ? rangeFloorProfit : rangeProfit) >= 0 ? "text-emerald-600" : "text-red-600",
                 icon: DollarSign,
-                sub: worstCase ? "worst case — range uncoded as expense" : null,
+                sub: bankDataRangeLabel
+                  ? `for ${bankDataRangeLabel} (months with bank data)${worstCase ? " — worst case" : ""}`
+                  : (worstCase ? "worst case — range uncoded as expense" : null),
               },
               {
                 label: worstCase ? "Margin (Floor)" : "Profit Margin",
                 value: marginText(rangeMargin),
                 color: marginColor(rangeMargin),
                 icon: BarChart3,
+                sub: bankDataRangeLabel ? `${bankDataRangeLabel} only` : null,
               },
               {
                 label: "Uncoded (range)",
@@ -1054,7 +1144,18 @@ export default function ProfitabilityReport() {
                         <tr key={r.month} className={`border-b ${flagged ? "bg-red-50/40" : ""}`}>
                           <td className="py-2.5 px-4 font-medium text-foreground">{format(parseISO(r.month + "-01"), "MMM yyyy")}</td>
                           <td className="text-right py-2.5 px-4 text-emerald-700 font-medium">{fmt(r.revenue)}</td>
-                          <td className="text-right py-2.5 px-4 text-red-600 font-medium">{noBankData ? "—" : fmt(shownExpenses)}</td>
+                          <td className="text-right py-2.5 px-4 text-red-600 font-medium">
+                            {noBankData ? "—" : (
+                              <button
+                                type="button"
+                                onClick={() => scrollToBreakdownMonth(r.month)}
+                                className="hover:underline decoration-dotted"
+                                title="Jump to this month in the expense breakdown"
+                              >
+                                {fmt(shownExpenses)}
+                              </button>
+                            )}
+                          </td>
                           <td className="text-right py-2.5 px-4">{noBankData ? <span className="text-muted-foreground text-xs">—</span> : <ProfitBadge profit={shownProfit} />}</td>
                           <td className="text-right py-2.5 px-4 text-xs text-muted-foreground">{marginText(rowMargin)}</td>
                           <td className={`text-right py-2.5 px-4 ${flagged ? "text-red-700 font-medium" : "text-muted-foreground"}`}>{fmt(r.uncoded)}</td>
@@ -1100,6 +1201,170 @@ export default function ProfitabilityReport() {
             </CardContent>
           </Card>
         </>
+      )}
+
+      {/* ══════════════════ EXPENSE BREAKDOWN ══════════════════
+          Category rows (sorted by range total, descending) x one column per
+          month + Range Total + % of total expenses. Respects the same date
+          range, By LLC / By Facility... scope (LLC filter — the category totals
+          are LLC-scoped the same way everything else on this page is), the
+          Before-consulting toggle, and the Worst-case floor is reflected via the
+          Uncoded row. Built entirely from data already loaded on this page. */}
+      <Card className="mt-6">
+        <CardHeader>
+          <CardTitle className="text-base flex items-center gap-2">
+            <BarChart3 className="w-4 h-4" />
+            Expense Breakdown — {isSingleMonth ? monthLabel : rangeLabel}
+          </CardTitle>
+          <p className="text-xs text-muted-foreground">
+            Click any dollar cell to see the transactions behind it. Category rows
+            {expenseBreakdown.some(r => r.isUncoded) ? ", including Uncoded," : ""} sum exactly to the Expenses figure above.
+          </p>
+        </CardHeader>
+        <CardContent className="p-0">
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b bg-muted/30">
+                  <th className="sticky left-0 z-10 bg-muted/30 text-left py-2.5 px-4 font-semibold text-muted-foreground min-w-[180px]">Category</th>
+                  {months.map(m => (
+                    <th
+                      key={m}
+                      ref={(el) => { monthColRefs.current[m] = el; }}
+                      className={`text-right py-2.5 px-4 font-semibold text-muted-foreground whitespace-nowrap transition-colors ${highlightedMonth === m ? "bg-amber-100" : ""}`}
+                    >
+                      {format(parseISO(m + "-01"), "MMM yyyy")}
+                    </th>
+                  ))}
+                  <th className="text-right py-2.5 px-4 font-semibold text-muted-foreground whitespace-nowrap">Range Total</th>
+                  <th className="text-right py-2.5 px-4 font-semibold text-muted-foreground whitespace-nowrap">% of Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {expenseBreakdown.map(row => (
+                  <tr key={row.id} className={`border-b hover:bg-muted/10 ${row.isUncoded ? "bg-red-50/40" : ""}`}>
+                    <td className="sticky left-0 z-10 bg-card text-left py-2.5 px-4 font-medium text-foreground whitespace-nowrap">
+                      {row.isUncoded ? (
+                        <span className="text-red-700 flex items-center gap-1"><AlertTriangle className="w-3 h-3" />{row.name}</span>
+                      ) : (
+                        <>{row.code} — {row.name}</>
+                      )}
+                    </td>
+                    {months.map(m => {
+                      const noBankData = monthHasBankDataMap[m] === false;
+                      const amt = row.byMonth[m] || 0;
+                      return (
+                        <td
+                          key={m}
+                          className={`text-right py-2.5 px-4 whitespace-nowrap transition-colors ${highlightedMonth === m ? "bg-amber-50" : ""} ${row.isUncoded ? "text-red-700" : "text-foreground"}`}
+                        >
+                          {noBankData ? (
+                            <span className="text-muted-foreground">—</span>
+                          ) : amt === 0 ? (
+                            <span className="text-muted-foreground">{fmt(0)}</span>
+                          ) : (
+                            <button type="button" className="hover:underline decoration-dotted" onClick={() => openDrillDown(row, m)}>
+                              {fmt(amt)}
+                            </button>
+                          )}
+                        </td>
+                      );
+                    })}
+                    <td className="text-right py-2.5 px-4 font-semibold whitespace-nowrap">
+                      <button type="button" className="hover:underline decoration-dotted" onClick={() => openDrillDown(row, null)}>
+                        {fmt(row.total)}
+                      </button>
+                    </td>
+                    <td className="text-right py-2.5 px-4 text-xs text-muted-foreground whitespace-nowrap">{row.pctOfTotal.toFixed(1)}%</td>
+                  </tr>
+                ))}
+                {expenseBreakdown.length === 0 && (
+                  <tr><td colSpan={months.length + 3} className="py-8 text-center text-muted-foreground text-sm">No coded expenses for this period</td></tr>
+                )}
+              </tbody>
+              {expenseBreakdown.length > 0 && (
+                <tfoot>
+                  <tr className="border-t-2 bg-muted/30 font-semibold">
+                    <td className="sticky left-0 z-10 bg-muted/30 py-2.5 px-4">Total</td>
+                    {months.map(m => (
+                      <td key={m} className={`text-right py-2.5 px-4 whitespace-nowrap ${highlightedMonth === m ? "bg-amber-100" : ""}`}>
+                        {monthHasBankDataMap[m] === false ? "—" : fmt(expenseBreakdown.reduce((s, r) => s + (r.byMonth[m] || 0), 0))}
+                      </td>
+                    ))}
+                    <td className="text-right py-2.5 px-4 whitespace-nowrap">{fmt(breakdownGrandTotal)}</td>
+                    <td className="text-right py-2.5 px-4 text-xs text-muted-foreground">100%</td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Drill-down panel — the transactions behind whichever cell was clicked. */}
+      {drillDown && (
+        <Card className="mt-4 border-blue-300">
+          <CardHeader className="pb-2">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <CardTitle className="text-base">
+                  {drillDown.categoryName} — {drillDown.label}
+                </CardTitle>
+                <p className="text-xs text-muted-foreground mt-1">
+                  {drillDownTransactions.length} {drillDownTransactions.length === 1 ? "transaction" : "transactions"}, totaling {fmt(drillDown.cellTotal)}
+                </p>
+              </div>
+              <button type="button" onClick={() => setDrillDown(null)} className="text-muted-foreground hover:text-foreground" aria-label="Close">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </CardHeader>
+          <CardContent className="p-0">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b bg-muted/30">
+                    <th className="text-left py-2 px-4 font-semibold text-muted-foreground">Date</th>
+                    <th className="text-left py-2 px-4 font-semibold text-muted-foreground">Payee / Description</th>
+                    <th className="text-left py-2 px-4 font-semibold text-muted-foreground">Bank Account</th>
+                    <th className="text-right py-2 px-4 font-semibold text-muted-foreground">Amount</th>
+                    <th className="text-right py-2 px-4 font-semibold text-muted-foreground">Link</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {drillDownTransactions.map(t => (
+                    <tr key={t.transactionId} className="border-b">
+                      <td className="py-2 px-4">{safeFormat(t.date, "MMM d, yyyy")}</td>
+                      <td className="py-2 px-4">{t.description}</td>
+                      <td className="py-2 px-4 text-muted-foreground">{t.bankAccountId ? t.bankAccountId.slice(0, 8) : "—"}</td>
+                      <td className="text-right py-2 px-4 font-medium">{fmt(t.amount)}</td>
+                      <td className="text-right py-2 px-4">
+                        <Link
+                          to={`/coded-transactions?highlight=${t.transactionId}${t.date ? `&month=${String(t.date).slice(0, 7)}` : ""}`}
+                          className="inline-flex items-center gap-1 text-blue-600 hover:underline text-xs"
+                        >
+                          View <ExternalLink className="w-3 h-3" />
+                        </Link>
+                      </td>
+                    </tr>
+                  ))}
+                  {drillDownTransactions.length === 0 && (
+                    <tr><td colSpan={5} className="py-6 text-center text-muted-foreground text-sm">No transactions found</td></tr>
+                  )}
+                </tbody>
+                {drillDownTransactions.length > 0 && (
+                  <tfoot>
+                    <tr className="border-t-2 bg-muted/30 font-semibold">
+                      <td colSpan={3} className="py-2 px-4">Total</td>
+                      <td className="text-right py-2 px-4">{fmt(drillDownTransactions.reduce((s, t) => s + t.amount, 0))}</td>
+                      <td />
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            </div>
+          </CardContent>
+        </Card>
       )}
     </div>
   );

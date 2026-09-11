@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
 import { format, parseISO } from "date-fns";
@@ -131,6 +132,26 @@ export default function CodedTransactions() {
   const [vendorSearch, setVendorSearch] = useState("");
   const [detailsTransaction, setDetailsTransaction] = useState(null);
   const [editTransaction, setEditTransaction] = useState(null);
+
+  // Deep-link support (used by the Profitability Report's expense breakdown
+  // drill-down): ?month=yyyy-MM seeds the month filter, ?highlight=<tx id>
+  // scrolls to and highlights that row once it's on screen. No new fetches —
+  // this only seeds existing local filter state from the URL, once, on mount.
+  const [searchParams] = useSearchParams();
+  const [highlightTxId, setHighlightTxId] = useState(null);
+  useEffect(() => {
+    const monthParam = searchParams.get("month");
+    if (monthParam) setMonthFilter(monthParam);
+    const highlight = searchParams.get("highlight");
+    if (highlight) setHighlightTxId(highlight);
+  }, [searchParams]);
+  useEffect(() => {
+    if (!highlightTxId) return;
+    const el = document.getElementById(`tx-${highlightTxId}`);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+    const timer = window.setTimeout(() => setHighlightTxId(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [highlightTxId]);
 
   const monthOptions = useMemo(() => getMonthOptions(), []);
 
@@ -392,7 +413,7 @@ export default function CodedTransactions() {
                   // set, e.g. 970) is a REFUND we paid out, not incoming revenue.
                   const isRefund = !isInflow && acctType === "income";
                   return (
-                    <TableRow key={t.id}>
+                    <TableRow key={t.id} id={`tx-${t.id}`} className={highlightTxId === t.id ? "bg-amber-100" : undefined}>
                       <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
                         {t.transaction_date ? format(parseISO(t.transaction_date), "MMM d, yyyy") : "—"}
                       </TableCell>
