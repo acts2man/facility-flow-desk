@@ -9,6 +9,7 @@ import SensitiveDocLink from "@/components/security/SensitiveDocLink";
 // Friendly labels for ResidentDocument.document_type values.
 // Keep in sync with base44/entities/ResidentDocument.jsonc enum.
 const RD_TYPE_LABELS = {
+  lic_601:                       "LIC 601 Identification and Emergency Information",
   lic_602:                       "LIC 602A Physician's Report",
   lic_603:                       "LIC 603A Resident Appraisal",
   lic_625:                       "LIC 625 Appraisal/Needs and Services Plan",
