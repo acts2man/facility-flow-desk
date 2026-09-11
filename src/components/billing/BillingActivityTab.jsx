@@ -23,6 +23,7 @@
 import React, { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
+import { filterAll } from "@/lib/paginatedFetch";
 import { format, parseISO } from "date-fns";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -69,9 +70,12 @@ function fmtAmount(n, positive) {
 }
 
 export default function BillingActivityTab({ residentId, payerFilter = "all", payerOptions = [], onPayerFilterChange, facilityFilter = "all", facilityOptions = [], onFacilityFilterChange, facilityMap = {} }) {
+  // Loads the resident's full invoice history (paginated past the 1,000-row
+  // PostgREST cap) — a hardcoded limit here would silently drop the oldest
+  // (e.g. legacy QuickBooks-import) invoices once history grows past it.
   const { data: invoices = [], isLoading: loadingInvoices } = useQuery({
     queryKey: ["accounting-invoices", "by-resident", residentId],
-    queryFn: () => base44.entities.AccountingInvoice.filter({ resident_id: residentId }, "-date", 200),
+    queryFn: () => filterAll("AccountingInvoice", { resident_id: residentId }, "-date"),
     enabled: !!residentId,
   });
 
@@ -80,8 +84,7 @@ export default function BillingActivityTab({ residentId, payerFilter = "all", pa
   // (InvoiceList / ResidentCollectionsTab use the same key + filter).
   const { data: payments = [], isLoading: loadingPayments } = useQuery({
     queryKey: ["accounting-payments", "by-resident", residentId],
-    queryFn: () => base44.entities.AccountingPayment
-      .filter({ resident_id: residentId }, "-payment_date", 200)
+    queryFn: () => filterAll("AccountingPayment", { resident_id: residentId }, "-payment_date")
       .then(rows => (rows || []).filter(p => !p.is_soft_deleted)),
     enabled: !!residentId,
   });

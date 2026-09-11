@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
+import { filterAll } from "@/lib/paginatedFetch";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -123,7 +124,7 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
 
   const { data: invoices = [], isLoading } = useQuery({
     queryKey: ["accounting-invoices", "by-resident", residentId],
-    queryFn: () => base44.entities.AccountingInvoice.filter({ resident_id: residentId }, "-date", 100),
+    queryFn: () => filterAll("AccountingInvoice", { resident_id: residentId }, "-date"),
     enabled: !!residentId,
     staleTime: 30000,
   });
@@ -132,10 +133,12 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
   // Exclude soft-deleted (voided) payments at the source. This key is shared
   // with BillingActivityTab / ResidentCollectionsTab, so all three filter
   // identically to keep the single cached result consistent across tabs.
+  // Loads the full history (paginated past the 1,000-row PostgREST cap) — a
+  // hardcoded limit here would silently drop a resident's oldest (e.g.
+  // legacy-import) rows once history grows past it.
   const { data: payments = [] } = useQuery({
     queryKey: ["accounting-payments", "by-resident", residentId],
-    queryFn: () => base44.entities.AccountingPayment
-      .filter({ resident_id: residentId }, "-payment_date", 200)
+    queryFn: () => filterAll("AccountingPayment", { resident_id: residentId }, "-payment_date")
       .then(rows => (rows || []).filter(p => !p.is_soft_deleted)),
     enabled: !!residentId,
     staleTime: 30000,
