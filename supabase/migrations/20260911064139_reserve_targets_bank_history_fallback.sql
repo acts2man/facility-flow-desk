@@ -37,14 +37,11 @@ with params as (
   select date_trunc('month', p_as_of)::date            as cur_month_start,
          greatest(coalesce(p_trailing_months, 3), 1)    as tm
 ),
--- Month index of the current (incomplete) month, for month-distance math.
 cur as (
   select (extract(year from cur_month_start)*12 + extract(month from cur_month_start))::int as cur_idx,
          tm
   from params
 ),
--- Operating homes = facilities we actually run (payroll, a lease/utility row, or
--- coded spend). Excludes bed-lease PARTNER facilities, which have none of these.
 operating as (
   select f.id, f.name, f.home_number, f.llc_id
   from facility f
@@ -53,9 +50,6 @@ operating as (
      or exists (select 1 from facility_utility_account fu where fu.facility_id = f.id)
      or exists (select 1 from transaction_allocation ta where ta.facility_id = f.id)
 ),
--- Payroll: reserve payment types, averaged over the months PRESENT in the window
--- (so a not-yet-entered month understates rather than dividing by a full window
--- it never had). months tracks coverage for the partial/ok status.
 payroll as (
   select cp.facility_id,
          count(distinct date_trunc('month', cp.pay_date))                                  as months,
@@ -66,9 +60,6 @@ payroll as (
     and (cur.cur_idx - (extract(year from cp.pay_date)*12 + extract(month from cp.pay_date))) between 1 and cur.tm
   group by cp.facility_id
 ),
--- Fixed structured costs. A missing row or NULL amount stays NULL = "not entered"
--- (never coalesced to 0). Utilities is complete only if the home has >=1 utility
--- account AND none of its active accounts has a NULL typical_amount.
 rent as (
   select fl.facility_id, max(coalesce(fl.total_monthly_rent, fl.monthly_rent)) as monthly
   from facility_lease fl
@@ -90,9 +81,6 @@ utilities as (
   where coalesce(u.status,'active') <> 'inactive'
   group by u.facility_id
 ),
--- Bank-history fallback for rent/insurance/utilities: used ONLY when the
--- matching structured table above has no row for the facility. Averaged over
--- the months actually present in the trailing window (mirrors payroll).
 rent_fallback as (
   select ta.facility_id,
          count(distinct date_trunc('month', bt.transaction_date))                                as months,
@@ -129,9 +117,6 @@ utilities_fallback as (
     and (cur.cur_idx - (extract(year from bt.transaction_date)*12 + extract(month from bt.transaction_date))) between 1 and cur.tm
   group by ta.facility_id
 ),
--- Opex history: reserve + facility categories WITHOUT a structured source.
--- Per category, average over its own window (coalesce(smoothing, tm)); divide by
--- that fixed window (smoothing denominator for taxes). Then sum per home.
 opex_cat as (
   select ta.facility_id,
          ec.id as cat_id,
@@ -144,7 +129,7 @@ opex_cat as (
   cross join cur
   where ec.reserve_class = 'reserve'
     and ec.cost_scope = 'facility'
-    and ec.code not in ('200','500','510','320','260')   -- structured/dedicated sources
+    and ec.code not in ('200','500','510','320','260')
     and (cur.cur_idx - (extract(year from bt.transaction_date)*12 + extract(month from bt.transaction_date)))
         between 1 and coalesce(ec.reserve_smoothing_months, cur.tm)
   group by ta.facility_id, ec.id, coalesce(ec.reserve_smoothing_months, cur.tm)
@@ -156,9 +141,6 @@ opex as (
   from opex_cat
   group by facility_id
 ),
--- Does the home run a bed-lease program at all? (Used only to mark bed lease
--- 'n/a' vs relevant; the dollars live at the LLC rollup below.)
--- Per-home assembly.
 home as (
   select o.id as facility_id, o.name, o.home_number, o.llc_id,
          pr.monthly   as payroll_amt,   pr.months as payroll_months,
@@ -179,13 +161,10 @@ home as (
 ),
 home_status as (
   select h.*, cur.tm,
-    -- final component amounts: structured record always wins; fall back to
-    -- coded bank history only when the structured record is absent.
     coalesce(h.rent_amt, h.rent_fallback_amt)                                   as rent_final,
     coalesce(h.insurance_amt, h.insurance_fallback_amt)                        as insurance_final,
     case when h.util_accts is not null and h.util_nulls = 0 then h.utilities_amt
          else h.utilities_fallback_amt end                                      as utilities_final,
-    -- component statuses
     case when h.payroll_amt is null then 'missing'
          when h.payroll_months < cur.tm then 'partial' else 'ok' end          as payroll_status,
     case when h.rent_amt is not null then 'ok'
@@ -203,11 +182,8 @@ home_status as (
 ),
 home_calc as (
   select hs.*,
-    -- floor monthly reserve = sum of the components we DO have (structured or
-    -- bank-history fallback)
     ( coalesce(hs.payroll_amt,0) + coalesce(hs.rent_final,0) + coalesce(hs.insurance_final,0)
       + coalesce(hs.utilities_final,0) + coalesce(hs.opex_amt,0) )               as monthly_sum,
-    -- how many required components have any value at all
     ( (hs.payroll_amt is not null)::int + (hs.rent_final is not null)::int
       + (hs.insurance_final is not null)::int + (hs.utilities_final is not null)::int
       + (hs.opex_amt is not null)::int )                                       as present_count,
@@ -234,7 +210,6 @@ home_json as (
         'utilities', jsonb_build_object('amount', round(hc.utilities_final,2), 'status', hc.utilities_status),
         'opex',      jsonb_build_object('amount', round(hc.opex_amt,2),      'status', hc.opex_status, 'months', hc.opex_months)
       ),
-      -- monthly_reserve is NULL (not 0) when the home has NO component at all.
       'monthly_reserve', case when hc.present_count = 0 then null else round(hc.monthly_sum,2) end,
       'reserve_target',  case when hc.present_count = 0 then null else round(hc.monthly_sum * 3,2) end,
       'is_complete', (array_length(hc.missing,1) is null),
@@ -242,8 +217,7 @@ home_json as (
     ) as j
   from home_calc hc
 ),
--- LLC-level reserve lines held OFF the homes: corporate opex + bed lease.
-corp_opex as ( -- reserve + corporate categories, averaged per LLC over the window
+corp_opex as (
   select f.llc_id,
          sum(ta.amount) / cur.tm as monthly
   from transaction_allocation ta
@@ -255,7 +229,7 @@ corp_opex as ( -- reserve + corporate categories, averaged per LLC over the wind
     and (cur.cur_idx - (extract(year from bt.transaction_date)*12 + extract(month from bt.transaction_date))) between 1 and cur.tm
   group by f.llc_id, cur.tm
 ),
-bed_lease as ( -- bed_lease_monthly_owed rolled to the paying LLC, averaged over window
+bed_lease as (
   select f.llc_id,
          count(distinct date_trunc('month', b.month))                          as months,
          sum(b.owed) / nullif(count(distinct date_trunc('month', b.month)),0)  as monthly
@@ -265,8 +239,6 @@ bed_lease as ( -- bed_lease_monthly_owed rolled to the paying LLC, averaged over
   where (cur.cur_idx - (extract(year from b.month)*12 + extract(month from b.month))) between 1 and cur.tm
   group by f.llc_id
 ),
--- Latest known cash per LLC = sum over that LLC's accounts of each account's most
--- recent closing_balance. NULL when no balance has been entered (never 0).
 cash_latest as (
   select distinct on (bsb.bank_account_id)
          ba.llc_id, bsb.bank_account_id, bsb.closing_balance, bsb.period_end
@@ -304,8 +276,6 @@ llc_json as (
                    case when bl.monthly is null then 'n/a' else 'ok' end),
     'monthly_reserve', round(coalesce(hr.facility_monthly,0) + coalesce(co.monthly,0) + coalesce(bl.monthly,0), 2),
     'reserve_target',  round((coalesce(hr.facility_monthly,0) + coalesce(co.monthly,0) + coalesce(bl.monthly,0)) * 3, 2),
-    -- complete only when every member home is complete (corporate/bed-lease are
-    -- averages that always have a value where they exist).
     'is_complete', coalesce(hr.n_incomplete,0) = 0,
     'cash', case when lc.cash is null
                  then jsonb_build_object('present', false)
