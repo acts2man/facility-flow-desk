@@ -24,18 +24,21 @@
 -- guard below at the app layer; storage itself is capped via file_size_limit
 -- + allowed_mime_types).
 --
--- ACCESS. View/upload mirrors the existing bank finance tables
--- (bank_account / bank_transaction / bank_statement_balance / transaction_
--- allocation), which all use a permissive authenticated_all policy — access
--- to Bank Activity is gated client-side (tab_access / functional role), not
--- by table RLS, and this table follows that same posture for SELECT/INSERT.
+-- ACCESS. View/upload/notes-edit all require has_finance_access() — the same
+-- finance-gate function contractor_payment, check_register-adjacent writes,
+-- and other finance-only tables use (see run_payee_auto_match /
+-- contractor_payment_ledger). This is a tightening from the first cut of this
+-- migration, which mirrored bank_account / bank_transaction's permissive
+-- authenticated-only posture; a bank statement PDF is more sensitive than a
+-- coded transaction row (full account numbers, balances) and RLS — not just
+-- the client's tab_access / nav gate — should refuse a non-finance seat.
 -- Delete is different: it is a real capability restricted to the Leadership
 -- tier (app_manager, executive_director, office_manager — the FULL_ACCESS
 -- tier per CLAUDE.md §10), enforced here as a soft-delete-only UPDATE policy
 -- so the DB — not just the UI — refuses a delete from anyone else. A second,
--- open UPDATE policy lets any authenticated user edit `notes` on their own
--- upload without needing the Leadership tier, but can never touch the
--- deleted_* columns.
+-- finance-gated UPDATE policy lets a finance seat edit `notes` on any row
+-- without needing the Leadership tier, but can never touch the deleted_*
+-- columns.
 
 create extension if not exists pgcrypto;
 
@@ -124,22 +127,24 @@ as $function$
   );
 $function$;
 
--- Read: mirrors bank_account / bank_transaction / bank_statement_balance —
--- open to every authenticated seat; the app's tab_access / nav gate is what
--- actually keeps a placement agent off the Bank Activity pages.
+-- Read: requires has_finance_access() — the same finance gate used by
+-- contractor_payment and other finance-only tables. Tighter than
+-- bank_account / bank_transaction's permissive authenticated-only posture:
+-- a bank statement PDF carries full account numbers and balances, and RLS
+-- should refuse a non-finance seat, not just the client's nav gate.
 drop policy if exists bank_statement_document_select on public.bank_statement_document;
 create policy bank_statement_document_select on public.bank_statement_document
-  for select to authenticated using (true);
+  for select to authenticated using (public.has_finance_access());
 
--- Insert (upload): same open posture as the read policy above.
+-- Insert (upload): same finance-gated posture as the read policy above.
 drop policy if exists bank_statement_document_insert on public.bank_statement_document;
 create policy bank_statement_document_insert on public.bank_statement_document
-  for insert to authenticated with check (true);
+  for insert to authenticated with check (public.has_finance_access());
 
--- Update, split in two so "edit my notes" and "soft-delete" are genuinely
+-- Update, split in two so "edit notes" and "soft-delete" are genuinely
 -- different capabilities at the database level:
 --
---  (a) Any authenticated user may update a row that is not already deleted,
+--  (a) Any finance-access seat may update a row that is not already deleted,
 --      AS LONG AS the write does not touch deleted_at/deleted_by (checked by
 --      requiring they stay unset going in and unset coming out) — i.e. this
 --      policy can never be used to delete or undelete.
@@ -149,12 +154,12 @@ create policy bank_statement_document_insert on public.bank_statement_document
 -- Postgres ORs together all USING/WITH CHECK clauses from every applicable
 -- permissive policy for the same command, so a caller only needs to satisfy
 -- ONE of the two to perform an update — which is exactly the intended
--- "edit notes OR (if Leadership) soft-delete" shape.
+-- "edit notes (if finance access) OR (if Leadership) soft-delete" shape.
 drop policy if exists bank_statement_document_update_notes on public.bank_statement_document;
 create policy bank_statement_document_update_notes on public.bank_statement_document
   for update to authenticated
-  using (deleted_at is null)
-  with check (deleted_at is null);
+  using (deleted_at is null and public.has_finance_access())
+  with check (deleted_at is null and public.has_finance_access());
 
 drop policy if exists bank_statement_document_update_leadership on public.bank_statement_document;
 create policy bank_statement_document_update_leadership on public.bank_statement_document
@@ -173,15 +178,15 @@ on conflict (id) do update set
   file_size_limit = 26214400,
   allowed_mime_types = array['application/pdf'];
 
--- Read/upload: mirrors the table's select/insert posture — open to every
--- authenticated seat (the app's Bank Activity tab gate is the real fence).
+-- Read/upload: mirrors the table's select/insert posture — requires
+-- has_finance_access(), not merely authenticated.
 drop policy if exists "bank_statements_authenticated_read" on storage.objects;
 create policy "bank_statements_authenticated_read" on storage.objects
-  for select to authenticated using (bucket_id = 'bank-statements');
+  for select to authenticated using (bucket_id = 'bank-statements' and public.has_finance_access());
 
 drop policy if exists "bank_statements_authenticated_insert" on storage.objects;
 create policy "bank_statements_authenticated_insert" on storage.objects
-  for insert to authenticated with check (bucket_id = 'bank-statements');
+  for insert to authenticated with check (bucket_id = 'bank-statements' and public.has_finance_access());
 
 -- Storage objects are never actually removed by this feature (delete is
 -- soft-delete on the bank_statement_document ROW only — see above), but a

@@ -4,6 +4,13 @@
  *
  * Mirrors src/lib/facilityDocumentsData.js's private-bucket pattern:
  *
+ * 0. VIEW/UPLOAD REQUIRE FINANCE ACCESS. RLS on both the table and the
+ *    `bank-statements` bucket requires has_finance_access() — the calls
+ *    below will 42501/permission-denied for a non-finance seat, not just
+ *    render an empty list. This is enforced in Postgres, not merely by the
+ *    app's tab_access / nav gate (see the finance-only route gate in
+ *    src/lib/permissions.js for the client-side mirror).
+ *
  * 1. THE BUCKET IS PRIVATE. getPublicUrl() 400s here. Every read of the bytes
  *    goes through createSignedUrl(), which expires — which is why the row
  *    stores `storage_path`, never a URL.
