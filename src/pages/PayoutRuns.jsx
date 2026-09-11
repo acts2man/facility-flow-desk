@@ -6,8 +6,12 @@ import PageHeader from "@/components/PageHeader";
 import PayPeriodHeader from "@/components/scheduling/PayPeriodHeader";
 import PayoutRunList from "@/components/payroll/PayoutRunList";
 import PayoutRunDetail from "@/components/payroll/PayoutRunDetail";
+import SendPayoutCheckListDialog from "@/components/payroll/SendPayoutCheckListDialog";
 import { getPayPeriod, getSchedulingBootstrap } from "@/lib/schedulingData";
+import { getPayoutScheduleFlags } from "@/lib/payoutCheckList";
 import { todayLA } from "@/lib/dateLA";
+import { Button } from "@/components/ui/button";
+import { FileSpreadsheet, CalendarClock, AlertTriangle } from "lucide-react";
 
 // Add N days to a YYYY-MM-DD string in UTC (DST-safe), returning YYYY-MM-DD.
 // Same helper the Payout Preview page uses to walk periods.
@@ -80,12 +84,29 @@ function PayoutRunsContent() {
   const goCurrent = () => goPeriod(null);
   const goLast = () => goPeriod(shiftISO(todayLA(), -14));
 
+  // Payout-date flags for THIS period: a federal-banking-holiday collision (flag,
+  // never move) and whether the loaded schedule is running out.
+  const [sendOpen, setSendOpen] = useState(false);
+  const flagsQ = useQuery({
+    queryKey: ["payout-schedule-flags", period?.period_start],
+    queryFn: () => getPayoutScheduleFlags(period?.period_start),
+    enabled: !!period?.period_start,
+    staleTime: 5 * 60 * 1000,
+  });
+  const flags = flagsQ.data || {};
+
   return (
     <div className="p-4 md:p-6 space-y-4">
-      <PageHeader
-        title="Payout Runs"
-        description="One payout run per company per pay period: draft the amounts, approve them, record how each contractor was paid, then close the period."
-      />
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <PageHeader
+          title="Payout Runs"
+          description="One payout run per company per pay period: draft the amounts, approve them, record how each contractor was paid, then close the period."
+        />
+        <Button variant="outline" onClick={() => setSendOpen(true)} disabled={!period?.period_start}>
+          <FileSpreadsheet className="h-4 w-4" />
+          Send checks-to-cut list
+        </Button>
+      </div>
 
       <PayPeriodHeader
         payPeriod={period}
@@ -94,6 +115,35 @@ function PayoutRunsContent() {
         onNext={goNext}
         onCurrentPeriod={goCurrent}
         onLastPeriod={goLast}
+      />
+
+      {flags.holiday && (
+        <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          <CalendarClock className="h-4 w-4 mt-0.5 shrink-0" />
+          <span>
+            Payout date <b>{flags.payDate}</b> is a US federal banking holiday ({flags.holiday}). Live checks
+            can’t be cashed and ACH won’t settle on this date — the owner should decide whether to move it. It is
+            not moved automatically, and the checks-to-cut list carries the same warning.
+          </span>
+        </div>
+      )}
+
+      {flags.scheduleRunningOut && (
+        <div className="flex items-start gap-2 rounded-md border border-orange-300 bg-orange-50 p-3 text-sm text-orange-900">
+          <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
+          <span>
+            The loaded pay schedule ends <b>{flags.lastPayDate}</b>. Load more pay periods so the checks-to-cut
+            automation doesn’t silently stop.
+          </span>
+        </div>
+      )}
+
+      <SendPayoutCheckListDialog
+        open={sendOpen}
+        onOpenChange={setSendOpen}
+        period={period}
+        payDate={flags.payDate}
+        holiday={flags.holiday}
       />
 
       {periodQ.error && (
