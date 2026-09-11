@@ -187,6 +187,14 @@ const KNOWN_TABLES = new Set([
   // needed. Registering it flips isMigrated true so /transaction-reconciliation
   // can read balances and the balance-entry form's create()/update() work.
   "bank_statement_balance",
+  // Bank statement PDFs, one row per upload, permanently retained (never
+  // hard-deleted — deleted_at/deleted_by/delete_reason mark a soft delete).
+  // BankStatementDocument snake_cases cleanly to bank_statement_document, so
+  // no ENTITY_ALIASES pin is needed. Registered so simple list reads can go
+  // through base44.entities like everywhere else; the upload/signed-url/
+  // soft-delete flow itself lives in src/lib/bankStatementDocumentsData.js,
+  // mirroring facilityDocumentsData.js's private-bucket pattern.
+  "bank_statement_document",
   "expense_category",
   "vendor",
   "vendor_rule",
