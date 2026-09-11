@@ -13,6 +13,7 @@ import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from "recharts";
 import PageHeader from "@/components/PageHeader";
 import { accountTypeOf, isDepositTransaction, invoiceServiceMonth, marginPct } from "@/lib/financeUtils";
+import { isConsultingFeeCategory } from "@/lib/consultingFeeCategories";
 
 const fmt = (n) => "$" + (n || 0).toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 0 });
 
@@ -131,6 +132,14 @@ export default function ProfitabilityReport() {
   // is computed — it only subtracts the uncoded-debit total for display. Works
   // across the trend range as well as the single month.
   const [worstCase, setWorstCase] = useState(false);
+  // "Before consulting" toggle. OFF by default. When ON, excludes category 560
+  // (Consulting Fees, expense) — and its receiving-side counterpart 670
+  // (Consulting Fee Income), should it ever get coded — everywhere on this
+  // page: KPI cards, chart, month-by-month table, per-LLC/per-facility rows.
+  // Discretionary consulting payments are sized to available cash, not a cost
+  // of running the home, and they swamp operating profit when included.
+  // Never silent: whenever this is ON, a banner states the excluded amount.
+  const [beforeConsulting, setBeforeConsulting] = useState(false);
 
   const months = useMemo(() => {
     const now = new Date();
@@ -254,23 +263,38 @@ export default function ProfitabilityReport() {
   const codedByType = useMemo(() => {
     const income = [];
     const expense = [];
+    // Consulting fees excluded THIS month (dollar magnitude, same sign logic as
+    // the expense/income totals below) — populated regardless of the toggle so
+    // the "excluding $X" banner has a number even as beforeConsulting flips.
+    let consultingExpense = 0;
+    let consultingIncome = 0;
     allocations.forEach(a => {
       const tx = txMap[a.bank_transaction_id];
       if (!tx) return;
       if (!tx.transaction_date?.startsWith(month)) return;
-      const type = accountTypeOf(catById[a.expense_category_id]);
+      const cat = catById[a.expense_category_id];
+      const type = accountTypeOf(cat);
+      if (isConsultingFeeCategory(cat?.code)) {
+        if (selectedLlcId === "all" || tx.llc_id === selectedLlcId) {
+          if (type === "expense") consultingExpense += isDepositTransaction(tx) ? -(a.amount || 0) : (a.amount || 0);
+          else if (type === "income") consultingIncome += isDepositTransaction(tx) ? (a.amount || 0) : -(a.amount || 0);
+        }
+        if (beforeConsulting) return; // excluded from expense/income streams below
+      }
       if (type === "income") income.push(a);
       else if (type === "expense") expense.push(a);
       // non_expense → dropped
     });
-    return { income, expense };
-  }, [allocations, txMap, month, catById]);
+    return { income, expense, consultingExpense, consultingIncome };
+  }, [allocations, txMap, month, catById, beforeConsulting, selectedLlcId]);
 
   const monthExpenses = codedByType.expense;
   // "Other Income" = income-coded (6xx) allocations. Kept SEPARATE from the
   // invoice/AR-derived revenue above so AR cash receipts (coded as non-expense
   // transfers) are never double-counted against billed revenue.
   const monthOtherIncome = codedByType.income;
+  const consultingExpenseMonth = codedByType.consultingExpense;
+  const consultingIncomeMonth = codedByType.consultingIncome;
 
   // Build per-facility data
   const facilityData = useMemo(() => {
@@ -413,12 +437,18 @@ export default function ProfitabilityReport() {
       if (selectedLlcId !== "all" && inv.llc_id !== selectedLlcId) continue;
       revenue += inv.total || 0;
     }
-    let expenses = 0, otherIncome = 0;
+    let expenses = 0, otherIncome = 0, consultingExpense = 0, consultingIncome = 0;
     for (const a of allocations) {
       const tx = txMap[a.bank_transaction_id];
       if (!tx || !tx.transaction_date?.startsWith(m)) continue;
       if (selectedLlcId !== "all" && tx.llc_id !== selectedLlcId) continue;
-      const type = accountTypeOf(catById[a.expense_category_id]);
+      const cat = catById[a.expense_category_id];
+      const type = accountTypeOf(cat);
+      if (isConsultingFeeCategory(cat?.code)) {
+        if (type === "expense") consultingExpense += isDepositTransaction(tx) ? -(a.amount || 0) : (a.amount || 0);
+        else if (type === "income") consultingIncome += isDepositTransaction(tx) ? (a.amount || 0) : -(a.amount || 0);
+        if (beforeConsulting) continue; // excluded from expenses/otherIncome below
+      }
       if (type === "expense") expenses += isDepositTransaction(tx) ? -(a.amount || 0) : (a.amount || 0);
       else if (type === "income") otherIncome += isDepositTransaction(tx) ? (a.amount || 0) : -(a.amount || 0);
     }
@@ -437,13 +467,16 @@ export default function ProfitabilityReport() {
       floorProfit: profit - uncoded,
       trustworthy: uncoded === 0,
       hasBankData,
+      consultingExpense, consultingIncome,
     };
-  }), [months, invoices, allocations, txMap, catById, selectedLlcId, transactions, ids999, llcs]);
+  }), [months, invoices, allocations, txMap, catById, selectedLlcId, transactions, ids999, llcs, beforeConsulting]);
 
   const rangeRevenue = monthlySeries.reduce((s, r) => s + r.revenue, 0);
   const rangeOtherIncome = monthlySeries.reduce((s, r) => s + r.otherIncome, 0);
   const rangeExpenses = monthlySeries.reduce((s, r) => s + r.expenses, 0);
   const rangeUncoded = monthlySeries.reduce((s, r) => s + r.uncoded, 0);
+  const rangeConsultingExpense = monthlySeries.reduce((s, r) => s + r.consultingExpense, 0);
+  const rangeConsultingIncome = monthlySeries.reduce((s, r) => s + r.consultingIncome, 0);
   const rangeIncome = rangeRevenue + rangeOtherIncome;
   const rangeProfit = rangeIncome - rangeExpenses;
   const rangeFloorProfit = rangeProfit - rangeUncoded;
@@ -556,8 +589,20 @@ export default function ProfitabilityReport() {
           </SelectContent>
         </Select>
 
-        {/* Worst-case floor toggle — OFF by default, display-only. */}
+        {/* Before-consulting toggle — OFF by default. Excludes category 560
+            (Consulting Fees) — discretionary payments sized to available cash,
+            not a cost of running the home — from expenses everywhere on this
+            page. Never silent: a banner below states the excluded amount. */}
         <label className="flex items-center gap-2 ml-auto cursor-pointer select-none rounded-md border px-3 py-1.5 bg-card">
+          <Switch checked={beforeConsulting} onCheckedChange={setBeforeConsulting} aria-label="Before consulting" />
+          <span className="text-xs font-medium">
+            Before consulting
+            <span className="block text-[10px] text-muted-foreground font-normal">exclude consulting fees (cat. 560)</span>
+          </span>
+        </label>
+
+        {/* Worst-case floor toggle — OFF by default, display-only. */}
+        <label className="flex items-center gap-2 cursor-pointer select-none rounded-md border px-3 py-1.5 bg-card">
           <Switch checked={worstCase} onCheckedChange={setWorstCase} aria-label="Worst-case floor" />
           <span className="text-xs font-medium">
             Worst-case floor
@@ -565,6 +610,23 @@ export default function ProfitabilityReport() {
           </span>
         </label>
       </div>
+
+      {/* Never-silent banner — whenever the toggle is ON, state exactly what is
+          excluded and how much, for the scope/period currently shown. */}
+      {beforeConsulting && (isSingleMonth ? consultingExpenseMonth > 0 : rangeConsultingExpense > 0) && (
+        <Alert className="mb-4 border-amber-300 bg-amber-50">
+          <Info className="h-4 w-4 !text-amber-600" />
+          <AlertTitle className="text-amber-800 text-sm">Before consulting is ON</AlertTitle>
+          <AlertDescription className="text-amber-700 text-xs">
+            {isSingleMonth
+              ? <>Excluding {fmt(consultingExpenseMonth)} of consulting fees paid in {monthLabel}.</>
+              : <>Excluding {fmt(rangeConsultingExpense)} of consulting fees paid across {rangeLabel} — see the "Consulting Excluded" column below for the per-month amount.</>}
+            {(isSingleMonth ? consultingIncomeMonth : rangeConsultingIncome) > 0 && (
+              <> Also excluding {fmt(isSingleMonth ? consultingIncomeMonth : rangeConsultingIncome)} of consulting income coded on the receiving side (cat. 670), so consolidated profit isn't double-counted.</>
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
 
       {isSingleMonth ? (
         /* ══════════════════ SINGLE-MONTH DETAIL VIEW ══════════════════ */
@@ -615,7 +677,9 @@ export default function ProfitabilityReport() {
                 label: worstCase ? "Expenses (Floor)" : "Total Expenses",
                 value: fmt(worstCase ? totalExpenses + scopedUncodedPeriod : totalExpenses),
                 color: "text-red-600", icon: TrendingDown,
-                sub: worstCase ? `${fmt(totalExpenses)} coded + ${fmt(scopedUncodedPeriod)} uncoded (this month)` : null,
+                sub: worstCase
+                  ? `${fmt(totalExpenses)} coded + ${fmt(scopedUncodedPeriod)} uncoded (this month)`
+                  : (beforeConsulting && consultingExpenseMonth > 0 ? `excl. ${fmt(consultingExpenseMonth)} consulting` : null),
               },
               {
                 label: worstCase ? "Net Profit (Floor)" : "Net Profit",
@@ -889,7 +953,9 @@ export default function ProfitabilityReport() {
                 label: worstCase ? "Expenses (Floor)" : "Total Expenses",
                 value: fmt(worstCase ? rangeExpenses + rangeUncoded : rangeExpenses),
                 color: "text-red-600", icon: TrendingDown,
-                sub: worstCase ? `${fmt(rangeExpenses)} coded + ${fmt(rangeUncoded)} uncoded` : `${months.length} months`,
+                sub: worstCase
+                  ? `${fmt(rangeExpenses)} coded + ${fmt(rangeUncoded)} uncoded`
+                  : (beforeConsulting && rangeConsultingExpense > 0 ? `excl. ${fmt(rangeConsultingExpense)} consulting` : `${months.length} months`),
               },
               {
                 label: worstCase ? "Net Profit (Floor)" : "Net Profit",
@@ -974,6 +1040,7 @@ export default function ProfitabilityReport() {
                       <th className="text-right py-2.5 px-4 font-semibold text-muted-foreground">{worstCase ? "Net (Floor)" : "Net Profit"}</th>
                       <th className="text-right py-2.5 px-4 font-semibold text-muted-foreground">Margin</th>
                       <th className="text-right py-2.5 px-4 font-semibold text-muted-foreground">Uncoded</th>
+                      {beforeConsulting && <th className="text-right py-2.5 px-4 font-semibold text-muted-foreground">Consulting Excluded</th>}
                       <th className="text-right py-2.5 px-4 font-semibold text-muted-foreground">Trust</th>
                     </tr>
                   </thead>
@@ -992,6 +1059,11 @@ export default function ProfitabilityReport() {
                           <td className="text-right py-2.5 px-4">{noBankData ? <span className="text-muted-foreground text-xs">—</span> : <ProfitBadge profit={shownProfit} />}</td>
                           <td className="text-right py-2.5 px-4 text-xs text-muted-foreground">{marginText(rowMargin)}</td>
                           <td className={`text-right py-2.5 px-4 ${flagged ? "text-red-700 font-medium" : "text-muted-foreground"}`}>{fmt(r.uncoded)}</td>
+                          {beforeConsulting && (
+                            <td className="text-right py-2.5 px-4 text-amber-700" title={r.consultingIncome > 0 ? `${fmt(r.consultingIncome)} consulting income also excluded (cat. 670)` : undefined}>
+                              {fmt(r.consultingExpense)}
+                            </td>
+                          )}
                           <td className="text-right py-2.5 px-4">
                             {noBankData ? (
                               <Badge className="bg-slate-100 text-slate-600 border-0 text-xs">No bank data</Badge>
@@ -1005,7 +1077,7 @@ export default function ProfitabilityReport() {
                       );
                     })}
                     {monthlySeries.length === 0 && (
-                      <tr><td colSpan={7} className="py-8 text-center text-muted-foreground text-sm">No data for this range</td></tr>
+                      <tr><td colSpan={beforeConsulting ? 8 : 7} className="py-8 text-center text-muted-foreground text-sm">No data for this range</td></tr>
                     )}
                   </tbody>
                   {monthlySeries.length > 0 && (
@@ -1017,6 +1089,7 @@ export default function ProfitabilityReport() {
                         <td className="text-right py-2.5 px-4"><ProfitBadge profit={worstCase ? rangeFloorProfit : rangeProfit} /></td>
                         <td className="text-right py-2.5 px-4 text-xs text-muted-foreground">{marginText(rangeMargin)}</td>
                         <td className={`text-right py-2.5 px-4 ${rangeUncoded > 0 ? "text-red-700" : "text-muted-foreground"}`}>{fmt(rangeUncoded)}</td>
+                        {beforeConsulting && <td className="text-right py-2.5 px-4 text-amber-700">{fmt(rangeConsultingExpense)}</td>}
                         <td className="text-right py-2.5 px-4 text-xs text-muted-foreground">
                           {flaggedMonths.length > 0 ? `${flaggedMonths.length} flagged` : "all coded"}
                         </td>
