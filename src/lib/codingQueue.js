@@ -15,8 +15,8 @@
  *     at all — it reads whatever run_payee_auto_match's scan returns, and
  *     that RPC's own WHERE clause uses the identical literal
  *     (`bt.status = 'pending_coding'`, see
- *     supabase/migrations/20260911134149_run_payee_auto_match.sql and
- *     .../20260911143716_shared_payee_matching_engine.sql). Keep that SQL
+ *     supabase/migrations/20260911064408_run_payee_auto_match.sql and
+ *     .../20260911073933_shared_payee_matching_engine.sql). Keep that SQL
  *     literal and this constant in lockstep if either ever changes.
  */
 export const PENDING_CODING_STATUS = "pending_coding";

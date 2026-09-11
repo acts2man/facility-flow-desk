@@ -583,7 +583,7 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
   // suggestion-on-open) ───────────────────────────────────────────────────
   // Calls the SAME check#/ACH-tail engine the Payee Matching screen's "Run
   // Scan" uses (get_payee_match_suggestion -> find_payee_matches, see
-  // supabase/migrations/20260911143716_shared_payee_matching_engine.sql) —
+  // supabase/migrations/20260911073933_shared_payee_matching_engine.sql) —
   // not a second, reimplemented matcher. Deliberately lower priority than
   // the check-register banner above (checkClearingMatch's amount+date-window
   // match is more specific than the engine's exact check_number join, and is

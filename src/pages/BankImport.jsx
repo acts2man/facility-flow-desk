@@ -303,7 +303,7 @@ export default function BankImportPage() {
     // screen's "Run Scan" and Expense Coding's suggestion-on-open call
     // (find_payee_matches, via run_payee_auto_match /
     // get_payee_match_suggestion — see
-    // supabase/migrations/20260911143716_shared_payee_matching_engine.sql).
+    // supabase/migrations/20260911073933_shared_payee_matching_engine.sql).
     // Complements applyVendorRules above (name/pattern based) rather than
     // replacing it — different signal, same "auto-code confident matches on
     // import" goal. Bulk-applies CONFIDENT matches only; ambiguous rows are

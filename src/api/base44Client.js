@@ -229,7 +229,7 @@ const FUNCTION_ROUTES = {
   //   p_force_register_id uuid, p_force_vendor_id uuid,
   //   p_learn_alias_from_description boolean) returns jsonb. Port of the dead
   // Base44 runPayeeAutoMatch engine — see
-  // supabase/migrations/20260911134149_run_payee_auto_match.sql for the full
+  // supabase/migrations/20260911064408_run_payee_auto_match.sql for the full
   // matching rules (check # -> check_register, ACH tail -> vendor.
   // ach_account_last4). SAFE DEFAULT: p_dry_run defaults to true, matching the
   // house rule, so an omitted dry_run only computes/returns the preview and
@@ -255,7 +255,7 @@ const FUNCTION_ROUTES = {
   },
 
   // get_payee_match_suggestion(p_transaction_id uuid) returns jsonb. Added in
-  // supabase/migrations/20260911143716_shared_payee_matching_engine.sql —
+  // supabase/migrations/20260911073933_shared_payee_matching_engine.sql —
   // single-transaction lookup that calls the SAME find_payee_matches core
   // run_payee_auto_match uses (one shared matching engine, no duplicate
   // implementation). Used by Expense Coding's suggestion-on-open

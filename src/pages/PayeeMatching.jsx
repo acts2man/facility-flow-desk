@@ -274,7 +274,7 @@ export default function PayeeMatching() {
                               <SelectContent>
                                 {/* Ordered best-first by run_payee_auto_match / find_payee_matches
                                     (candidate_scores mirrors this order — see
-                                    supabase/migrations/20260911143716_shared_payee_matching_engine.sql).
+                                    supabase/migrations/20260911073933_shared_payee_matching_engine.sql).
                                     Rank badge (#1, #2, …) plus the raw score make the ranking visible
                                     instead of just an unordered "ambiguous" list. */}
                                 {(r.candidate_vendor_ids || []).map((vid, idx) => {

@@ -1,4 +1,4 @@
--- Follow-up to 20260911134149_run_payee_auto_match.sql (PR #818 add-on).
+-- Follow-up to 20260911064408_run_payee_auto_match.sql (PR #818 add-on).
 --
 -- Extracts the per-transaction matching logic (check # -> check_register,
 -- ACH tail -> vendor.ach_account_last4) that used to live inline in
@@ -210,7 +210,7 @@ REVOKE ALL ON FUNCTION public.find_payee_matches(uuid) FROM PUBLIC;
 -- run_payee_auto_match: Mode 1's scan loop now calls find_payee_matches per
 -- row instead of re-running the check/ACH-tail logic inline. Mode 2 (single
 -- forced pick) and the overall function signature/return shape are
--- unchanged from 20260911134149_run_payee_auto_match.sql.
+-- unchanged from 20260911064408_run_payee_auto_match.sql.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.run_payee_auto_match(
   p_bank_transaction_ids uuid[] DEFAULT NULL,

@@ -154,11 +154,6 @@ BEGIN
     END IF;
 
     IF p_learn_alias_from_description AND v_desc IS NOT NULL THEN
-      -- Mirrors src/lib/payeeMatch.js normalizeForMatch as closely as plain
-      -- SQL allows: lowercase, collapse non-alphanumeric runs to one space,
-      -- trim. (Accent stripping is skipped here — bank descriptions are
-      -- ASCII in practice; the frontend copy remains the source of truth for
-      -- display.)
       v_norm := btrim(regexp_replace(lower(v_desc), '[^a-z0-9]+', ' ', 'g'));
       IF v_norm <> '' THEN
         SELECT payment_aliases INTO v_aliases FROM vendor WHERE id = p_force_vendor_id FOR UPDATE;
@@ -195,7 +190,6 @@ BEGIN
     v_apply_register := NULL;
 
     IF btrim(COALESCE(v_txn.check_number, '')) <> '' THEN
-      -- Check path.
       SELECT count(*) INTO v_check_count
       FROM check_register cr
       WHERE cr.status = 'outstanding'
@@ -237,8 +231,6 @@ BEGIN
           AND round(abs(cr.amount), 2) = round(abs(v_txn.amount), 2);
       END IF;
     ELSE
-      -- ACH-tail path: every free-standing 4-digit run not followed by
-      -- another digit (so "12345" never yields a false "2345"/"1234" tail).
       SELECT array_agg(DISTINCT m[1]) INTO v_tails
       FROM regexp_matches(COALESCE(v_txn.description, ''), '(\d{4})(?!\d)', 'g') AS m;
 
@@ -300,8 +292,6 @@ BEGIN
       'candidate_register_ids', to_jsonb(COALESCE(v_cand_register_ids, ARRAY[]::uuid[]))
     );
 
-    -- Bulk-apply confident matches only when explicitly not a dry run.
-    -- Ambiguous (needs_review) rows are NEVER auto-applied.
     IF v_state = 'confident' AND p_dry_run = false THEN
       BEGIN
         UPDATE bank_transaction
