@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
+import { llcShortName } from "@/lib/llcLabel";
 import { format, parseISO, subMonths, addMonths } from "date-fns";
 import { TrendingUp, TrendingDown, DollarSign, Building2, BarChart3, AlertTriangle, ShieldCheck, ShieldAlert, Info, LineChart as LineChartIcon } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -493,9 +494,9 @@ export default function ProfitabilityReport() {
             <SelectItem value="all">All LLCs</SelectItem>
             {[...llcs]
               .filter(l => l.llc_id)
-              .sort((a, b) => (a.name || a.llc_id).localeCompare(b.name || b.llc_id))
+              .sort((a, b) => llcShortName(a).localeCompare(llcShortName(b)))
               .map(l => (
-                <SelectItem key={l.id} value={l.llc_id}>{l.name || l.llc_id}</SelectItem>
+                <SelectItem key={l.id} value={l.llc_id}>{llcShortName(l)}</SelectItem>
               ))}
           </SelectContent>
         </Select>

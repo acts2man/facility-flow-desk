@@ -5,6 +5,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Search, PlayCircle, RotateCcw } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
+import { llcShortName } from "@/lib/llcLabel";
 
 export default function ReportFilters({ filters, setFilters, onRun, onReset, residents, facilities, llcs, payerAliases = [], isLoading }) {
   const set = (k, v) => setFilters(f => ({ ...f, [k]: v }));
@@ -72,7 +73,7 @@ export default function ReportFilters({ filters, setFilters, onRun, onReset, res
               <SelectContent>
                 <SelectItem value="all">All LLCs</SelectItem>
                 {llcs.map(l => (
-                  <SelectItem key={l.id} value={l.llc_id || l.id}>{l.name}</SelectItem>
+                  <SelectItem key={l.id} value={l.llc_id || l.id}>{llcShortName(l)}</SelectItem>
                 ))}
               </SelectContent>
             </Select>

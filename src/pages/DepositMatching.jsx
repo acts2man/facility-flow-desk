@@ -25,7 +25,7 @@ import { planReadyToReconcile, countReadyDeposits } from "@/lib/readyToReconcile
 import { isDepositTransaction, accountTypeOf } from "@/lib/financeUtils";
 import { facilityOptionsForTransaction } from "@/lib/codingSort";
 import { groupCodingCategories } from "@/lib/workerAdvances";
-import { llcDisplayName } from "@/lib/llcDisplayNames";
+import { llcShortName } from "@/lib/llcLabel";
 import {
   NEXT_STEP,
   NEXT_STEP_LABELS,
@@ -1320,7 +1320,8 @@ export default function DepositMatching() {
   const llcLabel = useMemo(() => {
     const byCode = new Map();
     llcs.forEach(l => { byCode.set(l.llc_id, l); byCode.set(l.id, l); });
-    return (id) => byCode.get(id)?.name || id || "—";
+    // DBA when the LLC has one, else the legal name (shared convention).
+    return (id) => (id ? llcShortName(byCode.get(id) || id) : "—");
   }, [llcs]);
 
   const sortedResidents = useMemo(
@@ -1712,8 +1713,8 @@ export default function DepositMatching() {
           <SelectContent>
             <SelectItem value="all">All LLCs</SelectItem>
             {/* Emit canonical custom llc_id (CLAUDE.md §3 rule 3); the filter logic above also accepts entity-id format defensively. */}
-            {[...llcs].sort((a, b) => (a.name || "").localeCompare(b.name || "")).map(l => (
-              <SelectItem key={l.id} value={l.llc_id || l.id}>{l.llc_id || l.id} — {llcDisplayName(l)}</SelectItem>
+            {[...llcs].sort((a, b) => llcShortName(a).localeCompare(llcShortName(b))).map(l => (
+              <SelectItem key={l.id} value={l.llc_id || l.id}>{l.llc_id || l.id} — {llcShortName(l)}</SelectItem>
             ))}
           </SelectContent>
         </Select>

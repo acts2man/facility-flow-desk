@@ -3,6 +3,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrig
 import { useLLC } from "./LLCContext";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
+import { llcShortName } from "@/lib/llcLabel";
 
 export default function ScopeSelector({ allowAll = true }) {
   const { selectedLLCId, setSelectedLLCId, allLLCs } = useLLC();
@@ -20,7 +21,7 @@ export default function ScopeSelector({ allowAll = true }) {
 
   const displayLabel = selectedFacility
     ? selectedFacility.name
-    : selectedLLC?.name || "All Entities";
+    : selectedLLC ? llcShortName(selectedLLC) : "All Entities";
 
   return (
     <Select value={selectedLLCId} onValueChange={setSelectedLLCId}>
@@ -33,7 +34,7 @@ export default function ScopeSelector({ allowAll = true }) {
         <SelectGroup>
           <SelectLabel className="text-xs font-bold uppercase tracking-wide text-muted-foreground px-2 py-1.5">By LLC</SelectLabel>
           {allLLCs.map(llc => (
-            <SelectItem key={llc.id} value={llc.id}>{llc.name}</SelectItem>
+            <SelectItem key={llc.id} value={llc.id}>{llcShortName(llc)}</SelectItem>
           ))}
         </SelectGroup>
 

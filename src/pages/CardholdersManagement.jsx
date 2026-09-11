@@ -13,7 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/use-toast";
 import { Plus, Pencil, Trash2, AlertCircle, ChevronDown, ChevronUp } from "lucide-react";
-import { llcDisplayName } from "@/lib/llcDisplayNames";
+import { llcShortName } from "@/lib/llcLabel";
 
 export default function CardholdersManagement() {
   const { toast } = useToast();
@@ -50,8 +50,9 @@ export default function CardholdersManagement() {
     queryFn: () => base44.entities.Facility.list(),
   });
 
-  // Group cardholders by LLC, sorted alphabetically by LLC name
-  const cardholdersByLlc = [...llcs].sort((a, b) => (a.name || "").localeCompare(b.name || "")).map(llc => ({
+  // Group cardholders by LLC, sorted alphabetically by the displayed name (DBA
+  // when present, else legal) so the order matches the card titles.
+  const cardholdersByLlc = [...llcs].sort((a, b) => llcShortName(a).localeCompare(llcShortName(b))).map(llc => ({
     llc,
     // CLAUDE.md §3 rule 3: records store the canonical custom llc_id (e.g.
     // "LLC-0001"); fall back to entity id for legacy records with null
@@ -268,7 +269,7 @@ export default function CardholdersManagement() {
         {cardholdersByLlc.map(group => (
           <Card key={group.llc.id}>
             <CardHeader className="flex flex-row items-center justify-between">
-              <CardTitle>{llcDisplayName(group.llc)} ({group.cardholders.length})</CardTitle>
+              <CardTitle>{llcShortName(group.llc)} ({group.cardholders.length})</CardTitle>
               <Button
                 onClick={() => handleAddCard(group.llc.llc_id || group.llc.id)}
                 size="sm"

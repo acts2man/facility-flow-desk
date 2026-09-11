@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
+import { llcShortName } from "@/lib/llcLabel";
 import PageHeader from "@/components/PageHeader";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -80,7 +81,7 @@ export default function AccountingIntegrations() {
             <SelectContent>
               {/* Value = canonical custom llc_id (CLAUDE.md §3 rule 3). Stored as-is on IntegrationConfig.llc_id at save. */}
               {llcs.map(llc => (
-                <SelectItem key={llc.id} value={llc.llc_id || llc.id}>{llc.name}</SelectItem>
+                <SelectItem key={llc.id} value={llc.llc_id || llc.id}>{llcShortName(llc)}</SelectItem>
               ))}
             </SelectContent>
           </Select>

@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
+import { llcShortName } from "@/lib/llcLabel";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { useAuth } from "@/lib/AuthContext";
@@ -662,7 +663,7 @@ function VendorFormDialog({ open, onOpenChange, vendor, llcs, onSuccess }) {
                   <SelectContent>
                     <SelectItem value="__none__">(none)</SelectItem>
                     {llcs.filter(l => l.llc_id).map(l => (
-                      <SelectItem key={l.id} value={l.llc_id}>{l.llc_id} — {l.name}</SelectItem>
+                      <SelectItem key={l.id} value={l.llc_id}>{l.llc_id} — {llcShortName(l)}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>

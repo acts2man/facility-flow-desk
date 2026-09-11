@@ -27,9 +27,11 @@ import {
 // page's rate query has not settled yet) and for a discharged resident (whom
 // BedLeaseDetail filters out of its roster entirely).
 //
-// The finished PDF is uploaded to the resident-documents bucket, recorded as a
-// ResidentDocument so it shows up with the resident's other paperwork, and then
-// handed to the browser as a download. Nothing is written to localStorage.
+// One path, no special cases: read the resident's active wrapped rate, build the
+// model, generate the PDF. The finished PDF is uploaded to the resident-documents
+// bucket, recorded as a ResidentDocument so it shows up with the resident's other
+// paperwork, and then handed to the browser as a download. Nothing is written to
+// localStorage.
 export default function SbaCoverSheetButton({
   residentId,
   facilityId = null,

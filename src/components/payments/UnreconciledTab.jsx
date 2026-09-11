@@ -14,6 +14,7 @@ import RevertToApprovedDialog from "@/components/payments/RevertToApprovedDialog
 import ImportPaymentsCsvDialog from "@/components/payments/ImportPaymentsCsvDialog";
 import { payoutKeys, invalidatePayoutQueries } from "@/lib/payoutQueries";
 import { getUnbackedPaid, revertUnbackedPaid, getLlcs } from "@/lib/paymentsData";
+import { llcShortName } from "@/lib/llcLabel";
 
 const money = (v) =>
   `$${(Number(v) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -189,7 +190,7 @@ export default function UnreconciledTab() {
             <SelectContent>
               <SelectItem value="all">All companies</SelectItem>
               {(llcQ.data || []).map((l) => (
-                <SelectItem key={l.llc_id} value={l.llc_id}>{l.name}</SelectItem>
+                <SelectItem key={l.llc_id} value={l.llc_id}>{llcShortName(l)}</SelectItem>
               ))}
             </SelectContent>
           </Select>

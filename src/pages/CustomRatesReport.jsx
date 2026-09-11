@@ -13,7 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import { exportCSV } from "@/lib/reportExporters";
-import { llcDisplayName } from "@/lib/llcDisplayNames";
+import { llcShortName, llcLegalName } from "@/lib/llcLabel";
 import { useFacilityAccess } from "@/lib/facilityAccess";
 import {
   formatApprovalDate,
@@ -122,7 +122,9 @@ export default function CustomRatesReport() {
       facilityId: facility?.id || null,
       facilityName: facility?.name || "",
       llcCode: facility?.llc_id || "",
-      llcName: facility?.llc_id ? llcDisplayName(llc || facility.llc_id) : "",
+      // Screen: operating (DBA) name. Export: legal name (auditor-facing CSV).
+      llcName: facility?.llc_id ? llcShortName(llc || facility.llc_id) : "",
+      llcLegal: facility?.llc_id ? llcLegalName(llc || facility.llc_id) : "",
       payer: p.payer_name || "",
       rate: Number(p.rate_amount) || 0,
       suffix: rateSuffix(p.rate_type),
@@ -212,7 +214,7 @@ export default function CustomRatesReport() {
       rows: sorted.map(r => [
         r.residentName,
         r.facilityName,
-        r.llcName,
+        r.llcLegal,
         r.payer,
         r.rate.toFixed(2),
         r.suffix.replace(/^\//, ""),

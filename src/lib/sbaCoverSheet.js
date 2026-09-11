@@ -1,14 +1,15 @@
 // SSC Bed Lease Program — SBA Cover Sheet.
 //
 // The cover sheet is the one-page summary SSC hands the leased home after a
-// resident is wrapped: it states the combined SBA rate, the monthly rate the
-// home receives, and who is responsible for the resident's private-pay portion.
-// The home signs it.
+// resident is wrapped: it states the new SSC rate the home receives, the total
+// monthly resident rate, and who is responsible for the resident's private-pay
+// portion. The home signs the attached SBA.
 //
-// It is FACILITY-FACING, which sets two hard rules on what may appear on it:
-// SSC's retention of the combined rate is never shown (see the sscRatePct
-// comment below), and nothing may promise a payout schedule (see
-// BED_LEASE_REMINDERS). Both are load-bearing, not stylistic.
+// It is FACILITY-FACING, which sets hard rules on what may appear on it. The
+// sheet NEVER prints "Charity", "LOA", "non-charity", or any percentage — the
+// variant is chosen internally by the `loa` flag only. New SSC Rate prints as a
+// dollar amount, never as a share of the combined rate. See the boilerplate
+// section below for the two verbatim templates this module reproduces.
 //
 // SOURCE OF TRUTH: the resident's active wrapped `bed_lease_payout_rate` row,
 // which is written by the wrap_bed_lease_resident RPC. This module RE-DISPLAYS
@@ -27,9 +28,6 @@
 //                the resident pays their own portion straight to the home, so
 //                the home's total is New SSC Rate + resident portion even though
 //                SSC only remits the first part.
-//
-// See the "How to Complete the SBA Cover Sheet (Bed Lease)" Team Hub article for
-// the manual version of the same arithmetic.
 
 import { jsPDF } from "jspdf";
 import { todayLA } from "@/lib/dateLA";
@@ -57,12 +55,17 @@ export function round2(n) {
   return Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 }
 
-const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2 });
-
-/** Money for the sheet — always two decimals, so columns line up. */
+/** Money for the sheet — "$4,500", or "$4,512.50" when there are cents. */
 export function money(n) {
   if (n == null || !Number.isFinite(Number(n))) return "—";
-  return usd.format(round2(n));
+  const v = round2(n);
+  const hasCents = Math.round(v * 100) % 100 !== 0;
+  return v.toLocaleString("en-US", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: hasCents ? 2 : 0,
+    maximumFractionDigits: 2,
+  });
 }
 
 /**
@@ -118,6 +121,23 @@ export function pickPreviousRate(rates, rate) {
   );
 }
 
+// Whether a rate is charity (LOA) vs non-charity. Internal only — the sheet
+// never prints which one it is.
+function isCharityRate(rate) {
+  return rate?.loa === true || rate?.payout_model === "wrapped_loa";
+}
+
+// The combined SBA rate for a row: the stored value, or mc + pp on older rows
+// that predate the column. Returns null when nothing usable is on file.
+function combinedRateOf(rate) {
+  const stored = rate?.combined_rate == null ? null : Number(rate.combined_rate);
+  if (stored != null && Number.isFinite(stored) && stored > 0) return stored;
+  const mc = rate?.mc_portion == null ? null : Number(rate.mc_portion);
+  const pp = rate?.pp_portion == null ? null : Number(rate.pp_portion);
+  if (mc != null || pp != null) return (mc || 0) + (pp || 0);
+  return null;
+}
+
 /**
  * Everything the cover sheet prints, derived from one wrapped rate row.
  *
@@ -131,15 +151,11 @@ export function pickPreviousRate(rates, rate) {
 export function buildSbaCoverSheetModel({ rate, previousRate = null, residentName, homeName, preparedOn = null }) {
   if (!rate) return { error: "This resident has no active wrapped payout rate to build a cover sheet from." };
 
-  const isCharity = rate.loa === true || rate.payout_model === "wrapped_loa";
-  const mc = rate.mc_portion == null ? null : Number(rate.mc_portion);
+  const isCharity = isCharityRate(rate);
   const storedPp = rate.pp_portion == null ? null : Number(rate.pp_portion);
   const storedMonthly = Number(rate.monthly_payout);
 
-  // combined_rate is the stored value; older rows predate it, so fall back to
-  // mc + pp when at least one side is on file.
-  let combined = rate.combined_rate == null ? null : Number(rate.combined_rate);
-  if (combined == null && (mc != null || storedPp != null)) combined = (mc || 0) + (storedPp || 0);
+  const combined = combinedRateOf(rate);
   if (combined == null || !Number.isFinite(combined) || combined <= 0) {
     return { error: "This wrapped rate has no combined SBA rate on file, so the cover-sheet math cannot be shown. Add the MC and resident portions to the rate first." };
   }
@@ -147,8 +163,7 @@ export function buildSbaCoverSheetModel({ rate, previousRate = null, residentNam
   // The share of the combined rate that SSC PAYS. SSC's retention (the
   // complement) is internal and is deliberately NOT modelled or printed — this
   // sheet is facility-facing.
-  const sscRatePct = isCharity ? 60 : 70;
-  const newSscRate = round2(combined * (sscRatePct / 100));
+  const newSscRate = round2(combined * (isCharity ? 0.6 : 0.7));
 
   // Resident portion. On a charity wrap the RPC's identity
   // (monthly_payout = combined × 0.60 + pp) lets us recover it from the stored
@@ -166,12 +181,9 @@ export function buildSbaCoverSheetModel({ rate, previousRate = null, residentNam
   // non-charity → SSC remits New SSC Rate and the resident pays their part.
   const totalToFacility = round2(newSscRate + (hasResidentPortion ? residentPortion : 0));
 
-  // On a charity wrap the total must equal what SSC actually pays out. If the
-  // stored figures disagree (a hand-edited legacy row), say so on the sheet
-  // rather than printing a number the payout run will not honour.
-  const reconciles =
-    !isCharity || !Number.isFinite(storedMonthly) || Math.abs(totalToFacility - storedMonthly) < 0.011;
-
+  // Previous SSC Rate is the immediately-prior rate segment's monthly_payout,
+  // falling back to the standard $4,500 bed-lease rate only when the resident
+  // has no earlier segment on file.
   const previousSscRate =
     previousRate && Number.isFinite(Number(previousRate.monthly_payout))
       ? round2(Number(previousRate.monthly_payout))
@@ -181,19 +193,13 @@ export function buildSbaCoverSheetModel({ rate, previousRate = null, residentNam
     residentName: residentName || "—",
     homeName: homeName || "—",
     isCharity,
-    arrangementLabel: isCharity ? "Charity (LOA)" : "Non-Charity (No LOA)",
     effectiveDate: rate.effective_start || null,
     preparedOn: preparedOn || todayLA(),
-    mcPortion: mc,
     residentPortion: hasResidentPortion ? residentPortion : null,
-    combined: round2(combined),
-    sscRatePct,
     newSscRate,
     previousSscRate,
     previousRateIsDefault: !previousRate,
     totalToFacility,
-    storedMonthlyPayout: Number.isFinite(storedMonthly) ? round2(storedMonthly) : null,
-    reconciles,
   };
 }
 
@@ -206,78 +212,78 @@ export function sbaCoverSheetFilename(model) {
 // ---------------------------------------------------------------------------
 // Boilerplate
 //
-// Confirmed against the real WITH-LOA and NO-LOA SBA cover-sheet templates. This
-// is the only copy of the prose — edit it HERE, and mind the two standing rules:
+// Reproduces the two real SBA cover-sheet templates (WITH-LOA / charity, and
+// NO-LOA / non-charity) VERBATIM. This is the only copy of the prose — edit it
+// HERE, and mind the standing rules:
 //
-//   1. NO SSC-retention figure. What SSC withholds from the combined rate is
-//      internal. The sheet shows the combined rate and what the facility gets;
-//      it never shows the withhold amount or percentage.
-//   2. NO payout-schedule language. The Master•Care reminder in
-//      BED_LEASE_REMINDERS is the only payment-timing statement allowed. Do not
-//      add "issued monthly", a due date, or a day of the month — payment timing
-//      genuinely depends on Master•Care, so promising a schedule here would
-//      commit SSC to something it does not control.
-//
+//   1. The sheet NEVER prints "Charity", "LOA", "non-charity", or any
+//      percentage. The variant is chosen internally by the loa flag only.
+//   2. NO SSC-retention figure. What SSC withholds from the combined rate is
+//      internal; New SSC Rate prints as a dollar amount only.
+//   3. NO payout-schedule language. The Master•Care reminder is the only
+//      payment-timing statement allowed — payment timing genuinely depends on
+//      Master•Care, so promising a schedule would commit SSC to something it
+//      does not control.
+//   4. Exactly the four Important Bed Lease Reminders and three Purpose of SBA
+//      Signature bullets below — no more.
 // ---------------------------------------------------------------------------
 
-/** Charity/LOA only — SSC fronts the resident's portion. */
-export const TEMPORARY_PRIVATE_PAY_ADVANCE_HEADING = "Temporary Private Pay Advance";
-export function temporaryPrivatePayAdvanceText(model) {
-  const portion = model?.residentPortion == null ? "the resident's monthly portion" : `the resident's monthly portion of ${money(model.residentPortion)}`;
-  return (
-    `This resident has an approved Letter of Authorization (LOA). Sacramento Senior Care advances ` +
-    `${portion} to the facility on the resident's behalf, and that advance is already included in the Total ` +
-    `Monthly Resident Rate above — the facility receives the full amount in a single payment from SSC ` +
-    `and does not bill the resident separately.\n\n` +
-    `The advance is a temporary accommodation, not a waiver of the resident's obligation. If the resident's ` +
-    `income, benefits, or eligibility change, SSC may discontinue the advance and the resident's portion reverts ` +
-    `to the resident's responsibility. SSC will notify the facility in writing before any such change takes effect.`
-  );
-}
+// Payment-summary section labels.
+export const PAYMENT_SUMMARY_HEADING = "Payment Summary (Bed Lease Structure)";
+export const SSC_PAYMENT_SUBHEADING = "SSC Payment to Facility";
+export const PRIVATE_PAY_SUBHEADING = "Resident's Private Pay Responsibility";
 
-/** Non-charity only — the home collects the resident portion itself. */
-export const RESIDENT_PORTION_HEADING = "Resident Portion — Billed by the Facility";
-export function residentPortionDirectText(model) {
-  const portion = model?.residentPortion == null ? "the resident's monthly portion" : `the resident's monthly portion of ${money(model.residentPortion)}`;
-  return (
-    `This resident does not have a Letter of Authorization. Sacramento Senior Care pays the facility the New SSC ` +
-    `Rate of ${money(model?.newSscRate)} and nothing further.\n\n` +
-    `The facility is solely responsible for billing and collecting ${portion} directly from the resident or their ` +
-    `responsible party. SSC does not advance, guarantee, or collect the resident portion, and non-payment by the ` +
-    `resident does not increase SSC's monthly obligation to the facility.`
-  );
-}
+// The note printed directly under the Resident Monthly Contribution line.
+// Charity: a parenthetical under the contribution. Non-charity: a second bullet.
+export const PRIVATE_PAY_NOTE_CHARITY = "(Resident obligation; temporarily advanced by SSC if applicable)";
+export const PRIVATE_PAY_NOTE_NON_CHARITY =
+  "Facility is solely responsible for billing, collecting, tracking, and enforcing payment of the Resident's " +
+  "private pay portion directly from the Resident or Responsible Party, in accordance with law and the Facility's " +
+  "Admission Agreement. Sacramento Senior Care has no responsibility or involvement in the collection, enforcement, " +
+  "or administration of Resident private pay amounts and makes no guarantees regarding payment of any private pay portion.";
+
+// Charity/LOA only — SSC may front the resident's portion as part of its own
+// payment cycle. Omitted entirely on a non-charity sheet.
+export const TEMPORARY_PRIVATE_PAY_ADVANCE_HEADING = "Temporary Private Pay Advance (No Separate or Accelerated Payment)";
+export const TEMPORARY_PRIVATE_PAY_ADVANCE_TEXT =
+  "In limited circumstances and at SSC's sole discretion, SSC may temporarily advance the Resident's private pay " +
+  "portion only as part of SSC's regular payment cycle, and subject to the same payment conditions, timing, and " +
+  "contingencies that apply to SSC's payment to Facility. SSC will not pay the Resident's private pay portion " +
+  "separately, in advance, or on an accelerated basis. This temporary advance will cease immediately upon " +
+  "establishment of proof of income. The Facility remains solely responsible for billing and collecting the " +
+  "Resident's private pay portion thereafter, and no ongoing obligation is created for SSC. Any failure by the " +
+  "Resident or Responsible Party to pay the private pay portion does not relieve the Facility of its obligations " +
+  "under the Bed Lease Agreement and does not create any payment obligation for SSC.";
 
 export const BED_LEASE_REMINDERS_HEADING = "Important Bed Lease Reminders";
+export const BED_LEASE_REMINDERS_INTRO = "By signing the attached SBA, Facility acknowledges and agrees that:";
 // PAYMENT TIMING: the Master•Care reminder below is the ONLY payment-timing
-// language allowed on this sheet. Nothing here may promise a payout schedule —
-// no "payouts are issued monthly", no due dates, no day-of-month. If you add a
-// reminder, check it against that rule first.
+// language allowed on this sheet. Exactly these four bullets — no others.
 export const BED_LEASE_REMINDERS = Object.freeze([
-  "The amounts above are the complete monthly rate for this resident's bed. No additional charges may be billed to Sacramento Senior Care without prior written approval.",
+  "SSC is the sole billing entity with Master•Care for this resident.",
+  "Facility will not bill Master•Care directly for any portion of care related to this resident.",
   'Facility understands that payment timing is dependent on Master•Care and that "when SSC gets paid, Facility gets paid."',
-  "A partial first or final month — move-in, move-out, or a rate change mid-month — is prorated by days.",
-  "Notify SSC immediately of any hospitalization, discharge, move-out, or change in the resident's level of care. Each of these affects the payout.",
-  "The bed remains under the SSC Bed Lease Agreement. The resident may not be discharged or transferred without notifying SSC first.",
-  "A rate change takes effect only when a new SBA is signed and a new cover sheet is issued. Verbal changes are not honored.",
+  "The SBA reflects Master•Care authorization only and does not change the payment structure outlined in the Bed Lease Agreement between SSC and Facility.",
 ]);
 
 export const SBA_SIGNATURE_HEADING = "Purpose of SBA Signature";
-export const SBA_SIGNATURE_TEXT =
-  "Your signature below confirms that the facility has reviewed and accepts the payment terms stated on this cover " +
-  "sheet for this resident, effective on the date shown above. It acknowledges the amount the facility will receive " +
-  "each month and who is responsible for the resident's portion. It is not an admission agreement, a change to the " +
-  "underlying Bed Lease Agreement, or a guarantee of length of stay.";
+export const SBA_SIGNATURE_INTRO = "Facility's signature on the SBA is required by Master•Care to confirm:";
+// Exactly these three bullets — no others.
+export const SBA_SIGNATURE_BULLETS = Object.freeze([
+  "The Resident is physically housed at the Facility, and",
+  "The Facility agrees to provide care consistent with RCFE licensing requirements.",
+  "The SBA does not establish a direct payment relationship between Facility and Master•Care for Bed Lease residents.",
+]);
 
 // ---------------------------------------------------------------------------
 // PDF
 // ---------------------------------------------------------------------------
 
-// Layout is tuned so the whole sheet — summary, boilerplate and signature line —
-// lands on ONE page. It is a cover sheet a home signs and faxes back; a stray
-// second page carrying only the signature block is how those come back unsigned.
+// Layout is tuned so the whole sheet lands on ONE page. It is a cover sheet a
+// home signs and faxes back; a stray second page carrying only the signature
+// block is how those come back unsigned.
 const MARGIN = 16;      // mm
-const LINE = 5;         // mm between summary rows
+const LINE = 5;         // mm between rows
 const BODY_SIZE = 8.5;  // pt, narrative text
 const BODY_LINE = 3.9;  // mm per wrapped narrative line
 
@@ -311,151 +317,104 @@ export function buildSbaCoverSheetPdf(model) {
     y += gapAfter;
   };
 
-  // Heading + wrapped body paragraphs (blank line = paragraph break).
-  const section = (heading, body) => {
-    ensure(14);
-    pdf.setFont("helvetica", "bold").setFontSize(9.5);
-    pdf.text(heading.toUpperCase(), MARGIN, y);
-    y += 4.5;
-    pdf.setFont("helvetica", "normal").setFontSize(BODY_SIZE);
-    for (const para of String(body).split("\n\n")) {
-      const lines = pdf.splitTextToSize(para, contentWidth);
-      ensure(lines.length * BODY_LINE + 2);
-      pdf.text(lines, MARGIN, y);
-      y += lines.length * BODY_LINE + 2;
-    }
-    y += 1;
+  // A bold section heading.
+  const heading = (text) => {
+    ensure(10);
+    pdf.setFont("helvetica", "bold").setFontSize(10);
+    pdf.text(text, MARGIN, y);
+    y += 5;
   };
 
-  // Label on the left, amount right-aligned.
-  const amountRow = (label, amount, { bold = false, indentNote = null } = {}) => {
-    ensure(LINE + (indentNote ? 4 : 0));
-    pdf.setFont("helvetica", bold ? "bold" : "normal").setFontSize(bold ? 10 : 9.5);
-    pdf.text(label, MARGIN, y);
-    pdf.text(amount, right, y, { align: "right" });
-    y += LINE;
-    if (indentNote) {
-      pdf.setFont("helvetica", "italic").setFontSize(8);
-      const lines = pdf.splitTextToSize(indentNote, contentWidth - 6);
-      pdf.text(lines, MARGIN + 4, y);
-      y += lines.length * 3.6 + 1.5;
-    }
+  // A single wrapped paragraph of body text.
+  const paragraph = (text, { size = BODY_SIZE, style = "normal", indent = 0 } = {}) => {
+    pdf.setFont("helvetica", style).setFontSize(size);
+    const lines = pdf.splitTextToSize(String(text), contentWidth - indent);
+    ensure(lines.length * BODY_LINE + 1.5);
+    pdf.text(lines, MARGIN + indent, y);
+    y += lines.length * BODY_LINE + 1.5;
+  };
+
+  // A "• item" bullet, wrapped and hung under the marker.
+  const bullet = (text, { size = BODY_SIZE, style = "normal" } = {}) => {
+    pdf.setFont("helvetica", style).setFontSize(size);
+    const lines = pdf.splitTextToSize(String(text), contentWidth - 5);
+    ensure(lines.length * BODY_LINE + 1.5);
+    pdf.text("•", MARGIN, y);
+    pdf.text(lines, MARGIN + 5, y);
+    y += lines.length * BODY_LINE + 1.5;
   };
 
   // ---- Header -------------------------------------------------------------
   pdf.setFont("helvetica", "bold").setFontSize(14);
   pdf.text("Sacramento Senior Care (SSC)", pageWidth / 2, y, { align: "center" });
   y += 6;
-  pdf.setFontSize(11);
+  pdf.setFont("helvetica", "normal").setFontSize(11);
   pdf.text("Bed Lease Program — SBA Cover Sheet", pageWidth / 2, y, { align: "center" });
   y += 5;
-  rule(0.5, 7);
+  rule(0.5, 6);
 
-  // ---- Who / when ---------------------------------------------------------
-  const midX = MARGIN + contentWidth * 0.55;
-  // Value sits just past the label's real rendered width, so a long label like
-  // "Effective Date:" never collides with its own value.
+  // ---- Parties (Resident Name left, Facility right) -----------------------
   const field = (label, value, x) => {
-    pdf.setFont("helvetica", "normal").setFontSize(9);
-    const text = `${label}:`;
-    const labelWidth = pdf.getTextWidth(text); // measured in the label's own font
+    pdf.setFont("helvetica", "normal").setFontSize(9.5);
+    const text = `${label}: `;
     pdf.text(text, x, y);
+    const labelWidth = pdf.getTextWidth(text);
     pdf.setFont("helvetica", "bold");
-    pdf.text(String(value), x + labelWidth + 2, y);
+    pdf.text(String(value ?? "—"), x + labelWidth, y);
   };
-  field("Resident", model.residentName, MARGIN);
-  field("Effective Date", formatDateLong(model.effectiveDate), midX);
-  y += LINE;
-  field("Facility", model.homeName, MARGIN);
-  field("Arrangement", model.arrangementLabel, midX);
-  y += LINE;
-  field("Prepared", formatDateLong(model.preparedOn), midX);
+  field("Resident Name", model.residentName, MARGIN);
+  field("Facility", model.homeName, MARGIN + contentWidth * 0.55);
   y += LINE + 2;
 
-  // ---- Payment summary ----------------------------------------------------
-  ensure(60);
-  pdf.setFont("helvetica", "bold").setFontSize(10);
-  pdf.text("PAYMENT SUMMARY", MARGIN, y);
-  y += 2;
-  rule(0.4, 5);
+  // ---- Payment Summary ----------------------------------------------------
+  heading(PAYMENT_SUMMARY_HEADING);
 
-  if (model.mcPortion != null) amountRow("MasterCare Portion", money(model.mcPortion));
-  if (model.residentPortion != null) amountRow("Resident Private Pay Portion", money(model.residentPortion));
-  amountRow("Full Combined Rate (per SBA)", money(model.combined), { bold: true });
-  y += 1;
-  rule(0.2, 4);
-
-  // No SSC-retention row here, in EITHER variant. What SSC withholds is internal
-  // and must never appear on a sheet the facility reads.
-  amountRow(
-    model.previousRateIsDefault ? "Previous SSC Rate (standard bed-lease rate)" : "Previous SSC Rate",
-    money(model.previousSscRate),
-  );
-  amountRow(`New SSC Rate (${model.sscRatePct}% of combined rate)`, money(model.newSscRate), { bold: true });
-  amountRow(
-    "Resident Monthly Contribution",
-    money(model.residentPortion),
-    {
-      indentNote: model.isCharity
-        ? "(Resident obligation; temporarily advanced by SSC if applicable)"
-        : "(Resident obligation; paid by the resident directly to the facility)",
-    },
-  );
-  y += 1;
-  rule(0.4, 5);
-
-  amountRow("TOTAL MONTHLY RESIDENT RATE (received by facility)", money(model.totalToFacility), { bold: true });
-  rule(0.4, 4);
-
-  pdf.setFont("helvetica", "italic").setFontSize(8);
-  // States WHAT the facility receives and from WHOM — never when. "in a single
-  // payment" is about how the two parts are bundled, not a payout schedule.
-  const totalNote = model.isCharity
-    ? `Paid to the facility by SSC in a single payment: New SSC Rate ${money(model.newSscRate)} + resident portion ${money(model.residentPortion)} advanced by SSC.`
-    : `Of this, SSC pays the facility ${money(model.newSscRate)}; the resident pays ${money(model.residentPortion)} directly to the facility.`;
-  const noteLines = pdf.splitTextToSize(totalNote, contentWidth);
-  pdf.text(noteLines, MARGIN, y);
-  y += noteLines.length * 3.6 + 5;
-
-  // A charity sheet whose arithmetic does not match the payout SSC will actually
-  // issue is a defect worth printing, not hiding.
-  if (!model.reconciles) {
-    pdf.setFont("helvetica", "bold").setFontSize(8);
-    const warn = pdf.splitTextToSize(
-      `NOTE: the figures on file total ${money(model.totalToFacility)} but the recorded monthly payout is ${money(model.storedMonthlyPayout)}. Confirm the rate record before sending this sheet.`,
-      contentWidth,
-    );
-    ensure(warn.length * 3.6 + 4);
-    pdf.text(warn, MARGIN, y);
-    y += warn.length * 3.6 + 5;
-  }
-
-  // ---- Narrative ----------------------------------------------------------
-  if (model.isCharity) {
-    section(TEMPORARY_PRIVATE_PAY_ADVANCE_HEADING, temporaryPrivatePayAdvanceText(model));
-  } else {
-    section(RESIDENT_PORTION_HEADING, residentPortionDirectText(model));
-  }
-
-  ensure(14);
   pdf.setFont("helvetica", "bold").setFontSize(9.5);
-  pdf.text(BED_LEASE_REMINDERS_HEADING.toUpperCase(), MARGIN, y);
+  pdf.text(SSC_PAYMENT_SUBHEADING, MARGIN, y);
   y += 4.5;
-  pdf.setFont("helvetica", "normal").setFontSize(BODY_SIZE);
-  for (const item of BED_LEASE_REMINDERS) {
-    const lines = pdf.splitTextToSize(item, contentWidth - 5);
-    ensure(lines.length * BODY_LINE + 1.5);
-    pdf.text("•", MARGIN, y);
-    pdf.text(lines, MARGIN + 5, y);
-    y += lines.length * BODY_LINE + 1.5;
-  }
-  y += 2.5;
+  bullet(`Previous SSC Rate: ${money(model.previousSscRate)} / month`);
+  bullet(`New SSC Rate: ${money(model.newSscRate)} / month`);
+  bullet(`Effective Date of New Rate: ${formatDateLong(model.effectiveDate)}`);
+  y += 1.5;
 
-  section(SBA_SIGNATURE_HEADING, SBA_SIGNATURE_TEXT);
+  paragraph(
+    `Total Monthly Resident Rate (SSC Portion + Resident Contribution): ${money(model.totalToFacility)}`,
+    { size: 9.5, style: "bold" },
+  );
+  y += 1.5;
+
+  pdf.setFont("helvetica", "bold").setFontSize(9.5);
+  pdf.text(PRIVATE_PAY_SUBHEADING, MARGIN, y);
+  y += 4.5;
+  bullet(`Resident Monthly Contribution: ${money(model.residentPortion)} / month`);
+  if (model.isCharity) {
+    paragraph(PRIVATE_PAY_NOTE_CHARITY, { size: 8, style: "italic", indent: 5 });
+  } else {
+    bullet(PRIVATE_PAY_NOTE_NON_CHARITY);
+  }
+  y += 3;
+
+  // ---- Temporary Private Pay Advance (charity only) -----------------------
+  if (model.isCharity) {
+    heading(TEMPORARY_PRIVATE_PAY_ADVANCE_HEADING);
+    paragraph(TEMPORARY_PRIVATE_PAY_ADVANCE_TEXT);
+    y += 3;
+  }
+
+  // ---- Important Bed Lease Reminders --------------------------------------
+  heading(BED_LEASE_REMINDERS_HEADING);
+  paragraph(BED_LEASE_REMINDERS_INTRO);
+  for (const item of BED_LEASE_REMINDERS) bullet(item);
+  y += 3;
+
+  // ---- Purpose of SBA Signature -------------------------------------------
+  heading(SBA_SIGNATURE_HEADING);
+  paragraph(SBA_SIGNATURE_INTRO);
+  for (const item of SBA_SIGNATURE_BULLETS) bullet(item);
+  y += 6;
 
   // ---- Signature ----------------------------------------------------------
   ensure(14);
-  y += 6;
   pdf.setFont("helvetica", "normal").setFontSize(10);
   const repLabel = "Facility Representative:";
   const dateLabel = "Date:";

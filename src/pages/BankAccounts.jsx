@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
+import { llcShortName } from "@/lib/llcLabel";
 import { Plus, Pencil, Building2, CreditCard, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -115,7 +116,7 @@ export default function BankAccounts() {
             <div key={llc.id}>
               <div className="flex items-center gap-2 mb-3">
                 <Building2 className="w-4 h-4 text-muted-foreground" />
-                <h3 className="text-sm font-semibold text-foreground">{llc.name}</h3>
+                <h3 className="text-sm font-semibold text-foreground">{llcShortName(llc)}</h3>
                 <span className="text-xs text-muted-foreground">({llcAccounts.length} accounts)</span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -235,7 +236,7 @@ export default function BankAccounts() {
                 <SelectTrigger><SelectValue placeholder="Select LLC" /></SelectTrigger>
                 <SelectContent>
                   {/* Value = canonical custom llc_id (CLAUDE.md §3 rule 3); falls back to entity id only when the LLC has no canonical code. */}
-                  {llcs.map(l => <SelectItem key={l.id} value={l.llc_id || l.id}>{l.name}</SelectItem>)}
+                  {llcs.map(l => <SelectItem key={l.id} value={l.llc_id || l.id}>{llcShortName(l)}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>

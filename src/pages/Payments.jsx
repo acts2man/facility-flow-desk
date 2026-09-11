@@ -19,6 +19,7 @@ import {
   PAYMENT_METHODS, PAYMENT_TYPES, methodLabel, paymentTypeLabel,
 } from "@/lib/paymentsData";
 import { overrideMap, overrideExplanation, llcNamer, homeList, companiesForPeriod } from "@/lib/paymentDecisions";
+import { llcShortName } from "@/lib/llcLabel";
 // Every who-is-owed query is keyed under one root; recording a payment
 // refreshes the root from the mutation's onSuccess. This screen builds its
 // keys from payoutKeys and never invalidates one by name.
@@ -231,7 +232,7 @@ function OutstandingTab() {
               <SelectContent>
                 <SelectItem value="all">All companies</SelectItem>
                 {(llcQ.data || []).map((l) => (
-                  <SelectItem key={l.llc_id} value={l.llc_id}>{l.name}</SelectItem>
+                  <SelectItem key={l.llc_id} value={l.llc_id}>{llcShortName(l)}</SelectItem>
                 ))}
               </SelectContent>
             </Select>
@@ -483,7 +484,7 @@ function HistoryTab() {
             <SelectContent>
               <SelectItem value="all">All companies</SelectItem>
               {(llcQ.data || []).map((l) => (
-                <SelectItem key={l.llc_id} value={l.llc_id}>{l.name}</SelectItem>
+                <SelectItem key={l.llc_id} value={l.llc_id}>{llcShortName(l)}</SelectItem>
               ))}
             </SelectContent>
           </Select>

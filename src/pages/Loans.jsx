@@ -10,6 +10,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import LoanFormDialog from "@/components/loans/LoanFormDialog";
 import LoanDetail from "@/components/loans/LoanDetail";
 import { getLoansOverview, getLendingLlcs } from "@/lib/loansData";
+import { llcShortName } from "@/lib/llcLabel";
 import { payoutKeys } from "@/lib/payoutQueries";
 import {
   formatMoney, loanStatusLabel, loanStatusTone, loanDiscrepancies,
@@ -82,7 +83,7 @@ function LoansContent() {
             <SelectContent>
               <SelectItem value={ALL}>Every company</SelectItem>
               {(llcQ.data || []).map((l) => (
-                <SelectItem key={l.llc_id} value={l.llc_id}>{l.name}</SelectItem>
+                <SelectItem key={l.llc_id} value={l.llc_id}>{llcShortName(l)}</SelectItem>
               ))}
             </SelectContent>
           </Select>

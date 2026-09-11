@@ -20,6 +20,7 @@
 // the code is used only when the llc row itself is missing.
 
 import { ledgerMethodForStaff } from './paymentDefaults';
+import { llcProseName } from './llcLabel';
 
 const money = (v) =>
   `$${(Number(v) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -34,12 +35,16 @@ export function fmtDateUS(iso) {
  * A company's name for a sentence: registered name, then its trading name when
  * it has one — 'Diana Garcia (Sole Proprietor), dba Golden Legacy Senior Care'.
  * Falls back to the code only when there is no row to name.
+ *
+ * The prose form now lives in the shared LLC-label helper (src/lib/llcLabel.js)
+ * so the DBA convention has ONE implementation; this thin wrapper keeps the
+ * `fallbackId` argument the payout call sites rely on.
  */
 export function llcDisplayName(llc, fallbackId = null) {
   const name = String(llc?.name || '').trim();
   const dba = String(llc?.dba_name || '').trim();
   if (!name) return fallbackId || dba || '';
-  return dba && dba.toLowerCase() !== name.toLowerCase() ? `${name}, dba ${dba}` : name;
+  return llcProseName(llc);
 }
 
 /** Build a code → display-name lookup from llc rows. */

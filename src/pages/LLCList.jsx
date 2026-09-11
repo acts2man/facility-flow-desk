@@ -16,6 +16,7 @@ import {
 import { useToast } from "@/components/ui/use-toast";
 import { Building2, Search, Plus, Pencil, Trash2, ArchiveRestore, Copy, Upload } from "lucide-react";
 import LLCEditDialog from "@/components/llc/LLCEditDialog";
+import { llcShortName, llcSearchText } from "@/lib/llcLabel";
 
 export default function LLCList() {
   const { toast } = useToast();
@@ -27,7 +28,7 @@ export default function LLCList() {
   const [showFormModal, setShowFormModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [editingLlc, setEditingLlc] = useState(null);
-  const [formData, setFormData] = useState({ name: "", ein: "", principal_address: "", remit_to_name: "", remit_to_address: "", remit_instructions: "", licensee: "", ccld: "", default_collector_email: "", status: "active", notes: "" });
+  const [formData, setFormData] = useState({ name: "", dba_name: "", ein: "", principal_address: "", remit_to_name: "", remit_to_address: "", remit_instructions: "", licensee: "", ccld: "", default_collector_email: "", status: "active", notes: "" });
   const [isLoading, setIsLoading] = useState(true);
   const [importing, setImporting] = useState(false);
   const [showEditDialog, setShowEditDialog] = useState(false);
@@ -63,12 +64,15 @@ export default function LLCList() {
     if (searchQuery) {
       const q = searchQuery.toLowerCase();
       filtered = filtered.filter(llc =>
-        llc.name?.toLowerCase().includes(q) ||
+        // Matches on EITHER name: llcSearchText covers dba_name + legal name + code.
+        llcSearchText(llc).includes(q) ||
         llc.ein?.toLowerCase().includes(q) ||
         llc.principal_address?.toLowerCase().includes(q)
       );
     }
-    filtered.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    // Sort by the displayed name (DBA when present, else legal) so the order
+    // matches what staff read — nobody scans this list by legal name.
+    filtered.sort((a, b) => llcShortName(a).localeCompare(llcShortName(b)));
     setFilteredLlcs(filtered);
   }, [llcs, searchQuery, showInactive]);
 
@@ -78,8 +82,11 @@ export default function LLCList() {
       return;
     }
     try {
+      // A blank DBA is stored as NULL (not ""), so "no DBA" is one value the
+      // display helpers fall back on cleanly.
+      const payload = { ...formData, dba_name: formData.dba_name?.trim() || null };
       if (editingLlc) {
-        await base44.entities.LLC.update(editingLlc.id, formData);
+        await base44.entities.LLC.update(editingLlc.id, payload);
       } else {
         // Auto-assign the next canonical LLC code so new records aren't born with
         // null llc_id (the FU-18 / FU-19 bug pattern). CLAUDE.md §3 rule 3:
@@ -88,13 +95,13 @@ export default function LLCList() {
         // races negligible (see FU note in PR description).
         const currentLlcs = await base44.entities.LLC?.list("-created_date") || [];
         const generatedCode = nextLlcCode(currentLlcs);
-        await base44.entities.LLC.create({ ...formData, llc_id: generatedCode });
+        await base44.entities.LLC.create({ ...payload, llc_id: generatedCode });
       }
       const updated = await base44.entities.LLC?.list("-created_date") || [];
       setLlcs(updated);
       setShowFormModal(false);
       setEditingLlc(null);
-      setFormData({ name: "", ein: "", principal_address: "", remit_to_name: "", remit_to_address: "", remit_instructions: "", licensee: "", ccld: "", default_collector_email: "", status: "active", notes: "" });
+      setFormData({ name: "", dba_name: "", ein: "", principal_address: "", remit_to_name: "", remit_to_address: "", remit_instructions: "", licensee: "", ccld: "", default_collector_email: "", status: "active", notes: "" });
     } catch (error) {
       console.error("Error saving LLC:", error);
       toast({ title: 'Error saving LLC', description: error.message, variant: 'destructive' });
@@ -176,7 +183,7 @@ export default function LLCList() {
             <Upload className="w-4 h-4" />
             Import CSV
           </Button>
-          <Button onClick={() => { setEditingLlc(null); setFormData({ name: "", ein: "", principal_address: "", remit_to_name: "", remit_to_address: "", remit_instructions: "", licensee: "", ccld: "", default_collector_email: "", status: "active", notes: "" }); setShowFormModal(true); }} className="gap-2">
+          <Button onClick={() => { setEditingLlc(null); setFormData({ name: "", dba_name: "", ein: "", principal_address: "", remit_to_name: "", remit_to_address: "", remit_instructions: "", licensee: "", ccld: "", default_collector_email: "", status: "active", notes: "" }); setShowFormModal(true); }} className="gap-2">
             <Plus className="w-4 h-4" />
             Add New LLC
           </Button>
@@ -195,7 +202,7 @@ export default function LLCList() {
             <div className="flex-1 relative">
               <Search className="w-4 h-4 absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground" />
               <Input
-                placeholder="Search by name, FEIN, or principal address..."
+                placeholder="Search by DBA, legal name, FEIN, or principal address..."
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
                 className="pl-10"
@@ -222,7 +229,8 @@ export default function LLCList() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>LLC Name</TableHead>
+                <TableHead>DBA Name</TableHead>
+                <TableHead>Legal Name</TableHead>
                 <TableHead>LLC ID</TableHead>
                 <TableHead>FEIN</TableHead>
                 <TableHead>Licensee</TableHead>
@@ -234,7 +242,8 @@ export default function LLCList() {
             <TableBody>
               {filteredLlcs.map(llc => (
                 <TableRow key={llc.id}>
-                  <TableCell className="font-medium">{llc.name}</TableCell>
+                  <TableCell className="font-medium">{llc.dba_name?.trim() || <span className="text-muted-foreground">—</span>}</TableCell>
+                  <TableCell className="text-sm">{llc.name}</TableCell>
                   <TableCell className="font-mono text-sm text-muted-foreground">{llc.llc_id || "—"}</TableCell>
                   <TableCell className="font-mono text-sm">{llc.ein || "—"}</TableCell>
                   <TableCell className="text-sm text-muted-foreground">{llc.licensee || "—"}</TableCell>
@@ -324,6 +333,17 @@ export default function LLCList() {
                 onChange={e => setFormData({ ...formData, name: e.target.value })}
                 placeholder="Official, registered legal name"
               />
+            </div>
+            <div>
+              <label className="text-sm font-medium">DBA / Operating Name</label>
+              <Input
+                value={formData.dba_name}
+                onChange={e => setFormData({ ...formData, dba_name: e.target.value })}
+                placeholder="The name the business is actually known by (e.g. Abundant Peace)"
+              />
+              <p className="text-xs text-muted-foreground mt-1">
+                Optional. Shown across the app in place of the legal name; the legal name still appears on invoices, statements and exports. Leave blank if there is no DBA.
+              </p>
             </div>
             <div>
               <label className="text-sm font-medium">FEIN</label>

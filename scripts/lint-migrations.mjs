@@ -18,10 +18,18 @@
 //
 //   2. Duplicate migration VERSION prefixes.
 //      supabase db push keys history on the 14-digit version. Two files that
-//      share a version collide on the schema_migrations primary key, so only
-//      one is ever applied — a silent, order-dependent drop. Ten pre-existing
-//      collisions (all already applied to prod) are grandfathered below; any
-//      NEW collision fails the lint so the deterministic applier stays honest.
+//      share a version collide on the schema_migrations primary key, so the
+//      production deploy fails on the second insert (this actually happened on
+//      2026-09-10). ANY duplicate version fails the lint — there is NO
+//      grandfathering. Every file must have a unique 14-digit version.
+//
+// CONTENT-GUARD EXEMPTION (privileged-catalog check only): the versions listed
+// in .github/recovered-migrations.txt are files recovered verbatim from
+// production's schema_migrations (PR #806). They reproduce SQL already applied
+// and will never re-run, so the privileged-catalog check is skipped for them.
+// Exemption is by VERSION on that frozen list — never by a marker line in the
+// file (which anyone could paste onto new work). Every OTHER guard (duplicate
+// version, bad name) still applies to them, and new files get the full guard set.
 //
 // Extend PRIVILEGED_PATTERNS as more no-touch catalogs surface.
 //
@@ -54,23 +62,37 @@ const PRIVILEGED_PATTERNS = [
   },
 ];
 
-// Version prefixes that already collide on prod and are grandfathered. These
-// are all applied; the reconcile marks each unique version once. Do NOT add to
-// this list — a new collision is a real bug the applier cannot survive.
-const GRANDFATHERED_DUPLICATE_VERSIONS = new Set([
-  "20260705000000",
-  "20260727000000",
-  "20260728000000",
-  "20260803000000",
-  "20260808120000",
-  "20260824140000",
-  "20260826120000",
-  "20260905120000",
-  "20260905140000",
-  "20260909120000",
-]);
+// Versions recovered from production (PR #806), EXEMPT FROM CONTENT GUARDS ONLY.
+// Loaded from a frozen list committed to the repo. Missing file = no exemptions.
+// Membership is by version; a marker line inside a file grants nothing.
+const RECOVERED_VERSIONS = (() => {
+  const listPath = join(
+    dirname(fileURLToPath(import.meta.url)),
+    "..",
+    ".github",
+    "recovered-migrations.txt",
+  );
+  try {
+    return new Set(
+      readFileSync(listPath, "utf8")
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => /^\d{14}$/.test(l)),
+    );
+  } catch {
+    return new Set();
+  }
+})();
 
 // Strip SQL comments so patterns in `-- …` and `/* … */` never trip the lint.
+//
+// Comments are stripped everywhere they can legally appear, INCLUDING inside a
+// dollar-quoted PL/pgSQL body (`do $$ … $$`, `create function … $$ … $$`),
+// where `--` and `/* … */` are still comments. `resumeDollar` remembers that a
+// comment interrupted a dollar body so we return to it when the comment ends.
+// Stripping only ever REMOVES text from what the write-statement scan sees, so
+// it can never invent a match — a real `update cron.job` statement (not itself
+// commented out) is never inside a comment and is always still caught.
 function stripComments(sql) {
   let out = "";
   let i = 0;
@@ -80,11 +102,14 @@ function stripComments(sql) {
   let inSingle = false; // '…'
   let inDollar = false;
   let dollarTag = "";
+  let resumeDollar = false; // a comment interrupted a dollar body; return to it after
   while (i < n) {
     const two = sql.slice(i, i + 2);
     if (inLine) {
       if (sql[i] === "\n") {
         inLine = false;
+        inDollar = resumeDollar;
+        resumeDollar = false;
         out += "\n";
       }
       i += 1;
@@ -93,6 +118,8 @@ function stripComments(sql) {
     if (inBlock) {
       if (two === "*/") {
         inBlock = false;
+        inDollar = resumeDollar;
+        resumeDollar = false;
         i += 2;
       } else {
         if (sql[i] === "\n") out += "\n";
@@ -107,6 +134,23 @@ function stripComments(sql) {
       continue;
     }
     if (inDollar) {
+      // A `--` or `/* … */` inside a PL/pgSQL body is a comment — strip it, then
+      // resume the dollar body (checked before the closing-tag test so a comment
+      // that contains the tag text can't be mistaken for the end of the body).
+      if (two === "--") {
+        inLine = true;
+        resumeDollar = true;
+        inDollar = false;
+        i += 2;
+        continue;
+      }
+      if (two === "/*") {
+        inBlock = true;
+        resumeDollar = true;
+        inDollar = false;
+        i += 2;
+        continue;
+      }
       if (sql.startsWith(dollarTag, i)) {
         out += dollarTag;
         i += dollarTag.length;
@@ -161,6 +205,11 @@ const violations = [];
 
 // ── 1. privileged-catalog writes ────────────────────────────────────────────
 for (const file of files) {
+  // Content-guard exemption: recovered files (frozen list) reproduce SQL already
+  // applied in production and never re-run. Skip the privileged-catalog check for
+  // them ONLY. Every other guard below still applies.
+  const recoveredVersion = basename(file).match(/^(\d{14})/);
+  if (recoveredVersion && RECOVERED_VERSIONS.has(recoveredVersion[1])) continue;
   const raw = readFileSync(join(MIGRATIONS_DIR, file), "utf8");
   const code = stripComments(raw);
   for (const pat of PRIVILEGED_PATTERNS) {
@@ -195,7 +244,7 @@ for (const file of files) {
   byVersion.set(v[1], arr);
 }
 for (const [version, group] of byVersion) {
-  if (group.length > 1 && !GRANDFATHERED_DUPLICATE_VERSIONS.has(version)) {
+  if (group.length > 1) {
     violations.push(
       `DUPLICATE VERSION  ${version}\n` +
         group.map((g) => `    → ${g}`).join("\n") +
@@ -207,7 +256,7 @@ for (const [version, group] of byVersion) {
 // ── report ──────────────────────────────────────────────────────────────────
 if (violations.length === 0) {
   console.log(
-    `migration guard: OK — ${files.length} migration files, no privileged-catalog writes, no new version collisions`,
+    `migration guard: OK — ${files.length} migration files (${RECOVERED_VERSIONS.size} recovered, content-guard-exempt), no privileged-catalog writes, no duplicate versions`,
   );
   process.exit(0);
 }

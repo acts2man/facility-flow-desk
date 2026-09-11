@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
+import { llcShortName } from "@/lib/llcLabel";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
@@ -94,7 +95,7 @@ export default function CollectorPerformance() {
     () =>
       llcs
         .filter((l) => l.llc_id && l.name)
-        .map((l) => ({ code: l.llc_id, name: l.name }))
+        .map((l) => ({ code: l.llc_id, name: llcShortName(l) }))
         .sort((a, b) => a.name.localeCompare(b.name)),
     [llcs]
   );

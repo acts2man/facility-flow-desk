@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
+import { llcShortName } from "@/lib/llcLabel";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format, parseISO, differenceInDays } from "date-fns";
 import {
@@ -302,7 +303,7 @@ export default function ManualDeliveryQueue() {
               <SelectTrigger className="h-8 w-48 text-xs"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All LLCs</SelectItem>
-                {uniqueLlcs.map(l => <SelectItem key={l.id} value={l.id}>{l.name}</SelectItem>)}
+                {uniqueLlcs.map(l => <SelectItem key={l.id} value={l.id}>{llcShortName(l)}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>

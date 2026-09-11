@@ -46,7 +46,7 @@ run -v seed_path="$REPO/supabase/migrations/20260908120100_operations_routing_to
 echo "→ fixture (routing seats, billing profiles, policies, alerts)"
 run -q -f "$REPO/supabase/tests/task_flow/03_additions_fixture.sql" >/dev/null
 
-for m in 20260909120000_task_ack_reassign_department \
+for m in 20260909120001_task_ack_reassign_department \
          20260909120100_insurance_verification_tasks; do
   echo "→ $m"
   run -q -f "$REPO/supabase/migrations/$m.sql" >/dev/null

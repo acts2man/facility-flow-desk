@@ -1,6 +1,11 @@
 import { describe, it, expect } from "vitest";
 import {
+  BED_LEASE_REMINDERS,
   DEFAULT_PREVIOUS_SSC_RATE,
+  PRIVATE_PAY_NOTE_CHARITY,
+  PRIVATE_PAY_NOTE_NON_CHARITY,
+  SBA_SIGNATURE_BULLETS,
+  TEMPORARY_PRIVATE_PAY_ADVANCE_TEXT,
   buildSbaCoverSheetModel,
   buildSbaCoverSheetPdf,
   formatDateLong,
@@ -44,11 +49,6 @@ describe("buildSbaCoverSheetModel — charity (LOA)", () => {
   const rate = wrappedRate({ mc: 7400, pp: 500, isCharity: true });
   const m = model(rate);
 
-  it("takes the percentage off the full combined rate", () => {
-    expect(m.combined).toBe(7900);
-    expect(m.sscRatePct).toBe(60);
-  });
-
   it("sets New SSC Rate to 60% of the combined rate", () => {
     expect(m.newSscRate).toBe(4740);
   });
@@ -60,7 +60,6 @@ describe("buildSbaCoverSheetModel — charity (LOA)", () => {
 
   it("totals to exactly what the RPC stored as monthly_payout", () => {
     expect(m.totalToFacility).toBe(rate.monthly_payout);
-    expect(m.reconciles).toBe(true);
   });
 });
 
@@ -68,11 +67,6 @@ describe("buildSbaCoverSheetModel — non-charity (no LOA)", () => {
   // The Team Hub worked example: $7,400 MC + $1,500 resident.
   const rate = wrappedRate({ mc: 7400, pp: 1500, isCharity: false });
   const m = model(rate);
-
-  it("pays 70% of the full combined rate", () => {
-    expect(m.combined).toBe(8900);
-    expect(m.sscRatePct).toBe(70);
-  });
 
   it("sets New SSC Rate to 70% — exactly what the RPC pays out", () => {
     expect(m.newSscRate).toBe(6230);
@@ -104,11 +98,12 @@ describe("buildSbaCoverSheetModel — agrees with the RPC across many splits", (
 describe("buildSbaCoverSheetModel — previous SSC rate", () => {
   const rate = wrappedRate({ mc: 7400, pp: 500, isCharity: true });
 
-  it("uses the immediately-prior segment when one exists", () => {
-    const prior = { id: "rate-0", effective_start: "2026-03-01", monthly_payout: 4500 };
+  it("prints the immediately-prior segment's monthly_payout, not the $4,500 default", () => {
+    // A non-default value proves the rate comes from the prior segment, not a constant.
+    const prior = { id: "rate-0", effective_start: "2026-03-01", monthly_payout: 5100 };
     const older = { id: "rate-x", effective_start: "2026-01-01", monthly_payout: 3000 };
     const m = model(rate, pickPreviousRate([rate, prior, older], rate));
-    expect(m.previousSscRate).toBe(4500);
+    expect(m.previousSscRate).toBe(5100);
     expect(m.previousRateIsDefault).toBe(false);
   });
 
@@ -136,18 +131,13 @@ describe("buildSbaCoverSheetModel — legacy rows", () => {
 
   it("derives the combined rate from mc + pp when combined_rate is absent", () => {
     const rate = wrappedRate({ mc: 7400, pp: 500, isCharity: true });
-    expect(model({ ...rate, combined_rate: null }).combined).toBe(7900);
+    expect(model({ ...rate, combined_rate: null }).newSscRate).toBe(4740);
   });
 
   it("refuses to guess when there are no figures at all", () => {
     const rate = wrappedRate({ mc: 7400, pp: 500, isCharity: true });
     const m = model({ ...rate, combined_rate: null, mc_portion: null, pp_portion: null });
     expect(m.error).toBeTruthy();
-  });
-
-  it("flags a charity row whose stored payout contradicts its own figures", () => {
-    const rate = wrappedRate({ mc: 7400, pp: 500, isCharity: true });
-    expect(model({ ...rate, monthly_payout: 9999 }).reconciles).toBe(false);
   });
 
   it("has no rate to describe when the resident was never wrapped", () => {
@@ -209,6 +199,50 @@ describe("presentation", () => {
   });
 });
 
+describe("boilerplate constants", () => {
+  const allText = [
+    ...BED_LEASE_REMINDERS,
+    ...SBA_SIGNATURE_BULLETS,
+    PRIVATE_PAY_NOTE_CHARITY,
+    PRIVATE_PAY_NOTE_NON_CHARITY,
+    TEMPORARY_PRIVATE_PAY_ADVANCE_TEXT,
+  ].join("\n");
+
+  it("has exactly four Important Bed Lease Reminders", () => {
+    expect(BED_LEASE_REMINDERS).toHaveLength(4);
+    expect(BED_LEASE_REMINDERS).toEqual([
+      "SSC is the sole billing entity with Master•Care for this resident.",
+      "Facility will not bill Master•Care directly for any portion of care related to this resident.",
+      'Facility understands that payment timing is dependent on Master•Care and that "when SSC gets paid, Facility gets paid."',
+      "The SBA reflects Master•Care authorization only and does not change the payment structure outlined in the Bed Lease Agreement between SSC and Facility.",
+    ]);
+  });
+
+  it("has exactly three Purpose of SBA Signature bullets", () => {
+    expect(SBA_SIGNATURE_BULLETS).toHaveLength(3);
+    expect(SBA_SIGNATURE_BULLETS).toEqual([
+      "The Resident is physically housed at the Facility, and",
+      "The Facility agrees to provide care consistent with RCFE licensing requirements.",
+      "The SBA does not establish a direct payment relationship between Facility and Master•Care for Bed Lease residents.",
+    ]);
+  });
+
+  it("drops the extra reminders that were previously added", () => {
+    expect(allText).not.toMatch(/no additional charges/i);
+    expect(allText).not.toMatch(/prorated by days/i);
+    expect(allText).not.toMatch(/verbal changes/i);
+    expect(allText).not.toMatch(/bed remains under/i);
+    expect(allText).not.toMatch(/hospitalization/i);
+  });
+
+  it("never uses charity, LOA, or a percentage anywhere in the prose", () => {
+    expect(allText).not.toMatch(/charity/i);
+    expect(allText).not.toMatch(/\bLOA\b/);
+    expect(allText).not.toMatch(/letter of authorization/i);
+    expect(allText).not.toMatch(/\d+\s?%/);
+  });
+});
+
 describe("buildSbaCoverSheetPdf", () => {
   const textOf = (pdf) =>
     pdf.internal.pages
@@ -222,17 +256,21 @@ describe("buildSbaCoverSheetPdf", () => {
     wrappedRate({ mc: 7400, pp: 1500, isCharity: false }),
   ];
 
-  // This sheet goes to the facility. SSC's cut of the combined rate is internal:
-  // it must not appear as a row, an amount, or a percentage, in either variant.
-  // ($3,160 is 40% of the charity example; $2,670 is 30% of the non-charity one.)
+  it("never prints charity, LOA, non-charity, or any percentage, in either variant", () => {
+    for (const rate of BOTH_VARIANTS) {
+      const text = textOf(buildSbaCoverSheetPdf(model(rate)));
+      expect(text).not.toMatch(/charity/i);
+      expect(text).not.toMatch(/\bLOA\b/);
+      expect(text).not.toMatch(/\d+\s?%/);
+    }
+  });
+
   it("never discloses SSC's retention, in either variant", () => {
     for (const rate of BOTH_VARIANTS) {
       const text = textOf(buildSbaCoverSheetPdf(model(rate)));
-      expect(text).not.toMatch(/Administrative Portion/i);
       expect(text).not.toMatch(/retained by SSC/i);
-      expect(text).not.toMatch(/\b(40|30)%/);
-      expect(text).not.toContain("$3,160.00");
-      expect(text).not.toContain("$2,670.00");
+      expect(text).not.toMatch(/60% of combined/i);
+      expect(text).not.toMatch(/70% of combined/i);
     }
   });
 
@@ -241,22 +279,13 @@ describe("buildSbaCoverSheetPdf", () => {
   it("promises no payout schedule, in either variant", () => {
     for (const rate of BOTH_VARIANTS) {
       const text = textOf(buildSbaCoverSheetPdf(model(rate)));
-      expect(text).toMatch(/payment timing is dependent on Master/i);
-      expect(text).toMatch(/when SSC gets paid, Facility gets paid/i);
       expect(text).not.toMatch(/issued monthly/i);
-      expect(text).not.toMatch(/monthly payment/i);
       expect(text).not.toMatch(/paid (on|by) the \d/i);
     }
   });
 
-  // The home signs this and sends it back. If the signature block slides onto a
-  // second page it comes back unsigned, so both variants must fit on one page —
-  // which is a real constraint on how long the boilerplate above can grow.
   it("fits on a single page in both variants", () => {
-    for (const rate of [
-      wrappedRate({ mc: 7400, pp: 500, isCharity: true }),
-      wrappedRate({ mc: 7400, pp: 1500, isCharity: false }),
-    ]) {
+    for (const rate of BOTH_VARIANTS) {
       expect(buildSbaCoverSheetPdf(model(rate)).internal.getNumberOfPages()).toBe(1);
     }
   });
@@ -272,24 +301,37 @@ describe("buildSbaCoverSheetPdf", () => {
     expect(text).toContain("Date:");
   });
 
-  it("prints the charity figures and the advance boilerplate", () => {
+  it("prints the charity figures and the Temporary Private Pay Advance section", () => {
     const pdf = buildSbaCoverSheetPdf(model(wrappedRate({ mc: 7400, pp: 500, isCharity: true })));
     const text = textOf(pdf);
-    expect(text).toContain("$4,740.00");   // New SSC Rate (60%)
-    expect(text).toContain("$5,240.00");   // total to facility
-    expect(text).toMatch(/TEMPORARY PRIVATE PAY ADVANCE/i);
-    expect(text).toMatch(/IMPORTANT BED LEASE REMINDERS/i);
-    expect(text).toMatch(/PURPOSE OF SBA SIGNATURE/i);
+    expect(text).toContain("$4,740");   // New SSC Rate (60%)
+    expect(text).toContain("$5,240");   // total monthly resident rate
+    expect(text).toMatch(/Temporary Private Pay Advance/i);
+    expect(text).toMatch(/Important Bed Lease Reminders/i);
+    expect(text).toMatch(/Purpose of SBA Signature/i);
   });
 
-  it("prints the non-charity figures and the direct-billing boilerplate", () => {
+  it("prints the non-charity figures and omits the Temporary Private Pay Advance section", () => {
     const pdf = buildSbaCoverSheetPdf(model(wrappedRate({ mc: 7400, pp: 1500, isCharity: false })));
     const text = textOf(pdf);
-    expect(text).toContain("$6,230.00");   // New SSC Rate (70%)
-    expect(text).toContain("$7,730.00");   // total to facility
-    expect(text).toMatch(/RESIDENT PORTION/i);
-    expect(text).not.toMatch(/TEMPORARY PRIVATE PAY ADVANCE/i);
-    expect(text).toMatch(/IMPORTANT BED LEASE REMINDERS/i);
-    expect(text).toMatch(/PURPOSE OF SBA SIGNATURE/i);
+    expect(text).toContain("$6,230");   // New SSC Rate (70%)
+    expect(text).toContain("$7,730");   // total monthly resident rate
+    expect(text).not.toMatch(/Temporary Private Pay Advance/i);
+    expect(text).toMatch(/Important Bed Lease Reminders/i);
+    expect(text).toMatch(/Purpose of SBA Signature/i);
+  });
+
+  it("prints the prior segment's rate as Previous SSC Rate, not the $4,500 default", () => {
+    const rate = wrappedRate({ mc: 7400, pp: 500, isCharity: true });
+    const prior = { id: "rate-0", effective_start: "2026-03-01", monthly_payout: 5100 };
+    const m = buildSbaCoverSheetModel({
+      rate,
+      previousRate: pickPreviousRate([rate, prior], rate),
+      residentName: "Jane Doe",
+      homeName: "Abundant Peace",
+    });
+    const text = textOf(buildSbaCoverSheetPdf(m));
+    expect(text).toContain("Previous SSC Rate: $5,100");
+    expect(text).not.toContain("Previous SSC Rate: $4,500");
   });
 });

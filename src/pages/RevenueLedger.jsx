@@ -10,6 +10,7 @@ import PageHeader from "@/components/PageHeader";
 import FinanceWrapper from "@/components/finance/FinanceWrapper";
 import ScopeSelector from "@/components/finance/ScopeSelector";
 import { useLLC } from "@/components/finance/LLCContext";
+import { llcShortName } from "@/lib/llcLabel";
 import { formatCurrency } from "@/lib/financeUtils";
 import { LIVE_RESIDENT_STATUSES } from "@/lib/residentStatus";
 
@@ -94,7 +95,7 @@ function RevenueLedgerInner() {
     .filter(l => scopeLLCIds.includes(l.id))
     .map(l => ({
       llcId: l.id,
-      name: l.name,
+      name: llcShortName(l),
       amount: scopedInvoices
         .filter(inv => inv.llc_id === l.id && inv.balance > 0 && inv.due_date)
         .reduce((sum, inv) => {
@@ -146,7 +147,7 @@ function RevenueLedgerInner() {
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                 {allLLCs.filter(l => scopeLLCIds.includes(l.id)).map(l => (
                   <Link key={l.id} to={`/residents?llc_id=${l.id}`} className="block p-3 rounded-lg border border-border hover:border-primary/50 hover:bg-accent transition-colors">
-                    <p className="text-xs text-muted-foreground truncate">{l.name}</p>
+                    <p className="text-xs text-muted-foreground truncate">{llcShortName(l)}</p>
                     <p className="text-xl font-bold text-foreground mt-1">{residentsByLLC[l.id] || 0}</p>
                     <p className="text-xs text-muted-foreground">residents</p>
                   </Link>

@@ -12,6 +12,7 @@ import { todayLA } from "@/lib/dateLA";
 import {
   createStaffLoan, getLendingLlcs, getUpcomingPayPeriods, getLoanEligibleStaff, LOAN_METHODS,
 } from "@/lib/loansData";
+import { llcShortName } from "@/lib/llcLabel";
 import { formatMoney, shortDate, plannedShortfall } from "@/lib/loanDisplay";
 
 /**
@@ -152,7 +153,7 @@ export default function LoanFormDialog({ staffId, staffName, onClose, onCreated 
               <SelectTrigger><SelectValue placeholder="Choose the company whose money went out" /></SelectTrigger>
               <SelectContent>
                 {(llcQ.data || []).map((l) => (
-                  <SelectItem key={l.llc_id} value={l.llc_id}>{l.name}</SelectItem>
+                  <SelectItem key={l.llc_id} value={l.llc_id}>{llcShortName(l)}</SelectItem>
                 ))}
               </SelectContent>
             </Select>

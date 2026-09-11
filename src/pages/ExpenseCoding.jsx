@@ -22,7 +22,7 @@ import EmptyState from "@/components/EmptyState";
 import VendorCombobox, { vendorLabel } from "@/components/finance/VendorCombobox";
 import { findRegisterMatchesForTransaction, clearCheck } from "@/lib/checkClearingMatch";
 import { byResidentName, byStaffName, byFacilityOrder, facilityOptionsForTransaction, matchVendorRuleForTransaction, resolveRuleVendorLink } from "@/lib/codingSort";
-import { llcDisplayName } from "@/lib/llcDisplayNames";
+import { llcShortName } from "@/lib/llcLabel";
 import { isDepositTransaction } from "@/lib/financeUtils";
 import { isGiftCard1099Category, isGiftCard1099CategoryId, giftCardRowMissingWorker, allocationsHaveGiftCardWorkerGap } from "@/lib/contractorWelfare";
 import {
@@ -1448,8 +1448,8 @@ export default function ExpenseCoding() {
     if (!key) return { label: "—", code: null };
     const match = llcs.find(l => l.llc_id === key || l.id === key);
     return {
-      // Display-only friendly relabel for certain LLCs (legal name unchanged).
-      label: llcDisplayName(match || key),
+      // Operating (DBA) name when the LLC has one, else the legal name.
+      label: llcShortName(match || key),
       code: match?.llc_id || (match?.id ? `(no canonical code; entity id ${match.id})` : key),
     };
   };
@@ -1556,8 +1556,8 @@ export default function ExpenseCoding() {
           <SelectContent>
             <SelectItem value="all">All LLCs</SelectItem>
             {/* Emit canonical custom llc_id (CLAUDE.md §3 rule 3); the filter logic above also accepts entity-id format defensively. */}
-            {[...llcs].sort((a, b) => (a.name || "").localeCompare(b.name || "")).map(l => (
-              <SelectItem key={l.id} value={l.llc_id || l.id}>{l.llc_id || l.id} — {llcDisplayName(l)}</SelectItem>
+            {[...llcs].sort((a, b) => llcShortName(a).localeCompare(llcShortName(b))).map(l => (
+              <SelectItem key={l.id} value={l.llc_id || l.id}>{l.llc_id || l.id} — {llcShortName(l)}</SelectItem>
             ))}
           </SelectContent>
         </Select>
