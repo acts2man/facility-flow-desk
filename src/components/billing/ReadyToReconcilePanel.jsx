@@ -6,7 +6,6 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import EmptyState from "@/components/EmptyState";
-import { llcDisplayName } from "@/lib/llcDisplayNames";
 import {
   summarizeSelection, runReadyToReconcileBatch, readyItemId, countReadyDeposits, CLUSTER_PAIRING,
 } from "@/lib/readyToReconcile";
@@ -60,7 +59,7 @@ function gapTitle(dayGap) {
  *                  single items and cluster items
  *   isLoading      pool still loading
  *   residentById   id -> resident, for names
- *   llcLabel       llc_id -> legal name
+ *   llcLabel       llc_id -> display name (DBA when present, else legal name)
  *   loadPool       async () => fresh { payments, pniTransactions }
  *   loadDeposits   async (ids) => fresh bank_transaction rows (optional)
  *   reconcile      async (deposit, { paymentIds, pniIds }) => RPC jsonb
@@ -136,7 +135,7 @@ export default function ReadyToReconcilePanel({
     }
     return names;
   };
-  const llcName = (id) => llcDisplayName({ llc_id: id, name: llcLabel?.(id) });
+  const llcName = (id) => llcLabel?.(id) || id || "—";
 
   const run = async () => {
     if (isRunning || selectedCount === 0) return;

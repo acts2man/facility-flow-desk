@@ -32,6 +32,7 @@ export default function LLCEditDialog({ open, onOpenChange, llc, onSuccess }) {
 
   const [formData, setFormData] = useState({
     legal_name: llc?.name || "",
+    dba_name: llc?.dba_name || "",
     ein: llc?.ein || "",
     license_number: llc?.ccld || "",
     remit_to_name: llc?.remit_to_name || "",
@@ -46,6 +47,7 @@ export default function LLCEditDialog({ open, onOpenChange, llc, onSuccess }) {
     if (llc) {
       setFormData({
         legal_name: llc.name || "",
+        dba_name: llc.dba_name || "",
         ein: llc.ein || "",
         license_number: llc.ccld || "",
         remit_to_name: llc.remit_to_name || "",
@@ -140,15 +142,18 @@ export default function LLCEditDialog({ open, onOpenChange, llc, onSuccess }) {
       // fill-in above uses: updateLLCDetails only carries legal_name / ein /
       // license_number, so these columns have no path through it. Only written
       // when something actually changed.
-      const remitPatch = {};
-      for (const f of ["remit_to_name", "remit_to_address", "remit_instructions"]) {
-        if (formData[f] !== (llc[f] || "")) remitPatch[f] = formData[f] || null;
+      // dba_name rides the same direct-write escape hatch: updateLLCDetails only
+      // carries legal_name / ein / license_number, so these columns have no path
+      // through it. A blank DBA is written as NULL. Only changed fields are sent.
+      const directPatch = {};
+      for (const f of ["dba_name", "remit_to_name", "remit_to_address", "remit_instructions"]) {
+        if (formData[f] !== (llc[f] || "")) directPatch[f] = formData[f]?.trim ? (formData[f].trim() || null) : (formData[f] || null);
       }
-      if (Object.keys(remitPatch).length > 0) {
+      if (Object.keys(directPatch).length > 0) {
         try {
-          await base44.entities.LLC.update(llc.id, remitPatch);
+          await base44.entities.LLC.update(llc.id, directPatch);
         } catch (err) {
-          toast({ title: "Failed to save remit details", description: err.message, variant: "destructive" });
+          toast({ title: "Failed to save entity details", description: err.message, variant: "destructive" });
           setSaving(false);
           return;
         }
@@ -275,6 +280,19 @@ export default function LLCEditDialog({ open, onOpenChange, llc, onSuccess }) {
                 placeholder="Official registered legal name"
                 className="mt-1"
               />
+            </div>
+
+            <div>
+              <label className="text-sm font-medium">DBA / Operating Name</label>
+              <Input
+                value={formData.dba_name}
+                onChange={(e) => setFormData({ ...formData, dba_name: e.target.value })}
+                placeholder="The name the business is actually known by (e.g. Abundant Peace)"
+                className="mt-1"
+              />
+              <p className="text-xs text-muted-foreground mt-1">
+                Shown across the app in place of the legal name. Invoices, statements and exports still use the legal name. Leave blank if the entity has no DBA.
+              </p>
             </div>
 
             <div className="grid grid-cols-2 gap-4">

@@ -16,6 +16,7 @@ import {
   getStaffForMatching, getLlcsForMatching, revertUnbackedPaid, methodLabel,
 } from "@/lib/paymentsData";
 import { invalidatePayoutQueries } from "@/lib/payoutQueries";
+import { llcShortName } from "@/lib/llcLabel";
 import { useRecordContractorPayment } from "@/hooks/usePayoutMutations";
 
 const money = (v) =>
@@ -303,7 +304,7 @@ export default function ImportPaymentsCsvDialog({ groups, onClose, onDone }) {
                               <SelectTrigger className="h-8 w-[180px]"><SelectValue placeholder="Pick the company" /></SelectTrigger>
                               <SelectContent>
                                 {r.llcChoices.map((l) => (
-                                  <SelectItem key={l.llc_id} value={l.llc_id}>{l.name}</SelectItem>
+                                  <SelectItem key={l.llc_id} value={l.llc_id}>{llcShortName(l)}</SelectItem>
                                 ))}
                               </SelectContent>
                             </Select>

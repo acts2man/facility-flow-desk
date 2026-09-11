@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
+import { llcShortName, llcLegalName } from "@/lib/llcLabel";
 import { format, parseISO, startOfYear } from "date-fns";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -105,9 +106,17 @@ export default function IntercompanyTransfersReport() {
   });
 
   // Batched lookups (id/code → display), not per-row queries.
+  // On-screen: the operating (DBA) name staff recognise.
   const llcName = useMemo(() => {
     const m = {};
-    for (const l of llcs) m[l.llc_id] = l.name || l.llc_id;
+    for (const l of llcs) m[l.llc_id] = llcShortName(l);
+    return (code) => m[code] || code || "—";
+  }, [llcs]);
+  // CSV export: the LEGAL entity name — this is a cross-LLC cash-movement record
+  // an auditor reads, so it must never carry the DBA alone.
+  const llcLegal = useMemo(() => {
+    const m = {};
+    for (const l of llcs) m[l.llc_id] = llcLegalName(l);
     return (code) => m[code] || code || "—";
   }, [llcs]);
   const residentName = useMemo(() => {
@@ -253,9 +262,9 @@ export default function IntercompanyTransfersReport() {
       ],
       rows: filtered.map(t => [
         fmtDate(t.created_at),
-        llcName(t.from_llc_id),
+        llcLegal(t.from_llc_id),
         bankLast4(t.from_bank_account_id),
-        llcName(t.to_llc_id),
+        llcLegal(t.to_llc_id),
         bankLast4(t.to_bank_account_id),
         residentName(t.resident_id),
         invoiceNumber(t.invoice_id),

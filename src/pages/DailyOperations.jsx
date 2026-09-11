@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
+import { llcShortName } from "@/lib/llcLabel";
 import { format, isToday, parseISO, differenceInDays, startOfDay, endOfDay } from "date-fns";
 import { useNavigate } from "react-router-dom";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -276,7 +277,7 @@ export default function DailyOperations() {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All LLCs</SelectItem>
-            {llcs.map(l => <SelectItem key={l.id} value={l.id}>{l.name}</SelectItem>)}
+            {llcs.map(l => <SelectItem key={l.id} value={l.id}>{llcShortName(l)}</SelectItem>)}
           </SelectContent>
         </Select>
         <Button

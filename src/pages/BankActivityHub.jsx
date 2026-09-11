@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { isDepositTransaction } from "@/lib/financeUtils";
-import { llcDisplayName } from "@/lib/llcDisplayNames";
+import { llcShortName } from "@/lib/llcLabel";
 import PageHeader from "@/components/PageHeader";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -215,7 +215,7 @@ export default function BankActivityHub() {
 
   const llcOptions = useMemo(
     () => llcs
-      .map(l => ({ value: l.llc_id || l.id, label: `${l.llc_id || l.id} — ${llcDisplayName(l)}` }))
+      .map(l => ({ value: l.llc_id || l.id, label: `${l.llc_id || l.id} — ${llcShortName(l)}` }))
       .sort((a, b) => a.value.localeCompare(b.value)),
     [llcs]
   );

@@ -36,7 +36,7 @@ import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/use-toast";
 import { Plus, Pencil, Trash2, AlertCircle } from "lucide-react";
 import VendorRuleCleanupTool from "@/components/admin/VendorRuleCleanupTool";
-import { llcDisplayName } from "@/lib/llcDisplayNames";
+import { llcShortName } from "@/lib/llcLabel";
 import { DEFAULT_MATCH_TYPE, DUPLICATE_RULE_MESSAGE, isDuplicateRuleError } from "@/lib/vendorRules";
 
 // match_type drives how match_pattern is tested against the bank-transaction
@@ -291,7 +291,7 @@ export default function VendorRulesPage() {
                   <SelectItem value="global">Global Rules (all LLCs)</SelectItem>
                   {llcs.map(llc => (
                     <SelectItem key={llc.id} value={llc.llc_id || llc.id}>
-                      {llcDisplayName(llc)} — LLC Rules
+                      {llcShortName(llc)} — LLC Rules
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -347,7 +347,7 @@ export default function VendorRulesPage() {
                         {rule.facility_id ? (facilityById[rule.facility_id]?.name || "—") : "Any"}
                       </TableCell>
                       <TableCell className="text-sm text-muted-foreground">
-                        {rule.llc_id ? llcDisplayName(llcByCode[rule.llc_id] || rule.llc_id) : "Global"}
+                        {rule.llc_id ? llcShortName(llcByCode[rule.llc_id] || rule.llc_id) : "Global"}
                       </TableCell>
                       <TableCell className="text-center text-sm">{rule.priority ?? 0}</TableCell>
                       <TableCell>
