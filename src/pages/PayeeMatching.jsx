@@ -272,15 +272,22 @@ export default function PayeeMatching() {
                             >
                               <SelectTrigger className="w-[320px] h-8 text-xs"><SelectValue placeholder="Select candidate…" /></SelectTrigger>
                               <SelectContent>
+                                {/* Ordered best-first by run_payee_auto_match / find_payee_matches
+                                    (candidate_scores mirrors this order — see
+                                    supabase/migrations/20260911143716_shared_payee_matching_engine.sql).
+                                    Rank badge (#1, #2, …) plus the raw score make the ranking visible
+                                    instead of just an unordered "ambiguous" list. */}
                                 {(r.candidate_vendor_ids || []).map((vid, idx) => {
                                   // For check rows we have a register id per candidate; key the pick
                                   // on that so the engine flips the right register entry to cleared
                                   // even when two candidates share the same vendor.
                                   const regId = r.candidate_register_ids?.[idx];
                                   const value = regId ? `register:${regId}` : `vendor:${vid}`;
+                                  const score = r.candidate_scores?.[idx];
                                   return (
                                     <SelectItem key={value} value={value}>
-                                      {r.candidate_vendor_names?.[idx] || vid}
+                                      #{idx + 1} {r.candidate_vendor_names?.[idx] || vid}
+                                      {score != null ? ` (${score}%)` : ""}
                                     </SelectItem>
                                   );
                                 })}

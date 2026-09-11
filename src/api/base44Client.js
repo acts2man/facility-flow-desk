@@ -254,6 +254,25 @@ const FUNCTION_ROUTES = {
     }),
   },
 
+  // get_payee_match_suggestion(p_transaction_id uuid) returns jsonb. Added in
+  // supabase/migrations/20260911143716_shared_payee_matching_engine.sql —
+  // single-transaction lookup that calls the SAME find_payee_matches core
+  // run_payee_auto_match uses (one shared matching engine, no duplicate
+  // implementation). Used by Expense Coding's suggestion-on-open
+  // (ExpenseCoding.jsx CodingModal) to prefill payee/category/facility/LLC
+  // from the shared engine's top-ranked candidate. Returns
+  // { state, mechanism, note, extracted_tail, apply_vendor, apply_register,
+  //   candidate_vendor_ids/_names/_register_ids/_scores (best-first),
+  //   top_vendor_id, suggested_category_id, suggested_facility_id,
+  //   suggested_llc_id } or { state: 'already_coded' | 'not_found' } or
+  // { error: 'not_authorized' }.
+  getPayeeMatchSuggestion: {
+    rpc: 'get_payee_match_suggestion',
+    args: (p = {}) => ({
+      p_transaction_id: p.transaction_id,
+    }),
+  },
+
   claimInvoiceNumber: {
     rpc: 'claim_invoice_number',
     args: (p = {}) => ({
