@@ -53,6 +53,37 @@ export function llcNamer(llcs = []) {
   return (id) => (id ? map.get(id) || id : '');
 }
 
+/* ───────────────────── PHYSICAL-CHECK VERIFICATION ─────────────────────── */
+//
+// A payroll check written straight into the register (bypassing the payout
+// screen) is how #1401 happened — a suggested check number and a wrong amount
+// both went out unverified. checkVerifyKey() is the pure half of the fix: a
+// key that changes whenever the check number, payee, or amount changes, so the
+// "I have verified…" checkbox can be reset to unchecked the instant any of
+// those three fields moves, rather than trusting a fragile chain of effects.
+
+/**
+ * A stable string key for (check number, payee, amount). Two calls return the
+ * same key iff all three inputs are equal (after trimming/normalizing) — so a
+ * caller can compare `checkVerifyKey(prev) !== checkVerifyKey(next)` to decide
+ * whether a "verified against the physical check" confirmation must be reset.
+ *
+ * @param {object} args
+ * @param {string|number|null} args.checkNumber
+ * @param {string|null} args.payeeId    a stable identity for the payee — a
+ *   vendor id, staff id, or similar. Prefer this over a display name, which
+ *   can change without the payee changing.
+ * @param {number|string|null} args.amount
+ * @returns {string}
+ */
+export function checkVerifyKey({ checkNumber, payeeId, amount } = {}) {
+  const num = String(checkNumber ?? '').trim();
+  const payee = String(payeeId ?? '').trim();
+  const amt = Number(amount);
+  const amtKey = Number.isFinite(amt) ? amt.toFixed(2) : '';
+  return `${num}|${payee}|${amtKey}`;
+}
+
 /* ────────────────────────────── DEFECT 1 — LOANS ────────────────────────── */
 
 export const LOAN_STATE = Object.freeze({

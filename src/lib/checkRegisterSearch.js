@@ -92,3 +92,55 @@ export function findDuplicateCheck(entries, { bankAccountId, checkNumber }) {
     String(e?.check_number ?? "").trim() === num
   ) || null;
 }
+
+/**
+ * Same check number + same amount + same payee, but on a DIFFERENT bank
+ * account. Unlike findDuplicateCheck this is NOT a uniqueness violation (the
+ * same number is perfectly legal on two different accounts) — it is a
+ * copy/paste smell: someone recording a check plausibly picked the wrong
+ * account. Non-blocking by design; the caller shows this as a warning, not a
+ * save-blocking error.
+ *
+ * "Same payee" compares vendor_id when both rows have one (a payment or a
+ * vendor-payee refund); a non-vendor refund payee (memo-only) is compared by
+ * the trimmed, case-insensitive memo text instead, since that is the only
+ * place its identity lives.
+ *
+ * Amount is compared to the cent (rounded) so floating point noise never
+ * produces a false negative.
+ *
+ * @param {object[]} entries        full unfiltered check_register list
+ * @param {object} query
+ * @param {string} query.bankAccountId   the account THIS check is being saved to
+ * @param {string|number} query.checkNumber
+ * @param {number} query.amount
+ * @param {string|null} [query.vendorId]
+ * @param {string|null} [query.memo]     used only when vendorId is absent
+ * @param {string|null} [query.excludeEntryId]  skip this row (editing itself)
+ * @param {boolean} [query.requirePayeeMatch]   default true. When the caller
+ *   has no reliable payee identity to compare (e.g. RecordPaymentDialog, which
+ *   knows a worker but not which check_register.vendor_id that maps to), pass
+ *   false to match on check number + amount + different account alone.
+ * @returns {object|null} the offending row, or null when nothing matches
+ */
+export function findDuplicateCheckDifferentAccount(entries, {
+  bankAccountId, checkNumber, amount, vendorId = null, memo = null, excludeEntryId = null,
+  requirePayeeMatch = true,
+}) {
+  const num = String(checkNumber ?? "").trim();
+  const amt = Math.round((Number(amount) || 0) * 100);
+  if (!bankAccountId || !num || !amt) return null;
+  const payeeKey = (vendorId || "").trim() || String(memo ?? "").trim().toLowerCase();
+  if (requirePayeeMatch && !payeeKey) return null;
+
+  return (entries || []).find(e => {
+    if (!e || e.id === excludeEntryId) return false;
+    if (e.status === "void") return false;
+    if (e.bank_account_id === bankAccountId) return false; // same account is findDuplicateCheck's job
+    if (String(e.check_number ?? "").trim() !== num) return false;
+    if (Math.round((Number(e.amount) || 0) * 100) !== amt) return false;
+    if (!requirePayeeMatch) return true;
+    const rowPayeeKey = (e.vendor_id || "").trim() || String(e.memo ?? "").trim().toLowerCase();
+    return rowPayeeKey === payeeKey;
+  }) || null;
+}

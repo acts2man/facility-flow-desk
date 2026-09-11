@@ -418,6 +418,27 @@ export async function getStaffForMatching() {
 }
 
 /**
+ * check_register rows sharing a check number, for the payment dialog's
+ * different-account duplicate warning (Rule 4). Scoped by number so this never
+ * pulls the whole register — a check number typically has a handful of rows
+ * across all accounts, never thousands.
+ *
+ * Pure filtering (same check # + amount + a DIFFERENT account) is
+ * findDuplicateCheckDifferentAccount in src/lib/checkRegisterSearch.js; this
+ * is only the fetch.
+ */
+export async function getCheckRegisterRowsByNumber(checkNumber) {
+  const num = String(checkNumber ?? '').trim();
+  if (!num) return [];
+  const { data, error } = await supabase
+    .from('check_register')
+    .select('id, check_number, amount, bank_account_id, vendor_id, memo, status, check_date')
+    .eq('check_number', num);
+  if (error) throw error;
+  return data || [];
+}
+
+/**
  * Companies for the importer, including dba_name — a statement is as likely to
  * carry the trading name as the registered one.
  */
