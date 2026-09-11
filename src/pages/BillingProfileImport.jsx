@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { Button } from "@/components/ui/button";
@@ -91,7 +92,7 @@ export default function BillingProfileImport() {
       const aliases = await base44.entities.PayerAlias.filter({ active: true });
 
       // Fetch all residents
-      const residents = await base44.entities.Resident.list("", 1000);
+      const residents = await listAll("Resident", "");
       const residentMap = {};
       const matchKeyMap = {};
       

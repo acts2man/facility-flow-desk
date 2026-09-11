@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -35,7 +36,7 @@ export default function TasksNavBadge() {
   const { data: tasks = [] } = useQuery({
     queryKey: ["tasks"],
     queryFn: async () => {
-      const rows = await base44.entities.Task.list("-created_at", 2000);
+      const rows = await listAll("Task", "-created_at");
       return Array.isArray(rows) ? rows : [];
     },
     staleTime: 5000,

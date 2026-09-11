@@ -8,6 +8,7 @@
 // /expense-coding access pattern via FunctionalAssignment.assigned_role).
 // Pattern mirrors src/components/PayrollAccessGuard.jsx.
 
+import { filterAll } from "@/lib/paginatedFetch";
 import React, { useMemo, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -140,7 +141,7 @@ export default function BankImportPage() {
       if (!bankAccountId || !dateRange) return [];
       // Pull a window slightly wider than the import range to be safe.
       // We filter client-side.
-      return base44.entities.BankTransaction.filter({ bank_account_id: bankAccountId }, "", 5000);
+      return filterAll("BankTransaction", { bank_account_id: bankAccountId }, "");
     },
     enabled: step === 4 && !!bankAccountId && !!dateRange,
   });

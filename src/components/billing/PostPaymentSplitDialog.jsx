@@ -1,3 +1,4 @@
+import { listAll, filterAll } from "@/lib/paginatedFetch";
 import React, { useState, useEffect, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { uploadPaymentProofs } from "@/lib/supabaseStorageClient";
@@ -266,7 +267,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   // are excluded client-side (below).
   const { data: eligibleResidents = [], isFetching: pickerFetching } = useQuery({
     queryKey: ["residents", "split-picker-all"],
-    queryFn: () => base44.entities.Resident.filter({}, "last_name", 1000),
+    queryFn: () => filterAll("Resident", {}, "last_name"),
     enabled: open && pickerOpen && !isDepositMatch,
     staleTime: 60000,
   });
@@ -281,7 +282,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   // LLC names for the section labels ("LLC-0003 — Golden Heritage Senior Care LLC").
   const { data: llcList = [] } = useQuery({
     queryKey: ["llcs", "post-payment-labels"],
-    queryFn: () => base44.entities.LLC.list("llc_id", 1000),
+    queryFn: () => listAll("LLC", "llc_id"),
     enabled: open,
     staleTime: 60000,
   });

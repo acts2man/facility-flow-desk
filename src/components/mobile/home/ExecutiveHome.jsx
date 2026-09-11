@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { DollarSign, AlertTriangle } from "lucide-react";
@@ -20,7 +21,7 @@ const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD",
 function FinancialSnapshotCard() {
   const { data: invoices = [], isLoading } = useQuery({
     queryKey: ["accounting-invoices"],
-    queryFn: () => base44.entities.AccountingInvoice.list("-date", 2000),
+    queryFn: () => listAll("AccountingInvoice", "-date"),
   });
   const summary = useMemo(() => {
     const today = new Date();

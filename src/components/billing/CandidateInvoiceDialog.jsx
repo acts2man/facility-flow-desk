@@ -1,3 +1,4 @@
+import { filterAll } from "@/lib/paginatedFetch";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
@@ -137,15 +138,11 @@ export default function CandidateInvoiceDialog({
   const { data: unlinkedNearby = [] } = useQuery({
     queryKey: ["candidate-unlinked-payments", deposit?.llc_id, nearbyWindow?.from, nearbyWindow?.to],
     queryFn: async () => {
-      const rows = await base44.entities.AccountingPayment.filter(
-        {
+      const rows = await filterAll("AccountingPayment", {
           bank_transaction_id: null,           // -> .is(col, null) in the adapter
           llc_id: deposit.llc_id,
           payment_date: { $gte: nearbyWindow.from, $lte: nearbyWindow.to },
-        },
-        "-payment_date",
-        1000,
-      );
+        }, "-payment_date");
       // Soft-deleted and cash-never-deposited rows are excluded CLIENT-side, not
       // in the query: an equality filter would drop legacy NULLs, and a
       // cash-not-deposited payment will never surface as a bank deposit, so

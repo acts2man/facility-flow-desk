@@ -1,3 +1,4 @@
+import { listAll, filterAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
@@ -86,14 +87,14 @@ export default function TeamHub() {
   const { data: articles = [] } = useQuery({
     queryKey: ["kb-articles", admin ? "all" : "published"],
     queryFn: () => (admin
-      ? base44.entities.KbArticle.list("-updated_date", 1000)
-      : base44.entities.KbArticle.filter({ status: "published" }, "-updated_date", 1000)),
+      ? listAll("KbArticle", "-updated_date")
+      : filterAll("KbArticle", { status: "published" }, "-updated_date")),
     staleTime: 30000,
   });
 
   const { data: myAcks = [] } = useQuery({
     queryKey: ["kb-my-acks", user?.id],
-    queryFn: () => base44.entities.KbAcknowledgment.filter({ user_id: user.id }, "-acknowledged_at", 2000),
+    queryFn: () => filterAll("KbAcknowledgment", { user_id: user.id }, "-acknowledged_at"),
     enabled: !!user?.id,
     staleTime: 30000,
   });

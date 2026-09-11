@@ -1,3 +1,4 @@
+import { listAll, filterAll, paginate } from "@/lib/paginatedFetch";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
@@ -68,10 +69,6 @@ function depositReference(t) {
   return t.check_number || t.description || "—";
 }
 
-// Supabase/PostgREST returns at most 1000 rows per request. Page at exactly that
-// size so each round trip carries a full page.
-const DEPOSIT_PAGE_SIZE = 1000;
-
 // Hard safety stop on the paging loop: 20 pages = 20,000 deposits, far past any
 // real queue. Hitting it flags the load truncated instead of spinning forever.
 const MAX_DEPOSIT_PAGES = 20;
@@ -80,30 +77,13 @@ const MAX_DEPOSIT_PAGES = 20;
 // fresh object on every render (which would re-run every downstream useMemo).
 const EMPTY_QUEUE = { transactions: [], loaded: 0, total: 0, cappedOut: false };
 
-// Read EVERY bank_transaction matching `query`, in 1000-row pages, newest first.
-// The adapter's 4-arg filter() applies an id tiebreaker under the hood so pages
-// can't shift, duplicate, or skip rows when many deposits share a date. Rows are
-// deduped by id anyway as cheap insurance against an import landing mid-fetch.
-//
-// The loop stops on the first short page. If the server's row cap were ever
-// tuned below 1000 that would stop early — the count() comparison in the query
-// below is what catches it, and the amber banner says so out loud rather than
-// quietly hiding rows the way the old capped fetch did.
-async function fetchAllPages(entity, query, sort) {
-  const seen = new Set();
-  const out = [];
-  let offset = 0;
-  for (let page = 0; page < MAX_DEPOSIT_PAGES; page++) {
-    const rows = await entity.filter(query, sort, DEPOSIT_PAGE_SIZE, offset);
-    rows.forEach(row => {
-      if (seen.has(row.id)) return;
-      seen.add(row.id);
-      out.push(row);
-    });
-    if (rows.length < DEPOSIT_PAGE_SIZE) return { rows: out, cappedOut: false };
-    offset += rows.length;
-  }
-  return { rows: out, cappedOut: true };
+// Read EVERY row matching `query`, in 1000-row pages, via the ONE shared
+// pagination helper (src/lib/paginatedFetch.js) — never a local offset-loop.
+// `cappedOut` is true only if MAX_DEPOSIT_PAGES was hit with a full last page;
+// the amber banner below keys off it (plus the count() comparison) so a
+// server-side row cap ever tuned below 1000 is surfaced, not hidden.
+function fetchAllPages(entity, query, sort) {
+  return paginate(entity, "filter", [query, sort], { maxPages: MAX_DEPOSIT_PAGES });
 }
 
 function fetchAllDeposits(query) {
@@ -521,11 +501,7 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
   // legacy NULL rows too.)
   const { data: payments = [], isLoading: loadingPayments } = useQuery({
     queryKey: ["reconcile-candidates", deposit?.id, scopedLlcId || "all"],
-    queryFn: () => base44.entities.AccountingPayment.filter(
-      { bank_transaction_id: null, cash_not_deposited: false, ...(scopedLlcId ? { llc_id: scopedLlcId } : {}) },
-      "-payment_date",
-      1000,
-    ),
+    queryFn: () => filterAll("AccountingPayment", { bank_transaction_id: null, cash_not_deposited: false, ...(scopedLlcId ? { llc_id: scopedLlcId } : {}) }, "-payment_date"),
     enabled: !!deposit,
   });
 
@@ -553,8 +529,7 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
   // legacy NULL rows.
   const { data: pniRows = [], isLoading: loadingPni } = useQuery({
     queryKey: ["reconcile-pni-candidates", deposit?.id, scopedLlcId || "all"],
-    queryFn: () => base44.entities.PniTransaction.filter(
-      {
+    queryFn: () => filterAll("PniTransaction", {
         bank_transaction_id: null,
         written_off_at: null,
         voided_at: null,
@@ -562,10 +537,7 @@ function ReconcileDepositDialog({ deposit, residentById, facilityMap, llcLabel, 
         txn_type: "deposit",
         cash_not_deposited: false,
         ...(scopedLlcId ? { llc_id: scopedLlcId } : {}),
-      },
-      "-transaction_date",
-      1000,
-    ),
+      }, "-transaction_date"),
     enabled: !!deposit,
   });
 
@@ -1268,12 +1240,12 @@ export default function DepositMatching() {
   const { data: llcs = [] } = useQuery({ queryKey: ["llcs"], queryFn: () => base44.entities.LLC.list() });
   const { data: allCategories = [] } = useQuery({
     queryKey: ["expense-categories"],
-    queryFn: () => base44.entities.ExpenseCategory.filter({ active: true }, "code", 1000),
+    queryFn: () => filterAll("ExpenseCategory", { active: true }, "code"),
   });
   // All allocations → which deposits are already coded (have allocation rows).
   const { data: allocations = [] } = useQuery({
     queryKey: ["transaction-allocations", "all"],
-    queryFn: () => base44.entities.TransactionAllocation.list("", 10000),
+    queryFn: () => listAll("TransactionAllocation", ""),
   });
 
   // Candidate pool for the "Ready to reconcile" count + list. Read at page level

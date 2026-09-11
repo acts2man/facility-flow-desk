@@ -1,3 +1,4 @@
+import { listAll, filterAll } from "@/lib/paginatedFetch";
 import React, { useCallback, useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -331,7 +332,7 @@ export default function Tasks() {
   const { data: allTasks = [], isLoading: tasksLoading } = useQuery({
     queryKey: ["tasks"],
     queryFn: async () => {
-      const rows = await base44.entities.Task.list("-created_at", 2000);
+      const rows = await listAll("Task", "-created_at");
       return Array.isArray(rows) ? rows : [];
     },
     staleTime: 5000,
@@ -5697,8 +5698,8 @@ function TaskDetailDialog({
     staleTime: 3000,
     queryFn: async () => {
       const [comments, events] = await Promise.all([
-        base44.entities.TaskComment.filter({ task_id: taskId }, "created_at", 1000).catch(() => []),
-        base44.entities.TaskEvent.filter({ task_id: taskId }, "created_at", 1000).catch(() => []),
+        filterAll("TaskComment", { task_id: taskId }, "created_at").catch(() => []),
+        filterAll("TaskEvent", { task_id: taskId }, "created_at").catch(() => []),
       ]);
       return {
         comments: Array.isArray(comments) ? comments : [],

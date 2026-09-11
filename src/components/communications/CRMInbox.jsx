@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import ContactSidebar from "./ContactSidebar";
@@ -243,7 +244,7 @@ export default function CRMInbox() {
 
   // ── Load all messages ──────────────────────────────────────────────────────
   const loadMessages = useCallback(async () => {
-    const msgs = await base44.entities.CRMMessage.list("-sent_at", 1000);
+    const msgs = await listAll("CRMMessage", "-sent_at");
     const map = {};
     for (const m of msgs) {
       const key = m.conversation_id;

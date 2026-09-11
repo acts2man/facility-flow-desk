@@ -1,3 +1,4 @@
+import { listAll, filterAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo } from "react";
 import { Link, useParams, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
@@ -102,21 +103,21 @@ export default function TeamHubArticle() {
   // Admin roster: everyone who acknowledged the CURRENT version.
   const { data: versionAcks = [] } = useQuery({
     queryKey: ["kb-article-acks", article?.id, article?.version],
-    queryFn: () => base44.entities.KbAcknowledgment.filter({ article_id: article.id, article_version: article.version }, "-acknowledged_at", 2000),
+    queryFn: () => filterAll("KbAcknowledgment", { article_id: article.id, article_version: article.version }, "-acknowledged_at"),
     enabled: admin && !!article?.id,
     staleTime: 15000,
   });
 
   const { data: allUsers = [] } = useQuery({
     queryKey: ["kb-users"],
-    queryFn: () => base44.entities.User.list(null, 5000),
+    queryFn: () => listAll("User", null),
     enabled: admin,
     staleTime: 300000,
   });
 
   const { data: assignments = [] } = useQuery({
     queryKey: ["kb-assignments"],
-    queryFn: () => base44.entities.FunctionalAssignment.list(null, 5000),
+    queryFn: () => listAll("FunctionalAssignment", null),
     enabled: admin,
     staleTime: 300000,
   });

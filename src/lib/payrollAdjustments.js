@@ -66,6 +66,7 @@
 //   put the direction of the money in front of the user before they save.
 // ============================================================================
 
+import { listAll, filterAll } from "@/lib/paginatedFetch";
 import { base44 } from '@/api/base44Client';
 import { supabase } from '@/lib/supabaseClient';
 
@@ -411,13 +412,9 @@ export async function getWorkedLlcOptions(staffId, range = {}) {
   if (!staffId || !from || !to) return [];
 
   const [assignments, timecards, facilities, llcSenders] = await Promise.all([
-    base44.entities.ScheduleAssignment.filter(
-      { staff_id: staffId, service_date: { $gte: from, $lte: to } }, 'service_date', 2000,
-    ),
-    base44.entities.Timecard.filter(
-      { staff_id: staffId, work_date: { $gte: from, $lte: to } }, 'work_date', 2000,
-    ),
-    base44.entities.Facility.list('display_name', 2000),
+    filterAll("ScheduleAssignment", { staff_id: staffId, service_date: { $gte: from, $lte: to } }, 'service_date'),
+    filterAll("Timecard", { staff_id: staffId, work_date: { $gte: from, $lte: to } }, 'work_date'),
+    listAll("Facility", 'display_name'),
     base44.entities.LlcSender.list('llc_id', 500),
   ]);
 

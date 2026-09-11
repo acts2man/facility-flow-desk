@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
 import { llcShortName } from "@/lib/llcLabel";
@@ -118,7 +119,7 @@ export default function Vendors() {
 
   const { data: vendors = [], isLoading, refetch } = useQuery({
     queryKey: ["vendors-all"],
-    queryFn: () => base44.entities.Vendor.list("-created_date", 5000),
+    queryFn: () => listAll("Vendor", "-created_date"),
     enabled: allowed,
   });
 
@@ -325,7 +326,7 @@ function VendorFormDialog({ open, onOpenChange, vendor, llcs, onSuccess }) {
   // ["vendors-all"] list the page already loads — no extra fetch.
   const { data: allVendors = [] } = useQuery({
     queryKey: ["vendors-all"],
-    queryFn: () => base44.entities.Vendor.list("-created_date", 5000),
+    queryFn: () => listAll("Vendor", "-created_date"),
     enabled: open && !isEdit,
   });
   const [debouncedName, setDebouncedName] = useState("");
@@ -369,7 +370,7 @@ function VendorFormDialog({ open, onOpenChange, vendor, llcs, onSuccess }) {
 
   const loadStaff = async () => {
     try {
-      const list = await base44.entities.Staff.list("-created_date", 2000);
+      const list = await listAll("Staff", "-created_date");
       setStaffOptions(list || []);
     } catch (err) {
       console.error("Error loading staff:", err);
