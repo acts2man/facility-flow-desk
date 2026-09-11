@@ -1,3 +1,4 @@
+import { filterAll } from "@/lib/paginatedFetch";
 import React, { useState, useRef, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
@@ -436,7 +437,7 @@ function Step3Validate({ parsed, mapping, facilities, onValidated, onBack }) {
       // name/email against the flagged directory, before it can be imported.
       let flagged = [];
       try {
-        flagged = (await base44.entities.Staff.filter({ do_not_rehire: true }, undefined, 1000)) || [];
+        flagged = (await filterAll("Staff", { do_not_rehire: true }, undefined)) || [];
       } catch {
         flagged = [];
       }

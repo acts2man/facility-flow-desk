@@ -1,3 +1,4 @@
+import { listAll, filterAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
@@ -13,7 +14,7 @@ import PageHeader from "@/components/PageHeader";
 import { useAuth } from "@/lib/AuthContext";
 import { isKbAdmin } from "@/lib/kbRoles";
 import { roleDisplayName } from "@/lib/permissions";
-import { myKbRoles, canSeeCategory, canSeeArticle } from "@/lib/kbVisibility";
+import { myKbRoles, canSeeCategory, canSeeArticle, articleLocations } from "@/lib/kbVisibility";
 import ArticleEditorDialog from "@/components/teamhub/ArticleEditorDialog";
 import CategoryDialog from "@/components/teamhub/CategoryDialog";
 import {
@@ -86,14 +87,14 @@ export default function TeamHub() {
   const { data: articles = [] } = useQuery({
     queryKey: ["kb-articles", admin ? "all" : "published"],
     queryFn: () => (admin
-      ? base44.entities.KbArticle.list("-updated_date", 1000)
-      : base44.entities.KbArticle.filter({ status: "published" }, "-updated_date", 1000)),
+      ? listAll("KbArticle", "-updated_date")
+      : filterAll("KbArticle", { status: "published" }, "-updated_date")),
     staleTime: 30000,
   });
 
   const { data: myAcks = [] } = useQuery({
     queryKey: ["kb-my-acks", user?.id],
-    queryFn: () => base44.entities.KbAcknowledgment.filter({ user_id: user.id }, "-acknowledged_at", 2000),
+    queryFn: () => filterAll("KbAcknowledgment", { user_id: user.id }, "-acknowledged_at"),
     enabled: !!user?.id,
     staleTime: 30000,
   });
@@ -144,12 +145,21 @@ export default function TeamHub() {
   }, [categories]);
   const boxesOf = (catId) => childBoxes.get(catId) || [];
 
-  // Count of visible articles directly in one category/box.
-  const countDirect = (catId) => published.filter((a) => a.category_id === catId && canSee(a)).length;
-  // A top-level category's count includes the articles in its boxes.
+  // An article belongs to a category if that category is one of its locations
+  // (primary category_id OR any also_in_category_ids).
+  const inCategory = (article, catId) => articleLocations(article).includes(catId);
+
+  // Count of visible articles that live in one category/box.
+  const countDirect = (catId) => published.filter((a) => inCategory(a, catId) && canSee(a)).length;
+  // A top-level category's count includes the articles in its boxes, counted
+  // DISTINCTLY — an article filed in two boxes under the same parent counts once.
   const countForTop = (catId) => {
     const ids = new Set([catId, ...boxesOf(catId).map((b) => b.id)]);
-    return published.filter((a) => ids.has(a.category_id) && canSee(a)).length;
+    const seen = new Set();
+    published.forEach((a) => {
+      if (canSee(a) && articleLocations(a).some((loc) => ids.has(loc))) seen.add(a.id);
+    });
+    return seen.size;
   };
 
   // Boxes an admin sees all of; a non-admin sees only visible, non-empty ones.
@@ -198,8 +208,8 @@ export default function TeamHub() {
   // The article list for the current view (box / leaf category / all).
   const listArticles = useMemo(() => {
     let list;
-    if (viewMode === "box") list = published.filter((a) => a.category_id === activeBoxCat.id);
-    else if (viewMode === "list" && activeTopCat) list = published.filter((a) => a.category_id === activeTopCat.id);
+    if (viewMode === "box") list = published.filter((a) => articleLocations(a).includes(activeBoxCat.id));
+    else if (viewMode === "list" && activeTopCat) list = published.filter((a) => articleLocations(a).includes(activeTopCat.id));
     else list = published; // all
     return list
       .filter(canSee)
@@ -232,13 +242,18 @@ export default function TeamHub() {
     else goCategory(catId);
   };
 
-  const ArticleRow = ({ article }) => {
+  const ArticleRow = ({ article, fromCategoryId }) => {
     const cat = categoryById[article.category_id];
     const unacked = isUnacked(article);
     const restricted = Array.isArray(article.target_roles) && article.target_roles.length > 0;
+    // Carry the list's category as ?from so the article's breadcrumb reflects the
+    // location the reader arrived through (an article can live in several).
+    const to = fromCategoryId
+      ? `/team-hub/article/${article.slug}?from=${fromCategoryId}`
+      : `/team-hub/article/${article.slug}`;
     return (
       <Link
-        to={`/team-hub/article/${article.slug}`}
+        to={to}
         className="flex items-start justify-between gap-3 rounded-lg border border-border p-3 hover:bg-muted/50 transition-colors"
       >
         <div className="min-w-0">
@@ -302,7 +317,9 @@ export default function TeamHub() {
     <div className="p-6 max-w-6xl mx-auto">
       <PageHeader
         title="Team Hub"
-        description="Quick-reference guides and SOPs. Read them, then mark them acknowledged."
+        description={admin
+          ? "Quick-reference guides and SOPs. Read them, then mark them acknowledged."
+          : "Open Your Role to see the guides for your job. General has guides for everyone."}
       >
         {admin && (
           <Button onClick={() => setEditorOpen(true)}>
@@ -374,7 +391,7 @@ export default function TeamHub() {
                 {listArticles.length === 0 && (
                   <div className="text-center text-muted-foreground py-12">No published articles here yet.</div>
                 )}
-                {listArticles.map((a) => <ArticleRow key={a.id} article={a} />)}
+                {listArticles.map((a) => <ArticleRow key={a.id} article={a} fromCategoryId={activeBoxCat.id} />)}
               </div>
             </>
           ) : viewMode === "grid" ? (
@@ -415,20 +432,23 @@ export default function TeamHub() {
             /* ── All articles, or a leaf category's articles ──────────────── */
             <>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-8">
-                <Card
-                  className={`cursor-pointer transition-colors ${!activeTopCat ? "ring-2 ring-primary" : "hover:bg-muted/40"}`}
-                  onClick={goAll}
-                >
-                  <CardHeader className="pb-2">
-                    <CardTitle className="text-base flex items-center gap-2">
-                      <GraduationCap className="w-4 h-4" /> All articles
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <p className="text-xs text-muted-foreground">Everything in the Team Hub</p>
-                    <p className="text-2xl font-semibold mt-1">{published.filter(canSee).length}</p>
-                  </CardContent>
-                </Card>
+                {/* "All articles" is an admin-only view; staff navigate by role/box. */}
+                {admin && (
+                  <Card
+                    className={`cursor-pointer transition-colors ${!activeTopCat ? "ring-2 ring-primary" : "hover:bg-muted/40"}`}
+                    onClick={goAll}
+                  >
+                    <CardHeader className="pb-2">
+                      <CardTitle className="text-base flex items-center gap-2">
+                        <GraduationCap className="w-4 h-4" /> All articles
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                      <p className="text-xs text-muted-foreground">Everything in the Team Hub</p>
+                      <p className="text-2xl font-semibold mt-1">{published.filter(canSee).length}</p>
+                    </CardContent>
+                  </Card>
+                )}
                 {visibleTopCategories.map((c) => (
                   <CategoryCard
                     key={c.id}
@@ -441,17 +461,21 @@ export default function TeamHub() {
                 ))}
               </div>
 
-              {/* Article list for the active leaf category (or all) */}
-              <div className="space-y-2">
-                <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground mb-1">
-                  <FileText className="w-4 h-4" />
-                  {activeTopCat ? activeTopCat.name : "All articles"}
-                </h2>
-                {listArticles.length === 0 && (
-                  <div className="text-center text-muted-foreground py-12">No published articles here yet.</div>
-                )}
-                {listArticles.map((a) => <ArticleRow key={a.id} article={a} />)}
-              </div>
+              {/* Article list for the active leaf category, or (admins only) all
+                  articles. A non-admin with nothing selected sees only the cards
+                  above — there is no flat "all articles" list for staff. */}
+              {(admin || activeTopCat) && (
+                <div className="space-y-2">
+                  <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground mb-1">
+                    <FileText className="w-4 h-4" />
+                    {activeTopCat ? activeTopCat.name : "All articles"}
+                  </h2>
+                  {listArticles.length === 0 && (
+                    <div className="text-center text-muted-foreground py-12">No published articles here yet.</div>
+                  )}
+                  {listArticles.map((a) => <ArticleRow key={a.id} article={a} fromCategoryId={activeTopCat?.id} />)}
+                </div>
+              )}
             </>
           )}
 
@@ -488,7 +512,9 @@ export default function TeamHub() {
           category={catDialog.category}
           parentId={catDialog.parentId}
           nextSortOrder={nextSortOrder}
-          articleCount={catDialog.category ? countDirect(catDialog.category.id) : 0}
+          articleCount={catDialog.category
+            ? articles.filter((a) => articleLocations(a).includes(catDialog.category.id)).length
+            : 0}
           onSaved={onCategorySaved}
         />
       )}

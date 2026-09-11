@@ -70,6 +70,7 @@ export default function ArticleEditorDialog({ open, onOpenChange, article, categ
   const [pinned, setPinned] = useState(false);
   const [requiresAck, setRequiresAck] = useState(true);
   const [targetRoles, setTargetRoles] = useState([]);
+  const [alsoIn, setAlsoIn] = useState([]);
   const [body, setBody] = useState("");
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -102,6 +103,7 @@ export default function ArticleEditorDialog({ open, onOpenChange, article, categ
       setPinned(!!article.pinned);
       setRequiresAck(article.requires_acknowledgment !== false);
       setTargetRoles(Array.isArray(article.target_roles) ? article.target_roles : []);
+      setAlsoIn(Array.isArray(article.also_in_category_ids) ? article.also_in_category_ids : []);
       setBody(article.body_markdown || "");
     } else {
       setTitle("");
@@ -110,6 +112,7 @@ export default function ArticleEditorDialog({ open, onOpenChange, article, categ
       setPinned(false);
       setRequiresAck(true);
       setTargetRoles([]);
+      setAlsoIn([]);
       setBody(SOP_TEMPLATE);
     }
   }, [open, article]);
@@ -125,6 +128,10 @@ export default function ArticleEditorDialog({ open, onOpenChange, article, categ
 
   const toggleRole = (value) => {
     setTargetRoles((prev) => (prev.includes(value) ? prev.filter((r) => r !== value) : [...prev, value]));
+  };
+
+  const toggleAlso = (value) => {
+    setAlsoIn((prev) => (prev.includes(value) ? prev.filter((id) => id !== value) : [...prev, value]));
   };
 
   // Flat, ordered category options for the select: each top-level category,
@@ -220,7 +227,7 @@ export default function ArticleEditorDialog({ open, onOpenChange, article, categ
       return;
     }
     if (!categoryId) {
-      toast({ title: "Category required", variant: "destructive" });
+      toast({ title: "Main location required", variant: "destructive" });
       return;
     }
     setSaving(true);
@@ -237,6 +244,7 @@ export default function ArticleEditorDialog({ open, onOpenChange, article, categ
         saved = await base44.entities.KbArticle.update(article.id, {
           title: title.trim(),
           category_id: categoryId,
+          also_in_category_ids: alsoIn.filter((id) => id !== categoryId),
           status,
           pinned,
           requires_acknowledgment: requiresAck,
@@ -256,6 +264,7 @@ export default function ArticleEditorDialog({ open, onOpenChange, article, categ
           title: title.trim(),
           slug,
           category_id: categoryId,
+          also_in_category_ids: alsoIn.filter((id) => id !== categoryId),
           status,
           pinned,
           requires_acknowledgment: requiresAck,
@@ -296,9 +305,9 @@ export default function ArticleEditorDialog({ open, onOpenChange, article, categ
               <Input id="kb-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Expense Coding Quick Reference" />
             </div>
             <div>
-              <Label>Category</Label>
+              <Label>Main location</Label>
               <Select value={categoryId} onValueChange={setCategoryId}>
-                <SelectTrigger><SelectValue placeholder="Select a category" /></SelectTrigger>
+                <SelectTrigger><SelectValue placeholder="Select a main location" /></SelectTrigger>
                 <SelectContent>
                   {categoryOptions.map((c) => (
                     <SelectItem key={c.id} value={c.id}>{c.label}</SelectItem>
@@ -316,6 +325,28 @@ export default function ArticleEditorDialog({ open, onOpenChange, article, categ
                   ))}
                 </SelectContent>
               </Select>
+            </div>
+          </div>
+
+          {/* Also show in — additional categories/boxes beyond the main location */}
+          <div>
+            <Label>Also show in</Label>
+            <p className="text-xs text-muted-foreground mb-2">
+              Optional. The article also appears in every category or box you check here, on top of
+              its main location.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {categoryOptions
+                .filter((c) => c.id !== categoryId)
+                .map((c) => (
+                  <label key={c.id} className="flex items-center gap-2 text-sm cursor-pointer">
+                    <Checkbox checked={alsoIn.includes(c.id)} onCheckedChange={() => toggleAlso(c.id)} />
+                    <span>{c.label}</span>
+                  </label>
+                ))}
+              {categoryOptions.filter((c) => c.id !== categoryId).length === 0 && (
+                <p className="text-xs text-muted-foreground">No other categories yet.</p>
+              )}
             </div>
           </div>
 

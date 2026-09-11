@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -25,13 +26,13 @@ export default function BulkVendorSetup() {
 
   const { data: staff = [], isLoading: staffLoading } = useQuery({
     queryKey: ["all-staff-bulk"],
-    queryFn: () => base44.entities.Staff.list("-created_date", 5000),
+    queryFn: () => listAll("Staff", "-created_date"),
     enabled: allowed,
   });
 
   const { data: vendors = [], isLoading: vendorsLoading } = useQuery({
     queryKey: ["vendors-all"],
-    queryFn: () => base44.entities.Vendor?.list("", 5000) ?? [],
+    queryFn: () => listAll("Vendor", ""),
     enabled: allowed,
   });
 

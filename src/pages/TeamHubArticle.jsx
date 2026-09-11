@@ -1,5 +1,6 @@
+import { listAll, filterAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo } from "react";
-import { Link, useParams, useNavigate } from "react-router-dom";
+import { Link, useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { format, parseISO } from "date-fns";
@@ -10,7 +11,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
 import { isKbAdmin } from "@/lib/kbRoles";
 import { roleDisplayName } from "@/lib/permissions";
-import { myKbRoles, canSeeArticle } from "@/lib/kbVisibility";
+import { myKbRoles, canSeeArticle, articleLocations } from "@/lib/kbVisibility";
 import MarkdownView from "@/components/teamhub/MarkdownView";
 import ArticleEditorDialog from "@/components/teamhub/ArticleEditorDialog";
 import {
@@ -34,6 +35,11 @@ const userName = (u) => {
 export default function TeamHubArticle() {
   const { slug } = useParams();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  // The list link that brought the reader here passes ?from=<categoryId> so the
+  // breadcrumb reflects the location they arrived through (an article can live in
+  // several). Falls back to the primary category when absent.
+  const fromId = searchParams.get("from");
   const qc = useQueryClient();
   const { toast } = useToast();
   const { user, functionalRole, additionalRoles } = useAuth();
@@ -67,10 +73,16 @@ export default function TeamHubArticle() {
     () => (categories || []).find((c) => c.id === article?.category_id) || null,
     [categories, article],
   );
-  // The parent category when this article's category is a box; null otherwise.
-  const parentCategory = useMemo(
-    () => (category?.parent_id ? categoriesById[category.parent_id] || null : null),
-    [category, categoriesById],
+  // The category the breadcrumb walks: the ?from location when it resolves to a
+  // real category, otherwise the article's primary category. Its parent (when the
+  // location is a box) becomes the middle breadcrumb crumb.
+  const breadcrumbCategory = useMemo(
+    () => (fromId && categoriesById[fromId]) || category,
+    [fromId, categoriesById, category],
+  );
+  const breadcrumbParent = useMemo(
+    () => (breadcrumbCategory?.parent_id ? categoriesById[breadcrumbCategory.parent_id] || null : null),
+    [breadcrumbCategory, categoriesById],
   );
 
   // A non-admin who reaches an article they cannot see gets the same "not found"
@@ -80,16 +92,27 @@ export default function TeamHubArticle() {
   const hiddenForViewer =
     !!article && !admin && !categoriesLoading && !canSeeArticle(article, categoriesById, myRoles, admin);
 
-  // Admin "Visible to" line: the union of the article's target_roles and the
-  // restrictions on its box and that box's parent. Empty everywhere → Everyone.
-  const visibleToRoles = useMemo(() => {
-    const roles = new Set([
-      ...(Array.isArray(article?.target_roles) ? article.target_roles : []),
-      ...(Array.isArray(category?.visible_roles) ? category.visible_roles : []),
-      ...(Array.isArray(parentCategory?.visible_roles) ? parentCategory.visible_roles : []),
-    ]);
-    return [...roles];
-  }, [article, category, parentCategory]);
+  // Admin "Visible to" line: one entry per location the article lives in, each
+  // "<location> (<roles>)" where roles combine that location's visible_roles, its
+  // parent's, and the article's target_roles. No roles anywhere → "(Everyone)".
+  // e.g. "Caregiver (Caregivers) · Team Lead (Team Leads)".
+  const visibleToLines = useMemo(() => {
+    if (!article) return [];
+    return articleLocations(article)
+      .map((id) => {
+        const c = categoriesById[id];
+        if (!c) return null;
+        const parent = c.parent_id ? categoriesById[c.parent_id] : null;
+        const roles = [...new Set([
+          ...(Array.isArray(c.visible_roles) ? c.visible_roles : []),
+          ...(Array.isArray(parent?.visible_roles) ? parent.visible_roles : []),
+          ...(Array.isArray(article.target_roles) ? article.target_roles : []),
+        ])];
+        const audience = roles.length ? roles.map(roleDisplayName).join(", ") : "Everyone";
+        return `${c.name} (${audience})`;
+      })
+      .filter(Boolean);
+  }, [article, categoriesById]);
 
   // The current user's acknowledgments for THIS article (any version).
   const { data: myAcks = [] } = useQuery({
@@ -102,21 +125,21 @@ export default function TeamHubArticle() {
   // Admin roster: everyone who acknowledged the CURRENT version.
   const { data: versionAcks = [] } = useQuery({
     queryKey: ["kb-article-acks", article?.id, article?.version],
-    queryFn: () => base44.entities.KbAcknowledgment.filter({ article_id: article.id, article_version: article.version }, "-acknowledged_at", 2000),
+    queryFn: () => filterAll("KbAcknowledgment", { article_id: article.id, article_version: article.version }, "-acknowledged_at"),
     enabled: admin && !!article?.id,
     staleTime: 15000,
   });
 
   const { data: allUsers = [] } = useQuery({
     queryKey: ["kb-users"],
-    queryFn: () => base44.entities.User.list(null, 5000),
+    queryFn: () => listAll("User", null),
     enabled: admin,
     staleTime: 300000,
   });
 
   const { data: assignments = [] } = useQuery({
     queryKey: ["kb-assignments"],
-    queryFn: () => base44.entities.FunctionalAssignment.list(null, 5000),
+    queryFn: () => listAll("FunctionalAssignment", null),
     enabled: admin,
     staleTime: 300000,
   });
@@ -294,27 +317,28 @@ export default function TeamHubArticle() {
 
   return (
     <div className="p-6 max-w-3xl mx-auto">
-      {/* Breadcrumb: Team Hub › Parent › Box (or just the category) */}
+      {/* Breadcrumb: Team Hub › Parent › Box (or just the category), following the
+          location the reader arrived through (?from), else the primary category. */}
       <div className="flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground mb-3">
         <Link to="/team-hub" className="hover:text-foreground transition-colors">Team Hub</Link>
-        {parentCategory && (
+        {breadcrumbParent && (
           <>
             <ChevronRight className="w-3.5 h-3.5" />
-            <Link to={`/team-hub?cat=${parentCategory.id}`} className="hover:text-foreground transition-colors">
-              {parentCategory.name}
+            <Link to={`/team-hub?cat=${breadcrumbParent.id}`} className="hover:text-foreground transition-colors">
+              {breadcrumbParent.name}
             </Link>
           </>
         )}
-        {category && (
+        {breadcrumbCategory && (
           <>
             <ChevronRight className="w-3.5 h-3.5" />
             <Link
-              to={parentCategory
-                ? `/team-hub?cat=${parentCategory.id}&box=${category.id}`
-                : `/team-hub?cat=${category.id}`}
+              to={breadcrumbParent
+                ? `/team-hub?cat=${breadcrumbParent.id}&box=${breadcrumbCategory.id}`
+                : `/team-hub?cat=${breadcrumbCategory.id}`}
               className="hover:text-foreground transition-colors"
             >
-              {category.name}
+              {breadcrumbCategory.name}
             </Link>
           </>
         )}
@@ -400,7 +424,7 @@ export default function TeamHubArticle() {
         <span>Last updated {fmtDate(article.updated_at)}</span>
         {admin && (
           <span>
-            · Visible to {visibleToRoles.length === 0 ? "Everyone" : visibleToRoles.map(roleDisplayName).join(", ")}
+            · Visible to {visibleToLines.length === 0 ? "Everyone" : visibleToLines.join(" · ")}
           </span>
         )}
       </div>

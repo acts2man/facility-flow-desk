@@ -1,3 +1,4 @@
+import { filterAll } from "@/lib/paginatedFetch";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
@@ -416,7 +417,7 @@ export default function Communications() {
   // — not a shared thread.folder column — decides what shows in each folder.
   const { data: assignRows } = useQuery({
     queryKey: ["communication-thread-folders", actualUser?.id],
-    queryFn: () => base44.entities.CommunicationThreadFolder.filter({ user_id: actualUser?.id }, "-created_date", 1000),
+    queryFn: () => filterAll("CommunicationThreadFolder", { user_id: actualUser?.id }, "-created_date"),
     enabled: !!actualUser?.id,
     refetchInterval: 20000,
   });

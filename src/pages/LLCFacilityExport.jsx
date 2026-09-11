@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -50,7 +51,7 @@ export default function LLCFacilityExport() {
 
   const { data: facilities = [], isLoading: loadingFacilities } = useQuery({
     queryKey: ["facility-export-all"],
-    queryFn: () => base44.entities.Facility.list("home_number", 1000),
+    queryFn: () => listAll("Facility", "home_number"),
   });
 
   const loading = loadingLLCs || loadingFacilities;

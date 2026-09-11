@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useState, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
@@ -19,7 +20,7 @@ export default function ResidentPhotoMatcher() {
 
   const { data: residents = [] } = useQuery({
     queryKey: ["residents", "all"],
-    queryFn: () => base44.entities.Resident.list("", 1000),
+    queryFn: () => listAll("Resident", ""),
   });
 
   useEffect(() => {

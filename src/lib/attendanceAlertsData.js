@@ -18,6 +18,7 @@
 //     is NOT a FACILITY_SCOPED_ROLES member, so useFacilityAccess() would report
 //     "all homes" — we read user_facility_access directly instead.
 // ============================================================================
+import { filterAll } from "@/lib/paginatedFetch";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
@@ -162,7 +163,7 @@ export function useAttendanceAlertScope() {
 export async function fetchAttendanceAlerts({ includeResolved = false } = {}) {
   const query = { alert_domain: { $in: ATTENDANCE_ALERT_DOMAINS } };
   if (!includeResolved) query.resolved_at = null;
-  const rows = await base44.entities.SystemAlert.filter(query, "-triggered_at", 1000);
+  const rows = await filterAll("SystemAlert", query, "-triggered_at");
   return Array.isArray(rows) ? rows : [];
 }
 

@@ -40,6 +40,18 @@ export function myKbRoles({ functionalRole, additionalRoles } = {}) {
 }
 
 /**
+ * Every category an article lives in: its primary category_id plus every id in
+ * also_in_category_ids, deduped, with nulls removed. An article filed nowhere
+ * returns [].
+ * @param {object} article  kb_article row
+ * @returns {string[]}
+ */
+export function articleLocations(article) {
+  const also = Array.isArray(article?.also_in_category_ids) ? article.also_in_category_ids : [];
+  return [...new Set([article?.category_id, ...also].filter(Boolean))];
+}
+
+/**
  * Whether the viewer may see a category (top-level card or box).
  * Admins see everything. Otherwise the category AND its parent (if it is a box)
  * must each have empty visible_roles or overlap the viewer's roles.
@@ -70,8 +82,10 @@ export function canSeeCategory(category, categoriesById, myRoles, isAdmin) {
  * category (and that category's parent) must be visible AND its own target_roles
  * must be empty or overlap the viewer's roles.
  *
- * An article with no category is treated as unrestricted at the category level
- * (subject only to its target_roles).
+ * An article can live in several categories (see articleLocations). It clears
+ * the category gate if AT LEAST ONE of its locations passes canSeeCategory. An
+ * article with no category at all is treated as unrestricted at the category
+ * level (subject only to its target_roles).
  *
  * @param {object} article                  kb_article row
  * @param {Object<string,object>} categoriesById  id -> kb_category
@@ -82,12 +96,15 @@ export function canSeeCategory(category, categoriesById, myRoles, isAdmin) {
 export function canSeeArticle(article, categoriesById, myRoles, isAdmin) {
   if (isAdmin) return true;
   if (!article || article.status !== "published") return false;
-  if (article.category_id) {
-    const cat = categoriesById?.[article.category_id];
-    // Categorized under something the viewer can't see (or that isn't loaded) →
-    // hidden.
-    if (!cat) return false;
-    if (!canSeeCategory(cat, categoriesById, myRoles, isAdmin)) return false;
+  const locations = articleLocations(article);
+  if (locations.length > 0) {
+    // Visible if any single location is visible; a location whose category isn't
+    // loaded (RLS-filtered / deleted) simply doesn't count toward that.
+    const anyVisible = locations.some((id) => {
+      const cat = categoriesById?.[id];
+      return !!cat && canSeeCategory(cat, categoriesById, myRoles, isAdmin);
+    });
+    if (!anyVisible) return false;
   }
   const targets = Array.isArray(article.target_roles) ? article.target_roles : [];
   if (targets.length > 0 && !overlaps(targets, myRoles)) return false;

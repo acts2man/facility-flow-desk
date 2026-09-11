@@ -18,6 +18,7 @@
 // opening/closing a human enters). It never touches code_transaction,
 // reconcile_deposit_to_payments, or any existing write path.
 
+import { filterAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -267,16 +268,12 @@ function DuplicateReport({ transactions }) {
   const { data: allocations = [] } = useQuery({
     queryKey: ["dup-allocations", dupTxIds],
     queryFn: () =>
-      base44.entities.TransactionAllocation.filter(
-        { bank_transaction_id: { $in: dupTxIds } },
-        "",
-        5000
-      ),
+      filterAll("TransactionAllocation", { bank_transaction_id: { $in: dupTxIds } }, ""),
     enabled: openState && dupTxIds.length > 0,
   });
   const { data: categories = [] } = useQuery({
     queryKey: ["expense-categories"],
-    queryFn: () => base44.entities.ExpenseCategory.filter({ active: true }, "code", 1000),
+    queryFn: () => filterAll("ExpenseCategory", { active: true }, "code"),
     enabled: openState,
   });
   const { data: facilities = [] } = useQuery({
@@ -632,7 +629,7 @@ function TransactionReconciliationInner() {
 
   const { data: transactions = [], isLoading: txLoading } = useQuery({
     queryKey: ["bank-transactions", "reconciliation", selectedAccountId],
-    queryFn: () => base44.entities.BankTransaction.filter({ bank_account_id: selectedAccountId }, "", 5000),
+    queryFn: () => filterAll("BankTransaction", { bank_account_id: selectedAccountId }, ""),
     enabled: !!selectedAccountId,
   });
 

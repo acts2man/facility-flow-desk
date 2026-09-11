@@ -1,3 +1,4 @@
+import { listAll, filterAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -55,7 +56,7 @@ export default function CashNotDepositedReport() {
   // side we drop soft-deleted rows (task: is_soft_deleted = false).
   const { data: rawPayments = [], isLoading } = useQuery({
     queryKey: ["cash-not-deposited-payments"],
-    queryFn: () => base44.entities.AccountingPayment.filter({ cash_not_deposited: true }, "-payment_date", 5000),
+    queryFn: () => filterAll("AccountingPayment", { cash_not_deposited: true }, "-payment_date"),
     staleTime: 30000,
   });
   // Same flag on pni_transaction (partial-indexed the same way). A PNI deposit
@@ -63,12 +64,12 @@ export default function CashNotDepositedReport() {
   // so it belongs in these totals.
   const { data: rawPni = [], isLoading: isLoadingPni } = useQuery({
     queryKey: ["cash-not-deposited-pni"],
-    queryFn: () => base44.entities.PniTransaction.filter({ cash_not_deposited: true }, "-transaction_date", 5000),
+    queryFn: () => filterAll("PniTransaction", { cash_not_deposited: true }, "-transaction_date"),
     staleTime: 30000,
   });
   const { data: residents = [] } = useQuery({
     queryKey: ["residents", "cnd-report"],
-    queryFn: () => base44.entities.Resident.list("last_name", 2000),
+    queryFn: () => listAll("Resident", "last_name"),
     staleTime: 60000,
   });
   const { data: facilities = [] } = useQuery({
@@ -86,7 +87,7 @@ export default function CashNotDepositedReport() {
   // are simply never looked up.
   const { data: allocations = [] } = useQuery({
     queryKey: ["cash-not-deposited-allocations"],
-    queryFn: () => base44.entities.PaymentAllocation.list("created_at", 10000),
+    queryFn: () => listAll("PaymentAllocation", "created_at"),
     staleTime: 30000,
   });
 

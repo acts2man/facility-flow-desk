@@ -1,3 +1,4 @@
+import { filterAll } from "@/lib/paginatedFetch";
 import React, { useState, useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
@@ -106,7 +107,7 @@ export default function StaffDetail() {
   // for staff scheduled through the current system — hence "Total Shifts: 0".
   const { data: scheduleAssignments = [] } = useQuery({
     queryKey: ["schedule-assignments", id],
-    queryFn: () => base44.entities.ScheduleAssignment.filter({ staff_id: id }, "-service_date", 5000),
+    queryFn: () => filterAll("ScheduleAssignment", { staff_id: id }, "-service_date"),
     enabled: !!id,
   });
   // This caregiver's own timecards, newest first, shaped for the shared viewer.

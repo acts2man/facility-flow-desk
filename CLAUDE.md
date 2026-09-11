@@ -59,6 +59,7 @@ The following described the retired Base44 backend. Kept for historical context;
 4. **After any merge that carries a migration, verify the objects exist in live** (`list_tables` / `list_migrations` / a `select`) and report it. Merging ≠ applied.
 5. **Tell automated deploys from MCP applies by `created_by`:** `created_by = null` **with** non-empty `statements` = the automated "Deploy to production"; `created_by = <owner account>` = an MCP/direct apply. (Empty `statements` + null = a reconcile/dedup marker.)
 6. **Recovered files** (listed in `.github/recovered-migrations.txt`) are exempt from the content guard (direct `cron.job` write) **only** — verbatim, already applied, never re-run. Every other guard still applies to them; new files get the full guard set; never add to that frozen list.
+7. **Applying a migration via MCP records its OWN version (the apply timestamp), not your filename's.** If you apply via MCP, rename the committed file to the version the ledger recorded, in the same session, and check it. For normal PR work, prefer letting the merge deploy it — Deploy to production is on.
 
 Full record + the remaining held-PR sequence: [`docs/MIGRATION_CUTOVER_PLAN.md`](docs/MIGRATION_CUTOVER_PLAN.md). ([`docs/MIGRATION_CI_GATE.md`](docs/MIGRATION_CI_GATE.md) is **historical only** — the `apply-prod` design it describes was never used and has been removed.)
 
@@ -366,7 +367,9 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 | Caregiver | Clock in/out, own timesheet, care notes |
 | Placement Coordinator | Pipeline, leads, assessments + placement inbox only |
 | Compliance Manager | Documents, compliance queue |
-| Operations Supervisor | Admin department + personal inbox only |
+| Operations Supervisor (`office_manager`) | Owner/executive tier — full system access, in `FULL_ACCESS_ROLES`, and included in `canViewPayRates` (see `src/lib/permissions.js`). Not merely "Admin department + personal inbox only" despite the title. |
+
+> **Confirmed intentional (2026-09-11).** The `office_manager` functional role was flagged as a possible documentation/code mismatch during the check-entry-safeguards work (`#819`): the role name "Operations Supervisor" reads as a limited role, but the code grants it owner-level access everywhere `canViewPayRates`/`FULL_ACCESS_ROLES` is checked, including the payroll-guard override on Check Register/Record Payment. The owner (Troy) confirmed this is intentional — the role was designed with owner-level access and is assigned on purpose — and it may change later. This table row and the note above were updated to match the code, not the other way around.
 
 **Error Found task routing** follows the `operations` token in `functional_assignment.additional_roles`, not a functional role — see [`docs/TASK_ERROR_FOUND_ROUTING.md`](docs/TASK_ERROR_FOUND_ROUTING.md). When the Operations position changes hands, move the token on Admin Users; no code changes.
 
@@ -493,6 +496,8 @@ const data = await base44.entities.EntityName?.filter(query, "-created_date", 50
 ```javascript
 await base44.entities.EntityName.update(id, { field: value });
 ```
+
+Supabase returns at most 1,000 rows per request, silently. Any fetch that can exceed that must use the paginated helper (`listAll`/`filterAll`/`paginate` in `src/lib/paginatedFetch.js`), never a raw `.list()`/`.filter()` call with a limit >= 1000 or a bespoke offset-loop — see that file's header comment and `scripts/lint-fetch-limits.mjs`.
 
 ### Timestamp normalization
 ```javascript

@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -60,7 +61,7 @@ export default function ExecutiveOverview() {
   const { data: facilities = [], isLoading: loadingF } = useQuery({ queryKey: ["exec-facilities", refreshKey], queryFn: () => base44.entities.Facility.list() });
   const { data: llcs = [] } = useQuery({ queryKey: ["exec-llcs"], queryFn: () => base44.entities.LLC.list() });
   const { data: staff = [] } = useQuery({ queryKey: ["exec-staff", refreshKey], queryFn: () => base44.entities.Staff.filter({ status: "active" }) });
-  const { data: invoices = [] } = useQuery({ queryKey: ["accounting-invoices", "exec", refreshKey], queryFn: () => base44.entities.AccountingInvoice.list("-date", 5000) });
+  const { data: invoices = [] } = useQuery({ queryKey: ["accounting-invoices", "exec", refreshKey], queryFn: () => listAll("AccountingInvoice", "-date") });
   const { data: incidents = [] } = useQuery({ queryKey: ["exec-incidents", refreshKey], queryFn: () => base44.entities.IncidentReport.list() });
 
   const isLoading = loadingR || loadingF;

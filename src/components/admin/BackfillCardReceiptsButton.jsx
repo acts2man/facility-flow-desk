@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
@@ -37,7 +38,7 @@ export default function BackfillCardReceiptsButton() {
       // Candidate card charges: outflow (money out), description carries
       // "CARD ####" OR card_last_four is already set, and not yet reconciled.
       // base44 .filter can't regex on description, so fetch + filter locally.
-      const all = await base44.entities.BankTransaction.list("-transaction_date", 10000);
+      const all = await listAll("BankTransaction", "-transaction_date");
       const candidates = all.filter(t => {
         if (t.status === "reconciled") return false;
         const isOutflow = Number(t.amount) < 0 || t.direction === "debit";

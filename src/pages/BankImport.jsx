@@ -8,6 +8,7 @@
 // /expense-coding access pattern via FunctionalAssignment.assigned_role).
 // Pattern mirrors src/components/PayrollAccessGuard.jsx.
 
+import { filterAll } from "@/lib/paginatedFetch";
 import React, { useMemo, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -140,7 +141,7 @@ export default function BankImportPage() {
       if (!bankAccountId || !dateRange) return [];
       // Pull a window slightly wider than the import range to be safe.
       // We filter client-side.
-      return base44.entities.BankTransaction.filter({ bank_account_id: bankAccountId }, "", 5000);
+      return filterAll("BankTransaction", { bank_account_id: bankAccountId }, "");
     },
     enabled: step === 4 && !!bankAccountId && !!dateRange,
   });
@@ -298,6 +299,30 @@ export default function BankImportPage() {
       }
     }
 
+    // Shared payee-matching engine (check # -> check_register, ACH tail ->
+    // vendor.ach_account_last4) — the SAME engine the Payee Matching
+    // screen's "Run Scan" and Expense Coding's suggestion-on-open call
+    // (find_payee_matches, via run_payee_auto_match /
+    // get_payee_match_suggestion — see
+    // supabase/migrations/20260911073933_shared_payee_matching_engine.sql).
+    // Complements applyVendorRules above (name/pattern based) rather than
+    // replacing it — different signal, same "auto-code confident matches on
+    // import" goal. Bulk-applies CONFIDENT matches only; ambiguous rows are
+    // left for the Payee Matching queue. NULL ids = every eligible pending
+    // debit (its own sweep), so this also self-heals rows stranded by
+    // earlier imports. Best-effort: never makes a successful import look
+    // failed.
+    let payeeMatchApply = null;
+    let payeeMatchApplyError = null;
+    if (createdCount > 0) {
+      try {
+        const res = await base44.functions.invoke("runPayeeAutoMatch", { dry_run: false });
+        payeeMatchApply = res?.data || null;
+      } catch (err) {
+        payeeMatchApplyError = err?.message || "Unknown error";
+      }
+    }
+
     // Persist mapping memory back to BankAccount on first successful commit.
     if (createdCount > 0 && selectedBankAccount) {
       try {
@@ -324,21 +349,33 @@ export default function BankImportPage() {
       eligibleCount: eligible.length,
       ruleApply,
       ruleApplyError,
+      payeeMatchApply,
+      payeeMatchApplyError,
     });
     qc.invalidateQueries({ queryKey: ["bank-transactions"] });
     // Auto-coding writes allocations and flips statuses — refresh those views too.
     qc.invalidateQueries({ queryKey: ["transaction-allocations"] });
+    // Confident payee-engine matches also touch the check register.
+    qc.invalidateQueries({ queryKey: ["check-register-all"] });
 
     // e.g. "412 imported — 87 vendors matched, 12 fully coded, 75 need a home"
     if (createdCount > 0) {
+      const payeeMatchNote = payeeMatchApply?.committed?.length
+        ? ` ${payeeMatchApply.committed.length} payee${payeeMatchApply.committed.length === 1 ? "" : "s"} auto-matched by check#/ACH tail.`
+        : payeeMatchApplyError
+          ? ` Payee auto-match could not run: ${payeeMatchApplyError}.`
+          : "";
       toast({
         title: `${createdCount} imported`,
-        description: ruleApply
-          ? describeApplyResult(ruleApply)
-          : ruleApplyError
-            ? `Vendor rules could not be applied: ${ruleApplyError}`
-            : undefined,
-        variant: ruleApplyError ? "destructive" : undefined,
+        description: [
+          ruleApply
+            ? describeApplyResult(ruleApply)
+            : ruleApplyError
+              ? `Vendor rules could not be applied: ${ruleApplyError}`
+              : "",
+          payeeMatchNote,
+        ].filter(Boolean).join(" ") || undefined,
+        variant: (ruleApplyError || payeeMatchApplyError) ? "destructive" : undefined,
       });
     }
 

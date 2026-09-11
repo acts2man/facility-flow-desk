@@ -6,7 +6,7 @@ import {
   nameTokens, comparePayeeName, payeeNotice,
   defaultLedgerMethod, defaultPayoutRunMethod, llcDisplayName, llcNamer,
   DUPLICATE_TONE, duplicateNotice, outstandingDaysFor,
-  defaultBankAccount, bankAccountLabel,
+  defaultBankAccount, bankAccountLabel, checkVerifyKey,
 } from '../paymentDecisions';
 
 // The live facts these defects were found on, 2026-09-07. Names are real
@@ -30,6 +30,43 @@ const isikeli = {
   id: 'loan-isi', staff_id: 'isi', llc_id: 'LLC-0006', status: 'active',
   installment_amount: 200, balance_remaining: 400, first_period_start: null, installments: [], created_at: '2026-08-01',
 };
+
+describe('checkVerifyKey — drives resetting the "verified against the physical check" checkbox', () => {
+  it('is stable when nothing changes', () => {
+    const a = checkVerifyKey({ checkNumber: '1401', payeeId: 'staff-1', amount: 500 });
+    const b = checkVerifyKey({ checkNumber: '1401', payeeId: 'staff-1', amount: 500 });
+    expect(a).toBe(b);
+  });
+
+  it('changes when the check number changes', () => {
+    const a = checkVerifyKey({ checkNumber: '1401', payeeId: 'staff-1', amount: 500 });
+    const b = checkVerifyKey({ checkNumber: '1402', payeeId: 'staff-1', amount: 500 });
+    expect(a).not.toBe(b);
+  });
+
+  it('changes when the payee changes', () => {
+    const a = checkVerifyKey({ checkNumber: '1401', payeeId: 'staff-1', amount: 500 });
+    const b = checkVerifyKey({ checkNumber: '1401', payeeId: 'staff-2', amount: 500 });
+    expect(a).not.toBe(b);
+  });
+
+  it('changes when the amount changes — the #1401 defect (wrong amount, same everything else)', () => {
+    const a = checkVerifyKey({ checkNumber: '1401', payeeId: 'staff-1', amount: 500 });
+    const b = checkVerifyKey({ checkNumber: '1401', payeeId: 'staff-1', amount: 550 });
+    expect(a).not.toBe(b);
+  });
+
+  it('trims the check number and normalizes the amount, so cosmetic differences do not force an unnecessary re-verify', () => {
+    const a = checkVerifyKey({ checkNumber: ' 1401 ', payeeId: 'staff-1', amount: 500 });
+    const b = checkVerifyKey({ checkNumber: '1401', payeeId: 'staff-1', amount: '500.00' });
+    expect(a).toBe(b);
+  });
+
+  it('tolerates missing inputs without throwing', () => {
+    expect(() => checkVerifyKey({})).not.toThrow();
+    expect(() => checkVerifyKey()).not.toThrow();
+  });
+});
 
 describe('company names', () => {
   it('names the registered entity and its dba, never a bare code', () => {

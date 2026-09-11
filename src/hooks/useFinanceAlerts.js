@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -26,11 +27,11 @@ export function useFinanceAlerts() {
 
   const { data: invoices = [], isLoading: invLoading } = useQuery({
     queryKey: ["accounting-invoices", "all"],
-    queryFn: () => base44.entities.AccountingInvoice.list("-date", 2000),
+    queryFn: () => listAll("AccountingInvoice", "-date"),
   });
   const { data: transactions = [], isLoading: txLoading } = useQuery({
     queryKey: ["bank-transactions", "all"],
-    queryFn: () => base44.entities.BankTransaction.list("", 5000),
+    queryFn: () => listAll("BankTransaction", ""),
   });
   const { data: collectionCases = [], isLoading: ccLoading } = useQuery({
     queryKey: ["collection-cases", "all"],

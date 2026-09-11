@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useState, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { base44 } from '@/api/base44Client';
@@ -133,7 +134,7 @@ export default function LLCDirectory() {
   const { data: facilities = {}, isLoading: loadingFacilities } = useQuery({
     queryKey: ['facility-directory'],
     queryFn: async () => {
-      const allFacilities = await base44.entities.FacilityDirectory.list('', 10000);
+      const allFacilities = await listAll("FacilityDirectory", '');
       const byLLC = {};
       allFacilities.forEach(f => {
         if (!byLLC[f.parent_llc_id]) byLLC[f.parent_llc_id] = [];
