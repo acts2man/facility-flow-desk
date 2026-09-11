@@ -89,6 +89,20 @@ describe("llcLegalName / llcDbaName", () => {
   });
 });
 
+// Financial/auditor-facing exports (e.g. the Intercompany-Transfers and
+// Custom-Rates CSVs) resolve LLC names through llcLegalName, NEVER llcShortName.
+// This pins that llcLegalName returns the registered legal name even for the
+// two LLCs that carry a DBA — so a DBA can never leak into an export column.
+describe("llcLegalName never yields the DBA (export/auditor surfaces)", () => {
+  it("returns the legal name for LLCs that HAVE a dba", () => {
+    expect(llcLegalName("LLC-0002", LLCS)).toBe("1 North American Investment Company LLC");
+    expect(llcLegalName(LLCS["LLC-0004"])).toBe("Diana Garcia (Sole Proprietor)");
+    // and never the operating name
+    expect(llcLegalName("LLC-0002", LLCS)).not.toBe("Abundant Peace");
+    expect(llcLegalName(LLCS["LLC-0004"])).not.toContain("dba");
+  });
+});
+
 describe("llcProseName", () => {
   it("reads 'Legal, dba Trading' when there is a DBA", () => {
     expect(llcProseName("LLC-0002", LLCS))

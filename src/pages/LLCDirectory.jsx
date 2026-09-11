@@ -8,7 +8,6 @@ import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useToast } from '@/components/ui/use-toast';
-import { llcCombinedName } from '@/lib/llcLabel';
 
 function ImportDialog({ isOpen, onClose, onSuccess }) {
   const fileRef = useRef(null);
@@ -176,10 +175,15 @@ export default function LLCDirectory() {
             <CardHeader>
               <div className="flex items-start justify-between">
                 <div>
+                  {/* This card also shows the FEIN, so it leads with the LEGAL
+                      name (llc.name); the DBA / operating name is a subtitle. */}
                   <CardTitle className="flex items-center gap-2">
                     <Building2 className="w-5 h-5 text-primary" />
-                    {llcCombinedName(llc)}
+                    {llc.name}
                   </CardTitle>
+                  {llc.dba_name?.trim() && (
+                    <p className="text-sm text-muted-foreground mt-1">DBA: {llc.dba_name.trim()}</p>
+                  )}
                   {llc.llc_id && <Badge variant="outline" className="mt-2">{llc.llc_id}</Badge>}
                 </div>
               </div>
