@@ -3,16 +3,14 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { format } from "date-fns";
-import { BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, LineChart, Line } from "recharts";
+import { BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
-import BudgetAlertsList from "@/components/budget/BudgetAlertsList";
+import ReservePlanningSection from "@/components/budget/ReservePlanningSection";
 import { accountTypeOf, isDepositTransaction } from "@/lib/financeUtils";
-import { TrendingDown, TrendingUp, DollarSign, AlertTriangle, Calendar, Code2, ArrowRight, FileX } from "lucide-react";
+import { DollarSign, Code2, ArrowRight, FileX } from "lucide-react";
 
 const COLORS = ["#3b82f6", "#ef4444", "#10b981", "#f59e0b", "#8b5cf6", "#06b6d4", "#ec4899", "#14b8a6"];
 
@@ -54,11 +52,6 @@ export default function FinanceDashboard() {
     queryFn: () => base44.entities.TransactionAllocation.list("", 10000),
   });
 
-  const { data: budgets = [] } = useQuery({
-    queryKey: ["facility-budgets", month],
-    queryFn: () => base44.entities.FacilityBudget.filter({ budget_month: month }),
-  });
-
   // Create transaction map for easy lookup
   const transactionMap = useMemo(() => {
     const map = new Map();
@@ -90,7 +83,12 @@ export default function FinanceDashboard() {
         const txnMonth = txn.transaction_date?.substring(0, 7);
         if (txnMonth !== month) return false;
 
-        if (selectedFacility !== "all" && txn.facility_id !== selectedFacility) return false;
+        // Facility lives on the ALLOCATION (100% populated), never on the bank
+        // transaction (bank_transaction.facility_id is NULL on every row). Same
+        // fix applied to the Coded Transactions page — grouping/filtering by
+        // txn.facility_id silently bucketed every home as "unknown" and made
+        // per-facility selection return nothing.
+        if (selectedFacility !== "all" && a.facility_id !== selectedFacility) return false;
 
         // This is an expense dashboard: only expense-coded allocations count.
         // Income (6xx) and non-expense (9xx) categories are excluded via
@@ -119,8 +117,8 @@ export default function FinanceDashboard() {
     const facilityMap = {};
 
     filteredAllocations.forEach(a => {
-      const txn = transactionMap.get(a.bank_transaction_id);
-      const fid = txn.facility_id || "unknown";
+      // Facility is on the allocation, not the bank transaction (see filter note).
+      const fid = a.facility_id || "unknown";
       const category = categories.find(c => c.id === a.expense_category_id);
       // Expense only — skip income (6xx) and non-expense (9xx)
       if (accountTypeOf(category) !== "expense") return;
@@ -188,70 +186,14 @@ export default function FinanceDashboard() {
       .slice(0, 10);
   }, [filteredAllocations, transactionMap]);
 
-  // Fetch budget alerts
-  const { data: budgetAlerts = [] } = useQuery({
-    queryKey: ["budget-alerts", selectedFacility, month],
-    queryFn: () =>
-      selectedFacility !== "all"
-        ? base44.entities.BudgetAlert.filter({
-            facility_id: selectedFacility,
-            budget_month: month,
-            status: "active",
-          })
-        : Promise.resolve([]),
-    enabled: selectedFacility !== "all",
-  });
-
-  // Section 4: Budget vs Actual (expenses only)
-  const budgetVsActual = useMemo(() => {
-    const categoryMap = {};
-
-    filteredAllocations.forEach(a => {
-      const cid = a.expense_category_id || "uncategorized";
-      const category = categories.find(c => c.id === cid);
-      // Budgets are an expense concept only — skip income (6xx) and non-expense (9xx)
-      if (accountTypeOf(category) !== "expense") return;
-
-      if (!categoryMap[cid]) {
-        categoryMap[cid] = { actual: 0, budget: 0 };
-      }
-      categoryMap[cid].actual += a.expenseAmount;
-    });
-
-    budgets.forEach(b => {
-      const budgetCategory = categories.find(c => c.id === b.expense_category_id);
-      // Budgets are an expense concept only — skip income (6xx) and non-expense (9xx)
-      if (accountTypeOf(budgetCategory) !== "expense") return;
-
-      if (!categoryMap[b.expense_category_id]) {
-        categoryMap[b.expense_category_id] = { actual: 0, budget: 0 };
-      }
-      categoryMap[b.expense_category_id].budget = b.budget_amount;
-    });
-
-    const alertedCategories = new Set(budgetAlerts.map(a => a.expense_category_id));
-
-    return Object.entries(categoryMap)
-      .map(([id, data]) => ({
-        id,
-        name: categories.find(c => c.id === id)?.name || id,
-        actual: Math.round(data.actual * 100) / 100,
-        budget: Math.round(data.budget * 100) / 100,
-        variance: Math.round((data.actual - data.budget) * 100) / 100,
-        isOverBudget: data.actual > data.budget,
-        hasAlert: alertedCategories.has(id),
-      }))
-      .sort((a, b) => Math.abs(b.variance) - Math.abs(a.variance));
-  }, [filteredAllocations, budgets, categories, budgetAlerts]);
-
-  // Totals
   // Facility-level metrics (expenses only)
   const facilityMetrics = useMemo(() => {
     const metricsMap = {};
 
     filteredAllocations.forEach(a => {
       const txn = transactionMap.get(a.bank_transaction_id);
-      const fid = txn?.facility_id || "unknown";
+      // Facility is on the allocation, not the bank transaction (see filter note).
+      const fid = a.facility_id || "unknown";
       const category = categories.find(c => c.id === a.expense_category_id);
       // Expense only — skip income (6xx) and non-expense (9xx)
       if (accountTypeOf(category) !== "expense") return;
@@ -298,8 +240,6 @@ export default function FinanceDashboard() {
   }, [filteredAllocations, transactionMap, facilities, categories]);
 
   const totalSpend = Math.round(filteredAllocations.reduce((sum, a) => sum + (a.amount || 0), 0) * 100) / 100;
-  const totalBudget = Math.round(budgets.reduce((sum, b) => sum + (b.budget_amount || 0), 0) * 100) / 100;
-  const overBudgetCount = budgetVsActual.filter(b => b.isOverBudget).length;
 
   // True only while the first fetch is in flight. Once the bank-transaction
   // and allocation queries resolve — even to empty arrays — the page renders
@@ -356,10 +296,10 @@ export default function FinanceDashboard() {
         </Select>
       </div>
 
-      {/* Budget Alerts */}
-      {selectedFacility !== "all" && (
-        <BudgetAlertsList facilityId={selectedFacility} month={month} />
-      )}
+      {/* Reserve Planning — the generated 3-month cash-reserve target per home,
+          rolling up to LLC. Replaces the retired hand-entered "budget vs actual"
+          surface, which read a FacilityBudget table that never existed. */}
+      <ReservePlanningSection />
 
       {/* Alerts */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
@@ -409,60 +349,20 @@ export default function FinanceDashboard() {
         )}
       </div>
 
-      {/* Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+      {/* Summary — actual coded operating expenses for the selected month. The
+          former Budget / Variance / Over-Budget cards were removed with the
+          FacilityBudget surface; a real budget is now the Reserve target above. */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-8">
         <Card>
           <CardContent className="p-4">
             <div className="flex items-center justify-between">
               <div>
-                <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Operating Expenses</p>
+                <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Operating Expenses ({month})</p>
                 <p className="text-2xl font-bold text-foreground mt-1">${totalSpend.toLocaleString()}</p>
               </div>
               <DollarSign className="w-8 h-8 text-primary/30" />
             </div>
-            <p className="text-xs text-muted-foreground mt-2">(non-expense categories excluded)</p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Budget</p>
-                <p className="text-2xl font-bold text-foreground mt-1">${totalBudget.toLocaleString()}</p>
-              </div>
-              <Calendar className="w-8 h-8 text-blue-500/30" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Variance</p>
-                <p className={`text-2xl font-bold mt-1 ${totalSpend > totalBudget ? "text-red-600" : "text-green-600"}`}>
-                  ${Math.abs(totalSpend - totalBudget).toLocaleString()}
-                </p>
-              </div>
-              {totalSpend > totalBudget ? (
-                <TrendingUp className="w-8 h-8 text-red-500/30" />
-              ) : (
-                <TrendingDown className="w-8 h-8 text-green-500/30" />
-              )}
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Over Budget</p>
-                <p className="text-2xl font-bold text-red-600 mt-1">{overBudgetCount}</p>
-              </div>
-              <AlertTriangle className="w-8 h-8 text-red-500/30" />
-            </div>
+            <p className="text-xs text-muted-foreground mt-2">Coded expense allocations only (non-expense categories excluded)</p>
           </CardContent>
         </Card>
       </div>
@@ -585,75 +485,6 @@ export default function FinanceDashboard() {
                   ))}
                 </tbody>
               </table>
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Budget vs Actual */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-lg">Budget vs Actual by Category</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {budgetVsActual.length === 0 ? (
-            <EmptyState title="No data" description="No budget data found" />
-          ) : (
-            <div className="space-y-3">
-              {budgetVsActual.map(item => (
-                <div
-                  key={item.id}
-                  className={`border rounded-lg p-3 transition-colors ${
-                    item.hasAlert && item.isOverBudget
-                      ? "border-red-300 bg-red-50"
-                      : item.hasAlert
-                        ? "border-amber-300 bg-amber-50"
-                        : "border-border"
-                  }`}
-                >
-                  <div className="flex items-start justify-between mb-2">
-                    <div className="flex-1">
-                      <p className={`text-sm font-medium ${item.hasAlert ? "text-red-900" : "text-foreground"}`}>
-                        {item.name}
-                      </p>
-                    </div>
-                    <div className="flex gap-1">
-                      {item.hasAlert && (
-                        <Badge className="bg-red-100 text-red-700 text-xs">⚠ Alert</Badge>
-                      )}
-                      {item.isOverBudget ? (
-                        <Badge className="bg-red-100 text-red-700">Over Budget</Badge>
-                      ) : (
-                        <Badge className="bg-green-100 text-green-700">On Track</Badge>
-                      )}
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2 text-xs">
-                    <div>
-                      <p className="text-muted-foreground">Budget</p>
-                      <p className="font-semibold text-foreground">${item.budget.toLocaleString()}</p>
-                    </div>
-                    <div>
-                      <p className="text-muted-foreground">Actual</p>
-                      <p className={`font-semibold ${item.isOverBudget ? "text-red-600" : "text-foreground"}`}>
-                        ${item.actual.toLocaleString()}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-muted-foreground">Variance</p>
-                      <p className={`font-semibold ${item.isOverBudget ? "text-red-600" : "text-green-600"}`}>
-                        ${item.variance.toLocaleString()}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="mt-2 bg-muted rounded-full h-2">
-                    <div
-                      className={`h-full rounded-full transition-all ${item.isOverBudget ? (item.hasAlert ? "bg-red-600" : "bg-red-500") : "bg-green-500"}`}
-                      style={{ width: `${Math.min((item.actual / item.budget) * 100, 100)}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
             </div>
           )}
         </CardContent>

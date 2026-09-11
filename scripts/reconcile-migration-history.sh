@@ -62,7 +62,7 @@ command -v supabase >/dev/null 2>&1 || {
 #      never run; this is the one that lands the change.)
 #
 #    NOTE: the pending-PR migrations (#753 20260907130000, #788 20260910150000,
-#    #793 20260910160000) are NOT in this repo yet — they will-run on their own
+#    #793 20260911042413) are NOT in this repo yet — they will-run on their own
 #    when those PRs merge AFTER this reconcile. Do not add them here.
 WILL_RUN=(
   20260910170000

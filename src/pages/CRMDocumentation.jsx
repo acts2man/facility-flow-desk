@@ -578,7 +578,7 @@ Entities
 - ChartOfAccounts — accounting chart of accounts
 - BankStatementBalance — per-account, per-period opening/closing statement balances (basis of reconciliation; source 'manual' | 'plaid')
 - (removed) JournalEntry / JournalLine / FinancialLedger / BankReconciliation / BankTransactionPairing — never existed as Supabase tables. This business does not run a double-entry general ledger; accounting is category-coded bank transactions plus AR invoices. The pages that referenced them (including /finance-gl "Journal Entries") were non-functional and have been removed
-- DefaultExpenseProfile / FacilityBudget / BudgetAlert — budget management
+- (removed) FacilityBudget / BudgetAlert — the old "budget vs actual" surface read a FacilityBudget table that never existed (and a budget_alert table nothing ever wrote), so it always showed $0. Retired. A real budget is now the GENERATED cash-reserve target: get_reserve_targets() computes a per-home 3-month reserve from payroll (contractor_payment), structured fixed costs (facility_lease / facility_insurance_policy / facility_utility_account), coded opex (transaction_allocation), and LLC-level bed-lease (bed_lease_monthly_owed) — surfaced in Reserve Planning on /finance-dashboard. Reserve/discretionary + facility/corporate classification lives on expense_category (reserve_class / cost_scope)
 
 Transaction Lifecycle
 ----------------------
