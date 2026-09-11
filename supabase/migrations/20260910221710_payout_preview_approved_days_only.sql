@@ -606,6 +606,7 @@ DECLARE
   v_oid   oid;
   v_def   text;
   v_next  text;
+  v_code  text;   -- v_def with its COMMENT LINES REMOVED; see the must-be-gone check
   v_n_old int;
   v_n_new int;
   v_len   int;
@@ -724,8 +725,28 @@ BEGIN
   END IF;
 
   -- The broken expression must be gone, not merely outnumbered.
-  IF position('sum(case when pv.day_source' in v_def) <> 0 THEN
-    RAISE EXCEPTION 'the day_source-based unconfirmed sum is still there';
+  --
+  -- ⚠️ THIS IS ASSERTED ON THE CODE, WITH COMMENT LINES STRIPPED, AND IT HAS TO
+  -- BE. The replacement above deliberately QUOTES the old expression in a
+  -- comment, to explain what was wrong:
+  --
+  --       --     sum(case when pv.day_source='timecard' then 0 else ... end)
+  --
+  -- so a naive search of the whole definition finds the comment, concludes the
+  -- patch failed, and rolls back a migration that in fact applied perfectly.
+  -- That is exactly what happened on the 2026-09-11 03:30 UTC production
+  -- deploy: all three needles applied, the function came out byte-for-byte the
+  -- expected 3,557 characters, and this line then refused it.
+  --
+  -- The rule: a must-be-ABSENT assertion reads v_code, never v_def. A
+  -- must-be-PRESENT assertion may read either — a comment cannot make one of
+  -- those pass when the code is missing, only the reverse.
+  v_code := (SELECT coalesce(string_agg(ln, E'\n'), '')
+               FROM unnest(string_to_array(v_def, E'\n')) AS ln
+              WHERE ltrim(ln) NOT LIKE '--%');
+
+  IF position('sum(case when pv.day_source' in v_code) <> 0 THEN
+    RAISE EXCEPTION 'the day_source-based unconfirmed sum is still there (found in CODE, not a comment)';
   END IF;
 
   -- CREATE OR REPLACE: the return type is unchanged, so this applies in place
@@ -736,7 +757,7 @@ END
 $runs$;
 
 DO $runs_verify$
-DECLARE d text;
+DECLARE d text; d_code text;
 BEGIN
   SELECT pg_get_functiondef(p.oid) INTO d
     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -747,8 +768,14 @@ BEGIN
     RAISE EXCEPTION 'get_payout_runs is not reading the preview unconfirmed count'; END IF;
   IF d NOT LIKE '%sum(coalesce(pv.unapproved_days,0)) unapproved%' THEN
     RAISE EXCEPTION 'get_payout_runs is not reading the preview unapproved count'; END IF;
-  IF d LIKE '%pending_tc%' THEN
-    RAISE EXCEPTION 'pending_tc survived — the unapproved count still has two sources'; END IF;
+  -- Same trap as the block above: the replacement's own comment says
+  -- "(pending_tc and this join are gone: ...)", so LIKE '%pending_tc%' over the
+  -- whole definition matches the explanation rather than surviving code.
+  d_code := (SELECT coalesce(string_agg(ln, E'\n'), '')
+               FROM unnest(string_to_array(d, E'\n')) AS ln
+              WHERE ltrim(ln) NOT LIKE '--%');
+  IF d_code LIKE '%pending_tc%' THEN
+    RAISE EXCEPTION 'pending_tc survived in CODE — the unapproved count still has two sources'; END IF;
   IF d NOT LIKE '%full outer join runs on runs.llc_id = pv_agg.llc%' THEN
     RAISE EXCEPTION 'get_payout_runs lost its full outer join'; END IF;
 

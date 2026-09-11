@@ -551,6 +551,67 @@ describe('both screens now read ONE source for the day counts', () => {
   });
 });
 
+// ── THE 2026-09-11 03:30 UTC DEPLOY FAILURE ─────────────────────────────────
+// The migration merged and the production deploy rolled back on the migration's
+// OWN guard: ERROR: the day_source-based unconfirmed sum is still there
+// (SQLSTATE P0001). The patch had not failed. All three needles applied and the
+// function came out byte-for-byte as this file derives it — but the
+// replacement DELIBERATELY QUOTES the old expression in a comment, to say what
+// was wrong with it, and the guard searched the whole definition.
+//
+// A must-be-ABSENT assertion has to read the CODE. A must-be-PRESENT one may
+// read either: a comment cannot make one of those pass when the code is gone,
+// only the reverse. These tests execute the substitution and then evaluate both
+// guards the way the migration now evaluates them.
+
+describe('a must-be-ABSENT guard reads the code, not the comments', () => {
+  const patchedRuns = applyAll(LIVE_RUNS, RUNS_NEEDLES);
+
+  it('reproduces the false positive that rolled the deploy back', () => {
+    // What the deployed guard matched, verbatim — a comment, not an expression.
+    expect(patchedRuns).toContain(
+      "  --     sum(case when pv.day_source='timecard' then 0 else coalesce(pv.days,0) end)");
+    expect(patchedRuns).toContain(
+      '  -- (pending_tc and this join are gone: the unapproved count is pv_agg');
+    // Whole-definition searches — what the migration used to do — still hit.
+    expect(patchedRuns.includes('sum(case when pv.day_source')).toBe(true);
+    expect(patchedRuns.includes('pending_tc')).toBe(true);
+  });
+
+  it('is clean once the comment lines are stripped', () => {
+    expect(code(patchedRuns).includes('sum(case when pv.day_source')).toBe(false);
+    expect(code(patchedRuns).includes('pending_tc')).toBe(false);
+  });
+
+  it('still fires when the old code really is there — not vacuous', () => {
+    expect(code(LIVE_RUNS).includes('sum(case when pv.day_source')).toBe(true);
+    expect(code(LIVE_RUNS).includes('pending_tc')).toBe(true);
+  });
+
+  it('is how the migration now asserts it', () => {
+    // Both guards read a comment-stripped copy, built the same way.
+    expect(RUNS_BLOCK).toContain("WHERE ltrim(ln) NOT LIKE '--%'");
+    expect(RUNS_BLOCK).toContain("position('sum(case when pv.day_source' in v_code) <> 0");
+    expect(RUNS_BLOCK).not.toContain("position('sum(case when pv.day_source' in v_def)");
+    const verify = SQL.slice(SQL.indexOf('DO $runs_verify$'), SQL.indexOf('$runs_verify$;'));
+    expect(verify).toContain("WHERE ltrim(ln) NOT LIKE '--%'");
+    expect(verify).toContain("IF d_code LIKE '%pending_tc%' THEN");
+    expect(verify).not.toContain("IF d LIKE '%pending_tc%' THEN");
+  });
+
+  it('leaves every other guard reading the whole definition, as it should', () => {
+    // The two early-exit guards evaluate the LIVE text before any replacement
+    // text exists, so no comment of ours can reach them.
+    expect(SQL).toContain("IF v_def LIKE '%v_require%' THEN");
+    expect(SQL).toContain("IF v_def LIKE '%pv.unconfirmed_days%' THEN");
+    expect(code(LIVE).includes('v_require')).toBe(false);
+    expect(code(LIVE_RUNS).includes('pv.unconfirmed_days')).toBe(false);
+    // And there are exactly two must-be-ABSENT guards in the whole migration.
+    const absent = SQL.match(/IF (?:position\([^\n]*\) <> 0|(?:v_code|d_code) LIKE)/g) || [];
+    expect(absent).toHaveLength(2);
+  });
+});
+
 describe('nothing outside the brief is touched', () => {
   it('names no billing, timesheet-link, dispatch or issuer object', () => {
     ['accounting_invoice', 'accounting_payment', 'billing_profile', 'recurringBillingRun',
