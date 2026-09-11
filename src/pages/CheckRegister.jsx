@@ -181,6 +181,27 @@ function suggestNextCheckNumber(existingForAccount) {
 // can be unit-tested alongside the register search predicates. Same rules, same
 // behaviour — see that module's doc comment.
 
+// Soft, dismissible warning only — never a save-blocker. Multiple checkbooks per
+// company are normal (see the Accounting Exceptions rules "duplicate_check_number"
+// / "check_number_cross_account_reuse"), so this never prevents saving; it only
+// flags a typed number that falls well outside that account's recent range, which
+// is worth a second look before printing.
+function checkNumberOutOfRange(typed, existingForAccount) {
+  const s = String(typed || "").trim();
+  if (!/^\d+$/.test(s)) return false;
+  const n = parseInt(s, 10);
+  const nums = existingForAccount
+    .map(r => String(r.check_number || "").trim())
+    .filter(x => /^\d+$/.test(x))
+    .map(x => parseInt(x, 10));
+  if (nums.length < 3) return false; // not enough history to judge a "recent range"
+  const recent = nums.slice(-25); // most recently entered, not necessarily sorted by number
+  const lo = Math.min(...recent);
+  const hi = Math.max(...recent);
+  const span = Math.max(hi - lo, 25);
+  return n < lo - span || n > hi + span;
+}
+
 export default function CheckRegister() {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -1634,6 +1655,14 @@ function AddCheckDialog({
                 className="mt-1 font-mono"
                 placeholder="e.g. 4113"
               />
+              {checkNumberOutOfRange(
+                form.check_number,
+                existingEntries.filter(e => e.bank_account_id === form.bank_account_id)
+              ) && (
+                <p className="mt-1 text-xs text-amber-600">
+                  This number doesn't match recent checks from this account. Confirm it's the right checkbook.
+                </p>
+              )}
             </div>
             <div>
               <label className="text-sm font-medium">Date *</label>
