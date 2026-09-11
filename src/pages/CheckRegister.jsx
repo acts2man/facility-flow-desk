@@ -1,13 +1,15 @@
 import React, { useState, useMemo, useEffect, useRef } from "react";
+import { Link } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
-import { canAccess } from "@/lib/permissions";
+import { canAccess, canViewPayRates } from "@/lib/permissions";
 import { format, parseISO } from "date-fns";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup, SelectLabel,
@@ -22,7 +24,10 @@ import {
 } from "lucide-react";
 import { findCheckClearingMatches, clearCheck, findNullCheckCandidates, stampAndClear } from "@/lib/checkClearingMatch";
 import { accountTypeOf } from "@/lib/financeUtils";
-import { matchesCheckSearch, findDuplicateCheck } from "@/lib/checkRegisterSearch";
+import {
+  matchesCheckSearch, findDuplicateCheck, findDuplicateCheckDifferentAccount,
+} from "@/lib/checkRegisterSearch";
+import { checkVerifyKey } from "@/lib/paymentDecisions";
 import {
   groupCodingCategories, workerAdvanceRowMissingStaff, workerAdvanceStaffError,
   staffPickerOptions, staffOptionLabels, isWorkerAdvanceCategoryId,
@@ -180,6 +185,97 @@ function suggestNextCheckNumber(existingForAccount) {
 // findDuplicateCheck now lives in @/lib/checkRegisterSearch (imported above) so it
 // can be unit-tested alongside the register search predicates. Same rules, same
 // behaviour — see that module's doc comment.
+
+/**
+ * Required confirmation before a check can be saved. Guards against #1401 —
+ * an auto-suggested check number AND a wrong amount both went out unverified
+ * because nothing made the operator look at the physical check.
+ *
+ * The parent owns `checked`/`onChange`; the parent is also responsible for
+ * resetting `checked` back to false whenever the check number, payee, or
+ * amount changes (see checkVerifyKey in @/lib/paymentDecisions).
+ */
+function VerifyPhysicalCheckField({ checked, onChange }) {
+  return (
+    <label className="flex items-start gap-2 text-sm cursor-pointer rounded-md border border-border p-3 bg-muted/20">
+      <Checkbox checked={checked} onCheckedChange={(v) => onChange(v === true)} className="mt-0.5" />
+      <span>
+        I have verified the check number, payee, and amount against the physical check.
+      </span>
+    </label>
+  );
+}
+
+/**
+ * Non-blocking amber warning: the same check number + amount + payee already
+ * exists on a DIFFERENT bank account — a likely copy/paste error picking the
+ * wrong account, not a duplicate-number violation (that's findDuplicateCheck,
+ * which blocks).
+ */
+function DifferentAccountDuplicateWarning({ dupe, bankAccountById, vendorById }) {
+  if (!dupe) return null;
+  const acct = bankAccountById[dupe.bank_account_id];
+  const payee = vendorById[dupe.vendor_id]?.display_name || dupe.memo?.trim() || "Unknown payee";
+  const date = dupe.check_date ? format(parseISO(dupe.check_date), "MMM d, yyyy") : "no date";
+  return (
+    <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-800 flex items-start gap-2">
+      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+      <span>
+        Check #{String(dupe.check_number).trim()} for {payee} at {fmtMoney(dupe.amount)} already exists on{" "}
+        <strong>{acct ? `${acct.account_name}${acct.last_four ? ` ••${acct.last_four}` : ""}` : "a different bank account"}</strong>{" "}
+        (dated {date}). If this is the same check, you may have picked the wrong account.
+      </span>
+    </div>
+  );
+}
+
+/**
+ * The payroll-check guard on Check Register manual entry (Add only — never
+ * shown on RecordPaymentDialog, which IS the correct payout flow). A vendor
+ * linked to a Staff record (Vendor.staff_id) is very likely a payroll payee;
+ * checks for them must be recorded from the payout screen (RecordPaymentDialog
+ * / payout_run_mark_paid) so the payout learns it was paid. Recording it here
+ * directly is exactly how the 9/10 incident happened: the payout never
+ * cleared, so record_contractor_payment then rejected the same check numbers
+ * as duplicates.
+ *
+ * Override is Leadership-only (canViewPayRates: app_manager, executive_director,
+ * office_manager) and requires a typed reason, persisted onto the memo for an
+ * audit trail.
+ */
+function PayrollGuardBanner({ canOverride, overrideChecked, onOverrideChange, overrideReason, onReasonChange }) {
+  return (
+    <div className="rounded-md border border-red-300 bg-red-50 p-3 text-xs text-red-800 space-y-2">
+      <div className="flex items-start gap-2">
+        <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+        <span>
+          This payee is linked to a staff/worker record. Payroll checks must be recorded from the
+          payout screen so the payout is marked paid.{" "}
+          <Link to="/payments" className="underline font-medium">Go to the payout screen</Link>
+        </span>
+      </div>
+      {canOverride && (
+        <div className="space-y-2 pt-1 border-t border-red-200">
+          <label className="flex items-start gap-2 cursor-pointer font-medium">
+            <Checkbox checked={overrideChecked} onCheckedChange={(v) => onOverrideChange(v === true)} className="mt-0.5" />
+            <span>Override — I am recording this payroll check here on purpose.</span>
+          </label>
+          {overrideChecked && (
+            <div>
+              <label className="block font-medium mb-1">Reason for override *</label>
+              <textarea
+                value={overrideReason}
+                onChange={(e) => onReasonChange(e.target.value)}
+                className="w-full h-16 border border-red-300 rounded-md p-2 text-xs bg-background"
+                placeholder="Why is this payroll check being recorded outside the payout screen?"
+              />
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function CheckRegister() {
   const qc = useQueryClient();
@@ -513,6 +609,9 @@ export default function CheckRegister() {
           billingContacts={billingContacts}
           invoices={invoices}
           existingEntries={entries}
+          bankAccountById={bankAccountById}
+          vendorById={vendorById}
+          canOverridePayrollGuard={canViewPayRates(functionalRole)}
           onCreated={() => qc.invalidateQueries({ queryKey: ["check-register-all"] })}
         />
       )}
@@ -538,6 +637,9 @@ export default function CheckRegister() {
           payerAliases={payerAliases}
           billingContacts={billingContacts}
           invoices={invoices}
+          existingEntries={entries}
+          bankAccountById={bankAccountById}
+          vendorById={vendorById}
           onSaved={() => qc.invalidateQueries({ queryKey: ["check-register-all"] })}
         />
       )}
@@ -1409,7 +1511,7 @@ function CheckAllocationGrid({ isRefund, derivedLlc, allocations, setAllocations
 function AddCheckDialog({
   open, onOpenChange, bankAccounts, vendors, categories,
   facilities, residents, staff = [], payerAliases, billingContacts, invoices,
-  existingEntries, onCreated,
+  existingEntries, bankAccountById, vendorById, canOverridePayrollGuard = false, onCreated,
 }) {
   const { toast } = useToast();
   const [saving, setSaving] = useState(false);
@@ -1434,6 +1536,15 @@ function AddCheckDialog({
   const [allocations, setAllocations] = useState([
     { facility_id: "", expense_category_id: "", resident_id: null, staff_id: null, amount: 0, notes: "" },
   ]);
+  // Rule 2 — required confirmation. Reset to unchecked whenever the check
+  // number, payee, or amount changes (checkVerifyKey), never left to survive
+  // a field edit after the operator ticked it.
+  const [verified, setVerified] = useState(false);
+  // Rule 3 — payroll guard override (Leadership only). Reset with the same
+  // triggers as the checkbox above, since a different check needs its own
+  // override decision.
+  const [payrollOverride, setPayrollOverride] = useState(false);
+  const [payrollOverrideReason, setPayrollOverrideReason] = useState("");
 
   const set = (k, v) => setForm(prev => ({ ...prev, [k]: v }));
 
@@ -1442,6 +1553,45 @@ function AddCheckDialog({
   const selectedVendor = vendors.find(v => v.id === form.vendor_id);
   const isRefund = checkType === "refund";
   const amountNum = Number(form.amount) || 0;
+  // Rule 1 — never auto-filled. Shown as a non-binding hint only; the input's
+  // VALUE is never set from this.
+  const suggestedNumberHint = useMemo(() => {
+    if (!form.bank_account_id) return "";
+    return suggestNextCheckNumber(existingEntries.filter(e => e.bank_account_id === form.bank_account_id));
+  }, [form.bank_account_id, existingEntries]);
+
+  // Rule 3 — is the current payee a payroll payee (Vendor.staff_id set)?
+  const payeeIsPayroll = !isRefund && !!selectedVendor?.staff_id;
+
+  // Reset verify + payroll-override state whenever check number, payee, or
+  // amount changes (checkVerifyKey — same key logic RecordPaymentDialog uses).
+  const verifyKey = checkVerifyKey({
+    checkNumber: form.check_number,
+    payeeId: isRefund ? form.refund_payee : form.vendor_id,
+    amount: amountNum,
+  });
+  const prevVerifyKey = useRef(verifyKey);
+  useEffect(() => {
+    if (prevVerifyKey.current !== verifyKey) {
+      prevVerifyKey.current = verifyKey;
+      setVerified(false);
+      setPayrollOverride(false);
+      setPayrollOverrideReason("");
+    }
+  }, [verifyKey]);
+
+  // Rule 4 — non-blocking warning: same check #, amount, payee on a DIFFERENT
+  // bank account.
+  const differentAccountDupe = useMemo(() => {
+    if (!form.bank_account_id || !form.check_number?.trim() || !(amountNum > 0)) return null;
+    return findDuplicateCheckDifferentAccount(existingEntries, {
+      bankAccountId: form.bank_account_id,
+      checkNumber: form.check_number,
+      amount: amountNum,
+      vendorId: isRefund ? null : form.vendor_id,
+      memo: form.memo,
+    });
+  }, [existingEntries, form.bank_account_id, form.check_number, amountNum, form.vendor_id, form.memo, isRefund]);
 
   // Shared coding vocabularies (see the helpers above CheckTypeToggle) — identical
   // to what Edit uses, so Add and Edit stay in lockstep.
@@ -1455,13 +1605,9 @@ function AddCheckDialog({
   const selectedRefundPayee = refundPayeeOptions.find(o => o.value === form.refund_payee) || null;
   const invoiceOptions = useMemo(() => buildInvoiceOptions(invoices, derivedLlc), [invoices, derivedLlc]);
 
-  // Suggest next check number when a bank account is picked (and field is empty).
-  useEffect(() => {
-    if (!form.bank_account_id || form.check_number) return;
-    const accountEntries = existingEntries.filter(e => e.bank_account_id === form.bank_account_id);
-    const next = suggestNextCheckNumber(accountEntries);
-    if (next) setForm(prev => ({ ...prev, check_number: next }));
-  }, [form.bank_account_id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Rule 1 — check numbers are NEVER auto-filled into the field. The field
+  // starts and stays blank until the operator types it (suggestedNumberHint
+  // above is shown only as a non-binding placeholder/hint).
 
   // Pre-fill the single default row's category from Vendor.default_expense_category_id
   // (payment mode only, single-row, still-empty category).
@@ -1509,6 +1655,26 @@ function AddCheckDialog({
     if (!isRefund && !form.vendor_id) return toast({ title: "Payee (vendor) is required", variant: "destructive" });
     if (isRefund && !form.refund_payee) return toast({ title: "Refund payee is required", variant: "destructive" });
     if (!(amountNum > 0)) return toast({ title: "Amount must be a positive number", variant: "destructive" });
+    if (!verified) return toast({ title: "Verify the check against the physical check first", variant: "destructive" });
+
+    // Rule 3 — payroll guard. A vendor linked to staff is a payroll payee;
+    // this check must come from the payout screen instead. Leadership may
+    // override, but only with a typed reason.
+    if (payeeIsPayroll && !canOverridePayrollGuard) {
+      return toast({
+        title: "Payroll checks must be recorded from the payout screen",
+        description: "So the payout is marked paid. Use the payout screen (/payments) instead.",
+        variant: "destructive",
+      });
+    }
+    if (payeeIsPayroll && canOverridePayrollGuard) {
+      if (!payrollOverride) {
+        return toast({ title: "Confirm the payroll-check override before saving", variant: "destructive" });
+      }
+      if (!payrollOverrideReason.trim()) {
+        return toast({ title: "A reason is required to override the payroll guard", variant: "destructive" });
+      }
+    }
 
     // Allocation split validation (shared with Edit): facility + category +
     // positive amount per line, lines sum to the check amount, refund lines income.
@@ -1545,13 +1711,20 @@ function AddCheckDialog({
 
       // Payee routing (shared with Edit): vendors use vendor_id; non-vendor refund
       // payees have no FK column, so their name rides in memo.
-      const { vendor_id, memo } = routeCheckPayee({
+      let { vendor_id, memo } = routeCheckPayee({
         isRefund,
         refundPayeeValue: form.refund_payee,
         refundPayeeLabel: selectedRefundPayee?.label,
         vendorId: form.vendor_id,
         memo: form.memo,
       });
+
+      // Rule 3 audit trail — the override reason is persisted onto the memo,
+      // the same pattern RecordPaymentDialog uses for loanSkipReason.
+      if (payeeIsPayroll && canOverridePayrollGuard && payrollOverride && payrollOverrideReason.trim()) {
+        const overrideNote = `[Payroll guard override] ${payrollOverrideReason.trim()}`;
+        memo = memo ? `${memo} — ${overrideNote}` : overrideNote;
+      }
 
       const cleanAllocations = allocations.map(a => ({
         facility_id: a.facility_id,
@@ -1632,8 +1805,13 @@ function AddCheckDialog({
                 value={form.check_number}
                 onChange={(e) => set("check_number", e.target.value)}
                 className="mt-1 font-mono"
-                placeholder="e.g. 4113"
+                placeholder={suggestedNumberHint ? `e.g. ${suggestedNumberHint}` : "e.g. 4113"}
               />
+              {suggestedNumberHint && !form.check_number && (
+                <p className="text-[11px] text-muted-foreground mt-1">
+                  Next on this account is likely #{suggestedNumberHint} — verify against the physical check before typing it.
+                </p>
+              )}
             </div>
             <div>
               <label className="text-sm font-medium">Date *</label>
@@ -1655,6 +1833,16 @@ function AddCheckDialog({
             onVendorChange={(id) => set("vendor_id", id)}
             onRefundPayeeChange={(v) => set("refund_payee", v)}
           />
+
+          {payeeIsPayroll && (
+            <PayrollGuardBanner
+              canOverride={canOverridePayrollGuard}
+              overrideChecked={payrollOverride}
+              onOverrideChange={setPayrollOverride}
+              overrideReason={payrollOverrideReason}
+              onReasonChange={setPayrollOverrideReason}
+            />
+          )}
 
           {isRefund && (
             <InvoiceLinkField
@@ -1700,11 +1888,24 @@ function AddCheckDialog({
               placeholder="Optional"
             />
           </div>
+
+          <DifferentAccountDuplicateWarning
+            dupe={differentAccountDupe}
+            bankAccountById={bankAccountById || {}}
+            vendorById={vendorById || {}}
+          />
+
+          <VerifyPhysicalCheckField checked={verified} onChange={setVerified} />
         </div>
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
-          <Button onClick={handleSave} disabled={saving}>{saving ? "Saving…" : `Create ${isRefund ? "Refund" : "Check"}`}</Button>
+          <Button
+            onClick={handleSave}
+            disabled={saving || !verified || (payeeIsPayroll && !canOverridePayrollGuard)}
+          >
+            {saving ? "Saving…" : `Create ${isRefund ? "Refund" : "Check"}`}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -1753,7 +1954,8 @@ function seedEditAllocations(entry) {
  */
 function EditCheckDialog({
   entry, open, onOpenChange, bankAccounts, vendors, categories,
-  facilities, residents, staff = [], payerAliases, billingContacts, invoices, onSaved,
+  facilities, residents, staff = [], payerAliases, billingContacts, invoices,
+  existingEntries = [], bankAccountById, vendorById, onSaved,
 }) {
   const { toast } = useToast();
   const [saving, setSaving] = useState(false);
@@ -1771,6 +1973,10 @@ function EditCheckDialog({
     memo: entry.memo || "",
   });
   const [allocations, setAllocations] = useState(() => seedEditAllocations(entry));
+  // Rule 2 — required confirmation, reset on any edit to check #, payee, or
+  // amount (checkVerifyKey). Always starts unchecked on open: an existing
+  // check being edited still needs a fresh look against the physical check.
+  const [verified, setVerified] = useState(false);
 
   const set = (k, v) => setForm(prev => ({ ...prev, [k]: v }));
 
@@ -1797,6 +2003,34 @@ function EditCheckDialog({
   );
   const selectedRefundPayee = refundPayeeOptions.find(o => o.value === form.refund_payee) || null;
   const invoiceOptions = useMemo(() => buildInvoiceOptions(invoices, derivedLlc), [invoices, derivedLlc]);
+
+  // Rule 2 — reset the verify checkbox whenever check #, payee, or amount changes.
+  const verifyKey = checkVerifyKey({
+    checkNumber: form.check_number,
+    payeeId: isRefund ? form.refund_payee : form.vendor_id,
+    amount: amountNum,
+  });
+  const prevVerifyKey = useRef(verifyKey);
+  useEffect(() => {
+    if (prevVerifyKey.current !== verifyKey) {
+      prevVerifyKey.current = verifyKey;
+      setVerified(false);
+    }
+  }, [verifyKey]);
+
+  // Rule 4 — non-blocking warning: same check #, amount, payee on a DIFFERENT
+  // bank account.
+  const differentAccountDupe = useMemo(() => {
+    if (!form.bank_account_id || !form.check_number?.trim() || !(amountNum > 0)) return null;
+    return findDuplicateCheckDifferentAccount(existingEntries, {
+      bankAccountId: form.bank_account_id,
+      checkNumber: form.check_number,
+      amount: amountNum,
+      vendorId: isRefund ? null : form.vendor_id,
+      memo: form.memo,
+      excludeEntryId: entry.id,
+    });
+  }, [existingEntries, form.bank_account_id, form.check_number, amountNum, form.vendor_id, form.memo, isRefund, entry.id]);
 
   // Reactive cleanups mirror Add, but skip the initial render so a freshly
   // prefilled split isn't disturbed on open (a legacy row's category might be
@@ -1852,6 +2086,7 @@ function EditCheckDialog({
       if (!form.bank_account_id) return toast({ title: "Bank account is required", variant: "destructive" });
     }
     if (!derivedLlc) return toast({ title: "This check has no LLC — cannot save", variant: "destructive" });
+    if (!verified) return toast({ title: "Verify the check against the physical check first", variant: "destructive" });
 
     // Allocation split validation (shared with Add): facility + category + positive
     // amount per line, lines sum to the check amount, refund lines income.
@@ -2058,11 +2293,19 @@ function EditCheckDialog({
               placeholder="Optional"
             />
           </div>
+
+          <DifferentAccountDuplicateWarning
+            dupe={differentAccountDupe}
+            bankAccountById={bankAccountById || {}}
+            vendorById={vendorById || {}}
+          />
+
+          <VerifyPhysicalCheckField checked={verified} onChange={setVerified} />
         </div>
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
-          <Button onClick={handleSave} disabled={saving}>{saving ? "Saving…" : "Save Changes"}</Button>
+          <Button onClick={handleSave} disabled={saving || !verified}>{saving ? "Saving…" : "Save Changes"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

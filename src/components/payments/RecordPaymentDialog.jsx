@@ -16,8 +16,9 @@ import {
   getLlcs, getBankAccounts, getUnappliedAdjustments, getStaffLoans,
   getPaymentsForPeriod, getActiveStaff,
   getStaffPayoutFacts, getLoanAttachmentsForPeriod, getAchEnrollment,
-  getOutstandingPayouts, getPaymentsForStaffPeriod,
+  getOutstandingPayouts, getPaymentsForStaffPeriod, getCheckRegisterRowsByNumber,
 } from "@/lib/paymentsData";
+import { findDuplicateCheckDifferentAccount } from "@/lib/checkRegisterSearch";
 import { llcShortName } from "@/lib/llcLabel";
 // Every query that lists who is owed is keyed under one root, and the two
 // writes below refresh that root from their onSuccess. Neither this dialog
@@ -35,7 +36,7 @@ import {
   partitionAdjustments, adjustmentPeriodLabel, companiesForPeriod,
   overrideExplanation, payeeNotice, defaultLedgerMethod, defaultPayoutRunMethod,
   llcNamer, homeList, defaultBankAccount,
-  DUPLICATE_TONE, duplicateNotice, outstandingDaysFor,
+  DUPLICATE_TONE, duplicateNotice, outstandingDaysFor, checkVerifyKey,
 } from "@/lib/paymentDecisions";
 import { OverrideNote, PayeeNoticeBox, CompaniesForPeriodBox } from "./PaymentContextNotes";
 import { BankAccountField } from "./BankAccountField";
@@ -458,10 +459,45 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
   );
   useEffect(() => {
     if (referenceTouched) return;
-    // '' for a check, which CLEARS the field: a generated ACH code left sitting
-    // in the check-number box would be recorded as a check number.
+    // A check number is never auto-filled — it must be typed off the physical
+    // check (see #1401: a suggested number was accepted unverified). For a
+    // check, defaultPaymentReference already returns '' (see its header), but
+    // this guard makes the rule explicit at the call site too.
+    if (method === "check") return;
     setReference(suggestedReference);
-  }, [suggestedReference, referenceTouched]);
+  }, [suggestedReference, referenceTouched, method]);
+
+  // ── Physical-check verification (mirrors Check Register's Rule 2) ────────
+  const isCheckMethod = method === "check";
+  const [verified, setVerified] = useState(false);
+  const verifyKey = checkVerifyKey({
+    checkNumber: reference, payeeId: effectiveStaffId, amount: grossNum,
+  });
+  const prevVerifyKey = useRef(verifyKey);
+  useEffect(() => {
+    if (prevVerifyKey.current !== verifyKey) {
+      prevVerifyKey.current = verifyKey;
+      setVerified(false);
+    }
+  }, [verifyKey]);
+
+  // ── Different-account duplicate warning (Rule 4) ──────────────────────────
+  // Reference-scoped fetch (never the whole register); the pure filter is the
+  // same one Check Register uses. Payee identity is not reliably comparable
+  // from here (this dialog knows the worker, check_register knows a vendor_id
+  // derived from Vendor.staff_id — see PR description), so this compares check
+  // number + amount + a different bank account only.
+  const checkRowsQ = useQuery({
+    queryKey: ["check-register-by-number", reference],
+    queryFn: () => getCheckRegisterRowsByNumber(reference),
+    enabled: isCheckMethod && !!reference.trim(),
+  });
+  const differentAccountDupe = useMemo(() => {
+    if (!isCheckMethod || !bankAccountId || !reference.trim() || !(grossNum > 0)) return null;
+    return findDuplicateCheckDifferentAccount(checkRowsQ.data || [], {
+      bankAccountId, checkNumber: reference, amount: grossNum, requirePayeeMatch: false,
+    });
+  }, [isCheckMethod, bankAccountId, reference, grossNum, checkRowsQ.data]);
 
   const adjTotal = useMemo(
     () => (adjQ.data || []).filter((a) => adjIds.includes(a.id)).reduce((s, a) => s + signedAmount(a), 0),
@@ -477,8 +513,9 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
   // skip needs its reason typed before Review is enabled.
   const skippingLoan = !!attachedLoan && loanNum <= 0;
   const skipReasonMissing = skippingLoan && loanSkipReason.trim().length === 0;
+  const verifyMissing = isCheckMethod && !verified;
   const canSubmit = !!effectiveStaffId && !!llcId && !!method && !!payDate
-    && !referenceMissing && !skipReasonMissing && grossNum >= 0 && net >= 0 && !busy;
+    && !referenceMissing && !skipReasonMissing && !verifyMissing && grossNum >= 0 && net >= 0 && !busy;
 
   const args = () => ({
     staffId: effectiveStaffId,
@@ -766,6 +803,19 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
                 money moves. Never the worker's name by assumption. */}
             <PayeeNoticeBox notice={payee} onRecordName={recordPayeeName} />
 
+            {isCheckMethod && differentAccountDupe && (
+              <div className="rounded-md border border-amber-400 bg-amber-50 p-3 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <AlertTriangle className="h-3.5 w-3.5" /> Possible copy/paste error
+                </div>
+                <p className="mt-1">
+                  Check #{reference.trim()} for {money(differentAccountDupe.amount)} already exists on a
+                  different bank account. If this is the same check, double-check the bank account before
+                  recording.
+                </p>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <Label className="text-xs">Gross</Label>
@@ -975,6 +1025,15 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
               )}
             </div>
 
+            {isCheckMethod && (
+              <label className="flex items-start gap-2 text-sm cursor-pointer rounded-md border border-border p-3 bg-muted/20">
+                <Checkbox checked={verified} onCheckedChange={(v) => setVerified(v === true)} className="mt-0.5" />
+                <span>
+                  I have verified the check number, payee, and amount against the physical check.
+                </span>
+              </label>
+            )}
+
             {/* DUPLICATE WARNING — a warning, never a block. Red when the
                 existing payment settled the days and this one would settle
                 none; amber for the ordinary split-payout case. */}
@@ -1147,6 +1206,34 @@ function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded
   const cfg = payoutMethodConfig(method);
   const referenceMissing = cfg.referenceRequired && reference.trim().length === 0;
   const warnings = useMemo(() => entryWarnings(entry), [entry]);
+
+  // ── Physical-check verification (mirrors ContractorPaymentForm above) ────
+  const isCheckMethod = method === "live_check";
+  const [verified, setVerified] = useState(false);
+  const verifyKey = checkVerifyKey({
+    checkNumber: reference, payeeId: entry?.staff_id, amount: entry?.net_disbursement,
+  });
+  const prevVerifyKey = useRef(verifyKey);
+  useEffect(() => {
+    if (prevVerifyKey.current !== verifyKey) {
+      prevVerifyKey.current = verifyKey;
+      setVerified(false);
+    }
+  }, [verifyKey]);
+  const verifyMissing = isCheckMethod && !verified;
+
+  // ── Different-account duplicate warning (Rule 4) ──────────────────────────
+  const checkRowsQ = useQuery({
+    queryKey: ["check-register-by-number", reference],
+    queryFn: () => getCheckRegisterRowsByNumber(reference),
+    enabled: isCheckMethod && !!reference.trim(),
+  });
+  const differentAccountDupe = useMemo(() => {
+    if (!isCheckMethod || !bankAccountId || !reference.trim() || !(Number(entry?.net_disbursement) > 0)) return null;
+    return findDuplicateCheckDifferentAccount(checkRowsQ.data || [], {
+      bankAccountId, checkNumber: reference, amount: entry?.net_disbursement, requirePayeeMatch: false,
+    });
+  }, [isCheckMethod, bankAccountId, reference, entry?.net_disbursement, checkRowsQ.data]);
   const accounts = useMemo(
     () => (Array.isArray(entry?.bank_accounts) ? entry.bank_accounts : []),
     [entry],
@@ -1159,7 +1246,7 @@ function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded
   const open = Number(openDays?.n) > 0 ? openDays : null;
   const openDateList = (open?.dates || []).map(fmtDate).join(", ");
 
-  const canReview = !!method && !!paidDate && !referenceMissing && !busy;
+  const canReview = !!method && !!paidDate && !referenceMissing && !verifyMissing && !busy;
   const canRecord = canReview && (!open || acknowledged);
 
   async function commit() {
@@ -1373,10 +1460,32 @@ function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded
               emptyText={`No active bank account on ${payoutRun.companyName}.`}
             />
 
+            {isCheckMethod && differentAccountDupe && (
+              <div className="rounded-md border border-amber-400 bg-amber-50 p-3 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <AlertTriangle className="h-3.5 w-3.5" /> Possible copy/paste error
+                </div>
+                <p className="mt-1">
+                  Check #{reference.trim()} for {money(differentAccountDupe.amount)} already exists on a
+                  different bank account. If this is the same check, double-check the bank account before
+                  recording.
+                </p>
+              </div>
+            )}
+
             <div>
               <Label className="text-xs">Note (optional)</Label>
               <Textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} />
             </div>
+
+            {isCheckMethod && (
+              <label className="flex items-start gap-2 text-sm cursor-pointer rounded-md border border-border p-3 bg-muted/20">
+                <Checkbox checked={verified} onCheckedChange={(v) => setVerified(v === true)} className="mt-0.5" />
+                <span>
+                  I have verified the check number, payee, and amount against the physical check.
+                </span>
+              </label>
+            )}
 
             {open && (
               <div className="rounded-md border border-amber-400 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">

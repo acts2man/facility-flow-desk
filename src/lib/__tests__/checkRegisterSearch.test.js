@@ -4,6 +4,7 @@ import {
   buildCheckSearchHaystack,
   matchesCheckSearch,
   findDuplicateCheck,
+  findDuplicateCheckDifferentAccount,
 } from "@/lib/checkRegisterSearch";
 
 // The real-world rows behind the bug report: a $6,000 Golden Residence check
@@ -133,5 +134,81 @@ describe("findDuplicateCheck", () => {
   it("returns null when the number or account is blank", () => {
     expect(findDuplicateCheck(entries, { bankAccountId: "ba-1", checkNumber: "" })).toBeNull();
     expect(findDuplicateCheck(entries, { bankAccountId: "", checkNumber: "1888" })).toBeNull();
+  });
+});
+
+describe("findDuplicateCheckDifferentAccount", () => {
+  const goldenWithMemo = { ...GOLDEN, memo: "Golden Residence" };
+  const sameNumDifferentAccount = { ...goldenWithMemo, id: "c4", bank_account_id: "ba-2" };
+  const entries = [goldenWithMemo, DOWNER, sameNumDifferentAccount];
+
+  it("flags the same number + amount + payee on a DIFFERENT account", () => {
+    const hit = findDuplicateCheckDifferentAccount(entries, {
+      bankAccountId: "ba-1", checkNumber: "6104", amount: 6000, memo: "Golden Residence",
+    });
+    // GOLDEN and sameNumDifferentAccount share memo "Golden Residence" (below);
+    // both have no vendor_id, so payee identity falls back to the memo text.
+    expect(hit?.id).toBe("c4");
+  });
+
+  it("does NOT flag the same account — that is findDuplicateCheck's job", () => {
+    // Only one row exists on ba-1 (goldenWithMemo itself); a search FROM ba-1
+    // must skip it, not flag the check against itself.
+    expect(findDuplicateCheckDifferentAccount([goldenWithMemo], {
+      bankAccountId: "ba-1", checkNumber: "6104", amount: 6000, memo: "Golden Residence",
+    })).toBeNull();
+  });
+
+  it("does not flag a different amount", () => {
+    expect(findDuplicateCheckDifferentAccount(entries, {
+      bankAccountId: "ba-1", checkNumber: "6104", amount: 500, memo: "Golden Residence",
+    })).toBeNull();
+  });
+
+  it("compares by vendor_id when both rows have one", () => {
+    const a = { id: "a", check_number: "42", bank_account_id: "ba-1", amount: 100, vendor_id: "v9", status: "outstanding" };
+    const b = { id: "b", check_number: "42", bank_account_id: "ba-2", amount: 100, vendor_id: "v9", status: "outstanding" };
+    const c = { id: "c", check_number: "42", bank_account_id: "ba-3", amount: 100, vendor_id: "v-other", status: "outstanding" };
+    const hit = findDuplicateCheckDifferentAccount([a, b, c], {
+      bankAccountId: "ba-1", checkNumber: "42", amount: 100, vendorId: "v9",
+    });
+    expect(hit?.id).toBe("b");
+  });
+
+  it("ignores void rows", () => {
+    const voided = { ...sameNumDifferentAccount, status: "void" };
+    expect(findDuplicateCheckDifferentAccount([goldenWithMemo, voided], {
+      bankAccountId: "ba-1", checkNumber: "6104", amount: 6000, memo: "Golden Residence",
+    })).toBeNull();
+  });
+
+  it("skips itself when excludeEntryId matches", () => {
+    expect(findDuplicateCheckDifferentAccount(entries, {
+      bankAccountId: "ba-1", checkNumber: "6104", amount: 6000, memo: "Golden Residence",
+      excludeEntryId: "c4",
+    })).toBeNull();
+  });
+
+  it("requires a payee match by default — no signal on either side means no flag", () => {
+    const a = { id: "a", check_number: "77", bank_account_id: "ba-1", amount: 200, status: "outstanding" };
+    const b = { id: "b", check_number: "77", bank_account_id: "ba-2", amount: 200, status: "outstanding" };
+    expect(findDuplicateCheckDifferentAccount([a, b], {
+      bankAccountId: "ba-1", checkNumber: "77", amount: 200,
+    })).toBeNull();
+  });
+
+  it("requirePayeeMatch:false matches on number + amount + different account alone", () => {
+    const a = { id: "a", check_number: "77", bank_account_id: "ba-1", amount: 200, status: "outstanding" };
+    const b = { id: "b", check_number: "77", bank_account_id: "ba-2", amount: 200, status: "outstanding" };
+    const hit = findDuplicateCheckDifferentAccount([a, b], {
+      bankAccountId: "ba-1", checkNumber: "77", amount: 200, requirePayeeMatch: false,
+    });
+    expect(hit?.id).toBe("b");
+  });
+
+  it("returns null when the number, amount, or account is blank", () => {
+    expect(findDuplicateCheckDifferentAccount(entries, { bankAccountId: "ba-1", checkNumber: "", amount: 6000 })).toBeNull();
+    expect(findDuplicateCheckDifferentAccount(entries, { bankAccountId: "", checkNumber: "6104", amount: 6000 })).toBeNull();
+    expect(findDuplicateCheckDifferentAccount(entries, { bankAccountId: "ba-1", checkNumber: "6104", amount: 0 })).toBeNull();
   });
 });
