@@ -1,4 +1,4 @@
-import { listAll } from "@/lib/paginatedFetch";
+import { listAll, filterAll, paginate } from "@/lib/paginatedFetch";
 import React, { useMemo, useState, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
@@ -37,26 +37,14 @@ function inDateRange(dateStr, from, to) {
   return true;
 }
 
-// Fetch EVERY row of an entity, paging past the backend's per-request row cap.
-// A single `list(sort, 2000)` does NOT return 2000 rows — PostgREST caps one
-// response (~1000 rows), so a plain list silently returns only the most-recent
-// page and drops the rest. The summary metrics MUST see the whole result set,
-// so we page by a STABLE unique key (id asc) — successive .range() windows never
-// overlap or skip on tie dates — until a short page signals the end. Callers
-// re-sort for display; order here is irrelevant because the summary only
-// aggregates.
+// Fetch EVERY row of an entity via the ONE shared pagination helper
+// (src/lib/paginatedFetch.js) — never a local offset-loop. The summary
+// metrics MUST see the whole result set, so we page by a STABLE unique key
+// (id asc) — successive .range() windows never overlap or skip on tie dates.
+// Callers re-sort for display; order here is irrelevant because the summary
+// only aggregates.
 async function fetchAllPages(entity) {
-  const PAGE = 1000;
-  const out = [];
-  let offset = 0;
-  // Loop while each page is full; a short (or empty) page means we're done.
-  for (;;) {
-    const page = await entity.list("id", PAGE, offset);
-    out.push(...page);
-    if (!page || page.length < PAGE) break;
-    offset += PAGE;
-  }
-  return out;
+  return (await paginate(entity, "list", ["id"])).rows;
 }
 
 export default function Transactions() {
@@ -82,9 +70,13 @@ export default function Transactions() {
     queryKey: ["accounting-payments", "all"],
     queryFn: () => listAll("AccountingPayment", "-payment_date"),
   });
+  // Only "deleted Invoice" rows feed this page (the deletionRows reconstruction
+  // below) — billing_audit_log is an append-only log with no natural ceiling
+  // (3,400+ rows and growing), so fetch the narrow slice this page actually
+  // needs server-side instead of paging the whole table on every load.
   const { data: auditLogs = [] } = useQuery({
-    queryKey: ["billing-audit-logs-all"],
-    queryFn: () => listAll("BillingAuditLog", "-performed_at"),
+    queryKey: ["billing-audit-logs-deleted-invoices"],
+    queryFn: () => filterAll("BillingAuditLog", { action: "deleted", entity_type: "Invoice" }, "-performed_at"),
   });
   const { data: residents = [] } = useQuery({
     queryKey: ["residents", "all"],
