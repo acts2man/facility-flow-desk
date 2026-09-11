@@ -1,3 +1,4 @@
+import { listAll, filterAll } from "@/lib/paginatedFetch";
 import React, { useMemo, useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
@@ -141,11 +142,11 @@ export default function CodedTransactions() {
 
   const { data: allocations = [] } = useQuery({
     queryKey: ["transaction-allocations", "all"],
-    queryFn: () => base44.entities.TransactionAllocation.list("", 10000),
+    queryFn: () => listAll("TransactionAllocation", ""),
   });
 
   const { data: facilities = [] } = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list() });
-  const { data: categories = [] } = useQuery({ queryKey: ["expense-categories"], queryFn: () => base44.entities.ExpenseCategory.filter({ active: true }, "code", 1000) });
+  const { data: categories = [] } = useQuery({ queryKey: ["expense-categories"], queryFn: () => filterAll("ExpenseCategory", { active: true }, "code") });
   const { data: residents = [] } = useQuery({ queryKey: ["residents", "all"], queryFn: () => base44.entities.Resident.list() });
   const { data: staff = [] } = useQuery({ queryKey: ["staff"], queryFn: () => base44.entities.Staff.list() });
 

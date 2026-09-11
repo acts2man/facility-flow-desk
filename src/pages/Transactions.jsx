@@ -1,3 +1,4 @@
+import { listAll, filterAll, paginate } from "@/lib/paginatedFetch";
 import React, { useMemo, useState, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
@@ -7,6 +8,7 @@ import ReportFilters from "@/components/transactions/ReportFilters";
 import ReportSummaryMetrics from "@/components/transactions/ReportSummaryMetrics";
 import ReportResultsTable from "@/components/transactions/ReportResultsTable";
 import { getPrimaryProfile, aliasForProfile } from "@/lib/payerCanonical";
+import { getOperatingFacilities } from "@/lib/facilityPicker";
 
 const DEFAULT_FILTERS = {
   resident_id: "all",
@@ -36,26 +38,14 @@ function inDateRange(dateStr, from, to) {
   return true;
 }
 
-// Fetch EVERY row of an entity, paging past the backend's per-request row cap.
-// A single `list(sort, 2000)` does NOT return 2000 rows — PostgREST caps one
-// response (~1000 rows), so a plain list silently returns only the most-recent
-// page and drops the rest. The summary metrics MUST see the whole result set,
-// so we page by a STABLE unique key (id asc) — successive .range() windows never
-// overlap or skip on tie dates — until a short page signals the end. Callers
-// re-sort for display; order here is irrelevant because the summary only
-// aggregates.
+// Fetch EVERY row of an entity via the ONE shared pagination helper
+// (src/lib/paginatedFetch.js) — never a local offset-loop. The summary
+// metrics MUST see the whole result set, so we page by a STABLE unique key
+// (id asc) — successive .range() windows never overlap or skip on tie dates.
+// Callers re-sort for display; order here is irrelevant because the summary
+// only aggregates.
 async function fetchAllPages(entity) {
-  const PAGE = 1000;
-  const out = [];
-  let offset = 0;
-  // Loop while each page is full; a short (or empty) page means we're done.
-  for (;;) {
-    const page = await entity.list("id", PAGE, offset);
-    out.push(...page);
-    if (!page || page.length < PAGE) break;
-    offset += PAGE;
-  }
-  return out;
+  return (await paginate(entity, "list", ["id"])).rows;
 }
 
 export default function Transactions() {
@@ -66,7 +56,7 @@ export default function Transactions() {
   // Reference data
   const { data: invoices = [], isLoading: loadingI } = useQuery({
     queryKey: ["accounting-invoices", "all"],
-    queryFn: () => base44.entities.AccountingInvoice.list("-date", 2000),
+    queryFn: () => listAll("AccountingInvoice", "-date"),
   });
   // Summary-metrics data source: the COMPLETE invoice set (paged past the
   // backend row cap), independent of the capped fetch above that feeds the
@@ -79,11 +69,15 @@ export default function Transactions() {
   });
   const { data: payments = [], isLoading: loadingP } = useQuery({
     queryKey: ["accounting-payments", "all"],
-    queryFn: () => base44.entities.AccountingPayment.list("-payment_date", 2000),
+    queryFn: () => listAll("AccountingPayment", "-payment_date"),
   });
+  // Only "deleted Invoice" rows feed this page (the deletionRows reconstruction
+  // below) — billing_audit_log is an append-only log with no natural ceiling
+  // (3,400+ rows and growing), so fetch the narrow slice this page actually
+  // needs server-side instead of paging the whole table on every load.
   const { data: auditLogs = [] } = useQuery({
-    queryKey: ["billing-audit-logs-all"],
-    queryFn: () => base44.entities.BillingAuditLog.list("-performed_at", 2000),
+    queryKey: ["billing-audit-logs-deleted-invoices"],
+    queryFn: () => filterAll("BillingAuditLog", { action: "deleted", entity_type: "Invoice" }, "-performed_at"),
   });
   const { data: residents = [] } = useQuery({
     queryKey: ["residents", "all"],
@@ -109,6 +103,10 @@ export default function Transactions() {
     queryKey: ["facilities"],
     queryFn: () => base44.entities.Facility.list("name"),
   });
+  // Dropdown options only (operating homes, sorted numerically by
+  // home_number) — facilityMap below still resolves every facility, bed-lease
+  // included, so rows coded to a bed-lease home still display correctly.
+  const operatingFacilities = useMemo(() => getOperatingFacilities(facilities), [facilities]);
   const { data: llcs = [] } = useQuery({
     queryKey: ["llcs"],
     queryFn: () => base44.entities.LLC.list("name"),
@@ -407,7 +405,7 @@ export default function Transactions() {
         onRun={handleRun}
         onReset={handleReset}
         residents={residents}
-        facilities={facilities}
+        facilities={operatingFacilities}
         llcs={llcs}
         payerAliases={payerAliases}
         isLoading={isLoading}

@@ -1,3 +1,4 @@
+import { listAll, filterAll } from "@/lib/paginatedFetch";
 import React, { useMemo, useState, useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
@@ -224,7 +225,7 @@ function ApproveReceiptModal({ receipt, transaction, cardholder, categories, fac
         if (keyword && categoryId) {
           try {
             const llc_id = transaction.llc_id || receipt.llc_id || null;
-            const existing = await base44.entities.VendorRule.list("-created_date", 10000);
+            const existing = await listAll("VendorRule", "-created_date");
             const dupe = existing.find(r =>
               (r.match_pattern || "").trim().toLowerCase() === keyword.toLowerCase() &&
               (r.llc_id || null) === llc_id,
@@ -442,7 +443,7 @@ export default function ReceiptsReview() {
   });
   const { data: cardholders = [] } = useQuery({ queryKey: ["cardholders"], queryFn: () => base44.entities.CardHolder.list() });
   const { data: facilities = [] } = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list() });
-  const { data: categories = [] } = useQuery({ queryKey: ["expense-categories"], queryFn: () => base44.entities.ExpenseCategory.filter({ active: true }, "code", 1000) });
+  const { data: categories = [] } = useQuery({ queryKey: ["expense-categories"], queryFn: () => filterAll("ExpenseCategory", { active: true }, "code") });
   const { data: residents = [] } = useQuery({ queryKey: ["residents", "all"], queryFn: () => base44.entities.Resident.list() });
   const { data: staff = [] } = useQuery({ queryKey: ["staff"], queryFn: () => base44.entities.Staff.list() });
 

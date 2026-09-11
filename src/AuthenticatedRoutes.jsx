@@ -71,6 +71,7 @@ import FacilityDirectory from '@/pages/FacilityDirectory';
 import WorkflowBuilder from '@/pages/WorkflowBuilder';
 import AccountingIntegrations from '@/pages/AccountingIntegrations';
 import AccountingAuditLog from '@/pages/AccountingAuditLog';
+import AccountingExceptions from '@/pages/AccountingExceptions';
 import SLAManagement from '@/pages/SLAManagement';
 import DunningTemplates from '@/pages/DunningTemplates';
 import PendingApprovals from '@/pages/PendingApprovals';
@@ -425,6 +426,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/WorkflowBuilder" element={<WorkflowBuilder />} />
         <Route path="/AccountingIntegrations" element={<AccountingIntegrations />} />
         <Route path="/AccountingAuditLog" element={<AccountingAuditLog />} />
+        <Route path="/accounting-exceptions" element={<AccountingExceptions />} />
         <Route path="/SLAManagement" element={<SLAManagement />} />
         <Route path="/DunningTemplates" element={<DunningTemplates />} />
         <Route

@@ -4,14 +4,18 @@ import { useLLC } from "./LLCContext";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { llcShortName, sortLlcsByLabel } from "@/lib/llcLabel";
+import { getOperatingFacilities } from "@/lib/facilityPicker";
 
 export default function ScopeSelector({ allowAll = true }) {
   const { selectedLLCId, setSelectedLLCId, allLLCs } = useLLC();
 
-  const { data: facilities = [] } = useQuery({
+  const { data: rawFacilities = [] } = useQuery({
     queryKey: ["facilities-for-scope"],
     queryFn: () => base44.entities.Facility.list(),
   });
+  // Operating homes only, sorted numerically by home_number — see
+  // src/lib/facilityPicker.js.
+  const facilities = React.useMemo(() => getOperatingFacilities(rawFacilities), [rawFacilities]);
 
   // Display label for the current selection
   const selectedLLC = allLLCs.find(l => l.id === selectedLLCId);

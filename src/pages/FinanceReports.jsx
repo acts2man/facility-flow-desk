@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -650,7 +651,7 @@ function FinanceReportsInner() {
   };
 
   // ── data queries — finance data only loaded for roles with finance access ──
-  const { data: invoices = [] }        = useQuery({ queryKey: ["accounting-invoices", "all"],        queryFn: () => base44.entities.AccountingInvoice.list("-date", 2000),        enabled: canSeeFinance });
+  const { data: invoices = [] }        = useQuery({ queryKey: ["accounting-invoices", "all"],        queryFn: () => listAll("AccountingInvoice", "-date"),        enabled: canSeeFinance });
   // Exclude soft-deleted (voided) payments — a voided payment is not money
   // received and must not count toward revenue / P&L / payment-summary totals or
   // the broken-PTP computation below.
@@ -662,9 +663,9 @@ function FinanceReportsInner() {
   // resident payments in the payment summary and its CSV export. Filtering here
   // covers every consumer downstream (periodPayments, collected,
   // PaymentSummaryReport) from one place.
-  const { data: payments = [] }        = useQuery({ queryKey: ["accounting-payments", "report"], queryFn: () => base44.entities.AccountingPayment.list("-payment_date", 2000).then(rows => (rows || []).filter(p => !p.is_soft_deleted && isCarePayment(p))), enabled: canSeeFinance });
+  const { data: payments = [] }        = useQuery({ queryKey: ["accounting-payments", "report"], queryFn: () => listAll("AccountingPayment", "-payment_date").then(rows => (rows || []).filter(p => !p.is_soft_deleted && isCarePayment(p))), enabled: canSeeFinance });
   const { data: collectionCases = [] } = useQuery({ queryKey: ["collection-cases", "all"], queryFn: () => base44.entities.CollectionCase.list("-created_date", 500),     enabled: canSeeFinance });
-  const { data: efforts = [] }         = useQuery({ queryKey: ["report-efforts"],           queryFn: () => base44.entities.CollectionEffort.list("-contact_date", 2000),  enabled: canSeeFinance });
+  const { data: efforts = [] }         = useQuery({ queryKey: ["report-efforts"],           queryFn: () => listAll("CollectionEffort", "-contact_date"),  enabled: canSeeFinance });
   const { data: ptps = [] }            = useQuery({ queryKey: ["report-ptps"],             queryFn: () => base44.entities.PromiseToPay.list("-created_date", 500),        enabled: canSeeFinance });
   const { data: residents = [] }       = useQuery({ queryKey: ["residents", "all"],               queryFn: () => base44.entities.Resident.list() });
   const { data: facilities = [] }      = useQuery({ queryKey: ["facilities"],              queryFn: () => base44.entities.Facility.list() });

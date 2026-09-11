@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -82,7 +83,7 @@ export default function AlertCenter() {
   // below), the same helper AlertBadge uses so counts and list agree.
   const { data: systemAlerts = [], isLoading: systemAlertsLoading } = useQuery({
     queryKey: ["system-alerts-full"],
-    queryFn: async () => base44.entities.SystemAlert.list("-triggered_at", 1000),
+    queryFn: async () => listAll("SystemAlert", "-triggered_at"),
     staleTime: 15000,
   });
 
@@ -93,12 +94,12 @@ export default function AlertCenter() {
   const { data: invoices = [] } = useQuery({
     queryKey: ["accounting-invoices", "all"],
     enabled: financeEnabled,
-    queryFn: () => base44.entities.AccountingInvoice.list("-date", 2000),
+    queryFn: () => listAll("AccountingInvoice", "-date"),
   });
   const { data: transactions = [] } = useQuery({
     queryKey: ["bank-transactions", "all"],
     enabled: financeEnabled,
-    queryFn: () => base44.entities.BankTransaction.list("", 5000),
+    queryFn: () => listAll("BankTransaction", ""),
   });
   const { data: collectionCases = [] } = useQuery({
     queryKey: ["collection-cases", "all"],
@@ -115,7 +116,7 @@ export default function AlertCenter() {
   // Fetch billing profiles and payer aliases for recuperative tracking
   const { data: billingProfiles = [], isLoading: billingProfilesLoading } = useQuery({
     queryKey: ["billing-profiles-all"],
-    queryFn: () => base44.entities.BillingProfile.list("", 2000),
+    queryFn: () => listAll("BillingProfile", ""),
   });
 
   const isLoading = systemAlertsLoading || residentsLoading || billingProfilesLoading;

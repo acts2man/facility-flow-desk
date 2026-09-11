@@ -1,3 +1,4 @@
+import { filterAll } from "@/lib/paginatedFetch";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Camera, X, Check } from "lucide-react";
@@ -62,7 +63,7 @@ export default function CodeTransactionSheet({ open, onOpenChange, transaction }
     queryFn: async () => {
       try {
         // expense_category is GLOBAL (shared across LLCs); column is `active`.
-        return await base44.entities.ExpenseCategory.filter({ active: true }, "code", 1000);
+        return await filterAll("ExpenseCategory", { active: true }, "code");
       } catch {
         return [];
       }

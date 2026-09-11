@@ -1,3 +1,4 @@
+import { listAll, filterAll } from "@/lib/paginatedFetch";
 import React, { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -56,16 +57,12 @@ export default function BankActivityHub() {
   // tiles 2 (Expense Coding), 3 (Deposit Matching), 9 (Coded Transactions).
   const bankTxQ = useQuery({
     queryKey: ["bank-activity-hub", "bank-transactions"],
-    queryFn: () => base44.entities.BankTransaction.filter(
-      { status: { $in: ["pending_coding", "coded", "reconciled"] } },
-      "-transaction_date",
-      2000,
-    ),
+    queryFn: () => filterAll("BankTransaction", { status: { $in: ["pending_coding", "coded", "reconciled"] } }, "-transaction_date"),
   });
   // Mirrors DepositMatching.jsx:534 — every allocation row → coded-deposit set.
   const allocationsQ = useQuery({
     queryKey: ["bank-activity-hub", "transaction-allocations"],
-    queryFn: () => base44.entities.TransactionAllocation.list("", 10000),
+    queryFn: () => listAll("TransactionAllocation", ""),
   });
   // Mirrors ReceiptsReview.jsx:437.
   const receiptsQ = useQuery({
@@ -80,7 +77,7 @@ export default function BankActivityHub() {
   // Check Register outstanding total (informational). Mirrors CheckRegister.jsx:150 limit.
   const checksQ = useQuery({
     queryKey: ["bank-activity-hub", "checks-outstanding"],
-    queryFn: () => base44.entities.CheckRegister?.filter({ status: "outstanding" }, "-check_date", 5000) ?? [],
+    queryFn: () => filterAll("CheckRegister", { status: "outstanding" }, "-check_date"),
   });
   const bankAccountsQ = useQuery({
     queryKey: ["bank-activity-hub", "bank-accounts"],

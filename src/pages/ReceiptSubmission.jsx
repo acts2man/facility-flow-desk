@@ -1,3 +1,4 @@
+import { filterAll } from "@/lib/paginatedFetch";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
@@ -301,7 +302,7 @@ export default function ReceiptSubmission() {
   // llc_id column); load all active codes in account-number order.
   const { data: coaCodes = [] } = useQuery({
     queryKey: ["coa-codes", "all-active"],
-    queryFn: () => base44.entities.ChartOfAccounts.filter({ active: true }, "code", 1000),
+    queryFn: () => filterAll("ChartOfAccounts", { active: true }, "code"),
     enabled: !!receiptRecord,
   });
 
@@ -341,7 +342,7 @@ export default function ReceiptSubmission() {
   const { data: residentsRaw = [] } = useQuery({
     queryKey: ["receipt-residents", receiptRecord?.llc_id, facilityIdList],
     queryFn: () => facilityIdList.length
-      ? base44.entities.Resident.filter({ assigned_facility_id: { $in: facilityIdList } }, "last_name", 1000)
+      ? filterAll("Resident", { assigned_facility_id: { $in: facilityIdList } }, "last_name")
       : Promise.resolve([]),
     enabled: !!receiptRecord && facilityIdList.length > 0,
   });

@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -23,7 +24,7 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
   // future email-delivery action should call — see src/lib/deliveryCapability.js.
   const { data: payerAliases = [] } = useQuery({
     queryKey: ["payer-aliases-all"],
-    queryFn: () => base44.entities.PayerAlias.list("alias", 1000),
+    queryFn: () => listAll("PayerAlias", "alias"),
     staleTime: 5 * 60 * 1000,
   });
   const payerAlias = useMemo(

@@ -1,3 +1,4 @@
+import { listAll, filterAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -10,6 +11,7 @@ import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import ReservePlanningSection from "@/components/budget/ReservePlanningSection";
 import { accountTypeOf, isDepositTransaction } from "@/lib/financeUtils";
+import { getOperatingFacilities } from "@/lib/facilityPicker";
 import { DollarSign, Code2, ArrowRight, FileX } from "lucide-react";
 
 const COLORS = ["#3b82f6", "#ef4444", "#10b981", "#f59e0b", "#8b5cf6", "#06b6d4", "#ec4899", "#14b8a6"];
@@ -19,10 +21,13 @@ export default function FinanceDashboard() {
   const [month, setMonth] = useState(format(new Date(), "yyyy-MM"));
 
   // Fetch all necessary data
-  const { data: facilities = [] } = useQuery({
+  const { data: rawFacilities = [] } = useQuery({
     queryKey: ["facilities"],
     queryFn: () => base44.entities.Facility.list(),
   });
+  // Operating homes only (excludes bed-lease PARTNER facilities), sorted
+  // numerically by home_number — see src/lib/facilityPicker.js.
+  const facilities = useMemo(() => getOperatingFacilities(rawFacilities), [rawFacilities]);
 
   const { data: categories = [] } = useQuery({
     queryKey: ["expense-categories"],
@@ -31,25 +36,25 @@ export default function FinanceDashboard() {
 
   const { data: allTransactions = [], isPending: txnsPending } = useQuery({
     queryKey: ["bank-transactions", "all"],
-    queryFn: () => base44.entities.BankTransaction.list("", 5000),
+    queryFn: () => listAll("BankTransaction", ""),
   });
 
   const { data: uncodedTransactions = [] } = useQuery({
     queryKey: ["bank-transactions", "uncoded"],
-    queryFn: () => base44.entities.BankTransaction.filter({ status: "pending_coding" }),
+    queryFn: () => filterAll("BankTransaction", { status: "pending_coding" }),
   });
 
   const { data: missingReceiptTransactions = [] } = useQuery({
     queryKey: ["bank-transactions", "missing-receipts"],
     queryFn: async () => {
-      const all = await base44.entities.BankTransaction.list("", 10000);
+      const all = await listAll("BankTransaction", "");
       return all.filter(t => !t.receipt_url);
     },
   });
 
   const { data: allocations = [], isPending: allocPending } = useQuery({
     queryKey: ["transaction-allocations", "all"],
-    queryFn: () => base44.entities.TransactionAllocation.list("", 10000),
+    queryFn: () => listAll("TransactionAllocation", ""),
   });
 
   // Create transaction map for easy lookup
@@ -131,11 +136,11 @@ export default function FinanceDashboard() {
 
     return Object.entries(facilityMap)
       .map(([id, total]) => ({
-        name: facilities.find(f => f.id === id)?.name || id,
+        name: rawFacilities.find(f => f.id === id)?.name || id,
         value: Math.round(total * 100) / 100,
       }))
       .sort((a, b) => b.value - a.value);
-  }, [filteredAllocations, transactionMap, facilities, categories]);
+  }, [filteredAllocations, transactionMap, rawFacilities, categories]);
 
   // Section 2: Category Breakdown (expenses only)
   const categoryBreakdown = useMemo(() => {
@@ -201,7 +206,7 @@ export default function FinanceDashboard() {
       if (!metricsMap[fid]) {
         metricsMap[fid] = {
           facility_id: fid,
-          facility_name: facilities.find(f => f.id === fid)?.name || fid,
+          facility_name: rawFacilities.find(f => f.id === fid)?.name || fid,
           total_expenses: 0,
           total_transactions: new Set(),
           category_totals: {},
@@ -237,7 +242,7 @@ export default function FinanceDashboard() {
         top_vendor: topVendor || "—",
       };
     }).sort((a, b) => b.total_expenses - a.total_expenses);
-  }, [filteredAllocations, transactionMap, facilities, categories]);
+  }, [filteredAllocations, transactionMap, rawFacilities, categories]);
 
   const totalSpend = Math.round(filteredAllocations.reduce((sum, a) => sum + (a.amount || 0), 0) * 100) / 100;
 

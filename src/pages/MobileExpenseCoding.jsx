@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import { useCallback, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search, Receipt, X, Camera } from "lucide-react";
@@ -9,6 +10,7 @@ import MobileListSkeleton from "@/components/mobile/MobileListSkeleton";
 import PullToRefresh from "@/components/mobile/PullToRefresh";
 import CodeTransactionSheet from "@/components/mobile/finance/CodeTransactionSheet";
 import { isDepositTransaction } from "@/lib/financeUtils";
+import { PENDING_CODING_STATUS } from "@/lib/codingQueue";
 
 // Mobile expense coding — "My Charges".
 //
@@ -30,7 +32,7 @@ export default function MobileExpenseCoding() {
 
   const { data: transactions = [], isLoading } = useQuery({
     queryKey: ["bank-transactions"],
-    queryFn: () => base44.entities.BankTransaction.list("", 5000),
+    queryFn: () => listAll("BankTransaction", ""),
   });
 
   const handleRefresh = useCallback(
@@ -43,7 +45,7 @@ export default function MobileExpenseCoding() {
   // matched to AR invoices on /deposit-matching, not coded here. Mirror the desktop
   // ExpenseCoding fix and exclude deposits via the shared isDepositTransaction helper.
   const pending = useMemo(
-    () => transactions.filter(t => t.status === "pending_coding" && !isDepositTransaction(t)),
+    () => transactions.filter(t => t.status === PENDING_CODING_STATUS && !isDepositTransaction(t)),
     [transactions],
   );
   const codedMissingReceipt = useMemo(

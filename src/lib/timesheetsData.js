@@ -14,6 +14,7 @@
 //   • Home labels come from facility.display_name — never facility.name.
 //   • All timestamps render in America/Los_Angeles (raw values are UTC).
 // ============================================================================
+import { listAll, filterAll } from "@/lib/paginatedFetch";
 import { base44 } from '@/api/base44Client';
 import { classifyPeriod } from '@/lib/payPeriodClassify';
 import { todayLA } from '@/lib/dateLA';
@@ -962,7 +963,7 @@ async function fetchLinksFor(shiftIds) {
   for (let i = 0; i < shiftIds.length; i += CHUNK) {
     const chunk = shiftIds.slice(i, i + CHUNK);
     if (!chunk.length) continue;
-    const rows = await base44.entities.TimesheetLink.filter({ schedule_assignment_id: { $in: chunk } }, '-sent_at', 5000);
+    const rows = await filterAll("TimesheetLink", { schedule_assignment_id: { $in: chunk } }, '-sent_at');
     out.push(...(rows || []));
   }
   return out;
@@ -1028,10 +1029,10 @@ function senderAddressMap(llcSenders) {
 // re-pointed. This changes only what the screen SHOWS.
 export async function loadPeriod(periodStart, periodEnd) {
   const [shifts, timecards, facilities, staff, llcSenders] = await Promise.all([
-    base44.entities.ScheduleAssignment.filter({ service_date: { $gte: periodStart, $lte: periodEnd } }, 'service_date', 5000),
-    base44.entities.Timecard.filter({ work_date: { $gte: periodStart, $lte: periodEnd } }, 'work_date', 5000),
-    base44.entities.Facility.list('display_name', 2000),
-    base44.entities.Staff.list('first_name', 3000),
+    filterAll("ScheduleAssignment", { service_date: { $gte: periodStart, $lte: periodEnd } }, 'service_date'),
+    filterAll("Timecard", { work_date: { $gte: periodStart, $lte: periodEnd } }, 'work_date'),
+    listAll("Facility", 'display_name'),
+    listAll("Staff", 'first_name'),
     base44.entities.LlcSender.list('llc_id', 500),
   ]);
 
@@ -1241,9 +1242,7 @@ export async function loadPeriod(periodStart, periodEnd) {
 // (facility_id, work_date) for the scheduled-time reference the viewer needs.
 export async function loadStaffTimecards(staffId, limit = 100) {
   if (!staffId) return { rows: [], total: 0 };
-  const timecards = await base44.entities.Timecard.filter(
-    { staff_id: staffId }, '-work_date', 5000,
-  ) || [];
+  const timecards = await filterAll("Timecard", { staff_id: staffId }, '-work_date') || [];
   if (timecards.length === 0) return { rows: [], total: 0 };
 
   const dates = timecards.map(t => t.work_date).filter(Boolean);
@@ -1251,12 +1250,10 @@ export async function loadStaffTimecards(staffId, limit = 100) {
   const maxDate = dates.reduce((a, b) => (a > b ? a : b), dates[0]);
 
   const [facilities, llcSenders, staffRow, assignments] = await Promise.all([
-    base44.entities.Facility.list('display_name', 2000),
+    listAll("Facility", 'display_name'),
     base44.entities.LlcSender.list('llc_id', 500),
     base44.entities.Staff.filter({ id: staffId }).then(r => r[0] || null),
-    base44.entities.ScheduleAssignment.filter(
-      { staff_id: staffId, service_date: { $gte: minDate, $lte: maxDate } }, 'service_date', 5000,
-    ),
+    filterAll("ScheduleAssignment", { staff_id: staffId, service_date: { $gte: minDate, $lte: maxDate } }, 'service_date'),
   ]);
 
   const facById = {};
@@ -1419,9 +1416,9 @@ export async function loadPendingApprovals({ facilityIds = null, statuses = PEND
   if (scoped) timecardQuery.facility_id = { $in: facilityIds };
 
   const [timecards, facilities, staff, llcSenders, payPeriods] = await Promise.all([
-    base44.entities.Timecard.filter(timecardQuery, '-work_date', 5000),
-    base44.entities.Facility.list('display_name', 2000),
-    base44.entities.Staff.list('first_name', 3000),
+    filterAll("Timecard", timecardQuery, '-work_date'),
+    listAll("Facility", 'display_name'),
+    listAll("Staff", 'first_name'),
     base44.entities.LlcSender.list('llc_id', 500),
     getPayPeriods(),
   ]);
@@ -1472,11 +1469,9 @@ export async function loadPendingApprovals({ facilityIds = null, statuses = PEND
     const assignmentQuery = { service_date: range };
     if (scoped) assignmentQuery.facility_id = { $in: facilityIds };
     const fetched = await Promise.all([
-      base44.entities.ScheduleAssignment.filter(assignmentQuery, 'service_date', 5000),
+      filterAll("ScheduleAssignment", assignmentQuery, 'service_date'),
       scoped && staffIds.length
-        ? base44.entities.ScheduleAssignment.filter(
-          { service_date: range, staff_id: { $in: staffIds } }, 'service_date', 5000,
-        )
+        ? filterAll("ScheduleAssignment", { service_date: range, staff_id: { $in: staffIds } }, 'service_date')
         : Promise.resolve([]),
     ]);
     const seen = new Set();
@@ -1638,9 +1633,7 @@ export async function queueRecaps({ periodStart, periodEnd, scope }) {
 // Read the recap ledger for a period. Returns { rows, byKey } where byKey is
 // keyed by recapKey(staff_id, llc_id) for O(1) per-row lookup on the screen.
 export async function loadRecapStatus(periodStart, periodEnd) {
-  const rows = await base44.entities.TimesheetRecap.filter(
-    { period_start: periodStart, period_end: periodEnd }, '-sent_at', 5000,
-  ) || [];
+  const rows = await filterAll("TimesheetRecap", { period_start: periodStart, period_end: periodEnd }, '-sent_at') || [];
   const byKey = {};
   rows.forEach(r => { byKey[recapKey(r.staff_id, r.llc_id)] = r; });
   return { rows, byKey };

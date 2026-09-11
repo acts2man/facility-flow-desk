@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
@@ -277,6 +278,27 @@ function PayrollGuardBanner({ canOverride, overrideChecked, onOverrideChange, ov
   );
 }
 
+// Soft, dismissible warning only — never a save-blocker. Multiple checkbooks per
+// company are normal (see the Accounting Exceptions rules "duplicate_check_number"
+// / "check_number_cross_account_reuse"), so this never prevents saving; it only
+// flags a typed number that falls well outside that account's recent range, which
+// is worth a second look before printing.
+function checkNumberOutOfRange(typed, existingForAccount) {
+  const s = String(typed || "").trim();
+  if (!/^\d+$/.test(s)) return false;
+  const n = parseInt(s, 10);
+  const nums = existingForAccount
+    .map(r => String(r.check_number || "").trim())
+    .filter(x => /^\d+$/.test(x))
+    .map(x => parseInt(x, 10));
+  if (nums.length < 3) return false; // not enough history to judge a "recent range"
+  const recent = nums.slice(-25); // most recently entered, not necessarily sorted by number
+  const lo = Math.min(...recent);
+  const hi = Math.max(...recent);
+  const span = Math.max(hi - lo, 25);
+  return n < lo - span || n > hi + span;
+}
+
 export default function CheckRegister() {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -295,7 +317,7 @@ export default function CheckRegister() {
 
   const { data: entries = [], isLoading, refetch } = useQuery({
     queryKey: ["check-register-all"],
-    queryFn: () => base44.entities.CheckRegister?.list("-check_date", 5000) ?? [],
+    queryFn: () => listAll("CheckRegister", "-check_date"),
     enabled: allowed,
   });
 
@@ -308,7 +330,7 @@ export default function CheckRegister() {
   const { data: vendors = [] } = useQuery({
     queryKey: ["vendors-active-for-register"],
     queryFn: async () => {
-      const all = await base44.entities.Vendor.list("display_name", 5000);
+      const all = await listAll("Vendor", "display_name");
       return all.filter(v => v.is_active !== false);
     },
     enabled: allowed,
@@ -316,7 +338,7 @@ export default function CheckRegister() {
 
   const { data: categories = [] } = useQuery({
     queryKey: ["expense-categories"],
-    queryFn: () => base44.entities.ExpenseCategory.list("name", 1000),
+    queryFn: () => listAll("ExpenseCategory", "name"),
     enabled: allowed,
   });
 
@@ -355,7 +377,7 @@ export default function CheckRegister() {
   });
   const { data: invoices = [] } = useQuery({
     queryKey: ["accounting-invoices", "for-check-register"],
-    queryFn: () => base44.entities.AccountingInvoice.list("-date", 2000),
+    queryFn: () => listAll("AccountingInvoice", "-date"),
     enabled: allowed,
   });
 
@@ -1810,6 +1832,14 @@ function AddCheckDialog({
               {suggestedNumberHint && !form.check_number && (
                 <p className="text-[11px] text-muted-foreground mt-1">
                   Next on this account is likely #{suggestedNumberHint} — verify against the physical check before typing it.
+                </p>
+              )}
+              {checkNumberOutOfRange(
+                form.check_number,
+                existingEntries.filter(e => e.bank_account_id === form.bank_account_id)
+              ) && (
+                <p className="mt-1 text-xs text-amber-600">
+                  This number doesn't match recent checks from this account. Confirm it's the right checkbook.
                 </p>
               )}
             </div>

@@ -200,8 +200,8 @@ async function readFunctionError(error, fallback) {
 // as { data }. Routes without one are wrapped unchanged.
 //
 // Functions intentionally NOT routed (matchInvoiceToTransaction,
-// runPayeeAutoMatch, simulateRecurringBilling) fall through to the loud-throw
-// below rather than silently no-opping.
+// simulateRecurringBilling) fall through to the loud-throw below rather than
+// silently no-opping.
 // ---------------------------------------------------------------------------
 const FUNCTION_ROUTES = {
   // triggerCatchUpOnProfileCreate — Supabase Edge Function port of the Base44
@@ -225,6 +225,54 @@ const FUNCTION_ROUTES = {
   // (InvoiceFormDialog.claimNumber) reads res.data.id / res.data.invoice_number
   // unchanged. LLC is derived server-side from facility (NEVER resident.llc_id).
   // See src/database/migration-claim-invoice-number.sql.
+  // run_payee_auto_match(p_bank_transaction_ids uuid[], p_dry_run boolean,
+  //   p_force_register_id uuid, p_force_vendor_id uuid,
+  //   p_learn_alias_from_description boolean) returns jsonb. Port of the dead
+  // Base44 runPayeeAutoMatch engine — see
+  // supabase/migrations/20260911064408_run_payee_auto_match.sql for the full
+  // matching rules (check # -> check_register, ACH tail -> vendor.
+  // ach_account_last4). SAFE DEFAULT: p_dry_run defaults to true, matching the
+  // house rule, so an omitted dry_run only computes/returns the preview and
+  // writes nothing. The /payee-matching screen (PayeeMatching.jsx) calls this
+  // three ways: { dry_run:true } for "Run Scan"/"Re-run Scan"; { dry_run:false,
+  // bank_transaction_ids:[...] } to bulk-apply the confident set; and
+  // { dry_run:false, bank_transaction_ids:[one_id], force_register_id |
+  // force_vendor_id, learn_alias_from_description? } for a single needs_review
+  // row's manual pick. Business outcomes (scan results, or { success, error })
+  // arrive INSIDE data and are read verbatim by the page — see res.data.scanned
+  // / res.data.by_state / res.data.results / res.data.committed /
+  // res.data.partial_failures (scan) or res.data.success / res.data.error
+  // (single pick).
+  runPayeeAutoMatch: {
+    rpc: 'run_payee_auto_match',
+    args: (p = {}) => ({
+      p_bank_transaction_ids: p.bank_transaction_ids ?? null,
+      p_dry_run: p.dry_run ?? true,
+      p_force_register_id: p.force_register_id ?? null,
+      p_force_vendor_id: p.force_vendor_id ?? null,
+      p_learn_alias_from_description: p.learn_alias_from_description ?? false,
+    }),
+  },
+
+  // get_payee_match_suggestion(p_transaction_id uuid) returns jsonb. Added in
+  // supabase/migrations/20260911073933_shared_payee_matching_engine.sql —
+  // single-transaction lookup that calls the SAME find_payee_matches core
+  // run_payee_auto_match uses (one shared matching engine, no duplicate
+  // implementation). Used by Expense Coding's suggestion-on-open
+  // (ExpenseCoding.jsx CodingModal) to prefill payee/category/facility/LLC
+  // from the shared engine's top-ranked candidate. Returns
+  // { state, mechanism, note, extracted_tail, apply_vendor, apply_register,
+  //   candidate_vendor_ids/_names/_register_ids/_scores (best-first),
+  //   top_vendor_id, suggested_category_id, suggested_facility_id,
+  //   suggested_llc_id } or { state: 'already_coded' | 'not_found' } or
+  // { error: 'not_authorized' }.
+  getPayeeMatchSuggestion: {
+    rpc: 'get_payee_match_suggestion',
+    args: (p = {}) => ({
+      p_transaction_id: p.transaction_id,
+    }),
+  },
+
   claimInvoiceNumber: {
     rpc: 'claim_invoice_number',
     args: (p = {}) => ({

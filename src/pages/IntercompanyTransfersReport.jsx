@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -60,7 +61,7 @@ export default function IntercompanyTransfersReport() {
   // Small data volume — fetch once, filter client-side.
   const { data: transfers = [], isLoading } = useQuery({
     queryKey: ["intercompany-transfers", "report"],
-    queryFn: () => base44.entities.IntercompanyTransfer.list("-created_at", 1000),
+    queryFn: () => listAll("IntercompanyTransfer", "-created_at"),
     staleTime: 30000,
   });
   const { data: llcs = [] } = useQuery({
@@ -77,12 +78,12 @@ export default function IntercompanyTransfersReport() {
   });
   const { data: residents = [] } = useQuery({
     queryKey: ["residents", "ict-report-names"],
-    queryFn: () => base44.entities.Resident.list("last_name", 2000),
+    queryFn: () => listAll("Resident", "last_name"),
     staleTime: 60000,
   });
   const { data: invoices = [] } = useQuery({
     queryKey: ["accounting-invoices", "ict-report"],
-    queryFn: () => base44.entities.AccountingInvoice.list("-date", 5000),
+    queryFn: () => listAll("AccountingInvoice", "-date"),
     staleTime: 60000,
   });
   // Bank accounts — resolve a transfer's stored account id → last-4 for the

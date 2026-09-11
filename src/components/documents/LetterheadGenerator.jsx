@@ -17,6 +17,7 @@
 //    The letterhead sits in normal flow (never position: fixed), so a
 //    multi-page letter continues on plain pages — page 1 only carries it.
 
+import { filterAll } from "@/lib/paginatedFetch";
 import React, { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -218,13 +219,11 @@ export default function LetterheadGenerator({ onBack, editingDocument, onSave })
       const roomIds = rooms.map(r => r.id);
       if (!roomIds.length) return [];
 
-      const beds = await base44.entities.Bed.filter({ room_id: { $in: roomIds } }, null, 1000);
+      const beds = await filterAll("Bed", { room_id: { $in: roomIds } }, null);
       const bedIds = beds.map(b => b.id);
       if (!bedIds.length) return [];
 
-      const assignments = await base44.entities.Assignment.filter(
-        { bed_id: { $in: bedIds }, status: "active" }, null, 1000,
-      );
+      const assignments = await filterAll("Assignment", { bed_id: { $in: bedIds }, status: "active" }, null);
       const residentIds = [...new Set(assignments.map(a => a.resident_id).filter(Boolean))];
       if (!residentIds.length) return [];
 
