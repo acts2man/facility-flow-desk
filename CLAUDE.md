@@ -40,6 +40,32 @@ The following described the retired Base44 backend. Kept for historical context;
 
 ---
 
+## 0A. DATABASE MIGRATIONS — MANDATORY (how deploys work, and the rules)
+
+> **Verified record (2026-09-10).** For ~2 months production migrations were **failing, not absent**:
+> - **Supabase branching was enabled 2026-07-05.** Branching builds every PR *preview branch* by replaying all repo migrations **from empty** — but the base tables (`accounting_invoice`, `task`, `staff`, `llc`, `vendor`, …) predate the ledger and exist in **no committed file**, so a from-empty replay dies on the 2nd file (`intercompany_transfer` → `relation "public.accounting_invoice" does not exist`). Preview branches could never succeed.
+> - **"Deploy to production" was ON the whole time** — production deploys are **incremental** (apply only pending files), so they did NOT replay from empty, but they still **failed**: first on the repo/ledger mismatch, then (2026-09-10) on **duplicate version prefixes** (`schema_migrations_pkey` collision on `20260705000000`).
+> - Production never *visibly* stalled because **Claude sessions applied migrations directly via the Supabase MCP** — stamped `created_by = <owner account>` — which is why **239 applied migrations had no committed file**.
+> - **Fixed:** #806 recovered the 239 files verbatim from `schema_migrations`; #808 renamed the 12 duplicate-version files + added ledger markers, made the lint fail on **any** duplicate, and froze a content-guard exemption list. **First successful production deploy: 2026-09-10 ~22:0x UTC.**
+> - **Branching is now OFF. Do NOT re-enable it without first committing a baseline schema dump** — otherwise every preview branch fails from-empty again.
+> - Pre-branching automated track record was **7 migrations over 10 days** (Jun 22 – Jul 2), not "a year."
+> - **No baseline was created. No `SUPABASE_DB_URL` secret exists — nobody should re-add one.** The production applier is the Supabase GitHub integration's **"Deploy to production"** (incremental, on merge to `main`); there is **no `apply-prod` GitHub Action**.
+
+**Standing rules — every session:**
+
+1. **Direct SQL is allowed — but every direct DB change gets a committed migration file AND a matching ledger row in the SAME session.** Apply schema DDL through the Supabase MCP `apply_migration` (it records the row in `supabase_migrations.schema_migrations`) and commit the identical SQL as `supabase/migrations/<version>_<name>.sql`. The 239 uncommitted migrations happened because this wasn't done; #806 is the recovery precedent.
+2. **No duplicate version prefixes, ever.** Two files sharing a 14-digit version collide on `schema_migrations_pkey` and fail the deploy. `scripts/lint-migrations.mjs` fails on any duplicate (no grandfathering).
+3. **A new migration's version must be LATER than `max(version)` in the live ledger at merge time.** `db push` refuses a pending file older than the newest applied version. MCP applies carry wall-clock timestamps, so hand-picked round stamps fall behind — use a real current UTC timestamp and re-check against the ledger immediately before merge.
+4. **After any merge that carries a migration, verify the objects exist in live** (`list_tables` / `list_migrations` / a `select`) and report it. Merging ≠ applied.
+5. **Tell automated deploys from MCP applies by `created_by`:** `created_by = null` **with** non-empty `statements` = the automated "Deploy to production"; `created_by = <owner account>` = an MCP/direct apply. (Empty `statements` + null = a reconcile/dedup marker.)
+6. **Recovered files** (listed in `.github/recovered-migrations.txt`) are exempt from the content guard (direct `cron.job` write) **only** — verbatim, already applied, never re-run. Every other guard still applies to them; new files get the full guard set; never add to that frozen list.
+
+Full record + the remaining held-PR sequence: [`docs/MIGRATION_CUTOVER_PLAN.md`](docs/MIGRATION_CUTOVER_PLAN.md). ([`docs/MIGRATION_CI_GATE.md`](docs/MIGRATION_CI_GATE.md) is **historical only** — the `apply-prod` design it describes was never used and has been removed.)
+
+**Keep this current:** if a PR changes how migrations or deploys work and this section doesn't mention it, the PR isn't finished.
+
+---
+
 ## WHAT THIS SYSTEM IS
 
 A **Senior Care / RCFE (Residential Care Facility for the Elderly) Operations & Finance CRM** built for a multi-facility, multi-LLC senior care organization operating in California. It manages the full business lifecycle: prospect intake → clinical assessment → resident placement → daily care operations → workforce management → multi-entity billing → AR/collections → executive reporting.

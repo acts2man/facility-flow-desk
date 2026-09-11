@@ -2,6 +2,7 @@ import React, { useCallback, useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
+import { seesAllTasks, canSeeTask, isOwnTask } from "@/lib/taskVisibility";
 import { useSearchParams, Link } from "react-router-dom";
 import { format } from "date-fns";
 import {
@@ -181,6 +182,20 @@ const todayStr = () => format(new Date(), "yyyy-MM-dd");
 const isOverdue = (t) =>
   t.due_date && ["pending", "rework"].includes(t.status) && t.due_date < todayStr();
 
+// How far back the "Recently decided" section on My Queue looks.
+const RECENTLY_DECIDED_DAYS = 14;
+
+// When an approval request was decided, in epoch ms, or null if unparseable.
+// Approve stamps closed_at; decline sends the task back to 'rework' WITHOUT a
+// closed_at (repo convention — closed_at is only for 'approved'/'cancelled'), so
+// fall back to reviewed_at, which the decline path always sets.
+const decisionTimeMs = (t) => {
+  const raw = t.closed_at || t.reviewed_at;
+  if (!raw) return null;
+  const ms = Date.parse(raw);
+  return Number.isNaN(ms) ? null : ms;
+};
+
 const displayName = (u) =>
   u?.display_name || [u?.first_name, u?.last_name].filter(Boolean).join(" ") || u?.email || "Unknown";
 
@@ -295,15 +310,25 @@ export default function Tasks() {
     // fight any other navigation that legitimately sets these.
   }, []);
   // Which task's detail/timeline dialog is open. A ?task=<id> deep link (from a
-  // task alert email) opens it straight away.
+  // task alert email, e.g. the "Approved"/"Declined" alert) opens it straight
+  // away.
   const [detailTaskId, setDetailTaskId] = useState(focusTaskId || null);
+  // Keep the open dialog in sync with the ?task param. useState above only reads
+  // it at MOUNT, so an alert clicked while the Tasks page is already open (a
+  // client-side nav that swaps only the query string, no remount) would
+  // otherwise change the URL without opening anything. This effect focuses the
+  // task whenever the param appears or changes; the close handler on the dialog
+  // strips the param so it can't immediately re-open.
+  React.useEffect(() => {
+    if (focusTaskId) setDetailTaskId(focusTaskId);
+  }, [focusTaskId]);
   // Snoozed tasks are hidden from every list on this page until this is on.
   // One switch for the whole page, so a task cannot be visible on one tab and
   // invisible on the next.
   const [showSnoozed, setShowSnoozed] = useState(false);
 
   // ── Data ────────────────────────────────────────────────────────────────
-  const { data: tasks = [], isLoading: tasksLoading } = useQuery({
+  const { data: allTasks = [], isLoading: tasksLoading } = useQuery({
     queryKey: ["tasks"],
     queryFn: async () => {
       const rows = await base44.entities.Task.list("-created_at", 2000);
@@ -572,6 +597,45 @@ export default function Tasks() {
   const coveredIds = useMemo(
     () => coveredUserIds(coverageRows, user?.id, today),
     [coverageRows, user?.id, today],
+  );
+
+  // ── Visibility ────────────────────────────────────────────────────────────
+  // Mirror the database's can_see_task() RLS client-side against the EFFECTIVE
+  // "Viewing as" identity. RLS keys on the REAL login, so without this an exec
+  // viewing as someone else would still be handed their own tasks. Filter the
+  // loaded list ONCE here so every tab (My Queue, Review Inbox, All Tasks,
+  // Insurance, Reassignments, …) reads the same visible set. See taskVisibility.js.
+  const canSeeAllTasks = seesAllTasks({ user, functionalRole, additionalRoles });
+  const tasks = useMemo(
+    () => (canSeeAllTasks
+      ? allTasks
+      : allTasks.filter((t) => canSeeTask(t, user?.id, coveredIds))),
+    [allTasks, canSeeAllTasks, user?.id, coveredIds],
+  );
+  // The SCREEN set for the general lists (All Tasks, Insurance, per-month
+  // errors): only the person's OWN work. `tasks` above stays wider so Review
+  // Inbox, Approvals, and the detail-dialog lookup still have their rows; these
+  // lists narrow to isOwnTask so a regular staffer never sees a task just
+  // because they created it, review it, or were named its approver. Execs
+  // (seesAllTasks) get the full list unchanged.
+  const ownTasks = useMemo(
+    () => (canSeeAllTasks
+      ? tasks
+      : tasks.filter((t) => isOwnTask(t, user?.id, coveredIds))),
+    [tasks, canSeeAllTasks, user?.id, coveredIds],
+  );
+  // Per-person performance rollup: an exec sees everyone; a regular staffer sees
+  // ONLY their own row. Restrict the v_task_metrics rows to the viewer's own
+  // assignments so the rollup collapses to that single person.
+  const visibleMetrics = useMemo(() => {
+    if (canSeeAllTasks) return metrics;
+    return metrics.filter((m) => m.assignee === user?.id);
+  }, [metrics, canSeeAllTasks, user?.id]);
+  // Assignee filter options on All Tasks: an exec picks from everyone; a regular
+  // staffer can only ever filter to themselves.
+  const allTasksAssignees = useMemo(
+    () => (canSeeAllTasks ? visibleUsers : activeUsers.filter((u) => u.id === user?.id)),
+    [canSeeAllTasks, visibleUsers, activeUsers, user?.id],
   );
   // The covered person's name when a task reached me through coverage, else null
   // — drives the "Covering for X" mark on the card and the audit detail below.
@@ -1308,8 +1372,14 @@ export default function Tasks() {
         detail: "approval granted",
       });
       // Clear EVERY exec's "approval needed" alert — the decision is made, so
-      // nobody else should still be holding an actionable item for it.
-      await resolveTaskAlerts(base44, task.id, { resolvedBy: user?.email });
+      // nobody else should still be holding an actionable item for it. Resolve
+      // ONLY the approval-requested alerts: a "task_comment" alert the requester
+      // is holding for the approver's note must stay open until they open the
+      // task, so the outcome (and its comment thread) stays visible to them.
+      await resolveTaskAlerts(base44, task.id, {
+        types: [TASK_ALERT_TYPES.APPROVAL_REQUESTED],
+        resolvedBy: user?.email,
+      });
       await createTaskAlert(base44, {
         task: { ...task, status: "approved", approved_by: user?.id || null },
         alertType: TASK_ALERT_TYPES.APPROVAL_GRANTED,
@@ -1358,7 +1428,13 @@ export default function Tasks() {
         actorId: user?.id,
         detail: reason,
       });
-      await resolveTaskAlerts(base44, task.id, { resolvedBy: user?.email });
+      // Same as approve: clear only the approval-requested alerts across the
+      // exec group. The requester's comment alert (the decline note) stays open
+      // until they open the task, so the outcome remains visible on their queue.
+      await resolveTaskAlerts(base44, task.id, {
+        types: [TASK_ALERT_TYPES.APPROVAL_REQUESTED],
+        resolvedBy: user?.email,
+      });
       await createTaskAlert(base44, {
         task: { ...task, status: "rework", review_note: reason },
         alertType: TASK_ALERT_TYPES.APPROVAL_DECLINED,
@@ -2146,6 +2222,56 @@ export default function Tasks() {
     [myQueueAll, reviewInboxAll, showSnoozed],
   );
 
+  // ── Recently decided (approval outcomes for the requester) ─────────────────
+  // The requester's own approval requests that were DECIDED in the last 14 days,
+  // newest first. Approve stamps status='approved' + closed_at; decline sends it
+  // back as status='rework' with a review_note and NO closed_at (the repo
+  // convention stamps closed_at only on 'approved'/'cancelled' — see the task
+  // reminders migration), so the decision time is closed_at ?? reviewed_at. Both
+  // execs and staff see their OWN decided requests here; assigned_to is the
+  // requester on an approval task (that is who the GRANTED/DECLINED alert goes
+  // to). It reads from `tasks`, which always includes the viewer's own tasks.
+  const recentlyDecided = useMemo(() => {
+    const cutoff = Date.now() - RECENTLY_DECIDED_DAYS * 24 * 60 * 60 * 1000;
+    return tasks
+      .filter(
+        (t) =>
+          isApprovalRequest(t) &&
+          t.assigned_to === user?.id &&
+          (t.status === "approved" || t.status === "rework"),
+      )
+      .map((t) => ({ task: t, decidedMs: decisionTimeMs(t) }))
+      .filter((r) => r.decidedMs != null && r.decidedMs >= cutoff)
+      .sort((a, b) => b.decidedMs - a.decidedMs)
+      .map((r) => r.task);
+  }, [tasks, user?.id]);
+
+  // Comment counts for the recently-decided rows, so each shows "💬 N". The page
+  // never loads all comments (the detail dialog fetches per task), so this reads
+  // just the handful of decided tasks. Keyed on the sorted id list so it refetches
+  // when the set changes but not on every render.
+  const recentlyDecidedIdsKey = useMemo(
+    () => recentlyDecided.map((t) => t.id).sort().join(","),
+    [recentlyDecided],
+  );
+  const { data: recentlyDecidedCommentCounts = {} } = useQuery({
+    queryKey: ["task-decided-comment-counts", recentlyDecidedIdsKey],
+    enabled: recentlyDecided.length > 0,
+    staleTime: 5000,
+    queryFn: async () => {
+      const ids = recentlyDecidedIdsKey ? recentlyDecidedIdsKey.split(",") : [];
+      if (ids.length === 0) return {};
+      const rows = await base44.entities.TaskComment
+        .filter({ task_id: { $in: ids } }, "created_at", 5000)
+        .catch(() => []);
+      const counts = {};
+      for (const r of Array.isArray(rows) ? rows : []) {
+        counts[r.task_id] = (counts[r.task_id] || 0) + 1;
+      }
+      return counts;
+    },
+  });
+
   // Is this user in the GENERAL tier — the people who work the whole pending
   // queue (canActOnApproval, unchanged: executive_director / app_manager)? Two
   // different populations reach the Approvals tab and they see different lists,
@@ -2228,18 +2354,24 @@ export default function Tasks() {
   // Passive oversight visibility (from day zero, no alert/email/escalation
   // needed): overdue tasks belonging to OTHER people that the current user
   // reviews or assigned. View only.
+  // Only the sees-all tier gets the passive oversight banner. For everyone else
+  // the screen shows their own work only, so a banner about OTHER people's
+  // overdue tasks (ones they assigned or review) has no place — it would be the
+  // one spot a regular staffer still saw another person's task.
   const overseenOverdue = useMemo(
     () =>
-      filterSnoozed(
-        tasks.filter(
-          (t) =>
-            (t.reviewer_id === user?.id || t.assigned_by === user?.id) &&
-            t.assigned_to !== user?.id &&
-            isOverdue(t),
-        ),
-        { showSnoozed },
-      ),
-    [tasks, user?.id, showSnoozed],
+      (canSeeAllTasks
+        ? filterSnoozed(
+          tasks.filter(
+            (t) =>
+              (t.reviewer_id === user?.id || t.assigned_by === user?.id) &&
+              t.assigned_to !== user?.id &&
+              isOverdue(t),
+          ),
+          { showSnoozed },
+        )
+        : []),
+    [tasks, user?.id, showSnoozed, canSeeAllTasks],
   );
 
   if (tasksLoading) {
@@ -2438,6 +2570,13 @@ export default function Tasks() {
               ))}
             </div>
           )}
+
+          <RecentlyDecidedSection
+            tasks={recentlyDecided}
+            nameFor={nameFor}
+            commentCounts={recentlyDecidedCommentCounts}
+            onOpen={(id) => setDetailTaskId(id)}
+          />
         </TabsContent>
 
         {/* ── Review Inbox ─────────────────────────────────────────────────── */}
@@ -2526,11 +2665,11 @@ export default function Tasks() {
         {/* ── All Tasks ────────────────────────────────────────────────────── */}
         <TabsContent value="all" className="mt-4">
           <AllTasksTable
-            tasks={tasks}
-            activeUsers={visibleUsers}
+            tasks={ownTasks}
+            activeUsers={allTasksAssignees}
             nameFor={nameFor}
             residentNameFor={residentNameFor}
-            metrics={metrics}
+            metrics={visibleMetrics}
             focusTaskId={focusTaskId}
             daysSinceActivityByTask={daysSinceActivityByTask}
             reassignRequests={reassignRequests}
@@ -2543,7 +2682,7 @@ export default function Tasks() {
         {/* ── Insurance verification (month-to-date) ───────────────────────── */}
         <TabsContent value="insurance" className="mt-4">
           <InsuranceVerificationTab
-            tasks={tasks}
+            tasks={ownTasks}
             nameFor={nameFor}
             residentNameFor={residentNameFor}
             defaultAssigneeRow={routingRows.find((r) => r.seat === "default assignee")}
@@ -2588,7 +2727,17 @@ export default function Tasks() {
       <TaskDetailDialog
         task={tasks.find((t) => t.id === detailTaskId) || null}
         open={!!detailTaskId}
-        onOpenChange={(v) => setDetailTaskId(v ? detailTaskId : null)}
+        onOpenChange={(v) => {
+          if (v) return;
+          setDetailTaskId(null);
+          // Drop ?task so the focus effect above doesn't reopen the dialog we
+          // just closed (and so a refresh doesn't reopen it either).
+          if (searchParams.get("task")) {
+            const next = new URLSearchParams(searchParams);
+            next.delete("task");
+            setSearchParams(next, { replace: true });
+          }
+        }}
         currentUser={user}
         functionalRole={functionalRole}
         nameFor={nameFor}
@@ -3126,6 +3275,72 @@ function ErrorsByMonth({ tasks }) {
         </div>
       </CardContent>
     </Card>
+  );
+}
+
+// "Recently decided" — the requester's own approval requests decided in the last
+// 14 days (approved or denied). A record, so an outcome stays visible after its
+// alert is cleared. Each row opens the task's detail (and its comment thread).
+// "Denied" is the repo's status='rework' outcome of a decline; the decliner is
+// not stored on the row, so only approvals show a "by …" attribution.
+function RecentlyDecidedSection({ tasks, nameFor, commentCounts = {}, onOpen }) {
+  if (!tasks || tasks.length === 0) return null;
+  const fmtDecided = (iso) => {
+    try {
+      return iso ? format(new Date(iso), "MMM d, yyyy") : "";
+    } catch {
+      return "";
+    }
+  };
+  return (
+    <div className="mt-6">
+      <p className="text-xs font-semibold text-muted-foreground mb-2 inline-flex items-center gap-1.5">
+        <ShieldCheck className="w-3.5 h-3.5" /> Recently decided
+      </p>
+      <div className="space-y-2">
+        {tasks.map((t) => {
+          const approved = t.status === "approved";
+          const deciderName = approved && t.approved_by ? nameFor(t.approved_by) : null;
+          const amount =
+            t.approval_amount == null ? null : formatApprovalAmount(t.approval_amount);
+          const decidedAt = fmtDecided(t.closed_at || t.reviewed_at);
+          const count = commentCounts[t.id] || 0;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => onOpen?.(t.id)}
+              className="w-full text-left rounded-lg border border-border bg-background px-4 py-3 hover:bg-muted/50 transition-colors flex items-center gap-3 flex-wrap"
+            >
+              <Badge
+                className={
+                  approved
+                    ? "bg-emerald-100 text-emerald-700 border-0"
+                    : "bg-red-100 text-red-700 border-0"
+                }
+              >
+                {approved ? "Approved" : "Denied"}
+              </Badge>
+              <span className="font-medium">{t.title}</span>
+              {amount && <span className="text-sm text-muted-foreground">{amount}</span>}
+              <div className="flex-1" />
+              {deciderName && (
+                <span className="text-xs text-muted-foreground">by {deciderName}</span>
+              )}
+              {decidedAt && (
+                <span className="text-xs text-muted-foreground">{decidedAt}</span>
+              )}
+              <span
+                className="inline-flex items-center gap-1 text-xs text-muted-foreground"
+                title={`${count} comment${count === 1 ? "" : "s"}`}
+              >
+                <MessageSquare className="w-3.5 h-3.5" /> {count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 

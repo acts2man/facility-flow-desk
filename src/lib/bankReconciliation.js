@@ -262,12 +262,64 @@ export function fixVarianceGuidance(variance) {
 }
 
 /**
+ * Distinct import batches represented in a set of rows, plus the story they tell.
+ *
+ * The batch a row came in on is the difference between two very different
+ * problems, and the report has to keep them apart:
+ *   - all rows share ONE import_batch_id  → the same file was loaded twice
+ *     (a double-loaded import).
+ *   - rows carry DIFFERENT import_batch_ids → the same item was entered on
+ *     separate occasions (repeated manual entry / re-import).
+ * A row with no import_batch_id at all is a hand-entered transaction, which is
+ * its own "source" for this purpose — a hand entry sitting next to an imported
+ * copy is still two different origins.
+ *
+ * @returns {{
+ *   batchIds: string[],        // distinct non-null batch ids, first-seen order
+ *   hasManualEntry: boolean,   // any row with no import_batch_id
+ *   distinctSourceCount: number, // batches + (1 for the manual bucket if present)
+ *   multiBatch: boolean,       // > 1 distinct source → repeated-entry shape
+ * }}
+ */
+export function batchSummary(rows) {
+  const seen = new Set();
+  const batchIds = [];
+  let hasManualEntry = false;
+  for (const r of rows || []) {
+    const b = r?.import_batch_id || null;
+    if (!b) {
+      hasManualEntry = true;
+      continue;
+    }
+    if (!seen.has(b)) {
+      seen.add(b);
+      batchIds.push(b);
+    }
+  }
+  const distinctSourceCount = batchIds.length + (hasManualEntry ? 1 : 0);
+  return {
+    batchIds,
+    hasManualEntry,
+    distinctSourceCount,
+    multiBatch: distinctSourceCount > 1,
+  };
+}
+
+/**
  * Group transactions that are identical on
  * (bank_account_id, transaction_date, |amount|, direction, normalized
  * description) and have more than one member. Read-only report input: each row
  * carries its own coded/matched state so the consequence of deleting is visible.
  * Some groups are legitimate (e.g. several same-amount MasterCare ACHs on one
  * day), which is exactly why this reports and never deletes.
+ *
+ * Each row also carries the human-readable fields an operator needs to judge a
+ * group without opening the database (check number, payee/vendor, the import
+ * batch it arrived on, its facility, and its external id). Category, facility
+ * name and allocation note that live on TransactionAllocation are joined by the
+ * caller (this pure function never fetches). The group-level batch summary
+ * distinguishes a double-loaded file (one batch) from repeated manual entry
+ * (different batches).
  */
 export function duplicateGroups(transactions) {
   const norm = (s) => (s || "").toString().toLowerCase().replace(/\s+/g, " ").trim();
@@ -286,29 +338,45 @@ export function duplicateGroups(transactions) {
   }
   return Array.from(groups.entries())
     .filter(([, rows]) => rows.length > 1)
-    .map(([key, rows]) => ({
-      key,
-      count: rows.length,
-      transaction_date: rows[0].transaction_date,
-      amount: absAmount(rows[0]),
-      direction: rows[0].direction,
-      description: rows[0].description,
-      statement_month: rows[0].statement_month,
-      dispositionedCount: rows.filter(isDispositioned).length,
-      matchedCount: rows.filter((r) => r.has_matched_payments).length,
-      rows: rows
-        .map((r) => ({
-          id: r.id,
-          transaction_date: r.transaction_date,
-          amount: absAmount(r),
-          direction: r.direction,
-          description: r.description,
-          status: r.status,
-          has_matched_payments: !!r.has_matched_payments,
-          statement_month: r.statement_month,
-        }))
-        .sort((a, b) => (a.status || "").localeCompare(b.status || "")),
-    }))
+    .map(([key, rows]) => {
+      const batches = batchSummary(rows);
+      return {
+        key,
+        count: rows.length,
+        transaction_date: rows[0].transaction_date,
+        amount: absAmount(rows[0]),
+        direction: rows[0].direction,
+        description: rows[0].description,
+        statement_month: rows[0].statement_month,
+        dispositionedCount: rows.filter(isDispositioned).length,
+        matchedCount: rows.filter((r) => r.has_matched_payments).length,
+        ...batches,
+        rows: rows
+          .map((r) => ({
+            id: r.id,
+            transaction_date: r.transaction_date,
+            amount: absAmount(r),
+            direction: r.direction,
+            description: r.description,
+            status: r.status,
+            has_matched_payments: !!r.has_matched_payments,
+            statement_month: r.statement_month,
+            // Human-readable, straight off the bank_transaction row.
+            check_number: r.check_number || null,
+            vendor_name: r.vendor_name || null,
+            import_batch_id: r.import_batch_id || null,
+            facility_id: r.facility_id || null,
+            external_id: r.external_id || null,
+          }))
+          // Cluster by import batch first (so same-batch copies sit together and
+          // a different-batch outlier stands out), then by status.
+          .sort(
+            (a, b) =>
+              (a.import_batch_id || "").localeCompare(b.import_batch_id || "") ||
+              (a.status || "").localeCompare(b.status || "")
+          ),
+      };
+    })
     .sort((a, b) => b.count - a.count || b.amount - a.amount);
 }
 

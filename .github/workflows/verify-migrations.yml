@@ -1,0 +1,83 @@
+name: verify-migrations (pre-merge)
+
+# Pre-merge gate for database migrations. Two independent jobs:
+#
+#   1. lint (migration guards) — static, always runs, no database. Catches the
+#      two failure classes a superuser SQL reset structurally CANNOT: direct
+#      writes to a privileged catalog (pg_cron's cron.job) and duplicate
+#      migration version prefixes.
+#
+#   2. verify (SQL only — does NOT catch permission errors) — replays the repo's
+#      SQL proof suites against a throwaway PostgreSQL cluster running as a local
+#      SUPERUSER (trust auth). Because it is a superuser, permission-class
+#      failures (e.g. writing cron.job) SUCCEED here and are NOT caught — that is
+#      what job (1) and, eventually, a real staging project are for. It DOES
+#      catch syntax errors, bad references, and ordering problems, which is the
+#      majority of migration failures.
+#
+# See docs/MIGRATION_CI_GATE.md for the full picture and known blind spots.
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch: {}
+
+jobs:
+  lint:
+    name: lint (migration guards)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Migration guard (privileged catalog + version collisions)
+        run: node scripts/lint-migrations.mjs
+
+  verify:
+    name: verify (SQL only — does NOT catch permission errors)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: What this job does and does NOT catch
+        run: |
+          echo "────────────────────────────────────────────────────────────────"
+          echo "verify runs the repo's SQL proof suites on a THROWAWAY Postgres"
+          echo "cluster as a LOCAL SUPERUSER (trust auth)."
+          echo
+          echo "  CATCHES : syntax errors, bad references, ordering problems,"
+          echo "            behavioural regressions in the covered suites."
+          echo "  DOES NOT: catch permission-class failures. A migration that"
+          echo "            writes a privileged catalog (e.g. cron.job) SUCCEEDS"
+          echo "            here because the local role is a superuser — it would"
+          echo "            FAIL against production. The 'lint' job guards the"
+          echo "            known cases; a real staging project is the only way"
+          echo "            to catch the general case pre-merge."
+          echo "────────────────────────────────────────────────────────────────"
+
+      - name: Ensure PostgreSQL server binaries
+        run: |
+          if ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql
+          fi
+          ls /usr/lib/postgresql/*/bin/initdb
+
+      - name: ach inference proofs
+        run: bash scripts/verify-ach-inference-sql.sh
+
+      - name: staff loan proofs
+        run: bash scripts/verify-loan-sql.sh
+
+      - name: payout unsettled-day proofs
+        run: bash scripts/verify-payout-unsettled-sql.sh
+
+      - name: task module proofs
+        run: bash scripts/verify-task-sql.sh
+
+      - name: Reminder — blind spot
+        if: always()
+        run: |
+          echo "verify passed the SQL proofs above, but remember: it ran as a"
+          echo "superuser and did NOT exercise production's permission model."

@@ -30,7 +30,7 @@ import PageHeader from "@/components/PageHeader";
 import FinanceWrapper from "@/components/finance/FinanceWrapper";
 import ScopeSelector from "@/components/finance/ScopeSelector";
 import { useLLC } from "@/components/finance/LLCContext";
-import { formatCurrency, safeFormat, exportToCSV } from "@/lib/financeUtils";
+import { formatCurrency, safeFormat, exportToCSV, invoiceServicePeriod } from "@/lib/financeUtils";
 import { buildScopedLLCCodes, facilitiesInScope, COMPLIANCE_STATUS_OPTIONS, NON_LICENSED_FACILITY_TYPES } from "@/lib/reportScope";
 import ReportTypeSelector, { REPORT_TYPES, getAllowedGroups } from "@/components/finance/ReportTypeSelector";
 import { useAuth } from "@/lib/AuthContext";
@@ -236,9 +236,17 @@ function ARAgingSummary({ invoices, asOf, aliasMap }) {
 // ─── P&L summary ──────────────────────────────────────────────────────────────
 
 function PLSummary({ invoices, payments, startDate, endDate, scopeLLCIds }) {
+  // Revenue is bucketed by SERVICE PERIOD (COALESCE(period_start, date)), not by
+  // the issue date, so revenue lands in the month it was earned — an invoice
+  // billed ahead or in arrears no longer falls into the wrong reporting window.
+  // (AR aging / outstanding below still keys off the issue/due date, which is
+  // correct for collections.)
   const revenue = useMemo(() =>
-    invoices.filter(i => scopeLLCIds.includes(i.llc_id) && i.status !== "void" && i.status !== "draft" && i.invoice_type !== "credit_memo" && (!startDate || i.date >= startDate) && (!endDate || i.date <= endDate))
-      .reduce((s, i) => s + (i.total || 0), 0),
+    invoices.filter(i => {
+      if (!scopeLLCIds.includes(i.llc_id) || i.status === "void" || i.status === "draft" || i.invoice_type === "credit_memo") return false;
+      const sp = invoiceServicePeriod(i);
+      return (!startDate || (sp && sp >= startDate)) && (!endDate || (sp && sp <= endDate));
+    }).reduce((s, i) => s + (i.total || 0), 0),
     [invoices, startDate, endDate, scopeLLCIds]);
 
   const collected = useMemo(() =>
@@ -259,7 +267,7 @@ function PLSummary({ invoices, payments, startDate, endDate, scopeLLCIds }) {
         <div className="border rounded-lg p-4 bg-card">
           <p className="text-xs text-muted-foreground uppercase tracking-wide mb-1">Revenue Billed</p>
           <p className="text-2xl font-bold text-blue-700">{formatCurrency(revenue)}</p>
-          <p className="text-xs text-muted-foreground mt-0.5">invoices issued in period</p>
+          <p className="text-xs text-muted-foreground mt-0.5">revenue earned in period (by service month)</p>
         </div>
         <div className="border rounded-lg p-4 bg-card">
           <p className="text-xs text-muted-foreground uppercase tracking-wide mb-1">Collected</p>

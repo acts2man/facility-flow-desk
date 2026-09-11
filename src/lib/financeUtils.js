@@ -97,6 +97,34 @@ export function accountTypeOf(category) {
   return "expense";
 }
 
+// Service period an invoice's revenue is EARNED in — the month the billing
+// COVERS, not the day the invoice was issued. Revenue must be bucketed by this
+// so it lines up with the expense stream (which is keyed on when money actually
+// moved). `period_start` is the start of the period a charge covers; fall back
+// to the issue `date` only for legacy invoices that have no period_start.
+//
+// Why this matters: an invoice for March service can be dated in February (billed
+// ahead) or June (billed late). Bucketing revenue by `date` scatters one month's
+// revenue across several calendar months, so a month can show $0 revenue against
+// a full month of expenses — a phantom loss. Bucketing by service period fixes it.
+export function invoiceServicePeriod(inv) {
+  return inv?.period_start || inv?.date || null;
+}
+
+// The "yyyy-MM" service month for an invoice, or null when it has no usable date.
+export function invoiceServiceMonth(inv) {
+  const p = invoiceServicePeriod(inv);
+  return p ? String(p).slice(0, 7) : null;
+}
+
+// Profit margin as a fixed-1 string (no "%"), or "—" when there is no material
+// income to divide by. Guards on the DISPLAYED whole-dollar income so a stray
+// cent of income (e.g. a $0.01 coded receipt) can't blow up into an absurd
+// percentage like -572,941,700%. Callers append "%" only when this isn't "—".
+export function marginPct(profit, income) {
+  return Math.round(income || 0) === 0 ? "—" : ((profit / income) * 100).toFixed(1);
+}
+
 // Is this bank_transaction an incoming DEPOSIT (credit / money in) vs an
 // outgoing payment (debit / money out)?
 //
