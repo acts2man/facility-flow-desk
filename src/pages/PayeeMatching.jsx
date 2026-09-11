@@ -26,14 +26,41 @@ function fmtDate(d) {
 
 const MECH_LABEL = {
   check: "Check #",
-  ach_tail: "ACH tail",
-  name_alias: "Name (alias)",
+  ach_tail: "ACH account #",
+  name_alias: "Vendor memo",
   name_exact: "Name (exact)",
-  name_fuzzy: "Name (fuzzy)",
+  name_fuzzy: "Vendor name",
+  caregiver_payout: "Caregiver payout",
   manual_pick: "Manual",
 };
 
 const NAME_MECHANISMS = new Set(["name_alias", "name_exact", "name_fuzzy"]);
+
+// Fallback plain-English translator for any 'note' code that reaches the UI
+// without a server-supplied plain_reason (older cached preview, etc.) — the
+// server (find_payee_matches) is the source of truth via r.plain_reason, but
+// this keeps the UI honest even if that field is ever missing.
+const REASON_LABEL = {
+  no_outstanding_register_match: "No matching entry in the Check Register",
+  check_register_entry_has_no_vendor: "Check Register entry has no vendor",
+  multiple_outstanding_register_matches: "Multiple outstanding checks match — pick one",
+  multiple_ach_tail_vendor_matches: "More than one vendor shares this ACH account number — pick one",
+  no_matching_caregiver_payout: "Looks like a caregiver payout, but no recorded payout matches",
+  multiple_caregiver_payout_candidates: "More than one caregiver payout matches — pick one",
+  no_payee_text_in_description: "No usable vendor name in this description",
+  no_vendor_name_match: "No vendor name or alias matches this payment memo",
+  multiple_name_matches: "More than one vendor name matches — pick one",
+  card_or_other_excluded: "Card purchase, ATM withdrawal, or bank fee",
+  returned_item_not_a_vendor_payment: "Returned check — not a vendor payment",
+  // Legacy codes from before this fix, kept so an unrefreshed preview
+  // still reads in plain English instead of raw snake_case.
+  no_ach_tail_in_description: "No ACH reference or vendor name in this description",
+  no_ach_tail_vendor_match: "No vendor matches this ACH reference",
+};
+
+function plainReason(r) {
+  return r?.plain_reason || REASON_LABEL[r?.note] || r?.note || "Unable to match";
+}
 
 export default function PayeeMatching() {
   const { toast } = useToast();
@@ -118,6 +145,7 @@ export default function PayeeMatching() {
     const body = { bank_transaction_ids: [txnId], dry_run: false };
     if (kind === "register") body.force_register_id = id;
     else if (kind === "vendor") body.force_vendor_id = id;
+    else if (kind === "payout") body.force_disbursement_entry_id = id;
     else return;
     // Learning step — only for name-match resolutions. Check/ACH picks
     // already have their own confident match key (register entry / tail)
@@ -144,7 +172,7 @@ export default function PayeeMatching() {
         <div>
           <h1 className="text-2xl font-semibold">Payee Matching</h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Link outbound bank transactions to vendors via check # and ACH tail. Confident matches apply in bulk; ambiguous ones wait for your pick.
+            Link outbound checks and ACH/Direct Pay transactions to vendors or caregiver payouts. Confident matches apply in bulk; ambiguous ones wait for your pick. Card purchases, ATM withdrawals, fees, and returned items are summarized below, not listed row by row.
           </p>
         </div>
         <Button onClick={runPreview} disabled={previewing} className="gap-1.5">
@@ -263,7 +291,7 @@ export default function PayeeMatching() {
                           <TableCell className="text-sm">{fmtDate(r.transaction_date)}</TableCell>
                           <TableCell className="text-xs text-muted-foreground max-w-xs truncate">{r.description}</TableCell>
                           <TableCell className="text-right text-sm font-mono">{fmtMoney(r.amount)}</TableCell>
-                          <TableCell className="text-xs text-amber-700 max-w-xs">{r.note}</TableCell>
+                          <TableCell className="text-xs text-amber-700 max-w-xs">{plainReason(r)}</TableCell>
                           <TableCell>
                             <Select
                               value={reviewPicks[r.transaction_id] || ""}
@@ -280,9 +308,13 @@ export default function PayeeMatching() {
                                 {(r.candidate_vendor_ids || []).map((vid, idx) => {
                                   // For check rows we have a register id per candidate; key the pick
                                   // on that so the engine flips the right register entry to cleared
-                                  // even when two candidates share the same vendor.
+                                  // even when two candidates share the same vendor. Caregiver-payout
+                                  // rows carry disbursement_entry ids in the same array (candidate_kind
+                                  // tells us which) so confirming links the EXISTING payout row.
                                   const regId = r.candidate_register_ids?.[idx];
-                                  const value = regId ? `register:${regId}` : `vendor:${vid}`;
+                                  const value = r.candidate_kind === "disbursement_entry"
+                                    ? `payout:${regId || vid}`
+                                    : regId ? `register:${regId}` : `vendor:${vid}`;
                                   const score = r.candidate_scores?.[idx];
                                   return (
                                     <SelectItem key={value} value={value}>
@@ -353,7 +385,7 @@ export default function PayeeMatching() {
                         <TableCell className="text-sm">{fmtDate(r.transaction_date)}</TableCell>
                         <TableCell className="text-xs text-muted-foreground max-w-md truncate">{r.description}</TableCell>
                         <TableCell className="text-right text-sm font-mono">{fmtMoney(r.amount)}</TableCell>
-                        <TableCell className="text-xs text-muted-foreground">{r.note}</TableCell>
+                        <TableCell className="text-xs text-muted-foreground">{plainReason(r)}</TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
@@ -361,6 +393,37 @@ export default function PayeeMatching() {
               )}
             </CardContent>
           </Card>
+
+          {/* Excluded: card/ATM/fee purchases and returned items never
+              belong in this queue — they collapse into one summary line
+              each instead of masquerading as "unmatched" payee failures. */}
+          {(preview.excluded?.card_or_other > 0 || preview.excluded?.returned_item > 0) && (
+            <Card>
+              <CardContent className="py-4 space-y-2 text-sm">
+                {preview.excluded.card_or_other > 0 && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-muted-foreground">
+                      {preview.excluded.card_or_other} card/other transaction{preview.excluded.card_or_other === 1 ? "" : "s"} → code these in Expense Coding
+                    </span>
+                    <a
+                      href="/expense-coding"
+                      className="text-xs text-primary inline-flex items-center gap-1 hover:underline shrink-0"
+                    >
+                      Open Expense Coding
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                )}
+                {preview.excluded.returned_item > 0 && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-muted-foreground">
+                      {preview.excluded.returned_item} returned check{preview.excluded.returned_item === 1 ? "" : "s"} — reverse the resident payment(s), not a vendor match
+                    </span>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
 
           {/* Partial failures */}
           {preview.partial_failures?.length > 0 && (
