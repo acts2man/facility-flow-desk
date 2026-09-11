@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
@@ -23,7 +24,7 @@ export default function ReconciliationStatusWidget() {
 
   const { data: balances = [] } = useQuery({
     queryKey: ["bank-reconciliations"],
-    queryFn: () => base44.entities.BankStatementBalance.list("-period_end", 1000),
+    queryFn: () => listAll("BankStatementBalance", "-period_end"),
     staleTime: 5 * 60 * 1000,
   });
 

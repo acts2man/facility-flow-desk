@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -67,7 +68,7 @@ export default function ResidentsByBillingContact({ scopeLLCIds }) {
 
   const { data: invoices = [] } = useQuery({
     queryKey: ["accounting-invoices", "all"],
-    queryFn: () => base44.entities.AccountingInvoice.list("-date", 2000),
+    queryFn: () => listAll("AccountingInvoice", "-date"),
   });
 
   // Build maps

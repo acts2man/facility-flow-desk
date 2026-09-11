@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -169,7 +170,7 @@ export default function ProfitabilityReport() {
   });
   const { data: allocations = [] } = useQuery({
     queryKey: ["transaction-allocations", "all"],
-    queryFn: () => base44.entities.TransactionAllocation.list("", 10000),
+    queryFn: () => listAll("TransactionAllocation", ""),
   });
   // Load EVERY bank_transaction, paginated. A bare list("", 5000) is silently
   // capped at the PostgREST 1000-row ceiling (see src/api/supabaseEntities.js),

@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useMemo, useState, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
@@ -66,7 +67,7 @@ export default function Transactions() {
   // Reference data
   const { data: invoices = [], isLoading: loadingI } = useQuery({
     queryKey: ["accounting-invoices", "all"],
-    queryFn: () => base44.entities.AccountingInvoice.list("-date", 2000),
+    queryFn: () => listAll("AccountingInvoice", "-date"),
   });
   // Summary-metrics data source: the COMPLETE invoice set (paged past the
   // backend row cap), independent of the capped fetch above that feeds the
@@ -79,11 +80,11 @@ export default function Transactions() {
   });
   const { data: payments = [], isLoading: loadingP } = useQuery({
     queryKey: ["accounting-payments", "all"],
-    queryFn: () => base44.entities.AccountingPayment.list("-payment_date", 2000),
+    queryFn: () => listAll("AccountingPayment", "-payment_date"),
   });
   const { data: auditLogs = [] } = useQuery({
     queryKey: ["billing-audit-logs-all"],
-    queryFn: () => base44.entities.BillingAuditLog.list("-performed_at", 2000),
+    queryFn: () => listAll("BillingAuditLog", "-performed_at"),
   });
   const { data: residents = [] } = useQuery({
     queryKey: ["residents", "all"],

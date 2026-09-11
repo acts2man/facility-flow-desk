@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useState, useEffect, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
@@ -83,7 +84,7 @@ export default function LLCEditDialog({ open, onOpenChange, llc, onSuccess }) {
 
   const loadAllLlcs = async () => {
     try {
-      const list = await base44.entities.LLC.list("", 1000);
+      const list = await listAll("LLC", "");
       setAllLlcs(list || []);
     } catch (err) {
       console.error("Error loading LLCs:", err);

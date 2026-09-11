@@ -1,3 +1,4 @@
+import { listAll, filterAll } from "@/lib/paginatedFetch";
 import React, { useMemo, useState, useEffect, useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
@@ -39,44 +40,14 @@ function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-// Supabase/PostgREST returns at most 1000 rows per request. Page at exactly that
-// size so each round trip carries a full page.
-const PENDING_PAGE_SIZE = 1000;
-
 // Stable identity for the query's default value, so `useQuery`'s fallback isn't a
 // fresh object on every render (which would re-run every downstream useMemo).
 const EMPTY_QUEUE = { transactions: [], loadedPending: 0, pendingTotal: 0 };
 
-// Read EVERY row matching `query` from bank_transaction, in 1000-row pages,
-// newest transaction first. The adapter's 4-arg filter() applies an id
-// tiebreaker under the hood so pages can't shift, duplicate, or skip rows when
-// many transactions share a date. Rows are still deduped by id here as cheap
-// insurance against an import landing mid-fetch.
-//
-// The cursor advances by the page's ACTUAL length, not by PENDING_PAGE_SIZE, and
-// stops only on an empty page. If the server's row cap is ever tuned below 1000,
-// assuming a full page would skip the rows between what came back and the
-// requested page end — the same class of silent truncation this fetch exists to
-// eliminate.
+// Read EVERY row matching `query` from bank_transaction via the ONE shared
+// pagination helper (src/lib/paginatedFetch.js) — never a local offset-loop.
 async function fetchAllPending(query) {
-  const seen = new Set();
-  const out = [];
-  let offset = 0;
-  for (;;) {
-    const page = await base44.entities.BankTransaction.filter(
-      query,
-      "-transaction_date",
-      PENDING_PAGE_SIZE,
-      offset,
-    );
-    if (page.length === 0) return out;
-    page.forEach(row => {
-      if (seen.has(row.id)) return;
-      seen.add(row.id);
-      out.push(row);
-    });
-    offset += page.length;
-  }
+  return filterAll("BankTransaction", query, "-transaction_date");
 }
 
 // Optional UUID columns (facility_id, expense_category_id, resident_id,
@@ -338,7 +309,7 @@ function CreateRuleDialog({ vendorName, vendorId, categoryId, categories, isOpen
         // Re-read (the colliding row may have been created by someone else, or
         // in another tab, after this modal's rule list was fetched) and offer to
         // update it rather than failing with a raw constraint error.
-        const fresh = await base44.entities.VendorRule.list("-created_date", 10000).catch(() => []);
+        const fresh = await listAll("VendorRule", "-created_date").catch(() => []);
         const existing = findRuleForPattern(fresh, pattern, DEFAULT_MATCH_TYPE);
         if (!existing) throw new Error(`${DUPLICATE_RULE_MESSAGE}.`);
         return { conflict: existing };
@@ -450,7 +421,7 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
   const { data: vendors = [] } = useQuery({
     queryKey: ["vendors", "coding-combobox"],
     queryFn: async () => {
-      const all = await base44.entities.Vendor.list("display_name", 5000);
+      const all = await listAll("Vendor", "display_name");
       return all.filter((v) => v.is_active !== false);
     },
   });
@@ -1019,7 +990,7 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
   const { data: vendors = [] } = useQuery({
     queryKey: ["vendors", "coding-combobox"],
     queryFn: async () => {
-      const all = await base44.entities.Vendor.list("display_name", 5000);
+      const all = await listAll("Vendor", "display_name");
       return all.filter((v) => v.is_active !== false);
     },
   });
@@ -1387,7 +1358,7 @@ export default function ExpenseCoding() {
   });
   const transactions = queue.transactions;
   const { data: facilities = [] } = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list() });
-  const { data: categories = [] } = useQuery({ queryKey: ["expense-categories"], queryFn: () => base44.entities.ExpenseCategory.filter({ active: true }, "code", 1000) });
+  const { data: categories = [] } = useQuery({ queryKey: ["expense-categories"], queryFn: () => filterAll("ExpenseCategory", { active: true }, "code") });
   const { data: residents = [] } = useQuery({ queryKey: ["residents", "all"], queryFn: () => base44.entities.Resident.list() });
   const { data: staff = [] } = useQuery({ queryKey: ["staff"], queryFn: () => base44.entities.Staff.list() });
   const { data: cardholders = [] } = useQuery({ queryKey: ["cardholders"], queryFn: () => base44.entities.CardHolder.list() });

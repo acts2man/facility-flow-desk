@@ -1,3 +1,4 @@
+import { listAll, filterAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -31,25 +32,25 @@ export default function FinanceDashboard() {
 
   const { data: allTransactions = [], isPending: txnsPending } = useQuery({
     queryKey: ["bank-transactions", "all"],
-    queryFn: () => base44.entities.BankTransaction.list("", 5000),
+    queryFn: () => listAll("BankTransaction", ""),
   });
 
   const { data: uncodedTransactions = [] } = useQuery({
     queryKey: ["bank-transactions", "uncoded"],
-    queryFn: () => base44.entities.BankTransaction.filter({ status: "pending_coding" }),
+    queryFn: () => filterAll("BankTransaction", { status: "pending_coding" }),
   });
 
   const { data: missingReceiptTransactions = [] } = useQuery({
     queryKey: ["bank-transactions", "missing-receipts"],
     queryFn: async () => {
-      const all = await base44.entities.BankTransaction.list("", 10000);
+      const all = await listAll("BankTransaction", "");
       return all.filter(t => !t.receipt_url);
     },
   });
 
   const { data: allocations = [], isPending: allocPending } = useQuery({
     queryKey: ["transaction-allocations", "all"],
-    queryFn: () => base44.entities.TransactionAllocation.list("", 10000),
+    queryFn: () => listAll("TransactionAllocation", ""),
   });
 
   // Create transaction map for easy lookup

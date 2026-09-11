@@ -1,3 +1,4 @@
+import { filterAll } from "@/lib/paginatedFetch";
 import React, { useMemo, useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
@@ -93,7 +94,7 @@ function SummaryCard({ label, value, tone }) {
 function DoNotRehireSection() {
   const { data: flaggedStaff = [], isLoading } = useQuery({
     queryKey: ["staff", "do-not-rehire"],
-    queryFn: () => base44.entities.Staff.filter({ do_not_rehire: true }, "last_name", 1000),
+    queryFn: () => filterAll("Staff", { do_not_rehire: true }, "last_name"),
   });
 
   const flaggedIds = useMemo(() => flaggedStaff.map((s) => s.id), [flaggedStaff]);

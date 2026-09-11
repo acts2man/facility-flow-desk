@@ -12,6 +12,7 @@ import FinanceWrapper from "@/components/finance/FinanceWrapper";
 import ScopeSelector from "@/components/finance/ScopeSelector";
 import { useLLC } from "@/components/finance/LLCContext";
 import { CHECK_DEFS, runHealthChecks } from "@/lib/bankRecHealthChecks";
+import { paginate } from "@/lib/paginatedFetch";
 
 // Per-band presentation. Bands mirror the operator's grouping request:
 //   Critical = money is wrong now · Review = probably wrong, a human should look
@@ -24,18 +25,12 @@ const GROUPS = [
 
 const ROWS_SHOWN = 200; // cap the expanded list so a large check can't flood the DOM
 
-// Page through a Supabase-backed entity 1000 rows at a time (PostgREST caps each
-// response at 1000). Read-only: this issues SELECTs only, never a write.
+// Page through a Supabase-backed entity via the ONE shared pagination helper
+// (src/lib/paginatedFetch.js) — never a local offset-loop. Read-only: this
+// issues SELECTs only, never a write. 501 pages (500,000 rows) is a hard stop
+// far past anything this health check will ever see.
 async function fetchAll(entity) {
-  const PAGE = 1000;
-  const out = [];
-  for (let offset = 0; ; offset += PAGE) {
-    const page = await entity.list(null, PAGE, offset);
-    out.push(...page);
-    if (page.length < PAGE) break;
-    if (offset > 500000) break; // hard stop; nothing here is that large
-  }
-  return out;
+  return (await paginate(entity, "list", [null], { maxPages: 501 })).rows;
 }
 
 function nowLA() {

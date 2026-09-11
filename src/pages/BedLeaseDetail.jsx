@@ -1,3 +1,4 @@
+import { filterAll } from "@/lib/paginatedFetch";
 import React, { useCallback, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -291,11 +292,7 @@ export default function BedLeaseDetail() {
   const { data: mcInvoicesRaw = [] } = useQuery({
     queryKey: ["bed-lease-mc-invoices", residentFacilityId],
     queryFn: () =>
-      base44.entities.AccountingInvoice.filter(
-        mcInvoiceFilter({ facility_id: residentFacilityId }),
-        "-period_start",
-        2000,
-      ),
+      filterAll("AccountingInvoice", mcInvoiceFilter({ facility_id: residentFacilityId }), "-period_start"),
     enabled: !!residentFacilityId,
   });
   const mcInvoices = useMemo(() => liveMcInvoices(mcInvoicesRaw), [mcInvoicesRaw]);

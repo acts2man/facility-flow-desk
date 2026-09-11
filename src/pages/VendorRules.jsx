@@ -9,6 +9,7 @@
 // consistent with both the inline "Create Rule?" popup and the auto-suggest
 // reader in ExpenseCoding.jsx.
 // CLAUDE.md §3 rule 3 — llc_id stored here is the canonical custom code.
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -102,7 +103,7 @@ export default function VendorRulesPage() {
       // $exists operator: a "global" rule may store llc_id as SQL NULL *or* an
       // empty string, and treating both as global is the only reliable way to
       // surface them. `!r.llc_id` covers null, undefined, and "".
-      const all = await base44.entities.VendorRule.list("-created_date", 10000);
+      const all = await listAll("VendorRule", "-created_date");
       if (filterGlobal) return all.filter(r => !r.llc_id);
       return selectedLlc ? all.filter(r => r.llc_id === selectedLlc) : [];
     },
@@ -111,12 +112,12 @@ export default function VendorRulesPage() {
 
   const { data: categories = [] } = useQuery({
     queryKey: ["expense-categories"],
-    queryFn: () => base44.entities.ExpenseCategory.list("code", 1000),
+    queryFn: () => listAll("ExpenseCategory", "code"),
   });
 
   const { data: vendors = [] } = useQuery({
     queryKey: ["vendors"],
-    queryFn: () => base44.entities.Vendor.list("-created_date", 5000),
+    queryFn: () => listAll("Vendor", "-created_date"),
   });
 
   const { data: facilities = [] } = useQuery({

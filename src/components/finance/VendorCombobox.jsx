@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, Plus, Check } from "lucide-react";
@@ -92,7 +93,7 @@ export default function VendorCombobox({
   const { data: vendors = [] } = useQuery({
     queryKey: VENDORS_QUERY_KEY,
     queryFn: async () => {
-      const all = await base44.entities.Vendor.list("display_name", 5000);
+      const all = await listAll("Vendor", "display_name");
       return all
         .filter((v) => v.is_active !== false)
         .sort((a, b) => vendorLabel(a).localeCompare(vendorLabel(b)));

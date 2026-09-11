@@ -1,3 +1,4 @@
+import { filterAll } from "@/lib/paginatedFetch";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
@@ -79,11 +80,7 @@ export default function PayerLumpBatchDialog({
   // Disabled when an invoice set was injected.
   const { data: queriedInvoices = [], isLoading: isLoadingQuery } = useQuery({
     queryKey: ["mastercare-open-invoices", masterCareAliasIds],
-    queryFn: () => base44.entities.AccountingInvoice.filter(
-      { payer_alias_id: { $in: masterCareAliasIds }, status: { $in: ["open", "overdue"] } },
-      "-date",
-      1000,
-    ),
+    queryFn: () => filterAll("AccountingInvoice", { payer_alias_id: { $in: masterCareAliasIds }, status: { $in: ["open", "overdue"] } }, "-date"),
     enabled: open && !hasInjectedSet && masterCareAliasIds.length > 0,
   });
 

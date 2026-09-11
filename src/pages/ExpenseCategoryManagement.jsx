@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -90,12 +91,12 @@ export default function ExpenseCategoryManagement() {
 
   const { data: categories = [], isLoading } = useQuery({
     queryKey: ["expense-categories-admin"],
-    queryFn: () => base44.entities.ExpenseCategory.list("code", 1000),
+    queryFn: () => listAll("ExpenseCategory", "code"),
   });
 
   const { data: allocations = [] } = useQuery({
     queryKey: ["transaction-allocations", "all"],
-    queryFn: () => base44.entities.TransactionAllocation.list("", 10000),
+    queryFn: () => listAll("TransactionAllocation", ""),
   });
 
   // Track which categories are used in transactions

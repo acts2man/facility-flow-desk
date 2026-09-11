@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -87,7 +88,7 @@ export default function IntercompanyTransfers() {
   });
   const { data: residents = [] } = useQuery({
     queryKey: ["residents", "ict-names"],
-    queryFn: () => base44.entities.Resident.list("last_name", 1000),
+    queryFn: () => listAll("Resident", "last_name"),
     staleTime: 60000,
   });
   // Bank accounts — resolve a transfer's stored account id → last-4 for display.

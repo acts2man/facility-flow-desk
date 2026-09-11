@@ -1,3 +1,4 @@
+import { filterAll } from "@/lib/paginatedFetch";
 import React, { useCallback, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -85,7 +86,7 @@ export default function BedLeasePayoutDashboard() {
   // .neq filter would silently exclude. These back the MasterCare summary cards.
   const { data: mcInvoicesRaw = [] } = useQuery({
     queryKey: ["bl-payout-dash-mc-invoices"],
-    queryFn: () => base44.entities.AccountingInvoice.filter(mcInvoiceFilter(), "-period_start", 5000),
+    queryFn: () => filterAll("AccountingInvoice", mcInvoiceFilter(), "-period_start"),
   });
   const liveMcInvoicesRows = useMemo(() => liveMcInvoices(mcInvoicesRaw), [mcInvoicesRaw]);
   const mcTotals = useMemo(() => sumMc(liveMcInvoicesRows), [liveMcInvoicesRows]);

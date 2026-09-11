@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -79,8 +80,8 @@ export default function BillingHierarchyAudit() {
   const { data: llcs = [],           isLoading: l1, refetch: r1 } = useQuery({ queryKey: ["audit-llcs"],          queryFn: () => base44.entities.LLC.list("-created_date", 500) });
   const { data: facilities = [],     isLoading: l2, refetch: r2 } = useQuery({ queryKey: ["audit-facilities"],    queryFn: () => base44.entities.Facility.list("-created_date", 500) });
   const { data: facilityDir = [],    isLoading: l3, refetch: r3 } = useQuery({ queryKey: ["audit-facility-dir"],  queryFn: () => base44.entities.FacilityDirectory.list("-created_date", 500) });
-  const { data: residents = [],      isLoading: l4, refetch: r4 } = useQuery({ queryKey: ["residents", "audit"],     queryFn: () => base44.entities.Resident.list("-created_date", 1000) });
-  const { data: billingProfiles = [], isLoading: l5, refetch: r5 } = useQuery({ queryKey: ["audit-billing"],      queryFn: () => base44.entities.ResidentBillingProfile.list("-created_date", 1000) });
+  const { data: residents = [],      isLoading: l4, refetch: r4 } = useQuery({ queryKey: ["residents", "audit"],     queryFn: () => listAll("Resident", "-created_date") });
+  const { data: billingProfiles = [], isLoading: l5, refetch: r5 } = useQuery({ queryKey: ["audit-billing"],      queryFn: () => listAll("ResidentBillingProfile", "-created_date") });
 
   const isLoading = l1 || l2 || l3 || l4 || l5;
 

@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ShieldCheck, Receipt, DollarSign, CreditCard } from "lucide-react";
@@ -21,7 +22,7 @@ export default function AccountingHome() {
   // BankTransactions — drives Approvals + Missing Receipts cards.
   const { data: bankTransactions = [], isLoading: btLoading } = useQuery({
     queryKey: ["bank-transactions"],
-    queryFn: () => base44.entities.BankTransaction.list("", 5000),
+    queryFn: () => listAll("BankTransaction", ""),
   });
   const pendingCoding = useMemo(
     () => bankTransactions.filter(t => t.status === "pending_coding"),
@@ -37,7 +38,7 @@ export default function AccountingHome() {
   // Invoices — drives A/R snapshot.
   const { data: invoices = [], isLoading: invLoading } = useQuery({
     queryKey: ["accounting-invoices"],
-    queryFn: () => base44.entities.AccountingInvoice.list("-date", 2000),
+    queryFn: () => listAll("AccountingInvoice", "-date"),
   });
 
   const arSummary = useMemo(() => {

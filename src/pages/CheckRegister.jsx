@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo, useEffect, useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -199,7 +200,7 @@ export default function CheckRegister() {
 
   const { data: entries = [], isLoading, refetch } = useQuery({
     queryKey: ["check-register-all"],
-    queryFn: () => base44.entities.CheckRegister?.list("-check_date", 5000) ?? [],
+    queryFn: () => listAll("CheckRegister", "-check_date"),
     enabled: allowed,
   });
 
@@ -212,7 +213,7 @@ export default function CheckRegister() {
   const { data: vendors = [] } = useQuery({
     queryKey: ["vendors-active-for-register"],
     queryFn: async () => {
-      const all = await base44.entities.Vendor.list("display_name", 5000);
+      const all = await listAll("Vendor", "display_name");
       return all.filter(v => v.is_active !== false);
     },
     enabled: allowed,
@@ -220,7 +221,7 @@ export default function CheckRegister() {
 
   const { data: categories = [] } = useQuery({
     queryKey: ["expense-categories"],
-    queryFn: () => base44.entities.ExpenseCategory.list("name", 1000),
+    queryFn: () => listAll("ExpenseCategory", "name"),
     enabled: allowed,
   });
 
@@ -259,7 +260,7 @@ export default function CheckRegister() {
   });
   const { data: invoices = [] } = useQuery({
     queryKey: ["accounting-invoices", "for-check-register"],
-    queryFn: () => base44.entities.AccountingInvoice.list("-date", 2000),
+    queryFn: () => listAll("AccountingInvoice", "-date"),
     enabled: allowed,
   });
 

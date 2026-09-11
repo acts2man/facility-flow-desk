@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import { useMemo, useCallback, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -173,7 +174,7 @@ export function useCollectionsWorklist() {
 
   const ptpQuery = useQuery({
     queryKey: ["all-ptps"],
-    queryFn: () => base44.entities.PromiseToPay.list("-promise_date", 1000),
+    queryFn: () => listAll("PromiseToPay", "-promise_date"),
     staleTime: 30_000,
   });
 

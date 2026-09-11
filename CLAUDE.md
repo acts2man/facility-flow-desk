@@ -494,6 +494,8 @@ const data = await base44.entities.EntityName?.filter(query, "-created_date", 50
 await base44.entities.EntityName.update(id, { field: value });
 ```
 
+Supabase returns at most 1,000 rows per request, silently. Any fetch that can exceed that must use the paginated helper (`listAll`/`filterAll`/`paginate` in `src/lib/paginatedFetch.js`), never a raw `.list()`/`.filter()` call with a limit >= 1000 or a bespoke offset-loop — see that file's header comment and `scripts/lint-fetch-limits.mjs`.
+
 ### Timestamp normalization
 ```javascript
 const normalized = ts.endsWith('Z') ? ts : ts + 'Z';

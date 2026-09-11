@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -88,7 +89,7 @@ export default function DailyOperations() {
   const { data: facilities = [] } = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list() });
   const { data: invoices = [] } = useQuery({
     queryKey: ["accounting-invoices", "all"],
-    queryFn: () => base44.entities.AccountingInvoice.list("-date", 2000),
+    queryFn: () => listAll("AccountingInvoice", "-date"),
   });
   const { data: payments = [] } = useQuery({
     queryKey: ["accounting-payments", "ops"],
@@ -96,11 +97,11 @@ export default function DailyOperations() {
   });
   const { data: transactions = [] } = useQuery({
     queryKey: ["bank-transactions", "ops"],
-    queryFn: () => base44.entities.BankTransaction.list("-transaction_date", 2000),
+    queryFn: () => listAll("BankTransaction", "-transaction_date"),
   });
   const { data: allocations = [] } = useQuery({
     queryKey: ["transaction-allocations", "ops"],
-    queryFn: () => base44.entities.TransactionAllocation.list("", 5000),
+    queryFn: () => listAll("TransactionAllocation", ""),
   });
   const { data: categories = [] } = useQuery({
     queryKey: ["expense-categories"],

@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -45,7 +46,7 @@ function PayoutSummaryContent() {
 
   const { data: rows = [], isLoading } = useQuery({
     queryKey: ["payout-summary"],
-    queryFn: () => base44.entities.VPayoutSummary.list("recipient_name", 20000),
+    queryFn: () => listAll("VPayoutSummary", "recipient_name"),
     staleTime: 60000,
   });
 

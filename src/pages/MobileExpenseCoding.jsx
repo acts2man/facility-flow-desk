@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import { useCallback, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search, Receipt, X, Camera } from "lucide-react";
@@ -30,7 +31,7 @@ export default function MobileExpenseCoding() {
 
   const { data: transactions = [], isLoading } = useQuery({
     queryKey: ["bank-transactions"],
-    queryFn: () => base44.entities.BankTransaction.list("", 5000),
+    queryFn: () => listAll("BankTransaction", ""),
   });
 
   const handleRefresh = useCallback(

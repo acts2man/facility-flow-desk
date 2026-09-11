@@ -1,3 +1,4 @@
+import { filterAll } from "@/lib/paginatedFetch";
 import React, { useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
@@ -43,7 +44,7 @@ function ContractorsContent() {
   // vendor WHERE staff_id IS NOT NULL — the labour contractors.
   const { data: contractors = [], isLoading } = useQuery({
     queryKey: ["contractors-vendor-view"],
-    queryFn: () => base44.entities.Vendor.filter({ staff_id: { $exists: true } }, "display_name", 1000),
+    queryFn: () => filterAll("Vendor", { staff_id: { $exists: true } }, "display_name"),
   });
 
   // Staff (for the linked person's name) + role assignments (for pay rate).

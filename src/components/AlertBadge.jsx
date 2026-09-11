@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -37,8 +38,8 @@ export default function AlertBadge({ category = null, showZero = false }) {
     enabled: !categoryHiddenForRole,
     queryFn: async () => {
       if (category !== "finance") return null;
-      const invoices = await base44.entities.AccountingInvoice.list("-date", 2000);
-      const transactions = await base44.entities.BankTransaction.list("", 5000);
+      const invoices = await listAll("AccountingInvoice", "-date");
+      const transactions = await listAll("BankTransaction", "");
       const collections = await base44.entities.CollectionCase.list("-created_date", 500);
       return { invoices, transactions, collections };
     },

@@ -1,3 +1,4 @@
+import { listAll } from "@/lib/paginatedFetch";
 import React, { useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -38,12 +39,12 @@ export default function VendorRuleCleanupTool() {
 
   const { data: rules = [], isLoading, refetch } = useQuery({
     queryKey: ["vendor-rules-cleanup-all"],
-    queryFn: () => base44.entities.VendorRule.list("-created_date", 10000),
+    queryFn: () => listAll("VendorRule", "-created_date"),
   });
 
   const { data: categories = [] } = useQuery({
     queryKey: ["expense-categories"],
-    queryFn: () => base44.entities.ExpenseCategory.list("name", 1000),
+    queryFn: () => listAll("ExpenseCategory", "name"),
   });
   const categoryById = React.useMemo(
     () => Object.fromEntries(categories.map(c => [c.id, c])),

@@ -1,0 +1,24 @@
+name: lint-fetch-limits (pre-merge)
+
+# Guards against the PostgREST 1,000-row silent-truncation bug class (see
+# CLAUDE.md and src/lib/paginatedFetch.js): a raw base44.entities.X.list()/
+# .filter() call requesting >= 1,000 rows looks like "give me everything" but
+# Supabase silently caps it at 1,000 regardless. Fails the build if any such
+# call exists outside src/lib/paginatedFetch.js itself.
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch: {}
+
+jobs:
+  lint:
+    name: lint (fetch-limit guard)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Fetch-limit guard (no raw >=1000-row entity fetch outside paginatedFetch.js)
+        run: node scripts/lint-fetch-limits.mjs
