@@ -33,11 +33,20 @@ function StatusDot({ status }) {
   const map = {
     ok: "bg-green-500",
     partial: "bg-amber-500",
+    bank_history: "bg-blue-500",
     missing: "bg-red-500",
     "n/a": "bg-muted-foreground/30",
   };
   return <span className={`inline-block w-2 h-2 rounded-full ${map[status] || "bg-muted-foreground/30"}`} />;
 }
+
+// 'bank_history' = the component has no structured record (facility_lease /
+// facility_insurance_policy / facility_utility_account) but IS derived from
+// the facility's actual coded bank spend in that cost category. Distinct from
+// 'ok' (structured record present) and 'missing' (neither exists).
+const STATUS_LABEL = {
+  bank_history: "from bank history",
+};
 
 export default function ReservePlanningSection() {
   const [trailing, setTrailing] = useState("3");
@@ -127,6 +136,9 @@ export default function ReservePlanningSection() {
                 <tbody>
                   {facilities.map((f) => {
                     const noData = f.monthly_reserve == null;
+                    const bankHistoryKeys = ["payroll", "rent", "insurance", "utilities", "opex"].filter(
+                      (k) => f.components?.[k]?.status === "bank_history"
+                    );
                     return (
                       <tr key={f.facility_id} className="border-b hover:bg-muted/30 transition-colors">
                         <td className="py-2 px-3 font-medium text-foreground">
@@ -145,17 +157,32 @@ export default function ReservePlanningSection() {
                         </td>
                         <td className="py-2 px-3">
                           <div className="flex items-center gap-2 flex-wrap">
-                            {["payroll", "rent", "insurance", "utilities", "opex"].map((k) => (
-                              <span key={k} className="inline-flex items-center gap-1 text-xs text-muted-foreground" title={`${COMPONENT_LABEL[k]}: ${f.components?.[k]?.status}`}>
-                                <StatusDot status={f.components?.[k]?.status} />
-                                {COMPONENT_LABEL[k]}
-                              </span>
-                            ))}
+                            {["payroll", "rent", "insurance", "utilities", "opex"].map((k) => {
+                              const status = f.components?.[k]?.status;
+                              const label = STATUS_LABEL[status] || status;
+                              return (
+                                <span
+                                  key={k}
+                                  className={`inline-flex items-center gap-1 text-xs ${status === "bank_history" ? "text-blue-700" : "text-muted-foreground"}`}
+                                  title={`${COMPONENT_LABEL[k]}: ${label}`}
+                                >
+                                  <StatusDot status={status} />
+                                  {COMPONENT_LABEL[k]}
+                                  {status === "bank_history" && <span className="italic">(from bank history)</span>}
+                                </span>
+                              );
+                            })}
                           </div>
                         </td>
                         <td className="py-2 px-3">
                           {f.is_complete ? (
-                            <Badge className="bg-green-100 text-green-700">Complete</Badge>
+                            bankHistoryKeys.length > 0 ? (
+                              <Badge className="bg-blue-100 text-blue-700">
+                                Complete (from bank history: {bankHistoryKeys.map((k) => COMPONENT_LABEL[k]).join(", ")})
+                              </Badge>
+                            ) : (
+                              <Badge className="bg-green-100 text-green-700">Complete</Badge>
+                            )
                           ) : noData ? (
                             <Badge className="bg-red-100 text-red-700">No data</Badge>
                           ) : (

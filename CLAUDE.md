@@ -59,6 +59,7 @@ The following described the retired Base44 backend. Kept for historical context;
 4. **After any merge that carries a migration, verify the objects exist in live** (`list_tables` / `list_migrations` / a `select`) and report it. Merging ≠ applied.
 5. **Tell automated deploys from MCP applies by `created_by`:** `created_by = null` **with** non-empty `statements` = the automated "Deploy to production"; `created_by = <owner account>` = an MCP/direct apply. (Empty `statements` + null = a reconcile/dedup marker.)
 6. **Recovered files** (listed in `.github/recovered-migrations.txt`) are exempt from the content guard (direct `cron.job` write) **only** — verbatim, already applied, never re-run. Every other guard still applies to them; new files get the full guard set; never add to that frozen list.
+7. **Applying a migration via MCP records its OWN version (the apply timestamp), not your filename's.** If you apply via MCP, rename the committed file to the version the ledger recorded, in the same session, and check it. For normal PR work, prefer letting the merge deploy it — Deploy to production is on.
 
 Full record + the remaining held-PR sequence: [`docs/MIGRATION_CUTOVER_PLAN.md`](docs/MIGRATION_CUTOVER_PLAN.md). ([`docs/MIGRATION_CI_GATE.md`](docs/MIGRATION_CI_GATE.md) is **historical only** — the `apply-prod` design it describes was never used and has been removed.)
 
