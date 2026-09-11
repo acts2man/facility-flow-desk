@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
-import { llcShortName } from "@/lib/llcLabel";
+import { llcShortName, sortLlcsByLabel } from "@/lib/llcLabel";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import PageHeader from "@/components/PageHeader";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -175,7 +175,7 @@ export default function BankConnections() {
             </SelectTrigger>
             <SelectContent>
               {/* Value = canonical custom llc_id (CLAUDE.md §3 rule 3); fallback to entity id only when no canonical exists. */}
-              {llcs.map(llc => (
+              {sortLlcsByLabel(llcs).map(llc => (
                 <SelectItem key={llc.id} value={llc.llc_id || llc.id}>{llcShortName(llc)}</SelectItem>
               ))}
             </SelectContent>

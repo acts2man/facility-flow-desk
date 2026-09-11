@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
-import { llcShortName } from "@/lib/llcLabel";
+import { llcShortName, sortLlcsByLabel } from "@/lib/llcLabel";
 import { format, parseISO, subMonths, addMonths } from "date-fns";
 import { TrendingUp, TrendingDown, DollarSign, Building2, BarChart3, AlertTriangle, ShieldCheck, ShieldAlert, Info, LineChart as LineChartIcon } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -52,6 +52,31 @@ function computeTrustMap({ transactions, allocations, ids999, txMap, month }) {
     }
   }
   return m;
+}
+
+// Count of bank_transaction rows (ANY status, not just uncoded) per canonical
+// llc_id code in a given "yyyy-MM" month (or all-time when month is null).
+// Used to distinguish "no bank data was ever imported for this LLC this
+// month" from "everything imported has been coded" — the two look identical
+// if you only look at uncoded-debit totals (both are zero), but they are not
+// the same claim: zero uncoded spend against zero imported transactions is
+// not evidence of a complete P&L, it's an absence of data.
+function computeTxCountMap(transactions, month) {
+  const m = {};
+  for (const t of transactions) {
+    if (month && !t.transaction_date?.startsWith(month)) continue;
+    const k = t.llc_id || "__unattributed__";
+    m[k] = (m[k] || 0) + 1;
+  }
+  return m;
+}
+
+// Does the current LLC scope have ANY imported bank data for the month the
+// counts were computed for? "all" scope: true if any LLC has data. A single
+// LLC scope: true only if THAT LLC has data.
+function hasBankDataForScope(selectedLlcId, txCountMap) {
+  if (selectedLlcId === "all") return Object.values(txCountMap).some((n) => n > 0);
+  return (txCountMap[selectedLlcId] || 0) > 0;
 }
 
 // Turn a trust map into display rows, scoped to the LLC filter. LLC-level ONLY:
@@ -120,9 +145,27 @@ export default function ProfitabilityReport() {
   // not shown, so this just needs to stay a valid key for the (harmless) memos.
   const month = isSingleMonth ? months[0] : anchorMonth;
 
+  // Load EVERY accounting_invoice, paginated. A bare list("-date", 5000) is
+  // silently capped at the PostgREST 1000-row ceiling (see src/api/
+  // supabaseEntities.js) — with >2,900 invoices, that dropped older rows from
+  // the window entirely. Because legacy (QuickBooks-imported) invoices carry
+  // an issue `date` well before their non-legacy counterparts, the truncated
+  // top-1000-by-date window quietly excluded nearly all legacy revenue from
+  // every month's P&L, making imported history look like $0 revenue. Range-
+  // paginated reads (mirroring the BankTransaction load below) are the only
+  // way past the cap.
   const { data: invoices = [] } = useQuery({
-    queryKey: ["accounting-invoices", "profitability"],
-    queryFn: () => base44.entities.AccountingInvoice.list("-date", 5000),
+    queryKey: ["accounting-invoices", "profitability-all"],
+    queryFn: async () => {
+      const pageSize = 1000;
+      const all = [];
+      for (let offset = 0; ; offset += pageSize) {
+        const page = await base44.entities.AccountingInvoice.list("", pageSize, offset);
+        all.push(...page);
+        if (page.length < pageSize) break;
+      }
+      return all;
+    },
   });
   const { data: allocations = [] } = useQuery({
     queryKey: ["transaction-allocations", "all"],
@@ -179,6 +222,11 @@ export default function ProfitabilityReport() {
     () => computeTrustMap({ transactions, allocations, ids999, txMap, month: null }),
     [transactions, allocations, ids999, txMap],
   );
+  // Per-LLC transaction COUNTS (any status) for the selected month — separate
+  // from the uncoded-debit trust maps above. Zero uncoded debits against zero
+  // imported transactions means no bank data exists yet, not that the month is
+  // fully coded.
+  const txCountPeriod = useMemo(() => computeTxCountMap(transactions, month), [transactions, month]);
 
   // Row-bound flag uses the PERIOD map (matches the month's profit).
   const trustFor = (code) => trustPeriod[code] || BLANK_TRUST;
@@ -377,12 +425,17 @@ export default function ProfitabilityReport() {
     const uncoded = scopedTrustRows(llcs, selectedLlcId, tm).reduce((s, r) => s + r.uncodedDebits, 0);
     const income = revenue + otherIncome;
     const profit = income - expenses;
+    // No imported bank data at all for the scoped LLC(s) this month — a $0
+    // coded expense here is an absence of data, not a coded, zero-expense month.
+    const txCountsForMonth = computeTxCountMap(transactions, m);
+    const hasBankData = hasBankDataForScope(selectedLlcId, txCountsForMonth);
     return {
       month: m,
       label: format(parseISO(m + "-01"), "MMM ''yy"),
       revenue, otherIncome, expenses, income, profit, uncoded,
       floorProfit: profit - uncoded,
       trustworthy: uncoded === 0,
+      hasBankData,
     };
   }), [months, invoices, allocations, txMap, catById, selectedLlcId, transactions, ids999, llcs]);
 
@@ -395,6 +448,9 @@ export default function ProfitabilityReport() {
   const rangeFloorProfit = rangeProfit - rangeUncoded;
   const rangeMargin = marginPct(worstCase ? rangeFloorProfit : rangeProfit, rangeIncome);
   const flaggedMonths = monthlySeries.filter(r => r.uncoded > 0);
+  // Months with zero imported bank data — must not count toward "every month
+  // in this range is fully coded" and must not be presented as trustworthy.
+  const noBankDataMonths = monthlySeries.filter(r => !r.hasBankData);
   const rangeLabel = months.length
     ? `${format(parseISO(months[0] + "-01"), "MMM yyyy")} – ${format(parseISO(months[months.length - 1] + "-01"), "MMM yyyy")}`
     : "";
@@ -492,9 +548,7 @@ export default function ProfitabilityReport() {
           <SelectTrigger className="w-36"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All LLCs</SelectItem>
-            {[...llcs]
-              .filter(l => l.llc_id)
-              .sort((a, b) => llcShortName(a).localeCompare(llcShortName(b)))
+            {sortLlcsByLabel(llcs.filter(l => l.llc_id))
               .map(l => (
                 <SelectItem key={l.id} value={l.llc_id}>{llcShortName(l)}</SelectItem>
               ))}
@@ -623,6 +677,7 @@ export default function ProfitabilityReport() {
                       const at = trustAllTime[r.code] || BLANK_TRUST;
                       const flaggedPeriodRow = r.uncodedDebits > 0;   // uncoded THIS month
                       const backlogElsewhere = !flaggedPeriodRow && at.uncodedDebits > 0;
+                      const noBankData = (txCountPeriod[r.code] || 0) === 0;
                       return (
                         <tr key={r.code} className={`border-b ${flaggedPeriodRow ? "bg-red-50/50" : ""}`}>
                           <td className="py-2.5 px-4 font-medium text-foreground">{r.name}</td>
@@ -641,7 +696,9 @@ export default function ProfitabilityReport() {
                             </td>
                           )}
                           <td className="text-right py-2.5 px-4">
-                            {flaggedPeriodRow ? (
+                            {noBankData ? (
+                              <Badge className="bg-slate-100 text-slate-600 border-0 text-xs">No bank data</Badge>
+                            ) : flaggedPeriodRow ? (
                               <Badge className="bg-red-100 text-red-700 border-0 text-xs"><ShieldAlert className="w-3 h-3 mr-1" />Not trustworthy</Badge>
                             ) : backlogElsewhere ? (
                               <Badge className="bg-amber-100 text-amber-700 border-0 text-xs"><AlertTriangle className="w-3 h-3 mr-1" />Coded this month</Badge>
@@ -721,7 +778,12 @@ export default function ProfitabilityReport() {
                   <tbody>
                     {rows.map(r => {
                       const rowIncome = r.revenue + r.otherIncome;
-                      const rowMargin = marginPct(r.profit, rowIncome);
+                      // No imported bank data for this LLC this month means $0 coded
+                      // expense is an absence of data, not a fully-coded $0 — margin
+                      // must read "—", never a real (often 100%) percentage. LLC view
+                      // only — bank_transaction.llc_id can't be attributed per facility.
+                      const rowNoBankData = view === "llc" && (txCountPeriod[r.llc_id] || 0) === 0;
+                      const rowMargin = rowNoBankData ? "—" : marginPct(r.profit, rowIncome);
                       // Bind the trust warning to the row itself so a high-margin line
                       // can't be read as good news. LLC view only — uncoded debits live
                       // on the LLC and can't be attributed to a single facility.
@@ -791,6 +853,21 @@ export default function ProfitabilityReport() {
                   {flaggedMonths.map(r => `${format(parseISO(r.month + "-01"), "MMM yyyy")} (${fmt(r.uncoded)})`).join(" · ")}
                 </span>
                 <span className="block mt-1 text-xs">Code these in Expense Coding, or turn on the worst-case floor to see the downside.</span>
+              </AlertDescription>
+            </Alert>
+          ) : noBankDataMonths.length > 0 ? (
+            <Alert className="mb-6 border-slate-300 bg-slate-50">
+              <AlertTriangle className="h-4 w-4 !text-slate-600" />
+              <AlertTitle className="text-slate-800">Some months in this range have no imported bank data</AlertTitle>
+              <AlertDescription className="text-slate-700 text-sm">
+                <span className="block">
+                  {noBankDataMonths.length} {noBankDataMonths.length === 1 ? "month has" : "months have"} no bank transactions imported at all for
+                  {selectedLlcId === "all" ? " the scoped LLC(s)" : " this LLC"}. A month with no bank data is <strong>not</strong> the same as a
+                  fully coded month — expenses and margin show "—" rather than $0 / 100%.
+                </span>
+                <span className="block mt-2 font-medium">
+                  {noBankDataMonths.map(r => format(parseISO(r.month + "-01"), "MMM yyyy")).join(" · ")}
+                </span>
               </AlertDescription>
             </Alert>
           ) : (
@@ -903,18 +980,21 @@ export default function ProfitabilityReport() {
                     {monthlySeries.map(r => {
                       const shownExpenses = worstCase ? r.expenses + r.uncoded : r.expenses;
                       const shownProfit = worstCase ? r.floorProfit : r.profit;
-                      const rowMargin = marginPct(shownProfit, r.income);
+                      const noBankData = !r.hasBankData;
+                      const rowMargin = noBankData ? "—" : marginPct(shownProfit, r.income);
                       const flagged = r.uncoded > 0;
                       return (
                         <tr key={r.month} className={`border-b ${flagged ? "bg-red-50/40" : ""}`}>
                           <td className="py-2.5 px-4 font-medium text-foreground">{format(parseISO(r.month + "-01"), "MMM yyyy")}</td>
                           <td className="text-right py-2.5 px-4 text-emerald-700 font-medium">{fmt(r.revenue)}</td>
-                          <td className="text-right py-2.5 px-4 text-red-600 font-medium">{fmt(shownExpenses)}</td>
-                          <td className="text-right py-2.5 px-4"><ProfitBadge profit={shownProfit} /></td>
+                          <td className="text-right py-2.5 px-4 text-red-600 font-medium">{noBankData ? "—" : fmt(shownExpenses)}</td>
+                          <td className="text-right py-2.5 px-4">{noBankData ? <span className="text-muted-foreground text-xs">—</span> : <ProfitBadge profit={shownProfit} />}</td>
                           <td className="text-right py-2.5 px-4 text-xs text-muted-foreground">{marginText(rowMargin)}</td>
                           <td className={`text-right py-2.5 px-4 ${flagged ? "text-red-700 font-medium" : "text-muted-foreground"}`}>{fmt(r.uncoded)}</td>
                           <td className="text-right py-2.5 px-4">
-                            {flagged ? (
+                            {noBankData ? (
+                              <Badge className="bg-slate-100 text-slate-600 border-0 text-xs">No bank data</Badge>
+                            ) : flagged ? (
                               <Badge className="bg-red-100 text-red-700 border-0 text-xs"><ShieldAlert className="w-3 h-3 mr-1" />Not trustworthy</Badge>
                             ) : (
                               <Badge className="bg-emerald-100 text-emerald-700 border-0 text-xs"><ShieldCheck className="w-3 h-3 mr-1" />Fully coded</Badge>

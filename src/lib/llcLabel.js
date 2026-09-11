@@ -142,6 +142,19 @@ export function llcDisplayLabel(code, llcByCode = {}) {
 }
 
 /**
+ * Sort LLC rows alphabetically by their displayed label (llcShortName —
+ * DBA when present, else legal name, else code), case-insensitive. The
+ * SINGLE sort every LLC picker in the app should use, so the order in the
+ * dropdown always matches what the user reads, and every picker agrees.
+ * Returns a NEW array; does not mutate the input.
+ */
+export function sortLlcsByLabel(llcs, llcByCode = {}) {
+  return [...(llcs || [])].sort((a, b) =>
+    llcShortName(a, llcByCode).localeCompare(llcShortName(b, llcByCode), undefined, { sensitivity: "base" })
+  );
+}
+
+/**
  * Facility label in the UI form the business uses — "#12 Golden Heritage III".
  * PDFs and other external documents must strip the "#NN" prefix (CLAUDE.md
  * rule 8); this helper is for on-screen use only.
