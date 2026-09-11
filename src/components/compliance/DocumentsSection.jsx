@@ -20,6 +20,7 @@ import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 // continue to display correctly. The dropdown options are a separate ordered
 // list (DOC_TYPE_OPTIONS) below.
 const DOC_TYPE_LABELS = {
+  lic_601:                       "LIC 601 Identification and Emergency Information",
   lic_602:                       "LIC 602A Physician's Report",
   lic_603:                       "LIC 603A Resident Appraisal",
   lic_625:                       "LIC 625 Appraisal/Needs and Services Plan",
@@ -71,6 +72,7 @@ const DOC_TYPE_GROUPS = [
   {
     label: "LIC Forms",
     options: [
+      "lic_601",
       "lic_603_preplacement",
       "lic_603_personal_rights",
       "lic_603",
@@ -120,6 +122,7 @@ const DOC_TYPE_GROUPS = [
 ];
 
 const DOC_TYPE_COLORS = {
+  lic_601:                       "bg-blue-100 text-blue-700",
   lic_602:                       "bg-blue-100 text-blue-700",
   lic_603:                       "bg-indigo-100 text-indigo-700",
   lic_625:                       "bg-cyan-100 text-cyan-700",
