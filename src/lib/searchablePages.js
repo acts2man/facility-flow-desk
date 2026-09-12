@@ -77,7 +77,6 @@ export const SEARCHABLE_PAGES = [
   { label: "Receipts Review", path: "/receipts-review", section: "Bank Activity", keywords: ["receipts", "receipt review", "review receipts"] },
   { label: "Bank Reconciliation", path: "/transaction-reconciliation", section: "Bank Activity", keywords: ["reconciliation", "reconcile", "bank rec", "transaction reconciliation", "variance", "statement balance"] },
   { label: "Check Register", path: "/check-register", section: "Bank Activity", keywords: ["check", "register", "checks", "deborah"] },
-  { label: "Payee Matching", path: "/payee-matching", section: "Bank Activity", keywords: ["payee", "auto-match", "vendor matching", "ach"] },
   { label: "Intercompany Transfers", path: "/intercompany-transfers", section: "Bank Activity", keywords: ["intercompany", "inter-company", "llc transfer", "cross-llc", "money movement"] },
   { label: "Coded Transactions", path: "/coded-transactions", section: "Bank Activity", keywords: ["coded transactions"] },
   { label: "Recurring Expenses", path: "/finance/recurring", section: "Bank Activity", keywords: ["recurring", "subscriptions"] },

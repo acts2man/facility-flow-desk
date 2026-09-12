@@ -37,6 +37,13 @@ import {
   normalizeRulePattern,
 } from "@/lib/vendorRules";
 import { previewCensusSplit, splitTransactionByCensus } from "@/lib/censusSplit";
+import {
+  buildCheckRegisterIndex,
+  classifyPendingRow,
+  codeTransactionFromVendorRule,
+  codeTransactionFromCheckRegister,
+} from "@/lib/expenseCodingGroups";
+import { ChevronDown, ChevronRight } from "lucide-react";
 
 function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -1796,7 +1803,73 @@ function ApplyVendorRulesButton() {
   );
 }
 
+// One collapsible group in the pending queue (Section A/B/C). `accent` colors
+// the header band; `onAcceptAll` is omitted for Section C (no accept-all —
+// "needs review" is unchanged existing behavior). Confirmation reuses the
+// same "shows a count, confirm to proceed" pattern as BulkCodeBar's dialog.
+function QueueSection({ id, title, accent, rows, open, onToggle, onAcceptAll, acceptLabel, acceptPending, renderRow, colSpan }) {
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const accentClasses = {
+    green: "bg-emerald-50 border-emerald-200 text-emerald-800",
+    amber: "bg-amber-50 border-amber-200 text-amber-800",
+    neutral: "bg-muted/40 border-border text-foreground",
+  }[accent] || "bg-muted/40 border-border text-foreground";
+
+  return (
+    <>
+      <TableRow className={`${accentClasses} hover:${accentClasses.split(" ")[0]}`}>
+        <TableCell colSpan={colSpan} className="py-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onToggle}
+              className="flex items-center gap-1.5 font-semibold text-sm"
+              aria-expanded={open}
+            >
+              {open ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+              {title}
+              <Badge variant="outline" className={`ml-1 ${accentClasses}`}>{rows.length}</Badge>
+            </button>
+            {onAcceptAll && rows.length > 0 && (
+              <Button
+                size="sm"
+                className="h-7 text-xs ml-auto"
+                disabled={acceptPending}
+                onClick={() => setConfirmOpen(true)}
+              >
+                {acceptPending ? "Applying…" : (acceptLabel || `Accept all ${rows.length}`)}
+              </Button>
+            )}
+          </div>
+        </TableCell>
+      </TableRow>
+      {open && rows.map(renderRow)}
+
+      {onAcceptAll && (
+        <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>Code {rows.length} transaction{rows.length === 1 ? "" : "s"}?</DialogTitle>
+              <DialogDescription>
+                This applies the suggested category/facility shown for each row in "{title}" and marks
+                each transaction coded.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setConfirmOpen(false)}>Cancel</Button>
+              <Button onClick={() => { setConfirmOpen(false); onAcceptAll(); }}>
+                Confirm — Code {rows.length}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+    </>
+  );
+}
+
 export default function ExpenseCoding() {
+  const qc = useQueryClient();
   const [llcFilter, setLlcFilter] = useState("all");
   const [facilityFilter, setFacilityFilter] = useState("all");
   const [vendorSearch, setVendorSearch] = useState("");
@@ -1857,6 +1930,27 @@ export default function ExpenseCoding() {
   const { data: llcs = [] } = useQuery({ queryKey: ["llcs"], queryFn: () => base44.entities.LLC.list() });
   const { data: bankAccounts = [] } = useQuery({ queryKey: ["bank-accounts", "all"], queryFn: () => base44.entities.BankAccount.list() });
   const { data: vendorRules = [] } = useQuery({ queryKey: ["vendor-rules"], queryFn: () => base44.entities.VendorRule.list() });
+  // Shares VendorCombobox/CodingModal's cache key — a cache read, not an
+  // extra round trip, once the modal or bulk bar has fetched it once.
+  const { data: vendors = [] } = useQuery({
+    queryKey: ["vendors", "coding-combobox"],
+    queryFn: async () => (await listAll("Vendor", "display_name")).filter((v) => v.is_active !== false),
+  });
+  // Every check_register row (any status) — Section B needs to exclude
+  // voided checks explicitly, not just read "outstanding" ones, since a
+  // check can be a "known payee" whether it's outstanding or already cleared.
+  const { data: checkRegisterRows = [] } = useQuery({
+    queryKey: ["check-register-all"],
+    queryFn: () => listAll("CheckRegister", "-check_date"),
+  });
+  const vendorById = useMemo(() => Object.fromEntries(vendors.map((v) => [v.id, v])), [vendors]);
+  const checkRegisterIndex = useMemo(() => buildCheckRegisterIndex(checkRegisterRows), [checkRegisterRows]);
+
+  // Section collapse state — per-user, component-lifetime only (no
+  // persistence). All three default expanded.
+  const [sectionOpen, setSectionOpen] = useState({ A: true, B: true, C: true });
+  const toggleSection = (id) => setSectionOpen((prev) => ({ ...prev, [id]: !prev[id] }));
+  const [sectionAcceptResult, setSectionAcceptResult] = useState(null);
 
   const cardholderByLastFour = useMemo(() => {
     const map = {};
@@ -1989,6 +2083,64 @@ export default function ExpenseCoding() {
 
   const isNarrowed = filtered.length !== transactions.length;
 
+  // ── Queue grouping (Section A/B/C) ─────────────────────────────────────────
+  // Classifies every row currently shown (`filtered`, respecting the existing
+  // LLC/facility/search/receipt filters) into:
+  //   A - a vendor rule matches (apply_vendor_rules dry-run semantics, via the
+  //       SAME client-side matcher the rule-suggested bulk mode already uses)
+  //   B - the row's check_number has an EXACT, non-voided check_register match
+  //       on (check_number + llc_id) — never guessed: no check_number or no
+  //       match falls through to C.
+  //   C - needs review (existing, unchanged behavior).
+  // Reconciled rows are excluded from A/B "Accept all" candidates (they can't
+  // be recoded) but still display under whichever section they classify into.
+  const groupedQueue = useMemo(() => {
+    const A = [];
+    const B = [];
+    const C = [];
+    for (const t of filtered) {
+      // Reconciled rows can never be recoded (see AllocationRow's "Code"
+      // button, which is hidden for them) — keep them out of the two
+      // "Accept all" groups regardless of a rule/check match, same as today.
+      if (t.reconciled) {
+        C.push({ t });
+        continue;
+      }
+      const { section, ruleMatch, checkMatch } = classifyPendingRow(t, { vendorRules, checkRegisterIndex, llcKeyForRow });
+      if (section === "A") A.push({ t, ruleMatch });
+      else if (section === "B") B.push({ t, checkMatch });
+      else C.push({ t });
+    }
+    return { A, B, C };
+  }, [filtered, vendorRules, checkRegisterIndex, bankAccountById]);
+
+  const acceptAllMutation = useMutation({
+    mutationFn: async ({ section, items }) => {
+      const coded = [];
+      const skipped = [];
+      for (const item of items) {
+        if (item.t.reconciled) {
+          skipped.push({ tx: item.t, reason: "reconciled — cannot modify" });
+          continue;
+        }
+        const outcome = section === "A"
+          ? await codeTransactionFromVendorRule(item.t, item.ruleMatch, { vendors, staff, facilities, llcKeyForRow, categories })
+          : await codeTransactionFromCheckRegister(item.t, item.checkMatch, { facilities, llcKeyForRow, vendorById });
+        if (outcome.coded) coded.push(item.t);
+        else skipped.push({ tx: item.t, reason: outcome.reason });
+      }
+      return { coded, skipped };
+    },
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ["bank-transactions"] });
+      qc.invalidateQueries({ queryKey: ["transaction-allocations"] });
+      qc.invalidateQueries({ queryKey: ["finance-alerts"] });
+      qc.invalidateQueries({ queryKey: ["check-register-all"] });
+      qc.invalidateQueries({ queryKey: ["check-clearing-matches"] });
+      setSectionAcceptResult(res);
+    },
+  });
+
   return (
     <div>
       <PageHeader
@@ -2116,7 +2268,8 @@ export default function ExpenseCoding() {
               </TableRow>
               </TableHeader>
               <TableBody>
-              {filtered.map(t => {
+              {(() => {
+                const renderRow = (t) => {
                 const matchedCard = t.card_last_four ? cardholderByLastFour[t.card_last_four] : null;
                 const rowLlcKey = llcKeyForRow(t);
                 const acct = bankAccountById[t.bank_account_id];
@@ -2211,7 +2364,63 @@ export default function ExpenseCoding() {
                     </TableCell>
                   </TableRow>
                   );
-                })}
+                };
+
+                return (
+                  <>
+                    <QueueSection
+                      id="A"
+                      title="Suggested by vendor rules"
+                      accent="green"
+                      rows={groupedQueue.A}
+                      open={sectionOpen.A}
+                      onToggle={() => toggleSection("A")}
+                      colSpan={10}
+                      acceptPending={acceptAllMutation.isPending}
+                      onAcceptAll={() => acceptAllMutation.mutate({ section: "A", items: groupedQueue.A.filter((i) => !i.t.reconciled) })}
+                      acceptLabel={`Accept all ${groupedQueue.A.filter((i) => !i.t.reconciled).length}`}
+                      renderRow={({ t }) => renderRow(t)}
+                    />
+                    <QueueSection
+                      id="B"
+                      title="Checks with a known payee"
+                      accent="amber"
+                      rows={groupedQueue.B}
+                      open={sectionOpen.B}
+                      onToggle={() => toggleSection("B")}
+                      colSpan={10}
+                      acceptPending={acceptAllMutation.isPending}
+                      onAcceptAll={() => acceptAllMutation.mutate({ section: "B", items: groupedQueue.B.filter((i) => !i.t.reconciled) })}
+                      acceptLabel={`Accept all ${groupedQueue.B.filter((i) => !i.t.reconciled).length}`}
+                      renderRow={({ t, checkMatch }) => (
+                        <React.Fragment key={`b-wrap-${t.id}`}>
+                          {renderRow(t)}
+                          <TableRow className="bg-amber-50/40 hover:bg-amber-50/40">
+                            <TableCell />
+                            <TableCell colSpan={9} className="py-1 text-[11px] text-amber-800">
+                              Check #{checkMatch.check_number} · Payee: {vendorById[checkMatch.vendor_id]?.display_name || "—"} ·{" "}
+                              Category: {categories.find((c) => c.id === checkMatch.category_id)?.name || "—"} ·{" "}
+                              Facility: {Array.isArray(checkMatch.allocations) && checkMatch.allocations.length > 0
+                                ? (facilities.find((f) => f.id === checkMatch.allocations[0].facility_id)?.name || "per allocation")
+                                : "auto (single-home LLC)"}
+                            </TableCell>
+                          </TableRow>
+                        </React.Fragment>
+                      )}
+                    />
+                    <QueueSection
+                      id="C"
+                      title="Needs review"
+                      accent="neutral"
+                      rows={groupedQueue.C}
+                      open={sectionOpen.C}
+                      onToggle={() => toggleSection("C")}
+                      colSpan={10}
+                      renderRow={({ t }) => renderRow(t)}
+                    />
+                  </>
+                );
+              })()}
               </TableBody>
             </Table>
           )}
@@ -2230,6 +2439,8 @@ export default function ExpenseCoding() {
           onSaved={() => setCoding(null)}
         />
       )}
+
+      <BulkResultDialog result={sectionAcceptResult} onClose={() => setSectionAcceptResult(null)} />
     </div>
   );
 }
