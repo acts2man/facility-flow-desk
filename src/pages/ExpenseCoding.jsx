@@ -27,6 +27,9 @@ import { PENDING_CODING_STATUS } from "@/lib/codingQueue";
 import { llcShortName } from "@/lib/llcLabel";
 import { isDepositTransaction } from "@/lib/financeUtils";
 import { isGiftCard1099Category, isGiftCard1099CategoryId, giftCardRowMissingWorker, allocationsHaveGiftCardWorkerGap } from "@/lib/contractorWelfare";
+import { allocationIsPniEligible, findPniMatchesForAllocation } from "@/lib/pniMatching";
+import { requireResidentLlcId } from "@/lib/pniResidentLlc";
+import PniMatchDialog from "@/components/finance/PniMatchDialog";
 import {
   DEFAULT_MATCH_TYPE,
   DUPLICATE_RULE_MESSAGE,
@@ -481,6 +484,93 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
   const balanced = Math.abs(remaining) <= 0.01;
   const giftCardWorkerGap = allocationsHaveGiftCardWorkerGap(categories, allocations);
 
+  // PNI (resident-reimbursable) match check — save-time flow.
+  //
+  // An allocation coded to a resident under "Reimbursable - Resident" may
+  // correspond to a hand-entered pni_transaction purchase row that is not yet
+  // linked to any bank transaction (pni_transaction.bank_transaction_id is
+  // null on all 209 existing rows today). Before saving, each such row is
+  // resolved to exactly one of: Link an existing match, Create a new PNI
+  // purchase (explicit opt-in only), or Cancel (save with no PNI link).
+  // Decisions are keyed by a signature of (resident, category, amount) rather
+  // than array index, so editing a row's resident/category/amount after a
+  // decision was made invalidates that decision automatically instead of
+  // silently carrying a stale Link/Create choice onto different money.
+  function pniRowSignature(alloc) {
+    return `${alloc?.resident_id || ""}|${alloc?.expense_category_id || ""}|${Number(alloc?.amount) || 0}`;
+  }
+  const [pniDecisions, setPniDecisions] = useState({});
+  const [pniDialogIndex, setPniDialogIndex] = useState(null);
+  const [pniDialogCandidates, setPniDialogCandidates] = useState([]);
+  const [pendingSaveAfterPni, setPendingSaveAfterPni] = useState(false);
+
+  const { data: pniTransactionsForResidents = [] } = useQuery({
+    queryKey: ["pni-transactions-for-coding"],
+    queryFn: () => listAll("PniTransaction", "-transaction_date"),
+    enabled: allocations.some(a => allocationIsPniEligible(categories, a)),
+  });
+
+  // Index of the next allocation row still needing a PNI decision, or -1.
+  function nextUnresolvedPniIndex(allocs, decisions) {
+    return allocs.findIndex((a) => allocationIsPniEligible(categories, a) && !decisions[pniRowSignature(a)]);
+  }
+
+  // Open the dialog for allocation row `idx`, computing candidates fresh.
+  function openPniDialogFor(idx) {
+    const alloc = allocations[idx];
+    const matches = findPniMatchesForAllocation(pniTransactionsForResidents, {
+      residentId: alloc.resident_id,
+      amount: alloc.amount,
+      transactionDate: transaction.transaction_date,
+    });
+    setPniDialogCandidates(matches);
+    setPniDialogIndex(idx);
+  }
+
+  // Save button entry point: resolve PNI rows one at a time before the actual
+  // write. Called again after each dialog resolution until every eligible row
+  // has a decision, then the real save fires.
+  function handleSaveClick() {
+    const idx = nextUnresolvedPniIndex(allocations, pniDecisions);
+    if (idx >= 0) {
+      setPendingSaveAfterPni(true);
+      openPniDialogFor(idx);
+      return;
+    }
+    saveMutation.mutate();
+  }
+
+  function handlePniResolve(result) {
+    const idx = pniDialogIndex;
+    const sig = pniRowSignature(allocations[idx]);
+    setPniDialogIndex(null);
+    if (result.type === "cancel") {
+      // Explicit cancel: mark this row "skip" so we don't ask again for the
+      // same unedited row, and do NOT proceed to save automatically — the
+      // accountant may still want to change the row.
+      setPniDecisions(prev => ({ ...prev, [sig]: { type: "skip" } }));
+      setPendingSaveAfterPni(false);
+      return;
+    }
+    setPniDecisions(prev => ({ ...prev, [sig]: result }));
+    // Leave chaining to the effect below (pniDecisions has just changed, and
+    // this closure's `pniDecisions` is stale) — it re-evaluates on the next
+    // render once the new decision is actually in state.
+  }
+
+  // Chains through remaining PNI-eligible rows once a save has been kicked
+  // off, then fires the real save mutation when every row has a decision.
+  useEffect(() => {
+    if (!pendingSaveAfterPni || pniDialogIndex !== null) return;
+    const idx = nextUnresolvedPniIndex(allocations, pniDecisions);
+    if (idx >= 0) {
+      openPniDialogFor(idx);
+    } else {
+      setPendingSaveAfterPni(false);
+      saveMutation.mutate();
+    }
+  }, [pendingSaveAfterPni, pniDecisions, pniDialogIndex]);
+
   const { data: vendorRules = [] } = useQuery({ queryKey: ["vendor-rules"], queryFn: () => base44.entities.VendorRule.list() });
 
   // Vendors — shares VendorCombobox's cache key so we resolve a vendor's display
@@ -753,6 +843,51 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
         throw new Error([data?.error || "Could not code transaction", details].filter(Boolean).join(" — "));
       }
 
+      // Apply the PNI decisions collected before this mutation ran (see
+      // handleSaveClick/handlePniResolve). Runs AFTER the transaction is
+      // successfully coded, since these decisions are advisory metadata on
+      // pni_transaction — never a condition of coding succeeding — and a
+      // failure here must not be confused with a coding failure.
+      //
+      //   link   — set that pni_transaction row's bank_transaction_id. Nothing
+      //            else on the row changes.
+      //   create — explicit opt-in only: insert a brand-new pni_transaction
+      //            row already linked to this bank transaction. llc_id is
+      //            always derived from the RESIDENT (requireResidentLlcId),
+      //            never from the bank transaction's LLC — same rule
+      //            PniTransactionDialog uses.
+      //   skip   — the accountant cancelled the check for this row; nothing
+      //            written.
+      const pniWarnings = [];
+      for (const alloc of allocations) {
+        if (!allocationIsPniEligible(categories, alloc)) continue;
+        const decision = pniDecisions[pniRowSignature(alloc)];
+        if (!decision || decision.type === "skip") continue;
+        try {
+          if (decision.type === "link") {
+            await base44.entities.PniTransaction.update(decision.pniTransactionId, {
+              bank_transaction_id: transaction.id,
+            });
+          } else if (decision.type === "create") {
+            const llcId = await requireResidentLlcId(alloc.resident_id);
+            await base44.entities.PniTransaction.create({
+              resident_id: alloc.resident_id,
+              llc_id: llcId,
+              txn_type: "purchase",
+              amount: Math.abs(alloc.amount || 0),
+              transaction_date: transaction.transaction_date,
+              description: alloc.notes || vendorName || transaction.description || undefined,
+              bank_transaction_id: transaction.id,
+            });
+          }
+        } catch (err) {
+          // Non-fatal: the coding itself already succeeded. Surface as a
+          // warning so the operator can retry the PNI link/create by hand
+          // from the resident's PNI tab or the Unlinked PNI Purchases view.
+          pniWarnings.push(`PNI ${decision.type === "link" ? "link" : "purchase"} for ${vendorName || "this line"}: ${err.message}`);
+        }
+      }
+
       // Register match, bundled with the coding save. Ordering is deliberate:
       // code FIRST (the money-affecting, server-validated step), then mark the
       // written check cleared. A clear failure here therefore never strands a
@@ -773,7 +908,7 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
             : `Transaction coded, but check #${matchedCheck.check_number} couldn't be marked cleared (${clearRes.error || "unknown error"}). Clear it from the Check Register.`;
         }
       }
-      return { checkWarning };
+      return { checkWarning, pniWarnings };
     },
     onSuccess: (result) => {
       // Single hierarchical-prefix invalidation cascades to every
@@ -791,6 +926,10 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
       if (result?.checkWarning) {
         toast({ title: "Check not cleared", description: result.checkWarning, variant: "destructive" });
       }
+      if (result?.pniWarnings?.length > 0) {
+        toast({ title: "PNI purchase not saved", description: result.pniWarnings.join(" "), variant: "destructive" });
+      }
+      setPniDecisions({});
 
       // Offer to remember this payee — but only when it isn't already
       // remembered. This check used to read `r.vendor_name`, a column
@@ -1102,7 +1241,7 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
               {censusSaveMutation.isPending ? "Splitting..." : "Save Census Split & Mark Coded"}
             </Button>
           ) : (
-            <Button disabled={!balanced || giftCardWorkerGap || saveMutation.isPending} onClick={() => saveMutation.mutate()}>
+            <Button disabled={!balanced || giftCardWorkerGap || saveMutation.isPending || pendingSaveAfterPni} onClick={handleSaveClick}>
               {saveMutation.isPending ? "Saving..." : "Save & Mark Coded"}
             </Button>
           )}
@@ -1125,6 +1264,21 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
           onSaved();
         }}
       />
+
+      {pniDialogIndex !== null && (() => {
+        const r = residents.find(res => res.id === allocations[pniDialogIndex]?.resident_id);
+        const residentName = r ? `${r.first_name || ""} ${r.last_name || ""}`.trim() || r.full_name : "";
+        return (
+          <PniMatchDialog
+            open={pniDialogIndex !== null}
+            residentName={residentName}
+            amount={allocations[pniDialogIndex]?.amount}
+            candidates={pniDialogCandidates}
+            onResolve={handlePniResolve}
+            onOpenChange={(v) => { if (!v) handlePniResolve({ type: "cancel" }); }}
+          />
+        );
+      })()}
     </Dialog>
   );
 }

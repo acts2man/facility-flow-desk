@@ -191,6 +191,7 @@ import ExportDownload from '@/pages/ExportDownload';
 import IntercompanyTransfers from '@/pages/IntercompanyTransfers';
 import MastercareOutstandingReport from '@/pages/MastercareOutstandingReport';
 import PniOutstandingReport from '@/pages/PniOutstandingReport';
+import PniUnlinkedMatches from '@/pages/PniUnlinkedMatches';
 import CashNotDepositedReport from '@/pages/CashNotDepositedReport';
 import CustomRatesReport from '@/pages/CustomRatesReport';
 import AuditLog from '@/pages/AuditLog';
@@ -539,6 +540,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/intercompany-transfers" element={<IntercompanyTransfers />} />
         <Route path="/mastercare-outstanding" element={<MastercareOutstandingReport />} />
         <Route path="/reports/pni-outstanding" element={<PniOutstandingReport />} />
+        <Route path="/reports/pni-unlinked-matches" element={<PniUnlinkedMatches />} />
         <Route path="/cash-not-deposited" element={<CashNotDepositedReport />} />
         <Route path="/custom-rates" element={<CustomRatesReport />} />
         <Route path="/audit-log" element={<AuditLog />} />
