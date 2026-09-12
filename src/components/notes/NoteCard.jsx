@@ -1,6 +1,6 @@
 import React from "react";
 import { format, addDays } from "date-fns";
-import { Paperclip, Pin, Bell, Clock, RotateCcw, Pencil, Trash2, CheckCircle2, CalendarPlus } from "lucide-react";
+import { Paperclip, Pin, PinOff, Bell, Clock, RotateCcw, Pencil, Trash2, CheckCircle2, CalendarPlus } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -41,6 +41,7 @@ export default function NoteCard({
   note, followUp, userMap, canDelete, canEdit, isEditing, savingEdit,
   onOpenFollowUp, onDelete, onStartEdit, onCancelEdit, onSaveEdit,
   onAddFollowUp, addingFollowUp, highlighted, scrollRef, roleLabelFor,
+  onTogglePin, togglingPin,
 }) {
   const cfg = NOTE_TYPE_CONFIG[note.note_type] || NOTE_TYPE_CONFIG.care;
   const Icon = cfg.icon;
@@ -130,6 +131,18 @@ export default function NoteCard({
                       </div>
                     </PopoverContent>
                   </Popover>
+                )}
+                {canEdit && onTogglePin && (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className={`h-6 w-6 ${note.pinned ? "text-amber-600" : "text-muted-foreground"}`}
+                    title={note.pinned ? "Unpin note" : "Pin to top"}
+                    disabled={togglingPin}
+                    onClick={() => onTogglePin(note)}
+                  >
+                    {note.pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+                  </Button>
                 )}
                 {canEdit && (
                   <Button variant="ghost" size="icon" className="h-6 w-6 text-muted-foreground" title="Edit note" onClick={() => onStartEdit(note)}>
