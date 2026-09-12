@@ -24,6 +24,8 @@ import InvoiceAttachmentsButton from "./InvoiceAttachmentsButton";
 import AdjustInvoiceDialog from "./AdjustInvoiceDialog";
 import ApplyCreditDialog from "./ApplyCreditDialog";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
+import { openBalanceOf, isOpenInvoice } from "@/lib/openBalance";
+import { Switch } from "@/components/ui/switch";
 import { getPaymentStatus, PAYMENT_STATUS_LABELS, PAYMENT_STATUS_COLORS } from "@/lib/reportLogic";
 import { recomputeInvoiceBalance } from "@/lib/invoiceBalance";
 import DeliveryStatusBadge from "@/components/invoice/DeliveryStatusBadge";
@@ -96,6 +98,7 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
   const [invoiceDialogOpen, setInvoiceDialogOpen] = useState(false);
   const [legacyInvoiceOpen, setLegacyInvoiceOpen] = useState(false);
   const [showLegacy, setShowLegacy] = useState(true);
+  const [openOnly, setOpenOnly] = useState(false); // "Open only" — off by default, unchanged behavior
   const [editingInvoice, setEditingInvoice] = useState(null);
   const [creditMemoOpen, setCreditMemoOpen] = useState(false);
   const [creditMemoInvoice, setCreditMemoInvoice] = useState(null);
@@ -307,12 +310,22 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
     if (dateDiff !== 0) return dateDiff;
     return new Date(b.created_date) - new Date(a.created_date);
   });
-  const sorted = allSorted.filter(inv => {
+  // Payer / Facility / "Show legacy invoices" — everything except "Open only",
+  // so the open count/total next to the toggle reflects those filters
+  // regardless of the toggle's own state.
+  const preOpenSorted = allSorted.filter(inv => {
     if (payerFilter !== "all" && inv.payer_alias_id !== payerFilter) return false;
     if (facilityFilter !== "all" && inv.facility_id !== facilityFilter) return false;
     if (!showLegacy && inv.is_legacy_import) return false;
     return true;
   });
+
+  const openStats = preOpenSorted.reduce(
+    (acc, inv) => isOpenInvoice(inv) ? { count: acc.count + 1, sum: acc.sum + openBalanceOf(inv) } : acc,
+    { count: 0, sum: 0 },
+  );
+
+  const sorted = openOnly ? preOpenSorted.filter(isOpenInvoice) : preOpenSorted;
 
   // Outstanding A/R = SUM(invoice.balance WHERE status IN open/overdue AND balance > 0)
   const totalBalance = sorted
@@ -429,16 +442,25 @@ export default function InvoiceList({ residentId, resident, profiles, payerFilte
             onFacilityChange={onFacilityFilterChange || (() => {})}
           />
 
-          <div className="flex items-center justify-end gap-2 mb-2 text-xs">
-            <span className="text-muted-foreground">Show legacy invoices</span>
-            <button
-              type="button"
-              onClick={() => setShowLegacy(v => !v)}
-              className={`inline-flex items-center px-2 py-1 rounded border font-medium transition-colors ${showLegacy ? "bg-amber-50 text-amber-800 border-amber-300" : "bg-background text-muted-foreground border-border hover:bg-muted"}`}
-              title={showLegacy ? "Showing legacy invoices" : "Hiding legacy invoices"}
-            >
-              {showLegacy ? "ON" : "OFF"}
-            </button>
+          <div className="flex items-center justify-end gap-4 mb-2 text-xs">
+            <div className="flex items-center gap-2">
+              <Switch id="open-only" checked={openOnly} onCheckedChange={setOpenOnly} className="h-4 w-7" />
+              <label htmlFor="open-only" className="text-muted-foreground cursor-pointer">Open only</label>
+              <span className="text-muted-foreground">
+                {openStats.count} open · ${openStats.sum.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-muted-foreground">Show legacy invoices</span>
+              <button
+                type="button"
+                onClick={() => setShowLegacy(v => !v)}
+                className={`inline-flex items-center px-2 py-1 rounded border font-medium transition-colors ${showLegacy ? "bg-amber-50 text-amber-800 border-amber-300" : "bg-background text-muted-foreground border-border hover:bg-muted"}`}
+                title={showLegacy ? "Showing legacy invoices" : "Hiding legacy invoices"}
+              >
+                {showLegacy ? "ON" : "OFF"}
+              </button>
+            </div>
           </div>
 
           {/* Stage 3: Outstanding by Facility summary */}

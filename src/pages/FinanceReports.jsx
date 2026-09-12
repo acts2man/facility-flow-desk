@@ -17,10 +17,7 @@ import {
 import { ptpStatusBadgeClass, ptpStatusLabel, isPromise } from "@/lib/ptpStatus";
 import InvoiceDrawer from "@/components/finance/InvoiceDrawer";
 import { isCollectibleInvoice } from "@/lib/collectionsPredicate";
-
-// Remaining balance, computed from the raw ledger columns rather than the
-// (possibly stale) `balance` column — total minus everything applied against it.
-const openBalanceOf = (i) => (i.total || 0) - (i.amount_paid || 0) - (i.credits_applied || 0) - (i.write_offs_applied || 0);
+import { openBalanceOf, OPEN_BALANCE_EPSILON } from "@/lib/openBalance";
 import { calculateDueDate } from "@/lib/invoiceDueDate";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -829,13 +826,13 @@ function FinanceReportsInner() {
     let count = 0, sum = 0;
     for (const i of preOpenInvoices) {
       const bal = openBalanceOf(i);
-      if (bal > 0.005) { count += 1; sum += bal; }
+      if (bal > OPEN_BALANCE_EPSILON) { count += 1; sum += bal; }
     }
     return { count, sum };
   }, [preOpenInvoices]);
 
   const filteredInvoices = useMemo(() => {
-    const result = openOnly ? preOpenInvoices.filter(i => openBalanceOf(i) > 0.005) : preOpenInvoices;
+    const result = openOnly ? preOpenInvoices.filter(i => openBalanceOf(i) > OPEN_BALANCE_EPSILON) : preOpenInvoices;
     return [...result].sort((a, b) => (a.date || "") < (b.date || "") ? 1 : -1);
   }, [preOpenInvoices, openOnly]);
 
