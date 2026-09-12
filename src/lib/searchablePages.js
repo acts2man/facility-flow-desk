@@ -108,6 +108,7 @@ export const SEARCHABLE_PAGES = [
   { label: "Financial Reports", path: "/finance-reports", section: "Reports", keywords: ["financial reports", "reports"] },
   { label: "MasterCare Outstanding Report", path: "/mastercare-outstanding", section: "Reports", keywords: ["mastercare outstanding", "mastercare ar", "outstanding invoices", "recuperative", "long term", "aging"] },
   { label: "PNI Outstanding Report", path: "/reports/pni-outstanding", section: "Reports", keywords: ["pni", "personal needs", "incidentals", "pni outstanding", "resident trust", "statements needing send", "aging"] },
+  { label: "Unlinked PNI Purchases", path: "/reports/pni-unlinked-matches", section: "Reports", keywords: ["pni", "unlinked", "match", "reconcile", "bank transaction", "expense coding"] },
   { label: "Cash Not Deposited per Home", path: "/cash-not-deposited", section: "Reports", keywords: ["cash not deposited", "cash", "owner draw", "1099", "undeposited", "cashed check", "per home", "allocation", "allocated to"] },
   { label: "Payout Runs", path: "/payout-runs", section: "Payroll", keywords: ["payout run", "payout runs", "mark paid", "pay caregivers", "check register", "ach", "zelle", "cash", "reissue", "void payment", "disbursement", "approve payout", "close period"] },
   { label: "Loans", path: "/loans", section: "Payroll", keywords: ["loan", "loans", "advance", "worker advance", "cash advance", "repayment", "installment", "payroll deduction", "owes", "balance remaining", "write off", "pause loan"] },

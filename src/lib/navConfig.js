@@ -205,6 +205,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Reports", label: "Financial Reports",     path: "/finance-reports",       icon: BarChart2 },
   { group: "Reports", label: "MasterCare Outstanding Report", path: "/mastercare-outstanding", icon: BarChart2 },
   { group: "Reports", label: "PNI Outstanding Report", path: "/reports/pni-outstanding", icon: BarChart2 },
+  { group: "Reports", label: "Unlinked PNI Purchases", path: "/reports/pni-unlinked-matches", icon: LinkIcon },
   { group: "Reports", label: "Cash Not Deposited per Home", path: "/cash-not-deposited", icon: Wallet },
   { group: "Reports", label: "Custom Rates",          path: "/custom-rates",          icon: BadgeDollarSign },
   { group: "Reports", label: "Budget & Spending",     path: "/finance-dashboard",     icon: LayoutDashboard },
