@@ -1182,8 +1182,23 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
   const [vendorName, setVendorName] = useState("");
   const [useRuleSuggested, setUseRuleSuggested] = useState(false);
   const [useCensusSplit, setUseCensusSplit] = useState(false);
+  // "Assign a home" — third mutually-exclusive bulk mode. Every selected
+  // transaction is coded to the SAME category (the shared `categoryId`
+  // picker above) but its OWN chosen facility, via the identical
+  // TransactionAllocation.create + validateAndCodeTransaction path the other
+  // two modes (and single-transaction coding) use — see codeOne() below.
+  const [useAssignHome, setUseAssignHome] = useState(false);
+  // "Apply this home to all selected" — only meaningful when every selected
+  // transaction shares one LLC (see llcSummary below). Rows the coder has not
+  // manually overridden track this value; changing it re-syncs them.
+  const [allHomeFacilityId, setAllHomeFacilityId] = useState("");
+  // Per-row manual overrides: txId -> facility_id. Presence of a key means the
+  // coder explicitly picked that row's home — it is never re-synced by the
+  // "all" picker, and it is what "N overridden" counts.
+  const [rowFacilityOverrides, setRowFacilityOverrides] = useState({});
   const [progress, setProgress] = useState(null); // { done, total }
   const [result, setResult] = useState(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
   // expense_category dropdown — same dedupe/order as the single-coding row.
   const dedupedCategories = useMemo(() => {
@@ -1196,11 +1211,67 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
   }, [categories]);
 
   const count = selectedTransactions.length;
-  const canApply = count > 0 && (useRuleSuggested || !!categoryId) && !progress;
+  const canApply = count > 0 && !useAssignHome && (useRuleSuggested || !!categoryId) && !progress;
   // Census split needs its own fixed category (rule-suggested category picks
   // per-row and is out of scope for a census sweep) and is mutually
   // exclusive with rule-suggested mode.
-  const canApplyCensus = count > 0 && !!categoryId && !useRuleSuggested && !progress;
+  const canApplyCensus = count > 0 && !!categoryId && !useRuleSuggested && !useAssignHome && !progress;
+
+  // ── "Assign a home" support ────────────────────────────────────────────
+  // LLC-scoped facility options for one row, via the SAME helper the
+  // single-coding modal and rule-suggested bulk path use (facilityOptionsForTransaction,
+  // src/lib/codingSort.js — CLAUDE.md §3 rule 3: Facility.llc_id is the scope key).
+  const facilityOptionsForRow = (t) =>
+    facilityOptionsForTransaction(facilities, { ...t, llc_id: llcKeyForRow(t) });
+
+  // Every distinct LLC among the current selection. More than one means the
+  // "apply to all" picker cannot mean anything (its facility list would mix
+  // companies), so it is disabled and every row must be picked individually.
+  const selectedLlcKeys = useMemo(
+    () => Array.from(new Set(selectedTransactions.map((t) => llcKeyForRow(t) || null))),
+    [selectedTransactions, llcKeyForRow]
+  );
+  const singleLlcKey = selectedLlcKeys.length === 1 ? selectedLlcKeys[0] : null;
+  const isMultiLlc = selectedLlcKeys.length > 1;
+
+  // Facility list for the "apply to all" picker — only meaningful/shown when
+  // the whole selection shares one LLC AND that LLC has more than one
+  // facility (a single-facility LLC keeps the existing auto-route behavior:
+  // no picker, straight to that one home).
+  const allPickerOptions = singleLlcKey
+    ? facilityOptionsForTransaction(facilities, { llc_id: singleLlcKey })
+    : { options: [], autoFacilityId: "" };
+  const showAllHomePicker = useAssignHome && !isMultiLlc && allPickerOptions.options.length > 1;
+
+  // Resolved facility for one row: an explicit per-row override always wins;
+  // otherwise a single-LLC selection follows the "all" picker (falling back to
+  // that LLC's own auto single-facility id before the picker has a value),
+  // and a multi-LLC selection falls back to ITS OWN row-scoped auto
+  // single-facility id (spec #4 — a single-facility LLC never needs a pick,
+  // even inside a multi-company selection).
+  const effectiveFacilityIdForRow = (t) => {
+    if (Object.prototype.hasOwnProperty.call(rowFacilityOverrides, t.id)) {
+      return rowFacilityOverrides[t.id];
+    }
+    const { autoFacilityId } = facilityOptionsForRow(t);
+    if (singleLlcKey) return allHomeFacilityId || allPickerOptions.autoFacilityId || autoFacilityId || "";
+    return autoFacilityId || "";
+  };
+
+  const overriddenCount = useMemo(
+    () => selectedTransactions.filter((t) => Object.prototype.hasOwnProperty.call(rowFacilityOverrides, t.id)).length,
+    [selectedTransactions, rowFacilityOverrides]
+  );
+
+  const setRowOverride = (txId, facilityId) =>
+    setRowFacilityOverrides((prev) => ({ ...prev, [txId]: facilityId }));
+
+  // Every selected row must resolve to a real facility before Apply is
+  // enabled — required unconditionally in the multi-LLC case (spec #3), and
+  // just as true in the single-LLC case once the "all" picker itself is
+  // required (a multi-facility LLC with no value chosen yet).
+  const assignHomeAllResolved = selectedTransactions.every((t) => !!effectiveFacilityIdForRow(t));
+  const canApplyAssignHome = count > 0 && !!categoryId && useAssignHome && assignHomeAllResolved && !progress;
 
   // Vendors, for the rule → vendor → staff hop in rule-suggested mode. Shares
   // VendorCombobox's cache key (the picker rendered in this very bar populates
@@ -1240,6 +1311,52 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
         } catch (err) {
           return { reason: err?.message || "census split failed" };
         }
+      }
+
+      // "Assign a home" — the bulk-chosen category, but each transaction's own
+      // (possibly manually-picked) facility. Reuses the exact same write path
+      // as every other mode below: one TransactionAllocation.create + the
+      // server-side validateAndCodeTransaction RPC.
+      if (useAssignHome) {
+        if (!categoryId) return { reason: "no category" };
+        if (isGiftCard1099CategoryId(categories, categoryId)) {
+          return { reason: "1099 gift-card category — code individually to assign the worker" };
+        }
+        const facilityId = effectiveFacilityIdForRow(t);
+        if (!facilityId) return { reason: "no home selected for this row" };
+
+        if (payeeVendorId || vendorName) {
+          await base44.entities.BankTransaction.update(t.id, {
+            payee_vendor_id: payeeVendorId || null,
+            vendor_name: vendorName || t.vendor_name || null,
+          });
+        }
+
+        const priorAlloc = await base44.entities.TransactionAllocation.filter({ bank_transaction_id: t.id });
+        if (priorAlloc.length > 0) {
+          await Promise.all(priorAlloc.map(a => base44.entities.TransactionAllocation.delete(a.id)));
+        }
+
+        await base44.entities.TransactionAllocation.create({
+          bank_transaction_id: t.id,
+          facility_id: toUuidOrNull(facilityId),
+          expense_category_id: toUuidOrNull(categoryId),
+          resident_id: null,
+          staff_id: null,
+          amount: Math.abs(t.amount || 0),
+          notes: "",
+        });
+
+        const assignRes = await base44.functions.invoke("validateAndCodeTransaction", { bank_transaction_id: t.id });
+        const assignData = assignRes?.data ?? assignRes;
+        if (!assignData?.success) {
+          const details = assignData?.details
+            || (Array.isArray(assignData?.mismatches) && assignData.mismatches.length > 0
+                ? `${assignData.mismatches[0].facility_name || assignData.mismatches[0].facility_id} → ${assignData.mismatches[0].reason}`
+                : "");
+          return { reason: [assignData?.error || "validation failed", details].filter(Boolean).join(" — ") };
+        }
+        return { coded: true };
       }
 
       // Facility: resolve from the transaction's own LLC via the single-facility
@@ -1401,7 +1518,7 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
             <Switch
               id="use-rule"
               checked={useRuleSuggested}
-              onCheckedChange={(v) => { setUseRuleSuggested(v); if (v) setUseCensusSplit(false); }}
+              onCheckedChange={(v) => { setUseRuleSuggested(v); if (v) { setUseCensusSplit(false); setUseAssignHome(false); } }}
             />
             <Label htmlFor="use-rule" className="text-xs cursor-pointer">
               Use each transaction's rule-suggested category
@@ -1413,17 +1530,38 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
               id="use-census-split"
               checked={useCensusSplit}
               disabled={useRuleSuggested}
-              onCheckedChange={(v) => setUseCensusSplit(!!v)}
+              onCheckedChange={(v) => { setUseCensusSplit(!!v); if (v) { setUseRuleSuggested(false); setUseAssignHome(false); } }}
             />
             <Label htmlFor="use-census-split" className="text-xs cursor-pointer">
               Split across homes by census
             </Label>
           </div>
 
+          <div className="flex items-center gap-2 pb-1.5">
+            <Checkbox
+              id="use-assign-home"
+              checked={useAssignHome}
+              disabled={useRuleSuggested}
+              onCheckedChange={(v) => {
+                setUseAssignHome(!!v);
+                if (v) {
+                  setUseRuleSuggested(false);
+                  setUseCensusSplit(false);
+                } else {
+                  setAllHomeFacilityId("");
+                  setRowFacilityOverrides({});
+                }
+              }}
+            />
+            <Label htmlFor="use-assign-home" className="text-xs cursor-pointer">
+              Assign a home
+            </Label>
+          </div>
+
           <Button
             className="h-8 text-xs gap-1.5 ml-auto"
-            disabled={!(useCensusSplit ? canApplyCensus : canApply) || applyMutation.isPending}
-            onClick={() => applyMutation.mutate()}
+            disabled={!(useCensusSplit ? canApplyCensus : useAssignHome ? canApplyAssignHome : canApply) || applyMutation.isPending}
+            onClick={() => setConfirmOpen(true)}
           >
             {progress ? (
               <>
@@ -1449,7 +1587,92 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
             that month — one allocation row per home. Transactions whose company has no census data are skipped.
           </p>
         )}
+
+        {useAssignHome && (
+          <div className="mt-3 space-y-2 p-3 rounded-md border border-border bg-background">
+            {isMultiLlc ? (
+              <p className="text-[11px] text-amber-700 flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                Selected transactions span multiple companies — pick a home for each row.
+              </p>
+            ) : showAllHomePicker ? (
+              <div className="flex items-center gap-2 flex-wrap">
+                <Label className="text-[11px] text-muted-foreground">Apply this home to all selected</Label>
+                <Select value={allHomeFacilityId} onValueChange={setAllHomeFacilityId}>
+                  <SelectTrigger className="h-8 text-xs w-56"><SelectValue placeholder="Select home" /></SelectTrigger>
+                  <SelectContent>
+                    {[...allPickerOptions.options].sort(byFacilityOrder).map(f => (
+                      <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {overriddenCount > 0 && (
+                  <Badge variant="outline" className="text-[11px] bg-amber-50 text-amber-700 border-amber-200">
+                    {overriddenCount} overridden
+                  </Badge>
+                )}
+              </div>
+            ) : (
+              <p className="text-[11px] text-muted-foreground">
+                This company has only one home — every selected transaction is routed there automatically.
+              </p>
+            )}
+
+            {/* Per-row picker — only for rows whose own LLC has more than one
+                facility (a single-facility LLC auto-routes with no picker,
+                per spec #4, even inside a multi-company selection). */}
+            <div className="max-h-56 overflow-y-auto space-y-1 pt-1">
+              {selectedTransactions.map(t => {
+                const { options } = facilityOptionsForRow(t);
+                if (options.length <= 1) return null;
+                const isOverridden = Object.prototype.hasOwnProperty.call(rowFacilityOverrides, t.id);
+                const value = effectiveFacilityIdForRow(t);
+                return (
+                  <div key={t.id} className="flex items-center justify-between gap-2 text-xs">
+                    <span className="truncate flex-1 text-muted-foreground" title={t.description || ""}>
+                      {t.description || "(no description)"} · {fmt(t.amount)}
+                    </span>
+                    <Select value={value} onValueChange={(v) => setRowOverride(t.id, v)}>
+                      <SelectTrigger className="h-7 text-xs w-48"><SelectValue placeholder="Select home" /></SelectTrigger>
+                      <SelectContent>
+                        {[...options].sort(byFacilityOrder).map(f => (
+                          <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    {isOverridden && (
+                      <Badge variant="outline" className="text-[10px] shrink-0 bg-amber-50 text-amber-700 border-amber-200">
+                        overridden
+                      </Badge>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
+
+      <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Code {count} transaction{count === 1 ? "" : "s"}?</DialogTitle>
+            <DialogDescription>
+              {useAssignHome
+                ? `This will write one allocation per transaction using the category and home selected above, and mark each transaction coded. Rows using different homes are shown as overridden above — review before confirming.`
+                : useCensusSplit
+                  ? `This will split each transaction across its company's homes by resident census and mark each coded.`
+                  : `This will code ${count} transaction${count === 1 ? "" : "s"} and mark ${count === 1 ? "it" : "them"} coded.`}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirmOpen(false)}>Cancel</Button>
+            <Button onClick={() => { setConfirmOpen(false); applyMutation.mutate(); }}>
+              Confirm — Code {count}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <BulkResultDialog
         result={result}
