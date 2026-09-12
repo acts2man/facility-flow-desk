@@ -14,7 +14,7 @@ import {
 } from "@/components/ui/select";
 import {
   Upload, DollarSign, ArrowDownToLine, FileText, Receipt, ScrollText,
-  Zap, ArrowLeftRight, CheckCircle, ArrowRight, Filter,
+  ArrowLeftRight, CheckCircle, ArrowRight, Filter,
 } from "lucide-react";
 
 /**
@@ -205,7 +205,6 @@ export default function BankActivityHub() {
     { key: "receipts", label: "Receipts Review",        path: "/receipts-review",            icon: FileText,        kind: "action", count: receiptsCount,        loading: receiptsQ.isLoading,                        noun: "submitted", annotation: "all LLCs" },
     { key: "recon",    label: "Reconciliation",         path: "/transaction-reconciliation", icon: Receipt,         kind: "none" },
     { key: "checks",   label: "Check Register",         path: "/check-register",             icon: ScrollText,      kind: "total",  count: checksOutstandingCount, loading: checksQ.isLoading,                        noun: "outstanding" },
-    { key: "payee",    label: "Payee Matching",         path: "/payee-matching",             icon: Zap,             kind: "none" },
     { key: "inter",    label: "Intercompany Transfers", path: "/intercompany-transfers",     icon: ArrowLeftRight,  kind: "action", count: transfersPendingCount, loading: transfersQ.isLoading,                     noun: "pending" },
     { key: "coded",    label: "Coded Transactions",     path: "/coded-transactions",         icon: CheckCircle,     kind: "total",  count: codedCount,           loading: bankTxQ.isLoading,                          noun: "coded" },
   ];

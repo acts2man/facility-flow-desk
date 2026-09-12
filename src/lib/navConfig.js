@@ -167,7 +167,6 @@ export const ALL_NAV_ITEMS = [
   { group: "Bank Activity", label: "Receipts Review",        path: "/receipts-review",            icon: FileText },
   { group: "Bank Activity", label: "Reconciliation",         path: "/transaction-reconciliation", icon: Receipt },
   { group: "Bank Activity", label: "Check Register",         path: "/check-register",             icon: Receipt },
-  { group: "Bank Activity", label: "Payee Matching",         path: "/payee-matching",             icon: Zap },
   { group: "Bank Activity", label: "Intercompany Transfers", path: "/intercompany-transfers",     icon: ArrowLeftRight },
   { group: "Bank Activity", label: "Coded Transactions",     path: "/coded-transactions",         icon: CheckCircle },
   // "Journal Entries" (/finance-gl) retired: this business does not run a

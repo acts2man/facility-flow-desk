@@ -37,6 +37,13 @@ import {
   normalizeRulePattern,
 } from "@/lib/vendorRules";
 import { previewCensusSplit, splitTransactionByCensus } from "@/lib/censusSplit";
+import {
+  buildCheckRegisterIndex,
+  classifyPendingRow,
+  codeTransactionFromVendorRule,
+  codeTransactionFromCheckRegister,
+} from "@/lib/expenseCodingGroups";
+import { ChevronDown, ChevronRight } from "lucide-react";
 
 function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -1796,7 +1803,102 @@ function ApplyVendorRulesButton() {
   );
 }
 
+// One collapsible group in the pending queue (Section A/B/C). `accent` colors
+// the header band; `onAcceptAll` is omitted for Section C (no accept-all —
+// "needs review" is unchanged existing behavior). Confirmation reuses the
+// same "shows a count, confirm to proceed" pattern as BulkCodeBar's dialog.
+function QueueSection({ id, title, subtitle, accent, rows, open, onToggle, onAcceptAll, acceptLabel, acceptPending, acceptDisabled, renderRow, colSpan }) {
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const accentClasses = {
+    green: "bg-emerald-50 border-emerald-200 text-emerald-800",
+    amber: "bg-amber-50 border-amber-200 text-amber-800",
+    neutral: "bg-muted/40 border-border text-foreground",
+  }[accent] || "bg-muted/40 border-border text-foreground";
+
+  return (
+    <>
+      <TableRow className={`${accentClasses} hover:${accentClasses.split(" ")[0]}`}>
+        <TableCell colSpan={colSpan} className="py-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={onToggle}
+              className="flex items-center gap-1.5 font-semibold text-sm"
+              aria-expanded={open}
+            >
+              {open ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+              {title}
+              <Badge variant="outline" className={`ml-1 ${accentClasses}`}>{rows.length}</Badge>
+            </button>
+            {subtitle && <span className="text-[11px] font-normal opacity-80">{subtitle}</span>}
+            {onAcceptAll && rows.length > 0 && (
+              <Button
+                size="sm"
+                className="h-7 text-xs ml-auto"
+                disabled={acceptPending || acceptDisabled}
+                title={acceptDisabled ? "Pick a home for every row below before accepting" : undefined}
+                onClick={() => setConfirmOpen(true)}
+              >
+                {acceptPending ? "Applying…" : (acceptLabel || `Accept all ${rows.length}`)}
+              </Button>
+            )}
+          </div>
+        </TableCell>
+      </TableRow>
+      {open && rows.map(renderRow)}
+
+      {onAcceptAll && (
+        <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>Code {rows.length} transaction{rows.length === 1 ? "" : "s"}?</DialogTitle>
+              <DialogDescription>
+                This applies the suggested category/facility shown for each row in "{title}" and marks
+                each transaction coded.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setConfirmOpen(false)}>Cancel</Button>
+              <Button onClick={() => { setConfirmOpen(false); onAcceptAll(); }}>
+                Confirm — Code {rows.length}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+    </>
+  );
+}
+
+// Per-row facility/home picker for the "needs a home" (A2 / B2) groups. A
+// vendor rule or check_register row supplies a CATEGORY, never a facility —
+// so these rows are NEVER one-click; a human picks the home for each one
+// before "Accept all" is even enabled (see acceptDisabled above).
+function HomePickerRow({ t, facilities, llcKeyForRow, value, onChange, colSpan }) {
+  const { options } = facilityOptionsForTransaction(facilities, { ...t, llc_id: llcKeyForRow(t) });
+  return (
+    <TableRow className="bg-amber-50/40 hover:bg-amber-50/40">
+      <TableCell />
+      <TableCell colSpan={colSpan - 1} className="py-1.5">
+        <div className="flex items-center gap-2 text-[11px] text-amber-800">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+          <span className="shrink-0">Pick a home for this row:</span>
+          <Select value={value || ""} onValueChange={onChange}>
+            <SelectTrigger className="h-7 text-xs w-56"><SelectValue placeholder="Select home" /></SelectTrigger>
+            <SelectContent>
+              {[...options].sort(byFacilityOrder).map((f) => (
+                <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      </TableCell>
+    </TableRow>
+  );
+}
+
 export default function ExpenseCoding() {
+  const qc = useQueryClient();
   const [llcFilter, setLlcFilter] = useState("all");
   const [facilityFilter, setFacilityFilter] = useState("all");
   const [vendorSearch, setVendorSearch] = useState("");
@@ -1857,6 +1959,32 @@ export default function ExpenseCoding() {
   const { data: llcs = [] } = useQuery({ queryKey: ["llcs"], queryFn: () => base44.entities.LLC.list() });
   const { data: bankAccounts = [] } = useQuery({ queryKey: ["bank-accounts", "all"], queryFn: () => base44.entities.BankAccount.list() });
   const { data: vendorRules = [] } = useQuery({ queryKey: ["vendor-rules"], queryFn: () => base44.entities.VendorRule.list() });
+  // Shares VendorCombobox/CodingModal's cache key — a cache read, not an
+  // extra round trip, once the modal or bulk bar has fetched it once.
+  const { data: vendors = [] } = useQuery({
+    queryKey: ["vendors", "coding-combobox"],
+    queryFn: async () => (await listAll("Vendor", "display_name")).filter((v) => v.is_active !== false),
+  });
+  // Every check_register row (any status) — Section B needs to exclude
+  // voided checks explicitly, not just read "outstanding" ones, since a
+  // check can be a "known payee" whether it's outstanding or already cleared.
+  const { data: checkRegisterRows = [] } = useQuery({
+    queryKey: ["check-register-all"],
+    queryFn: () => listAll("CheckRegister", "-check_date"),
+  });
+  const vendorById = useMemo(() => Object.fromEntries(vendors.map((v) => [v.id, v])), [vendors]);
+  const checkRegisterIndex = useMemo(() => buildCheckRegisterIndex(checkRegisterRows), [checkRegisterRows]);
+
+  // Section collapse state — per-user, component-lifetime only (no
+  // persistence). All five default expanded.
+  const [sectionOpen, setSectionOpen] = useState({ A1: true, A2: true, B1: true, B2: true, C: true });
+  const toggleSection = (id) => setSectionOpen((prev) => ({ ...prev, [id]: !prev[id] }));
+  const [sectionAcceptResult, setSectionAcceptResult] = useState(null);
+  // Per-row facility picks for the "needs a home" groups (A2/B2) — cleared on
+  // accept. Accept-all for a group stays disabled until every row in it has
+  // an entry here (see acceptDisabled below).
+  const [a2Homes, setA2Homes] = useState({});
+  const [b2Homes, setB2Homes] = useState({});
 
   const cardholderByLastFour = useMemo(() => {
     const map = {};
@@ -1989,6 +2117,86 @@ export default function ExpenseCoding() {
 
   const isNarrowed = filtered.length !== transactions.length;
 
+  // ── Queue grouping (Sections A1/A2/B1/B2/C) ─────────────────────────────────
+  // Classifies every row currently shown (`filtered`, respecting the existing
+  // LLC/facility/search/receipt filters) into:
+  //   A1 - vendor rule matches AND a facility is already resolvable (LLC has
+  //        one home, the rule has a fixed facility_id, or the rule is
+  //        split_by_census). One-click "Accept all".
+  //   A2 - vendor rule matches but NO facility is resolvable without a human
+  //        (multi-home LLC, no fixed facility on the rule). Needs a per-row
+  //        home pick before "Accept all" is enabled.
+  //   B1 - the row's check_number has an EXACT, non-voided check_register
+  //        match on (check_number + llc_id) AND every allocation it would
+  //        write already carries a facility_id. One-click "Accept all".
+  //   B2 - same check match, but the facility isn't resolvable (multi-home
+  //        LLC and the check carries no per-line facility). Needs a per-row
+  //        home pick.
+  //   C  - needs review (existing, unchanged behavior) — also every row with
+  //        no check_number, or a check_number with no register match: never
+  //        guessed into B.
+  // HARD RULE enforced in expenseCodingGroups.js: nothing here ever writes an
+  // allocation with a null/blank facility_id. Reconciled rows are excluded
+  // from every "Accept all" candidate list (they can't be recoded) but still
+  // display under whichever section they'd otherwise classify into.
+  const groupedQueue = useMemo(() => {
+    const A1 = [];
+    const A2 = [];
+    const B1 = [];
+    const B2 = [];
+    const C = [];
+    for (const t of filtered) {
+      if (t.reconciled) {
+        C.push({ t });
+        continue;
+      }
+      const classified = classifyPendingRow(t, { vendorRules, checkRegisterIndex, llcKeyForRow, facilities });
+      if (classified.section === "A1") A1.push({ t, ...classified });
+      else if (classified.section === "A2") A2.push({ t, ...classified });
+      else if (classified.section === "B1") B1.push({ t, ...classified });
+      else if (classified.section === "B2") B2.push({ t, ...classified });
+      else C.push({ t });
+    }
+    return { A1, A2, B1, B2, C };
+  }, [filtered, vendorRules, checkRegisterIndex, facilities, llcKeyForRow]);
+
+  const acceptAllMutation = useMutation({
+    mutationFn: async ({ section, items, homes }) => {
+      const coded = [];
+      const skipped = [];
+      for (const item of items) {
+        if (item.t.reconciled) {
+          skipped.push({ tx: item.t, reason: "reconciled — cannot modify" });
+          continue;
+        }
+        const overrideFacilityId = homes ? homes[item.t.id] : null;
+        const outcome = section === "A1" || section === "A2"
+          ? await codeTransactionFromVendorRule(item.t, item.ruleMatch, { vendors, staff, facilities, llcKeyForRow, categories }, overrideFacilityId)
+          : await codeTransactionFromCheckRegister(item.t, item.checkMatch, { facilities, llcKeyForRow, vendorById }, overrideFacilityId);
+        if (outcome.coded) coded.push(item.t);
+        else skipped.push({ tx: item.t, reason: outcome.reason });
+      }
+      return { coded, skipped, section };
+    },
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ["bank-transactions"] });
+      qc.invalidateQueries({ queryKey: ["transaction-allocations"] });
+      qc.invalidateQueries({ queryKey: ["finance-alerts"] });
+      qc.invalidateQueries({ queryKey: ["check-register-all"] });
+      qc.invalidateQueries({ queryKey: ["check-clearing-matches"] });
+      // Drop the coded rows' picks — a coded row leaves the queue entirely,
+      // and a skipped row's pick isn't cleared so the coder doesn't have to
+      // re-pick a home for a row that just failed validation for another reason.
+      const codedIds = new Set(res.coded.map((t) => t.id));
+      if (res.section === "A2") {
+        setA2Homes((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => !codedIds.has(id))));
+      } else if (res.section === "B2") {
+        setB2Homes((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => !codedIds.has(id))));
+      }
+      setSectionAcceptResult(res);
+    },
+  });
+
   return (
     <div>
       <PageHeader
@@ -2116,7 +2324,8 @@ export default function ExpenseCoding() {
               </TableRow>
               </TableHeader>
               <TableBody>
-              {filtered.map(t => {
+              {(() => {
+                const renderRow = (t) => {
                 const matchedCard = t.card_last_four ? cardholderByLastFour[t.card_last_four] : null;
                 const rowLlcKey = llcKeyForRow(t);
                 const acct = bankAccountById[t.bank_account_id];
@@ -2211,7 +2420,133 @@ export default function ExpenseCoding() {
                     </TableCell>
                   </TableRow>
                   );
-                })}
+                };
+
+                // A2/B2 "Accept all" stays disabled until every row in the
+                // group has a home picked — never a one-click accept for a
+                // row whose facility isn't actually known.
+                const a2AllPicked = groupedQueue.A2.length > 0 && groupedQueue.A2.every((i) => !!a2Homes[i.t.id]);
+                const b2AllPicked = groupedQueue.B2.length > 0 && groupedQueue.B2.every((i) => !!b2Homes[i.t.id]);
+
+                const checkInfoRow = (t, checkMatch, key) => (
+                  <TableRow key={key} className="bg-muted/20 hover:bg-muted/20">
+                    <TableCell />
+                    <TableCell colSpan={9} className="py-1 text-[11px] text-muted-foreground">
+                      Check #{checkMatch.check_number} · Payee: {vendorById[checkMatch.vendor_id]?.display_name || "—"} ·{" "}
+                      Category: {categories.find((c) => c.id === checkMatch.category_id)?.name || "—"}
+                    </TableCell>
+                  </TableRow>
+                );
+
+                return (
+                  <>
+                    <QueueSection
+                      id="A1"
+                      title="Suggested by vendor rules — ready to code"
+                      subtitle="category + home both resolved"
+                      accent="green"
+                      rows={groupedQueue.A1}
+                      open={sectionOpen.A1}
+                      onToggle={() => toggleSection("A1")}
+                      colSpan={10}
+                      acceptPending={acceptAllMutation.isPending}
+                      onAcceptAll={() => acceptAllMutation.mutate({ section: "A1", items: groupedQueue.A1 })}
+                      acceptLabel={`Accept all ${groupedQueue.A1.length}`}
+                      renderRow={({ t }) => renderRow(t)}
+                    />
+                    <QueueSection
+                      id="A2"
+                      title="Vendor rules — category suggested, needs a home"
+                      subtitle="pick a home for every row to enable Accept all"
+                      accent="amber"
+                      rows={groupedQueue.A2}
+                      open={sectionOpen.A2}
+                      onToggle={() => toggleSection("A2")}
+                      colSpan={10}
+                      acceptPending={acceptAllMutation.isPending}
+                      acceptDisabled={!a2AllPicked}
+                      onAcceptAll={() => acceptAllMutation.mutate({ section: "A2", items: groupedQueue.A2, homes: a2Homes })}
+                      acceptLabel={`Accept all ${groupedQueue.A2.length}`}
+                      renderRow={({ t, ruleMatch }) => (
+                        <React.Fragment key={`a2-wrap-${t.id}`}>
+                          {renderRow(t)}
+                          <TableRow className="bg-amber-50/20 hover:bg-amber-50/20">
+                            <TableCell />
+                            <TableCell colSpan={9} className="py-1 text-[11px] text-amber-800">
+                              Suggested category: {categories.find((c) => c.id === ruleMatch.category_id)?.name || "—"} (rule: "{ruleMatch.match_pattern}")
+                            </TableCell>
+                          </TableRow>
+                          <HomePickerRow
+                            t={t}
+                            facilities={facilities}
+                            llcKeyForRow={llcKeyForRow}
+                            value={a2Homes[t.id]}
+                            onChange={(v) => setA2Homes((prev) => ({ ...prev, [t.id]: v }))}
+                            colSpan={10}
+                          />
+                        </React.Fragment>
+                      )}
+                    />
+                    <QueueSection
+                      id="B1"
+                      title="Checks with a known payee — ready to code"
+                      subtitle="payee + category + home all known"
+                      accent="green"
+                      rows={groupedQueue.B1}
+                      open={sectionOpen.B1}
+                      onToggle={() => toggleSection("B1")}
+                      colSpan={10}
+                      acceptPending={acceptAllMutation.isPending}
+                      onAcceptAll={() => acceptAllMutation.mutate({ section: "B1", items: groupedQueue.B1 })}
+                      acceptLabel={`Accept all ${groupedQueue.B1.length}`}
+                      renderRow={({ t, checkMatch }) => (
+                        <React.Fragment key={`b1-wrap-${t.id}`}>
+                          {renderRow(t)}
+                          {checkInfoRow(t, checkMatch, `b1-info-${t.id}`)}
+                        </React.Fragment>
+                      )}
+                    />
+                    <QueueSection
+                      id="B2"
+                      title="Checks with a known payee — needs a home"
+                      subtitle="payee known, but no facility on file — pick a home for every row to enable Accept all"
+                      accent="amber"
+                      rows={groupedQueue.B2}
+                      open={sectionOpen.B2}
+                      onToggle={() => toggleSection("B2")}
+                      colSpan={10}
+                      acceptPending={acceptAllMutation.isPending}
+                      acceptDisabled={!b2AllPicked}
+                      onAcceptAll={() => acceptAllMutation.mutate({ section: "B2", items: groupedQueue.B2, homes: b2Homes })}
+                      acceptLabel={`Accept all ${groupedQueue.B2.length}`}
+                      renderRow={({ t, checkMatch }) => (
+                        <React.Fragment key={`b2-wrap-${t.id}`}>
+                          {renderRow(t)}
+                          {checkInfoRow(t, checkMatch, `b2-info-${t.id}`)}
+                          <HomePickerRow
+                            t={t}
+                            facilities={facilities}
+                            llcKeyForRow={llcKeyForRow}
+                            value={b2Homes[t.id]}
+                            onChange={(v) => setB2Homes((prev) => ({ ...prev, [t.id]: v }))}
+                            colSpan={10}
+                          />
+                        </React.Fragment>
+                      )}
+                    />
+                    <QueueSection
+                      id="C"
+                      title="Needs review"
+                      accent="neutral"
+                      rows={groupedQueue.C}
+                      open={sectionOpen.C}
+                      onToggle={() => toggleSection("C")}
+                      colSpan={10}
+                      renderRow={({ t }) => renderRow(t)}
+                    />
+                  </>
+                );
+              })()}
               </TableBody>
             </Table>
           )}
@@ -2230,6 +2565,8 @@ export default function ExpenseCoding() {
           onSaved={() => setCoding(null)}
         />
       )}
+
+      <BulkResultDialog result={sectionAcceptResult} onClose={() => setSectionAcceptResult(null)} />
     </div>
   );
 }

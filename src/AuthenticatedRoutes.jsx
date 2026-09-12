@@ -59,7 +59,6 @@ import UserManagement from '@/pages/UserManagement';
 import ExpenseCategoryManagement from '@/pages/ExpenseCategoryManagement';
 import VendorRulesPage from '@/pages/VendorRules';
 import CheckRegister from '@/pages/CheckRegister';
-import PayeeMatching from '@/pages/PayeeMatching';
 import Vendors from '@/pages/Vendors';
 import BulkVendorSetup from '@/pages/BulkVendorSetup';
 import RecurringExpenses from '@/pages/RecurringExpenses';
@@ -473,7 +472,6 @@ export default function AuthenticatedRoutes() {
         <Route path="/expense-categories" element={<ExpenseCategoryManagement />} />
         <Route path="/vendor-rules" element={<VendorRulesPage />} />
         <Route path="/check-register" element={<CheckRegister />} />
-        <Route path="/payee-matching" element={<PayeeMatching />} />
         <Route path="/vendors" element={<Vendors />} />
         <Route path="/bulk-vendor-setup" element={<BulkVendorSetup />} />
         <Route path="/finance/recurring" element={<RecurringExpenses />} />
