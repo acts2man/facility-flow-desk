@@ -17,6 +17,10 @@ import {
 import { ptpStatusBadgeClass, ptpStatusLabel, isPromise } from "@/lib/ptpStatus";
 import InvoiceDrawer from "@/components/finance/InvoiceDrawer";
 import { isCollectibleInvoice } from "@/lib/collectionsPredicate";
+
+// Remaining balance, computed from the raw ledger columns rather than the
+// (possibly stale) `balance` column — total minus everything applied against it.
+const openBalanceOf = (i) => (i.total || 0) - (i.amount_paid || 0) - (i.credits_applied || 0) - (i.write_offs_applied || 0);
 import { calculateDueDate } from "@/lib/invoiceDueDate";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -24,6 +28,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useToast } from "@/components/ui/use-toast";
@@ -610,6 +615,7 @@ function FinanceReportsInner() {
   const [asOf, setAsOf]               = useState(format(new Date(), "yyyy-MM-dd"));
   const [search, setSearch]           = useState("");
   const [payerFilter, setPayerFilter] = useState("all");
+  const [openOnly, setOpenOnly]       = useState(false); // "Open only" toggle — off by default, unchanged behavior
   const [facilityFilter, setFacilityFilter] = useState("all");
   const [homeFilter, setHomeFilter]   = useState("all"); // single-home filter for resident-data reports
   const [complianceStatus, setComplianceStatus] = useState("all"); // LIC 602/603/625 row filter
@@ -755,6 +761,10 @@ function FinanceReportsInner() {
   // Reports that render one row per resident and accept an external home filter.
   // (Residents by Billing Contact is excluded — it ships its own Facility select.)
   const isHomeScopedReport = isInsuranceReport || isTransportationReport || isResidentsByPayerType || isRevenueAtRisk || isLICComplianceReport;
+  // Reports rendered as a plain invoice table (mirrors the render gate below) —
+  // where "Open only" applies. Excludes bad debt (already write-offs, not opens).
+  const isInvoiceTableReport = !!reportType && !isPLReport && !isPaymentSummary && !isResidentsByPayerType
+    && !isRevenueAtRisk && !isCollectionsReport && !isResidentDataReport && !isBadDebtReport;
 
   // Home picker options — active homes inside the current LLC scope. Facility.llc_id
   // is an LLC code string, so it goes through the same scoping helper the reports use.
@@ -784,7 +794,7 @@ function FinanceReportsInner() {
     null;
 
   // ── filtered invoices ──
-  const filteredInvoices = useMemo(() => {
+  const preOpenInvoices = useMemo(() => {
     let result = invoices;
     // For bad debt, skip scope filtering to show all write-offs
     if (reportType !== "bad_debt") {
@@ -809,8 +819,25 @@ function FinanceReportsInner() {
     if (smartFilter?.invoice_id)     result = result.filter(i => i.id === smartFilter.invoice_id);
     // Legacy payer dropdown (still works alongside smart filter)
     if (!smartFilter?.payer_alias_id && payerFilter !== "all") result = result.filter(i => i.payer_alias_id === payerFilter);
-    return result.sort((a, b) => (a.date || "") < (b.date || "") ? 1 : -1);
+    return result;
   }, [invoices, scopeLLCIds, reportType, startDate, endDate, asOf, payerFilter, smartFilter, aliasMap]);
+
+  // Open-balance stats over the current filter combination (payer, date range, smart
+  // filter, etc.) BEFORE the "Open only" toggle is applied, so the count/total next
+  // to the toggle reflects what turning it on would show regardless of its state.
+  const openStats = useMemo(() => {
+    let count = 0, sum = 0;
+    for (const i of preOpenInvoices) {
+      const bal = openBalanceOf(i);
+      if (bal > 0.005) { count += 1; sum += bal; }
+    }
+    return { count, sum };
+  }, [preOpenInvoices]);
+
+  const filteredInvoices = useMemo(() => {
+    const result = openOnly ? preOpenInvoices.filter(i => openBalanceOf(i) > 0.005) : preOpenInvoices;
+    return [...result].sort((a, b) => (a.date || "") < (b.date || "") ? 1 : -1);
+  }, [preOpenInvoices, openOnly]);
 
   // ── filtered cases ──
   const filteredCases = useMemo(() => {
@@ -943,6 +970,19 @@ function FinanceReportsInner() {
                 onFilterChange={handleSmartFilter}
               />
             </div>
+
+            {isInvoiceTableReport && (
+              <div>
+                <Label className="text-xs mb-1 block">&nbsp;</Label>
+                <div className="flex items-center gap-2 h-9">
+                  <Switch id="open-only" checked={openOnly} onCheckedChange={setOpenOnly} />
+                  <Label htmlFor="open-only" className="text-sm font-normal cursor-pointer whitespace-nowrap">Open only</Label>
+                  <span className="text-xs text-muted-foreground whitespace-nowrap">
+                    {openStats.count} open · {formatCurrency(openStats.sum)}
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
         </CardContent>
       </Card>
