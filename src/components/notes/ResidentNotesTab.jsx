@@ -348,6 +348,18 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
     },
   });
 
+  // ── Toggle pin on an existing note ────────────────────────────────────────────
+  // Same RBAC gate as body edit (canEditNote): whoever can edit a note can pin
+  // or unpin it. Direct entity update — pinned isn't part of the note_edit RPC.
+  const pinMutation = useMutation({
+    mutationFn: ({ note }) => base44.entities.ResidentNote.update(note.id, { pinned: !note.pinned }),
+    onSuccess: (_, { note }) => {
+      qc.invalidateQueries({ queryKey: ["resident-notes", residentId] });
+      toast({ title: note.pinned ? "Note unpinned" : "Note pinned" });
+    },
+    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+  });
+
   const canDeleteNote = (note) => canSoftDeleteNote(role, note, currentUserId);
   const canEditNoteFn = (note) => canEditNote(role, note, currentUserId);
   const canRestoreNoteFn = (note) => canRestoreNote(role, note, currentUserId);
@@ -407,6 +419,8 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
           onSaveEditNote={(note, body) => editMutation.mutate({ note_id: note.id, body })}
           onAddFollowUp={(note, due_date) => addFollowUpMutation.mutate({ note, due_date })}
           addingFollowUp={addFollowUpMutation.isPending}
+          onTogglePin={(note) => pinMutation.mutate({ note })}
+          togglingPinId={pinMutation.isPending ? pinMutation.variables?.note?.id : null}
         />
       )}
 

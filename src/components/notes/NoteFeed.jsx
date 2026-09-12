@@ -10,7 +10,7 @@ export default function NoteFeed({
   notes, followUpsByNote, userMap, visibleTypes, filterType, onFilterChange,
   canDeleteNote, onOpenFollowUp, onDeleteNote, focusNoteId,
   canEditNote, editingNoteId, savingEdit, onStartEditNote, onCancelEditNote, onSaveEditNote,
-  onAddFollowUp, addingFollowUp, roleLabelFor,
+  onAddFollowUp, addingFollowUp, roleLabelFor, onTogglePin, togglingPinId,
 }) {
   const focusRef = useRef(null);
 
@@ -82,6 +82,8 @@ export default function NoteFeed({
               onSaveEdit={onSaveEditNote}
               onAddFollowUp={onAddFollowUp}
               addingFollowUp={addingFollowUp}
+              onTogglePin={onTogglePin}
+              togglingPin={togglingPinId === note.id}
               highlighted={focusNoteId === note.id}
               scrollRef={focusNoteId === note.id ? focusRef : null}
             />
