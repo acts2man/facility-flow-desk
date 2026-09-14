@@ -127,16 +127,17 @@ function isCharityRate(rate) {
   return rate?.loa === true || rate?.payout_model === "wrapped_loa";
 }
 
-// The combined SBA rate for a row: the stored value, or mc + pp on older rows
-// that predate the column. Returns null when nothing usable is on file.
-function combinedRateOf(rate) {
-  const stored = rate?.combined_rate == null ? null : Number(rate.combined_rate);
-  if (stored != null && Number.isFinite(stored) && stored > 0) return stored;
-  const mc = rate?.mc_portion == null ? null : Number(rate.mc_portion);
-  const pp = rate?.pp_portion == null ? null : Number(rate.pp_portion);
-  if (mc != null || pp != null) return (mc || 0) + (pp || 0);
-  return null;
-}
+// Message shown (and returned as `model.error`) when a rate is missing
+// mc_portion or pp_portion. That combination is the marker for a
+// management-approved NEGOTIATED rate (e.g. Laura Scott: $7,000 SSC + $500
+// resident on a $7,500/mo rate to Gian) — never a hint to fall back to the
+// standard 60/40 or 70/30 wrap formula. The formula would invent a resident
+// obligation that was never agreed to. The only way to generate a sheet for a
+// negotiated rate is the special-rate override, which prints exactly what was
+// entered — never a percentage of the combined rate.
+export const NEGOTIATED_RATE_OVERRIDE_MESSAGE =
+  "This resident has a negotiated rate. Enter the New SSC Rate and Resident Contribution " +
+  "using the special-rate override before generating.";
 
 /**
  * Everything the cover sheet prints, derived from one wrapped rate row.
@@ -146,40 +147,73 @@ function combinedRateOf(rate) {
  * @param {string}  args.residentName  resolved by the caller (discharged residents included)
  * @param {string}  args.homeName      leased home, "#NN " prefix already stripped
  * @param {string=} args.preparedOn    YYYY-MM-DD; defaults to today in Pacific time
- * @returns {object} model, or `{ error }` when the rate carries no usable figures
+ * @param {object=} args.override      { newSscRate, residentPortion } from the special-rate
+ *                                      override dialog. REQUIRED when the rate's mc_portion
+ *                                      or pp_portion is null (a negotiated rate). Printed
+ *                                      verbatim — never derived from a percentage.
+ * @returns {object} model, or `{ error }` when the rate carries no usable figures, needs
+ *   the override, or fails the SSC + Resident = Total = monthly_payout QA check
  */
-export function buildSbaCoverSheetModel({ rate, previousRate = null, residentName, homeName, preparedOn = null }) {
+export function buildSbaCoverSheetModel({ rate, previousRate = null, residentName, homeName, preparedOn = null, override = null }) {
   if (!rate) return { error: "This resident has no active wrapped payout rate to build a cover sheet from." };
 
   const isCharity = isCharityRate(rate);
-  const storedPp = rate.pp_portion == null ? null : Number(rate.pp_portion);
   const storedMonthly = Number(rate.monthly_payout);
 
-  const combined = combinedRateOf(rate);
-  if (combined == null || !Number.isFinite(combined) || combined <= 0) {
-    return { error: "This wrapped rate has no combined SBA rate on file, so the cover-sheet math cannot be shown. Add the MC and resident portions to the rate first." };
+  let newSscRate;
+  let residentPortion;
+
+  if (override) {
+    // Special-rate override: print exactly what was entered. Never combined_rate × any
+    // percentage, and never derived by subtracting one figure from the total.
+    const enteredSsc = Number(override.newSscRate);
+    const enteredResident = Number(override.residentPortion);
+    if (!Number.isFinite(enteredSsc) || !Number.isFinite(enteredResident)) {
+      return { error: "Enter both the New SSC Rate and the Resident Contribution to use the special-rate override." };
+    }
+    newSscRate = round2(enteredSsc);
+    residentPortion = round2(enteredResident);
+  } else {
+    // mc_portion or pp_portion missing is the marker for a negotiated rate. Block —
+    // do NOT fall back to combined_rate × 0.6/0.7, and do NOT derive the resident
+    // portion by subtracting from monthly_payout.
+    if (rate.mc_portion == null || rate.pp_portion == null) {
+      return { error: NEGOTIATED_RATE_OVERRIDE_MESSAGE, negotiatedRateRequiresOverride: true };
+    }
+    const mc = Number(rate.mc_portion);
+    const pp = Number(rate.pp_portion);
+    const combined = mc + pp;
+    if (!Number.isFinite(combined) || combined <= 0) {
+      return { error: "This wrapped rate has no combined SBA rate on file, so the cover-sheet math cannot be shown. Add the MC and resident portions to the rate first." };
+    }
+    // The share of the combined rate that SSC PAYS. SSC's retention (the
+    // complement) is internal and is deliberately NOT modelled or printed — this
+    // sheet is facility-facing. This is the standard wrap formula only — it never
+    // runs for a negotiated rate, which is blocked above.
+    newSscRate = round2(combined * (isCharity ? 0.6 : 0.7));
+    residentPortion = round2(pp);
   }
 
-  // The share of the combined rate that SSC PAYS. SSC's retention (the
-  // complement) is internal and is deliberately NOT modelled or printed — this
-  // sheet is facility-facing.
-  const newSscRate = round2(combined * (isCharity ? 0.6 : 0.7));
+  // What the home receives in total: SSC's payment plus the resident portion.
+  const totalToFacility = round2(newSscRate + residentPortion);
 
-  // Resident portion. On a charity wrap the RPC's identity
-  // (monthly_payout = combined × 0.60 + pp) lets us recover it from the stored
-  // payout when the column itself is empty — that is the same formula, not a
-  // second one. On a non-charity wrap the payout does not contain the resident
-  // portion, so an empty column stays empty.
-  let residentPortion = storedPp;
-  if (residentPortion == null && isCharity && Number.isFinite(storedMonthly)) {
-    residentPortion = round2(storedMonthly - newSscRate);
+  // QA check: (New SSC Rate + Resident Contribution) must equal the Total shown
+  // (true by construction above), AND the figure SSC is actually on the hook for
+  // must equal the rate's stored monthly_payout. On a charity wrap or a negotiated
+  // override, SSC remits both parts, so that figure is the full total. On a
+  // standard non-charity wrap the resident pays the facility directly and
+  // monthly_payout is SSC's remittance alone, so that figure is New SSC Rate only
+  // — matching the non-charity math this module has always used (see header).
+  // Refuse to generate on any mismatch rather than print figures that don't reconcile.
+  const sscRemittance = override || isCharity ? totalToFacility : newSscRate;
+  if (!Number.isFinite(storedMonthly) || round2(sscRemittance) !== round2(storedMonthly)) {
+    return {
+      error:
+        `QA check failed: New SSC Rate (${money(newSscRate)}) + Resident Contribution (${money(residentPortion)}) ` +
+        `= ${money(totalToFacility)}, which does not match this rate's stored monthly payout (${money(storedMonthly)}). ` +
+        "Refusing to generate.",
+    };
   }
-  const hasResidentPortion = residentPortion != null && Number.isFinite(residentPortion);
-
-  // What the home receives in total, either way: SSC's payment plus the resident
-  // portion. Charity → SSC remits both (this equals the stored monthly_payout);
-  // non-charity → SSC remits New SSC Rate and the resident pays their part.
-  const totalToFacility = round2(newSscRate + (hasResidentPortion ? residentPortion : 0));
 
   // Previous SSC Rate is the immediately-prior rate segment's monthly_payout,
   // falling back to the standard $4,500 bed-lease rate only when the resident
@@ -195,7 +229,7 @@ export function buildSbaCoverSheetModel({ rate, previousRate = null, residentNam
     isCharity,
     effectiveDate: rate.effective_start || null,
     preparedOn: preparedOn || todayLA(),
-    residentPortion: hasResidentPortion ? residentPortion : null,
+    residentPortion,
     newSscRate,
     previousSscRate,
     previousRateIsDefault: !previousRate,
