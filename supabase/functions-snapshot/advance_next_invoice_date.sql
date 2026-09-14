@@ -1,4 +1,4 @@
-CREATE OR REPLACE FUNCTION public.advance_next_invoice_date(p_invoice_date date, p_freq text, p_is_reverse boolean)
+CREATE OR REPLACE FUNCTION public.advance_next_invoice_date(p_invoice_date date, p_freq text, p_is_reverse boolean, p_anchor_date date DEFAULT NULL)
  RETURNS date
  LANGUAGE plpgsql
  IMMUTABLE
@@ -8,6 +8,10 @@ declare v_d int := extract(day from p_invoice_date)::int;
         v_y int := extract(year from p_invoice_date)::int;
         v_nm int; v_ny int; v_ld int;
 begin
+  if p_freq = '30_day' then
+    return p_invoice_date + 30;
+  end if;
+
   if not p_is_reverse then
     if p_freq = 'semi_monthly' then
       if v_d <= 15 then
