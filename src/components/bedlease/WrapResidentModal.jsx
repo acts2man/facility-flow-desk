@@ -106,6 +106,24 @@ export default function WrapResidentModal({ facilityId, homeName, resident, onCl
       return;
     }
 
+    // Wrap succeeded — transition billing from MC Recuperative to MC
+    // Long-Term at the wrap rate and bill the wrap→today catch-up now.
+    // Idempotent server-side; a failure here doesn't undo the wrap (the
+    // payout rate/obligations are already saved), so surface it as a
+    // separate warning rather than blocking the confirmation step.
+    const { error: billingError } = await supabase.rpc("ensure_mc_lt_billing_on_wrap", {
+      p_resident_id: resident?.id,
+      p_wrap_date: wrapDate,
+      p_mc_rate: Number(data?.monthly_payout) || monthly,
+    });
+    if (billingError) {
+      toast({
+        title: "Wrapped, but MC Long-Term billing needs attention",
+        description: billingError.message,
+        variant: "destructive",
+      });
+    }
+
     toast({
       title: "Resident wrapped",
       description: `${usd.format(Number(data?.monthly_payout) || 0)}/mo · ${data?.wrap_obligations_created ?? 0} wrap month${data?.wrap_obligations_created === 1 ? "" : "s"} created`,
