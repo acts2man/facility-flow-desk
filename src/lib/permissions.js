@@ -273,6 +273,14 @@ export const ROLE_NAV_ACCESS = {
     "/communications",
     "/pcp-override-report",
     "/crm-documentation",
+    // Facilities group (mirrors TAB_CHILDREN.Facilities in tabAccessConfig.js)
+    "/facilities",
+    "/facilities/:id",
+    "/care-home",
+    "/rooms/:id",
+    "/bed-lease",
+    "/bed-lease/payouts",
+    "/partner-facilities",
   ],
 
   resident_services_coordinator: [
@@ -348,11 +356,14 @@ export const ROLE_NAV_ACCESS = {
     "/llc-directory",
     "/facility-directory",
     "/documents",
-    // Facilities
+    // Facilities group (mirrors TAB_CHILDREN.Facilities in tabAccessConfig.js)
     "/care-home",
     "/facilities",
     "/facilities/:id",
     "/rooms/:id",
+    "/bed-lease",
+    "/bed-lease/payouts",
+    "/partner-facilities",
     // Communications
     "/communications",
     "/crm-documentation",
