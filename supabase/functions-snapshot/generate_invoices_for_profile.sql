@@ -5,7 +5,7 @@ AS $function$
 declare
   v_run date := coalesce(p_run_date, (now() at time zone 'America/Los_Angeles')::date);
   prof billing_profile%rowtype; al payer_alias%rowtype; res resident%rowtype;
-  v_is_reverse boolean; v_freq text; v_invoice_date date;
+  v_is_reverse boolean; v_freq text; v_invoice_date date; v_anchor_date date;
   v_period jsonb; v_ps date; v_pe date; v_total_days int;
   v_fac_id uuid; v_fac_name text; v_llc text;
   v_daily numeric; v_amount numeric; v_due date; v_terms int;
@@ -32,9 +32,10 @@ begin
 
   v_is_reverse := (al.billing_period_direction = 'reverse');
   v_freq := coalesce(prof.recurring_frequency, 'monthly');
+  v_anchor_date := coalesce(prof.authorization_start_date, prof.start_date);
   v_invoice_date := prof.next_invoice_date;
   if v_invoice_date is null then return jsonb_build_object('created', false, 'reason', 'no next_invoice_date'); end if;
-  v_period := compute_billing_period(v_invoice_date, v_freq, v_is_reverse);
+  v_period := compute_billing_period(v_invoice_date, v_freq, v_is_reverse, v_anchor_date);
   v_ps := (v_period->>'period_start')::date; v_pe := (v_period->>'period_end')::date;
   v_terms := coalesce(al.payment_terms_days,
     case prof.pay_terms when 'due_on_receipt' then 0 when 'net_10' then 10 when 'net_15' then 15
@@ -49,7 +50,7 @@ begin
       return jsonb_build_object('created', false, 'reason', format('end_date %s before period_end %s', prof.end_date, v_pe)); end if;
     if exists (select 1 from accounting_invoice where billing_profile_id = p_profile_id and status <> 'void'
                and period_start is not null and period_end is not null and period_start <= v_pe and period_end >= v_ps) then
-      v_next := advance_next_invoice_date(prof.next_invoice_date, v_freq, v_is_reverse);
+      v_next := advance_next_invoice_date(prof.next_invoice_date, v_freq, v_is_reverse, v_anchor_date);
       update billing_profile set next_invoice_date = v_next where id = p_profile_id;
       return jsonb_build_object('created', false, 'reason', 'period already covered — advanced next_invoice_date',
         'next_invoice_date', to_char(v_next, 'YYYY-MM-DD')); end if;
@@ -83,7 +84,7 @@ begin
     -- Auto-apply the resident's held cash on account so the invoice that gets
     -- emailed shows the NET amount due. Idempotent; guards on same LLC + payer.
     perform apply_held_cash_to_invoice(v_inv_id);
-    v_next := advance_next_invoice_date(prof.next_invoice_date, v_freq, v_is_reverse);
+    v_next := advance_next_invoice_date(prof.next_invoice_date, v_freq, v_is_reverse, v_anchor_date);
     update billing_profile set next_invoice_date = v_next where id = p_profile_id;
     return jsonb_build_object('created', true, 'path', 'calendar_based', 'invoice_number', v_number, 'amount', v_amount,
       'period_start', to_char(v_ps,'YYYY-MM-DD'), 'period_end', to_char(v_pe,'YYYY-MM-DD'),
@@ -170,7 +171,7 @@ begin
     end loop;
 
     if v_real > 0 and (v_created + v_covered) = v_real then
-      v_next := advance_next_invoice_date(prof.next_invoice_date, v_freq, v_is_reverse);
+      v_next := advance_next_invoice_date(prof.next_invoice_date, v_freq, v_is_reverse, v_anchor_date);
       update billing_profile set next_invoice_date = v_next where id = p_profile_id;
     end if;
 
