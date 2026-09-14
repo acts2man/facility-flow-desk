@@ -71,14 +71,16 @@ begin
     raise exception 'payer_alias mastercare_long_term not found';
   end if;
 
-  -- ── Idempotent short-circuit: already billing MC-LT as of the wrap date ──
+  -- ── Idempotent short-circuit: already has an active MC-LT profile ─────────
+  -- Any active MC-LT profile means already billing — a start_date test would
+  -- false-negative for a resident whose MC-LT profile was legitimately
+  -- restarted AFTER the wrap date (continuous billing, new profile row),
+  -- and this function would then create a duplicate profile.
   select id into v_existing_lt
     from public.billing_profile
    where resident_id = p_resident_id
      and payer_alias_id = v_lt_alias_id
      and status = 'active'
-     and start_date <= p_wrap_date
-     and (end_date is null or end_date >= p_wrap_date)
    limit 1;
 
   if v_existing_lt is not null then
@@ -178,8 +180,7 @@ begin
          select 1 from public.billing_profile bp
           where bp.resident_id = pr.resident_id
             and bp.payer_alias_id = v_lt_alias_id
-            and bp.status = 'active'
-            and bp.start_date <= pr.effective_start)
+            and bp.status = 'active')
   loop
     v_n := v_n + 1;
 
@@ -205,7 +206,7 @@ begin
 
   update public.system_alert
      set resolved_at = now(), resolved_by = 'system',
-         resolved_notes = 'Resident no longer shows a wrapped payout rate without matching MC Long-Term billing.',
+         resolved_notes = 'Resident now has an active MC Long-Term billing profile.',
          updated_at = now()
    where alert_type = 'wrapped_unbilled_mc_lt'
      and resolved_at is null
@@ -218,8 +219,7 @@ begin
             select 1 from public.billing_profile bp
              where bp.resident_id = pr.resident_id
                and bp.payer_alias_id = v_lt_alias_id
-               and bp.status = 'active'
-               and bp.start_date <= pr.effective_start));
+               and bp.status = 'active'));
   get diagnostics v_resolved = row_count;
 
   return jsonb_build_object('ok', true, 'flagged', v_n, 'alerts_resolved', v_resolved);
