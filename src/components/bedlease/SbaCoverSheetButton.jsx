@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/use-toast";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { persistResidentDocsIdempotent } from "@/lib/residentDocs";
+import SbaSpecialRateOverrideDialog from "@/components/bedlease/SbaSpecialRateOverrideDialog";
 import {
   SBA_COVER_SHEET_DOC_TYPE,
   buildSbaCoverSheetModel,
@@ -44,8 +45,12 @@ export default function SbaCoverSheetButton({
   const qc = useQueryClient();
   const { toast } = useToast();
   const [busy, setBusy] = useState(false);
+  // Set only when the resident's active rate turns out to be negotiated (null
+  // mc_portion/pp_portion) — carries what handleGenerate needs to resume once
+  // the override dialog is confirmed.
+  const [overridePrompt, setOverridePrompt] = useState(null);
 
-  async function handleGenerate() {
+  async function handleGenerate(override = null) {
     if (!residentId || busy) return;
     setBusy(true);
     try {
@@ -64,8 +69,13 @@ export default function SbaCoverSheetButton({
         previousRate: pickPreviousRate(rates, rate),
         residentName,
         homeName,
+        override,
       });
       if (model.error) {
+        if (model.negotiatedRateRequiresOverride && !override) {
+          setOverridePrompt({ residentName, monthlyPayout: Number(rate?.monthly_payout) });
+          return;
+        }
         toast({ title: "Can't generate the cover sheet", description: model.error, variant: "destructive" });
         return;
       }
@@ -117,9 +127,26 @@ export default function SbaCoverSheetButton({
   }
 
   return (
-    <Button size={size} variant={variant} className={className} onClick={handleGenerate} disabled={busy || !residentId}>
-      {busy ? <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" /> : <FileSignature className="w-3.5 h-3.5 mr-1" />}
-      {busy ? "Generating…" : label}
-    </Button>
+    <>
+      <Button
+        size={size}
+        variant={variant}
+        className={className}
+        onClick={() => handleGenerate()}
+        disabled={busy || !residentId}
+      >
+        {busy ? <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" /> : <FileSignature className="w-3.5 h-3.5 mr-1" />}
+        {busy ? "Generating…" : label}
+      </Button>
+      <SbaSpecialRateOverrideDialog
+        open={!!overridePrompt}
+        onOpenChange={(next) => { if (!next) setOverridePrompt(null); }}
+        monthlyPayout={overridePrompt?.monthlyPayout}
+        onConfirm={(override) => {
+          setOverridePrompt(null);
+          handleGenerate(override);
+        }}
+      />
+    </>
   );
 }

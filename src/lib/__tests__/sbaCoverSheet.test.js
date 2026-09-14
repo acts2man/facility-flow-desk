@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   BED_LEASE_REMINDERS,
   DEFAULT_PREVIOUS_SSC_RATE,
+  NEGOTIATED_RATE_OVERRIDE_MESSAGE,
   PRIVATE_PAY_NOTE_CHARITY,
   PRIVATE_PAY_NOTE_NON_CHARITY,
   SBA_SIGNATURE_BULLETS,
@@ -114,34 +115,98 @@ describe("buildSbaCoverSheetModel — previous SSC rate", () => {
 });
 
 describe("buildSbaCoverSheetModel — legacy rows", () => {
-  it("recovers a missing resident portion on a charity wrap from the RPC identity", () => {
-    const rate = wrappedRate({ mc: 7400, pp: 500, isCharity: true });
-    const legacy = { ...rate, pp_portion: null, mc_portion: null };
-    const m = model(legacy);
-    expect(m.residentPortion).toBe(500);
-    expect(m.totalToFacility).toBe(5240);
-  });
-
-  it("leaves a missing resident portion blank on a non-charity wrap", () => {
-    const rate = wrappedRate({ mc: 7400, pp: 1500, isCharity: false });
-    const m = model({ ...rate, pp_portion: null, mc_portion: null });
-    expect(m.residentPortion).toBeNull();
-    expect(m.newSscRate).toBe(6230);
-  });
-
   it("derives the combined rate from mc + pp when combined_rate is absent", () => {
     const rate = wrappedRate({ mc: 7400, pp: 500, isCharity: true });
     expect(model({ ...rate, combined_rate: null }).newSscRate).toBe(4740);
   });
 
-  it("refuses to guess when there are no figures at all", () => {
-    const rate = wrappedRate({ mc: 7400, pp: 500, isCharity: true });
-    const m = model({ ...rate, combined_rate: null, mc_portion: null, pp_portion: null });
+  it("has no rate to describe when the resident was never wrapped", () => {
+    expect(buildSbaCoverSheetModel({ rate: null, residentName: "X", homeName: "Y" }).error).toBeTruthy();
+  });
+});
+
+// Negotiated / special rates: mc_portion or pp_portion missing on the row is the
+// marker for a management-approved deviation from the 60/40 or 70/30 wrap formula
+// (e.g. Laura Scott: $7,000 SSC + $500 resident on a $7,500/mo rate). The bug this
+// guards against: silently deriving "New SSC Rate = combined × 0.6" and inventing a
+// resident obligation by subtraction. Null must block, never trigger the formula.
+describe("buildSbaCoverSheetModel — negotiated rates require the override", () => {
+  it("blocks generation when mc_portion is null, even though combined_rate and monthly_payout are on file", () => {
+    const rate = {
+      id: "rate-laura", resident_id: "res-laura", facility_id: "fac-gian",
+      effective_start: "2026-06-01", mc_portion: null, pp_portion: null,
+      combined_rate: 7500, monthly_payout: 7500, loa: false, payout_model: "wrapped_no_loa",
+      status: "active",
+    };
+    const m = model(rate);
+    expect(m.error).toBe(NEGOTIATED_RATE_OVERRIDE_MESSAGE);
+    expect(m.negotiatedRateRequiresOverride).toBe(true);
+    expect(m.newSscRate).toBeUndefined();
+  });
+
+  it("blocks generation when only pp_portion is null", () => {
+    const rate = {
+      id: "rate-x", effective_start: "2026-06-01", mc_portion: 7000, pp_portion: null,
+      combined_rate: 7500, monthly_payout: 7500, loa: false, payout_model: "wrapped_no_loa",
+      status: "active",
+    };
+    expect(model(rate).error).toBe(NEGOTIATED_RATE_OVERRIDE_MESSAGE);
+  });
+
+  it("never derives New SSC Rate as combined_rate × 0.6/0.7 for a negotiated rate", () => {
+    // If the bug were still present this would produce newSscRate = 4500, residentPortion = 3000.
+    const rate = {
+      id: "rate-laura", effective_start: "2026-06-01", mc_portion: null, pp_portion: null,
+      combined_rate: 7500, monthly_payout: 7500, loa: false, payout_model: "wrapped_no_loa",
+      status: "active",
+    };
+    const m = model(rate);
+    expect(m.newSscRate).not.toBe(4500);
+    expect(m.residentPortion).not.toBe(3000);
+  });
+
+  it("prints exactly what was entered in the override, never a percentage of combined_rate", () => {
+    const rate = {
+      id: "rate-laura", effective_start: "2026-06-01", mc_portion: null, pp_portion: null,
+      combined_rate: 7500, monthly_payout: 7500, loa: false, payout_model: "wrapped_no_loa",
+      status: "active",
+    };
+    const m = buildSbaCoverSheetModel({
+      rate, residentName: "Laura Scott", homeName: "Gian",
+      override: { newSscRate: 7000, residentPortion: 500 },
+    });
+    expect(m.error).toBeUndefined();
+    expect(m.newSscRate).toBe(7000);
+    expect(m.residentPortion).toBe(500);
+    expect(m.totalToFacility).toBe(7500);
+  });
+
+  it("refuses the override when SSC + Resident does not equal monthly_payout", () => {
+    const rate = {
+      id: "rate-laura", effective_start: "2026-06-01", mc_portion: null, pp_portion: null,
+      combined_rate: 7500, monthly_payout: 7500, loa: false, payout_model: "wrapped_no_loa",
+      status: "active",
+    };
+    const m = buildSbaCoverSheetModel({
+      rate, residentName: "Laura Scott", homeName: "Gian",
+      override: { newSscRate: 4500, residentPortion: 2000 },
+    });
     expect(m.error).toBeTruthy();
   });
 
-  it("has no rate to describe when the resident was never wrapped", () => {
-    expect(buildSbaCoverSheetModel({ rate: null, residentName: "X", homeName: "Y" }).error).toBeTruthy();
+  it("refuses the override when either figure is missing", () => {
+    const rate = {
+      id: "rate-laura", effective_start: "2026-06-01", mc_portion: null, pp_portion: null,
+      combined_rate: 7500, monthly_payout: 7500, loa: false, payout_model: "wrapped_no_loa",
+      status: "active",
+    };
+    expect(buildSbaCoverSheetModel({ rate, override: { newSscRate: 7000, residentPortion: null } }).error).toBeTruthy();
+  });
+
+  it("refuses to generate when a standard wrap's stored figures don't reconcile with monthly_payout", () => {
+    const rate = wrappedRate({ mc: 7400, pp: 500, isCharity: true });
+    const corrupted = { ...rate, monthly_payout: 9999 };
+    expect(model(corrupted).error).toBeTruthy();
   });
 });
 
