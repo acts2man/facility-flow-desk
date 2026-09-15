@@ -31,6 +31,21 @@ This one keeps drifting, and each drift has nearly cost somebody's work.
 It is now a byte-exact copy of live as of 2026-09-10:
 **md5 `274d425c13ee375548fac4377c10131b`, 8230 chars.**
 
+## generate_invoices_for_profile — refreshed 2026-09-15
+
+Same drift story, different function. Migration #841
+(`20260914174749_calaim_30day_billing_cycle.sql`) re-emitted the WHOLE engine
+body, but authored it off a pre-#701/#702 base — so it silently dropped the
+#701 billing-start clip (`v_win_ps := greatest(...)`) and the #702 recuperative
+90-day cap (`v_recup_stop` / `v_win_pe := least(...)`). Production was hot-fixed
+directly via MCP, and this snapshot was left holding #841's text.
+
+Refreshed to a byte-exact copy of live: **md5 `77ab01ab276c61c77ac6e81c577a048e`,
+13268 chars.** The repo-side fix is the parity migration
+`20260915012600_generate_invoices_for_profile_live_parity.sql`, which reissues
+the same body so the newest committed definition matches live and future
+migrations branch from the right base.
+
 ⚠️ **This file goes stale the moment anybody patches the function, and it gives
 no warning when it has.** It is a photo. A migration under
 `supabase/migrations/` may describe an EARLIER shape (already superseded) or a

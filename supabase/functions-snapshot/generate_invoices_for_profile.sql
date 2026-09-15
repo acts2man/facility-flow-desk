@@ -13,6 +13,7 @@ declare
   v_number text; v_inv_id uuid; v_next date; v_disp text;
   v_assignments jsonb; v_holds jsonb; v_segments jsonb; seg jsonb;
   v_seg_ps date; v_seg_pe date; v_seg_days int; v_seg_fac uuid; v_seg_llc text; v_seg_facname text;
+  v_win_ps date; v_win_pe date; v_recup_stop date;
   v_prorate boolean; v_holdtype text; v_hold jsonb; v_adjdays numeric; v_was boolean;
   v_real int := 0; v_created int := 0; v_covered int := 0; v_out jsonb := '[]'::jsonb;
 begin
@@ -81,8 +82,6 @@ begin
     insert into invoice_line_item (invoice_id, resident_id, description, charge_type, quantity, unit_price, amount, period_start, period_end)
     values (v_inv_id, prof.resident_id, format('%s–%s | %s | Full period (%sd)', v_ps, v_pe, v_disp, v_total_days),
       'room_and_board', v_total_days, round(v_daily, 2), v_amount, v_ps, v_pe);
-    -- Auto-apply the resident's held cash on account so the invoice that gets
-    -- emailed shows the NET amount due. Idempotent; guards on same LLC + payer.
     perform apply_held_cash_to_invoice(v_inv_id);
     v_next := advance_next_invoice_date(prof.next_invoice_date, v_freq, v_is_reverse, v_anchor_date);
     update billing_profile set next_invoice_date = v_next where id = p_profile_id;
@@ -113,7 +112,21 @@ begin
     from resident_hold_event h
     where h.resident_id = prof.resident_id and h.status in ('active','returned');
 
-    v_segments := derive_usage_based_segments(v_ps, v_pe, v_assignments, null, null, null);
+    v_win_ps := greatest(v_ps, coalesce(prof.start_date, v_ps));
+    v_win_pe := v_pe;
+
+    v_recup_stop := recuperative_stop_date(p_profile_id);
+    if v_recup_stop is not null then
+      if v_win_ps > v_recup_stop then
+        return jsonb_build_object('created', false, 'path', 'usage_based',
+          'reason', format('recuperative coverage ended %s — period %s..%s is entirely past the 90-day cap',
+                           v_recup_stop, v_win_ps, v_pe),
+          'recup_stop_date', to_char(v_recup_stop, 'YYYY-MM-DD'));
+      end if;
+      v_win_pe := least(v_win_pe, v_recup_stop);
+    end if;
+
+    v_segments := derive_usage_based_segments(v_win_ps, v_win_pe, v_assignments, null, null, null);
 
     for seg in select value from jsonb_array_elements(v_segments) as value loop
       if (seg->>'llc_id') is null then continue; end if;
@@ -121,12 +134,10 @@ begin
       v_seg_days := (seg->>'days')::int; v_seg_fac := (seg->>'facility_id')::uuid;
       v_seg_llc := seg->>'llc_id'; v_seg_facname := seg->>'facility_name';
       v_real := v_real + 1;
-
       if exists (select 1 from accounting_invoice where billing_profile_id = p_profile_id and status <> 'void'
                  and period_start = v_seg_ps and period_end = v_seg_pe) then
         v_covered := v_covered + 1; continue;
       end if;
-
       if v_prorate then
         v_hold := apply_hold_adjustment(v_seg_ps, v_seg_pe, v_seg_days, v_holds, v_holdtype, v_daily);
       else
@@ -135,12 +146,10 @@ begin
       v_amount := (v_hold->>'adjusted_amount')::numeric;
       v_adjdays := (v_hold->>'adjusted_days')::numeric;
       v_was := (v_hold->>'was_adjusted')::boolean;
-
       v_email := nullif(coalesce(prof.billing_contact_email, prof.payer_email, al.invoice_email, res.responsible_party_email, ''), '');
       if al.requires_manual_portal_upload or al.manual_only then v_delivery_status := 'portal_required'; v_email := null; v_sched := null;
       elsif v_email is not null then v_delivery_status := 'queued'; v_sched := now() + interval '15 minutes';
       else v_delivery_status := 'manual_delivery_required'; v_sched := null; end if;
-
       v_number := claim_invoice_number(v_seg_llc, extract(year from v_run)::int);
       insert into accounting_invoice (llc_id, facility_id, resident_id, billing_profile_id, payer_alias_id,
         number, date, due_date, period_start, period_end, subtotal, tax, total, balance, amount_paid,
@@ -152,18 +161,13 @@ begin
                case when v_was then format('%s/%sd (hold-adj)', v_adjdays, v_seg_days) else format('%sd', v_seg_days) end,
                case when prof.rate_type='daily' then format(' @ $%s/d', to_char(v_daily,'FM999990.00')) else '' end),
         now()) returning id into v_inv_id;
-
       v_disp := regexp_replace(coalesce(v_seg_facname, ''), '^#\d+\s*', '');
       insert into invoice_line_item (invoice_id, resident_id, description, charge_type, quantity, unit_price, amount, period_start, period_end)
       values (v_inv_id, prof.resident_id,
         format('%s–%s | %s | %s', v_seg_ps, v_seg_pe, v_disp,
                case when v_was then format('%s/%sd (hold-adj)', v_adjdays, v_seg_days) else format('%sd', v_seg_days) end),
         'room_and_board', case when v_was then v_adjdays else v_seg_days end, round(v_daily,2), v_amount, v_seg_ps, v_seg_pe);
-
-      -- Auto-apply the resident's held cash on account so the invoice that gets
-      -- emailed shows the NET amount due. Idempotent; guards on same LLC + payer.
       perform apply_held_cash_to_invoice(v_inv_id);
-
       v_created := v_created + 1;
       v_out := v_out || jsonb_build_object('invoice_number', v_number, 'llc_id', v_seg_llc, 'facility', v_seg_facname,
         'period_start', to_char(v_seg_ps,'YYYY-MM-DD'), 'period_end', to_char(v_seg_pe,'YYYY-MM-DD'),
