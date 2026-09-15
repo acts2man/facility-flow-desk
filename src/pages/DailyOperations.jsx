@@ -135,6 +135,30 @@ export default function DailyOperations() {
     return new Set(facilities.filter(f => f.llc_id === llcRecord.llc_id || f.llc_id === llcRecord.id).map(f => f.id));
   }, [selectedLLC, llcs, facilities]);
 
+  // LLC scope for BANK TRANSACTIONS. A bank row's home is NOT on the row —
+  // bank_transaction.facility_id is NULL on every row, because a transaction
+  // can be split across several homes (census split) and one column cannot
+  // hold that. The home lives on transaction_allocation.facility_id. What the
+  // bank row DOES carry is llc_id (populated on 100% of rows, canonical
+  // "LLC-0001" form per CLAUDE.md §3 rule 3), so LLC scope reads that
+  // directly. The old `llcFacilityIds.has(t.facility_id)` test compared a
+  // facility-id Set against a column that is always NULL, so every one of the
+  // KPI cards below silently read 0 the moment an LLC was picked.
+  // Legacy rows may hold the entity id instead of the canonical code, so both
+  // forms are accepted (same defensive pattern as ExpenseCoding's llcFilter).
+  const scopeLlcKeys = useMemo(() => {
+    if (selectedLLC === "all") return null; // null = no LLC narrowing at all
+    const llcRecord = llcs.find(l => l.id === selectedLLC);
+    if (!llcRecord) return new Set();
+    return new Set([llcRecord.llc_id, llcRecord.id].filter(Boolean));
+  }, [selectedLLC, llcs]);
+
+  /** True when a bank_transaction belongs to the selected LLC (or none is selected). */
+  const txInScope = useMemo(
+    () => (t) => !scopeLlcKeys || (t?.llc_id != null && scopeLlcKeys.has(t.llc_id)),
+    [scopeLlcKeys]
+  );
+
   const facilityMap = useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f])), [facilities]);
   const transactionMap = useMemo(() => Object.fromEntries(transactions.map(t => [t.id, t])), [transactions]);
 
@@ -163,10 +187,9 @@ export default function DailyOperations() {
   // Today's expenses = bank transactions today
   const todayExpenses = useMemo(() => {
     return transactions
-      .filter(t => t.transaction_date === todayStr && (t.amount || 0) < 0 &&
-        (selectedLLC === "all" || llcFacilityIds.has(t.facility_id)))
+      .filter(t => t.transaction_date === todayStr && (t.amount || 0) < 0 && txInScope(t))
       .reduce((s, t) => s + Math.abs(t.amount || 0), 0);
-  }, [transactions, todayStr, selectedLLC, llcFacilityIds]);
+  }, [transactions, todayStr, txInScope]);
 
   // Month expenses via allocations
   const monthExpenses = useMemo(() => {
@@ -175,7 +198,7 @@ export default function DailyOperations() {
       if (!txn) return sum;
       const txnMonth = (txn.transaction_date || "").substring(0, 7);
       if (txnMonth !== thisMonth) return sum;
-      if (selectedLLC !== "all" && !llcFacilityIds.has(txn.facility_id)) return sum;
+      if (!txInScope(txn)) return sum;
       const cat = categories.find(c => c.id === a.expense_category_id);
       // Expense only — exclude income (6xx) and non-expense (9xx) so they don't
       // inflate the expense total. The old `group === "Non-Expense"` check was
@@ -184,7 +207,7 @@ export default function DailyOperations() {
       // Refund (credit-expense deposit) nets the expense down; amount is positive.
       return sum + (isDepositTransaction(txn) ? -(a.amount || 0) : (a.amount || 0));
     }, 0);
-  }, [allocations, transactionMap, thisMonth, selectedLLC, llcFacilityIds, categories]);
+  }, [allocations, transactionMap, thisMonth, txInScope, categories]);
 
   const todayNet = todayRevenue - todayExpenses;
   const monthNet = monthRevenue - monthExpenses;
@@ -200,25 +223,23 @@ export default function DailyOperations() {
   );
   const overdueTotal = overdueInvoices.reduce((s, inv) => s + (inv.balance || inv.total || 0), 0);
 
-  // Uncategorized transactions
+  // Uncategorized transactions. Uncoded rows have NO allocations at all, so
+  // they have no home — LLC is the only scope they can honestly carry.
   const uncodedCount = transactions.filter(t =>
-    t.status === "pending_coding" &&
-    (selectedLLC === "all" || llcFacilityIds.has(t.facility_id))
+    t.status === "pending_coding" && txInScope(t)
   ).length;
   const uncodedAmount = transactions
-    .filter(t => t.status === "pending_coding" && (selectedLLC === "all" || llcFacilityIds.has(t.facility_id)))
+    .filter(t => t.status === "pending_coding" && txInScope(t))
     .reduce((s, t) => s + Math.abs(t.amount || 0), 0);
 
   // Missing receipts on coded transactions
   const missingReceiptCount = transactions.filter(t =>
-    t.status === "coded" && !t.receipt_url &&
-    (selectedLLC === "all" || llcFacilityIds.has(t.facility_id))
+    t.status === "coded" && !t.receipt_url && txInScope(t)
   ).length;
 
   // Unreconciled deposits (possible matches)
   const unreconciledDeposits = transactions.filter(t =>
-    (t.amount || 0) > 0 && !t.reconciled &&
-    (selectedLLC === "all" || llcFacilityIds.has(t.facility_id))
+    (t.amount || 0) > 0 && !t.reconciled && txInScope(t)
   ).length;
 
   // Stale collection cases (7+ days no contact)
@@ -241,15 +262,27 @@ export default function DailyOperations() {
         map[fid].revenue += inv.total || 0;
       });
 
-    // Expenses per facility from allocations
+    // Expenses per facility from allocations. The home is `a.facility_id` — on
+    // the ALLOCATION, never on the parent bank row (always NULL; see
+    // scopeLlcKeys above). Reading txn.facility_id put every coded expense in
+    // the whole company under a single "unknown" row while every real home
+    // showed revenue with zero expenses.
+    //
+    // The amount is `a.amount` — that home's SHARE — not txn.amount. A census
+    // split writes one allocation per home off one bank row, so a $300,000
+    // check split four ways contributes each home's own slice here, never
+    // $300,000 to each of them.
     allocations.forEach(a => {
       const txn = transactionMap[a.bank_transaction_id];
       if (!txn) return;
       if ((txn.transaction_date || "").substring(0, 7) !== thisMonth) return;
+      // Scope expenses to the selected LLC the same way revenue is scoped, so
+      // the two columns of this table always describe the same cohort.
+      if (!txInScope(txn)) return;
       const cat = categories.find(c => c.id === a.expense_category_id);
       // Expense only — exclude income (6xx) and non-expense (9xx)
       if (accountTypeOf(cat) !== "expense") return;
-      const fid = txn.facility_id || "unknown";
+      const fid = a.facility_id || "unknown";
       if (!map[fid]) map[fid] = { revenue: 0, expenses: 0 };
       // Refund (credit-expense deposit) nets the expense down; amount is positive.
       map[fid].expenses += isDepositTransaction(txn) ? -(a.amount || 0) : (a.amount || 0);
@@ -264,7 +297,7 @@ export default function DailyOperations() {
         net: Math.round((data.revenue - data.expenses) * 100) / 100,
       }))
       .sort((a, b) => b.net - a.net);
-  }, [scopedInvoices, allocations, transactionMap, categories, facilityMap, thisMonth]);
+  }, [scopedInvoices, allocations, transactionMap, categories, facilityMap, thisMonth, txInScope]);
 
   const hasAlerts = uncodedCount > 0 || missingReceiptCount > 0 || overdueInvoices.length > 0 || staleCases > 0 || unreconciledDeposits > 0;
 

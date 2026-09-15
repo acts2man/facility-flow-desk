@@ -4,6 +4,7 @@ import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
 import { BUCKETS } from "@/lib/supabaseStorageClient";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { format, parseISO } from "date-fns";
 import { Search, Paperclip, Code2, Plus, Minus, CheckCircle2, AlertTriangle, Upload, FileText, X, Layers, Loader2, Link2, Wand2 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
@@ -2054,7 +2055,8 @@ function HomePickerRow({ t, facilities, llcKeyForRow, value, onChange, colSpan }
 export default function ExpenseCoding() {
   const qc = useQueryClient();
   const [llcFilter, setLlcFilter] = useState("all");
-  const [facilityFilter, setFacilityFilter] = useState("all");
+  // No facility/home filter state: this queue holds only UNCODED rows, which
+  // have no home to filter on. See the note in `filtered` below.
   const [vendorSearch, setVendorSearch] = useState("");
   const [missingReceiptOnly, setMissingReceiptOnly] = useState(false);
   const [coding, setCoding] = useState(null);
@@ -2209,14 +2211,32 @@ export default function ExpenseCoding() {
         if (!filterLlc || !rowLlc || filterLlc.id !== rowLlc.id) return false;
       }
     }
-    if (facilityFilter !== "all" && t.facility_id !== facilityFilter) return false;
+    // NOTE: there is deliberately NO home/facility filter here. This queue is
+    // `status = 'pending_coding'` only — UNCODED rows — and an uncoded
+    // transaction has no home anywhere in the schema: bank_transaction.facility_id
+    // is NULL on every row (a transaction can be split across several homes, so
+    // one column cannot hold it), and the home only comes into existence when
+    // coding writes transaction_allocation rows. Verified in production: zero
+    // pending_coding rows have any allocation.
+    //
+    // The page used to offer an "All Facilities" dropdown that filtered
+    // `t.facility_id !== facilityFilter`. Because that column is always NULL,
+    // picking any home emptied the queue — which is exactly what was reported
+    // for #19 Villa Natomas. It could not be repaired by resolving the home
+    // through transaction_allocation either: that resolution is correct for
+    // CODED rows (see CodedTransactions.jsx / FinanceDashboard.jsx), but it
+    // returns nothing here by construction. The honest scope for an uncoded
+    // queue is LLC, which bank_transaction.llc_id carries on 100% of rows —
+    // so the dropdown was removed rather than left to look functional.
+    // Per-home expense views live on Coded Transactions and the Finance
+    // Dashboard.
     if (missingReceiptOnly && t.receipt_url) return false;
     if (vendorSearch) {
       const q = vendorSearch.toLowerCase();
       return (t.vendor_name || "").toLowerCase().includes(q) || (t.description || "").toLowerCase().includes(q);
     }
     return true;
-  }), [transactions, llcFilter, facilityFilter, vendorSearch, missingReceiptOnly, llcs, bankAccountById]);
+  }), [transactions, llcFilter, vendorSearch, missingReceiptOnly, llcs, bankAccountById]);
 
   // Only non-reconciled rows are selectable (reconciled rows can't be recoded).
   // `filtered` spans the ENTIRE pending set (see fetchAllPending), so this — and
@@ -2385,13 +2405,8 @@ export default function ExpenseCoding() {
             ))}
           </SelectContent>
         </Select>
-        <Select value={facilityFilter} onValueChange={setFacilityFilter}>
-          <SelectTrigger className="w-44 h-8 text-xs"><SelectValue placeholder="All Facilities" /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All Facilities</SelectItem>
-            {[...facilities].sort((a,b) => a.name.localeCompare(b.name)).map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
-          </SelectContent>
-        </Select>
+        {/* No home filter — an uncoded transaction has no home yet. Coding is
+            what assigns one (and can assign several). See `filtered`. */}
         <div className="relative flex-1 min-w-48">
           <Search className="absolute left-2.5 top-2.5 w-3.5 h-3.5 text-muted-foreground" />
           <Input placeholder="Search vendor or description..." value={vendorSearch} onChange={e => setVendorSearch(e.target.value)} className="pl-8 h-8 text-xs" />
@@ -2408,6 +2423,21 @@ export default function ExpenseCoding() {
         </button>
         <ApplyVendorRulesButton />
       </div>
+
+      {/* Explains the missing home filter in the place someone would look for
+          it, instead of leaving a control that silently returns nothing. */}
+      <p className="mb-4 text-xs text-muted-foreground">
+        Scoped by LLC — these transactions aren&apos;t coded yet, so they have no home until you code
+        them (and one transaction can be split across several). To filter expenses by home, use{" "}
+        <Link to="/coded-transactions" className="underline underline-offset-2 hover:text-foreground">
+          Coded Transactions
+        </Link>{" "}
+        or the{" "}
+        <Link to="/finance-dashboard" className="underline underline-offset-2 hover:text-foreground">
+          Finance Dashboard
+        </Link>
+        .
+      </p>
 
       {!isLoading && transactions.length > 0 && (
         <div className="mb-3 text-xs text-muted-foreground">

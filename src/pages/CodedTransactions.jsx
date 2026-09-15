@@ -19,6 +19,7 @@ import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import EditCodingModal from "@/components/transactions/EditCodingModal";
 import { accountTypeOf, isDepositTransaction } from "@/lib/financeUtils";
+import { buildHomePortionIndex, indexAllocationsByTransaction } from "@/lib/transactionHomeScope";
 import { autoCodedRulePattern, autoCodedTransactionIds, isAutoCodedAllocation } from "@/lib/vendorRules";
 
 // Machine coding vs hand coding. apply_vendor_rules is the only writer that
@@ -175,15 +176,10 @@ export default function CodedTransactions() {
   // their facility, category and split amounts here — bank_transaction.facility_id
   // is NULL once a transaction is coded, because a single transaction can be
   // split across several homes. Built once and reused by every derivation below.
-  const allocationsByTx = useMemo(() => {
-    const map = new Map();
-    allocations.forEach(a => {
-      if (!a.bank_transaction_id) return;
-      if (!map.has(a.bank_transaction_id)) map.set(a.bank_transaction_id, []);
-      map.get(a.bank_transaction_id).push(a);
-    });
-    return map;
-  }, [allocations]);
+  const allocationsByTx = useMemo(
+    () => indexAllocationsByTransaction(allocations),
+    [allocations]
+  );
 
   // Per-facility portion of each transaction, for the facility filter.
   // null when "All Facilities" is selected (no facility filtering at all).
@@ -195,27 +191,12 @@ export default function CodedTransactions() {
   // allocation amounts per facility. Facility resolution mirrors Profitability
   // exactly: `allocation.facility_id` first, falling back to the parent
   // transaction's facility_id for legacy rows that still carry one.
-  const facilityPortionByTx = useMemo(() => {
-    if (facilityFilter === "all") return null;
-    const map = new Map();
-    transactions.forEach(t => {
-      const allocs = allocationsByTx.get(t.id) || [];
-      let portion = 0;
-      let matched = false;
-      let isSplit = false;
-      allocs.forEach(a => {
-        const fid = a.facility_id || t.facility_id;
-        if (fid === facilityFilter) {
-          matched = true;
-          portion += Math.abs(a.amount || 0);
-        } else {
-          isSplit = true;
-        }
-      });
-      if (matched) map.set(t.id, { amount: portion, isSplit });
-    });
-    return map;
-  }, [transactions, allocationsByTx, facilityFilter]);
+  // Shared with every other home-scoped bank-transaction view — see
+  // src/lib/transactionHomeScope.js for the rule this implements.
+  const facilityPortionByTx = useMemo(
+    () => buildHomePortionIndex(transactions, allocationsByTx, facilityFilter),
+    [transactions, allocationsByTx, facilityFilter]
+  );
 
   // Amount to display/total for a row: the facility's portion when a specific
   // facility is selected, otherwise the whole transaction. Signed by direction

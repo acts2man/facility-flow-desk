@@ -317,6 +317,13 @@ export default function FinanceDashboard() {
                     <Code2 className="w-4 h-4 text-amber-600" />
                     <p className="text-sm font-semibold text-amber-900">Uncoded Transactions</p>
                   </div>
+                  {/* Company-wide on purpose, and said out loud so it isn't read
+                      as the selected home's backlog. An uncoded transaction has
+                      NO home: bank_transaction.facility_id is NULL on every row
+                      and the home only exists once coding writes
+                      transaction_allocation rows. Scoping this card by the
+                      facility picker could only ever show zero. */}
+                  <p className="text-[11px] text-amber-700/80 mb-1">Company-wide — uncoded rows have no home yet</p>
                   <p className="text-2xl font-bold text-amber-700">{uncodedSummary.count}</p>
                   <p className="text-xs text-amber-600 mt-1">${uncodedSummary.total.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
                 </div>
@@ -339,6 +346,9 @@ export default function FinanceDashboard() {
                     <FileX className="w-4 h-4 text-red-600" />
                     <p className="text-sm font-semibold text-red-900">Missing Receipts</p>
                   </div>
+                  {/* Company-wide — spans coded and uncoded rows alike, so it
+                      cannot be narrowed by the facility picker either. */}
+                  <p className="text-[11px] text-red-700/80 mb-1">Company-wide</p>
                   <p className="text-2xl font-bold text-red-700">{missingReceiptSummary.count}</p>
                   <p className="text-xs text-red-600 mt-1">${missingReceiptSummary.total.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
                 </div>
