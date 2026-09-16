@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { canAccess } from '@/lib/permissions';
 import { buildNavGroups } from '@/lib/navConfig';
 import { AVAILABLE_TABS, TAB_CHILDREN, childToken } from '@/lib/tabAccessConfig';
+import fs from 'node:fs';
+import path from 'node:path';
 
 // Every route the Bed Lease feature owns. /bed-lease is the home list,
 // /bed-lease/payouts hosts the Ready-to-Pay and Payouts-Due panels, and
@@ -150,5 +152,70 @@ describe('bed lease payout panels are governed by their host route', () => {
         expect(canAccess('caregiver', 'user', host, [], tabs)).toBe(listAccess);
       }
     }
+  });
+});
+
+// ── FULL ACCESS, NOT READ-ONLY (owner-confirmed 2026-09-16) ─────────────────
+// accounting_manager and resident_services_coordinator get the WHOLE Bed Lease
+// feature — every write action, not a view-only cut. Confirmed for Esther
+// Waqalala and Desiree Morales (accounting_manager) and Alyssa Kerswell
+// (resident_services_coordinator), all three of whom hold
+// "Facilities:bed-lease" in user_profile.tab_access.
+//
+// There is deliberately NO write predicate to assert here, because the feature
+// has no write gate at any layer: the action buttons carry no role check, and
+// every RPC behind them (record_bed_lease_payout, wrap_bed_lease_resident,
+// create_bed_lease_placement, stop_bed_lease_payouts) is SECURITY DEFINER,
+// granted to `authenticated`, with no role test in its body; bed_lease_facility
+// carries a blanket authenticated ALL policy and the other bed_lease_* tables
+// have RLS disabled. Reaching the route IS the access.
+//
+// That is what these tests pin. If a read-only tier is ever wanted, this block
+// is the decision it has to overturn — do not add a canWriteBedLease gate
+// without changing it.
+describe('bed lease write actions are reachable, not read-only', () => {
+  // Every write action in the feature, and the route that has to open for it.
+  const WRITE_ACTIONS = [
+    ['Record Payout (Ready to Pay)', '/bed-lease/payouts'],
+    ['Record Payout (Payouts Due)', '/bed-lease/payouts'],
+    ['Record Payout (home detail)', '/bed-lease-detail'],
+    ['Mark as Wrapped', '/bed-lease-detail'],
+    ['Add Placement', '/bed-lease-detail'],
+    ['Stop Payouts', '/bed-lease-detail'],
+    ['SBA Cover Sheet', '/bed-lease-detail'],
+    ['Edit Home', '/bed-lease-detail'],
+    ['Add / Delete Bed Lease Home', '/bed-lease'],
+  ];
+  const FULL_ACCESS_ROLES = ['accounting_manager', 'resident_services_coordinator'];
+
+  it('both roles reach every write action on their role alone', () => {
+    for (const role of FULL_ACCESS_ROLES) {
+      for (const [action, route] of WRITE_ACTIONS) {
+        expect(canAccess(role, 'user', route), `${role} → ${action}`).toBe(true);
+      }
+    }
+  });
+
+  it('both roles reach every write action on the tab grant alone', () => {
+    for (const role of FULL_ACCESS_ROLES) {
+      for (const [action, route] of WRITE_ACTIONS) {
+        expect(
+          canAccess(role, 'user', route, [], ['Facilities:bed-lease']),
+          `${role} (tab grant) → ${action}`,
+        ).toBe(true);
+      }
+    }
+  });
+
+  it('no bed lease component has grown a role gate', () => {
+    // A permissions/useAuth import in the feature would mean someone added a
+    // client-side write gate. If that is intended, update the block comment
+    // above first — it records an owner decision, not an accident.
+    const dir = path.join(process.cwd(), 'src/components/bedlease');
+    const gated = fs.readdirSync(dir).filter(f => {
+      const src = fs.readFileSync(path.join(dir, f), 'utf8');
+      return /from\s+["']@\/lib\/permissions["']|useAuth\s*\(/.test(src);
+    });
+    expect(gated).toEqual([]);
   });
 });

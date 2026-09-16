@@ -371,6 +371,12 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 
 > **Confirmed intentional (2026-09-11).** The `office_manager` functional role was flagged as a possible documentation/code mismatch during the check-entry-safeguards work (`#819`): the role name "Operations Supervisor" reads as a limited role, but the code grants it owner-level access everywhere `canViewPayRates`/`FULL_ACCESS_ROLES` is checked, including the payroll-guard override on Check Register/Record Payment. The owner (Troy) confirmed this is intentional — the role was designed with owner-level access and is assigned on purpose — and it may change later. This table row and the note above were updated to match the code, not the other way around.
 
+### Bed Lease access
+
+> **Confirmed intentional (2026-09-16).** `accounting_manager` and `resident_services_coordinator` have **full** Bed Lease access — view *and* every write action (Record Payout, Mark as Wrapped, Add Placement, Stop Payouts, SBA Cover Sheet, Edit/Add/Delete Home). Not a read-only tier. Confirmed by the owner for Esther Waqalala and Desiree Morales (`accounting_manager`) and Alyssa Kerswell (`resident_services_coordinator`).
+>
+> The feature has **no write gate at any layer** and that is deliberate: the action buttons carry no role check, every RPC behind them (`record_bed_lease_payout`, `wrap_bed_lease_resident`, `create_bed_lease_placement`, `stop_bed_lease_payouts`) is `SECURITY DEFINER` granted to `authenticated` with no role test, `bed_lease_facility` has a blanket authenticated policy and the other `bed_lease_*` tables have RLS off. **Reaching the route is the access.** Do not add a `canWriteBedLease`-style gate without an explicit decision to overturn this — `src/lib/__tests__/permissions.facilitiesNav.test.js` pins it, including a check that no `src/components/bedlease/*` file has grown a role gate.
+
 **Error Found task routing** follows the `operations` token in `functional_assignment.additional_roles`, not a functional role — see [`docs/TASK_ERROR_FOUND_ROUTING.md`](docs/TASK_ERROR_FOUND_ROUTING.md). When the Operations position changes hands, move the token on Admin Users; no code changes.
 
 ### is_active Flag
