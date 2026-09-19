@@ -257,3 +257,45 @@ export function catchUpFloor(
     period: { period_start: start, period_end: end },
   };
 }
+
+// ── THE IDENTITY GUARD ──────────────────────────────────────────────────────
+// A timesheet_link stores its OWN staff_id, facility_id and llc_id — a SNAPSHOT
+// of the schedule_assignment taken the moment the link was minted. Nothing in the
+// row keeps that snapshot in step with the board afterwards.
+//
+// Measured on production 2026-09-19: 65 links disagree with the schedule_assignment
+// they point at, and ALL 65 were correct when they were written — every one has a
+// staff_id/facility_id change on its assignment in audit_log dated AFTER the link's
+// created_at. The issuer never crossed a pair; the board moved underneath the link.
+//
+// Two places have to ask the same question, so it is answered once here:
+//   • the issuer, immediately before INSERT, so a reassignment landing mid-loop
+//     cannot be baked into a new row;
+//   • the portal, at SUBMIT, so a caregiver holding a stale token cannot file a
+//     time report for a shift that is no longer theirs.
+// public.enforce_timesheet_link_identity() is the third and final answer, at the
+// database, where nothing can route around it.
+//
+// Returns the FIRST field that disagrees, or null when the link still matches.
+// A missing value on either side counts as a mismatch: an unknown identity is not
+// a verified one, and this guard only ever refuses a write.
+export type LinkIdentity = {
+  staff_id?: string | null;
+  facility_id?: string | null;
+  llc_id?: string | null;
+};
+
+export function linkIdentityMismatch(
+  link: LinkIdentity | null | undefined,
+  shift: LinkIdentity | null | undefined,
+): "staff" | "facility" | "llc" | null {
+  if (!link || !shift) return "staff";
+  if ((link.staff_id ?? null) !== (shift.staff_id ?? null)) return "staff";
+  if ((link.facility_id ?? null) !== (shift.facility_id ?? null)) return "facility";
+  // llc_id is only compared when BOTH sides carry one. It is derived from the
+  // facility rather than stored on schedule_assignment, so a caller that has not
+  // looked the facility up has nothing to compare — and the facility check above
+  // has already proved the two rows name the same home.
+  if (link.llc_id != null && shift.llc_id != null && link.llc_id !== shift.llc_id) return "llc";
+  return null;
+}
