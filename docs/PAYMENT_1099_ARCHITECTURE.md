@@ -399,6 +399,19 @@ cosmetic refactor with no functional benefit). If W-2 employees are ever added, 
    Verify schema changes by writing a record, not by reading the schema.
 9. **Staff payout view and 1099 report use the SAME underlying query**, different filter,
    so they always agree.
+10. **A pay rate is resolved in exactly ONE place: `public.payout_rate_at_home()`.** Never
+    read `staff.pay_rate` on its own, and never join `staff_role_assignment` directly from
+    a day-driven query. The rate is the highest `pay_rate` on the worker's ACTIVE role
+    assignments at that home, else `staff.pay_rate`, else NULL — and the helper returns
+    exactly one row per `(staff_id, facility_id)`, which is the only thing standing between
+    the duplicate active role rows live data carries and a doubled day count. Reading
+    `staff.pay_rate` alone is how the payout preview reported "missing pay rate" for a week
+    for a worker whose rate had been saved (on her role assignment, which is where the
+    office enters it); joining the table directly is how another worker's days were doubled
+    into a real overpayment. `get_outstanding_payouts` and `get_period_payout_preview` both
+    read the helper. `generate_disbursement_batch` and `create_extra_days_payout` still
+    resolve it themselves and are known to be wrong — see
+    `supabase/migrations/20260919063500_payout_rate_resolution_shared_definition.sql`.
 
 ---
 
