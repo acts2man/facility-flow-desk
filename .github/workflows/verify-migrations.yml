@@ -73,6 +73,9 @@ jobs:
       - name: payout unsettled-day proofs
         run: bash scripts/verify-payout-unsettled-sql.sh
 
+      - name: payout rate-resolution proofs
+        run: bash scripts/verify-payout-rate-sql.sh
+
       - name: task module proofs
         run: bash scripts/verify-task-sql.sh
 
