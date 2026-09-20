@@ -1,6 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { renderReceiptEmail, docNounOf } from "../_shared/caregiverEmails.ts";
 import { renderUnavailabilityEmail } from "../_shared/unavailabilityEmails.ts";
+import { linkIdentityMismatch } from "../_shared/timesheetLinkGuards.ts";
 
 // ============================================================================
 // timesheet-portal — anonymous (verify_jwt=false), service-role edge function
@@ -16,7 +17,7 @@ import { renderUnavailabilityEmail } from "../_shared/unavailabilityEmails.ts";
 //   list_unavailability, submit_unavailability                    (see below)
 //
 // States returned by `fetch`: open, returned, submitted, absent, period_locked,
-// expired, not_yet, before_shift_end. "returned" is a REJECTED timecard the
+// expired, not_yet, before_shift_end, reassigned. "returned" is a REJECTED timecard the
 // caregiver may correct and resubmit — see the RETURNED-FOR-CORRECTION block
 // below; `submit` UPDATES that row instead of inserting a second one.
 //
@@ -157,7 +158,10 @@ Deno.serve(async (req) => {
   if (!link) return json({ ok: false, error: "invalid_link" }, 404);
 
   const [{ data: sa }, { data: staff }, { data: fac }, { data: sender }] = await Promise.all([
-    supabase.from("schedule_assignment").select("id, service_date, shift_start, shift_end, ack_status, ack_at, expected_arrival, absence_reason, break_1_start, break_1_end, break_2_start, break_2_end, break_3_start, break_3_end").eq("id", link.schedule_assignment_id).maybeSingle(),
+    // staff_id and facility_id are selected for ONE reason: to prove, at submit
+    // time, that this token still names the person and the home the board says
+    // are on this shift. See THE STALE-TOKEN REFUSAL below.
+    supabase.from("schedule_assignment").select("id, staff_id, facility_id, service_date, shift_start, shift_end, ack_status, ack_at, expected_arrival, absence_reason, break_1_start, break_1_end, break_2_start, break_2_end, break_3_start, break_3_end").eq("id", link.schedule_assignment_id).maybeSingle(),
     supabase.from("staff").select("id, first_name, last_name, contact_email, esign_consent_at, email_bounced_at").eq("id", link.staff_id).maybeSingle(),
     supabase.from("facility").select("id, display_name, address, break_count").eq("id", link.facility_id).maybeSingle(),
     supabase.from("llc_sender").select("llc_id, display_name, from_address, reply_to, portal_base_url, brand_color, brand_button, brand_font, doc_noun, email_variant, email_copy").eq("llc_id", link.llc_id).maybeSingle(),
@@ -170,6 +174,30 @@ Deno.serve(async (req) => {
   const expired = now > new Date(link.valid_until);
   const notYet = now < new Date(link.valid_from);
   const linkRevoked = link.status === "revoked" || link.status === "expired";
+
+  // ── THE STALE-TOKEN REFUSAL ────────────────────────────────────────────────
+  // A timesheet_link carries a SNAPSHOT of the caregiver and the home, taken when
+  // the link was minted. The board moves afterwards. Production on 2026-09-19 held
+  // 65 links whose staff/facility/llc no longer matched the schedule_assignment
+  // they point at — every one correct when written, every one made wrong by a later
+  // reassignment — and 19 of them had been USED.
+  //
+  // Used, because NOTHING here ever asked. `linkRevoked` was computed above and
+  // then consulted only by the two unavailability actions; the state machine below
+  // never read it, and nobody compared the token's staff_id with the board's. So a
+  // caregiver handed a stale token signed correctly under their OWN name against
+  // somebody else's shift — and a revoked token submitted just as happily as a live
+  // one (timesheet_link aaf9577e: revoked 2026-09-18 18:13, submitted 19:24).
+  //
+  // Both questions are now asked, and both refuse. `reassigned` is terminal for
+  // this token: the person now on the shift has their own link (the reassignment
+  // trigger queues one), and this caregiver needs the office, not a retry.
+  const identityDrift = sa
+    ? linkIdentityMismatch(
+        { staff_id: link.staff_id, facility_id: link.facility_id },
+        { staff_id: sa.staff_id, facility_id: sa.facility_id },
+      )
+    : null;
 
   // ── UNAVAILABILITY: list this token's OWN notices ──────────────────────────
   // Strictly scoped to the staff_id the token resolves to — `.eq('staff_id',
@@ -408,7 +436,16 @@ Deno.serve(async (req) => {
   };
 
   let state: string;
-  if (reopened) state = "returned";                       // rejected → editable again
+  // `reassigned` outranks everything except an ALREADY-FILED timecard. It has to:
+  // it is the one state that says "this token is not yours any more", and offering
+  // a correction window (`returned`) or an acknowledgement on somebody else's shift
+  // would be worse than saying nothing. A timecard that already exists still reads
+  // `submitted` first so the caregiver sees their own filed hours rather than a
+  // bare refusal — the office fixes those; see check_mismatched_timesheet_links().
+  if (card && !rejected) state = "submitted";             // pending / approved / paid → locked
+  else if (identityDrift) state = "reassigned";           // the board moved; this token is stale
+  else if (linkRevoked && !rejected) state = "expired";   // the office killed this token on purpose
+  else if (reopened) state = "returned";                  // rejected → editable again
   else if (rejected && periodLocked) state = "period_locked"; // payroll closed; office must fix it
   else if (rejected) state = "expired";                   // link revoked → ask for a new one
   else if (card) state = "submitted";                     // pending / approved / paid → locked
@@ -419,7 +456,11 @@ Deno.serve(async (req) => {
   else if (beforeEnd) state = "before_shift_end";
   else state = "open";
 
-  const canAck = !card && !periodLocked && !expired && (beforeEnd || state === "absent");
+  // A stale or revoked token may not acknowledge a shift either — an "I'll be
+  // there" from the wrong person writes ack_status onto the board and tells the
+  // home the shift is covered when it is not.
+  const canAck = !card && !periodLocked && !expired && !identityDrift && !linkRevoked
+    && (beforeEnd || state === "absent");
 
   if (action === "fetch") {
     return json({ ok: true, state, sheet,
@@ -442,6 +483,12 @@ Deno.serve(async (req) => {
     const kind = String(body.ack ?? "").trim();
     if (!["confirmed", "late", "absent"].includes(kind)) return json({ ok: false, error: "bad_ack" }, 400);
     if (card) return json({ ok: false, error: "already_submitted" }, 409);
+    // The board no longer has this caregiver on this shift, so their answer is
+    // about somebody else's day. Writing it would mark the shift covered.
+    if (identityDrift) return json({ ok: false, error: "reassigned", state,
+      message: "This shift is no longer assigned to you. Please contact the office." }, 409);
+    if (linkRevoked) return json({ ok: false, error: "expired", state,
+      message: "This link is no longer active. Please contact the office for a new one." }, 409);
 
     const newArrival = kind === "late" ? (body.expected_arrival ?? null) : null;
     const newReason  = kind === "absent" ? (body.reason ?? null) : null;
@@ -482,6 +529,15 @@ Deno.serve(async (req) => {
   if (action === "submit") {
     if (state === "before_shift_end") return json({ ok: false, error: "too_early", state, message: `You can complete this ${docNounOf(sender ?? {})} after your shift ends at ${sheet.shift_end_label}.` }, 409);
     if (state === "absent") return json({ ok: false, error: "absent", state, message: "You told us you couldn't work this shift. If that changed, tap “Confirm schedule” first." }, 409);
+    // ── THE REFUSAL THIS WHOLE CHANGE EXISTS FOR ──────────────────────────────
+    // Terminal, and deliberately not a "try again": the token names a caregiver
+    // or a home the board no longer has on this shift, so there is no version of
+    // this submission that is correct. Whatever link they were handed, a time
+    // report may only be filed for the shift it actually belongs to.
+    if (identityDrift) return json({ ok: false, error: "reassigned", state,
+      message: "This shift is no longer assigned to you, so hours can't be filed against it. Please contact the office." }, 409);
+    if (linkRevoked) return json({ ok: false, error: "expired", state,
+      message: "This link is no longer active. Please contact the office for a new one." }, 409);
     // "returned" submits too — it is the correction of a rejected timecard.
     const correcting = state === "returned";
     if (state !== "open" && !correcting) return json({ ok: false, error: state, state }, 409);

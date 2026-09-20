@@ -4,6 +4,7 @@ import {
   catchUpFloor,
   decideIssue,
   isLiveLink,
+  linkIdentityMismatch,
   MAX_LINKS_PER_SHIFT,
   todayPT,
 } from "../_shared/timesheetLinkGuards.ts";
@@ -650,8 +651,43 @@ Deno.serve(async (req) => {
       continue;
     }
 
+    // ── RE-READ THE BOARD IMMEDIATELY BEFORE THE INSERT ───────────────────────
+    // `s` came from the ONE bulk SELECT at the top of the run, not from this
+    // iteration. Between that read and this INSERT sit six sequential round trips
+    // for this shift (facility, llc_sender, staff, timecard, prior links) plus a
+    // full Resend round trip and a SEND_SPACING_MS pause for every shift ahead of
+    // it in the batch — on a 4 PM staging run, minutes for the later rows.
+    // A scheduler swapping the caregiver inside that window would be snapshotted
+    // into a brand-new link that was wrong the moment it was written.
+    //
+    // This is NOT the cause of the 65 mismatched rows found on 2026-09-19 — every
+    // one of those was correct at mint time and went stale later (see
+    // linkIdentityMismatch in ../_shared/timesheetLinkGuards.ts). It is the one
+    // window in which this function could produce one, so it is closed here rather
+    // than left to be discovered.
+    //
+    // The re-read is the SOURCE OF TRUTH for the three identity columns: they are
+    // written from `fresh`, never from the stale `s`. If the board moved, nothing
+    // is issued — the reassignment trigger has already queued a dispatch for the
+    // person now on the shift, and that is the row that should get the link.
+    const { data: fresh, error: freshErr } = await supabase.from("schedule_assignment")
+      .select("id, staff_id, facility_id").eq("id", s.id).maybeSingle();
+    if (freshErr) { skip("assignment_reread_failed", { detail: freshErr.message }); continue; }
+    if (!fresh) { skip("assignment_not_found"); continue; }
+    const drift = linkIdentityMismatch(
+      { staff_id: s.staff_id, facility_id: s.facility_id },
+      { staff_id: fresh.staff_id, facility_id: fresh.facility_id },
+    );
+    if (drift) {
+      skip("assignment_reassigned", {
+        changed: drift, was_staff: s.staff_id, now_staff: fresh.staff_id,
+        was_facility: s.facility_id, now_facility: fresh.facility_id,
+      });
+      continue;
+    }
+
     const { data: created, error: linkErr } = await supabase.from("timesheet_link").insert({
-      token, schedule_assignment_id: s.id, staff_id: s.staff_id, facility_id: s.facility_id,
+      token, schedule_assignment_id: fresh.id, staff_id: fresh.staff_id, facility_id: fresh.facility_id,
       llc_id: fac.llc_id, valid_from: nowIso, valid_until: validUntil, status: "issued",
     }).select("id").single();
     if (linkErr) { skip("link_insert_failed", { detail: linkErr.message }); continue; }
