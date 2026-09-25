@@ -38,6 +38,7 @@ import {
   computeNextInvoiceDateFromStart,
 } from "@/lib/billingProfileDefaults";
 import { rateTypeForAlias, isMCRecup } from "@/lib/payerCanonical";
+import { BED_LEASE_PRIVATE_PAY_BANNER_TEXT } from "@/lib/bedLeasePrivatePay";
 import {
   authorizationPolicy,
   requiresAuthorizationDates,
@@ -621,21 +622,13 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
   // These are kept in DB for historical invoice integrity but not selectable for new profiles
   const payerAliases = allPayerAliases.filter(a => a.active !== false);
 
-  // Resident's assigned facility — needed to surface the bed-lease "do not bill"
-  // guardrail on Private Pay profiles. Reuses the same ["facilities"] query the
-  // ResidentDetail page already loads, so this serves from React Query's cache.
-  const { data: facilities = [] } = useQuery({
-    queryKey: ["facilities"],
-    queryFn: () => base44.entities.Facility.list(),
-    staleTime: 60000,
-  });
-  const assignedFacility = resident?.assigned_facility_id
-    ? facilities.find(f => f.id === resident.assigned_facility_id)
-    : null;
-  // Bed-lease facilities are outside care homes we rent beds in. For those
-  // residents the Private Pay portion is collected directly by the leasing
-  // home, never billed by Sacramento Senior Care.
-  const isBedLeaseFacility = assignedFacility?.facility_type === "bed_lease";
+  // Bed-lease residents (resident.placement_type = 'bed_lease'): the private-pay
+  // "Resident's Portion" is collected by the leasing home DIRECTLY, not by
+  // Sacramento Senior Care. Trigger is derived from placement_type — not
+  // facility.facility_type — so the resident's placement fact governs billing
+  // and a facility flag drift can't silently start invoicing. Shared with the
+  // top-of-page banner via bedLeasePrivatePay.js.
+  const isBedLeaseResident = resident?.placement_type === "bed_lease";
 
   const activeProfiles = profiles.filter(p => p.status === "active");
   const inactiveProfiles = profiles.filter(p => p.status !== "active");
@@ -875,6 +868,16 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
         payload.recurring_enabled = false;
       }
 
+      // Bed-lease residents: the Private Pay portion is collected by the leasing
+      // home, not SSC. Force recurring off and clear next_invoice_date on the
+      // write path so a stale UI value or a bypassed lock can't smuggle it back
+      // on. The DB trigger enforces the same rule server-side, so no path can
+      // land a bed-lease private-pay profile with recurring on.
+      if (isBedLeaseResident && payload.billing_type === "private_pay") {
+        payload.recurring_enabled = false;
+        payload.next_invoice_date = null;
+      }
+
       // Derive defaults the operator didn't explicitly fill in. Previously this
       // block was gated on `!editing` (CREATE only), but that left the EDIT
       // path inconsistent: a user enabling recurring on a legacy profile whose
@@ -902,7 +905,12 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
             payload.next_invoice_date = computed;
           }
         }
-        if (!editing && aliasForDerive.automation_enabled === true && payload.recurring_enabled !== true) {
+        // Bed-lease private pay is exempt from the alias.automation_enabled
+        // auto-flip: Private Pay (Resident's Portion) carries automation_enabled=true
+        // for regular residents, but for a bed-lease resident SSC never bills
+        // that portion at all.
+        const bedLeasePrivatePay = isBedLeaseResident && payload.billing_type === "private_pay";
+        if (!editing && aliasForDerive.automation_enabled === true && payload.recurring_enabled !== true && !bedLeasePrivatePay) {
           console.log("[BillingProfileSection] Auto-enabling recurring (alias.automation_enabled=true)");
           payload.recurring_enabled = true;
           if (!payload.next_invoice_date && payload.start_date) {
@@ -1370,16 +1378,16 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                       borderColor: recuperativeStatus && recuperativeStatus !== "normal" ? "#fcd34d" : "hsl(var(--border))",
                     }}
                   >
-                    {/* Bed-lease guardrail: the Private Pay portion for residents
-                        living in a bed-lease facility is collected by the leasing
-                        care home, not us. Presentation-only — does not disable the
-                        card or change any billing field. */}
-                    {profile.billing_type === "private_pay" && isBedLeaseFacility && (
+                    {/* Bed-lease guardrail: for a bed-lease resident, the Private
+                        Pay portion is collected by the leasing care home, not us.
+                        Presentation-only — does not disable the card or change any
+                        billing field. Uses the same placement_type trigger as the
+                        top-of-page banner so they never disagree. */}
+                    {profile.billing_type === "private_pay" && isBedLeaseResident && (
                       <div className="flex items-start gap-2 rounded border border-purple-200 bg-purple-50 px-2.5 py-2 text-xs text-purple-900">
                         <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                         <span>
-                          <strong>Private Pay portion collected by bed-lease facility — do not bill.</strong>{" "}
-                          This resident's PP balance is collected directly by the leasing care home, not Sacramento Senior Care.
+                          <strong>{BED_LEASE_PRIVATE_PAY_BANNER_TEXT}</strong>
                         </span>
                       </div>
                     )}
@@ -2093,6 +2101,19 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
             </div>
 
             {/* Recurring Billing */}
+            {isBedLeaseResident && form.billing_type === "private_pay" ? (
+              <div className="border border-purple-300 bg-purple-50 rounded-lg p-3 space-y-2 dark:bg-purple-950/40 dark:border-purple-800">
+                <div className="flex items-center gap-2">
+                  <input type="checkbox" id="recurring_enabled_locked" checked={false} disabled className="w-4 h-4 opacity-60" />
+                  <Label htmlFor="recurring_enabled_locked" className="text-sm font-semibold text-purple-900 dark:text-purple-100">
+                    Recurring billing locked off (bed lease)
+                  </Label>
+                </div>
+                <p className="text-xs text-purple-900 dark:text-purple-100">
+                  {BED_LEASE_PRIVATE_PAY_BANNER_TEXT} Recurring stays off and no next-invoice date is set.
+                </p>
+              </div>
+            ) : (
             <div className="border border-emerald-200 bg-emerald-50 rounded-lg p-3 space-y-3">
               <div className="flex items-center gap-2">
                 <input type="checkbox" id="recurring_enabled" checked={form.recurring_enabled}
@@ -2134,6 +2155,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
                 </>
               )}
             </div>
+            )}
 
             {/* Late Fee */}
             <div className="border border-orange-200 bg-orange-50 rounded-lg p-3 space-y-3">
