@@ -15,6 +15,17 @@
 --   $1,128.55. The invoice was already soft-deleted by hand before this
 --   migration; recurring on Daryl's profile was already turned off by hand too.
 --
+-- SOURCE OF TRUTH FOR THE FUNCTION BODIES
+--   Every CREATE OR REPLACE below was built from the LIVE definition
+--   (pg_get_functiondef in project ntkmjjfjlipdqxkykrtw on 2026-09-25), NOT
+--   from supabase/functions-snapshot/*. The snapshot for
+--   generate_invoices_for_profile was stale — it was missing the 90-day
+--   recuperative cap block (v_win_ps / v_win_pe / v_recup_stop /
+--   recuperative_stop_date()). Rebuilding from the snapshot would have
+--   silently reverted MasterCare Recuperative billing to bill past the 90-day
+--   cap. The bodies below are byte-for-byte the live functions with a single
+--   bed-lease guard added.
+--
 -- WHAT THIS LAYERS IN
 --   1. run_recurring_billing() now skips bed-lease private-pay profiles and
 --      writes ONE audit_log row per skipped profile per run.
@@ -31,15 +42,18 @@
 --   5. v_delivery_queue now excludes soft-deleted invoices. Daryl's soft-deleted
 --      invoice was still surfacing there because the view never checked
 --      is_soft_deleted.
---
--- The React side (BillingProfileSection, ActivationWizard, ReactivateResidentDialog,
--- BillingProfileImport) also enforces the same rule so the operator sees the
--- lock in-form rather than a mysterious "recurring turned itself back off"
--- toast. But this migration is what actually guarantees it.
 -- ============================================================================
 
 
 -- ── 1. Recurring engine: skip bed-lease private pay, log the skip ───────────
+--
+-- Body is the LIVE public.run_recurring_billing() with:
+--   • declare: v_bed_lease_skipped int := 0;
+--   • loop select: LEFT JOIN resident to fetch billing_type + placement_type
+--   • new branch inside the loop that skips bed-lease private-pay profiles,
+--     writes one audit_log row per skip, and appends a "not created" result
+--   • return jsonb: adds a skipped_bed_lease_private_pay counter
+-- Nothing else changes.
 
 CREATE OR REPLACE FUNCTION public.run_recurring_billing(p_run_date date DEFAULT NULL::date, p_budget_seconds integer DEFAULT 240)
  RETURNS jsonb
@@ -134,7 +148,14 @@ COMMENT ON FUNCTION public.run_recurring_billing(date, integer) IS
   'per skip. Budgeted; per-profile exceptions are isolated.';
 
 
--- ── 2. Per-profile generators: refuse bed-lease private pay outright ────────
+-- ── 2. Per-profile generator: refuse bed-lease private pay outright ─────────
+--
+-- Body is the LIVE public.generate_invoices_for_profile() (which INCLUDES the
+-- 90-day recuperative cap: v_win_ps / v_win_pe / v_recup_stop /
+-- recuperative_stop_date()) with ONE addition — a bed-lease guard after the
+-- profile-status check, before the kaiser/sutter LOA branch. Nothing else
+-- changes. Rebuilding from the snapshot file would have dropped the
+-- recuperative cap; this rebuild preserves it exactly.
 
 CREATE OR REPLACE FUNCTION public.generate_invoices_for_profile(p_profile_id uuid, p_run_date date DEFAULT NULL::date)
  RETURNS jsonb
@@ -151,6 +172,7 @@ declare
   v_number text; v_inv_id uuid; v_next date; v_disp text;
   v_assignments jsonb; v_holds jsonb; v_segments jsonb; seg jsonb;
   v_seg_ps date; v_seg_pe date; v_seg_days int; v_seg_fac uuid; v_seg_llc text; v_seg_facname text;
+  v_win_ps date; v_win_pe date; v_recup_stop date;
   v_prorate boolean; v_holdtype text; v_hold jsonb; v_adjdays numeric; v_was boolean;
   v_real int := 0; v_created int := 0; v_covered int := 0; v_out jsonb := '[]'::jsonb;
 begin
@@ -257,7 +279,21 @@ begin
     from resident_hold_event h
     where h.resident_id = prof.resident_id and h.status in ('active','returned');
 
-    v_segments := derive_usage_based_segments(v_ps, v_pe, v_assignments, null, null, null);
+    v_win_ps := greatest(v_ps, coalesce(prof.start_date, v_ps));
+    v_win_pe := v_pe;
+
+    v_recup_stop := recuperative_stop_date(p_profile_id);
+    if v_recup_stop is not null then
+      if v_win_ps > v_recup_stop then
+        return jsonb_build_object('created', false, 'path', 'usage_based',
+          'reason', format('recuperative coverage ended %s — period %s..%s is entirely past the 90-day cap',
+                           v_recup_stop, v_win_ps, v_pe),
+          'recup_stop_date', to_char(v_recup_stop, 'YYYY-MM-DD'));
+      end if;
+      v_win_pe := least(v_win_pe, v_recup_stop);
+    end if;
+
+    v_segments := derive_usage_based_segments(v_win_ps, v_win_pe, v_assignments, null, null, null);
 
     for seg in select value from jsonb_array_elements(v_segments) as value loop
       if (seg->>'llc_id') is null then continue; end if;
@@ -265,12 +301,10 @@ begin
       v_seg_days := (seg->>'days')::int; v_seg_fac := (seg->>'facility_id')::uuid;
       v_seg_llc := seg->>'llc_id'; v_seg_facname := seg->>'facility_name';
       v_real := v_real + 1;
-
       if exists (select 1 from accounting_invoice where billing_profile_id = p_profile_id and status <> 'void'
                  and period_start = v_seg_ps and period_end = v_seg_pe) then
         v_covered := v_covered + 1; continue;
       end if;
-
       if v_prorate then
         v_hold := apply_hold_adjustment(v_seg_ps, v_seg_pe, v_seg_days, v_holds, v_holdtype, v_daily);
       else
@@ -279,12 +313,10 @@ begin
       v_amount := (v_hold->>'adjusted_amount')::numeric;
       v_adjdays := (v_hold->>'adjusted_days')::numeric;
       v_was := (v_hold->>'was_adjusted')::boolean;
-
       v_email := nullif(coalesce(prof.billing_contact_email, prof.payer_email, al.invoice_email, res.responsible_party_email, ''), '');
       if al.requires_manual_portal_upload or al.manual_only then v_delivery_status := 'portal_required'; v_email := null; v_sched := null;
       elsif v_email is not null then v_delivery_status := 'queued'; v_sched := now() + interval '15 minutes';
       else v_delivery_status := 'manual_delivery_required'; v_sched := null; end if;
-
       v_number := claim_invoice_number(v_seg_llc, extract(year from v_run)::int);
       insert into accounting_invoice (llc_id, facility_id, resident_id, billing_profile_id, payer_alias_id,
         number, date, due_date, period_start, period_end, subtotal, tax, total, balance, amount_paid,
@@ -296,16 +328,13 @@ begin
                case when v_was then format('%s/%sd (hold-adj)', v_adjdays, v_seg_days) else format('%sd', v_seg_days) end,
                case when prof.rate_type='daily' then format(' @ $%s/d', to_char(v_daily,'FM999990.00')) else '' end),
         now()) returning id into v_inv_id;
-
       v_disp := regexp_replace(coalesce(v_seg_facname, ''), '^#\d+\s*', '');
       insert into invoice_line_item (invoice_id, resident_id, description, charge_type, quantity, unit_price, amount, period_start, period_end)
       values (v_inv_id, prof.resident_id,
         format('%s–%s | %s | %s', v_seg_ps, v_seg_pe, v_disp,
                case when v_was then format('%s/%sd (hold-adj)', v_adjdays, v_seg_days) else format('%sd', v_seg_days) end),
         'room_and_board', case when v_was then v_adjdays else v_seg_days end, round(v_daily,2), v_amount, v_seg_ps, v_seg_pe);
-
       perform apply_held_cash_to_invoice(v_inv_id);
-
       v_created := v_created + 1;
       v_out := v_out || jsonb_build_object('invoice_number', v_number, 'llc_id', v_seg_llc, 'facility', v_seg_facname,
         'period_start', to_char(v_seg_ps,'YYYY-MM-DD'), 'period_end', to_char(v_seg_pe,'YYYY-MM-DD'),
@@ -326,6 +355,12 @@ begin
   return jsonb_build_object('created', false, 'reason', format('unsupported billing_type: %s', al.billing_type));
 end; $function$;
 
+
+-- ── 3. Admission catch-up: refuse bed-lease private pay too ─────────────────
+--
+-- Body is the LIVE public.generate_admission_catchup_for_profile() with the
+-- same bed-lease guard added right after loading resident, before the
+-- billing_active check. All other lines are byte-for-byte the live definition.
 
 CREATE OR REPLACE FUNCTION public.generate_admission_catchup_for_profile(p_profile_id uuid, p_run_date date DEFAULT NULL::date)
  RETURNS jsonb
@@ -377,6 +412,7 @@ begin
   v_days := (v_catch->>'days')::int; v_amount := (v_catch->>'amount')::numeric;
   v_new_nid := (v_catch->>'next_invoice_date')::date;
 
+  -- Facility: move-in facility (resident.assigned_facility_id), fallback to assignment on start_date.
   select f.id, f.name, f.llc_id into v_fac_id, v_fac_name, v_llc from facility f where f.id = res.assigned_facility_id;
   if v_fac_id is null then
     select f.id, f.name, f.llc_id into v_fac_id, v_fac_name, v_llc
@@ -412,6 +448,7 @@ begin
     'room_and_board', v_days, round(case when prof.rate_type='monthly' then prof.rate_amount/30 else prof.rate_amount end, 2),
     v_amount, v_ps, v_pe);
 
+  -- Converge next_invoice_date so the first FULL period bills normally afterward.
   update billing_profile set next_invoice_date = v_new_nid where id = p_profile_id;
 
   return jsonb_build_object('created', true, 'invoice_type', 'prorated_admission', 'invoice_number', v_number,
@@ -421,7 +458,7 @@ begin
 end; $function$;
 
 
--- ── 3. Trigger: force recurring off on bed-lease private-pay writes ─────────
+-- ── 4. Trigger: force recurring off on bed-lease private-pay writes ─────────
 --
 -- The UI locks apply to every code path we know about, but a script, a future
 -- import, or a hand-written UPDATE will bypass them. This trigger runs BEFORE
@@ -472,7 +509,7 @@ COMMENT ON FUNCTION public.trg_billing_profile_bed_lease_private_pay_guard() IS
   'profiles (MasterCare, CalAIM, …) are untouched.';
 
 
--- ── 4. One-time data cleanup: Ofalia Stanley's stale next_invoice_date ──────
+-- ── 5. One-time data cleanup: Ofalia Stanley's stale next_invoice_date ──────
 --
 -- billing_profile 18873255-62c8-44c1-9834-7f9608f5fa74 is Ofalia Stanley's
 -- active Private Pay (Resident's Portion). recurring_enabled is already false,
@@ -489,7 +526,7 @@ UPDATE public.billing_profile
    AND next_invoice_date IS NOT NULL;
 
 
--- ── 5. Delivery queue: hide soft-deleted invoices ───────────────────────────
+-- ── 6. Delivery queue: hide soft-deleted invoices ───────────────────────────
 --
 -- Daryl's soft-deleted invoice was still surfacing in the manual-delivery
 -- queue because the view never checked is_soft_deleted. A soft-delete should
