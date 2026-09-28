@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useSearchParams } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { format } from "date-fns";
 import { Button } from "@/components/ui/button";
@@ -14,6 +15,11 @@ import {
   Download, Search, ChevronLeft, ChevronRight, ChevronDown, X,
 } from "lucide-react";
 import { formatFieldChange, formatChangeValue } from "@/lib/billingAudit";
+import {
+  formatPacificDateTime, auditActor, auditEntityLabel, describeAuditChanges, auditSummaryText,
+  fetchAuditPage, ACTOR_FILTERS, actorEmails, buildNameByEmail,
+} from "@/lib/auditHistory";
+import AuditActor, { useActorNames } from "@/components/audit/AuditActor";
 import { exportCSV, exportXLSX, exportPDF } from "@/lib/reportExporters";
 
 const PAGE_SIZE = 50;
@@ -26,11 +32,8 @@ function prettyAction(s) {
 function entityTypeLabel(t) {
   return (t || "record").replace(/_/g, " ");
 }
-function fmtTime(value) {
-  if (!value) return "—";
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? "—" : format(d, "MMM d, yyyy h:mm a");
-}
+// Always Pacific, whatever the viewer's browser timezone is.
+const fmtTime = formatPacificDateTime;
 function moneyMaybe(v) {
   if (v == null || v === "") return null;
   const n = Number(v);
@@ -123,7 +126,7 @@ function changeToText(row, lookups) {
   return `${prettyAction(row.action)} ${entityTypeLabel(row.entity_type)}`.trim();
 }
 
-function exportText(row, lookups) {
+function exportText(row, lookups, nameByEmail) {
   // Every curated row flattens its `details` array into a human string for the
   // exported file (auditor-facing), e.g. "Created payment — Amount: $6,000.00;
   // Method: Credit Card; …" or "Updated resident — Wrap packet submitted: No → Yes; …".
@@ -134,10 +137,10 @@ function exportText(row, lookups) {
     const flat = details.map(d => `${d.label}: ${d.value}`).join("; ");
     return `${verb} ${entityTypeLabel(row.entity_type)}${flat ? ` — ${flat}` : ""}`;
   }
-  if (row.action === "update" && details) {
-    // update `details` are the changed fields; row.notes is separate metadata, keep it.
-    const flat = details.map(d => `${d.label}: ${d.value}`).join("; ");
-    const s = `Updated ${friendlyEntity(row.entity_type)}${flat ? ` — ${flat}` : ""}`;
+  if (row.action === "update") {
+    // Changed fields only ("old → new"), or "Saved with no changes" for a null
+    // field_changes save. row.notes is separate metadata, keep it.
+    const s = auditSummaryText(row, { recordedBy: auditActor(row, nameByEmail).label });
     return row.notes ? `${s} — ${row.notes}` : s;
   }
   // Fallback (details === null): previous field_changes-derived string.
@@ -164,18 +167,34 @@ function buildParams(f, limit, offset) {
     date_from: toTsFrom(f.dateFrom),
     date_to: toTsTo(f.dateTo),
     actor: f.actor?.trim() || null,
-    resident_id: null,
+    resident_id: f.residentId || null,
     entity_type: f.entityType || null,
     action: f.action || null,
     source: f.source || null,
-    search: f.search?.trim() || null,
+    // The RPC has no entity_id parameter, but p_search matches entity_id, so a
+    // record deep link (?entity_id=) rides the search slot.
+    search: f.entityId || f.search?.trim() || null,
     limit,
     offset,
   };
 }
 
+// One page (or the export set) honoring the All / People only / System only
+// filter — see fetchAuditPage for why that can mean one RPC call per source.
+function loadAuditRows(f, limit, offset) {
+  const { limit: _l, offset: _o, ...params } = buildParams(f, limit, offset);
+  return fetchAuditPage(
+    async (p) => (await base44.functions.invoke("listAuditLog", p))?.data,
+    params,
+    f.actorFilter,
+    limit,
+    offset,
+  );
+}
+
 const EMPTY_FILTERS = {
   dateFrom: "", dateTo: "", actor: "", entityType: "", action: "", source: "", search: "",
+  residentId: "", entityId: "",
 };
 
 // ── small local presentational bits (borrowed from SecurityDashboard) ─────────
@@ -194,12 +213,19 @@ function useDebounced(value, delay = 350) {
 
 // ── main ──────────────────────────────────────────────────────────────────────
 export default function AuditLog() {
+  // Deep links from a resident's Billing › Audit card:
+  //   /audit-log?resident_id=<uuid>[&entity_id=<record id>]
+  const [searchParams, setSearchParams] = useSearchParams();
+  const residentId = searchParams.get("resident_id") || "";
+  const entityId = searchParams.get("entity_id") || "";
+  const clearScope = () => setSearchParams({}, { replace: true });
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [actor, setActor] = useState("");
   const [entityType, setEntityType] = useState("");
   const [action, setAction] = useState("");
   const [source, setSource] = useState("");
+  const [actorFilter, setActorFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
   const [expandedId, setExpandedId] = useState(null);
@@ -211,7 +237,8 @@ export default function AuditLog() {
   const appliedFilters = useMemo(() => ({
     dateFrom, dateTo, entityType, action, source,
     actor: debouncedActor, search: debouncedSearch,
-  }), [dateFrom, dateTo, entityType, action, source, debouncedActor, debouncedSearch]);
+    residentId, entityId, actorFilter,
+  }), [dateFrom, dateTo, entityType, action, source, debouncedActor, debouncedSearch, residentId, entityId, actorFilter]);
 
   // Any filter change returns to the first page.
   useEffect(() => { setPage(0); }, [appliedFilters]);
@@ -229,19 +256,20 @@ export default function AuditLog() {
 
   const listQ = useQuery({
     queryKey: ["audit-log", appliedFilters, page],
-    queryFn: async () => {
-      const res = await base44.functions.invoke(
-        "listAuditLog",
-        buildParams(appliedFilters, PAGE_SIZE, page * PAGE_SIZE),
-      );
-      return res?.data || { total_count: 0, rows: [] };
-    },
+    queryFn: () => loadAuditRows(appliedFilters, PAGE_SIZE, page * PAGE_SIZE),
     keepPreviousData: true,
   });
 
-  const rows = listQ.data?.rows || [];
+  // p_search is an ilike over entity_id / notes / ip; when scoped to one record,
+  // keep only that record's rows.
+  const rows = useMemo(() => {
+    const all = listQ.data?.rows || [];
+    return entityId ? all.filter(r => r.entity_id === entityId) : all;
+  }, [listQ.data, entityId]);
   const total = listQ.data?.total_count || 0;
   const lookups = useMemo(() => buildLookups(rows), [rows]);
+  // Login owners' full names for this page — one user_profile query.
+  const nameByEmail = useActorNames(rows);
 
   // Union facet rows with the current page so a value present now (but beyond
   // the facet sample) still shows in its dropdown.
@@ -260,12 +288,15 @@ export default function AuditLog() {
   );
 
   const hasFilters =
-    dateFrom || dateTo || actor || entityType || action || source || search;
+    dateFrom || dateTo || actor || entityType || action || source || search || residentId || entityId
+    || actorFilter !== "all";
 
   const clearFilters = () => {
     setDateFrom(""); setDateTo(""); setActor("");
-    setEntityType(""); setAction(""); setSource(""); setSearch("");
+    setEntityType(""); setAction(""); setSource(""); setSearch(""); setActorFilter("all");
+    if (residentId || entityId) clearScope();
   };
+  const scopedResidentName = rows.find(r => r.resident_name)?.resident_name;
 
   const start = total === 0 ? 0 : page * PAGE_SIZE + 1;
   const end = Math.min((page + 1) * PAGE_SIZE, total);
@@ -276,12 +307,14 @@ export default function AuditLog() {
     setExporting(true);
     try {
       // Export the CURRENTLY FILTERED result set — not just the visible page.
-      const res = await base44.functions.invoke(
-        "listAuditLog",
-        buildParams(appliedFilters, 10000, 0),
-      );
-      const allRows = res?.data?.rows || [];
+      const res = await loadAuditRows(appliedFilters, 10000, 0);
+      const allRows = res?.rows || [];
       const exLookups = buildLookups(allRows);
+      // Login owners' names for the whole export in one user_profile query.
+      const emails = actorEmails(allRows);
+      const exNames = emails.length
+        ? buildNameByEmail(await base44.entities.User.filter({ email: { $in: emails } }))
+        : {};
       const payload = {
         filename: `audit_log_${format(new Date(), "yyyy-MM-dd")}`,
         title: "Audit Log",
@@ -291,12 +324,12 @@ export default function AuditLog() {
         ],
         rows: allRows.map(r => [
           fmtTime(r.occurred_at),
-          r.actor_name || "—",
+          auditActor(r, exNames).label,
           prettyAction(r.action),
           entityTypeLabel(r.entity_type),
           r.entity_label || "—",
           r.resident_name || "—",
-          exportText(r, exLookups),
+          exportText(r, exLookups, exNames),
           r.ip_address || "—",
           r.source || "—",
         ]),
@@ -338,7 +371,35 @@ export default function AuditLog() {
             ) : null}
           </div>
 
+          {residentId || entityId ? (
+            <div className="mb-3 inline-flex items-center gap-2 rounded-full bg-blue-50 border border-blue-200 px-3 py-1 text-xs text-blue-800">
+              <span>
+                Showing {entityId ? "one record" : "all records"}
+                {residentId ? <> for {scopedResidentName || "the selected resident"}</> : null}
+              </span>
+              <button type="button" onClick={clearScope} className="hover:text-blue-950" aria-label="Clear record filter">
+                <X size={12} />
+              </button>
+            </div>
+          ) : null}
+
           <div className="flex flex-wrap items-end gap-3">
+            <div className="flex flex-col gap-1">
+              <label className="text-[11px] font-medium text-slate-500">Who</label>
+              <div className="inline-flex rounded-md border border-slate-200 p-0.5 h-9" role="group" aria-label="Who made the change">
+                {ACTOR_FILTERS.map(f => (
+                  <button
+                    key={f.value}
+                    type="button"
+                    onClick={() => setActorFilter(f.value)}
+                    aria-pressed={actorFilter === f.value}
+                    className={`px-2.5 text-xs rounded ${actorFilter === f.value ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"}`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
             <div className="flex flex-col gap-1">
               <label className="text-[11px] font-medium text-slate-500">From</label>
               <Input type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)} className={`${inputCls} w-[150px]`} />
@@ -475,43 +536,30 @@ export default function AuditLog() {
                     const details = getDetails(row);
                     const expandable = isSnapshot && (details || fc);
                     const expanded = expandedId === row.id;
-                    // A detail entry is an actual field change (vs. an identity/context
-                    // line) when its value carries the "old → new" arrow.
-                    const isChangeVal = (v) => typeof v === "string" && v.includes("→");
-                    const anyChanged = row.action === "update" && details
-                      ? details.some(d => isChangeVal(d.value))
-                      : false;
+                    const change = describeAuditChanges(row, { recordedBy: auditActor(row, nameByEmail).label });
                     return (
                       <tr key={row.id} className="border-b border-slate-100 last:border-0 align-top">
                         <td className="py-3 pr-3 whitespace-nowrap">
                           <span className="text-xs text-slate-500">{fmtTime(row.occurred_at)}</span>
                         </td>
                         <td className="py-3 pr-3">
-                          <div className="text-[13px] font-medium text-slate-900">{row.actor_name || "—"}</div>
-                          {row.actor_email ? (
-                            <div className="text-xs text-slate-400">{row.actor_email}</div>
-                          ) : null}
+                          <div className="text-[13px]"><AuditActor row={row} nameByEmail={nameByEmail} /></div>
                         </td>
                         <td className="py-3 pr-3 max-w-[420px]">
-                          {row.action === "update" && details ? (
+                          {row.action === "update" ? (
                             <>
                               <div className="text-[13px] text-slate-900">Updated {friendlyEntity(row.entity_type)}</div>
-                              {/* Full detail: identity block + every changed field, one per
-                                  line, uncapped. Changed fields ("old → new") are emphasized
-                                  so they stand out from the identity/context lines. */}
+                              {/* What changed, one field per line as "old → new". A save whose
+                                  field_changes is null changed nothing — say so plainly. */}
                               <div className="mt-0.5 text-xs space-y-0.5">
-                                {details.map((d, i) => {
-                                  const changed = isChangeVal(d.value);
-                                  return (
-                                    <div key={i} className="break-words">
-                                      <span className="text-slate-500">{d.label}:</span>{" "}
-                                      <span className={changed ? "text-slate-900 font-medium" : "text-slate-700"}>{d.value}</span>
-                                    </div>
-                                  );
-                                })}
-                                {!anyChanged ? (
-                                  <div className="text-slate-400 italic">(no field values changed)</div>
-                                ) : null}
+                                {change.kind === "no_changes" ? (
+                                  <div className="text-slate-400 italic">Saved with no changes</div>
+                                ) : change.lines.map((l, i) => (
+                                  <div key={i} className="break-words">
+                                    {l.label ? <><span className="text-slate-500">{l.label}:</span>{" "}</> : null}
+                                    <span className="text-slate-900 font-medium">{l.value}</span>
+                                  </div>
+                                ))}
                               </div>
                             </>
                           ) : (
@@ -554,7 +602,7 @@ export default function AuditLog() {
                           <span className="text-[13px] text-slate-700">{row.resident_name || "—"}</span>
                         </td>
                         <td className="py-3 pr-3">
-                          <div className="text-[13px] text-slate-700">{entityTypeLabel(row.entity_type)}</div>
+                          <div className="text-[13px] text-slate-700">{auditEntityLabel(row.entity_type)}</div>
                           {row.entity_label ? (
                             <div className="text-xs text-slate-400">{row.entity_label}</div>
                           ) : null}
