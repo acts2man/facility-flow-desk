@@ -21,7 +21,7 @@ import { getPayRateVisibility } from '@/lib/payRateVisibility';
 // shiftTimestampDays shifts a timestamp N whole days preserving time-of-day
 // across DST; shiftDateDays shifts a YYYY-MM-DD by N days. These are the crux of
 // PR #485's time-faithful "Copy last week" and are reused verbatim here.
-import { laTimestamp, defaultShiftEnd, shiftTimestampDays, shiftDateDays } from '@/lib/schedulerV7Data';
+import { laTimestamp, defaultShiftEnd, shiftTimestampDays, shiftDateDays, laDateOf } from '@/lib/schedulerV7Data';
 // Pure intent/plan logic shared with the guardrail dialogs. Importing the split
 // rules from one place is what keeps a dialog that says "15 minutes is enough"
 // and a write that says it is not from ever both being shipped.
@@ -1126,40 +1126,138 @@ function assertSplitTimes(leaveTime, arriveTime) {
   }
 }
 
+// ── Split instants: clock times → real moments INSIDE the shift ─────────────
+//
+// A live-in shift crosses midnight: service_date 2026-10-01 runs 07:00 PT that
+// day → 06:59 PT on 2026-10-02. A clock time the scheduler types ("14:00",
+// "03:00") therefore names a moment on EITHER calendar day, and which one is
+// decided by the shift itself, never by service_date:
+//
+//   the clock time on the calendar day the pay row's shift_start falls on; if
+//   that is before shift_start, the NEXT calendar day (the shift is still
+//   running — 03:00 on a 07:00 start is the small hours of the following day).
+//
+// Building these from service_date is what produced "leave 2026-10-01 06:59" on
+// a row that starts 2026-10-01 07:00, and chk_shift_order (shift_end >
+// shift_start) rightly refused it. The constraint is correct; the instants were
+// not. Everything here is derived from the rows' own stored timestamptz values.
+function clockInstantInShift(shiftStartIso, hhmm) {
+  const day = laDateOf(shiftStartIso);
+  let ts = laTimeStampHM(day, hhmm);
+  if (new Date(ts).getTime() < new Date(shiftStartIso).getTime()) {
+    ts = laTimeStampHM(shiftDateDays(day, 1), hhmm);
+  }
+  return ts;
+}
+
+// "7:00 AM" for a stored instant — for messages the scheduler reads.
+function laClockLabel(iso) {
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles', hour: 'numeric', minute: '2-digit',
+  }).format(new Date(iso));
+}
+
+function splitError(code, message) {
+  const err = new Error(message);
+  err.code = code;
+  return err;
+}
+
+/**
+ * The instants a split would write, or the plain-language reason it can't.
+ * The ONE rule used by SplitShiftDialog (live validation, save button) and by
+ * markDayAsSplit (the refusal before any write), so they cannot disagree.
+ *
+ *   payRow   — the START / pay home row. Its shift_start is kept (and anchors
+ *              both clock times); its shift_end becomes the leave instant.
+ *   moveRow  — the SECOND home row. Its shift_start becomes the arrival instant;
+ *              its shift_end is kept exactly (it carries the overnight rollover).
+ *
+ * Returns { ok: true, leaveTs, arriveTs, moveEnd } or { ok: false, code, message }.
+ * Never throws.
+ */
+export function planSplitInstants({ payRow, moveRow, leaveTime, arriveTime }) {
+  const fail = (code, message) => ({ ok: false, code, message });
+  if (hmMinutes(leaveTime) === null || hmMinutes(arriveTime) === null) {
+    return fail('SPLIT_TIME_MISSING', 'Enter both the leave time and the arrival time.');
+  }
+  // The split day runs from the pay row's start to the move row's end. (Not the
+  // pay row's end: once a day is split that is the old leave time, and "Update
+  // split" must be free to move it later.)
+  const payStart = payRow?.shift_start;
+  const moveEnd = moveRow?.shift_end;
+  if (!payStart || !moveEnd) {
+    return fail('SPLIT_SHIFT_TIMES_MISSING', 'One of these shifts has no start or end time recorded, so it can’t be split. Set its hours first.');
+  }
+  const ms = (iso) => new Date(iso).getTime();
+  const window = `${laClockLabel(payStart)} – ${laClockLabel(moveEnd)}`;
+
+  const leaveTs = clockInstantInShift(payStart, leaveTime);
+  if (!(ms(leaveTs) > ms(payStart) && ms(leaveTs) < ms(moveEnd))) {
+    return fail(
+      'SPLIT_OUTSIDE_SHIFT',
+      `${laClockLabel(leaveTs)} is outside this shift (${window}). Pick a leave time while the shift is running.`,
+    );
+  }
+
+  // Anchored to the SAME shift start, so "leave 23:30 → arrive 00:15" is 45
+  // minutes later, not 23 hours earlier.
+  const arriveTs = clockInstantInShift(payStart, arriveTime);
+  const gap = (ms(arriveTs) - ms(leaveTs)) / 60000;
+  if (gap < 0) {
+    return fail(
+      'SPLIT_TIME_OVERLAP',
+      `Times overlap: they arrive at the second home (${arriveTime}) before they leave the first (${leaveTime}). A caregiver can’t be in two homes at once.`,
+    );
+  }
+  if (gap < MIN_TRAVEL_MINUTES) {
+    return fail(
+      'SPLIT_TRAVEL_GAP',
+      'They need time to travel between homes — the arrival must be at least 15 minutes after they leave.',
+    );
+  }
+  if (ms(arriveTs) >= ms(moveEnd)) {
+    return fail(
+      'SPLIT_OUTSIDE_SHIFT',
+      `${laClockLabel(arriveTs)} is outside this shift (${window}). Pick an arrival time while the shift is running.`,
+    );
+  }
+  return { ok: true, leaveTs, arriveTs, moveEnd };
+}
+
+// A shift-order CHECK failure must never reach a caregiver or scheduler as a
+// raw constraint name. planSplitInstants should make this unreachable; this is
+// the backstop.
+function isShiftOrderViolation(err) {
+  const msg = `${err?.message || ''} ${err?.details || ''}`;
+  return err?.code === '23514' && /chk_shift_order/i.test(msg);
+}
+
 // Mark a caregiver's day as a split across two homes.
-//   payAssignmentId  — the START / PAY home row (the 07:00 clock)
-//   moveAssignmentId — the SECOND home row (covered later the same day)
-//   serviceDate      — the shared service_date (YYYY-MM-DD)
-//   leaveTime        — 'HH:MM' they leave the pay home  → pay row shift_end
-//   arriveTime       — 'HH:MM' they reach the 2nd home  → move row shift_start
-// BUILD 4 integrity: arriveTime must be at least MIN_TRAVEL_MINUTES after
-// leaveTime — a person cannot be in two homes at once, and needs time to travel
-// between them. An arrival earlier than the departure throws SPLIT_TIME_OVERLAP;
-// an arrival less than the travel gap after it throws SPLIT_TRAVEL_GAP. Either
-// writes nothing.
-export async function markDayAsSplit({ payAssignmentId, moveAssignmentId, serviceDate, leaveTime, arriveTime, moveShiftEnd }) {
+//   payRow     — the START / PAY home row (needs id, shift_start, shift_end)
+//   moveRow    — the SECOND home row      (needs id, shift_end)
+//   leaveTime  — 'HH:MM' they leave the pay home  → pay row shift_end
+//   arriveTime — 'HH:MM' they reach the 2nd home  → move row shift_start
+// Clock times are resolved against the pay row's OWN shift_start (see
+// planSplitInstants), never service_date, so a live-in shift that crosses
+// midnight splits correctly at 14:00 or at 03:00. The pay row keeps its start;
+// the move row keeps its end.
+// BUILD 4 integrity: arrival at least MIN_TRAVEL_MINUTES after leaving
+// (SPLIT_TIME_OVERLAP / SPLIT_TRAVEL_GAP); a time outside the shift is refused
+// with SPLIT_OUTSIDE_SHIFT. Any refusal writes nothing.
+export async function markDayAsSplit({ payRow, moveRow, leaveTime, arriveTime }) {
+  const payAssignmentId = payRow?.id;
+  const moveAssignmentId = moveRow?.id;
   if (!payAssignmentId || !moveAssignmentId || payAssignmentId === moveAssignmentId) {
     throw new Error('A split needs two distinct assignments (a start home and a second home).');
   }
-  assertSplitTimes(leaveTime, arriveTime);
+  const plan = planSplitInstants({ payRow, moveRow, leaveTime, arriveTime });
+  if (!plan.ok) throw splitError(plan.code, plan.message);
+  const { leaveTs, arriveTs, moveEnd } = plan;
 
   const splitGroupId = (typeof crypto !== 'undefined' && crypto.randomUUID)
     ? crypto.randomUUID()
     : `${payAssignmentId}-${moveAssignmentId}`;
-
-  const leaveTs = laTimeStampHM(serviceDate, leaveTime);
-  const arriveTs = laTimeStampHM(serviceDate, arriveTime);
-  // The move row must satisfy shift_end > shift_start. Keep its EXISTING end when
-  // that is already after the new arrival (don't needlessly reshape the shift);
-  // otherwise run it to the documented overnight boundary (next-day 06:59 PT) so
-  // the constraint always holds.
-  let moveEnd;
-  if (moveShiftEnd && new Date(moveShiftEnd).getTime() > new Date(arriveTs).getTime()) {
-    moveEnd = moveShiftEnd;
-  } else {
-    const nextDay = shiftDateDays(serviceDate, 1);
-    moveEnd = laTimeStampHM(nextDay, '06:59');
-  }
 
   const payPayload = pick({ split_group_id: splitGroupId, is_pay_home: true, shift_end: leaveTs }, ASSIGNMENT_SPLIT_COLS);
   const movePayload = pick({ split_group_id: splitGroupId, is_pay_home: false, shift_start: arriveTs, shift_end: moveEnd }, ASSIGNMENT_SPLIT_COLS);
@@ -1169,13 +1267,19 @@ export async function markDayAsSplit({ payAssignmentId, moveAssignmentId, servic
     if (payR.error) throw payR.error;
     const moveR = await supabase.from('schedule_assignment').update(movePayload).eq('id', moveAssignmentId).select('id').single();
     if (moveR.error) {
-      // Roll back the pay row so we never leave a half-linked split behind.
-      await supabase.from('schedule_assignment').update(pick({ split_group_id: null, is_pay_home: false }, ASSIGNMENT_SPLIT_COLS)).eq('id', payAssignmentId);
+      // Roll back the pay row — link AND its original end — so we never leave a
+      // half-linked or silently shortened shift behind.
+      await supabase.from('schedule_assignment')
+        .update(pick({ split_group_id: payRow.split_group_id ?? null, is_pay_home: payRow.is_pay_home ?? false, shift_end: payRow.shift_end }, ASSIGNMENT_SPLIT_COLS))
+        .eq('id', payAssignmentId);
       throw moveR.error;
     }
     return { split_group_id: splitGroupId };
   } catch (err) {
     if (isMissingSplitColumn(err)) throw splitColumnsError();
+    if (isShiftOrderViolation(err)) {
+      throw splitError('SPLIT_OUTSIDE_SHIFT', 'Those times don’t fit inside the shift, so nothing was saved. Check the leave and arrival times and try again.');
+    }
     throw err;
   }
 }

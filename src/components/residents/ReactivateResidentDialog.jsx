@@ -30,6 +30,8 @@ import {
 } from "@/lib/reactivation";
 import { logDischargeReversalAudit } from "@/lib/dischargeAudit";
 import { displayActor } from "@/lib/billingAudit";
+import { isPrivatePay } from "@/lib/payerCanonical";
+import { BED_LEASE_PRIVATE_PAY_BANNER_TEXT } from "@/lib/bedLeasePrivatePay";
 
 /**
  * ReactivateResidentDialog — 4-step wizard for a discharged resident who has
@@ -86,6 +88,10 @@ export default function ReactivateResidentDialog({ open, onOpenChange, resident,
 
   const residentId = resident?.id || null;
   const residentName = [resident?.first_name, resident?.last_name].filter(Boolean).join(" ") || "Resident";
+  // Bed-lease resident: SSC never bills the Private Pay portion. Any PP row on
+  // the reactivation wizard must ship with recurring off — the DB trigger
+  // enforces this too.
+  const isBedLeaseResident = resident?.placement_type === "bed_lease";
 
   // ── Wizard state ──────────────────────────────────────────────────────────
   const [step, setStep] = useState(1);
@@ -295,24 +301,28 @@ export default function ReactivateResidentDialog({ open, onOpenChange, resident,
   useEffect(() => {
     if (!open || rowsSeeded || profilesLoading) return;
     setRows(
-      profiles.map((p) => ({
-        key: nextRowKey(),
-        kind: "existing",
-        billing_profile_id: p.id,
-        payer_alias_id: p.payer_alias_id || null,
-        payer_name: p.payer_name || aliasById[p.payer_alias_id]?.alias || "Unknown payer",
-        enabled: false,
-        rate_amount: "",
-        rate_type: p.rate_type || "monthly",
-        recurring_enabled: p.recurring_enabled !== false,
-        recurring_frequency: p.recurring_frequency || "monthly",
-        is_primary: false,
-        next_invoice_date: "",
-        suggestion: undefined,
-        suggestionLoading: false,
-        prior_rate_amount: p.rate_amount,
-        prior_status: p.status,
-      }))
+      profiles.map((p) => {
+        const aliasForRow = aliasById[p.payer_alias_id];
+        const bedLeasePP = isBedLeaseResident && (isPrivatePay(aliasForRow) || p.payer_name === "Private Pay (Resident's Portion)");
+        return {
+          key: nextRowKey(),
+          kind: "existing",
+          billing_profile_id: p.id,
+          payer_alias_id: p.payer_alias_id || null,
+          payer_name: p.payer_name || aliasForRow?.alias || "Unknown payer",
+          enabled: false,
+          rate_amount: "",
+          rate_type: p.rate_type || "monthly",
+          recurring_enabled: bedLeasePP ? false : (p.recurring_enabled !== false),
+          recurring_frequency: p.recurring_frequency || "monthly",
+          is_primary: false,
+          next_invoice_date: "",
+          suggestion: undefined,
+          suggestionLoading: false,
+          prior_rate_amount: p.rate_amount,
+          prior_status: p.status,
+        };
+      })
     );
     setRowsSeeded(true);
   }, [open, rowsSeeded, profilesLoading, profiles, aliasById]);
@@ -394,6 +404,7 @@ export default function ReactivateResidentDialog({ open, onOpenChange, resident,
 
   const addPayerRow = (aliasId) => {
     const alias = aliasById[aliasId];
+    const bedLeasePP = isBedLeaseResident && isPrivatePay(alias);
     setRows((prev) => [
       ...prev,
       {
@@ -405,10 +416,10 @@ export default function ReactivateResidentDialog({ open, onOpenChange, resident,
         enabled: true,
         rate_amount: "",
         rate_type: alias?.rate_type === "daily" ? "daily" : "monthly",
-        recurring_enabled: true,
+        recurring_enabled: !bedLeasePP,
         recurring_frequency: "monthly",
         is_primary: prev.every((r) => !(r.enabled && r.is_primary)),
-        next_invoice_date: lastDayOfMonth(moveInDate),
+        next_invoice_date: bedLeasePP ? "" : lastDayOfMonth(moveInDate),
         suggestion: undefined,
         suggestionLoading: false,
       },
@@ -436,11 +447,19 @@ export default function ReactivateResidentDialog({ open, onOpenChange, resident,
 
   // ── RPC ───────────────────────────────────────────────────────────────────
   const callRpc = async ({ dryRun, override }) => {
+    // Belt-and-suspenders: strip recurring flags from any bed-lease PP row on the
+    // way to the RPC, even if the UI lock or the seeding above was bypassed. The
+    // DB trigger enforces the same rule server-side.
+    const sanitizedRows = rows.map((r) => {
+      const rowAlias = aliasById[r.payer_alias_id];
+      const bedLeasePP = isBedLeaseResident && (isPrivatePay(rowAlias) || r.payer_name === "Private Pay (Resident's Portion)");
+      return bedLeasePP ? { ...r, recurring_enabled: false, next_invoice_date: "" } : r;
+    });
     const { data, error } = await supabase.rpc("reactivate_resident", {
       p_resident_id: residentId,
       p_move_in_date: moveInDate,
       p_facility_id: facilityId,
-      p_profiles: buildProfilesPayload(rows),
+      p_profiles: buildProfilesPayload(sanitizedRows),
       p_move_in_time: toTimeString(moveInTime),
       p_bed_id: bedId || null,
       p_notes: notes.trim() || null,
@@ -823,6 +842,8 @@ export default function ReactivateResidentDialog({ open, onOpenChange, resident,
                       const lastInvoice = row.billing_profile_id
                         ? lastInvoiceByProfile[row.billing_profile_id]
                         : null;
+                      const rowAlias = aliasById[row.payer_alias_id];
+                      const bedLeasePP = isBedLeaseResident && (isPrivatePay(rowAlias) || row.payer_name === "Private Pay (Resident's Portion)");
                       return (
                         <div key={row.key} className="border rounded-md p-3 space-y-3">
                           <div className="flex items-start justify-between gap-3">
@@ -931,13 +952,19 @@ export default function ReactivateResidentDialog({ open, onOpenChange, resident,
                                   onChange={(e) => patchRow(row.key, { next_invoice_date: e.target.value })}
                                 />
                               </div>
+                              {bedLeasePP && (
+                                <div className="col-span-2 rounded border border-purple-200 bg-purple-50 px-2.5 py-2 text-xs text-purple-900 dark:bg-purple-950/40 dark:border-purple-800 dark:text-purple-100">
+                                  {BED_LEASE_PRIVATE_PAY_BANNER_TEXT}
+                                </div>
+                              )}
                               <div className="col-span-2 flex flex-wrap items-center gap-x-6 gap-y-2 pt-1">
-                                <label className="flex items-center gap-2 text-xs cursor-pointer">
+                                <label className={`flex items-center gap-2 text-xs ${bedLeasePP ? "cursor-not-allowed opacity-70" : "cursor-pointer"}`}>
                                   <Switch
-                                    checked={row.recurring_enabled}
-                                    onCheckedChange={(v) => patchRow(row.key, { recurring_enabled: v })}
+                                    checked={bedLeasePP ? false : row.recurring_enabled}
+                                    onCheckedChange={(v) => { if (!bedLeasePP) patchRow(row.key, { recurring_enabled: v }); }}
+                                    disabled={bedLeasePP}
                                   />
-                                  Recurring billing enabled
+                                  {bedLeasePP ? "Recurring locked off (bed lease)" : "Recurring billing enabled"}
                                 </label>
                                 <label className="flex items-center gap-2 text-xs cursor-pointer">
                                   <input

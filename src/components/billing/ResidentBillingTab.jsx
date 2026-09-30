@@ -21,6 +21,7 @@ import SbaStatusSection from "./SbaStatusSection";
 import ResidentIncomeSection from "./ResidentIncomeSection";
 import IncomeSetupSection from "./IncomeSetupSection";
 import DischargePendingBanner from "./DischargePendingBanner";
+import BedLeasePrivatePayBanner from "./BedLeasePrivatePayBanner";
 import ResidentCollectionsTab from "./ResidentCollectionsTab";
 import BillingActivityTab from "./BillingActivityTab";
 import PniTab from "./PniTab";
@@ -243,6 +244,7 @@ export default function ResidentBillingTab({ resident, focusSubTab, onFocusSubTa
 
   return (
     <div className="space-y-4">
+      <BedLeasePrivatePayBanner resident={resident} />
       <DischargePendingBanner holdEvents={holdEvents} />
       <VerifyNewResidentBanner
         residentId={resident.id}
