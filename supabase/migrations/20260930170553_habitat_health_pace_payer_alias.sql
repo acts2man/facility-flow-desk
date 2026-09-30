@@ -66,10 +66,14 @@ end;
 $$;
 
 drop trigger if exists trg_sync_pace_recurring_flags on public.billing_profile;
-create trigger trg_sync_pace_recurring_flags
+drop trigger if exists aa_sync_pace_recurring_flags on public.billing_profile;
+create trigger aa_sync_pace_recurring_flags
   before insert or update of rate_amount, payer_alias_id, billing_active
   on public.billing_profile
   for each row
   execute function public.sync_pace_recurring_flags();
+
+comment on function public.sync_pace_recurring_flags() is
+  'Sets recurring_enabled for PACE profiles and their paired resident-portion profiles. Trigger is named aa_ so it fires before billing_profile_bed_lease_private_pay_guard, which retains final say on recurring_enabled.';
 
 NOTIFY pgrst, 'reload schema';
