@@ -10,6 +10,10 @@ begin
     return NEW;
   end if;
 
+  if NEW.placement_type = 'transferred' then
+    return NEW;
+  end if;
+
   -- Respect a value that is already set, unless the resident has moved facilities.
   if TG_OP = 'INSERT' and NEW.placement_type is not null then
     return NEW;
