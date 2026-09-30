@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { isDepositTransaction } from "@/lib/financeUtils";
 import { llcShortName } from "@/lib/llcLabel";
+import { fetchLinkedDepositIds, isDepositMatched } from "@/lib/depositMatchLinks";
 import PageHeader from "@/components/PageHeader";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -63,6 +64,12 @@ export default function BankActivityHub() {
   const allocationsQ = useQuery({
     queryKey: ["bank-activity-hub", "transaction-allocations"],
     queryFn: () => listAll("TransactionAllocation", ""),
+  });
+  // Mirrors DepositMatching — live link rows → matched-deposit set (replaces
+  // the drifted has_matched_payments flag).
+  const linksQ = useQuery({
+    queryKey: ["bank-activity-hub", "deposit-match-links"],
+    queryFn: fetchLinkedDepositIds,
   });
   // Mirrors ReceiptsReview.jsx:437.
   const receiptsQ = useQuery({
@@ -130,13 +137,15 @@ export default function BankActivityHub() {
     return true;
   };
 
-  // depositState — byte-for-byte from DepositMatching.jsx:34.
+  // depositState — same rule as DepositMatching.jsx depositState(): matched is
+  // read from the link rows, never the cached has_matched_payments flag.
   const codedTxIds = useMemo(
     () => new Set(allocations.map(a => a.bank_transaction_id)),
     [allocations]
   );
+  const linkedIds = linksQ.data;
   const depositState = (t) => {
-    if (t.has_matched_payments || t.status === "reconciled") return "ar_matched";
+    if (isDepositMatched(t, linkedIds)) return "ar_matched";
     if (t.status === "coded" || codedTxIds.has(t.id)) return "coded";
     return "open";
   };
@@ -159,7 +168,7 @@ export default function BankActivityHub() {
       llcMatches(llcKeyForRow(t)) &&
       inDateRange(t.transaction_date)
     ).length,
-    [bankTx, codedTxIds, bankAccountById, llcFilter, llcs, dateFrom, dateTo]
+    [bankTx, codedTxIds, linkedIds, bankAccountById, llcFilter, llcs, dateFrom, dateTo]
   );
 
   // Receipts have no LLC dimension → tile stays GLOBAL (LLC filter not applied).
@@ -201,7 +210,7 @@ export default function BankActivityHub() {
   const tiles = [
     { key: "import",   label: "Import Bank CSV",        path: "/bank-import",                icon: Upload,          kind: "none" },
     { key: "expense",  label: "Expense Coding",         path: "/expense-coding",             icon: DollarSign,      kind: "action", count: expenseCodingCount,   loading: bankTxQ.isLoading,                          noun: "to code" },
-    { key: "deposit",  label: "Deposit Matching",       path: "/deposit-matching",           icon: ArrowDownToLine, kind: "action", count: depositOpenCount,     loading: bankTxQ.isLoading || allocationsQ.isLoading, noun: "open" },
+    { key: "deposit",  label: "Deposit Matching",       path: "/deposit-matching",           icon: ArrowDownToLine, kind: "action", count: depositOpenCount,     loading: bankTxQ.isLoading || allocationsQ.isLoading || linksQ.isLoading, noun: "open" },
     { key: "receipts", label: "Receipts Review",        path: "/receipts-review",            icon: FileText,        kind: "action", count: receiptsCount,        loading: receiptsQ.isLoading,                        noun: "submitted", annotation: "all LLCs" },
     { key: "recon",    label: "Reconciliation",         path: "/transaction-reconciliation", icon: Receipt,         kind: "none" },
     { key: "checks",   label: "Check Register",         path: "/check-register",             icon: ScrollText,      kind: "total",  count: checksOutstandingCount, loading: checksQ.isLoading,                        noun: "outstanding" },
