@@ -177,6 +177,10 @@ import {
   claimErrorFoundClose,
   errorFoundByMonth,
   monthLabel,
+  errorMadeByValue,
+  errorMadeByDisplay,
+  errorMadeByConfirmPatch,
+  errorMadeByEditPatch,
 } from "@/lib/taskErrorFound";
 
 const todayStr = () => format(new Date(), "yyyy-MM-dd");
@@ -199,6 +203,14 @@ const decisionTimeMs = (t) => {
 
 const displayName = (u) =>
   u?.display_name || [u?.first_name, u?.last_name].filter(Boolean).join(" ") || u?.email || "Unknown";
+
+// A picker list PLUS the person already stored on the record (looked up in
+// userMap), so an existing value never blanks out of its own dropdown.
+const withCurrentUser = (users, userMap, id) => {
+  const list = [...(users || [])];
+  if (id && userMap?.[id] && !list.some((u) => u.id === id)) list.push(userMap[id]);
+  return list;
+};
 
 // ── Linked resident / home name resolution ──────────────────────────────────
 // Task cards, the All Tasks table and the detail dialog all render the task's
@@ -723,6 +735,10 @@ export default function Tasks() {
                 error_what_wrong: form.error_what_wrong?.trim() || null,
                 error_what_affected: form.error_what_affected?.trim() || null,
                 error_corrected: !!form.error_corrected,
+                // Optional "Who made the error?" — the reporter's guess, never
+                // confirmed at creation (confirmation is Operations' stamp).
+                // Record-keeping only: it routes and alerts nobody.
+                error_made_by: errorMadeByValue(form.error_made_by),
               }
             : { task_type: TASK_TYPE_TASK }),
       });
@@ -1531,6 +1547,38 @@ export default function Tasks() {
     onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
 
+  // "Who made the error?" — Operations confirms or changes it on an open
+  // report. Gated on mayCloseErrors (errorMadeByConfirmPatch throws for anyone
+  // else). Stamps error_made_by_confirmed_by/_at and never touches status:
+  // saving the person does not close the report. No alert, no email — the
+  // named person is not notified and gains no visibility of the report.
+  const confirmMadeByMutation = useMutation({
+    mutationFn: async ({ task, madeBy }) => {
+      const nowIso = new Date().toISOString();
+      const { patch, detail } = errorMadeByConfirmPatch({
+        task,
+        madeBy,
+        mayConfirm: mayCloseErrors,
+        confirmerId: user?.id,
+        nowIso,
+        nameFor,
+      });
+      await base44.entities.Task.update(task.id, { ...patch, last_activity_at: nowIso });
+      await writeTaskEvent(base44, {
+        taskId: task.id,
+        event: "edited",
+        actorId: user?.id,
+        detail,
+      });
+    },
+    onSuccess: (_d, { task }) => {
+      invalidateAll();
+      qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
+      toast({ title: "Saved", description: "Who made the error is recorded. The report is still open." });
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
   // ── Acknowledge — the assignee's read receipt ────────────────────────────
   // ONE write, two columns, nothing else: not the status, not last_activity_at
   // (a receipt is not progress), no alert, no email. It gates nothing — every
@@ -2031,6 +2079,21 @@ export default function Tasks() {
         if (nextCorrected !== !!task.error_corrected) {
           patch.error_corrected = nextCorrected;
           parts.push(`corrected ${task.error_corrected ? "yes" : "no"} → ${nextCorrected ? "yes" : "no"}`);
+        }
+        // "Who made the error?" — record-keeping only. An Operations editor's
+        // change stamps the confirmation; the reporter's change is a fresh
+        // guess and clears any earlier confirmation (errorMadeByEditPatch).
+        const madeBy = errorMadeByEditPatch({
+          task,
+          madeBy: form.error_made_by,
+          mayConfirm: mayCloseErrors,
+          editorId: user?.id,
+          nowIso,
+          nameFor,
+        });
+        if (madeBy) {
+          Object.assign(patch, madeBy.patch);
+          parts.push(madeBy.detail);
         }
       }
 
@@ -2636,7 +2699,10 @@ export default function Tasks() {
               onOpen={(id) => setDetailTaskId(id)}
               onClose={(t, corrected) => closeErrorMutation.mutate({ task: t, corrected })}
               onSetCorrected={(t, corrected) => setCorrectedMutation.mutate({ task: t, corrected })}
-              busy={closeErrorMutation.isPending || setCorrectedMutation.isPending}
+              madeByUsers={visibleUsers}
+              userMap={userMap}
+              onConfirmMadeBy={(t, madeBy) => confirmMadeByMutation.mutate({ task: t, madeBy })}
+              busy={closeErrorMutation.isPending || setCorrectedMutation.isPending || confirmMadeByMutation.isPending}
             />
           </TabsContent>
         )}
@@ -2723,6 +2789,7 @@ export default function Tasks() {
         submitting={createMutation.isPending}
         routingWarning={routingWarning}
         departmentPreview={departmentPreview}
+        errorMadeByUsers={visibleUsers}
       />
 
       <TaskDetailDialog
@@ -2795,6 +2862,10 @@ export default function Tasks() {
         onSetCorrected={(corrected) =>
           setCorrectedMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), corrected })
         }
+        errorMadeByUsers={visibleUsers}
+        onConfirmMadeBy={(madeBy) =>
+          confirmMadeByMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), madeBy })
+        }
         onEscalate={() => escalateMutation.mutate(tasks.find((t) => t.id === detailTaskId))}
         onSnooze={(until) =>
           snoozeMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), until })
@@ -2826,6 +2897,7 @@ export default function Tasks() {
           deleteMutation.isPending ||
           closeErrorMutation.isPending ||
           setCorrectedMutation.isPending ||
+          confirmMadeByMutation.isPending ||
           acknowledgeMutation.isPending ||
           requestReassignMutation.isPending ||
           reassignMutation.isPending ||
@@ -3185,12 +3257,16 @@ function LinkChip({ to, tone, hoverTone, title, children }) {
   );
 }
 
-// The three descriptive fields on an Error Found report. Shown on the queue
-// card, the Errors tab card and the detail dialog; renders nothing when all
-// three are unset (they are optional).
-function ErrorFacts({ task }) {
+// The descriptive fields on an Error Found report. Shown on the queue card,
+// the Errors tab card and the detail dialog; the text fields render only when
+// set (they are optional). "Made by" renders on the Errors tab card and the
+// detail dialog (where `nameFor` is passed), as "Not specified" when blank.
+function ErrorFacts({ task, nameFor }) {
   if (!isErrorFound(task)) return null;
-  if (!task.error_what_wrong && !task.error_what_affected) return null;
+  // "Made by" always renders (as "Not specified" when blank) wherever a name
+  // resolver is supplied, so Operations can see at a glance whether it is set.
+  const madeBy = nameFor ? errorMadeByDisplay(task, nameFor) : null;
+  if (!task.error_what_wrong && !task.error_what_affected && !madeBy) return null;
   return (
     <div className="text-xs mt-1 space-y-0.5">
       {task.error_what_wrong && (
@@ -3199,6 +3275,15 @@ function ErrorFacts({ task }) {
       {task.error_what_affected && (
         <p><span className="font-medium">What it affected:</span> {task.error_what_affected}</p>
       )}
+      {madeBy && (
+        <p>
+          <span className="font-medium">Made by:</span>{" "}
+          <span className={madeBy.specified ? "" : "text-muted-foreground"}>{madeBy.name}</span>
+          <span className="text-muted-foreground">
+            {madeBy.confirmed ? ` · confirmed by ${madeBy.confirmedBy}` : madeBy.specified ? " · reporter's guess" : ""}
+          </span>
+        </p>
+      )}
     </div>
   );
 }
@@ -3206,36 +3291,68 @@ function ErrorFacts({ task }) {
 // Close controls for an open Error Found report. `canClose` is the Operations
 // gate (mayCloseErrors); without it only the "corrected" switch renders, which
 // the reporter may flip on their own report.
-function ErrorCloseControls({ task, canClose, busy, onClose, onSetCorrected }) {
+//
+// With `canClose`, Operations also gets the "Who made the error?" picker: Save
+// confirms (or changes) the person via onConfirmMadeBy, and does NOT close the
+// report. Closing without touching the picker works exactly as before.
+function ErrorCloseControls({
+  task, canClose, busy, onClose, onSetCorrected,
+  madeByUsers = [], onConfirmMadeBy,
+}) {
   const [corrected, setCorrected] = useState(!!task.error_corrected);
   React.useEffect(() => setCorrected(!!task.error_corrected), [task.id, task.error_corrected]);
+  const [madeBy, setMadeBy] = useState(task.error_made_by || "");
+  React.useEffect(() => setMadeBy(task.error_made_by || ""), [task.id, task.error_made_by]);
+  const madeByDirty = madeBy !== (task.error_made_by || "");
+  const madeByConfirmed = !!(task.error_made_by_confirmed_by && task.error_made_by_confirmed_at);
   return (
-    <div className="flex flex-wrap items-center gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2">
-      <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
-        <input
-          type="checkbox"
-          className="w-4 h-4"
-          checked={corrected}
-          disabled={busy}
-          onChange={(e) => {
-            setCorrected(e.target.checked);
-            onSetCorrected?.(e.target.checked);
-          }}
-        />
-        Corrected?
-      </label>
-      <div className="flex-1" />
-      {canClose && (
-        <Button
-          size="sm"
-          disabled={busy}
-          onClick={() => onClose?.(corrected)}
-          className="gap-1.5 bg-emerald-600 hover:bg-emerald-700"
-          title="Close this error report. The reporter is notified."
-        >
-          <CheckCircle2 className="w-4 h-4" /> Close error report
-        </Button>
+    <div className="space-y-2 rounded-md border border-red-200 bg-red-50 px-3 py-2">
+      {canClose && onConfirmMadeBy && (
+        <div>
+          <Label className="text-xs">Who made the error? <span className="text-muted-foreground">(optional)</span></Label>
+          <div className="flex items-center gap-2 mt-1">
+            <div className="flex-1 min-w-0">
+              <StaffCombobox users={madeByUsers} value={madeBy} onChange={setMadeBy} disabled={busy} />
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || (!madeByDirty && madeByConfirmed)}
+              onClick={() => onConfirmMadeBy(madeBy)}
+              title="Record who made the error. This does not close the report."
+            >
+              {madeByDirty ? "Save" : "Confirm"}
+            </Button>
+          </div>
+        </div>
       )}
+      <div className="flex flex-wrap items-center gap-3">
+        <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
+          <input
+            type="checkbox"
+            className="w-4 h-4"
+            checked={corrected}
+            disabled={busy}
+            onChange={(e) => {
+              setCorrected(e.target.checked);
+              onSetCorrected?.(e.target.checked);
+            }}
+          />
+          Corrected?
+        </label>
+        <div className="flex-1" />
+        {canClose && (
+          <Button
+            size="sm"
+            disabled={busy}
+            onClick={() => onClose?.(corrected)}
+            className="gap-1.5 bg-emerald-600 hover:bg-emerald-700"
+            title="Close this error report. The reporter is notified."
+          >
+            <CheckCircle2 className="w-4 h-4" /> Close error report
+          </Button>
+        )}
+      </div>
     </div>
   );
 }
@@ -3807,7 +3924,10 @@ function PerPersonRollup({ metrics, nameFor }) {
 // mutations above), and `canDecide` decides per row whether the controls render.
 // The Errors tab — every open Error Found report, oldest first, for the
 // Operations seat. Closing one is first-wins (closeErrorMutation).
-function ErrorsQueue({ reports, nameFor, focusTaskId, onOpen, onClose, onSetCorrected, busy }) {
+function ErrorsQueue({
+  reports, nameFor, focusTaskId, onOpen, onClose, onSetCorrected, busy,
+  madeByUsers = [], userMap, onConfirmMadeBy,
+}) {
   if (reports.length === 0) {
     return <EmptyState text="No open error reports. 🎉" />;
   }
@@ -3826,6 +3946,9 @@ function ErrorsQueue({ reports, nameFor, focusTaskId, onOpen, onClose, onSetCorr
           onOpen={() => onOpen?.(t.id)}
           onClose={(corrected) => onClose(t, corrected)}
           onSetCorrected={(corrected) => onSetCorrected(t, corrected)}
+          nameFor={nameFor}
+          madeByUsers={withCurrentUser(madeByUsers, userMap, t.error_made_by)}
+          onConfirmMadeBy={(madeBy) => onConfirmMadeBy?.(t, madeBy)}
           busy={busy}
         />
       ))}
@@ -3833,7 +3956,10 @@ function ErrorsQueue({ reports, nameFor, focusTaskId, onOpen, onClose, onSetCorr
   );
 }
 
-function ErrorReportCard({ task, reporterName, focused, onOpen, onClose, onSetCorrected, busy }) {
+function ErrorReportCard({
+  task, reporterName, focused, onOpen, onClose, onSetCorrected, busy,
+  nameFor, madeByUsers = [], onConfirmMadeBy,
+}) {
   const age = approvalAgeDays(task);
   return (
     <Card className={focused ? "ring-2 ring-primary" : ""}>
@@ -3853,7 +3979,7 @@ function ErrorReportCard({ task, reporterName, focused, onOpen, onClose, onSetCo
               {age == null ? "" : ` · ${age === 0 ? "today" : `${age} day${age === 1 ? "" : "s"} ago`}`}
               {task.due_date ? ` · due ${task.due_date}` : ""}
             </p>
-            <ErrorFacts task={task} />
+            <ErrorFacts task={task} nameFor={nameFor} />
             {task.description && (
               <p className="text-sm mt-2 whitespace-pre-wrap">{task.description}</p>
             )}
@@ -3868,6 +3994,8 @@ function ErrorReportCard({ task, reporterName, focused, onOpen, onClose, onSetCo
                 busy={busy}
                 onClose={onClose}
                 onSetCorrected={onSetCorrected}
+                madeByUsers={madeByUsers}
+                onConfirmMadeBy={onConfirmMadeBy}
               />
             </div>
             <button
@@ -4726,6 +4854,8 @@ const EMPTY_TASK_FORM = {
   error_what_wrong: "",
   error_what_affected: "",
   error_corrected: false,
+  // "" = not specified / not a person — stored as NULL. Record-keeping only.
+  error_made_by: "",
 };
 
 // Required for EVERY task: title, due date, acceptance criteria. The
@@ -4806,6 +4936,66 @@ function ResidentCombobox({ residents, value, onChange }) {
   );
 }
 
+// Searchable staff picker for "Who made the error?" — same Popover + Command
+// shape as ResidentCombobox. Optional: "Not sure / not a person" is always the
+// first entry and saves NULL. A stored id that is no longer in `users` (e.g.
+// the person was deactivated) still shows as selected instead of blanking out.
+function StaffCombobox({ users, value, onChange, nameFor = displayName, disabled = false, noneLabel = "Not sure / not a person" }) {
+  const [open, setOpen] = useState(false);
+  const selected = users.find((u) => u.id === value);
+  const triggerLabel = selected
+    ? nameFor(selected)
+    : value
+      ? "Former / inactive staff member"
+      : noneLabel;
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          role="combobox"
+          aria-expanded={open}
+          disabled={disabled}
+          className="w-full justify-between font-normal bg-background"
+        >
+          <span className={value ? "" : "text-muted-foreground"}>{triggerLabel}</span>
+          <ChevronsUpDown className="w-4 h-4 opacity-50 flex-shrink-0" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent className="p-0 w-[var(--radix-popover-trigger-width)]" align="start">
+        <Command>
+          <CommandInput placeholder="Search staff by name…" />
+          <CommandList>
+            <CommandEmpty>No staff member found.</CommandEmpty>
+            <CommandGroup>
+              <CommandItem
+                value="__none__ not sure not a person clear"
+                onSelect={() => { onChange(""); setOpen(false); }}
+              >
+                <Check className={`w-4 h-4 mr-2 ${value ? "opacity-0" : "opacity-100"}`} />
+                <span className="text-muted-foreground">{noneLabel}</span>
+              </CommandItem>
+              {users.map((u) => (
+                <CommandItem
+                  key={u.id}
+                  // The id is part of the search value so two people sharing a
+                  // name still resolve to distinct rows.
+                  value={`${nameFor(u)} ${u.id}`}
+                  onSelect={() => { onChange(u.id); setOpen(false); }}
+                >
+                  <Check className={`w-4 h-4 mr-2 ${u.id === value ? "opacity-100" : "opacity-0"}`} />
+                  {nameFor(u)}
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 // The task field layout, shared verbatim by CreateTaskDialog and EditTaskDialog:
 // a task is edited through exactly the form it was created with.
 // `lockTaskType` is set by the edit dialog: a task cannot become an approval
@@ -4821,6 +5011,9 @@ function TaskFormFields({
   // Edit only: true for everyone outside canReassignTask — the select shows
   // the current assignee and cannot be changed (see EditTaskDialog).
   assigneeLocked = false,
+  // Error Found only: who may be named in "Who made the error?". The page's
+  // visibleUsers (NOT assignableUsers) so caregivers can be picked.
+  errorMadeByUsers = [],
 }) {
   const acCritEmpty = !form.acceptance_criteria.trim();
   const isApproval = form.task_type === TASK_TYPE_APPROVAL;
@@ -5114,6 +5307,17 @@ function TaskFormFields({
             />
             Corrected?
           </label>
+          <div>
+            <Label>Who made the error? <span className="text-muted-foreground text-xs">(optional)</span></Label>
+            <StaffCombobox
+              users={errorMadeByUsers}
+              value={form.error_made_by || ""}
+              onChange={(v) => set("error_made_by", v)}
+            />
+            <p className="text-xs text-muted-foreground mt-1">
+              Leave blank if you don&rsquo;t know. Operations will confirm.
+            </p>
+          </div>
         </>
       )}
 
@@ -5242,6 +5446,7 @@ function CreateTaskDialog({
   open, onOpenChange, activeUsers, roleFor, approverOptions,
   residents, facilities, facilityForResident, seed,
   onSubmit, submitting, routingWarning = null, departmentPreview = null,
+  errorMadeByUsers = [],
 }) {
   const [form, setForm] = useState(EMPTY_TASK_FORM);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
@@ -5293,6 +5498,7 @@ function CreateTaskDialog({
           routingWarning={routingWarning}
           allowDepartments
           departmentPreview={departmentPreview}
+          errorMadeByUsers={errorMadeByUsers}
         />
 
         <DialogFooter>
@@ -5317,6 +5523,8 @@ function EditTaskDialog({
   // canReassignTask for the signed-in user. False locks the assignee select;
   // the mutation refuses the write regardless (defence in depth).
   canReassign = false,
+  // Error Found: the "Who made the error?" list (the page's visibleUsers).
+  errorMadeByUsers = [],
 }) {
   const [form, setForm] = useState(EMPTY_TASK_FORM);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
@@ -5348,6 +5556,7 @@ function EditTaskDialog({
       error_what_wrong: task.error_what_wrong || "",
       error_what_affected: task.error_what_affected || "",
       error_corrected: !!task.error_corrected,
+      error_made_by: task.error_made_by || "",
     });
   }, [open, task?.id]);
 
@@ -5372,6 +5581,13 @@ function EditTaskDialog({
     return list;
   }, [approverOptions, userMap, task?.requested_approver_id]);
 
+  // Same precedent as pickerUsers: the "made by" list PLUS whoever is already
+  // named, so a person since dropped from the list does not blank out.
+  const madeByPickerUsers = useMemo(
+    () => withCurrentUser(errorMadeByUsers, userMap, task?.error_made_by),
+    [errorMadeByUsers, userMap, task?.error_made_by],
+  );
+
   if (!task) return null;
   const canSave = taskFormValid(form) && !saving;
 
@@ -5393,6 +5609,7 @@ function EditTaskDialog({
           facilityForResident={facilityForResident}
           lockTaskType
           assigneeLocked={!canReassign}
+          errorMadeByUsers={madeByPickerUsers}
         />
 
         <p className="text-xs text-muted-foreground">
@@ -5682,6 +5899,7 @@ function TaskDetailDialog({
   onAskQuestion, onRequestChange, onReopenTask, onEscalate, onSnooze,
   onAttachToTask, onEditTask, onCancelTask, onDeleteTask, busy,
   mayCloseErrors = false, onCloseError, onSetCorrected,
+  errorMadeByUsers = [], onConfirmMadeBy,
   mayReassign = false, reassignRequests = [],
   onAcknowledge, onRequestReassignment, onReassign, onDeclineReassignment, onRecordOutcome,
 }) {
@@ -5955,7 +6173,7 @@ function TaskDetailDialog({
               assignee. Only Operations or an Executive can redirect it.
             </p>
           )}
-          {errorReport && <ErrorFacts task={task} />}
+          {errorReport && <ErrorFacts task={task} nameFor={nameFor} />}
           {/* A recorded verification outcome is the permanent record. */}
           {verification && task.verification_outcome && (
             <p className="text-xs font-medium text-foreground">
@@ -6028,6 +6246,8 @@ function TaskDetailDialog({
             busy={busy}
             onClose={onCloseError}
             onSetCorrected={onSetCorrected}
+            madeByUsers={withCurrentUser(errorMadeByUsers, userMap, task.error_made_by)}
+            onConfirmMadeBy={mayCloseErrors ? onConfirmMadeBy : undefined}
           />
         )}
 
@@ -6090,6 +6310,7 @@ function TaskDetailDialog({
             onSave={onEditTask}
             saving={busy}
             canReassign={mayReassign}
+            errorMadeByUsers={errorMadeByUsers}
           />
         )}
         {mayCancel && (
