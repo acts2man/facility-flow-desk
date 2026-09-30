@@ -1,4 +1,4 @@
--- Minimal shapes of the four tables 20260930182100_sync_has_matched_payments.sql
+-- Minimal shapes of the four tables 20260930115508_sync_has_matched_payments.sql
 -- touches (only the columns it reads or writes), plus the Supabase roles its
 -- REVOKEs name. Nothing here touches the live database.
 \set ON_ERROR_STOP on

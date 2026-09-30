@@ -1,4 +1,4 @@
--- Behaviour of 20260930182100_sync_has_matched_payments.sql.
+-- Behaviour of 20260930115508_sync_has_matched_payments.sql.
 \set ON_ERROR_STOP on
 
 create or replace function pg_temp.flag(p text) returns boolean language sql as

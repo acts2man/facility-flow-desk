@@ -25,7 +25,7 @@ export { buildLinkedDepositIds, isDepositMatched } from "@/lib/depositMatchState
 // bank_payment_match row. Counting bank_payment_match alone would call ~230
 // genuinely reconciled deposits unmatched.
 //
-// The DB trigger in 20260930182100_sync_has_matched_payments.sql recomputes the
+// The DB trigger in 20260930115508_sync_has_matched_payments.sql recomputes the
 // flag from this SAME predicate, so the RPC guards that still read the flag
 // stay in step going forward.
 

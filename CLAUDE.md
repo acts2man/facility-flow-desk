@@ -50,6 +50,7 @@ The following described the retired Base44 backend. Kept for historical context;
 > - **Branching is now OFF. Do NOT re-enable it without first committing a baseline schema dump** — otherwise every preview branch fails from-empty again.
 > - Pre-branching automated track record was **7 migrations over 10 days** (Jun 22 – Jul 2), not "a year."
 > - **No baseline was created. No `SUPABASE_DB_URL` secret exists — nobody should re-add one.** The production applier is the Supabase GitHub integration's **"Deploy to production"** (incremental, on merge to `main`); there is **no `apply-prod` GitHub Action**.
+> - **2026-09-30 — `deploy-migrations` GitHub Action added** (`.github/workflows/deploy-migrations.yml`). Evidence the integration was not applying: `20260930170553` and `20260930180613` merged to `main` (#855) but were absent from the live ledger. The workflow runs `supabase db push` against project `ntkmjjfjlipdqxkykrtw` on push to `main` touching `supabase/migrations/**` (and on manual run, which defaults to `--dry-run`), serialized by a concurrency group. It uses secrets `SUPABASE_ACCESS_TOKEN` + `SUPABASE_DB_PASSWORD` (not `SUPABASE_DB_URL`). It fails if the ledger holds a version with no committed file, so rule 7 below is now load-bearing. If the Supabase integration's "Deploy to production" is also ON, turn one of them off — two appliers on the same merge race.
 
 **Standing rules — every session:**
 
@@ -59,7 +60,7 @@ The following described the retired Base44 backend. Kept for historical context;
 4. **After any merge that carries a migration, verify the objects exist in live** (`list_tables` / `list_migrations` / a `select`) and report it. Merging ≠ applied.
 5. **Tell automated deploys from MCP applies by `created_by`:** `created_by = null` **with** non-empty `statements` = the automated "Deploy to production"; `created_by = <owner account>` = an MCP/direct apply. (Empty `statements` + null = a reconcile/dedup marker.)
 6. **Recovered files** (listed in `.github/recovered-migrations.txt`) are exempt from the content guard (direct `cron.job` write) **only** — verbatim, already applied, never re-run. Every other guard still applies to them; new files get the full guard set; never add to that frozen list.
-7. **Applying a migration via MCP records its OWN version (the apply timestamp), not your filename's.** If you apply via MCP, rename the committed file to the version the ledger recorded, in the same session, and check it. For normal PR work, prefer letting the merge deploy it — Deploy to production is on.
+7. **Applying a migration via MCP records its OWN version (the apply timestamp), not your filename's.** If you apply via MCP, rename the committed file to the version the ledger recorded, in the same session, and check it. For normal PR work, prefer letting the merge deploy it — the `deploy-migrations` workflow applies pending files on merge. An un-renamed MCP apply makes that workflow fail on every merge until fixed.
 
 Full record + the remaining held-PR sequence: [`docs/MIGRATION_CUTOVER_PLAN.md`](docs/MIGRATION_CUTOVER_PLAN.md). ([`docs/MIGRATION_CI_GATE.md`](docs/MIGRATION_CI_GATE.md) is **historical only** — the `apply-prod` design it describes was never used and has been removed.)
 

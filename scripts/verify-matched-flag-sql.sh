@@ -21,7 +21,7 @@ export PATH
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$REPO/supabase/tests/matched_flag"
-MIGRATION="$REPO/supabase/migrations/20260930182100_sync_has_matched_payments.sql"
+MIGRATION="$REPO/supabase/migrations/20260930115508_sync_has_matched_payments.sql"
 WORK="$(mktemp -d)"
 PORT="${PGPORT:-55437}"
 trap 'pg_ctl -D "$WORK/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT

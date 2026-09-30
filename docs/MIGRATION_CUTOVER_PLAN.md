@@ -53,6 +53,12 @@ Quick rules live in [`../CLAUDE.md`](../CLAUDE.md) §0A. This is the fuller reco
 - **"Deploy to production": ON.** This is the applier — incremental `db push` on
   merge to `main`. There is **no `apply-prod` GitHub Action** (removed) and **no
   `SUPABASE_DB_URL` secret** — do not re-add one; nothing needs it.
+- **2026-09-30: `.github/workflows/deploy-migrations.yml` added** — `supabase db push`
+  on push to `main` (paths `supabase/migrations/**`) + manual run (dry-run by default),
+  concurrency-serialized, secrets `SUPABASE_ACCESS_TOKEN` / `SUPABASE_DB_PASSWORD`.
+  Added because #855's two migrations merged but never reached the ledger. Only one
+  applier should be active: if the integration's "Deploy to production" is still ON,
+  turn one off.
 - **No baseline exists**, and none is required for production applies (they're
   incremental). A baseline is only needed if branching/preview DBs are ever wanted.
 

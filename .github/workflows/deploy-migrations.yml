@@ -1,0 +1,93 @@
+name: deploy-migrations (post-merge)
+
+# Applies pending database migrations to production after they land on main.
+#
+# Until this workflow existed, nothing in .github/workflows applied migrations
+# after a merge — every migration was applied by hand (Supabase MCP) and the
+# repo was reconciled afterward (see #857 and CLAUDE.md §0A). This runs
+# `supabase db push`, which applies only the files in supabase/migrations/ whose
+# version is not yet in supabase_migrations.schema_migrations.
+#
+# Required repository secrets (Settings → Secrets and variables → Actions):
+#   SUPABASE_ACCESS_TOKEN  — personal access token for the Supabase CLI
+#   SUPABASE_DB_PASSWORD   — production database password
+#
+# db push fails (and so does this job) if:
+#   - the ledger has a version with no matching file here (a direct apply that
+#     was never committed/renamed — fix the repo, do not work around it), or
+#   - a pending file is OLDER than the newest applied version (rename it to a
+#     current UTC timestamp). --include-all is deliberately NOT used.
+#
+# Manual runs default to a DRY RUN (lists what would be applied, changes
+# nothing). Untick "dry_run" to apply for real.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "supabase/migrations/**"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: only list pending migrations, apply nothing"
+        type: boolean
+        default: true
+
+# Never let two runs push migrations at the same time. Queue, don't cancel —
+# cancelling a push mid-apply is worse than waiting.
+concurrency:
+  group: deploy-migrations-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: supabase db push (production)
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      SUPABASE_PROJECT_REF: ntkmjjfjlipdqxkykrtw
+      # Empty on push events → real apply. Manual runs use the input.
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Require secrets
+        run: |
+          missing=0
+          [ -n "$SUPABASE_ACCESS_TOKEN" ] || { echo "::error::Secret SUPABASE_ACCESS_TOKEN is not set"; missing=1; }
+          [ -n "$SUPABASE_DB_PASSWORD" ]  || { echo "::error::Secret SUPABASE_DB_PASSWORD is not set"; missing=1; }
+          exit $missing
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Migration guard (same check as pre-merge)
+        run: node scripts/lint-migrations.mjs
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Link project
+        run: |
+          set -euo pipefail
+          supabase link --project-ref "$SUPABASE_PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
+
+      - name: supabase db push
+        run: |
+          set -euo pipefail
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "DRY RUN — listing pending migrations only; nothing will be applied."
+            supabase db push --dry-run --password "$SUPABASE_DB_PASSWORD"
+          else
+            supabase db push --yes --password "$SUPABASE_DB_PASSWORD"
+          fi
+
+      - name: Ledger after run
+        if: always()
+        run: supabase migration list --linked --password "$SUPABASE_DB_PASSWORD" || true
