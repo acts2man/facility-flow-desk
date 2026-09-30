@@ -86,3 +86,27 @@ export function resolveLlcSenderIdentity(sender) {
 
   return { ready: !reason, reason, fromEmail, fromName, replyTo };
 }
+
+const escapeHtml = (s) =>
+  String(s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+/**
+ * Default email signature for mail sent from an LLC inbox (TKT-01051):
+ *
+ *   Thank you,
+ *   <llc_sender.display_name>
+ *
+ * Replaces the user's personal signature so LLC mail never carries a staff
+ * member's name. Uses `display_name` only (never llc_id or the legal name).
+ * Returns "" when the identity has no display name.
+ */
+export function buildLlcSignatureHtml(identity) {
+  const name = (identity?.fromName || "").trim();
+  if (!name) return "";
+  return `<div>Thank you,</div><div>${escapeHtml(name)}</div>`;
+}
