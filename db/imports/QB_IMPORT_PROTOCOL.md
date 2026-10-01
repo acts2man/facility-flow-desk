@@ -141,7 +141,45 @@ several, treat them as the same payment. Where a reference is missing, match
 on date plus the summed amount per resident.
 
 Assert after every import: per resident, CRM payments total equals the source
-system's payments total. Four residents failed this and nothing caught it.
+system's payments total PLUS the CRM-native total (see 3.2c and Phase 5).
+Four residents failed the payments-total check and nothing caught it.
+
+**3.2c CLEAR AND REBUILD — ONLY LEGACY ROWS, NEVER CRM-NATIVE ONES.**
+When the CRM already holds payments for a period and the source system holds
+the same money differently, do not try to work out which rows overlap.
+Reconciling two overlapping sets means judging which of two similar rows is
+the duplicate, and you will get it wrong. Clear and rebuild instead — it has
+one right answer.
+
+But clear ONLY rows where `is_legacy_import = true`. Never a date window. The
+CRM went live in May 2026, so any date window straddles both systems. The
+window was always a proxy for "rows that came from QuickBooks"; use the real
+thing. The flag is reliable: `accounting_invoice` 2,532 legacy / 1,247
+CRM-native, `accounting_payment` 1,622 legacy / 2,125 CRM-native, zero nulls
+in either.
+
+What a date window destroys:
+- Fumiko Ferguson's $736.20 payment on 2026-05-28 (ref 2923097) exists in the
+  CRM and not in QuickBooks. A clear-before-date rebuild removed it; it had to
+  be restored by hand.
+- Caleb MacArthur's MasterCare billing for March–May 2026 was never entered in
+  QuickBooks. It was retro-billed in the CRM on 2026-06-14 as three $5,935.35
+  invoices (LLC0002-INV-2026-0001/0002/0003). A date-window rebuild would have
+  deleted $17,806.05 of real billing, and nothing would have flagged it,
+  because QuickBooks has no record of it either.
+
+Before clearing, classify every row in scope into three buckets and report
+the counts:
+- a. in the source system only → import
+- b. in both → rebuild from source
+- c. CRM-native, not in the source → LEAVE ALONE
+
+Bucket (c) is retro-billing, corrections, and anything entered after the
+cutover. It is real and the source system will never show it.
+
+The cascade trigger still fires during a rebuild even when every allocation is
+capped. Find and delete anything it created in the SAME transaction, before
+commit: rows in the period that do not carry the rebuild's own note marker.
 
 **3.3 CAP EVERY ALLOCATION AT THE INVOICE'S OPEN AMOUNT.**
 `cascade_payment_to_oldest` fires whenever a payment exceeds the invoice it
@@ -243,10 +281,14 @@ manually. Check payments against invoices after ANY insert, not just a batch.
 - [ ] Every resident with QuickBooks activity has a stay covering it
 - [ ] Open balances match the FULL customer list
 - [ ] Name variants resolved to one resident each
-- [ ] Payments total equals the source system's payments total, per
-      resident. Invoice balances being correct does not prove the payment
-      side is. Two residents had correct invoice balances while their
-      payments were overstated by $36,402.25 and $219.75.
+- [ ] Per resident: CRM payments total = source system total PLUS the
+      CRM-native total. Asserting against the source alone will pass while
+      CRM-only money is missing — it passed for Fumiko Ferguson with $736.20
+      of real CRM money gone. Report the three bucket counts (3.2c) with the
+      assertion so the CRM-native figure is visible, not assumed. Invoice
+      balances being correct does not prove the payment side is either: two
+      residents had correct invoice balances while their payments were
+      overstated by $36,402.25 and $219.75.
 
 ---
 
