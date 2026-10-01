@@ -157,3 +157,33 @@ GitHub→Base44 schema sync via `entities/*.json` is **unverified for this app**
 (CLAUDE.md §0). After merge and the 2-commit sync, confirm `ResidentNote`,
 `NoteFollowUp`, and `ManagerApprovalRequest` appear in Base44. **If they do not,
 STOP** and use the Base44 AI `write_file` fallback before any UI testing.
+
+---
+
+## Approval-request history (`source_task_id`)
+
+Every `approval_request` task that has a `resident_id` gets **exactly one**
+`billing_general` note on that resident (author = the requester), linked by
+`resident_note.source_task_id` (unique). The note body is what was requested
+(category, amount, "Done when", requested by, due date); its `thread` carries the
+request's history:
+
+| thread `kind` | Source |
+|---|---|
+| `question` | `task_comment.kind = 'question'` — an approver's "Ask a question" |
+| `reply` | the requester's comment while a question was pending (labelled by trigger) |
+| `comment` | any other comment on the request |
+| `decision` | `task_event` approved / declined / cancelled / reopened |
+
+Written only by `public.resident_note_sync_approval_task(task_id)` — idempotent,
+called by triggers on `task`, `task_comment` and `task_event`, so it works from
+any page. Task entries are keyed by `source_ref` (`task_comment:<id>` /
+`task_event:<id>`) and rebuilt on each sync; non-task entries (e.g. follow-up
+completions) are kept. If the task's resident changes the note moves with it; if
+the resident is removed the note is soft-deleted. The note body refreshes from
+the task until someone edits it by hand.
+
+The note card shows **Open approval request** (`/tasks?task=<id>`); the task
+dialog shows **View in resident Notes** (`/residents/:id?tab=notes&note=<id>`).
+Migration: `20261001170620_approval_questions_resident_notes.sql`. Questions and
+the "Question pending" badge: `src/lib/approvalQuestions.js`.
