@@ -48,7 +48,10 @@ const STATUS_LABEL = {
   bank_history: "from bank history",
 };
 
-export default function ReservePlanningSection() {
+// facilityId: the Finance Dashboard's facility dropdown value ("all" or a
+// facility.id). It narrows the per-home table and the completeness banner only;
+// the LLC roll-up is LLC-level by design and always shows every LLC.
+export default function ReservePlanningSection({ facilityId = "all" }) {
   const [trailing, setTrailing] = useState("3");
 
   const { data, isPending, error } = useQuery({
@@ -62,8 +65,12 @@ export default function ReservePlanningSection() {
     },
   });
 
-  const facilities = data?.facilities || [];
+  const allFacilities = data?.facilities || [];
   const llcs = data?.llcs || [];
+  const isFiltered = facilityId !== "all";
+  const facilities = isFiltered
+    ? allFacilities.filter((f) => f.facility_id === facilityId)
+    : allFacilities;
 
   const completeCount = facilities.filter((f) => f.is_complete).length;
   const incompleteCount = facilities.length - completeCount;
@@ -104,7 +111,7 @@ export default function ReservePlanningSection() {
             title="Reserve engine unavailable"
             description="get_reserve_targets did not return. If this persists, the migration may not be applied yet."
           />
-        ) : facilities.length === 0 ? (
+        ) : allFacilities.length === 0 ? (
           <EmptyState title="No operating homes" description="No facilities with payroll or cost data found." />
         ) : (
           <>
@@ -122,6 +129,14 @@ export default function ReservePlanningSection() {
             )}
 
             {/* Per-home targets */}
+            {facilities.length === 0 ? (
+              <div className="mb-6">
+                <EmptyState
+                  title="No reserve data for this home"
+                  description="The selected home has no payroll, fixed-cost, or coded operating data, so the reserve engine did not return a target for it."
+                />
+              </div>
+            ) : (
             <div className="overflow-x-auto mb-6">
               <table className="w-full text-sm">
                 <thead>
@@ -197,12 +212,16 @@ export default function ReservePlanningSection() {
                 </tbody>
               </table>
             </div>
+            )}
 
             {/* LLC roll-up + cash comparison */}
             <div className="flex items-center gap-2 mb-2">
               <Building2 className="w-4 h-4 text-muted-foreground" />
               <h3 className="text-sm font-semibold text-foreground">LLC Roll-Up &amp; Cash Coverage</h3>
             </div>
+            {isFiltered && (
+              <p className="text-xs font-medium text-foreground mb-1">LLC roll-up always shows all LLCs.</p>
+            )}
             <p className="text-xs text-muted-foreground mb-3">
               Bank accounts map to an LLC, not a home, so the reserve target rolls up and cash is compared at the LLC.
               Corporate overhead and bed-lease payouts are held at the LLC, not spread across homes.
