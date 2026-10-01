@@ -1,5 +1,5 @@
 # QuickBooks → CRM Import Protocol
-**Sacramento Senior Care · v1.2 · 2026-10-01**
+**Sacramento Senior Care · v1.3 · 2026-10-01**
 
 Built from the Abounding Peace (LLC-0001) import. Every rule below exists
 because something went wrong without it. Follow in order. Do not skip a
@@ -120,6 +120,28 @@ Map each QuickBooks account to a payer alias. Derive the period from the memo
 **3.2 Dedup against EVERY existing invoice number in the LLC.**
 Not just pre-June, not just the residents you're importing. Scoping the dedup
 window too narrowly let three duplicates through.
+
+**3.2b DEDUP PAYMENTS BY CHECK, NOT BY AMOUNT.**
+Rule 3.2 covers invoices only. Payments need their own rule, and this gap
+caused real damage.
+
+The CRM often holds ONE source-system payment as SEVERAL rows, split across
+the invoices it cleared. QuickBooks holds it as one lump. An
+amount-for-amount dedup therefore finds no match and imports the whole thing
+again.
+
+Check 756728 is one $15,510 payment in QuickBooks. The CRM already held it as
+seven rows totalling $16,356.72. The import added the $15,510 on top. Michael
+Chism ended up with his entire QuickBooks payment history ($40,333) duplicated
+against $19,911.72 already present, showing an $18,965 phantom credit.
+
+So: dedup on the CHECK OR REFERENCE NUMBER and the sum of rows carrying it,
+not on individual amounts. Where the source has one payment and the CRM has
+several, treat them as the same payment. Where a reference is missing, match
+on date plus the summed amount per resident.
+
+Assert after every import: per resident, CRM payments total equals the source
+system's payments total. Four residents failed this and nothing caught it.
 
 **3.3 CAP EVERY ALLOCATION AT THE INVOICE'S OPEN AMOUNT.**
 `cascade_payment_to_oldest` fires whenever a payment exceeds the invoice it
