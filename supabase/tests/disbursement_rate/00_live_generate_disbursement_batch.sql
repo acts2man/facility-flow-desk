@@ -13,7 +13,7 @@
 -- read and confirmed on 2026-09-19, which is what makes the dry-run fingerprint
 -- in 03_behaviour.sql a pure read and therefore safe to take before and after.
 --
--- This is the text 20260919123500_disbursement_batch_shared_rate.sql patches. It
+-- This is the text 20261001202130_disbursement_batch_shared_rate.sql patches. It
 -- is copied in verbatim so a throwaway cluster patches the same bytes production
 -- has: if a needle in that migration were transcribed wrongly, its match-count
 -- assertion would RAISE here first, which is the point of writing the harness

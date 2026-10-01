@@ -40,7 +40,7 @@ export PATH
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$REPO/supabase/tests/disbursement_rate"
-MIGRATION="$REPO/supabase/migrations/20260919123500_disbursement_batch_shared_rate.sql"
+MIGRATION="$REPO/supabase/migrations/20261001202130_disbursement_batch_shared_rate.sql"
 WORK="$(mktemp -d)"
 PORT="${PGPORT:-55436}"
 trap 'pg_ctl -D "$WORK/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT

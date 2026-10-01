@@ -412,7 +412,7 @@ cosmetic refactor with no functional benefit). If W-2 employees are ever added, 
     read the helper, and so does `generate_disbursement_batch` — all three payout paths
     read one definition, so a run cannot disagree with the screens that authorise it.
     See `supabase/migrations/20260919063500_payout_rate_resolution_shared_definition.sql`
-    and `20260919123500_disbursement_batch_shared_rate.sql`. `create_extra_days_payout`
+    and `20261001202130_disbursement_batch_shared_rate.sql`. `create_extra_days_payout`
     still resolves its own and picks non-deterministically among duplicate rows.
 11. **The pay BASIS is resolved in exactly ONE place too: `public.payout_rate_type_at_home()`.**
     Same contract as the rate — one row per `(staff_id, facility_id)`, ACTIVE rows only,

@@ -58,7 +58,7 @@ import path from 'node:path';
 
 const ROOT = process.cwd();
 const SQL = fs.readFileSync(
-  path.join(ROOT, 'supabase/migrations/20260919123500_disbursement_batch_shared_rate.sql'), 'utf8');
+  path.join(ROOT, 'supabase/migrations/20261001202130_disbursement_batch_shared_rate.sql'), 'utf8');
 const EVIDENCE = fs.readFileSync(
   path.join(ROOT, 'supabase/tests/disbursement_rate/00_live_generate_disbursement_batch.sql'), 'utf8');
 
