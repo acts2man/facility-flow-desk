@@ -237,6 +237,13 @@ The migration pipeline sat failed for about two months (CLAUDE.md §0A). The fix
 before it expired. Neither announced itself. After any deploy or load, VERIFY
 it landed — don't assume success because nothing errored.
 
+**6.6 EDIT THE CANONICAL COPY, NOT YOUR LOCAL ONE.**
+A document under review lives in the branch. Editing a local copy and
+re-sending it silently reverts every correction made since. Same defect as
+a migration applied directly while the repo holds a different version:
+two copies, edits on the wrong one. Ask for the current file before
+changing it.
+
 ---
 
 ## STANDING FACTS
@@ -288,8 +295,10 @@ the record before relying on it.
 
 Not review, not care, not experience. Specifically:
 
-1. **Database guards.** `guard_invoice_import_integrity` stopped 161 invoices
-   with no payer. Never disable a guard to get a load through.
+1. **Database guards.** `guard_invoice_import_integrity` stopped the 161-invoice
+   build that had no payer: it raises on the first offender
+   (`ERROR 23514: Invoice 12307-RG has no payer`) and the whole insert rolls
+   back with it. Never disable a guard to get a load through.
 2. **Rolled-back dry runs.** Caught the spillover (69 payments, $87,829.48
    landing on unrelated invoices) before it reached production.
 3. **A second reviewer with its own access.** Claude Code found three defects
