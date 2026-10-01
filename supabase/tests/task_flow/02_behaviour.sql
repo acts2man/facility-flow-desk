@@ -36,7 +36,7 @@ end $$;
 
 -- 2 ── self-approval collapse ────────────────────────────────────────────────
 insert into task (id, title, acceptance_criteria, due_date, task_type, assigned_to, assigned_by, reviewer_id)
-values ('22222222-0000-0000-0000-000000000001', 'self-reviewed', 'done', '2026-09-30', 'task',
+values ('22222222-0000-0000-0000-000000000001', 'self-reviewed', 'done', (now() at time zone 'America/Los_Angeles')::date + 30, 'task',
         'aaaaaaaa-0000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0000-000000000002', 'aaaaaaaa-0000-0000-0000-000000000001');
 update task set status = 'submitted', submitted_at = now() where id = '22222222-0000-0000-0000-000000000001';
 do $$ declare r task; begin
@@ -51,7 +51,7 @@ do $$ declare r task; begin
 end $$;
 -- INSERT path too: a row born 'submitted' with reviewer = assignee is approved on arrival.
 insert into task (id, title, acceptance_criteria, due_date, task_type, status, assigned_to, reviewer_id)
-values ('22222222-0000-0000-0000-000000000002', 'born submitted', 'done', '2026-09-30', 'task', 'submitted',
+values ('22222222-0000-0000-0000-000000000002', 'born submitted', 'done', (now() at time zone 'America/Los_Angeles')::date + 30, 'task', 'submitted',
         'aaaaaaaa-0000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0000-000000000001');
 do $$ begin
   assert (select status from task where id = '22222222-0000-0000-0000-000000000002') = 'approved',
@@ -70,7 +70,7 @@ end $$;
 -- Creator = assignee with an OUTSIDE reviewer is NOT a self-close (the rule is
 -- reviewer = assignee, creator is irrelevant).
 insert into task (id, title, acceptance_criteria, due_date, task_type, assigned_to, assigned_by, reviewer_id)
-values ('33333333-0000-0000-0000-000000000001', 'self-created, outside reviewer', 'done', '2026-09-30', 'task',
+values ('33333333-0000-0000-0000-000000000001', 'self-created, outside reviewer', 'done', (now() at time zone 'America/Los_Angeles')::date + 30, 'task',
         'aaaaaaaa-0000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0000-000000000002');
 update task set status = 'submitted' where id = '33333333-0000-0000-0000-000000000001';
 do $$ begin
@@ -82,7 +82,7 @@ end $$;
 -- 4 ── Error Found cannot self-close ─────────────────────────────────────────
 insert into task (id, title, acceptance_criteria, due_date, task_type, assigned_to, assigned_by,
                   error_what_wrong, error_what_affected)
-values ('44444444-0000-0000-0000-000000000001', 'payment on wrong invoice', 'reposted', '2026-09-30', 'error_found',
+values ('44444444-0000-0000-0000-000000000001', 'payment on wrong invoice', 'reposted', (now() at time zone 'America/Los_Angeles')::date + 30, 'error_found',
         'aaaaaaaa-0000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0000-000000000001',
         'Payment posted to INV-0042 instead of INV-0043', 'Resident statement for September');
 do $$ begin
