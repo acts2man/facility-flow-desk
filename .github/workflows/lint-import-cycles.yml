@@ -1,0 +1,44 @@
+name: lint-import-cycles (pre-merge)
+
+# Guards against the temporal-dead-zone crash class that took the Payments
+# screen down for two weeks (see docs/PAYMENTS_TDZ_CRASH.md).
+#
+# Two independent checks, both cheap:
+#
+#  1. Circular imports under src/lib, src/hooks and src/components/payments.
+#     A cycle is not always fatal, but when one module in the loop reads an
+#     imported binding at top level the bundle throws
+#     "Cannot access 'X' before initialization" with a minified name and no
+#     usable stack, killing the whole page. There are no cycles in those
+#     directories today; this keeps it that way.
+#
+#  2. The ESLint temporal-dead-zone rules (no-undef everywhere in those
+#     directories, no-use-before-define in src/components/payments). This pair
+#     is what actually catches the Payments TDZ defect: a const read during render but
+#     declared further down, and a hook called without being imported.
+#
+# Scoped to these directories rather than the whole repo because they are clean
+# today — the rest of src/ carries pre-existing violations that are not a live
+# crash and are a separate cleanup.
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch: {}
+
+jobs:
+  cycles:
+    name: lint (import cycles + TDZ)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Circular-import guard (src/lib, src/hooks, src/components/payments)
+        run: node scripts/lint-import-cycles.mjs
+      - name: Temporal-dead-zone guard (no-undef / no-use-before-define)
+        run: npx eslint src/lib src/hooks src/components/payments --quiet

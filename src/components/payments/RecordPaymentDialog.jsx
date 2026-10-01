@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, AlertTriangle, ArrowLeft, Info, HandCoins } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -467,6 +467,16 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
     setReference(suggestedReference);
   }, [suggestedReference, referenceTouched, method]);
 
+  // The numeric forms of the two amount inputs. Declared HERE, above their
+  // first reader, and not next to `net` further down: the check-verification
+  // key and the duplicate-check memo below both read grossNum during render,
+  // so a declaration after them is a temporal dead zone — the whole dialog
+  // throws "Cannot access 'grossNum' before initialization" on every render.
+  // That is the Payments outage (docs/PAYMENTS_TDZ_CRASH.md); keep every
+  // reader of these two below this line.
+  const grossNum = Number(gross) || 0;
+  const loanNum = Number(loanAmount) || 0;
+
   // ── Physical-check verification (mirrors Check Register's Rule 2) ────────
   const isCheckMethod = method === "check";
   const [verified, setVerified] = useState(false);
@@ -503,8 +513,6 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
     () => (adjQ.data || []).filter((a) => adjIds.includes(a.id)).reduce((s, a) => s + signedAmount(a), 0),
     [adjQ.data, adjIds],
   );
-  const grossNum = Number(gross) || 0;
-  const loanNum = Number(loanAmount) || 0;
   const net = grossNum + adjTotal - loanNum;
 
   const cfg = methodConfig(method);
