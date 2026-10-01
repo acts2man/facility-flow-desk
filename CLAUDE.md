@@ -485,7 +485,8 @@ consistencyAudit()              // 18-point data integrity check
 /daily-operations           Daily care home operations
 /system-health              System integrity dashboard
 /data-audit                 18-point consistency audit
-/AccountingAuditLog         Accounting action audit trail
+/audit-log                  Universal audit trail (audit_log): who, when, old → new
+/AccountingAuditLog         Retired — redirects to /audit-log
 /WorkflowBuilder            Workflow automation rules
 ```
 

@@ -1,11 +1,14 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { format } from "date-fns";
-import { History } from "lucide-react";
+import { History, ChevronDown, ChevronRight } from "lucide-react";
 import { formatFieldChange, buildResidentMap, buildBillingProfileMap } from "@/lib/billingAudit";
+import { useAuth } from "@/lib/AuthContext";
+import { canReadAuditLog } from "@/lib/permissions";
+import RecordAuditHistory from "@/components/audit/RecordAuditHistory";
 
 const ACTION_COLORS = {
   // money in / positive
@@ -51,7 +54,45 @@ const ACTION_COLORS = {
 // first letter, so swap underscores for spaces before rendering.
 const formatAction = (a) => String(a || "").replace(/_/g, " ");
 
+/**
+ * Resident › Billing › Audit.
+ *
+ * Seats that can read the universal audit_log (the four-role tier or a platform
+ * admin — mirrors _can_read_audit_log) get the real change history from
+ * audit_log: who, when (Pacific), and every field's old → new value. The older
+ * billing_audit_log card stays below it, collapsed, because it carries narrative
+ * notes (payment splits, legacy QuickBooks imports) that audit_log does not.
+ *
+ * billing_audit_log never recorded billing-profile edits made in the profile
+ * editor, which is why this card used to show no history for them.
+ *
+ * Every other seat keeps the billing_audit_log card exactly as before — RLS would
+ * return zero audit_log rows for them.
+ */
 export default function BillingAuditTrail({ residentId }) {
+  const { user, functionalRole } = useAuth();
+  const canReadUniversal = canReadAuditLog(functionalRole) || user?.role === "admin";
+  const [showLegacy, setShowLegacy] = useState(false);
+
+  if (!canReadUniversal) return <LegacyBillingAuditTrail residentId={residentId} />;
+
+  return (
+    <div className="space-y-3">
+      <RecordAuditHistory residentId={residentId} />
+      <button
+        type="button"
+        onClick={() => setShowLegacy(v => !v)}
+        className="text-xs text-muted-foreground hover:text-foreground inline-flex items-center gap-1"
+      >
+        {showLegacy ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+        Billing notes log (older format)
+      </button>
+      {showLegacy ? <LegacyBillingAuditTrail residentId={residentId} /> : null}
+    </div>
+  );
+}
+
+function LegacyBillingAuditTrail({ residentId }) {
   const { data: logs = [], isLoading } = useQuery({
     queryKey: ["billing-audit", residentId],
     queryFn: () => base44.entities.BillingAuditLog.filter({ resident_id: residentId }, "-performed_at", 200),

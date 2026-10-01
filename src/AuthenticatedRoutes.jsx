@@ -69,7 +69,6 @@ import LLCDirectory from '@/pages/LLCDirectory';
 import FacilityDirectory from '@/pages/FacilityDirectory';
 import WorkflowBuilder from '@/pages/WorkflowBuilder';
 import AccountingIntegrations from '@/pages/AccountingIntegrations';
-import AccountingAuditLog from '@/pages/AccountingAuditLog';
 import AccountingExceptions from '@/pages/AccountingExceptions';
 import SLAManagement from '@/pages/SLAManagement';
 import DunningTemplates from '@/pages/DunningTemplates';
@@ -425,7 +424,10 @@ export default function AuthenticatedRoutes() {
         <Route path="/facility-directory" element={<FacilityDirectory />} />
         <Route path="/WorkflowBuilder" element={<WorkflowBuilder />} />
         <Route path="/AccountingIntegrations" element={<AccountingIntegrations />} />
-        <Route path="/AccountingAuditLog" element={<AccountingAuditLog />} />
+        {/* Retired: /AccountingAuditLog read a non-existent accounting_audit_log
+            table and always showed nothing. Send old links/bookmarks to the
+            universal audit log (audit_log). */}
+        <Route path="/AccountingAuditLog" element={<Navigate to="/audit-log" replace />} />
         <Route path="/accounting-exceptions" element={<AccountingExceptions />} />
         <Route path="/SLAManagement" element={<SLAManagement />} />
         <Route path="/DunningTemplates" element={<DunningTemplates />} />
