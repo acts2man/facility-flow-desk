@@ -76,6 +76,9 @@ jobs:
       - name: payout rate-resolution proofs
         run: bash scripts/verify-payout-rate-sql.sh
 
+      - name: payout engine rate/basis proofs (generate_disbursement_batch)
+        run: bash scripts/verify-disbursement-rate-sql.sh
+
       - name: task module proofs
         run: bash scripts/verify-task-sql.sh
 
