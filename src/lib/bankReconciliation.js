@@ -35,6 +35,8 @@
  *   < 0  our books show MORE than the bank    → likely a duplicated import
  */
 
+import { isDepositMatched } from "@/lib/depositMatchState";
+
 export const DISPOSITIONED_STATUSES = ["coded", "reconciled"];
 
 export function round2(n) {
@@ -321,7 +323,11 @@ export function batchSummary(rows) {
  * distinguishes a double-loaded file (one batch) from repeated manual entry
  * (different batches).
  */
-export function duplicateGroups(transactions) {
+// `linkedIds` is the set of deposit ids with a live link row (see
+// depositMatchLinks.js). "Matched" is read from it plus status 'reconciled' —
+// never from the cached has_matched_payments flag, which drifted.
+export function duplicateGroups(transactions, linkedIds = null) {
+  const matched = (r) => isDepositMatched(r, linkedIds);
   const norm = (s) => (s || "").toString().toLowerCase().replace(/\s+/g, " ").trim();
   const groups = new Map();
   for (const t of transactions || []) {
@@ -349,7 +355,7 @@ export function duplicateGroups(transactions) {
         description: rows[0].description,
         statement_month: rows[0].statement_month,
         dispositionedCount: rows.filter(isDispositioned).length,
-        matchedCount: rows.filter((r) => r.has_matched_payments).length,
+        matchedCount: rows.filter(matched).length,
         ...batches,
         rows: rows
           .map((r) => ({
@@ -359,7 +365,7 @@ export function duplicateGroups(transactions) {
             direction: r.direction,
             description: r.description,
             status: r.status,
-            has_matched_payments: !!r.has_matched_payments,
+            is_matched: matched(r),
             statement_month: r.statement_month,
             // Human-readable, straight off the bank_transaction row.
             check_number: r.check_number || null,

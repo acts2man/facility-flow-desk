@@ -23,6 +23,7 @@
 import { TASK_ALERT_TYPES } from "./taskAlerts";
 import { sendTaskAlertEmail } from "./taskAlertEmails";
 import { CLEAR_SNOOZE } from "./taskSnooze";
+import { notifyApprovalAnswer } from "./approvalQuestions";
 
 // How long after posting an author may still edit their own comment.
 export const COMMENT_EDIT_WINDOW_MS = 15 * 60 * 1000;
@@ -76,6 +77,18 @@ export async function postTaskComment(base44, { task, body, attachments = [], au
     await notifyTaskComment(base44, { task, commentBody: text, author, authorName });
   } catch (e) {
     console.warn("[taskComments] notifyTaskComment failed (non-blocking)", e);
+  }
+
+  // Approval request: the database labels the requester's comment 'reply' when
+  // it answers an open question (see src/lib/approvalQuestions.js). On an
+  // approval request the generic comment alert above only reaches the
+  // requester, so the person who ASKED is told here.
+  if (created?.kind === "reply") {
+    try {
+      await notifyApprovalAnswer(base44, { task, reply: created, authorName });
+    } catch (e) {
+      console.warn("[taskComments] notifyApprovalAnswer failed (non-blocking)", e);
+    }
   }
 
   return created;

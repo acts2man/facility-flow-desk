@@ -4,7 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth, useReadOnlyMode } from "@/lib/AuthContext";
 import { READ_ONLY_MESSAGE } from "@/components/ReadOnlyTooltip";
 import { getDepartmentEmailConfig } from "@/lib/departmentEmailConfig";
-import { useLlcSenders, findLlcSender, resolveLlcSenderIdentity, isWorkforceThread } from "@/lib/llcSenders";
+import { useLlcSenders, findLlcSender, resolveLlcSenderIdentity, buildLlcSignatureHtml, isWorkforceThread } from "@/lib/llcSenders";
 import { useDraftAutoSave } from "@/lib/useDraftAutoSave";
 import { uploadCommunicationAttachment } from "@/lib/supabaseStorageClient";
 import {
@@ -246,7 +246,7 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
   // LLC's sender — never the user's personal address or a department default.
   // If the sender row is incomplete, sending is disabled with a reason.
   const isLlcThread = isWorkforceThread(thread);
-  const { data: llcSenders = [] } = useLlcSenders(isLlcThread);
+  const { data: llcSenders = [], isFetched: llcSendersFetched } = useLlcSenders(isLlcThread);
   const llcSender = isLlcThread ? findLlcSender(llcSenders, thread?.department_inbox_id) : null;
   const llcIdentity = isLlcThread ? resolveLlcSenderIdentity(llcSender) : null;
 
@@ -340,13 +340,19 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
       return;
     }
 
+    // LLC threads sign off as the LLC (TKT-01051) — wait for the sender row so
+    // the signature isn't seeded before the LLC name is known.
+    if (isLlcThread && !llcSendersFetched) return;
+
     const lastInbound = [...messages].reverse().find(m => m.direction === "inbound");
     const baseSubject = (lastInbound?.subject || thread.subject || "").replace(/^(re:|fwd?:)\s*/i, "").trim();
 
     // Signature block (blank line to type above + signature). Empty signature
     // ⇒ "" so behavior is unchanged. Seeded into fresh bodies only — the draft
     // branch above returned early, so restored drafts never get it re-added.
-    const sig = (signatureHtml || "").trim();
+    // LLC inbox threads use "Thank you, <LLC name>" instead of the user's
+    // personal signature (TKT-01051).
+    const sig = (isLlcThread ? buildLlcSignatureHtml(llcIdentity) : (signatureHtml || "")).trim();
     const sigBlock = sig ? `<div><br></div><div class="comms-signature">${sig}</div>` : "";
 
     if (actionMode === "reply") {
@@ -404,7 +410,7 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
       if (editorRef.current) editorRef.current.innerHTML = sigBlock;
     }
     prefilledKeyRef.current = key;
-  }, [thread?.id, actionMode, messages.length, linkedContact?.email, user?.email, user?.inbox_email]);
+  }, [thread?.id, actionMode, messages.length, linkedContact?.email, user?.email, user?.inbox_email, llcSendersFetched]);
 
   async function handleFileSelect(e) {
     const files = Array.from(e.target.files || []);

@@ -243,6 +243,13 @@ export function shiftTimestampDays(iso, days) {
   return laTimestampFull(p.Y, p.M, p.D + days, p.h, p.m, p.s);
 }
 
+// The Los_Angeles calendar date (YYYY-MM-DD) an instant falls on — e.g. the day
+// a stored shift_start actually begins, as opposed to its service_date label.
+export function laDateOf(iso) {
+  const p = laPartsOf(iso);
+  return p.Y + '-' + ('0' + p.M).slice(-2) + '-' + ('0' + p.D).slice(-2);
+}
+
 // Shift a YYYY-MM-DD service_date forward by whole days (calendar arithmetic).
 export function shiftDateDays(dateISO, days) {
   const [Y, M, D] = dateISO.split('-').map(Number);

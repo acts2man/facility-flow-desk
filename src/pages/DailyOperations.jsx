@@ -3,9 +3,9 @@ import React, { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { llcShortName, sortLlcsByLabel } from "@/lib/llcLabel";
-import { format, isToday, parseISO, differenceInDays, startOfDay, endOfDay } from "date-fns";
+import { format, parseISO, differenceInDays } from "date-fns";
 import { useNavigate } from "react-router-dom";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -135,6 +135,21 @@ export default function DailyOperations() {
     return new Set(facilities.filter(f => f.llc_id === llcRecord.llc_id || f.llc_id === llcRecord.id).map(f => f.id));
   }, [selectedLLC, llcs, facilities]);
 
+  // A bank transaction's LLC comes from its own llc_id. bank_transaction.facility_id
+  // is never populated — the home lives only on transaction_allocation — so the
+  // old `llcFacilityIds.has(t.facility_id)` check zeroed every bank figure below
+  // whenever a specific LLC was picked.
+  const txnInLlc = useMemo(() => {
+    if (selectedLLC === "all") return () => true;
+    const llcRecord = llcs.find(l => l.id === selectedLLC);
+    if (!llcRecord) return () => false;
+    return (t) => !!t?.llc_id && (t.llc_id === llcRecord.llc_id || t.llc_id === llcRecord.id);
+  }, [selectedLLC, llcs]);
+  // An allocation belongs to the selected LLC through ITS home; an allocation
+  // with no home falls back to its transaction's LLC.
+  const allocInLlc = (a, txn) =>
+    selectedLLC === "all" || (a.facility_id ? llcFacilityIds.has(a.facility_id) : txnInLlc(txn));
+
   const facilityMap = useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f])), [facilities]);
   const transactionMap = useMemo(() => Object.fromEntries(transactions.map(t => [t.id, t])), [transactions]);
 
@@ -163,10 +178,9 @@ export default function DailyOperations() {
   // Today's expenses = bank transactions today
   const todayExpenses = useMemo(() => {
     return transactions
-      .filter(t => t.transaction_date === todayStr && (t.amount || 0) < 0 &&
-        (selectedLLC === "all" || llcFacilityIds.has(t.facility_id)))
+      .filter(t => t.transaction_date === todayStr && (t.amount || 0) < 0 && txnInLlc(t))
       .reduce((s, t) => s + Math.abs(t.amount || 0), 0);
-  }, [transactions, todayStr, selectedLLC, llcFacilityIds]);
+  }, [transactions, todayStr, txnInLlc]);
 
   // Month expenses via allocations
   const monthExpenses = useMemo(() => {
@@ -175,7 +189,7 @@ export default function DailyOperations() {
       if (!txn) return sum;
       const txnMonth = (txn.transaction_date || "").substring(0, 7);
       if (txnMonth !== thisMonth) return sum;
-      if (selectedLLC !== "all" && !llcFacilityIds.has(txn.facility_id)) return sum;
+      if (!allocInLlc(a, txn)) return sum;
       const cat = categories.find(c => c.id === a.expense_category_id);
       // Expense only — exclude income (6xx) and non-expense (9xx) so they don't
       // inflate the expense total. The old `group === "Non-Expense"` check was
@@ -184,7 +198,7 @@ export default function DailyOperations() {
       // Refund (credit-expense deposit) nets the expense down; amount is positive.
       return sum + (isDepositTransaction(txn) ? -(a.amount || 0) : (a.amount || 0));
     }, 0);
-  }, [allocations, transactionMap, thisMonth, selectedLLC, llcFacilityIds, categories]);
+  }, [allocations, transactionMap, thisMonth, selectedLLC, llcFacilityIds, txnInLlc, categories]);
 
   const todayNet = todayRevenue - todayExpenses;
   const monthNet = monthRevenue - monthExpenses;
@@ -202,23 +216,20 @@ export default function DailyOperations() {
 
   // Uncategorized transactions
   const uncodedCount = transactions.filter(t =>
-    t.status === "pending_coding" &&
-    (selectedLLC === "all" || llcFacilityIds.has(t.facility_id))
+    t.status === "pending_coding" && txnInLlc(t)
   ).length;
   const uncodedAmount = transactions
-    .filter(t => t.status === "pending_coding" && (selectedLLC === "all" || llcFacilityIds.has(t.facility_id)))
+    .filter(t => t.status === "pending_coding" && txnInLlc(t))
     .reduce((s, t) => s + Math.abs(t.amount || 0), 0);
 
   // Missing receipts on coded transactions
   const missingReceiptCount = transactions.filter(t =>
-    t.status === "coded" && !t.receipt_url &&
-    (selectedLLC === "all" || llcFacilityIds.has(t.facility_id))
+    t.status === "coded" && !t.receipt_url && txnInLlc(t)
   ).length;
 
   // Unreconciled deposits (possible matches)
   const unreconciledDeposits = transactions.filter(t =>
-    (t.amount || 0) > 0 && !t.reconciled &&
-    (selectedLLC === "all" || llcFacilityIds.has(t.facility_id))
+    (t.amount || 0) > 0 && !t.reconciled && txnInLlc(t)
   ).length;
 
   // Stale collection cases (7+ days no contact)
@@ -249,7 +260,12 @@ export default function DailyOperations() {
       const cat = categories.find(c => c.id === a.expense_category_id);
       // Expense only — exclude income (6xx) and non-expense (9xx)
       if (accountTypeOf(cat) !== "expense") return;
-      const fid = txn.facility_id || "unknown";
+      if (!allocInLlc(a, txn)) return;
+      // The home is the ALLOCATION's, and the dollars are the allocation's
+      // share — a census split across four homes adds a.amount to each home,
+      // never the full bank amount. (txn.facility_id is never populated, so the
+      // old grouping put every expense under "unknown".)
+      const fid = a.facility_id || "unknown";
       if (!map[fid]) map[fid] = { revenue: 0, expenses: 0 };
       // Refund (credit-expense deposit) nets the expense down; amount is positive.
       map[fid].expenses += isDepositTransaction(txn) ? -(a.amount || 0) : (a.amount || 0);
@@ -264,7 +280,7 @@ export default function DailyOperations() {
         net: Math.round((data.revenue - data.expenses) * 100) / 100,
       }))
       .sort((a, b) => b.net - a.net);
-  }, [scopedInvoices, allocations, transactionMap, categories, facilityMap, thisMonth]);
+  }, [scopedInvoices, allocations, transactionMap, categories, facilityMap, thisMonth, selectedLLC, llcFacilityIds, txnInLlc]);
 
   const hasAlerts = uncodedCount > 0 || missingReceiptCount > 0 || overdueInvoices.length > 0 || staleCases > 0 || unreconciledDeposits > 0;
 

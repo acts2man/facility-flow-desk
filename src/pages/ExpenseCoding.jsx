@@ -1,5 +1,5 @@
 import { listAll, filterAll } from "@/lib/paginatedFetch";
-import React, { useMemo, useState, useEffect, useRef } from "react";
+import React, { useCallback, useMemo, useState, useEffect, useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
 import { BUCKETS } from "@/lib/supabaseStorageClient";
@@ -2198,6 +2198,19 @@ export default function ExpenseCoding() {
     };
   };
 
+  // The picked home's LLC, as the row-side predicate for the Facility filter.
+  const facilityFilterRow = facilityFilter === "all" ? null : facilities.find(f => f.id === facilityFilter) || null;
+  const rowInFacilityLlc = useCallback((t) => {
+    const facLlcKey = facilityFilterRow?.llc_id;
+    if (!facLlcKey) return false;
+    const rowKey = t.llc_id || bankAccountById[t.bank_account_id]?.llc_id || null;
+    if (!rowKey) return false;
+    if (rowKey === facLlcKey) return true;
+    const a = llcs.find(l => l.llc_id === rowKey || l.id === rowKey);
+    const b = llcs.find(l => l.llc_id === facLlcKey || l.id === facLlcKey);
+    return !!a && !!b && a.id === b.id;
+  }, [facilityFilterRow, bankAccountById, llcs]);
+
   const filtered = useMemo(() => transactions.filter(t => {
     if (llcFilter !== "all") {
       // Match against both formats (canonical or entity id) on the row's effective LLC key.
@@ -2209,14 +2222,20 @@ export default function ExpenseCoding() {
         if (!filterLlc || !rowLlc || filterLlc.id !== rowLlc.id) return false;
       }
     }
-    if (facilityFilter !== "all" && t.facility_id !== facilityFilter) return false;
+    // Facility filter. bank_transaction.facility_id is never populated — a
+    // home lives only on transaction_allocation, and this queue is UNCODED rows,
+    // which have no allocations and therefore no home yet. Filtering on
+    // t.facility_id returned zero rows for every home. An uncoded row can only
+    // be scoped by LLC, so picking a home narrows to that home's LLC (see the
+    // note under the filter bar) instead of silently emptying the queue.
+    if (facilityFilter !== "all" && !rowInFacilityLlc(t)) return false;
     if (missingReceiptOnly && t.receipt_url) return false;
     if (vendorSearch) {
       const q = vendorSearch.toLowerCase();
       return (t.vendor_name || "").toLowerCase().includes(q) || (t.description || "").toLowerCase().includes(q);
     }
     return true;
-  }), [transactions, llcFilter, facilityFilter, vendorSearch, missingReceiptOnly, llcs, bankAccountById]);
+  }), [transactions, llcFilter, facilityFilter, vendorSearch, missingReceiptOnly, llcs, bankAccountById, rowInFacilityLlc]);
 
   // Only non-reconciled rows are selectable (reconciled rows can't be recoded).
   // `filtered` spans the ENTIRE pending set (see fetchAllPending), so this — and
@@ -2408,6 +2427,14 @@ export default function ExpenseCoding() {
         </button>
         <ApplyVendorRulesButton />
       </div>
+
+      {facilityFilterRow && (
+        <div className="mb-2 text-xs text-muted-foreground">
+          Uncoded transactions have no home until they are coded, so this list is scoped by LLC:
+          showing every uncoded transaction in {llcDisplay(facilityFilterRow.llc_id).label}, the LLC
+          that {facilityFilterRow.name} belongs to.
+        </div>
+      )}
 
       {!isLoading && transactions.length > 0 && (
         <div className="mb-3 text-xs text-muted-foreground">

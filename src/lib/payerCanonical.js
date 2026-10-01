@@ -153,3 +153,18 @@ export function getSecondaryProfile(profiles, aliases) {
 // PRIVATE_PAY_FULL = "private_pay_full_private_pay"), a distinct canonical from
 // the resident's-portion private pay. The intake checklist reuses it directly —
 // no TODO needed, no fallback-to-false required.
+
+// True when ANY of the resident's billing profiles is active and backed by a
+// MasterCare alias (Long-Term or Recuperative), primary or not. Drives the
+// "MasterCare Care Navigator" header card. Dispatches off the alias canonical;
+// only when a profile has no resolvable alias does it fall back to the
+// profile's payer_name text.
+export function hasActiveMasterCareProfile(profiles, aliases) {
+  if (!Array.isArray(profiles)) return false;
+  return profiles.some((p) => {
+    if (!p || p.status !== "active") return false;
+    const alias = aliasForProfile(p, aliases);
+    if (alias) return isMasterCare(alias);
+    return /mastercare/i.test(String(p.payer_name || "").replace(/\s+/g, ""));
+  });
+}

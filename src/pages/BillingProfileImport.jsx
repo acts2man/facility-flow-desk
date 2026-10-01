@@ -190,6 +190,16 @@ export default function BillingProfileImport() {
           if (row.llc_id) profileData.llc_id = row.llc_id;
           if (row.llc_license) profileData.llc_license = row.llc_license;
 
+          // Bed-lease residents: the Private Pay portion is collected by the
+          // leasing home, not SSC. Even though the bulk-import path does not set
+          // recurring explicitly today, pin it off and clear next_invoice_date
+          // for this case so a future edit to the template can't silently start
+          // billing. The DB trigger enforces the same rule server-side.
+          if (resident.placement_type === "bed_lease" && billingType === "private_pay") {
+            profileData.recurring_enabled = false;
+            profileData.next_invoice_date = null;
+          }
+
           await base44.entities.BillingProfile.create(profileData);
           results.success.push({ row: i + 2, resident: residentName, payer: row.payer_name });
         } catch (err) {

@@ -24,7 +24,7 @@ set client_min_messages = warning;
 
 -- 1 ── acknowledgment ────────────────────────────────────────────────────────
 insert into task (id, title, acceptance_criteria, due_date, task_type, assigned_to, assigned_by, reviewer_id)
-values ('77777777-0000-0000-0000-000000000001', 'to acknowledge', 'done', '2026-09-30', 'task',
+values ('77777777-0000-0000-0000-000000000001', 'to acknowledge', 'done', (now() at time zone 'America/Los_Angeles')::date + 30, 'task',
         'aaaaaaaa-0000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0000-000000000002', 'aaaaaaaa-0000-0000-0000-000000000002');
 do $$ begin
   begin
@@ -50,11 +50,11 @@ end $$;
 -- 2 ── department vocabulary ─────────────────────────────────────────────────
 do $$ begin
   begin
-    insert into task (title, acceptance_criteria, due_date, task_type, department) values ('x', 'y', '2026-09-30', 'task', 'marketing');
+    insert into task (title, acceptance_criteria, due_date, task_type, department) values ('x', 'y', (now() at time zone 'America/Los_Angeles')::date + 30, 'task', 'marketing');
     raise exception 'unknown department must be refused';
   exception when check_violation then null; end;
   insert into task (id, title, acceptance_criteria, due_date, task_type, department, assigned_to, assigned_by)
-  values ('77777777-0000-0000-0000-000000000002', 'dept task', 'y', '2026-09-30', 'task', 'accounting',
+  values ('77777777-0000-0000-0000-000000000002', 'dept task', 'y', (now() at time zone 'America/Los_Angeles')::date + 30, 'task', 'accounting',
           'aaaaaaaa-0000-0000-0000-000000000012', 'aaaaaaaa-0000-0000-0000-000000000001');
 end $$;
 \echo '2. department vocabulary ................... ok'
@@ -183,7 +183,7 @@ do $$ declare n int; d date; begin
   -- the unique index is the last line of defence
   begin
     insert into task (title, acceptance_criteria, due_date, task_type, source, source_entity_type, source_entity_id, verification_period)
-    select 'dup', 'x', '2026-09-30', 'insurance_verification', 'auto', 'billing_profile', source_entity_id, '2026-09'
+    select 'dup', 'x', (now() at time zone 'America/Los_Angeles')::date + 30, 'insurance_verification', 'auto', 'billing_profile', source_entity_id, '2026-09'
       from task where task_type = 'insurance_verification' limit 1;
     raise exception 'a second task for the same profile and month must be refused';
   exception when unique_violation then null; end;
@@ -210,12 +210,12 @@ do $$ declare v uuid; begin
     raise exception 'verification_outcome on a plain task must be refused';
   exception when check_violation then null; end;
   begin
-    insert into task (title, acceptance_criteria, due_date, task_type) values ('no period', 'x', '2026-09-30', 'insurance_verification');
+    insert into task (title, acceptance_criteria, due_date, task_type) values ('no period', 'x', (now() at time zone 'America/Los_Angeles')::date + 30, 'insurance_verification');
     raise exception 'an insurance_verification row without a period must be refused';
   exception when check_violation then null; end;
   -- error_found rule 2 still stands after the function replacement
   begin
-    insert into task (title, acceptance_criteria, due_date, task_type, status) values ('err', 'x', '2026-09-30', 'error_found', 'approved');
+    insert into task (title, acceptance_criteria, due_date, task_type, status) values ('err', 'x', (now() at time zone 'America/Los_Angeles')::date + 30, 'error_found', 'approved');
     raise exception 'rule 2 must survive';
   exception when check_violation then null; end;
 end $$;
