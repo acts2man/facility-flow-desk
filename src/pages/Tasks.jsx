@@ -115,6 +115,7 @@ import {
   canCloseFromAssigneeSeat,
   selfClosesOnSubmit,
 } from "@/lib/taskApprovals";
+import { askApprovalQuestion, isQuestionPending } from "@/lib/approvalQuestions";
 import {
   TASK_TYPE_TASK,
   TASK_TYPE_ERROR_FOUND,
@@ -1378,7 +1379,8 @@ export default function Tasks() {
       // is holding for the approver's note must stay open until they open the
       // task, so the outcome (and its comment thread) stays visible to them.
       await resolveTaskAlerts(base44, task.id, {
-        types: [TASK_ALERT_TYPES.APPROVAL_REQUESTED],
+        // A decided request no longer needs its open question answered.
+        types: [TASK_ALERT_TYPES.APPROVAL_REQUESTED, TASK_ALERT_TYPES.APPROVAL_QUESTION],
         resolvedBy: user?.email,
       });
       await createTaskAlert(base44, {
@@ -1433,7 +1435,8 @@ export default function Tasks() {
       // exec group. The requester's comment alert (the decline note) stays open
       // until they open the task, so the outcome remains visible on their queue.
       await resolveTaskAlerts(base44, task.id, {
-        types: [TASK_ALERT_TYPES.APPROVAL_REQUESTED],
+        // A decided request no longer needs its open question answered.
+        types: [TASK_ALERT_TYPES.APPROVAL_REQUESTED, TASK_ALERT_TYPES.APPROVAL_QUESTION],
         resolvedBy: user?.email,
       });
       await createTaskAlert(base44, {
@@ -1449,6 +1452,35 @@ export default function Tasks() {
       invalidateAll();
       if (res?.claimed) toast({ title: "Declined", description: "The requester has been notified." });
       else toast({ title: "Already actioned by someone else", variant: "destructive" });
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  // ── "Ask a question" on an approval request ─────────────────────────────
+  // NOT a decision: it writes a task_comment (kind='question') and notifies
+  // the requester. It never goes through claimApprovalDecision and never
+  // touches status / approved_by / closed_at, so the request stays open and
+  // "first decision wins" is unaffected. Same per-request gate as Approve /
+  // Decline — whoever may decide this request may ask about it.
+  const askApprovalQuestionMutation = useMutation({
+    mutationFn: async ({ task, question }) => {
+      if (!canDecideApproval({ task, functionalRole, userId: user?.id })) {
+        throw new Error("You are not the approver on this request.");
+      }
+      return askApprovalQuestion(base44, {
+        task,
+        question,
+        author: user,
+        authorName: displayName(user),
+      });
+    },
+    onSuccess: (_d, { task }) => {
+      invalidateAll();
+      qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
+      toast({
+        title: "Question sent",
+        description: "The request stays open. The requester has been notified.",
+      });
     },
     onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
@@ -2621,7 +2653,12 @@ export default function Tasks() {
               onOpen={(id) => setDetailTaskId(id)}
               onApprove={(t) => approveApprovalMutation.mutate(t)}
               onDecline={(t, reason) => declineApprovalMutation.mutate({ task: t, reason })}
-              busy={approveApprovalMutation.isPending || declineApprovalMutation.isPending}
+              onAskQuestion={(t, question) => askApprovalQuestionMutation.mutate({ task: t, question })}
+              busy={
+                approveApprovalMutation.isPending ||
+                declineApprovalMutation.isPending ||
+                askApprovalQuestionMutation.isPending
+              }
             />
           </TabsContent>
         )}
@@ -2766,6 +2803,12 @@ export default function Tasks() {
         onRecordOutcome={(outcome, note) =>
           recordOutcomeMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), outcome, note })
         }
+        // Approval request decision controls (same gate + mutations as the
+        // Approvals tab card).
+        mayDecideApproval={mayDecideApproval}
+        onApproveApproval={(t) => approveApprovalMutation.mutate(t)}
+        onDeclineApproval={(t, reason) => declineApprovalMutation.mutate({ task: t, reason })}
+        onAskApprovalQuestion={(t, question) => askApprovalQuestionMutation.mutate({ task: t, question })}
         onPostUpdate={(body, attachments) =>
           postUpdateMutation.mutateAsync({
             task: tasks.find((t) => t.id === detailTaskId),
@@ -2830,7 +2873,10 @@ export default function Tasks() {
           requestReassignMutation.isPending ||
           reassignMutation.isPending ||
           declineReassignMutation.isPending ||
-          recordOutcomeMutation.isPending
+          recordOutcomeMutation.isPending ||
+          approveApprovalMutation.isPending ||
+          declineApprovalMutation.isPending ||
+          askApprovalQuestionMutation.isPending
         }
       />
     </div>
@@ -4324,7 +4370,7 @@ function InsuranceVerificationTab({ tasks, nameFor, residentNameFor, defaultAssi
 
 function ApprovalsQueue({
   approvals, generalTier = true, canDecide, nameFor, focusTaskId,
-  onOpen, onApprove, onDecline, busy,
+  onOpen, onApprove, onDecline, onAskQuestion, busy,
 }) {
   if (approvals.length === 0) {
     return <EmptyState text="No approval requests waiting. 🎉" />;
@@ -4347,6 +4393,7 @@ function ApprovalsQueue({
           onOpen={() => onOpen?.(t.id)}
           onApprove={() => onApprove(t)}
           onDecline={(reason) => onDecline(t, reason)}
+          onAskQuestion={(question) => onAskQuestion?.(t, question)}
           busy={busy}
         />
       ))}
@@ -4356,10 +4403,8 @@ function ApprovalsQueue({
 
 function ApprovalRequestCard({
   task, requesterName, targetedApproverName, canDecide = true, focused,
-  onOpen, onApprove, onDecline, busy,
+  onOpen, onApprove, onDecline, onAskQuestion, busy,
 }) {
-  const [declining, setDeclining] = useState(false);
-  const [reason, setReason] = useState("");
   const age = approvalAgeDays(task);
 
   return (
@@ -4372,6 +4417,7 @@ function ApprovalRequestCard({
                 {task.title}
               </button>
               <ApprovalBadge task={task} />
+              <QuestionPendingBadge task={task} />
               <PriorityBadge priority={task.priority} />
               <TaskLinkChips task={task} />
             </div>
@@ -4416,58 +4462,129 @@ function ApprovalRequestCard({
               <MessageSquare className="w-3.5 h-3.5" /> Open thread
             </button>
           </div>
-
-          {/* No controls for a viewer who may not decide THIS request — the
-              named-approver seat is scoped to the one request pointed at them,
-              so a request they can see but not decide shows read-only. */}
-          {canDecide && (
-            <div className="flex flex-col gap-2 flex-shrink-0">
-              <Button
-                size="sm"
-                onClick={onApprove}
-                disabled={busy}
-                className="gap-1.5 bg-emerald-600 hover:bg-emerald-700"
-              >
-                <CheckCircle2 className="w-4 h-4" /> Approve
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy}
-                onClick={() => setDeclining((v) => !v)}
-                className="gap-1.5"
-              >
-                <ThumbsDown className="w-4 h-4" /> Decline
-              </Button>
-            </div>
-          )}
         </div>
 
-        {/* A decline REQUIRES a reason — it is what the requester is told. */}
-        {canDecide && declining && (
-          <div className="mt-3 flex items-center gap-2">
-            <Input
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              placeholder="Why is this being declined? (required)"
-              className="h-9 text-sm"
-            />
-            <Button
-              size="sm"
-              variant="destructive"
-              disabled={busy || !reason.trim()}
-              onClick={() => {
-                onDecline(reason.trim());
-                setReason("");
-                setDeclining(false);
-              }}
-            >
-              Decline
-            </Button>
-          </div>
+        {/* No controls for a viewer who may not decide THIS request — the
+            named-approver seat is scoped to the one request pointed at them,
+            so a request they can see but not decide shows read-only. */}
+        {canDecide && (
+          <ApprovalDecisionControls
+            onApprove={onApprove}
+            onDecline={onDecline}
+            onAskQuestion={onAskQuestion}
+            busy={busy}
+          />
         )}
       </CardContent>
     </Card>
+  );
+}
+
+// "Question pending" — an approver asked something the requester has not yet
+// answered. Display only: Approve and Decline stay available while it shows.
+function QuestionPendingBadge({ task }) {
+  if (!isQuestionPending(task)) return null;
+  return (
+    <Badge
+      className="border-0 bg-amber-100 text-amber-800 gap-1 inline-flex items-center"
+      title={`Asked ${fmtWhen(task.question_pending_since)} — waiting on the requester's reply`}
+    >
+      <HelpCircle className="w-3 h-3" /> Question pending
+    </Badge>
+  );
+}
+
+// Approve / Decline / Ask a question for ONE approval request. Shared by the
+// Approvals tab card and the task detail dialog so the two can never drift.
+// Decline and Ask each open a required text box; a question is NOT a decision
+// (see src/lib/approvalQuestions.js) and leaves the request open.
+function ApprovalDecisionControls({ onApprove, onDecline, onAskQuestion, busy }) {
+  const [mode, setMode] = useState(null); // null | 'decline' | 'question'
+  const [text, setText] = useState("");
+  const toggle = (m) => {
+    setMode((cur) => (cur === m ? null : m));
+    setText("");
+  };
+  const send = () => {
+    const value = text.trim();
+    if (!value) return;
+    if (mode === "decline") onDecline(value);
+    else if (mode === "question") onAskQuestion?.(value);
+    setText("");
+    setMode(null);
+  };
+
+  return (
+    <div className="mt-3 space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          size="sm"
+          onClick={onApprove}
+          disabled={busy}
+          className="gap-1.5 bg-emerald-600 hover:bg-emerald-700"
+        >
+          <CheckCircle2 className="w-4 h-4" /> Approve
+        </Button>
+        <Button
+          size="sm"
+          variant={mode === "decline" ? "secondary" : "outline"}
+          disabled={busy}
+          onClick={() => toggle("decline")}
+          className="gap-1.5"
+        >
+          <ThumbsDown className="w-4 h-4" /> Decline
+        </Button>
+        {onAskQuestion && (
+          <Button
+            size="sm"
+            variant={mode === "question" ? "secondary" : "outline"}
+            disabled={busy}
+            onClick={() => toggle("question")}
+            className="gap-1.5"
+          >
+            <HelpCircle className="w-4 h-4" /> Ask a question
+          </Button>
+        )}
+      </div>
+
+      {/* A decline REQUIRES a reason — it is what the requester is told. */}
+      {mode === "decline" && (
+        <div className="flex items-center gap-2">
+          <Input
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="Why is this being declined? (required)"
+            className="h-9 text-sm"
+            autoFocus
+          />
+          <Button size="sm" variant="destructive" disabled={busy || !text.trim()} onClick={send}>
+            Decline
+          </Button>
+        </div>
+      )}
+
+      {/* A question REQUIRES text. Sending it does not decide the request. */}
+      {mode === "question" && (
+        <div className="space-y-1.5">
+          <Textarea
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="What do you need to know before deciding? (required)"
+            rows={2}
+            className="text-sm"
+            autoFocus
+          />
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs text-muted-foreground">
+              The request stays open — you can still approve or decline it.
+            </p>
+            <Button size="sm" disabled={busy || !text.trim()} onClick={send} className="gap-1.5">
+              <Send className="w-4 h-4" /> Send
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -5684,9 +5801,27 @@ function TaskDetailDialog({
   mayCloseErrors = false, onCloseError, onSetCorrected,
   mayReassign = false, reassignRequests = [],
   onAcknowledge, onRequestReassignment, onReassign, onDeclineReassignment, onRecordOutcome,
+  mayDecideApproval, onApproveApproval, onDeclineApproval, onAskApprovalQuestion,
 }) {
   const qc = useQueryClient();
   const taskId = task?.id || null;
+  const { canOpenResident } = React.useContext(TaskLinkNames);
+
+  // The resident's Notes entry that mirrors this approval request (written by
+  // the database — see src/lib/approvalQuestions.js). Used only for the
+  // "View in resident Notes" deep link.
+  const approvalNoteResidentId =
+    task && isApprovalRequest(task) && task.resident_id ? task.resident_id : null;
+  const { data: approvalNoteId = null } = useQuery({
+    queryKey: ["approval-resident-note", taskId, approvalNoteResidentId],
+    enabled: !!taskId && open && !!approvalNoteResidentId && canOpenResident,
+    staleTime: 30000,
+    queryFn: async () => {
+      const rows = await base44.entities.ResidentNote.filter({ source_task_id: taskId }, "-created_date", 1);
+      const note = Array.isArray(rows) ? rows.find((n) => !n.deleted_at) : null;
+      return note?.id || null;
+    },
+  });
   const [editOpen, setEditOpen] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -5824,6 +5959,7 @@ function TaskDetailDialog({
             <PriorityBadge priority={task.priority} />
             <StatusBadge task={task} />
             <ApprovalBadge task={task} />
+            <QuestionPendingBadge task={task} />
             <ErrorFoundBadge task={task} />
             <VerificationBadge task={task} />
             <DepartmentChip task={task} />
@@ -5970,6 +6106,17 @@ function TaskDetailDialog({
           {approval && task.status === "rework" && task.review_note && (
             <p className="text-xs font-medium text-red-600">Declined: {task.review_note}</p>
           )}
+          {/* The request's full history is mirrored to the resident's Notes. */}
+          {approval && task.resident_id && canOpenResident && (
+            <p className="text-xs">
+              <Link
+                to={`/residents/${task.resident_id}?tab=notes${approvalNoteId ? `&note=${approvalNoteId}` : ""}`}
+                className="text-blue-600 hover:underline"
+              >
+                View in resident Notes
+              </Link>
+            </p>
+          )}
           <AttachmentsRow task={task} />
           {/* auth_renewal tasks get the authorization's current end date and a
               shortcut straight to the editor. Closing one is the nightly sync's
@@ -6049,6 +6196,20 @@ function TaskDetailDialog({
             onReassign={(newAssigneeId) => onReassign?.(newAssigneeId, pendingReassign)}
             onDecline={(reason) => onDeclineReassignment?.(pendingReassign, reason)}
           />
+        )}
+
+        {/* Approval request: the same Approve / Decline / Ask a question the
+            Approvals tab card shows, for whoever may decide THIS request. */}
+        {approval && task.status === "pending" && mayDecideApproval?.(task) && (
+          <div className="border-t pt-3">
+            <p className="text-xs font-semibold text-muted-foreground">Decision</p>
+            <ApprovalDecisionControls
+              onApprove={() => onApproveApproval?.(task)}
+              onDecline={(reason) => onDeclineApproval?.(task, reason)}
+              onAskQuestion={(question) => onAskApprovalQuestion?.(task, question)}
+              busy={busy}
+            />
+          </div>
         )}
 
         {/* Insurance verification: outcome + note, the ONLY way it closes. */}
@@ -6133,7 +6294,19 @@ function TimelineComment({ comment, authorName, canEdit, onEdit, busy }) {
   return (
     <div className="rounded-lg border bg-muted/30 px-3 py-2">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold">{authorName}</span>
+        <span className="text-xs font-semibold inline-flex items-center gap-1.5">
+          {authorName}
+          {comment.kind === "question" && (
+            <Badge className="border-0 bg-amber-100 text-amber-800 gap-1 px-1.5 py-0 text-[10px] font-medium">
+              <HelpCircle className="w-3 h-3" /> asked a question
+            </Badge>
+          )}
+          {comment.kind === "reply" && (
+            <Badge className="border-0 bg-emerald-100 text-emerald-800 px-1.5 py-0 text-[10px] font-medium">
+              answered
+            </Badge>
+          )}
+        </span>
         <span className="text-xs text-slate-400">
           {fmtWhen(comment.created_at)}
           {comment.edited_at ? " · edited" : ""}

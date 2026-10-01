@@ -50,6 +50,8 @@ const ALERT = {
   APPROVAL_REQUESTED: "task_approval_requested",
   APPROVAL_GRANTED: "task_approval_granted",
   APPROVAL_DECLINED: "task_approval_declined",
+  APPROVAL_QUESTION: "task_approval_question",
+  APPROVAL_ANSWERED: "task_approval_answered",
   // Error Found flow (see src/lib/taskErrorFound.js).
   ERROR_REPORTED: "task_error_reported",
   ERROR_CLOSED: "task_error_closed",
@@ -201,6 +203,30 @@ function buildEmail(alertType, { task, recipient, actorName, commentBody }) {
           `Task: ${title}`,
           `Question: ${previewBody(commentBody)}`,
           `Answer it here: ${link}`,
+        ],
+      };
+    // A question on an approval request. Not a decision — the request is
+    // still open and can still be approved or declined.
+    case ALERT.APPROVAL_QUESTION:
+      return {
+        subject: `Question on approval request: ${title}`,
+        lines: [
+          `Hi ${first},`,
+          `${actor} asked a question about an approval request. It has not been decided — it is still open.`,
+          `Request: ${title}`,
+          `Question: ${previewBody(commentBody)}`,
+          `Reply on the request here: ${link}`,
+        ],
+      };
+    case ALERT.APPROVAL_ANSWERED:
+      return {
+        subject: `Answer on approval request: ${title}`,
+        lines: [
+          `Hi ${first},`,
+          `${actor} answered your question on an approval request.`,
+          `Request: ${title}`,
+          `Answer: ${previewBody(commentBody)}`,
+          `Open the request here: ${link}`,
         ],
       };
     // Manual escalation raised from the Tasks page. Deliberately worded like the
