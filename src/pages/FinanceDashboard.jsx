@@ -14,6 +14,9 @@ import { accountTypeOf, isDepositTransaction } from "@/lib/financeUtils";
 import { getOperatingFacilities } from "@/lib/facilityPicker";
 import { DollarSign, Code2, ArrowRight, FileX } from "lucide-react";
 
+// Dollar amounts always render with 2 decimals ($9,940.40, never $9,940.4).
+const fmtMoney = (n) => `$${Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
 const COLORS = ["#3b82f6", "#ef4444", "#10b981", "#f59e0b", "#8b5cf6", "#06b6d4", "#ec4899", "#14b8a6"];
 
 export default function FinanceDashboard() {
@@ -304,7 +307,7 @@ export default function FinanceDashboard() {
       {/* Reserve Planning — the generated 3-month cash-reserve target per home,
           rolling up to LLC. Replaces the retired hand-entered "budget vs actual"
           surface, which read a FacilityBudget table that never existed. */}
-      <ReservePlanningSection />
+      <ReservePlanningSection facilityId={selectedFacility} />
 
       {/* Alerts */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
@@ -363,7 +366,7 @@ export default function FinanceDashboard() {
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide">Operating Expenses ({month})</p>
-                <p className="text-2xl font-bold text-foreground mt-1">${totalSpend.toLocaleString()}</p>
+                <p className="text-2xl font-bold text-foreground mt-1">{fmtMoney(totalSpend)}</p>
               </div>
               <DollarSign className="w-8 h-8 text-primary/30" />
             </div>
@@ -394,7 +397,7 @@ export default function FinanceDashboard() {
               </ResponsiveContainer>
             ) : (
               <div className="text-center py-8">
-                <p className="text-2xl font-bold text-foreground">${facilitySummary[0].value.toLocaleString()}</p>
+                <p className="text-2xl font-bold text-foreground">{fmtMoney(facilitySummary[0].value)}</p>
                 <p className="text-sm text-muted-foreground mt-1">{facilitySummary[0].name}</p>
               </div>
             )}
@@ -481,9 +484,9 @@ export default function FinanceDashboard() {
                   {facilityMetrics.map(m => (
                     <tr key={m.facility_id} className="border-b hover:bg-muted/30 transition-colors">
                       <td className="py-2 px-3 font-medium text-foreground">{m.facility_name}</td>
-                      <td className="text-right py-2 px-3 font-semibold text-foreground">${m.total_expenses.toLocaleString()}</td>
+                      <td className="text-right py-2 px-3 font-semibold text-foreground">{fmtMoney(m.total_expenses)}</td>
                       <td className="text-right py-2 px-3 text-muted-foreground">{m.total_transactions}</td>
-                      <td className="text-right py-2 px-3 text-muted-foreground">${m.avg_transaction_size.toLocaleString()}</td>
+                      <td className="text-right py-2 px-3 text-muted-foreground">{fmtMoney(m.avg_transaction_size)}</td>
                       <td className="py-2 px-3 text-muted-foreground text-xs">{m.top_category}</td>
                       <td className="py-2 px-3 text-muted-foreground text-xs">{m.top_vendor}</td>
                     </tr>
