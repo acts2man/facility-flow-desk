@@ -541,6 +541,12 @@ function ActivationWizardBody() {
           if (isImported && privPayAlias?.invoice_schedule === '20th_of_month') {
             secondaryNextInvoiceDate = prepaidImportAnchor(secondaryBillingStart) || secondaryNextInvoiceDate;
           }
+          // Bed-lease residents: SSC never bills the Resident's Portion — it is
+          // collected by the leasing home. Keep the profile for record so history
+          // and reporting are intact, but force recurring off and clear the
+          // next-invoice date so the recurring engine can't pick it up. The DB
+          // trigger enforces the same rule server-side.
+          const bedLeaseResidentPortion = resident?.placement_type === "bed_lease";
           secondaryProfile = await base44.entities.BillingProfile.create({
             resident_id: effectiveResidentId,
             payer_name: "Private Pay (Resident's Portion)",
@@ -558,9 +564,9 @@ function ActivationWizardBody() {
             move_in_date_override: isImported ? moveInDate : undefined,
             status: "active",
             billing_active: true,
-            recurring_enabled: true,
+            recurring_enabled: !bedLeaseResidentPortion,
             recurring_frequency: "monthly",
-            next_invoice_date: secondaryNextInvoiceDate,
+            next_invoice_date: bedLeaseResidentPortion ? null : secondaryNextInvoiceDate,
             is_primary: false,
             late_fee_enabled: privPayAlias?.late_fee_enabled || false,
             late_fee_amount: privPayAlias?.late_fee_amount || null,

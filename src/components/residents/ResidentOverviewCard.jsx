@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { base44 } from "@/api/base44Client";
 import HealthFlagsSection from "@/components/residents/HealthFlagsSection";
 import BillingFlagsSection from "@/components/billing/BillingFlagsSection";
+import MasterCareNavigatorCard from "@/components/residents/MasterCareNavigatorCard";
 import { emailError, EMAIL_ERROR_MESSAGE } from "@/lib/emailValidation";
 import { calcAge } from "@/lib/residentStatus";
 import { format, parseISO } from "date-fns";
@@ -282,6 +283,10 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
             <p className="text-xs text-blue-700 italic">No responsible party on file — click Edit to add.</p>
           )}
         </div>
+
+        {/* MasterCare Care Navigator — renders nothing unless the resident has
+            an active MasterCare billing profile. */}
+        <MasterCareNavigatorCard residentId={resident.id} />
       </CardContent>
 
       {/* Edit CIN Dialog */}

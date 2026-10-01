@@ -547,7 +547,10 @@ export async function runReadyToReconcileBatch({
     const fresh = await loadDeposits(queue.flatMap(it => readyItemDeposits(it).map(d => d.id)));
     openIds = new Set(
       (fresh || [])
-        .filter(d => !d.has_matched_payments && d.status !== "reconciled" && d.status !== "coded")
+        // is_linked (a live link row, see depositMatchLinks.js) is the real
+        // signal; the cached flag is kept only because the reconcile RPC still
+        // refuses on it, so skipping it here saves a guaranteed failure.
+        .filter(d => !d.is_linked && !d.has_matched_payments && d.status !== "reconciled" && d.status !== "coded")
         .map(d => d.id),
     );
   }
