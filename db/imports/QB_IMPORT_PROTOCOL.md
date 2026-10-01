@@ -193,16 +193,41 @@ the rows it exists to clean up.
 After any import, assert: zero rows where `is_legacy_import = false` carry an
 import marker in their notes. Report the count. Include soft-deleted rows in
 the check — after the 243 were re-flagged, 82 soft-deleted import rows
-($181,527.13) still read `false`. Markers have not been consistent
-("QB legacy <date> | …", "Legacy import from QuickBooks (batch QB-LEGACY-…)"),
-so search for every form in use, not just the latest.
+($181,527.13) still read `false` until they were flipped too. Corrected state:
+1,964 legacy payments, zero mis-flagged in any state, live (not soft-deleted)
+payments total $11,018,862.56, unchanged by the re-flag.
+
+Markers have not been consistent, so search for every form in use, not just
+the latest. On `pni_transaction` the same imported data answers to different
+patterns:
+- `notes LIKE 'QB legacy 2026-09-30%'` → 6
+- `notes ILIKE '%QB legacy%'` → 24
+- `notes ILIKE '%legacy import%'` → 90
+- either of the last two → 96, of 510 live rows
+
+Any one pattern undercounts. Roughly a fifth of PNI rows came from imports,
+under at least three note formats.
+
+**Caution: a note search produces FALSE POSITIVES.** A row that MENTIONS the
+import is not a row that CAME FROM it. Two live payments match the marker
+search and are correctly `is_legacy_import = false`:
+- Raymundo Colburn, $383.29 — note "Omitted by legacy import". A backfill
+  added BECAUSE the import missed it.
+- Fumiko Ferguson, $736.20 — the note mentions the rebuild because that is
+  where it was wrongly removed from, then restored (3.2c).
+
+Read the matches before bulk-updating. Flipping these two would have
+relabelled real CRM data as imported — the exact error 3.2c exists to
+prevent, arriving from the opposite direction.
 
 State of the flag by table:
 - `accounting_invoice` — correct (0 mis-flagged).
 - `accounting_payment` — was not; see above.
 - `pni_transaction` — has NO `is_legacy_import` column. Imported PNI rows are
-  identifiable only by their notes. **Open gap:** add the column, backfill it
-  from the notes markers, and verify the backfill before any rule keys on it.
+  identifiable only by their notes (see the pattern counts above).
+  **Open gap:** add the column, backfill it from the notes markers — reading
+  the matches, per the caution above — and verify the backfill before any
+  rule keys on it.
 
 **A rule that keys on a data flag is only as good as the flag.** When you
 write a rule that depends on a column, verify that column is populated
