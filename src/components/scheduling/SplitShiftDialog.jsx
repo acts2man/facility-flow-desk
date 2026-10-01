@@ -13,11 +13,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
-import { markDayAsSplit, clearSplit } from "@/lib/schedulingData";
-// The travel gap is defined ONCE, in the pure intent module, and imported by
-// every dialog and every write that enforces it — so the button this dialog
-// disables and the refusal markDayAsSplit throws can no longer disagree.
-import { MIN_TRAVEL_MINUTES } from "@/lib/scheduleIntent";
+// planSplitInstants is the ONE rule for a split's times — the same function
+// markDayAsSplit refuses on — so the button this dialog disables and the write's
+// refusal can no longer disagree. It resolves clock times against the shift's
+// own stored start, so a live-in shift that crosses midnight splits correctly.
+import { markDayAsSplit, clearSplit, planSplitInstants } from "@/lib/schedulingData";
 
 // timestamptz → Pacific "HH:MM" (24h) for prefilling the time inputs.
 function laHM(ts) {
@@ -28,12 +28,6 @@ function laHM(ts) {
   return new Intl.DateTimeFormat("en-GB", {
     timeZone: "America/Los_Angeles", hour: "2-digit", minute: "2-digit", hour12: false,
   }).format(d);
-}
-
-// Minutes-since-midnight for an 'HH:MM' string (mirrors the server-side check).
-function hmMinutes(hhmm) {
-  const [h, m] = String(hhmm || "").split(":").map((n) => parseInt(n, 10));
-  return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
 }
 
 
@@ -50,9 +44,11 @@ function hmMinutes(hhmm) {
  * Pay rule shown to the scheduler (never a dollar amount, never an LLC name):
  * the caregiver is paid ONE daily rate by the home where their day started.
  *
- * BUILD 4 integrity: the second home's arrival must be at or after the first
- * home's departure — a person can't be in two homes at once — so overlapping
- * times are blocked with a clear message before anything is written.
+ * BUILD 4 integrity: the second home's arrival must be at least the travel gap
+ * after the first home's departure — a person can't be in two homes at once —
+ * and both times must fall inside the shift. Clock times are placed on the
+ * shift's own timeline (03:00 on a 07:00 live-in start is the NEXT morning), and
+ * anything that doesn't fit is blocked with a plain message before any write.
  */
 export default function SplitShiftDialog({
   open,
@@ -99,16 +95,16 @@ export default function SplitShiftDialog({
     setArriveTime(laHM(moveRowForTime?.shift_start) || "20:00");
   }, [open, dayHomes, dayRows]);
 
-  // Travel-time gap between leaving the first home and arriving at the second.
-  const gapMinutes = leaveTime && arriveTime ? hmMinutes(arriveTime) - hmMinutes(leaveTime) : null;
-  const overlap = gapMinutes != null && gapMinutes < 0; // arrival earlier than departure
-  const tooClose = gapMinutes != null && gapMinutes >= 0 && gapMinutes < MIN_TRAVEL_MINUTES; // no travel time
-  const timeInvalid = overlap || tooClose;
-  const sameHome = payHomeId && moveHomeId && payHomeId === moveHomeId;
-  const canSave = dayHomes.length >= 2 && payHomeId && moveHomeId && !sameHome && leaveTime && arriveTime && !timeInvalid && !busy;
-
   const payRow = dayRows.find((r) => r.facility_id === payHomeId) || null;
   const moveRow = dayRows.find((r) => r.facility_id === moveHomeId) || null;
+
+  // Where the typed times land on the shift's own timeline, or why they can't.
+  const plan = payRow && moveRow && leaveTime && arriveTime
+    ? planSplitInstants({ payRow, moveRow, leaveTime, arriveTime })
+    : null;
+  const timeProblem = plan && !plan.ok ? plan.message : null;
+  const sameHome = payHomeId && moveHomeId && payHomeId === moveHomeId;
+  const canSave = dayHomes.length >= 2 && payHomeId && moveHomeId && !sameHome && plan?.ok && !busy;
 
   const save = async () => {
     if (!payRow || !moveRow) {
@@ -117,14 +113,7 @@ export default function SplitShiftDialog({
     }
     setBusy(true);
     try {
-      await markDayAsSplit({
-        payAssignmentId: payRow.id,
-        moveAssignmentId: moveRow.id,
-        serviceDate,
-        leaveTime,
-        arriveTime,
-        moveShiftEnd: moveRow.shift_end || null,
-      });
+      await markDayAsSplit({ payRow, moveRow, leaveTime, arriveTime });
       toast({ title: "Marked as a split shift" });
       if (onSaved) await onSaved();
       onOpenChange(false);
@@ -134,6 +123,7 @@ export default function SplitShiftDialog({
         variant: "destructive",
         title: err?.code === "SPLIT_TIME_OVERLAP" ? "Times overlap"
           : err?.code === "SPLIT_TRAVEL_GAP" ? "Not enough travel time"
+          : err?.code === "SPLIT_OUTSIDE_SHIFT" ? "Outside the shift"
           : err?.code === "SPLIT_COLUMNS_MISSING" ? "Database update needed"
           : "Couldn’t mark split",
         description: err?.message || String(err),
@@ -225,17 +215,10 @@ export default function SplitShiftDialog({
               </div>
             </div>
 
-            {overlap && (
+            {timeProblem && (
               <div className="flex items-start gap-1.5 rounded-md border border-red-300 bg-red-50 p-2 text-xs text-red-700">
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                They arrive at the second home ({arriveTime}) before they leave the first ({leaveTime}).
-                A caregiver can’t be in two homes at once — adjust the times to save.
-              </div>
-            )}
-            {tooClose && (
-              <div className="flex items-start gap-1.5 rounded-md border border-red-300 bg-red-50 p-2 text-xs text-red-700">
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                They need time to travel between homes — the arrival must be at least 15 minutes after they leave.
+                {timeProblem}
               </div>
             )}
           </div>

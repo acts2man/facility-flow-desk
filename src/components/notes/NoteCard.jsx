@@ -1,6 +1,7 @@
 import React from "react";
+import { Link } from "react-router-dom";
 import { format, addDays } from "date-fns";
-import { Paperclip, Pin, PinOff, Bell, Clock, RotateCcw, Pencil, Trash2, CheckCircle2, CalendarPlus } from "lucide-react";
+import { Paperclip, Pin, PinOff, Bell, Clock, RotateCcw, Pencil, Trash2, CheckCircle2, CalendarPlus, ShieldCheck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -27,9 +28,26 @@ function userLabel(userMap, id, fallbackRole, roleLabelFor) {
 function fmtDate(d) {
   if (!d) return "—";
   try {
-    const normalized = typeof d === "string" && !d.endsWith("Z") && d.includes("T") ? d + "Z" : d;
+    // A bare ISO (no zone) is UTC — append Z. One that already carries a zone
+    // ("Z" or "+00:00" / "-07:00", as Postgres timestamptz JSON does) must be
+    // left alone: appending Z to it yields an Invalid Date.
+    const hasZone = typeof d === "string" && /(Z|[+-]\d{2}:?\d{2})$/i.test(d);
+    const normalized = typeof d === "string" && !hasZone && d.includes("T") ? d + "Z" : d;
     return format(new Date(normalized), "MMM d, yyyy h:mm a");
   } catch { return String(d); }
+}
+
+// Label for a thread entry. Entries mirrored from an approval request carry a
+// kind of question / reply / comment / decision (written by the database —
+// see resident_note_sync_approval_task); follow-up completions say "completed".
+function threadKindLabel(t) {
+  switch (t?.kind) {
+    case "completion": return " · completed";
+    case "question": return " · asked a question";
+    case "reply": return " · answered";
+    case "decision": return " · decision";
+    default: return "";
+  }
 }
 
 /**
@@ -181,6 +199,16 @@ export default function NoteCard({
             <p className="text-sm text-foreground whitespace-pre-wrap">{note.body}</p>
           )}
 
+          {/* Mirrored from an approval request — link back to it. */}
+          {note.source_task_id && (
+            <Link
+              to={`/tasks?task=${note.source_task_id}`}
+              className="mt-1.5 inline-flex items-center gap-1 text-xs text-primary hover:underline"
+            >
+              <ShieldCheck className="w-3 h-3" /> Open approval request
+            </Link>
+          )}
+
           {/* Attachments */}
           {Array.isArray(note.attachments) && note.attachments.length > 0 && (
             <div className="flex flex-wrap gap-2 mt-2">
@@ -225,7 +253,7 @@ export default function NoteCard({
                 <div key={i} className="text-xs">
                   <span className="text-muted-foreground">
                     {userLabel(userMap, t.author_user_id, t.author_role, roleLabelFor)} · {fmtDate(t.created_at)}
-                    {t.kind === "completion" ? " · completed" : ""}
+                    {threadKindLabel(t)}
                   </span>
                   {t.body && <p className="text-foreground whitespace-pre-wrap mt-0.5">{t.body}</p>}
                 </div>

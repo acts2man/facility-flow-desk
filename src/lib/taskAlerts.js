@@ -49,6 +49,13 @@ export const TASK_ALERT_TYPES = {
   APPROVAL_REQUESTED: "task_approval_requested",
   APPROVAL_GRANTED: "task_approval_granted",
   APPROVAL_DECLINED: "task_approval_declined",
+  // "Ask a question" on an approval request (src/lib/approvalQuestions.js).
+  // NOT a decision. APPROVAL_QUESTION goes to the requester (and assignee);
+  // APPROVAL_ANSWERED goes back to whoever asked once the requester replies.
+  // Both are per-recipient AND per-comment (context_key suffix
+  // `<recipient>_<comment id>`), so each question / answer alerts once.
+  APPROVAL_QUESTION: "task_approval_question",
+  APPROVAL_ANSWERED: "task_approval_answered",
   // Error Found flow (src/lib/taskErrorFound.js). ERROR_REPORTED goes to every
   // Operations seat — one alert each, per-recipient context_key exactly like
   // APPROVAL_REQUESTED. ERROR_CLOSED goes back to the single reporter once
@@ -147,6 +154,21 @@ function copyFor(alertType, task) {
         description: task.review_note
           ? `Reason: ${task.review_note}`
           : `Your ${category.toLowerCase()} request was declined.`,
+      };
+    // question_body / answer_body ride in as transient fields, like QUESTION.
+    case TASK_ALERT_TYPES.APPROVAL_QUESTION:
+      return {
+        title: `Question on approval request: ${title}`,
+        description: task.question_body
+          ? `Question: ${task.question_body}`
+          : "An approver asked a question about your request. It is still open.",
+      };
+    case TASK_ALERT_TYPES.APPROVAL_ANSWERED:
+      return {
+        title: `Answer on approval request: ${title}`,
+        description: task.answer_body
+          ? `Answer: ${task.answer_body}`
+          : "The requester answered your question.",
       };
     case TASK_ALERT_TYPES.ERROR_REPORTED:
       return {

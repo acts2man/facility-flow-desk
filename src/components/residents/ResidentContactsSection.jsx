@@ -9,11 +9,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
+import { CONTACT_TYPE_OPTIONS, MASTERCARE_NAVIGATOR_TYPE, contactTypeLabel } from "@/lib/residentContactTypes";
 
 const TYPE_COLORS = {
   family:     "bg-blue-50 text-blue-700",
   caseworker: "bg-purple-50 text-purple-700",
   attorney:   "bg-amber-50 text-amber-700",
+  [MASTERCARE_NAVIGATOR_TYPE]: "bg-teal-50 text-teal-700",
   other:      "bg-gray-100 text-gray-600",
 };
 
@@ -68,7 +70,7 @@ export default function ResidentContactsSection({ residentId }) {
                     <div className="flex items-center gap-2 flex-wrap">
                       <p className="text-sm font-medium">{c.name}</p>
                       {c.relationship && <span className="text-xs text-muted-foreground">· {c.relationship}</span>}
-                      <Badge variant="outline" className={`text-xs capitalize ${TYPE_COLORS[c.type] || ""}`}>{c.type}</Badge>
+                      <Badge variant="outline" className={`text-xs ${TYPE_COLORS[c.type] || ""}`}>{contactTypeLabel(c.type)}</Badge>
                     </div>
                     <div className="flex items-center gap-3 text-xs text-muted-foreground flex-wrap">
                       {c.phone && <span className="flex items-center gap-1"><Phone className="w-3 h-3" />{c.phone}</span>}
@@ -98,10 +100,9 @@ export default function ResidentContactsSection({ residentId }) {
                 <Select value={form.type} onValueChange={v => setForm({ ...form, type: v })}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="family">Family</SelectItem>
-                    <SelectItem value="caseworker">Caseworker</SelectItem>
-                    <SelectItem value="attorney">Attorney</SelectItem>
-                    <SelectItem value="other">Other</SelectItem>
+                    {CONTACT_TYPE_OPTIONS.map(o => (
+                      <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>

@@ -27,6 +27,7 @@ import { isDepositTransaction, accountTypeOf } from "@/lib/financeUtils";
 import { facilityOptionsForTransaction } from "@/lib/codingSort";
 import { groupCodingCategories } from "@/lib/workerAdvances";
 import { llcShortName } from "@/lib/llcLabel";
+import { fetchLinkedDepositIds, isDepositMatched } from "@/lib/depositMatchLinks";
 import {
   NEXT_STEP,
   NEXT_STEP_LABELS,
@@ -76,6 +77,7 @@ const MAX_DEPOSIT_PAGES = 20;
 // Stable identity for the query's default value, so `useQuery`'s fallback isn't a
 // fresh object on every render (which would re-run every downstream useMemo).
 const EMPTY_QUEUE = { transactions: [], loaded: 0, total: 0, cappedOut: false };
+const EMPTY_LINKS = new Set();
 
 // Read EVERY row matching `query`, in 1000-row pages, via the ONE shared
 // pagination helper (src/lib/paginatedFetch.js) — never a local offset-loop.
@@ -181,8 +183,10 @@ function loadStoredFilters() {
 // Resolved-state of a deposit, used to drive the mutually-exclusive actions.
 // AR-matched (payments posted) and income/refund-coded (allocations posted) are
 // DB-guarded to be mutually exclusive; this mirrors that block in the UI.
-function depositState(t, codedTxIds) {
-  if (t.has_matched_payments || t.status === "reconciled") return "ar_matched";
+// "Matched" is read from the link rows (linkedIds — see depositMatchLinks.js),
+// NOT from the cached has_matched_payments flag, which had drifted.
+function depositState(t, codedTxIds, linkedIds) {
+  if (isDepositMatched(t, linkedIds)) return "ar_matched";
   if (t.status === "coded" || codedTxIds.has(t.id)) return "coded";
   return "open";
 }
@@ -1229,6 +1233,16 @@ export default function DepositMatching() {
   });
   const pending = queue.transactions;
 
+  // Every deposit id that has a live link row (bank_payment_match, a live
+  // accounting_payment, or a live PNI row). Drives the matched/open state in
+  // place of the drifted has_matched_payments flag. Keyed under
+  // "bank-transactions" so every existing invalidation of the queue refreshes
+  // it too.
+  const { data: linkedIds = EMPTY_LINKS, isLoading: linksLoading } = useQuery({
+    queryKey: ["bank-transactions", "deposit-match-links"],
+    queryFn: fetchLinkedDepositIds,
+  });
+
   // Says so out loud rather than quietly showing a partial queue — the exact
   // failure this paginated fetch exists to end.
   const isTruncated = !isLoading && (queue.cappedOut || queue.loaded < queue.total);
@@ -1303,18 +1317,8 @@ export default function DepositMatching() {
     [residents]
   );
 
-  // Every loaded credit deposit, before any filter. The header counts off THIS
-  // set, so it states the size of the real queue rather than of whatever the
-  // current filters happen to show.
+  // Every loaded credit deposit, before any filter.
   const allDeposits = useMemo(() => pending.filter(t => isDepositTransaction(t)), [pending]);
-  const allOpenDeposits = useMemo(
-    () => allDeposits.filter(t => depositState(t, codedTxIds) === "open"),
-    [allDeposits, codedTxIds]
-  );
-  const totalOpen = useMemo(
-    () => allOpenDeposits.reduce((s, t) => s + Math.abs(t.amount || 0), 0),
-    [allOpenDeposits]
-  );
 
   // The LLC filter as a predicate, shared by the queue and the batch. Records
   // store the canonical custom llc_id (CLAUDE.md §3 rule 3); match an entity id
@@ -1331,6 +1335,21 @@ export default function DepositMatching() {
     };
   }, [llcFilter, llcs]);
 
+  // The LLC-scoped queue: the ONE base the page header, the "Showing X of Y"
+  // line, the visible list and the Ready-to-reconcile batch all derive from.
+  // The header used to count off the unfiltered, company-wide set, so with one
+  // LLC selected it still read "1,425 unresolved · $5.29M" and "of 1,742" while
+  // the list below showed that LLC only.
+  const llcDeposits = useMemo(() => allDeposits.filter(matchesLlc), [allDeposits, matchesLlc]);
+  const llcOpenDeposits = useMemo(
+    () => llcDeposits.filter(t => depositState(t, codedTxIds, linkedIds) === "open"),
+    [llcDeposits, codedTxIds, linkedIds]
+  );
+  const llcOpenTotal = useMemo(
+    () => llcOpenDeposits.reduce((s, t) => s + Math.abs(t.amount || 0), 0),
+    [llcOpenDeposits]
+  );
+
   // ── Next-step hint ────────────────────────────────────────────────────────
   // Reuse the SAME pool the Ready-to-reconcile planner loaded (payments + live
   // PNI) plus the open-invoice read above, indexed once, then classify every
@@ -1344,25 +1363,24 @@ export default function DepositMatching() {
     const map = new Map();
     if (!nextStepReady) return map;
     for (const t of allDeposits) {
-      if (depositState(t, codedTxIds) !== "open") continue;
+      if (depositState(t, codedTxIds, linkedIds) !== "open") continue;
       map.set(t.id, computeNextStep(t, { reconcileIndex, invoiceIndex }));
     }
     return map;
-  }, [allDeposits, codedTxIds, reconcileIndex, invoiceIndex, nextStepReady]);
+  }, [allDeposits, codedTxIds, linkedIds, reconcileIndex, invoiceIndex, nextStepReady]);
 
   // Everything EXCEPT the next-step filter: LLC → state → text search. This is
   // the base the dropdown counts are measured against, so "Reconcile (46)" says
   // how many the operator would see if they picked it, given the other filters.
   const filteredBeforeNextStep = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return allDeposits
-      .filter(matchesLlc)
-      .filter(t => !openOnly || depositState(t, codedTxIds) === "open")
+    return llcDeposits
+      .filter(t => !openOnly || depositState(t, codedTxIds, linkedIds) === "open")
       .filter(t => !q
         || (t.description || "").toLowerCase().includes(q)
         || (t.vendor_name || "").toLowerCase().includes(q)
         || (t.check_number || "").toLowerCase().includes(q));
-  }, [allDeposits, search, matchesLlc, openOnly, codedTxIds]);
+  }, [llcDeposits, search, openOnly, codedTxIds, linkedIds]);
 
   const nextStepCounts = useMemo(() => {
     const counts = emptyNextStepCounts();
@@ -1390,7 +1408,7 @@ export default function DepositMatching() {
         case "amount": return Math.abs(Number(t.amount) || 0);
         case "description": return (t.description || "").toLowerCase();
         case "llc": return (llcLabel(t.llc_id) || "").toLowerCase();
-        case "status": return STATUS_RANK[depositState(t, codedTxIds)] ?? 0;
+        case "status": return STATUS_RANK[depositState(t, codedTxIds, linkedIds)] ?? 0;
         case "date":
         default: return t.transaction_date || "";
       }
@@ -1408,7 +1426,7 @@ export default function DepositMatching() {
       if (da !== db) return da < db ? 1 : -1;
       return String(a.id).localeCompare(String(b.id));
     });
-  }, [deposits, sortKey, sortDir, llcLabel, codedTxIds]);
+  }, [deposits, sortKey, sortDir, llcLabel, codedTxIds, linkedIds]);
 
   const toggleSort = (key) => {
     if (sortKey === key) {
@@ -1449,7 +1467,6 @@ export default function DepositMatching() {
   // not the view) that has an unambiguous match in its own LLC, plus every
   // balanced identical cluster. The deposits list must be COMPLETE for the
   // scope: a cluster's D is counted from it.
-  const llcOpenDeposits = useMemo(() => allOpenDeposits.filter(matchesLlc), [allOpenDeposits, matchesLlc]);
   const readyItems = useMemo(
     () => planReadyToReconcile({
       deposits: llcOpenDeposits,
@@ -1462,14 +1479,14 @@ export default function DepositMatching() {
   // Open subtotal for what's on screen — what the operator is actually working
   // through once they've narrowed to one LLC.
   const viewOpenDeposits = useMemo(
-    () => deposits.filter(t => depositState(t, codedTxIds) === "open"),
-    [deposits, codedTxIds]
+    () => deposits.filter(t => depositState(t, codedTxIds, linkedIds) === "open"),
+    [deposits, codedTxIds, linkedIds]
   );
   const viewOpenTotal = useMemo(
     () => viewOpenDeposits.reduce((s, t) => s + Math.abs(t.amount || 0), 0),
     [viewOpenDeposits]
   );
-  const isNarrowed = deposits.length !== allDeposits.length;
+  const isNarrowed = deposits.length !== llcDeposits.length;
   const hasActiveFilters = llcFilter !== "all" || openOnly || !!search.trim() || nextStepFilter !== "all";
 
   const selectedResident = useMemo(
@@ -1480,7 +1497,7 @@ export default function DepositMatching() {
   const startMatch = (deposit) => {
     // Friendly pre-check mirroring the DB guard: an already-coded deposit cannot
     // be AR-matched. Surface a clean message instead of a raw DB error.
-    if (depositState(deposit, codedTxIds) === "coded") {
+    if (depositState(deposit, codedTxIds, linkedIds) === "coded") {
       toast({
         title: "Already coded",
         description: "This deposit is coded to income/expense. Reverse the coding before matching it to invoices.",
@@ -1577,7 +1594,10 @@ export default function DepositMatching() {
       const rows = await base44.entities.BankTransaction.filter({ id: { $in: chunk } }, "-transaction_date", chunk.length);
       out.push(...rows);
     }
-    return out;
+    // Fresh link rows too, so the batch's "still open?" pre-check reads the
+    // real matches rather than the cached flag alone.
+    const links = await fetchLinkedDepositIds();
+    return out.map(d => ({ ...d, is_linked: links.has(d.id) }));
   };
   const onBatchRunComplete = ({ succeeded = [], failed = [] } = {}) => {
     if (succeeded.length > 0) {
@@ -1609,7 +1629,7 @@ export default function DepositMatching() {
   // opening Match to Invoice and ignoring the resident dropdown, i.e. invisible
   // to anyone who didn't already know it was there. 70 open deposits are lumps.
   const startRowBatch = (deposit) => {
-    if (depositState(deposit, codedTxIds) === "coded") {
+    if (depositState(deposit, codedTxIds, linkedIds) === "coded") {
       toast({
         title: "Already coded",
         description: "This deposit is coded to income/expense. Reverse the coding before matching it to invoices.",
@@ -1662,9 +1682,9 @@ export default function DepositMatching() {
       <PageHeader
         title="Deposit Matching"
         description={
-          isLoading
+          isLoading || linksLoading
             ? "Loading deposits…"
-            : `${allOpenDeposits.length.toLocaleString()} unresolved deposit${allOpenDeposits.length === 1 ? "" : "s"} · ${fmt(totalOpen)} incoming`
+            : `${llcOpenDeposits.length.toLocaleString()} unresolved deposit${llcOpenDeposits.length === 1 ? "" : "s"}${llcFilter !== "all" ? ` in ${llcLabel(llcFilter)}` : ""} · ${fmt(llcOpenTotal)} incoming`
         }
       />
 
@@ -1729,7 +1749,7 @@ export default function DepositMatching() {
           <TabsTrigger value="queue">Queue</TabsTrigger>
           <TabsTrigger value="ready" className="gap-1.5">
             <Sparkles className="w-3.5 h-3.5" />
-            Ready to reconcile ({isLoading || poolLoading ? "…" : countReadyDeposits(readyItems).toLocaleString()})
+            Ready to reconcile ({isLoading || poolLoading || linksLoading ? "…" : countReadyDeposits(readyItems).toLocaleString()})
           </TabsTrigger>
         </TabsList>
       </Tabs>
@@ -1739,7 +1759,7 @@ export default function DepositMatching() {
           <CardContent className="p-4">
             <ReadyToReconcilePanel
               items={readyItems}
-              isLoading={isLoading || poolLoading}
+              isLoading={isLoading || poolLoading || linksLoading}
               residentById={residentById}
               llcLabel={llcLabel}
               loadPool={fetchReconcilePool}
@@ -1752,11 +1772,11 @@ export default function DepositMatching() {
         </Card>
       )}
 
-      {view === "queue" && !isLoading && allDeposits.length > 0 && (
+      {view === "queue" && !isLoading && !linksLoading && allDeposits.length > 0 && (
         <div className="mb-3 text-xs text-muted-foreground">
           {isNarrowed
-            ? `Showing ${deposits.length.toLocaleString()} of ${allDeposits.length.toLocaleString()} deposits`
-            : `Showing all ${allDeposits.length.toLocaleString()} deposits`}
+            ? `Showing ${deposits.length.toLocaleString()} of ${llcDeposits.length.toLocaleString()} deposits${llcFilter !== "all" ? ` in ${llcLabel(llcFilter)}` : ""}`
+            : `Showing all ${llcDeposits.length.toLocaleString()} deposits${llcFilter !== "all" ? ` in ${llcLabel(llcFilter)}` : ""}`}
           {viewOpenDeposits.length > 0 && (
             <> · <span className="font-medium text-foreground">{fmt(viewOpenTotal)}</span> unresolved in view</>
           )}
@@ -1798,7 +1818,7 @@ export default function DepositMatching() {
               <TableBody>
                 {sortedDeposits.map(t => {
                   const ba = bankAccountById[t.bank_account_id];
-                  const state = depositState(t, codedTxIds);
+                  const state = depositState(t, codedTxIds, linkedIds);
                   const nextStep = nextStepById.get(t.id);
                   return (
                     <TableRow key={t.id}>

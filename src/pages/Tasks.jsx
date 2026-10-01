@@ -115,6 +115,7 @@ import {
   canCloseFromAssigneeSeat,
   selfClosesOnSubmit,
 } from "@/lib/taskApprovals";
+import { askApprovalQuestion, isQuestionPending } from "@/lib/approvalQuestions";
 import {
   TASK_TYPE_TASK,
   TASK_TYPE_ERROR_FOUND,
@@ -177,6 +178,10 @@ import {
   claimErrorFoundClose,
   errorFoundByMonth,
   monthLabel,
+  errorMadeByValue,
+  errorMadeByDisplay,
+  errorMadeByConfirmPatch,
+  errorMadeByEditPatch,
 } from "@/lib/taskErrorFound";
 
 const todayStr = () => format(new Date(), "yyyy-MM-dd");
@@ -199,6 +204,14 @@ const decisionTimeMs = (t) => {
 
 const displayName = (u) =>
   u?.display_name || [u?.first_name, u?.last_name].filter(Boolean).join(" ") || u?.email || "Unknown";
+
+// A picker list PLUS the person already stored on the record (looked up in
+// userMap), so an existing value never blanks out of its own dropdown.
+const withCurrentUser = (users, userMap, id) => {
+  const list = [...(users || [])];
+  if (id && userMap?.[id] && !list.some((u) => u.id === id)) list.push(userMap[id]);
+  return list;
+};
 
 // ── Linked resident / home name resolution ──────────────────────────────────
 // Task cards, the All Tasks table and the detail dialog all render the task's
@@ -723,6 +736,10 @@ export default function Tasks() {
                 error_what_wrong: form.error_what_wrong?.trim() || null,
                 error_what_affected: form.error_what_affected?.trim() || null,
                 error_corrected: !!form.error_corrected,
+                // Optional "Who made the error?" — the reporter's guess, never
+                // confirmed at creation (confirmation is Operations' stamp).
+                // Record-keeping only: it routes and alerts nobody.
+                error_made_by: errorMadeByValue(form.error_made_by),
               }
             : { task_type: TASK_TYPE_TASK }),
       });
@@ -1378,7 +1395,8 @@ export default function Tasks() {
       // is holding for the approver's note must stay open until they open the
       // task, so the outcome (and its comment thread) stays visible to them.
       await resolveTaskAlerts(base44, task.id, {
-        types: [TASK_ALERT_TYPES.APPROVAL_REQUESTED],
+        // A decided request no longer needs its open question answered.
+        types: [TASK_ALERT_TYPES.APPROVAL_REQUESTED, TASK_ALERT_TYPES.APPROVAL_QUESTION],
         resolvedBy: user?.email,
       });
       await createTaskAlert(base44, {
@@ -1433,7 +1451,8 @@ export default function Tasks() {
       // exec group. The requester's comment alert (the decline note) stays open
       // until they open the task, so the outcome remains visible on their queue.
       await resolveTaskAlerts(base44, task.id, {
-        types: [TASK_ALERT_TYPES.APPROVAL_REQUESTED],
+        // A decided request no longer needs its open question answered.
+        types: [TASK_ALERT_TYPES.APPROVAL_REQUESTED, TASK_ALERT_TYPES.APPROVAL_QUESTION],
         resolvedBy: user?.email,
       });
       await createTaskAlert(base44, {
@@ -1449,6 +1468,35 @@ export default function Tasks() {
       invalidateAll();
       if (res?.claimed) toast({ title: "Declined", description: "The requester has been notified." });
       else toast({ title: "Already actioned by someone else", variant: "destructive" });
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  // ── "Ask a question" on an approval request ─────────────────────────────
+  // NOT a decision: it writes a task_comment (kind='question') and notifies
+  // the requester. It never goes through claimApprovalDecision and never
+  // touches status / approved_by / closed_at, so the request stays open and
+  // "first decision wins" is unaffected. Same per-request gate as Approve /
+  // Decline — whoever may decide this request may ask about it.
+  const askApprovalQuestionMutation = useMutation({
+    mutationFn: async ({ task, question }) => {
+      if (!canDecideApproval({ task, functionalRole, userId: user?.id })) {
+        throw new Error("You are not the approver on this request.");
+      }
+      return askApprovalQuestion(base44, {
+        task,
+        question,
+        author: user,
+        authorName: displayName(user),
+      });
+    },
+    onSuccess: (_d, { task }) => {
+      invalidateAll();
+      qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
+      toast({
+        title: "Question sent",
+        description: "The request stays open. The requester has been notified.",
+      });
     },
     onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
@@ -1527,6 +1575,38 @@ export default function Tasks() {
       invalidateAll();
       qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
       toast({ title: "Updated" });
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  // "Who made the error?" — Operations confirms or changes it on an open
+  // report. Gated on mayCloseErrors (errorMadeByConfirmPatch throws for anyone
+  // else). Stamps error_made_by_confirmed_by/_at and never touches status:
+  // saving the person does not close the report. No alert, no email — the
+  // named person is not notified and gains no visibility of the report.
+  const confirmMadeByMutation = useMutation({
+    mutationFn: async ({ task, madeBy }) => {
+      const nowIso = new Date().toISOString();
+      const { patch, detail } = errorMadeByConfirmPatch({
+        task,
+        madeBy,
+        mayConfirm: mayCloseErrors,
+        confirmerId: user?.id,
+        nowIso,
+        nameFor,
+      });
+      await base44.entities.Task.update(task.id, { ...patch, last_activity_at: nowIso });
+      await writeTaskEvent(base44, {
+        taskId: task.id,
+        event: "edited",
+        actorId: user?.id,
+        detail,
+      });
+    },
+    onSuccess: (_d, { task }) => {
+      invalidateAll();
+      qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
+      toast({ title: "Saved", description: "Who made the error is recorded. The report is still open." });
     },
     onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
@@ -2031,6 +2111,21 @@ export default function Tasks() {
         if (nextCorrected !== !!task.error_corrected) {
           patch.error_corrected = nextCorrected;
           parts.push(`corrected ${task.error_corrected ? "yes" : "no"} → ${nextCorrected ? "yes" : "no"}`);
+        }
+        // "Who made the error?" — record-keeping only. An Operations editor's
+        // change stamps the confirmation; the reporter's change is a fresh
+        // guess and clears any earlier confirmation (errorMadeByEditPatch).
+        const madeBy = errorMadeByEditPatch({
+          task,
+          madeBy: form.error_made_by,
+          mayConfirm: mayCloseErrors,
+          editorId: user?.id,
+          nowIso,
+          nameFor,
+        });
+        if (madeBy) {
+          Object.assign(patch, madeBy.patch);
+          parts.push(madeBy.detail);
         }
       }
 
@@ -2621,7 +2716,12 @@ export default function Tasks() {
               onOpen={(id) => setDetailTaskId(id)}
               onApprove={(t) => approveApprovalMutation.mutate(t)}
               onDecline={(t, reason) => declineApprovalMutation.mutate({ task: t, reason })}
-              busy={approveApprovalMutation.isPending || declineApprovalMutation.isPending}
+              onAskQuestion={(t, question) => askApprovalQuestionMutation.mutate({ task: t, question })}
+              busy={
+                approveApprovalMutation.isPending ||
+                declineApprovalMutation.isPending ||
+                askApprovalQuestionMutation.isPending
+              }
             />
           </TabsContent>
         )}
@@ -2636,7 +2736,10 @@ export default function Tasks() {
               onOpen={(id) => setDetailTaskId(id)}
               onClose={(t, corrected) => closeErrorMutation.mutate({ task: t, corrected })}
               onSetCorrected={(t, corrected) => setCorrectedMutation.mutate({ task: t, corrected })}
-              busy={closeErrorMutation.isPending || setCorrectedMutation.isPending}
+              madeByUsers={visibleUsers}
+              userMap={userMap}
+              onConfirmMadeBy={(t, madeBy) => confirmMadeByMutation.mutate({ task: t, madeBy })}
+              busy={closeErrorMutation.isPending || setCorrectedMutation.isPending || confirmMadeByMutation.isPending}
             />
           </TabsContent>
         )}
@@ -2723,6 +2826,7 @@ export default function Tasks() {
         submitting={createMutation.isPending}
         routingWarning={routingWarning}
         departmentPreview={departmentPreview}
+        errorMadeByUsers={visibleUsers}
       />
 
       <TaskDetailDialog
@@ -2766,6 +2870,12 @@ export default function Tasks() {
         onRecordOutcome={(outcome, note) =>
           recordOutcomeMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), outcome, note })
         }
+        // Approval request decision controls (same gate + mutations as the
+        // Approvals tab card).
+        mayDecideApproval={mayDecideApproval}
+        onApproveApproval={(t) => approveApprovalMutation.mutate(t)}
+        onDeclineApproval={(t, reason) => declineApprovalMutation.mutate({ task: t, reason })}
+        onAskApprovalQuestion={(t, question) => askApprovalQuestionMutation.mutate({ task: t, question })}
         onPostUpdate={(body, attachments) =>
           postUpdateMutation.mutateAsync({
             task: tasks.find((t) => t.id === detailTaskId),
@@ -2794,6 +2904,10 @@ export default function Tasks() {
         }
         onSetCorrected={(corrected) =>
           setCorrectedMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), corrected })
+        }
+        errorMadeByUsers={visibleUsers}
+        onConfirmMadeBy={(madeBy) =>
+          confirmMadeByMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), madeBy })
         }
         onEscalate={() => escalateMutation.mutate(tasks.find((t) => t.id === detailTaskId))}
         onSnooze={(until) =>
@@ -2826,11 +2940,15 @@ export default function Tasks() {
           deleteMutation.isPending ||
           closeErrorMutation.isPending ||
           setCorrectedMutation.isPending ||
+          confirmMadeByMutation.isPending ||
           acknowledgeMutation.isPending ||
           requestReassignMutation.isPending ||
           reassignMutation.isPending ||
           declineReassignMutation.isPending ||
-          recordOutcomeMutation.isPending
+          recordOutcomeMutation.isPending ||
+          approveApprovalMutation.isPending ||
+          declineApprovalMutation.isPending ||
+          askApprovalQuestionMutation.isPending
         }
       />
     </div>
@@ -3185,12 +3303,16 @@ function LinkChip({ to, tone, hoverTone, title, children }) {
   );
 }
 
-// The three descriptive fields on an Error Found report. Shown on the queue
-// card, the Errors tab card and the detail dialog; renders nothing when all
-// three are unset (they are optional).
-function ErrorFacts({ task }) {
+// The descriptive fields on an Error Found report. Shown on the queue card,
+// the Errors tab card and the detail dialog; the text fields render only when
+// set (they are optional). "Made by" renders on the Errors tab card and the
+// detail dialog (where `nameFor` is passed), as "Not specified" when blank.
+function ErrorFacts({ task, nameFor }) {
   if (!isErrorFound(task)) return null;
-  if (!task.error_what_wrong && !task.error_what_affected) return null;
+  // "Made by" always renders (as "Not specified" when blank) wherever a name
+  // resolver is supplied, so Operations can see at a glance whether it is set.
+  const madeBy = nameFor ? errorMadeByDisplay(task, nameFor) : null;
+  if (!task.error_what_wrong && !task.error_what_affected && !madeBy) return null;
   return (
     <div className="text-xs mt-1 space-y-0.5">
       {task.error_what_wrong && (
@@ -3199,6 +3321,15 @@ function ErrorFacts({ task }) {
       {task.error_what_affected && (
         <p><span className="font-medium">What it affected:</span> {task.error_what_affected}</p>
       )}
+      {madeBy && (
+        <p>
+          <span className="font-medium">Made by:</span>{" "}
+          <span className={madeBy.specified ? "" : "text-muted-foreground"}>{madeBy.name}</span>
+          <span className="text-muted-foreground">
+            {madeBy.confirmed ? ` · confirmed by ${madeBy.confirmedBy}` : madeBy.specified ? " · reporter's guess" : ""}
+          </span>
+        </p>
+      )}
     </div>
   );
 }
@@ -3206,36 +3337,68 @@ function ErrorFacts({ task }) {
 // Close controls for an open Error Found report. `canClose` is the Operations
 // gate (mayCloseErrors); without it only the "corrected" switch renders, which
 // the reporter may flip on their own report.
-function ErrorCloseControls({ task, canClose, busy, onClose, onSetCorrected }) {
+//
+// With `canClose`, Operations also gets the "Who made the error?" picker: Save
+// confirms (or changes) the person via onConfirmMadeBy, and does NOT close the
+// report. Closing without touching the picker works exactly as before.
+function ErrorCloseControls({
+  task, canClose, busy, onClose, onSetCorrected,
+  madeByUsers = [], onConfirmMadeBy,
+}) {
   const [corrected, setCorrected] = useState(!!task.error_corrected);
   React.useEffect(() => setCorrected(!!task.error_corrected), [task.id, task.error_corrected]);
+  const [madeBy, setMadeBy] = useState(task.error_made_by || "");
+  React.useEffect(() => setMadeBy(task.error_made_by || ""), [task.id, task.error_made_by]);
+  const madeByDirty = madeBy !== (task.error_made_by || "");
+  const madeByConfirmed = !!(task.error_made_by_confirmed_by && task.error_made_by_confirmed_at);
   return (
-    <div className="flex flex-wrap items-center gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2">
-      <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
-        <input
-          type="checkbox"
-          className="w-4 h-4"
-          checked={corrected}
-          disabled={busy}
-          onChange={(e) => {
-            setCorrected(e.target.checked);
-            onSetCorrected?.(e.target.checked);
-          }}
-        />
-        Corrected?
-      </label>
-      <div className="flex-1" />
-      {canClose && (
-        <Button
-          size="sm"
-          disabled={busy}
-          onClick={() => onClose?.(corrected)}
-          className="gap-1.5 bg-emerald-600 hover:bg-emerald-700"
-          title="Close this error report. The reporter is notified."
-        >
-          <CheckCircle2 className="w-4 h-4" /> Close error report
-        </Button>
+    <div className="space-y-2 rounded-md border border-red-200 bg-red-50 px-3 py-2">
+      {canClose && onConfirmMadeBy && (
+        <div>
+          <Label className="text-xs">Who made the error? <span className="text-muted-foreground">(optional)</span></Label>
+          <div className="flex items-center gap-2 mt-1">
+            <div className="flex-1 min-w-0">
+              <StaffCombobox users={madeByUsers} value={madeBy} onChange={setMadeBy} disabled={busy} />
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || (!madeByDirty && madeByConfirmed)}
+              onClick={() => onConfirmMadeBy(madeBy)}
+              title="Record who made the error. This does not close the report."
+            >
+              {madeByDirty ? "Save" : "Confirm"}
+            </Button>
+          </div>
+        </div>
       )}
+      <div className="flex flex-wrap items-center gap-3">
+        <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
+          <input
+            type="checkbox"
+            className="w-4 h-4"
+            checked={corrected}
+            disabled={busy}
+            onChange={(e) => {
+              setCorrected(e.target.checked);
+              onSetCorrected?.(e.target.checked);
+            }}
+          />
+          Corrected?
+        </label>
+        <div className="flex-1" />
+        {canClose && (
+          <Button
+            size="sm"
+            disabled={busy}
+            onClick={() => onClose?.(corrected)}
+            className="gap-1.5 bg-emerald-600 hover:bg-emerald-700"
+            title="Close this error report. The reporter is notified."
+          >
+            <CheckCircle2 className="w-4 h-4" /> Close error report
+          </Button>
+        )}
+      </div>
     </div>
   );
 }
@@ -3807,7 +3970,10 @@ function PerPersonRollup({ metrics, nameFor }) {
 // mutations above), and `canDecide` decides per row whether the controls render.
 // The Errors tab — every open Error Found report, oldest first, for the
 // Operations seat. Closing one is first-wins (closeErrorMutation).
-function ErrorsQueue({ reports, nameFor, focusTaskId, onOpen, onClose, onSetCorrected, busy }) {
+function ErrorsQueue({
+  reports, nameFor, focusTaskId, onOpen, onClose, onSetCorrected, busy,
+  madeByUsers = [], userMap, onConfirmMadeBy,
+}) {
   if (reports.length === 0) {
     return <EmptyState text="No open error reports. 🎉" />;
   }
@@ -3826,6 +3992,9 @@ function ErrorsQueue({ reports, nameFor, focusTaskId, onOpen, onClose, onSetCorr
           onOpen={() => onOpen?.(t.id)}
           onClose={(corrected) => onClose(t, corrected)}
           onSetCorrected={(corrected) => onSetCorrected(t, corrected)}
+          nameFor={nameFor}
+          madeByUsers={withCurrentUser(madeByUsers, userMap, t.error_made_by)}
+          onConfirmMadeBy={(madeBy) => onConfirmMadeBy?.(t, madeBy)}
           busy={busy}
         />
       ))}
@@ -3833,7 +4002,10 @@ function ErrorsQueue({ reports, nameFor, focusTaskId, onOpen, onClose, onSetCorr
   );
 }
 
-function ErrorReportCard({ task, reporterName, focused, onOpen, onClose, onSetCorrected, busy }) {
+function ErrorReportCard({
+  task, reporterName, focused, onOpen, onClose, onSetCorrected, busy,
+  nameFor, madeByUsers = [], onConfirmMadeBy,
+}) {
   const age = approvalAgeDays(task);
   return (
     <Card className={focused ? "ring-2 ring-primary" : ""}>
@@ -3853,7 +4025,7 @@ function ErrorReportCard({ task, reporterName, focused, onOpen, onClose, onSetCo
               {age == null ? "" : ` · ${age === 0 ? "today" : `${age} day${age === 1 ? "" : "s"} ago`}`}
               {task.due_date ? ` · due ${task.due_date}` : ""}
             </p>
-            <ErrorFacts task={task} />
+            <ErrorFacts task={task} nameFor={nameFor} />
             {task.description && (
               <p className="text-sm mt-2 whitespace-pre-wrap">{task.description}</p>
             )}
@@ -3868,6 +4040,8 @@ function ErrorReportCard({ task, reporterName, focused, onOpen, onClose, onSetCo
                 busy={busy}
                 onClose={onClose}
                 onSetCorrected={onSetCorrected}
+                madeByUsers={madeByUsers}
+                onConfirmMadeBy={onConfirmMadeBy}
               />
             </div>
             <button
@@ -4324,7 +4498,7 @@ function InsuranceVerificationTab({ tasks, nameFor, residentNameFor, defaultAssi
 
 function ApprovalsQueue({
   approvals, generalTier = true, canDecide, nameFor, focusTaskId,
-  onOpen, onApprove, onDecline, busy,
+  onOpen, onApprove, onDecline, onAskQuestion, busy,
 }) {
   if (approvals.length === 0) {
     return <EmptyState text="No approval requests waiting. 🎉" />;
@@ -4347,6 +4521,7 @@ function ApprovalsQueue({
           onOpen={() => onOpen?.(t.id)}
           onApprove={() => onApprove(t)}
           onDecline={(reason) => onDecline(t, reason)}
+          onAskQuestion={(question) => onAskQuestion?.(t, question)}
           busy={busy}
         />
       ))}
@@ -4356,10 +4531,8 @@ function ApprovalsQueue({
 
 function ApprovalRequestCard({
   task, requesterName, targetedApproverName, canDecide = true, focused,
-  onOpen, onApprove, onDecline, busy,
+  onOpen, onApprove, onDecline, onAskQuestion, busy,
 }) {
-  const [declining, setDeclining] = useState(false);
-  const [reason, setReason] = useState("");
   const age = approvalAgeDays(task);
 
   return (
@@ -4372,6 +4545,7 @@ function ApprovalRequestCard({
                 {task.title}
               </button>
               <ApprovalBadge task={task} />
+              <QuestionPendingBadge task={task} />
               <PriorityBadge priority={task.priority} />
               <TaskLinkChips task={task} />
             </div>
@@ -4416,58 +4590,129 @@ function ApprovalRequestCard({
               <MessageSquare className="w-3.5 h-3.5" /> Open thread
             </button>
           </div>
-
-          {/* No controls for a viewer who may not decide THIS request — the
-              named-approver seat is scoped to the one request pointed at them,
-              so a request they can see but not decide shows read-only. */}
-          {canDecide && (
-            <div className="flex flex-col gap-2 flex-shrink-0">
-              <Button
-                size="sm"
-                onClick={onApprove}
-                disabled={busy}
-                className="gap-1.5 bg-emerald-600 hover:bg-emerald-700"
-              >
-                <CheckCircle2 className="w-4 h-4" /> Approve
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy}
-                onClick={() => setDeclining((v) => !v)}
-                className="gap-1.5"
-              >
-                <ThumbsDown className="w-4 h-4" /> Decline
-              </Button>
-            </div>
-          )}
         </div>
 
-        {/* A decline REQUIRES a reason — it is what the requester is told. */}
-        {canDecide && declining && (
-          <div className="mt-3 flex items-center gap-2">
-            <Input
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              placeholder="Why is this being declined? (required)"
-              className="h-9 text-sm"
-            />
-            <Button
-              size="sm"
-              variant="destructive"
-              disabled={busy || !reason.trim()}
-              onClick={() => {
-                onDecline(reason.trim());
-                setReason("");
-                setDeclining(false);
-              }}
-            >
-              Decline
-            </Button>
-          </div>
+        {/* No controls for a viewer who may not decide THIS request — the
+            named-approver seat is scoped to the one request pointed at them,
+            so a request they can see but not decide shows read-only. */}
+        {canDecide && (
+          <ApprovalDecisionControls
+            onApprove={onApprove}
+            onDecline={onDecline}
+            onAskQuestion={onAskQuestion}
+            busy={busy}
+          />
         )}
       </CardContent>
     </Card>
+  );
+}
+
+// "Question pending" — an approver asked something the requester has not yet
+// answered. Display only: Approve and Decline stay available while it shows.
+function QuestionPendingBadge({ task }) {
+  if (!isQuestionPending(task)) return null;
+  return (
+    <Badge
+      className="border-0 bg-amber-100 text-amber-800 gap-1 inline-flex items-center"
+      title={`Asked ${fmtWhen(task.question_pending_since)} — waiting on the requester's reply`}
+    >
+      <HelpCircle className="w-3 h-3" /> Question pending
+    </Badge>
+  );
+}
+
+// Approve / Decline / Ask a question for ONE approval request. Shared by the
+// Approvals tab card and the task detail dialog so the two can never drift.
+// Decline and Ask each open a required text box; a question is NOT a decision
+// (see src/lib/approvalQuestions.js) and leaves the request open.
+function ApprovalDecisionControls({ onApprove, onDecline, onAskQuestion, busy }) {
+  const [mode, setMode] = useState(null); // null | 'decline' | 'question'
+  const [text, setText] = useState("");
+  const toggle = (m) => {
+    setMode((cur) => (cur === m ? null : m));
+    setText("");
+  };
+  const send = () => {
+    const value = text.trim();
+    if (!value) return;
+    if (mode === "decline") onDecline(value);
+    else if (mode === "question") onAskQuestion?.(value);
+    setText("");
+    setMode(null);
+  };
+
+  return (
+    <div className="mt-3 space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          size="sm"
+          onClick={onApprove}
+          disabled={busy}
+          className="gap-1.5 bg-emerald-600 hover:bg-emerald-700"
+        >
+          <CheckCircle2 className="w-4 h-4" /> Approve
+        </Button>
+        <Button
+          size="sm"
+          variant={mode === "decline" ? "secondary" : "outline"}
+          disabled={busy}
+          onClick={() => toggle("decline")}
+          className="gap-1.5"
+        >
+          <ThumbsDown className="w-4 h-4" /> Decline
+        </Button>
+        {onAskQuestion && (
+          <Button
+            size="sm"
+            variant={mode === "question" ? "secondary" : "outline"}
+            disabled={busy}
+            onClick={() => toggle("question")}
+            className="gap-1.5"
+          >
+            <HelpCircle className="w-4 h-4" /> Ask a question
+          </Button>
+        )}
+      </div>
+
+      {/* A decline REQUIRES a reason — it is what the requester is told. */}
+      {mode === "decline" && (
+        <div className="flex items-center gap-2">
+          <Input
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="Why is this being declined? (required)"
+            className="h-9 text-sm"
+            autoFocus
+          />
+          <Button size="sm" variant="destructive" disabled={busy || !text.trim()} onClick={send}>
+            Decline
+          </Button>
+        </div>
+      )}
+
+      {/* A question REQUIRES text. Sending it does not decide the request. */}
+      {mode === "question" && (
+        <div className="space-y-1.5">
+          <Textarea
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="What do you need to know before deciding? (required)"
+            rows={2}
+            className="text-sm"
+            autoFocus
+          />
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs text-muted-foreground">
+              The request stays open — you can still approve or decline it.
+            </p>
+            <Button size="sm" disabled={busy || !text.trim()} onClick={send} className="gap-1.5">
+              <Send className="w-4 h-4" /> Send
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -4726,6 +4971,8 @@ const EMPTY_TASK_FORM = {
   error_what_wrong: "",
   error_what_affected: "",
   error_corrected: false,
+  // "" = not specified / not a person — stored as NULL. Record-keeping only.
+  error_made_by: "",
 };
 
 // Required for EVERY task: title, due date, acceptance criteria. The
@@ -4806,6 +5053,66 @@ function ResidentCombobox({ residents, value, onChange }) {
   );
 }
 
+// Searchable staff picker for "Who made the error?" — same Popover + Command
+// shape as ResidentCombobox. Optional: "Not sure / not a person" is always the
+// first entry and saves NULL. A stored id that is no longer in `users` (e.g.
+// the person was deactivated) still shows as selected instead of blanking out.
+function StaffCombobox({ users, value, onChange, nameFor = displayName, disabled = false, noneLabel = "Not sure / not a person" }) {
+  const [open, setOpen] = useState(false);
+  const selected = users.find((u) => u.id === value);
+  const triggerLabel = selected
+    ? nameFor(selected)
+    : value
+      ? "Former / inactive staff member"
+      : noneLabel;
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          role="combobox"
+          aria-expanded={open}
+          disabled={disabled}
+          className="w-full justify-between font-normal bg-background"
+        >
+          <span className={value ? "" : "text-muted-foreground"}>{triggerLabel}</span>
+          <ChevronsUpDown className="w-4 h-4 opacity-50 flex-shrink-0" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent className="p-0 w-[var(--radix-popover-trigger-width)]" align="start">
+        <Command>
+          <CommandInput placeholder="Search staff by name…" />
+          <CommandList>
+            <CommandEmpty>No staff member found.</CommandEmpty>
+            <CommandGroup>
+              <CommandItem
+                value="__none__ not sure not a person clear"
+                onSelect={() => { onChange(""); setOpen(false); }}
+              >
+                <Check className={`w-4 h-4 mr-2 ${value ? "opacity-0" : "opacity-100"}`} />
+                <span className="text-muted-foreground">{noneLabel}</span>
+              </CommandItem>
+              {users.map((u) => (
+                <CommandItem
+                  key={u.id}
+                  // The id is part of the search value so two people sharing a
+                  // name still resolve to distinct rows.
+                  value={`${nameFor(u)} ${u.id}`}
+                  onSelect={() => { onChange(u.id); setOpen(false); }}
+                >
+                  <Check className={`w-4 h-4 mr-2 ${u.id === value ? "opacity-100" : "opacity-0"}`} />
+                  {nameFor(u)}
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 // The task field layout, shared verbatim by CreateTaskDialog and EditTaskDialog:
 // a task is edited through exactly the form it was created with.
 // `lockTaskType` is set by the edit dialog: a task cannot become an approval
@@ -4821,6 +5128,9 @@ function TaskFormFields({
   // Edit only: true for everyone outside canReassignTask — the select shows
   // the current assignee and cannot be changed (see EditTaskDialog).
   assigneeLocked = false,
+  // Error Found only: who may be named in "Who made the error?". The page's
+  // visibleUsers (NOT assignableUsers) so caregivers can be picked.
+  errorMadeByUsers = [],
 }) {
   const acCritEmpty = !form.acceptance_criteria.trim();
   const isApproval = form.task_type === TASK_TYPE_APPROVAL;
@@ -5114,6 +5424,17 @@ function TaskFormFields({
             />
             Corrected?
           </label>
+          <div>
+            <Label>Who made the error? <span className="text-muted-foreground text-xs">(optional)</span></Label>
+            <StaffCombobox
+              users={errorMadeByUsers}
+              value={form.error_made_by || ""}
+              onChange={(v) => set("error_made_by", v)}
+            />
+            <p className="text-xs text-muted-foreground mt-1">
+              Leave blank if you don&rsquo;t know. Operations will confirm.
+            </p>
+          </div>
         </>
       )}
 
@@ -5242,6 +5563,7 @@ function CreateTaskDialog({
   open, onOpenChange, activeUsers, roleFor, approverOptions,
   residents, facilities, facilityForResident, seed,
   onSubmit, submitting, routingWarning = null, departmentPreview = null,
+  errorMadeByUsers = [],
 }) {
   const [form, setForm] = useState(EMPTY_TASK_FORM);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
@@ -5293,6 +5615,7 @@ function CreateTaskDialog({
           routingWarning={routingWarning}
           allowDepartments
           departmentPreview={departmentPreview}
+          errorMadeByUsers={errorMadeByUsers}
         />
 
         <DialogFooter>
@@ -5317,6 +5640,8 @@ function EditTaskDialog({
   // canReassignTask for the signed-in user. False locks the assignee select;
   // the mutation refuses the write regardless (defence in depth).
   canReassign = false,
+  // Error Found: the "Who made the error?" list (the page's visibleUsers).
+  errorMadeByUsers = [],
 }) {
   const [form, setForm] = useState(EMPTY_TASK_FORM);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
@@ -5348,6 +5673,7 @@ function EditTaskDialog({
       error_what_wrong: task.error_what_wrong || "",
       error_what_affected: task.error_what_affected || "",
       error_corrected: !!task.error_corrected,
+      error_made_by: task.error_made_by || "",
     });
   }, [open, task?.id]);
 
@@ -5372,6 +5698,13 @@ function EditTaskDialog({
     return list;
   }, [approverOptions, userMap, task?.requested_approver_id]);
 
+  // Same precedent as pickerUsers: the "made by" list PLUS whoever is already
+  // named, so a person since dropped from the list does not blank out.
+  const madeByPickerUsers = useMemo(
+    () => withCurrentUser(errorMadeByUsers, userMap, task?.error_made_by),
+    [errorMadeByUsers, userMap, task?.error_made_by],
+  );
+
   if (!task) return null;
   const canSave = taskFormValid(form) && !saving;
 
@@ -5393,6 +5726,7 @@ function EditTaskDialog({
           facilityForResident={facilityForResident}
           lockTaskType
           assigneeLocked={!canReassign}
+          errorMadeByUsers={madeByPickerUsers}
         />
 
         <p className="text-xs text-muted-foreground">
@@ -5682,11 +6016,30 @@ function TaskDetailDialog({
   onAskQuestion, onRequestChange, onReopenTask, onEscalate, onSnooze,
   onAttachToTask, onEditTask, onCancelTask, onDeleteTask, busy,
   mayCloseErrors = false, onCloseError, onSetCorrected,
+  errorMadeByUsers = [], onConfirmMadeBy,
   mayReassign = false, reassignRequests = [],
   onAcknowledge, onRequestReassignment, onReassign, onDeclineReassignment, onRecordOutcome,
+  mayDecideApproval, onApproveApproval, onDeclineApproval, onAskApprovalQuestion,
 }) {
   const qc = useQueryClient();
   const taskId = task?.id || null;
+  const { canOpenResident } = React.useContext(TaskLinkNames);
+
+  // The resident's Notes entry that mirrors this approval request (written by
+  // the database — see src/lib/approvalQuestions.js). Used only for the
+  // "View in resident Notes" deep link.
+  const approvalNoteResidentId =
+    task && isApprovalRequest(task) && task.resident_id ? task.resident_id : null;
+  const { data: approvalNoteId = null } = useQuery({
+    queryKey: ["approval-resident-note", taskId, approvalNoteResidentId],
+    enabled: !!taskId && open && !!approvalNoteResidentId && canOpenResident,
+    staleTime: 30000,
+    queryFn: async () => {
+      const rows = await base44.entities.ResidentNote.filter({ source_task_id: taskId }, "-created_date", 1);
+      const note = Array.isArray(rows) ? rows.find((n) => !n.deleted_at) : null;
+      return note?.id || null;
+    },
+  });
   const [editOpen, setEditOpen] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -5824,6 +6177,7 @@ function TaskDetailDialog({
             <PriorityBadge priority={task.priority} />
             <StatusBadge task={task} />
             <ApprovalBadge task={task} />
+            <QuestionPendingBadge task={task} />
             <ErrorFoundBadge task={task} />
             <VerificationBadge task={task} />
             <DepartmentChip task={task} />
@@ -5955,7 +6309,7 @@ function TaskDetailDialog({
               assignee. Only Operations or an Executive can redirect it.
             </p>
           )}
-          {errorReport && <ErrorFacts task={task} />}
+          {errorReport && <ErrorFacts task={task} nameFor={nameFor} />}
           {/* A recorded verification outcome is the permanent record. */}
           {verification && task.verification_outcome && (
             <p className="text-xs font-medium text-foreground">
@@ -5969,6 +6323,17 @@ function TaskDetailDialog({
           <ErrorClosedByLine task={task} nameFor={nameFor} />
           {approval && task.status === "rework" && task.review_note && (
             <p className="text-xs font-medium text-red-600">Declined: {task.review_note}</p>
+          )}
+          {/* The request's full history is mirrored to the resident's Notes. */}
+          {approval && task.resident_id && canOpenResident && (
+            <p className="text-xs">
+              <Link
+                to={`/residents/${task.resident_id}?tab=notes${approvalNoteId ? `&note=${approvalNoteId}` : ""}`}
+                className="text-blue-600 hover:underline"
+              >
+                View in resident Notes
+              </Link>
+            </p>
           )}
           <AttachmentsRow task={task} />
           {/* auth_renewal tasks get the authorization's current end date and a
@@ -6028,6 +6393,8 @@ function TaskDetailDialog({
             busy={busy}
             onClose={onCloseError}
             onSetCorrected={onSetCorrected}
+            madeByUsers={withCurrentUser(errorMadeByUsers, userMap, task.error_made_by)}
+            onConfirmMadeBy={mayCloseErrors ? onConfirmMadeBy : undefined}
           />
         )}
 
@@ -6049,6 +6416,20 @@ function TaskDetailDialog({
             onReassign={(newAssigneeId) => onReassign?.(newAssigneeId, pendingReassign)}
             onDecline={(reason) => onDeclineReassignment?.(pendingReassign, reason)}
           />
+        )}
+
+        {/* Approval request: the same Approve / Decline / Ask a question the
+            Approvals tab card shows, for whoever may decide THIS request. */}
+        {approval && task.status === "pending" && mayDecideApproval?.(task) && (
+          <div className="border-t pt-3">
+            <p className="text-xs font-semibold text-muted-foreground">Decision</p>
+            <ApprovalDecisionControls
+              onApprove={() => onApproveApproval?.(task)}
+              onDecline={(reason) => onDeclineApproval?.(task, reason)}
+              onAskQuestion={(question) => onAskApprovalQuestion?.(task, question)}
+              busy={busy}
+            />
+          </div>
         )}
 
         {/* Insurance verification: outcome + note, the ONLY way it closes. */}
@@ -6090,6 +6471,7 @@ function TaskDetailDialog({
             onSave={onEditTask}
             saving={busy}
             canReassign={mayReassign}
+            errorMadeByUsers={errorMadeByUsers}
           />
         )}
         {mayCancel && (
@@ -6133,7 +6515,19 @@ function TimelineComment({ comment, authorName, canEdit, onEdit, busy }) {
   return (
     <div className="rounded-lg border bg-muted/30 px-3 py-2">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold">{authorName}</span>
+        <span className="text-xs font-semibold inline-flex items-center gap-1.5">
+          {authorName}
+          {comment.kind === "question" && (
+            <Badge className="border-0 bg-amber-100 text-amber-800 gap-1 px-1.5 py-0 text-[10px] font-medium">
+              <HelpCircle className="w-3 h-3" /> asked a question
+            </Badge>
+          )}
+          {comment.kind === "reply" && (
+            <Badge className="border-0 bg-emerald-100 text-emerald-800 px-1.5 py-0 text-[10px] font-medium">
+              answered
+            </Badge>
+          )}
+        </span>
         <span className="text-xs text-slate-400">
           {fmtWhen(comment.created_at)}
           {comment.edited_at ? " · edited" : ""}
