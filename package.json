@@ -12,7 +12,9 @@
     "lint:fix": "eslint . --fix",
     "lint:migrations": "node scripts/lint-migrations.mjs",
     "typecheck": "tsc -p ./jsconfig.json",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "lint:cycles": "node scripts/lint-import-cycles.mjs",
+    "lint:tdz": "eslint src/lib src/hooks src/components/payments --quiet"
   },
   "dependencies": {
     "@base44/sdk": "^0.8.31",

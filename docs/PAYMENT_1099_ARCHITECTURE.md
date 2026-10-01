@@ -409,9 +409,23 @@ cosmetic refactor with no functional benefit). If W-2 employees are ever added, 
     for a worker whose rate had been saved (on her role assignment, which is where the
     office enters it); joining the table directly is how another worker's days were doubled
     into a real overpayment. `get_outstanding_payouts` and `get_period_payout_preview` both
-    read the helper. `generate_disbursement_batch` and `create_extra_days_payout` still
-    resolve it themselves and are known to be wrong — see
-    `supabase/migrations/20260919063500_payout_rate_resolution_shared_definition.sql`.
+    read the helper, and so does `generate_disbursement_batch` — all three payout paths
+    read one definition, so a run cannot disagree with the screens that authorise it.
+    See `supabase/migrations/20260919063500_payout_rate_resolution_shared_definition.sql`
+    and `20261001202130_disbursement_batch_shared_rate.sql`. `create_extra_days_payout`
+    still resolves its own and picks non-deterministically among duplicate rows.
+11. **The pay BASIS is resolved in exactly ONE place too: `public.payout_rate_type_at_home()`.**
+    Same contract as the rate — one row per `(staff_id, facility_id)`, ACTIVE rows only,
+    aggregated before joining, falling back to `staff.pay_rate_type` — and deliberately
+    coupled to the rate: the value comes from the same active role assignment whose
+    `pay_rate` won. Resolving the basis off an unfiltered role row is how the payout
+    engine silently dropped a worker out of a run entirely (a stale `'monthly'` on a
+    TERMINATED role row hit `if coalesce(v_type,'daily') <> 'daily' then continue`), and
+    joining the primary role rows directly is how the monthly branch would have written
+    two `disbursement_entry` rows — two payments — for one person.
+12. **One loop iteration is one payment.** Any query driving a payout loop must be
+    aggregated to one row per thing being paid before it joins anything that can have
+    duplicates. `staff_role_assignment` always can.
 
 ---
 

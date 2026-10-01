@@ -834,7 +834,7 @@ Admin Pages:
   /billing-hierarchy-audit  — Billing chain integrity
   /billing-profile-audit    — Profile completeness audit
   /billing-entity-audit     — Billing entity audit
-  /AccountingAuditLog       — Accounting action audit trail
+  /audit-log                — Universal audit trail (who, when, old → new)
   /SLAManagement            — SLA threshold configuration
   /DunningTemplates         — Collections email templates
   /WorkflowBuilder          — Workflow automation rules

@@ -3,18 +3,18 @@
 
 ---
 
-## 0. READ FIRST — Current Platform (Supabase + Lovable)
+## 0. READ FIRST — Current Platform (Supabase + Netlify)
 
-> **⚠️ Base44 is RETIRED.** This app no longer runs on Base44. The live backend is **Supabase**, and the app is built/deployed through **Lovable**. All Base44-specific text below and in `docs/BASE44_PLATFORM_GUIDE.md` is **historical context only** — do NOT follow it as current instructions. It is kept for archaeology (old incidents, migration provenance), not operation.
+> **⚠️ Base44 is RETIRED.** This app no longer runs on Base44. The live backend is **Supabase**, and the frontend is built and published by **Netlify** on every merge to `main`. All Base44-specific text below and in `docs/BASE44_PLATFORM_GUIDE.md` is **historical context only** — do NOT follow it as current instructions. It is kept for archaeology (old incidents, migration provenance), not operation.
 
-**Current stack in one line:** React + Tailwind + shadcn/ui frontend, data layer on **Supabase (Postgres)**, edited and deployed via **Lovable**.
+**Current stack in one line:** React + Tailwind + shadcn/ui frontend, data layer on **Supabase (Postgres)**, frontend deployed by **Netlify** (auto-publishes on merge to `main`).
 
 Rules that apply today:
 
 1. **The data layer is Supabase.** All entity reads/writes go through [`src/api/supabaseEntities.js`](src/api/supabaseEntities.js), which wraps the Supabase client. Tables are Postgres tables (snake_case, e.g. `accounting_payment`, `accounting_invoice`).
 2. **`@/api/base44Client` is a LEGACY ALIAS.** The import name is historical — it now points at the **Supabase** client, not Base44. `base44.entities.*` calls in the codebase resolve to Supabase reads/writes. Treat the `base44` name purely as an alias; the backend is Supabase.
 3. **There is no separate "internal schema database."** Schemas are Postgres — managed in Supabase (migrations / the Supabase dashboard), not via a Base44 `write_file` tool or an `entities/*.json` sync. The `base44/entities/*.jsonc` files remain **dead documentation** (never read by anything; retained only for reference).
-4. **Deployment is via Lovable — merge ≠ live.** See **Section 11**. Merging a PR to `main` does not update the live site by itself; Lovable syncs the commit and rebuilds, and the site goes live only on **Publish/Update in Lovable**.
+4. **Deployment is via Netlify — merge = live.** See **Section 11**. Merging a PR to `main` publishes the frontend automatically; no Lovable publish step is involved. Treat every merge to `main` as a production release.
 
 **Before any bulk operation or destructive action:** back up first (CSV/SQL export of the affected Supabase tables), dry-run any destructive function, and confirm you are pointed at the intended Supabase project/environment before mutating.
 
@@ -77,7 +77,7 @@ Full record + the remaining held-PR sequence: [`docs/MIGRATION_CUTOVER_PLAN.md`]
 
 A **Senior Care / RCFE (Residential Care Facility for the Elderly) Operations & Finance CRM** built for a multi-facility, multi-LLC senior care organization operating in California. It manages the full business lifecycle: prospect intake → clinical assessment → resident placement → daily care operations → workforce management → multi-entity billing → AR/collections → executive reporting.
 
-**Platform:** Lovable (build/deploy) + Supabase (Postgres data layer) — React + Tailwind CSS + shadcn/ui frontend. _(Retired: Base44 + Deno serverless backend functions.)_
+**Platform:** Netlify (build/deploy, auto on merge to `main`) + Supabase (Postgres data layer) — React + Tailwind CSS + shadcn/ui frontend. _(Retired: Base44 + Deno serverless backend functions.)_
 **Domain:** https://sacseniorcarecrm.com
 **GitHub Repo:** acts2man/facility-flow-desk _(historical name: sac-senior-care-crm-v2)_
 **External Services:** Supabase (Postgres database + file storage), Telnyx (IVR phone), Resend (inbound email), Pingram (SMS/email)
@@ -202,7 +202,7 @@ Storage:   Supabase (photos, docs, PDFs, audio)
 SMS/Email: Pingram
 Inbound Email: Resend (inbox.sacseniorcarecrm.com)
 IVR:       Telnyx
-Build/Deploy: Lovable (syncs from GitHub main, rebuilds, publishes to the live site)
+Build/Deploy: Netlify (builds and publishes on every merge to main; deploy previews on every PR)
 Import:    base44 from "@/api/base44Client"  (legacy alias — resolves to the Supabase client)
 UI Kit:    @/components/ui/* (shadcn components)
 Icons:     lucide-react
@@ -377,6 +377,12 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 
 > **Confirmed intentional (2026-09-11).** The `office_manager` functional role was flagged as a possible documentation/code mismatch during the check-entry-safeguards work (`#819`): the role name "Operations Supervisor" reads as a limited role, but the code grants it owner-level access everywhere `canViewPayRates`/`FULL_ACCESS_ROLES` is checked, including the payroll-guard override on Check Register/Record Payment. The owner (Troy) confirmed this is intentional — the role was designed with owner-level access and is assigned on purpose — and it may change later. This table row and the note above were updated to match the code, not the other way around.
 
+### Bed Lease access
+
+> **Confirmed intentional (2026-09-16).** `accounting_manager` and `resident_services_coordinator` have **full** Bed Lease access — view *and* every write action (Record Payout, Mark as Wrapped, Add Placement, Stop Payouts, SBA Cover Sheet, Edit/Add/Delete Home). Not a read-only tier. Confirmed by the owner for Esther Waqalala and Desiree Morales (`accounting_manager`) and Alyssa Kerswell (`resident_services_coordinator`).
+>
+> The feature has **no write gate at any layer** and that is deliberate: the action buttons carry no role check, every RPC behind them (`record_bed_lease_payout`, `wrap_bed_lease_resident`, `create_bed_lease_placement`, `stop_bed_lease_payouts`) is `SECURITY DEFINER` granted to `authenticated` with no role test, `bed_lease_facility` has a blanket authenticated policy and the other `bed_lease_*` tables have RLS off. **Reaching the route is the access.** Do not add a `canWriteBedLease`-style gate without an explicit decision to overturn this — `src/lib/__tests__/permissions.facilitiesNav.test.js` pins it, including a check that no `src/components/bedlease/*` file has grown a role gate.
+
 **Error Found task routing** follows the `operations` token in `functional_assignment.additional_roles`, not a functional role — see [`docs/TASK_ERROR_FOUND_ROUTING.md`](docs/TASK_ERROR_FOUND_ROUTING.md). When the Operations position changes hands, move the token on Admin Users; no code changes.
 
 ### is_active Flag
@@ -390,15 +396,18 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 
 ---
 
-## 11. DEPLOYMENT (Lovable)
+## 11. DEPLOYMENT (Netlify)
 
-The live site deploys through **Lovable**, synced from GitHub. **Merging to `main` does NOT make changes live by itself.**
+The repo is connected to **Netlify** (site `sacramentocrm`). **Merging to `main` makes the change live** — Netlify builds and publishes automatically. There is no separate publish step. _(Corrected 2026-10-01 by the owner: this section previously said the site went live only on a Lovable "Publish". That was wrong.)_
 
 1. Open a PR against `main` in `acts2man/facility-flow-desk` and get it merged (manual review — see Section 1).
-2. Lovable syncs the merged commit from `main` and rebuilds the app.
-3. The live site (**https://sacseniorcarecrm.com**) updates only when the change is **Published/Updated in Lovable**. Merge ≠ live until published.
+2. Every PR gets a Netlify **deploy preview** at `https://deploy-preview-<PR#>--sacramentocrm.netlify.app` (posted as a PR comment and the `Redirect rules / Header rules / Pages changed - sacramentocrm` checks). Use it to look at a UI change running **before** merge.
+3. On merge, Netlify builds `main` and publishes it to the live site (**https://sacseniorcarecrm.com**). Merge = live.
+4. Database migrations are separate: the Supabase GitHub integration applies them on the same merge (see §0A). The frontend can be live before or after the migration lands, so a UI change that needs new schema must tolerate the schema not being there yet, or ship its migration first.
 
-> **Retired:** the old Base44 flow ("go to Base44 and click Publish"; Base44 app ID `69c4c32065e536b51efb03db`) no longer applies — Base44 is decommissioned.
+> Lovable traces remain in the code (`lovable-tagger` in `vite.config.js`, Lovable preview-host detection in `index.html`). Lovable is not part of the publish path.
+
+> **Retired:** the old Lovable "Publish/Update" step and the old Base44 flow ("go to Base44 and click Publish"; Base44 app ID `69c4c32065e536b51efb03db`) no longer apply — Base44 is decommissioned.
 
 ### Authentication Notes
 - Secrets (Supabase keys, external service API keys) are stored as environment secrets / Supabase config — **never hardcode in committed files**.
@@ -485,7 +494,8 @@ consistencyAudit()              // 18-point data integrity check
 /daily-operations           Daily care home operations
 /system-health              System integrity dashboard
 /data-audit                 18-point consistency audit
-/AccountingAuditLog         Accounting action audit trail
+/audit-log                  Universal audit trail (audit_log): who, when, old → new
+/AccountingAuditLog         Retired — redirects to /audit-log
 /WorkflowBuilder            Workflow automation rules
 ```
 
