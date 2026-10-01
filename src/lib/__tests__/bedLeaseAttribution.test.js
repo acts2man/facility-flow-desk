@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { buildUserNameById, recordedByLabel } from '@/lib/userDisplay';
 
-// Bed-lease write attribution (see the 20260916233633 migration). These helpers
+// Bed-lease write attribution (see the 20261001190716 migration). These helpers
 // only DISPLAY who recorded a write — they gate nothing. Bed Lease is
 // deliberately ungated (CLAUDE.md §10) and this must never become a permission
 // signal.
