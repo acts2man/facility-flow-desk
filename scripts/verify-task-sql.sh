@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run the task-module migrations (Error Found / self-close, then acknowledge /
-# reassignment / departments / insurance verification) and their behavioural proofs
+# reassignment / departments / insurance verification, then Error Found
+# "made by") and their behavioural proofs
 # against a throwaway PostgreSQL cluster. Nothing here touches the live database.
 #
 #   ./scripts/verify-task-sql.sh
@@ -54,4 +55,12 @@ done
 
 echo "→ behaviour (additions)"
 run -f "$REPO/supabase/tests/task_flow/04_additions_behaviour.sql" 2>&1 |
+  grep -v '^INSERT\|^UPDATE\|^SET\|^DO\|^$'
+
+# ── Error Found: "Who made the error?" ─────────────────────────────────────
+echo "→ 20260930184519_task_error_made_by"
+run -q -f "$REPO/supabase/migrations/20260930184519_task_error_made_by.sql" >/dev/null
+
+echo "→ behaviour (error made-by)"
+run -f "$REPO/supabase/tests/task_flow/05_error_made_by_behaviour.sql" 2>&1 |
   grep -v '^INSERT\|^UPDATE\|^SET\|^DO\|^$'

@@ -246,6 +246,100 @@ export function monthLabel(month) {
   });
 }
 
+// ── WHO MADE THE ERROR (record-keeping only) ────────────────────────────────
+//
+// task.error_made_by is an OPTIONAL staff member: the reporter's guess at
+// creation, confirmed or changed by Operations before close. It is data only —
+// it routes nothing, alerts nobody, and grants the named person NO visibility
+// of the report (can_see_task is untouched). "Confirmed" is
+// error_made_by_confirmed_by + error_made_by_confirmed_at, stamped only by a
+// user who may close Error Found reports (canCloseErrorFound). A confirmed
+// NULL means Operations settled on "not a person / not known".
+
+/** "" / undefined from the picker means "not specified" — store NULL, never "". */
+export function errorMadeByValue(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+/**
+ * The display line for the "made by" fact on a report.
+ *
+ * @param {object} task
+ * @param {(id:string)=>string} nameFor
+ * @returns {{ name: string, specified: boolean, confirmed: boolean, confirmedBy: string|null }}
+ */
+export function errorMadeByDisplay(task, nameFor = (id) => id) {
+  const id = task?.error_made_by || null;
+  const confirmed = !!(task?.error_made_by_confirmed_by && task?.error_made_by_confirmed_at);
+  return {
+    name: id ? nameFor(id) : "Not specified",
+    specified: !!id,
+    confirmed,
+    confirmedBy: confirmed ? nameFor(task.error_made_by_confirmed_by) : null,
+  };
+}
+
+/**
+ * Operations confirming (or changing) who made the error. Throws unless the
+ * caller may close Error Found reports — the same gate as the close itself.
+ * Never touches status: saving the person does not close the report.
+ *
+ * @param {object}  opts
+ * @param {object}  opts.task        the report
+ * @param {string}  opts.madeBy      picker value ("" = not specified)
+ * @param {boolean} opts.mayConfirm  canCloseErrorFound for the signed-in user
+ * @param {string}  opts.confirmerId the signed-in user's id
+ * @param {string}  opts.nowIso
+ * @param {(id:string)=>string} [opts.nameFor]
+ * @returns {{ patch: object, detail: string }}
+ */
+export function errorMadeByConfirmPatch({ task, madeBy, mayConfirm, confirmerId, nowIso, nameFor = (id) => id }) {
+  if (!mayConfirm) {
+    throw new Error("Only Operations can confirm who made the error.");
+  }
+  if (!isErrorFound(task)) {
+    throw new Error("Only an Error Found report records who made the error.");
+  }
+  if (!confirmerId) throw new Error("A signed-in user is required to confirm.");
+  const prev = task.error_made_by || null;
+  const next = errorMadeByValue(madeBy);
+  const label = (id) => (id ? nameFor(id) : "not specified");
+  return {
+    patch: {
+      error_made_by: next,
+      error_made_by_confirmed_by: confirmerId,
+      error_made_by_confirmed_at: nowIso,
+    },
+    detail:
+      prev === next
+        ? `made by ${label(next)} (confirmed by Operations)`
+        : `made by ${label(prev)} → ${label(next)} (confirmed by Operations)`,
+  };
+}
+
+/**
+ * The Edit dialog's contribution for error_made_by, or null when unchanged.
+ * An Operations editor's change counts as a confirmation; anyone else's change
+ * (the reporter) is a fresh guess, so any earlier confirmation is cleared —
+ * the record never shows "confirmed" against a name Operations did not pick.
+ */
+export function errorMadeByEditPatch({ task, madeBy, mayConfirm, editorId, nowIso, nameFor = (id) => id }) {
+  if (!isErrorFound(task)) return null;
+  const prev = task.error_made_by || null;
+  const next = errorMadeByValue(madeBy);
+  if (prev === next) return null;
+  const label = (id) => (id ? nameFor(id) : "not specified");
+  const confirm = !!(mayConfirm && editorId);
+  return {
+    patch: {
+      error_made_by: next,
+      error_made_by_confirmed_by: confirm ? editorId : null,
+      error_made_by_confirmed_at: confirm ? nowIso : null,
+    },
+    detail: `made by ${label(prev)} → ${label(next)}${confirm ? " (confirmed by Operations)" : ""}`,
+  };
+}
+
 // ── CLAIM (compare-and-set) ─────────────────────────────────────────────────
 //
 // Same reasoning as claimApprovalDecision in taskApprovals.js: two Operations
