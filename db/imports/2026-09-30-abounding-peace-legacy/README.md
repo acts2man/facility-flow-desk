@@ -62,7 +62,8 @@ Every row carries a `notes` value beginning `QB legacy 2026-09-30`.
   331 ILS, …) were already in the CRM; none were imported.
 - The 17 unlinked payments ($78,292.84) are notes-tagged "clears pre-existing
   CRM invoice" but carry no `invoice_id`, so they reduce no balance.
-- Diane Orr's resident record and only `assignment` point to #17 Golden
-  Heritage II (LLC-0003, from 2026-03-23). Her imported invoices (Aug 2025 –
-  Feb 2026) are LLC-0001 / #20 Abounding Peace II; there is no assignment row
-  for that earlier stay. Not changed by this load.
+- Diane Orr (closed): her imported invoices (Aug 2025 – Feb 2026) are LLC-0001 /
+  #20 Abounding Peace II. Both stays are recorded in `resident_stay` — stay 1
+  Abounding Peace (LLC-0001) 2025-08-15 → 2026-03-23, stay 2 #17 Golden
+  Heritage II (LLC-0003) from 2026-03-23 (current) — so the LLC-0001 tagging
+  matches her placement history.
