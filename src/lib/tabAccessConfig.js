@@ -57,7 +57,12 @@ export const TAB_DESCRIPTIONS = {
 export const TAB_CHILDREN = {
   Facilities: [
     { key: "care-homes",         label: "Care Homes",         paths: ["/facilities", "/facilities/:id", "/care-home", "/rooms/:id"] },
-    { key: "bed-lease",          label: "Bed Lease",          paths: ["/bed-lease", "/bed-lease/payouts"] },
+    // /bed-lease-detail is the per-home drill-down both Bed Lease pages link
+    // into ("View Detail" on /bed-lease, a home row on /bed-lease/payouts), and
+    // it hosts two of the four payout panels (Payouts-to-this-home history and
+    // Record Payout). Leaving it out of this child made the grant partial: the
+    // nav item opened, the drill-down said Access Denied.
+    { key: "bed-lease",          label: "Bed Lease",          paths: ["/bed-lease", "/bed-lease/payouts", "/bed-lease-detail"] },
     { key: "partner-facilities", label: "Partner Facilities", paths: ["/partner-facilities"] },
   ],
   Workforce: [

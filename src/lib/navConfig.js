@@ -447,6 +447,20 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
       return false;
     }
     const path = item.path.split("?")[0];
+    // THE ROUTE GATE IS THE CEILING. Layout renders "Access Denied" from
+    // canAccess(..., tabAccess); an item whose path that call refuses must not
+    // appear in the sidebar at all. This runs FIRST and can only ever REMOVE an
+    // item: canAccess-with-tabAccess is a superset of the canAccess-without-it
+    // used below, so no seat loses an item it could actually open.
+    //
+    // Without it, group-level tab grants light items the page then refuses,
+    // because a group's nav membership and its TAB_ACCESS_PATHS list are not the
+    // same set, and because several routes carry their own deny-guard tier
+    // (bank import, collections cadence, audit log, app-manager-only). That is
+    // the class of bug that put "Bed Lease" in the sidebar for seats the page
+    // turned away. See permissions.facilitiesNav.test.js, which asserts this
+    // invariant across every tab and child grant.
+    if (!canAccess(functionalRole, platformRole, path, additionalRoles, tabAccess)) return false;
     const hasRoleAccess = canAccess(functionalRole, platformRole, path, additionalRoles);
     const hasTabAccess = itemHasTabAccess(item, tabAccess);
     if (item.group === null) return hasRoleAccess || hasTabAccess;
