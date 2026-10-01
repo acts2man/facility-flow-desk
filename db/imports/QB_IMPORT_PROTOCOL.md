@@ -121,11 +121,24 @@ Map each QuickBooks account to a payer alias. Derive the period from the memo
 Not just pre-June, not just the residents you're importing. Scoping the dedup
 window too narrowly let three duplicates through.
 
-**3.3 Split multi-invoice payments into one row per invoice.**
-A payment clearing three invoices becomes three payment rows for each
-invoice's share. Linking the whole amount to one invoice overpays it and fires
-`cascade_payment_to_oldest`, which silently applies the excess to unrelated
-existing invoices.
+**3.3 CAP EVERY ALLOCATION AT THE INVOICE'S OPEN AMOUNT.**
+`cascade_payment_to_oldest` fires whenever a payment exceeds the invoice it
+points at, and automatically posts the excess against that resident's oldest
+open invoice for the same payer. That invoice may be one you never intended
+to touch.
+
+This applies to a single payment as much as a batch. Two separate incidents:
+- Bulk import: multi-invoice payments linked to one invoice each produced 69
+  spillover rows worth $87,829.48 (caught in the dry run), 57 landing on
+  existing CRM invoices including October 2026 bills.
+- Single resident, 9 payments inserted by hand: three checks of $1,398.07
+  against $1,324.82 invoices created three spillover rows of $73.25 each
+  ($219.75) on 155051-KO, an invoice none of those payments had anything to
+  do with.
+
+So: split a multi-invoice payment one row per invoice AND cap each row at that
+invoice's open amount. Where a payment genuinely exceeds what it clears,
+decide deliberately where the excess goes — do not let the trigger decide.
 
 **3.4 Every payment gets an `invoice_id` where one exists — and the link must
 not exceed the invoice.** Two separate defects, both real:
@@ -190,6 +203,12 @@ guard are separate triggers and would survive. The reason is simpler: a
 trigger you switch off to make a load succeed is enforcing a rule the load
 is breaking. Fix the load.
 
+**4.6 ONE-OFF WRITES GET THE SAME RULES AS BATCH ONES.**
+The $219.75 spillover in 3.3 happened while inserting nine rows by hand,
+after the protocol warning about it was already written. A rule written for a
+bulk import does not announce itself when you are doing the same work
+manually. Check payments against invoices after ANY insert, not just a batch.
+
 ---
 
 ## PHASE 5 — VERIFICATION (a company is not done until all pass)
@@ -202,6 +221,10 @@ is breaking. Fix the load.
 - [ ] Every resident with QuickBooks activity has a stay covering it
 - [ ] Open balances match the FULL customer list
 - [ ] Name variants resolved to one resident each
+- [ ] Payments total equals the source system's payments total, per
+      resident. Invoice balances being correct does not prove the payment
+      side is. Two residents had correct invoice balances while their
+      payments were overstated by $36,402.25 and $219.75.
 
 ---
 
