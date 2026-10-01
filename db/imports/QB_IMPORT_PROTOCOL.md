@@ -129,13 +129,15 @@ existing invoices.
 
 **3.4 Every payment gets an `invoice_id` where one exists — and the link must
 not exceed the invoice.** Two separate defects, both real:
-- First build: 140 payments with NO link at all. LLC-0001 has 915 linked and
-  13 unapplied; adding 140 unlinked would have made invoices show paid with
-  nothing behind them.
-- Second build: links added, but a payment covering several invoices was tied
-  to one. That OVERPAID 31 invoices and produced 69 spillover rows worth
-  $87,829.48, 57 of which landed on existing CRM invoices including October
-  2026 bills.
+- First file received: 120 of its 140 payments were linked by invoice number
+  (20 unlinked), but a payment covering several invoices was tied to one.
+  That OVERPAID 31 invoices and, in the dry run, produced 69 spillover rows
+  worth $87,829.48, 57 of which landed on existing CRM invoices including
+  October 2026 bills.
+- Third build: links capped, no spillover — but 25 invoices were marked paid
+  for more than their linked payments covered ($52,595.65 short; 8 had no link
+  at all). Invoices showing paid with nothing behind them. LLC-0001's baseline
+  is 915 linked payments and 13 unapplied; match that shape.
 Cap every allocation at the invoice's open amount. Where a payment clears a
 pre-existing CRM invoice, leave it unlinked and SAY SO in the notes.
 
@@ -207,25 +209,31 @@ is breaking. Fix the load.
 
 **6.1 Check whether others share the same fuse.**
 A CI check failed because one fixture date expired. Looking properly found
-15 hardcoded dates across 3 files. Never fix only the instance that
-surfaced — search for every sibling of the same defect.
+the same hardcoded due date 15 times across 3 files of that suite — only one
+sat under the assertion that failed. Then all six CI suites were checked for
+the same class of defect. Never fix only the instance that surfaced — search
+for every sibling of the same defect.
 
 **6.2 Fix the cause, not the date.**
 Replacing an expired hardcoded date with a later hardcoded date resets the
 timer. Make it relative to "now" so it can't expire again.
 
-**6.3 Prove the fix against the future.**
-Re-run with the clock shifted — 45 days, 400 days, 4 years, 10 years — and
-confirm the shift reached the DATABASE, not just the shell. A time-travel
-test that doesn't reach Postgres proves nothing.
+**6.3 Reproduce first, then prove the fix against the future.**
+Reproduce the failure locally at today's date before changing anything. Then
+re-run every suite with the clock shifted (`libfaketime`) — 45 days, 400 days,
+~4 years, ~10 years — and confirm the shift reached the DATABASE, not just the
+shell (`select now()` inside the shifted Postgres returned the shifted date).
+A time-travel test that doesn't reach Postgres proves nothing.
 
 **6.4 Check the things you are NOT fixing.**
 Other suites kept fixed dates, and that was correct — those dates are passed
 explicitly and only ever compared as "before today," which stays true forever.
-Knowing WHY something is safe is part of the fix.
+Knowing WHY something is safe is part of the fix. Say what was NOT covered,
+too: `supabase/tests/payout_approved_days/` has no runner, so CI never
+executes it and the clock-shift sweep did not test it.
 
 **6.5 A silent failure runs until someone looks.**
-The migration pipeline sat failed for weeks. The fixture date was a bug long
+The migration pipeline sat failed for about two months (CLAUDE.md §0A). The fixture date was a bug long
 before it expired. Neither announced itself. After any deploy or load, VERIFY
 it landed — don't assume success because nothing errored.
 
@@ -249,7 +257,7 @@ Every defect in this import had one shape: **the value was right, the structure
 was wrong.**
 
 - Correct sums, missing payer → invoices invisible on screen, still in collections
-- Correct sums, missing invoice link → 140 floating credits, invoices paid by nothing
+- Correct sums, missing or short invoice links → invoices marked paid with $52,595.65 of nothing behind them
 - Correct sums, derived status → $12,600 of debt counted twice
 - Correct date, hardcoded → a test that passes until the day it doesn't
 
