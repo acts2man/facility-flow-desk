@@ -154,9 +154,9 @@ one right answer.
 But clear ONLY rows where `is_legacy_import = true`. Never a date window. The
 CRM went live in May 2026, so any date window straddles both systems. The
 window was always a proxy for "rows that came from QuickBooks"; use the real
-thing. The flag is reliable: `accounting_invoice` 2,532 legacy / 1,247
-CRM-native, `accounting_payment` 1,622 legacy / 2,125 CRM-native, zero nulls
-in either.
+thing — but only once you have verified the flag (3.2d). Zero nulls is not
+the same as correct: `accounting_payment` had zero nulls while 243 imported
+rows sat at `false`.
 
 What a date window destroys:
 - Fumiko Ferguson's $736.20 payment on 2026-05-28 (ref 2923097) exists in the
@@ -180,6 +180,34 @@ cutover. It is real and the source system will never show it.
 The cascade trigger still fires during a rebuild even when every allocation is
 capped. Find and delete anything it created in the SAME transaction, before
 commit: rows in the period that do not carry the rebuild's own note marker.
+
+**3.2d TAG EVERY IMPORTED ROW AS LEGACY ON INSERT.**
+Every row written by an import sets `is_legacy_import = true` in the same
+INSERT. Never rely on a default. Never set it afterwards as a cleanup step.
+
+243 payment rows across 9 residents, $498,103.11, were inserted by the
+QuickBooks import without the flag. They defaulted to `false` and looked
+CRM-native. That defeats 3.2c directly: the rule would have protected exactly
+the rows it exists to clean up.
+
+After any import, assert: zero rows where `is_legacy_import = false` carry an
+import marker in their notes. Report the count. Include soft-deleted rows in
+the check — after the 243 were re-flagged, 82 soft-deleted import rows
+($181,527.13) still read `false`. Markers have not been consistent
+("QB legacy <date> | …", "Legacy import from QuickBooks (batch QB-LEGACY-…)"),
+so search for every form in use, not just the latest.
+
+State of the flag by table:
+- `accounting_invoice` — correct (0 mis-flagged).
+- `accounting_payment` — was not; see above.
+- `pni_transaction` — has NO `is_legacy_import` column. Imported PNI rows are
+  identifiable only by their notes. **Open gap:** add the column, backfill it
+  from the notes markers, and verify the backfill before any rule keys on it.
+
+**A rule that keys on a data flag is only as good as the flag.** When you
+write a rule that depends on a column, verify that column is populated
+correctly BEFORE relying on it, not after. 3.2c was written, and its flag
+declared reliable, while 243 rows contradicted it.
 
 **3.3 CAP EVERY ALLOCATION AT THE INVOICE'S OPEN AMOUNT.**
 `cascade_payment_to_oldest` fires whenever a payment exceeds the invoice it
