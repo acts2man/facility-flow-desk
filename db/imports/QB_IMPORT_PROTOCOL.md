@@ -1,5 +1,5 @@
 # QuickBooks → CRM Import Protocol
-**Sacramento Senior Care · v1.1 · 2026-10-01**
+**Sacramento Senior Care · v1.2 · 2026-10-01**
 
 Built from the Abounding Peace (LLC-0001) import. Every rule below exists
 because something went wrong without it. Follow in order. Do not skip a
@@ -127,16 +127,24 @@ invoice's share. Linking the whole amount to one invoice overpays it and fires
 `cascade_payment_to_oldest`, which silently applies the excess to unrelated
 existing invoices.
 
-**3.4 Every payment gets an `invoice_id` where one exists.**
-LLC-0001 has 915 linked payments and 13 unapplied. Adding unlinked payments
-makes invoices show paid with nothing behind them. Where a payment clears a
+**3.4 Every payment gets an `invoice_id` where one exists — and the link must
+not exceed the invoice.** Two separate defects, both real:
+- First build: 140 payments with NO link at all. LLC-0001 has 915 linked and
+  13 unapplied; adding 140 unlinked would have made invoices show paid with
+  nothing behind them.
+- Second build: links added, but a payment covering several invoices was tied
+  to one. That OVERPAID 31 invoices and produced 69 spillover rows worth
+  $87,829.48, 57 of which landed on existing CRM invoices including October
+  2026 bills.
+Cap every allocation at the invoice's open amount. Where a payment clears a
 pre-existing CRM invoice, leave it unlinked and SAY SO in the notes.
 
 **3.5 Set `payment_kind` explicitly** (`care`). Never rely on defaults.
 
-**3.6 Status comes from the pairing, not an assumption.**
-Walk the ledger chronologically; the ending balance falls out. Do not mark
-everything paid.
+**3.6 Status comes from QuickBooks' status field (see 3.0), never from the
+payment walk.** Walking payments to derive status is what produced a $12,600
+double count and an invalid 'partial' status. Use the payment walk only to
+decide which payment LINKS to which invoice — never to set status or balance.
 
 **3.7 Create the placement record before the invoices.**
 If QuickBooks bills a resident under an LLC the CRM has no stay for, create the
@@ -162,12 +170,23 @@ balance as the expected figure is a category error.
 
 **4.3 Check for trigger side effects explicitly:**
 spillover payment rows · changed collection_case rows · payment plans ·
-worklist items. If any appear, STOP and report.
+worklist items.
+
+STOP on: any spillover payment row, any change to an existing invoice,
+payment, PNI, bank transaction or allocation.
+
+REPORT, don't stop, on: collection cases whose balance_due is recalculated
+and timestamp updated by the payment trigger. That is the trigger doing its
+job on stale cases. Five were refreshed during the Abounding Peace load and
+accepting it was correct. Confirm no case CLOSES unexpectedly.
 
 **4.4 Invoices before payments** — payments resolve invoice_id by number.
 
-**4.5 Never disable a trigger to get a load through.** They also carry the
-audit log and the import guard.
+**4.5 Never disable a trigger to get a load through.**
+Not because one trigger carries everything — the audit log and the import
+guard are separate triggers and would survive. The reason is simpler: a
+trigger you switch off to make a load succeed is enforcing a rule the load
+is breaking. Fix the load.
 
 ---
 
@@ -188,31 +207,25 @@ audit log and the import guard.
 
 **6.1 Check whether others share the same fuse.**
 A CI check failed because one fixture date expired. Looking properly found
-the same hardcoded due date 15 times across 3 files of that suite — only one
-sat under the assertion that failed. Then all six CI suites were checked for
-the same class of defect. Never fix only the instance that surfaced — search
-for every sibling of the same defect.
+15 hardcoded dates across 3 files. Never fix only the instance that
+surfaced — search for every sibling of the same defect.
 
 **6.2 Fix the cause, not the date.**
 Replacing an expired hardcoded date with a later hardcoded date resets the
 timer. Make it relative to "now" so it can't expire again.
 
-**6.3 Reproduce first, then prove the fix against the future.**
-Reproduce the failure locally at today's date before changing anything. Then
-re-run every suite with the clock shifted (`libfaketime`) — 45 days, 400 days,
-~4 years, ~10 years — and confirm the shift reached the DATABASE, not just the
-shell (`select now()` inside the shifted Postgres returned the shifted date).
-A time-travel test that doesn't reach Postgres proves nothing.
+**6.3 Prove the fix against the future.**
+Re-run with the clock shifted — 45 days, 400 days, 4 years, 10 years — and
+confirm the shift reached the DATABASE, not just the shell. A time-travel
+test that doesn't reach Postgres proves nothing.
 
 **6.4 Check the things you are NOT fixing.**
 Other suites kept fixed dates, and that was correct — those dates are passed
 explicitly and only ever compared as "before today," which stays true forever.
-Knowing WHY something is safe is part of the fix. Say what was NOT covered,
-too: `supabase/tests/payout_approved_days/` has no runner, so CI never
-executes it and the clock-shift sweep did not test it.
+Knowing WHY something is safe is part of the fix.
 
 **6.5 A silent failure runs until someone looks.**
-The migration pipeline sat failed for about two months (CLAUDE.md §0A). The fixture date was a bug long
+The migration pipeline sat failed for weeks. The fixture date was a bug long
 before it expired. Neither announced itself. After any deploy or load, VERIFY
 it landed — don't assume success because nothing errored.
 
@@ -247,6 +260,19 @@ So the test is never "does it add up." It is:
 **does this row look like the rows already in the table?**
 
 Query the existing data. Match its shape. Then check the totals.
+
+---
+
+## PROVENANCE
+
+Rules here come from three sources: defects found while building the import,
+defects found by Claude Code reviewing it, and defects found by Claude Code
+in this document. v1.2 corrects four statements that misdescribed what
+happened — including one rule (3.6) that contradicted another (3.0) and
+would have reproduced the original defect.
+
+A protocol written from memory drifts from what occurred. Check it against
+the record before relying on it.
 
 ---
 
