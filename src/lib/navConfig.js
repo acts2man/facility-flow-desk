@@ -249,12 +249,14 @@ export const ALL_NAV_ITEMS = [
   { group: "System Settings", label: "Facility Directory",  path: "/facility-directory",     icon: Building2 },
   { group: "System Settings", label: "Workflows",           path: "/WorkflowBuilder",        icon: Zap },
   { group: "System Settings", label: "Integrations",        path: "/AccountingIntegrations", icon: LinkIcon },
-  { group: "System Settings", label: "Audit Logs",          path: "/AccountingAuditLog",     icon: FileText },
+  // (The old "Audit Logs" → /AccountingAuditLog entry was removed: it read an
+  // accounting_audit_log table that does not exist, so it was always empty. That
+  // route now redirects to /audit-log.)
   // Universal Audit Log viewer (Phase 4). Gated to the four-role audit tier via
   // the AUDIT_LOG_PATHS block gate in permissions.canAccess, so this item shows
   // ONLY for executive_director / app_manager / compliance_manager here (and for
   // it_department via the security-sidebar injection in buildNavGroups). Distinct
-  // from "Audit Logs" above (/AccountingAuditLog = accounting-only trail).
+  // from the retired /AccountingAuditLog page, which now redirects here.
   { group: "System Settings", label: "Audit Log",           path: "/audit-log",              icon: History },
   // SLA Rules nav entry hidden until /SLAManagement page is built out (currently a stub).
   // { group: "System Settings", label: "SLA Rules",           path: "/SLAManagement",          icon: AlertTriangle },
@@ -271,7 +273,6 @@ export const ALL_NAV_ITEMS = [
 // at the bottom in addition to the operational nav.
 export const SECURITY_NAV_ITEMS = [
   { group: "Security", label: "Security Ops",   path: "/security-dashboard", icon: Shield },
-  { group: "Security", label: "Audit Logs",     path: "/AccountingAuditLog", icon: FileText },
   { group: "Security", label: "Incidents",      path: "/security-incidents", icon: AlertOctagon },
   { group: "Security", label: "Alerts",         path: "/security-alerts",    icon: Bell },
   { group: "Security", label: "Users & Access", path: "/AdminUsers",         icon: Users },
@@ -446,6 +447,20 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
       return false;
     }
     const path = item.path.split("?")[0];
+    // THE ROUTE GATE IS THE CEILING. Layout renders "Access Denied" from
+    // canAccess(..., tabAccess); an item whose path that call refuses must not
+    // appear in the sidebar at all. This runs FIRST and can only ever REMOVE an
+    // item: canAccess-with-tabAccess is a superset of the canAccess-without-it
+    // used below, so no seat loses an item it could actually open.
+    //
+    // Without it, group-level tab grants light items the page then refuses,
+    // because a group's nav membership and its TAB_ACCESS_PATHS list are not the
+    // same set, and because several routes carry their own deny-guard tier
+    // (bank import, collections cadence, audit log, app-manager-only). That is
+    // the class of bug that put "Bed Lease" in the sidebar for seats the page
+    // turned away. See permissions.facilitiesNav.test.js, which asserts this
+    // invariant across every tab and child grant.
+    if (!canAccess(functionalRole, platformRole, path, additionalRoles, tabAccess)) return false;
     const hasRoleAccess = canAccess(functionalRole, platformRole, path, additionalRoles);
     const hasTabAccess = itemHasTabAccess(item, tabAccess);
     if (item.group === null) return hasRoleAccess || hasTabAccess;

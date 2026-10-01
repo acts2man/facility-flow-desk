@@ -280,6 +280,10 @@ export const ROLE_NAV_ACCESS = {
     "/rooms/:id",
     "/bed-lease",
     "/bed-lease/payouts",
+    // The per-home drill-down behind both Bed Lease pages. Without it the
+    // Facilities grant stopped at the list view and "View Detail" / a payout
+    // home row landed on Access Denied.
+    "/bed-lease-detail",
     "/partner-facilities",
   ],
 
@@ -363,6 +367,10 @@ export const ROLE_NAV_ACCESS = {
     "/rooms/:id",
     "/bed-lease",
     "/bed-lease/payouts",
+    // The per-home drill-down behind both Bed Lease pages. Without it the
+    // Facilities grant stopped at the list view and "View Detail" / a payout
+    // home row landed on Access Denied.
+    "/bed-lease-detail",
     "/partner-facilities",
     // Communications
     "/communications",
@@ -525,6 +533,11 @@ const TAB_ACCESS_PATHS = {
   ],
   "Compliance": [
     "/compliance-reports",
+    // The Compliance QUEUE is the only nav item in the Compliance group, and it
+    // was missing here — so a "Compliance" grant lit a sidebar section whose one
+    // link opened Access Denied (the same nav-vs-page split as Bed Lease). The
+    // group's own item must be what its own grant opens.
+    "/intake-queue/compliance",
   ],
   "Communications": [
     "/communications",

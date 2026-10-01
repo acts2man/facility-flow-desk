@@ -44,3 +44,26 @@ Error Found reports **never** fan out to the executive tier.
 platform owner. The close is a compare-and-set update that stamps
 `error_closed_by`; the database trigger refuses `status = 'approved'` on an
 `error_found` row without it.
+
+## "Who made the error?" (record-keeping only)
+
+An Error Found report can name the staff member who made the error, in
+`task.error_made_by` (migration `20260930184519_task_error_made_by.sql`).
+
+- **Optional.** The reporter may pick a person or leave it on "Not sure / not
+  a person" (stored as NULL). The picker lists every visible staff member,
+  caregivers included.
+- **Operations confirms.** On the Errors tab card and in the task detail
+  dialog, a closer (`canCloseErrorFound`) can confirm or change it. Saving
+  stamps `error_made_by_confirmed_by` + `error_made_by_confirmed_at` (a pair —
+  both or neither) and writes a `task_event` line with old → new. It does
+  **not** close the report, and closing without touching it still works.
+- **Reporter edits are guesses.** If the reporter changes it in Edit, any
+  earlier Operations confirmation is cleared so the record never shows
+  "confirmed" against a name Operations did not pick.
+- **It grants nothing and notifies nobody.** `can_see_task` and RLS are
+  unchanged: the named person does **not** gain visibility of the report, and
+  no alert or email is sent to them. It does not affect routing, assignment,
+  or `v_task_metrics`.
+- `task_error_fields_check` requires all three columns to be NULL unless
+  `task_type = 'error_found'`.

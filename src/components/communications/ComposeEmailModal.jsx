@@ -6,7 +6,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { useAuth, useReadOnlyMode } from "@/lib/AuthContext";
 import { READ_ONLY_MESSAGE } from "@/components/ReadOnlyTooltip";
 import { getDepartmentEmailConfig, DEPARTMENT_EMAIL_CONFIG } from "@/lib/departmentEmailConfig";
-import { resolveLlcSenderIdentity, WORKFORCE_DEPARTMENT_KEY } from "@/lib/llcSenders";
+import { resolveLlcSenderIdentity, buildLlcSignatureHtml, WORKFORCE_DEPARTMENT_KEY } from "@/lib/llcSenders";
 import { useDraftAutoSave } from "@/lib/useDraftAutoSave";
 import { uploadCommunicationAttachment } from "@/lib/supabaseStorageClient";
 import RecipientAutocomplete from "./RecipientAutocomplete";
@@ -179,7 +179,8 @@ export default function ComposeEmailModal({
         setToEmail(""); setSubject(""); setCc(""); setBcc("");
         setShowCc(false); setShowBcc(false);
         // Fresh new email: seed with the signature (blank line to type above it).
-        const sig = (signatureHtml || "").trim();
+        // LLC inbox mail signs off as the LLC, not the user (TKT-01051).
+        const sig = (isLlcInbox ? buildLlcSignatureHtml(llcIdentity) : (signatureHtml || "")).trim();
         const initial = sig ? `<div><br></div><div class="comms-signature">${sig}</div>` : "";
         setBodyHtml(initial);
         if (editorRef.current) editorRef.current.innerHTML = initial;

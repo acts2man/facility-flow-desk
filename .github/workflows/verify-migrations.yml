@@ -82,6 +82,9 @@ jobs:
       - name: task module proofs
         run: bash scripts/verify-task-sql.sh
 
+      - name: has_matched_payments sync proofs
+        run: bash scripts/verify-matched-flag-sql.sh
+
       - name: Reminder — blind spot
         if: always()
         run: |

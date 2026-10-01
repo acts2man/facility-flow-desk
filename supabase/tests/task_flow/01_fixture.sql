@@ -121,9 +121,12 @@ insert into public.functional_assignment (user_email, assigned_role, additional_
   ('ninaj1984@gmail.com', 'executive_director', '[]'::jsonb),
   ('reviewer@example.com', 'executive_director', '[]'::jsonb);
 
+-- Due dates are relative to today (Pacific, matching v_task_metrics) so these
+-- open tasks are never overdue whenever the suite runs. A fixed date expires:
+-- '2026-09-30' made step 8 of 02_behaviour.sql fail from 2026-10-01 onward.
 insert into public.task (id, title, acceptance_criteria, due_date, source, task_type, assigned_to, assigned_by, reviewer_id) values
-  ('11111111-0000-0000-0000-000000000001', 'manual, no type',       'done', '2026-09-30', 'manual',          null,                     'aaaaaaaa-0000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0000-000000000002', 'aaaaaaaa-0000-0000-0000-000000000002'),
-  ('11111111-0000-0000-0000-000000000002', 'timecard reject, no type','done','2026-09-30', 'timecard_reject', null,                     'aaaaaaaa-0000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0000-000000000002', 'aaaaaaaa-0000-0000-0000-000000000002'),
-  ('11111111-0000-0000-0000-000000000003', 'ach rollup, no type',   'done', '2026-09-30', 'auto',            null,                     null,                                   null,                                   null),
-  ('11111111-0000-0000-0000-000000000004', 'detector task',         'done', '2026-09-30', 'system_alert',    'billing_delivery',       'aaaaaaaa-0000-0000-0000-000000000001', null,                                   null),
-  ('11111111-0000-0000-0000-000000000005', 'approval request',      'done', '2026-09-30', 'manual',          'approval_request',       'aaaaaaaa-0000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0000-000000000001', null);
+  ('11111111-0000-0000-0000-000000000001', 'manual, no type',       'done', (now() at time zone 'America/Los_Angeles')::date + 30, 'manual',          null,                     'aaaaaaaa-0000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0000-000000000002', 'aaaaaaaa-0000-0000-0000-000000000002'),
+  ('11111111-0000-0000-0000-000000000002', 'timecard reject, no type','done',(now() at time zone 'America/Los_Angeles')::date + 30, 'timecard_reject', null,                     'aaaaaaaa-0000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0000-000000000002', 'aaaaaaaa-0000-0000-0000-000000000002'),
+  ('11111111-0000-0000-0000-000000000003', 'ach rollup, no type',   'done', (now() at time zone 'America/Los_Angeles')::date + 30, 'auto',            null,                     null,                                   null,                                   null),
+  ('11111111-0000-0000-0000-000000000004', 'detector task',         'done', (now() at time zone 'America/Los_Angeles')::date + 30, 'system_alert',    'billing_delivery',       'aaaaaaaa-0000-0000-0000-000000000001', null,                                   null),
+  ('11111111-0000-0000-0000-000000000005', 'approval request',      'done', (now() at time zone 'America/Los_Angeles')::date + 30, 'manual',          'approval_request',       'aaaaaaaa-0000-0000-0000-000000000001', 'aaaaaaaa-0000-0000-0000-000000000001', null);

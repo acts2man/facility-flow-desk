@@ -42,6 +42,7 @@ import BedLeasePayoutActiveBadge from "@/components/residents/BedLeasePayoutActi
 import DoNotReadmitBanner from "@/components/residents/DoNotReadmitBanner";
 import CustomRateBanner from "@/components/residents/CustomRateBanner";
 import ActiveHoldBanner from "@/components/billing/ActiveHoldBanner";
+import BedLeasePrivatePayBanner from "@/components/billing/BedLeasePrivatePayBanner";
 import ResidentCommunicationsTab from "@/components/residents/ResidentCommunicationsTab";
 import StayHistorySection from "@/components/residents/StayHistorySection";
 import ReactivateResidentDialog from "@/components/residents/ReactivateResidentDialog";
@@ -371,6 +372,8 @@ export default function ResidentDetail() {
       <DoNotReadmitBanner resident={resident} />
 
       <DischargedResidentBanner resident={resident} />
+
+      <BedLeasePrivatePayBanner resident={resident} />
 
       <div className="mb-4 empty:mb-0">
         <BedLeasePayoutActiveBadge resident={resident} />

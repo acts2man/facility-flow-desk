@@ -139,6 +139,11 @@ export function linkSkipMessage(reason, docNoun = 'Timesheet') {
     case 'link_ceiling_reached': return 'Too many links have been issued for this shift already. Wait a moment, then try again.';
     case 'no_caregiver_linked': return 'This shift has no caregiver linked, so there is nobody to send to.';
     case 'assignment_not_found': return 'That shift could not be found. Refresh the board and try again.';
+    // The board changed between the run reading the shift and writing the link.
+    // Nothing was issued on purpose — the caregiver now on the shift is queued
+    // for their own link, so re-sending against the old person is never right.
+    case 'assignment_reassigned': return 'This shift was reassigned while the link was being prepared. Refresh the board — the caregiver now on it is being sent their own link.';
+    case 'assignment_reread_failed': return 'The shift could not be re-checked before sending. Nothing was issued — try again.';
     case 'period_closed': return 'That pay period is locked, so no new link can be issued for it.';
     case 'domain_not_verified': return 'This home’s sending domain isn’t verified yet — nothing could be sent.';
     case 'no_portal_url': return 'No portal URL is configured for this home’s LLC.';

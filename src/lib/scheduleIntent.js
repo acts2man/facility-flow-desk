@@ -41,9 +41,9 @@
 
 // A caregiver needs at least this many minutes to travel between two homes, so
 // the arrival at the second home must be at least this far after the departure
-// from the first. THE single definition — schedulingData.markDayAsSplit and
-// SplitShiftDialog both import it from here, so the dialog's live validation and
-// the write's own refusal can no longer drift apart.
+// from the first. THE single definition — schedulingData.planSplitInstants (which
+// both markDayAsSplit and SplitShiftDialog run) and MoveOrSplitDialog import it
+// from here, so live validation and the write's own refusal can't drift apart.
 export const MIN_TRAVEL_MINUTES = 15;
 
 // Minutes since midnight for an 'HH:MM' string. Returns null when unreadable, so

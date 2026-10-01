@@ -158,7 +158,7 @@ export const SEARCHABLE_PAGES = [
   { label: "Facility Directory (Legacy)", path: "/facility-directory", section: "System Settings", keywords: ["facility directory"] },
   { label: "Workflows", path: "/WorkflowBuilder", section: "System Settings", keywords: ["workflow", "automation builder"] },
   { label: "Accounting Integrations", path: "/AccountingIntegrations", section: "System Settings", keywords: ["integrations", "accounting"] },
-  { label: "Audit Logs", path: "/AccountingAuditLog", section: "System Settings", keywords: ["audit logs"] },
+  { label: "Audit Log", path: "/audit-log", section: "System Settings", keywords: ["audit logs", "audit trail", "change history"] },
   { label: "Dunning Templates", path: "/DunningTemplates", section: "System Settings", keywords: ["dunning", "templates"] },
   { label: "Pending Approvals", path: "/PendingApprovals", section: "System Settings", keywords: ["approvals"] },
   { label: "Feature Flags", path: "/AdminToggle", section: "System Settings", keywords: ["flags", "toggles"] },

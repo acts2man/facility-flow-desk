@@ -45,6 +45,7 @@ import ScopeSelector from "@/components/finance/ScopeSelector";
 import ManualBankTransactionDialog from "@/components/finance/ManualBankTransactionDialog";
 import { safeFormat } from "@/lib/financeUtils";
 import { todayLA } from "@/lib/dateLA";
+import { fetchLinkedDepositIds } from "@/lib/depositMatchLinks";
 import {
   monthlyRollups,
   monthBounds,
@@ -267,7 +268,12 @@ function batchTagClasses(idx) {
 function DuplicateReport({ transactions }) {
   const [openState, setOpenState] = useState(false);
   const [idsOpen, setIdsOpen] = useState({}); // per-group "Technical IDs" toggle
-  const groups = useMemo(() => duplicateGroups(transactions), [transactions]);
+  // Matched state comes from the link rows, not the cached flag.
+  const { data: linkedIds = null } = useQuery({
+    queryKey: ["bank-transactions", "deposit-match-links"],
+    queryFn: fetchLinkedDepositIds,
+  });
+  const groups = useMemo(() => duplicateGroups(transactions, linkedIds), [transactions, linkedIds]);
   const rowsInvolved = groups.reduce((s, g) => s + g.count, 0);
 
   // The transaction ids caught in duplicate groups — a small subset. We join
@@ -469,7 +475,7 @@ function DuplicateReport({ transactions }) {
                                       }>
                                         {r.status}
                                       </Badge>
-                                      {r.has_matched_payments && (
+                                      {r.is_matched && (
                                         <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200">
                                           payment-matched
                                         </Badge>

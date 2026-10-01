@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { mcInvoiceFilter, liveMcInvoices, sumMc, mcByMonth, mcByResidentMonth, matchedMargin } from "@/lib/bedLeaseMastercare";
 import { ledgerToCsv, ledgerFilename, ledgerPrintHtml } from "@/lib/bedLeaseLedger";
+import { buildUserNameById, recordedByLabel } from "@/lib/userDisplay";
 import RecordPayoutModal from "@/components/bedlease/RecordPayoutModal";
 import WrapResidentModal from "@/components/bedlease/WrapResidentModal";
 import PlacementModal from "@/components/bedlease/PlacementModal";
@@ -155,6 +156,15 @@ export default function BedLeaseDetail() {
     queryFn: () => base44.entities.BedLeasePayoutPayment.filter({ facility_id: residentFacilityId }),
     enabled: !!residentFacilityId,
   });
+
+  // Attribution: who recorded each payout / rate. A BARE .list() is required —
+  // user_profile rejects the "-created_date" sort (see userDisplay.js).
+  const { data: users = [] } = useQuery({
+    queryKey: ["users", "bed-lease-attribution"],
+    queryFn: () => base44.entities.User.list(),
+    staleTime: 60000,
+  });
+  const userNameById = useMemo(() => buildUserNameById(users), [users]);
 
   const activeRates = useMemo(() => payoutRates.filter(r => r.status === "active"), [payoutRates]);
   // Residents whose CURRENT bed-lease arrangement is recup and who have NOT yet
@@ -718,14 +728,23 @@ export default function BedLeaseDetail() {
             ) : (
               <div className="divide-y">
                 {activeRates.map(rate => (
-                  <div key={rate.id} className="flex items-center justify-between gap-4 py-2">
-                    <div className="flex items-center gap-2 flex-wrap min-w-0">
-                      <span className="text-sm font-medium">{residentsById[rate.resident_id] || "—"}</span>
-                      <Badge variant="outline" className="text-[10px]">
-                        {PAYOUT_MODEL_LABEL[rate.payout_model] || rate.payout_model || "—"}
-                      </Badge>
-                      {rate.loa === true && (
-                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700">LOA</span>
+                  <div key={rate.id} className="flex items-start justify-between gap-4 py-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-sm font-medium">{residentsById[rate.resident_id] || "—"}</span>
+                        <Badge variant="outline" className="text-[10px]">
+                          {PAYOUT_MODEL_LABEL[rate.payout_model] || rate.payout_model || "—"}
+                        </Badge>
+                        {rate.loa === true && (
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700">LOA</span>
+                        )}
+                      </div>
+                      {/* Attribution only — never a permission signal. Rates written
+                          before the attribution columns existed render nothing. */}
+                      {recordedByLabel({ actorId: rate.created_by, at: rate.created_at, nameFor: userNameById }) && (
+                        <p className="text-xs text-muted-foreground mt-0.5">
+                          {recordedByLabel({ actorId: rate.created_by, at: rate.created_at, nameFor: userNameById })}
+                        </p>
                       )}
                     </div>
                     <span className="text-sm font-medium shrink-0">{usd.format(Number(rate.monthly_payout) || 0)}</span>
@@ -823,6 +842,13 @@ export default function BedLeaseDetail() {
                           </Badge>
                         </div>
                         {p.notes && <p className="text-xs text-muted-foreground mt-0.5">{p.notes}</p>}
+                        {/* Attribution only. Payments recorded before the
+                            attribution columns existed render nothing. */}
+                        {recordedByLabel({ actorId: p.created_by, at: p.created_at, nameFor: userNameById }) && (
+                          <p className="text-xs text-muted-foreground mt-0.5">
+                            {recordedByLabel({ actorId: p.created_by, at: p.created_at, nameFor: userNameById })}
+                          </p>
+                        )}
                       </div>
                       <span className="text-sm font-medium shrink-0">{usd.format(Number(p.amount) || 0)}</span>
                     </div>

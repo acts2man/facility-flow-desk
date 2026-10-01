@@ -2054,7 +2054,6 @@ function HomePickerRow({ t, facilities, llcKeyForRow, value, onChange, colSpan }
 export default function ExpenseCoding() {
   const qc = useQueryClient();
   const [llcFilter, setLlcFilter] = useState("all");
-  const [facilityFilter, setFacilityFilter] = useState("all");
   const [vendorSearch, setVendorSearch] = useState("");
   const [missingReceiptOnly, setMissingReceiptOnly] = useState(false);
   const [coding, setCoding] = useState(null);
@@ -2209,14 +2208,16 @@ export default function ExpenseCoding() {
         if (!filterLlc || !rowLlc || filterLlc.id !== rowLlc.id) return false;
       }
     }
-    if (facilityFilter !== "all" && t.facility_id !== facilityFilter) return false;
+    // No facility filter here: this queue holds only UNCODED rows, and a
+    // transaction gets its home (transaction_allocation.facility_id) when it is
+    // coded — bank_transaction.facility_id is never populated. Scope by LLC.
     if (missingReceiptOnly && t.receipt_url) return false;
     if (vendorSearch) {
       const q = vendorSearch.toLowerCase();
       return (t.vendor_name || "").toLowerCase().includes(q) || (t.description || "").toLowerCase().includes(q);
     }
     return true;
-  }), [transactions, llcFilter, facilityFilter, vendorSearch, missingReceiptOnly, llcs, bankAccountById]);
+  }), [transactions, llcFilter, vendorSearch, missingReceiptOnly, llcs, bankAccountById]);
 
   // Only non-reconciled rows are selectable (reconciled rows can't be recoded).
   // `filtered` spans the ENTIRE pending set (see fetchAllPending), so this — and
@@ -2383,13 +2384,6 @@ export default function ExpenseCoding() {
             {[...llcs].sort((a, b) => llcShortName(a).localeCompare(llcShortName(b))).map(l => (
               <SelectItem key={l.id} value={l.llc_id || l.id}>{l.llc_id || l.id} — {llcShortName(l)}</SelectItem>
             ))}
-          </SelectContent>
-        </Select>
-        <Select value={facilityFilter} onValueChange={setFacilityFilter}>
-          <SelectTrigger className="w-44 h-8 text-xs"><SelectValue placeholder="All Facilities" /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All Facilities</SelectItem>
-            {[...facilities].sort((a,b) => a.name.localeCompare(b.name)).map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
           </SelectContent>
         </Select>
         <div className="relative flex-1 min-w-48">

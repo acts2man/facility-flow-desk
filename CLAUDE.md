@@ -53,13 +53,19 @@ The following described the retired Base44 backend. Kept for historical context;
 
 **Standing rules — every session:**
 
-1. **Direct SQL is allowed — but every direct DB change gets a committed migration file AND a matching ledger row in the SAME session.** Apply schema DDL through the Supabase MCP `apply_migration` (it records the row in `supabase_migrations.schema_migrations`) and commit the identical SQL as `supabase/migrations/<version>_<name>.sql`. The 239 uncommitted migrations happened because this wasn't done; #806 is the recovery precedent.
+1. **Schema reaches production ONLY by merging a migration file to `main`.** Never use the Supabase MCP `apply_migration`, and never run DDL through `execute_sql`. Allowed over MCP: read-only `select`s (ledger, logs, live objects) and dry runs wrapped in a transaction that ends in `ROLLBACK`. Why: the deploy runs on every merge to `main` and refuses to run while the ledger holds any version that has no file on `main` ("Remote migration versions not found in local migrations directory"). An MCP apply creates exactly that state, so every merge after it fails, code-only merges included, until a file with the identical version lands. That happened on 2026-09-30: `20260930152034` was applied via MCP at 22:20 UTC and every deploy after it failed until the file for that version was committed. DDL via `execute_sql` doesn't block the deploy, but it changes live with no record at all, which is worse. The 239 uncommitted migrations recovered in #806 came from direct applies.
 2. **No duplicate version prefixes, ever.** Two files sharing a 14-digit version collide on `schema_migrations_pkey` and fail the deploy. `scripts/lint-migrations.mjs` fails on any duplicate (no grandfathering).
 3. **A new migration's version must be LATER than `max(version)` in the live ledger at merge time.** `db push` refuses a pending file older than the newest applied version. MCP applies carry wall-clock timestamps, so hand-picked round stamps fall behind — use a real current UTC timestamp and re-check against the ledger immediately before merge.
 4. **After any merge that carries a migration, verify the objects exist in live** (`list_tables` / `list_migrations` / a `select`) and report it. Merging ≠ applied.
 5. **Tell automated deploys from MCP applies by `created_by`:** `created_by = null` **with** non-empty `statements` = the automated "Deploy to production"; `created_by = <owner account>` = an MCP/direct apply. (Empty `statements` + null = a reconcile/dedup marker.)
 6. **Recovered files** (listed in `.github/recovered-migrations.txt`) are exempt from the content guard (direct `cron.job` write) **only** — verbatim, already applied, never re-run. Every other guard still applies to them; new files get the full guard set; never add to that frozen list.
-7. **Applying a migration via MCP records its OWN version (the apply timestamp), not your filename's.** If you apply via MCP, rename the committed file to the version the ledger recorded, in the same session, and check it. For normal PR work, prefer letting the merge deploy it — Deploy to production is on.
+7. **Break-glass exception: the only time `apply_migration` is allowed.** Use it only when production is broken and waiting for a merge isn't acceptable. Then, in the SAME session:
+   1. Apply via MCP.
+   2. Read back the version the ledger actually recorded (`select version, name, created_by from supabase_migrations.schema_migrations order by version desc limit 5`). An MCP apply records its OWN version (the apply time), not your filename's.
+   3. Open a PR with a file at exactly that version whose contents are the ledger's `statements`, byte for byte.
+   4. **Hold every other merge until that recovery PR lands.** The deploy is red from the apply until that PR merges. Any PR merged before it fails to deploy, and its migrations wait behind it.
+
+   **Don't assume ledger versions from MCP applies are UTC.** MCP stamped `20260930152034` (15:20:34) for an apply logged at **22:20:34 UTC**, which is Pacific daylight time, 7 hours behind UTC. Read a version as an ordering key, not a UTC timestamp. Name new files from current UTC (rule 3), which always sorts after a Pacific stamp from the same moment.
 
 Full record + the remaining held-PR sequence: [`docs/MIGRATION_CUTOVER_PLAN.md`](docs/MIGRATION_CUTOVER_PLAN.md). ([`docs/MIGRATION_CI_GATE.md`](docs/MIGRATION_CI_GATE.md) is **historical only** — the `apply-prod` design it describes was never used and has been removed.)
 
@@ -371,6 +377,12 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 
 > **Confirmed intentional (2026-09-11).** The `office_manager` functional role was flagged as a possible documentation/code mismatch during the check-entry-safeguards work (`#819`): the role name "Operations Supervisor" reads as a limited role, but the code grants it owner-level access everywhere `canViewPayRates`/`FULL_ACCESS_ROLES` is checked, including the payroll-guard override on Check Register/Record Payment. The owner (Troy) confirmed this is intentional — the role was designed with owner-level access and is assigned on purpose — and it may change later. This table row and the note above were updated to match the code, not the other way around.
 
+### Bed Lease access
+
+> **Confirmed intentional (2026-09-16).** `accounting_manager` and `resident_services_coordinator` have **full** Bed Lease access — view *and* every write action (Record Payout, Mark as Wrapped, Add Placement, Stop Payouts, SBA Cover Sheet, Edit/Add/Delete Home). Not a read-only tier. Confirmed by the owner for Esther Waqalala and Desiree Morales (`accounting_manager`) and Alyssa Kerswell (`resident_services_coordinator`).
+>
+> The feature has **no write gate at any layer** and that is deliberate: the action buttons carry no role check, every RPC behind them (`record_bed_lease_payout`, `wrap_bed_lease_resident`, `create_bed_lease_placement`, `stop_bed_lease_payouts`) is `SECURITY DEFINER` granted to `authenticated` with no role test, `bed_lease_facility` has a blanket authenticated policy and the other `bed_lease_*` tables have RLS off. **Reaching the route is the access.** Do not add a `canWriteBedLease`-style gate without an explicit decision to overturn this — `src/lib/__tests__/permissions.facilitiesNav.test.js` pins it, including a check that no `src/components/bedlease/*` file has grown a role gate.
+
 **Error Found task routing** follows the `operations` token in `functional_assignment.additional_roles`, not a functional role — see [`docs/TASK_ERROR_FOUND_ROUTING.md`](docs/TASK_ERROR_FOUND_ROUTING.md). When the Operations position changes hands, move the token on Admin Users; no code changes.
 
 ### is_active Flag
@@ -479,7 +491,8 @@ consistencyAudit()              // 18-point data integrity check
 /daily-operations           Daily care home operations
 /system-health              System integrity dashboard
 /data-audit                 18-point consistency audit
-/AccountingAuditLog         Accounting action audit trail
+/audit-log                  Universal audit trail (audit_log): who, when, old → new
+/AccountingAuditLog         Retired — redirects to /audit-log
 /WorkflowBuilder            Workflow automation rules
 ```
 

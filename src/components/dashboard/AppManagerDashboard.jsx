@@ -133,7 +133,7 @@ export default function AppManagerDashboard({ user }) {
         {[
           { label: "System Health",       to: "/system-health",          icon: ShieldCheck },
           { label: "Data Audit",          to: "/data-audit",             icon: ShieldCheck },
-          { label: "Audit Logs",          to: "/AccountingAuditLog",     icon: FileText },
+          { label: "Audit Log",           to: "/audit-log",              icon: FileText },
           { label: "Accounting Exceptions", to: "/accounting-exceptions", icon: ShieldCheck },
           { label: "Resident Import",     to: "/resident-import",        icon: DatabaseZap },
           { label: "Duplicate Manager",   to: "/duplicate-manager",      icon: DatabaseZap },
