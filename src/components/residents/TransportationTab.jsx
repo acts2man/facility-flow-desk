@@ -19,6 +19,10 @@ import { format, addDays } from "date-fns";
 import { hasPermission } from "@/lib/permissions";
 import { PCS_ROUTES } from "@/lib/transportationRoutes";
 import { daysNotice, PRESCHEDULE_MIN_DAYS } from "@/lib/transportationPrescheduling";
+import {
+  TRANSPORT_TYPE_MOTIVECARE, TRANSPORT_TYPE_PRIVATE, PRIVATE_COMPANIES,
+  transportType, isPrivateAppointment, privateCompanyName,
+} from "@/lib/transportationType";
 import PrescheduledPill from "@/components/residents/PrescheduledPill";
 
 // ── Enums (mirror the ResidentTransportation Base44 schema) ──────────────────
@@ -71,6 +75,11 @@ const PCS_STEPS = [
 ];
 
 const EMPTY_FORM = {
+  // Appointment type. 'motivecare' (default) keeps every field below; 'private'
+  // uses only company / date / time / location (destination column).
+  transport_type: TRANSPORT_TYPE_MOTIVECARE,
+  private_company: "",
+  private_company_other: "",
   appointment_date: "",
   appointment_time: "",
   destination: "",
@@ -195,9 +204,64 @@ export default function TransportationTab({ residentId, resident }) {
 
   const saveMutation = useMutation({
     mutationFn: async (formData) => {
+      const type = transportType(formData);
+
+      if (!formData.appointment_date) {
+        throw new Error("Appointment date is required.");
+      }
+
+      // ── Private company appointment ──────────────────────────────────────
+      // Stores ONLY company / date / time / location. No MotiveCare fields are
+      // sent, and the MotiveCare-only columns are written as null/default so a
+      // private row never inherits the "ambulatory" defaults from EMPTY_FORM.
+      // No date floor: private rides have no 6-day minimum.
+      if (type === TRANSPORT_TYPE_PRIVATE) {
+        if (!formData.private_company) {
+          throw new Error("Select the private transportation company.");
+        }
+        const payload = {
+          resident_id: residentId,
+          transport_type: TRANSPORT_TYPE_PRIVATE,
+          private_company: formData.private_company,
+          private_company_other: formData.private_company === "other"
+            ? (formData.private_company_other?.trim() || null)
+            : null,
+          appointment_date: formData.appointment_date,
+          appointment_time: formData.appointment_time || null,
+          destination: formData.destination?.trim() || null,   // "Location" in the private form
+          // MotiveCare-only columns: explicit null/default, never the form defaults.
+          ambulatory_status: null,
+          transport_mode: null,
+          eligibility_checked: false,
+          overseer_notified: false,
+          overseer_notified_at: null,
+          prescheduled_6_days: false,
+          scheduled_on: null,
+          pcs_required: false,
+        };
+        try {
+          return editing
+            ? await base44.entities.ResidentTransportation.update(editing.id, payload)
+            : await base44.entities.ResidentTransportation.create(payload);
+        } catch (err) {
+          // The transport_type / private_company columns ship in a separate
+          // migration (CLAUDE.md §11: frontend can go live before the schema).
+          // PostgREST reports a missing column as PGRST204.
+          if (err?.code === "PGRST204" || /transport_type|private_company/.test(err?.message || "")) {
+            throw new Error("Private company appointments need a database update that is not live yet. MotiveCare appointments still save.");
+          }
+          throw err;
+        }
+      }
+
+      // ── MotiveCare appointment (unchanged behaviour) ─────────────────────
       // 6-day hard floor guard — defends against hand-typed dates that bypass
-      // the picker's min attribute.
-      if (formData.appointment_date && formData.appointment_date < apptFloor()) {
+      // the picker's min attribute. Enforced only when the appointment is new
+      // or its date was changed on edit, so re-saving an existing appointment
+      // (e.g. to tick a PCS step) never fails on a date that is already set.
+      const dateChanged = !editing || formData.appointment_date !== editing?.appointment_date;
+      if (type === TRANSPORT_TYPE_MOTIVECARE && formData.appointment_date && dateChanged &&
+          formData.appointment_date < apptFloor()) {
         throw new Error(`Appointment must be at least ${APPT_FLOOR_DAYS} days out (MotiveCare minimum). Earliest: ${apptFloor()}.`);
       }
 
@@ -317,6 +381,10 @@ export default function TransportationTab({ residentId, resident }) {
   const handleEdit = (appt) => {
     setEditing(appt);
     setForm({
+      // Saved type wins; the type cannot be switched on an existing row.
+      transport_type: transportType(appt),
+      private_company: appt.private_company || "",
+      private_company_other: appt.private_company_other || "",
       appointment_date: appt.appointment_date || "",
       appointment_time: appt.appointment_time || "",
       destination: appt.destination || "",
@@ -465,6 +533,7 @@ export default function TransportationTab({ residentId, resident }) {
 
       <div className="grid gap-4">
         {appointments.map((appt) => {
+          const isPrivate = isPrivateAppointment(appt);
           const pcsDone = PCS_STEPS.filter(([k]) => appt[k]).length;
           const { onFileValid, onFileExpired } = pcsOnFileState(appt);
           return (
@@ -478,14 +547,24 @@ export default function TransportationTab({ residentId, resident }) {
                       : "No date"}
                     {appt.appointment_time ? ` · ${appt.appointment_time}` : ""}
                   </CardTitle>
-                  <Badge className="bg-slate-100 text-slate-700 text-xs">{TRANSPORT_MODE_LABEL[appt.transport_mode] || appt.transport_mode}</Badge>
-                  <Badge className={`text-xs ${appt.ambulatory_status === "non_ambulatory" ? "bg-purple-100 text-purple-700" : "bg-gray-100 text-gray-600"}`}>
-                    {appt.ambulatory_status === "non_ambulatory" ? "Non-ambulatory" : "Ambulatory"}
-                  </Badge>
+                  {isPrivate ? (
+                    // Private company ride: company name only. No transport-mode,
+                    // ambulatory or pre-scheduled badges — those are MotiveCare concepts.
+                    <Badge className="bg-amber-50 text-amber-800 border border-amber-200 text-xs">
+                      Private · {privateCompanyName(appt)}
+                    </Badge>
+                  ) : (
+                    <>
+                      <Badge className="bg-slate-100 text-slate-700 text-xs">{TRANSPORT_MODE_LABEL[appt.transport_mode] || appt.transport_mode}</Badge>
+                      <Badge className={`text-xs ${appt.ambulatory_status === "non_ambulatory" ? "bg-purple-100 text-purple-700" : "bg-gray-100 text-gray-600"}`}>
+                        {appt.ambulatory_status === "non_ambulatory" ? "Non-ambulatory" : "Ambulatory"}
+                      </Badge>
+                    </>
+                  )}
                   <Badge className={`text-xs ${STATUS_COLORS[appt.status] || ""}`}>
                     {STATUS_OPTIONS.find(s => s.value === appt.status)?.label || appt.status}
                   </Badge>
-                  <PrescheduledPill appt={appt} />
+                  {!isPrivate && <PrescheduledPill appt={appt} />}
                   {appt.pcs_required && (onFileValid
                     ? <Badge className="bg-emerald-100 text-emerald-700 text-xs">PCS on file</Badge>
                     : <Badge className="bg-blue-100 text-blue-700 text-xs">PCS {pcsDone}/{PCS_STEPS.length}</Badge>
@@ -505,7 +584,7 @@ export default function TransportationTab({ residentId, resident }) {
               <CardContent className="space-y-3 text-sm">
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                   {appt.destination && (
-                    <div><p className="text-xs text-muted-foreground">Destination</p><p className="font-medium">{appt.destination}</p></div>
+                    <div><p className="text-xs text-muted-foreground">{isPrivate ? "Location" : "Destination"}</p><p className="font-medium">{appt.destination}</p></div>
                   )}
                   {appt.purpose && (
                     <div><p className="text-xs text-muted-foreground">Purpose</p><p className="font-medium">{appt.purpose}</p></div>
@@ -616,13 +695,92 @@ export default function TransportationTab({ residentId, resident }) {
           <DialogHeader>
             <DialogTitle>{editing ? "Edit Appointment" : "Add Appointment"}</DialogTitle>
           </DialogHeader>
+          {(() => {
+            const isPrivateForm = transportType(form) === TRANSPORT_TYPE_PRIVATE;
+            // The 6-day floor (picker min + hint) applies only while the date is
+            // new or being changed. An existing MotiveCare appointment opens with
+            // its saved date unflagged, even if that date is now inside 6 days.
+            const dateFloorApplies = !isPrivateForm &&
+              (!editing || form.appointment_date !== (editing.appointment_date || ""));
+            return (
           <div className="space-y-4">
+            {/* ── Appointment type ─ MotiveCare (default) or Private company ── */}
+            <div>
+              <Label>Appointment Type</Label>
+              <div className="mt-1 grid grid-cols-2 gap-2">
+                {[
+                  [TRANSPORT_TYPE_MOTIVECARE, "MotiveCare"],
+                  [TRANSPORT_TYPE_PRIVATE, "Private company"],
+                ].map(([value, label]) => {
+                  const selected = transportType(form) === value;
+                  return (
+                    <Button key={value} type="button" size="sm"
+                      variant={selected ? "default" : "outline"}
+                      aria-pressed={selected}
+                      disabled={!!editing && !selected}
+                      onClick={() => !editing && setForm(f => ({ ...f, transport_type: value }))}>
+                      {label}
+                    </Button>
+                  );
+                })}
+              </div>
+              {editing && (
+                <p className="text-[11px] text-muted-foreground mt-1">The type of an existing appointment cannot be changed.</p>
+              )}
+            </div>
+
+            {isPrivateForm && (
+              <>
+                {/* ── Private company: company / date / time / location only ── */}
+                <div>
+                  <Label>Company *</Label>
+                  <Select value={form.private_company}
+                    onValueChange={v => setForm(f => ({ ...f, private_company: v, private_company_other: v === "other" ? f.private_company_other : "" }))}>
+                    <SelectTrigger className="mt-1"><SelectValue placeholder="Select company..." /></SelectTrigger>
+                    <SelectContent>
+                      {PRIVATE_COMPANIES.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+                {form.private_company === "other" && (
+                  <div>
+                    <Label>Company name (optional)</Label>
+                    <Input className="mt-1" value={form.private_company_other}
+                      onChange={e => setForm({ ...form, private_company_other: e.target.value })}
+                      placeholder="Name of the company" />
+                  </div>
+                )}
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <Label>Appointment Date *</Label>
+                    {/* No min and no 6-day rule for private rides. */}
+                    <Input type="date" className="mt-1" value={form.appointment_date}
+                      onChange={e => setForm({ ...form, appointment_date: e.target.value })} />
+                  </div>
+                  <div>
+                    <Label>Appointment Time</Label>
+                    <Input type="time" className="mt-1" value={form.appointment_time}
+                      onChange={e => setForm({ ...form, appointment_time: e.target.value })} />
+                  </div>
+                </div>
+                <div>
+                  <Label>Location (optional)</Label>
+                  <Input className="mt-1" value={form.destination}
+                    onChange={e => setForm({ ...form, destination: e.target.value })}
+                    placeholder="Where the ride is going" />
+                </div>
+              </>
+            )}
+
+            {!isPrivateForm && (<>
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <Label>Appointment Date *</Label>
-                <Input type="date" className="mt-1" min={apptFloor()} value={form.appointment_date}
+                <Input type="date" className="mt-1" min={dateFloorApplies ? apptFloor() : undefined} value={form.appointment_date}
                   onChange={e => applyScheduleDates({ appointment_date: e.target.value })} />
-                <p className="text-[11px] text-muted-foreground mt-1">Min {APPT_FLOOR_DAYS} days out (MotiveCare).</p>
+                {dateFloorApplies && (
+                  <p className="text-[11px] text-muted-foreground mt-1">Min {APPT_FLOOR_DAYS} days out (MotiveCare).</p>
+                )}
               </div>
               <div>
                 <Label>Appointment Time</Label>
@@ -869,11 +1027,16 @@ export default function TransportationTab({ residentId, resident }) {
               <Label>Notes</Label>
               <Textarea className="mt-1 min-h-[80px]" value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} placeholder="Add notes here..." />
             </div>
+            </>)}
           </div>
+            );
+          })()}
           <DialogFooter>
             <Button variant="outline" onClick={() => setDialogOpen(false)}>Cancel</Button>
             <Button onClick={() => saveMutation.mutate(form)}
-              disabled={!form.appointment_date || saveMutation.isPending}>
+              disabled={!form.appointment_date
+                || (transportType(form) === TRANSPORT_TYPE_PRIVATE && !form.private_company)
+                || saveMutation.isPending}>
               {saveMutation.isPending ? "Saving..." : "Save"}
             </Button>
           </DialogFooter>

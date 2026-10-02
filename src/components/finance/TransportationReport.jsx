@@ -9,6 +9,7 @@ import { Download } from "lucide-react";
 import { safeFormat, exportToCSV } from "@/lib/financeUtils";
 import PrescheduledPill from "@/components/residents/PrescheduledPill";
 import { apptDaysNotice } from "@/lib/transportationPrescheduling";
+import { isMotiveCareAppointment } from "@/lib/transportationType";
 import { buildScopedLLCCodes, scopedLLCLabel, buildScopeCaption, buildReportFilename } from "@/lib/reportScope";
 
 // Transport-mode labels (mirror the ResidentTransportation schema / tab).
@@ -156,10 +157,16 @@ export default function TransportationReport({ residents, scopeLLCIds, allLLCs =
     return result;
   }, [residents, scopedLLCCodes, facilityId, residentId, search, facilityMap]);
 
+  // MotiveCare rows only. Private-company rides (transport_type = 'private')
+  // are excluded here, at the source, so every count, status, filter, table
+  // row and CSV line below reflects MotiveCare appointments alone. A missing
+  // or NULL transport_type (rows read before the column shipped) counts as
+  // MotiveCare.
   const apptsByResident = useMemo(() => {
     const m = {};
     for (const a of (appointments || [])) {
       if (!a?.resident_id) continue;
+      if (!isMotiveCareAppointment(a)) continue;
       (m[a.resident_id] ||= []).push(a);
     }
     return m;
