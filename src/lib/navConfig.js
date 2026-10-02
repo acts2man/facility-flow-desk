@@ -119,6 +119,10 @@ export const ALL_NAV_ITEMS = [
   // Year-end rollup of everything paid out, by recipient: the disbursement
   // ledger (class A) alongside the cash-not-deposited allocation split (class B).
   { group: "Payroll", label: "Year-End Payout Summary", path: "/payout-summary",              icon: Receipt },
+  // Year-end 1099 report: one row per payee per form (NEC / MISC rent), with
+  // the reporting threshold and W-9 status. Reads the 1099 ledger plus
+  // contractor checks, never a stored total.
+  { group: "Payroll", label: "1099 Report",          path: "/form-1099-report",               icon: FileText },
   // Grouped with Payroll because that is where the operator already is when pay
   // is on their mind, but gated HARDER than the rest of the group: exec-only,
   // decided by the platform role in buildNavGroups below and in canAccess. The
