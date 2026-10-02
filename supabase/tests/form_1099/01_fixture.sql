@@ -45,7 +45,8 @@ create table public.check_register (
   amount numeric not null,
   check_date date not null,
   status text not null default 'outstanding',
-  check_type text not null default 'payment');
+  check_type text not null default 'payment',
+  created_at timestamptz not null default now());
 
 create table public.contractor_payment (
   id uuid primary key default gen_random_uuid(),
@@ -62,7 +63,8 @@ create table public.contractor_payment (
 insert into public.llc (llc_id, name) values ('LLC-0001', 'Alpha Care LLC'), ('LLC-0002', 'Beta Homes LLC');
 
 insert into public.staff (id, first_name, last_name) values
-  ('00000000-0000-0000-0000-00000000000a', 'Ana', 'Worker');
+  ('00000000-0000-0000-0000-00000000000a', 'Ana', 'Worker'),
+  ('00000000-0000-0000-0000-00000000000b', 'Dan', 'Driver');
 
 -- A: a worker. Vendor linked to staff. NO 1099 type set yet, NO W-9.
 insert into public.vendor (id, name, display_name, payee_type, is_1099, staff_id) values
@@ -73,6 +75,11 @@ insert into public.vendor (id, name, display_name, payee_type, is_1099, w9_url, 
 -- C: a corporation paid by contractor check. Will be typed 'none'.
 insert into public.vendor (id, name, display_name, payee_type, is_1099) values
   ('00000000-0000-0000-0000-0000000000c1', 'Big Corp Inc', 'Big Corp Inc', 'vendor_corporate', false);
+-- D: a driver whose payouts were backfilled into the ledger WITHOUT
+--    check_register_id, while the office also typed the same ACHs into the
+--    register. Exercises the same-payee / same-day / same-amount suppression.
+insert into public.vendor (id, name, display_name, payee_type, is_1099, staff_id) values
+  ('00000000-0000-0000-0000-0000000000d1', 'Dan Driver', 'Dan Driver', '1099_contractor', true, '00000000-0000-0000-0000-00000000000b');
 
 -- Register rows -----------------------------------------------------------------
 insert into public.check_register (id, check_number, llc_id, vendor_id, amount, check_date, status, check_type) values
@@ -91,7 +98,17 @@ insert into public.check_register (id, check_number, llc_id, vendor_id, amount, 
   -- B: rent in 2025: 700 (≥ $600 under the old floor).
   ('00000000-0000-0000-0000-0000000000f4', '2004', 'LLC-0001', '00000000-0000-0000-0000-0000000000b1',  700, '2025-11-05', 'cleared', 'contractor'),
   -- C: a contractor check to a corporation → form 'none', 300.
-  ('00000000-0000-0000-0000-0000000000c2', '3001', 'LLC-0002', '00000000-0000-0000-0000-0000000000c1',  300, '2026-04-01', 'cleared', 'contractor');
+  ('00000000-0000-0000-0000-0000000000c2', '3001', 'LLC-0002', '00000000-0000-0000-0000-0000000000c1',  300, '2026-04-01', 'cleared', 'contractor'),
+  -- D g1: same day + same amount as an UNLINKED backfill ledger row (via staff) → suppressed.
+  ('00000000-0000-0000-0000-0000000000d2', 'ACH-D-0701', 'LLC-0001', '00000000-0000-0000-0000-0000000000d1', 260, '2026-07-01', 'cleared', 'contractor'),
+  -- D g2: same day, DIFFERENT amount, no ledger row → genuinely separate, counts.
+  ('00000000-0000-0000-0000-0000000000d3', 'ACH-D-0701b', 'LLC-0001', '00000000-0000-0000-0000-0000000000d1', 130, '2026-07-01', 'cleared', 'contractor'),
+  -- D g3/g4: two IDENTICAL checks (same number, date, amount), NO ledger rows → both count.
+  ('00000000-0000-0000-0000-0000000000d4', 'ACH-D-0805', 'LLC-0002', '00000000-0000-0000-0000-0000000000d1',  65, '2026-08-05', 'outstanding', 'contractor'),
+  ('00000000-0000-0000-0000-0000000000d5', 'ACH-D-0805', 'LLC-0002', '00000000-0000-0000-0000-0000000000d1',  65, '2026-08-05', 'outstanding', 'contractor'),
+  -- D g5/g6: two identical checks, ONE unlinked ledger row (by vendor_id) → exactly one suppressed.
+  ('00000000-0000-0000-0000-0000000000d6', 'ACH-D-0902', 'LLC-0002', '00000000-0000-0000-0000-0000000000d1',  90, '2026-09-02', 'outstanding', 'contractor'),
+  ('00000000-0000-0000-0000-0000000000d7', 'ACH-D-0902', 'LLC-0002', '00000000-0000-0000-0000-0000000000d1',  90, '2026-09-02', 'outstanding', 'contractor');
 
 -- Ledger rows ---------------------------------------------------------------------
 insert into public.contractor_payment (staff_id, vendor_id, llc_id, pay_date, net_amount, taxable_1099, check_register_id, status) values
@@ -104,4 +121,8 @@ insert into public.contractor_payment (staff_id, vendor_id, llc_id, pay_date, ne
   -- A: a voided payment → excluded.
   ('00000000-0000-0000-0000-00000000000a', '00000000-0000-0000-0000-0000000000a1', 'LLC-0001', '2026-06-14',  777.00, true,  null, 'voided'),
   -- A: 2025 pay: 500 (< $600) → below the old floor.
-  ('00000000-0000-0000-0000-00000000000a', '00000000-0000-0000-0000-0000000000a1', 'LLC-0001', '2025-12-19',  500.00, true,  null, 'recorded');
+  ('00000000-0000-0000-0000-00000000000a', '00000000-0000-0000-0000-0000000000a1', 'LLC-0001', '2025-12-19',  500.00, true,  null, 'recorded'),
+  -- D: unlinked backfill row, NO vendor_id (matches g1 through vendor.staff_id).
+  ('00000000-0000-0000-0000-00000000000b', null,                                   'LLC-0001', '2026-07-01',  260.00, true,  null, 'recorded'),
+  -- D: unlinked row WITH vendor_id (matches ONE of g5/g6).
+  ('00000000-0000-0000-0000-00000000000b', '00000000-0000-0000-0000-0000000000d1', 'LLC-0002', '2026-09-02',   90.00, true,  null, 'recorded');

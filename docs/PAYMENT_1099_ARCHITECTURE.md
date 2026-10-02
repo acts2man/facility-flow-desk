@@ -257,7 +257,12 @@ These overlap but are independent. A payment to SSC for an owner transfer is:
   **always NEC** — these are payments to workers) plus `check_register` rows with
   `check_type = 'contractor'`, status ≠ void, **only where no ledger row points at
   them** (`contractor_payment.check_register_id`) — Payout Runs write both rows for
-  one payment. Register-only money takes the vendor's `form_1099_type`, defaulting
+  one payment — **and not matched by an unlinked, non-voided ledger row for the same
+  payee with the same `pay_date` and `net_amount`** (the disbursement backfill wrote
+  ledger rows with no `check_register_id`; the office typed the same ACHs into the
+  register). One ledger row cancels at most one check; identical checks with no
+  ledger row all count. `register_suppressed_count` / `_total` say what was dropped.
+  Register-only money takes the vendor's `form_1099_type`, defaulting
   to NEC with `form_type_defaulted = true` so an untyped landlord is visible. Each
   row carries the per-LLC split (`by_llc`), `meets_threshold`, `w9_missing`, and
   the tax-id last 4. Finance access is re-checked inside the function.

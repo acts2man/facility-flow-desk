@@ -17,7 +17,10 @@ import { todayLA } from "@/lib/dateLA";
 // One row per (payee, form type) for a calendar year, from get_form_1099_report():
 //   • contractor_payment — the 1099 ledger. Always NEC (payments to workers).
 //   • check_register (check_type = 'contractor') — only the checks no ledger row
-//     already carries, under the vendor's form_1099_type (default NEC, flagged).
+//     already carries: not linked by check_register_id, and not matched by an
+//     UNLINKED same-payee / same-day / same-amount ledger row (one ledger row
+//     cancels one check). register_suppressed_* report what that rule dropped.
+//     Under the vendor's form_1099_type (default NEC, flagged).
 // Threshold: $600 through 2025, $2,000 from 2026 (form_1099_threshold()).
 // Every number is computed in Postgres at read time. Read-only page — no writes.
 
@@ -104,6 +107,8 @@ function Form1099ReportContent() {
       atThreshold: reportable.filter(r => r.meets_threshold).length,
       missingW9: reportable.filter(r => r.meets_threshold && r.w9_missing).length,
       typeUnset: rows.filter(r => r.form_type_defaulted).length,
+      suppressed: rows.reduce((acc, r) => acc + Number(r.register_suppressed_count || 0), 0),
+      suppressedTotal: rows.reduce((acc, r) => acc + Number(r.register_suppressed_total || 0), 0),
       total: reportable.reduce((acc, r) => acc + Number(r.total || 0), 0),
     };
   }, [rows]);
@@ -113,7 +118,8 @@ function Form1099ReportContent() {
       filename: `form-1099-report-${year}`,
       headers: [
         "Form", "Payee", "Payee Type", "1099 Type (vendor)", "Type Defaulted",
-        "Ledger Total", "Register Total", "Total", "Payments", "Threshold", "Meets Threshold",
+        "Ledger Total", "Register Total", "Total", "Payments", "Register Rows Suppressed", "Suppressed Total",
+        "Threshold", "Meets Threshold",
         "W-9 On File", "W-9 Received", "Tax ID Type", "Tax ID Last 4", "By LLC",
       ],
       rows: filtered.map(r => [
@@ -126,6 +132,8 @@ function Form1099ReportContent() {
         Number(r.register_total || 0).toFixed(2),
         Number(r.total || 0).toFixed(2),
         String(r.payment_count ?? ""),
+        String(r.register_suppressed_count ?? 0),
+        Number(r.register_suppressed_total || 0).toFixed(2),
         Number(r.threshold || 0).toFixed(2),
         r.meets_threshold ? "yes" : "no",
         r.has_w9 ? "yes" : "NO",
@@ -182,7 +190,7 @@ function Form1099ReportContent() {
         </CardContent>
       </Card>
 
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+      <div className="grid grid-cols-2 md:grid-cols-6 gap-4">
         <Card><CardContent className="p-5">
           <p className="text-3xl font-bold text-gray-900">{stats.payees}</p>
           <p className="text-sm text-gray-500 mt-1">Reportable payees paid</p>
@@ -202,6 +210,12 @@ function Form1099ReportContent() {
         <Card><CardContent className="p-5">
           <p className="text-3xl font-bold text-gray-900">{fmt(stats.total)}</p>
           <p className="text-sm text-gray-500 mt-1">Reportable paid {year}</p>
+        </CardContent></Card>
+        <Card><CardContent className="p-5">
+          <p className="text-3xl font-bold text-gray-900">{stats.suppressed}</p>
+          <p className="text-sm text-gray-500 mt-1" title="Contractor checks dropped because an unlinked ledger row for the same payee has the same date and amount">
+            Duplicate checks dropped{stats.suppressed > 0 ? ` (${fmt(stats.suppressedTotal)})` : ""}
+          </p>
         </CardContent></Card>
       </div>
 
@@ -267,6 +281,14 @@ function FormGroupTable({ group, rows, isLoading, year }) {
                   )}
                   {!r.vendor_id && (
                     <div className="text-[11px] text-rose-700 mt-0.5">No vendor record — link one on Staff / Vendors</div>
+                  )}
+                  {Number(r.register_suppressed_count) > 0 && (
+                    <div
+                      className="text-[11px] text-gray-500 mt-0.5"
+                      title="Register checks with the same date and amount as an unlinked ledger row for this payee were counted once, from the ledger."
+                    >
+                      {r.register_suppressed_count} duplicate check{Number(r.register_suppressed_count) === 1 ? "" : "s"} dropped ({fmt(r.register_suppressed_total)}) — counted once from the ledger
+                    </div>
                   )}
                 </TableCell>
                 <TableCell className="text-xs text-gray-500">{PAYEE_TYPE_LABEL[r.payee_type] || r.payee_type || "—"}</TableCell>
