@@ -242,13 +242,45 @@ These overlap but are independent. A payment to SSC for an owner transfer is:
 
 ---
 
-## 7. The year-end 1099 report (📐 DESIGNED — Phase 2 — NOT BUILT)
+## 7. The year-end 1099 report (🔶 PARTIAL — first cut built 2026-10-02)
 
-**This does not exist yet.** This section is the target design.
+### What exists (✅ BUILT)
 
-### Form type is driven by payee_type
+- **`vendor.form_1099_type`** — nullable, `'nec'` | `'misc_rent'` | `'none'`
+  (CHECK constraint `vendor_form_1099_type_check`). NULL = not set. Edited on the
+  Vendor create/edit dialog ("1099 type", shown only while "1099 reportable" —
+  `vendor.is_1099` — is checked). No existing row was backfilled by the migration;
+  the owner types payees by data update.
+- **`form_1099_threshold(year)`** — $600 for 2025 and earlier, $2,000 for 2026+.
+- **`get_form_1099_report(year)`** — one row per (payee, form type) for a calendar
+  year, computed live. Sources: `contractor_payment` (status ≠ voided, `taxable_1099`;
+  **always NEC** — these are payments to workers) plus `check_register` rows with
+  `check_type = 'contractor'`, status ≠ void, **only where no ledger row points at
+  them** (`contractor_payment.check_register_id`) — Payout Runs write both rows for
+  one payment — **and not matched by an unlinked, non-voided ledger row for the same
+  payee with the same `pay_date` and `net_amount`** (the disbursement backfill wrote
+  ledger rows with no `check_register_id`; the office typed the same ACHs into the
+  register). One ledger row cancels at most one check; identical checks with no
+  ledger row all count. `register_suppressed_count` / `_total` say what was dropped.
+  Register-only money takes the vendor's `form_1099_type`, defaulting
+  to NEC with `form_type_defaulted = true` so an untyped landlord is visible. Each
+  row carries the per-LLC split (`by_llc`), `meets_threshold`, `w9_missing`, and
+  the tax-id last 4. Finance access is re-checked inside the function.
+- **`/form-1099-report`** page (Payroll nav, `PAYROLL_PATHS` tier) — grouped
+  NEC / MISC-rent / not-reportable tables, year picker, threshold and missing-W-9
+  filters, CSV export.
+- Proof suite: `scripts/verify-form-1099-sql.sh` (`supabase/tests/form_1099`),
+  run by `verify-migrations.yml`.
 
-The report reads each Vendor's `payee_type` and routes payments to the correct form:
+**Open:** the threshold is applied per payee across all LLCs, as requested for the
+first cut; the IRS floor is per issuer (EIN), so a per-(payee, LLC) view and the
+IRIS export below are still 📐. Attorney gross-proceeds routing is still 📐.
+
+### Form type is driven by `vendor.form_1099_type` (`payee_type` is the hint)
+
+`payee_type` describes the payee; **`form_1099_type` decides the form.** The table
+below is the intended mapping the owner applies when typing payees; the report
+itself reads only `form_1099_type` (and treats every `contractor_payment` row as NEC):
 
 | payee_type | Form | Box | Notes |
 |-----------|------|-----|-------|
@@ -393,8 +425,9 @@ cosmetic refactor with no functional benefit). If W-2 employees are ever added, 
 5. **LLC split lives on the payment, not the Vendor.** Vendor.llc_id is a hint only.
 6. **Auto-match proposes; humans confirm anything not confidently matched.** No silent
    mis-assignment to contractors.
-7. **payee_type drives 1099 form type** (NEC vs MISC vs none). Don't hardcode form type
-   anywhere else.
+7. **`vendor.form_1099_type` drives 1099 form type** (NEC vs MISC-rent vs none) for
+   contractor checks; every `contractor_payment` row is NEC. `payee_type` is the
+   descriptive hint the owner uses to pick it. Don't hardcode form type anywhere else.
 8. **Base44 live store is the schema source of truth**, not the repo's entities/*.json.
    Verify schema changes by writing a record, not by reading the schema.
 9. **Staff payout view and 1099 report use the SAME underlying query**, different filter,
@@ -438,7 +471,7 @@ cosmetic refactor with no functional benefit). If W-2 employees are ever added, 
 | W-9 Part 2 | Renewal alerts + missing-W-9 reminders | 📐 NEXT |
 | 1b | CheckRegister + auto-match (Deborah's workflow) + payee_vendor_id on payment records | 🔶 PARTIAL — contractor payouts forward-record automatically from the Payout Run (§5); bank auto-match still 📐 |
 | — | Description-name matching for ACH/Zelle (three-state model) | 📐 DESIGNED |
-| 2 | Year-end 1099 report (NEC + MISC, per-LLC), IRIS-ready export, Staff payout view | 📐 DESIGNED |
+| 2 | Year-end 1099 report (NEC + MISC, per-LLC), IRIS-ready export, Staff payout view | 🔶 PARTIAL — `get_form_1099_report()` + `/form-1099-report` built (per-payee threshold, per-LLC split shown); IRIS export and per-LLC threshold still 📐 |
 | Future | IRIS A2A direct integration; Stripe revenue reconciliation | 📐 LATER / OPTIONAL |
 
 Phase 1b is the critical next build after W-9 Part 2 — without payment-to-vendor linking,

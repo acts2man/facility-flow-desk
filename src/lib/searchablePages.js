@@ -112,6 +112,7 @@ export const SEARCHABLE_PAGES = [
   { label: "Payout Runs", path: "/payout-runs", section: "Payroll", keywords: ["payout run", "payout runs", "mark paid", "pay caregivers", "check register", "ach", "zelle", "cash", "reissue", "void payment", "disbursement", "approve payout", "close period"] },
   { label: "Loans", path: "/loans", section: "Payroll", keywords: ["loan", "loans", "advance", "worker advance", "cash advance", "repayment", "installment", "payroll deduction", "owes", "balance remaining", "write off", "pause loan"] },
   { label: "Year-End Payout Summary", path: "/payout-summary", section: "Payroll", keywords: ["payout summary", "year end", "1099", "owner draw", "payouts", "class a", "class b", "recipient", "annual"] },
+  { label: "1099 Report", path: "/form-1099-report", section: "Payroll", keywords: ["1099", "1099-nec", "1099-misc", "nec", "misc", "rent", "landlord", "contractor", "year end", "w-9", "w9", "threshold", "irs"] },
   { label: "Custom Rates", path: "/custom-rates", section: "Reports", keywords: ["custom rate", "custom rates", "rate exception", "approved discount", "negotiated rate", "off standard rate", "sba rate"] },
   { label: "Budget & Spending", path: "/finance-dashboard", section: "Reports", keywords: ["budget", "spending", "finance dashboard", "dashboard"] },
   { label: "Report Center", path: "/reports", section: "Reports", keywords: ["reports", "report center"] },

@@ -42,9 +42,26 @@ const PAYEE_TYPES = [
 
 const PAYEE_TYPE_LABEL = Object.fromEntries(PAYEE_TYPES.map(p => [p.value, p.label]));
 
+// vendor.form_1099_type — which 1099 a payee's payments report on. Staff
+// payments in contractor_payment are always NEC whatever this says; the type
+// decides where contractor CHECKS to this payee land (rent → 1099-MISC box 1).
+// "" in form state means "not set" and is saved as NULL — never defaulted on
+// an existing row, so saving an unrelated edit cannot silently type a payee.
+const FORM_1099_TYPES = [
+  { value: "nec", label: "1099-NEC — contractor / placement pay" },
+  { value: "misc_rent", label: "1099-MISC — rent to landlord" },
+  { value: "none", label: "None — not reportable" },
+];
+const FORM_1099_TYPE_LABEL = { nec: "NEC", misc_rent: "MISC (rent)", none: "No 1099" };
+// Payee types that are 1099-reportable by nature; a NEW vendor of one of these
+// types starts with the "1099 reportable" box checked. Edits never touch it.
+const DEFAULT_1099_PAYEE_TYPES = new Set(["1099_contractor", "landlord", "attorney"]);
+
 function emptyForm() {
   return {
     payee_type: "1099_contractor",
+    is_1099: true,
+    form_1099_type: "",
     display_name: "",
     legal_name: "",
     dba_name: "",
@@ -77,7 +94,7 @@ function diffForAudit(before, after) {
     { type: "address", fields: ["address_street", "address_city", "address_state", "address_zip"] },
     { type: "is_active", fields: ["is_active"] },
     { type: "w9", fields: ["w9_url", "w9_received_at", "w9_expires_at"] },
-    { type: "other", fields: ["legal_name", "dba_name", "llc_id", "notes", "staff_id", "ach_account_last4", "payment_aliases"] },
+    { type: "other", fields: ["legal_name", "dba_name", "llc_id", "notes", "staff_id", "ach_account_last4", "payment_aliases", "is_1099", "form_1099_type"] },
   ];
   for (const b of buckets) {
     const changedFields = b.fields.filter(f => (before?.[f] ?? "") !== (after?.[f] ?? ""));
@@ -247,6 +264,15 @@ export default function Vendors() {
                       <Badge variant="outline" className="text-[10px] uppercase">
                         {PAYEE_TYPE_LABEL[v.payee_type] || v.payee_type}
                       </Badge>
+                      {v.is_1099 && (
+                        <Badge
+                          variant="outline"
+                          className={`ml-1 text-[10px] ${v.form_1099_type ? "bg-indigo-50 text-indigo-700 border-indigo-200" : "text-amber-700 border-amber-200"}`}
+                          title={v.form_1099_type ? "1099 form type" : "1099 reportable — form type not set yet"}
+                        >
+                          {FORM_1099_TYPE_LABEL[v.form_1099_type] || "1099 type?"}
+                        </Badge>
+                      )}
                     </TableCell>
                     <TableCell className="font-mono text-xs">
                       {v.tax_id_last4 ? `${(v.tax_id_type || "").toUpperCase()} •••-••-${v.tax_id_last4}` : "—"}
@@ -519,9 +545,12 @@ function VendorFormDialog({ open, onOpenChange, vendor, llcs, onSuccess }) {
       delete payload.tax_id_encrypted;
       delete payload.tax_id_last4;
       // uuid + date columns reject "" — send null instead.
-      for (const k of ["staff_id", "default_expense_category_id", "default_facility_id", "w9_received_at", "w9_expires_at"]) {
+      for (const k of ["staff_id", "default_expense_category_id", "default_facility_id", "w9_received_at", "w9_expires_at", "form_1099_type"]) {
         if (payload[k] === "") payload[k] = null;
       }
+      // The column is NOT NULL in Postgres; an undefined from an older row shape
+      // must not be sent as a null.
+      payload.is_1099 = payload.is_1099 === true;
 
       const me = await base44.auth.me().catch(() => null);
       const changedBy = displayActor(me);
@@ -650,7 +679,15 @@ function VendorFormDialog({ open, onOpenChange, vendor, llcs, onSuccess }) {
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <label className="text-sm font-medium">Payee Type *</label>
-                <Select value={form.payee_type} onValueChange={(v) => set("payee_type", v)}>
+                <Select
+                  value={form.payee_type}
+                  onValueChange={(v) => {
+                    set("payee_type", v);
+                    // Only a NEW vendor follows the type; an existing row keeps
+                    // whatever the office set.
+                    if (!isEdit) set("is_1099", DEFAULT_1099_PAYEE_TYPES.has(v));
+                  }}
+                >
                   <SelectTrigger className="mt-1"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     {PAYEE_TYPES.map(p => <SelectItem key={p.value} value={p.value}>{p.label}</SelectItem>)}
@@ -715,6 +752,34 @@ function VendorFormDialog({ open, onOpenChange, vendor, llcs, onSuccess }) {
                   Active
                 </label>
               </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <div className="flex items-end pb-2">
+                <label className="flex items-center gap-2 text-sm font-medium">
+                  <Checkbox checked={form.is_1099 === true} onCheckedChange={(v) => set("is_1099", !!v)} />
+                  1099 reportable
+                </label>
+              </div>
+              {form.is_1099 === true && (
+                <div>
+                  <label className="text-sm font-medium">1099 type</label>
+                  <Select
+                    value={form.form_1099_type || "__unset__"}
+                    onValueChange={(v) => set("form_1099_type", v === "__unset__" ? "" : v)}
+                  >
+                    <SelectTrigger className="mt-1"><SelectValue placeholder="Not set" /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__unset__">Not set</SelectItem>
+                      {FORM_1099_TYPES.map(t => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Rent to a landlord goes on 1099-MISC; contractor and placement pay on 1099-NEC.
+                    Staff payouts always report as NEC.
+                  </p>
+                </div>
+              )}
             </div>
 
             <Card className="bg-muted/30">

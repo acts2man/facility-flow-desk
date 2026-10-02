@@ -447,6 +447,9 @@ const PAYROLL_PATHS = new Set([
   // Year-end payout summary: per-person totals across the disbursement ledger
   // and the cash allocations. Same pay-rate tier as the rest of this group.
   "/payout-summary",
+  // Year-end 1099 report: per-payee totals from the 1099 ledger and the
+  // contractor check register, with W-9 status. Same pay-rate tier.
+  "/form-1099-report",
 ]);
 
 // Bank import is a finance-data operation. Tighter than /expense-coding:
