@@ -1,5 +1,5 @@
 # QuickBooks → CRM Import Protocol
-**Sacramento Senior Care · v1.2 · 2026-10-01**
+**Sacramento Senior Care · v1.3 · 2026-10-01**
 
 Built from the Abounding Peace (LLC-0001) import. Every rule below exists
 because something went wrong without it. Follow in order. Do not skip a
@@ -121,11 +121,137 @@ Map each QuickBooks account to a payer alias. Derive the period from the memo
 Not just pre-June, not just the residents you're importing. Scoping the dedup
 window too narrowly let three duplicates through.
 
-**3.3 Split multi-invoice payments into one row per invoice.**
-A payment clearing three invoices becomes three payment rows for each
-invoice's share. Linking the whole amount to one invoice overpays it and fires
-`cascade_payment_to_oldest`, which silently applies the excess to unrelated
-existing invoices.
+**3.2b DEDUP PAYMENTS BY CHECK, NOT BY AMOUNT.**
+Rule 3.2 covers invoices only. Payments need their own rule, and this gap
+caused real damage.
+
+The CRM often holds ONE source-system payment as SEVERAL rows, split across
+the invoices it cleared. QuickBooks holds it as one lump. An
+amount-for-amount dedup therefore finds no match and imports the whole thing
+again.
+
+Check 756728 is one $15,510 payment in QuickBooks. The CRM already held it as
+seven rows totalling $16,356.72. The import added the $15,510 on top. Michael
+Chism ended up with his entire QuickBooks payment history ($40,333) duplicated
+against $19,911.72 already present, showing an $18,965 phantom credit.
+
+So: dedup on the CHECK OR REFERENCE NUMBER and the sum of rows carrying it,
+not on individual amounts. Where the source has one payment and the CRM has
+several, treat them as the same payment. Where a reference is missing, match
+on date plus the summed amount per resident.
+
+Assert after every import: per resident, CRM payments total equals the source
+system's payments total PLUS the CRM-native total (see 3.2c and Phase 5).
+Four residents failed the payments-total check and nothing caught it.
+
+**3.2c CLEAR AND REBUILD — ONLY LEGACY ROWS, NEVER CRM-NATIVE ONES.**
+When the CRM already holds payments for a period and the source system holds
+the same money differently, do not try to work out which rows overlap.
+Reconciling two overlapping sets means judging which of two similar rows is
+the duplicate, and you will get it wrong. Clear and rebuild instead — it has
+one right answer.
+
+But clear ONLY rows where `is_legacy_import = true`. Never a date window. The
+CRM went live in May 2026, so any date window straddles both systems. The
+window was always a proxy for "rows that came from QuickBooks"; use the real
+thing — but only once you have verified the flag (3.2d). Zero nulls is not
+the same as correct: `accounting_payment` had zero nulls while 243 imported
+rows sat at `false`.
+
+What a date window destroys:
+- Fumiko Ferguson's $736.20 payment on 2026-05-28 (ref 2923097) exists in the
+  CRM and not in QuickBooks. A clear-before-date rebuild removed it; it had to
+  be restored by hand.
+- Caleb MacArthur's MasterCare billing for March–May 2026 was never entered in
+  QuickBooks. It was retro-billed in the CRM on 2026-06-14 as three $5,935.35
+  invoices (LLC0002-INV-2026-0001/0002/0003). A date-window rebuild would have
+  deleted $17,806.05 of real billing, and nothing would have flagged it,
+  because QuickBooks has no record of it either.
+
+Before clearing, classify every row in scope into three buckets and report
+the counts:
+- a. in the source system only → import
+- b. in both → rebuild from source
+- c. CRM-native, not in the source → LEAVE ALONE
+
+Bucket (c) is retro-billing, corrections, and anything entered after the
+cutover. It is real and the source system will never show it.
+
+The cascade trigger still fires during a rebuild even when every allocation is
+capped. Find and delete anything it created in the SAME transaction, before
+commit: rows in the period that do not carry the rebuild's own note marker.
+
+**3.2d TAG EVERY IMPORTED ROW AS LEGACY ON INSERT.**
+Every row written by an import sets `is_legacy_import = true` in the same
+INSERT. Never rely on a default. Never set it afterwards as a cleanup step.
+
+243 payment rows across 9 residents, $498,103.11, were inserted by the
+QuickBooks import without the flag. They defaulted to `false` and looked
+CRM-native. That defeats 3.2c directly: the rule would have protected exactly
+the rows it exists to clean up.
+
+After any import, assert: zero rows where `is_legacy_import = false` carry an
+import marker in their notes. Report the count. Include soft-deleted rows in
+the check — after the 243 were re-flagged, 82 soft-deleted import rows
+($181,527.13) still read `false` until they were flipped too. Corrected state:
+1,964 legacy payments, zero mis-flagged in any state, live (not soft-deleted)
+payments total $11,018,862.56, unchanged by the re-flag.
+
+Markers have not been consistent, so search for every form in use, not just
+the latest. On `pni_transaction` the same imported data answers to different
+patterns:
+- `notes LIKE 'QB legacy 2026-09-30%'` → 6
+- `notes ILIKE '%QB legacy%'` → 24
+- `notes ILIKE '%legacy import%'` → 90
+- either of the last two → 96, of 510 live rows
+
+Any one pattern undercounts. Roughly a fifth of PNI rows came from imports,
+under at least three note formats.
+
+**Caution: a note search produces FALSE POSITIVES.** A row that MENTIONS the
+import is not a row that CAME FROM it. Two live payments match the marker
+search and are correctly `is_legacy_import = false`:
+- Raymundo Colburn, $383.29 — note "Omitted by legacy import". A backfill
+  added BECAUSE the import missed it.
+- Fumiko Ferguson, $736.20 — the note mentions the rebuild because that is
+  where it was wrongly removed from, then restored (3.2c).
+
+Read the matches before bulk-updating. Flipping these two would have
+relabelled real CRM data as imported — the exact error 3.2c exists to
+prevent, arriving from the opposite direction.
+
+State of the flag by table:
+- `accounting_invoice` — correct (0 mis-flagged).
+- `accounting_payment` — was not; see above.
+- `pni_transaction` — has NO `is_legacy_import` column. Imported PNI rows are
+  identifiable only by their notes (see the pattern counts above).
+  **Open gap:** add the column, backfill it from the notes markers — reading
+  the matches, per the caution above — and verify the backfill before any
+  rule keys on it.
+
+**A rule that keys on a data flag is only as good as the flag.** When you
+write a rule that depends on a column, verify that column is populated
+correctly BEFORE relying on it, not after. 3.2c was written, and its flag
+declared reliable, while 243 rows contradicted it.
+
+**3.3 CAP EVERY ALLOCATION AT THE INVOICE'S OPEN AMOUNT.**
+`cascade_payment_to_oldest` fires whenever a payment exceeds the invoice it
+points at, and automatically posts the excess against that resident's oldest
+open invoice for the same payer. That invoice may be one you never intended
+to touch.
+
+This applies to a single payment as much as a batch. Two separate incidents:
+- Bulk import: multi-invoice payments linked to one invoice each produced 69
+  spillover rows worth $87,829.48 (caught in the dry run), 57 landing on
+  existing CRM invoices including October 2026 bills.
+- Single resident, 9 payments inserted by hand: three checks of $1,398.07
+  against $1,324.82 invoices created three spillover rows of $73.25 each
+  ($219.75) on 155051-KO, an invoice none of those payments had anything to
+  do with.
+
+So: split a multi-invoice payment one row per invoice AND cap each row at that
+invoice's open amount. Where a payment genuinely exceeds what it clears,
+decide deliberately where the excess goes — do not let the trigger decide.
 
 **3.4 Every payment gets an `invoice_id` where one exists — and the link must
 not exceed the invoice.** Two separate defects, both real:
@@ -190,6 +316,12 @@ guard are separate triggers and would survive. The reason is simpler: a
 trigger you switch off to make a load succeed is enforcing a rule the load
 is breaking. Fix the load.
 
+**4.6 ONE-OFF WRITES GET THE SAME RULES AS BATCH ONES.**
+The $219.75 spillover in 3.3 happened while inserting nine rows by hand,
+after the protocol warning about it was already written. A rule written for a
+bulk import does not announce itself when you are doing the same work
+manually. Check payments against invoices after ANY insert, not just a batch.
+
 ---
 
 ## PHASE 5 — VERIFICATION (a company is not done until all pass)
@@ -202,6 +334,14 @@ is breaking. Fix the load.
 - [ ] Every resident with QuickBooks activity has a stay covering it
 - [ ] Open balances match the FULL customer list
 - [ ] Name variants resolved to one resident each
+- [ ] Per resident: CRM payments total = source system total PLUS the
+      CRM-native total. Asserting against the source alone will pass while
+      CRM-only money is missing — it passed for Fumiko Ferguson with $736.20
+      of real CRM money gone. Report the three bucket counts (3.2c) with the
+      assertion so the CRM-native figure is visible, not assumed. Invoice
+      balances being correct does not prove the payment side is either: two
+      residents had correct invoice balances while their payments were
+      overstated by $36,402.25 and $219.75.
 
 ---
 
