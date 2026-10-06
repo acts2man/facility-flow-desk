@@ -6,15 +6,22 @@
 -- Run on an empty Postgres 15+:
 --   psql -d proof -f 01_fixture.sql
 --   psql -d proof -f ../../migrations/20261005200639_extend_timesheet_links.sql
---   psql -d proof -f 02_behaviour.sql      (expected errors are printed; the
---                                           final DO block RAISEs on any failure)
+--   psql -d proof -f 02_behaviour.sql
+-- or simply: bash scripts/verify-extend-timesheet-links-sql.sh
 -- Throwaway stand-in for the live objects the migration touches.
+-- Supabase's API roles, and Supabase's DEFAULT PRIVILEGES on public functions
+-- (read from live pg_default_acl, 2026-10-06: postgres grants EXECUTE on every
+-- new function in public to anon, authenticated and service_role). Without this
+-- line a throwaway cluster would hide exactly the grant mistakes the
+-- permission proofs exist to catch.
 do $$ begin create role anon nologin; exception when duplicate_object then null; end $$;
 do $$ begin create role authenticated nologin; exception when duplicate_object then null; end $$;
+do $$ begin create role service_role nologin; exception when duplicate_object then null; end $$;
+alter default privileges in schema public grant execute on functions to anon, authenticated, service_role;
 create schema auth;
 create function auth.uid() returns uuid language sql stable as
   $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
-grant usage on schema auth to authenticated, anon;
+grant usage on schema auth to authenticated, anon, service_role;
 
 create table user_profile (id uuid primary key, email text, first_name text, last_name text, display_name text,
   role text, department text, departments jsonb default '[]', is_active boolean default true);
@@ -35,20 +42,32 @@ create table audit_log (id uuid primary key default gen_random_uuid(), occurred_
   event_category text not null default 'mutation', action text not null, entity_type text, entity_id text,
   resident_id text, field_changes jsonb, ip_address text, user_agent text, notes text);
 -- Money / payroll tables: must come out of every call byte-for-byte unchanged.
-create table timecard (id uuid primary key default gen_random_uuid(), staff_id uuid, facility_id uuid, work_date date, status text);
+create table timecard (id uuid primary key default gen_random_uuid(), staff_id uuid, facility_id uuid, work_date date, status text, schedule_assignment_id uuid);
 create table contractor_payment (id uuid primary key default gen_random_uuid(), staff_id uuid, llc_id text not null,
   period_start date, period_end date, pay_date date not null, method text not null, net_amount numeric not null,
   payment_type text not null default 'contractor_payout', status text not null default 'recorded');
 create table check_register (id uuid primary key default gen_random_uuid(), amount numeric, payee text);
 
--- has_finance_access(): verbatim from live.
-CREATE OR REPLACE FUNCTION public.has_finance_access() RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO 'public'
+-- has_finance_access(): VERBATIM from live (pg_get_functiondef, 2026-10-06).
+CREATE OR REPLACE FUNCTION public.has_finance_access()
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
 AS $function$
-  select exists (select 1 from user_profile up where up.id = auth.uid() and up.is_active
-      and (up.role = 'admin' or up.department = 'accounting' or up.departments ? 'accounting'))
-  or exists (select 1 from finance_access_grant g join user_profile up on up.id = g.user_id and up.is_active
+  select exists (
+    select 1 from user_profile up
+    where up.id = auth.uid() and up.is_active
+      and (up.role = 'admin'
+           or up.department = 'accounting'
+           or up.departments ? 'accounting')
+  )
+  or exists (
+    select 1 from finance_access_grant g
+    join user_profile up on up.id = g.user_id and up.is_active
     where g.user_id = auth.uid() and g.revoked_at is null
-      and (now() at time zone 'America/Los_Angeles')::date between g.starts_on and g.expires_on);
+      and (now() at time zone 'America/Los_Angeles')::date between g.starts_on and g.expires_on
+  );
 $function$;
 
 -- The three BEFORE INSERT triggers, verbatim from live (pg_trigger, 2026-10-05).
@@ -98,5 +117,7 @@ CREATE TRIGGER trg_timesheet_link_expiry BEFORE INSERT ON timesheet_link FOR EAC
 CREATE TRIGGER trg_timesheet_link_grace  BEFORE INSERT ON timesheet_link FOR EACH ROW EXECUTE FUNCTION enforce_timesheet_link_grace();
 CREATE TRIGGER trg_timesheet_link_identity BEFORE INSERT OR UPDATE ON timesheet_link FOR EACH ROW EXECUTE FUNCTION enforce_timesheet_link_identity();
 
--- Mirror live: authenticated has table grants (RLS off on timesheet_link).
-grant select on all tables in schema public to authenticated;
+-- The functions under test are SECURITY DEFINER and must work WITHOUT the
+-- caller holding any table privilege, so the API roles get none here. (Live
+-- grants more; that only makes the proof stricter, not weaker.)
+grant usage on schema public to anon, authenticated, service_role;

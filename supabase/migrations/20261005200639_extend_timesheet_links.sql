@@ -23,6 +23,14 @@
 --   • A shift that has ANY 'used' link is skipped whole (skipped_used): somebody
 --     already submitted through it, and a second live link invites a second
 --     submission for the same day.
+--   • A shift whose caregiver already has a timecard for that day — any status,
+--     any home, or a timecard pointing at this shift — is skipped whole
+--     (skipped_has_timecard). Hours already exist; a live link would invite a
+--     second set, and possibly a second payment. A REJECTED card is skipped too:
+--     the reject flow issues its own correction link.
+--   • A shift that has not ended yet is skipped (skipped_not_ended). Links for
+--     future shifts are the hourly issuer's job; a hand-made one would only
+--     confuse which token the caregiver should use.
 --   • Only 'issued' links whose staff_id and facility_id still match the board are
 --     extended. A link that belongs to whoever WAS on the shift is never revived,
 --     and 'revoked'/'expired' rows are never touched (the portal refuses them
@@ -40,7 +48,20 @@
 --   • Sends email. No net.http_post, no queue insert, no sent_at write.
 --   • Touches timecard, contractor_payment, check_register, pay_period or any other
 --     money or payroll table. contractor_payment is READ, only to warn.
---   • Reopens a pay period. timesheet-portal refuses every submission once the
+--   • Reopens a pay period.
+--
+-- CONCURRENCY. extend_timesheet_links locks the schedule_assignment rows, then
+-- every existing timesheet_link row on them, before deciding anything, so two
+-- people pressing Extend on the same shift cannot both create a link, and the
+-- portal cannot flip a link to 'used' between the check and the write.
+--
+-- PRIVILEGES. Supabase's default privileges grant EXECUTE on every new function
+-- in public to anon, authenticated and service_role. So the grants below are
+-- explicit: the two public functions are revoked from PUBLIC and anon and
+-- granted to authenticated and service_role; the internal helper is revoked from
+-- all four and is callable only by its owner (i.e. from inside the two
+-- SECURITY DEFINER functions). search_path is 'public, pg_temp' so a temp table
+-- can never shadow a real one inside a SECURITY DEFINER body. timesheet-portal refuses every submission once the
 --     shift's period is not 'open' or its lock_at has passed, WHATEVER the link
 --     says. Both functions return period_status and period_lock_at so the screen
 --     can say so before anyone confirms.
@@ -71,14 +92,19 @@ returns table (
 language sql
 stable
 security definer
-set search_path to 'public'
+set search_path to 'public', 'pg_temp'
 as $$
   with req as (
     select distinct u.id from unnest(p_assignment_ids) as u(id) where u.id is not null
   ),
   base as (
     select r.id as assignment_id, sa.id as sa_id, sa.service_date, sa.staff_id, sa.facility_id,
-           sa.status as sa_status, f.display_name as facility_name, f.llc_id,
+           sa.status as sa_status, sa.shift_end, f.display_name as facility_name, f.llc_id,
+           exists (
+             select 1 from timecard tc
+              where tc.schedule_assignment_id = sa.id
+                 or (tc.staff_id = sa.staff_id and tc.work_date = sa.service_date)
+           ) as has_timecard,
            nullif(trim(coalesce(s.first_name, '') || ' ' || coalesce(s.last_name, '')), '') as caregiver_name
       from req r
       left join schedule_assignment sa on sa.id = r.id
@@ -104,8 +130,10 @@ as $$
          case
            when b.sa_id is null                  then 'skip_not_found'
            when l.used_count > 0                 then 'skip_used'
+           when b.has_timecard                   then 'skip_has_timecard'
            when b.sa_status = 'cancelled'        then 'skip_cancelled'
            when b.staff_id is null               then 'skip_no_caregiver'
+           when b.shift_end > now()              then 'skip_not_ended'
            when l.issued_count > 0               then 'extend'
            when l.all_count = 0 and b.llc_id is null then 'skip_no_llc'
            when l.all_count = 0                  then 'create'
@@ -139,7 +167,7 @@ as $$
     ) pay on b.staff_id is not null;
 $$;
 
-revoke all on function public._timesheet_link_extend_plan(uuid[]) from public, anon, authenticated;
+revoke all on function public._timesheet_link_extend_plan(uuid[]) from public, anon, authenticated, service_role;
 
 -- ── Preview: read-only ───────────────────────────────────────────────────────
 create or replace function public.preview_extend_timesheet_links(p_assignment_ids uuid[])
@@ -162,7 +190,7 @@ returns table (
 language plpgsql
 stable
 security definer
-set search_path to 'public'
+set search_path to 'public', 'pg_temp'
 as $$
 begin
   if not has_finance_access() then
@@ -186,7 +214,7 @@ end;
 $$;
 
 revoke all on function public.preview_extend_timesheet_links(uuid[]) from public, anon;
-grant execute on function public.preview_extend_timesheet_links(uuid[]) to authenticated;
+grant execute on function public.preview_extend_timesheet_links(uuid[]) to authenticated, service_role;
 
 -- ── Extend ───────────────────────────────────────────────────────────────────
 create or replace function public.extend_timesheet_links(
@@ -211,7 +239,7 @@ returns table (
 language plpgsql
 volatile
 security definer
-set search_path to 'public'
+set search_path to 'public', 'pg_temp'
 as $$
 declare
   v_actor_id    uuid := auth.uid();
@@ -255,8 +283,14 @@ begin
   v_actor_email := coalesce(v_actor_email, v_claims ->> 'email');
   v_actor_name  := coalesce(v_actor_name, v_actor_email, 'Unknown User');
 
-  -- Lock every existing link on these shifts BEFORE deciding anything, so the
-  -- portal cannot flip one to 'used' between the check and the write.
+  -- Lock the shifts, then every existing link on them, BEFORE deciding anything.
+  -- The shift lock serialises two concurrent Extend presses on one shift (so a
+  -- no-link shift cannot get two links); the link lock stops the portal flipping
+  -- one to 'used' between the check and the write.
+  perform 1 from schedule_assignment sa
+   where sa.id = any(p_assignment_ids)
+   order by sa.id
+     for update;
   perform 1 from timesheet_link tl
    where tl.schedule_assignment_id = any(p_assignment_ids)
    order by tl.id
@@ -337,6 +371,8 @@ begin
     else
       result := case r.plan
                   when 'skip_used'           then 'skipped_used'
+                  when 'skip_has_timecard'   then 'skipped_has_timecard'
+                  when 'skip_not_ended'      then 'skipped_not_ended'
                   when 'skip_cancelled'      then 'skipped_cancelled'
                   when 'skip_no_caregiver'   then 'skipped_no_caregiver'
                   when 'skip_not_found'      then 'skipped_not_found'
@@ -345,6 +381,8 @@ begin
                 end;
       message := case r.plan
                   when 'skip_used'         then 'A timesheet was already submitted through a link for this shift. Used links are never extended.'
+                  when 'skip_has_timecard' then 'This caregiver already has a timecard for this day. No link was created or extended.'
+                  when 'skip_not_ended'    then 'The shift has not ended yet. Its link is issued automatically.'
                   when 'skip_cancelled'    then 'The shift is cancelled. No timesheet is owed.'
                   when 'skip_no_caregiver' then 'Nobody is on this shift on the schedule.'
                   when 'skip_not_found'    then 'This shift is not on the schedule.'
@@ -359,10 +397,11 @@ end;
 $$;
 
 revoke all on function public.extend_timesheet_links(uuid[], timestamptz, text) from public, anon;
-grant execute on function public.extend_timesheet_links(uuid[], timestamptz, text) to authenticated;
+grant execute on function public.extend_timesheet_links(uuid[], timestamptz, text) to authenticated, service_role;
 
 comment on function public.extend_timesheet_links(uuid[], timestamptz, text) is
   'Extend Deadline on /timesheets Past due. Finance only. Pushes valid_until on the live '
-  'issued links of the given shifts (never used, revoked or someone else''s), creates a '
+  'issued links of the given shifts (never used, revoked or someone else''s), skips a '
+  'shift with a timecard for that caregiver and day or that has not ended, creates a '
   'link for a shift that has none, never shortens, never emails, never touches money '
   'tables. One audit_log row per link. Max 14 days out.';
