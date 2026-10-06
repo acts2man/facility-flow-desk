@@ -305,6 +305,42 @@ export async function getStaffOverrides() {
 }
 
 /**
+ * Which workers are deposited into ANOTHER PERSON'S account
+ * (staff.payout_deposit_holder_staff_id), with the holder's name, the account's
+ * last 4 and the note. Pass a staffId to read one worker; omit it for every
+ * worker that carries one (the preview, a payout run, the Outstanding tab).
+ *
+ * Read on its own, NOT added to getStaffPayoutFacts / getStaffOverrides: the
+ * frontend can go live before the migration that adds these columns does, and
+ * a select naming a missing column fails the whole query. This one fails soft
+ * — an error reads as "nobody has a holder" — so the screens that rely on the
+ * other queries keep working either way. Returns rows shaped for
+ * depositHolderMap().
+ */
+export async function getStaffDepositHolders(staffId = null) {
+  let q = supabase
+    .from('staff')
+    .select('id, payout_deposit_holder_staff_id, payout_deposit_account_last4, payout_deposit_note')
+    .not('payout_deposit_holder_staff_id', 'is', null);
+  if (staffId) q = q.eq('id', staffId);
+  const { data, error } = await q;
+  if (error) {
+    console.warn('[payments] deposit-holder read failed; treating as none', error.message || error);
+    return [];
+  }
+  const rows = data || [];
+  const holderIds = [...new Set(rows.map((r) => r.payout_deposit_holder_staff_id))];
+  if (!holderIds.length) return [];
+  const { data: holders, error: hErr } = await supabase
+    .from('staff')
+    .select('id, first_name, last_name')
+    .in('id', holderIds);
+  if (hErr) console.warn('[payments] deposit-holder name read failed', hErr.message || hErr);
+  const nameOf = new Map((holders || []).map((h) => [h.id, `${h.first_name || ''} ${h.last_name || ''}`.trim()]));
+  return rows.map((r) => ({ ...r, holder_name: nameOf.get(r.payout_deposit_holder_staff_id) || null }));
+}
+
+/**
  * The loan installments that fall due in a pay period, and which company each
  * comes off — get_period_loan_attachment, the SAME function payout_run_close
  * reads when it records installments. The dialog preselects from this rather

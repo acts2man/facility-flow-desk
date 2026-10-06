@@ -83,6 +83,12 @@ export const PAY_RATE_STRIP_COLUMNS = {
     // not amounts yet still belong to the pay-rate tier. Nothing outside the
     // page-gated payout summary reads it, so stripping it costs nothing.
     "default_payout_type",
+    // Deposit into another person's account: whose bank account receives the
+    // payout, its last 4 and a note. Payroll attributes like the override —
+    // the edit screen shows them to payroll roles only.
+    "payout_deposit_holder_staff_id",
+    "payout_deposit_account_last4",
+    "payout_deposit_note",
   ],
   staff_role_assignment: [
     "pay_rate",

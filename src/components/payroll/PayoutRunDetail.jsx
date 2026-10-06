@@ -14,9 +14,11 @@ import DiscardDraftRunDialog from "@/components/payroll/DiscardDraftRunDialog";
 import RecordPaymentDialog from "@/components/payments/RecordPaymentDialog";
 import DayConfirmationSummary from "@/components/payroll/DayConfirmationSummary";
 import { payoutKeys, invalidatePayoutQueries } from "@/lib/payoutQueries";
-import { getStaffOverrides, getLlcs } from "@/lib/paymentsData";
-import { overrideMap, overrideExplanation, llcNamer, homeList } from "@/lib/paymentDecisions";
-import { OverrideNote } from "@/components/payments/PaymentContextNotes";
+import { getStaffOverrides, getStaffDepositHolders, getLlcs } from "@/lib/paymentsData";
+import {
+  overrideMap, overrideExplanation, llcNamer, homeList, depositHolderMap, depositHolderExplanation,
+} from "@/lib/paymentDecisions";
+import { OverrideNote, DepositHolderNote, DepositHolderBadge } from "@/components/payments/PaymentContextNotes";
 import { getPayoutPreview } from "@/lib/schedulingData";
 import {
   getPayoutRuns, getPayoutRunEntries, openPayoutRun, approvePayoutRun, closePayoutRun,
@@ -118,6 +120,9 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
   const overrides = useMemo(() => overrideMap(overridesQ.data || []), [overridesQ.data]);
   const llcQ = useQuery({ queryKey: ["payments-llcs"], queryFn: getLlcs, staleTime: 5 * 60 * 1000 });
   const llcNameFor = useMemo(() => llcNamer(llcQ.data || []), [llcQ.data]);
+  // Deposit into another person's account — whose bank account the money goes to.
+  const depositQ = useQuery({ queryKey: ["staff-deposit-holders"], queryFn: () => getStaffDepositHolders(), staleTime: 5 * 60 * 1000 });
+  const depositHolders = useMemo(() => depositHolderMap(depositQ.data || []), [depositQ.data]);
   // DEFECT 3 — the OTHER companies with days for each worker this period. The
   // unfiltered preview has every company; this run has one of them.
   //
@@ -140,6 +145,11 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
       ? overrideExplanation({ workerName, overrideLlcId: overrides.get(staffId), llcLabelFor: llcNameFor, homes: homeList(home) })
       : null,
     others: otherCompaniesByStaff.get(staffId) || [],
+    deposit: depositHolders.get(staffId) || null,
+    depositText: (() => {
+      const d = depositHolders.get(staffId);
+      return d ? depositHolderExplanation({ workerName, holderName: d.holderName, last4: d.last4, note: d.note }) : null;
+    })(),
   });
 
   const { awaiting, directDeposit } = useMemo(() => splitEntriesForPayment(entries), [entries]);
@@ -760,6 +770,13 @@ function RunEntriesTable({
                         {ctx.overrideText && (
                           <div className="mt-0.5 max-w-sm">
                             <OverrideNote compact text={ctx.overrideText} />
+                          </div>
+                        )}
+                        {/* Deposit into another person's account. */}
+                        {ctx.depositText && (
+                          <div className="mt-0.5 max-w-sm">
+                            <div className="mb-0.5"><DepositHolderBadge info={ctx.deposit} /></div>
+                            <DepositHolderNote compact text={ctx.depositText} />
                           </div>
                         )}
                       </>

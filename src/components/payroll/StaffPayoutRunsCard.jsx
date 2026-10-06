@@ -6,10 +6,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { getStaffPayoutEntries } from "@/lib/payoutRunsData";
-import { getLlcs } from "@/lib/paymentsData";
+import { getLlcs, getStaffDepositHolders } from "@/lib/paymentsData";
 import { paymentMethodLabel, payoutRunStateLabel, isLegacyBatchStatus } from "@/lib/payoutRunState";
-import { llcNamer, overrideExplanation } from "@/lib/paymentDecisions";
-import { OverrideNote } from "@/components/payments/PaymentContextNotes";
+import { llcNamer, overrideExplanation, depositHolderMap, depositHolderExplanation } from "@/lib/paymentDecisions";
+import { OverrideNote, DepositHolderNote } from "@/components/payments/PaymentContextNotes";
 
 const money = (v) =>
   `$${(Number(v) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -108,6 +108,22 @@ export default function StaffPayoutRunsCard({ staffId, staff = null }) {
     })?.replace("This period's days were at", "Recent days on this statement were at") || null;
   }, [staff, rows, llcQ.data]);
 
+  // Deposit into another person's account — read on its own (fails soft), so
+  // the statement keeps working if the columns are not live yet.
+  const depositQ = useQuery({
+    queryKey: ["staff-deposit-holder", staffId],
+    queryFn: () => getStaffDepositHolders(staffId),
+    enabled: !!staffId, staleTime: 5 * 60 * 1000,
+  });
+  const depositText = useMemo(() => {
+    const d = depositHolderMap(depositQ.data || []).get(staffId);
+    if (!d) return null;
+    return depositHolderExplanation({
+      workerName: `${staff?.first_name || ""} ${staff?.last_name || ""}`.trim(),
+      holderName: d.holderName, last4: d.last4, note: d.note,
+    });
+  }, [depositQ.data, staffId, staff]);
+
   // The vendor record every active caregiver already has. Shown, never created
   // or altered from this screen.
   const vendorName = rows.find((r) => r.vendor_name)?.vendor_name || null;
@@ -124,6 +140,11 @@ export default function StaffPayoutRunsCard({ staffId, staff = null }) {
         {overrideText && (
           <div className="pt-1">
             <OverrideNote text={overrideText} />
+          </div>
+        )}
+        {depositText && (
+          <div className="pt-1">
+            <DepositHolderNote text={depositText} />
           </div>
         )}
       </CardHeader>

@@ -351,6 +351,67 @@ export function overrideMap(staffRows = []) {
   return m;
 }
 
+/* ─────────────── DEPOSIT INTO ANOTHER PERSON'S ACCOUNT ─────────────────── */
+//
+// staff.payout_deposit_holder_staff_id / _account_last4 / _note. The worker's
+// money is deposited into somebody else's bank account (a spouse, say). The
+// bank payee will read as that person, which without a note on the screen
+// looks like a mis-payment. This changes WHERE the money goes, never who earned
+// it: 1099 income stays the worker's, and nothing here touches attribution.
+//
+// A full account number never reaches this code — last4 only.
+
+/** 'Ratu Peceli Bainitabua' → 'Ratu'. */
+function firstName(name) {
+  return String(name || '').trim().split(/\s+/)[0] || '';
+}
+
+/**
+ * The sentence for a worker whose deposits go into another person's account.
+ * Null when there is no holder — the only thing this explains.
+ *
+ *   "Pay into Aliti Waqalala's account ending 0932 (owner-approved). The bank
+ *    payee will read Aliti Waqalala. This is not a mis-payment. 1099 income
+ *    stays Ratu's."
+ */
+export function depositHolderExplanation({ workerName, holderName, last4, note } = {}) {
+  const holder = String(holderName || '').trim();
+  if (!holder) return null;
+  const digits = /^\d{4}$/.test(String(last4 || '')) ? String(last4) : null;
+  const memo = String(note || '').trim();
+  const worker = firstName(workerName) || 'the worker';
+  let s = `Pay into ${holder}'s account${digits ? ` ending ${digits}` : ''}${memo ? ` (${memo})` : ''}.`;
+  s += ` The bank payee will read ${holder}. This is not a mis-payment. 1099 income stays ${worker}'s.`;
+  return s;
+}
+
+/**
+ * Deposit-holder rows (getStaffDepositHolders) → staff id → { holderId,
+ * holderName, last4, note }. Only workers WITH a holder come back.
+ */
+export function depositHolderMap(rows = []) {
+  const m = new Map();
+  for (const r of rows || []) {
+    if (!r?.id || !r?.payout_deposit_holder_staff_id) continue;
+    m.set(r.id, {
+      holderId: r.payout_deposit_holder_staff_id,
+      // The link is set but the name could not be read: still say SOMETHING,
+      // never fall silent on a deposit that goes to someone else.
+      holderName: String(r.holder_name || '').trim() || 'another person (name not found)',
+      last4: r.payout_deposit_account_last4 || null,
+      note: r.payout_deposit_note || null,
+    });
+  }
+  return m;
+}
+
+/** The two Export CSV cells: holder name, account last 4. Blank when none. */
+export const DEPOSIT_CSV_HEADERS = ['Deposit Account Holder', 'Deposit Account Last 4'];
+export function depositHolderCsvCells(info) {
+  if (!info?.holderId) return ['', ''];
+  return [info.holderName || '', info.last4 || ''];
+}
+
 /* ───────────────────────── DEFECT 5 — THE BANK PAYEE ────────────────────── */
 
 /** Letters only, lower-cased, 'Last, First' put back in reading order. */

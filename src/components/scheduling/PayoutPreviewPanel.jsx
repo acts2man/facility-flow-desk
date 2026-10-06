@@ -11,10 +11,13 @@ import RecordPaymentDialog from "@/components/payments/RecordPaymentDialog";
 import DayConfirmationSummary from "@/components/payroll/DayConfirmationSummary";
 import { payoutKeys } from "@/lib/payoutQueries";
 import { getPayoutPreview } from "@/lib/schedulingData";
-import { getStaffOverrides, getLlcs } from "@/lib/paymentsData";
+import { getStaffOverrides, getStaffDepositHolders, getLlcs } from "@/lib/paymentsData";
 import { exportCSV } from "@/lib/reportExporters";
-import { overrideMap, overrideExplanation, llcNamer, homeList } from "@/lib/paymentDecisions";
-import { OverrideNote } from "@/components/payments/PaymentContextNotes";
+import {
+  overrideMap, overrideExplanation, llcNamer, homeList,
+  depositHolderMap, depositHolderExplanation, depositHolderCsvCells, DEPOSIT_CSV_HEADERS,
+} from "@/lib/paymentDecisions";
+import { OverrideNote, DepositHolderNote, DepositHolderBadge } from "@/components/payments/PaymentContextNotes";
 import { rowConfirmationTone, isReportOnlyRow } from "@/lib/payoutDayConfirmation";
 
 const money = (v) =>
@@ -242,6 +245,10 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
   const overrides = useMemo(() => overrideMap(overridesQ.data || []), [overridesQ.data]);
   const llcQ = useQuery({ queryKey: ["payments-llcs"], queryFn: getLlcs, staleTime: 5 * 60 * 1000 });
   const llcNameFor = useMemo(() => llcNamer(llcQ.data || []), [llcQ.data]);
+  // Workers deposited into ANOTHER PERSON'S account (a spouse, say). The bank
+  // payee reads as that person; without the note it looks like a mis-payment.
+  const depositQ = useQuery({ queryKey: ["staff-deposit-holders"], queryFn: () => getStaffDepositHolders(), staleTime: 5 * 60 * 1000 });
+  const depositHolders = useMemo(() => depositHolderMap(depositQ.data || []), [depositQ.data]);
 
   // DEFECT 3 — a worker with days at MORE THAN ONE paying company this period.
   // Keyed by worker, listing every company with days, so each of their rows
@@ -404,6 +411,9 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
       // with no days and an amount — unless the export says what it is and
       // which period the money came from.
       "Adjustment Detail", "Supplemental Note",
+      // Whose bank account the deposit goes into, when it is not the worker's.
+      // Last 4 only — a full account number is never stored.
+      ...DEPOSIT_CSV_HEADERS,
     ];
     const out = [];
     groups.forEach((g) => {
@@ -433,11 +443,12 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
           r.rate_missing ? "NO PAY RATE" : "",
           adjustmentDetailText(r),
           r.supplemental_note || "",
+          ...depositHolderCsvCells(depositHolders.get(r.out_staff_id || r.staff_id)),
         ]);
       });
-      out.push([`${g.label} subtotal`, "", "", "", "", "", "", "", "", "", "", g.subtotal.gross, g.subtotal.loan, g.subtotal.adj, g.subtotal.net, "", "", "", ""]);
+      out.push([`${g.label} subtotal`, "", "", "", "", "", "", "", "", "", "", g.subtotal.gross, g.subtotal.loan, g.subtotal.adj, g.subtotal.net, "", "", "", "", "", ""]);
     });
-    out.push(["GRAND TOTAL", "", "", "", "", "", "", "", "", "", "", grand.gross, grand.loan, grand.adj, grand.net, "", "", "", ""]);
+    out.push(["GRAND TOTAL", "", "", "", "", "", "", "", "", "", "", grand.gross, grand.loan, grand.adj, grand.net, "", "", "", "", "", ""]);
     exportCSV({
       filename: `payout_preview_${period.period_start}_to_${period.period_end}`,
       headers,
@@ -582,6 +593,7 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
                   const staffKey = r.out_staff_id || r.staff_id;
                   const overrideLlc = overrides.get(staffKey) || null;
                   const overridden = !!overrideLlc && overrideLlc === r.paying_llc;
+                  const deposit = depositHolders.get(staffKey) || null;
                   const otherCompanies = (companiesByWorker.get(staffKey) || []).filter((c) => c.llc !== r.paying_llc);
                   const supp = !!r.supplemental;
                   // Red for a day the board invented; amber for one whose
@@ -605,8 +617,21 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
                       }`}
                     >
                       <td className="p-2">
-                        <div className="font-medium">{r.worker}</div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="font-medium">{r.worker}</span>
+                          <DepositHolderBadge info={deposit} />
+                        </div>
                         {r.aka && <div className="text-xs text-muted-foreground">aka {r.aka}</div>}
+                        {/* Deposit into another person's account — same blue
+                            as the paying-company override, under the name. */}
+                        {deposit && (
+                          <div className="mt-0.5 max-w-xs">
+                            <DepositHolderNote compact text={depositHolderExplanation({
+                              workerName: r.worker, holderName: deposit.holderName,
+                              last4: deposit.last4, note: deposit.note,
+                            })} />
+                          </div>
+                        )}
                         {r.rate_missing && (
                           <div className="text-xs font-medium text-red-700">
                             No pay rate set — cannot pay
