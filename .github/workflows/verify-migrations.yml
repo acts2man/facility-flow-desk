@@ -88,6 +88,9 @@ jobs:
       - name: vendor 1099 form type + year-end report proofs
         run: bash scripts/verify-form-1099-sql.sh
 
+      - name: timesheet link extend-deadline proofs (incl. SET ROLE permission checks)
+        run: bash scripts/verify-extend-timesheet-links-sql.sh
+
       - name: Reminder — blind spot
         if: always()
         run: |

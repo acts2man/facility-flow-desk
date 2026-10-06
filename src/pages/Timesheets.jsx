@@ -19,13 +19,14 @@ import {
   AlertTriangle, Download, Clock, CheckCircle2, XCircle, PenLine,
   Moon, UserPlus, Send, ClipboardCheck, Lock, ShieldAlert, FileWarning,
   ChevronUp, ChevronDown, ChevronsUpDown, RotateCcw, FileText,
-  MailCheck, Loader2, Ban, FileDown, ExternalLink, Layers, Eye, Wallet, Phone,
+  MailCheck, Loader2, Ban, FileDown, ExternalLink, Layers, Eye, Wallet, Phone, CalendarClock,
 } from 'lucide-react';
 import * as api from '@/lib/timesheetsData';
 import PayPeriodBanner from '@/components/scheduling/PayPeriodBanner';
 import { rejectTimecard } from '@/lib/timecardReject';
 import RejectTimecardDialog from '@/components/timesheets/RejectTimecardDialog';
 import TimecardDetailModal from '@/components/timesheets/TimecardDetailModal';
+import ExtendDeadlineDialog from '@/components/timesheets/ExtendDeadlineDialog';
 import {
   StatusBadge, CancelledBadge, CHIP_TONE, ATTENTION_FLAGS, attentionFlagsFor, attentionSeverity,
   nameToneClass, AttentionChips, fmtDuration, TimesheetDrawer, SourceCell,
@@ -1360,6 +1361,30 @@ export default function Timesheets() {
   // nothing has been written at this point. See timesheetLinkResend.js.
   const [reopenAsk, setReopenAsk] = useState(null); // { row, period, message }
 
+  // ── Extend deadline (Past due rows) ───────────────────────────────────────
+  // A selection of SHIFTS (assignment ids), separate from the approve selection
+  // on All shifts, which holds timecard ids. The dialog previews before it writes
+  // and never emails — see lib/timesheetLinkExtend.js.
+  const [extendSel, setExtendSel] = useState(() => new Set());
+  // Snapshot of the ids at the moment the dialog opened, so clearing the
+  // selection after the write does not empty the dialog's own list.
+  const [extendIds, setExtendIds] = useState(null);
+  const extendableId = (r) => (r && !r.cancelled && !r.noShift && !r.tc && r.assignmentId ? r.assignmentId : null);
+  const extendableIds = useMemo(() => missingRows.map(extendableId).filter(Boolean), [missingRows]);
+  // Keep the selection to rows still on the tab (filters or period changed).
+  useEffect(() => {
+    const visible = new Set(extendableIds);
+    setExtendSel(prev => {
+      let changed = false;
+      const next = new Set();
+      prev.forEach(id => { if (visible.has(id)) next.add(id); else changed = true; });
+      return changed ? next : prev;
+    });
+  }, [extendableIds]);
+  const toggleExtendRow = (id) => setExtendSel(prev => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const allExtendOn = extendableIds.length > 0 && extendableIds.every(id => extendSel.has(id));
+  const toggleExtendAll = () => setExtendSel(allExtendOn ? new Set() : new Set(extendableIds));
+
   // `reopenPeriod` is the office's explicit answer to that gate, passed straight
   // through to resendTimesheetLink; the first press never carries it.
   const doResendLink = async (row, { reopenPeriod = null } = {}) => {
@@ -1802,17 +1827,26 @@ export default function Timesheets() {
             <EmptyState text="Nothing is past due in this view — every shift that has ended has a timesheet." />
           ) : (
             <>
-              {missingSort.key && (
-                <div className="mb-2 flex justify-end">
+              <div className="mb-2 flex flex-wrap items-center justify-end gap-2">
+                {missingSort.key && (
                   <Button size="sm" variant="ghost" onClick={resetMissingSort} title="Return to the default newest-first order">
                     <RotateCcw className="w-4 h-4 mr-1" />Reset to default
                   </Button>
-                </div>
-              )}
+                )}
+                {/* Pushes out the expiry on the selected shifts' links. Previews
+                    first, never emails — Resend link stays the emailing button. */}
+                <Button size="sm" variant="outline" onClick={() => setExtendIds(Array.from(extendSel))} disabled={!extendSel.size}
+                  title="Extend how long the selected shifts' links work. Does not email anyone.">
+                  <CalendarClock className="w-4 h-4 mr-1" />Extend deadline ({extendSel.size})
+                </Button>
+              </div>
               <div className="rounded-md border border-border overflow-x-auto">
                 <Table>
                   <TableHeader>
                     <TableRow>
+                      <TableHead className="w-8">
+                        {extendableIds.length > 0 && <Checkbox checked={allExtendOn} onCheckedChange={toggleExtendAll} aria-label="Select all shifts" />}
+                      </TableHead>
                       <SortHead label="Caregiver" sortKey="caregiver" sort={missingSort} onSort={toggleMissingSort} />
                       {/* Grouped by home — the home is the group heading, not a
                           column repeated down every row. */}
@@ -1826,16 +1860,20 @@ export default function Timesheets() {
                   <TableBody>
                     {groupRowsByHome(missingSorted).map(g => (
                       <React.Fragment key={g.key}>
-                        {/* Caregiver, LLC, Date, Scheduled, Link, Actions. */}
-                        <HomeHeadingRow group={g} colSpan={6} />
+                        {/* Select, Caregiver, LLC, Date, Scheduled, Link, Actions. */}
+                        <HomeHeadingRow group={g} colSpan={7} />
                         {g.rows.map(r => {
                           // missingRows already excludes cancelled shifts, so this is
                           // belt and braces — but the failure it prevents is paying a
                           // caregiver twice for one day, so the button is gated on the
                           // recorded status here as well as in doResendLink.
                           const blocked = r.cancelled;
+                          const extId = extendableId(r);
                           return (
                             <TableRow key={r.rowKey}>
+                              <TableCell>
+                                {extId && <Checkbox checked={extendSel.has(extId)} onCheckedChange={() => toggleExtendRow(extId)} aria-label={`Select ${r.caregiverName}`} />}
+                              </TableCell>
                               <TableCell className="font-medium">
                                 <button type="button" onClick={() => setPreviewRow(r)} className="text-left hover:underline focus:underline focus:outline-none" title="Open timesheet preview">
                                   {r.caregiverName}
@@ -1907,6 +1945,13 @@ export default function Timesheets() {
         onClose={() => { if (!rejecting) setRejectRow(null); }}
         onConfirm={submitReject}
       />
+      {extendIds && (
+        <ExtendDeadlineDialog
+          assignmentIds={extendIds}
+          onClose={() => setExtendIds(null)}
+          onDone={() => { setExtendSel(new Set()); refetch(); }}
+        />
+      )}
       {reopenAsk && (
         <ReopenPayPeriodDialog
           ask={reopenAsk}
