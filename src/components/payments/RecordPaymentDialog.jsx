@@ -17,6 +17,7 @@ import {
   getPaymentsForPeriod, getActiveStaff,
   getStaffPayoutFacts, getLoanAttachmentsForPeriod, getAchEnrollment,
   getOutstandingPayouts, getPaymentsForStaffPeriod, getCheckRegisterRowsByNumber,
+  getStaffDepositHolders,
 } from "@/lib/paymentsData";
 import { findDuplicateCheckDifferentAccount } from "@/lib/checkRegisterSearch";
 import { llcShortName } from "@/lib/llcLabel";
@@ -37,8 +38,11 @@ import {
   overrideExplanation, payeeNotice, defaultLedgerMethod, defaultPayoutRunMethod,
   llcNamer, homeList, defaultBankAccount,
   DUPLICATE_TONE, duplicateNotice, outstandingDaysFor, checkVerifyKey,
+  depositHolderMap, depositHolderExplanation,
 } from "@/lib/paymentDecisions";
-import { OverrideNote, PayeeNoticeBox, CompaniesForPeriodBox } from "./PaymentContextNotes";
+import {
+  OverrideNote, PayeeNoticeBox, CompaniesForPeriodBox, DepositHolderNote,
+} from "./PaymentContextNotes";
 import { BankAccountField } from "./BankAccountField";
 // The one write this dialog makes OUTSIDE record_contractor_payment: the name
 // the bank shows for an account, captured from the payee notice while the
@@ -280,6 +284,14 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
     enabled: !!effectiveStaffId,
     staleTime: 5 * 60 * 1000,
   });
+  // Deposit into another person's account. Its own soft-failing read, so a
+  // missing column can never take the facts query (and this dialog) down.
+  const depositQ = useQuery({
+    queryKey: ["staff-deposit-holder", effectiveStaffId],
+    queryFn: () => getStaffDepositHolders(effectiveStaffId),
+    enabled: !!effectiveStaffId,
+    staleTime: 5 * 60 * 1000,
+  });
   // Which loan installments fall due in this period and which company each
   // comes off — the SAME function payout_run_close records from, so what is
   // preselected here is what the close would take.
@@ -357,6 +369,10 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
   const overrideText = overrideExplanation({
     workerName, overrideLlcId: facts?.payout_llc_override, llcLabelFor, homes: homesThisPeriod,
   });
+  const deposit = depositHolderMap(depositQ.data || []).get(effectiveStaffId) || null;
+  const depositText = deposit
+    ? depositHolderExplanation({ workerName, holderName: deposit.holderName, last4: deposit.last4, note: deposit.note })
+    : null;
   const overrideMismatch = facts?.payout_llc_override && llcId && llcId !== facts.payout_llc_override
     ? `This payment is from ${llcLabelFor(llcId)}, not the override company. Check before recording.`
     : null;
@@ -807,6 +823,11 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
               />
             </div>
 
+            {/* Whose account this worker's money is deposited into, when it
+                is somebody else's — said BEFORE the payee box, which will
+                otherwise read the holder's name as a different person. */}
+            <DepositHolderNote text={depositText} />
+
             {/* DEFECT 5 — who the bank will actually pay, said before the
                 money moves. Never the worker's name by assumption. */}
             <PayeeNoticeBox notice={payee} onRecordName={recordPayeeName} />
@@ -1152,6 +1173,11 @@ function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded
     queryFn: () => getStaffPayoutFacts(staffId),
     enabled: !!staffId, staleTime: 5 * 60 * 1000,
   });
+  const depositQ = useQuery({
+    queryKey: ["staff-deposit-holder", staffId],
+    queryFn: () => getStaffDepositHolders(staffId),
+    enabled: !!staffId, staleTime: 5 * 60 * 1000,
+  });
   const enrolQ = useQuery({
     queryKey: ["payments-ach-enrolment", staffId, payoutRun?.llcId],
     queryFn: () => getAchEnrollment(staffId, payoutRun.llcId),
@@ -1180,6 +1206,12 @@ function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded
     workerName: entry?.staff_name, overrideLlcId: facts?.payout_llc_override, llcLabelFor,
     homes: entry?.facility_name || [],
   });
+  const deposit = depositHolderMap(depositQ.data || []).get(staffId) || null;
+  const depositText = deposit
+    ? depositHolderExplanation({
+      workerName: entry?.staff_name, holderName: deposit.holderName, last4: deposit.last4, note: deposit.note,
+    })
+    : null;
   const companies = useMemo(() => companiesForPeriod({
     outstanding: owedQ.data || [], payments: periodPayQ.data || [],
     staffId, periodStart: payoutRun?.periodStart, periodEnd: payoutRun?.periodEnd,
@@ -1330,6 +1362,11 @@ function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded
               <OverrideNote text={overrideText} />
             </div>
           )}
+          {depositText && (
+            <div className="mt-2">
+              <DepositHolderNote text={depositText} />
+            </div>
+          )}
         </div>
 
         <div className="mt-3">
@@ -1387,6 +1424,7 @@ function PayoutRunEntryPayment({ payoutRun, entry, openDays, onClose, onRecorded
             )}
 
             {payee && payee.tone !== "quiet" && <PayeeNoticeBox notice={payee} />}
+            {payee && payee.tone !== "quiet" && <DepositHolderNote text={depositText} />}
 
             {warnings.length > 0 && (
               <div className="rounded-md border border-amber-400 bg-amber-50 p-3 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">

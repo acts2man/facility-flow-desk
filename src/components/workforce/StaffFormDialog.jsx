@@ -8,7 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/components/ui/use-toast";
-import { Eye, EyeOff, Lock, Plus, Trash2 } from "lucide-react";
+import { Eye, EyeOff, Lock, Plus, Trash2, Users } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { canAccessPayroll } from "@/lib/permissions";
 import { provisionVendorFromStaff } from "@/lib/provisionVendorFromStaff";
@@ -19,6 +19,7 @@ import SimilarNameWarning from "@/components/common/SimilarNameWarning";
 import SSNField from "@/components/security/SSNField";
 import PinPromptDialog from "@/components/security/PinPromptDialog";
 import { TAX_ID_DIGITS, VENDOR_REQUIRED_MSG, taxIdErrorMessage } from "@/lib/taxIdErrors";
+import { depositFormFrom, depositFormError, depositFieldsPatch } from "@/lib/staffDepositHolder";
 
 const SSN_LIKE_TYPES = new Set(["ssn", "itin"]);
 
@@ -64,6 +65,9 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
   // facility. `loadedRows` holds the rows fetched for this staff so we can diff.
   const [roleGroups, setRoleGroups] = useState([]);
   const [loadedRows, setLoadedRows] = useState([]);
+  // Deposit into another person's account (payroll roles only). Seeded from
+  // the staff row on open; only CHANGED fields are ever written.
+  const [deposit, setDeposit] = useState(() => depositFormFrom(null));
   const qc = useQueryClient();
   const { toast } = useToast();
   const { functionalRole } = useAuth();
@@ -102,6 +106,13 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
   });
   const vendorAlreadyLinked = !!linkedVendor;
 
+  // Everyone on staff, for "whose account". Shares the Staff page's cache.
+  const { data: holderOptions = [] } = useQuery({
+    queryKey: ["staff"],
+    queryFn: () => base44.entities.Staff.list(),
+    enabled: open && showPayroll,
+  });
+
   // Existing per-facility role rows for this staff (HR dimension).
   const { data: existingRoleRows = [] } = useQuery({
     queryKey: ["staff-role-assignments", staff?.id],
@@ -122,6 +133,7 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
       setTaxIdChanged(false);
       setShowTaxId(false);
       setAlsoVendor(false);
+      setDeposit(depositFormFrom(staff));
       setTaxPinOpen(false);
       setTaxPinError("");
       setNeedsVendorForTaxId(false);
@@ -243,6 +255,7 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
   //    made such records permanently unsaveable.
   const firstNameError = form.first_name?.trim() ? "" : "First name is required.";
   const lastNameError = form.last_name?.trim() ? "" : "Last name is required.";
+  const depositError = showPayroll ? depositFormError(deposit, staff?.id || null) : null;
 
   const mutation = useMutation({
     // `data` is the form; `taxPin` is present ONLY when a brand-new tax id was
@@ -316,6 +329,15 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
       // number) still persists. tax_id_last4 is NOT set here — save_staff_tax_id()
       // owns it and writes it alongside the ciphertext.
       if (data.tax_id_type) staffPayload.tax_id_type = data.tax_id_type;
+
+      // Deposit into another person's account — payroll roles only, and only
+      // the fields that changed, so a save that did not touch them names none
+      // of these columns (and cannot blank them).
+      if (showPayroll) {
+        const depErr = depositFormError(deposit, staff?.id || null);
+        if (depErr) throw new Error(depErr);
+        Object.assign(staffPayload, depositFieldsPatch(staff, deposit));
+      }
 
       // The tax id is NOT written here. staff has no tax_id_encrypted column, and
       // the ciphertext + both last4 mirrors have to land together — that is what
@@ -452,6 +474,8 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
       qc.invalidateQueries({ queryKey: ["staff"] });
       qc.invalidateQueries({ queryKey: ["staff-role-assignments"] });
       qc.invalidateQueries({ queryKey: ["vendor-for-staff"] });
+      qc.invalidateQueries({ queryKey: ["staff-deposit-holders"] });
+      qc.invalidateQueries({ queryKey: ["staff-deposit-holder"] });
       if (vendorProvisioned) qc.invalidateQueries({ queryKey: ["vendors"] });
       onOpenChange(false);
       toast({
@@ -900,6 +924,70 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
             )}
           </div>}
 
+          {/* Deposit into another person's account — payroll-restricted, like
+              the tax id. Changes WHERE the money is deposited, never whose
+              1099 income it is. Last 4 only; never a full account number. */}
+          {showPayroll && (
+            <div className="border rounded-lg p-4 space-y-3 bg-sky-50/50 border-sky-200 dark:bg-sky-950/20 dark:border-sky-900" data-deposit-holder-fields>
+              <div className="flex items-center gap-2">
+                <Users className="w-4 h-4 text-sky-700" />
+                <p className="text-sm font-semibold text-sky-900 dark:text-sky-200">Deposit into another person&apos;s account</p>
+              </div>
+              <p className="text-xs text-sky-800 dark:text-sky-300">
+                Only when this worker&apos;s pay goes into someone else&apos;s bank account (e.g. a spouse). Payout
+                screens will say whose account to pay. 1099 income stays this worker&apos;s.
+              </p>
+              <div>
+                <Label>Account holder</Label>
+                <Select
+                  value={deposit.holderId || "__none__"}
+                  onValueChange={v => setDeposit(d => ({ ...d, holderId: v === "__none__" ? "" : v }))}
+                >
+                  <SelectTrigger><SelectValue placeholder="Paid into their own account" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none__">None — paid into their own account</SelectItem>
+                    {holderOptions
+                      .filter(s => s.id !== staff?.id)
+                      .slice()
+                      .sort((a, b) => `${a.first_name} ${a.last_name}`.localeCompare(`${b.first_name} ${b.last_name}`))
+                      .map(s => (
+                        <SelectItem key={s.id} value={s.id}>
+                          {`${s.first_name || ""} ${s.last_name || ""}`.trim() || "(unnamed)"}
+                        </SelectItem>
+                      ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="grid grid-cols-3 gap-3">
+                <div className="col-span-1">
+                  <Label>Account last 4 digits</Label>
+                  <Input
+                    value={deposit.last4}
+                    onChange={e => setDeposit(d => ({ ...d, last4: e.target.value.replace(/\D/g, "").slice(0, 4) }))}
+                    inputMode="numeric"
+                    maxLength={4}
+                    placeholder="0000"
+                    className="font-mono"
+                    autoComplete="off"
+                  />
+                </div>
+                <div className="col-span-2">
+                  <Label>Note</Label>
+                  <Input
+                    value={deposit.note}
+                    onChange={e => setDeposit(d => ({ ...d, note: e.target.value }))}
+                    placeholder="e.g. owner-approved"
+                  />
+                </div>
+              </div>
+              <p className="text-xs text-amber-700 dark:text-amber-300">
+                The last 4 digits must match the payee set up at the bank for this deposit. Enter the last 4 only —
+                never the full account number.
+              </p>
+              {depositError && <p className="text-xs text-destructive">{depositError}</p>}
+            </div>
+          )}
+
           {/* Also add as Vendor — payroll-restricted (exec / OM / app mgr) */}
           {showPayroll && (
             <div className={`border rounded-lg p-4 bg-muted/30 ${needsVendorForTaxId ? "border-destructive ring-1 ring-destructive" : ""}`}>
@@ -926,7 +1014,7 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button
-            disabled={!!firstNameError || !!lastNameError || mutation.isPending || taxPinChecking}
+            disabled={!!firstNameError || !!lastNameError || !!depositError || mutation.isPending || taxPinChecking}
             onClick={handleSubmit}
           >
             {mutation.isPending ? "Saving…" : staff ? "Save Changes" : "Add Staff"}

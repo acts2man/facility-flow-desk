@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { AlertTriangle, Landmark, Building2, Loader2 } from "lucide-react";
+import { AlertTriangle, Landmark, Building2, Loader2, Users } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { fmtDateUS } from "@/lib/paymentDecisions";
@@ -37,6 +37,40 @@ export function OverrideNote({ text, mismatch = null, compact = false }) {
         </span>
       </div>
     </div>
+  );
+}
+
+/**
+ * Deposit into another person's account (staff.payout_deposit_holder_staff_id),
+ * said in place, in the same blue as the paying-company override. Renders
+ * nothing when `text` is null (the worker is paid into their own account).
+ * The sentence comes from depositHolderExplanation().
+ */
+export function DepositHolderNote({ text, compact = false }) {
+  if (!text) return null;
+  return (
+    <div className={`${compact ? "text-[11px]" : "text-xs"} text-sky-900 dark:text-sky-200`} data-deposit-holder-note>
+      <div className="flex items-start gap-1.5">
+        <Users className={`${compact ? "h-3 w-3" : "h-3.5 w-3.5"} mt-0.5 shrink-0`} />
+        <span>
+          <span className="font-medium">Deposit into another person&apos;s account.</span> {text}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/** The small row badge for the same fact. Nothing when `info` has no holder. */
+export function DepositHolderBadge({ info }) {
+  if (!info?.holderId) return null;
+  return (
+    <span
+      className="inline-flex items-center gap-1 rounded border border-sky-300 bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800 dark:border-sky-800 dark:bg-sky-950 dark:text-sky-300"
+      title={`Deposited into ${info.holderName}'s account${info.last4 ? ` ending ${info.last4}` : ""}`}
+      data-deposit-holder-badge
+    >
+      <Users className="h-2.5 w-2.5" /> Other person&apos;s account{info.last4 ? ` ··${info.last4}` : ""}
+    </span>
   );
 }
 

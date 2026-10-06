@@ -15,16 +15,19 @@ import RecordPaymentDialog from "@/components/payments/RecordPaymentDialog";
 import UnreconciledTab from "@/components/payments/UnreconciledTab";
 import VoidContractorPaymentDialog from "@/components/payments/VoidContractorPaymentDialog";
 import {
-  getOutstandingPayouts, getPaymentHistory, getLlcs, getUnbackedPaid, getStaffOverrides,
+  getOutstandingPayouts, getPaymentHistory, getLlcs, getUnbackedPaid, getStaffOverrides, getStaffDepositHolders,
   PAYMENT_METHODS, PAYMENT_TYPES, methodLabel, paymentTypeLabel,
 } from "@/lib/paymentsData";
-import { overrideMap, overrideExplanation, llcNamer, homeList, companiesForPeriod } from "@/lib/paymentDecisions";
+import {
+  overrideMap, overrideExplanation, llcNamer, homeList, companiesForPeriod,
+  depositHolderMap, depositHolderExplanation,
+} from "@/lib/paymentDecisions";
 import { llcShortName } from "@/lib/llcLabel";
 // Every who-is-owed query is keyed under one root; recording a payment
 // refreshes the root from the mutation's onSuccess. This screen builds its
 // keys from payoutKeys and never invalidates one by name.
 import { payoutKeys, invalidatePayoutQueries } from "@/lib/payoutQueries";
-import { OverrideNote } from "@/components/payments/PaymentContextNotes";
+import { OverrideNote, DepositHolderNote, DepositHolderBadge } from "@/components/payments/PaymentContextNotes";
 
 const money = (v) =>
   `$${(Number(v) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -138,6 +141,9 @@ function OutstandingTab() {
   const overridesQ = useQuery({ queryKey: ["staff-overrides"], queryFn: getStaffOverrides, staleTime: 5 * 60 * 1000 });
   const overrides = useMemo(() => overrideMap(overridesQ.data || []), [overridesQ.data]);
   const llcNameFor = useMemo(() => llcNamer(llcQ.data || []), [llcQ.data]);
+  // Deposit into another person's account — whose bank account to pay.
+  const depositQ = useQuery({ queryKey: ["staff-deposit-holders"], queryFn: () => getStaffDepositHolders(), staleTime: 5 * 60 * 1000 });
+  const depositHolders = useMemo(() => depositHolderMap(depositQ.data || []), [depositQ.data]);
   // DEFECT 3 — the payments already recorded, so a worker whose OTHER company
   // has already paid still shows as owed two payments, one of them done. The
   // same read the History tab makes, shared through the query cache.
@@ -320,7 +326,21 @@ function OutstandingTab() {
                           />
                         </td>
                         <td className="p-2">
-                          <div className="font-medium">{r.worker}</div>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="font-medium">{r.worker}</span>
+                            <DepositHolderBadge info={depositHolders.get(r.staff_id)} />
+                          </div>
+                          {(() => {
+                            const d = depositHolders.get(r.staff_id);
+                            if (!d) return null;
+                            return (
+                              <div className="mt-0.5 max-w-xs">
+                                <DepositHolderNote compact text={depositHolderExplanation({
+                                  workerName: r.worker, holderName: d.holderName, last4: d.last4, note: d.note,
+                                })} />
+                              </div>
+                            );
+                          })()}
                           {(() => {
                             const c = companiesFor(r);
                             if (!c.multi) return null;
