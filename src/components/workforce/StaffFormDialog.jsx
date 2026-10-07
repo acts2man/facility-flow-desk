@@ -18,6 +18,7 @@ import { findSimilarNames } from "@/lib/nameSimilarity";
 import SimilarNameWarning from "@/components/common/SimilarNameWarning";
 import SSNField from "@/components/security/SSNField";
 import PinPromptDialog from "@/components/security/PinPromptDialog";
+import { PIN_RE, PIN_NOT_SET_MESSAGE, PIN_WRONG_LENGTH_MESSAGE } from "@/lib/pinPolicy";
 import { TAX_ID_DIGITS, VENDOR_REQUIRED_MSG, taxIdErrorMessage } from "@/lib/taxIdErrors";
 import { depositFormFrom, depositFormError, depositFieldsPatch } from "@/lib/staffDepositHolder";
 
@@ -532,7 +533,7 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
       if (!status.has_pin) {
         toast({
           title: "PIN required",
-          description: "Set your SSN access PIN in your profile before saving a tax ID.",
+          description: PIN_NOT_SET_MESSAGE,
           variant: "destructive",
         });
         return;
@@ -1021,7 +1022,7 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
           </Button>
         </DialogFooter>
 
-        {/* First-time tax-id entry is gated by the same 4-digit PIN as an edit.
+        {/* First-time tax-id entry is gated by the same PIN as an edit.
             The PIN is never held in this component's state — PinPromptDialog
             owns it and hands it straight to the mutation, which passes it to
             the RPC. */}
@@ -1034,8 +1035,8 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
           submitLabel="Save"
           busyLabel="Saving..."
           onSubmit={(pin) => {
-            if (!/^\d{4}$/.test(pin)) {
-              setTaxPinError("PIN must be 4 digits");
+            if (!PIN_RE.test(pin)) {
+              setTaxPinError(PIN_WRONG_LENGTH_MESSAGE);
               return;
             }
             setTaxPinOpen(false);

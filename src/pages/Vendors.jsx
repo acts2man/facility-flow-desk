@@ -26,6 +26,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { Plus, Search, Pencil, RefreshCw, AlertCircle, ShieldAlert } from "lucide-react";
 import SSNField from "@/components/security/SSNField";
 import PinPromptDialog from "@/components/security/PinPromptDialog";
+import { PIN_LENGTH, PIN_RE, PIN_NOT_SET_MESSAGE, PIN_WRONG_LENGTH_MESSAGE } from "@/lib/pinPolicy";
 import W9StatusCard from "@/components/vendor/W9StatusCard";
 import { normalizeForMatch } from "@/lib/payeeMatch";
 import { TAX_ID_DIGITS, taxIdErrorMessage } from "@/lib/taxIdErrors";
@@ -329,7 +330,7 @@ function VendorFormDialog({ open, onOpenChange, vendor, llcs, onSuccess }) {
   const [saving, setSaving] = useState(false);
   const [taxIdInput, setTaxIdInput] = useState("");
   // PIN gate for a newly typed tax id. save_vendor_tax_id() is the only thing
-  // that writes the encrypted number, and it demands the same 4-digit PIN as
+  // that writes the encrypted number, and it demands the same PIN as
   // revealing one, so the prompt has to happen before the save runs.
   const [taxPinOpen, setTaxPinOpen] = useState(false);
   const [taxPinError, setTaxPinError] = useState("");
@@ -481,7 +482,7 @@ function VendorFormDialog({ open, onOpenChange, vendor, llcs, onSuccess }) {
       if (!status.has_pin) {
         toast({
           title: "PIN required",
-          description: "Set your SSN access PIN in your profile before saving a tax ID.",
+          description: PIN_NOT_SET_MESSAGE,
           variant: "destructive",
         });
         return;
@@ -878,7 +879,7 @@ function VendorFormDialog({ open, onOpenChange, vendor, llcs, onSuccess }) {
                     />
                     <p className="text-xs text-muted-foreground mt-1">
                       Plaintext is never stored. Only the last 4 digits are visible after save.
-                      Saving asks for your 4-digit PIN.
+                      Saving asks for your {PIN_LENGTH}-digit PIN.
                     </p>
                   </div>
                 )}
@@ -1022,8 +1023,8 @@ function VendorFormDialog({ open, onOpenChange, vendor, llcs, onSuccess }) {
           submitLabel="Save"
           busyLabel="Saving..."
           onSubmit={(pin) => {
-            if (!/^\d{4}$/.test(pin)) {
-              setTaxPinError("PIN must be 4 digits");
+            if (!PIN_RE.test(pin)) {
+              setTaxPinError(PIN_WRONG_LENGTH_MESSAGE);
               return;
             }
             setTaxPinOpen(false);

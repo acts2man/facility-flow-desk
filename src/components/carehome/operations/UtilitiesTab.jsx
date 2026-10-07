@@ -334,7 +334,7 @@ function UtilityDialog({ row, onClose, onSave, saving, pinStatus }) {
             <Field
               label="Portal password (optional)"
               className="sm:col-span-2"
-              hint="Stored encrypted. You will be asked for your 4-digit PIN once the account is created."
+              hint="Stored encrypted. You will be asked for your 6-digit PIN once the account is created."
             >
               <Input
                 type="password"

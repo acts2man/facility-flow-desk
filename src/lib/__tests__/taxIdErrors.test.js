@@ -6,7 +6,7 @@ describe("taxIdErrorMessage", () => {
     expect(taxIdErrorMessage({ error: "not_authorized" }))
       .toBe("You are not authorized to save tax IDs.");
     expect(taxIdErrorMessage({ error: "PIN_NOT_SET" }))
-      .toBe("Set your SSN access PIN in your profile before saving a tax ID.");
+      .toBe("Set your 6-digit PIN in your profile first (click your name, top right).");
     expect(taxIdErrorMessage({ error: "LOCKED" }))
       .toBe("Locked after too many failed PIN attempts. Try again in 15 minutes.");
     expect(taxIdErrorMessage({ error: "tax_id_type_required" }))

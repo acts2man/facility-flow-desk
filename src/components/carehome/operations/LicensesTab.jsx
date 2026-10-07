@@ -301,7 +301,7 @@ function LicenseDialog({ row, onClose, onSave, saving, pinStatus }) {
             <Field
               label="Portal password (optional)"
               className="sm:col-span-2"
-              hint="Stored encrypted. You will be asked for your 4-digit PIN once the license is created."
+              hint="Stored encrypted. You will be asked for your 6-digit PIN once the license is created."
             >
               <Input type="password" autoComplete="new-password" value={newPassword}
                      onChange={(e) => setNewPassword(e.target.value)} />

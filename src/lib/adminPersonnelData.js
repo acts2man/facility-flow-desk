@@ -27,6 +27,7 @@
 
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
+import { PIN_NOT_SET_MESSAGE } from "@/lib/pinPolicy";
 
 const TABLE = "admin_personnel";
 
@@ -136,7 +137,7 @@ export async function saveAdminSecret({ pin, id, field, value }) {
 export function secretErrorMessage(result) {
   switch (result?.error) {
     case "PIN_NOT_SET":
-      return "Set your 4-digit PIN in your profile before continuing.";
+      return PIN_NOT_SET_MESSAGE;
     case "LOCKED":
       return "Too many attempts — locked for 15 minutes.";
     case "INVALID_PIN":

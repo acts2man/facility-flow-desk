@@ -8,6 +8,8 @@ import { Upload, Loader2, Lock, ShieldCheck, Shield } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { canAccessSSN } from "@/lib/permissions";
 import { supabase } from "@/lib/supabaseClient";
+import { PIN_LENGTH, PIN_RE, pinDigits, PIN_WRONG_LENGTH_MESSAGE } from "@/lib/pinPolicy";
+import { describePinError } from "@/lib/pinLockedDocsApi";
 
 const PROFILE_PHOTO_BUCKET = "user-profile-photos";
 
@@ -35,15 +37,15 @@ export default function UserProfileModal({ open, onOpenChange, user, onProfileUp
       setPinMessage({ type: "error", text: "PIN changes are disabled while viewing as another user." });
       return;
     }
-    if (!/^\d{4}$/.test(pinForm.next)) {
-      setPinMessage({ type: "error", text: "PIN must be exactly 4 digits" });
+    if (!PIN_RE.test(pinForm.next)) {
+      setPinMessage({ type: "error", text: PIN_WRONG_LENGTH_MESSAGE });
       return;
     }
     if (pinForm.next !== pinForm.confirm) {
       setPinMessage({ type: "error", text: "PINs do not match" });
       return;
     }
-    if (pinStatus?.has_pin && !/^\d{4}$/.test(pinForm.current)) {
+    if (pinStatus?.has_pin && !PIN_RE.test(pinForm.current)) {
       setPinMessage({ type: "error", text: "Enter your current PIN" });
       return;
     }
@@ -53,7 +55,7 @@ export default function UserProfileModal({ open, onOpenChange, user, onProfileUp
         current_pin: pinForm.current || undefined,
         new_pin: pinForm.next,
       });
-      if (res.data?.error) throw new Error(res.data.error);
+      if (res.data?.error) throw new Error(describePinError(res.data));
       setPinMessage({ type: "success", text: "PIN saved" });
       setPinForm({ current: "", next: "", confirm: "" });
       const r = await base44.functions.invoke("getSSNPinStatus", {});
@@ -173,7 +175,7 @@ export default function UserProfileModal({ open, onOpenChange, user, onProfileUp
         <div className="space-y-6">
           {isImpersonating && (
             <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
-              Profile edits are disabled while viewing as another user. Exit View As to change your name, photo, or SSN PIN.
+              Profile edits are disabled while viewing as another user. Exit View As to change your name, photo, or PIN.
             </div>
           )}
           {/* Profile Picture Section */}
@@ -248,7 +250,7 @@ export default function UserProfileModal({ open, onOpenChange, user, onProfileUp
             <div className="space-y-3 border-t pt-4">
               <div className="flex items-center gap-2">
                 <Lock className="w-4 h-4 text-amber-600" />
-                <p className="text-sm font-semibold">SSN Access PIN</p>
+                <p className="text-sm font-semibold">Your PIN</p>
                 {pinStatus?.has_pin && (
                   <span className="text-xs text-emerald-700 flex items-center gap-1">
                     <ShieldCheck className="w-3 h-3" />Set
@@ -256,7 +258,7 @@ export default function UserProfileModal({ open, onOpenChange, user, onProfileUp
                 )}
               </div>
               <p className="text-xs text-muted-foreground">
-                Required to view or edit SSNs. Keep this PIN private. 3 wrong attempts locks you out for 15 minutes.
+                {PIN_LENGTH} digits. One PIN for SSNs, tax IDs, stored passwords and locked documents (Cheema, Social Security Card, ACH / Credit Card). Keep it private. 5 wrong attempts locks you out of all of them for 15 minutes.
               </p>
               {pinStatus?.locked && (
                 <p className="text-xs text-red-600">
@@ -267,29 +269,29 @@ export default function UserProfileModal({ open, onOpenChange, user, onProfileUp
                 <div>
                   <label className="text-xs font-semibold text-muted-foreground">CURRENT PIN</label>
                   <Input
-                    type="password" inputMode="numeric" maxLength={4}
+                    type="password" inputMode="numeric" maxLength={PIN_LENGTH}
                     className="mt-1 font-mono"
                     value={pinForm.current}
-                    onChange={e => setPinForm(p => ({ ...p, current: e.target.value.replace(/\D/g, "").slice(0, 4) }))}
+                    onChange={e => setPinForm(p => ({ ...p, current: pinDigits(e.target.value) }))}
                   />
                 </div>
               )}
               <div>
                 <label className="text-xs font-semibold text-muted-foreground">NEW PIN</label>
                 <Input
-                  type="password" inputMode="numeric" maxLength={4}
+                  type="password" inputMode="numeric" maxLength={PIN_LENGTH}
                   className="mt-1 font-mono"
                   value={pinForm.next}
-                  onChange={e => setPinForm(p => ({ ...p, next: e.target.value.replace(/\D/g, "").slice(0, 4) }))}
+                  onChange={e => setPinForm(p => ({ ...p, next: pinDigits(e.target.value) }))}
                 />
               </div>
               <div>
                 <label className="text-xs font-semibold text-muted-foreground">CONFIRM NEW PIN</label>
                 <Input
-                  type="password" inputMode="numeric" maxLength={4}
+                  type="password" inputMode="numeric" maxLength={PIN_LENGTH}
                   className="mt-1 font-mono"
                   value={pinForm.confirm}
-                  onChange={e => setPinForm(p => ({ ...p, confirm: e.target.value.replace(/\D/g, "").slice(0, 4) }))}
+                  onChange={e => setPinForm(p => ({ ...p, confirm: pinDigits(e.target.value) }))}
                 />
               </div>
               {pinMessage && (

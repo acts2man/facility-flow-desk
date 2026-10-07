@@ -1,0 +1,210 @@
+/**
+ * sensitive-doc-access (Supabase Edge Function)
+ *
+ * The only code path that touches the PRIVATE resident-sensitive-documents
+ * bucket. Every action re-checks the user's 6-digit PIN on the server via
+ * verify_sensitive_doc_pin() (called with the user's own JWT, so auth.uid(),
+ * the role check, the 5-try lockout and the audit row all happen in Postgres).
+ * Only after that returns { success: true } does this function use the
+ * service role to touch storage or write the document rows.
+ *
+ * Actions:
+ *   view   JSON { action, document_id, pin }
+ *          -> { success, signed_url, expires_in: 60 }
+ *   upload multipart form: action, resident_id, pin, file  (PDF/PNG/JPEG, <= 10 MB)
+ *          -> { success, document_id }
+ *   delete JSON { action, document_id, pin }
+ *          -> { success }
+ *
+ * Business failures (wrong PIN, locked, not allowed, bad input) come back as
+ * HTTP 200 { success: false, error, attempts_remaining?, locked_until? } so the
+ * UI gets the specific message. Only a missing/invalid login is a 401.
+ *
+ * Audit: the SQL function writes unlock / pin_failed / locked. This function
+ * adds view / upload / delete (service role; users can't write the log).
+ *
+ * Deploy with JWT verification ON.
+ */
+
+import { createClient } from "jsr:@supabase/supabase-js@2";
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
+const BUCKET = "resident-sensitive-documents";
+const SIGNED_URL_SECONDS = 60;
+const MAX_BYTES = 10 * 1024 * 1024;
+const ALLOWED_MIME: Record<string, string> = {
+  "application/pdf": "pdf",
+  "image/png": "png",
+  "image/jpeg": "jpg",
+};
+// SYNCED with src/lib/pinLockedDocTypes.js and the guard trigger in
+// supabase/migrations/20261007021930_pin_locked_sensitive_documents.sql.
+const PIN_LOCKED_TYPES = new Set(["ach_cc_form"]);
+const UPLOAD_TYPE = "ach_cc_form";
+const UPLOAD_LABEL = "ACH / Credit Card Form";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...CORS, "Content-Type": "application/json" },
+  });
+}
+const fail = (error: string, extra: Record<string, unknown> = {}) =>
+  json({ success: false, error, ...extra });
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+  if (req.method !== "POST") return json({ success: false, error: "method_not_allowed" }, 405);
+
+  const URL_ = Deno.env.get("SUPABASE_URL")!;
+  const ANON = Deno.env.get("SUPABASE_ANON_KEY")!;
+  const SVC = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+
+  const authHeader = req.headers.get("Authorization") ?? "";
+  const jwt = authHeader.replace(/^Bearer\s+/i, "").trim();
+  if (!jwt || jwt === ANON || jwt === SVC) return json({ success: false, error: "unauthorized" }, 401);
+
+  // userDb runs as the caller: the PIN check sees their auth.uid().
+  const userDb = createClient(URL_, ANON, {
+    global: { headers: { Authorization: `Bearer ${jwt}` } },
+    auth: { persistSession: false },
+  });
+  const { data: userData } = await userDb.auth.getUser(jwt);
+  const user = userData?.user;
+  if (!user) return json({ success: false, error: "unauthorized" }, 401);
+
+  const admin = createClient(URL_, SVC, { auth: { persistSession: false } });
+
+  const audit = (action: string, resident_id: string | null, document_id: string | null) =>
+    admin.from("sensitive_doc_access_log").insert({
+      user_id: user.id, user_email: user.email ?? null, action, purpose: action,
+      resident_id, document_id, success: true,
+    });
+
+  const checkPin = async (pin: unknown, purpose: string, resident_id: string | null, document_id: string | null) => {
+    const { data, error } = await userDb.rpc("verify_sensitive_doc_pin", {
+      p_pin: typeof pin === "string" ? pin : "",
+      p_purpose: purpose,
+      p_resident_id: resident_id,
+      p_document_id: document_id,
+    });
+    if (error) return { ok: false, res: fail(`pin_check_failed: ${error.message}`) };
+    if (!data?.success) {
+      return {
+        ok: false,
+        res: fail(data?.error ?? "INVALID_PIN", {
+          attempts_remaining: data?.attempts_remaining,
+          locked_until: data?.locked_until,
+        }),
+      };
+    }
+    return { ok: true, res: null };
+  };
+
+  // Load a PIN-locked document and its private file pointer (service role).
+  const loadLockedDoc = async (document_id: unknown) => {
+    if (typeof document_id !== "string" || !UUID_RE.test(document_id)) return { error: "invalid_document_id" };
+    const { data: doc } = await admin.from("resident_document")
+      .select("id, resident_id, document_type").eq("id", document_id).maybeSingle();
+    if (!doc || !PIN_LOCKED_TYPES.has(doc.document_type)) return { error: "document_not_found" };
+    const { data: sf } = await admin.from("resident_document_secure_file")
+      .select("storage_path").eq("document_id", document_id).maybeSingle();
+    return { doc, storage_path: sf?.storage_path ?? null };
+  };
+
+  const contentType = req.headers.get("content-type") ?? "";
+
+  // ── upload (multipart) ──────────────────────────────────────────────────────
+  if (contentType.startsWith("multipart/form-data")) {
+    let form: FormData;
+    try { form = await req.formData(); } catch { return fail("invalid_form"); }
+    if (form.get("action") !== "upload") return fail("invalid_action");
+    const resident_id = String(form.get("resident_id") ?? "");
+    const file = form.get("file");
+    if (!UUID_RE.test(resident_id)) return fail("invalid_resident_id");
+    if (!(file instanceof File)) return fail("file_required");
+    const ext = ALLOWED_MIME[file.type];
+    if (!ext) return fail("file_type_not_allowed (PDF, PNG or JPEG only)");
+    if (file.size <= 0 || file.size > MAX_BYTES) return fail("file_too_large (max 10 MB)");
+
+    const { data: resident } = await admin.from("resident").select("id").eq("id", resident_id).maybeSingle();
+    if (!resident) return fail("resident_not_found");
+
+    const pin = await checkPin(form.get("pin"), "upload", resident_id, null);
+    if (!pin.ok) return pin.res!;
+
+    // The path carries no part of the original file name.
+    const storage_path = `${resident_id}/${crypto.randomUUID()}.${ext}`;
+    const up = await admin.storage.from(BUCKET).upload(storage_path, file, { contentType: file.type, upsert: false });
+    if (up.error) return fail(`upload_failed: ${up.error.message}`);
+
+    const { data: row, error: rowErr } = await admin.from("resident_document").insert({
+      resident_id,
+      document_type: UPLOAD_TYPE,
+      document_name: UPLOAD_LABEL,
+      file_url: null,
+      uploaded_at: new Date().toISOString(),
+      uploaded_by: user.email ?? null,
+    }).select("id").single();
+    if (rowErr || !row) {
+      await admin.storage.from(BUCKET).remove([storage_path]);
+      return fail(`save_failed: ${rowErr?.message ?? "no row"}`);
+    }
+
+    const { error: sfErr } = await admin.from("resident_document_secure_file").insert({
+      document_id: row.id,
+      storage_path,
+      original_file_name: file.name || null,
+      content_type: file.type,
+      size_bytes: file.size,
+      uploaded_by: user.id,
+    });
+    if (sfErr) {
+      await admin.from("resident_document").delete().eq("id", row.id);
+      await admin.storage.from(BUCKET).remove([storage_path]);
+      return fail(`save_failed: ${sfErr.message}`);
+    }
+
+    await audit("upload", resident_id, row.id);
+    return json({ success: true, document_id: row.id });
+  }
+
+  // ── view / delete (JSON) ────────────────────────────────────────────────────
+  let body: Record<string, unknown>;
+  try { body = await req.json(); } catch { return fail("invalid_json"); }
+  const action = body.action;
+  if (action !== "view" && action !== "delete") return fail("invalid_action");
+
+  const loaded = await loadLockedDoc(body.document_id);
+  if ("error" in loaded) return fail(loaded.error!);
+  const { doc, storage_path } = loaded;
+
+  const pin = await checkPin(body.pin, action, doc.resident_id, doc.id);
+  if (!pin.ok) return pin.res!;
+
+  if (action === "view") {
+    if (!storage_path) return fail("file_missing");
+    const { data: signed, error } = await admin.storage.from(BUCKET)
+      .createSignedUrl(storage_path, SIGNED_URL_SECONDS);
+    if (error || !signed?.signedUrl) return fail(`sign_failed: ${error?.message ?? "no url"}`);
+    await audit("view", doc.resident_id, doc.id);
+    return json({ success: true, signed_url: signed.signedUrl, expires_in: SIGNED_URL_SECONDS });
+  }
+
+  // delete: file first, then the rows (secure_file cascades from resident_document).
+  if (storage_path) {
+    const rm = await admin.storage.from(BUCKET).remove([storage_path]);
+    if (rm.error) return fail(`delete_failed: ${rm.error.message}`);
+  }
+  const { error: delErr } = await admin.from("resident_document").delete().eq("id", doc.id);
+  if (delErr) return fail(`delete_failed: ${delErr.message}`);
+  await audit("delete", doc.resident_id, doc.id);
+  return json({ success: true });
+});

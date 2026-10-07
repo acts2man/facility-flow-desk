@@ -12,6 +12,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { useToast } from "@/components/ui/use-toast";
 import { displayActor } from "@/lib/billingAudit";
 import { CheckCircle2, XCircle, AlertTriangle, FileUp, ExternalLink, RefreshCw, Lock, Eye } from "lucide-react";
+import { PIN_LENGTH, PIN_RE, pinDigits, PIN_WRONG_LENGTH_MESSAGE } from "@/lib/pinPolicy";
+import { describePinError } from "@/lib/pinLockedDocsApi";
 
 /**
  * Compute the auto-expiration for an EIN W-9: Jan 31 of the following
@@ -151,8 +153,8 @@ export default function W9StatusCard({ vendor, onUpdated, onDraftUpload }) {
   };
 
   const submitPin = async () => {
-    if (!/^\d{4}$/.test(pin)) {
-      setPinError("PIN must be 4 digits");
+    if (!PIN_RE.test(pin)) {
+      setPinError(PIN_WRONG_LENGTH_MESSAGE);
       return;
     }
     setVerifying(true);
@@ -162,23 +164,16 @@ export default function W9StatusCard({ vendor, onUpdated, onDraftUpload }) {
         pin,
         vendor_id: vendor?.id || undefined,
       });
-      if (res?.data?.error) throw new Error(res.data.error);
+      if (res?.data?.error) {
+        setPinError(describePinError(res.data));
+        return;
+      }
       // PIN correct — open the W-9 in a new tab.
       window.open(vendor.w9_url, "_blank", "noopener,noreferrer");
       setPinOpen(false);
       setPin("");
     } catch (err) {
-      const msg = err?.response?.data?.error || err?.message || "Error";
-      if (msg === "INVALID_PIN") {
-        const remaining = err?.response?.data?.attempts_remaining;
-        setPinError(`Incorrect PIN. ${remaining ?? 0} attempts remaining.`);
-      } else if (msg === "LOCKED") {
-        setPinError("Locked due to too many failed attempts. Try again in 15 minutes.");
-      } else if (msg === "PIN_NOT_SET") {
-        setPinError("Set your SSN access PIN in your profile before viewing W-9 documents.");
-      } else {
-        setPinError(msg);
-      }
+      setPinError(err?.message || "Error");
     } finally {
       setVerifying(false);
     }
@@ -315,7 +310,7 @@ export default function W9StatusCard({ vendor, onUpdated, onDraftUpload }) {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Lock className="w-4 h-4" />
-              Enter Your 4-Digit PIN
+              Enter Your {PIN_LENGTH}-Digit PIN
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
@@ -326,9 +321,9 @@ export default function W9StatusCard({ vendor, onUpdated, onDraftUpload }) {
               type="password"
               inputMode="numeric"
               pattern="[0-9]*"
-              maxLength={4}
+              maxLength={PIN_LENGTH}
               value={pin}
-              onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+              onChange={(e) => setPin(pinDigits(e.target.value))}
               onKeyDown={(e) => e.key === "Enter" && submitPin()}
               className="font-mono text-center text-lg tracking-widest"
               autoFocus
@@ -339,7 +334,7 @@ export default function W9StatusCard({ vendor, onUpdated, onDraftUpload }) {
             <Button variant="outline" onClick={() => { setPinOpen(false); setPin(""); setPinError(""); }}>
               Cancel
             </Button>
-            <Button onClick={submitPin} disabled={verifying || pin.length !== 4}>
+            <Button onClick={submitPin} disabled={verifying || pin.length !== PIN_LENGTH}>
               {verifying ? "Verifying…" : (<><Eye className="w-3.5 h-3.5 mr-1.5" /> View W-9</>)}
             </Button>
           </DialogFooter>

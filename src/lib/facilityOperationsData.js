@@ -34,6 +34,7 @@
 
 import { supabase } from "@/lib/supabaseClient";
 import { base44 } from "@/api/base44Client";
+import { PIN_NOT_SET_MESSAGE } from "@/lib/pinPolicy";
 
 /** Ceiling on every list read in this module. */
 export const ROW_LIMIT = 500;
@@ -668,7 +669,7 @@ export async function saveFacilityCredential({ pin, target, recordId, value, fie
 export function credentialErrorMessage(result) {
   switch (result?.error) {
     case "PIN_NOT_SET":
-      return "Set your 4-digit PIN in your profile before continuing.";
+      return PIN_NOT_SET_MESSAGE;
     case "LOCKED":
       return "Too many attempts — locked for 15 minutes.";
     case "INVALID_PIN":

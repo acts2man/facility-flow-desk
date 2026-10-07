@@ -284,7 +284,7 @@ export function SecretField({
 
           {canAccess && !hasPin && (
             <span className="text-[11px] text-amber-600 ml-auto">
-              Set your 4-digit PIN in your profile menu to view or change stored credentials.
+              Set your 6-digit PIN in your profile menu to view or change stored credentials.
             </span>
           )}
         </div>

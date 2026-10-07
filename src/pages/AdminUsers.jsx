@@ -260,7 +260,8 @@ export default function AdminUsers() {
     }
   };
 
-  // Exec-only: clears the target user's SSN access PIN and their lockout. The
+  // Exec-only: clears the target user's PIN (the one 6-digit PIN for SSNs, tax
+  // IDs, passwords and locked documents) and their lockout. The
   // RPC is gated on is_exec() and reports refusal as data.error, not a throw.
   const handleResetSSNPin = async (u) => {
     const key = `pin_${u.id}`;
@@ -275,9 +276,9 @@ export default function AdminUsers() {
       } else if (data.error) {
         showFeedback(data.error, "error");
       } else if (data.success && data.had_pin) {
-        showFeedback(`✓ PIN cleared for ${data.email} — they'll set a new one on next SSN access`);
+        showFeedback(`✓ PIN cleared for ${data.email} — they'll set a new 6-digit PIN the next time they need it`);
       } else if (data.success) {
-        showFeedback(`${data.email} had no PIN set; lockout cleared`);
+        showFeedback(`${data.email} had no PIN set`);
       }
     } catch (error) {
       showFeedback(error.message, "error");
@@ -376,13 +377,14 @@ export default function AdminUsers() {
         <Dialog open={!!resetPinUser} onOpenChange={() => setResetPinUser(null)}>
           <DialogContent className="max-w-md">
             <DialogHeader>
-              <DialogTitle>Reset SSN access PIN</DialogTitle>
+              <DialogTitle>Reset PIN</DialogTitle>
             </DialogHeader>
             <div className="space-y-4">
               <p className="text-sm text-muted-foreground">
                 This clears {`${resetPinUser.first_name || ""} ${resetPinUser.last_name || ""}`.trim() || resetPinUser.email}'s
-                {" "}SSN access PIN and unlocks their account. They will be asked to set a new PIN the
-                next time they open an SSN. You will not see their old or new PIN.
+                {" "}PIN and unlocks them. It is the one PIN for SSNs, tax IDs, stored passwords and
+                locked documents. They will be asked to set a new 6-digit PIN the next time they need
+                one. You will not see their old or new PIN.
               </p>
               <div className="flex gap-2 justify-end">
                 <Button variant="outline" onClick={() => setResetPinUser(null)}>Cancel</Button>
@@ -415,7 +417,7 @@ export default function AdminUsers() {
                   <TableHead>Functional Role</TableHead>
                   <TableHead>Additional Roles</TableHead>
                   <TableHead>Facility Access</TableHead>
-                  {isExec && <TableHead>SSN PIN</TableHead>}
+                  {isExec && <TableHead>PIN</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>

@@ -3,9 +3,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Lock } from "lucide-react";
+import { PIN_LENGTH, pinDigits } from "@/lib/pinPolicy";
 
 /**
- * The app's ONE 4-digit PIN prompt.
+ * The app's ONE PIN prompt (6 digits — src/lib/pinPolicy.js).
  *
  * Extracted verbatim from SSNField so every PIN-gated surface — resident SSN,
  * staff SSN, and the Administrative Personnel secrets — shows the same dialog,
@@ -47,7 +48,7 @@ export default function PinPromptDialog({
     if (!open) setPin("");
   }, [open]);
 
-  const ready = pin.length === 4 && canSubmit && !submitting;
+  const ready = pin.length === PIN_LENGTH && canSubmit && !submitting;
   const submit = () => { if (ready) onSubmit(pin); };
 
   return (
@@ -56,7 +57,7 @@ export default function PinPromptDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Lock className="w-4 h-4" />
-            Enter Your 4-Digit PIN
+            Enter Your {PIN_LENGTH}-Digit PIN
           </DialogTitle>
         </DialogHeader>
         <div className="space-y-3">
@@ -79,9 +80,9 @@ export default function PinPromptDialog({
             type="password"
             inputMode="numeric"
             pattern="[0-9]*"
-            maxLength={4}
+            maxLength={PIN_LENGTH}
             value={pin}
-            onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+            onChange={(e) => setPin(pinDigits(e.target.value))}
             onKeyDown={(e) => e.key === "Enter" && submit()}
             className="font-mono text-center text-lg tracking-widest"
             name="ssc-pin-entry"
