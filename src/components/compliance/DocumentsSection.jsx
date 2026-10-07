@@ -7,13 +7,15 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Badge } from "@/components/ui/badge";
 import { Upload, FileText, Trash2, ExternalLink, Lock } from "lucide-react";
 import { isSensitiveDocType } from "@/lib/sensitiveDocTypes";
 import { useToast } from "@/components/ui/use-toast";
 import { format } from "date-fns";
 import SensitiveDocLink from "@/components/security/SensitiveDocLink";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
+import { isPinLockedDocType, PIN_LENGTH } from "@/lib/pinLockedDocTypes";
+import { uploadPinLockedDoc, describePinError } from "@/lib/pinLockedDocsApi";
+import PinLockedDocActions from "@/components/security/PinLockedDocActions";
 
 // Label map is the source of truth for *rendering* an existing document's
 // badge — it must keep historical keys (form_603/form_604) so legacy records
@@ -52,6 +54,7 @@ const DOC_TYPE_LABELS = {
   rate_change_addendum:          "Rate Change Addendum",
   drivers_license:               "Driver's License/ID Card",
   social_security_card:          "Social Security Card",
+  ach_cc_form:                   "ACH / Credit Card Form",
   other:                         "Other",
 };
 
@@ -113,6 +116,13 @@ const DOC_TYPE_GROUPS = [
     ],
   },
   {
+    // PIN-locked: private bucket, server-side PIN (see src/lib/pinLockedDocTypes.js).
+    label: "Sensitive",
+    options: [
+      "ach_cc_form",
+    ],
+  },
+  {
     label: "Other",
     options: [
       "cheema_packet",
@@ -153,6 +163,7 @@ const DOC_TYPE_COLORS = {
   drivers_license:               "bg-cyan-100 text-cyan-700",
   social_security_card:          "bg-red-100 text-red-700",
   calaim_contract:               "bg-green-100 text-green-700",
+  ach_cc_form:                   "bg-red-100 text-red-700",
   other:                         "bg-gray-100 text-gray-600",
 };
 
@@ -161,7 +172,9 @@ export default function DocumentsSection({ residentId }) {
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [form, setForm] = useState({ document_name: "", document_type: "", file: null });
+  const [form, setForm] = useState({ document_name: "", document_type: "", file: null, pin: "" });
+  const lockedUpload = isPinLockedDocType(form.document_type);
+  const emptyForm = { document_name: "", document_type: "", file: null, pin: "" };
 
   const { data: documents = [], isLoading } = useQuery({
     queryKey: ["resident-docs", residentId],
@@ -172,6 +185,20 @@ export default function DocumentsSection({ residentId }) {
   const saveMutation = useMutation({
     mutationFn: async () => {
       if (!form.document_type) throw new Error("Document type is required.");
+      // PIN-locked types never use the public upload below: the edge function
+      // checks the PIN, stores the file privately and writes the row itself.
+      if (isPinLockedDocType(form.document_type)) {
+        if (!form.file) throw new Error("A file is required for this document type.");
+        if (form.pin.length !== PIN_LENGTH) throw new Error(`Enter your ${PIN_LENGTH}-digit PIN.`);
+        setUploading(true);
+        try {
+          const res = await uploadPinLockedDoc(residentId, form.file, form.pin);
+          if (!res?.success) throw new Error(describePinError(res));
+          return res;
+        } finally {
+          setUploading(false);
+        }
+      }
       // Document Name is only a hard requirement for "Other"; for any other
       // type we fall back to the type's label so saved records always have
       // a non-empty name.
@@ -202,7 +229,7 @@ export default function DocumentsSection({ residentId }) {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["resident-docs", residentId] });
       setOpen(false);
-      setForm({ document_name: "", document_type: "", file: null });
+      setForm(emptyForm);
       toast({ title: "Document uploaded" });
     },
     onError: (err) => {
@@ -251,6 +278,18 @@ export default function DocumentsSection({ residentId }) {
                     {doc.uploaded_by && ` · ${doc.uploaded_by}`}
                   </p>
                 </div>
+                {isPinLockedDocType(doc.document_type) ? (
+                  // Locked: no file name, no link. Type + date only until the PIN is entered.
+                  <div className="flex items-center gap-1 shrink-0">
+                    <PinLockedDocActions
+                      documentId={doc.id}
+                      showDelete
+                      onDeleted={() => qc.invalidateQueries({ queryKey: ["resident-docs", residentId] })}
+                      viewClassName="inline-flex items-center justify-center h-7 w-7 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground"
+                      deleteClassName="inline-flex items-center justify-center h-7 w-7 rounded-md hover:bg-accent text-destructive"
+                    />
+                  </div>
+                ) : (<>
                 <p className="text-xs text-muted-foreground truncate max-w-[40%] shrink min-w-0 text-right">
                   {doc.document_name}
                 </p>
@@ -271,13 +310,14 @@ export default function DocumentsSection({ residentId }) {
                     <Trash2 className="w-3.5 h-3.5" />
                   </Button>
                 </div>
+                </>)}
               </div>
             ))}
           </div>
         )}
       </CardContent>
 
-      <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) setForm({ document_name: "", document_type: "", file: null }); }}>
+      <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) setForm(emptyForm); }}>
         <DialogContent className="max-w-sm">
           <DialogHeader><DialogTitle>Upload Document</DialogTitle></DialogHeader>
           <div className="space-y-3">
@@ -297,6 +337,7 @@ export default function DocumentsSection({ residentId }) {
                 </SelectContent>
               </Select>
             </div>
+            {!lockedUpload && (
             <div>
               <Label>Document Name{form.document_type === "other" ? " *" : ""}</Label>
               <Input
@@ -310,14 +351,37 @@ export default function DocumentsSection({ residentId }) {
                 onChange={e => setForm({ ...form, document_name: e.target.value })}
               />
             </div>
+            )}
             <div>
-              <Label>File (optional)</Label>
-              <Input type="file" className="mt-1 cursor-pointer" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg" onChange={e => setForm({ ...form, file: e.target.files?.[0] || null })} />
+              <Label>{lockedUpload ? "File *" : "File (optional)"}</Label>
+              <Input
+                type="file"
+                className="mt-1 cursor-pointer"
+                accept={lockedUpload ? ".pdf,.png,.jpg,.jpeg" : ".pdf,.doc,.docx,.png,.jpg,.jpeg"}
+                onChange={e => setForm({ ...form, file: e.target.files?.[0] || null })}
+              />
             </div>
+            {lockedUpload && (
+              <div>
+                <Label className="flex items-center gap-1"><Lock className="w-3 h-3" />Your Sensitive Document PIN *</Label>
+                <Input
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  maxLength={PIN_LENGTH}
+                  className="mt-1 font-mono tracking-widest"
+                  value={form.pin}
+                  onChange={e => setForm({ ...form, pin: e.target.value.replace(/\D/g, "").slice(0, PIN_LENGTH) })}
+                />
+                <p className="text-xs text-muted-foreground mt-1">
+                  Stored privately. The file name is hidden; the file opens only with a PIN. PDF, PNG or JPEG, max 10 MB.
+                </p>
+              </div>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
-            <Button onClick={() => saveMutation.mutate()} disabled={!form.document_type || (form.document_type === "other" && !form.document_name) || saveMutation.isPending || uploading}>
+            <Button onClick={() => saveMutation.mutate()} disabled={!form.document_type || (form.document_type === "other" && !form.document_name) || (lockedUpload && (!form.file || form.pin.length !== PIN_LENGTH)) || saveMutation.isPending || uploading}>
               {uploading ? "Uploading..." : saveMutation.isPending ? "Saving..." : "Save"}
             </Button>
           </DialogFooter>

@@ -6,6 +6,8 @@ import { base44 } from "@/api/base44Client";
 import MobileEmptyState from "@/components/mobile/MobileEmptyState";
 import MobileListSkeleton from "@/components/mobile/MobileListSkeleton";
 import SensitiveDocLink from "@/components/security/SensitiveDocLink";
+import PinLockedDocActions from "@/components/security/PinLockedDocActions";
+import { isPinLockedDocType } from "@/lib/pinLockedDocTypes";
 
 // Resident detail Documents tab — mobile.
 // The desktop ResidentDocumentsTab queries three entities:
@@ -18,14 +20,18 @@ import SensitiveDocLink from "@/components/security/SensitiveDocLink";
 // is read-only with an inline note.
 
 function normalize(doc, source) {
+  const documentType = source === "resident-document" ? doc.document_type : undefined;
+  // PIN-locked rows (ach_cc_form) show type + date only; never a file name.
+  const locked = isPinLockedDocType(documentType);
   return {
+    locked,
     id: `${source}-${doc.id}`,
     rawId: doc.id,
     // Only resident-document rows carry a document_type; CareHomeFile and
     // email attachments have none, so they stay undefined and SensitiveDocLink
     // renders them as a plain anchor exactly as before.
-    documentType: source === "resident-document" ? doc.document_type : undefined,
-    name: doc.file_name || doc.name || doc.title || "Document",
+    documentType,
+    name: locked ? "ACH / Credit Card Form" : (doc.file_name || doc.name || doc.title || "Document"),
     url: doc.public_url || doc.file_url || doc.url || null,
     createdAt: doc.created_date || doc.uploaded_at || doc.created_at || null,
     category: doc.category || doc.document_type || source,
@@ -96,7 +102,12 @@ export default function DocumentsTab({ resident }) {
                     {doc.category ? ` · ${doc.category}` : ""}
                   </p>
                 </div>
-                {doc.url ? (
+                {doc.locked ? (
+                  <PinLockedDocActions
+                    documentId={doc.rawId}
+                    viewClassName="h-11 w-11 inline-flex items-center justify-center rounded-md text-muted-foreground hover:bg-accent"
+                  />
+                ) : doc.url ? (
                   <SensitiveDocLink
                     documentType={doc.documentType}
                     documentId={doc.rawId}

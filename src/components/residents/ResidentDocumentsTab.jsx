@@ -1,10 +1,12 @@
 import React, { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
-import { FileText, Image, ExternalLink, ChevronDown, ChevronUp, Paperclip, Mail, AlertTriangle } from "lucide-react";
+import { FileText, Image, ExternalLink, ChevronDown, ChevronUp, Paperclip, Mail, AlertTriangle, Lock } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import EmptyState from "@/components/EmptyState";
 import SensitiveDocLink from "@/components/security/SensitiveDocLink";
+import PinLockedDocActions from "@/components/security/PinLockedDocActions";
+import { isPinLockedDocType } from "@/lib/pinLockedDocTypes";
 
 // Friendly labels for ResidentDocument.document_type values.
 // Keep in sync with base44/entities/ResidentDocument.jsonc enum.
@@ -38,6 +40,7 @@ const RD_TYPE_LABELS = {
   optional_fees_and_services:    "Optional Fees and Services",
   rate_change_addendum:          "Rate Change Addendum",
   drivers_license:               "Driver's License/ID Card",
+  ach_cc_form:                   "ACH / Credit Card Form",
   social_security_card:          "Social Security Card",
   calaim_contract:               "CalAIM Contract",
   other:                         "Other",
@@ -286,6 +289,23 @@ export default function ResidentDocumentsTab({ residentId }) {
                           <ExternalLink className="w-3 h-3 text-muted-foreground group-hover:text-primary shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
                         )}
                       </button>
+                    );
+                  }
+
+                  // PIN-locked ResidentDocument rows (ach_cc_form): no file
+                  // name and no link; the lock button opens the PIN prompt.
+                  if (row.source_entity === "ResidentDocument" && isPinLockedDocType(row.document_type)) {
+                    return (
+                      <div key={row.id} className="flex items-center gap-2 p-2 rounded-md">
+                        <Lock className="w-4 h-4 text-red-600 shrink-0" />
+                        <span className="text-xs text-muted-foreground flex-1 min-w-0 truncate">
+                          Locked{row.uploaded_at ? ` · ${new Date(row.uploaded_at).toLocaleDateString()}` : ""}
+                        </span>
+                        <PinLockedDocActions
+                          documentId={row.raw_id}
+                          viewClassName="inline-flex items-center justify-center h-6 w-6 rounded-md hover:bg-accent text-muted-foreground hover:text-foreground"
+                        />
+                      </div>
                     );
                   }
 

@@ -8,6 +8,7 @@ import { Upload, Loader2, Lock, ShieldCheck, Shield } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { canAccessSSN } from "@/lib/permissions";
 import { supabase } from "@/lib/supabaseClient";
+import SensitiveDocPinSection from "@/components/security/SensitiveDocPinSection";
 
 const PROFILE_PHOTO_BUCKET = "user-profile-photos";
 
@@ -302,6 +303,8 @@ export default function UserProfileModal({ open, onOpenChange, user, onProfileUp
               </Button>
             </div>
           )}
+
+          <SensitiveDocPinSection open={open} disabled={isImpersonating} />
 
           <div className="border-t pt-4">
             <Button

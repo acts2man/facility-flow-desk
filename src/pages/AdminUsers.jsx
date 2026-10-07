@@ -18,6 +18,7 @@ import { AlertTriangle, Loader2, Building2, ChevronDown, ChevronUp, KeyRound, Pe
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { roleDisplayName } from "@/lib/permissions";
 import TaskRoutingConfigCard from "@/components/tasks/TaskRoutingConfigCard";
+import { adminResetSensitiveDocPin } from "@/lib/pinLockedDocsApi";
 
 // Roles that require facility assignment
 // home_director / care_home_director removed: they are all-facility back-office
@@ -127,6 +128,7 @@ export default function AdminUsers() {
   const [editingUser, setEditingUser] = useState(null);
   const [editForm, setEditForm] = useState({ first_name: "", last_name: "" });
   const [resetPinUser, setResetPinUser] = useState(null);
+  const [resetDocPinUser, setResetDocPinUser] = useState(null);
 
   useEffect(() => {
     const loadData = async () => {
@@ -257,6 +259,33 @@ export default function AdminUsers() {
       showFeedback(`Error updating user: ${error.message}`, "error");
     } finally {
       setSavingStatus(prev => ({ ...prev, [`name_${editingUser.id}`]: false }));
+    }
+  };
+
+  // Exec-only: clears the target user's Sensitive Document PIN (ACH / credit
+  // card forms) and its lockout. Separate PIN from the SSN one. Same contract:
+  // refusal comes back as data.error.
+  const handleResetDocPin = async (u) => {
+    const key = `docpin_${u.id}`;
+    setSavingStatus(prev => ({ ...prev, [key]: true }));
+    try {
+      const data = (await adminResetSensitiveDocPin(u.id)) || {};
+      if (data.error === 'not_authorized') {
+        showFeedback("Not authorized to reset PINs", "error");
+      } else if (data.error === 'user_not_found') {
+        showFeedback("User not found", "error");
+      } else if (data.error) {
+        showFeedback(data.error, "error");
+      } else if (data.success && data.had_pin) {
+        showFeedback(`✓ Document PIN cleared for ${data.email} — they'll set a new one in their profile`);
+      } else if (data.success) {
+        showFeedback(`${data.email} had no document PIN set`);
+      }
+    } catch (error) {
+      showFeedback(error.message, "error");
+    } finally {
+      setSavingStatus(prev => ({ ...prev, [key]: false }));
+      setResetDocPinUser(null);
     }
   };
 
@@ -393,6 +422,34 @@ export default function AdminUsers() {
                 >
                   {savingStatus[`pin_${resetPinUser.id}`] && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
                   Reset PIN
+                </Button>
+              </div>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {resetDocPinUser && (
+        <Dialog open={!!resetDocPinUser} onOpenChange={() => setResetDocPinUser(null)}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>Reset Sensitive Document PIN</DialogTitle>
+            </DialogHeader>
+            <div className="space-y-4">
+              <p className="text-sm text-muted-foreground">
+                This clears {`${resetDocPinUser.first_name || ""} ${resetDocPinUser.last_name || ""}`.trim() || resetDocPinUser.email}'s
+                {" "}Sensitive Document PIN (ACH / credit card forms) and its lockout. Their SSN PIN is not changed.
+                They will set a new PIN in their profile. You will not see their old or new PIN.
+              </p>
+              <div className="flex gap-2 justify-end">
+                <Button variant="outline" onClick={() => setResetDocPinUser(null)}>Cancel</Button>
+                <Button
+                  variant="destructive"
+                  onClick={() => handleResetDocPin(resetDocPinUser)}
+                  disabled={savingStatus[`docpin_${resetDocPinUser.id}`]}
+                >
+                  {savingStatus[`docpin_${resetDocPinUser.id}`] && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
+                  Reset Document PIN
                 </Button>
               </div>
             </div>
@@ -544,6 +601,19 @@ export default function AdminUsers() {
                               ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
                               : <KeyRound className="w-3.5 h-3.5 mr-1.5" />}
                             Reset PIN
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="text-xs ml-1"
+                            onClick={() => setResetDocPinUser(u)}
+                            disabled={savingStatus[`docpin_${u.id}`]}
+                            title="Reset Sensitive Document PIN"
+                          >
+                            {savingStatus[`docpin_${u.id}`]
+                              ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+                              : <KeyRound className="w-3.5 h-3.5 mr-1.5" />}
+                            Doc PIN
                           </Button>
                         </TableCell>
                       )}

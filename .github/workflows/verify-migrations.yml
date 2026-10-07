@@ -94,6 +94,9 @@ jobs:
       - name: deposit into another person's account (staff.payout_deposit_*) proofs
         run: bash scripts/verify-payout-deposit-holder-sql.sh
 
+      - name: PIN-locked sensitive documents (ach_cc_form) proofs (incl. SET ROLE permission checks)
+        run: bash scripts/verify-pin-locked-documents-sql.sh
+
       - name: Reminder — blind spot
         if: always()
         run: |
