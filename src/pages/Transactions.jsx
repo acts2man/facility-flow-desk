@@ -261,6 +261,10 @@ export default function Transactions() {
         total: pmt.amount || 0,
         balance: 0,
         status: pmt.status,
+        // accounting_payment has no 'void' status — voiding sets
+        // is_soft_deleted (edit_payment_amount also sets status='reversed').
+        // Carried so the Payments-view summary can exclude voided payments.
+        is_soft_deleted: pmt.is_soft_deleted || false,
         invoice_type: null,
         notes: pmt.notes,
       };
@@ -371,6 +375,10 @@ export default function Transactions() {
       .filter(row => rowPassesFilters(row, applied));
   }, [applied, summaryInvoices, mapInvoiceRow, rowPassesFilters]);
 
+  // Payments view: the invoice cohort is empty by definition, so the summary's
+  // Total Collected is taken from the payment rows the table shows instead.
+  const isPaymentsView = applied?.tx_type === "payments";
+
   const handleRun = useCallback(() => {
     setApplied({ ...filters });
     setHasRun(true);
@@ -411,9 +419,10 @@ export default function Transactions() {
         isLoading={isLoading}
       />
 
-      {hasRun && summaryInvoiceRows.length > 0 && (
+      {hasRun && (summaryInvoiceRows.length > 0 || isPaymentsView) && (
         <ReportSummaryMetrics
           rows={summaryInvoiceRows}
+          paymentRows={isPaymentsView ? reportRows : null}
           scope={applied?.scope}
           scopeLabel={scopeLabel}
         />
