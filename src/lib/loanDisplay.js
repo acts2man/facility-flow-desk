@@ -57,7 +57,7 @@ export function loanDiscrepancies(loan) {
       severity: 'error',
       title: 'The installment counter and the installment ledger disagree',
       detail:
-        `The loan says ${loan.installments_paid} installment`
+        `The advance says ${loan.installments_paid} installment`
         + `${Number(loan.installments_paid) === 1 ? '' : 's'} taken, but there `
         + `${loan.installment_rows === 1 ? 'is' : 'are'} ${loan.installment_rows} `
         + `installment row${loan.installment_rows === 1 ? '' : 's'} on record. `
@@ -80,7 +80,7 @@ export function loanDiscrepancies(loan) {
         + (toCents(loan.written_off_amount) > 0n
           ? ` and ${formatMoney(loan.written_off_amount)} written off`
           : '')
-        + `, comes to ${formatMoney(loan.expected_balance)} — but the loan stores `
+        + `, comes to ${formatMoney(loan.expected_balance)} — but the advance stores `
         + `${formatMoney(loan.balance_remaining)}. The payout run will deduct against `
         + 'the stored figure.',
     });
@@ -95,7 +95,7 @@ export function loanDiscrepancies(loan) {
         'The repayment will come off whichever company gave this worker the most '
         + 'days that period, which is not necessarily the company whose money went '
         + 'out. That is wrong per entity and wrong on the 1099. Set the lending '
-        + 'company on the loan to fix it.',
+        + 'company on the advance to fix it.',
     });
   }
 
@@ -106,7 +106,7 @@ export function loanDiscrepancies(loan) {
       title: 'Deductions are paused',
       detail: loan.pause_reason
         ? `Paused: ${loan.pause_reason}`
-        : 'No payout run will take an installment until this loan is resumed.',
+        : 'No payout run will take an installment until this advance is resumed.',
     });
   }
 

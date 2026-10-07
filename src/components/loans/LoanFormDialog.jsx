@@ -104,9 +104,9 @@ export default function LoanFormDialog({ staffId, staffName, onClose, onCreated 
         description: description.trim() || null,
         notes: notes.trim() || null,
       });
-      if (!result?.ok) { setError(result?.error || "The loan could not be created."); return; }
+      if (!result?.ok) { setError(result?.error || "The advance could not be created."); return; }
       toast({
-        title: `Loan added · ${formatMoney(principal)}`,
+        title: `Advance added · ${formatMoney(principal)}`,
         description: `${result.worker} · lent by ${result.llc_name}. The repayment comes back to that company.`,
       });
       await onCreated?.(result);
@@ -120,7 +120,7 @@ export default function LoanFormDialog({ staffId, staffName, onClose, onCreated 
     <Dialog open onOpenChange={(open) => { if (!open) onClose?.(); }}>
       <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Add loan{staffName ? ` · ${staffName}` : ""}</DialogTitle>
+          <DialogTitle>Add advance{staffName ? ` · ${staffName}` : ""}</DialogTitle>
         </DialogHeader>
 
         <div className="space-y-4">
@@ -247,7 +247,7 @@ export default function LoanFormDialog({ staffId, staffName, onClose, onCreated 
           <Button variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
           <Button onClick={handleSave} disabled={!canSave}>
             {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            Add loan
+            Add advance
           </Button>
         </DialogFooter>
       </DialogContent>

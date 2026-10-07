@@ -28,8 +28,8 @@ export const PAYMENT_TYPES = [
   { value: 'bonus',             label: 'Bonus' },
   { value: 'extra_days',        label: 'Extra days' },
   { value: 'transportation',    label: 'Transportation' },
-  { value: 'loan_advance',      label: 'Loan advance (not 1099 income)' },
-  { value: 'loan_repayment',    label: 'Loan repayment' },
+  { value: 'loan_advance',      label: 'Advance (not 1099 income)' },
+  { value: 'loan_repayment',    label: 'Advance repayment' },
   { value: 'reimbursement',     label: 'Reimbursement' },
   { value: 'other',             label: 'Other' },
 ];

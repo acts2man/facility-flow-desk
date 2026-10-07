@@ -243,7 +243,7 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
       (r) =>
         [
           `${r?.adjustments_applied ?? 0} adjustment(s) marked applied`,
-          `${r?.loan_installments_recorded ?? 0} loan installment(s) recorded`,
+          `${r?.loan_installments_recorded ?? 0} advance installment(s) recorded`,
           r?.pay_period_closed ? "pay period closed" : "pay period still open — other companies have runs in flight",
         ].join(" · "),
     );
@@ -299,7 +299,7 @@ export default function PayoutRunDetail({ period, llcId, llcLabelFor = (x) => x,
           {Number(run?.llc_unassigned_rows) > 0 && (
             <span className="flex items-center gap-1.5 text-amber-800 dark:text-amber-300">
               <AlertTriangle className="h-4 w-4" />
-              {run.llc_unassigned_rows} row{Number(run.llc_unassigned_rows) === 1 ? "" : "s"} carrying an adjustment or loan
+              {run.llc_unassigned_rows} row{Number(run.llc_unassigned_rows) === 1 ? "" : "s"} carrying an adjustment or advance
               with no company set — lending company not set
             </span>
           )}
@@ -563,7 +563,7 @@ function DraftTable({ rows }) {
             <th className="p-2">Source</th>
             <th className="p-2 text-right">Rate</th>
             <th className="p-2 text-right">Gross</th>
-            <th className="p-2 text-right">Loan</th>
+            <th className="p-2 text-right">Advance</th>
             <th className="p-2 text-right">Adjustments</th>
             <th className="p-2 text-right">Net</th>
           </tr>
@@ -581,7 +581,7 @@ function DraftTable({ rows }) {
                   )}
                   {r.llc_unassigned && (
                     <div className="text-xs font-medium text-amber-700 dark:text-amber-400">
-                      Carries an adjustment or loan with no company set
+                      Carries an adjustment or advance with no company set
                     </div>
                   )}
                 </td>

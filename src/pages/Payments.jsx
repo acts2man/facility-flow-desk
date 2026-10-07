@@ -297,7 +297,7 @@ function OutstandingTab() {
                 <th className="p-2 text-right">Rate</th>
                 <th className="p-2 text-right">Gross</th>
                 <th className="p-2 text-right">Adjustments</th>
-                <th className="p-2 text-right">Loan</th>
+                <th className="p-2 text-right">Advance</th>
                 <th className="p-2 text-right">Est. Net</th>
                 <th className="p-2">Method</th>
                 <th className="p-2">Status</th>

@@ -44,24 +44,24 @@ export default function StaffLoansCard({ staffId, staffName }) {
   return (
     <Card className="mb-4">
       <CardHeader className="flex flex-row items-center justify-between pb-3">
-        <CardTitle className="text-sm text-muted-foreground">Loans</CardTitle>
+        <CardTitle className="text-sm text-muted-foreground">Advances</CardTitle>
         <Button size="sm" variant="outline" onClick={() => setAdding(true)}>
-          <Plus className="mr-1 h-3.5 w-3.5" /> Add loan
+          <Plus className="mr-1 h-3.5 w-3.5" /> Add advance
         </Button>
       </CardHeader>
       <CardContent className="space-y-3">
         {q.isLoading && (
           <div className="flex items-center gap-2 py-4 text-sm text-muted-foreground">
-            <Loader2 className="h-4 w-4 animate-spin" /> Loading loans…
+            <Loader2 className="h-4 w-4 animate-spin" /> Loading advances…
           </div>
         )}
         {q.error && (
           <div className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-800">
-            Failed to load loans: {q.error.message || String(q.error)}
+            Failed to load advances: {q.error.message || String(q.error)}
           </div>
         )}
         {!q.isLoading && !q.error && loans.length === 0 && (
-          <p className="py-4 text-center text-sm text-muted-foreground">No loans on file.</p>
+          <p className="py-4 text-center text-sm text-muted-foreground">No advances on file.</p>
         )}
 
         {loans.map((l) => {

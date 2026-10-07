@@ -112,7 +112,7 @@ export const ALL_NAV_ITEMS = [
   // Repayable worker advances. Listed here rather than under Workforce because
   // the lending company decides which payout the repayment comes off and which
   // 1099 it lands on — it is a payroll question, not an HR one.
-  { group: "Payroll", label: "Loans",                path: "/loans",                          icon: HandCoins },
+  { group: "Payroll", label: "Advances",             path: "/loans",                          icon: HandCoins },
   { group: "Payroll", label: "Payroll Dashboard",    path: "/payroll-dashboard",              icon: LayoutDashboard },
   { group: "Payroll", label: "Disbursement Export",  path: "/contractor-disbursement-export", icon: DatabaseZap },
   { group: "Payroll", label: "Contractors",          path: "/contractors",                    icon: Briefcase },

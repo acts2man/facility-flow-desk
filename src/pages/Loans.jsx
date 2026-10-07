@@ -71,7 +71,7 @@ function LoansContent() {
   return (
     <div className="space-y-4 p-4 md:p-6">
       <PageHeader
-        title="Loans"
+        title="Advances"
         description="Repayable worker advances across every company: what went out, what has come back, and what the next payout will deduct."
       />
 
@@ -101,14 +101,14 @@ function LoansContent() {
           </Select>
         </div>
         <Button className="ml-auto" onClick={() => setAdding(true)}>
-          <Plus className="mr-1 h-4 w-4" /> Add loan
+          <Plus className="mr-1 h-4 w-4" /> Add advance
         </Button>
       </div>
 
       {/* Totals are summed in exact cents (src/lib/money.js), never through a
           chain of Number() calls that would drift on a balance. */}
       <div className="flex flex-wrap items-center gap-x-6 gap-y-1 rounded-lg border border-border bg-muted/40 p-3 text-sm">
-        <span><span className="font-semibold tabular-nums">{totals.count}</span> loan{totals.count === 1 ? "" : "s"}</span>
+        <span><span className="font-semibold tabular-nums">{totals.count}</span> advance{totals.count === 1 ? "" : "s"}</span>
         <span>Outstanding <span className="font-semibold tabular-nums">{formatMoney(totals.outstanding)}</span></span>
         <span>Advanced <span className="font-semibold tabular-nums">{formatMoney(totals.advanced)}</span></span>
         {totals.paused > 0 && (
@@ -124,18 +124,18 @@ function LoansContent() {
 
       {q.isLoading && (
         <div className="flex items-center gap-2 p-6 text-sm text-muted-foreground">
-          <Loader2 className="h-4 w-4 animate-spin" /> Loading loans…
+          <Loader2 className="h-4 w-4 animate-spin" /> Loading advances…
         </div>
       )}
       {q.error && (
         <div className="rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-800">
-          Failed to load loans: {q.error.message || String(q.error)}
+          Failed to load advances: {q.error.message || String(q.error)}
         </div>
       )}
 
       {!q.isLoading && !q.error && (
         rows.length === 0 ? (
-          <p className="py-10 text-center text-sm text-muted-foreground">No loans match those filters.</p>
+          <p className="py-10 text-center text-sm text-muted-foreground">No advances match those filters.</p>
         ) : (
           <div className="overflow-x-auto rounded-lg border border-border">
             <Table>

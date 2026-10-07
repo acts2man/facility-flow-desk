@@ -75,10 +75,10 @@ export function PauseLoanDialog({ loan, onClose, onDone }) {
   return (
     <Shell
       title="Pause deductions"
-      description="No payout run will take an installment until this loan is resumed. Nothing already deducted changes."
+      description="No payout run will take an installment until this advance is resumed. Nothing already deducted changes."
       confirmLabel="Pause" busy={busy} error={error} disabled={!reason.trim()}
       onClose={onClose}
-      onConfirm={() => run(() => pauseStaffLoan(loan.id, reason.trim()), "Loan paused")}
+      onConfirm={() => run(() => pauseStaffLoan(loan.id, reason.trim()), "Advance paused")}
     >
       <div>
         <Label className="text-xs">Why <span className="text-red-600">*</span></Label>
@@ -98,7 +98,7 @@ export function ResumeLoanDialog({ loan, onClose, onDone }) {
       description={`Installments start again from the next pay period. ${formatMoney(loan.balance_remaining)} is still owed.`}
       confirmLabel="Resume" busy={busy} error={error}
       onClose={onClose}
-      onConfirm={() => run(() => resumeStaffLoan(loan.id, note.trim() || null), "Loan resumed")}
+      onConfirm={() => run(() => resumeStaffLoan(loan.id, note.trim() || null), "Advance resumed")}
     >
       <div>
         <Label className="text-xs">Note</Label>
@@ -221,21 +221,21 @@ export function WriteOffLoanDialog({ loan, onClose, onDone }) {
   return (
     <Shell
       title="Write off the balance"
-      description={`${formatMoney(loan.balance_remaining)} is still owed on this loan.`}
+      description={`${formatMoney(loan.balance_remaining)} is still owed on this advance.`}
       confirmLabel="Write off" busy={busy} error={error} disabled={!reason.trim()} destructive
       onClose={onClose}
       onConfirm={() => run(
         () => writeOffStaffLoan(loan.id, reason.trim()),
-        "Loan written off",
+        "Advance written off",
         (r) => `${formatMoney(r.written_off_amount)} forgiven.`,
       )}
     >
       <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
         <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
         <span>
-          The balance goes to zero and no payout run deducts against this loan again. Every
+          The balance goes to zero and no payout run deducts against this advance again. Every
           deduction already taken stays exactly where it is, and the amount forgiven is kept
-          on the loan so it can still be read afterwards.
+          on the advance so it can still be read afterwards.
         </span>
       </div>
       <div>
