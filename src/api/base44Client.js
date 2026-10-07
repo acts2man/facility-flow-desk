@@ -1083,7 +1083,11 @@ const FUNCTION_ROUTES = {
     args: (p = {}) => ({ p_log_id: p.log_id, p_path: p.path }),
   },
 
-  // ── SSN access PIN ────────────────────────────────────────────────────────
+  // ── The ONE PIN (6 digits; see src/lib/pinPolicy.js) ─────────────────────
+  // The names say SSN for history only. Since 20261007015640 these four RPCs
+  // are pass-throughs to the shared PIN in sensitive_doc_pin: one PIN, one
+  // 5-try / 15-minute lockout and one exec reset for SSNs, tax IDs, Admin
+  // Personnel secrets, facility passwords and every locked document.
   // These RPCs return jsonb; the invoke wrapper returns { data: <jsonb> } so the
   // UI reads res.data.can_access / has_pin / locked / locked_until / error /
   // attempts_remaining. A business { error: 'INVALID_PIN' | 'LOCKED' |

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/components/ui/use-toast";
 import PinPromptDialog from "@/components/security/PinPromptDialog";
+import { PIN_RE, PIN_NOT_SET_MESSAGE, PIN_WRONG_LENGTH_MESSAGE } from "@/lib/pinPolicy";
 import { Eye, EyeOff, Pencil, ShieldAlert, X } from "lucide-react";
 
 const REVEAL_SECONDS = 60;
@@ -105,7 +106,7 @@ export default function SSNField({
     if (!status.has_pin) {
       toast({
         title: "PIN required",
-        description: "Set your SSN access PIN in your profile before continuing.",
+        description: PIN_NOT_SET_MESSAGE,
         variant: "destructive",
       });
       return;
@@ -133,8 +134,8 @@ export default function SSNField({
   // `pin` is owned by PinPromptDialog and handed in here; it is never stored on
   // this component except for the brief window the edit flow needs it (editPin).
   const submitPin = async (pin) => {
-    if (!/^\d{4}$/.test(pin)) {
-      setPinError("PIN must be 4 digits");
+    if (!PIN_RE.test(pin)) {
+      setPinError(PIN_WRONG_LENGTH_MESSAGE);
       return;
     }
     setSubmitting(true);

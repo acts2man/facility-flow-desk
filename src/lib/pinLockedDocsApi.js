@@ -1,11 +1,13 @@
 // Client calls for PIN-locked resident documents. Status, set-PIN and the exec
-// reset are Postgres RPCs (the PIN is hashed and checked there). View, upload
+// reset are the app-wide PIN RPCs (getSSNPinStatus / setSSNPin /
+// adminResetSSNPin in base44Client; the PIN is hashed and checked in Postgres). View, upload
 // and delete go through the sensitive-doc-access edge function, which re-checks
 // the PIN on the server before it touches the private bucket.
 //
 // Every function resolves to the server's JSON: { success: true, ... } or
 // { error, attempts_remaining?, locked_until? }. Only transport failures throw.
 import { supabase } from "@/lib/supabaseClient";
+import { PIN_NOT_SET_MESSAGE } from "@/lib/pinPolicy";
 
 const EDGE = "sensitive-doc-access";
 
@@ -20,14 +22,6 @@ async function edge(body) {
   if (error) throw error;
   return data;
 }
-
-export const getSensitiveDocPinStatus = () => rpc("sensitive_doc_pin_status", {});
-
-export const setSensitiveDocPin = (currentPin, newPin) =>
-  rpc("set_sensitive_doc_pin", { p_current_pin: currentPin || null, p_new_pin: newPin });
-
-export const adminResetSensitiveDocPin = (userId) =>
-  rpc("admin_reset_sensitive_doc_pin", { p_user_id: userId });
 
 export const viewPinLockedDoc = (documentId, pin) =>
   edge({ action: "view", document_id: documentId, pin });
@@ -54,7 +48,7 @@ export function describePinError(res) {
         ? `Locked after too many wrong PINs. Try again at ${new Date(res.locked_until).toLocaleTimeString()}.`
         : "Locked after too many wrong PINs. Try again in 15 minutes.";
     case "PIN_NOT_SET":
-      return "Set your Sensitive Document PIN in your profile first.";
+      return PIN_NOT_SET_MESSAGE;
     case "not_authorized":
       return "You don't have permission to open sensitive documents.";
     default:

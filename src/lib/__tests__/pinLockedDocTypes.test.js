@@ -1,7 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PIN_LOCKED_DOC_TYPES, isPinLockedDocType, PIN_LENGTH } from "@/lib/pinLockedDocTypes";
+import { PIN_LOCKED_DOC_TYPES, isPinLockedDocType } from "@/lib/pinLockedDocTypes";
+import { PIN_LENGTH } from "@/lib/pinPolicy";
 import { SENSITIVE_DOC_TYPES } from "@/lib/sensitiveDocTypes";
 
 const root = join(__dirname, "..", "..", "..");

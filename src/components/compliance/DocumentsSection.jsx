@@ -13,7 +13,8 @@ import { useToast } from "@/components/ui/use-toast";
 import { format } from "date-fns";
 import SensitiveDocLink from "@/components/security/SensitiveDocLink";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
-import { isPinLockedDocType, PIN_LENGTH } from "@/lib/pinLockedDocTypes";
+import { isPinLockedDocType } from "@/lib/pinLockedDocTypes";
+import { PIN_LENGTH } from "@/lib/pinPolicy";
 import { uploadPinLockedDoc, describePinError } from "@/lib/pinLockedDocsApi";
 import PinLockedDocActions from "@/components/security/PinLockedDocActions";
 
@@ -363,7 +364,7 @@ export default function DocumentsSection({ residentId }) {
             </div>
             {lockedUpload && (
               <div>
-                <Label className="flex items-center gap-1"><Lock className="w-3 h-3" />Your Sensitive Document PIN *</Label>
+                <Label className="flex items-center gap-1"><Lock className="w-3 h-3" />Your PIN *</Label>
                 <Input
                   type="password"
                   inputMode="numeric"

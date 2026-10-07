@@ -6,6 +6,7 @@
  * on res.data.error and runs it through taxIdErrorMessage(), so the wording a
  * user sees is identical whichever screen they came from.
  */
+import { PIN_NOT_SET_MESSAGE } from "@/lib/pinPolicy";
 
 // Every tax id — SSN, ITIN and EIN alike — is exactly 9 digits.
 export const TAX_ID_DIGITS = 9;
@@ -28,7 +29,7 @@ export function taxIdErrorMessage(payload = {}) {
     case "not_authorized":
       return "You are not authorized to save tax IDs.";
     case "PIN_NOT_SET":
-      return "Set your SSN access PIN in your profile before saving a tax ID.";
+      return PIN_NOT_SET_MESSAGE;
     case "LOCKED":
       return "Locked after too many failed PIN attempts. Try again in 15 minutes.";
     case "INVALID_PIN":

@@ -315,7 +315,7 @@ export default function ResidentDocumentsTab({ residentId }) {
                   // store a row came from. ResidentDocument rows whose
                   // document_type is flagged sensitive (cheema_packet, etc.)
                   // route through SensitiveDocLink, which gates the open
-                  // action behind the SSN PIN flow. CareHomeFile rows pass
+                  // action behind the one-PIN flow. CareHomeFile rows pass
                   // documentType=undefined → SensitiveDocLink renders a
                   // plain anchor with unchanged behavior.
                   return (

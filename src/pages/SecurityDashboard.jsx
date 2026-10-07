@@ -380,7 +380,7 @@ export default function SecurityDashboard() {
 
   // ---- audit metrics ----
   // TODO(phase-2b): no entity captures login/auth events today. SSNAccessLog tracks
-  // PIN failures (4-digit SSN reveal PIN), which is NOT the same as login. Showing 0
+  // PIN failures (the 6-digit sensitive-data PIN), which is NOT the same as login. Showing 0
   // here until login event tracking lands.
   const failedLogins24h = 0;
 

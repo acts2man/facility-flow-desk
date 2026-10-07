@@ -1,6 +1,6 @@
 // Single source of truth for "is this document type sensitive enough to
-// require a PIN to view?" — gated using the existing SSN PIN flow
-// (canAccessSSN + verifySSNPin + SSNAccessLog). To future-proof a new
+// require a PIN to view?" — gated by the app's one PIN (pinPolicy.js)
+// via verifySSNPin, logged to SSNAccessLog. To future-proof a new
 // sensitive doc type, add its key here; both the Documents tab and the
 // Compliance tab read from this set.
 //

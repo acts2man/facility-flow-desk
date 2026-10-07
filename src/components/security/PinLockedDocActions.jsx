@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/components/ui/use-toast";
 import { Lock, Trash2 } from "lucide-react";
-import { PIN_LENGTH } from "@/lib/pinLockedDocTypes";
+import { PIN_LENGTH } from "@/lib/pinPolicy";
 import { viewPinLockedDoc, deletePinLockedDoc, describePinError } from "@/lib/pinLockedDocsApi";
 
 /**
@@ -100,8 +100,8 @@ export default function PinLockedDocActions({
           <div className="space-y-3">
             <p className="text-sm text-muted-foreground">
               {mode === "delete"
-                ? "Enter your Sensitive Document PIN to permanently delete this file."
-                : "Enter your Sensitive Document PIN. The link works for 60 seconds."}
+                ? "Enter your PIN to permanently delete this file."
+                : "Enter your PIN. The link works for 60 seconds."}
             </p>
             <Input
               type="password"

@@ -6,10 +6,12 @@ import { Input } from "@/components/ui/input";
 import { useToast } from "@/components/ui/use-toast";
 import { Lock } from "lucide-react";
 import { isSensitiveDocType } from "@/lib/sensitiveDocTypes";
+import { PIN_LENGTH, PIN_RE, pinDigits, PIN_NOT_SET_MESSAGE, PIN_WRONG_LENGTH_MESSAGE } from "@/lib/pinPolicy";
+import { describePinError } from "@/lib/pinLockedDocsApi";
 
 /**
  * SensitiveDocLink — drop-in replacement for an <a href={fileUrl} target="_blank">
- * that gates the open action behind the existing SSN PIN flow when the
+ * that gates the open action behind the app's one PIN (pinPolicy.js) when the
  * document type is flagged as sensitive (isSensitiveDocType).
  *
  *   Non-sensitive type  → renders a plain anchor; opens like normal.
@@ -22,7 +24,7 @@ import { isSensitiveDocType } from "@/lib/sensitiveDocTypes";
  *                         are handled and logged by verifySSNPin exactly
  *                         like the W-9 view flow.
  *
- * No new PIN, no new log table — same gate as SSN access.
+ * Same PIN and same shared 5-try / 15-minute lockout as every other PIN gate.
  */
 export default function SensitiveDocLink({
   documentType,
@@ -77,7 +79,7 @@ export default function SensitiveDocLink({
     if (!status.has_pin) {
       toast({
         title: "PIN required",
-        description: "Set your SSN access PIN in your profile before viewing this document.",
+        description: PIN_NOT_SET_MESSAGE,
         variant: "destructive",
       });
       return;
@@ -93,8 +95,8 @@ export default function SensitiveDocLink({
   };
 
   const submitPin = async () => {
-    if (!/^\d{4}$/.test(pin)) {
-      setPinError("PIN must be 4 digits");
+    if (!PIN_RE.test(pin)) {
+      setPinError(PIN_WRONG_LENGTH_MESSAGE);
       return;
     }
     setVerifying(true);
@@ -105,22 +107,15 @@ export default function SensitiveDocLink({
         resident_id: residentId,
         document_id: documentId,
       });
-      if (res?.data?.error) throw new Error(res.data.error);
+      if (res?.data?.error) {
+        setPinError(describePinError(res.data));
+        return;
+      }
       window.open(fileUrl, "_blank", "noopener,noreferrer");
       setOpen(false);
       setPin("");
     } catch (err) {
-      const msg = err?.response?.data?.error || err?.message || "Error";
-      if (msg === "INVALID_PIN") {
-        const remaining = err?.response?.data?.attempts_remaining;
-        setPinError(`Incorrect PIN. ${remaining ?? 0} attempts remaining.`);
-      } else if (msg === "LOCKED") {
-        setPinError("Locked due to too many failed attempts. Try again in 15 minutes.");
-      } else if (msg === "PIN_NOT_SET") {
-        setPinError("Set your SSN access PIN in your profile first.");
-      } else {
-        setPinError(msg);
-      }
+      setPinError(err?.message || "Error");
     } finally {
       setVerifying(false);
     }
@@ -141,7 +136,7 @@ export default function SensitiveDocLink({
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <Lock className="w-4 h-4" />
-              Enter Your 4-Digit PIN
+              Enter Your {PIN_LENGTH}-Digit PIN
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
@@ -152,9 +147,9 @@ export default function SensitiveDocLink({
               type="password"
               inputMode="numeric"
               pattern="[0-9]*"
-              maxLength={4}
+              maxLength={PIN_LENGTH}
               value={pin}
-              onChange={(e) => setPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+              onChange={(e) => setPin(pinDigits(e.target.value))}
               onKeyDown={(e) => e.key === "Enter" && submitPin()}
               className="font-mono text-center text-lg tracking-widest"
               autoFocus
@@ -165,7 +160,7 @@ export default function SensitiveDocLink({
             <Button variant="outline" onClick={() => { setOpen(false); setPin(""); setPinError(""); }}>
               Cancel
             </Button>
-            <Button onClick={submitPin} disabled={verifying || pin.length !== 4}>
+            <Button onClick={submitPin} disabled={verifying || pin.length !== PIN_LENGTH}>
               {verifying ? "Verifying..." : "Submit"}
             </Button>
           </DialogFooter>
