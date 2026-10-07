@@ -6,7 +6,8 @@
 // dialog; an exec clears it from Admin Users.
 //
 // Server side: supabase/migrations/20261007021931_unified_six_digit_pin.sql
-// (_check_sensitive_doc_pin is the one check). Every PIN box reads from here.
+// (_check_sensitive_doc_pin is the one check) and 20261007222445_weak_pin_guard.sql
+// (too-simple PINs refused when set). Every PIN box reads from here.
 export const PIN_LENGTH = 6;
 
 export const PIN_RE = new RegExp(`^\\d{${PIN_LENGTH}}$`);
@@ -16,6 +17,36 @@ export const pinDigits = (value) => String(value ?? "").replace(/\D/g, "").slice
 
 export const PIN_WRONG_LENGTH_MESSAGE = `PIN must be ${PIN_LENGTH} digits`;
 
+// Where staff set it. Same words as the staff notice.
+export const PIN_WHERE = "Profile, next to your name, bottom left";
+
 // What every screen says to someone who has no PIN yet.
 export const PIN_NOT_SET_MESSAGE =
-  `Set your ${PIN_LENGTH}-digit PIN in your profile first (click your name, top right).`;
+  `Set your ${PIN_LENGTH}-digit PIN first: ${PIN_WHERE}.`;
+
+// The rule, shown on the PIN setup screen before they submit.
+export const PIN_RULE_TEXT =
+  `${PIN_LENGTH} digits. Not all one number (000000), not a straight run (123456, 654321), ` +
+  "not a repeating pattern (121212, 123123).";
+
+// Shown when a PIN breaks the rule (screen check, or the server's PIN_TOO_SIMPLE).
+export const PIN_TOO_SIMPLE_MESSAGE =
+  "That PIN is too easy to guess. Don't use the same digit six times (000000), a straight run " +
+  "(123456 or 654321), or a repeating pattern (121212, 123123). Choose a different 6-digit PIN.";
+
+/**
+ * True for a PIN the server refuses as too simple. MUST match
+ * public._sensitive_doc_pin_is_weak() in 20261007222445_weak_pin_guard.sql;
+ * both are tested against supabase/tests/one_pin/weak_pin_examples.json.
+ *   all one digit, repeating pair (121212), repeating triple (123123),
+ *   straight run up or down, including only the wrap-arounds 567890 / 098765.
+ */
+export function isWeakPin(pin) {
+  const p = String(pin ?? "");
+  if (!PIN_RE.test(p)) return false;
+  return /^(\d)\1{5}$/.test(p)
+    || /^(\d\d)\1\1$/.test(p)
+    || /^(\d{3})\1$/.test(p)
+    || "01234567890".includes(p)
+    || "09876543210".includes(p);
+}

@@ -7,7 +7,8 @@
 # Order: the pin_locked_documents fixture, this suite's extra fixture, the 15
 # LIVE function definitions (supabase/rollback/...before.sql), a seed that
 # proves the live reveal_ssn works with an old 4-digit PIN, the two migrations
-# (the second applied twice, to prove it re-runs cleanly), then behaviour.
+# (the second applied twice, to prove it re-runs cleanly), the weak-PIN guard
+# migration (also twice), then behaviour and the weak-PIN proofs.
 # Finally prints a unified diff of each of the 11 replaced functions, live
 # definition vs. the definition after the migration.
 set -euo pipefail
@@ -29,6 +30,7 @@ T="$REPO/supabase/tests/one_pin"
 LIVE="$REPO/supabase/rollback/20261007_one_pin_live_functions_before.sql"
 M1="$REPO/supabase/migrations/20261007021930_pin_locked_sensitive_documents.sql"
 M2="$REPO/supabase/migrations/20261007021931_unified_six_digit_pin.sql"
+M3="$REPO/supabase/migrations/20261007222445_weak_pin_guard.sql"
 WORK="$(mktemp -d)"
 PORT="${PGPORT:-55448}"
 trap 'pg_ctl -D "$WORK/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
@@ -68,8 +70,14 @@ dump "$WORK/after.txt"
 AFTER_MD5="$(run -At -c "select p.proname||'__'||pronargs||' '||md5(pg_get_functiondef(p.oid)) from pg_proc p join pg_namespace n on n.oid=p.pronamespace
                          where n.nspname='public' and p.proname = any(string_to_array('${SIGS// /,}', ',')) order by 1")"
 
+echo "→ $(basename "$M3") (applied twice)"
+quiet -f "$M3"
+quiet -f "$M3"
+
 echo "→ behaviour"
 run -q -f "$T/03_behaviour.sql" 2>&1 | sed -e 's/^psql:.*WARNING:  //'
+echo "→ weak-PIN guard"
+run -q -v weak="$(cat "$T/weak_pin_examples.json")" -f "$T/04_weak_pin.sql" 2>&1 | sed -e 's/^psql:.*WARNING:  //'
 
 if [ -n "${ONE_PIN_DIFF_DIR:-}" ]; then
   mkdir -p "$ONE_PIN_DIFF_DIR"

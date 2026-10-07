@@ -7,7 +7,7 @@
 // Every function resolves to the server's JSON: { success: true, ... } or
 // { error, attempts_remaining?, locked_until? }. Only transport failures throw.
 import { supabase } from "@/lib/supabaseClient";
-import { PIN_NOT_SET_MESSAGE } from "@/lib/pinPolicy";
+import { PIN_NOT_SET_MESSAGE, PIN_TOO_SIMPLE_MESSAGE } from "@/lib/pinPolicy";
 
 const EDGE = "sensitive-doc-access";
 
@@ -49,6 +49,8 @@ export function describePinError(res) {
         : "Locked after too many wrong PINs. Try again in 15 minutes.";
     case "PIN_NOT_SET":
       return PIN_NOT_SET_MESSAGE;
+    case "PIN_TOO_SIMPLE":
+      return PIN_TOO_SIMPLE_MESSAGE;
     case "not_authorized":
       return "You don't have permission to open sensitive documents.";
     default:
