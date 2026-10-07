@@ -5,7 +5,7 @@
 // those lock all of them for 15 minutes. Set or change it in the profile
 // dialog; an exec clears it from Admin Users.
 //
-// Server side: supabase/migrations/20261007015640_unified_six_digit_pin.sql
+// Server side: supabase/migrations/20261007021931_unified_six_digit_pin.sql
 // (_check_sensitive_doc_pin is the one check). Every PIN box reads from here.
 export const PIN_LENGTH = 6;
 

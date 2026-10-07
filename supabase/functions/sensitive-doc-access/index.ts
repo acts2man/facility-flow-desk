@@ -43,7 +43,7 @@ const ALLOWED_MIME: Record<string, string> = {
   "image/jpeg": "jpg",
 };
 // SYNCED with src/lib/pinLockedDocTypes.js and the guard trigger in
-// supabase/migrations/20261007013041_pin_locked_sensitive_documents.sql.
+// supabase/migrations/20261007021930_pin_locked_sensitive_documents.sql.
 const PIN_LOCKED_TYPES = new Set(["ach_cc_form"]);
 const UPLOAD_TYPE = "ach_cc_form";
 const UPLOAD_LABEL = "ACH / Credit Card Form";

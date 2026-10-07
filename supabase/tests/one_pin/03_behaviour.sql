@@ -1,4 +1,4 @@
--- Behaviour proofs for 20261007015640_unified_six_digit_pin.sql.
+-- Behaviour proofs for 20261007021931_unified_six_digit_pin.sql.
 -- Each block raises on failure (ON_ERROR_STOP) and prints PASS on success.
 \set ON_ERROR_STOP 1
 \set acct  '00000000-0000-0000-0000-0000000000a1'

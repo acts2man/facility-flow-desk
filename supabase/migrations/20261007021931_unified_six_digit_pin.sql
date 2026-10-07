@@ -1,7 +1,7 @@
 -- ONE PIN for everything: 6 digits, stored only in sensitive_doc_pin,
 -- 5 wrong tries -> locked 15 minutes, one exec reset.
 --
--- Builds on 20261007013041_pin_locked_sensitive_documents.sql (which created
+-- Builds on 20261007021930_pin_locked_sensitive_documents.sql (which created
 -- sensitive_doc_pin, _check_sensitive_doc_pin and the status/set/verify/reset
 -- RPCs). That file is not edited.
 --

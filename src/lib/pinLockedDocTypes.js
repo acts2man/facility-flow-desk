@@ -8,7 +8,7 @@
 //
 // Keep in sync with:
 //   - supabase/functions/sensitive-doc-access/index.ts (PIN_LOCKED_TYPES)
-//   - the guard trigger in supabase/migrations/20261007013041_pin_locked_sensitive_documents.sql
+//   - the guard trigger in supabase/migrations/20261007021930_pin_locked_sensitive_documents.sql
 //
 // Who may unlock is decided on the server only (_can_access_sensitive_docs()).
 export const PIN_LOCKED_DOC_TYPES = new Set(["ach_cc_form"]);

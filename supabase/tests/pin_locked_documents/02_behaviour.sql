@@ -1,4 +1,4 @@
--- Behaviour proofs for 20261007013041_pin_locked_sensitive_documents.sql.
+-- Behaviour proofs for 20261007021930_pin_locked_sensitive_documents.sql.
 -- Each check raises on failure (ON_ERROR_STOP) and prints PASS on success.
 \set ON_ERROR_STOP 1
 \set acct '00000000-0000-0000-0000-0000000000a1'

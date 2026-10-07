@@ -25,7 +25,7 @@ describe("the one PIN", () => {
   });
 
   it("the server agrees: set and check both require 6 digits", () => {
-    const sql = read("supabase/migrations/20261007015640_unified_six_digit_pin.sql");
+    const sql = read("supabase/migrations/20261007021931_unified_six_digit_pin.sql");
     expect(sql).toContain("p_new_pin !~ '^\\d{6}$'");
     expect(sql).toContain("p_pin ~ '^\\d{6}$'");
     expect(sql).toContain("c_max_attempts constant int      := 5;");
@@ -43,5 +43,33 @@ describe("the one PIN", () => {
   it("there is one PIN section and one reset, not a second 'document PIN'", () => {
     const files = walk(join(root, "src")).map((f) => readFileSync(f, "utf8")).join("\n");
     expect(files).not.toMatch(/Sensitive Document PIN|SensitiveDocPinSection|admin_reset_sensitive_doc_pin/);
+  });
+});
+
+// The live dry-run script carries both migrations inline so one sha256 covers
+// exactly what runs. It must stay byte-identical to the migration files.
+describe("live dry-run script", () => {
+  const script = read("supabase/tests/one_pin/live_dry_run_checks.sql");
+  for (const m of [
+    "supabase/migrations/20261007021930_pin_locked_sensitive_documents.sql",
+    "supabase/migrations/20261007021931_unified_six_digit_pin.sql",
+  ]) {
+    it(`inlines ${m} byte-for-byte`, () => {
+      const begin = `-- >>> BEGIN ${m} (inlined byte-for-byte; edit the migration, not this copy)\n`;
+      const end = `-- <<< END ${m}\n`;
+      const i = script.indexOf(begin);
+      const j = script.indexOf(end);
+      expect(i).toBeGreaterThan(-1);
+      expect(j).toBeGreaterThan(i);
+      expect(script.slice(i + begin.length, j)).toBe(read(m));
+    });
+  }
+
+  it("ends with the deliberate rollback error, and has no COMMIT", () => {
+    expect(script.trimEnd().endsWith("end $$;")).toBe(true);
+    expect(script.slice(script.lastIndexOf("do $$"))).toContain("raise exception 'DRY_RUN_ROLLED_BACK %'");
+    // "end;" alone is PL/pgSQL inside function bodies; these are the
+    // transaction-ending forms.
+    expect(script).not.toMatch(/^\s*(commit|end\s+(transaction|work)|rollback|begin\s*;|start\s+transaction)\b/im);
   });
 });

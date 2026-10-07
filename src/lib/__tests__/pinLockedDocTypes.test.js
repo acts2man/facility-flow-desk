@@ -21,7 +21,7 @@ describe("PIN-locked document types", () => {
   });
 
   it("SQL guard trigger list matches", () => {
-    const src = read("supabase/migrations/20261007013041_pin_locked_sensitive_documents.sql");
+    const src = read("supabase/migrations/20261007021930_pin_locked_sensitive_documents.sql");
     const m = src.match(/c_locked_types constant text\[\] := array\[([^\]]*)\]/);
     expect(m).toBeTruthy();
     expect(m[1].match(/'([^']+)'/g).map((s) => s.slice(1, -1)).sort()).toEqual(ui);
@@ -35,7 +35,7 @@ describe("PIN-locked document types", () => {
 
   it("PIN length is 6 in the UI and in SQL", () => {
     expect(PIN_LENGTH).toBe(6);
-    const sql = read("supabase/migrations/20261007013041_pin_locked_sensitive_documents.sql");
+    const sql = read("supabase/migrations/20261007021930_pin_locked_sensitive_documents.sql");
     expect(sql).toContain("p_new_pin !~ '^\\d{6}$'");
   });
 });

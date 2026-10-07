@@ -1,7 +1,7 @@
 -- ROLLBACK REFERENCE — NOT A MIGRATION. Nothing runs this file automatically.
 --
 -- The live definitions of every function the one-PIN change (migration
--- 20261007015640_unified_six_digit_pin.sql) replaces or depends on, captured
+-- 20261007021931_unified_six_digit_pin.sql) replaces or depends on, captured
 -- from production (ntkmjjfjlipdqxkykrtw) with pg_get_functiondef() on
 -- 2026-10-07 ~01:50 UTC, BEFORE that migration existed. Each body below is
 -- byte-for-byte what live returned; the md5 on each header line is

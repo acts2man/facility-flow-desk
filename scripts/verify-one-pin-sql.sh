@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prove the one-PIN migration (20261007015640_unified_six_digit_pin.sql)
+# Prove the one-PIN migration (20261007021931_unified_six_digit_pin.sql)
 # against a throwaway PostgreSQL cluster. Nothing here touches the live database.
 #
 #   ./scripts/verify-one-pin-sql.sh
@@ -27,8 +27,8 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T1="$REPO/supabase/tests/pin_locked_documents"
 T="$REPO/supabase/tests/one_pin"
 LIVE="$REPO/supabase/rollback/20261007_one_pin_live_functions_before.sql"
-M1="$REPO/supabase/migrations/20261007013041_pin_locked_sensitive_documents.sql"
-M2="$REPO/supabase/migrations/20261007015640_unified_six_digit_pin.sql"
+M1="$REPO/supabase/migrations/20261007021930_pin_locked_sensitive_documents.sql"
+M2="$REPO/supabase/migrations/20261007021931_unified_six_digit_pin.sql"
 WORK="$(mktemp -d)"
 PORT="${PGPORT:-55448}"
 trap 'pg_ctl -D "$WORK/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
@@ -63,12 +63,17 @@ echo "→ $(basename "$M2") (applied twice)"
 quiet -f "$M2"
 quiet -f "$M2"
 dump "$WORK/after.txt"
+# md5 computed inside Postgres (as the live dry run's step 02 does), not over
+# psql's output, which appends a newline after the last record.
+AFTER_MD5="$(run -At -c "select p.proname||'__'||pronargs||' '||md5(pg_get_functiondef(p.oid)) from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+                         where n.nspname='public' and p.proname = any(string_to_array('${SIGS// /,}', ',')) order by 1")"
 
 echo "→ behaviour"
 run -q -f "$T/03_behaviour.sql" 2>&1 | sed -e 's/^psql:.*WARNING:  //'
 
 if [ -n "${ONE_PIN_DIFF_DIR:-}" ]; then
   mkdir -p "$ONE_PIN_DIFF_DIR"
+  printf '%s\n' "$AFTER_MD5" > "$ONE_PIN_DIFF_DIR/after_md5.txt"
   python3 - "$WORK/before.txt" "$WORK/after.txt" "$ONE_PIN_DIFF_DIR" <<'PY'
 import sys, difflib, pathlib
 def load(p):
@@ -77,10 +82,7 @@ def load(p):
         if '\x1f' in rec:
             k, v = rec.split('\x1f', 1); out[k.strip()] = v
     return out
-import hashlib
 b, a = load(sys.argv[1]), load(sys.argv[2])
-pathlib.Path(sys.argv[3], 'after_md5.txt').write_text(
-    ''.join(f"{k} {hashlib.md5(a[k].encode()).hexdigest()}\n" for k in sorted(a)))
 for k in sorted(b):
     if k not in a or k.startswith(('get_ssn_pin_status', 'set_ssn_pin', 'admin_reset_ssn_pin')) or k in b and not b[k]:
         continue   # pass-throughs, or new in this change: no live 'before' to diff

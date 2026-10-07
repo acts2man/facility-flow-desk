@@ -1,4 +1,4 @@
--- Extra fixture for 20261007015640_unified_six_digit_pin.sql. Runs AFTER
+-- Extra fixture for 20261007021931_unified_six_digit_pin.sql. Runs AFTER
 -- supabase/tests/pin_locked_documents/01_fixture.sql (roles, auth.uid(),
 -- pgcrypto, user_profile, functional_assignment, audit_log, is_exec(),
 -- normalize_role(), the four test people).

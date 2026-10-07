@@ -23,7 +23,7 @@ export PATH
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$REPO/supabase/tests/pin_locked_documents"
-MIGRATION="$REPO/supabase/migrations/20261007013041_pin_locked_sensitive_documents.sql"
+MIGRATION="$REPO/supabase/migrations/20261007021930_pin_locked_sensitive_documents.sql"
 WORK="$(mktemp -d)"
 PORT="${PGPORT:-55447}"
 trap 'pg_ctl -D "$WORK/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT

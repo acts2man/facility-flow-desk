@@ -1084,7 +1084,7 @@ const FUNCTION_ROUTES = {
   },
 
   // ── The ONE PIN (6 digits; see src/lib/pinPolicy.js) ─────────────────────
-  // The names say SSN for history only. Since 20261007015640 these four RPCs
+  // The names say SSN for history only. Since 20261007021931 these four RPCs
   // are pass-throughs to the shared PIN in sensitive_doc_pin: one PIN, one
   // 5-try / 15-minute lockout and one exec reset for SSNs, tax IDs, Admin
   // Personnel secrets, facility passwords and every locked document.
