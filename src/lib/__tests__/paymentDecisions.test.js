@@ -91,7 +91,7 @@ describe('DEFECT 1 — the loan deduction is preselected, and a skipped one expl
     expect(attached.state).toBe(LOAN_STATE.ATTACHES);
     expect(attached.amount).toBe(500);
     expect(attached.isFinal).toBe(true);
-    expect(attached.message).toBe('Final installment — $500.00 closes the loan.');
+    expect(attached.message).toBe('Final installment — $500.00 closes the advance.');
     expect(entries).toHaveLength(1);
   });
 
@@ -124,7 +124,7 @@ describe('DEFECT 1 — the loan deduction is preselected, and a skipped one expl
     expect(attached).toBeNull();
     expect(entries[0].state).toBe(LOAN_STATE.PAUSED);
     expect(entries[0].message).toBe(
-      'Paused on 09/01/2026 — Owner said hold until October. Nothing comes off until it is resumed on the Loans screen.',
+      'Paused on 09/01/2026 — Owner said hold until October. Nothing comes off until it is resumed on the Advances screen.',
     );
   });
 
@@ -200,9 +200,9 @@ describe('DEFECT 1 — the loan deduction is preselected, and a skipped one expl
 
   it('a skip needs a typed reason and lands on the payment note', () => {
     expect(loanSkipNote('   ')).toBe('');
-    expect(loanSkipNote('Owner said take it next period')).toBe('Loan deduction skipped: Owner said take it next period');
+    expect(loanSkipNote('Owner said take it next period')).toBe('Advance deduction skipped: Owner said take it next period');
     expect(composeNotes('Second check for the period', loanSkipNote('paid cash on 9/6')))
-      .toBe('Second check for the period\nLoan deduction skipped: paid cash on 9/6');
+      .toBe('Second check for the period\nAdvance deduction skipped: paid cash on 9/6');
     expect(composeNotes('', '')).toBe('');
   });
 });

@@ -144,7 +144,7 @@ export function classifyLoansForPayment({
       entries.push({
         ...base, state: LOAN_STATE.PAUSED, amount: 0,
         message: `Paused${loan.paused_at ? ` on ${fmtDateUS(String(loan.paused_at).slice(0, 10))}` : ''}`
-          + `${reason ? ` — ${reason}` : ''}. Nothing comes off until it is resumed on the Loans screen.`,
+          + `${reason ? ` — ${reason}` : ''}. Nothing comes off until it is resumed on the Advances screen.`,
       });
       continue;
     }
@@ -153,7 +153,7 @@ export function classifyLoansForPayment({
       entries.push({
         ...base, state: LOAN_STATE.NO_PERIOD,
         message: 'This payment has no pay period, so no installment falls due on it. '
-          + 'Pick the loan to deduct one anyway.',
+          + 'Pick the advance to deduct one anyway.',
       });
       continue;
     }
@@ -185,7 +185,7 @@ export function classifyLoansForPayment({
         ...base, state: LOAN_STATE.ATTACHES, amount,
         isFinal: amount >= balance,
         message: amount >= balance
-          ? `Final installment — ${money(amount)} closes the loan.`
+          ? `Final installment — ${money(amount)} closes the advance.`
           : `${money(amount)} of ${money(balance)} still owed.`,
       });
       continue;
@@ -204,7 +204,7 @@ export function classifyLoansForPayment({
     entries.push({
       ...base, state: LOAN_STATE.NOT_ON_PREVIEW,
       message: 'Not on the payout preview for this period — the worker has no approved or scheduled '
-        + 'days in it — so the payout close would not take it. Pick the loan to deduct one anyway.',
+        + 'days in it — so the payout close would not take it. Pick the advance to deduct one anyway.',
     });
   }
 
@@ -221,7 +221,7 @@ export function classifyLoansForPayment({
 /** The note a deliberate skip leaves on the payment. */
 export function loanSkipNote(reason) {
   const r = String(reason || '').trim();
-  return r ? `Loan deduction skipped: ${r}` : '';
+  return r ? `Advance deduction skipped: ${r}` : '';
 }
 
 /** The operator's notes plus the skip note, one per line, nothing doubled. */

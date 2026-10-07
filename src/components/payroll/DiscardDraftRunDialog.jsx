@@ -125,7 +125,7 @@ export default function DiscardDraftRunDialog({ batchId, companyName, onClose, o
                   </p>
                   <ul className="mt-2 list-disc space-y-0.5 pl-5 text-xs text-muted-foreground">
                     <li>No time report is touched — the {plan.timecards_touched === 0 ? "count is" : "counts are"} checked before and after.</li>
-                    <li>No loan installment is touched.</li>
+                    <li>No advance installment is touched.</li>
                     <li>No check-register or 1099 ledger row exists yet to touch.</li>
                     {handBack > 0 && (
                       <li className="text-foreground">

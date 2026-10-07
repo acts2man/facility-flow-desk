@@ -586,7 +586,7 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
           `${money(res.net)} · ${res.llc_name} · ${cfg.label}${res.reference ? ` ${res.reference}` : ""}`
           + ` — ${res.timecards_marked} day${res.timecards_marked === 1 ? "" : "s"} settled`
           + `, ${res.adjustments_applied} adjustment${res.adjustments_applied === 1 ? "" : "s"} applied`
-          + (res.loan_installment_id ? ", loan installment taken" : ""),
+          + (res.loan_installment_id ? ", advance installment taken" : ""),
       });
       await onRecorded?.(res);
       onClose?.();
@@ -636,7 +636,7 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
               <dd className="text-right tabular-nums">{money(preview.gross)}</dd>
               <dt className="text-muted-foreground">Adjustments</dt>
               <dd className="text-right tabular-nums">{money(preview.adjustments_total)}</dd>
-              <dt className="text-muted-foreground">Loan deduction</dt>
+              <dt className="text-muted-foreground">Advance deduction</dt>
               <dd className="text-right tabular-nums">−{money(preview.loan_deduction)}</dd>
               <dt className="border-t border-border pt-1.5 font-semibold">Net</dt>
               <dd className="border-t border-border pt-1.5 text-right font-semibold tabular-nums">
@@ -658,11 +658,11 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
                 </li>
                 <li>
                   {preview.loan_installment_id
-                    ? `take a ${money(preview.loan_deduction)} loan installment`
-                      + (selectedEntry?.isFinal && loanNum >= selectedEntry.balance ? " — the FINAL one; this closes the loan" : "")
+                    ? `take a ${money(preview.loan_deduction)} advance installment`
+                      + (selectedEntry?.isFinal && loanNum >= selectedEntry.balance ? " — the FINAL one; this closes the advance" : "")
                     : skippingLoan
-                      ? `take no loan installment — skipped on purpose: ${loanSkipReason.trim()}`
-                      : "take no loan installment"}
+                      ? `take no advance installment — skipped on purpose: ${loanSkipReason.trim()}`
+                      : "take no advance installment"}
                 </li>
                 <li>write the matching check-register row and the 1099 ledger row</li>
                 {!preview.taxable_1099 && (
@@ -921,15 +921,15 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
             <div className="rounded-md border border-border p-3">
               <div className="flex items-center gap-1.5">
                 <HandCoins className="h-3.5 w-3.5 text-muted-foreground" />
-                <Label className="text-xs">Loan deduction</Label>
+                <Label className="text-xs">Advance deduction</Label>
               </div>
               {!effectiveStaffId ? (
                 <p className="mt-1 text-xs text-muted-foreground">Pick a worker first.</p>
               ) : loanQ.isLoading || (periodStart && periodEnd && attachQ.isLoading) ? (
-                <p className="mt-1 text-xs text-muted-foreground">Checking for loans…</p>
+                <p className="mt-1 text-xs text-muted-foreground">Checking for advances…</p>
               ) : loanEntries.length === 0 ? (
                 <p className="mt-1 text-xs text-muted-foreground">
-                  No active loan for {workerName || "this worker"}.
+                  No active advance for {workerName || "this worker"}.
                 </p>
               ) : (
                 <div className="mt-2 space-y-2">
@@ -951,7 +951,7 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
                           onChange={() => { setLoanTouched(true); setLoanId(e.loan.id); }}
                         />
                         <span className="flex-1">
-                          <span className="font-medium">{e.loan.description || "Loan"}</span>
+                          <span className="font-medium">{e.loan.description || "Advance"}</span>
                           {" · "}{money(e.balance)} left
                           {e.loan.llc_id && <span className="text-muted-foreground"> · lent by {llcLabelFor(e.loan.llc_id)}</span>}
                           <span className={`block text-xs ${
@@ -988,7 +988,7 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
                   {selectedLoan && (
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <Label className="text-xs">Loan amount</Label>
+                        <Label className="text-xs">Advance amount</Label>
                         <Input
                           type="number" step="0.01" min="0" inputMode="decimal"
                           value={loanAmount}
@@ -1002,7 +1002,7 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
                         {selectedEntry && loanNum > 0 && loanNum >= selectedEntry.balance
                           && loanNum <= Number(selectedLoan.balance_remaining) && (
                           <p className="mt-1 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
-                            Final installment — this closes the loan.
+                            Final installment — this closes the advance.
                           </p>
                         )}
                       </div>
@@ -1019,7 +1019,7 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
                         rows={2}
                         value={loanSkipReason}
                         onChange={(e) => setLoanSkipReason(e.target.value)}
-                        placeholder="e.g. Paid in cash on 9/6 — record it on the Loans screen"
+                        placeholder="e.g. Paid in cash on 9/6 — record it on the Advances screen"
                       />
                       {skipReasonMissing && (
                         <p className="mt-1 text-xs text-red-600">
@@ -1042,13 +1042,13 @@ function ContractorPaymentForm({ row, staffId, staffName, onClose, onRecorded })
               <div className="flex items-baseline justify-between text-sm">
                 <span className="text-muted-foreground">
                   {money(grossNum)} gross {adjTotal < 0 ? "−" : "+"} {money(Math.abs(adjTotal))} adjustments
-                  {loanNum > 0 ? ` − ${money(loanNum)} loan` : ""}
+                  {loanNum > 0 ? ` − ${money(loanNum)} advance` : ""}
                 </span>
                 <span className="text-xl font-semibold tabular-nums">{money(net)}</span>
               </div>
               {net < 0 && (
                 <p className="mt-1 text-xs text-red-600">
-                  Net is negative. A payment cannot be negative — reduce the loan deduction or split
+                  Net is negative. A payment cannot be negative — reduce the advance deduction or split
                   it across pay periods.
                 </p>
               )}

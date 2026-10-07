@@ -57,7 +57,7 @@ export default function VoidContractorPaymentDialog({ payment, onClose, onDone }
           `${res.timecards_reverted} day${res.timecards_reverted === 1 ? "" : "s"} back to approved`
           + `, ${res.adjustments_unapplied} adjustment${res.adjustments_unapplied === 1 ? "" : "s"} payable again`
           + (res.loan_installment_reversed
-            ? `, ${money(res.loan_amount_restored)} restored to the loan balance`
+            ? `, ${money(res.loan_amount_restored)} restored to the advance balance`
             : ""),
       });
       await onDone?.(res);
@@ -99,8 +99,8 @@ export default function VoidContractorPaymentDialog({ payment, onClose, onDone }
                 </li>
                 <li>
                   {preview.loan_installment_reversed
-                    ? `restore ${money(preview.loan_amount_restored)} to the loan balance`
-                    : "leave the loan balance alone — this payment took no installment"}
+                    ? `restore ${money(preview.loan_amount_restored)} to the advance balance`
+                    : "leave the advance balance alone — this payment took no installment"}
                 </li>
               </ul>
             ) : (
@@ -108,7 +108,7 @@ export default function VoidContractorPaymentDialog({ payment, onClose, onDone }
                 <li>void the matching check-register row</li>
                 <li>put the days this payment settled back to approved, payable again</li>
                 <li>make the adjustments it applied available again</li>
-                <li>reverse any loan installment it took and restore the balance</li>
+                <li>reverse any advance installment it took and restore the balance</li>
               </ul>
             )}
             <p className="mt-1">

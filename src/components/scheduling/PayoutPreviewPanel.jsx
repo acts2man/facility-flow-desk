@@ -406,7 +406,7 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
     const headers = [
       "Paying LLC", "Worker", "Worked At", "Days", "Day Source", "Status",
       "Open Days", "Approved Days", "Unconfirmed Days", "Awaiting Approval",
-      "Rate", "Gross", "Loan", "Adjustments", "Net", "Pay Method", "Flag",
+      "Rate", "Gross", "Advance", "Adjustments", "Net", "Pay Method", "Flag",
       // A supplemental line looks like a data error in a spreadsheet — a worker
       // with no days and an amount — unless the export says what it is and
       // which period the money came from.
@@ -570,7 +570,7 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
               <th className="p-2">Status</th>
               <th className="p-2 text-right">Rate</th>
               <th className="p-2 text-right">Gross</th>
-              <th className="p-2 text-right">Loan</th>
+              <th className="p-2 text-right">Advance</th>
               <th className="p-2 text-right">Adjustments</th>
               <th className="p-2 text-right">Net</th>
               <th className="p-2">
