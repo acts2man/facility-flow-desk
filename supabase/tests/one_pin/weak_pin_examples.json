@@ -1,0 +1,57 @@
+{
+  "_comment": "Shared by src/lib/__tests__/pinPolicy.test.js and supabase/tests/one_pin/04_weak_pin.sql (via scripts/verify-one-pin-sql.sh). Blocked = refused by set_sensitive_doc_pin; allowed = accepted. 678901 and 210987 are allowed on purpose: only the two wrap-around runs 567890 and 098765 are blocked.",
+  "blocked": {
+    "all_one_digit": [
+      "000000",
+      "111111",
+      "777777",
+      "999999"
+    ],
+    "run_up": [
+      "012345",
+      "123456",
+      "234567",
+      "345678",
+      "456789",
+      "567890"
+    ],
+    "run_down": [
+      "987654",
+      "876543",
+      "765432",
+      "654321",
+      "543210",
+      "098765"
+    ],
+    "repeating_pair": [
+      "121212",
+      "909090",
+      "010101",
+      "989898"
+    ],
+    "repeating_triple": [
+      "123123",
+      "907907",
+      "112112",
+      "100100",
+      "456456"
+    ]
+  },
+  "allowed": [
+    "384719",
+    "246810",
+    "135791",
+    "112233",
+    "864213",
+    "678901",
+    "210987",
+    "123321",
+    "121213",
+    "102938",
+    "000001",
+    "987650",
+    "192837",
+    "505051"
+  ],
+  "total_weak_pins": 1102
+}

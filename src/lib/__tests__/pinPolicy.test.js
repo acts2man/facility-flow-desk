@@ -1,7 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { PIN_LENGTH, PIN_RE, pinDigits } from "@/lib/pinPolicy";
+import { PIN_LENGTH, PIN_RE, pinDigits, isWeakPin, PIN_TOO_SIMPLE_MESSAGE, PIN_NOT_SET_MESSAGE } from "@/lib/pinPolicy";
+import { describePinError } from "@/lib/pinLockedDocsApi";
 
 const root = join(__dirname, "..", "..", "..");
 const read = (p) => readFileSync(join(root, p), "utf8");
@@ -70,6 +71,64 @@ describe("live dry-run script", () => {
     expect(script.slice(script.lastIndexOf("do $$"))).toContain("raise exception 'DRY_RUN_ROLLED_BACK %'");
     // "end;" alone is PL/pgSQL inside function bodies; these are the
     // transaction-ending forms.
+    expect(script).not.toMatch(/^\s*(commit|end\s+(transaction|work)|rollback|begin\s*;|start\s+transaction)\b/im);
+  });
+});
+
+// The too-simple rule. The same example list drives the SQL proofs
+// (supabase/tests/one_pin/04_weak_pin.sql), so screen and server can't drift.
+describe("weak-PIN rule", () => {
+  const ex = JSON.parse(read("supabase/tests/one_pin/weak_pin_examples.json"));
+
+  for (const [group, pins] of Object.entries(ex.blocked)) {
+    it(`blocks ${group}: ${pins.join(", ")}`, () => {
+      for (const p of pins) expect(isWeakPin(p)).toBe(true);
+    });
+  }
+
+  it(`allows ${ex.allowed.join(", ")}`, () => {
+    for (const p of ex.allowed) expect(isWeakPin(p)).toBe(false);
+  });
+
+  it(`blocks exactly ${ex.total_weak_pins} of the 1,000,000 PINs (same total the SQL proof counts)`, () => {
+    let n = 0;
+    for (let i = 0; i < 1_000_000; i++) if (isWeakPin(String(i).padStart(6, "0"))) n++;
+    expect(n).toBe(ex.total_weak_pins);
+  });
+
+  it("server refuses with PIN_TOO_SIMPLE, and the screen has words for it", () => {
+    const sql = read("supabase/migrations/20261007222445_weak_pin_guard.sql");
+    expect(sql).toContain("return jsonb_build_object('error', 'PIN_TOO_SIMPLE');");
+    expect(describePinError({ error: "PIN_TOO_SIMPLE" })).toBe(PIN_TOO_SIMPLE_MESSAGE);
+  });
+
+  it("tells staff the PIN is in Profile, next to your name, bottom left", () => {
+    expect(PIN_NOT_SET_MESSAGE).toContain("Profile, next to your name, bottom left");
+    const files = walk(join(root, "src")).map((f) => readFileSync(f, "utf8")).join("\n");
+    expect(files).not.toMatch(/name, top right|PIN in your profile menu/);
+  });
+});
+
+describe("weak-PIN live dry-run script", () => {
+  const script = read("supabase/tests/one_pin/live_dry_run_weak_pin.sql");
+  const m = "supabase/migrations/20261007222445_weak_pin_guard.sql";
+
+  it("inlines the migration byte-for-byte", () => {
+    const begin = `-- >>> BEGIN ${m} (inlined byte-for-byte; edit the migration, not this copy)\n`;
+    const end = `-- <<< END ${m}\n`;
+    const i = script.indexOf(begin);
+    const j = script.indexOf(end);
+    expect(i).toBeGreaterThan(-1);
+    expect(j).toBeGreaterThan(i);
+    expect(script.slice(i + begin.length, j)).toBe(read(m));
+  });
+
+  it("starts with the one-transaction guard and ends with the deliberate rollback, no COMMIT", () => {
+    const guard = script.indexOf("select set_config('dry.one_tx', 'yes', true);");
+    expect(guard).toBeGreaterThan(-1);
+    expect(guard).toBeLessThan(script.indexOf(`-- >>> BEGIN ${m}`));
+    expect(script.trimEnd().endsWith("end $$;")).toBe(true);
+    expect(script.slice(script.lastIndexOf("do $$"))).toContain("raise exception 'DRY_RUN_ROLLED_BACK %'");
     expect(script).not.toMatch(/^\s*(commit|end\s+(transaction|work)|rollback|begin\s*;|start\s+transaction)\b/im);
   });
 });

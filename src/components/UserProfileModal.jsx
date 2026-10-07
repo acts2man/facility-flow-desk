@@ -8,7 +8,7 @@ import { Upload, Loader2, Lock, ShieldCheck, Shield } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { canAccessSSN } from "@/lib/permissions";
 import { supabase } from "@/lib/supabaseClient";
-import { PIN_LENGTH, PIN_RE, pinDigits, PIN_WRONG_LENGTH_MESSAGE } from "@/lib/pinPolicy";
+import { PIN_LENGTH, PIN_RE, pinDigits, PIN_WRONG_LENGTH_MESSAGE, PIN_RULE_TEXT, PIN_TOO_SIMPLE_MESSAGE, isWeakPin } from "@/lib/pinPolicy";
 import { describePinError } from "@/lib/pinLockedDocsApi";
 
 const PROFILE_PHOTO_BUCKET = "user-profile-photos";
@@ -39,6 +39,11 @@ export default function UserProfileModal({ open, onOpenChange, user, onProfileUp
     }
     if (!PIN_RE.test(pinForm.next)) {
       setPinMessage({ type: "error", text: PIN_WRONG_LENGTH_MESSAGE });
+      return;
+    }
+    // Same rule the server enforces (set_sensitive_doc_pin -> PIN_TOO_SIMPLE).
+    if (isWeakPin(pinForm.next)) {
+      setPinMessage({ type: "error", text: PIN_TOO_SIMPLE_MESSAGE });
       return;
     }
     if (pinForm.next !== pinForm.confirm) {
@@ -258,7 +263,10 @@ export default function UserProfileModal({ open, onOpenChange, user, onProfileUp
                 )}
               </div>
               <p className="text-xs text-muted-foreground">
-                {PIN_LENGTH} digits. One PIN for SSNs, tax IDs, stored passwords and locked documents (Cheema, Social Security Card, ACH / Credit Card). Keep it private. 5 wrong attempts locks you out of all of them for 15 minutes.
+                One PIN for SSNs, tax IDs, stored passwords and locked documents (Cheema, Social Security Card, ACH / Credit Card). Keep it private. 5 wrong attempts locks you out of all of them for 15 minutes.
+              </p>
+              <p className="text-xs font-medium text-foreground">
+                {PIN_RULE_TEXT}
               </p>
               {pinStatus?.locked && (
                 <p className="text-xs text-red-600">
@@ -284,6 +292,9 @@ export default function UserProfileModal({ open, onOpenChange, user, onProfileUp
                   value={pinForm.next}
                   onChange={e => setPinForm(p => ({ ...p, next: pinDigits(e.target.value) }))}
                 />
+                {isWeakPin(pinForm.next) && (
+                  <p className="text-xs text-red-600 mt-1">{PIN_TOO_SIMPLE_MESSAGE}</p>
+                )}
               </div>
               <div>
                 <label className="text-xs font-semibold text-muted-foreground">CONFIRM NEW PIN</label>

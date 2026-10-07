@@ -29,6 +29,7 @@ import {
 } from "@/lib/facilityOperationsData";
 import { fmtDateTime } from "@/components/carehome/operations/opsUi";
 import { Check, Copy, Eye, EyeOff, HelpCircle, KeyRound, ShieldAlert } from "lucide-react";
+import { PIN_NOT_SET_MESSAGE } from "@/lib/pinPolicy";
 
 const REVEAL_SECONDS = 30;
 
@@ -284,7 +285,7 @@ export function SecretField({
 
           {canAccess && !hasPin && (
             <span className="text-[11px] text-amber-600 ml-auto">
-              Set your 6-digit PIN in your profile menu to view or change stored credentials.
+              {PIN_NOT_SET_MESSAGE}
             </span>
           )}
         </div>
