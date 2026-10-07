@@ -1,4 +1,4 @@
--- Throwaway fixture for 20261007000439_pin_locked_sensitive_documents.sql.
+-- Throwaway fixture for 20261007013041_pin_locked_sensitive_documents.sql.
 -- is_exec() and normalize_role() are VERBATIM from live (ntkmjjfjlipdqxkykrtw,
 -- pg_get_functiondef, 2026-10-07). resident_document carries the live columns
 -- and the live authenticated_all policy. Supabase's default privileges (read
