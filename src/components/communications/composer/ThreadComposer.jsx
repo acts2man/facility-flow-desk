@@ -6,6 +6,7 @@ import { READ_ONLY_MESSAGE } from "@/components/ReadOnlyTooltip";
 import { getDepartmentEmailConfig } from "@/lib/departmentEmailConfig";
 import { useLlcSenders, findLlcSender, resolveLlcSenderIdentity, buildLlcSignatureHtml, isWorkforceThread } from "@/lib/llcSenders";
 import { mailboxSignatureHtml, signatureBlockHtml, findSignatureElement, swapSignature } from "@/lib/mailboxSignatures";
+import { fromNameForAddress } from "@/lib/composerFrom";
 import { useDraftAutoSave } from "@/lib/useDraftAutoSave";
 import { uploadCommunicationAttachment } from "@/lib/supabaseStorageClient";
 import {
@@ -685,7 +686,15 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
               : (llcIdentity?.fromName ? `${llcIdentity.fromName} — sending disabled` : "Sending disabled")}
           </span>
         ) : channel === "email" ? (
-          <FromSelect value={fromEmail} onChange={setFromEmail} options={fromOptions} />
+          <FromSelect
+            value={fromEmail}
+            onChange={(email) => {
+              // Name and address switch together — never "Billing Department <njohnson@…>".
+              setFromEmail(email);
+              setFromName(fromNameForAddress(fromOptions, email, fromName));
+            }}
+            options={fromOptions}
+          />
         ) : (
           <span style={{ fontWeight: "600", color: "hsl(var(--foreground))" }}>{userDisplayName}</span>
         )}
