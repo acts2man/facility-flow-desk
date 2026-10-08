@@ -14,7 +14,8 @@ import { syncCollectionBalanceFromInvoices } from "@/lib/syncCollectionBalanceFr
 import { uploadPaymentProofs } from "@/lib/supabaseStorageClient";
 import { paymentAttachmentLabel } from "@/lib/paymentAttachmentLabel";
 import { formatFacilityDisplayName } from "@/lib/facilityNames";
-import { CASHED_BY_OPTIONS, cashDispositionLabel, deriveCashedByChoice } from "@/lib/cashNotDeposited";
+import { CASHED_BY_OPTIONS, cashCustodyFromChoice, cashDispositionLabel, deriveCashedByChoice } from "@/lib/cashNotDeposited";
+import { createEnvelopePickupTasks, shouldCreatePickupTasks, writeThenPickup } from "@/lib/cashEnvelopePickup";
 import PaymentAllocationEditor from "@/components/billing/PaymentAllocationEditor";
 import { Loader2, Pencil, AlertCircle, Paperclip, X, FileText, Wallet } from "lucide-react";
 
@@ -108,11 +109,7 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
     Math.abs(parsedAmount - (originalAmount || 0)) > AMOUNT_EPS;
 
   // ── Cash — not deposited (retroactive tagging) ──────────────────────────────
-  const cashedByOpt = CASHED_BY_OPTIONS.find((o) => o.value === cashedByChoice) || null;
-  const cashDisposition = cashNotDeposited ? (cashedByOpt?.disposition || null) : null;
-  const cashTakenBy = cashNotDeposited
-    ? (cashedByChoice === "other" ? (cashedByOther.trim() || null) : (cashedByOpt?.name || null))
-    : null;
+  const { cashTakenBy, cashDisposition } = cashCustodyFromChoice(cashNotDeposited, cashedByChoice, cashedByOther);
   const cashSelectionValid =
     !cashNotDeposited ||
     (!!cashedByChoice &&
@@ -179,8 +176,23 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
     setExistingUrls(prev => prev.filter((_, i) => i !== idx));
   };
 
+  // Envelope pickup tasks: raised only when this save moves the payment INTO
+  // "cash not deposited + envelope" from anything else (the stored `payment`
+  // is the before-value), and only after every payment write has succeeded.
+  const pickupAfterEdit = async (res) => {
+    const after = { cash_not_deposited: cashNotDeposited, cash_taken_by: cashTakenBy };
+    if (!shouldCreatePickupTasks(payment, after)) return;
+    const user = await resolveCurrentActor(base44);
+    await createEnvelopePickupTasks(base44, {
+      checkGroupId: payment.check_group_id || null,
+      paymentId: res?.newPaymentId || payment.id,
+      actor: user,
+      edited: true,
+    });
+  };
+
   const editMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: () => writeThenPickup(async () => {
       if (!method) throw new Error("Please select a payment method");
       if (!paymentDate) throw new Error("Payment date is required");
       if (amountChanged && (isNaN(parsedAmount) || parsedAmount <= 0)) {
@@ -346,7 +358,7 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
         } catch (syncErr) {
           console.warn("[EditPaymentDialog] collection balance sync failed:", syncErr?.message);
         }
-        return { amountChanged: true };
+        return { amountChanged: true, newPaymentId: res.data.payment_id || payment.id };
       }
 
       // 3. Allocation — same row id on a non-amount edit, so write it here.
@@ -396,8 +408,8 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
           } : {}),
         },
       };
-    },
-    onSuccess: ({ amountChanged: didAmount, saved } = {}) => {
+    }, pickupAfterEdit),
+    onSuccess: ({ amountChanged: didAmount, saved, pickupWarning } = {}) => {
       // The split changes on almost any of these paths (trigger-written or
       // hand-written), so always refetch it.
       qc.invalidateQueries({ queryKey: ["payment-allocations"] });
@@ -428,6 +440,9 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
         qc.invalidateQueries({ queryKey: ["accounting-payments"], refetchType: "none" });
       }
       toast({ title: didAmount ? "Payment amount updated" : "Payment updated" });
+      if (pickupWarning) {
+        toast({ title: "Envelope pickup task not created", description: pickupWarning, variant: "destructive" });
+      }
       onOpenChange(false);
     },
     onError: (err) => toast({ title: "Error updating payment", description: err.message, variant: "destructive" }),

@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
-import { CASHED_BY_OPTIONS, cashDispositionLabel, deriveCashedByChoice } from "@/lib/cashNotDeposited";
+import { PNI_CASHED_BY_OPTIONS, cashDispositionLabel, deriveCashedByChoice } from "@/lib/cashNotDeposited";
 import { resolveResidentLlc } from "@/lib/residentLlcChain";
 import { requireResidentLlcId } from "@/lib/pniResidentLlc";
 import { formatFacilityDisplayName } from "@/lib/facilityNames";
@@ -119,7 +119,7 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
       // Edit never WRITES the cash columns (see the edit payload below); the
       // state is prefilled only so the read-only banner can show what is stored.
       setCashNotDeposited(!!editEntry.cash_not_deposited);
-      const derived = deriveCashedByChoice(editEntry);
+      const derived = deriveCashedByChoice(editEntry, PNI_CASHED_BY_OPTIONS);
       setCashedByChoice(derived.choice);
       setCashedByOther(derived.other);
       setAlloc({ rows: [], dirty: false, valid: true, manual: false });
@@ -145,7 +145,7 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
   }, [open, mode, editEntry, prefill?.amount, prefill?.date, prefill?.description]);
 
   // Custody vs disposition, resolved exactly as the payment dialog does.
-  const cashedByOpt = CASHED_BY_OPTIONS.find(o => o.value === cashedByChoice) || null;
+  const cashedByOpt = PNI_CASHED_BY_OPTIONS.find(o => o.value === cashedByChoice) || null;
   const cashDisposition = cashNotDeposited ? (cashedByOpt?.disposition || null) : null;
   const cashTakenBy = cashNotDeposited
     ? (cashedByChoice === "other" ? (cashedByOther.trim() || null) : (cashedByOpt?.name || null))
@@ -583,7 +583,7 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
                         <SelectValue placeholder="Who took the cash…" />
                       </SelectTrigger>
                       <SelectContent>
-                        {CASHED_BY_OPTIONS.map(o => (
+                        {PNI_CASHED_BY_OPTIONS.map(o => (
                           <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
                         ))}
                       </SelectContent>

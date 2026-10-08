@@ -32,11 +32,36 @@
 // Allocation section. `disposition` is retained because accounting_payment
 // still carries the legacy cash_disposition column (the per-home report reads
 // it); it is the custodian's default bucket, not the split.
+// The envelope choice stores exactly this text in cash_taken_by, with the same
+// '1099' disposition "Other…" uses — so saving it writes the same columns an
+// "Other…" entry of this text would. Picking it is what raises the pickup tasks
+// (src/lib/cashEnvelopePickup.js). Payment dialogs only; PNI hides it.
+export const ENVELOPE_CASH_TAKEN_BY = "Placed in envelope for pickup later (MJ)";
+
 export const CASHED_BY_OPTIONS = [
   { value: "mark", label: "Mark LaBella", name: "Mark LaBella", disposition: "owner_draw" },
   { value: "javier", label: "Javier Castro", name: "Javier Castro", disposition: "1099" },
+  { value: "envelope", label: ENVELOPE_CASH_TAKEN_BY, name: ENVELOPE_CASH_TAKEN_BY, disposition: "1099" },
   { value: "other", label: "Other…", name: null, disposition: "1099" },
 ];
+
+// The PNI dialog's list: the envelope pickup flow is for payments only.
+export const PNI_CASHED_BY_OPTIONS = CASHED_BY_OPTIONS.filter((o) => o.value !== "envelope");
+
+/**
+ * The two custody columns a "Cash taken by" choice writes. Shared by Post
+ * Payment and Edit Payment so the envelope choice and an "Other…" entry of the
+ * same text are provably the same write.
+ * @returns {{ cashTakenBy: string|null, cashDisposition: string|null }}
+ */
+export function cashCustodyFromChoice(cashNotDeposited, choice, otherText, options = CASHED_BY_OPTIONS) {
+  if (!cashNotDeposited) return { cashTakenBy: null, cashDisposition: null };
+  const opt = options.find((o) => o.value === choice) || null;
+  return {
+    cashTakenBy: choice === "other" ? ((otherText || "").trim() || null) : (opt?.name || null),
+    cashDisposition: opt?.disposition || null,
+  };
+}
 
 // Friendly label for a stored disposition / payout_type value.
 export function cashDispositionLabel(disposition) {
@@ -61,10 +86,10 @@ export const PAYOUT_CLASS_OPTIONS = [
  * selected.
  * @returns {{ choice: string, other: string }}
  */
-export function deriveCashedByChoice(payment) {
+export function deriveCashedByChoice(payment, options = CASHED_BY_OPTIONS) {
   if (!payment?.cash_not_deposited) return { choice: "", other: "" };
   const name = payment.cash_taken_by || "";
-  const match = CASHED_BY_OPTIONS.find((o) => o.name && o.name === name);
+  const match = options.find((o) => o.name && o.name === name);
   if (match) return { choice: match.value, other: "" };
   return { choice: "other", other: name };
 }
