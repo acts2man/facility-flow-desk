@@ -3,6 +3,27 @@
 **Error Found** tasks (`task.task_type = 'error_found'`) are internal error
 reports. They are routed to **Operations**, and only Operations can close them.
 
+## On-screen names
+
+Since 2026-10-08 the screen calls these **"Possible correction"**. Only the
+words changed; every internal name stays: `task_type = 'error_found'`, every
+`error_*` column, `OPERATIONS_ROLE`, and the stored `task_event.detail` strings
+(`"error reported · …"`, `"error report reopened"`), which the timeline parses.
+
+| Where | On screen |
+|---|---|
+| Task type (dropdown, Type filter, badge) | Possible correction |
+| Operations' tab on /tasks | Possible corrections |
+| Monthly report card | Corrections found by month |
+| Create dialog | Report a possible correction (button: Submit) |
+| Alert / email subject | Possible correction: … |
+| System Health check | Possible Correction Routing |
+
+"Correction" is also used for timecard correction links, payroll/rate
+corrections, hold corrections, invoice `correction_note`, the licensing "Plan of
+correction", and the Help & Support category "Data Correction". The create
+dialog points CRM bugs to Help & Support.
+
 ## How the route is resolved
 
 Operations is not a functional role of its own. The person who is Operations
@@ -67,3 +88,46 @@ An Error Found report can name the staff member who made the error, in
   or `v_task_metrics`.
 - `task_error_fields_check` requires all three columns to be NULL unless
   `task_type = 'error_found'`.
+
+## Review outcome and type
+
+Migration `20261008003359_task_error_review_outcome_and_type.sql` adds four
+columns, all NULL unless `task_type = 'error_found'` (`task_error_fields_check`):
+
+- **`error_review_outcome`**: `needs_review` / `confirmed_error` /
+  `not_an_error`. **NULL reads as needs review.** There is no column default,
+  because a default would also be written onto ordinary tasks, which the check
+  refuses. Existing reports stay NULL and are marked by hand.
+- **`error_review_decided_by` + `error_review_decided_at`**: who decided and
+  when. Both or neither, and present **exactly** when the outcome is
+  `confirmed_error` or `not_an_error` (`task_error_review_decided_check`).
+  "Back to needs review" writes NULL and clears both.
+- **`error_type`**: optional. One of `wrong_account_or_invoice`,
+  `payment_not_posted`, `wrong_amount`, `check_not_logged`,
+  `wrong_status_or_coding`, `other` (`task_error_type_check`). Labels live in
+  `src/lib/taskErrorReview.js` (`ERROR_TYPE_OPTIONS`).
+
+Who can do what (`src/lib/taskErrorReview.js`):
+
+- **Outcome:** only a closer (`canCloseErrorFound`), on an open **or** closed
+  report, from the Possible corrections tab card or the task detail dialog.
+  Each change writes an `edited` task_event whose detail starts with
+  `review outcome`. Setting it closes nothing, creates nothing and alerts nobody.
+- **Type:** the reporter while the report is open (Edit dialog); Operations
+  always (the review panel, which also works on closed reports).
+- **The reporter never sees the outcome on screen.** The card and the detail
+  dialog show it only to closers, and the timeline drops `review outcome` lines
+  for everyone else. This is screen-level only: RLS and `can_see_task` are
+  unchanged, so the column is still readable through the API by anyone who
+  can read the row.
+
+## Attachments on the create form
+
+The create form takes screenshots and files (drag and drop, Attach, or paste a
+screenshot anywhere in the dialog), using `src/components/support/AttachmentPicker.jsx`
+as-is (25 MB per file; images, pdf, doc/docx, xls/xlsx, txt). On submit they
+are uploaded to the **`care-home-files`** bucket (public, no login needed to
+open a link) under a fresh UUID folder, then stored in `task.attachments` in
+the same `{ name, url, uploaded_at, uploaded_by }` shape the card **Attach**
+button writes. `uploaded_by` is the uploader's email. The comment box in the
+task detail dialog also accepts a pasted screenshot.

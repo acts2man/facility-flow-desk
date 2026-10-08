@@ -163,10 +163,10 @@ export function operationsRoutingHealth(users, rolesFor) {
 export function operationsRoutingMessage(health, nameOf = (u) => u?.email || u?.id) {
   if (!health || health.status === "ok") return null;
   if (health.status === "unassigned") {
-    return `No active user holds the "${OPERATIONS_ROLE}" role. Error Found reports are going to the platform owner instead of Operations. Fix: Admin Users → Additional Roles → add "Operations" to the Operations lead.`;
+    return `No active user holds the "${OPERATIONS_ROLE}" role. Possible corrections are going to the platform owner instead of Operations. Fix: Admin Users → Additional Roles → add "Operations" to the Operations lead.`;
   }
   const names = health.holders.map(nameOf).join(", ");
-  return `${health.holders.length} users hold the "${OPERATIONS_ROLE}" role (${names}). Every one of them is alerted on each Error Found report, but ownership is ambiguous — it should be exactly one person. Fix: Admin Users → Additional Roles → remove it from all but the Operations lead.`;
+  return `${health.holders.length} users hold the "${OPERATIONS_ROLE}" role (${names}). Every one of them is alerted on each possible correction, but ownership is ambiguous — it should be exactly one person. Fix: Admin Users → Additional Roles → remove it from all but the Operations lead.`;
 }
 
 /**

@@ -183,6 +183,22 @@ import {
   errorMadeByConfirmPatch,
   errorMadeByEditPatch,
 } from "@/lib/taskErrorFound";
+import {
+  ERROR_REVIEW_CONFIRMED,
+  ERROR_REVIEW_NOT_AN_ERROR,
+  ERROR_REVIEW_NEEDS_REVIEW,
+  ERROR_TYPE_OPTIONS,
+  errorReviewOutcome,
+  errorReviewOutcomeLabel,
+  errorReviewOutcomePatch,
+  isErrorReviewEventDetail,
+  errorTypeValue,
+  errorTypeLabel,
+  canEditErrorType,
+  errorTypeEditPatch,
+  taskAttachmentEntry,
+} from "@/lib/taskErrorReview";
+import AttachmentPicker from "@/components/support/AttachmentPicker";
 
 const todayStr = () => format(new Date(), "yyyy-MM-dd");
 const isOverdue = (t) =>
@@ -695,6 +711,23 @@ export default function Tasks() {
           ? departmentRoute.user.id
           : form.assigned_to;
 
+      // Possible correction only: screenshots / files picked on the form. They
+      // are uploaded BEFORE the insert (there is no task id yet, so they go in
+      // a fresh folder of the same bucket) and land on the row in the same
+      // write, in the same { name, url, uploaded_at, uploaded_by } shape the
+      // card "Attach" button uses. A failed upload stops the save, so a report
+      // is never filed silently missing a file its author attached.
+      const attachmentFiles = isError && Array.isArray(form.attachment_files) ? form.attachment_files : [];
+      const attachments = [];
+      if (attachmentFiles.length > 0) {
+        const folder = crypto.randomUUID();
+        for (const file of attachmentFiles) {
+          const res = await uploadFileToSupabase(file, "uploadStaffDocument", { primary_entity_id: folder });
+          if (!res.success) throw new Error(`Upload failed for ${file.name}: ${res.error || "unknown error"}`);
+          attachments.push(taskAttachmentEntry(res, { uploadedBy: user?.email, nowIso: new Date().toISOString() }));
+        }
+      }
+
       // An approval request has NO single assignee: it is raised BY the
       // requester (assigned_to = them, so it stays on their own list) and has
       // no reviewer — it goes to the whole exec tier instead. See
@@ -740,6 +773,10 @@ export default function Tasks() {
                 // confirmed at creation (confirmation is Operations' stamp).
                 // Record-keeping only: it routes and alerts nobody.
                 error_made_by: errorMadeByValue(form.error_made_by),
+                // Optional category. The review outcome is never set at
+                // creation — NULL reads as "needs review".
+                error_type: errorTypeValue(form.error_type),
+                ...(attachments.length > 0 ? { attachments } : {}),
               }
             : { task_type: TASK_TYPE_TASK }),
       });
@@ -900,24 +937,24 @@ export default function Tasks() {
       } else if (res?.isError) {
         if (res.recipientCount === 0) {
           toast({
-            title: "Error report saved — nobody notified",
+            title: "Possible correction saved — nobody notified",
             description: `No active user holds the ${OPERATIONS_ROLE} role and there is no platform owner to fall back to. The report is still on your list and on the All Tasks tab.`,
             variant: "destructive",
           });
         } else if (res.fallback) {
           toast({
-            title: "Error report sent to the platform owner",
+            title: "Possible correction sent to the platform owner",
             description: `No active user holds the ${OPERATIONS_ROLE} role, so it went to the platform owner instead. Assign the role on Admin Users to fix routing.`,
             variant: "destructive",
           });
         } else if (res.multiple) {
           toast({
-            title: `Error report sent to ${res.recipientCount} Operations holders`,
+            title: `Possible correction sent to ${res.recipientCount} Operations holders`,
             description: `More than one person holds the ${OPERATIONS_ROLE} role, so all of them were notified. An admin should narrow it to one on Admin Users.`,
           });
         } else {
           toast({
-            title: "Error report sent to Operations",
+            title: "Possible correction sent to Operations",
             description: "Operations will review and close it. It stays on your list until then.",
           });
         }
@@ -968,7 +1005,7 @@ export default function Tasks() {
       // row without error_closed_by — three layers, one rule.
       if (isErrorFound(task)) {
         throw new Error(
-          "An Error Found report is closed by Operations on the Errors tab, not from the queue.",
+          "A possible correction is closed by Operations on the Possible corrections tab, not from the queue.",
         );
       }
       // And a third: an insurance verification has no reviewer either, and it
@@ -1510,7 +1547,7 @@ export default function Tasks() {
   const closeErrorMutation = useMutation({
     mutationFn: async ({ task, corrected }) => {
       if (!mayCloseErrors) {
-        throw new Error("Only Operations can close an error report.");
+        throw new Error("Only Operations can close a possible correction.");
       }
       const nowIso = new Date().toISOString();
       const { claimed } = await claimErrorFoundClose(supabase, {
@@ -1547,7 +1584,7 @@ export default function Tasks() {
     },
     onSuccess: (res) => {
       invalidateAll();
-      if (res?.claimed) toast({ title: "Error report closed", description: "The reporter has been notified." });
+      if (res?.claimed) toast({ title: "Possible correction closed", description: "The reporter has been notified." });
       else toast({ title: "Already closed by someone else", variant: "destructive" });
     },
     onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
@@ -1607,6 +1644,74 @@ export default function Tasks() {
       invalidateAll();
       qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
       toast({ title: "Saved", description: "Who made the error is recorded. The report is still open." });
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  // Review outcome — Operations marks a possible correction "Confirmed error"
+  // or "Not an error" (or puts it back to "Needs review"), on an open or a
+  // closed report. A record only: it does not close the report, create a
+  // task, or alert anyone. Stamps error_review_decided_by/_at (the database
+  // requires them together, and only on a decision) and writes one timeline
+  // line, which the timeline hides from anyone who cannot set the outcome.
+  // See src/lib/taskErrorReview.js.
+  const setOutcomeMutation = useMutation({
+    mutationFn: async ({ task, outcome }) => {
+      const nowIso = new Date().toISOString();
+      const res = errorReviewOutcomePatch({
+        task,
+        outcome,
+        mayDecide: mayCloseErrors,
+        deciderId: user?.id,
+        nowIso,
+      });
+      if (!res) return { changed: false };
+      await base44.entities.Task.update(task.id, { ...res.patch, last_activity_at: nowIso });
+      await writeTaskEvent(base44, {
+        taskId: task.id,
+        event: "edited",
+        actorId: user?.id,
+        detail: res.detail,
+      });
+      return { changed: true, outcome };
+    },
+    onSuccess: (res, { task }) => {
+      invalidateAll();
+      qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
+      if (res?.changed) {
+        toast({
+          title: `Marked: ${errorReviewOutcomeLabel(res.outcome)}`,
+          description: task.status === "pending" ? "The report is still open." : undefined,
+        });
+      }
+    },
+    onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
+  });
+
+  // Type — Operations may change it on any report, open or closed (the Edit
+  // dialog is not offered on a closed task, so this is the path for those).
+  const setErrorTypeMutation = useMutation({
+    mutationFn: async ({ task, errorType }) => {
+      const res = errorTypeEditPatch({
+        task,
+        errorType,
+        mayEdit: canEditErrorType({ task, mayClose: mayCloseErrors, userId: user?.id }),
+      });
+      if (!res) return { changed: false };
+      const nowIso = new Date().toISOString();
+      await base44.entities.Task.update(task.id, { ...res.patch, last_activity_at: nowIso });
+      await writeTaskEvent(base44, {
+        taskId: task.id,
+        event: "edited",
+        actorId: user?.id,
+        detail: res.detail,
+      });
+      return { changed: true };
+    },
+    onSuccess: (res, { task }) => {
+      invalidateAll();
+      qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
+      if (res?.changed) toast({ title: "Type saved" });
     },
     onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
@@ -2127,6 +2232,16 @@ export default function Tasks() {
           Object.assign(patch, madeBy.patch);
           parts.push(madeBy.detail);
         }
+        // Type: the reporter while the report is open; Operations always.
+        const type = errorTypeEditPatch({
+          task,
+          errorType: form.error_type,
+          mayEdit: canEditErrorType({ task, mayClose: mayCloseErrors, userId: user?.id }),
+        });
+        if (type) {
+          Object.assign(patch, type.patch);
+          parts.push(type.detail);
+        }
       }
 
       if (parts.length === 0) return { changed: false, assigneeChanged: false };
@@ -2531,7 +2646,7 @@ export default function Tasks() {
         <div className="w-full mt-2 flex items-start gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3">
           <Bug className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
           <div className="text-sm">
-            <span className="font-semibold text-red-800">Error Found routing needs attention. </span>
+            <span className="font-semibold text-red-800">Possible-correction routing needs attention. </span>
             <span className="text-red-700">{routingWarning}</span>
           </div>
         </div>
@@ -2595,7 +2710,7 @@ export default function Tasks() {
               close Error Found reports. */}
           {mayCloseErrors && (
             <TabsTrigger value="errors" className="gap-1.5">
-              <Bug className="w-4 h-4" /> Errors
+              <Bug className="w-4 h-4" /> Possible corrections
               {openErrors.length > 0 && (
                 <Badge className="ml-1 bg-red-100 text-red-700 border-0">{openErrors.length}</Badge>
               )}
@@ -2739,7 +2854,12 @@ export default function Tasks() {
               madeByUsers={visibleUsers}
               userMap={userMap}
               onConfirmMadeBy={(t, madeBy) => confirmMadeByMutation.mutate({ task: t, madeBy })}
-              busy={closeErrorMutation.isPending || setCorrectedMutation.isPending || confirmMadeByMutation.isPending}
+              onSetOutcome={(t, outcome) => setOutcomeMutation.mutate({ task: t, outcome })}
+              onSetErrorType={(t, errorType) => setErrorTypeMutation.mutate({ task: t, errorType })}
+              busy={
+                closeErrorMutation.isPending || setCorrectedMutation.isPending || confirmMadeByMutation.isPending
+                || setOutcomeMutation.isPending || setErrorTypeMutation.isPending
+              }
             />
           </TabsContent>
         )}
@@ -2909,6 +3029,12 @@ export default function Tasks() {
         onConfirmMadeBy={(madeBy) =>
           confirmMadeByMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), madeBy })
         }
+        onSetErrorOutcome={(outcome) =>
+          setOutcomeMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), outcome })
+        }
+        onSetErrorType={(errorType) =>
+          setErrorTypeMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), errorType })
+        }
         onEscalate={() => escalateMutation.mutate(tasks.find((t) => t.id === detailTaskId))}
         onSnooze={(until) =>
           snoozeMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), until })
@@ -3015,7 +3141,7 @@ function ErrorFoundBadge({ task }) {
   return (
     <>
       <Badge className="border-0 bg-red-100 text-red-700 gap-1 inline-flex items-center">
-        <Bug className="w-3 h-3" /> Error Found
+        <Bug className="w-3 h-3" /> Possible correction
       </Badge>
       <Badge
         className={`border-0 ${task.error_corrected ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}
@@ -3307,14 +3433,30 @@ function LinkChip({ to, tone, hoverTone, title, children }) {
 // the Errors tab card and the detail dialog; the text fields render only when
 // set (they are optional). "Made by" renders on the Errors tab card and the
 // detail dialog (where `nameFor` is passed), as "Not specified" when blank.
-function ErrorFacts({ task, nameFor }) {
+// The type renders when set. The review outcome renders ONLY with
+// `showOutcome` (Operations) — the reporter never sees it on screen.
+function ErrorFacts({ task, nameFor, showOutcome = false }) {
   if (!isErrorFound(task)) return null;
   // "Made by" always renders (as "Not specified" when blank) wherever a name
   // resolver is supplied, so Operations can see at a glance whether it is set.
   const madeBy = nameFor ? errorMadeByDisplay(task, nameFor) : null;
-  if (!task.error_what_wrong && !task.error_what_affected && !madeBy) return null;
+  const typeLabel = errorTypeLabel(task.error_type);
+  if (!task.error_what_wrong && !task.error_what_affected && !madeBy && !typeLabel && !showOutcome) return null;
   return (
     <div className="text-xs mt-1 space-y-0.5">
+      {showOutcome && (
+        <p>
+          <span className="font-medium">Review:</span> {errorReviewOutcomeLabel(errorReviewOutcome(task))}
+          {task.error_review_decided_by && nameFor && (
+            <span className="text-muted-foreground">
+              {" "}· by {nameFor(task.error_review_decided_by)} on {fmtApprovalWhen(task.error_review_decided_at)}
+            </span>
+          )}
+        </p>
+      )}
+      {typeLabel && (
+        <p><span className="font-medium">Type:</span> {typeLabel}</p>
+      )}
       {task.error_what_wrong && (
         <p><span className="font-medium">What was wrong:</span> {task.error_what_wrong}</p>
       )}
@@ -3329,6 +3471,68 @@ function ErrorFacts({ task, nameFor }) {
             {madeBy.confirmed ? ` · confirmed by ${madeBy.confirmedBy}` : madeBy.specified ? " · reporter's guess" : ""}
           </span>
         </p>
+      )}
+    </div>
+  );
+}
+
+// Operations' review panel on a possible correction, open or closed: the
+// outcome (Confirmed error / Not an error, or back to Needs review) and the
+// type. Rendered ONLY for canCloseErrorFound — the caller gates it. Neither
+// control closes the report or creates anything; see src/lib/taskErrorReview.js.
+function ErrorReviewControls({ task, onSetOutcome, onSetErrorType, busy }) {
+  const outcome = errorReviewOutcome(task);
+  const decided = outcome !== ERROR_REVIEW_NEEDS_REVIEW;
+  return (
+    <div className="space-y-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs font-medium">Review:</span>
+        <Button
+          size="sm"
+          variant={outcome === ERROR_REVIEW_CONFIRMED ? "default" : "outline"}
+          disabled={busy || outcome === ERROR_REVIEW_CONFIRMED}
+          onClick={() => onSetOutcome?.(ERROR_REVIEW_CONFIRMED)}
+          title="Record that this was a real error. This does not close the report."
+        >
+          Confirmed error
+        </Button>
+        <Button
+          size="sm"
+          variant={outcome === ERROR_REVIEW_NOT_AN_ERROR ? "default" : "outline"}
+          disabled={busy || outcome === ERROR_REVIEW_NOT_AN_ERROR}
+          onClick={() => onSetOutcome?.(ERROR_REVIEW_NOT_AN_ERROR)}
+          title="Record that this was not an error. This does not close the report."
+        >
+          Not an error
+        </Button>
+        {decided && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onSetOutcome?.(ERROR_REVIEW_NEEDS_REVIEW)}
+            className="text-xs text-muted-foreground hover:text-foreground underline"
+          >
+            Back to needs review
+          </button>
+        )}
+      </div>
+      {onSetErrorType && (
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-medium">Type:</span>
+          <Select
+            value={task.error_type || "__none__"}
+            onValueChange={(v) => onSetErrorType(v === "__none__" ? "" : v)}
+            disabled={busy}
+          >
+            <SelectTrigger className="h-8 text-xs w-72"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__none__">Not set</SelectItem>
+              {ERROR_TYPE_OPTIONS.map((o) => (
+                <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
       )}
     </div>
   );
@@ -3393,9 +3597,9 @@ function ErrorCloseControls({
             disabled={busy}
             onClick={() => onClose?.(corrected)}
             className="gap-1.5 bg-emerald-600 hover:bg-emerald-700"
-            title="Close this error report. The reporter is notified."
+            title="Close this possible correction. The reporter is notified."
           >
-            <CheckCircle2 className="w-4 h-4" /> Close error report
+            <CheckCircle2 className="w-4 h-4" /> Close
           </Button>
         )}
       </div>
@@ -3413,7 +3617,7 @@ function ErrorsByMonth({ tasks }) {
     <Card className="mb-4">
       <CardContent className="pt-5">
         <p className="text-xs font-semibold text-muted-foreground mb-2 inline-flex items-center gap-1.5">
-          <Bug className="w-3.5 h-3.5" /> Errors found by month
+          <Bug className="w-3.5 h-3.5" /> Corrections found by month
         </p>
         <div className="overflow-x-auto">
           <Table>
@@ -3972,15 +4176,15 @@ function PerPersonRollup({ metrics, nameFor }) {
 // Operations seat. Closing one is first-wins (closeErrorMutation).
 function ErrorsQueue({
   reports, nameFor, focusTaskId, onOpen, onClose, onSetCorrected, busy,
-  madeByUsers = [], userMap, onConfirmMadeBy,
+  madeByUsers = [], userMap, onConfirmMadeBy, onSetOutcome, onSetErrorType,
 }) {
   if (reports.length === 0) {
-    return <EmptyState text="No open error reports. 🎉" />;
+    return <EmptyState text="No possible corrections waiting. 🎉" />;
   }
   return (
     <div className="space-y-3">
       <p className="text-xs text-muted-foreground">
-        Errors reported by the team, waiting for Operations to review and close. Tick
+        Possible corrections submitted by the team, waiting for Operations to review and close. Tick
         &ldquo;Corrected?&rdquo; when the fix is in, then close the report — the reporter is told.
       </p>
       {reports.map((t) => (
@@ -3995,6 +4199,8 @@ function ErrorsQueue({
           nameFor={nameFor}
           madeByUsers={withCurrentUser(madeByUsers, userMap, t.error_made_by)}
           onConfirmMadeBy={(madeBy) => onConfirmMadeBy?.(t, madeBy)}
+          onSetOutcome={(outcome) => onSetOutcome?.(t, outcome)}
+          onSetErrorType={(errorType) => onSetErrorType?.(t, errorType)}
           busy={busy}
         />
       ))}
@@ -4004,7 +4210,7 @@ function ErrorsQueue({
 
 function ErrorReportCard({
   task, reporterName, focused, onOpen, onClose, onSetCorrected, busy,
-  nameFor, madeByUsers = [], onConfirmMadeBy,
+  nameFor, madeByUsers = [], onConfirmMadeBy, onSetOutcome, onSetErrorType,
 }) {
   const age = approvalAgeDays(task);
   return (
@@ -4025,7 +4231,7 @@ function ErrorReportCard({
               {age == null ? "" : ` · ${age === 0 ? "today" : `${age} day${age === 1 ? "" : "s"} ago`}`}
               {task.due_date ? ` · due ${task.due_date}` : ""}
             </p>
-            <ErrorFacts task={task} nameFor={nameFor} />
+            <ErrorFacts task={task} nameFor={nameFor} showOutcome />
             {task.description && (
               <p className="text-sm mt-2 whitespace-pre-wrap">{task.description}</p>
             )}
@@ -4034,6 +4240,14 @@ function ErrorReportCard({
             </p>
             <AttachmentsRow task={task} />
             <div className="mt-3">
+              <ErrorReviewControls
+                task={task}
+                onSetOutcome={onSetOutcome}
+                onSetErrorType={onSetErrorType}
+                busy={busy}
+              />
+            </div>
+            <div className="mt-2">
               <ErrorCloseControls
                 task={task}
                 canClose
@@ -4973,6 +5187,11 @@ const EMPTY_TASK_FORM = {
   error_corrected: false,
   // "" = not specified / not a person — stored as NULL. Record-keeping only.
   error_made_by: "",
+  // "" = no type picked — stored as NULL. One of ERROR_TYPE_OPTIONS otherwise.
+  error_type: "",
+  // Create only: File objects from the attachment picker. Never written as a
+  // column — createMutation uploads them and stores task.attachments entries.
+  attachment_files: [],
 };
 
 // Required for EVERY task: title, due date, acceptance criteria. The
@@ -5131,6 +5350,8 @@ function TaskFormFields({
   // Error Found only: who may be named in "Who made the error?". The page's
   // visibleUsers (NOT assignableUsers) so caregivers can be picked.
   errorMadeByUsers = [],
+  // Edit only: true when the editor may not change the type (canEditErrorType).
+  errorTypeLocked = false,
 }) {
   const acCritEmpty = !form.acceptance_criteria.trim();
   const isApproval = form.task_type === TASK_TYPE_APPROVAL;
@@ -5398,6 +5619,25 @@ function TaskFormFields({
       {isError && (
         <>
           <div>
+            <Label>Type <span className="text-muted-foreground text-xs">(optional)</span></Label>
+            <Select
+              value={form.error_type || "__none__"}
+              onValueChange={(v) => set("error_type", v === "__none__" ? "" : v)}
+              disabled={errorTypeLocked}
+            >
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__none__">Not sure / none of these</SelectItem>
+                {ERROR_TYPE_OPTIONS.map((o) => (
+                  <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {errorTypeLocked && (
+              <p className="text-xs text-muted-foreground mt-1">Only Operations can change the type now.</p>
+            )}
+          </div>
+          <div>
             <Label>What was wrong <span className="text-muted-foreground text-xs">(optional)</span></Label>
             <Textarea
               value={form.error_what_wrong}
@@ -5578,6 +5818,15 @@ function CreateTaskDialog({
     if (open) setForm({ ...EMPTY_TASK_FORM, resident_id: seedResidentId });
   }, [open, seedResidentId]);
 
+  // The attachment picker holds File objects in its own state. A fresh key on
+  // every opening empties it, so a cancelled report's files never carry over.
+  const { toast } = useToast();
+  const pickerRef = React.useRef(null);
+  const [pickerKey, setPickerKey] = useState(0);
+  React.useEffect(() => {
+    if (open) setPickerKey((k) => k + 1);
+  }, [open]);
+
   // A "New task for this resident" deep link carries only the resident, and it
   // arrives before the placement chain has loaded — so the home is seeded here
   // as soon as the chain resolves. Once per opening, and never over a home the
@@ -5596,12 +5845,23 @@ function CreateTaskDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+      <DialogContent
+        className="max-w-lg max-h-[90vh] overflow-y-auto"
+        // Paste a screenshot anywhere in the dialog (text pastes are untouched:
+        // handlePaste only swallows the event when it captured an image).
+        onPaste={isError ? (e) => pickerRef.current?.handlePaste(e) : undefined}
+      >
         <DialogHeader>
           <DialogTitle>
-            {isApproval ? "New Approval Request" : isError ? "Report an Error" : "New Task"}
+            {isApproval ? "New Approval Request" : isError ? "Report a possible correction" : "New Task"}
           </DialogTitle>
         </DialogHeader>
+
+        {isError && (
+          <p className="text-xs text-muted-foreground -mt-2">
+            Problem with the CRM itself? Use <Link to="/support" className="underline">Help &amp; Support</Link>.
+          </p>
+        )}
 
         <TaskFormFields
           form={form}
@@ -5618,12 +5878,32 @@ function CreateTaskDialog({
           errorMadeByUsers={errorMadeByUsers}
         />
 
+        {/* Possible correction only: screenshots and files. Drag and drop, the
+            Attach button, or paste a screenshot anywhere in this dialog.
+            Uploaded on submit (createMutation), same bucket and entry shape
+            as the card "Attach" button. 25 MB per file (AttachmentPicker). */}
+        {isError && (
+          <div>
+            <Label>Screenshots and files <span className="text-muted-foreground text-xs">(optional)</span></Label>
+            <AttachmentPicker
+              key={pickerKey}
+              ref={pickerRef}
+              className="mt-1"
+              disabled={submitting}
+              onReject={(message) => toast({ title: "File skipped", description: message, variant: "destructive" })}
+            />
+          </div>
+        )}
+
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button disabled={!canSubmit} onClick={() => onSubmit(form)}>
+          <Button
+            disabled={!canSubmit}
+            onClick={() => onSubmit({ ...form, attachment_files: isError ? pickerRef.current?.getFiles() || [] : [] })}
+          >
             {submitting
               ? isApproval || isError ? "Sending…" : "Creating…"
-              : isApproval ? "Send for approval" : isError ? "Report error" : "Create Task"}
+              : isApproval ? "Send for approval" : isError ? "Submit" : "Create Task"}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -5642,6 +5922,9 @@ function EditTaskDialog({
   canReassign = false,
   // Error Found: the "Who made the error?" list (the page's visibleUsers).
   errorMadeByUsers = [],
+  // canEditErrorType for the signed-in user. False locks the Type select; the
+  // mutation refuses the write regardless (defence in depth).
+  canEditType = true,
 }) {
   const [form, setForm] = useState(EMPTY_TASK_FORM);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
@@ -5674,6 +5957,8 @@ function EditTaskDialog({
       error_what_affected: task.error_what_affected || "",
       error_corrected: !!task.error_corrected,
       error_made_by: task.error_made_by || "",
+      error_type: task.error_type || "",
+      attachment_files: [],
     });
   }, [open, task?.id]);
 
@@ -5727,6 +6012,7 @@ function EditTaskDialog({
           lockTaskType
           assigneeLocked={!canReassign}
           errorMadeByUsers={madeByPickerUsers}
+          errorTypeLocked={!canEditType}
         />
 
         <p className="text-xs text-muted-foreground">
@@ -5954,7 +6240,7 @@ function eventLine(ev, nameOf) {
   switch (ev.event) {
     case "created":
       if ((detail || "").startsWith("error reported")) {
-        return `${who} reported this error${detail ? ` (${detail.replace(/^error reported · /, "")})` : ""}`;
+        return `${who} submitted a possible correction${detail ? ` (${detail.replace(/^error reported · /, "")})` : ""}`;
       }
       if ((detail || "").startsWith("department task")) {
         return `${who} created this task for a department (${detail.replace(/^department task · /, "")})`;
@@ -5977,7 +6263,7 @@ function eventLine(ev, nameOf) {
     case "approved":
       if (selfClosed) return null;
       if ((detail || "").startsWith("error closed")) {
-        return `${who} closed this error report${cov}${detail.includes("not corrected") ? " — not corrected" : " — corrected"}`;
+        return `${who} closed this possible correction${cov}${detail.includes("not corrected") ? " — not corrected" : " — corrected"}`;
       }
       return detail === "approval granted"
         ? `${who} approved this request${cov}`
@@ -5995,7 +6281,7 @@ function eventLine(ev, nameOf) {
       return detail === "approval revoked on reopen"
         ? `${who} reopened this request — the earlier approval no longer stands${cov}`
         : detail === "error report reopened"
-          ? `${who} reopened this error report${cov}`
+          ? `${who} reopened this possible correction${cov}`
           : `${who} reopened this task${cov}`;
     case "edited": return `${who} edited this task${detail ? `: ${detail}` : ""}`;
     case "reminded": return `Reminder sent${ev.detail ? ` (${ev.detail})` : ""}`;
@@ -6016,7 +6302,7 @@ function TaskDetailDialog({
   onAskQuestion, onRequestChange, onReopenTask, onEscalate, onSnooze,
   onAttachToTask, onEditTask, onCancelTask, onDeleteTask, busy,
   mayCloseErrors = false, onCloseError, onSetCorrected,
-  errorMadeByUsers = [], onConfirmMadeBy,
+  errorMadeByUsers = [], onConfirmMadeBy, onSetErrorOutcome, onSetErrorType,
   mayReassign = false, reassignRequests = [],
   onAcknowledge, onRequestReassignment, onReassign, onDeclineReassignment, onRecordOutcome,
   mayDecideApproval, onApproveApproval, onDeclineApproval, onAskApprovalQuestion,
@@ -6080,12 +6366,15 @@ function TaskDetailDialog({
       items.push({ kind: "comment", id: `c_${c.id}`, at: c.created_at, comment: c });
     }
     for (const e of thread.events) {
+      // A review-outcome line is for Operations only: the reporter's view
+      // must read the same whether the report was confirmed or not.
+      if (!mayCloseErrors && e.event === "edited" && isErrorReviewEventDetail(e.detail)) continue;
       const line = eventLine(e, nameFor);
       if (line) items.push({ kind: "event", id: `e_${e.id}`, at: e.created_at, line });
     }
     items.sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")));
     return items;
-  }, [thread, nameFor]);
+  }, [thread, nameFor, mayCloseErrors]);
 
   if (!task) return null;
 
@@ -6309,7 +6598,17 @@ function TaskDetailDialog({
               assignee. Only Operations or an Executive can redirect it.
             </p>
           )}
-          {errorReport && <ErrorFacts task={task} nameFor={nameFor} />}
+          {errorReport && <ErrorFacts task={task} nameFor={nameFor} showOutcome={mayCloseErrors} />}
+          {/* Operations' review panel — outcome and type — on an open OR
+              closed report. Never rendered for the reporter. */}
+          {errorReport && mayCloseErrors && (
+            <ErrorReviewControls
+              task={task}
+              onSetOutcome={onSetErrorOutcome}
+              onSetErrorType={onSetErrorType}
+              busy={busy}
+            />
+          )}
           {/* A recorded verification outcome is the permanent record. */}
           {verification && task.verification_outcome && (
             <p className="text-xs font-medium text-foreground">
@@ -6472,6 +6771,7 @@ function TaskDetailDialog({
             saving={busy}
             canReassign={mayReassign}
             errorMadeByUsers={errorMadeByUsers}
+            canEditType={canEditErrorType({ task, mayClose: mayCloseErrors, userId: currentUser?.id })}
           />
         )}
         {mayCancel && (
@@ -6628,6 +6928,26 @@ function TaskComposer({
     }
   };
 
+  // Paste a screenshot into the update box: each clipboard image is uploaded
+  // and staged like a file from "Attach". Text pastes are left alone — the
+  // event is only swallowed when an image was captured.
+  const handlePaste = (e) => {
+    const items = e.clipboardData?.items;
+    if (!items || busy || uploading) return;
+    const images = [];
+    for (const it of items) {
+      if (it.kind === "file" && it.type?.startsWith("image/")) {
+        const blob = it.getAsFile();
+        if (blob) images.push(new File([blob], `screenshot-${Date.now()}-${images.length}.png`, { type: blob.type || "image/png" }));
+      }
+    }
+    if (images.length === 0) return;
+    e.preventDefault();
+    (async () => {
+      for (const f of images) await handleUpload(f);
+    })();
+  };
+
   const post = async () => {
     if (!body.trim() && attachments.length === 0) return;
     await onPostUpdate(body.trim(), attachments);
@@ -6650,7 +6970,8 @@ function TaskComposer({
       <Textarea
         value={body}
         onChange={(e) => setBody(e.target.value)}
-        placeholder="Report progress here — this notifies the others but does not submit for review."
+        onPaste={handlePaste}
+        placeholder="Report progress here — this notifies the others but does not submit for review. You can paste a screenshot."
         rows={2}
         className="text-sm"
       />

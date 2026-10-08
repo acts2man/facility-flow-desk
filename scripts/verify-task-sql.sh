@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the task-module migrations (Error Found / self-close, then acknowledge /
 # reassignment / departments / insurance verification, then Error Found
-# "made by") and their behavioural proofs
+# "made by", then the review outcome + type) and their behavioural proofs
 # against a throwaway PostgreSQL cluster. Nothing here touches the live database.
 #
 #   ./scripts/verify-task-sql.sh
@@ -63,4 +63,12 @@ run -q -f "$REPO/supabase/migrations/20260930184519_task_error_made_by.sql" >/de
 
 echo "→ behaviour (error made-by)"
 run -f "$REPO/supabase/tests/task_flow/05_error_made_by_behaviour.sql" 2>&1 |
+  grep -v '^INSERT\|^UPDATE\|^SET\|^DO\|^$'
+
+# ── Error Found ("Possible correction"): review outcome + type ─────────────
+echo "→ 20261008003359_task_error_review_outcome_and_type"
+run -q -f "$REPO/supabase/migrations/20261008003359_task_error_review_outcome_and_type.sql" >/dev/null
+
+echo "→ behaviour (error review outcome + type)"
+run -f "$REPO/supabase/tests/task_flow/06_error_review_behaviour.sql" 2>&1 |
   grep -v '^INSERT\|^UPDATE\|^SET\|^DO\|^$'
