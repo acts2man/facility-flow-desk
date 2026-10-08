@@ -14,7 +14,8 @@ import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billin
 import { syncCollectionBalanceFromInvoices } from "@/lib/syncCollectionBalanceFromInvoices";
 import { applyDepositAcrossInvoices, markDepositReconciled } from "@/lib/applyDepositAcrossInvoices";
 import { formatFacilityDisplayName } from "@/lib/facilityNames";
-import { CASHED_BY_OPTIONS } from "@/lib/cashNotDeposited";
+import { CASHED_BY_OPTIONS, cashCustodyFromChoice } from "@/lib/cashNotDeposited";
+import { createEnvelopePickupTasks, shouldCreatePickupTasks, writeThenPickup } from "@/lib/cashEnvelopePickup";
 import { resolveResidentLlc } from "@/lib/residentLlcChain";
 import { requireResidentLlcId } from "@/lib/pniResidentLlc";
 import PaymentAllocationEditor from "@/components/billing/PaymentAllocationEditor";
@@ -544,11 +545,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   // Header-level flag on the whole cashed check. It is mutually exclusive with
   // PNI carves (a check can't be both a PNI deposit and cash-never-deposited).
   const anyPniEnabled = sections.some(s => s.pniEnabled);
-  const cashedByOpt = CASHED_BY_OPTIONS.find(o => o.value === cashedByChoice) || null;
-  const cashDisposition = cashNotDeposited ? (cashedByOpt?.disposition || null) : null;
-  const cashTakenBy = cashNotDeposited
-    ? (cashedByChoice === "other" ? (cashedByOther.trim() || null) : (cashedByOpt?.name || null))
-    : null;
+  const { cashTakenBy, cashDisposition } = cashCustodyFromChoice(cashNotDeposited, cashedByChoice, cashedByOther);
   // Valid when off, or when a cashed-by is chosen (and "Other" carries a name).
   const cashSelectionValid =
     !cashNotDeposited ||
@@ -1047,6 +1044,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
       // Invoice allocations only — the held row is reported by heldTotal.
       allocCount: totalAllocationRows,
       llcCount: bucketPlans.length,
+      // For the envelope pickup step, which runs only after this returns.
+      checkGroupId,
+      paymentIds: createdPayments.map(p => p.id),
     };
   };
 
@@ -1057,8 +1057,20 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
       const attachmentUrls = attachments.length > 0 ? await uploadAttachments() : [];
 
       // ── MANUAL path (multi-LLC, per-invoice routing) ──────────────────────────
+      // Envelope pickup tasks are raised only AFTER every payment row above is
+      // written; a task failure comes back as a warning and never undoes money.
       if (!isDepositMatch) {
-        return await runManualPost({ user, attachmentUrls, holdRemainders });
+        return await writeThenPickup(
+          () => runManualPost({ user, attachmentUrls, holdRemainders }),
+          async (res) => {
+            if (!shouldCreatePickupTasks(null, { cash_not_deposited: cashNotDeposited, cash_taken_by: cashTakenBy })) return;
+            await createEnvelopePickupTasks(base44, {
+              checkGroupId: res.checkGroupId,
+              paymentId: res.paymentIds[0],
+              actor: user,
+            });
+          },
+        );
       }
 
       // ── DEPOSIT-MATCH path (unchanged: single-LLC, full-amount reconcile) ─────
@@ -1265,6 +1277,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
       if (res.residentCount > 1) parts.push(`${res.residentCount} residents.`);
       if (res.closedCount > 0) parts.push(`${res.closedCount} collection case${res.closedCount === 1 ? "" : "s"} auto-closed.`);
       toast({ title: "Payment posted", description: parts.join(" ") || "Payment recorded." });
+      if (res.pickupWarning) {
+        toast({ title: "Envelope pickup task not created", description: res.pickupWarning, variant: "destructive" });
+      }
       onOpenChange(false);
     },
     onError: (err) => {
