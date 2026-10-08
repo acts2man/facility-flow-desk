@@ -244,7 +244,6 @@ export const ROLE_NAV_ACCESS = {
     "/finance-reports",
     "/mastercare-outstanding",
     "/reports/pni-outstanding",
-    "/cash-not-deposited",
     "/custom-rates",
     "/intercompany-transfers-report",
     "/finance-export",
@@ -339,7 +338,6 @@ export const ROLE_NAV_ACCESS = {
     "/finance-reports",
     "/mastercare-outstanding",
     "/reports/pni-outstanding",
-    "/cash-not-deposited",
     "/custom-rates",
     "/intercompany-transfers-report",
     "/finance-export",
@@ -521,7 +519,6 @@ const TAB_ACCESS_PATHS = {
     "/finance-reports",
     "/mastercare-outstanding",
     "/reports/pni-outstanding",
-    "/cash-not-deposited",
     "/custom-rates",
     "/finance-export",
     "/finance-dashboard",
@@ -561,7 +558,6 @@ const TAB_ACCESS_PATHS = {
     "/finance-reports",
     "/mastercare-outstanding",
     "/reports/pni-outstanding",
-    "/cash-not-deposited",
     "/custom-rates",
     "/finance-dashboard",
     "/finance-export",
@@ -712,6 +708,32 @@ const ACH_SETUP_PATHS = new Set([ACH_SETUP_PATH]);
  */
 export function canAccessAchSetup(platformRole) {
   return platformRole === "admin";
+}
+
+// Cash Not Deposited per Home (/cash-not-deposited) — cash that was cashed and
+// kept and its 50/50 split. Executive-only by the owner's decision (2026-10-08):
+// the PRIMARY functional role must be executive_director or app_manager.
+//
+// Deliberately keyed on the FUNCTIONAL role, not the platform role (unlike
+// Administrative Personnel / ACH Setups above), and on the primary role only —
+// an additional role, a tab_access grant or platform 'admin' cannot widen it.
+// office_manager, accounting_manager, resident_services_coordinator and
+// compliance_manager lost access with this gate on purpose. Like the gates
+// above it is a DENY-GUARD that resolves before the blanket short-circuits in
+// canAccess, so one predicate covers the route, the sidebar and global search.
+//
+// This hides a SCREEN only. The rows stay readable through RLS and other pages.
+export const CASH_NOT_DEPOSITED_PATH = "/cash-not-deposited";
+const CASH_NOT_DEPOSITED_PATHS = new Set([CASH_NOT_DEPOSITED_PATH]);
+
+/**
+ * Whether this seat may open the Cash Not Deposited per Home report.
+ *
+ * @param {string|null|undefined} functionalRole  the PRIMARY functional role
+ * @returns {boolean}
+ */
+export function canViewCashNotDepositedReport(functionalRole) {
+  return functionalRole === "executive_director" || functionalRole === "app_manager";
 }
 
 /**
@@ -1571,6 +1593,15 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   // tier (which includes office_manager), so adding it there would be dead code
   // at best and a second, looser gate at worst.
   if (ACH_SETUP_PATHS.has(path)) return canAccessAchSetup(platformRole);
+  // Cash Not Deposited per Home — exec-only on the primary functional role. See
+  // canViewCashNotDepositedReport. Resolves totally here, before tab_access and
+  // the blanket-role short-circuits below.
+  // Normalized because React Router matches routes case-insensitively and
+  // ignores a trailing slash: "/Cash-Not-Deposited/" renders this page too, and
+  // must not slip past to a blanket-role grant.
+  if (CASH_NOT_DEPOSITED_PATHS.has(String(path || "").toLowerCase().replace(/\/+$/, ""))) {
+    return canViewCashNotDepositedReport(functionalRole);
+  }
   // Block payroll paths for everyone except the payroll role-tier
   // (canAccessPayroll) OR a user whose tab grant explicitly covers the path.
   // This is a DENY-GUARD: it only prevents access; the positive grant for a tab
