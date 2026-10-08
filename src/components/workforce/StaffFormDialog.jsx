@@ -721,6 +721,7 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
                           <SelectContent>
                             <SelectItem value="biweekly">Bi-Weekly — every 2 weeks</SelectItem>
                             <SelectItem value="semimonthly">Semi-Monthly — 5th &amp; 20th of each month</SelectItem>
+                            <SelectItem value="monthly">Monthly — once a month</SelectItem>
                             <SelectItem value="one_time">One-Time Payment — single disbursement</SelectItem>
                           </SelectContent>
                         </Select>
@@ -743,6 +744,11 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
                       {g.pay_frequency === "semimonthly" && (
                         <p className="text-xs text-muted-foreground bg-blue-50 border border-blue-100 rounded p-2">
                           Payments will be issued on the <strong>5th</strong> and <strong>20th</strong> of each month.
+                        </p>
+                      )}
+                      {g.pay_frequency === "monthly" && (
+                        <p className="text-xs text-muted-foreground bg-blue-50 border border-blue-100 rounded p-2">
+                          The full monthly amount is paid <strong>once a month</strong>.
                         </p>
                       )}
                       {g.pay_frequency === "one_time" && (
