@@ -394,6 +394,10 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - Authors are stored as user ids only. A system-role author (app_manager / it_department) renders as **"CRM Admin"** in the Lawsuits screens and on lawsuit tasks in Tasks (`makeLegalAuthorLabel`).
 > - Future Permits/Projects and Licensing tables must be **separate tables** with their own predicate. Never reuse `legal_*`.
 
+### Who can change roles and emails
+
+> **Added 2026-10-09.** Only an **administrator** — active platform role `admin`, or primary functional role `app_manager` (`public.is_role_admin()` / client `canEditUserRoles()`) — may change `user_profile.role`, `email`, `is_admin`, or `functional_assignment.assigned_role`, `additional_roles`, `user_email`, or create/delete a `functional_assignment` row, or delete a `user_profile` row (a deleted profile re-provisions as role `staff` on next login, i.e. a demotion). Enforced by BEFORE triggers on both tables (`guard_user_profile_role_email`, `guard_functional_assignment_role_email`); they compare NEW to OLD, so re-saving an unchanged role is fine for anyone, and they skip service_role / SECURITY DEFINER writers (sign-up's `handle_new_auth_user`). A non-admin may insert only their own first-login profile row (own id, own login email, role `staff`). Before this, any signed-in user could self-promote. Other `user_profile` columns (is_active, tab_access, departments, approval status…) are NOT yet protected — see the PR for the list.
+
 **Error Found task routing** follows the `operations` token in `functional_assignment.additional_roles`, not a functional role — see [`docs/TASK_ERROR_FOUND_ROUTING.md`](docs/TASK_ERROR_FOUND_ROUTING.md). When the Operations position changes hands, move the token on Admin Users; no code changes.
 
 ### is_active Flag

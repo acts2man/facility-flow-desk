@@ -15,6 +15,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { AlertTriangle, Loader2, Pencil, Check, X, ChevronDown, Camera } from "lucide-react";
 import { useRef } from "react";
 import FinanceAccessSection from "@/components/admin/FinanceAccessSection";
+import { useAuth } from "@/lib/AuthContext";
+import { canEditUserRoles } from "@/lib/permissions";
 import {
   AVAILABLE_TABS,
   TAB_DESCRIPTIONS,
@@ -44,6 +46,10 @@ const TROY_EMAIL = "troy@reputationguardians.net";
 const PROFILE_PHOTO_BUCKET = "user-profile-photos";
 
 export default function UserManagement() {
+  // Role changes are an administrator action (enforced by the database guard on
+  // user_profile.role). Others can still edit everything else on this form.
+  const { user: authUser, functionalRole } = useAuth();
+  const mayEditRoles = canEditUserRoles(authUser?.role, functionalRole);
   const [user, setUser] = useState(null);
   const [users, setUsers] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -496,7 +502,7 @@ export default function UserManagement() {
                   <Select
                     value={editForm.role}
                     onValueChange={(value) => setEditForm({ ...editForm, role: value })}
-                    disabled={saving}
+                    disabled={saving || !mayEditRoles}
                   >
                     <SelectTrigger className="mt-1">
                       <SelectValue />
@@ -511,6 +517,9 @@ export default function UserManagement() {
                       <SelectItem value="caregiver">Caregiver</SelectItem>
                     </SelectContent>
                   </Select>
+                  {!mayEditRoles && (
+                    <p className="text-xs text-muted-foreground mt-1">Only an administrator can change a user's role.</p>
+                  )}
                 </div>
               </div>
 

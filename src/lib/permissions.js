@@ -768,6 +768,22 @@ export function isLawsuitsPath(path) {
 }
 
 /**
+ * Whether this seat may CHANGE a user's role or email — user_profile.role /
+ * email / is_admin and functional_assignment.assigned_role / additional_roles /
+ * user_email, or create/remove an assignment row. Client twin of the database's
+ * public.is_role_admin(), which the guard triggers on those two tables enforce:
+ * platform role 'admin' OR primary functional role 'app_manager' (the seats the
+ * /AdminUsers in-page gate already used). Everyone else may still SAVE a form
+ * that re-sends an unchanged role.
+ *
+ * @param {string|null|undefined} platformRole   "admin" | "user"
+ * @param {string|null|undefined} functionalRole the PRIMARY functional role
+ */
+export function canEditUserRoles(platformRole, functionalRole) {
+  return platformRole === "admin" || functionalRole === "app_manager";
+}
+
+/**
  * Whether this seat may ADMINISTER task coverage — create a coverage window,
  * or end one early. Same predicate as canAccessAdminPersonnel above, and for
  * the same reason: it is the client-side twin of the server's `is_exec()`, which
