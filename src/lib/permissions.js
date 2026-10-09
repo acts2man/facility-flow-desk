@@ -843,6 +843,30 @@ export function isLicensingPath(path) {
   return LICENSING_ROUTE_RE.test(String(path || "").toLowerCase().replace(/\/+$/, ""));
 }
 
+// Care-home licensing (the OLDER tables: facility_license and
+// facility_licensing_visit + children, plus licensing_visit documents) —
+// Operations → Licenses, Operations → Licensing and the header licensing chips.
+// By PRIMARY functional role, never by tab grant. Client twin of
+// public.is_facility_licensing_access(); separate from canViewLicensing()
+// (the #903 /licensing section), so neither moves with the other.
+// It does NOT change who can open the care-home page itself.
+export const FACILITY_LICENSING_ROLES = new Set([
+  "executive_director", "app_manager", "home_director", "compliance_manager", "office_manager",
+]);
+
+/** Whether this seat may see the care-home licensing tabs and chips. Twin of public.is_facility_licensing_access(). */
+export function canViewFacilityLicensing(functionalRole) {
+  return FACILITY_LICENSING_ROLES.has(functionalRole);
+}
+
+/** The care-home Operations sub-tabs that read those tables. */
+export const FACILITY_LICENSING_OPERATIONS_TABS = new Set(["licenses", "licensing"]);
+
+/** Whether this seat sees a given care-home Operations sub-tab (every other sub-tab is unchanged). */
+export function canViewOperationsTab(tabId, functionalRole) {
+  return !FACILITY_LICENSING_OPERATIONS_TABS.has(tabId) || canViewFacilityLicensing(functionalRole);
+}
+
 /**
  * Whether this seat may CHANGE a user's role or email — user_profile.role /
  * email / is_admin and functional_assignment.assigned_role / additional_roles /
