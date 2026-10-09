@@ -29,6 +29,7 @@ import {
   canAccessAdminPersonnel, ADMIN_PERSONNEL_PATH,
   canAccessAchSetup, ACH_SETUP_PATH,
   canViewLawsuits, LAWSUITS_PATH,
+  canViewPermitsProjects, PERMITS_PROJECTS_PATH,
 } from "@/lib/permissions";
 import { childToken, findChildKeyForPath, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { isRestrictedAlertRole, RESTRICTED_HIDDEN_CATEGORIES } from "@/lib/alertVisibility";
@@ -145,6 +146,9 @@ export const ALL_NAV_ITEMS = [
   // Lawsuits — canViewLawsuits (primary role executive_director / app_manager),
   // the client twin of the database's is_legal_exec().
   { group: "Executive", label: "Lawsuits", path: LAWSUITS_PATH, icon: Scale },
+  // Permits & Projects — canViewPermitsProjects (today the same seats as
+  // Lawsuits), the client twin of the database's is_exec_projects_access().
+  { group: "Executive", label: "Permits & Projects", path: PERMITS_PROJECTS_PATH, icon: ClipboardList },
 
   { group: "System", label: "System Health", path: "/system-health", icon: ShieldCheck },
   { group: "System", label: "Impersonation Audit", path: "/admin/impersonation-audit", icon: Shield },
@@ -452,6 +456,8 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
     // functional role alone (canViewLawsuits), so neither a tab_access token
     // nor the default-deny group logic below can move it either way.
     if (item.path === LAWSUITS_PATH) return canViewLawsuits(functionalRole);
+    // Permits & Projects — same hard, both-directions filter, its own rule.
+    if (item.path === PERMITS_PROJECTS_PATH) return canViewPermitsProjects(functionalRole);
     // Home Director / Team Lead (compliance_manager) never see the billing /
     // finance / placement Alert nav entries (or their badges, which live inside
     // the entry). Removes the entry outright, regardless of any tab_access /

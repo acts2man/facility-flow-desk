@@ -48,6 +48,9 @@ import {
 import { makeUserVisibility } from "@/lib/userVisibility";
 import { isLegalTask, withLegalTaskVisibility, inSharedLegalQueue, legalCaseHref } from "@/lib/legalTasks";
 import { makeLegalAuthorLabel } from "@/lib/legalCases";
+import { canViewPermitsProjects } from "@/lib/permissions";
+import { isPermitTask, withPermitTaskVisibility, inSharedPermitQueue, permitItemHref } from "@/lib/sharedExecTasks";
+import PermitTaskDialog from "@/components/permits/PermitTaskDialog";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import {
   createTaskAlert,
@@ -344,7 +347,7 @@ export default function Tasks() {
   const [showSnoozed, setShowSnoozed] = useState(false);
 
   // ── Data ────────────────────────────────────────────────────────────────
-  const { data: allTasks = [], isLoading: tasksLoading } = useQuery({
+  const { data: loadedTasks = [], isLoading: tasksLoading } = useQuery({
     queryKey: ["tasks"],
     queryFn: async () => {
       const rows = await listAll("Task", "-created_at");
@@ -352,6 +355,14 @@ export default function Tasks() {
     },
     staleTime: 5000,
   });
+
+  // Permit review tasks (task_type 'permit_item') follow the Permits & Projects
+  // rule (canViewPermitsProjects), applied ONCE here against the EFFECTIVE
+  // ("Viewing as") identity, before anything else reads the list. RLS
+  // (is_exec_projects_access) already withholds them from the real login. See
+  // src/lib/sharedExecTasks.js.
+  const canSeePermits = canViewPermitsProjects(functionalRole);
+  const allTasks = useMemo(() => withPermitTaskVisibility(loadedTasks, canSeePermits), [loadedTasks, canSeePermits]);
 
   const { data: activeUsers = [] } = useQuery({
     queryKey: ["active-users"],
@@ -2299,6 +2310,9 @@ export default function Tasks() {
         (t) =>
           ((t.assigned_to === user?.id || coveredIds.has(t.assigned_to)) &&
             ["pending", "rework"].includes(t.status)) ||
+          // A permit review task likewise sits in every Permits & Projects
+          // seat's queue (`tasks` already holds none for any other seat).
+          inSharedPermitQueue(t) ||
           // A lawsuit review task has no assignee: it sits in the queue of
           // EVERY canViewLawsuits seat at once (one row, shared).
           inSharedLegalQueue(t, canSeeLawsuits),
@@ -2841,10 +2855,23 @@ export default function Tasks() {
         errorMadeByUsers={visibleUsers}
       />
 
+      <PermitTaskDialog
+        task={tasks.find((t) => t.id === detailTaskId && isPermitTask(t)) || null}
+        open={!!detailTaskId && tasks.some((t) => t.id === detailTaskId && isPermitTask(t))}
+        onOpenChange={(v) => {
+          if (v) return;
+          setDetailTaskId(null);
+          if (searchParams.get("task")) {
+            const next = new URLSearchParams(searchParams);
+            next.delete("task");
+            setSearchParams(next, { replace: true });
+          }
+        }}
+      />
       <TaskDetailDialog
         legalNameFor={legalNameFor}
-        task={tasks.find((t) => t.id === detailTaskId) || null}
-        open={!!detailTaskId}
+        task={tasks.find((t) => t.id === detailTaskId && !isPermitTask(t)) || null}
+        open={!!detailTaskId && !tasks.some((t) => t.id === detailTaskId && isPermitTask(t))}
         onOpenChange={(v) => {
           if (v) return;
           setDetailTaskId(null);
@@ -3604,6 +3631,7 @@ function QueueCard({
   canAcknowledge: mayAck = false, onAcknowledge,
   pendingReassignment = null, canRequestReassignment: mayRequestReassign = false, onRequestReassignment,
 }) {
+  if (isPermitTask(task)) return <PermitQueueCard task={task} focused={focused} onOpen={onOpen} />;
   if (isLegalTask(task)) return <LegalQueueCard task={task} focused={focused} onOpen={onOpen} />;
   return (
     <StandardQueueCard
@@ -3641,6 +3669,38 @@ function LegalQueueCard({ task, focused, onOpen }) {
           </div>
           <Button size="sm" asChild className="gap-1.5 self-start">
             <Link to={legalCaseHref(task, { log: true })}>Log update</Link>
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// A permit review task in My Queue: shared by the executive team, worked from
+// the Permits & Projects page. Log update moves its date; Resolve / Remove
+// close it.
+function PermitQueueCard({ task, focused, onOpen }) {
+  const overdue = isOverdue(task);
+  return (
+    <Card className={focused ? "ring-2 ring-primary" : ""}>
+      <CardContent className="pt-5">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <button type="button" onClick={onOpen} className="font-semibold hover:underline text-left">{task.title}</button>
+              <Badge variant="secondary">Permit / project · shared</Badge>
+              {overdue && (
+                <Badge className="bg-red-100 text-red-700 border-0 gap-1">
+                  <Clock className="w-3 h-3" /> Overdue
+                </Badge>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground mt-1">
+              Next review {task.due_date || "—"} · any one update moves it for everyone
+            </p>
+          </div>
+          <Button size="sm" asChild className="gap-1.5 self-start">
+            <Link to={permitItemHref(task, { log: true })}>Log update</Link>
           </Button>
         </div>
       </CardContent>

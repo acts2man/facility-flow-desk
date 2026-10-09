@@ -198,6 +198,8 @@ import AuditLog from '@/pages/AuditLog';
 import VacancyTracker from '@/pages/VacancyTracker';
 import Lawsuits from '@/pages/Lawsuits';
 import LawsuitDetail from '@/pages/LawsuitDetail';
+import PermitsProjects from '@/pages/PermitsProjects';
+import PermitDetail from '@/pages/PermitDetail';
 import Support from '@/pages/Support';
 
 const AuthLoadErrorScreen = ({ message, onRetry }) => (
@@ -421,6 +423,8 @@ export default function AuthenticatedRoutes() {
         <Route path="/admin-personnel" element={<AdminPersonnel />} />
         <Route path="/lawsuits" element={<Lawsuits />} />
         <Route path="/lawsuits/:id" element={<LawsuitDetail />} />
+        <Route path="/permits-projects" element={<PermitsProjects />} />
+        <Route path="/permits-projects/:id" element={<PermitDetail />} />
         <Route path="/AdminUsers" element={<AdminUsers />} />
         <Route path="/user-management" element={<UserManagement />} />
         <Route path="/RolesPermissions" element={<RolesPermissions />} />

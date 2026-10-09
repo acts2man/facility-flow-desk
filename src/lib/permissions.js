@@ -784,6 +784,33 @@ export function isLawsuitsPath(path) {
   return LAWSUITS_ROUTE_RE.test(String(path || "").toLowerCase().replace(/\/+$/, ""));
 }
 
+// Permits & Projects (/permits-projects, /permits-projects/:id) — Executive
+// section. TODAY the same seats as Lawsuits (primary functional role
+// executive_director or app_manager), but a SEPARATE function with its own
+// database twin, public.is_exec_projects_access() — every permit_* table, the
+// permit-documents bucket, the permit review tasks and the permit block of
+// review_due_items(). Widen THIS one (and the SQL function) to open permits to
+// more seats; lawsuit access never moves with it.
+export const PERMITS_PROJECTS_PATH = "/permits-projects";
+const PERMITS_PROJECTS_ROUTE_RE = /^\/permits-projects(\/[^/]+)?$/;
+const PERMITS_PROJECTS_ROLES = new Set(["executive_director", "app_manager"]);
+
+/**
+ * Whether this seat may open Permits & Projects (list, item detail, dashboard
+ * card, permit review tasks). Client twin of public.is_exec_projects_access().
+ *
+ * @param {string|null|undefined} functionalRole  the PRIMARY functional role
+ * @returns {boolean}
+ */
+export function canViewPermitsProjects(functionalRole) {
+  return PERMITS_PROJECTS_ROLES.has(functionalRole);
+}
+
+/** True when `path` is a Permits & Projects route (case-insensitive, trailing slash ignored). */
+export function isPermitsProjectsPath(path) {
+  return PERMITS_PROJECTS_ROUTE_RE.test(String(path || "").toLowerCase().replace(/\/+$/, ""));
+}
+
 /**
  * Whether this seat may CHANGE a user's role or email — user_profile.role /
  * email / is_admin and functional_assignment.assigned_role / additional_roles /
@@ -1696,6 +1723,8 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   // blanket-role short-circuits (compliance_manager / office_manager would
   // otherwise be let in on functional role alone). See canViewLawsuits.
   if (isLawsuitsPath(path)) return canViewLawsuits(functionalRole);
+  // Permits & Projects — same shape, its own rule (canViewPermitsProjects).
+  if (isPermitsProjectsPath(path)) return canViewPermitsProjects(functionalRole);
   // Block payroll paths for everyone except the payroll role-tier
   // (canAccessPayroll) OR a user whose tab grant explicitly covers the path.
   // This is a DENY-GUARD: it only prevents access; the positive grant for a tab
