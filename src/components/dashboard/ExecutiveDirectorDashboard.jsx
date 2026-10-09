@@ -10,6 +10,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import PageHeader from "@/components/PageHeader";
 import TaskDashboardCards from "@/components/dashboard/TaskDashboardCards";
+import ReviewDueTile from "@/components/dashboard/ReviewDueTile";
 import MyFollowUpsWidget from "@/components/dashboard/MyFollowUpsWidget";
 import MasterCareReportReadyCard from "@/components/finance/MasterCareReportReadyCard";
 
@@ -82,6 +83,10 @@ export default function ExecutiveDirectorDashboard({ user }) {
       <PageHeader title="Executive Dashboard" description="Company-wide operations overview — full visibility" />
 
       <TaskDashboardCards />
+
+      {/* Lawsuits due for review — renders only for canViewLawsuits seats; the
+          database (review_due_items) returns nothing to anyone else. */}
+      <ReviewDueTile />
 
       <MasterCareReportReadyCard className="mb-8" />
 
