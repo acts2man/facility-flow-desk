@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Run 20261008143144_cash_envelope_pickup_tasks and its behavioural proofs
-# against a throwaway PostgreSQL cluster. Nothing here touches the live database.
+# Run 20261008143144_cash_envelope_pickup_tasks, then
+# 20261009033408_cash_envelope_pickup_cancel_sibling on top of it (applied
+# twice, to prove a re-run replaces the trigger cleanly), and their behavioural
+# proofs against a throwaway PostgreSQL cluster. Nothing here touches the live
+# database.
 #
 #   ./scripts/verify-cash-envelope-pickup-sql.sh
 #
@@ -35,3 +38,18 @@ run -q -f "$REPO/supabase/migrations/20261008143144_cash_envelope_pickup_tasks.s
 echo "→ behaviour"
 run -f "$REPO/supabase/tests/cash_envelope_pickup/02_behaviour.sql" 2>&1 |
   grep -v '^INSERT\|^UPDATE\|^SET\|^DO\|^RESET\|^GRANT\|^SELECT [0-9]\|^$'
+
+# ── Cancel closes the sibling too (20261009033408) ─────────────────────────
+echo "→ 20261009033408_cash_envelope_pickup_cancel_sibling (over the old trigger)"
+run -q -f "$REPO/supabase/migrations/20261009033408_cash_envelope_pickup_cancel_sibling.sql" >/dev/null
+
+echo "→ behaviour (cancel)"
+run -f "$REPO/supabase/tests/cash_envelope_pickup/03_cancel_behaviour.sql" 2>&1 |
+  grep -v '^INSERT\|^UPDATE\|^SET\|^DO\|^RESET\|^GRANT\|^SELECT [0-9]\|^CREATE\|^$'
+
+echo "→ 20261009033408 applied a second time (re-run)"
+run -q -f "$REPO/supabase/migrations/20261009033408_cash_envelope_pickup_cancel_sibling.sql" >/dev/null
+
+echo "→ behaviour (re-run)"
+run -f "$REPO/supabase/tests/cash_envelope_pickup/04_rerun_check.sql" 2>&1 |
+  grep -v '^INSERT\|^UPDATE\|^SET\|^DO\|^RESET\|^GRANT\|^SELECT [0-9]\|^CREATE\|^$'

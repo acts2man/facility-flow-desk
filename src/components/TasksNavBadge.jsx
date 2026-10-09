@@ -8,6 +8,8 @@ import { coveredUserIds } from "@/lib/coverage";
 import { isSnoozed } from "@/lib/taskSnooze";
 import { canViewLawsuits } from "@/lib/permissions";
 import { inSharedLegalQueue } from "@/lib/legalTasks";
+import { canViewPermitsProjects } from "@/lib/permissions";
+import { inSharedPermitQueue } from "@/lib/sharedExecTasks";
 
 /**
  * TasksNavBadge
@@ -37,6 +39,8 @@ export default function TasksNavBadge() {
   // Lawsuit review tasks are shared by every canViewLawsuits seat (no assignee),
   // so they count for each of those seats — and for no one else.
   const canSeeLawsuits = canViewLawsuits(functionalRole);
+  // Permit review tasks: the same shape, under the Permits & Projects rule.
+  const canSeePermits = canViewPermitsProjects(functionalRole);
 
   const { data: tasks = [] } = useQuery({
     queryKey: ["tasks"],
@@ -73,6 +77,7 @@ export default function TasksNavBadge() {
           (((t.assigned_to === uid || covered.has(t.assigned_to)) &&
             ["pending", "rework"].includes(t.status)) ||
             ((t.reviewer_id === uid || covered.has(t.reviewer_id)) && t.status === "submitted") ||
+            inSharedPermitQueue(t, canSeePermits) ||
             inSharedLegalQueue(t, canSeeLawsuits)),
       ).length
     : 0;
