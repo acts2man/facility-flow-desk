@@ -14,6 +14,10 @@
 -- SCOPE (owner's instruction): protect ONLY the role and email fields.
 --   user_profile:          role, email, is_admin (the boolean role flag read by
 --                          is_exec_or_home_director / can_override_unavailability)
+--                          — and removing a profile row: deleting a user's
+--                          profile makes their next login self-provision a
+--                          fresh row with role 'staff', which is a demotion
+--                          (and it cascades away their finance_access_grant).
 --   functional_assignment: assigned_role, additional_roles, user_email — and,
 --                          because an assignment row IS a role grant, creating or
 --                          deleting a row.
@@ -69,10 +73,15 @@ begin
   -- Only requests arriving through the API as a signed-in (or anonymous) user
   -- are checked. service_role, postgres and SECURITY DEFINER functions pass.
   if current_user not in ('authenticated', 'anon') then
-    return new;
+    return coalesce(new, old);
   end if;
   if public.is_role_admin() then
-    return new;
+    return coalesce(new, old);
+  end if;
+
+  if tg_op = 'DELETE' then
+    raise exception 'Only an administrator can remove a user.'
+      using errcode = '42501';
   end if;
 
   if tg_op = 'INSERT' then
@@ -98,7 +107,7 @@ end;
 $$;
 
 create trigger trg_user_profile_guard_role_email
-  before insert or update on public.user_profile
+  before insert or update or delete on public.user_profile
   for each row execute function public.guard_user_profile_role_email();
 
 -- ── functional_assignment ───────────────────────────────────────────────────

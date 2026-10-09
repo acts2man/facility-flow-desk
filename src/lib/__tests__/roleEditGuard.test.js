@@ -26,7 +26,8 @@ describe("guard migration", () => {
     expect(sql).toMatch(/new\.assigned_role is distinct from old\.assigned_role/);
     expect(sql).toMatch(/new\.additional_roles is distinct from old\.additional_roles/);
     expect(sql).toMatch(/new\.user_email is distinct from old\.user_email/);
-    expect(sql).toMatch(/before insert or update on public\.user_profile/);
+    expect(sql).toMatch(/before insert or update or delete on public\.user_profile/);
+    expect(sql).toMatch(/Only an administrator can remove a user/);
     expect(sql).toMatch(/before insert or update or delete on public\.functional_assignment/);
   });
   it("does not touch RLS policies or grants on those tables", () => {
