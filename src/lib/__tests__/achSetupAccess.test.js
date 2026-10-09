@@ -58,7 +58,7 @@ describe('/ach-setup route gating', () => {
   });
 
   it('cannot be unlocked by a tab_access grant', () => {
-    const tokens = ['Payroll', 'Workforce', 'Administrative', 'System Settings', 'Setup'];
+    const tokens = ['Payroll', 'Workforce', 'Executive', 'Administrative', 'System Settings', 'Setup'];
     for (const role of ALL_ROLES) {
       expect(canAccess(role, 'user', P, [], tokens), String(role)).toBe(false);
     }
