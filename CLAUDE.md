@@ -393,6 +393,14 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - Create, Log update, Move stage and Resolve run only through the `legal_case_*` RPCs. Direct writes to `legal_case.stage`/`task_id` and status changes on the task are refused.
 > - Authors are stored as user ids only. A system-role author (app_manager / it_department) renders as **"CRM Admin"** in the Lawsuits screens and on lawsuit tasks in Tasks (`makeLegalAuthorLabel`).
 > - Future Permits/Projects and Licensing tables must be **separate tables** with their own predicate. Never reuse `legal_*`.
+>
+> **Permits & Projects (added 2026-10-09, PR 2).** `/permits-projects`, `/permits-projects/:id`, sidebar item after Lawsuits, and a second card in the "Due for Monday review" tile. Same design as Lawsuits, in **separate** tables (`permit_item`, `permit_stage_event`, `permit_update`, `permit_document`, `permit_audit`, view `permit_item_summary`), RPCs `permit_item_create / _log_update / _move_stage / _resolve / _remove`, and the private bucket `permit-documents`.
+>
+> - Gate: `public.is_exec_projects_access()` (client `canViewPermitsProjects()`). **Today** it returns the same seats as `is_legal_exec()` (primary role `executive_director` / `app_manager`), but it is a separate function so it can be widened **without** moving lawsuit access. Lawsuits never widen.
+> - One shared task per item (`task_type 'permit_item'`, every party NULL, CHECK `task_permit_item_no_parties_check`), the third branch of the `task` policies' CASE. The reminder sweep skips it (no parties).
+> - Stages may move **backward**. Reaching **Final** does not close anything; the page asks "Resolve now?". **Resolve** (any stage) closes the task as approved; **Remove** (soft delete) closes it as cancelled and hides the item from the list, the tile and every queue, keeping updates, documents and audit.
+> - With a home chosen, `llc_id` is **derived** from `facility.llc_id` by the stamp trigger; a client value is ignored.
+> - Tasks page: permit tasks go through `src/lib/sharedExecTasks.js` (permits only). The lawsuit code paths in `Tasks.jsx` / `TasksNavBadge.jsx` were left as they were; folding lawsuits into that helper is a later refactor that needs the owner's OK.
 
 ### Who can change roles and emails
 

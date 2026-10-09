@@ -7,8 +7,9 @@
  * Permits / Projects as new entries with their own canView and their own block
  * in review_due_items(). Nothing is shared between sources except the layout.
  */
-import { canViewLawsuits } from "@/lib/permissions";
+import { canViewLawsuits, canViewPermitsProjects } from "@/lib/permissions";
 import { stageLabel, LAWSUITS_DUE_URL } from "@/lib/legalCases";
+import { stageLabel as permitStageLabel, PERMITS_DUE_URL } from "@/lib/permitItems";
 
 export const REVIEW_SOURCES = [
   {
@@ -18,5 +19,13 @@ export const REVIEW_SOURCES = [
     itemHref: (row) => `/lawsuits/${row.item_id}`,
     viewAllHref: LAWSUITS_DUE_URL,
     subtitle: (row) => stageLabel(row.stage),
+  },
+  {
+    key: "permit",
+    title: "Permits & Projects",
+    canView: ({ functionalRole }) => canViewPermitsProjects(functionalRole),
+    itemHref: (row) => `/permits-projects/${row.item_id}`,
+    viewAllHref: PERMITS_DUE_URL,
+    subtitle: (row) => permitStageLabel(row.stage),
   },
 ];
