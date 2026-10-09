@@ -736,6 +736,23 @@ export function canViewCashNotDepositedReport(functionalRole) {
   return functionalRole === "executive_director" || functionalRole === "app_manager";
 }
 
+// Executive Overview (/executive-overview) — company KPIs: AR balance, month
+// revenue, revenue per resident, across LLCs. Team Lead (compliance_manager)
+// reached it only through its blanket route grant; the owner decided
+// (2026-10-09) that a Team Lead must NOT open it. This guard removes exactly
+// that one seat, on the PRIMARY functional role, and changes nobody else's
+// access (the other allow-list entries are listed for the owner to decide
+// page by page). Screen-only: the underlying tables are still readable via RLS.
+export const EXECUTIVE_OVERVIEW_PATH = "/executive-overview";
+
+/**
+ * Whether the executive-overview deny-guard refuses this seat.
+ * @param {string|null|undefined} functionalRole  the PRIMARY functional role
+ */
+export function isBlockedFromExecutiveOverview(functionalRole) {
+  return functionalRole === "compliance_manager";
+}
+
 /**
  * Whether this seat may ADMINISTER task coverage — create a coverage window,
  * or end one early. Same predicate as canAccessAdminPersonnel above, and for
@@ -1601,6 +1618,14 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   // must not slip past to a blanket-role grant.
   if (CASH_NOT_DEPOSITED_PATHS.has(String(path || "").toLowerCase().replace(/\/+$/, ""))) {
     return canViewCashNotDepositedReport(functionalRole);
+  }
+  // Executive Overview — Team Lead is refused (see EXECUTIVE_OVERVIEW_PATH).
+  // Deny-only: every other seat falls through to the rules below unchanged.
+  if (
+    String(path || "").toLowerCase().replace(/\/+$/, "") === EXECUTIVE_OVERVIEW_PATH &&
+    isBlockedFromExecutiveOverview(functionalRole)
+  ) {
+    return false;
   }
   // Block payroll paths for everyone except the payroll role-tier
   // (canAccessPayroll) OR a user whose tab grant explicitly covers the path.
