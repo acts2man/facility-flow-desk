@@ -6,6 +6,8 @@ import { useAuth } from "@/lib/AuthContext";
 import { Badge } from "@/components/ui/badge";
 import { coveredUserIds } from "@/lib/coverage";
 import { isSnoozed } from "@/lib/taskSnooze";
+import { canViewLawsuits } from "@/lib/permissions";
+import { inSharedLegalQueue } from "@/lib/legalTasks";
 
 /**
  * TasksNavBadge
@@ -30,8 +32,11 @@ import { isSnoozed } from "@/lib/taskSnooze";
  * send-back / post-update — the count updates with no page reload.
  */
 export default function TasksNavBadge() {
-  const { user } = useAuth();
+  const { user, functionalRole } = useAuth();
   const uid = user?.id;
+  // Lawsuit review tasks are shared by every canViewLawsuits seat (no assignee),
+  // so they count for each of those seats — and for no one else.
+  const canSeeLawsuits = canViewLawsuits(functionalRole);
 
   const { data: tasks = [] } = useQuery({
     queryKey: ["tasks"],
@@ -67,7 +72,8 @@ export default function TasksNavBadge() {
           !isSnoozed(t) &&
           (((t.assigned_to === uid || covered.has(t.assigned_to)) &&
             ["pending", "rework"].includes(t.status)) ||
-            ((t.reviewer_id === uid || covered.has(t.reviewer_id)) && t.status === "submitted")),
+            ((t.reviewer_id === uid || covered.has(t.reviewer_id)) && t.status === "submitted") ||
+            inSharedLegalQueue(t, canSeeLawsuits)),
       ).length
     : 0;
 

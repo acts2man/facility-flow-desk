@@ -28,6 +28,7 @@ import {
   canAccess, canAccessSecurity, hasFullNavAccess, hasExplicitRouteAccess,
   canAccessAdminPersonnel, ADMIN_PERSONNEL_PATH,
   canAccessAchSetup, ACH_SETUP_PATH,
+  canViewLawsuits, LAWSUITS_PATH,
 } from "@/lib/permissions";
 import { childToken, findChildKeyForPath, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { isRestrictedAlertRole, RESTRICTED_HIDDEN_CATEGORIES } from "@/lib/alertVisibility";
@@ -129,12 +130,21 @@ export const ALL_NAV_ITEMS = [
   // rows carry pay exposure and bank account last-4 across companies.
   { group: "Payroll", label: "ACH Setups",           path: ACH_SETUP_PATH,                    icon: Landmark, achSetupBadge: true },
 
-  // Executive-only directory of non-caregiver personnel. Deliberately its own
-  // group and NOT under Workforce — these people are not in the caregiver staff
-  // directory, and "Administrative" is absent from tabAccessConfig.AVAILABLE_TABS
-  // so no tab_access token can ever light it. The hard filter in buildNavGroups
-  // is the belt to that suspenders.
-  { group: "Administrative", label: "Administrative Personnel", path: ADMIN_PERSONNEL_PATH, icon: Landmark },
+  // ── Executive (was labelled "Administrative") ─────────────────────────────
+  // The group LABEL is the only thing the rename changed. Every item here is
+  // gated PER PAGE by its own hard filter in buildNavGroups (and the matching
+  // deny-guard in canAccess) — never by the group. "Executive" is absent from
+  // tabAccessConfig.AVAILABLE_TABS, so no tab_access token can light anything
+  // in it. Room is left for later PRs: "Projects / Permits" (executives only)
+  // goes here with its own predicate; "Licensing & New RCFEs" (executives +
+  // Home Director) is planned as its own TOP-LEVEL item, not in this group.
+  //
+  // Executive-only directory of non-caregiver personnel. Deliberately NOT under
+  // Workforce — these people are not in the caregiver staff directory.
+  { group: "Executive", label: "Administrative Personnel", path: ADMIN_PERSONNEL_PATH, icon: Landmark },
+  // Lawsuits — canViewLawsuits (primary role executive_director / app_manager),
+  // the client twin of the database's is_legal_exec().
+  { group: "Executive", label: "Lawsuits", path: LAWSUITS_PATH, icon: Scale },
 
   { group: "System", label: "System Health", path: "/system-health", icon: ShieldCheck },
   { group: "System", label: "Impersonation Audit", path: "/admin/impersonation-audit", icon: Shield },
@@ -334,7 +344,7 @@ export const GROUP_ORDER = [
   "Facilities",
   "Workforce",
   "Payroll",
-  "Administrative",
+  "Executive",
   "Compliance",
   // Finance cluster (Phase 1A nav restructure): the old "Finance" group was
   // dismantled and split into Bank Activity + Setup; Reports pulled adjacent.
@@ -438,6 +448,10 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
     // below would hide it from an exec whose functional role carries a
     // restrictive allow-list.
     if (item.path === ACH_SETUP_PATH) return canAccessAchSetup(platformRole);
+    // Lawsuits — same hard, both-directions filter. Decided by the primary
+    // functional role alone (canViewLawsuits), so neither a tab_access token
+    // nor the default-deny group logic below can move it either way.
+    if (item.path === LAWSUITS_PATH) return canViewLawsuits(functionalRole);
     // Home Director / Team Lead (compliance_manager) never see the billing /
     // finance / placement Alert nav entries (or their badges, which live inside
     // the entry). Removes the entry outright, regardless of any tab_access /
