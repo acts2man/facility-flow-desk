@@ -3,7 +3,7 @@
  * unit-test in node. The data layer is src/lib/permitItemsData.js.
  *
  * Option lists are transcribed from the CHECK constraints in
- * supabase/migrations/20261009032657_permits_projects.sql. Copied from the
+ * supabase/migrations/20261009040006_permits_projects.sql. Copied from the
  * Lawsuits helpers (src/lib/legalCases.js) rather than shared, so neither
  * section can move the other.
  */

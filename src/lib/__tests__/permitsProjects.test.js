@@ -33,7 +33,7 @@ const navPaths = (role, platform, extra = [], tabs = []) =>
   buildNavGroups(role, platform, extra, tabs).flatMap((g) => g.items.map((i) => i.path));
 const root = path.resolve(__dirname, "../../..");
 const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
-const MIGRATION = "supabase/migrations/20261009032657_permits_projects.sql";
+const MIGRATION = "supabase/migrations/20261009040006_permits_projects.sql";
 
 describe("canViewPermitsProjects", () => {
   it("admits only executive_director and app_manager (today)", () => {
