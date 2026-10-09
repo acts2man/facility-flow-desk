@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
+import { canAdministerUserAccounts } from "@/lib/permissions";
 import PageHeader from "@/components/PageHeader";
 import PlacementApprovalControls from "@/components/assessment/PlacementApprovalControls";
 import { Card, CardContent } from "@/components/ui/card";
@@ -20,6 +22,10 @@ export default function PendingApprovals() {
   const [denyingUser, setDenyingUser] = useState(null);
   const [denyReason, setDenyReason] = useState("");
   const [isLoading, setIsLoading] = useState(true);
+  const { user: authUser, functionalRole } = useAuth();
+  // Approve/Deny an account request is an account-admin action (the database
+  // refuses it for anyone else — guard_user_profile_account_fields).
+  const mayAdminAccounts = canAdministerUserAccounts(authUser?.role, functionalRole);
 
   // Leads awaiting placement approval (Stage 3 gate).
   const { data: pendingLeads = [] } = useQuery({
@@ -187,10 +193,14 @@ export default function PendingApprovals() {
                         <p><span className="text-muted-foreground">Role:</span> {pendingUser.role}</p>
                         <p><span className="text-muted-foreground">Created:</span> {new Date(pendingUser.created_date).toLocaleDateString()}</p>
                       </div>
-                      <div className="flex gap-3">
-                        <Button onClick={() => handleApproveUser(pendingUser.id)} className="bg-green-600 hover:bg-green-700">Approve</Button>
-                        <Button onClick={() => { setDenyingUser(pendingUser); setShowDenyDialog(true); }} variant="destructive">Deny</Button>
-                      </div>
+                      {mayAdminAccounts ? (
+                        <div className="flex gap-3">
+                          <Button onClick={() => handleApproveUser(pendingUser.id)} className="bg-green-600 hover:bg-green-700">Approve</Button>
+                          <Button onClick={() => { setDenyingUser(pendingUser); setShowDenyDialog(true); }} variant="destructive">Deny</Button>
+                        </div>
+                      ) : (
+                        <p className="text-xs text-muted-foreground">Only an administrator can approve or deny account requests.</p>
+                      )}
                     </CardContent>
                   </Card>
                 ))}
