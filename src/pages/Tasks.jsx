@@ -51,6 +51,9 @@ import { makeLegalAuthorLabel } from "@/lib/legalCases";
 import { canViewPermitsProjects } from "@/lib/permissions";
 import { isPermitTask, withPermitTaskVisibility, inSharedPermitQueue, permitItemHref } from "@/lib/sharedExecTasks";
 import PermitTaskDialog from "@/components/permits/PermitTaskDialog";
+import { canViewLicensing } from "@/lib/permissions";
+import { isLicensingTask, withLicensingTaskVisibility, inSharedLicensingQueue, licensingItemHref } from "@/lib/licensingTasks";
+import LicensingTaskDialog from "@/components/licensing/LicensingTaskDialog";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import {
   createTaskAlert,
@@ -347,7 +350,7 @@ export default function Tasks() {
   const [showSnoozed, setShowSnoozed] = useState(false);
 
   // ── Data ────────────────────────────────────────────────────────────────
-  const { data: loadedTasks = [], isLoading: tasksLoading } = useQuery({
+  const { data: fetchedTasks = [], isLoading: tasksLoading } = useQuery({
     queryKey: ["tasks"],
     queryFn: async () => {
       const rows = await listAll("Task", "-created_at");
@@ -355,6 +358,14 @@ export default function Tasks() {
     },
     staleTime: 5000,
   });
+
+  // Licensing review tasks (task_type 'licensing_item') follow the Licensing
+  // rule (canViewLicensing: executive_director, app_manager, home_director),
+  // applied first, against the EFFECTIVE ("Viewing as") identity. RLS
+  // (is_licensing_access) already withholds them from the real login. See
+  // src/lib/licensingTasks.js.
+  const canSeeLicensing = canViewLicensing(functionalRole);
+  const loadedTasks = useMemo(() => withLicensingTaskVisibility(fetchedTasks, canSeeLicensing), [fetchedTasks, canSeeLicensing]);
 
   // Permit review tasks (task_type 'permit_item') follow the Permits & Projects
   // rule (canViewPermitsProjects), applied ONCE here against the EFFECTIVE
@@ -2310,6 +2321,9 @@ export default function Tasks() {
         (t) =>
           ((t.assigned_to === user?.id || coveredIds.has(t.assigned_to)) &&
             ["pending", "rework"].includes(t.status)) ||
+          // A licensing review task sits in every Licensing seat's queue
+          // (`tasks` already holds none for any other seat).
+          inSharedLicensingQueue(t) ||
           // A permit review task likewise sits in every Permits & Projects
           // seat's queue (`tasks` already holds none for any other seat).
           inSharedPermitQueue(t) ||
@@ -2868,10 +2882,23 @@ export default function Tasks() {
           }
         }}
       />
+      <LicensingTaskDialog
+        task={tasks.find((t) => t.id === detailTaskId && isLicensingTask(t)) || null}
+        open={!!detailTaskId && tasks.some((t) => t.id === detailTaskId && isLicensingTask(t))}
+        onOpenChange={(v) => {
+          if (v) return;
+          setDetailTaskId(null);
+          if (searchParams.get("task")) {
+            const next = new URLSearchParams(searchParams);
+            next.delete("task");
+            setSearchParams(next, { replace: true });
+          }
+        }}
+      />
       <TaskDetailDialog
         legalNameFor={legalNameFor}
-        task={tasks.find((t) => t.id === detailTaskId && !isPermitTask(t)) || null}
-        open={!!detailTaskId && !tasks.some((t) => t.id === detailTaskId && isPermitTask(t))}
+        task={tasks.find((t) => t.id === detailTaskId && !isPermitTask(t) && !isLicensingTask(t)) || null}
+        open={!!detailTaskId && !tasks.some((t) => t.id === detailTaskId && (isPermitTask(t) || isLicensingTask(t)))}
         onOpenChange={(v) => {
           if (v) return;
           setDetailTaskId(null);
@@ -3631,6 +3658,7 @@ function QueueCard({
   canAcknowledge: mayAck = false, onAcknowledge,
   pendingReassignment = null, canRequestReassignment: mayRequestReassign = false, onRequestReassignment,
 }) {
+  if (isLicensingTask(task)) return <LicensingQueueCard task={task} focused={focused} onOpen={onOpen} />;
   if (isPermitTask(task)) return <PermitQueueCard task={task} focused={focused} onOpen={onOpen} />;
   if (isLegalTask(task)) return <LegalQueueCard task={task} focused={focused} onOpen={onOpen} />;
   return (
@@ -3701,6 +3729,38 @@ function PermitQueueCard({ task, focused, onOpen }) {
           </div>
           <Button size="sm" asChild className="gap-1.5 self-start">
             <Link to={permitItemHref(task, { log: true })}>Log update</Link>
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// A licensing review task in My Queue: shared by everyone with Licensing
+// access, worked from the Licensing page. Log update moves its date; Resolve /
+// Remove close it.
+function LicensingQueueCard({ task, focused, onOpen }) {
+  const overdue = isOverdue(task);
+  return (
+    <Card className={focused ? "ring-2 ring-primary" : ""}>
+      <CardContent className="pt-5">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <button type="button" onClick={onOpen} className="font-semibold hover:underline text-left">{task.title}</button>
+              <Badge variant="secondary">Licensing · shared</Badge>
+              {overdue && (
+                <Badge className="bg-red-100 text-red-700 border-0 gap-1">
+                  <Clock className="w-3 h-3" /> Overdue
+                </Badge>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground mt-1">
+              Next review {task.due_date || "—"} · any one update moves it for everyone
+            </p>
+          </div>
+          <Button size="sm" asChild className="gap-1.5 self-start">
+            <Link to={licensingItemHref(task, { log: true })}>Log update</Link>
           </Button>
         </div>
       </CardContent>
