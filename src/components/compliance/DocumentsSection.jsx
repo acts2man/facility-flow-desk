@@ -17,6 +17,8 @@ import { isPinLockedDocType } from "@/lib/pinLockedDocTypes";
 import { PIN_LENGTH } from "@/lib/pinPolicy";
 import { uploadPinLockedDoc, describePinError } from "@/lib/pinLockedDocsApi";
 import PinLockedDocActions from "@/components/security/PinLockedDocActions";
+import { useUploaderNames } from "@/hooks/useUploaderNames";
+import { uploaderLabel } from "@/lib/uploaderName";
 
 // Label map is the source of truth for *rendering* an existing document's
 // badge — it must keep historical keys (form_603/form_604) so legacy records
@@ -170,6 +172,7 @@ const DOC_TYPE_COLORS = {
 
 export default function DocumentsSection({ residentId }) {
   const qc = useQueryClient();
+  const uploaderNames = useUploaderNames();
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -276,7 +279,7 @@ export default function DocumentsSection({ residentId }) {
                   </span>
                   <p className="text-xs text-muted-foreground mt-0.5">
                     {doc.uploaded_at ? format(new Date(doc.uploaded_at), "MMM d, yyyy") : "—"}
-                    {doc.uploaded_by && ` · ${doc.uploaded_by}`}
+                    {doc.uploaded_by && ` · ${uploaderLabel(doc.uploaded_by, uploaderNames)}`}
                   </p>
                 </div>
                 {isPinLockedDocType(doc.document_type) ? (

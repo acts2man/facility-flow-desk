@@ -13,6 +13,8 @@ import {
 } from "@/components/ui/dialog";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { laDateOf } from "@/lib/dateLA";
+import { useUploaderNames } from "@/hooks/useUploaderNames";
+import { uploaderLabel } from "@/lib/uploaderName";
 import {
   lastMoveInDate,
   formatSbaDate,
@@ -54,6 +56,7 @@ export default function RevisedSbaResolveDialog({
   open, onOpenChange, alert, resident, userEmail, onResolved,
 }) {
   const qc = useQueryClient();
+  const uploaderNames = useUploaderNames();
   const [selectedDocId, setSelectedDocId] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [notes, setNotes] = useState("");
@@ -269,7 +272,7 @@ export default function RevisedSbaResolveDialog({
                           </span>
                           <span className="block text-xs text-muted-foreground">
                             Uploaded {formatSbaDate(laDateOf(doc.uploaded_at || doc.created_date))}
-                            {doc.uploaded_by ? ` · ${doc.uploaded_by}` : ""}
+                            {doc.uploaded_by ? ` · ${uploaderLabel(doc.uploaded_by, uploaderNames)}` : ""}
                           </span>
                         </span>
                       </label>
