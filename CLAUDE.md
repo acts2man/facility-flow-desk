@@ -383,6 +383,10 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 >
 > The feature has **no write gate at any layer** and that is deliberate: the action buttons carry no role check, every RPC behind them (`record_bed_lease_payout`, `wrap_bed_lease_resident`, `create_bed_lease_placement`, `stop_bed_lease_payouts`) is `SECURITY DEFINER` granted to `authenticated` with no role test, `bed_lease_facility` has a blanket authenticated policy and the other `bed_lease_*` tables have RLS off. **Reaching the route is the access.** Do not add a `canWriteBedLease`-style gate without an explicit decision to overturn this — `src/lib/__tests__/permissions.facilitiesNav.test.js` pins it, including a check that no `src/components/bedlease/*` file has grown a role gate.
 
+### Who can change roles and emails
+
+> **Added 2026-10-09.** Only an **administrator** — active platform role `admin`, or primary functional role `app_manager` (`public.is_role_admin()` / client `canEditUserRoles()`) — may change `user_profile.role`, `email`, `is_admin`, or `functional_assignment.assigned_role`, `additional_roles`, `user_email`, or create/delete a `functional_assignment` row. Enforced by BEFORE triggers on both tables (`guard_user_profile_role_email`, `guard_functional_assignment_role_email`); they compare NEW to OLD, so re-saving an unchanged role is fine for anyone, and they skip service_role / SECURITY DEFINER writers (sign-up's `handle_new_auth_user`). A non-admin may insert only their own first-login profile row (own id, own login email, role `staff`). Before this, any signed-in user could self-promote. Other `user_profile` columns (is_active, tab_access, departments, approval status…) are NOT yet protected — see the PR for the list.
+
 **Error Found task routing** follows the `operations` token in `functional_assignment.additional_roles`, not a functional role — see [`docs/TASK_ERROR_FOUND_ROUTING.md`](docs/TASK_ERROR_FOUND_ROUTING.md). When the Operations position changes hands, move the token on Admin Users; no code changes.
 
 ### is_active Flag

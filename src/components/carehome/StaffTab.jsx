@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
+import { useAuth } from "@/lib/AuthContext";
+import { canEditUserRoles } from "@/lib/permissions";
 import { Plus, Mail, Phone, User } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -27,6 +29,11 @@ const ADMIN_STAFF_ROLES = new Set([
 export default function StaffTab({ careHome, canManage }) {
   const qc = useQueryClient();
   const { toast } = useToast();
+  const { user: me, functionalRole } = useAuth();
+  // Changing a login's functional role is an administrator action (the database
+  // refuses it for anyone else — guard_functional_assignment_role_email). Other
+  // seats can still add the person to this home's staff; the role is left alone.
+  const mayEditRoles = canEditUserRoles(me?.role, functionalRole);
   const [addOpen, setAddOpen] = useState(false);
   const [selectedUser, setSelectedUser] = useState("");
   const [selectedRole, setSelectedRole] = useState("caregiver");
@@ -121,13 +128,21 @@ export default function StaffTab({ careHome, canManage }) {
       // administrator_overseer, team_lead) never touch FunctionalAssignment —
       // doing so would break login access.
       const mappedFunctionalRole = STAFF_ROLE_TO_FUNCTIONAL[selectedRole];
+      if (mappedFunctionalRole && !mayEditRoles) {
+        return { roleSkipped: true };
+      }
       if (mappedFunctionalRole) {
         const fa = await base44.entities.FunctionalAssignment.filter({ user_email: user.email, care_home_id: careHome.id });
         if (fa.length > 0) await base44.entities.FunctionalAssignment.update(fa[0].id, { assigned_role: mappedFunctionalRole });
         else await base44.entities.FunctionalAssignment.create({ user_email: user.email, care_home_id: careHome.id, assigned_role: mappedFunctionalRole });
       }
     },
-    onSuccess: () => { qc.invalidateQueries(["all-staff"]); qc.invalidateQueries(["staff-role-assignments"]); setAddOpen(false); },
+    onSuccess: (result) => {
+      qc.invalidateQueries(["all-staff"]); qc.invalidateQueries(["staff-role-assignments"]); setAddOpen(false);
+      if (result?.roleSkipped) {
+        toast({ title: "Added to this home", description: "Their login role was not changed — only an administrator can change roles (Admin Users)." });
+      }
+    },
     onError: (err) => {
       toast({ title: "Cannot add staff", description: err?.message || String(err), variant: "destructive" });
     },
