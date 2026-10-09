@@ -83,7 +83,8 @@ describe("sidebar, search and dashboard tile", () => {
     for (const role of ALL_ROLES) expect(canAccess(role, "admin", entry.path, [], EVERY_TOKEN), String(role)).toBe(ALLOWED.has(role));
   });
   it("adds a second tile card after the lawsuit one, behind its own rule", () => {
-    expect(REVIEW_SOURCES.map((s) => s.key)).toEqual(["lawsuit", "permit"]);
+    // Lawsuits first, permits second (later sources append after them).
+    expect(REVIEW_SOURCES.map((s) => s.key).slice(0, 2)).toEqual(["lawsuit", "permit"]);
     const src = REVIEW_SOURCES.find((s) => s.key === "permit");
     expect(src.title).toBe("Permits & Projects");
     expect(src.viewAllHref).toBe(PERMITS_DUE_URL);

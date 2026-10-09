@@ -1,0 +1,41 @@
+/**
+ * Licensing review tasks inside the general Tasks module (PURE —
+ * node-testable). LICENSING ONLY: lawsuit tasks keep src/lib/legalTasks.js
+ * and permit tasks keep src/lib/sharedExecTasks.js, both untouched.
+ *
+ * A licensing item owns ONE task: task_type 'licensing_item',
+ * source_entity_type 'licensing_item', source_entity_id = the item id, and NO
+ * parties (a database CHECK pins them to NULL). It shows in the My Queue of
+ * every seat that may see Licensing (canViewLicensing — executive_director,
+ * app_manager, home_director), and any one of them logging an update moves its
+ * due date for all of them.
+ *
+ * The database (task RLS keyed on is_licensing_access()) already withholds
+ * these rows from everyone else; these helpers re-apply that rule against the
+ * EFFECTIVE ("Viewing as") identity.
+ */
+
+export const LICENSING_TASK_TYPE = "licensing_item";
+export const LICENSING_BASE = "/licensing";
+
+export function isLicensingTask(task) {
+  return task?.task_type === LICENSING_TASK_TYPE;
+}
+
+/** Drop licensing tasks for a viewer who may not see Licensing. */
+export function withLicensingTaskVisibility(tasks, canSeeLicensing) {
+  if (canSeeLicensing) return tasks || [];
+  return (tasks || []).filter((t) => !isLicensingTask(t));
+}
+
+/** True when an open licensing task belongs in the (shared) My Queue. */
+export function inSharedLicensingQueue(task, canSeeLicensing = true) {
+  return Boolean(canSeeLicensing) && isLicensingTask(task) && ["pending", "rework"].includes(task?.status);
+}
+
+/** The item a licensing task belongs to (optionally opening Log update). */
+export function licensingItemHref(task, { log = false } = {}) {
+  const id = task?.source_entity_id;
+  if (!id) return LICENSING_BASE;
+  return `${LICENSING_BASE}/${id}${log ? "?log=1" : ""}`;
+}

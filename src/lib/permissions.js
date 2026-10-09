@@ -811,6 +811,38 @@ export function isPermitsProjectsPath(path) {
   return PERMITS_PROJECTS_ROUTE_RE.test(String(path || "").toLowerCase().replace(/\/+$/, ""));
 }
 
+// Licensing (/licensing, /licensing/:id) — the FIRST section wider than the
+// executives: PRIMARY functional role executive_director, app_manager or
+// home_director (by ROLE, never by person). Client twin of
+// public.is_licensing_access(); its own function, so neither Lawsuits nor
+// Permits & Projects move with it. Remove (soft delete) is narrower:
+// canRemoveLicensing() / public.is_licensing_admin() — executive_director or
+// app_manager, enforced in the database.
+export const LICENSING_PATH = "/licensing";
+const LICENSING_ROUTE_RE = /^\/licensing(\/[^/]+)?$/;
+const LICENSING_ROLES = new Set(["executive_director", "app_manager", "home_director"]);
+const LICENSING_ADMIN_ROLES = new Set(["executive_director", "app_manager"]);
+
+/**
+ * Whether this seat may open Licensing (list, item detail, dashboard card,
+ * licensing review tasks). Client twin of public.is_licensing_access().
+ *
+ * @param {string|null|undefined} functionalRole  the PRIMARY functional role
+ */
+export function canViewLicensing(functionalRole) {
+  return LICENSING_ROLES.has(functionalRole);
+}
+
+/** Whether this seat may Remove (soft delete) a licensing item. Twin of public.is_licensing_admin(). */
+export function canRemoveLicensing(functionalRole) {
+  return LICENSING_ADMIN_ROLES.has(functionalRole);
+}
+
+/** True when `path` is a Licensing route (case-insensitive, trailing slash ignored). */
+export function isLicensingPath(path) {
+  return LICENSING_ROUTE_RE.test(String(path || "").toLowerCase().replace(/\/+$/, ""));
+}
+
 /**
  * Whether this seat may CHANGE a user's role or email — user_profile.role /
  * email / is_admin and functional_assignment.assigned_role / additional_roles /
@@ -1725,6 +1757,8 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (isLawsuitsPath(path)) return canViewLawsuits(functionalRole);
   // Permits & Projects — same shape, its own rule (canViewPermitsProjects).
   if (isPermitsProjectsPath(path)) return canViewPermitsProjects(functionalRole);
+  // Licensing — same shape, its own rule (canViewLicensing; adds home_director).
+  if (isLicensingPath(path)) return canViewLicensing(functionalRole);
   // Block payroll paths for everyone except the payroll role-tier
   // (canAccessPayroll) OR a user whose tab grant explicitly covers the path.
   // This is a DENY-GUARD: it only prevents access; the positive grant for a tab

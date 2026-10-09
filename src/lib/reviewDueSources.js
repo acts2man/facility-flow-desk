@@ -7,9 +7,10 @@
  * Permits / Projects as new entries with their own canView and their own block
  * in review_due_items(). Nothing is shared between sources except the layout.
  */
-import { canViewLawsuits, canViewPermitsProjects } from "@/lib/permissions";
+import { canViewLawsuits, canViewPermitsProjects, canViewLicensing } from "@/lib/permissions";
 import { stageLabel, LAWSUITS_DUE_URL } from "@/lib/legalCases";
 import { stageLabel as permitStageLabel, PERMITS_DUE_URL } from "@/lib/permitItems";
+import { stageLabel as licensingStageLabel, LICENSING_DUE_URL } from "@/lib/licensingItems";
 
 export const REVIEW_SOURCES = [
   {
@@ -27,5 +28,16 @@ export const REVIEW_SOURCES = [
     itemHref: (row) => `/permits-projects/${row.item_id}`,
     viewAllHref: PERMITS_DUE_URL,
     subtitle: (row) => permitStageLabel(row.stage),
+  },
+  // Licensing — the only source a home_director sees. Due on the review date
+  // OR the next deadline; the database puts the reason first in the status
+  // line ("Review", "Deadline Oct 10", "Review + deadline Oct 10").
+  {
+    key: "licensing",
+    title: "Licensing",
+    canView: ({ functionalRole }) => canViewLicensing(functionalRole),
+    itemHref: (row) => `/licensing/${row.item_id}`,
+    viewAllHref: LICENSING_DUE_URL,
+    subtitle: (row) => licensingStageLabel(row.stage),
   },
 ];

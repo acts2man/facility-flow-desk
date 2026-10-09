@@ -200,6 +200,8 @@ import Lawsuits from '@/pages/Lawsuits';
 import LawsuitDetail from '@/pages/LawsuitDetail';
 import PermitsProjects from '@/pages/PermitsProjects';
 import PermitDetail from '@/pages/PermitDetail';
+import Licensing from '@/pages/Licensing';
+import LicensingDetail from '@/pages/LicensingDetail';
 import Support from '@/pages/Support';
 
 const AuthLoadErrorScreen = ({ message, onRetry }) => (
@@ -425,6 +427,8 @@ export default function AuthenticatedRoutes() {
         <Route path="/lawsuits/:id" element={<LawsuitDetail />} />
         <Route path="/permits-projects" element={<PermitsProjects />} />
         <Route path="/permits-projects/:id" element={<PermitDetail />} />
+        <Route path="/licensing" element={<Licensing />} />
+        <Route path="/licensing/:id" element={<LicensingDetail />} />
         <Route path="/AdminUsers" element={<AdminUsers />} />
         <Route path="/user-management" element={<UserManagement />} />
         <Route path="/RolesPermissions" element={<RolesPermissions />} />

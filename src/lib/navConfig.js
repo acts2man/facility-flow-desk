@@ -30,6 +30,7 @@ import {
   canAccessAchSetup, ACH_SETUP_PATH,
   canViewLawsuits, LAWSUITS_PATH,
   canViewPermitsProjects, PERMITS_PROJECTS_PATH,
+  canViewLicensing, LICENSING_PATH,
 } from "@/lib/permissions";
 import { childToken, findChildKeyForPath, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { isRestrictedAlertRole, RESTRICTED_HIDDEN_CATEGORIES } from "@/lib/alertVisibility";
@@ -54,6 +55,10 @@ export const ALL_NAV_ITEMS = [
   // permissions.canAccess. Which LINKS a seat actually sees is decided by RLS
   // on external_link, not by this nav entry.
   { group: null, label: "Links", path: "/links", icon: LinkIcon },
+  // Licensing — TOP-LEVEL (not in the Executive group, which a home_director
+  // cannot see). canViewLicensing: executive_director, app_manager,
+  // home_director — the client twin of the database's is_licensing_access().
+  { group: null, label: "Licensing", path: LICENSING_PATH, icon: ShieldCheck },
 
   { group: "Alerts", label: "All Alerts", path: "/alerts", icon: Bell, badge: "all" },
   { group: "Alerts", label: "Billing Alerts", path: "/alerts?category=billing", icon: AlertTriangle, badge: "billing" },
@@ -458,6 +463,8 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
     if (item.path === LAWSUITS_PATH) return canViewLawsuits(functionalRole);
     // Permits & Projects — same hard, both-directions filter, its own rule.
     if (item.path === PERMITS_PROJECTS_PATH) return canViewPermitsProjects(functionalRole);
+    // Licensing — same hard, both-directions filter, its own rule.
+    if (item.path === LICENSING_PATH) return canViewLicensing(functionalRole);
     // Home Director / Team Lead (compliance_manager) never see the billing /
     // finance / placement Alert nav entries (or their badges, which live inside
     // the entry). Removes the entry outright, regardless of any tab_access /
