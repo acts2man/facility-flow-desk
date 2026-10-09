@@ -12,6 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import PageHeader from "@/components/PageHeader";
 import MyFollowUpsWidget from "@/components/dashboard/MyFollowUpsWidget";
 import TaskDashboardCards from "@/components/dashboard/TaskDashboardCards";
+import ReviewDueTile from "@/components/dashboard/ReviewDueTile";
 import { calcRecuperativeStatus, calcRecuperativeDays, RECUPERATIVE_STATUS_LABELS } from "@/lib/recuperative";
 import ReceiptsPendingWidget from "@/components/finance/ReceiptsPendingWidget";
 import ReconciliationStatusWidget from "@/components/finance/ReconciliationStatusWidget";
@@ -87,6 +88,10 @@ export default function AppManagerDashboard({ user }) {
       )}
 
       <TaskDashboardCards />
+
+      {/* Lawsuits due for review — renders only for canViewLawsuits seats; the
+          database (review_due_items) returns nothing to anyone else. */}
+      <ReviewDueTile />
 
       <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">My Follow-ups</h2>
       <div className="mb-8 grid grid-cols-1 lg:grid-cols-2 gap-4">

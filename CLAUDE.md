@@ -383,6 +383,17 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 >
 > The feature has **no write gate at any layer** and that is deliberate: the action buttons carry no role check, every RPC behind them (`record_bed_lease_payout`, `wrap_bed_lease_resident`, `create_bed_lease_placement`, `stop_bed_lease_payouts`) is `SECURITY DEFINER` granted to `authenticated` with no role test, `bed_lease_facility` has a blanket authenticated policy and the other `bed_lease_*` tables have RLS off. **Reaching the route is the access.** Do not add a `canWriteBedLease`-style gate without an explicit decision to overturn this — `src/lib/__tests__/permissions.facilitiesNav.test.js` pins it, including a check that no `src/components/bedlease/*` file has grown a role gate.
 
+### Executive section & Lawsuits access
+
+> **Added 2026-10-09 (Lawsuits PR 1).** The sidebar group formerly labelled "Administrative" is now **"Executive"**. Only the label changed; every page in it keeps its own gate (Administrative Personnel stays `canAccessAdminPersonnel` = platform role `admin`). Gates are **per page, never per group**, and "Executive" is not a `tab_access` token.
+>
+> **Lawsuits** (`/lawsuits`, `/lawsuits/:id`, the dashboard "Due for Monday review" tile) are for the **primary functional role `executive_director` or `app_manager`** only, the same seats as Cash Not Deposited. Client: `canViewLawsuits()`. Database: `public.is_legal_exec()`, the one predicate used by every `legal_*` table, the private `legal-documents` bucket, the lawsuit rows in `task` (task RLS is `CASE WHEN task_type = 'legal_case' THEN is_legal_exec() ELSE can_see_task(...)`), and `review_due_items()`. A `home_director` sees every other task but never a `legal_case` task.
+>
+> - Each case owns **one** review task (`task_type 'legal_case'`) with **every party column NULL**, pinned by the CHECK `task_legal_case_no_parties_check`. It shows in every Lawsuits seat's My Queue. The NULL parties also keep `task-reminder-sweep` off it, so it never writes the globally readable `system_alert` / `communication_thread` rows. **Do not give a lawsuit task an assignee or reviewer.**
+> - Create, Log update, Move stage and Resolve run only through the `legal_case_*` RPCs. Direct writes to `legal_case.stage`/`task_id` and status changes on the task are refused.
+> - Authors are stored as user ids only. A system-role author (app_manager / it_department) renders as **"CRM Admin"** in the Lawsuits screens and on lawsuit tasks in Tasks (`makeLegalAuthorLabel`).
+> - Future Permits/Projects and Licensing tables must be **separate tables** with their own predicate. Never reuse `legal_*`.
+
 **Error Found task routing** follows the `operations` token in `functional_assignment.additional_roles`, not a functional role — see [`docs/TASK_ERROR_FOUND_ROUTING.md`](docs/TASK_ERROR_FOUND_ROUTING.md). When the Operations position changes hands, move the token on Admin Users; no code changes.
 
 ### is_active Flag

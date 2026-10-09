@@ -736,6 +736,37 @@ export function canViewCashNotDepositedReport(functionalRole) {
   return functionalRole === "executive_director" || functionalRole === "app_manager";
 }
 
+// Lawsuits (/lawsuits, /lawsuits/:id) — Executive section. The SAME seat rule
+// as Cash Not Deposited above: PRIMARY functional role executive_director or
+// app_manager, nothing else widens it (no additional role, no tab_access token,
+// no platform 'admin'). Unlike Cash Not Deposited this is not screen-only: the
+// database enforces the identical predicate in public.is_legal_exec() — every
+// legal_* table, the legal-documents bucket, the lawsuit review tasks and
+// review_due_items() — so a seat this refuses gets zero rows even by API.
+//
+// Deliberately its own function (not a call to canViewCashNotDepositedReport)
+// so a later change to either report's audience cannot silently move the other.
+// Later Executive pages (Projects/Permits; "Licensing & New RCFEs") get their
+// own predicate and their own deny-guard — gates are per page, never per group.
+export const LAWSUITS_PATH = "/lawsuits";
+const LAWSUITS_ROUTE_RE = /^\/lawsuits(\/[^/]+)?$/;
+
+/**
+ * Whether this seat may open Lawsuits (list, case detail, dashboard tile).
+ * Client twin of public.is_legal_exec().
+ *
+ * @param {string|null|undefined} functionalRole  the PRIMARY functional role
+ * @returns {boolean}
+ */
+export function canViewLawsuits(functionalRole) {
+  return functionalRole === "executive_director" || functionalRole === "app_manager";
+}
+
+/** True when `path` is a Lawsuits route (case-insensitive, trailing slash ignored). */
+export function isLawsuitsPath(path) {
+  return LAWSUITS_ROUTE_RE.test(String(path || "").toLowerCase().replace(/\/+$/, ""));
+}
+
 /**
  * Whether this seat may ADMINISTER task coverage — create a coverage window,
  * or end one early. Same predicate as canAccessAdminPersonnel above, and for
@@ -1602,6 +1633,10 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (CASH_NOT_DEPOSITED_PATHS.has(String(path || "").toLowerCase().replace(/\/+$/, ""))) {
     return canViewCashNotDepositedReport(functionalRole);
   }
+  // Lawsuits — same shape: resolves totally here, before tab_access and the
+  // blanket-role short-circuits (compliance_manager / office_manager would
+  // otherwise be let in on functional role alone). See canViewLawsuits.
+  if (isLawsuitsPath(path)) return canViewLawsuits(functionalRole);
   // Block payroll paths for everyone except the payroll role-tier
   // (canAccessPayroll) OR a user whose tab grant explicitly covers the path.
   // This is a DENY-GUARD: it only prevents access; the positive grant for a tab
