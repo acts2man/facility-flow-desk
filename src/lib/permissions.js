@@ -800,6 +800,24 @@ export function canEditUserRoles(platformRole, functionalRole) {
   return platformRole === "admin" || functionalRole === "app_manager";
 }
 
+// Functional roles that may administer user ACCOUNT settings (active, approval,
+// departments, tab_access, inbox_email, mfa_required, exclude_from_task_assignment)
+// in addition to platform admins. Must match the array in
+// public.can_administer_user_accounts(). To widen (e.g. Operations onboarding),
+// add "office_manager" here AND there.
+export const ACCOUNT_ADMIN_FUNCTIONAL_ROLES = new Set(["app_manager"]);
+
+/**
+ * Client twin of public.can_administer_user_accounts(): may change another
+ * user's account access settings. Role and email changes are canEditUserRoles.
+ *
+ * @param {string|null|undefined} platformRole   "admin" | "user"
+ * @param {string|null|undefined} functionalRole the PRIMARY functional role
+ */
+export function canAdministerUserAccounts(platformRole, functionalRole) {
+  return platformRole === "admin" || ACCOUNT_ADMIN_FUNCTIONAL_ROLES.has(functionalRole);
+}
+
 /**
  * Whether this seat may ADMINISTER task coverage — create a coverage window,
  * or end one early. Same predicate as canAccessAdminPersonnel above, and for

@@ -16,7 +16,7 @@ import { AlertTriangle, Loader2, Pencil, Check, X, ChevronDown, Camera } from "l
 import { useRef } from "react";
 import FinanceAccessSection from "@/components/admin/FinanceAccessSection";
 import { useAuth } from "@/lib/AuthContext";
-import { canEditUserRoles } from "@/lib/permissions";
+import { canEditUserRoles, canAdministerUserAccounts } from "@/lib/permissions";
 import {
   AVAILABLE_TABS,
   TAB_DESCRIPTIONS,
@@ -50,6 +50,9 @@ export default function UserManagement() {
   // user_profile.role). Others can still edit everything else on this form.
   const { user: authUser, functionalRole } = useAuth();
   const mayEditRoles = canEditUserRoles(authUser?.role, functionalRole);
+  // Account access settings (active, departments, tab access, inbox email) are
+  // likewise administrator-only (guard_user_profile_account_fields).
+  const mayAdminAccounts = canAdministerUserAccounts(authUser?.role, functionalRole);
   const [user, setUser] = useState(null);
   const [users, setUsers] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -191,14 +194,20 @@ export default function UserManagement() {
       // `department = departments[0]` mirror for any code path that still
       // reads the single field.
       const depts = editForm.departments || [];
-      await base44.entities.User.update(editingUser.id, {
-        role: editForm.role,
-        inbox_email: editForm.inbox_email,
-        departments: depts,
-        department: depts[0] || null,
-        is_active: editForm.is_active,
-        tab_access: editForm.tab_access || [],
-      });
+      // Account access fields are sent only by an account administrator; for
+      // anyone else they are left out entirely, so an untouched form can never
+      // look like a change (e.g. a null inbox_email re-saved as "").
+      const patch = { role: editForm.role };
+      if (mayAdminAccounts) {
+        Object.assign(patch, {
+          inbox_email: editForm.inbox_email,
+          departments: depts,
+          department: depts[0] || null,
+          is_active: editForm.is_active,
+          tab_access: editForm.tab_access || [],
+        });
+      }
+      await base44.entities.User.update(editingUser.id, patch);
 
       // Refresh user list
       const updatedRes = await base44.functions.invoke('listAllUsers', {});
@@ -311,6 +320,8 @@ export default function UserManagement() {
                           <Switch
                             checked={u.is_active === true}
                             onCheckedChange={(val) => handleToggleActive(u, val)}
+                            disabled={!mayAdminAccounts}
+                            title={mayAdminAccounts ? undefined : "Only an administrator can turn access on or off"}
                           />
                         )}
                       </TableCell>
@@ -437,7 +448,7 @@ export default function UserManagement() {
                   onChange={(e) => setEditForm({ ...editForm, inbox_email: e.target.value })}
                   placeholder="e.g. djohnson@inbox.sacseniorcarecrm.com"
                   className="mt-1"
-                  disabled={saving}
+                  disabled={saving || !mayAdminAccounts}
                 />
               </div>
 
@@ -450,7 +461,7 @@ export default function UserManagement() {
                         variant="outline"
                         type="button"
                         className="mt-1 w-full justify-between font-normal h-auto min-h-[2.25rem] py-1.5 px-2"
-                        disabled={saving}
+                        disabled={saving || !mayAdminAccounts}
                       >
                         <div className="flex flex-wrap gap-1 items-center">
                           {(editForm.departments || []).length === 0 ? (
@@ -530,13 +541,16 @@ export default function UserManagement() {
                   <Switch
                     checked={editForm.is_active}
                     onCheckedChange={(val) => setEditForm({ ...editForm, is_active: val })}
-                    disabled={saving}
+                    disabled={saving || !mayAdminAccounts}
                   />
                 </div>
               </div>
 
               <div>
                 <label className="text-sm font-semibold text-foreground">Additional Tab Access</label>
+                {!mayAdminAccounts && (
+                  <p className="text-xs text-muted-foreground">Only an administrator can change access, departments, inbox email or tabs.</p>
+                )}
                 <p className="text-xs text-muted-foreground mb-3">Grant access to additional tabs (stacks with functional role permissions)</p>
                 <div className="grid grid-cols-2 gap-2">
                   {AVAILABLE_TABS.map(tab => {
@@ -555,6 +569,7 @@ export default function UserManagement() {
                         <div key={tab} className="col-span-2 rounded-md border">
                           <label className="flex items-start gap-2 p-2 rounded-t-md hover:bg-muted cursor-pointer">
                             <Checkbox
+                              disabled={!mayAdminAccounts}
                               checked={parentState}
                               className="data-[state=indeterminate]:bg-primary/50 data-[state=indeterminate]:text-primary-foreground data-[state=indeterminate]:border-primary"
                               onCheckedChange={() =>
@@ -577,6 +592,7 @@ export default function UserManagement() {
                               return (
                                 <label key={child.key} className="flex items-start gap-2 p-1.5 rounded hover:bg-muted cursor-pointer">
                                   <Checkbox
+                              disabled={!mayAdminAccounts}
                                     checked={childChecked}
                                     onCheckedChange={() =>
                                       applyKeys(
@@ -605,6 +621,7 @@ export default function UserManagement() {
                     return (
                       <label key={tab} className="flex items-start gap-2 p-2 rounded hover:bg-muted cursor-pointer">
                         <Checkbox
+                              disabled={!mayAdminAccounts}
                           checked={isChecked}
                           onCheckedChange={() => {
                             const current = editForm.tab_access || [];
