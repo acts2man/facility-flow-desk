@@ -33,6 +33,9 @@ import { ROLE_DASHBOARDS } from "@/pages/Dashboard";
 import HomeAdminDashboard from "@/components/dashboard/HomeAdminDashboard";
 import HomeDirectorDashboard from "@/components/dashboard/HomeDirectorDashboard";
 import CaregiverPortal from "@/pages/CaregiverPortal";
+import TeamLeadDashboard from "@/components/dashboard/TeamLeadDashboard";
+import ExecutiveDirectorDashboard from "@/components/dashboard/ExecutiveDirectorDashboard";
+import AppManagerDashboard from "@/components/dashboard/AppManagerDashboard";
 
 // Guards the wiring done in feat/wire-home-role-dashboards: the two dedicated
 // home-role dashboard components must be the ones the landing dispatcher renders
@@ -55,5 +58,21 @@ describe("ROLE_DASHBOARDS home-role wiring", () => {
     expect(ROLE_DASHBOARDS.caregiver).toBe(CaregiverPortal);
     expect(ROLE_DASHBOARDS.care_home_staff).toBe(CaregiverPortal);
     expect(ROLE_DASHBOARDS.care_home_admin).toBe(CaregiverPortal);
+  });
+});
+
+// Team Lead (compliance_manager) landed on the Executive Dashboard by mistake.
+describe("ROLE_DASHBOARDS Team Lead wiring", () => {
+  it("compliance_manager resolves to TeamLeadDashboard, not the Executive Dashboard", () => {
+    expect(ROLE_DASHBOARDS.compliance_manager).toBe(TeamLeadDashboard);
+    expect(ROLE_DASHBOARDS.compliance_manager).not.toBe(ExecutiveDirectorDashboard);
+  });
+  it("executive_director and app_manager are unchanged", () => {
+    expect(ROLE_DASHBOARDS.executive_director).toBe(ExecutiveDirectorDashboard);
+    expect(ROLE_DASHBOARDS.app_manager).toBe(AppManagerDashboard);
+  });
+  it("no other role renders the Executive Dashboard", () => {
+    const roles = Object.entries(ROLE_DASHBOARDS).filter(([, C]) => C === ExecutiveDirectorDashboard).map(([r]) => r);
+    expect(roles).toEqual(["executive_director"]);
   });
 });
