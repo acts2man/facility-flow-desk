@@ -50,3 +50,15 @@ run -q -f "$REPO/supabase/migrations/20261012010553_rls_staff_loan_advances.sql"
 echo "→ RLS behaviour"
 run -f "$REPO/supabase/tests/loans/03_rls.sql" 2>&1 |
   grep -v '^INSERT\|^UPDATE\|^SET\|^GRANT\|^CREATE\|^SELECT [0-9]\|^RESET\|^$'
+
+# Part 2 of 20261012013412: the advances write gate (assert_loan_write_access)
+# moves to can_run_payout(). The same migration also carries Part 1
+# (get_outstanding_payouts), whose SQL body reads tables this loan fixture does
+# not have; it is never called here, so body checking is turned off for the
+# load only.
+echo "→ 20261012013412_outstanding_payouts_role_check (Part 2: advances write gate)"
+PGOPTIONS="-c check_function_bodies=off" \
+  run -q -f "$REPO/supabase/migrations/20261012013412_outstanding_payouts_role_check.sql" >/dev/null
+echo "→ write-gate behaviour"
+run -f "$REPO/supabase/tests/loans/04_write_gate.sql" 2>&1 |
+  grep -v '^INSERT\|^UPDATE\|^SET\|^GRANT\|^CREATE\|^SELECT [0-9]\|^RESET\|^DO$\|^$'

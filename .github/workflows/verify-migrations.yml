@@ -76,6 +76,9 @@ jobs:
       - name: payout rate-resolution proofs
         run: bash scripts/verify-payout-rate-sql.sh
 
+      - name: get_outstanding_payouts payroll-tier check proofs (SET ROLE authenticated per login)
+        run: bash scripts/verify-outstanding-payouts-role-sql.sh
+
       - name: payout engine rate/basis proofs (generate_disbursement_batch)
         run: bash scripts/verify-disbursement-rate-sql.sh
 
