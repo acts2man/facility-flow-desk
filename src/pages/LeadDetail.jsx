@@ -30,6 +30,7 @@ import LeadTimeline from "@/components/leads/LeadTimeline";
 import { STAGE_MAP } from "@/lib/assessmentPipeline";
 import { canSkipToPlaced, canConvertToResident } from "@/lib/permissions";
 import { useAuth } from "@/lib/AuthContext";
+import { sourceLabel, transitionLabel, agentUseLabel, facilityLabel, AGENT_PAYOUT_HELPER } from "@/lib/leadCardFields";
 
 const CARE_COLORS = {
   low: "bg-emerald-50 text-emerald-700",
@@ -180,6 +181,7 @@ export default function LeadDetail() {
   const { data: beds = [] } = useQuery({ queryKey: ["all-beds"], queryFn: () => base44.entities.Bed.list() });
   const { data: rooms = [] } = useQuery({ queryKey: ["all-rooms"], queryFn: () => base44.entities.Room.list() });
   const { data: facilities = [] } = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list() });
+  const { data: payerAliases = [] } = useQuery({ queryKey: ["payer-aliases"], queryFn: () => base44.entities.PayerAlias.list() });
 
   const linkedPlan = allPlans.find(p => p.incoming_lead_id === id);
   const linkedBed = linkedPlan ? beds.find(b => b.id === linkedPlan.bed_id) : null;
@@ -380,12 +382,32 @@ export default function LeadDetail() {
             <Row label="Stage">
               {stage && <Badge className={`text-xs ${stage.color} border-0`}>{stage.label}</Badge>}
             </Row>
-            <Row label="Source" value={lead.source?.replace(/_/g, " ")} capitalize />
+            <Row label="Source" value={sourceLabel(lead)} />
             <Row label="Assigned Agent" value={lead.assigned_agent} />
             <Row label="Created" value={lead.created_date ? format(new Date(lead.created_date), "MMM d, yyyy") : null} />
             {lead.stage_entered_at && (
               <Row label="Stage Since" value={format(new Date(lead.stage_entered_at), "MMM d, yyyy h:mm a")} />
             )}
+          </CardContent>
+        </Card>
+
+        {/* Lead-card groundwork fields (read-only). Agent use is recorded for a
+            later payout build; nothing is paid or calculated from it here. */}
+        <Card>
+          <CardHeader className="pb-3"><CardTitle className="text-sm font-medium text-muted-foreground">Placement &amp; Payer</CardTitle></CardHeader>
+          <CardContent className="space-y-3">
+            <Row label="Target Home" value={facilityLabel(facilities.find(f => f.id === lead.target_facility_id)) || null} />
+            <Row label="Transition" value={transitionLabel(lead) || "No"} />
+            <Row label="Primary Payer" value={payerAliases.find(a => a.id === lead.payer_alias_id)?.alias} />
+            <Row label="Secondary Payer" value={payerAliases.find(a => a.id === lead.secondary_payer_alias_id)?.alias} />
+            {lead.payer_notes && (
+              <div>
+                <span className="text-sm text-muted-foreground">Payer Notes</span>
+                <p className="text-sm text-foreground whitespace-pre-wrap mt-1">{lead.payer_notes}</p>
+              </div>
+            )}
+            <Row label="Using an Agent" value={agentUseLabel(lead)} />
+            {lead.using_agent && <p className="text-xs text-muted-foreground">{AGENT_PAYOUT_HELPER}</p>}
           </CardContent>
         </Card>
 
