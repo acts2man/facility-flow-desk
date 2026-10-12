@@ -17,6 +17,8 @@ import ServicesTab from "@/components/carehome/operations/ServicesTab";
 import MaintenanceLogTab from "@/components/carehome/operations/MaintenanceLogTab";
 import InsuranceTab from "@/components/carehome/operations/InsuranceTab";
 import LicensingTab from "@/components/carehome/operations/LicensingTab";
+import { useAuth } from "@/lib/AuthContext";
+import { canViewOperationsTab } from "@/lib/permissions";
 
 export const OPERATIONS_TABS = [
   { id: "utilities",    label: "Utilities",    icon: Plug },
@@ -37,7 +39,14 @@ export const OPERATIONS_TABS = [
  * @param {string|null} [p.focusId] a record id a cross-tab link (Documents →
  *   source tab) asked this sub-tab to open and scroll to.
  */
-export default function OperationsTab({ facilityId, activeTab, onTabChange, focusId = null }) {
+export default function OperationsTab({ facilityId, activeTab: requestedTab, onTabChange, focusId = null }) {
+  // Licenses and Licensing are shown by role only (canViewOperationsTab); a
+  // seat without them never gets the buttons, and a request for a hidden tab
+  // (e.g. a Documents-tab link) falls back to the first visible one.
+  const { functionalRole } = useAuth();
+  const tabs = OPERATIONS_TABS.filter(t => canViewOperationsTab(t.id, functionalRole));
+  const activeTab = tabs.some(t => t.id === requestedTab) ? requestedTab : tabs[0].id;
+
   if (!facilityId) {
     return (
       <div className="text-center py-16">
@@ -51,7 +60,7 @@ export default function OperationsTab({ facilityId, activeTab, onTabChange, focu
   return (
     <div className="space-y-5">
       <div className="flex gap-1 flex-wrap border-b border-border overflow-x-auto">
-        {OPERATIONS_TABS.map(t => {
+        {tabs.map(t => {
           const Icon = t.icon;
           return (
             <button
