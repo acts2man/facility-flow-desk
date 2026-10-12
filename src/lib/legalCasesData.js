@@ -14,6 +14,9 @@
  *     rows store storage_path, never a URL.
  *  3. Documents are soft-deleted (deleted_at). Nothing is hard-deleted.
  *  4. Every read carries an explicit limit.
+ *  5. Parties and court dates are written ONLY through the legal_party_* /
+ *     legal_court_date_* RPCs (a direct write is refused by a trigger) and are
+ *     soft-deleted (Remove).
  */
 
 import { supabase } from "@/lib/supabaseClient";
@@ -28,8 +31,11 @@ export const CASE_FIELDS = [
   "served_on", "individuals_named", "individuals_removed", "individuals_removed_on",
   "attorney_name", "attorney_firm", "amount_claimed", "review_every_days", "review_weekday", "notes",
   "settlement_total", "settlement_lump_sum", "settlement_installment_amount", "settlement_installment_count",
-  "resolution_text",
+  "resolution_text", "judge", "department", "also_known_as", "court_url",
 ];
+
+/** Header fields legal_case_create does not take; createCase saves them right after. */
+const CASE_HEADER_FIELDS = ["judge", "department", "also_known_as", "court_url"];
 
 const unwrap = ({ data, error }) => {
   if (error) throw new Error(error.message || "Request failed");
@@ -70,6 +76,18 @@ export async function listDocuments(caseId) {
   return unwrap(await supabase.from("legal_document").select("*")
     .eq("case_id", caseId).is("deleted_at", null)
     .order("uploaded_at", { ascending: false }).limit(ROW_LIMIT)) || [];
+}
+
+export async function listParties(caseId) {
+  return unwrap(await supabase.from("legal_party").select("*")
+    .eq("case_id", caseId).is("deleted_at", null)
+    .order("created_at", { ascending: true }).limit(ROW_LIMIT)) || [];
+}
+
+export async function listCourtDates(caseId) {
+  return unwrap(await supabase.from("legal_court_date").select("*")
+    .eq("case_id", caseId).is("deleted_at", null)
+    .order("event_date", { ascending: true }).limit(ROW_LIMIT)) || [];
 }
 
 /** LLC rows for pickers and labels (names, never bare codes on screen). */
@@ -113,7 +131,17 @@ const clean = (obj) => Object.fromEntries(
 );
 
 export async function createCase(fields) {
-  return unwrap(await supabase.rpc("legal_case_create", { p_case: clean(fields) }));
+  const row = unwrap(await supabase.rpc("legal_case_create", { p_case: clean(fields) }));
+  // legal_case_create predates judge / department / also-known-as / court link;
+  // save any that were filled with a normal (RLS-gated, audited) update.
+  const header = Object.fromEntries(CASE_HEADER_FIELDS
+    .filter((k) => fields?.[k] !== undefined && fields?.[k] !== null && String(fields[k]).trim() !== "")
+    .map((k) => [k, String(fields[k]).trim()]));
+  if (row?.id && Object.keys(header).length) {
+    const { error } = await supabase.from("legal_case").update(header).eq("id", row.id);
+    if (error) throw new Error(`The case was added, but judge / department / court link were not saved: ${error.message}`);
+  }
+  return row;
 }
 
 export async function logUpdate({ caseId, note, updateDate, nextReviewDate }) {
@@ -139,6 +167,37 @@ export async function resolveCase({ caseId, resolutionType, resolutionText, amou
     p_amount_paid: Number(amountPaid),
     p_resolved_on: resolvedOn || null,
   }));
+}
+
+// ── Parties & court dates (RPCs only) ───────────────────────────────────────
+
+const PARTY_FIELDS = ["name", "side", "is_our_side", "attorney_name", "attorney_firm",
+  "default_status", "default_status_date", "notes"];
+const COURT_DATE_FIELDS = ["event_type", "event_date", "event_time", "department", "location", "status", "notes"];
+const pick = (fields, obj) => Object.fromEntries(
+  fields.map((k) => [k, obj?.[k] === "" || obj?.[k] === undefined ? null : obj[k]]),
+);
+
+export async function addParty(caseId, party) {
+  return unwrap(await supabase.rpc("legal_party_add", { p_case_id: caseId, p_party: pick(PARTY_FIELDS, party) }));
+}
+export async function updateParty(id, party) {
+  return unwrap(await supabase.rpc("legal_party_update", { p_party_id: id, p_party: pick(PARTY_FIELDS, party) }));
+}
+/** Soft delete (kept in the table and the case audit). */
+export async function removeParty(id) {
+  return unwrap(await supabase.rpc("legal_party_remove", { p_party_id: id }));
+}
+
+export async function addCourtDate(caseId, courtDate) {
+  return unwrap(await supabase.rpc("legal_court_date_add", { p_case_id: caseId, p_court_date: pick(COURT_DATE_FIELDS, courtDate) }));
+}
+export async function updateCourtDate(id, courtDate) {
+  return unwrap(await supabase.rpc("legal_court_date_update", { p_court_date_id: id, p_court_date: pick(COURT_DATE_FIELDS, courtDate) }));
+}
+/** Soft delete (kept in the table and the case audit). */
+export async function removeCourtDate(id) {
+  return unwrap(await supabase.rpc("legal_court_date_remove", { p_court_date_id: id }));
 }
 
 // ── Writes (direct, RLS-gated) ───────────────────────────────────────────────

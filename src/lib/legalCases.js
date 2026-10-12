@@ -3,7 +3,8 @@
  * The data layer is src/lib/legalCasesData.js.
  *
  * Option lists are transcribed from the CHECK constraints in
- * supabase/migrations/20261009010601_lawsuits_legal_case.sql.
+ * supabase/migrations/20261009010601_lawsuits_legal_case.sql and (parties,
+ * court dates) 20261012012549_lawsuit_parties_court_dates.sql.
  *
  * Nothing here stores a total. Settlement "paid so far / remaining /
  * installments left" are computed from the payment rows every time.
@@ -55,6 +56,43 @@ export const DOCUMENT_TYPES = [
   { value: "other",                label: "Other" },
 ];
 
+/** legal_party.side */
+export const PARTY_SIDES = [
+  { value: "plaintiff",         label: "Plaintiff" },
+  { value: "defendant",         label: "Defendant" },
+  { value: "cross_complainant", label: "Cross-complainant" },
+  { value: "cross_defendant",   label: "Cross-defendant" },
+  { value: "other",             label: "Other" },
+];
+
+/** legal_party.default_status */
+export const DEFAULT_STATUSES = [
+  { value: "none",                       label: "No default" },
+  { value: "default_entered",            label: "Default entered" },
+  { value: "default_denied",             label: "Default denied" },
+  { value: "default_judgment_requested", label: "Default judgment requested" },
+  { value: "default_set_aside",          label: "Default set aside" },
+  { value: "judgment_entered",           label: "Judgment entered" },
+];
+
+/** The default statuses counted by legal_case_summary.default_party_count (the red "Default" badge). */
+export const DEFAULT_ALERT_STATUSES = ["default_entered", "default_judgment_requested"];
+
+/** legal_court_date.status */
+export const COURT_DATE_STATUSES = [
+  { value: "scheduled",   label: "Scheduled" },
+  { value: "held",        label: "Held" },
+  { value: "continued",   label: "Continued" },
+  { value: "vacated",     label: "Vacated" },
+  { value: "rescheduled", label: "Rescheduled" },
+];
+
+/** A still-scheduled court date this many days out (or past) puts the case on the review tile. */
+export const HEARING_WINDOW_DAYS = 14;
+
+/** Shown for a party with no attorney on record. */
+export const NO_ATTORNEY_LABEL = "No attorney listed";
+
 /** ISO weekday (1 = Monday … 7 = Sunday), matching legal_case.review_weekday. */
 export const WEEKDAYS = [
   { value: 1, label: "Monday" },
@@ -89,6 +127,9 @@ export const discoveryTurnLabel = labelFrom(DISCOVERY_TURNS);
 export const resolutionTypeLabel = labelFrom(RESOLUTION_TYPES);
 export const paymentTypeLabel = labelFrom(PAYMENT_TYPES);
 export const documentTypeLabel = labelFrom(DOCUMENT_TYPES);
+export const partySideLabel = labelFrom(PARTY_SIDES);
+export const defaultStatusLabel = labelFrom(DEFAULT_STATUSES);
+export const courtDateStatusLabel = labelFrom(COURT_DATE_STATUSES);
 export const weekdayLabel = (n) => WEEKDAYS.find((w) => w.value === Number(n))?.label || "—";
 
 /** Index of a stage in the tracker (0-4), -1 when unknown. */
@@ -145,6 +186,56 @@ export function isDueForReview(nextReviewYmd, todayYmd) {
 /** True when a next-review date is strictly before today (shown in red). */
 export function isReviewOverdue(nextReviewYmd, todayYmd) {
   return Boolean(nextReviewYmd) && Boolean(todayYmd) && nextReviewYmd < todayYmd;
+}
+
+/**
+ * True when a still-scheduled court date is within HEARING_WINDOW_DAYS of
+ * today, or today / past — the JS twin of the lawsuit block's hearing test in
+ * public.review_due_items(). Pass legal_case_summary.earliest_scheduled_court_date.
+ */
+export function isHearingDue(earliestScheduledYmd, todayYmd) {
+  if (!parseYmd(earliestScheduledYmd) || !parseYmd(todayYmd)) return false;
+  return earliestScheduledYmd <= addDays(todayYmd, HEARING_WINDOW_DAYS);
+}
+
+// ── Parties & court dates ───────────────────────────────────────────────────
+
+/** "Name, Firm" / "Name" / "Firm" — or "No attorney listed". */
+export function attorneyLabel(party) {
+  const parts = [party?.attorney_name, party?.attorney_firm].map((v) => String(v ?? "").trim()).filter(Boolean);
+  return parts.length ? parts.join(", ") : NO_ATTORNEY_LABEL;
+}
+
+/** True when this party's default status raises the red "Default" badge. */
+export function isDefaultAlert(party) {
+  return DEFAULT_ALERT_STATUSES.includes(party?.default_status);
+}
+
+/** Court dates by date, then time (no time last), then entry order. Does not mutate. */
+export function sortCourtDates(rows) {
+  return [...(rows || [])].sort((a, b) =>
+    String(a.event_date || "").localeCompare(String(b.event_date || ""))
+    || String(a.event_time || "99").localeCompare(String(b.event_time || "99"))
+    || String(a.created_at || "").localeCompare(String(b.created_at || "")));
+}
+
+/** "08:30:00" → "8:30 AM"; null/blank → "". */
+export function formatCourtTime(t) {
+  const m = /^(\d{1,2}):(\d{2})/.exec(String(t || ""));
+  if (!m) return "";
+  const h = Number(m[1]);
+  return `${((h + 11) % 12) + 1}:${m[2]} ${h < 12 ? "AM" : "PM"}`;
+}
+
+/** Only http(s) links are rendered as links; anything else (javascript:, data:, a typo) is null. */
+export function safeHttpUrl(url) {
+  const v = String(url || "").trim();
+  if (!/^https?:\/\//i.test(v)) return null;
+  try {
+    return new URL(v).href;
+  } catch {
+    return null;
+  }
 }
 
 // ── Money (computed, never stored) ──────────────────────────────────────────
@@ -229,6 +320,8 @@ export function makeLegalAuthorLabel(userById = {}, roleSource = []) {
 
 /**
  * Filter list rows (legal_case_summary) by stage / LLC / due-for-review.
+ * "Due" matches review_due_items(): review date today or earlier, OR a
+ * still-scheduled court date within HEARING_WINDOW_DAYS (or past).
  * @param {object[]} rows
  * @param {{stage?: string, llcId?: string, dueOnly?: boolean, includeResolved?: boolean, today: string}} f
  */
@@ -237,7 +330,8 @@ export function filterCases(rows, { stage = "all", llcId = "all", dueOnly = fals
     if (!includeResolved && stage !== "resolved" && r.stage === "resolved") return false;
     if (stage !== "all" && r.stage !== stage) return false;
     if (llcId !== "all" && (r.llc_id || "") !== llcId) return false;
-    if (dueOnly && !(r.stage !== "resolved" && isDueForReview(r.next_review_date, today))) return false;
+    if (dueOnly && !(r.stage !== "resolved"
+      && (isDueForReview(r.next_review_date, today) || isHearingDue(r.earliest_scheduled_court_date, today)))) return false;
     return true;
   });
 }

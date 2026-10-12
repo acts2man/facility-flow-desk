@@ -65,6 +65,10 @@ export function OverviewTab({ legalCase, llcs }) {
           <Field label="Legal name (caption)" htmlFor="ov-legal"><Input id="ov-legal" value={f.legal_name} onChange={set("legal_name")} /></Field>
           <Field label="Case number" htmlFor="ov-num"><Input id="ov-num" value={f.case_number} onChange={set("case_number")} /></Field>
           <Field label="Court" htmlFor="ov-court"><Input id="ov-court" value={f.court} onChange={set("court")} /></Field>
+          <Field label="Judge" htmlFor="ov-judge"><Input id="ov-judge" value={f.judge ?? ""} onChange={set("judge")} /></Field>
+          <Field label="Department" htmlFor="ov-dept"><Input id="ov-dept" value={f.department ?? ""} onChange={set("department")} /></Field>
+          <Field label="Also known as" htmlFor="ov-aka"><Input id="ov-aka" value={f.also_known_as ?? ""} onChange={set("also_known_as")} /></Field>
+          <Field label="Court case link" htmlFor="ov-url"><Input id="ov-url" type="url" placeholder="https://" value={f.court_url ?? ""} onChange={set("court_url")} /></Field>
           <Field label="LLC" htmlFor="ov-llc"><LlcSelect id="ov-llc" llcs={llcs} value={f.llc_id} onChange={set("llc_id")} /></Field>
           <Field label="Served on" htmlFor="ov-served"><Input id="ov-served" type="date" value={f.served_on} onChange={set("served_on")} /></Field>
           <Field label="Status (one line)" htmlFor="ov-status" className="sm:col-span-2">
