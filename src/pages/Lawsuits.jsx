@@ -17,6 +17,25 @@ import { listCaseSummaries, listLlcs, getCase } from "@/lib/legalCasesData";
 import LogUpdateDialog from "@/components/lawsuits/LogUpdateDialog";
 import { AddCaseDialog } from "@/components/lawsuits/CaseDialogs";
 
+function NextCourtDate({ row }) {
+  if (!row.next_court_date) return <span className="text-muted-foreground">—</span>;
+  return (
+    <span>
+      {row.next_court_date}
+      {row.next_court_event && <span className="block text-xs text-muted-foreground">{row.next_court_event}</span>}
+    </span>
+  );
+}
+
+function DefaultBadge({ row }) {
+  if (!(row.default_party_count > 0)) return null;
+  return (
+    <Badge variant="destructive" title="A party has default entered or default judgment requested">
+      Default{row.default_party_count > 1 ? ` (${row.default_party_count})` : ""}
+    </Badge>
+  );
+}
+
 function NextReview({ date, today }) {
   if (!date) return <span className="text-muted-foreground">—</span>;
   const overdue = isReviewOverdue(date, today);
@@ -84,7 +103,7 @@ export default function Lawsuits() {
         </div>
         <div className="flex items-center gap-2">
           <Switch id="due-only" checked={dueOnly} onCheckedChange={setDueOnly} />
-          <Label htmlFor="due-only" title="Next review date is today or earlier">Due for Monday review</Label>
+          <Label htmlFor="due-only" title="Next review date is today or earlier, or a scheduled court date is within 14 days">Due for Monday review</Label>
         </div>
       </div>
 
@@ -109,8 +128,12 @@ export default function Lawsuits() {
                   </Link>
                   <div className="flex flex-wrap items-center gap-2 text-sm">
                     <Badge variant="secondary">{stageLabel(r.stage)}</Badge>
+                    <DefaultBadge row={r} />
                     <span>Next review: <NextReview date={r.next_review_date} today={today} /></span>
                   </div>
+                  {r.next_court_date && (
+                    <p className="text-sm">Next court date: {r.next_court_date}{r.next_court_event ? ` · ${r.next_court_event}` : ""}</p>
+                  )}
                   {r.status_summary && <p className="text-sm">{r.status_summary}</p>}
                   <div className="flex items-center justify-between">
                     <span className="text-sm text-muted-foreground">Paid {formatMoney(r.total_paid)}</span>
@@ -129,7 +152,7 @@ export default function Lawsuits() {
             <Card><Table>
               <TableHeader><TableRow>
                 <TableHead>Case</TableHead><TableHead>LLC</TableHead><TableHead>Stage</TableHead>
-                <TableHead>Status</TableHead><TableHead>Next review</TableHead>
+                <TableHead>Status</TableHead><TableHead>Next review</TableHead><TableHead>Next court date</TableHead>
                 <TableHead className="text-right">Total paid</TableHead><TableHead />
               </TableRow></TableHeader>
               <TableBody>
@@ -138,11 +161,13 @@ export default function Lawsuits() {
                     <TableCell>
                       <p className="font-medium">{r.legal_name}</p>
                       <p className="text-xs text-muted-foreground">{r.nickname}</p>
+                      <DefaultBadge row={r} />
                     </TableCell>
                     <TableCell>{llcName(r.llc_id)}</TableCell>
                     <TableCell><Badge variant="secondary">{stageLabel(r.stage)}</Badge></TableCell>
                     <TableCell className="max-w-xs text-sm">{r.status_summary || "—"}</TableCell>
                     <TableCell className="whitespace-nowrap"><NextReview date={r.next_review_date} today={today} /></TableCell>
+                    <TableCell className="whitespace-nowrap"><NextCourtDate row={r} /></TableCell>
                     <TableCell className="text-right">{formatMoney(r.total_paid)}</TableCell>
                     <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
                       {r.stage !== "resolved" && (
