@@ -10,6 +10,9 @@ import { scoreBadge } from "@/lib/matchingEngine";
 import { PIPELINE_STAGES } from "@/lib/assessmentPipeline";
 import MobileEmptyState from "@/components/mobile/MobileEmptyState";
 import { sourceLabel, transitionLabel, agentUseLabel, facilityLabel, AGENT_PAYOUT_HELPER } from "@/lib/leadCardFields";
+import { listAll } from "@/lib/paginatedFetch";
+import TentativeHoldSummary from "@/components/leads/TentativeHoldSummary";
+import TentativeHoldDialog from "@/components/leads/TentativeHoldDialog";
 
 // Mobile lead detail.
 // Stacked sections (the brief explicitly listed: Contact, Source, Care Needs,
@@ -68,6 +71,7 @@ export default function MobileLeadDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
   const [matchingExpanded, setMatchingExpanded] = useState(false);
+  const [holdOpen, setHoldOpen] = useState(false);
 
   const { data: lead, isLoading: leadLoading } = useQuery({
     queryKey: ["lead", id],
@@ -109,6 +113,9 @@ export default function MobileLeadDetail() {
     queryKey: ["payer-aliases"],
     queryFn: () => base44.entities.PayerAlias.list(),
   });
+  // Tentative hold labels (room number / bed label).
+  const { data: rooms = [] } = useQuery({ queryKey: ["all-rooms"], queryFn: () => listAll("Room") });
+  const { data: beds = [] } = useQuery({ queryKey: ["all-beds"], queryFn: () => listAll("Bed") });
 
   const fullName = lead
     ? (lead.full_name || `${lead.first_name || ""} ${lead.last_name || ""}`.trim() || "Lead")
@@ -196,6 +203,7 @@ export default function MobileLeadDetail() {
             recorded for a later payout build; nothing is paid from it here. */}
         <Section icon={Wallet} title="Placement & payer">
           <Row label="Target home" value={facilityLabel(facilities.find(f => f.id === lead.target_facility_id))} />
+          <TentativeHoldSummary lead={lead} rooms={rooms} beds={beds} onEdit={() => setHoldOpen(true)} compact />
           <Row label="Transition" value={transitionLabel(lead) || "No"} />
           <Row label="Primary payer" value={payerAliases.find(a => a.id === lead.payer_alias_id)?.alias} />
           <Row label="Secondary" value={payerAliases.find(a => a.id === lead.secondary_payer_alias_id)?.alias} />
@@ -291,6 +299,7 @@ export default function MobileLeadDetail() {
           )}
         </Section>
       </div>
+      <TentativeHoldDialog open={holdOpen} onOpenChange={setHoldOpen} lead={lead} />
     </>
   );
 }
