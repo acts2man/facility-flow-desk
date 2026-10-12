@@ -465,6 +465,8 @@ The repo is connected to **Netlify** (site `sacramentocrm`). **Merging to `main`
 | Placed | Terminal |
 | Closed Lost | Terminal |
 
+- **Lead-card fields (added 2026-10-12, pipeline revamp build 1).** `lead` gained `target_facility_id`, `is_transition` / `transition_from` / `transition_to`, `secondary_payer_alias_id`, `payer_notes`, `source_other`, `using_agent`, `agent_payment_type`, `agent_payment_amount`, and `lead_source_check` now also allows the four new Source names. They are display/record only. The allowed transition pairs and Source list live in `src/lib/leadCardFields.js`, mirrored by the migration's CHECKs, and a test fails if the two drift. **The `agent_payment_*` / `using_agent` fields are intentional groundwork:** Troy plans to connect them to agent payouts in a later build, once agent contracts are collected. Until that build, nothing may calculate or pay from them.
+
 ---
 
 ## 13. BACKEND FUNCTIONS — KEY ONES

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, User, Phone, Stethoscope, Target, ChevronDown, ChevronUp, Building2, CheckCircle2, XCircle } from "lucide-react";
+import { ArrowLeft, User, Phone, Stethoscope, Target, ChevronDown, ChevronUp, Building2, CheckCircle2, XCircle, Wallet } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { base44 } from "@/api/base44Client";
 import { useMobileTitle } from "@/contexts/MobileTitleContext";
@@ -9,6 +9,7 @@ import { useFacilityMatching } from "@/hooks/useFacilityMatching";
 import { scoreBadge } from "@/lib/matchingEngine";
 import { PIPELINE_STAGES } from "@/lib/assessmentPipeline";
 import MobileEmptyState from "@/components/mobile/MobileEmptyState";
+import { sourceLabel, transitionLabel, agentUseLabel, facilityLabel, AGENT_PAYOUT_HELPER } from "@/lib/leadCardFields";
 
 // Mobile lead detail.
 // Stacked sections (the brief explicitly listed: Contact, Source, Care Needs,
@@ -99,6 +100,16 @@ export default function MobileLeadDetail() {
     return preAssessments.find(p => p.lead_id === lead.id || p.resident_id === linkedResident?.id) || null;
   }, [lead, preAssessments, linkedResident]);
 
+  // Lead-card groundwork lookups (target home + payer names, read-only).
+  const { data: facilities = [] } = useQuery({
+    queryKey: ["facilities"],
+    queryFn: () => base44.entities.Facility.list(),
+  });
+  const { data: payerAliases = [] } = useQuery({
+    queryKey: ["payer-aliases"],
+    queryFn: () => base44.entities.PayerAlias.list(),
+  });
+
   const fullName = lead
     ? (lead.full_name || `${lead.first_name || ""} ${lead.last_name || ""}`.trim() || "Lead")
     : "Lead";
@@ -173,12 +184,24 @@ export default function MobileLeadDetail() {
 
         {/* Source */}
         <Section icon={Building2} title="Source">
-          <Row label="Source" value={lead.source || preAssessment?.referral_source} />
+          <Row label="Source" value={sourceLabel(lead) || preAssessment?.referral_source} />
           <Row label="Referred by" value={lead.referred_by || preAssessment?.referred_by} />
           <Row
             label="Created"
             value={lead.created_date ? format(parseISO(lead.created_date), "MMM d, yyyy") : null}
           />
+        </Section>
+
+        {/* Placement & payer (lead-card groundwork, read-only). Agent use is
+            recorded for a later payout build; nothing is paid from it here. */}
+        <Section icon={Wallet} title="Placement & payer">
+          <Row label="Target home" value={facilityLabel(facilities.find(f => f.id === lead.target_facility_id))} />
+          <Row label="Transition" value={transitionLabel(lead) || "No"} />
+          <Row label="Primary payer" value={payerAliases.find(a => a.id === lead.payer_alias_id)?.alias} />
+          <Row label="Secondary" value={payerAliases.find(a => a.id === lead.secondary_payer_alias_id)?.alias} />
+          {lead.payer_notes ? <Row label="Payer notes" value={<span className="whitespace-pre-wrap">{lead.payer_notes}</span>} /> : null}
+          <Row label="Agent" value={agentUseLabel(lead)} />
+          {lead.using_agent ? <p className="text-[11px] text-muted-foreground mt-1">{AGENT_PAYOUT_HELPER}</p> : null}
         </Section>
 
         {/* Care needs */}
