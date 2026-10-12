@@ -17,6 +17,8 @@
  *  5. Parties and court dates are written ONLY through the legal_party_* /
  *     legal_court_date_* RPCs (a direct write is refused by a trigger) and are
  *     soft-deleted (Remove).
+ *  6. "Our strategy" is written ONLY through legal_case_set_strategy
+ *     (setStrategy). It is never in CASE_FIELDS, so updateCase cannot send it.
  */
 
 import { supabase } from "@/lib/supabaseClient";
@@ -166,6 +168,18 @@ export async function resolveCase({ caseId, resolutionType, resolutionText, amou
     p_resolution_text: resolutionText || null,
     p_amount_paid: Number(amountPaid),
     p_resolved_on: resolvedOn || null,
+  }));
+}
+
+/**
+ * "Our strategy" — saved ONLY through legal_case_set_strategy (the stamp
+ * trigger refuses a direct write of our_strategy / strategy_updated_*). The
+ * RPC trims, stores blank as NULL and stamps who/when. Last save wins.
+ */
+export async function setStrategy({ caseId, strategy }) {
+  return unwrap(await supabase.rpc("legal_case_set_strategy", {
+    p_case_id: caseId,
+    p_strategy: strategy ?? "",
   }));
 }
 

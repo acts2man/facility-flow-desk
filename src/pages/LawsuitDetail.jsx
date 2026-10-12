@@ -16,6 +16,7 @@ import { MoveStageDialog, ResolveDialog } from "@/components/lawsuits/CaseDialog
 import { OverviewTab, UpdatesTab, MoneyTab, DocumentsTab } from "@/components/lawsuits/CaseTabs";
 import { PartiesTab, CourtDatesTab } from "@/components/lawsuits/PartiesCourtDates";
 import { useLegalAuthorLabel } from "@/components/lawsuits/useLegalAuthors";
+import OurStrategyCard from "@/components/lawsuits/OurStrategyCard";
 
 export default function LawsuitDetail() {
   const { id } = useParams();
@@ -95,6 +96,9 @@ export default function LawsuitDetail() {
           </div>
         )}
       </div>
+
+      {/* Every case, resolved included. The card saves only through setStrategy (the RPC). */}
+      <OurStrategyCard legalCase={c} />
 
       <StageTracker stage={c.stage} events={events} selected={stageFilter}
         onSelect={(s) => { setStageFilter(s); setTab("updates"); }} />

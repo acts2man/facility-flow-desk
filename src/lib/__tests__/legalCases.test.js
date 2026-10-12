@@ -1,8 +1,12 @@
 import { describe, it, expect } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
 import {
   nextReviewDate, isDueForReview, isReviewOverdue, settlementSummary, totalPaid, filterCases,
   makeLegalAuthorLabel, SYSTEM_AUTHOR_LABEL, STAGES, stageLabel, MOVABLE_STAGES,
+  STRATEGY_MAX_CHARS, canSaveStrategy,
 } from "@/lib/legalCases";
+import { CASE_FIELDS } from "@/lib/legalCasesData";
 import { isLegalTask, withLegalTaskVisibility, inSharedLegalQueue, legalCaseHref } from "@/lib/legalTasks";
 
 describe("nextReviewDate (mirrors public.legal_next_review_date)", () => {
@@ -127,5 +131,146 @@ describe("lawsuit review task in the Tasks module", () => {
   it("links to its case", () => {
     expect(isLegalTask(legal)).toBe(true);
     expect(legalCaseHref(legal, { log: true })).toBe("/lawsuits/c1?log=1");
+  });
+});
+
+// ── Our strategy ─────────────────────────────────────────────────────────────
+
+const root = path.resolve(__dirname, "../../..");
+const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
+const MIGRATIONS_DIR = "supabase/migrations";
+const STRATEGY_MIGRATION = `${MIGRATIONS_DIR}/20261012192323_lawsuit_our_strategy.sql`;
+const stripSqlComments = (sql) => sql.replace(/--.*$/gm, "");
+const STRATEGY_COLUMNS = /our_strategy|strategy_updated_at|strategy_updated_by/;
+
+/** The LATEST definition of a view/function across every migration file. */
+function latestDefinition(re) {
+  const files = fs.readdirSync(path.join(root, MIGRATIONS_DIR)).filter((f) => f.endsWith(".sql")).sort();
+  let last = null;
+  for (const f of files) {
+    const code = stripSqlComments(read(`${MIGRATIONS_DIR}/${f}`));
+    const all = code.match(re);
+    if (all) last = { file: f, body: all[all.length - 1] };
+  }
+  return last;
+}
+
+describe("Our strategy — client rules", () => {
+  it("limit is 5000 and matches the migration's CHECK and RPC", () => {
+    expect(STRATEGY_MAX_CHARS).toBe(5000);
+    const sql = stripSqlComments(read(STRATEGY_MIGRATION));
+    expect(sql).toMatch(/check \(our_strategy is null or char_length\(our_strategy\) <= 5000\)/);
+    expect(sql).toMatch(/char_length\(v_text\) > 5000/);
+  });
+  it("Save is disabled when unchanged (ignoring outer whitespace) or over the limit", () => {
+    expect(canSaveStrategy("plan", "plan")).toBe(false);
+    expect(canSaveStrategy("  plan \n", "plan")).toBe(false);
+    expect(canSaveStrategy("", null)).toBe(false);
+    expect(canSaveStrategy("new plan", "plan")).toBe(true);
+    expect(canSaveStrategy("plan", null)).toBe(true);
+    expect(canSaveStrategy("", "plan")).toBe(true); // clearing is a save
+    expect(canSaveStrategy("x".repeat(5000), null)).toBe(true);
+    expect(canSaveStrategy("x".repeat(5001), null)).toBe(false);
+  });
+  it("updateCase can never send the strategy columns", () => {
+    for (const c of CASE_FIELDS) expect(STRATEGY_COLUMNS.test(c), c).toBe(false);
+  });
+});
+
+describe("Our strategy — the page saves only through the RPC", () => {
+  const card = read("src/components/lawsuits/OurStrategyCard.jsx");
+  const data = read("src/lib/legalCasesData.js");
+  it("the card saves with setStrategy and never writes a table directly", () => {
+    expect(card).toMatch(/setStrategy\(\{ caseId: legalCase\.id, strategy: draft \}\)/);
+    expect(card).not.toMatch(/supabase|base44|\.from\(|\.update\(|\.insert\(|\.rpc\(/);
+    expect(card).not.toMatch(/updateCase/);
+  });
+  it("setStrategy calls legal_case_set_strategy and nothing else", () => {
+    const fn = /export async function setStrategy[\s\S]*?\n}/.exec(data)[0];
+    expect(fn.match(/\.rpc\("([a-z_]+)"/g)).toEqual(['.rpc("legal_case_set_strategy"']);
+    expect(fn).not.toMatch(/\.from\(/);
+  });
+  it("the case page renders the card above the tabs", () => {
+    const page = read("src/pages/LawsuitDetail.jsx");
+    const at = page.indexOf("<OurStrategyCard legalCase={c} />");
+    expect(at).toBeGreaterThan(-1);
+    expect(at).toBeLessThan(page.indexOf("<Tabs "));
+    // Not inside the `!resolved &&` action block: visible on resolved cases too.
+    expect(page.slice(page.lastIndexOf("{!resolved && (", at), at)).toMatch(/\)\}/);
+  });
+  it("no other src file writes or reads the strategy RPC / columns", () => {
+    const allowed = new Set([
+      "src/components/lawsuits/OurStrategyCard.jsx", "src/lib/legalCasesData.js",
+      "src/lib/legalCases.js", // the limit constant + its comment
+    ]);
+    const walk = (dir) => fs.readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? walk(`${dir}/${e.name}`) : [`${dir}/${e.name}`]);
+    const hits = walk("src")
+      .filter((f) => /\.(jsx?|tsx?)$/.test(f) && !f.includes("__tests__"))
+      .filter((f) => /legal_case_set_strategy|our_strategy|strategy_updated_(at|by)/.test(read(f)));
+    for (const f of hits) expect(allowed.has(f), f).toBe(true);
+  });
+});
+
+describe("Our strategy — migration", () => {
+  const code = stripSqlComments(read(STRATEGY_MIGRATION));
+  const rpc = /create or replace function public\.legal_case_set_strategy\([\s\S]*?\$\$([\s\S]*?)\$\$/.exec(code);
+  it("the RPC is SECURITY INVOKER and checks is_legal_exec() before anything else", () => {
+    expect(rpc).toBeTruthy();
+    expect(rpc[0]).toMatch(/security invoker/);
+    expect(rpc[0]).not.toMatch(/security definer/);
+    const body = rpc[1].split(/\bbegin\b/)[1].trim();
+    expect(body.startsWith("if not public.is_legal_exec() then")).toBe(true);
+    expect(body).toMatch(/raise exception 'Not authorized\.' using errcode = '42501'/);
+  });
+  it("the RPC refuses over 5000 characters and a missing case, trims, stores blank as NULL", () => {
+    expect(rpc[1]).toMatch(/too long \(5000 characters max\)/);
+    expect(rpc[1]).toMatch(/'Case not found\.' using errcode = 'P0002'/);
+    expect(rpc[1]).toMatch(/nullif\(regexp_replace\(coalesce\(p_strategy, ''\), '\^\\s\+\|\\s\+\$', '', 'g'\), ''\)/);
+    expect(rpc[1]).toMatch(/strategy_updated_by = auth\.uid\(\)/);
+  });
+  it("the RPC turns the legal_case_rpc flag on only for the write, then off", () => {
+    const on = rpc[1].indexOf("set_config('app.legal_case_rpc', 'on', true)");
+    const upd = rpc[1].indexOf("update public.legal_case");
+    const off = rpc[1].indexOf("set_config('app.legal_case_rpc', 'off', true)");
+    expect(on).toBeGreaterThan(rpc[1].indexOf("is_legal_exec"));
+    expect(on).toBeLessThan(upd);
+    expect(upd).toBeLessThan(off);
+  });
+  it("execute: revoked from public and anon, granted to authenticated only", () => {
+    expect(code).toMatch(/revoke all on function public\.legal_case_set_strategy\(uuid, text\) from public, anon;/);
+    expect(code).toMatch(/grant execute on function public\.legal_case_set_strategy\(uuid, text\) to authenticated;/);
+    expect(code).not.toMatch(/grant[^;]*\bto\s+anon\b/i);
+  });
+  it("the stamp trigger refuses a direct change of all three columns without the flag", () => {
+    const stamp = latestDefinition(/create or replace function public\.legal_stamp_actor\(\)[\s\S]*?\n\$\$;/g);
+    expect(stamp.file).toBe(path.basename(STRATEGY_MIGRATION));
+    for (const col of ["our_strategy", "strategy_updated_at", "strategy_updated_by"]) {
+      expect(stamp.body).toMatch(new RegExp(`new\\.${col}\\s+is distinct from old\\.${col}`));
+      expect(stamp.body).toMatch(new RegExp(`new\\.${col}\\s+:= null;`)); // blank on insert
+    }
+    // The earlier guard (stage / task / resolution) is still there.
+    expect(stamp.body).toMatch(/new\.stage is distinct from old\.stage/);
+  });
+  it("legal_audit never stores the strategy text", () => {
+    const audit = latestDefinition(/create or replace function public\.legal_audit_write\(\)[\s\S]*?\n\$\$;/g);
+    expect(audit.file).toBe(path.basename(STRATEGY_MIGRATION));
+    expect(audit.body).toMatch(/to_jsonb\(old\) - 'our_strategy'/);
+    expect(audit.body).toMatch(/to_jsonb\(new\) - 'our_strategy'/);
+  });
+  it("the strategy is not in legal_case_summary or review_due_items()", () => {
+    const view = latestDefinition(/create (?:or replace )?view public\.legal_case_summary[\s\S]*?;/g);
+    const rdi = latestDefinition(/create or replace function public\.review_due_items\(\)[\s\S]*?\n\$\$;/g);
+    expect(view && rdi).toBeTruthy();
+    expect(STRATEGY_COLUMNS.test(view.body)).toBe(false);
+    expect(STRATEGY_COLUMNS.test(rdi.body)).toBe(false);
+    expect(view.body).not.toMatch(/\bc\.\*/); // explicit column list, so a new column never leaks in
+  });
+  it("touches no existing row and redefines no access predicate", () => {
+    expect(code).not.toMatch(/\bupdate public\.legal_case\b(?![\s\S]*?where id = p_case_id)/);
+    expect((code.match(/\bupdate public\.legal_case\b/g) || []).length).toBe(1); // only inside the RPC
+    expect(code).not.toMatch(/\binsert into public\.legal_case\b|\bdelete from\b/);
+    expect(code).not.toMatch(/create or replace function public\.(is_legal_exec|is_exec_projects_access|is_licensing_access)\b/);
+    expect(code).not.toMatch(/create (or replace )?view|function public\.review_due_items/);
   });
 });

@@ -335,3 +335,19 @@ export function filterCases(rows, { stage = "all", llcId = "all", dueOnly = fals
     return true;
   });
 }
+
+// ── Our strategy ─────────────────────────────────────────────────────────────
+
+/** Mirrors legal_case_our_strategy_length_check and legal_case_set_strategy. */
+export const STRATEGY_MAX_CHARS = 5000;
+
+/**
+ * Save is allowed only when the trimmed draft differs from what is saved and
+ * fits the limit. Blank is a valid save (it clears the strategy).
+ */
+export function canSaveStrategy(draft, saved) {
+  // The counter and this check use the raw length, so the UI never shows a
+  // red count next to an enabled Save. (The RPC checks the trimmed text.)
+  if ((draft ?? "").length > STRATEGY_MAX_CHARS) return false;
+  return (draft ?? "").trim() !== (saved ?? "").trim();
+}
