@@ -42,3 +42,11 @@ done
 echo "→ behaviour"
 run -f "$REPO/supabase/tests/loans/02_behaviour.sql" 2>&1 |
   grep -v '^INSERT\|^UPDATE\|^SET\|^$'
+
+# Worker advances closed to the can_run_payout() tier (RLS + read-function
+# checks), proven as the `authenticated` role against the real role chain.
+echo "→ 20261012010553_rls_staff_loan_advances"
+run -q -f "$REPO/supabase/migrations/20261012010553_rls_staff_loan_advances.sql" >/dev/null
+echo "→ RLS behaviour"
+run -f "$REPO/supabase/tests/loans/03_rls.sql" 2>&1 |
+  grep -v '^INSERT\|^UPDATE\|^SET\|^GRANT\|^CREATE\|^SELECT [0-9]\|^RESET\|^$'
