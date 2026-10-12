@@ -843,6 +843,19 @@ export function isLicensingPath(path) {
   return LICENSING_ROUTE_RE.test(String(path || "").toLowerCase().replace(/\/+$/, ""));
 }
 
+// Vacancy Tracker "Change type" on a room. By PRIMARY functional role only
+// (additional_roles do not count). Client twin of public.can_change_room_type(),
+// which public.set_room_type() enforces — hiding the button is not the gate.
+// roomTypeChange.test.js checks this list matches the migration's array.
+export const ROOM_TYPE_CHANGE_ROLES = new Set([
+  "resident_services_coordinator", "executive_director", "app_manager", "office_manager",
+]);
+
+/** Whether this seat sees the Vacancy Tracker's "Change type" button. */
+export function canChangeRoomType(functionalRole) {
+  return ROOM_TYPE_CHANGE_ROLES.has(functionalRole);
+}
+
 // Care-home licensing (the OLDER tables: facility_license and
 // facility_licensing_visit + children, plus licensing_visit documents) —
 // Operations → Licenses, Operations → Licensing and the header licensing chips.
