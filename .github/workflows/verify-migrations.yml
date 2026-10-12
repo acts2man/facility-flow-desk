@@ -106,6 +106,9 @@ jobs:
       - name: one 6-digit PIN for everything (shared lockout, one reset, old PINs cleared) proofs
         run: bash scripts/verify-one-pin-sql.sh
 
+      - name: lead tentative hold (CHECKs with NULL guards, same-home/same-room trigger, audit rows, no assignment/bed/room/resident change) proofs
+        run: bash scripts/verify-lead-tentative-hold-sql.sh
+
       - name: Reminder — blind spot
         if: always()
         run: |

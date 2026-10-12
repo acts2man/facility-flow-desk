@@ -15,6 +15,8 @@ import {
   AGENT_PAYMENT_TYPES, AGENT_PAYOUT_HELPER,
   facilityLabel, buildLeadPayload, leadCardError,
 } from "@/lib/leadCardFields";
+import { applyTentativeHoldRules } from "@/lib/tentativeHold";
+import TentativeHoldFields from "@/components/leads/TentativeHoldFields";
 
 // Radix Select cannot hold "" as an item value; this sentinel clears a field.
 const NONE = "__none__";
@@ -27,6 +29,8 @@ const empty = {
   first_name: "", last_name: "", date_of_birth: "", gender: "",
   care_level: "", notes: "", status: "lead", source: "", assigned_agent: "",
   source_other: "", target_facility_id: "",
+  // Tentative hold (build 2): a note on the lead only, never an assignment.
+  target_room_id: "", target_bed_id: "", expected_move_in_date: "",
   is_transition: false, transition_from: "", transition_to: "",
   payer_alias_id: "", secondary_payer_alias_id: "", payer_notes: "",
   using_agent: false, agent_payment_type: "", agent_payment_amount: "",
@@ -78,6 +82,9 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
         assigned_agent: lead.assigned_agent || "",
         source_other: lead.source_other || "",
         target_facility_id: lead.target_facility_id || "",
+        target_room_id: lead.target_room_id || "",
+        target_bed_id: lead.target_bed_id || "",
+        expected_move_in_date: lead.expected_move_in_date || "",
         is_transition: !!lead.is_transition,
         transition_from: lead.transition_from || "",
         transition_to: lead.transition_to || "",
@@ -135,7 +142,8 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
     }
     // Blank strings -> null, then the lead-card rules (transition / agent /
     // source-other clearing) so the save never trips a database CHECK.
-    const data = buildLeadPayload(raw);
+    // Tentative hold: no home -> no room, no room -> no bed (matches the CHECKs).
+    const data = applyTentativeHoldRules(buildLeadPayload(raw));
     // New leads always start in the "Lead" column with their activity/stage
     // clocks initialized so the board's touch-to-extend SLA works immediately.
     // Timestamps MUST be real ISO values (timestamptz columns) — never "now()".
@@ -229,7 +237,15 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
           </div>
           <div>
             <Label>Target Home</Label>
-            <Select value={form.target_facility_id} onValueChange={fsNone("target_facility_id")}>
+            <Select
+              value={form.target_facility_id}
+              // A new home clears the tentative room/bed (they must be in that home).
+              onValueChange={v => setForm(p => ({
+                ...p,
+                target_facility_id: v === NONE ? "" : v,
+                ...((v === NONE ? "" : v) === p.target_facility_id ? {} : { target_room_id: "", target_bed_id: "" }),
+              }))}
+            >
               <SelectTrigger className="mt-1"><SelectValue placeholder="Select home..." /></SelectTrigger>
               <SelectContent>
                 <SelectItem value={NONE}>None</SelectItem>
@@ -241,6 +257,12 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
               </SelectContent>
             </Select>
           </div>
+          <TentativeHoldFields
+            value={form}
+            onChange={patch => setForm(p => ({ ...p, ...patch }))}
+            leadId={lead?.id || null}
+            enabled={open}
+          />
           <div className="space-y-2">
             <label className="flex items-center gap-2 text-sm">
               <Checkbox
