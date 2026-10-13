@@ -1,9 +1,11 @@
-import React, { useState } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import PCPSection from "@/components/residents/PCPSection";
+import DentistSection from "@/components/residents/DentistSection";
+import RideDestinationFields from "@/components/residents/RideDestinationFields";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -28,7 +30,7 @@ import TransportRideDriverFields from "@/components/residents/TransportRideDrive
 import TransportDriverRatesDialog from "@/components/residents/TransportDriverRatesDialog";
 import {
   CATEGORY_MEDICAL, CATEGORY_OTHER, OTHER_SUBTYPES, EMPTY_RIDE_FORM, PAYOUT_STATUS_BADGE,
-  rideCategoryLabel, rideDriverName, rideFormError, buildRidePayload, rideFormFromRecord, usesDriver,
+  rideCategoryLabel, rideDriverName, rideFormError, buildRidePayload, rideFormFromRecord, usesDriver, rideProvider,
 } from "@/lib/transportRides";
 
 // ── Enums (mirror the ResidentTransportation Base44 schema) ──────────────────
@@ -204,6 +206,27 @@ export default function TransportationTab({ residentId, resident }) {
   const formDriver = form.driver_id ? driversById[form.driver_id] || null : null;
   const canEditRates = user?.role === "admin" || hasPermission(functionalRole, user?.role, "manage_gl");
   const [ratesOpen, setRatesOpen] = useState(false);
+
+  // Destination pre-fill from the resident's PCP (Medical) or dentist (Other →
+  // Dental). New rides only — an edited ride keeps the destination it was saved
+  // with. Fields the user typed over are never replaced: only empty fields, or
+  // fields still holding the previous pre-fill (when Medical ↔ Dental flips).
+  const provider = rideProvider(resident, form);
+  const lastPrefill = useRef(null);
+  useEffect(() => {
+    if (!dialogOpen) { lastPrefill.current = null; return; }
+    if (editing || !provider || provider.missing) return;
+    setForm(f => {
+      const prev = lastPrefill.current;
+      const untouched = (key, prevVal) => !f[key] || (prev && f[key] === prevVal);
+      if (!untouched("destination", prev?.name) || !untouched("destination_address", prev?.address)
+          || !untouched("destination_phone", prev?.phone)) return f;
+      lastPrefill.current = { name: provider.name, address: provider.address, phone: provider.phone };
+      return { ...f, destination: provider.name, destination_address: provider.address, destination_phone: provider.phone };
+    });
+    // Re-run only when the provider in play changes, not on every keystroke.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dialogOpen, editing, provider?.kind, provider?.name, provider?.address, provider?.phone]);
 
   const derivedPlan = derivePlan(policies);
   const medicareOnly = isMedicareOnly(policies);
@@ -512,6 +535,12 @@ export default function TransportationTab({ residentId, resident }) {
         onUpdated={() => qc.invalidateQueries({ queryKey: ["residents"] })}
       />
 
+      {/* ── Dentist (directly under the PCP block) ───────────────────────── */}
+      <DentistSection
+        resident={resident}
+        onUpdated={() => qc.invalidateQueries({ queryKey: ["residents"] })}
+      />
+
       {/* ── Transportation Profile (per-resident 1:1 config) ──────────────── */}
       <Card className="border-sky-200 bg-sky-50/40">
         <CardContent className="pt-4">
@@ -639,8 +668,12 @@ export default function TransportationTab({ residentId, resident }) {
               </CardHeader>
               <CardContent className="space-y-3 text-sm">
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                  {appt.destination && (
-                    <div><p className="text-xs text-muted-foreground">{isPrivate ? "Location" : "Destination"}</p><p className="font-medium">{appt.destination}</p></div>
+                  {(appt.destination || appt.destination_address) && (
+                    <div><p className="text-xs text-muted-foreground">Destination</p>
+                      {appt.destination && <p className="font-medium">{appt.destination}</p>}
+                      {appt.destination_address && <p className="text-xs">{appt.destination_address}</p>}
+                      {appt.destination_phone && <p className="text-xs text-muted-foreground">{appt.destination_phone}</p>}
+                    </div>
                   )}
                   {appt.purpose && (
                     <div><p className="text-xs text-muted-foreground">Purpose</p><p className="font-medium">{appt.purpose}</p></div>
@@ -859,12 +892,7 @@ export default function TransportationTab({ residentId, resident }) {
                       onChange={e => setForm({ ...form, appointment_time: e.target.value })} />
                   </div>
                 </div>
-                <div>
-                  <Label>Location (optional)</Label>
-                  <Input className="mt-1" value={form.destination}
-                    onChange={e => setForm({ ...form, destination: e.target.value })}
-                    placeholder="Where the ride is going" />
-                </div>
+                <RideDestinationFields form={form} setForm={setForm} provider={provider} />
                 {form.appointment_category === CATEGORY_MEDICAL && (
                   <div>
                     <Label>PCP appointment note (optional)</Label>
@@ -912,11 +940,14 @@ export default function TransportationTab({ residentId, resident }) {
               </div>
             </div>
 
+            {drivers.length > 0 && <RideDestinationFields form={form} setForm={setForm} provider={provider} />}
             <div className="grid grid-cols-2 gap-3">
+              {drivers.length === 0 && (
               <div>
                 <Label>Destination</Label>
                 <Input className="mt-1" value={form.destination} onChange={e => setForm({ ...form, destination: e.target.value })} placeholder="Clinic / facility" />
               </div>
+              )}
               <div>
                 <Label>Purpose</Label>
                 <Input className="mt-1" value={form.purpose} onChange={e => setForm({ ...form, purpose: e.target.value })} placeholder="e.g. PCP follow-up" />

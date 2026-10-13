@@ -204,7 +204,11 @@ alter table public.resident_transportation
   add column if not exists who_pays              text,
   add column if not exists resident_pay_method   text,
   add column if not exists pni_transaction_id    uuid references public.pni_transaction(id) on delete set null,
-  add column if not exists contractor_payment_id uuid references public.contractor_payment(id) on delete set null;
+  add column if not exists contractor_payment_id uuid references public.contractor_payment(id) on delete set null,
+  -- Where the ride goes, copied from the resident's PCP / dentist at save time
+  -- (destination holds the name) so the ride stays right if the provider changes.
+  add column if not exists destination_address   text,
+  add column if not exists destination_phone     text;
 
 -- The amount a ride costs: the manual override when given, else the calculated total.
 alter table public.resident_transportation

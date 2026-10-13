@@ -110,6 +110,11 @@ export function rideFormError(form, driver) {
 export function buildRidePayload(form, driver, editing = null) {
   const category = form.appointment_category === CATEGORY_OTHER ? CATEGORY_OTHER : CATEGORY_MEDICAL;
   const payload = {
+    // Destination snapshot (name stays in the existing `destination` column,
+    // written by the tab): copied at save time so a later PCP / dentist change
+    // never rewrites where this ride went.
+    destination_address: blank(form.destination_address) ? null : String(form.destination_address).trim(),
+    destination_phone: blank(form.destination_phone) ? null : String(form.destination_phone).trim(),
     appointment_category: category,
     other_subtype: category === CATEGORY_OTHER ? form.other_subtype : null,
     other_subtype_text: category === CATEGORY_OTHER && form.other_subtype === "other"
@@ -155,6 +160,8 @@ export function rideFormFromRecord(ride) {
     wheelchair: !!ride?.wheelchair,
     override_on: ride?.override_total != null,
     override_total: ride?.override_total ?? "",
+    destination_address: ride?.destination_address || "",
+    destination_phone: ride?.destination_phone || "",
   };
 }
 
@@ -171,7 +178,36 @@ export const EMPTY_RIDE_FORM = {
   wheelchair: false,
   override_on: false,
   override_total: "",
+  destination_address: "",
+  destination_phone: "",
 };
+
+/**
+ * The provider this ride goes to, from the resident record: the PCP for a
+ * Medical ride, the dentist for Other → Dental, else null (no suggestion).
+ *   { kind: "pcp" | "dentist", label, name, address, phone, missing }
+ * `missing` is true when nothing usable is on file (show the reminder).
+ * A Cheema PCP has no stored name or phone, so it is named "Cheema PCP".
+ */
+export function rideProvider(resident, form) {
+  const category = form?.appointment_category;
+  if (category === CATEGORY_MEDICAL) {
+    const cheema = resident?.pcp_status === "cheema" || (!resident?.pcp_status && resident?.cheema_pcp === true);
+    // A Cheema resident may still carry an old "existing" PCP name/phone from
+    // before the switch, so those are read only when the PCP is not Cheema.
+    const name = cheema ? "Cheema PCP" : (resident?.current_pcp_name || "").trim();
+    const address = (resident?.pcp_address || "").trim();
+    const phone = cheema ? "" : (resident?.current_pcp_phone || "").trim();
+    return { kind: "pcp", label: "PCP", name, address, phone, missing: !name && !address && !phone };
+  }
+  if (category === CATEGORY_OTHER && form?.other_subtype === "dental") {
+    const name = (resident?.dentist_name || "").trim();
+    const address = (resident?.dentist_address || "").trim();
+    const phone = (resident?.dentist_phone || "").trim();
+    return { kind: "dentist", label: "dentist", name, address, phone, missing: !name && !address && !phone };
+  }
+  return null;
+}
 
 export const PAYOUT_STATUS_BADGE = {
   payer_not_set: { label: "Payer not set", className: "bg-red-100 text-red-700 border border-red-200" },

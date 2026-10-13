@@ -148,3 +148,15 @@ select pg_temp.check('clients cannot call the vendor creator',
   not has_function_privilege('authenticated', 'public.transport_find_or_create_vendor(text, text)', 'execute'));
 
 \echo 'transportation rides phase 1: all checks passed'
+
+-- 20261013193728: dentist + PCP address columns exist, nullable, existing rows untouched.
+select pg_temp.check('resident dentist / PCP address columns added, existing rows null',
+  (select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'resident'
+     and column_name in ('pcp_address', 'dentist_name', 'dentist_address', 'dentist_phone', 'dentist_notes')
+     and is_nullable = 'YES') = 5
+  and not exists (select 1 from resident where coalesce(pcp_address, dentist_name, dentist_address, dentist_phone, dentist_notes) is not null)
+  and (select llc_id from resident where id = '00000000-0000-0000-0000-0000000002e1') = 'LLC-0009');
+select pg_temp.check('ride destination snapshot columns exist',
+  (select count(*) from information_schema.columns where table_schema = 'public' and table_name = 'resident_transportation'
+     and column_name in ('destination_address', 'destination_phone')) = 2);
+\echo 'transportation rides phase 1 + dentist: all checks passed'

@@ -90,3 +90,34 @@ describe("labels", () => {
     expect(usesDriver({ ...f, transport_type: "private" })).toBe(true);
   });
 });
+
+import { rideProvider } from "../transportRides";
+
+describe("rideProvider (destination from the resident's PCP / dentist)", () => {
+  const res = {
+    pcp_status: "existing", current_pcp_name: "Dr. Lee", current_pcp_phone: "(916) 555-1000", pcp_address: "1 Oak St",
+    dentist_name: "Smile Dental", dentist_address: "2 Elm St", dentist_phone: "(916) 555-2000",
+  };
+  it("Medical → PCP; Other/Dental → dentist; other subtypes → none", () => {
+    expect(rideProvider(res, { appointment_category: "medical" }))
+      .toMatchObject({ kind: "pcp", name: "Dr. Lee", address: "1 Oak St", phone: "(916) 555-1000", missing: false });
+    expect(rideProvider(res, { appointment_category: "other", other_subtype: "dental" }))
+      .toMatchObject({ kind: "dentist", name: "Smile Dental", address: "2 Elm St", missing: false });
+    expect(rideProvider(res, { appointment_category: "other", other_subtype: "dmv" })).toBeNull();
+    expect(rideProvider(res, { appointment_category: "" })).toBeNull();
+  });
+  it("flags missing providers for the reminder", () => {
+    expect(rideProvider({}, { appointment_category: "medical" })).toMatchObject({ missing: true, label: "PCP" });
+    expect(rideProvider({}, { appointment_category: "other", other_subtype: "dental" })).toMatchObject({ missing: true, label: "dentist" });
+  });
+  it("a Cheema PCP is named Cheema PCP and ignores a stale existing-PCP name/phone", () => {
+    expect(rideProvider({ ...res, pcp_status: "cheema" }, { appointment_category: "medical" }))
+      .toMatchObject({ name: "Cheema PCP", phone: "", address: "1 Oak St", missing: false });
+  });
+  it("saves the destination snapshot on the ride, blanks as null", () => {
+    const p = buildRidePayload({ ...EMPTY_RIDE_FORM, appointment_category: "medical", transport_type: "motivecare",
+      destination_address: " 1 Oak St ", destination_phone: "" }, null);
+    expect(p).toMatchObject({ destination_address: "1 Oak St", destination_phone: null });
+    expect(rideFormFromRecord({ destination_address: "1 Oak St" }).destination_address).toBe("1 Oak St");
+  });
+});
