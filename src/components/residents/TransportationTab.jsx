@@ -6,6 +6,7 @@ import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import PCPSection from "@/components/residents/PCPSection";
 import DentistSection from "@/components/residents/DentistSection";
 import RideDestinationFields from "@/components/residents/RideDestinationFields";
+import TransportPayerDialog from "@/components/residents/TransportPayerDialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -31,6 +32,7 @@ import TransportDriverRatesDialog from "@/components/residents/TransportDriverRa
 import {
   CATEGORY_MEDICAL, CATEGORY_OTHER, OTHER_SUBTYPES, EMPTY_RIDE_FORM, PAYOUT_STATUS_BADGE,
   rideCategoryLabel, rideDriverName, rideFormError, buildRidePayload, rideFormFromRecord, usesDriver, rideProvider,
+  payerLabel, ridesNeedingPayer,
 } from "@/lib/transportRides";
 
 // ── Enums (mirror the ResidentTransportation Base44 schema) ──────────────────
@@ -206,6 +208,27 @@ export default function TransportationTab({ residentId, resident }) {
   const formDriver = form.driver_id ? driversById[form.driver_id] || null : null;
   const canEditRates = user?.role === "admin" || hasPermission(functionalRole, user?.role, "manage_gl");
   const [ratesOpen, setRatesOpen] = useState(false);
+  // "Who is paying?" — required right after a save that leaves the ride with
+  // no payer; optional (Cancel allowed) when changing it from a card.
+  const [payerRide, setPayerRide] = useState(null);
+  const [payerRequired, setPayerRequired] = useState(false);
+  const refreshRidesAndPni = () => {
+    qc.invalidateQueries({ queryKey: ["transportation-appointments", residentId] });
+    // The database adds / changes / removes the PNI charge; refresh the PNI tab.
+    qc.invalidateQueries({ queryKey: ["pni-transactions", residentId] });
+    qc.invalidateQueries({ queryKey: ["pni-outstanding-row", residentId] });
+  };
+  const handlePayerSaved = (saved) => {
+    setPayerRide(null);
+    setPayerRequired(false);
+    refreshRidesAndPni();
+    const total = saved?.ride_total != null ? USD.format(Number(saved.ride_total)) : "";
+    if (saved?.who_pays === "resident_rp" && saved?.resident_pay_method === "backbill") {
+      toast({ title: "Payer saved", description: `${total} charged to the resident's PNI account (dated ${saved.appointment_date}). Nothing was added to rent / invoices.` });
+    } else {
+      toast({ title: "Payer saved", description: payerLabel(saved) });
+    }
+  };
 
   // Destination pre-fill from the resident's PCP (Medical) or dentist (Other →
   // Dental). New rides only — an edited ride keeps the destination it was saved
@@ -410,12 +433,18 @@ export default function TransportationTab({ residentId, resident }) {
       }
       return saved;
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["transportation-appointments", residentId] });
+    onSuccess: (saved) => {
+      refreshRidesAndPni();
       setDialogOpen(false);
       setEditing(null);
       setForm(EMPTY_FORM);
       toast({ title: editing ? "Appointment updated" : "Appointment added" });
+      // First save (or any save that still has no payer): the required
+      // "Who is paying?" question. Not for cancelled rides.
+      if (drivers.length > 0 && saved?.id && !saved.who_pays && saved.status !== "cancelled") {
+        setPayerRequired(true);
+        setPayerRide(saved);
+      }
     },
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
@@ -423,7 +452,8 @@ export default function TransportationTab({ residentId, resident }) {
   const deleteMutation = useMutation({
     mutationFn: (id) => base44.entities.ResidentTransportation.delete(id),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["transportation-appointments", residentId] });
+      // A backbilled ride's PNI charge is removed by the database with it.
+      refreshRidesAndPni();
       toast({ title: "Appointment removed" });
     },
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
@@ -598,6 +628,17 @@ export default function TransportationTab({ residentId, resident }) {
         </div>
       )}
 
+      {ridesNeedingPayer(appointments).length > 0 && (
+        <div className="rounded-lg border border-red-300 bg-red-50 px-4 py-2 flex items-start gap-2" role="alert">
+          <AlertTriangle className="w-4 h-4 text-red-700 mt-0.5 shrink-0" />
+          <p className="text-xs text-red-800">
+            <span className="font-semibold">Payer not set</span> on {ridesNeedingPayer(appointments).length} ride
+            {ridesNeedingPayer(appointments).length === 1 ? "" : "s"}. Use "Set payer" on the ride below — until then it can't be
+            charged to the resident or paid to the driver.
+          </p>
+        </div>
+      )}
+
       {appointments.length === 0 && (
         <div className="text-center py-10 text-muted-foreground text-sm border rounded-lg">
           No transportation appointments on file.
@@ -645,6 +686,9 @@ export default function TransportationTab({ residentId, resident }) {
                   {appt.driver_id && appt.ride_total != null && (
                     <Badge className="bg-white text-foreground border text-xs">{USD.format(Number(appt.ride_total))}</Badge>
                   )}
+                  {appt.who_pays && (
+                    <Badge className="bg-slate-50 text-slate-700 border text-xs">Paid by {payerLabel(appt)}</Badge>
+                  )}
                   {appt.driver_id && PAYOUT_STATUS_BADGE[appt.payout_status] && (
                     <Badge className={`text-xs ${PAYOUT_STATUS_BADGE[appt.payout_status].className}`}>
                       {PAYOUT_STATUS_BADGE[appt.payout_status].label}
@@ -657,10 +701,19 @@ export default function TransportationTab({ residentId, resident }) {
                 </div>
                 {canManageTransportation && (
                   <div className="flex gap-1 items-center">
+                    {drivers.length > 0 && appt.status !== "cancelled" && !appt.contractor_payment_id && (
+                      <Button variant={appt.who_pays ? "ghost" : "destructive"} size="sm" className="h-7 text-xs"
+                        onClick={() => { setPayerRequired(false); setPayerRide(appt); }}>
+                        {appt.who_pays ? "Change payer" : "Set payer"}
+                      </Button>
+                    )}
                     <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => handleEdit(appt)}>
                       <Pencil className="w-3.5 h-3.5" />
                     </Button>
-                    <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => deleteMutation.mutate(appt.id)}>
+                    <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" onClick={() => {
+                        if (appt.pni_transaction_id && !window.confirm("This ride was charged to the resident's PNI account. Deleting it removes that charge too. Delete the ride?")) return;
+                        deleteMutation.mutate(appt.id);
+                      }}>
                       <Trash2 className="w-3.5 h-3.5" />
                     </Button>
                   </div>
@@ -758,6 +811,13 @@ export default function TransportationTab({ residentId, resident }) {
       </div>
 
       <TransportDriverRatesDialog open={ratesOpen} onOpenChange={setRatesOpen} drivers={drivers} />
+
+      <TransportPayerDialog
+        ride={payerRide}
+        required={payerRequired}
+        onDone={handlePayerSaved}
+        onCancel={() => { if (!payerRequired) setPayerRide(null); }}
+      />
 
       {/* ── Medicare acknowledgment modal ────────────────────────────────── */}
       <Dialog open={medicareModalOpen} onOpenChange={setMedicareModalOpen}>

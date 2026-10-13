@@ -217,3 +217,43 @@ export const PAYOUT_STATUS_BADGE = {
 };
 
 export { TRANSPORT_TYPE_MOTIVECARE, TRANSPORT_TYPE_PRIVATE };
+
+// ── Who pays (Phase 3) ──────────────────────────────────────────────────────
+// Only LLC and Resident/RP-backbill rides go on the driver payout report; only
+// Resident/RP-backbill rides get a PNI charge (made by the database trigger
+// transport_ride_pni_sync). MotiveCare and "pays the company directly" rides
+// are logged but excluded from both.
+export const PAYERS = [
+  { value: "llc",         label: "LLC",         needsDriver: true },
+  { value: "resident_rp", label: "Resident/RP", needsDriver: false },
+  { value: "motivecare",  label: "MotiveCare",  needsDriver: false },
+];
+export const RESIDENT_PAY_METHODS = [
+  { value: "backbill", label: "Backbill this resident", needsDriver: true,
+    hint: "The LLC pays the driver and the ride is charged to the resident's PNI account." },
+  { value: "pays_company_directly", label: "Pays the transport company directly", needsDriver: false,
+    hint: "No PNI charge and no driver payout. The ride is still logged." },
+];
+const PAYER_LABEL = Object.fromEntries(PAYERS.map(p => [p.value, p.label]));
+
+/** Why the payer choice can't be saved yet, or null. Mirrors the DB CHECKs. */
+export function payerChoiceError({ payer, method, hasDriver }) {
+  if (!payer) return "Choose who is paying.";
+  if (payer === "resident_rp" && !method) return "Choose backbill or pays the company directly.";
+  if (!hasDriver && (payer === "llc" || (payer === "resident_rp" && method === "backbill"))) {
+    return "Choose a driver on the ride first — the LLC can only pay one of our drivers.";
+  }
+  return null;
+}
+
+/** "LLC", "Resident/RP – backbill", "Resident/RP – pays company", "MotiveCare", or "". */
+export function payerLabel(ride) {
+  if (!ride?.who_pays) return "";
+  if (ride.who_pays !== "resident_rp") return PAYER_LABEL[ride.who_pays] || ride.who_pays;
+  return ride.resident_pay_method === "backbill" ? "Resident/RP – backbill" : "Resident/RP – pays company";
+}
+
+/** Rides still waiting for a payer (drives the tab warning). Cancelled rides don't count. */
+export function ridesNeedingPayer(rides = []) {
+  return rides.filter(r => r?.payout_status === "payer_not_set");
+}

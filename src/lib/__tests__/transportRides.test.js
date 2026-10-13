@@ -121,3 +121,25 @@ describe("rideProvider (destination from the resident's PCP / dentist)", () => {
     expect(rideFormFromRecord({ destination_address: "1 Oak St" }).destination_address).toBe("1 Oak St");
   });
 });
+
+import { payerChoiceError, payerLabel, ridesNeedingPayer } from "../transportRides";
+
+describe("who pays", () => {
+  it("requires a payer, and the second answer for Resident/RP", () => {
+    expect(payerChoiceError({ payer: "", hasDriver: true })).toMatch(/who is paying/);
+    expect(payerChoiceError({ payer: "resident_rp", method: "", hasDriver: true })).toMatch(/backbill/);
+    expect(payerChoiceError({ payer: "resident_rp", method: "backbill", hasDriver: true })).toBeNull();
+    expect(payerChoiceError({ payer: "motivecare", hasDriver: false })).toBeNull();
+  });
+  it("LLC and backbill need one of our drivers (mirrors the DB CHECK)", () => {
+    expect(payerChoiceError({ payer: "llc", hasDriver: false })).toMatch(/driver/);
+    expect(payerChoiceError({ payer: "resident_rp", method: "backbill", hasDriver: false })).toMatch(/driver/);
+    expect(payerChoiceError({ payer: "resident_rp", method: "pays_company_directly", hasDriver: false })).toBeNull();
+  });
+  it("labels and the payer-not-set list", () => {
+    expect(payerLabel({ who_pays: "resident_rp", resident_pay_method: "backbill" })).toBe("Resident/RP – backbill");
+    expect(payerLabel({ who_pays: "llc" })).toBe("LLC");
+    expect(payerLabel({})).toBe("");
+    expect(ridesNeedingPayer([{ payout_status: "payer_not_set" }, { payout_status: "excluded" }])).toHaveLength(1);
+  });
+});
