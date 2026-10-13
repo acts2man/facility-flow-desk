@@ -58,6 +58,10 @@ const DOC_TYPE_LABELS = {
   drivers_license:               "Driver's License/ID Card",
   social_security_card:          "Social Security Card",
   ach_cc_form:                   "ACH / Credit Card Form",
+  ssi_award_letter:              "SSI Award Letter",
+  conservatorship_packet:        "Conservatorship Packet",
+  payee_application:             "Payee Application",
+  medication_list:               "Medication List",
   other:                         "Other",
 };
 
@@ -109,6 +113,13 @@ const DOC_TYPE_GROUPS = [
     ],
   },
   {
+    label: "Income / Payee",
+    options: [
+      "ssi_award_letter",
+      "payee_application",
+    ],
+  },
+  {
     label: "Resident Records",
     options: [
       "face_sheet",
@@ -116,6 +127,8 @@ const DOC_TYPE_GROUPS = [
       "drivers_license",
       "social_security_card",
       "tb_test",
+      "medication_list",
+      "conservatorship_packet",
     ],
   },
   {
@@ -167,6 +180,10 @@ const DOC_TYPE_COLORS = {
   social_security_card:          "bg-red-100 text-red-700",
   calaim_contract:               "bg-green-100 text-green-700",
   ach_cc_form:                   "bg-red-100 text-red-700",
+  ssi_award_letter:              "bg-lime-100 text-lime-700",
+  conservatorship_packet:        "bg-slate-100 text-slate-700",
+  payee_application:             "bg-emerald-100 text-emerald-700",
+  medication_list:               "bg-sky-100 text-sky-700",
   other:                         "bg-gray-100 text-gray-600",
 };
 
