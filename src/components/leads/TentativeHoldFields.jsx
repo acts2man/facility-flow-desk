@@ -5,17 +5,20 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { listAll } from "@/lib/paginatedFetch";
 import { todayLA } from "@/lib/dateLA";
-import { otherHolders, leadName, TENTATIVE_STYLE } from "@/lib/tentativeHold";
+import {
+  otherHolders, leadName, TENTATIVE_STYLE, TENTATIVE_STATUSES, TENTATIVE_STATUS_OTHER, tentativeHoldError,
+} from "@/lib/tentativeHold";
 import { fetchHoldLeads, HOLD_LEADS_QUERY_KEY } from "@/lib/tentativeHoldData";
 
 // Radix Select cannot hold "" as an item value; this sentinel clears a field.
 const NONE = "__none__";
 
 /**
- * Tentative hold inputs for the lead card: room (in the target home) ->
- * optional bed -> expected move-in date. Controlled: `value` holds
- * target_facility_id / target_room_id / target_bed_id / expected_move_in_date
- * as strings ("" = not set) and `onChange(patch)` merges a partial update.
+ * Tentative hold inputs: room (in the target home) -> optional bed -> status
+ * (8 options; Other shows a text box) -> optional expected move-in date.
+ * Controlled: `value` holds target_facility_id / target_room_id /
+ * target_bed_id / expected_move_in_date / tentative_status /
+ * tentative_status_other as strings ("" = not set); `onChange(patch)` merges.
  *
  * A tentative hold is a note on the lead only: it never creates an assignment
  * or changes a bed. Two leads may hold the same bed; we warn, never block.
@@ -45,9 +48,9 @@ export default function TentativeHoldFields({ value, onChange, leadId = null, en
   return (
     <div className="space-y-2 rounded-md border border-dashed p-3" style={{ borderColor: TENTATIVE_STYLE.border }}>
       <div>
-        <p className="text-sm font-medium" style={{ color: TENTATIVE_STYLE.text }}>Tentative hold</p>
+        <p className="text-sm font-semibold" style={{ color: TENTATIVE_STYLE.text }}>Hold a room for this lead</p>
         <p className="text-xs text-muted-foreground">
-          A note only. It does not reserve or assign the bed, and the bed may still be occupied.
+          Shows on the Vacancy Tracker as a Tentative card. It does not reserve the bed.
         </p>
       </div>
       {!facilityId ? (
@@ -59,7 +62,9 @@ export default function TentativeHoldFields({ value, onChange, leadId = null, en
               <Label>Room</Label>
               <Select
                 value={roomId}
-                onValueChange={v => onChange({ target_room_id: v === NONE ? "" : v, target_bed_id: "" })}
+                onValueChange={v => onChange(v === NONE
+                  ? { target_room_id: "", target_bed_id: "", tentative_status: "", tentative_status_other: "" }
+                  : { target_room_id: v, target_bed_id: "" })}
               >
                 <SelectTrigger className="mt-1"><SelectValue placeholder="No hold" /></SelectTrigger>
                 <SelectContent>
@@ -88,7 +93,34 @@ export default function TentativeHoldFields({ value, onChange, leadId = null, en
             </div>
           </div>
           <div>
-            <Label>Expected move-in date</Label>
+            <Label>Status</Label>
+            <Select
+              value={value.tentative_status || ""}
+              onValueChange={v => onChange({
+                tentative_status: v === NONE ? "" : v,
+                ...(v === TENTATIVE_STATUS_OTHER ? {} : { tentative_status_other: "" }),
+              })}
+              disabled={!roomId}
+            >
+              <SelectTrigger className="mt-1"><SelectValue placeholder="Pick a status (optional)" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value={NONE}>No status</SelectItem>
+                {TENTATIVE_STATUSES.map(st => (
+                  <SelectItem key={st.value} value={st.value}>{st.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {value.tentative_status === TENTATIVE_STATUS_OTHER && (
+              <Input
+                className="mt-2"
+                placeholder="Type the status"
+                value={value.tentative_status_other || ""}
+                onChange={e => onChange({ tentative_status_other: e.target.value })}
+              />
+            )}
+          </div>
+          <div>
+            <Label>Expected move-in date (optional)</Label>
             <Input
               type="date"
               className="mt-1"
@@ -97,6 +129,9 @@ export default function TentativeHoldFields({ value, onChange, leadId = null, en
               disabled={!roomId}
             />
           </div>
+          {tentativeHoldError(value) && (
+            <p className="text-xs text-destructive">{tentativeHoldError(value)}</p>
+          )}
           {overdue && (
             <p className="text-xs text-amber-700">The expected date has passed (today is {today}). The hold stays until you change or clear it.</p>
           )}

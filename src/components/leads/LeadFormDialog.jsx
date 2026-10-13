@@ -15,7 +15,7 @@ import {
   AGENT_PAYMENT_TYPES, AGENT_PAYOUT_HELPER,
   facilityLabel, buildLeadPayload, leadCardError,
 } from "@/lib/leadCardFields";
-import { applyTentativeHoldRules } from "@/lib/tentativeHold";
+import { applyTentativeHoldRules, tentativeHoldError } from "@/lib/tentativeHold";
 import TentativeHoldFields from "@/components/leads/TentativeHoldFields";
 
 // Radix Select cannot hold "" as an item value; this sentinel clears a field.
@@ -31,6 +31,7 @@ const empty = {
   source_other: "", target_facility_id: "",
   // Tentative hold (build 2): a note on the lead only, never an assignment.
   target_room_id: "", target_bed_id: "", expected_move_in_date: "",
+  tentative_status: "", tentative_status_other: "",
   is_transition: false, transition_from: "", transition_to: "",
   payer_alias_id: "", secondary_payer_alias_id: "", payer_notes: "",
   using_agent: false, agent_payment_type: "", agent_payment_amount: "",
@@ -85,6 +86,8 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
         target_room_id: lead.target_room_id || "",
         target_bed_id: lead.target_bed_id || "",
         expected_move_in_date: lead.expected_move_in_date || "",
+        tentative_status: lead.tentative_status || "",
+        tentative_status_other: lead.tentative_status_other || "",
         is_transition: !!lead.is_transition,
         transition_from: lead.transition_from || "",
         transition_to: lead.transition_to || "",
@@ -128,7 +131,7 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
   const fs = (field) => (v) => setForm(p => ({ ...p, [field]: v }));
   // Select that can be cleared back to "" via the NONE item.
   const fsNone = (field) => (v) => setForm(p => ({ ...p, [field]: v === NONE ? "" : v }));
-  const formError = leadCardError(form);
+  const formError = leadCardError(form) || tentativeHoldError(form);
   // The lead's SAVED legacy source (referral, agency, website, ...) stays in
   // the list for the whole edit, so switching away and back is possible.
   const legacySource = isLegacySource(lead?.source) ? lead.source : null;
@@ -243,7 +246,7 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
               onValueChange={v => setForm(p => ({
                 ...p,
                 target_facility_id: v === NONE ? "" : v,
-                ...((v === NONE ? "" : v) === p.target_facility_id ? {} : { target_room_id: "", target_bed_id: "" }),
+                ...((v === NONE ? "" : v) === p.target_facility_id ? {} : { target_room_id: "", target_bed_id: "", tentative_status: "", tentative_status_other: "" }),
               }))}
             >
               <SelectTrigger className="mt-1"><SelectValue placeholder="Select home..." /></SelectTrigger>

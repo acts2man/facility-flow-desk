@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useToast } from "@/components/ui/use-toast";
 import { facilityLabel } from "@/lib/leadCardFields";
 import { saveTentativeHold } from "@/lib/tentativeHoldData";
+import { tentativeHoldError } from "@/lib/tentativeHold";
 import TentativeHoldFields from "@/components/leads/TentativeHoldFields";
 
 const NONE = "__none__";
@@ -30,6 +31,8 @@ export default function TentativeHoldDialog({ open, onOpenChange, lead }) {
       target_room_id: lead.target_room_id || "",
       target_bed_id: lead.target_bed_id || "",
       expected_move_in_date: lead.expected_move_in_date || "",
+      tentative_status: lead.tentative_status || "",
+      tentative_status_other: lead.tentative_status_other || "",
     });
   }, [open, lead]);
 
@@ -57,6 +60,7 @@ export default function TentativeHoldDialog({ open, onOpenChange, lead }) {
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg">
         <DialogHeader><DialogTitle>Tentative hold</DialogTitle></DialogHeader>
+        <div className="space-y-4 max-h-[65vh] overflow-y-auto pr-1">
         <div className="space-y-4">
           <div>
             <Label>Target Home</Label>
@@ -67,7 +71,7 @@ export default function TentativeHoldDialog({ open, onOpenChange, lead }) {
                 setForm(p => ({
                   ...p,
                   target_facility_id: next,
-                  ...(next === p.target_facility_id ? {} : { target_room_id: "", target_bed_id: "" }),
+                  ...(next === p.target_facility_id ? {} : { target_room_id: "", target_bed_id: "", tentative_status: "", tentative_status_other: "" }),
                 }));
               }}
             >
@@ -87,9 +91,10 @@ export default function TentativeHoldDialog({ open, onOpenChange, lead }) {
             enabled={open}
           />
         </div>
+        </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button onClick={() => mutation.mutate()} disabled={mutation.isPending}>
+          <Button onClick={() => mutation.mutate()} disabled={mutation.isPending || !!tentativeHoldError(form)}>
             {mutation.isPending ? "Saving..." : "Save"}
           </Button>
         </DialogFooter>
