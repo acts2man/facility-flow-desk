@@ -203,7 +203,9 @@ export default function MobileLeadDetail() {
             recorded for a later payout build; nothing is paid from it here. */}
         <Section icon={Wallet} title="Placement & payer">
           <Row label="Target home" value={facilityLabel(facilities.find(f => f.id === lead.target_facility_id))} />
-          <TentativeHoldSummary lead={lead} rooms={rooms} beds={beds} onEdit={() => setHoldOpen(true)} compact />
+          <div className="py-1.5">
+            <TentativeHoldSummary lead={lead} facilities={facilities} rooms={rooms} beds={beds} onEdit={() => setHoldOpen(true)} />
+          </div>
           <Row label="Transition" value={transitionLabel(lead) || "No"} />
           <Row label="Primary payer" value={payerAliases.find(a => a.id === lead.payer_alias_id)?.alias} />
           <Row label="Secondary" value={payerAliases.find(a => a.id === lead.secondary_payer_alias_id)?.alias} />

@@ -18,7 +18,8 @@ import { canChangeRoomType } from "@/lib/permissions";
 import { useAuth } from "@/lib/AuthContext";
 import ChangeRoomTypeDialog from "@/components/vacancy/ChangeRoomTypeDialog";
 import { todayLA } from "@/lib/dateLA";
-import { indexTentativeHolds, bedHoldDisplay, holdBadgeText, multipleHoldText, TENTATIVE_STYLE } from "@/lib/tentativeHold";
+import { indexTentativeHolds, countTentativeCards, cardPlaceText, TENTATIVE_STYLE } from "@/lib/tentativeHold";
+import TentativeCard from "@/components/vacancy/TentativeCard";
 import { fetchHoldLeads, HOLD_LEADS_QUERY_KEY } from "@/lib/tentativeHoldData";
 
 // Paginated fetch-all: a bare base44.entities.X.list() returns only the first
@@ -47,24 +48,10 @@ const ROOM_TYPE_TONE_CLASS = {
   unset:   "bg-amber-100 text-amber-800 border-amber-400",
 };
 
-// Small sky-blue dashed "Tentative · Nov 3 · Name" badge. Display only: a
-// tentative hold is a note on a lead, never an assignment or a bed change.
-function TentativeBadge({ text, overdue, title }) {
-  return (
-    <span
-      className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md border border-dashed leading-tight"
-      style={{ background: TENTATIVE_STYLE.background, borderColor: overdue ? "#b45309" : TENTATIVE_STYLE.border, color: overdue ? "#92400e" : TENTATIVE_STYLE.text }}
-      title={title}
-    >
-      {text}
-    </span>
-  );
-}
-
 // One header row per room in the bed grid: plain-word type, a red Mismatch
-// flag derived live from the room's current residents, (for the four allowed
-// roles) the Change type button, then any room-only tentative holds.
-function RoomHeader({ room, residents, canChange, onChangeType, roomHolds = [] }) {
+// flag derived live from the room's current residents, and (for the four
+// allowed roles) the Change type button.
+function RoomHeader({ room, residents, canChange, onChangeType }) {
   const { label, tone } = roomTypeLabel(room.room_type);
   const mismatched = roomMismatches(room.room_type, residents);
   return (
@@ -89,14 +76,6 @@ function RoomHeader({ room, residents, canChange, onChangeType, roomHolds = [] }
         >
           Change type
         </button>
-      )}
-      {/* Room-only tentative holds (no bed chosen) sit after the room's own
-          type / Mismatch / Change type, never in place of them. */}
-      {roomHolds.map(h => (
-        <TentativeBadge key={h.leadId} text={holdBadgeText(h)} overdue={h.overdue} title="Tentative hold on this room (no bed chosen). Not an assignment." />
-      ))}
-      {multipleHoldText(roomHolds) && (
-        <span className="text-[10px] font-semibold text-amber-700">{multipleHoldText(roomHolds)}</span>
       )}
     </div>
   );
@@ -123,7 +102,7 @@ function ResidentAvatar({ resident, size = "lg" }) {
   );
 }
 
-function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, isOnHold, payerColor, payerLabel, residentAlerts, healthFlags, holds = [] }) {
+function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, isOnHold, payerColor, payerLabel, residentAlerts, healthFlags }) {
   // Color + status come from the shared helper so desktop and mobile can never
   // diverge, and every bed maps to one of the 8 legend states (no bg-card white
   // fall-through). cardStyle keeps the gradient look for occupied substates
@@ -139,16 +118,6 @@ function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, isOnHol
   // a plain colored state chip instead.
   const showResident = OCCUPIED_STATUSES.has(status) && !!resident;
 
-  // Tentative hold(s) from leads. Read from `status` only — never changes it.
-  // Vacant bed: the tile itself takes the Tentative style. Any other status
-  // keeps its own color and gets a small Tentative badge.
-  const hold = bedHoldDisplay(status, holds);
-  const tentativeTile = hold?.kind === "tile";
-  const tileStyle = tentativeTile
-    ? { background: TENTATIVE_STYLE.background, borderColor: TENTATIVE_STYLE.border, borderStyle: "dashed" }
-    : cardStyle;
-  const tileText = tentativeTile ? TENTATIVE_STYLE.text : textColor;
-
   const Wrapper = showResident ? Link : "div";
   const wrapperProps = showResident ? { to: `/residents/${resident.id}` } : {};
 
@@ -158,12 +127,12 @@ function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, isOnHol
       className={`relative rounded-xl overflow-hidden border-2 transition-all block shadow-sm ${
         showResident ? "shadow-md hover:opacity-90 cursor-pointer" : ""
       }`}
-      style={tileStyle}
+      style={cardStyle}
     >
       {/* Room label pill — translucent so it stays legible on every state color. */}
       <div
         className="absolute top-2 left-2 text-[10px] font-semibold px-1.5 py-0.5 rounded-full"
-        style={{ background: "rgba(0,0,0,0.18)", color: tileText }}
+        style={{ background: "rgba(0,0,0,0.18)", color: textColor }}
       >
         Rm {roomLabel} · Bed {bed.bed_label}
       </div>
@@ -218,20 +187,6 @@ function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, isOnHol
               </div>
             )}
           </>
-        ) : tentativeTile ? (
-          <>
-            <div
-              className="w-14 h-14 rounded-full flex items-center justify-center border-2 border-dashed"
-              style={{ borderColor: TENTATIVE_STYLE.border, background: "rgba(255,255,255,0.6)" }}
-            >
-              <BedDouble className="w-6 h-6" style={{ color: TENTATIVE_STYLE.text, opacity: 0.85 }} />
-            </div>
-            <p className="text-sm font-semibold text-center leading-tight" style={{ color: TENTATIVE_STYLE.text }}>{hold.primaryText}</p>
-            <p className="text-xs text-center leading-tight" style={{ color: TENTATIVE_STYLE.text }}>{hold.name}</p>
-            {hold.multipleText && (
-              <p className="text-[10px] font-bold text-amber-700">{hold.multipleText}</p>
-            )}
-          </>
         ) : (
           <>
             <div
@@ -242,14 +197,6 @@ function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, isOnHol
             </div>
             <p className="text-sm font-semibold" style={{ color: textColor }}>{label}</p>
           </>
-        )}
-        {hold && !tentativeTile && (
-          <div className="w-full mt-1 flex flex-col items-center gap-0.5">
-            <TentativeBadge text={hold.primaryText} overdue={hold.overdue} title="Tentative hold from a lead. Not an assignment." />
-            {hold.multipleText && (
-              <span className="text-[10px] font-bold px-1.5 rounded bg-white/90 text-amber-700">{hold.multipleText}</span>
-            )}
-          </div>
         )}
       </div>
     </Wrapper>
@@ -407,7 +354,6 @@ function FacilityPanel({ facility, rooms, beds, activeAssignments, facilityIdByB
                     residents={residentsByRoom.get(room.id) || []}
                     canChange={canChangeType}
                     onChangeType={setTypeRoom}
-                    roomHolds={holdIndex?.byRoom.get(room.id) || []}
                   />
                   {(cardsByRoom.get(room.id) || []).map(({ bed, assignment, resident, payerLabel }) => (
                   <BedCard
@@ -422,8 +368,14 @@ function FacilityPanel({ facility, rooms, beds, activeAssignments, facilityIdByB
                     payerLabel={payerLabel}
                     residentAlerts={resident ? (residentAlertsMap[resident.id] || []) : []}
                     healthFlags={resident ? (residentHealthFlagsMap[resident.id] || []) : []}
-                    holds={holdIndex?.byBed.get(bed.id) || []}
                   />
+                  ))}
+                  {(holdIndex?.byRoom.get(room.id) || []).map(hold => (
+                    <TentativeCard
+                      key={`tentative-${hold.leadId}`}
+                      hold={hold}
+                      placeText={cardPlaceText(hold, room.room_number, facilityBeds)}
+                    />
                   ))}
                 </React.Fragment>
               ))}
@@ -463,8 +415,8 @@ export default function Occupancy() {
   // (payer colors are an enhancement; the board renders without waiting on it).
   const { data: payerAliases = [] } = useQuery({ queryKey: ["payer-aliases"], queryFn: () => base44.entities.PayerAlias.list() });
   // Tentative holds from leads (lead.target_room_id / target_bed_id). Display
-  // only, NOT part of isLoading, and never fed into any count below: occupied,
-  // vacant (bookable openings) and the Mismatch flag ignore them entirely.
+  // only, NOT part of isLoading, and never fed into Occupied / Vacant /
+  // openings / Mismatch: each hold is its own card plus the header counter.
   const { data: holdLeads = [] } = useQuery({ queryKey: HOLD_LEADS_QUERY_KEY, queryFn: fetchHoldLeads });
   const holdIndex = useMemo(() => indexTentativeHolds(holdLeads, todayLA()), [holdLeads]);
 
@@ -584,6 +536,9 @@ export default function Occupancy() {
   const roomById     = useMemo(() => new Map(mainRooms.map(r => [r.id, r])), [mainRooms]);
   const vacantBeds   = useMemo(() => countBookableOpenings(mainBeds, roomById), [mainBeds, roomById]);
   const pct          = totalBeds > 0 ? Math.round((occupiedBeds / totalBeds) * 100) : 0;
+  // "Tentative move-ins N": the Tentative cards on the board (rooms of main
+  // homes, same scope as the numbers above). Separate from Occupied / Vacant.
+  const tentative    = useMemo(() => countTentativeCards(holdIndex, mainRooms.map(r => r.id)), [holdIndex, mainRooms]);
 
   const roomsByFacility = useMemo(() => {
     const map = {};
@@ -658,6 +613,13 @@ export default function Occupancy() {
               <p className={`text-2xl font-bold ${pct >= 95 ? "text-red-600" : pct >= 80 ? "text-amber-600" : "text-emerald-600"}`}>{pct}%</p>
               <p className="text-xs text-muted-foreground">Occupancy</p>
             </div>
+            <div className="text-center">
+              <p className="text-2xl font-bold" style={{ color: TENTATIVE_STYLE.text }}>{tentative.total}</p>
+              <p className="text-xs text-muted-foreground">Tentative move-ins</p>
+              {tentative.total > 0 && (
+                <p className="text-[10px] text-muted-foreground">{tentative.withDate} with a date</p>
+              )}
+            </div>
           </div>
           <OccupancyBar total={totalBeds} occupied={occupiedBeds} />
         </CardContent>
@@ -710,8 +672,8 @@ export default function Occupancy() {
           { label: "ILS / KAISER",          color: "#3b82f6", text: "#fff" },
           { label: "ASC",                   color: "#228B22", text: "#fff" },
           { label: "NOT AVAILABLE / NOT IN USE", color: "#d1d5db", text: "#374151" },
-          // Not a bed status: a note from a lead (dashed so it never reads as Reserved).
-          { label: "TENTATIVE", color: TENTATIVE_STYLE.background, text: TENTATIVE_STYLE.text, dashed: TENTATIVE_STYLE.border },
+          // Not a bed status: a lead's hold, drawn as its own dashed card.
+          { label: "Tentative (not moved in, own card)", color: TENTATIVE_STYLE.background, text: TENTATIVE_STYLE.text, dashed: TENTATIVE_STYLE.border },
         ].map(({ label, color, text, dashed }) => (
           <div
             key={label}

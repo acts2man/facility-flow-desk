@@ -22,6 +22,7 @@ export PATH
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$REPO/supabase/tests/lead_tentative_hold"
 MIGRATION="$REPO/supabase/migrations/20261012133304_lead_tentative_hold.sql"
+MIGRATION2="$REPO/supabase/migrations/20261013202556_lead_tentative_status.sql"
 WORK="$(mktemp -d)"
 PORT="${PGPORT:-55442}"
 trap 'pg_ctl -D "$WORK/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
@@ -41,3 +42,8 @@ PGOPTIONS="-c client_min_messages=warning" run -q -f "$MIGRATION" >/dev/null
 PGOPTIONS="-c client_min_messages=warning" run -q -f "$MIGRATION" >/dev/null
 echo "→ behaviour"
 run -q -f "$T/02_behaviour.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /passed/p'
+echo "→ $(basename "$MIGRATION2") (applied twice)"
+PGOPTIONS="-c client_min_messages=warning" run -q -f "$MIGRATION2" >/dev/null
+PGOPTIONS="-c client_min_messages=warning" run -q -f "$MIGRATION2" >/dev/null
+echo "→ status behaviour"
+run -q -f "$T/03_status.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /passed/p'

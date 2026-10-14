@@ -15,15 +15,51 @@
 // Shown while the lead is open; hidden when lead.status is 'placed' or
 // 'closed_lost' (derived here, never stored).
 //
-// Database twin: supabase/migrations/20261012133304_lead_tentative_hold.sql
-// (CHECKs + lead_tentative_hold_validate + lead_tentative_hold_audit).
+// Each shown hold renders as its OWN card in the room's bed grid on the Vacancy
+// Tracker. Bed tiles keep their real colors; the Tentative card is never
+// counted as occupied and never touches openings or Mismatch.
+//
+// Database twins: supabase/migrations/20261012133304_lead_tentative_hold.sql
+// (CHECKs + lead_tentative_hold_validate + lead_tentative_hold_audit) and
+// 20261013202556_lead_tentative_status.sql (tentative_status CHECKs + labels).
+
+/**
+ * Tentative hold status: the ONLY list of stored values and labels on the
+ * client. Mirrors lead_tentative_status_check and
+ * public.lead_tentative_status_label() in
+ * supabase/migrations/20261013202556_lead_tentative_status.sql;
+ * src/lib/__tests__/tentativeHold.test.js fails if they drift.
+ */
+export const TENTATIVE_STATUS_OTHER = "other";
+export const TENTATIVE_STATUSES = [
+  { value: "pending_mastercare_approval", label: "Pending MasterCare Approval" },
+  { value: "pending_discharge", label: "Pending hospital/SNF discharge" },
+  { value: "waiting_move_out", label: "Waiting on current resident to move out" },
+  { value: "waiting_paperwork", label: "Waiting on paperwork/signing" },
+  { value: "move_in_confirmed", label: "Move-in confirmed" },
+  { value: "pending_loa", label: "Pending LOA from payer" },
+  { value: "pending_transition_plan", label: "Pending approved transition plan" },
+  { value: TENTATIVE_STATUS_OTHER, label: "Other" },
+];
+
+/** Display label for a lead's hold status, or null when none. */
+export function tentativeStatusLabel(lead) {
+  const v = lead?.tentative_status;
+  if (!v) return null;
+  if (v === TENTATIVE_STATUS_OTHER) {
+    const t = String(lead?.tentative_status_other || "").trim();
+    return t ? `Other: ${t}` : "Other";
+  }
+  return TENTATIVE_STATUSES.find((s) => s.value === v)?.label || v;
+}
 
 /** Lead statuses whose holds are hidden from the Vacancy Tracker. */
 export const HOLD_HIDDEN_STATUSES = new Set(["placed", "closed_lost"]);
 
 /**
- * Light sky blue + dashed border. Deliberately unlike the cyan "Reserved"
- * (#00ffff in src/lib/bedStatusColor.js), which is a real reserved Assignment.
+ * Tentative card: light sky blue + dashed border. Deliberately unlike the cyan
+ * "Reserved" (#00ffff in src/lib/bedStatusColor.js), which is a real reserved
+ * Assignment. Used only on the Tentative card, never on a bed tile.
  */
 export const TENTATIVE_STYLE = {
   background: "#e0f2fe", // sky-100
@@ -60,77 +96,76 @@ export function isHoldOverdue(lead, today) {
   return String(lead.expected_move_in_date).slice(0, 10) < today;
 }
 
-/** Display record for one hold. */
+/** Display record for one hold (one Tentative card). */
 export function toHold(lead, today) {
   const date = lead.expected_move_in_date ? String(lead.expected_move_in_date).slice(0, 10) : null;
   return {
     leadId: lead.id,
     name: leadName(lead),
+    initials: initialsOf(lead),
     roomId: lead.target_room_id,
     bedId: lead.target_bed_id || null,
     date,
-    dateLabel: shortDate(date) || "date not set",
+    dateLabel: shortDate(date),
+    moveInText: date ? `Move-in: ${shortDate(date)}` : "Move-in date: not set",
+    statusLabel: tentativeStatusLabel(lead),
     overdue: isHoldOverdue(lead, today),
   };
 }
 
+function initialsOf(lead) {
+  const a = String(lead?.first_name || "").trim()[0] || "";
+  const b = String(lead?.last_name || "").trim()[0] || "";
+  return (a + b).toUpperCase() || "?";
+}
+
 /**
- * Index the shown holds for the Vacancy Tracker.
- *   byBed:  bedId  -> holds[] (bed holds)
- *   byRoom: roomId -> holds[] (room-only holds)
- * Sorted by expected date (unset last), then name, so the display is stable.
+ * Index the shown holds for the Vacancy Tracker: roomId -> cards[] (bed holds
+ * and room-only holds alike; each becomes its own Tentative card in that
+ * room). Sorted by expected date (unset last), then name. `sameBedCount` on
+ * each card is how many shown holds name the same bed (1 = only this one).
  */
 export function indexTentativeHolds(leads, today) {
-  const byBed = new Map();
   const byRoom = new Map();
+  const bedCounts = new Map();
   for (const lead of leads || []) {
     if (!isHoldShown(lead)) continue;
     const hold = toHold(lead, today);
-    const map = hold.bedId ? byBed : byRoom;
-    const key = hold.bedId || hold.roomId;
-    if (!map.has(key)) map.set(key, []);
-    map.get(key).push(hold);
+    if (!byRoom.has(hold.roomId)) byRoom.set(hold.roomId, []);
+    byRoom.get(hold.roomId).push(hold);
+    if (hold.bedId) bedCounts.set(hold.bedId, (bedCounts.get(hold.bedId) || 0) + 1);
   }
   const cmp = (a, b) =>
     (a.date || "9999").localeCompare(b.date || "9999") || a.name.localeCompare(b.name);
-  for (const list of [...byBed.values(), ...byRoom.values()]) list.sort(cmp);
-  return { byBed, byRoom };
-}
-
-/** "Tentative · Nov 3" (+ " · overdue"). */
-export function holdShortText(hold) {
-  return `Tentative · ${hold.dateLabel}${hold.overdue ? " · overdue" : ""}`;
-}
-
-/** "Tentative · Nov 3 · Jane Doe" (+ " · overdue"). */
-export function holdBadgeText(hold) {
-  return `Tentative · ${hold.dateLabel} · ${hold.name}${hold.overdue ? " · overdue" : ""}`;
-}
-
-/** "2 leads holding" when more than one; null otherwise. */
-export function multipleHoldText(holds) {
-  return holds && holds.length > 1 ? `${holds.length} leads holding` : null;
+  for (const list of byRoom.values()) {
+    list.sort(cmp);
+    for (const h of list) h.sameBedCount = h.bedId ? bedCounts.get(h.bedId) : 1;
+  }
+  return { byRoom };
 }
 
 /**
- * What a bed tile shows for its holds.
- *   kind 'tile'  — the bed is vacant: the whole tile takes the Tentative style.
- *   kind 'badge' — the bed is occupied/reserved/not available: keep its status
- *                  color and add a small Tentative badge.
- *   null         — no shown hold on this bed.
- * `bedStatus` is the getBedStatus() key; it is only read, never changed.
+ * Header counter: how many Tentative cards are on the board (rooms in
+ * `roomIds`, i.e. the rooms the tracker renders), and how many have a date.
+ * Never feeds Occupied / Vacant.
  */
-export function bedHoldDisplay(bedStatus, holds) {
-  if (!holds || holds.length === 0) return null;
-  const first = holds[0];
-  return {
-    kind: bedStatus === "vacant" ? "tile" : "badge",
-    holds,
-    primaryText: bedStatus === "vacant" ? holdShortText(first) : holdBadgeText(first),
-    name: first.name,
-    multipleText: multipleHoldText(holds),
-    overdue: holds.some((h) => h.overdue),
-  };
+export function countTentativeCards(index, roomIds) {
+  let total = 0;
+  let withDate = 0;
+  for (const roomId of roomIds || []) {
+    for (const h of index?.byRoom.get(roomId) || []) {
+      total += 1;
+      if (h.date) withDate += 1;
+    }
+  }
+  return { total, withDate };
+}
+
+/** Top-left pill text on a Tentative card, e.g. "Rm 4 · Bed B" / "Rm 4 · room hold". */
+export function cardPlaceText(hold, roomNumber, beds) {
+  if (!hold.bedId) return `Rm ${roomNumber} · room hold`;
+  const bed = (beds || []).find((b) => b.id === hold.bedId);
+  return `Rm ${roomNumber} · Bed ${bed?.bed_label ?? "?"}`;
 }
 
 /**
@@ -147,27 +182,61 @@ export function otherHolders(leads, lead) {
       : l.target_room_id === lead.target_room_id && !l.target_bed_id));
 }
 
+/** Every lead column the hold owns (plus the home it hangs off). */
+export const HOLD_FIELDS = [
+  "target_facility_id", "target_room_id", "target_bed_id", "expected_move_in_date",
+  "tentative_status", "tentative_status_other",
+];
+
+/** Form-level problem that would make the database refuse the save, or null. */
+export function tentativeHoldError(form) {
+  if (form?.target_room_id && form.tentative_status === TENTATIVE_STATUS_OTHER
+      && !String(form.tentative_status_other || "").trim()) {
+    return "Type the status for Other, or pick another status.";
+  }
+  return null;
+}
+
 /**
  * Make the hold fields consistent before a save, so the database CHECKs never
- * refuse it: no home -> no room; no room -> no bed. Blank strings -> null.
- * Returns a NEW object with only the four hold-related keys normalized.
+ * refuse it: no home -> no room; no room -> no bed and no status; status
+ * other than 'other' -> no free text. Blank strings -> null. Returns a NEW
+ * object; only the hold keys are normalized.
  */
 export function applyTentativeHoldRules(data) {
   const out = { ...data };
-  for (const k of ["target_facility_id", "target_room_id", "target_bed_id", "expected_move_in_date"]) {
+  for (const k of HOLD_FIELDS) {
     if (k in out && (out[k] === "" || out[k] === undefined)) out[k] = null;
   }
   if (!out.target_facility_id) out.target_room_id = null;
-  if (!out.target_room_id) out.target_bed_id = null;
+  if (!out.target_room_id) {
+    out.target_bed_id = null;
+    if ("tentative_status" in out) out.tentative_status = null;
+  }
+  // Free text only with 'other' (lead_tentative_status_other_check).
+  if ("tentative_status_other" in out || "tentative_status" in out) {
+    if (out.tentative_status !== TENTATIVE_STATUS_OTHER) out.tentative_status_other = null;
+    else if (typeof out.tentative_status_other === "string") out.tentative_status_other = out.tentative_status_other.trim() || null;
+  }
   return out;
 }
 
-/** Read-only lead-card text, e.g. "Rm 4 · Bed B · expected Nov 3" or null. */
-export function holdSummary(lead, rooms, beds) {
+/**
+ * Read-only lead-card text for a set hold, e.g.
+ * "Tentative: #10 Golden Residence · Rm 4 · Bed B" (room-only: "· whole room").
+ * `facilityLabelFn` formats the home (UI label with #NN). Null when no hold.
+ */
+export function holdPlaceText(lead, { facilities, rooms, beds, facilityLabelFn = (f) => f?.name || "" } = {}) {
   if (!lead?.target_room_id) return null;
+  const fac = (facilities || []).find((f) => f.id === lead.target_facility_id);
   const room = (rooms || []).find((r) => r.id === lead.target_room_id);
   const bed = lead.target_bed_id ? (beds || []).find((b) => b.id === lead.target_bed_id) : null;
-  const where = `Rm ${room?.room_number ?? "?"}${lead.target_bed_id ? ` · Bed ${bed?.bed_label ?? "?"}` : " (room only)"}`;
-  const date = shortDate(lead.expected_move_in_date ? String(lead.expected_move_in_date) : null);
-  return `${where} · expected ${date || "date not set"}`;
+  const home = facilityLabelFn(fac) || "Unknown home";
+  const where = lead.target_bed_id ? `Bed ${bed?.bed_label ?? "?"}` : "whole room";
+  return `Tentative: ${home} · Rm ${room?.room_number ?? "?"} · ${where}`;
+}
+
+/** "Nov 3" or "date not set" for the lead card. */
+export function holdDateText(lead) {
+  return shortDate(lead?.expected_move_in_date ? String(lead.expected_move_in_date) : null) || "date not set";
 }

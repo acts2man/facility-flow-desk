@@ -32,6 +32,7 @@ import { canSkipToPlaced, canConvertToResident } from "@/lib/permissions";
 import { useAuth } from "@/lib/AuthContext";
 import { sourceLabel, transitionLabel, agentUseLabel, facilityLabel, AGENT_PAYOUT_HELPER } from "@/lib/leadCardFields";
 import TentativeHoldSummary from "@/components/leads/TentativeHoldSummary";
+import TentativeHoldDialog from "@/components/leads/TentativeHoldDialog";
 
 const CARE_COLORS = {
   low: "bg-emerald-50 text-emerald-700",
@@ -82,6 +83,7 @@ export default function LeadDetail() {
   const backPath = returnPath || "/pipeline";
   const backLabel = getBackLabel("Back to Pipeline");
   const [editOpen, setEditOpen] = useState(false);
+  const [holdOpen, setHoldOpen] = useState(false);
   const [convertOpen, setConvertOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [skipConfirmOpen, setSkipConfirmOpen] = useState(false);
@@ -398,7 +400,7 @@ export default function LeadDetail() {
           <CardHeader className="pb-3"><CardTitle className="text-sm font-medium text-muted-foreground">Placement &amp; Payer</CardTitle></CardHeader>
           <CardContent className="space-y-3">
             <Row label="Target Home" value={facilityLabel(facilities.find(f => f.id === lead.target_facility_id)) || null} />
-            <TentativeHoldSummary lead={lead} rooms={rooms} beds={beds} onEdit={() => setEditOpen(true)} />
+            <TentativeHoldSummary lead={lead} facilities={facilities} rooms={rooms} beds={beds} onEdit={() => setHoldOpen(true)} />
             <Row label="Transition" value={transitionLabel(lead) || "No"} />
             <Row label="Primary Payer" value={payerAliases.find(a => a.id === lead.payer_alias_id)?.alias} />
             <Row label="Secondary Payer" value={payerAliases.find(a => a.id === lead.secondary_payer_alias_id)?.alias} />
@@ -542,6 +544,7 @@ export default function LeadDetail() {
       <PreScreen open={preScreenOpen} onOpenChange={setPreScreenOpen} lead={lead} />
       <WorkingUpdateSheet open={workingUpdateOpen} onOpenChange={setWorkingUpdateOpen} lead={lead} />
       <LeadFormDialog open={editOpen} onOpenChange={setEditOpen} lead={lead} />
+      <TentativeHoldDialog open={holdOpen} onOpenChange={setHoldOpen} lead={lead} />
       <ConvertToResidentDialog open={convertOpen} onOpenChange={setConvertOpen} lead={lead} />
 
       {scheduleType && (
