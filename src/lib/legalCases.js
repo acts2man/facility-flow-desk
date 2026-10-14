@@ -46,14 +46,30 @@ export const PAYMENT_TYPES = [
   { value: "other",                  label: "Other" },
 ];
 
+/**
+ * legal_document.document_type, in dropdown order. Mirrors the CHECK
+ * legal_document_document_type_check (latest: migration
+ * 20261014210223_legal_document_more_types.sql); legalDocumentTypes.test.js
+ * fails if the two lists differ. The exact court paper name goes in `title`.
+ */
 export const DOCUMENT_TYPES = [
-  { value: "complaint_summons",    label: "Complaint / summons" },
-  { value: "discovery",            label: "Discovery" },
-  { value: "attorney_invoice",     label: "Attorney invoice" },
-  { value: "settlement_agreement", label: "Settlement agreement" },
-  { value: "correspondence",       label: "Correspondence" },
-  { value: "court_order",          label: "Court order" },
-  { value: "other",                label: "Other" },
+  { value: "complaint_summons",        label: "Complaint / summons" },
+  { value: "cross_complaint",          label: "Cross-complaint / summons" },
+  { value: "answer",                   label: "Answer" },
+  { value: "proof_of_service",         label: "Proof of service" },
+  { value: "default_judgment_papers",  label: "Default / judgment papers" },
+  { value: "motion_brief_declaration", label: "Motion / brief / declaration" },
+  { value: "case_management",          label: "Case management" },
+  { value: "tentative_ruling",         label: "Tentative ruling" },
+  { value: "minute_order",             label: "Minute order" },
+  { value: "court_order",              label: "Court order" },
+  { value: "substitution_of_attorney", label: "Substitution of attorney" },
+  { value: "notice",                   label: "Notice" },
+  { value: "discovery",                label: "Discovery" },
+  { value: "attorney_invoice",         label: "Attorney invoice" },
+  { value: "settlement_agreement",     label: "Settlement agreement" },
+  { value: "correspondence",           label: "Correspondence" },
+  { value: "other",                    label: "Other" },
 ];
 
 /** legal_party.side */
