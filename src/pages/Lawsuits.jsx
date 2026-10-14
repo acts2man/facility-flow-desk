@@ -1,11 +1,12 @@
 import React, { useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Plus, NotebookPen, Scale } from "lucide-react";
+import { Plus, NotebookPen, Scale, Search } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -16,6 +17,11 @@ import { STAGES, stageLabel, filterCases, isReviewOverdue, formatMoney, DUE_PARA
 import { listCaseSummaries, listLlcs, getCase } from "@/lib/legalCasesData";
 import LogUpdateDialog from "@/components/lawsuits/LogUpdateDialog";
 import { AddCaseDialog } from "@/components/lawsuits/CaseDialogs";
+
+function CaseNumber({ value, className = "" }) {
+  if (!value) return <span className="text-muted-foreground">—</span>;
+  return <span className={`font-mono tabular-nums whitespace-nowrap select-all ${className}`}>{value}</span>;
+}
 
 function NextCourtDate({ row }) {
   if (!row.next_court_date) return <span className="text-muted-foreground">—</span>;
@@ -48,6 +54,7 @@ export default function Lawsuits() {
   const today = todayLA();
   const [stage, setStage] = useState("all");
   const [llcId, setLlcId] = useState("all");
+  const [search, setSearch] = useState("");
   const dueOnly = params.get(DUE_PARAM) === DUE_PARAM_VALUE;
   const setDueOnly = (on) => {
     const next = new URLSearchParams(params);
@@ -63,9 +70,9 @@ export default function Lawsuits() {
   const llcName = (code) => (code ? llcShortName(code, llcByCode) : "—");
 
   const visible = useMemo(
-    () => filterCases(rows, { stage, llcId, dueOnly, today })
+    () => filterCases(rows, { stage, llcId, dueOnly, search, today })
       .sort((a, b) => (a.next_review_date || "9999").localeCompare(b.next_review_date || "9999") || a.nickname.localeCompare(b.nickname)),
-    [rows, stage, llcId, dueOnly, today],
+    [rows, stage, llcId, dueOnly, search, today],
   );
   const usedLlcs = useMemo(() => {
     const codes = new Set(rows.map((r) => r.llc_id).filter(Boolean));
@@ -85,6 +92,11 @@ export default function Lawsuits() {
       </PageHeader>
 
       <div className="flex flex-col sm:flex-row sm:items-end gap-3 mb-4">
+        <div className="relative sm:w-64">
+          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
+          <Input type="search" value={search} onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search case # or name" aria-label="Search case number or name" className="pl-8" />
+        </div>
         <div className="grid grid-cols-2 gap-3 sm:flex sm:gap-3">
           <Select value={stage} onValueChange={setStage}>
             <SelectTrigger className="sm:w-44" aria-label="Stage"><SelectValue /></SelectTrigger>
@@ -122,6 +134,7 @@ export default function Lawsuits() {
             {visible.map((r) => (
               <Card key={r.id}>
                 <CardContent className="pt-4 space-y-2">
+                  {r.case_number && <p className="text-base font-semibold"><CaseNumber value={r.case_number} /></p>}
                   <Link to={`/lawsuits/${r.id}`} className="block">
                     <p className="font-semibold">{r.legal_name}</p>
                     <p className="text-sm text-muted-foreground">{r.nickname} · {llcName(r.llc_id)}</p>
@@ -151,13 +164,17 @@ export default function Lawsuits() {
           <div className="hidden md:block">
             <Card><Table>
               <TableHeader><TableRow>
-                <TableHead>Case</TableHead><TableHead>LLC</TableHead><TableHead>Stage</TableHead>
+                <TableHead className="whitespace-nowrap">Case #</TableHead><TableHead>Case</TableHead><TableHead>LLC</TableHead><TableHead>Stage</TableHead>
                 <TableHead>Status</TableHead><TableHead>Next review</TableHead><TableHead>Next court date</TableHead>
                 <TableHead className="text-right">Total paid</TableHead><TableHead />
               </TableRow></TableHeader>
               <TableBody>
                 {visible.map((r) => (
                   <TableRow key={r.id} className="cursor-pointer" onClick={() => navigate(`/lawsuits/${r.id}`)}>
+                    {/* Clicking the number selects it for copying instead of opening the case. */}
+                    <TableCell className="whitespace-nowrap cursor-text" onClick={(e) => e.stopPropagation()}>
+                      <CaseNumber value={r.case_number} className="text-sm font-medium" />
+                    </TableCell>
                     <TableCell>
                       <p className="font-medium">{r.legal_name}</p>
                       <p className="text-xs text-muted-foreground">{r.nickname}</p>

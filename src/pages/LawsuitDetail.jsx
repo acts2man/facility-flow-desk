@@ -54,9 +54,15 @@ export default function LawsuitDetail() {
 
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
         <div className="min-w-0">
+          {c.case_number && (
+            <p className="text-sm">
+              <span className="text-muted-foreground">Case # </span>
+              <span className="font-mono font-semibold tabular-nums select-all">{c.case_number}</span>
+            </p>
+          )}
           <h1 className="text-xl sm:text-2xl font-semibold tracking-tight break-words">{c.legal_name}</h1>
           <p className="text-sm text-muted-foreground">
-            {c.nickname}{c.case_number ? ` · ${c.case_number}` : ""}{c.court ? ` · ${c.court}` : ""}
+            {c.nickname}{c.court ? ` · ${c.court}` : ""}
             {c.llc_id ? ` · ${llcShortName(c.llc_id, llcByCode)}` : ""}
           </p>
           {(c.judge || c.department || c.also_known_as || courtUrl) && (

@@ -22,7 +22,7 @@
  */
 
 import { supabase } from "@/lib/supabaseClient";
-import { LEGAL_DOCUMENTS_BUCKET, MAX_DOCUMENT_BYTES, SIGNED_URL_SECONDS } from "@/lib/legalCases";
+import { LEGAL_DOCUMENTS_BUCKET, MAX_DOCUMENT_BYTES, SIGNED_URL_SECONDS, withCaseNumbers } from "@/lib/legalCases";
 import { SYSTEM_ROLES } from "@/lib/userVisibility";
 
 export const ROW_LIMIT = 500;
@@ -46,8 +46,13 @@ const unwrap = ({ data, error }) => {
 
 // ── Reads ────────────────────────────────────────────────────────────────────
 
+/** List rows. The view has no case_number, so it is read from legal_case (two columns only) and joined on. */
 export async function listCaseSummaries() {
-  return unwrap(await supabase.from("legal_case_summary").select("*").order("nickname").limit(ROW_LIMIT)) || [];
+  const [summaries, numbers] = await Promise.all([
+    supabase.from("legal_case_summary").select("*").order("nickname").limit(ROW_LIMIT),
+    supabase.from("legal_case").select("id, case_number").limit(ROW_LIMIT),
+  ]);
+  return withCaseNumbers(unwrap(summaries) || [], unwrap(numbers) || []);
 }
 
 export async function getCase(id) {
