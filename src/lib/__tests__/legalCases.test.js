@@ -4,7 +4,7 @@ import path from "node:path";
 import {
   nextReviewDate, isDueForReview, isReviewOverdue, settlementSummary, totalPaid, filterCases,
   makeLegalAuthorLabel, SYSTEM_AUTHOR_LABEL, STAGES, stageLabel, MOVABLE_STAGES,
-  STRATEGY_MAX_CHARS, canSaveStrategy,
+  STRATEGY_MAX_CHARS, canSaveStrategy, matchesCaseSearch, withCaseNumbers,
 } from "@/lib/legalCases";
 import { CASE_FIELDS } from "@/lib/legalCasesData";
 import { isLegalTask, withLegalTaskVisibility, inSharedLegalQueue, legalCaseHref } from "@/lib/legalTasks";
@@ -79,6 +79,33 @@ describe("filterCases", () => {
   it("filters by LLC and by due-for-review", () => {
     expect(filterCases(rows, { llcId: "LLC-0002", today }).map((r) => r.id)).toEqual([2]);
     expect(filterCases(rows, { dueOnly: true, today }).map((r) => r.id)).toEqual([1]);
+  });
+});
+
+describe("case number search", () => {
+  const today = "2026-10-08";
+  const row = { id: 1, nickname: "Elm St slip", legal_name: "Doe v. Oak Care LLC", case_number: "24CV017266", stage: "discovery" };
+  it("matches the case number case-insensitively and ignoring spaces", () => {
+    expect(matchesCaseSearch(row, "24CV017266")).toBe(true);
+    expect(matchesCaseSearch(row, "24cv017266")).toBe(true);
+    expect(matchesCaseSearch(row, " 24 cv 017266 ")).toBe(true);
+    expect(matchesCaseSearch(row, "017266")).toBe(true);
+    expect(matchesCaseSearch(row, "25CV")).toBe(false);
+  });
+  it("matches caption and nickname; blank matches all; missing case number is safe", () => {
+    expect(matchesCaseSearch(row, "oak care")).toBe(true);
+    expect(matchesCaseSearch(row, "elm st")).toBe(true);
+    expect(matchesCaseSearch(row, "")).toBe(true);
+    expect(matchesCaseSearch({ ...row, case_number: null }, "24CV")).toBe(false);
+  });
+  it("filterCases applies search and still hides resolved cases by default", () => {
+    const rows = [row, { ...row, id: 2, case_number: "24CV999999", stage: "resolved" }];
+    expect(filterCases(rows, { search: "24cv", today }).map((r) => r.id)).toEqual([1]);
+    expect(filterCases(rows, { search: "24cv999999", stage: "resolved", today }).map((r) => r.id)).toEqual([2]);
+  });
+  it("withCaseNumbers joins case_number onto summary rows by id", () => {
+    const out = withCaseNumbers([{ id: "a" }, { id: "b" }], [{ id: "a", case_number: "24CV017266" }]);
+    expect(out).toEqual([{ id: "a", case_number: "24CV017266" }, { id: "b", case_number: null }]);
   });
 });
 

@@ -318,15 +318,42 @@ export function makeLegalAuthorLabel(userById = {}, roleSource = []) {
 
 // ── Filters ─────────────────────────────────────────────────────────────────
 
+/** Lowercase and drop every space, so "24CV 017266" finds "24CV017266". */
+const normalizeSearch = (v) => String(v ?? "").toLowerCase().replace(/\s+/g, "");
+
+/**
+ * List search box: case number, caption (legal_name) or nickname contains the
+ * query, case-insensitive and ignoring spaces. A blank query matches everything.
+ * @param {object} row
+ * @param {string} query
+ */
+export function matchesCaseSearch(row, query) {
+  const q = normalizeSearch(query);
+  if (!q) return true;
+  return [row?.case_number, row?.legal_name, row?.nickname].some((v) => normalizeSearch(v).includes(q));
+}
+
+/**
+ * legal_case_summary has no case_number; the list reads it from legal_case
+ * (id + case_number only) and joins it on here.
+ * @param {object[]} summaries
+ * @param {{id: string, case_number: string|null}[]} numbers
+ */
+export function withCaseNumbers(summaries, numbers) {
+  const byId = new Map((numbers || []).map((n) => [n.id, n.case_number]));
+  return (summaries || []).map((r) => ({ ...r, case_number: byId.get(r.id) ?? r.case_number ?? null }));
+}
+
 /**
  * Filter list rows (legal_case_summary) by stage / LLC / due-for-review.
  * "Due" matches review_due_items(): review date today or earlier, OR a
  * still-scheduled court date within HEARING_WINDOW_DAYS (or past).
  * @param {object[]} rows
- * @param {{stage?: string, llcId?: string, dueOnly?: boolean, includeResolved?: boolean, today: string}} f
+ * @param {{stage?: string, llcId?: string, dueOnly?: boolean, includeResolved?: boolean, search?: string, today: string}} f
  */
-export function filterCases(rows, { stage = "all", llcId = "all", dueOnly = false, includeResolved = false, today } = {}) {
+export function filterCases(rows, { stage = "all", llcId = "all", dueOnly = false, includeResolved = false, search = "", today } = {}) {
   return (rows || []).filter((r) => {
+    if (!matchesCaseSearch(r, search)) return false;
     if (!includeResolved && stage !== "resolved" && r.stage === "resolved") return false;
     if (stage !== "all" && r.stage !== stage) return false;
     if (llcId !== "all" && (r.llc_id || "") !== llcId) return false;
