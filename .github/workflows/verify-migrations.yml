@@ -109,7 +109,7 @@ jobs:
       - name: lead tentative hold (CHECKs with NULL guards, same-home/same-room trigger, audit rows, no assignment/bed/room/resident change) proofs
         run: bash scripts/verify-lead-tentative-hold-sql.sh
 
-      - name: transportation rides phase 1 (driver seeds reuse vendors, pricing, LLC on appointment date, write-in vendor, payer CHECKs) proofs
+      - name: transportation rides (phase 1 pricing/LLC/write-in vendor, dentist columns, phase 3 PNI charge sync + paid-ride lock + needs_statement) proofs
         run: bash scripts/verify-transportation-rides-sql.sh
 
       - name: Reminder — blind spot

@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
-import { canManageSensitiveResidentData, canEditPCP } from "@/lib/permissions";
+import { canEditPCP } from "@/lib/permissions";
 
 /**
  * PCPSection — Primary Care Physician display + Edit PCP dialog.
@@ -41,6 +41,7 @@ export default function PCPSection({ resident, onUpdated }) {
     cheema_appt_time: resident.cheema_appt_time || "",
     current_pcp_name: resident.current_pcp_name || "",
     current_pcp_phone: resident.current_pcp_phone || "",
+    pcp_address: resident.pcp_address || "",
     pcp_appointment_date: resident.pcp_appointment_date || "",
     pcp_appointment_time: resident.pcp_appointment_time || "",
     pcp_override_reason: resident.pcp_override_reason || "",
@@ -51,14 +52,20 @@ export default function PCPSection({ resident, onUpdated }) {
   const handleSavePCP = async () => {
     setSavingPCP(true);
     const updates = { pcp_status: pcpForm.pcp_status };
+    // pcp_address ships in migration 20261013193728. Only write it once the
+    // column exists (select * returns the key), so a save never fails before
+    // the migration is live.
+    const hasAddressColumn = Object.prototype.hasOwnProperty.call(resident, "pcp_address");
     if (pcpForm.pcp_status === "cheema") {
       updates.cheema_pcp = true;
       updates.cheema_appt_date = pcpForm.cheema_appt_date || null;
       updates.cheema_appt_time = pcpForm.cheema_appt_time || null;
+      if (hasAddressColumn) updates.pcp_address = pcpForm.pcp_address?.trim() || null;
     } else if (pcpForm.pcp_status === "existing") {
       updates.cheema_pcp = false;
       updates.current_pcp_name = pcpForm.current_pcp_name || null;
       updates.current_pcp_phone = pcpForm.current_pcp_phone || null;
+      if (hasAddressColumn) updates.pcp_address = pcpForm.pcp_address?.trim() || null;
       updates.pcp_appointment_date = pcpForm.pcp_appointment_date || null;
       updates.pcp_appointment_time = pcpForm.pcp_appointment_time || null;
     } else if (pcpForm.pcp_status === "override") {
@@ -132,6 +139,7 @@ export default function PCPSection({ resident, onUpdated }) {
                   cheema_appt_time: resident.cheema_appt_time || "",
                   current_pcp_name: resident.current_pcp_name || "",
                   current_pcp_phone: resident.current_pcp_phone || "",
+                  pcp_address: resident.pcp_address || "",
                   pcp_appointment_date: resident.pcp_appointment_date || "",
                   pcp_appointment_time: resident.pcp_appointment_time || "",
                   pcp_override_reason: resident.pcp_override_reason || "",
@@ -154,6 +162,8 @@ export default function PCPSection({ resident, onUpdated }) {
           <div className="space-y-1.5">
             <div><span className="text-xs text-muted-foreground block">PCP Status</span>
               <span className="text-sm font-semibold text-emerald-700">Cheema PCP</span></div>
+            {resident.pcp_address && <div><span className="text-xs text-muted-foreground block">PCP Address</span>
+              <span className="text-sm font-medium text-foreground">{resident.pcp_address}</span></div>}
             {resident.cheema_appt_date ? (
               <div><span className="text-xs text-muted-foreground block">First Appointment</span>
                 <span className="text-sm font-medium text-foreground">
@@ -166,7 +176,7 @@ export default function PCPSection({ resident, onUpdated }) {
                 <span className="text-sm font-semibold text-destructive">⚠ Appointment not yet scheduled</span>
                 {canManage && (
                   <Button size="sm" variant="outline" className="h-6 text-xs border-destructive text-destructive hover:bg-destructive/10"
-                    onClick={() => { setPcpForm({ pcp_status: "cheema", cheema_appt_date: "", cheema_appt_time: "", current_pcp_name: "", current_pcp_phone: "", pcp_appointment_date: "", pcp_appointment_time: "", pcp_override_reason: "", pcp_override_reason_category: "", pcp_override_expires_at: "" }); setEditPCPOpen(true); }}>
+                    onClick={() => { setPcpForm({ pcp_status: "cheema", cheema_appt_date: "", cheema_appt_time: "", current_pcp_name: "", current_pcp_phone: "", pcp_address: resident.pcp_address || "", pcp_appointment_date: "", pcp_appointment_time: "", pcp_override_reason: "", pcp_override_reason_category: "", pcp_override_expires_at: "" }); setEditPCPOpen(true); }}>
                     Schedule
                   </Button>
                 )}
@@ -186,6 +196,8 @@ export default function PCPSection({ resident, onUpdated }) {
               <span className="text-sm font-medium text-foreground">{resident.current_pcp_name}</span></div>}
             {resident.current_pcp_phone && <div><span className="text-xs text-muted-foreground block">PCP Phone</span>
               <span className="text-sm font-medium text-foreground">{resident.current_pcp_phone}</span></div>}
+            {resident.pcp_address && <div><span className="text-xs text-muted-foreground block">PCP Address</span>
+              <span className="text-sm font-medium text-foreground">{resident.pcp_address}</span></div>}
             {(resident.pcp_appointment_date) ? (
               <div><span className="text-xs text-muted-foreground block">Appointment</span>
                 <span className="text-sm font-medium text-foreground">
@@ -237,7 +249,7 @@ export default function PCPSection({ resident, onUpdated }) {
               <span className="text-sm text-foreground">{format(new Date(resident.pcp_override_date), "MMM d, yyyy")}</span></div>}
             {canManage && (
               <Button size="sm" className="w-full mt-1 bg-primary hover:bg-primary/90 text-xs"
-                onClick={() => { setPcpForm({ pcp_status: "cheema", cheema_appt_date: "", cheema_appt_time: "", current_pcp_name: "", current_pcp_phone: "", pcp_appointment_date: "", pcp_appointment_time: "", pcp_override_reason: "", pcp_override_reason_category: "", pcp_override_expires_at: "" }); setEditPCPOpen(true); }}>
+                onClick={() => { setPcpForm({ pcp_status: "cheema", cheema_appt_date: "", cheema_appt_time: "", current_pcp_name: "", current_pcp_phone: "", pcp_address: resident.pcp_address || "", pcp_appointment_date: "", pcp_appointment_time: "", pcp_override_reason: "", pcp_override_reason_category: "", pcp_override_expires_at: "" }); setEditPCPOpen(true); }}>
                 Schedule Appointment
               </Button>
             )}
@@ -277,6 +289,10 @@ export default function PCPSection({ resident, onUpdated }) {
                   <Label>Appointment Time</Label>
                   <Input type="time" value={pcpForm.cheema_appt_time} onChange={e => setPcpForm(f => ({ ...f, cheema_appt_time: e.target.value }))} className="mt-1" />
                 </div>
+                <div>
+                  <Label>PCP Address</Label>
+                  <Input placeholder="123 Main St, Sacramento, CA 95814" value={pcpForm.pcp_address} onChange={e => setPcpForm(f => ({ ...f, pcp_address: e.target.value }))} className="mt-1" />
+                </div>
               </>
             )}
             {pcpForm.pcp_status === "existing" && (
@@ -288,6 +304,10 @@ export default function PCPSection({ resident, onUpdated }) {
                 <div>
                   <Label>PCP Phone</Label>
                   <Input placeholder="(916) 555-1234" value={pcpForm.current_pcp_phone} onChange={e => setPcpForm(f => ({ ...f, current_pcp_phone: e.target.value }))} className="mt-1" />
+                </div>
+                <div>
+                  <Label>PCP Address</Label>
+                  <Input placeholder="123 Main St, Sacramento, CA 95814" value={pcpForm.pcp_address} onChange={e => setPcpForm(f => ({ ...f, pcp_address: e.target.value }))} className="mt-1" />
                 </div>
                 <div>
                   <Label>Appointment Date</Label>
