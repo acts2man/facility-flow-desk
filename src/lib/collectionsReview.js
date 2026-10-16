@@ -22,15 +22,21 @@
  *                       collections_track = 'mastercare') split by canonical
  *                       into Long-Term and Recuperative. Groups are never
  *                       summed together.
- *   Recently recovered — an account with a completed, non-deleted payment in
- *                       the last 30 days applied to an invoice that was
- *                       already past due on the payment date. "Remaining" is
- *                       the account's past-due balance today: 0 = PAID IN FULL.
+ *   Recently recovered — an account with (a) a completed, non-deleted payment
+ *                       in the last 30 days applied to an invoice that was
+ *                       already past due on the payment date, AND (b) at
+ *                       least one collection_effort for that resident (same
+ *                       payer, or payer blank) dated on or before that
+ *                       payment's date (owner rule, 2026-10-16). "Remaining"
+ *                       is the account's past-due balance today: 0 = PAID IN
+ *                       FULL.
  *
  * Effort → account: collection_effort.resident_id / payer_alias_id are often
  * blank and are then inherited from the effort's collection_case. An effort
  * whose payer is blank on both sits under every account of that resident and
- * is marked `payerUnknown`.
+ * is marked `payerUnknown`. An account with no effort for its own payer but
+ * efforts under ANOTHER payer of the same resident carries those in
+ * `otherPayerEfforts`, shown separately so nothing is hidden.
  */
 
 export const REVIEW_BUCKETS = ["1-30", "31-90", "91-180", "181+"];
@@ -153,6 +159,10 @@ export function buildCollectionsReview({
     .filter(e => !e._payer_alias_id || e._payer_alias_id === pid)
     .map(e => ({ ...e, payerUnknown: !e._payer_alias_id }))
     .sort(byDateDesc);
+  const otherPayerEffortsFor = (rid, pid) => (effortsByResident[rid] || [])
+    .filter(e => e._payer_alias_id && e._payer_alias_id !== pid)
+    .map(e => ({ ...e, otherPayerId: e._payer_alias_id }))
+    .sort(byDateDesc);
   const promiseFor = (rid, pid, caseIds) => promises
     .filter(p => (p.collection_case_id && caseIds.has(p.collection_case_id)) ||
       (p.resident_id === rid && (!p.payer_alias_id || p.payer_alias_id === pid)))
@@ -168,6 +178,7 @@ export function buildCollectionsReview({
       : accCases.every(c => c.status === "closed") ? "CASES CLOSED ONLY" : null;
     acc.efforts = effortsFor(acc.resident_id, acc.payer_alias_id);
     acc.noEffort = acc.efforts.length === 0;
+    acc.otherPayerEfforts = acc.noEffort ? otherPayerEffortsFor(acc.resident_id, acc.payer_alias_id) : [];
     acc.promise = promiseFor(acc.resident_id, acc.payer_alias_id, caseIds);
     acc.plan = planFor(acc.resident_id, caseIds);
     const open = accCases.filter(c => c.status !== "closed");
@@ -249,6 +260,10 @@ export function buildCollectionsReview({
     const g = recIndex[payerGroupOf(aliasMap[inv.payer_alias_id])];
     if (!g) continue;
     pays.sort((a, b) => String(b.payment_date).localeCompare(String(a.payment_date)));
+    // Rule (b): some effort (same payer or payer blank) on or before a
+    // qualifying payment's date. The latest payment is the loosest bound.
+    const effortDates = effortsFor(inv.resident_id, inv.payer_alias_id).map(e => e.contact_date).filter(Boolean);
+    if (!effortDates.some(d => String(d).slice(0, 10) <= pays[0].payment_date)) continue;
     const remainingInvs = (pastDueByAccount[k] || []).filter(invoiceInScope);
     const remaining = round2(remainingInvs.reduce((s, i) => s + Number(i.balance), 0));
     g.accounts.push(decorate({
@@ -295,11 +310,13 @@ export function promiseLabel(acc) {
 
 /**
  * CSV rows for the model: one row per effort (account columns repeated), or
- * one row with "NO EFFORT LOGGED". Full notes, never truncated.
+ * one row with "NO EFFORT LOGGED", plus one row per effort logged under another
+ * payer (effort_under_other_payer filled). Full notes, never truncated.
  * @param {object} model  buildCollectionsReview() output
  * @param {(acc) => {resident, homes, llcs, payer}} names
+ * @param {(payerAliasId) => string} [otherPayerName]  label for efforts under another payer
  */
-export function collectionsReviewCsvRows(model, names) {
+export function collectionsReviewCsvRows(model, names, otherPayerName = () => "") {
   const rows = [];
   const effortCols = (e) => e ? {
     effort_date: e.contact_date || "",
@@ -310,9 +327,10 @@ export function collectionsReviewCsvRows(model, names) {
     promised_amount: e.promised_amount ?? "",
     follow_up_date: e.follow_up_date || "",
     notes: e.notes || "",
+    effort_under_other_payer: e.otherPayerId ? (otherPayerName(e.otherPayerId) || e.otherPayerId) : "",
   } : {
     effort_date: "", method: "", outcome: "NO EFFORT LOGGED", performed_by: "",
-    amount_collected: "", promised_amount: "", follow_up_date: "", notes: "",
+    amount_collected: "", promised_amount: "", follow_up_date: "", notes: "", effort_under_other_payer: "",
   };
   const push = (section, acc, extra) => {
     const n = names(acc);
@@ -328,6 +346,7 @@ export function collectionsReviewCsvRows(model, names) {
     };
     if (acc.efforts.length === 0) rows.push({ ...base, ...effortCols(null) });
     else for (const e of acc.efforts) rows.push({ ...base, ...effortCols(e) });
+    for (const e of acc.otherPayerEfforts || []) rows.push({ ...base, ...effortCols(e) });
   };
   for (const g of model.groups) {
     for (const acc of g.shownAccounts) {

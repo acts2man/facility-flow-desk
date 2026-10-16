@@ -31,12 +31,18 @@ const invoices = [
   // paid invoices for recovery
   inv({ id: "p1", resident_id: "r5", payer_alias_id: "pp", due_date: "2026-09-01", balance: 0, status: "paid", number: "E1" }),
   inv({ id: "p2", resident_id: "r3", payer_alias_id: "lt", due_date: "2026-09-01", balance: 0, status: "paid", number: "C0" }),
+  inv({ id: "p6", resident_id: "r6", payer_alias_id: "pp", due_date: "2026-09-01", balance: 0, status: "paid", number: "F1" }),
+  inv({ id: "p7", resident_id: "r7", payer_alias_id: "pp", due_date: "2026-09-01", balance: 0, status: "paid", number: "G1" }),
 ];
 
 const cases = [
   { id: "c1", resident_id: "r1", payer_alias_id: "pp", status: "active" },
   { id: "c2", resident_id: "r2", payer_alias_id: "pp", status: "closed" },
   { id: "c3", resident_id: "r3", payer_alias_id: null, status: "active" },
+  { id: "c4", resident_id: "r4", payer_alias_id: "pp", status: "active" },   // r4's past due is MasterCare Recuperative
+  { id: "c5", resident_id: "r5", payer_alias_id: "pp", status: "closed" },
+  { id: "c6", resident_id: "r6", payer_alias_id: "pp", status: "active" },
+  { id: "c7", resident_id: "r7", payer_alias_id: "lt", status: "active" },   // r7 paid Private Pay; effort only under MasterCare
 ];
 
 const LONG = "x".repeat(1065);
@@ -46,6 +52,14 @@ const efforts = [
   { id: "e2", collection_case_id: "c1", resident_id: null, payer_alias_id: null, contact_date: "2026-10-10", notes: LONG, created_at: "2026-10-10T10:00:00Z" },
   // case c3 has no payer -> shown under every r3 account, flagged
   { id: "e3", collection_case_id: "c3", resident_id: null, payer_alias_id: null, contact_date: "2026-09-01", notes: "mc note" },
+  // under ANOTHER payer than r4's past-due MasterCare account
+  { id: "e4", collection_case_id: "c4", resident_id: "r4", payer_alias_id: null, contact_date: "2026-09-20", notes: "private pay call" },
+  // r5: effort before its payment -> recovered
+  { id: "e5", collection_case_id: "c5", contact_date: "2026-10-04", notes: "r5 call" },
+  // r6: only effort is AFTER its payment -> not recovered
+  { id: "e6", collection_case_id: "c6", contact_date: "2026-10-12", notes: "r6 late call" },
+  // r7: effort under another payer only -> not recovered
+  { id: "e7", collection_case_id: "c7", contact_date: "2026-09-01", notes: "r7 mc call" },
 ];
 
 const payments = [
@@ -56,6 +70,8 @@ const payments = [
   { id: "pay5", invoice_id: "i2", resident_id: "r1", amount: 5,   payment_date: "2026-10-02", status: "completed", is_soft_deleted: true },
   { id: "pay6", invoice_id: "i1", resident_id: "r1", amount: 5,   payment_date: "2026-10-14", status: "completed" },      // not yet past due when paid
   { id: "pay7", invoice_id: "i2", resident_id: "r1", amount: 5,   payment_date: "2026-09-01", status: "completed" },      // > 30 days ago
+  { id: "pay8", invoice_id: "p6", resident_id: "r6", amount: 50,  payment_date: "2026-10-10", status: "completed" },      // effort only after -> excluded
+  { id: "pay9", invoice_id: "p7", resident_id: "r7", amount: 50,  payment_date: "2026-10-10", status: "completed" },      // effort other payer -> excluded
 ];
 
 const build = (includeMasterCare, filters = {}) => buildCollectionsReview({
@@ -154,6 +170,13 @@ describe("accounts", () => {
     expect(acc("r4").caseFlag).toBe("NO COLLECTION CASE");
     expect(acc("r1").caseFlag).toBe(null);
   });
+  it("efforts under another payer are shown separately, never counted as effort", () => {
+    const a = acc("r4");
+    expect(a.noEffort).toBe(true);
+    expect(a.otherPayerEfforts.map(e => e.id)).toEqual(["e4"]);
+    expect(a.otherPayerEfforts[0].otherPayerId).toBe("pp");
+    expect(acc("r1").otherPayerEfforts).toEqual([]);
+  });
   it("an effort on a payer-less case shows under the resident's account, marked", () => {
     expect(acc("r3").efforts.map(e => e.id)).toEqual(["e3"]);
     expect(acc("r3").efforts[0].payerUnknown).toBe(true);
@@ -167,6 +190,12 @@ describe("recently recovered", () => {
     const r1 = rec.find(a => a.resident_id === "r1");
     expect(r1.payments.map(p => p.id)).toEqual(["pay2"]);
     expect(r1.paidTotal).toBe(20);
+  });
+  it("requires an effort (same payer or blank) on or before the payment date", () => {
+    const ids = rec.map(a => a.resident_id);
+    expect(ids).not.toContain("r6"); // only effort is after the payment
+    expect(ids).not.toContain("r7"); // only effort is under another payer
+    expect(ids).toEqual(expect.arrayContaining(["r1", "r5"]));
   });
   it("PARTIAL when past-due balance remains, PAID IN FULL when none", () => {
     expect(rec.find(a => a.resident_id === "r1").recoveryStatus).toBe("PARTIAL");
@@ -198,6 +227,12 @@ describe("CSV", () => {
     expect(r1).toHaveLength(2);
     expect(r1[0].notes).toBe(LONG);
     expect(rows.find(r => r.resident === "r2").outcome).toBe("NO EFFORT LOGGED");
+    expect(rows.every(r => r.effort_under_other_payer === "")).toBe(true); // toggle OFF: r4 is MasterCare
+    const on = collectionsReviewCsvRows(build(true), a => ({ resident: a.resident_id, homes: "", llcs: "", payer: "" }), id => aliasMap[id].alias);
+    const r4 = on.filter(r => r.resident === "r4");
+    expect(r4.map(r => r.outcome)).toEqual(["NO EFFORT LOGGED", ""]);
+    expect(r4[1].effort_under_other_payer).toBe("Private Pay");
+    expect(r4[1].notes).toBe("private pay call");
     const keys = JSON.stringify(Object.keys(rows[0]));
     expect(rows.every(r => JSON.stringify(Object.keys(r)) === keys)).toBe(true);
   });

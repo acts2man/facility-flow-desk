@@ -55,7 +55,7 @@ function NoteText({ text }) {
   );
 }
 
-function EffortTable({ efforts }) {
+function EffortTable({ efforts, payerOf = null }) {
   if (efforts.length === 0) {
     return <p className="text-xs font-bold text-red-700 px-1 py-2">NO EFFORT LOGGED</p>;
   }
@@ -86,12 +86,25 @@ function EffortTable({ efforts }) {
               <td className="py-1 pr-2 whitespace-nowrap">{safeFormat(e.follow_up_date)}</td>
               <td className="py-1">
                 <NoteText text={e.notes} />
+                {payerOf && e.otherPayerId && <span className="text-[10px] text-muted-foreground">(logged under {payerOf(e.otherPayerId)})</span>}
                 {e.payerUnknown && <span className="text-[10px] text-muted-foreground">(case has no payer — shown on every account of this resident)</span>}
               </td>
             </tr>
           ))}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+function OtherPayerEfforts({ acc, payerOf }) {
+  if (!acc.otherPayerEfforts?.length) return null;
+  return (
+    <div className="mt-2 rounded border border-dashed border-amber-300 bg-amber-50/40 p-2">
+      <p className="text-xs font-medium text-amber-800 mb-1">
+        Efforts logged under another payer ({acc.otherPayerEfforts.length}). Not counted as effort for this payer, shown so nothing is hidden.
+      </p>
+      <EffortTable efforts={acc.otherPayerEfforts} payerOf={payerOf} />
     </div>
   );
 }
@@ -126,7 +139,7 @@ function AccountHeader({ acc, n, right }) {
   );
 }
 
-function PastDueAccount({ acc, n }) {
+function PastDueAccount({ acc, n, payerOf }) {
   return (
     <div className="border rounded-lg p-3 bg-card break-inside-avoid">
       <AccountHeader acc={acc} n={n} right={
@@ -149,12 +162,13 @@ function PastDueAccount({ acc, n }) {
       <div className="mt-2">
         <p className="text-xs font-medium text-muted-foreground mb-1">Collection efforts ({acc.efforts.length}, newest first)</p>
         <EffortTable efforts={acc.efforts} />
+        <OtherPayerEfforts acc={acc} payerOf={payerOf} />
       </div>
     </div>
   );
 }
 
-function RecoveredAccount({ acc, n }) {
+function RecoveredAccount({ acc, n, payerOf }) {
   return (
     <div className="border rounded-lg p-3 bg-card break-inside-avoid">
       <AccountHeader acc={acc} n={n} right={
@@ -180,6 +194,7 @@ function RecoveredAccount({ acc, n }) {
       <div className="mt-2">
         <p className="text-xs font-medium text-muted-foreground mb-1">Collection efforts ({acc.efforts.length}, newest first)</p>
         <EffortTable efforts={acc.efforts} />
+        <OtherPayerEfforts acc={acc} payerOf={payerOf} />
       </div>
     </div>
   );
@@ -209,11 +224,15 @@ function GroupSummary({ g, bucket }) {
 
 // ── print ──
 
-function printHtml(model, namesOf, filterLine) {
+function printHtml(model, namesOf, filterLine, payerOf) {
   const effortRows = (efforts) => efforts.length === 0
     ? `<p class="flag">NO EFFORT LOGGED</p>`
     : `<table><thead><tr><th>Date</th><th>Method</th><th>Outcome</th><th>By</th><th>Collected</th><th>Promised</th><th>Follow-up</th><th>Notes</th></tr></thead><tbody>${
       efforts.map(e => `<tr><td>${escapeHtml(e.contact_date || "")}</td><td>${escapeHtml(e.contact_method || "")}</td><td>${escapeHtml(e.outcome || "")}</td><td>${escapeHtml(e.performed_by || "")}</td><td>${e.amount_collected != null ? money(e.amount_collected) : ""}</td><td>${e.promised_amount != null ? money(e.promised_amount) : ""}</td><td>${escapeHtml(e.follow_up_date || "")}</td><td class="notes">${escapeHtml(e.notes || "")}</td></tr>`).join("")
+    }</tbody></table>`;
+  const otherRows = (acc) => !acc.otherPayerEfforts?.length ? "" :
+    `<p class="sub"><b>Efforts logged under another payer (${acc.otherPayerEfforts.length})</b> — not counted as effort for this payer</p><table><thead><tr><th>Date</th><th>Payer</th><th>Method</th><th>Outcome</th><th>By</th><th>Notes</th></tr></thead><tbody>${
+      acc.otherPayerEfforts.map(e => `<tr><td>${escapeHtml(e.contact_date || "")}</td><td>${escapeHtml(payerOf(e.otherPayerId))}</td><td>${escapeHtml(e.contact_method || "")}</td><td>${escapeHtml(e.outcome || "")}</td><td>${escapeHtml(e.performed_by || "")}</td><td class="notes">${escapeHtml(e.notes || "")}</td></tr>`).join("")
     }</tbody></table>`;
   const head = (acc) => {
     const n = namesOf(acc);
@@ -227,12 +246,12 @@ function printHtml(model, namesOf, filterLine) {
     g.shownAccounts.map(acc => `<div class="acc">${head(acc)}
       <p><b>${money(acc.total)}</b> past due · oldest due ${escapeHtml(acc.oldestDue)} · bucket ${acc.bucket}</p>
       <p class="sub">${acc.invoices.map(i => `${escapeHtml(i.number || "—")} due ${escapeHtml(i.due_date)} ${money(i.balance)}`).join(" · ")}</p>
-      ${effortRows(acc.efforts)}</div>`).join("") || "<p>None.</p>"}`).join("");
-  const recovered = model.recovered.map(g => `<h2>Recently Recovered — ${escapeHtml(g.label)} (${g.accounts.length} accounts)</h2>${
+      ${effortRows(acc.efforts)}${otherRows(acc)}</div>`).join("") || "<p>None.</p>"}`).join("");
+  const recovered = model.recovered.map(g => `<h2>Recently Recovered — ${escapeHtml(g.label)} (${g.accounts.length} accounts; paid in last 30 days on past-due invoices, with an effort logged on or before the payment)</h2>${
     g.accounts.map(acc => `<div class="acc">${head(acc)}
       <p>Paid ${money(acc.paidTotal)} in last 30 days · <b>${acc.recoveryStatus}</b>${acc.remaining > 0 ? ` · ${money(acc.remaining)} still past due` : ""}</p>
       <p class="sub">${acc.payments.map(p => `${escapeHtml(p.payment_date)} ${money(p.amount)} (inv ${escapeHtml(p.invoice.number || "—")})`).join(" · ")}</p>
-      ${effortRows(acc.efforts)}</div>`).join("") || "<p>None.</p>"}`).join("");
+      ${effortRows(acc.efforts)}${otherRows(acc)}</div>`).join("") || "<p>None.</p>"}`).join("");
   return `<!doctype html><html><head><meta charset="utf-8"><title>Collections Review ${escapeHtml(model.today)}</title>
     <style>body{font-family:Arial,sans-serif;font-size:11px;margin:18px;color:#111}h1{font-size:18px;margin:0}h2{font-size:14px;margin:18px 0 6px;border-bottom:2px solid #333}
     h3{font-size:12px;margin:0 0 2px}.sub{color:#555;margin:2px 0}.acc{border:1px solid #ccc;padding:6px 8px;margin:6px 0;page-break-inside:avoid}
@@ -279,6 +298,7 @@ export default function CollectionsReviewReport({
     filters: { llcCodes: scopedCodes, llcCode, facilityId, bucket, residentId },
   }), [invoices, payments, cases, efforts, promises, plans, aliasMap, today, includeMasterCare, scopedCodes, llcCode, facilityId, bucket, residentId]);
 
+  const payerOf = (id) => aliasMap[id]?.alias || "Unknown payer";
   const namesOf = (acc) => {
     const r = residentMap[acc.resident_id];
     return {
@@ -296,13 +316,13 @@ export default function CollectionsReviewReport({
   ].join(" · ");
 
   const onCsv = () => {
-    const rows = collectionsReviewCsvRows(model, namesOf);
+    const rows = collectionsReviewCsvRows(model, namesOf, payerOf);
     exportToCSV(rows, `collections_review_${today}${includeMasterCare ? "_with_mastercare" : ""}.csv`);
   };
   const onPrint = () => {
     const win = window.open("", "_blank");
     if (!win) return;
-    win.document.write(printHtml(model, namesOf, filterLine));
+    win.document.write(printHtml(model, namesOf, filterLine, payerOf));
     win.document.close();
     win.focus();
     setTimeout(() => win.print(), 300);
@@ -379,18 +399,18 @@ export default function CollectionsReviewReport({
             <h2 className="text-sm font-bold border-b pb-1">Past due — {g.label} <span className="font-normal text-muted-foreground">({g.shownAccounts.length} accounts)</span></h2>
             {g.shownAccounts.length === 0
               ? <p className="text-xs text-muted-foreground">No past-due accounts match these filters.</p>
-              : g.shownAccounts.map(acc => <PastDueAccount key={acc.key} acc={acc} n={namesOf(acc)} />)}
+              : g.shownAccounts.map(acc => <PastDueAccount key={acc.key} acc={acc} n={namesOf(acc)} payerOf={payerOf} />)}
           </section>
         ))}
 
         {model.recovered.map(g => (
           <section key={`rec-${g.key}`} className="space-y-2">
             <h2 className="text-sm font-bold border-b pb-1">
-              Recently Recovered — {g.label} <span className="font-normal text-muted-foreground">({g.accounts.length} accounts · payments {safeFormat(model.since)} – {safeFormat(model.today)} on invoices already past due)</span>
+              Recently Recovered — {g.label} <span className="font-normal text-muted-foreground">({g.accounts.length} accounts · payments {safeFormat(model.since)} – {safeFormat(model.today)} on invoices already past due, with an effort logged on or before the payment)</span>
             </h2>
             {g.accounts.length === 0
               ? <p className="text-xs text-muted-foreground">No recoveries in the last 30 days for these filters.</p>
-              : g.accounts.map(acc => <RecoveredAccount key={acc.key} acc={acc} n={namesOf(acc)} />)}
+              : g.accounts.map(acc => <RecoveredAccount key={acc.key} acc={acc} n={namesOf(acc)} payerOf={payerOf} />)}
           </section>
         ))}
 
