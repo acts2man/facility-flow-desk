@@ -22,7 +22,7 @@ import {
   Stethoscope, CreditCard, Scale, Award, CheckCircle, Upload, MessageSquare, Bell, Mic,
   Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen, LayoutGrid,
   GraduationCap, History, PauseCircle, LifeBuoy, Wallet, BadgeDollarSign,
-  Landmark, Tag, CalendarClock, Banknote, HandCoins,
+  Landmark, Tag, CalendarClock, Banknote, HandCoins, Cake,
 } from "lucide-react";
 import {
   canAccess, canAccessSecurity, hasFullNavAccess, hasExplicitRouteAccess,
@@ -31,6 +31,7 @@ import {
   canViewLawsuits, LAWSUITS_PATH,
   canViewPermitsProjects, PERMITS_PROJECTS_PATH,
   canViewLicensing, LICENSING_PATH,
+  canViewBirthdayReport, BIRTHDAY_REPORT_PATH,
 } from "@/lib/permissions";
 import { childToken, findChildKeyForPath, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { isRestrictedAlertRole, RESTRICTED_HIDDEN_CATEGORIES } from "@/lib/alertVisibility";
@@ -232,6 +233,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Reports", label: "Custom Rates",          path: "/custom-rates",          icon: BadgeDollarSign },
   { group: "Reports", label: "Budget & Spending",     path: "/finance-dashboard",     icon: LayoutDashboard },
   { group: "Reports", label: "Report Center",         path: "/reports",               icon: BarChart2 },
+  { group: "Reports", label: "Weekly Birthday Report", path: BIRTHDAY_REPORT_PATH,    icon: Cake },
   { group: "Reports", label: "Executive Overview",    path: "/executive-overview",    icon: LayoutDashboard },
   { group: "Reports", label: "Placement Reports",     path: "/agent-metrics",         icon: BarChart2 },
   { group: "Reports", label: "Compliance Reports",    path: "/compliance-reports",    icon: Shield },
@@ -465,6 +467,12 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
     if (item.path === PERMITS_PROJECTS_PATH) return canViewPermitsProjects(functionalRole);
     // Licensing — same hard, both-directions filter, its own rule.
     if (item.path === LICENSING_PATH) return canViewLicensing(functionalRole);
+    // Weekly Birthday Report — REMOVE-only: a seat canViewBirthdayReport refuses
+    // never sees it. Seats it allows go through the normal group rules below
+    // (allow-list entry in ROLE_NAV_ACCESS, full-nav seats, or a "Reports" tab
+    // grant), so Team Lead's tab_access-only sidebar stays default-deny
+    // (navGroupGating.test.js). Team Leads open the report from their task.
+    if (item.path === BIRTHDAY_REPORT_PATH && !canViewBirthdayReport(functionalRole)) return false;
     // Home Director / Team Lead (compliance_manager) never see the billing /
     // finance / placement Alert nav entries (or their badges, which live inside
     // the entry). Removes the entry outright, regardless of any tab_access /
