@@ -16,7 +16,13 @@ create or replace function public.is_role_admin() returns boolean language sql s
 create table public.vendor (
   id uuid primary key default gen_random_uuid(), name text not null, display_name text, legal_name text,
   dba_name text, is_1099 boolean default false, is_active boolean not null default true, w9_url text,
-  w9_received_at date, staff_id uuid, tax_id_last4 text, notes text, created_by_user_id uuid, created_at timestamptz default now());
+  w9_received_at date, staff_id uuid, tax_id_last4 text, notes text, created_by_user_id uuid, created_at timestamptz default now(),
+  payee_type text, tax_id_type text);
+-- Shapes the 1099 report (20261002194233, loaded by the script) and Phase 5 read.
+create table public.staff (id uuid primary key default gen_random_uuid(), first_name text, last_name text);
+create table public.audit_log (id uuid primary key default gen_random_uuid(), occurred_at timestamptz not null default now(),
+  actor_id uuid, actor_email text, actor_name text, source text not null, event_category text not null, action text not null,
+  entity_type text, entity_id text, resident_id text, field_changes jsonb, ip_address text, user_agent text, notes text);
 create table public.facility (id uuid primary key, name text, llc_id text, home_number text);
 create table public.llc (llc_id text primary key, name text, dba_name text);
 insert into public.llc values ('LLC-0001', 'Oak LLC', null), ('LLC-0002', 'Elm LLC', null);
@@ -72,7 +78,7 @@ create table public.check_register (id uuid primary key default gen_random_uuid(
   bank_account_id uuid, llc_id text not null, vendor_id uuid, category_id uuid, amount numeric not null,
   check_date date not null, memo text, status text not null default 'outstanding', method text,
   allocations jsonb, check_type text not null default 'payment', created_by_user_id uuid,
-  voided_at timestamptz, voided_reason text, disbursement_entry_id uuid);
+  voided_at timestamptz, voided_reason text, disbursement_entry_id uuid, created_at timestamptz not null default now());
 create table public.contractor_payment (id uuid primary key default gen_random_uuid(), staff_id uuid, vendor_id uuid,
   llc_id text, facility_id uuid, period_start date, period_end date, pay_date date, method text, reference text,
   bank_account_id uuid, gross numeric, adjustments_total numeric default 0, loan_deduction numeric default 0,

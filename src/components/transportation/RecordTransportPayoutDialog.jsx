@@ -13,6 +13,7 @@ import { getBankAccounts } from "@/lib/paymentsData";
 import { defaultBankAccount } from "@/lib/paymentDecisions";
 import { PAYOUT_METHODS, payoutCategorySplit } from "@/lib/transportPayouts";
 import { rideCategoryLabel, payerLabel } from "@/lib/transportRides";
+import { fetchVendor1099Ytd, projectVendor1099, yearOf } from "@/lib/vendor1099";
 
 const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const money = (n) => Math.round(Number(n || 0) * 100) / 100;
@@ -67,9 +68,19 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
     if (d.single && !bankAccountId) setBankAccountId(d.account.id);
   }, [bankQ.data, bankAccountId]);
 
+  // Phase 5: the driver's calendar-year total (live, same math as the 1099
+  // report) so the W-9 / 1099 warning shows BEFORE recording. It never blocks.
+  const payYear = yearOf(payDate);
+  const ytdQ = useQuery({
+    queryKey: ["vendor-1099-ytd", payYear, group?.vendor_id],
+    queryFn: () => fetchVendor1099Ytd(payYear, [group.vendor_id]),
+    enabled: open && !!group?.vendor_id && !!payYear,
+  });
+
   const chosen = rides.filter((r) => selected.has(r.id));
   const total = money(chosen.reduce((s, r) => s + Number(r.ride_total || 0), 0));
   const split = payoutCategorySplit(chosen);
+  const ytd = payYear && ytdQ.isSuccess ? projectVendor1099(ytdQ.data?.[group?.vendor_id] || null, total, payYear) : null;
   useEffect(() => { if (!amountTouched) setAmount(total ? total.toFixed(2) : ""); }, [total, amountTouched]);
 
   const toggle = (id) => setSelected((prev) => {
@@ -142,6 +153,24 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
           {split.llc > 0 && <div>• {USD.format(split.llc)} to <b>240 Transportation</b> (LLC pays)</div>}
           {split.backbill > 0 && <div>• {USD.format(split.backbill)} to <b>960 Reimbursable – Resident</b> (backbilled; the resident repays through PNI)</div>}
         </div>
+
+        {ytd && (
+          <div className={`rounded border px-3 py-2 text-xs ${ytd.needsW9 ? "border-amber-300 bg-amber-50 text-amber-900" : "text-muted-foreground"}`}>
+            <div>
+              {group.driver_name} — paid in {ytd.year} so far: <b>{USD.format(ytd.ytd)}</b>; after this payment: <b>{USD.format(ytd.after)}</b>
+              {" "}(1099 threshold {USD.format(ytd.threshold)}).
+            </div>
+            {ytd.needsW9 && (
+              <div className="mt-1 flex items-start gap-1.5 font-medium">
+                <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                At or over the 1099 threshold and no W-9 is on file. Get a W-9 before year-end. This does not stop the payment.
+              </div>
+            )}
+            {ytd.willMarkRequired && (
+              <div className="mt-1">This payment will mark {group.driver_name} as "1099 required".</div>
+            )}
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-3">
           <div>

@@ -14,6 +14,7 @@ import { llcNamer } from "@/lib/paymentDecisions";
 import { todayLA } from "@/lib/dateLA";
 import { buildPayoutPreview } from "@/lib/transportPayouts";
 import { rideCategoryLabel, rideDriverName, payerLabel } from "@/lib/transportRides";
+import { fetchVendor1099Ytd, yearOf } from "@/lib/vendor1099";
 
 const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const fmtDay = (d) => (d ? new Date(`${d}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "");
@@ -73,6 +74,19 @@ function TransportationPayoutsContent() {
     enabled: residentIds.length > 0,
   });
 
+  // Phase 5: each driver's calendar-year total (live; same math as the 1099 report).
+  const thisYear = yearOf(today);
+  const driverVendorIds = useMemo(
+    () => [...new Set((driversQ.data || []).map((d) => d.vendor_id).filter(Boolean))].sort(),
+    [driversQ.data],
+  );
+  const ytdQ = useQuery({
+    queryKey: ["vendor-1099-ytd", thisYear, driverVendorIds.join(",")],
+    queryFn: () => fetchVendor1099Ytd(thisYear, driverVendorIds),
+    enabled: driverVendorIds.length > 0,
+  });
+  const ytdByVendor = ytdQ.data || {};
+
   const driversById = useMemo(() => Object.fromEntries((driversQ.data || []).map((d) => [d.id, d])), [driversQ.data]);
   const residentName = useMemo(() => {
     const m = new Map((residentsQ.data || []).map((r) => [r.id, `${r.first_name || ""} ${r.last_name || ""}`.trim()]));
@@ -88,6 +102,7 @@ function TransportationPayoutsContent() {
   const onRecorded = (result) => {
     qc.invalidateQueries({ queryKey: ["transport-payout-rides"] });
     qc.invalidateQueries({ queryKey: ["transportation-appointments"] });
+    qc.invalidateQueries({ queryKey: ["vendor-1099-ytd"] });
     const warnings = (result?.warnings || []).join(" ");
     toast({
       title: `Payment recorded — ${USD.format(Number(result?.amount || 0))} for ${result?.ride_count} ride${result?.ride_count === 1 ? "" : "s"}`,
@@ -158,7 +173,19 @@ function TransportationPayoutsContent() {
                 {llc.drivers.map((d) => (
                   <div key={d.key} className="rounded border">
                     <div className="flex items-center justify-between gap-2 px-3 py-2 bg-muted/40">
-                      <div className="font-medium text-sm">{d.driver_name}</div>
+                      <div className="text-sm">
+                        <span className="font-medium">{d.driver_name}</span>
+                        {d.vendor_id && ytdQ.isSuccess && (
+                          <span className="ml-2 text-xs text-muted-foreground">
+                            {thisYear} paid: {USD.format(Number(ytdByVendor[d.vendor_id]?.ytd_total || 0))}
+                          </span>
+                        )}
+                        {ytdByVendor[d.vendor_id]?.w9_flag && (
+                          <Badge className="ml-2 bg-red-100 text-red-700 text-[10px]" title="Paid at least the 1099 threshold this year and no W-9 on file">
+                            W-9 needed
+                          </Badge>
+                        )}
+                      </div>
                       <div className="flex items-center gap-2">
                         {d.unpaid_total > 0 && <span className="text-sm font-semibold">{USD.format(d.unpaid_total)}</span>}
                         {d.unpaid.length > 0 && (

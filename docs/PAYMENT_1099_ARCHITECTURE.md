@@ -229,6 +229,29 @@ Register (a transportation-only register→ledger cascade; the general one cover
 only) — releases the rides. Pay periods: rides 1st–15th paid the 20th, 16th–end paid the 5th, by
 appointment date (`transport_payout_period()`).
 
+### Vendor year-to-date, auto "1099 required", W-9 flag (✅ BUILT — Phase 5, Oct 2026)
+
+Migration `20261016123527_transportation_phase5_1099_tracking.sql`. Still **no stored totals**:
+
+- `form_1099_report_rows(year)` is the report body (internal, no client grant);
+  `get_form_1099_report(year)` is now the finance gate + a select from it (output proved
+  identical on live: 202 rows, 0 differences).
+- `get_vendor_1099_ytd(year, vendor_ids)` — per vendor: calendar-year total across form types,
+  per-LLC split, threshold, `is_1099`, `has_w9` (the `w9_on_file` box **or** an uploaded W-9),
+  and `w9_flag` (at/over the threshold, not typed `none`, no W-9). Finance or `can_run_payout()`.
+  Shown on /vendors (column + "W-9 needed" filter + the edit dialog, with the LLC split), on
+  /transportation-payouts (per driver) and in Record Payment.
+- **Auto "1099 required":** AFTER triggers on `contractor_payment` and contractor
+  `check_register` rows call `vendor_1099_auto_flag()`, which sets `vendor.is_1099 = true`
+  (+ one `audit_log` row, source `system`) once the vendor's calendar-year total reaches
+  `form_1099_threshold(year)`. It never clears the flag (a void lowers the total, not the flag),
+  skips `form_1099_type = 'none'`, and any error is downgraded to a WARNING — it never blocks a
+  payment. Live on 2026-10-16 it changed 0 vendors (every vendor over $2,000 was already 1099).
+- **Record Payment warning:** `vendor_1099_payment_warnings(vendor, pay_date, amount)` —
+  "at or over the threshold and no W-9", "will be marked 1099 required", or the plain "No W-9 on
+  file". Returned in `record_transport_payout`'s `warnings`; the dialog shows the same thing
+  before saving. Never blocks.
+
 ---
 
 ## 6. Two classification systems (do not conflate them)

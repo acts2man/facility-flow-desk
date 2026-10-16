@@ -272,9 +272,10 @@ begin
   v_pstart := coalesce(p_period_start, v_pstart);
   v_pend   := coalesce(p_period_end, v_pend);
 
-  if v_vendor.w9_on_file is not true and nullif(btrim(coalesce(v_vendor.w9_url, '')), '') is null then
-    v_warnings := v_warnings || to_jsonb('No W-9 on file for ' || v_vendor_nm || '.');
-  end if;
+  -- W-9 / 1099 warnings never block the payment. vendor_1099_payment_warnings()
+  -- is defined by the Phase 5 migration (20261016123527, same PR); plpgsql
+  -- resolves it when this runs, not when it is created.
+  v_warnings := v_warnings || public.vendor_1099_payment_warnings(p_vendor_id, p_pay_date, v_total);
 
   if p_dry_run then
     return jsonb_build_object('ok', true, 'dry_run', true, 'amount', v_total, 'ride_count', v_n,
