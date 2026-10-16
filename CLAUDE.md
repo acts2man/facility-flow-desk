@@ -416,6 +416,14 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - UI: Operations → Licenses, Operations → Licensing and the header licensing chips show by role only (`canViewOperationsTab`), never by tab grant; a hidden tab falls back to the first visible one. Care-home page access is unchanged.
 > - **Known gap (follow-up pending):** `reveal_facility_credential` / `save_facility_credential` are SECURITY DEFINER and still gate `'license'` lookups on `_can_access_ssn()` (+ PIN), not on `is_facility_licensing_access()`.
 
+### Weekly Birthday Report
+
+> **Added 2026-10-16.** `/reports/birthdays` (read-only) and a Monday task "Send weekly birthday list to care homes", due that Friday, covering the FOLLOWING Monday–Sunday.
+>
+> - **Access** (page and `public.get_weekly_birthdays()`): primary functional role `resident_services_coordinator`, `accounting_manager`, `office_manager`, `executive_director`, `app_manager`, `compliance_manager` (Team Lead) or `home_director` ("care home director"; legacy `care_home_director` is normalized to it). Client `canViewBirthdayReport()` / `BIRTHDAY_REPORT_ROLES`, database `public.can_view_birthday_report()`; `weeklyBirthdays.test.js` checks the lists match. additional_roles, tab_access and platform admin don't widen it. Team Lead's sidebar stays tab_access-only; Team Leads open the report from the task's "Birthday report" chip.
+> - **Who is listed:** `resident.status = 'active'`, not soft-deleted, `placement_type` not `bed_lease`, placed via Assignment → Bed → Room → Facility in an active home whose `facility_type` isn't `bed_lease`. Residents on hold are included under their home. LLCs shown = LLCs with such a home; an LLC with no birthdays still gets its block. Feb 29 → Feb 28 in non-leap years (`public.birthday_in_week`).
+> - **Task assignees:** active logins whose primary role is in `app_config 'birthday_report_task_roles'` (default `resident_services_coordinator,compliance_manager`) plus the emails in `app_config 'birthday_report_extra_assignees'` (empty; the place for administrator overseers). One task per person per week (unique index), generator `public.generate_birthday_report_tasks(p_dry_run default true, p_date)`, cron `birthday-report-tasks-daily` (acts on Mondays, Pacific).
+
 ### Room type changes (Vacancy Tracker)
 
 > **Added 2026-10-12.** The Vacancy Tracker shows each room's type in plain words (Male room / Female room / Private room; amber "Type not set" for NULL) and a red **Mismatch** flag when a current resident (active assignment → bed → room) contradicts it — a recorded female in `shared_male` or male in `shared_female`. Private, blank sex and `other` never mismatch. The flag is derived live, never stored.

@@ -52,6 +52,8 @@ import { canViewPermitsProjects } from "@/lib/permissions";
 import { isPermitTask, withPermitTaskVisibility, inSharedPermitQueue, permitItemHref } from "@/lib/sharedExecTasks";
 import PermitTaskDialog from "@/components/permits/PermitTaskDialog";
 import { canViewLicensing } from "@/lib/permissions";
+import { canViewBirthdayReport, BIRTHDAY_REPORT_PATH } from "@/lib/permissions";
+import { weekForTaskDueDate } from "@/lib/weeklyBirthdays";
 import { isLicensingTask, withLicensingTaskVisibility, inSharedLicensingQueue, licensingItemHref } from "@/lib/licensingTasks";
 import LicensingTaskDialog from "@/components/licensing/LicensingTaskDialog";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
@@ -3205,8 +3207,15 @@ function PriorityBadge({ priority }) {
 //  • timecard — there is still no per-timecard record route
 //    (/timecard-approval is a review queue, not a single-timecard view), so
 //    this returns null and the chip renders as a plain label.
+//  • birthday_report — the Monday "Send weekly birthday list" task. Its source
+//    id is only a per-week key, so the week comes from the due date: due
+//    Friday → the report for the Monday after it.
 function sourceEntityRoute(type, _id, task) {
   if (type === "billing_profile") return billingAuthorizationHref(task?.resident_id);
+  if (type === "birthday_report") {
+    const week = weekForTaskDueDate(task?.due_date);
+    return week ? `${BIRTHDAY_REPORT_PATH}?week=${week}` : BIRTHDAY_REPORT_PATH;
+  }
   return null;
 }
 
@@ -3220,12 +3229,21 @@ const SOURCE_CHIP_LABEL = {
     linked: "Open this resident's billing profile authorization",
     plain: "Raised from a billing profile",
   },
+  birthday_report: {
+    label: "Birthday report",
+    linked: "Open the Weekly Birthday Report for this task's week",
+    plain: "Weekly birthday list task",
+  },
 };
 
 function SourceChip({ task }) {
+  const { functionalRole } = useAuth();
   const copy = SOURCE_CHIP_LABEL[task?.source_entity_type];
   if (!copy) return null;
-  const to = sourceEntityRoute(task.source_entity_type, task.source_entity_id, task);
+  // Never offer a link straight into an Access Denied panel.
+  const to = task.source_entity_type === "birthday_report" && !canViewBirthdayReport(functionalRole)
+    ? null
+    : sourceEntityRoute(task.source_entity_type, task.source_entity_id, task);
   const cls = "border-0 bg-violet-100 text-violet-700 gap-1 inline-flex items-center";
   const inner = (
     <>
