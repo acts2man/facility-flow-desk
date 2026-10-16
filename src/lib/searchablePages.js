@@ -119,6 +119,7 @@ export const SEARCHABLE_PAGES = [
   { label: "Custom Rates", path: "/custom-rates", section: "Reports", keywords: ["custom rate", "custom rates", "rate exception", "approved discount", "negotiated rate", "off standard rate", "sba rate"] },
   { label: "Budget & Spending", path: "/finance-dashboard", section: "Reports", keywords: ["budget", "spending", "finance dashboard", "dashboard"] },
   { label: "Report Center", path: "/reports", section: "Reports", keywords: ["reports", "report center"] },
+  { label: "Weekly Birthday Report", path: "/reports/birthdays", section: "Reports", keywords: ["birthday", "birthdays", "weekly birthdays", "birthday list", "care homes", "turning"] },
   { label: "Executive Overview", path: "/executive-overview", section: "Reports", keywords: ["executive", "overview"] },
   { label: "Placement Reports", path: "/agent-metrics", section: "Reports", keywords: ["placement reports", "agent metrics"] },
   { label: "Compliance Reports", path: "/compliance-reports", section: "Reports", keywords: ["compliance reports"] },

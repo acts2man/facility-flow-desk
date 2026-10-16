@@ -416,11 +416,27 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - UI: Operations → Licenses, Operations → Licensing and the header licensing chips show by role only (`canViewOperationsTab`), never by tab grant; a hidden tab falls back to the first visible one. Care-home page access is unchanged.
 > - **Known gap (follow-up pending):** `reveal_facility_credential` / `save_facility_credential` are SECURITY DEFINER and still gate `'license'` lookups on `_can_access_ssn()` (+ PIN), not on `is_facility_licensing_access()`.
 
+### Weekly Birthday Report
+
+> **Added 2026-10-16.** `/reports/birthdays` (read-only) and a Monday task "Send weekly birthday list to care homes", due that Friday, covering the FOLLOWING Monday–Sunday.
+>
+> - **Access** (page and `public.get_weekly_birthdays()`): primary functional role `resident_services_coordinator`, `accounting_manager`, `office_manager`, `executive_director`, `app_manager`, `compliance_manager` (Team Lead) or `home_director` ("care home director"; legacy `care_home_director` is normalized to it). Client `canViewBirthdayReport()` / `BIRTHDAY_REPORT_ROLES`, database `public.can_view_birthday_report()`; `weeklyBirthdays.test.js` checks the lists match. additional_roles, tab_access and platform admin don't widen it. Team Lead's sidebar stays tab_access-only; Team Leads open the report from the task's "Birthday report" chip.
+> - **Who is listed (regular homes only, owner decision 2026-10-16):** `resident.status = 'active'`, not soft-deleted, the resident's own `placement_type` is not `bed_lease`, and they are placed via Assignment → Bed → Room → Facility in an **active home that has a home number and whose `facility_type` is neither `bed_lease` nor `room_and_board`**. Residents on hold are included under their home. LLCs shown = LLCs with such a home; an LLC with no birthdays still gets its block. Feb 29 → Feb 28 in non-leap years (`public.birthday_in_week`).
+> - **Task assignees:** active logins whose primary role is in `app_config 'birthday_report_task_roles'` (default `resident_services_coordinator,compliance_manager`) plus the emails in `app_config 'birthday_report_extra_assignees'` (empty; the place for administrator overseers). One task per person per week (unique index), generator `public.generate_birthday_report_tasks(p_dry_run default true, p_date)`, cron `birthday-report-tasks-daily` (acts on Mondays, Pacific).
+> - **One done closes all (cash-envelope pattern):** each copy's `reviewer_id` is its own assignee, so Mark done closes it straight to approved. Trigger `trg_task_close_birthday_report_siblings` then closes the other open copies for the same week (same `source_entity_id`) as approved with `review_note` "Closed automatically - sent by <name> on <Mon DD, h:mm AM> PT", one `task_event` each, and resolves their alerts and the completer's own. Each UPDATE re-checks the status, so a nested firing can't close or log a copy twice.
+
 ### Room type changes (Vacancy Tracker)
 
 > **Added 2026-10-12.** The Vacancy Tracker shows each room's type in plain words (Male room / Female room / Private room; amber "Type not set" for NULL) and a red **Mismatch** flag when a current resident (active assignment → bed → room) contradicts it — a recorded female in `shared_male` or male in `shared_female`. Private, blank sex and `other` never mismatch. The flag is derived live, never stored.
 >
 > **Change type** writes only through `public.set_room_type(room_id, new_type, reason, acknowledge_mismatch)`, gated by `public.can_change_room_type()` (primary functional role `resident_services_coordinator`, `executive_director`, `app_manager` or `office_manager`; additional_roles do not count; refusal = 42501). It sets only `private` / `shared_male` / `shared_female`, requires a reason, requires `acknowledge_mismatch` when the new type contradicts a current resident, and writes one `audit_log` row. Client twin: `canChangeRoomType()` / `ROOM_TYPE_CHANGE_ROLES`; `roomTypeChange.test.js` checks the lists match. **Known gap:** `room`'s RLS policy `authenticated_all` still lets any signed-in login write `room` directly (FacilityDetail's room form uses it); not tightened pending the owner's decision.
+
+### Staff document renewal dates (CPR/First Aid)
+
+> **Added 2026-10-16 (PR 1 of 2).** `care_home_file.expiration_date` (nullable `date`) is the renewal date of one uploaded card. The staff profile's Documents card shows a **Renewal Date** box on the CPR/First Aid tab only (`RENEWAL_DATE_TABS` in `src/components/workforce/StaffDocumentsTab.jsx`): optional in the upload step, and editable on each file row (saves on blur; clearing it saves NULL). The box stays hidden until a probe select confirms the column exists. Existing cards were left NULL on purpose; dates are typed in by hand, never read from the PDFs.
+>
+> - **Known open item (owner-confirmed, 2026-10-16):** `care_home_file`'s only RLS policy is `authenticated_all` (true/true), so **any signed-in user can set or clear a renewal date** (and edit or delete any staff document row). Kept as-is by decision; tightening it needs an explicit owner call.
+> - **PR 2 (pending approval):** 30/15/7-day and expired reminders off this column, one alert + task + email per `compliance_manager` login, run inside the existing 7am `refresh_compliance_alerts` job. Until it merges, nothing reads the column.
 
 ### Who can change roles and emails
 
