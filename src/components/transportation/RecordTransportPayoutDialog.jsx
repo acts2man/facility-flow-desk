@@ -135,6 +135,11 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
         <p className="text-xs text-muted-foreground">
           {group.llc_name} · rides {group.period_start} to {group.period_end}
         </p>
+        {group.payee_name && (
+          <p className="text-sm">
+            Paid to <b>{group.payee_name}</b> (vendor on file). The check, the 1099 and the resident's PNI charge all use this name.
+          </p>
+        )}
 
         <div className="rounded border divide-y text-sm">
           {rides.map((r) => (

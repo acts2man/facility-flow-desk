@@ -14,7 +14,7 @@ import { llcNamer } from "@/lib/paymentDecisions";
 import { todayLA } from "@/lib/dateLA";
 import { buildPayoutPreview } from "@/lib/transportPayouts";
 import { rideCategoryLabel, rideDriverName, payerLabel } from "@/lib/transportRides";
-import { fetchVendor1099Ytd, yearOf } from "@/lib/vendor1099";
+import { fetchVendor1099Ytd, fetchPayeeNames, yearOf } from "@/lib/vendor1099";
 
 const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const fmtDay = (d) => (d ? new Date(`${d}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "");
@@ -86,6 +86,15 @@ function TransportationPayoutsContent() {
     enabled: driverVendorIds.length > 0,
   });
   const ytdByVendor = ytdQ.data || {};
+  // Who the check is actually written to (the vendor on file), which can differ
+  // from the driver's label — e.g. Compass is paid to the vendor with the tax ID.
+  const rideVendorIds = useMemo(() => [...new Set(rides.map((r) => r.vendor_id).filter(Boolean))].sort(), [rides]);
+  const payeeQ = useQuery({
+    queryKey: ["transport-payee-names", rideVendorIds.join(",")],
+    queryFn: () => fetchPayeeNames(rideVendorIds),
+    enabled: rideVendorIds.length > 0,
+  });
+  const payeeNames = payeeQ.data || {};
 
   const driversById = useMemo(() => Object.fromEntries((driversQ.data || []).map((d) => [d.id, d])), [driversQ.data]);
   const residentName = useMemo(() => {
@@ -105,7 +114,7 @@ function TransportationPayoutsContent() {
     qc.invalidateQueries({ queryKey: ["vendor-1099-ytd"] });
     const warnings = (result?.warnings || []).join(" ");
     toast({
-      title: `Payment recorded — ${USD.format(Number(result?.amount || 0))} for ${result?.ride_count} ride${result?.ride_count === 1 ? "" : "s"}`,
+      title: `Payment recorded — ${USD.format(Number(result?.amount || 0))} to ${result?.payee_name || "the driver"} for ${result?.ride_count} ride${result?.ride_count === 1 ? "" : "s"}`,
       description: `Added to the check register (ref ${result?.reference}) and the driver's 1099 ledger.${warnings ? ` ${warnings}` : ""}`,
     });
   };
@@ -175,6 +184,9 @@ function TransportationPayoutsContent() {
                     <div className="flex items-center justify-between gap-2 px-3 py-2 bg-muted/40">
                       <div className="text-sm">
                         <span className="font-medium">{d.driver_name}</span>
+                        {payeeNames[d.vendor_id] && payeeNames[d.vendor_id] !== d.driver_name && (
+                          <span className="ml-1 text-xs text-muted-foreground">(paid to {payeeNames[d.vendor_id]})</span>
+                        )}
                         {d.vendor_id && ytdQ.isSuccess && (
                           <span className="ml-2 text-xs text-muted-foreground">
                             {thisYear} paid: {USD.format(Number(ytdByVendor[d.vendor_id]?.ytd_total || 0))}
@@ -192,7 +204,7 @@ function TransportationPayoutsContent() {
                           <Button size="sm" disabled={!d.vendor_id || !llc.llc_id}
                             title={!d.vendor_id ? "This driver has no vendor record" : undefined}
                             onClick={() => setRecording({
-                              ...d, llc_id: llc.llc_id, llc_name: llcName(llc.llc_id),
+                              ...d, llc_id: llc.llc_id, llc_name: llcName(llc.llc_id), payee_name: payeeNames[d.vendor_id] || null,
                               period_start: per.period_start, period_end: per.period_end, pay_on: per.pay_on,
                             })}>
                             Record Payment

@@ -24,8 +24,8 @@ T="$REPO/supabase/tests/transportation_rides"
 MIGRATION="$REPO/supabase/migrations/20261013171758_transportation_rides_phase1.sql"
 DENTIST="$REPO/supabase/migrations/20261013193728_resident_dentist_and_pcp_address.sql"
 PHASE3="$REPO/supabase/migrations/20261013194221_transportation_rides_phase3_pni_sync.sql"
-PHASE4="$REPO/supabase/migrations/20261016121929_transportation_payouts_phase4.sql"
-PHASE5="$REPO/supabase/migrations/20261016123527_transportation_phase5_1099_tracking.sql"
+PHASE4="$REPO/supabase/migrations/20261016145525_transportation_payouts_phase4.sql"
+PHASE5="$REPO/supabase/migrations/20261016145527_transportation_phase5_1099_tracking.sql"
 REPORT1099="$REPO/supabase/migrations/20261002194233_vendor_form_1099_type_and_report.sql"
 WORK="$(mktemp -d)"
 PORT="${PGPORT:-55443}"
@@ -63,3 +63,4 @@ run -q -f "$T/02_behaviour.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /passed/p
 run -q -f "$T/03_phase3_pni_sync.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /passed/p; /ERROR/p'
 run -q -f "$T/04_phase4_payouts.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /passed/p; /ERROR/p'
 run -q -f "$T/05_phase5_1099.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /passed/p; /ERROR/p'
+run -q -f "$T/06_payout_protections.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /passed/p; /ERROR/p'

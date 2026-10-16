@@ -40,7 +40,40 @@
 --      number. The rest of the function is copied unchanged from
 --      20260911064139_reserve_targets_bank_history_fallback.sql.
 --
+--   6. Protections (owner decision 2026-10-16, after an independent review):
+--      • Only record_transport_payout and the void/restore triggers may set or
+--        clear resident_transportation.contractor_payment_id. Any other
+--        insert/update that touches it is refused (42501), whoever runs it.
+--        The functions open a transaction-local flag (app.transport_payout_link)
+--        around their own ride update and close it again right after.
+--      • A paid ride's payee (vendor_id) can't change.
+--      • contractor_payment.transport_ride_ids records which rides a payout
+--        paid (set only by record_transport_payout). For those payouts only:
+--          - voiding the payment also voids its check (no orphaned outstanding
+--            check), and voiding the check voids the payment; both release
+--            the rides;
+--          - restoring (un-voiding) the check or the payment restores both and
+--            re-marks the rides paid — refused if any ride was paid again,
+--            changed payee/LLC, is no longer payable, or no longer adds up to
+--            the payment;
+--          - the payment can't be deleted unless it is voided; its check
+--            can't be deleted while the payment stands;
+--          - amount, payee, LLC and type can't be edited on a live payment or
+--            its check (check number, memo and dates still can).
+--        Payments without transport_ride_ids (e.g. ones typed by hand) are
+--        left exactly as before.
+--      • Concurrent payouts can't record the same check number twice on one
+--        bank account (transaction advisory lock around the duplicate check).
+--   7. The PNI charge description names the PAYEE (the vendor the payout goes
+--      to), the same name the payout memo uses, so the two can't disagree.
+--
 -- No existing row is changed by this migration.
+
+alter table public.contractor_payment
+  add column if not exists transport_ride_ids uuid[];
+
+comment on column public.contractor_payment.transport_ride_ids is
+  'Rides this transportation payout paid. Set only by record_transport_payout(); NULL on every other payment. Used to re-mark the rides if the payout is restored after a void, and to switch on the payout protections.';
 
 -- ── 1. pay period ───────────────────────────────────────────────────────────
 create or replace function public.transport_payout_period(p_date date)
@@ -260,6 +293,10 @@ begin
   if v_reference is null and p_method = 'check' then
     return jsonb_build_object('ok', false, 'error', 'A check needs its check number.');
   end if;
+  -- Serialise payouts using the same check number on the same account, so two
+  -- at once can't both pass the duplicate check below.
+  perform pg_advisory_xact_lock(hashtext('transport_payout_check:' || v_bank_id::text || ':' || lower(v_reference)))
+    where v_reference is not null;
   if p_method = 'check' and exists (
        select 1 from public.check_register cr
         where cr.bank_account_id = v_bank_id and btrim(cr.check_number) = v_reference and cr.status <> 'void') then
@@ -273,14 +310,14 @@ begin
   v_pend   := coalesce(p_period_end, v_pend);
 
   -- W-9 / 1099 warnings never block the payment. vendor_1099_payment_warnings()
-  -- is defined by the Phase 5 migration (20261016123527, same PR); plpgsql
+  -- is defined by the Phase 5 migration (20261016145527, same PR); plpgsql
   -- resolves it when this runs, not when it is created.
   v_warnings := v_warnings || public.vendor_1099_payment_warnings(p_vendor_id, p_pay_date, v_total);
 
   if p_dry_run then
     return jsonb_build_object('ok', true, 'dry_run', true, 'amount', v_total, 'ride_count', v_n,
       'allocations', v_alloc, 'bank_account_id', v_bank_id, 'period_start', v_pstart, 'period_end', v_pend,
-      'warnings', v_warnings);
+      'warnings', v_warnings, 'payee_name', v_vendor_nm);
   end if;
 
   if v_reference is null then
@@ -305,23 +342,25 @@ begin
      v_memo, 'outstanding', public.payments_ui_register_method(p_method), v_alloc, 'contractor', auth.uid())
   returning id into v_cr_id;
 
+  perform set_config('app.transport_payout_link', 'on', true);
   insert into public.contractor_payment
     (staff_id, vendor_id, llc_id, facility_id, period_start, period_end, pay_date,
      method, reference, bank_account_id, gross, adjustments_total, loan_deduction, net_amount,
-     payment_type, taxable_1099, check_register_id, status, source, notes, entered_by)
+     payment_type, taxable_1099, check_register_id, status, source, notes, entered_by, transport_ride_ids)
   values
     (v_vendor.staff_id, p_vendor_id, p_llc_id,
      case when coalesce(array_length(v_facilities, 1), 0) = 1 then v_facilities[1] end,
      v_pstart, v_pend, p_pay_date,
      p_method, v_reference, v_bank_id, v_total, 0, 0, v_total,
-     'transportation', true, v_cr_id, 'recorded', 'payments_ui', v_memo, coalesce(v_actor, 'transportation payouts'))
+     'transportation', true, v_cr_id, 'recorded', 'payments_ui', v_memo, coalesce(v_actor, 'transportation payouts'), v_ids)
   returning id into v_cp_id;
 
   update public.resident_transportation set contractor_payment_id = v_cp_id where id = any(v_ids);
+  perform set_config('app.transport_payout_link', 'off', true);
 
   return jsonb_build_object('ok', true, 'dry_run', false, 'amount', v_total, 'ride_count', v_n,
     'contractor_payment_id', v_cp_id, 'check_register_id', v_cr_id, 'reference', v_reference,
-    'allocations', v_alloc, 'warnings', v_warnings);
+    'allocations', v_alloc, 'warnings', v_warnings, 'payee_name', v_vendor_nm);
 end $$;
 
 revoke all on function public.record_transport_payout(text, uuid, uuid[], date, numeric, text, text, uuid, date, date, text, boolean) from public, anon;
@@ -336,9 +375,20 @@ set search_path to 'public'
 as $$
 begin
   if new.status = 'voided' and coalesce(old.status, '') <> 'voided' then
+    perform set_config('app.transport_payout_link', 'on', true);
     update public.resident_transportation
        set contractor_payment_id = null
      where contractor_payment_id = new.id;
+    perform set_config('app.transport_payout_link', 'off', true);
+    -- A ride payout's check goes with it: no orphaned outstanding check.
+    if new.transport_ride_ids is not null and new.check_register_id is not null then
+      update public.check_register
+         set status = 'void',
+             voided_at = coalesce(voided_at, now()),
+             voided_reason = coalesce(voided_reason, 'Transportation payout voided')
+       where id = new.check_register_id
+         and status <> 'void';
+    end if;
   end if;
   return new;
 end $$;
@@ -363,13 +413,24 @@ security definer
 set search_path to 'public'
 as $$
 begin
+  -- Ride payouts only (transport_ride_ids set). Payments typed by hand keep
+  -- the behaviour they had before this migration.
   if new.status = 'void' and coalesce(old.status, '') <> 'void' then
     update public.contractor_payment
        set status = 'voided',
            notes  = btrim(coalesce(notes, '') || ' — VOIDED: ' || coalesce(new.voided_reason, 'voided on the check register'))
      where check_register_id = new.id
-       and payment_type = 'transportation'
+       and transport_ride_ids is not null
        and status <> 'voided';
+  elsif old.status = 'void' and coalesce(new.status, '') <> 'void' then
+    -- Restored on the Check Register: restore the payment too. Its guard
+    -- re-marks the rides, or refuses (and so undoes this restore).
+    update public.contractor_payment
+       set status = 'recorded',
+           notes  = btrim(coalesce(notes, '') || ' — RESTORED on the check register')
+     where check_register_id = new.id
+       and transport_ride_ids is not null
+       and status = 'voided';
   end if;
   return new;
 end $$;
@@ -380,6 +441,221 @@ drop trigger if exists trg_check_register_void_transport_payout on public.check_
 create trigger trg_check_register_void_transport_payout
   after update of status on public.check_register
   for each row execute function public.tg_check_register_void_transport_payout();
+
+-- ── 4b. protections ──────────────────────────────────────────────────────────
+-- Rides: only the payout functions may link or unlink a payment.
+create or replace function public.tg_transport_ride_payout_guard()
+returns trigger
+language plpgsql
+set search_path to 'public'
+as $$
+begin
+  if (tg_op = 'INSERT' and new.contractor_payment_id is not null)
+     or (tg_op = 'UPDATE' and new.contractor_payment_id is distinct from old.contractor_payment_id) then
+    if coalesce(current_setting('app.transport_payout_link', true), '') <> 'on' then
+      raise exception 'A ride is marked paid or unpaid only by recording or voiding its driver payout (Transportation Payouts / Check Register).'
+        using errcode = '42501';
+    end if;
+  end if;
+  if tg_op = 'UPDATE' and old.contractor_payment_id is not null
+     and new.contractor_payment_id is not distinct from old.contractor_payment_id
+     and new.vendor_id is distinct from old.vendor_id then
+    raise exception 'This ride''s driver payout is already recorded, so who was paid can''t change. Void the payment first.'
+      using errcode = '23514';
+  end if;
+  return new;
+end $$;
+
+revoke all on function public.tg_transport_ride_payout_guard() from public, anon, authenticated;
+
+-- Fires after trg_transport_ride_before_write (which settles vendor_id) and
+-- before trg_transport_ride_pni_sync (BEFORE triggers run in name order).
+drop trigger if exists trg_transport_ride_payout_guard on public.resident_transportation;
+create trigger trg_transport_ride_payout_guard
+  before insert or update on public.resident_transportation
+  for each row execute function public.tg_transport_ride_payout_guard();
+
+-- Ride payouts (transport_ride_ids set): no amount/payee edits while live, no
+-- delete unless voided, and a restore re-marks the rides or is refused.
+create or replace function public.tg_contractor_payment_transport_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public'
+as $$
+declare
+  v_ids   uuid[];
+  v_n     int;
+  v_ok    int;
+  v_sum   numeric;
+begin
+  if tg_op = 'INSERT' then
+    if new.transport_ride_ids is not null
+       and coalesce(current_setting('app.transport_payout_link', true), '') <> 'on' then
+      raise exception 'transport_ride_ids is set only by record_transport_payout.' using errcode = '42501';
+    end if;
+    return new;
+  end if;
+
+  if tg_op = 'DELETE' then
+    if old.transport_ride_ids is not null and old.status <> 'voided' then
+      raise exception 'This transportation payout paid rides, so it can''t be deleted. Void it instead.'
+        using errcode = '23514';
+    end if;
+    return old;
+  end if;
+
+  if old.transport_ride_ids is null then
+    if new.transport_ride_ids is not null then
+      raise exception 'transport_ride_ids is set only by record_transport_payout.' using errcode = '42501';
+    end if;
+    return new;
+  end if;
+
+  if new.transport_ride_ids is distinct from old.transport_ride_ids then
+    raise exception 'The rides a transportation payout paid can''t be changed.' using errcode = '23514';
+  end if;
+
+  -- Live payout: what was paid, to whom, from where, can't change.
+  if old.status <> 'voided' and new.status <> 'voided'
+     and (new.net_amount        is distinct from old.net_amount
+       or new.gross             is distinct from old.gross
+       or new.adjustments_total is distinct from old.adjustments_total
+       or new.loan_deduction    is distinct from old.loan_deduction
+       or new.vendor_id         is distinct from old.vendor_id
+       or new.staff_id          is distinct from old.staff_id
+       or new.llc_id            is distinct from old.llc_id
+       or new.payment_type      is distinct from old.payment_type
+       or new.taxable_1099      is distinct from old.taxable_1099
+       or new.check_register_id is distinct from old.check_register_id) then
+    raise exception 'This transportation payout is tied to the rides it paid, so its amount, payee, LLC and check can''t be edited. Void it and record the rides again.'
+      using errcode = '23514';
+  end if;
+
+  -- Restore after a void: the check must be live and every ride must still be
+  -- payable by this payment, for exactly its amount.
+  if old.status = 'voided' and new.status <> 'voided' then
+    if new.check_register_id is not null
+       and exists (select 1 from public.check_register where id = new.check_register_id and status = 'void') then
+      raise exception 'Restore this payout''s check on the Check Register; the payout is restored with it.'
+        using errcode = '23514';
+    end if;
+    v_ids := new.transport_ride_ids;
+    v_n := coalesce(array_length(v_ids, 1), 0);
+    perform 1 from public.resident_transportation where id = any(v_ids) for update;
+    select count(*), coalesce(sum(ride_total), 0) into v_ok, v_sum
+      from public.resident_transportation
+     where id = any(v_ids)
+       and contractor_payment_id is null
+       and payout_status = 'unpaid'
+       and vendor_id = new.vendor_id
+       and llc_id = new.llc_id;
+    if v_n = 0 or v_ok <> v_n then
+      raise exception 'This payout can''t be restored: % of its % ride(s) are no longer unpaid and payable to the same driver and LLC (one may have been paid again). Record a new payment instead.',
+        v_n - v_ok, v_n using errcode = '23514';
+    end if;
+    if round(v_sum, 2) <> round(new.net_amount, 2) then
+      raise exception 'This payout can''t be restored: its rides now total %, not %. Record a new payment instead.',
+        to_char(v_sum, 'FM$999,999,990.00'), to_char(new.net_amount, 'FM$999,999,990.00') using errcode = '23514';
+    end if;
+    perform set_config('app.transport_payout_link', 'on', true);
+    update public.resident_transportation set contractor_payment_id = new.id where id = any(v_ids);
+    perform set_config('app.transport_payout_link', 'off', true);
+  end if;
+  return new;
+end $$;
+
+revoke all on function public.tg_contractor_payment_transport_guard() from public, anon, authenticated;
+
+drop trigger if exists trg_contractor_payment_transport_guard on public.contractor_payment;
+create trigger trg_contractor_payment_transport_guard
+  before insert or update or delete on public.contractor_payment
+  for each row execute function public.tg_contractor_payment_transport_guard();
+
+-- Their checks: no amount/coding/payee edits while live, no delete while the
+-- payout stands, and a restore must go through the payout's checks above.
+create or replace function public.tg_check_register_transport_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public'
+as $$
+declare
+  v_cp public.contractor_payment%rowtype;
+begin
+  select * into v_cp from public.contractor_payment
+   where check_register_id = old.id and transport_ride_ids is not null
+   order by (status <> 'voided') desc
+   limit 1;
+  if not found then
+    return case when tg_op = 'DELETE' then old else new end;
+  end if;
+
+  if tg_op = 'DELETE' then
+    if v_cp.status <> 'voided' then
+      raise exception 'This check paid transportation rides, so it can''t be deleted. Void it instead.'
+        using errcode = '23514';
+    end if;
+    return old;
+  end if;
+
+  if old.status <> 'void' and new.status <> 'void'
+     and (new.amount      is distinct from old.amount
+       or new.allocations is distinct from old.allocations
+       or new.vendor_id   is distinct from old.vendor_id
+       or new.llc_id      is distinct from old.llc_id
+       or new.check_type  is distinct from old.check_type
+       or new.category_id is distinct from old.category_id) then
+    raise exception 'This check paid transportation rides, so its amount, coding, payee and LLC can''t be edited. Void it and record the rides again.'
+      using errcode = '23514';
+  end if;
+  return new;
+end $$;
+
+revoke all on function public.tg_check_register_transport_guard() from public, anon, authenticated;
+
+drop trigger if exists trg_check_register_transport_guard on public.check_register;
+create trigger trg_check_register_transport_guard
+  before update or delete on public.check_register
+  for each row execute function public.tg_check_register_transport_guard();
+
+-- PNI charge description names the payee — the vendor the payout goes to —
+-- so it reads the same as the payout memo. (Before: the driver's label, which
+-- for Compass differs from the vendor on file.)
+create or replace function public.transport_ride_pni_description(r public.resident_transportation)
+returns text language sql stable security definer set search_path to 'public' as $$
+  select 'Transportation – '
+      || public.transport_ride_category_label(r.appointment_category, r.other_subtype, r.other_subtype_text)
+      || ' – '
+      || coalesce(
+           nullif(btrim(coalesce(v.display_name, '')), ''), nullif(btrim(coalesce(v.name, '')), ''),
+           case when d.is_write_in then nullif(btrim(coalesce(r.driver_other_name, '')), '') else d.display_name end,
+           'Driver')
+    from (select 1) one
+    left join public.vendor v on v.id = r.vendor_id
+    left join public.transport_driver d on d.id = r.driver_id;
+$$;
+
+revoke all on function public.transport_ride_pni_description(public.resident_transportation) from public, anon;
+
+-- Payee names for the payout screen (vendor RLS is finance-only; the payout
+-- seats need the name the check is written to).
+create or replace function public.transport_payee_names(p_vendor_ids uuid[])
+returns table (vendor_id uuid, payee_name text)
+language plpgsql stable security definer
+set search_path to 'public'
+as $$
+begin
+  if not (public.can_run_payout() or public.has_finance_access()) then
+    raise exception 'Not authorized' using errcode = '42501';
+  end if;
+  return query
+    select v.id, coalesce(nullif(btrim(v.display_name), ''), v.name)
+      from public.vendor v where v.id = any(coalesce(p_vendor_ids, '{}'));
+end $$;
+
+revoke all on function public.transport_payee_names(uuid[]) from public, anon;
+grant execute on function public.transport_payee_names(uuid[]) to authenticated;
 
 -- ── 5. reserve planner: transportation counted once (opex, category 240) ───
 create or replace function public.get_reserve_targets(

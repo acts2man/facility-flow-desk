@@ -229,9 +229,23 @@ Register (a transportation-only register→ledger cascade; the general one cover
 only) — releases the rides. Pay periods: rides 1st–15th paid the 20th, 16th–end paid the 5th, by
 appointment date (`transport_payout_period()`).
 
+**Protections (owner decision 2026-10-16, after an independent review):**
+- Only `record_transport_payout` and the void/restore triggers may set or clear
+  `resident_transportation.contractor_payment_id` (trigger `trg_transport_ride_payout_guard`,
+  transaction-local flag `app.transport_payout_link`). Any other write that touches it is refused
+  (42501), including service-role and SQL-editor writes; a deliberate manual fix must set the flag.
+- `contractor_payment.transport_ride_ids` lists the rides a payout paid (set only by the RPC).
+  For those payouts: voiding the payment voids its check and vice versa (rides released);
+  restoring the check restores the payment and re-marks the rides, or is refused if any ride was
+  paid again / changed / no longer adds up; no delete unless voided; no edits to amount, payee,
+  LLC, type or coding while live. Payments without `transport_ride_ids` (hand-typed, e.g.
+  WF-101626-VB) keep their previous behaviour.
+- The PNI charge description names the payee vendor (same name as the payout memo).
+- Concurrent payouts can't record the same check number twice on one bank account.
+
 ### Vendor year-to-date, auto "1099 required", W-9 flag (✅ BUILT — Phase 5, Oct 2026)
 
-Migration `20261016123527_transportation_phase5_1099_tracking.sql`. Still **no stored totals**:
+Migration `20261016145527_transportation_phase5_1099_tracking.sql`. Still **no stored totals**:
 
 - `form_1099_report_rows(year)` is the report body (internal, no client grant);
   `get_form_1099_report(year)` is now the finance gate + a select from it (output proved

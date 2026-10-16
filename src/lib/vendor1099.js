@@ -1,6 +1,6 @@
 // ── Vendor 1099 year-to-date (Phase 5 of the transportation build) ──────────
 // Totals are NEVER stored. They come from get_vendor_1099_ytd(year, vendor_ids)
-// (supabase/migrations/20261016123527_transportation_phase5_1099_tracking.sql),
+// (supabase/migrations/20261016145527_transportation_phase5_1099_tracking.sql),
 // which uses the same math as the year-end 1099 report. These helpers only
 // shape those rows for the screen.
 import { supabase } from "@/lib/supabaseClient";
@@ -52,4 +52,12 @@ export function projectVendor1099(row, amount, year) {
     needsW9: reaches && !hasW9,
     willMarkRequired: reaches && row?.is_1099 !== true,
   };
+}
+
+/** Payee (vendor) names for the payout screen — the name the check is written to. */
+export async function fetchPayeeNames(vendorIds) {
+  if (!vendorIds?.length) return {};
+  const { data, error } = await supabase.rpc("transport_payee_names", { p_vendor_ids: vendorIds });
+  if (error) throw error;
+  return Object.fromEntries((data || []).map((r) => [r.vendor_id, r.payee_name]));
 }
