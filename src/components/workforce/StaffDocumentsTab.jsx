@@ -1,7 +1,8 @@
-import React, { useState, useRef } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
+import { supabase } from "@/lib/supabaseClient";
 import { FileText, Image, ExternalLink, Upload, Trash2, Loader2, AlertCircle, CheckCircle2, Clock } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -23,6 +24,58 @@ const DOC_CATEGORIES = [
   "Other",
 ];
 
+// Tabs that show the "Renewal Date" box (care_home_file.expiration_date). Only
+// CPR/First Aid today; the column is generic, so another tab can be added here.
+// Reminders off this date are a separate change (PR 2).
+const RENEWAL_DATE_TABS = new Set(["CPR/First Aid"]);
+
+// Renewal date on one existing file row. Saves on blur, not on change: typing a
+// year into a date input fires a change per digit ("0002", "0020", ...), and
+// each would otherwise be written. Clearing the box saves NULL.
+function RenewalDateInput({ file, onSaved }) {
+  const saved = file.expiration_date || "";
+  const [value, setValue] = useState(saved);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(null);
+
+  // Follow the stored value when the row refetches (e.g. after a save).
+  useEffect(() => { setValue(saved); }, [saved]);
+
+  async function save() {
+    if (value === saved) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await base44.entities.CareHomeFile.update(file.id, { expiration_date: value || null });
+      await onSaved();
+    } catch (err) {
+      setError(err?.message || "Save failed");
+      setValue(saved);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="flex items-center gap-1 shrink-0">
+      <Label htmlFor={`renewal-${file.id}`} className="text-[10px] text-muted-foreground whitespace-nowrap">
+        Renewal Date
+      </Label>
+      <Input
+        id={`renewal-${file.id}`}
+        type="date"
+        value={value}
+        disabled={saving}
+        onChange={e => setValue(e.target.value)}
+        onBlur={save}
+        className="h-6 text-[11px] w-32 px-1.5"
+      />
+      {saving && <Loader2 className="w-3 h-3 animate-spin text-muted-foreground" />}
+      {error && <span className="text-[10px] text-destructive" title={error}>Not saved</span>}
+    </div>
+  );
+}
+
 function FileIcon({ fileType }) {
   if (fileType?.startsWith("image/")) return <Image className="w-4 h-4 text-blue-500 shrink-0" />;
   return <FileText className="w-4 h-4 text-red-500 shrink-0" />;
@@ -37,6 +90,21 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
   // eslint-disable-next-line no-restricted-syntax -- TODO(tz-followup): derive calendar date via todayLA() (src/lib/dateLA.js) or Postgres
   const todayStr = new Date().toISOString().split("T")[0];
   const [timecardDate, setTimecardDate] = useState(todayStr);
+  // Renewal date for the next upload on a RENEWAL_DATE_TABS tab. Optional.
+  const [renewalDate, setRenewalDate] = useState("");
+
+  // Is care_home_file.expiration_date there yet? The frontend can go live
+  // before the migration that adds it (CLAUDE.md §11), so the Renewal Date box
+  // stays hidden until a probe select on the column succeeds.
+  const { data: hasRenewalColumn = false } = useQuery({
+    queryKey: ["care-home-file-has-expiration-date"],
+    queryFn: async () => {
+      const { error } = await supabase.from("care_home_file").select("expiration_date").limit(1);
+      return !error;
+    },
+    staleTime: Infinity,
+  });
+  const showRenewal = hasRenewalColumn && RENEWAL_DATE_TABS.has(activeTab);
 
   const { data: uploadedFiles = [], isLoading: loadingUploaded } = useQuery({
     queryKey: ["staff-documents", staffId],
@@ -58,6 +126,11 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
   const isLoading = loadingUploaded || loadingMigrated;
 
   const [deletingIds, setDeletingIds] = useState(new Set());
+
+  async function refreshFiles() {
+    await qc.invalidateQueries({ queryKey: ["staff-documents", staffId] });
+    await qc.invalidateQueries({ queryKey: ["staff-migrated-files", staffName] });
+  }
 
   async function handleDelete(id) {
     setDeletingIds(prev => new Set([...prev, id]));
@@ -102,8 +175,11 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
         source: "uploaded",
         // Only store document_date for Time Cards
         ...(activeTab === "Time Cards" ? { document_date: timecardDate } : {}),
+        // Renewal date only where the box is shown, and only when entered.
+        ...(showRenewal && renewalDate ? { expiration_date: renewalDate } : {}),
       });
 
+      setRenewalDate("");
       qc.invalidateQueries(["staff-documents", staffId]);
     } finally {
       setUploading(false);
@@ -149,6 +225,21 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
                   type="date"
                   value={timecardDate}
                   onChange={e => setTimecardDate(e.target.value)}
+                  className="h-7 text-xs w-36 px-2"
+                />
+              </div>
+            )}
+            {/* Renewal date for the next upload — CPR/First Aid only, optional */}
+            {showRenewal && (
+              <div className="flex items-center gap-1.5">
+                <Label htmlFor="renewal-upload" className="text-[11px] text-muted-foreground whitespace-nowrap">
+                  Renewal Date
+                </Label>
+                <Input
+                  id="renewal-upload"
+                  type="date"
+                  value={renewalDate}
+                  onChange={e => setRenewalDate(e.target.value)}
                   className="h-7 text-xs w-36 px-2"
                 />
               </div>
@@ -236,6 +327,9 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
                   <span className="text-[10px] text-muted-foreground bg-muted px-1.5 py-0.5 rounded shrink-0">
                     {format(parseISO(f.document_date), "MMM d, yyyy")}
                   </span>
+                )}
+                {showRenewal && (
+                  <RenewalDateInput file={f} onSaved={refreshFiles} />
                 )}
                 {f.review_status === "needs-review"
                   ? <AlertCircle className="w-3 h-3 text-amber-500 shrink-0" title="Needs Review" />
