@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   reviewBucket, isReviewPastDue, payerGroupOf, minusDays,
   buildCollectionsReview, collectionsReviewCsvRows,
+  effortHasNoMatchingPayment, promisePaymentEvidence, promiseLine, planLabel, lastEffortLabel, followUpLabel,
 } from "@/lib/collectionsReview";
 
 const TODAY = "2026-10-16";
@@ -241,5 +242,85 @@ describe("CSV", () => {
     expect(r4[1].notes).toBe("private pay call");
     const keys = JSON.stringify(Object.keys(rows[0]));
     expect(rows.every(r => JSON.stringify(Object.keys(r)) === keys)).toBe(true);
+  });
+});
+
+describe("effort ↔ payment check, arrangements, promise evidence, last effort", () => {
+  const pay = (o) => ({ status: "completed", payment_kind: "care", is_soft_deleted: false, ...o });
+
+  it("flags amount_collected with no same-amount received payment within 7 days", () => {
+    const e = { contact_date: "2026-08-19", amount_collected: 5750 };
+    expect(effortHasNoMatchingPayment(e, [])).toBe(true);
+    expect(effortHasNoMatchingPayment(e, [pay({ amount: 5750, payment_date: "2026-08-26" })])).toBe(false); // 7 days: inclusive
+    expect(effortHasNoMatchingPayment(e, [pay({ amount: 5750, payment_date: "2026-08-27" })])).toBe(true);  // 8 days
+    expect(effortHasNoMatchingPayment(e, [pay({ amount: 5750, payment_date: "2026-08-22", is_soft_deleted: true })])).toBe(true);
+    expect(effortHasNoMatchingPayment(e, [pay({ amount: 5750, payment_date: "2026-08-22", status: "returned" })])).toBe(true);
+    expect(effortHasNoMatchingPayment(e, [pay({ amount: 5749.99, payment_date: "2026-08-22" })])).toBe(true);
+    expect(effortHasNoMatchingPayment({ contact_date: "2026-08-19", amount_collected: 0 }, [])).toBe(false);
+  });
+
+  it("promise evidence: received payments from the promise date through 14 days after, any invoice", () => {
+    const pr = { promise_date: "2026-09-01", amount: 1950 };
+    const ev = promisePaymentEvidence(pr, [
+      pay({ id: "a", amount: 650, payment_date: "2026-09-08" }),
+      pay({ id: "b", amount: 650, payment_date: "2026-09-08" }),
+      pay({ id: "c", amount: 650, payment_date: "2026-09-08" }),
+      pay({ id: "d", amount: 99, payment_date: "2026-09-16" }),                       // day 15: out
+      pay({ id: "e", amount: 99, payment_date: "2026-08-31" }),                       // before: out
+      pay({ id: "f", amount: 99, payment_date: "2026-09-02", payment_kind: "card_surcharge" }), // fee: out
+    ]);
+    expect(ev.total).toBe(1950);
+    expect(ev.payments.map(p => p.id)).toEqual(["a", "b", "c"]);
+    expect(promiseLine({ ...pr, status: "broken", evidence: ev }))
+      .toContain("status as recorded: broken");
+    expect(promiseLine({ ...pr, status: "broken", evidence: { total: 0, payments: [] } })).toContain("none found");
+  });
+
+  it("arrangement label keeps every field and the FULL terms note", () => {
+    const note = "Do not chase before the 20th; do chase on the 21st. " + "x".repeat(600);
+    const label = planLabel({ kind: "pay_down", expected_amount: 50, frequency: "monthly", expected_day: 20,
+      starts_on: "2026-09-01", consecutive_misses: 0, last_met_period: null, terms_note: note });
+    expect(label).toContain("pay down $50.00 monthly");
+    expect(label).toContain("day 20");
+    expect(label).toContain("starts 2026-09-01");
+    expect(label).toContain("consecutive misses 0");
+    expect(label).toContain("last met never");
+    expect(label.endsWith(note)).toBe(true);
+  });
+
+  it("accounts carry active arrangements, all promises with evidence, last effort and follow-up", () => {
+    const m = buildCollectionsReview({
+      invoices: [inv({ id: "L1", resident_id: "rL", payer_alias_id: "pp", due_date: "2026-06-04", balance: 100 })],
+      payments: [pay({ id: "p1", resident_id: "rL", amount: 650, payment_date: "2026-09-08" })],
+      cases: [{ id: "cL", resident_id: "rL", payer_alias_id: "pp", status: "active", next_follow_up_date: "2026-07-31" }],
+      efforts: [
+        { id: "eL1", collection_case_id: "cL", contact_date: "2026-07-21" },
+        { id: "eL2", collection_case_id: "cL", contact_date: "2026-07-28", amount_collected: 300 },
+      ],
+      promises: [
+        { id: "pr1", collection_case_id: "cL", resident_id: "rL", amount: 650, promise_date: "2026-07-14", status: "kept_late" },
+        { id: "pr2", collection_case_id: "cL", resident_id: "rL", amount: 1950, promise_date: "2026-09-01", status: "broken" },
+      ],
+      plans: [
+        { id: "pl1", collection_case_id: "cL", resident_id: "rL", status: "active", kind: "pay_down", expected_amount: 50 },
+        { id: "pl2", collection_case_id: "cL", resident_id: "rL", status: "cancelled", kind: "agreed_date" },
+      ],
+      aliasMap, today: TODAY, includeMasterCare: false,
+    });
+    const a = m.groups[0].accounts[0];
+    expect(a.plans.map(p => p.id)).toEqual(["pl1"]);
+    expect(a.promises.map(p => p.id)).toEqual(["pr2", "pr1"]);
+    expect(a.promises[0].evidence.total).toBe(650);
+    expect(a.promises[1].evidence.payments).toEqual([]);
+    expect(a.lastEffortDate).toBe("2026-07-28");
+    expect(a.lastEffortDaysAgo).toBe(80);
+    expect(lastEffortLabel(a)).toBe("Last effort: 2026-07-28 (80 days ago)");
+    expect(followUpLabel(a)).toBe("Next follow-up: 2026-07-31 OVERDUE");
+    expect(a.efforts.find(e => e.id === "eL2").noMatchingPayment).toBe(true);
+    expect(a.noMatchingPaymentCount).toBe(1);
+    const csv = collectionsReviewCsvRows(m, () => ({ resident: "L", homes: "", llcs: "", payer: "" }));
+    expect(csv[0].payment_arrangement).toContain("pay down $50.00");
+    expect(csv[0].promises).toContain("status as recorded: broken");
+    expect(csv.find(r => r.effort_date === "2026-07-28").effort_flag).toBe("No matching payment found");
   });
 });

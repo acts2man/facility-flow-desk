@@ -54,12 +54,58 @@ const EXCLUDED_STATUSES = new Set(["void", "draft", "credit_memo", "write_off", 
 
 export const RECOVERY_WINDOW_DAYS = 30;
 export const LONG_NOTE_CHARS = 400;
+/** An effort's amount_collected is "backed" by a payment of the same amount within this many days. */
+export const EFFORT_PAYMENT_MATCH_DAYS = 7;
+/** Promise evidence: payments received from the promise date through this many days after. */
+export const PROMISE_EVIDENCE_DAYS = 14;
 
 /** Whole days from date string `a` to date string `b` ('YYYY-MM-DD'). */
 export function daysBetween(a, b) {
   const pa = String(a).slice(0, 10).split("-").map(Number);
   const pb = String(b).slice(0, 10).split("-").map(Number);
   return Math.round((Date.UTC(pb[0], pb[1] - 1, pb[2]) - Date.UTC(pa[0], pa[1] - 1, pa[2])) / 86400000);
+}
+
+/** Completed, non-deleted, care (non-fee) payment — the only rows that count as money received. */
+export function isReceivedPayment(p) {
+  if (!p || p.is_soft_deleted || p.status !== "completed") return false;
+  const kind = String(p.payment_kind ?? "").trim();
+  return kind === "" || kind === "care";
+}
+
+const cents = (n) => Math.round(Number(n || 0) * 100);
+
+/**
+ * True when an effort says money was collected (amount_collected > 0) but no
+ * received payment for that resident has the same amount within
+ * EFFORT_PAYMENT_MATCH_DAYS of the effort date (either side). Display only.
+ */
+export function effortHasNoMatchingPayment(effort, residentPayments = []) {
+  if (!(Number(effort?.amount_collected) > 0) || !effort.contact_date) return false;
+  const want = cents(effort.amount_collected);
+  return !residentPayments.some(p => isReceivedPayment(p) && p.payment_date &&
+    cents(p.amount) === want &&
+    Math.abs(daysBetween(effort.contact_date, p.payment_date)) <= EFFORT_PAYMENT_MATCH_DAYS);
+}
+
+/**
+ * Received payments for the resident (any invoice) dated from the promise date
+ * through PROMISE_EVIDENCE_DAYS after it. Evidence only — never changes the
+ * stored promise status.
+ */
+export function promisePaymentEvidence(promise, residentPayments = []) {
+  if (!promise?.promise_date) return { total: 0, payments: [] };
+  const start = String(promise.promise_date).slice(0, 10);
+  const end = plusDays(start, PROMISE_EVIDENCE_DAYS);
+  const pays = residentPayments
+    .filter(p => isReceivedPayment(p) && p.payment_date && p.payment_date >= start && p.payment_date <= end)
+    .sort((a, b) => String(a.payment_date).localeCompare(String(b.payment_date)));
+  return { total: round2(pays.reduce((s, p) => s + Number(p.amount || 0), 0)), payments: pays };
+}
+
+/** 'YYYY-MM-DD' plus n days. */
+export function plusDays(date, n) {
+  return minusDays(date, -n);
 }
 
 /** 'YYYY-MM-DD' minus n days. */
@@ -164,12 +210,19 @@ export function buildCollectionsReview({
     .filter(e => e._payer_alias_id && e._payer_alias_id !== pid)
     .map(e => ({ ...e, otherPayerId: e._payer_alias_id }))
     .sort(byDateDesc);
-  const promiseFor = (rid, pid, caseIds) => promises
+  const paymentsByResident = {};
+  for (const p of payments) if (p.resident_id) (paymentsByResident[p.resident_id] ||= []).push(p);
+  const flagEffort = (e) => ({ ...e, noMatchingPayment: effortHasNoMatchingPayment(e, paymentsByResident[e._resident_id] || []) });
+
+  const promisesFor = (rid, pid, caseIds) => promises
     .filter(p => (p.collection_case_id && caseIds.has(p.collection_case_id)) ||
       (p.resident_id === rid && (!p.payer_alias_id || p.payer_alias_id === pid)))
-    .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))[0] || null;
-  const planFor = (rid, caseIds) => plans.find(pl => pl.status === "active" &&
-    ((pl.collection_case_id && caseIds.has(pl.collection_case_id)) || (!pl.collection_case_id && pl.resident_id === rid))) || null;
+    .sort((a, b) => String(b.promise_date || "").localeCompare(String(a.promise_date || "")) ||
+      String(b.created_at || "").localeCompare(String(a.created_at || "")))
+    .map(p => ({ ...p, evidence: promisePaymentEvidence(p, paymentsByResident[rid] || []) }));
+  // Every ACTIVE arrangement for the resident (by the plan's own resident, or its case's).
+  const plansFor = (rid) => plans.filter(pl => pl.status === "active" &&
+    (pl.resident_id === rid || caseById[pl.collection_case_id]?.resident_id === rid));
 
   function decorate(acc) {
     const accCases = casesFor(acc.resident_id, acc.payer_alias_id);
@@ -177,13 +230,23 @@ export function buildCollectionsReview({
     acc.cases = accCases;
     acc.caseFlag = accCases.length === 0 ? "NO COLLECTION CASE"
       : accCases.every(c => c.status === "closed") ? "CASES CLOSED ONLY" : null;
-    acc.efforts = effortsFor(acc.resident_id, acc.payer_alias_id);
+    acc.efforts = effortsFor(acc.resident_id, acc.payer_alias_id).map(flagEffort);
     acc.noEffort = acc.efforts.length === 0;
-    acc.otherPayerEfforts = acc.noEffort ? otherPayerEffortsFor(acc.resident_id, acc.payer_alias_id) : [];
-    acc.promise = promiseFor(acc.resident_id, acc.payer_alias_id, caseIds);
-    acc.plan = planFor(acc.resident_id, caseIds);
+    acc.otherPayerEfforts = acc.noEffort ? otherPayerEffortsFor(acc.resident_id, acc.payer_alias_id).map(flagEffort) : [];
+    acc.noMatchingPaymentCount = acc.efforts.filter(e => e.noMatchingPayment).length;
+    acc.promises = promisesFor(acc.resident_id, acc.payer_alias_id, caseIds);
+    acc.promise = acc.promises[0] || null;
+    acc.plans = plansFor(acc.resident_id);
+    acc.plan = acc.plans[0] || null;
     const open = accCases.filter(c => c.status !== "closed");
     acc.caseStatus = (open[0] || accCases[0])?.status || null;
+    // Last effort (newest dated effort for this account) and the case follow-up.
+    const lastDated = acc.efforts.find(e => e.contact_date);
+    acc.lastEffortDate = lastDated ? String(lastDated.contact_date).slice(0, 10) : null;
+    acc.lastEffortDaysAgo = acc.lastEffortDate ? daysBetween(acc.lastEffortDate, today) : null;
+    const followUps = open.map(c => c.next_follow_up_date).filter(Boolean).map(d => String(d).slice(0, 10)).sort();
+    acc.nextFollowUp = followUps[0] || null;
+    acc.followUpOverdue = !!acc.nextFollowUp && acc.nextFollowUp < today;
     return acc;
   }
 
@@ -294,25 +357,62 @@ export function buildCollectionsReview({
 
 // ── shared labels for screen, print and CSV ──
 
+const usd = (n) => `$${Number(n || 0).toFixed(2)}`;
+const humanize = (v) => String(v || "").replace(/_/g, " ");
+
+/** One active arrangement, every field, FULL terms note. */
+export function planLabel(pl) {
+  const parts = [
+    `${humanize(pl.kind) || "arrangement"}${pl.expected_amount != null ? ` ${usd(pl.expected_amount)}` : ""}${pl.frequency ? ` ${humanize(pl.frequency)}` : ""}`,
+    pl.expected_day != null ? `day ${pl.expected_day}` : null,
+    pl.starts_on ? `starts ${pl.starts_on}` : null,
+    `consecutive misses ${pl.consecutive_misses ?? 0}`,
+    `last met ${pl.last_met_period || "never"}`,
+  ].filter(Boolean);
+  return `${parts.join(" · ")}${pl.terms_note ? ` · Note: ${pl.terms_note}` : ""}`;
+}
+
+/** One promise: stored status (labelled as recorded) + payment evidence. */
+export function promiseLine(pr) {
+  const head = `Promise ${pr.amount != null ? usd(pr.amount) : ""}${pr.promise_date ? ` by ${pr.promise_date}` : ""} — status as recorded: ${pr.status || "pending"}`;
+  const ev = pr.evidence || { total: 0, payments: [] };
+  const evText = ev.payments.length
+    ? `${usd(ev.total)} on ${ev.payments.map(p => `${p.payment_date} (${usd(p.amount)})`).join(", ")}`
+    : "none found";
+  return `${head} · Payments received within ${PROMISE_EVIDENCE_DAYS} days after the promise date (any invoice): ${evText}`;
+}
+
+/** Short header line: arrangement / latest promise. */
 export function promiseLabel(acc) {
   const parts = [];
   if (acc.plan) {
-    const amt = acc.plan.expected_amount != null ? ` $${Number(acc.plan.expected_amount).toFixed(2)}` : "";
-    parts.push(`Plan: ${String(acc.plan.kind || "active").replace(/_/g, " ")}${amt}${acc.plan.frequency ? ` ${acc.plan.frequency}` : ""}`);
+    parts.push(`Payment arrangement: ${humanize(acc.plan.kind) || "active"}${acc.plan.expected_amount != null ? ` ${usd(acc.plan.expected_amount)}` : ""}${acc.plan.frequency ? ` ${humanize(acc.plan.frequency)}` : ""}`);
   }
   if (acc.promise) {
-    const amt = acc.promise.amount != null ? ` $${Number(acc.promise.amount).toFixed(2)}` : "";
-    parts.push(`Promise ${acc.promise.status || "pending"}${amt}${acc.promise.promise_date ? ` by ${acc.promise.promise_date}` : ""}`);
+    parts.push(`Promise ${acc.promise.amount != null ? usd(acc.promise.amount) : ""}${acc.promise.promise_date ? ` by ${acc.promise.promise_date}` : ""} (status as recorded: ${acc.promise.status || "pending"})`);
   }
   if (acc.caseStatus === "payment_plan" && !acc.plan) parts.push("Case: payment plan");
   if (acc.caseStatus === "promise_to_pay" && !acc.promise) parts.push("Case: promise to pay");
   return parts.join(" · ") || "None";
 }
 
+/** "Last effort: <date> (<N> days ago)" or "Last effort: none". */
+export function lastEffortLabel(acc) {
+  return acc.lastEffortDate
+    ? `Last effort: ${acc.lastEffortDate} (${acc.lastEffortDaysAgo} day${acc.lastEffortDaysAgo === 1 ? "" : "s"} ago)`
+    : "Last effort: none";
+}
+
+/** "Next follow-up: <date>[ OVERDUE]" or "Next follow-up: not set". */
+export function followUpLabel(acc) {
+  return acc.nextFollowUp ? `Next follow-up: ${acc.nextFollowUp}${acc.followUpOverdue ? " OVERDUE" : ""}` : "Next follow-up: not set";
+}
+
 /**
  * CSV rows for the model: one row per effort (account columns repeated), or
  * one row with "NO EFFORT LOGGED", plus one row per effort logged under another
- * payer (effort_under_other_payer filled). Full notes, never truncated.
+ * payer (effort_under_other_payer filled). Full notes, full arrangement terms
+ * notes, and every promise with its recorded status and payment evidence.
  * @param {object} model  buildCollectionsReview() output
  * @param {(acc) => {resident, homes, llcs, payer}} names
  * @param {(payerAliasId) => string} [otherPayerName]  label for efforts under another payer
@@ -329,9 +429,10 @@ export function collectionsReviewCsvRows(model, names, otherPayerName = () => ""
     follow_up_date: e.follow_up_date || "",
     notes: e.notes || "",
     effort_under_other_payer: e.otherPayerId ? (otherPayerName(e.otherPayerId) || e.otherPayerId) : "",
+    effort_flag: e.noMatchingPayment ? "No matching payment found" : "",
   } : {
     effort_date: "", method: "", outcome: "NO EFFORT LOGGED", performed_by: "",
-    amount_collected: "", promised_amount: "", follow_up_date: "", notes: "", effort_under_other_payer: "",
+    amount_collected: "", promised_amount: "", follow_up_date: "", notes: "", effort_under_other_payer: "", effort_flag: "",
   };
   const push = (section, acc, extra) => {
     const n = names(acc);
@@ -343,6 +444,10 @@ export function collectionsReviewCsvRows(model, names, otherPayerName = () => ""
       payer: n.payer,
       ...extra,
       plan_promise: promiseLabel(acc),
+      payment_arrangement: (acc.plans || []).map(planLabel).join(" | "),
+      promises: (acc.promises || []).map(promiseLine).join(" | "),
+      last_effort: lastEffortLabel(acc),
+      next_follow_up: followUpLabel(acc),
       case_flag: acc.caseFlag || "",
     };
     if (acc.efforts.length === 0) rows.push({ ...base, ...effortCols(null) });

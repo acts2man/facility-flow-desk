@@ -15,6 +15,7 @@ import { buildScopedLLCCodes } from "@/lib/reportScope";
 import { isPromise } from "@/lib/ptpStatus";
 import {
   REVIEW_BUCKETS, LONG_NOTE_CHARS, buildCollectionsReview, collectionsReviewCsvRows, promiseLabel,
+  planLabel, promiseLine, lastEffortLabel, followUpLabel, PROMISE_EVIDENCE_DAYS, EFFORT_PAYMENT_MATCH_DAYS,
 } from "@/lib/collectionsReview";
 
 /**
@@ -44,7 +45,7 @@ function NoteText({ text }) {
   if (!text) return <span className="text-muted-foreground">—</span>;
   const long = text.length > LONG_NOTE_CHARS;
   return (
-    <div className="whitespace-pre-wrap break-words">
+    <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] min-w-0">
       {long && !open ? `${text.slice(0, LONG_NOTE_CHARS)}…` : text}
       {long && (
         <button type="button" className="ml-1 text-primary text-xs underline" onClick={() => setOpen(o => !o)}>
@@ -55,13 +56,68 @@ function NoteText({ text }) {
   );
 }
 
+function NoMatchTag({ e }) {
+  if (!e.noMatchingPayment) return null;
+  return (
+    <span
+      className="inline-block mt-0.5 rounded border border-orange-300 bg-orange-50 px-1 text-[10px] font-medium text-orange-800"
+      title={`Collected amount has no completed payment of the same amount for this resident within ${EFFORT_PAYMENT_MATCH_DAYS} days`}
+    >
+      No matching payment found
+    </span>
+  );
+}
+
+function EffortExtras({ e, payerOf }) {
+  return (
+    <>
+      {payerOf && e.otherPayerId && <span className="block text-[10px] text-muted-foreground">(logged under {payerOf(e.otherPayerId)})</span>}
+      {e.payerUnknown && <span className="block text-[10px] text-muted-foreground">(case has no payer — shown on every account of this resident)</span>}
+    </>
+  );
+}
+
+const amountText = (v) => (v != null ? money(v) : "—");
+
+/**
+ * Efforts render as stacked cards below the `sm` breakpoint (phones) and as a
+ * table from `sm` up. Notes always wrap in full in both; only notes over
+ * LONG_NOTE_CHARS get the "Show full note" expander.
+ */
 function EffortTable({ efforts, payerOf = null }) {
   if (efforts.length === 0) {
     return <p className="text-xs font-bold text-red-700 px-1 py-2">NO EFFORT LOGGED</p>;
   }
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-xs">
+    <>
+      <ul className="sm:hidden space-y-2" data-testid="effort-cards">
+        {efforts.map(e => (
+          <li key={e.id} className="rounded border bg-background p-2 text-xs min-w-0">
+            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <span className="font-semibold">{safeFormat(e.contact_date)}</span>
+              <span>{e.contact_method || "—"}</span>
+              <span className="text-muted-foreground">·</span>
+              <span>{e.outcome || "—"}</span>
+            </div>
+            <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5">
+              <dt className="text-muted-foreground">By</dt><dd className="min-w-0 break-words">{e.performed_by || "—"}</dd>
+              <dt className="text-muted-foreground">Collected</dt><dd className="font-mono">{amountText(e.amount_collected)}</dd>
+              <dt className="text-muted-foreground">Promised</dt><dd className="font-mono">{amountText(e.promised_amount)}</dd>
+              <dt className="text-muted-foreground">Follow-up</dt><dd>{safeFormat(e.follow_up_date)}</dd>
+            </dl>
+            <NoMatchTag e={e} />
+            <div className="mt-1 border-t pt-1">
+              <NoteText text={e.notes} />
+              <EffortExtras e={e} payerOf={payerOf} />
+            </div>
+          </li>
+        ))}
+      </ul>
+      <table className="hidden sm:table w-full table-fixed text-xs">
+        <colgroup>
+          <col className="w-[88px]" /><col className="w-[64px]" /><col className="w-[84px]" /><col className="w-[96px]" />
+          <col className="w-[84px]" /><col className="w-[76px]" /><col className="w-[88px]" /><col />
+        </colgroup>
         <thead>
           <tr className="text-left text-muted-foreground border-b">
             <th className="py-1 pr-2 font-medium">Date</th>
@@ -71,28 +127,52 @@ function EffortTable({ efforts, payerOf = null }) {
             <th className="py-1 pr-2 font-medium text-right">Collected</th>
             <th className="py-1 pr-2 font-medium text-right">Promised</th>
             <th className="py-1 pr-2 font-medium">Follow-up</th>
-            <th className="py-1 font-medium w-1/2">Notes</th>
+            <th className="py-1 font-medium">Notes</th>
           </tr>
         </thead>
         <tbody>
           {efforts.map(e => (
             <tr key={e.id} className="border-b last:border-0 align-top">
-              <td className="py-1 pr-2 whitespace-nowrap">{safeFormat(e.contact_date)}</td>
-              <td className="py-1 pr-2">{e.contact_method || "—"}</td>
-              <td className="py-1 pr-2">{e.outcome || "—"}</td>
-              <td className="py-1 pr-2">{e.performed_by || "—"}</td>
-              <td className="py-1 pr-2 text-right font-mono">{e.amount_collected != null ? money(e.amount_collected) : "—"}</td>
-              <td className="py-1 pr-2 text-right font-mono">{e.promised_amount != null ? money(e.promised_amount) : "—"}</td>
-              <td className="py-1 pr-2 whitespace-nowrap">{safeFormat(e.follow_up_date)}</td>
-              <td className="py-1">
+              <td className="py-1 pr-2">{safeFormat(e.contact_date)}</td>
+              <td className="py-1 pr-2 break-words">{e.contact_method || "—"}</td>
+              <td className="py-1 pr-2 break-words">{e.outcome || "—"}</td>
+              <td className="py-1 pr-2 break-words">{e.performed_by || "—"}</td>
+              <td className="py-1 pr-2 text-right font-mono">{amountText(e.amount_collected)}<NoMatchTag e={e} /></td>
+              <td className="py-1 pr-2 text-right font-mono">{amountText(e.promised_amount)}</td>
+              <td className="py-1 pr-2">{safeFormat(e.follow_up_date)}</td>
+              <td className="py-1 min-w-0">
                 <NoteText text={e.notes} />
-                {payerOf && e.otherPayerId && <span className="text-[10px] text-muted-foreground">(logged under {payerOf(e.otherPayerId)})</span>}
-                {e.payerUnknown && <span className="text-[10px] text-muted-foreground">(case has no payer — shown on every account of this resident)</span>}
+                <EffortExtras e={e} payerOf={payerOf} />
               </td>
             </tr>
           ))}
         </tbody>
       </table>
+    </>
+  );
+}
+
+function ArrangementAndPromises({ acc }) {
+  return (
+    <div className="mt-1 space-y-1 text-xs">
+      {(acc.plans || []).map(pl => (
+        <div key={pl.id} className="rounded border border-indigo-200 bg-indigo-50/60 p-1.5 break-words [overflow-wrap:anywhere]">
+          <span className="font-semibold text-indigo-900">Payment arrangement:</span>{" "}
+          <span className="whitespace-pre-wrap">{planLabel(pl)}</span>
+        </div>
+      ))}
+      {(acc.promises || []).map(pr => (
+        <div key={pr.id} className="rounded border p-1.5 break-words [overflow-wrap:anywhere]">
+          <span className="font-medium">{`Promise ${pr.amount != null ? money(pr.amount) : ""}${pr.promise_date ? ` by ${safeFormat(pr.promise_date)}` : ""}`}</span>
+          {" — "}<span className="text-muted-foreground">status as recorded:</span> <span className="font-medium">{pr.status || "pending"}</span>
+          <div className="text-muted-foreground">
+            Payments received within {PROMISE_EVIDENCE_DAYS} days after the promise date (any invoice):{" "}
+            {pr.evidence?.payments?.length
+              ? <span className="text-foreground font-medium">{money(pr.evidence.total)} on {pr.evidence.payments.map(p => `${safeFormat(p.payment_date)} (${money(p.amount)})`).join(", ")}</span>
+              : <span className="text-foreground font-medium">none found</span>}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
@@ -112,6 +192,7 @@ function OtherPayerEfforts({ acc, payerOf }) {
 function AccountFlags({ acc }) {
   return (
     <>
+      {acc.plans?.length > 0 && <Badge variant="outline" className="bg-indigo-600 text-white border-indigo-700">PAYMENT ARRANGEMENT</Badge>}
       {acc.noEffort && <Badge variant="outline" className="bg-red-600 text-white border-red-700">NO EFFORT LOGGED</Badge>}
       {acc.caseFlag && <Badge variant="outline" className="bg-amber-50 text-amber-800 border-amber-300">{acc.caseFlag}</Badge>}
       {acc.holdUntil && <Badge variant="outline" className="bg-sky-50 text-sky-800 border-sky-200">Hold until {safeFormat(acc.holdUntil)}</Badge>}
@@ -122,17 +203,25 @@ function AccountFlags({ acc }) {
 function AccountHeader({ acc, n, right }) {
   return (
     <div className="flex flex-wrap items-start justify-between gap-2">
-      <div>
+      <div className="min-w-0 flex-1 basis-64">
         <div className="flex flex-wrap items-center gap-2">
           {acc.resident_id
             ? <Link to={`/residents/${acc.resident_id}`} className="font-semibold text-sm hover:underline">{n.resident}</Link>
             : <span className="font-semibold text-sm">{n.resident}</span>}
           <AccountFlags acc={acc} />
         </div>
-        <p className="text-xs text-muted-foreground mt-0.5">
+        <p className="text-xs text-muted-foreground mt-0.5 break-words">
           {n.payer} · {n.homes} · {n.llcs}
         </p>
-        <p className="text-xs mt-0.5"><span className="text-muted-foreground">Plan / promise:</span> {promiseLabel(acc)}</p>
+        <p className="text-xs mt-0.5 break-words"><span className="text-muted-foreground">Plan / promise:</span> {promiseLabel(acc)}</p>
+        <ArrangementAndPromises acc={acc} />
+        <p className="text-xs mt-1">
+          {lastEffortLabel(acc)}
+          <span className="text-muted-foreground"> · </span>
+          {acc.nextFollowUp
+            ? <>Next follow-up: {safeFormat(acc.nextFollowUp)}{acc.followUpOverdue && <span className="ml-1 rounded bg-red-600 px-1 text-[10px] font-bold text-white">OVERDUE</span>}</>
+            : "Next follow-up: not set"}
+        </p>
       </div>
       {right}
     </div>
@@ -141,7 +230,7 @@ function AccountHeader({ acc, n, right }) {
 
 function PastDueAccount({ acc, n, payerOf }) {
   return (
-    <div className="border rounded-lg p-3 bg-card break-inside-avoid">
+    <div className="border rounded-lg p-3 bg-card break-inside-avoid min-w-0">
       <AccountHeader acc={acc} n={n} right={
         <div className="text-right">
           <p className="text-lg font-bold text-red-700">{money(acc.total)}</p>
@@ -153,7 +242,7 @@ function PastDueAccount({ acc, n, payerOf }) {
         <p className="font-medium text-muted-foreground mb-1">Past-due invoices ({acc.invoices.length})</p>
         <div className="flex flex-wrap gap-x-4 gap-y-0.5">
           {acc.invoices.map(i => (
-            <span key={i.id} className="font-mono">
+            <span key={i.id} className="font-mono break-words">
               {i.number || "—"} · due {safeFormat(i.due_date)} · {money(i.balance)} <span className="text-muted-foreground">({i.daysPastDue}d)</span>
             </span>
           ))}
@@ -170,7 +259,7 @@ function PastDueAccount({ acc, n, payerOf }) {
 
 function RecoveredAccount({ acc, n, payerOf }) {
   return (
-    <div className="border rounded-lg p-3 bg-card break-inside-avoid">
+    <div className="border rounded-lg p-3 bg-card break-inside-avoid min-w-0">
       <AccountHeader acc={acc} n={n} right={
         <div className="text-right">
           <p className="text-xs text-muted-foreground">Paid last 30 days</p>
@@ -185,7 +274,7 @@ function RecoveredAccount({ acc, n, payerOf }) {
         <p className="font-medium text-muted-foreground mb-1">Payments ({acc.payments.length})</p>
         <div className="flex flex-wrap gap-x-4 gap-y-0.5">
           {acc.payments.map(p => (
-            <span key={p.id} className="font-mono">
+            <span key={p.id} className="font-mono break-words">
               {safeFormat(p.payment_date)} · {money(p.amount)} · inv {p.invoice.number || "—"} (due {safeFormat(p.invoice.due_date)})
             </span>
           ))}
@@ -228,7 +317,7 @@ function printHtml(model, namesOf, filterLine, payerOf) {
   const effortRows = (efforts) => efforts.length === 0
     ? `<p class="flag">NO EFFORT LOGGED</p>`
     : `<table><thead><tr><th>Date</th><th>Method</th><th>Outcome</th><th>By</th><th>Collected</th><th>Promised</th><th>Follow-up</th><th>Notes</th></tr></thead><tbody>${
-      efforts.map(e => `<tr><td>${escapeHtml(e.contact_date || "")}</td><td>${escapeHtml(e.contact_method || "")}</td><td>${escapeHtml(e.outcome || "")}</td><td>${escapeHtml(e.performed_by || "")}</td><td>${e.amount_collected != null ? money(e.amount_collected) : ""}</td><td>${e.promised_amount != null ? money(e.promised_amount) : ""}</td><td>${escapeHtml(e.follow_up_date || "")}</td><td class="notes">${escapeHtml(e.notes || "")}</td></tr>`).join("")
+      efforts.map(e => `<tr><td>${escapeHtml(e.contact_date || "")}</td><td>${escapeHtml(e.contact_method || "")}</td><td>${escapeHtml(e.outcome || "")}</td><td>${escapeHtml(e.performed_by || "")}</td><td>${e.amount_collected != null ? money(e.amount_collected) : ""}${e.noMatchingPayment ? `<br/><span class="warn">No matching payment found</span>` : ""}</td><td>${e.promised_amount != null ? money(e.promised_amount) : ""}</td><td>${escapeHtml(e.follow_up_date || "")}</td><td class="notes">${escapeHtml(e.notes || "")}</td></tr>`).join("")
     }</tbody></table>`;
   const otherRows = (acc) => !acc.otherPayerEfforts?.length ? "" :
     `<p class="sub"><b>Efforts logged under another payer (${acc.otherPayerEfforts.length})</b> — not counted as effort for this payer</p><table><thead><tr><th>Date</th><th>Payer</th><th>Method</th><th>Outcome</th><th>By</th><th>Notes</th></tr></thead><tbody>${
@@ -236,9 +325,12 @@ function printHtml(model, namesOf, filterLine, payerOf) {
     }</tbody></table>`;
   const head = (acc) => {
     const n = namesOf(acc);
-    const flags = [acc.noEffort && "NO EFFORT LOGGED", acc.caseFlag, acc.holdUntil && `Hold until ${acc.holdUntil}`].filter(Boolean);
+    const flags = [acc.plans?.length && "PAYMENT ARRANGEMENT", acc.noEffort && "NO EFFORT LOGGED", acc.caseFlag, acc.holdUntil && `Hold until ${acc.holdUntil}`].filter(Boolean);
     return `<h3>${escapeHtml(n.resident)} ${flags.map(f => `<span class="flag">${escapeHtml(f)}</span>`).join(" ")}</h3>
-      <p class="sub">${escapeHtml(n.payer)} · ${escapeHtml(n.homes)} · ${escapeHtml(n.llcs)}<br/>Plan / promise: ${escapeHtml(promiseLabel(acc))}</p>`;
+      <p class="sub">${escapeHtml(n.payer)} · ${escapeHtml(n.homes)} · ${escapeHtml(n.llcs)}<br/>Plan / promise: ${escapeHtml(promiseLabel(acc))}</p>
+      ${(acc.plans || []).map(pl => `<p class="note"><b>Payment arrangement:</b> ${escapeHtml(planLabel(pl))}</p>`).join("")}
+      ${(acc.promises || []).map(pr => `<p class="note">${escapeHtml(promiseLine(pr))}</p>`).join("")}
+      <p class="sub">${escapeHtml(lastEffortLabel(acc))} · ${escapeHtml(followUpLabel(acc))}</p>`;
   };
   const summary = model.groups.map(g => `<table class="sum"><tr><th>${escapeHtml(g.label)}</th>${REVIEW_BUCKETS.map(b => `<th>${b} days</th>`).join("")}<th>Total</th></tr>
     <tr><td></td>${REVIEW_BUCKETS.map(b => `<td>${money(g.buckets[b].total)}<br/><small>${g.buckets[b].count} inv</small></td>`).join("")}<td><b>${money(g.total)}</b><br/><small>${g.invoiceCount} inv · ${g.residentCount} residents</small></td></tr></table>`).join("");
@@ -257,7 +349,8 @@ function printHtml(model, namesOf, filterLine, payerOf) {
     h3{font-size:12px;margin:0 0 2px}.sub{color:#555;margin:2px 0}.acc{border:1px solid #ccc;padding:6px 8px;margin:6px 0;page-break-inside:avoid}
     table{border-collapse:collapse;width:100%;margin-top:4px}th,td{border:1px solid #ddd;padding:2px 4px;text-align:left;vertical-align:top}
     td.notes{white-space:pre-wrap;width:45%}.flag{display:inline-block;background:#b91c1c;color:#fff;padding:0 4px;font-size:10px;border-radius:2px}
-    table.sum td,table.sum th{text-align:center}</style></head><body>
+    table.sum td,table.sum th{text-align:center}.note{white-space:pre-wrap;margin:2px 0;border-left:3px solid #6366f1;padding-left:4px}
+    .warn{color:#9a3412;font-size:9px;font-weight:bold}td{overflow-wrap:anywhere}</style></head><body>
     <h1>Collections Review</h1><p class="sub">As of ${escapeHtml(model.today)} (Pacific) · ${model.includeMasterCare ? "MasterCare INCLUDED (separate sections)" : "Non-MasterCare only"} · ${escapeHtml(filterLine)}</p>
     ${summary}${sections}${recovered}</body></html>`;
 }
