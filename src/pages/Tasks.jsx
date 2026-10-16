@@ -3848,6 +3848,9 @@ function StandardQueueCard({
             {task.description && (
               <p className="text-xs text-muted-foreground mt-1 whitespace-pre-wrap">{task.description}</p>
             )}
+            {task.task_type === "birthday_report" && task.status === "approved" && task.review_note && (
+              <p className="text-xs text-emerald-700 mt-1">✓ {task.review_note}</p>
+            )}
             {task.status === "rework" && task.review_note && (
               <p className="text-xs text-red-600 mt-1">
                 {approval ? "✕ Declined: " : "↩ Reviewer: "}
@@ -6176,6 +6179,10 @@ function eventLine(ev, nameOf) {
         : `${who} completed this task (no reviewer)${cov}`;
     case "approved":
       if (selfClosed) return null;
+      // Weekly birthday list: one person's Mark done closes the other copies
+      // (trg_task_close_birthday_report_siblings). The detail already names
+      // who sent it and when — show it as written, not as "X approved this".
+      if ((detail || "").startsWith("Closed automatically - sent by ")) return detail;
       if ((detail || "").startsWith("error closed")) {
         return `${who} closed this error report${cov}${detail.includes("not corrected") ? " — not corrected" : " — corrected"}`;
       }

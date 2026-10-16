@@ -113,11 +113,9 @@ export function weekRangeLabel(mondayIso) {
   return `${left} – ${right}`;
 }
 
-/** How a home is named on a line: "Home #12", or the home's name when it has no number. */
+/** How a home is named on a line: "Home #12". The report lists regular homes only, which all have a number. */
 export function homeLabel(row) {
-  const num = row?.home_number != null ? String(row.home_number).trim() : "";
-  if (num) return `Home #${num}`;
-  return String(row?.home_name || "Home").trim();
+  return `Home #${String(row?.home_number ?? "").trim()}`;
 }
 
 /** "Home #12 - Jane Doe - October 26th - turning 87" */
@@ -128,11 +126,10 @@ export function birthdayLine(row) {
 function homeSortKey(row) {
   const num = row?.home_number != null ? String(row.home_number).trim() : "";
   if (/^\d+$/.test(num)) return [0, Number(num), ""];
-  if (num) return [1, 0, num.toLowerCase()];
-  return [2, 0, String(row?.home_name || "").toLowerCase()];
+  return [1, 0, num.toLowerCase()];
 }
 
-/** Sort: home number (numeric), then date, then name. Homes without a number last. */
+/** Sort: home number (numeric), then date, then name. */
 export function compareRows(a, b) {
   const ka = homeSortKey(a);
   const kb = homeSortKey(b);

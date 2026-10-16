@@ -12,7 +12,7 @@ import {
 import { buildNavGroups } from "@/lib/navConfig";
 
 const root = path.resolve(__dirname, "../../..");
-const MIGRATION = "supabase/migrations/20261016123336_weekly_birthday_report.sql";
+const MIGRATION = "supabase/migrations/20261016132344_weekly_birthday_report.sql";
 const sql = fs.readFileSync(path.join(root, MIGRATION), "utf8");
 const sqlOnly = sql.replace(/--[^\n]*/g, "");
 
@@ -81,9 +81,9 @@ describe("line format", () => {
     expect(birthdayLine(row)).toBe("Home #23 - Jack Little - October 26th - turning 77");
   });
 
-  it("a home without a number is named instead", () => {
-    expect(homeLabel({ home_number: null, home_name: "Dorothy Hisatake - Room and Board" }))
-      .toBe("Dorothy Hisatake - Room and Board");
+  it("a home is always named by its number", () => {
+    expect(homeLabel({ home_number: "10" })).toBe("Home #10");
+    expect(homeLabel({ home_number: " 7 " })).toBe("Home #7");
   });
 
   it("no room number, birth year or id leaks into a line", () => {
@@ -103,12 +103,12 @@ describe("grouping by LLC", () => {
     { llc_id: "LLC-0004", llc_name: "Diana Garcia (Sole Proprietor)", llc_dba_name: "Golden Legacy Senior Care", home_number: "4", resident_name: "Zed Late", birthday: "2026-11-01", turning: 80 },
     { llc_id: "LLC-0004", llc_name: "Diana Garcia (Sole Proprietor)", llc_dba_name: "Golden Legacy Senior Care", home_number: "21", resident_name: "Lynne Greenwood", birthday: "2026-10-29", turning: 74 },
     { llc_id: "LLC-0001", llc_name: "Abounding Peace LLC", llc_dba_name: null, home_number: null, home_name: null, resident_name: null, birthday: null, turning: null },
-    { llc_id: "LLC-0013", llc_name: "Sacramento Senior Care LLC", llc_dba_name: null, home_number: null, home_name: "Dorothy Hisatake - Room and Board", resident_name: "Pat Doe", birthday: "2026-10-27", turning: 90 },
+    { llc_id: "LLC-0010", llc_name: "Sacramento Senior Living LLC", llc_dba_name: null, home_number: "7", resident_name: "Anne Miller", birthday: "2026-11-01", turning: 72 },
   ];
 
   it("one block per LLC, by LLC name; empty LLC keeps its block", () => {
     const blocks = groupByLlc(rows);
-    expect(blocks.map((b) => b.llc_id)).toEqual(["LLC-0001", "LLC-0004", "LLC-0013"]);
+    expect(blocks.map((b) => b.llc_id)).toEqual(["LLC-0001", "LLC-0004", "LLC-0010"]);
     expect(blocks[0].rows).toEqual([]);
   });
 
@@ -202,11 +202,15 @@ describe("migration guard rails", () => {
     expect(sqlOnly).not.toMatch(/grant execute on function public\.weekly_birthday_rows/);
   });
 
-  it("report excludes bed lease, inactive status and soft-deleted residents", () => {
+  it("regular homes only: home number required; bed lease and room-and-board homes and bed lease residents excluded", () => {
     expect(sqlOnly).toMatch(/r\.status = 'active'/);
     expect(sqlOnly).toMatch(/coalesce\(r\.is_soft_deleted, false\) = false/);
     expect(sqlOnly).toMatch(/r\.placement_type is distinct from 'bed_lease'/);
-    expect(sqlOnly).toMatch(/coalesce\(f\.facility_type, 'main'\) <> 'bed_lease'/);
+    expect(sqlOnly).toMatch(/coalesce\(f\.facility_type, 'main'\) not in \('bed_lease', 'room_and_board'\)/);
+    expect(sqlOnly).toMatch(/nullif\(btrim\(f\.home_number\), ''\) is not null/);
+    expect(sqlOnly).toMatch(/f\.status = 'active'/);
+    // No home-name fallback is returned any more.
+    expect(sqlOnly).not.toMatch(/home_name/);
   });
 
   it("the report never reads the denormalized placement copies", () => {
@@ -223,5 +227,31 @@ describe("migration guard rails", () => {
     expect(sqlOnly).toMatch(/values \('birthday_report_extra_assignees', '', now\(\)\)/);
     expect(sqlOnly).toMatch(/'Send weekly birthday list to care homes'/);
     expect(sqlOnly).toMatch(/cron\.schedule\('birthday-report-tasks-daily'/);
+  });
+
+  it("each task self-reviews, so Mark done closes it (cash-envelope pattern)", () => {
+    expect(sqlOnly).toMatch(/assigned_to, assigned_by, reviewer_id, status/);
+    expect(sqlOnly).toMatch(/r\.id, v_by, r\.id, 'pending', 'birthday_report', v_key/);
+  });
+
+  it("one person done closes the other copies for the SAME week, naming who and when", () => {
+    const fn = sqlOnly.match(/function public\.task_close_birthday_report_siblings\(\)[\s\S]*?\$\$;/);
+    expect(fn).not.toBeNull();
+    const body = fn[0];
+    expect(body).toMatch(/t\.task_type = 'birthday_report'/);
+    expect(body).toMatch(/t\.source_entity_id = new\.source_entity_id/);
+    expect(body).toMatch(/t\.id <> new\.id/);
+    expect(body).toMatch(/t\.status in \('pending', 'rework', 'submitted'\)/);
+    expect(body).toMatch(/'Closed automatically - sent by ' \|\| v_name \|\| ' on ' \|\| v_when/);
+    expect(body).toMatch(/at time zone 'America\/Los_Angeles'/);
+    expect(body).toMatch(/insert into public\.task_event/);
+    expect(body).toMatch(/resolved_by = 'birthday_report_sibling_close'/);
+    // no double close / double event when the nested firing got there first
+    expect(body).toMatch(/and t\.status in \('pending', 'rework', 'submitted'\);\s+if not found then\s+continue;/);
+    // completer's own alert resolved; names trimmed part by part
+    expect(body).toMatch(/resolved_by = 'birthday_report_done'/);
+    expect(body).toMatch(/btrim\(btrim\(coalesce\(up\.first_name, ''\)\) \|\| ' ' \|\| btrim\(coalesce\(up\.last_name, ''\)\)\)/);
+    expect(sqlOnly).toMatch(/create trigger trg_task_close_birthday_report_siblings\s+after update of status on public\.task/);
+    expect(sqlOnly).toMatch(/when \(new\.task_type = 'birthday_report'\s+and new\.status = 'approved'\s+and old\.status is distinct from 'approved'\)/);
   });
 });

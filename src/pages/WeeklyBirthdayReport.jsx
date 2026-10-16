@@ -18,13 +18,15 @@ import {
 } from "@/lib/weeklyBirthdays";
 
 // ── Weekly Birthday Report (/reports/birthdays) ──────────────────────────────
-// READ-ONLY. One block per LLC (only LLCs with an active, non-bed-lease home),
+// READ-ONLY. One block per LLC (only LLCs with an active regular home: has a
+// home number, not bed lease, not room and board),
 // homes by number, each line "Home #12 - Name - October 26th - turning 87".
 // No room number, no birth year, nothing else.
 //
 // Who is listed is decided in the database by public.get_weekly_birthdays():
-// active, not soft-deleted, not bed lease, placed via Assignment → Bed → Room →
-// Facility (residents on hold stay under their home). Feb 29 shows on Feb 28 in
+// active, not soft-deleted, resident not bed lease, placed via Assignment → Bed →
+// Room → Facility in a regular numbered home (residents on hold stay under their
+// home). Feb 29 shows on Feb 28 in
 // non-leap years; a week crossing Dec 31 uses each day's own year.
 //
 // Default week = the Monday–Sunday AFTER today (Pacific, todayLA()): the list is
@@ -83,7 +85,7 @@ export default function WeeklyBirthdayReport() {
     <div className="space-y-6">
       <PageHeader
         title="Weekly Birthday Report"
-        description="Active residents with a birthday in the week, by LLC and home. Bed lease residents are not included."
+        description="Active residents of our numbered care homes with a birthday in the week, by LLC and home. Bed lease and room-and-board residents are not included."
       />
 
       <Card>
@@ -143,7 +145,7 @@ export default function WeeklyBirthdayReport() {
                 ) : (
                   <ul className="space-y-1 text-sm">
                     {block.rows.map((r) => (
-                      <li key={`${r.home_number || r.home_name}-${r.resident_name}-${r.birthday}`}>{birthdayLine(r)}</li>
+                      <li key={`${r.home_number}-${r.resident_name}-${r.birthday}`}>{birthdayLine(r)}</li>
                     ))}
                   </ul>
                 )}

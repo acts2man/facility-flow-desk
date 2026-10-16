@@ -21,19 +21,21 @@
 --
 -- 3. public.weekly_birthday_rows(week_start) — the report rows. Internal: no
 --    grant to anon/authenticated; only get_weekly_birthdays() calls it.
---      Residents: status = 'active', not soft-deleted, NOT bed lease
---        (resident.placement_type = 'bed_lease' is excluded).
+--      REGULAR HOMES ONLY (owner decision 2026-10-16). A resident is listed
+--      only if ALL of:
+--        (1) their home has a home number,
+--        (2) the home is not bed lease and not room and board
+--            (facility_type not in ('bed_lease','room_and_board')), and active,
+--        (3) their own resident.placement_type is not 'bed_lease',
+--      plus status = 'active' and not soft-deleted.
 --      Placement: active Assignment -> Bed -> Room -> Facility -> facility.llc_id
 --        (never resident.assigned_facility_id / resident.llc_id).
---      Homes: facility.status = 'active' and facility_type <> 'bed_lease'.
---        Residents in a bed-lease home are excluded too.
 --      Residents on hold (resident_hold_event) stay active with an active
 --        assignment, so they are listed under their home on purpose.
---      LLCs: only LLCs with at least one such active home. An LLC with no
+--      LLCs: only LLCs with at least one such regular home. An LLC with no
 --        birthdays that week returns ONE row with resident_name / birthday NULL
 --        so the page can still show its block ("No birthdays this week.").
 --      Columns are deliberately minimal: no room, no birth year, no resident id.
---      home_name is returned only for a home with no home_number.
 --
 -- 4. public.get_weekly_birthdays(week_start) — the ONLY entry point the page
 --    calls. Refuses (42501) anyone the gate refuses; week_start must be a Monday.
@@ -52,6 +54,18 @@
 --      • every active login whose email is in app_config
 --        'birthday_report_extra_assignees' (comma-separated; EMPTY today) —
 --        the place to add administrator overseers later, no code change.
+--    Each task's reviewer is its own assignee (same as cash-envelope pickup),
+--    so "Mark done" closes it straight to approved (task_sync_completed_flag
+--    Rule 1). When ONE person's copy is approved, the trigger
+--    trg_task_close_birthday_report_siblings closes every other open copy for
+--    that week as approved with review_note
+--    "Closed automatically - sent by <name> on <Mon DD, h:mm AM PT>",
+--    writes ONE task_event per closed copy and resolves its alerts (and the
+--    completer's own alert) — the cash-envelope pattern (20261008143144). It
+--    acts only on task_type = 'birthday_report' rows with the same
+--    source_entity_id (the week key) and cannot loop: the nested firing finds
+--    nothing open, and each UPDATE re-checks the status so no copy is closed
+--    or logged twice.
 --    Each task also gets a system_alert (action_url /tasks?task=<id>) so the
 --    15:50 UTC send-alert-task-emails digest emails it the same morning, and
 --    task-reminder-sweep reminds before/at/after the Friday due date.
@@ -123,7 +137,6 @@ returns table (
   llc_name      text,
   llc_dba_name  text,
   home_number   text,
-  home_name     text,
   resident_name text,
   birthday      date,
   turning       integer
@@ -134,10 +147,11 @@ security definer
 set search_path = public, pg_temp
 as $$
   with homes as (
-    select f.id, f.llc_id, nullif(btrim(f.home_number), '') as home_number, f.name
+    select f.id, f.llc_id, btrim(f.home_number) as home_number
     from public.facility f
     where f.status = 'active'
-      and coalesce(f.facility_type, 'main') <> 'bed_lease'
+      and coalesce(f.facility_type, 'main') not in ('bed_lease', 'room_and_board')
+      and nullif(btrim(f.home_number), '') is not null
       and f.llc_id is not null
   ),
   llcs as (
@@ -151,8 +165,7 @@ as $$
       btrim(coalesce(r.first_name, '') || ' ' || coalesce(r.last_name, '')) as resident_name,
       r.date_of_birth,
       h.llc_id,
-      h.home_number,
-      h.name as home_name
+      h.home_number
     from public.resident r
     join public.assignment a on a.resident_id = r.id and a.status = 'active'
     join public.bed b        on b.id = a.bed_id
@@ -172,7 +185,6 @@ as $$
     l.llc_name,
     l.llc_dba_name,
     bd.home_number,
-    case when bd.home_number is null then bd.home_name end as home_name,
     bd.resident_name,
     bd.birthday,
     (extract(year from bd.birthday) - extract(year from bd.date_of_birth))::int as turning
@@ -180,10 +192,8 @@ as $$
   left join bd on bd.llc_id = l.llc_id and bd.birthday is not null
   order by
     l.llc_name,
-    (bd.home_number is null),
     case when bd.home_number ~ '^\d+$' then bd.home_number::int end nulls last,
     bd.home_number,
-    bd.home_name,
     bd.birthday,
     bd.resident_name;
 $$;
@@ -197,7 +207,6 @@ returns table (
   llc_name      text,
   llc_dba_name  text,
   home_number   text,
-  home_name     text,
   resident_name text,
   birthday      date,
   turning       integer
@@ -272,7 +281,8 @@ begin
                     trim(to_char(v_week + 6, 'Day')) || ' ' || trim(to_char(v_week + 6, 'Month')) || ' ' || extract(day from v_week + 6)::int);
   v_desc := format(
     'Open the Weekly Birthday Report for %s (/reports/birthdays?week=%s). '
-    'Use the Copy button on each LLC block and send that list to its care homes by %s.',
+    'Use the Copy button on each LLC block and send that list to its care homes by %s. '
+    'One person sending it is enough: marking yours done closes the others'' copies for this week.',
     v_range, v_week::text,
     trim(to_char(v_due, 'Day')) || ' ' || trim(to_char(v_due, 'Month')) || ' ' || extract(day from v_due)::int);
   v_ac := format('Every LLC''s birthday list for %s has been sent to its care homes.', v_range);
@@ -323,9 +333,10 @@ begin
     end if;
 
     insert into public.task (title, description, acceptance_criteria, due_date, priority, source, task_type,
-                             assigned_to, assigned_by, status, source_entity_type, source_entity_id, last_activity_at)
+                             assigned_to, assigned_by, reviewer_id, status, source_entity_type, source_entity_id,
+                             last_activity_at)
     values (v_title, v_desc, v_ac, v_due, 'normal', 'auto', 'birthday_report',
-            r.id, v_by, 'pending', 'birthday_report', v_key, now())
+            r.id, v_by, r.id, 'pending', 'birthday_report', v_key, now())
     on conflict do nothing
     returning id into v_task;
 
@@ -352,6 +363,99 @@ end;
 $$;
 
 revoke all on function public.generate_birthday_report_tasks(boolean, date) from public, anon, authenticated;
+
+-- ── 6. one person done closes everyone's copy for that week ──────────────────
+create or replace function public.task_close_birthday_report_siblings()
+returns trigger
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  v_closer_id uuid;
+  v_name      text;
+  v_now       timestamptz := now();
+  v_when      text;
+  v_note      text;
+  v_sib       record;
+begin
+  if new.task_type is distinct from 'birthday_report' or new.source_entity_id is null then
+    return null;
+  end if;
+
+  v_closer_id := coalesce(auth.uid(), new.assigned_to);
+
+  -- Each part trimmed on its own: a stored "Julie " would otherwise print "Julie  Vunimatana".
+  select nullif(btrim(btrim(coalesce(up.first_name, '')) || ' ' || btrim(coalesce(up.last_name, ''))), '')
+    into v_name from public.user_profile up where up.id = v_closer_id;
+  if v_name is null then
+    select nullif(btrim(btrim(coalesce(up.first_name, '')) || ' ' || btrim(coalesce(up.last_name, ''))), '')
+      into v_name from public.user_profile up where up.id = new.assigned_to;
+  end if;
+  v_name := coalesce(v_name, 'another assignee');
+  v_when := to_char(coalesce(new.completed_datetime, new.closed_at, v_now) at time zone 'America/Los_Angeles',
+                    'Mon FMDD, FMHH12:MI AM') || ' PT';
+  v_note := 'Closed automatically - sent by ' || v_name || ' on ' || v_when;
+
+  for v_sib in
+    select t.id, t.status
+      from public.task t
+     where t.task_type = 'birthday_report'
+       and t.source_entity_id = new.source_entity_id
+       and t.id <> new.id
+       and t.status in ('pending', 'rework', 'submitted')
+     for update
+  loop
+    update public.task t
+       set status           = 'approved',
+           reviewed_at      = coalesce(t.reviewed_at, v_now),
+           closed_at        = coalesce(t.closed_at, v_now),
+           last_activity_at = v_now,
+           review_note      = v_note
+     where t.id = v_sib.id
+       and t.task_type = 'birthday_report'
+       and t.source_entity_id = new.source_entity_id
+       -- Re-checked here, not only in the loop query: closing one copy fires
+       -- this trigger again (nested), which may already have closed a copy the
+       -- outer loop still holds. Without this the copy gets a second event.
+       and t.status in ('pending', 'rework', 'submitted');
+    if not found then
+      continue;
+    end if;
+
+    insert into public.task_event (task_id, event, from_status, to_status, actor_id, detail)
+    values (v_sib.id, 'approved', v_sib.status, 'approved', v_closer_id, v_note);
+
+    update public.system_alert a
+       set resolved_at = v_now,
+           resolved_by = 'birthday_report_sibling_close'
+     where a.resolved_at is null
+       and ((a.source_entity_type = 'task' and a.source_entity_id = v_sib.id::text)
+            or a.task_id = v_sib.id);
+  end loop;
+
+  -- The completer's own reminder alert is finished too.
+  update public.system_alert a
+     set resolved_at = v_now,
+         resolved_by = 'birthday_report_done'
+   where a.resolved_at is null
+     and ((a.source_entity_type = 'task' and a.source_entity_id = new.id::text)
+          or a.task_id = new.id);
+
+  return null;
+end;
+$$;
+
+revoke all on function public.task_close_birthday_report_siblings() from public, anon, authenticated;
+
+drop trigger if exists trg_task_close_birthday_report_siblings on public.task;
+create trigger trg_task_close_birthday_report_siblings
+  after update of status on public.task
+  for each row
+  when (new.task_type = 'birthday_report'
+        and new.status = 'approved'
+        and old.status is distinct from 'approved')
+  execute function public.task_close_birthday_report_siblings();
 
 -- Runs every day at 15:20 UTC (07:20 PST / 08:20 PDT — always the same Pacific
 -- date); acts only on Mondays. Before the 15:50 UTC send-alert-task-emails
