@@ -33,6 +33,7 @@ const invoices = [
   inv({ id: "p2", resident_id: "r3", payer_alias_id: "lt", due_date: "2026-09-01", balance: 0, status: "paid", number: "C0" }),
   inv({ id: "p6", resident_id: "r6", payer_alias_id: "pp", due_date: "2026-09-01", balance: 0, status: "paid", number: "F1" }),
   inv({ id: "p7", resident_id: "r7", payer_alias_id: "pp", due_date: "2026-09-01", balance: 0, status: "paid", number: "G1" }),
+  inv({ id: "p8", resident_id: "r8", payer_alias_id: "pp", due_date: "2026-09-01", balance: 0, status: "paid", number: "H1" }),
 ];
 
 const cases = [
@@ -43,6 +44,7 @@ const cases = [
   { id: "c5", resident_id: "r5", payer_alias_id: "pp", status: "closed" },
   { id: "c6", resident_id: "r6", payer_alias_id: "pp", status: "active" },
   { id: "c7", resident_id: "r7", payer_alias_id: "lt", status: "active" },   // r7 paid Private Pay; effort only under MasterCare
+  { id: "c8", resident_id: "r8", payer_alias_id: "pp", status: "active" },
 ];
 
 const LONG = "x".repeat(1065);
@@ -60,6 +62,8 @@ const efforts = [
   { id: "e6", collection_case_id: "c6", contact_date: "2026-10-12", notes: "r6 late call" },
   // r7: effort under another payer only -> not recovered
   { id: "e7", collection_case_id: "c7", contact_date: "2026-09-01", notes: "r7 mc call" },
+  // r8: only effort is the SAME DAY as its payment -> not recovered (strictly before)
+  { id: "e8", collection_case_id: "c8", contact_date: "2026-10-10", notes: "r8 payment logged" },
 ];
 
 const payments = [
@@ -72,6 +76,7 @@ const payments = [
   { id: "pay7", invoice_id: "i2", resident_id: "r1", amount: 5,   payment_date: "2026-09-01", status: "completed" },      // > 30 days ago
   { id: "pay8", invoice_id: "p6", resident_id: "r6", amount: 50,  payment_date: "2026-10-10", status: "completed" },      // effort only after -> excluded
   { id: "pay9", invoice_id: "p7", resident_id: "r7", amount: 50,  payment_date: "2026-10-10", status: "completed" },      // effort other payer -> excluded
+  { id: "pay10", invoice_id: "p8", resident_id: "r8", amount: 50, payment_date: "2026-10-10", status: "completed" },      // effort same day -> excluded
 ];
 
 const build = (includeMasterCare, filters = {}) => buildCollectionsReview({
@@ -191,8 +196,9 @@ describe("recently recovered", () => {
     expect(r1.payments.map(p => p.id)).toEqual(["pay2"]);
     expect(r1.paidTotal).toBe(20);
   });
-  it("requires an effort (same payer or blank) on or before the payment date", () => {
+  it("requires an effort (same payer or blank) dated strictly before the payment date", () => {
     const ids = rec.map(a => a.resident_id);
+    expect(ids).not.toContain("r8"); // only effort is the same day as the payment
     expect(ids).not.toContain("r6"); // only effort is after the payment
     expect(ids).not.toContain("r7"); // only effort is under another payer
     expect(ids).toEqual(expect.arrayContaining(["r1", "r5"]));

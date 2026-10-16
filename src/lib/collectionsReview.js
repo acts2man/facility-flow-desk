@@ -26,8 +26,9 @@
  *                       in the last 30 days applied to an invoice that was
  *                       already past due on the payment date, AND (b) at
  *                       least one collection_effort for that resident (same
- *                       payer, or payer blank) dated on or before that
- *                       payment's date (owner rule, 2026-10-16). "Remaining"
+ *                       payer, or payer blank) dated STRICTLY BEFORE that
+ *                       payment's date — a same-day effort usually just
+ *                       records the payment (owner rule, 2026-10-16). "Remaining"
  *                       is the account's past-due balance today: 0 = PAID IN
  *                       FULL.
  *
@@ -260,10 +261,10 @@ export function buildCollectionsReview({
     const g = recIndex[payerGroupOf(aliasMap[inv.payer_alias_id])];
     if (!g) continue;
     pays.sort((a, b) => String(b.payment_date).localeCompare(String(a.payment_date)));
-    // Rule (b): some effort (same payer or payer blank) on or before a
-    // qualifying payment's date. The latest payment is the loosest bound.
+    // Rule (b): some effort (same payer or payer blank) dated strictly before
+    // a qualifying payment's date. The latest payment is the loosest bound.
     const effortDates = effortsFor(inv.resident_id, inv.payer_alias_id).map(e => e.contact_date).filter(Boolean);
-    if (!effortDates.some(d => String(d).slice(0, 10) <= pays[0].payment_date)) continue;
+    if (!effortDates.some(d => String(d).slice(0, 10) < pays[0].payment_date)) continue;
     const remainingInvs = (pastDueByAccount[k] || []).filter(invoiceInScope);
     const remaining = round2(remainingInvs.reduce((s, i) => s + Number(i.balance), 0));
     g.accounts.push(decorate({

@@ -247,7 +247,7 @@ function printHtml(model, namesOf, filterLine, payerOf) {
       <p><b>${money(acc.total)}</b> past due · oldest due ${escapeHtml(acc.oldestDue)} · bucket ${acc.bucket}</p>
       <p class="sub">${acc.invoices.map(i => `${escapeHtml(i.number || "—")} due ${escapeHtml(i.due_date)} ${money(i.balance)}`).join(" · ")}</p>
       ${effortRows(acc.efforts)}${otherRows(acc)}</div>`).join("") || "<p>None.</p>"}`).join("");
-  const recovered = model.recovered.map(g => `<h2>Recently Recovered — ${escapeHtml(g.label)} (${g.accounts.length} accounts; paid in last 30 days on past-due invoices, with an effort logged on or before the payment)</h2>${
+  const recovered = model.recovered.map(g => `<h2>Recently Recovered — ${escapeHtml(g.label)} (${g.accounts.length} accounts; paid in last 30 days on past-due invoices, with an effort logged before the payment date)</h2>${
     g.accounts.map(acc => `<div class="acc">${head(acc)}
       <p>Paid ${money(acc.paidTotal)} in last 30 days · <b>${acc.recoveryStatus}</b>${acc.remaining > 0 ? ` · ${money(acc.remaining)} still past due` : ""}</p>
       <p class="sub">${acc.payments.map(p => `${escapeHtml(p.payment_date)} ${money(p.amount)} (inv ${escapeHtml(p.invoice.number || "—")})`).join(" · ")}</p>
@@ -406,7 +406,7 @@ export default function CollectionsReviewReport({
         {model.recovered.map(g => (
           <section key={`rec-${g.key}`} className="space-y-2">
             <h2 className="text-sm font-bold border-b pb-1">
-              Recently Recovered — {g.label} <span className="font-normal text-muted-foreground">({g.accounts.length} accounts · payments {safeFormat(model.since)} – {safeFormat(model.today)} on invoices already past due, with an effort logged on or before the payment)</span>
+              Recently Recovered — {g.label} <span className="font-normal text-muted-foreground">({g.accounts.length} accounts · payments {safeFormat(model.since)} – {safeFormat(model.today)} on invoices already past due, with an effort logged before the payment date)</span>
             </h2>
             {g.accounts.length === 0
               ? <p className="text-xs text-muted-foreground">No recoveries in the last 30 days for these filters.</p>
