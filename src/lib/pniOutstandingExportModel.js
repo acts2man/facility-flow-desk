@@ -4,7 +4,7 @@ import autoTable from "jspdf-autotable";
 import { format } from "date-fns";
 import { formatCurrency, safeFormat } from "@/lib/financeUtils";
 import { exportCSV } from "@/lib/reportExporters";
-import { isValidEmail, emailState } from "@/lib/pniRecipient";
+import { pniRowRecipientStatus } from "@/lib/pniRecipient";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // PNI Outstanding — grouping + export model.
@@ -30,14 +30,14 @@ export function cleanFacilityName(name) {
   return String(name || "").replace(/^#\d+\s*/, "").trim() || "Unknown Home";
 }
 
-// recipient_email is the BILLING PROFILE email (public.pni_recipient_email).
-// Text that is not an email address counts as no email.
-const hasEmail = (r) => isValidEmail(r?.recipient_email);
+// recipient_email is the PRIVATE-PAY billing profile email (public.pni_recipient_email);
+// no profile, no email, or text that is not an address all count as no email.
+const hasEmail = (r) => pniRowRecipientStatus(r).state === "ok";
 const emailCell = (r, none) => {
-  const state = emailState(r?.recipient_email);
-  const text = String(r?.recipient_email || "").trim();
-  if (state === "ok") return text;
-  if (state === "invalid") return `${text} (not an email)`;
+  const s = pniRowRecipientStatus(r);
+  if (s.state === "ok") return s.email;
+  if (s.state === "invalid") return `${s.email} (not an email)`;
+  if (s.state === "no_profile") return "(no billing profile)";
   return none;
 };
 

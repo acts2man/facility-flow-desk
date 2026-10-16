@@ -5,11 +5,12 @@ import { Card, CardContent } from "@/components/ui/card";
 import { FileWarning, ChevronRight } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
 import { formatCurrency } from "@/lib/financeUtils";
-import { isValidEmail } from "@/lib/pniRecipient";
+import { pniRowRecipientStatus } from "@/lib/pniRecipient";
 
 const num = (v) => (typeof v === "number" ? v : Number(v) || 0);
-// recipient_email is the billing profile email; non-email text counts as none.
-const hasEmail = (r) => isValidEmail(r?.recipient_email);
+// Private-pay billing profile email only; no profile / no email / not an
+// address all count as blocked.
+const hasEmail = (r) => pniRowRecipientStatus(r).state === "ok";
 
 // Billing Hub tile — reads get_pni_outstanding (read-only) and summarizes the
 // residents whose PNI statement still needs to be sent. Amber, matching the
@@ -54,7 +55,7 @@ export default function PniStatementsNeedingSendCard({ className = "" }) {
                 </p>
                 {blockedCount > 0 && (
                   <p className="text-xs mt-0.5 font-medium text-red-600">
-                    {blockedCount} blocked — no recipient email
+                    {blockedCount} blocked — no private-pay billing email
                   </p>
                 )}
               </div>

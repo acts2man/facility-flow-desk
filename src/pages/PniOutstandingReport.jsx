@@ -26,13 +26,14 @@ import {
   exportPniXLSX,
   exportPniPDF,
 } from "@/lib/pniOutstandingExportModel";
-import { isValidEmail, emailState } from "@/lib/pniRecipient";
+import { pniRowRecipientStatus } from "@/lib/pniRecipient";
 
 const num = (v) => (typeof v === "number" ? v : Number(v) || 0);
-// recipient_email is the BILLING PROFILE email (public.pni_recipient_email,
-// the same address the resident's PNI tab shows). Text that is not an email
-// address counts as no email.
-const hasEmail = (r) => isValidEmail(r?.recipient_email);
+// recipient_email is the PRIVATE-PAY billing profile email
+// (public.pni_recipient_email — never a MasterCare / charity / other payer's
+// address); has_private_pay_profile=false means there is no such profile.
+// Only a valid address counts as "has email".
+const hasEmail = (r) => pniRowRecipientStatus(r).state === "ok";
 
 const AGING_OPTIONS = ["0-30", "31-60", "61-90", "90+", "n/a"];
 
@@ -279,7 +280,7 @@ export default function PniOutstandingReport() {
           {home.residents.map((r) => {
             const aged = r.aging_bucket === "90+";
             const discharged = r.resident_status === "discharged";
-            const recipientState = emailState(r.recipient_email);
+            const recipient = pniRowRecipientStatus(r);
             return (
               <TableRow
                 key={r.resident_id}
@@ -299,14 +300,16 @@ export default function PniOutstandingReport() {
                 <TableCell>{r.last_statement_date ? safeFormat(r.last_statement_date) : "—"}</TableCell>
                 <TableCell>{r.last_statement_status || "—"}</TableCell>
                 <TableCell>
-                  {recipientState === "missing" ? (
-                    <Badge variant="outline" className="bg-red-100 text-red-800 border-red-200">No email</Badge>
-                  ) : recipientState === "invalid" ? (
-                    <Badge variant="outline" className="bg-red-100 text-red-800 border-red-200" title={r.recipient_email}>
-                      Invalid email
-                    </Badge>
+                  {recipient.state === "ok" ? (
+                    <span className="text-sm">{recipient.email}</span>
                   ) : (
-                    <span className="text-sm">{r.recipient_email}</span>
+                    <Badge
+                      variant="outline"
+                      className="bg-red-100 text-red-800 border-red-200"
+                      title={recipient.state === "invalid" ? recipient.email : undefined}
+                    >
+                      {recipient.label}
+                    </Badge>
                   )}
                 </TableCell>
                 {/* A missing email does NOT disable this button: the popover
