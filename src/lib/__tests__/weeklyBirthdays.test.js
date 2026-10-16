@@ -255,3 +255,18 @@ describe("migration guard rails", () => {
     expect(sqlOnly).toMatch(/when \(new\.task_type = 'birthday_report'\s+and new\.status = 'approved'\s+and old\.status is distinct from 'approved'\)/);
   });
 });
+
+describe("RSC coverage assignees (vacant RSC seat, 2026-10-16)", () => {
+  const COVERAGE = "supabase/migrations/20261016225120_birthday_report_rsc_coverage_assignees.sql";
+  const cov = fs.readFileSync(path.join(root, COVERAGE), "utf8").replace(/--[^\n]*/g, "");
+
+  it("sets birthday_report_extra_assignees to Nina, Esther and Desiree, overwriting the empty seed", () => {
+    expect(cov).toMatch(/'birthday_report_extra_assignees',\s*'ninaj1984@gmail\.com,tikotikocaesther@gmail\.com,bookkeeping\.department02@gmail\.com'/);
+    expect(cov).toMatch(/on conflict \(key\) do update set value = excluded\.value/);
+  });
+
+  it("is data only: touches no other key, table or function", () => {
+    expect(cov.match(/app_config/g)).toHaveLength(1);
+    expect(cov).not.toMatch(/create|alter|drop|grant|revoke|cron\./i);
+  });
+});
