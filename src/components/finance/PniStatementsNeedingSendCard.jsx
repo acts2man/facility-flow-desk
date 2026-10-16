@@ -5,9 +5,11 @@ import { Card, CardContent } from "@/components/ui/card";
 import { FileWarning, ChevronRight } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
 import { formatCurrency } from "@/lib/financeUtils";
+import { isValidEmail } from "@/lib/pniRecipient";
 
 const num = (v) => (typeof v === "number" ? v : Number(v) || 0);
-const hasEmail = (r) => !!String(r?.recipient_email || "").trim();
+// recipient_email is the billing profile email; non-email text counts as none.
+const hasEmail = (r) => isValidEmail(r?.recipient_email);
 
 // Billing Hub tile — reads get_pni_outstanding (read-only) and summarizes the
 // residents whose PNI statement still needs to be sent. Amber, matching the

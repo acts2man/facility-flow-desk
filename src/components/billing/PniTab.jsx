@@ -10,7 +10,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
 import { format, parseISO } from "date-fns";
 import { Wallet, ArrowDownCircle, ArrowUpCircle, ExternalLink, Loader2, FileText, AlertCircle, Ban, Pencil, Trash2, Landmark, Clock } from "lucide-react";
-import { isPrivatePay, aliasForProfile } from "@/lib/payerCanonical";
+import { resolvePniRecipient, isValidEmail } from "@/lib/pniRecipient";
 import { computeOwedCycle, buildPniStatementPdf, buildPniLedgerPdf, uploadPniStatementPdf } from "@/lib/pniStatement";
 import { fetchPniPayLinkForStatement } from "@/lib/pniPayLink";
 import GetPniPayLinkButton from "./GetPniPayLinkButton";
@@ -199,13 +199,12 @@ export default function PniTab({ residentId, resident }) {
   }, [transactions]);
 
   // Private-pay billing contact (recipient of the reimbursement statement).
-  const recipient = useMemo(() => {
-    const active = (profiles || []).filter(p => p && p.status === "active");
-    const pp = active.find(p => isPrivatePay(aliasForProfile(p, payerAliases))) || null;
-    const email = pp?.billing_contact_email || pp?.payer_email || null;
-    const name = pp?.billing_contact_name || pp?.payer_name || null;
-    return { profile: pp, email, name };
-  }, [profiles, payerAliases]);
+  // Same rule as public.pni_recipient_email, which feeds the PNI report: active
+  // private-pay profile, primary first, then oldest. See src/lib/pniRecipient.js.
+  const recipient = useMemo(
+    () => resolvePniRecipient(profiles, payerAliases),
+    [profiles, payerAliases]
+  );
 
   const readyStatement = useMemo(
     () => statements.find(s => s.status === "ready_to_send") || null,
@@ -476,7 +475,11 @@ export default function PniTab({ residentId, resident }) {
           <div className="flex-1">
             <p className="text-sm font-semibold text-amber-800">
               PNI statement ready to send — resident owes {USD.format(readyStatement.owed_amount ?? owed)} to{" "}
-              {readyStatement.recipient_email || recipient.email || "the private-pay contact (no payer email on file)"}
+              {isValidEmail(recipient.email)
+                ? recipient.email
+                : recipient.email
+                  ? `the private-pay contact ("${recipient.email}" on the billing profile is not an email address)`
+                  : "the private-pay contact (no email on the billing profile)"}
             </p>
             <p className="text-xs text-amber-700 mt-0.5">Email delivery is not enabled yet — review the statement and send manually.</p>
           </div>

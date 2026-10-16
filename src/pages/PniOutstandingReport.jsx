@@ -26,9 +26,13 @@ import {
   exportPniXLSX,
   exportPniPDF,
 } from "@/lib/pniOutstandingExportModel";
+import { isValidEmail, emailState } from "@/lib/pniRecipient";
 
 const num = (v) => (typeof v === "number" ? v : Number(v) || 0);
-const hasEmail = (r) => !!String(r?.recipient_email || "").trim();
+// recipient_email is the BILLING PROFILE email (public.pni_recipient_email,
+// the same address the resident's PNI tab shows). Text that is not an email
+// address counts as no email.
+const hasEmail = (r) => isValidEmail(r?.recipient_email);
 
 const AGING_OPTIONS = ["0-30", "31-60", "61-90", "90+", "n/a"];
 
@@ -275,7 +279,7 @@ export default function PniOutstandingReport() {
           {home.residents.map((r) => {
             const aged = r.aging_bucket === "90+";
             const discharged = r.resident_status === "discharged";
-            const noEmail = !hasEmail(r);
+            const recipientState = emailState(r.recipient_email);
             return (
               <TableRow
                 key={r.resident_id}
@@ -295,15 +299,21 @@ export default function PniOutstandingReport() {
                 <TableCell>{r.last_statement_date ? safeFormat(r.last_statement_date) : "—"}</TableCell>
                 <TableCell>{r.last_statement_status || "—"}</TableCell>
                 <TableCell>
-                  {noEmail ? (
+                  {recipientState === "missing" ? (
                     <Badge variant="outline" className="bg-red-100 text-red-800 border-red-200">No email</Badge>
+                  ) : recipientState === "invalid" ? (
+                    <Badge variant="outline" className="bg-red-100 text-red-800 border-red-200" title={r.recipient_email}>
+                      Invalid email
+                    </Badge>
                   ) : (
                     <span className="text-sm">{r.recipient_email}</span>
                   )}
                 </TableCell>
                 {/* A missing email does NOT disable this button: the popover
-                    asks for one and the RPC saves it to the resident, which
-                    un-blocks the statement that was stuck on the same gap. */}
+                    asks for one and the RPC saves it. NOTE: until
+                    get_pni_pay_link writes the billing profile, an address
+                    saved there lands on the resident record, which this
+                    column no longer reads. */}
                 <TableCell className="text-right">
                   <GetPniPayLinkButton row={r} />
                 </TableCell>
