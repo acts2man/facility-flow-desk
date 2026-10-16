@@ -214,6 +214,21 @@ worker's timecards to the batch. See
   and no matching against `BankTransaction` is performed. The columns exist on both
   tables so the matcher can be added without another migration.
 
+### Transportation driver payouts (✅ BUILT — Phase 4, Oct 2026)
+
+`/transportation-payouts` (Payroll group, same tier as Payout Runs) pays resident-transportation
+drivers — vendors that may have no Staff record (Gina Walker, Compass). `record_transport_payout()`
+writes the same pair the other paths write, in one transaction: a `check_register` row
+(`check_type 'contractor'`, outstanding) and a `contractor_payment` row (`payment_type
+'transportation'`, `source 'payments_ui'`, `taxable_1099`), with `vendor_id` set directly and
+`staff_id` copied from `vendor.staff_id` when the driver is also staff. Allocation lines are one per
+home: **240 Transportation** for rides the LLC absorbs, **960 Reimbursable – Resident** for rides
+backbilled to the resident's PNI account. Rides link to the ledger row
+(`resident_transportation.contractor_payment_id`); voiding the payment — on Payments, or on the Check
+Register (a transportation-only register→ledger cascade; the general one covers Payout Run checks
+only) — releases the rides. Pay periods: rides 1st–15th paid the 20th, 16th–end paid the 5th, by
+appointment date (`transport_payout_period()`).
+
 ---
 
 ## 6. Two classification systems (do not conflate them)

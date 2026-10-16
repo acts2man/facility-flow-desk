@@ -52,6 +52,7 @@ import PayoutRuns from '@/pages/PayoutRuns';
 import Loans from '@/pages/Loans';
 import PayoutSummary from '@/pages/PayoutSummary';
 import Form1099Report from '@/pages/Form1099Report';
+import TransportationPayouts from '@/pages/TransportationPayouts';
 import Contractors from '@/pages/Contractors';
 import AchSetupNeeded from '@/pages/AchSetupNeeded';
 import AdminPersonnel from '@/pages/AdminPersonnel';
@@ -408,6 +409,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/loans" element={<Loans />} />
         <Route path="/payout-summary" element={<PayoutSummary />} />
         <Route path="/form-1099-report" element={<Form1099Report />} />
+        <Route path="/transportation-payouts" element={<TransportationPayouts />} />
         <Route path="/contractors" element={<Contractors />} />
         {/* Executive-only, despite sitting in the Payroll nav group — every row
             carries pay exposure and a bank account last-4 across companies.
