@@ -1,0 +1,403 @@
+import React, { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { Download, Printer, AlertTriangle } from "lucide-react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { listAll } from "@/lib/paginatedFetch";
+import { todayLA } from "@/lib/dateLA";
+import { formatCurrency, safeFormat, exportToCSV } from "@/lib/financeUtils";
+import { buildScopedLLCCodes } from "@/lib/reportScope";
+import { isPromise } from "@/lib/ptpStatus";
+import {
+  REVIEW_BUCKETS, LONG_NOTE_CHARS, buildCollectionsReview, collectionsReviewCsvRows, promiseLabel,
+} from "@/lib/collectionsReview";
+
+/**
+ * Collections Review — the meeting report for walking each past-due account
+ * with the accountant. READ-ONLY: no write actions, no mutations; the only
+ * links navigate to the resident page. All logic is in lib/collectionsReview.
+ *
+ * "Include MasterCare" defaults OFF and lives in the parent page's React state
+ * only (never localStorage / URL), so it is remembered while you stay on
+ * Financial Reports and opens OFF on every visit. Screen, Print/PDF and CSV
+ * all render the same model, so they follow the toggle exactly.
+ */
+
+const BUCKET_STYLE = {
+  "1-30":   "bg-yellow-50 text-yellow-800 border-yellow-200",
+  "31-90":  "bg-orange-50 text-orange-800 border-orange-200",
+  "91-180": "bg-red-50 text-red-700 border-red-200",
+  "181+":   "bg-red-100 text-red-900 border-red-300",
+};
+
+const escapeHtml = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const EMPTY = [];
+const money = (n) => formatCurrency(Number(n) || 0);
+
+function NoteText({ text }) {
+  const [open, setOpen] = useState(false);
+  if (!text) return <span className="text-muted-foreground">—</span>;
+  const long = text.length > LONG_NOTE_CHARS;
+  return (
+    <div className="whitespace-pre-wrap break-words">
+      {long && !open ? `${text.slice(0, LONG_NOTE_CHARS)}…` : text}
+      {long && (
+        <button type="button" className="ml-1 text-primary text-xs underline" onClick={() => setOpen(o => !o)}>
+          {open ? "Show less" : `Show full note (${text.length} chars)`}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function EffortTable({ efforts }) {
+  if (efforts.length === 0) {
+    return <p className="text-xs font-bold text-red-700 px-1 py-2">NO EFFORT LOGGED</p>;
+  }
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-xs">
+        <thead>
+          <tr className="text-left text-muted-foreground border-b">
+            <th className="py-1 pr-2 font-medium">Date</th>
+            <th className="py-1 pr-2 font-medium">Method</th>
+            <th className="py-1 pr-2 font-medium">Outcome</th>
+            <th className="py-1 pr-2 font-medium">By</th>
+            <th className="py-1 pr-2 font-medium text-right">Collected</th>
+            <th className="py-1 pr-2 font-medium text-right">Promised</th>
+            <th className="py-1 pr-2 font-medium">Follow-up</th>
+            <th className="py-1 font-medium w-1/2">Notes</th>
+          </tr>
+        </thead>
+        <tbody>
+          {efforts.map(e => (
+            <tr key={e.id} className="border-b last:border-0 align-top">
+              <td className="py-1 pr-2 whitespace-nowrap">{safeFormat(e.contact_date)}</td>
+              <td className="py-1 pr-2">{e.contact_method || "—"}</td>
+              <td className="py-1 pr-2">{e.outcome || "—"}</td>
+              <td className="py-1 pr-2">{e.performed_by || "—"}</td>
+              <td className="py-1 pr-2 text-right font-mono">{e.amount_collected != null ? money(e.amount_collected) : "—"}</td>
+              <td className="py-1 pr-2 text-right font-mono">{e.promised_amount != null ? money(e.promised_amount) : "—"}</td>
+              <td className="py-1 pr-2 whitespace-nowrap">{safeFormat(e.follow_up_date)}</td>
+              <td className="py-1">
+                <NoteText text={e.notes} />
+                {e.payerUnknown && <span className="text-[10px] text-muted-foreground">(case has no payer — shown on every account of this resident)</span>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function AccountFlags({ acc }) {
+  return (
+    <>
+      {acc.noEffort && <Badge variant="outline" className="bg-red-600 text-white border-red-700">NO EFFORT LOGGED</Badge>}
+      {acc.caseFlag && <Badge variant="outline" className="bg-amber-50 text-amber-800 border-amber-300">{acc.caseFlag}</Badge>}
+      {acc.holdUntil && <Badge variant="outline" className="bg-sky-50 text-sky-800 border-sky-200">Hold until {safeFormat(acc.holdUntil)}</Badge>}
+    </>
+  );
+}
+
+function AccountHeader({ acc, n, right }) {
+  return (
+    <div className="flex flex-wrap items-start justify-between gap-2">
+      <div>
+        <div className="flex flex-wrap items-center gap-2">
+          {acc.resident_id
+            ? <Link to={`/residents/${acc.resident_id}`} className="font-semibold text-sm hover:underline">{n.resident}</Link>
+            : <span className="font-semibold text-sm">{n.resident}</span>}
+          <AccountFlags acc={acc} />
+        </div>
+        <p className="text-xs text-muted-foreground mt-0.5">
+          {n.payer} · {n.homes} · {n.llcs}
+        </p>
+        <p className="text-xs mt-0.5"><span className="text-muted-foreground">Plan / promise:</span> {promiseLabel(acc)}</p>
+      </div>
+      {right}
+    </div>
+  );
+}
+
+function PastDueAccount({ acc, n }) {
+  return (
+    <div className="border rounded-lg p-3 bg-card break-inside-avoid">
+      <AccountHeader acc={acc} n={n} right={
+        <div className="text-right">
+          <p className="text-lg font-bold text-red-700">{money(acc.total)}</p>
+          <p className="text-xs text-muted-foreground">oldest due {safeFormat(acc.oldestDue)}</p>
+          <Badge variant="outline" className={BUCKET_STYLE[acc.bucket]}>{acc.bucket} days</Badge>
+        </div>
+      } />
+      <div className="mt-2 text-xs">
+        <p className="font-medium text-muted-foreground mb-1">Past-due invoices ({acc.invoices.length})</p>
+        <div className="flex flex-wrap gap-x-4 gap-y-0.5">
+          {acc.invoices.map(i => (
+            <span key={i.id} className="font-mono">
+              {i.number || "—"} · due {safeFormat(i.due_date)} · {money(i.balance)} <span className="text-muted-foreground">({i.daysPastDue}d)</span>
+            </span>
+          ))}
+        </div>
+      </div>
+      <div className="mt-2">
+        <p className="text-xs font-medium text-muted-foreground mb-1">Collection efforts ({acc.efforts.length}, newest first)</p>
+        <EffortTable efforts={acc.efforts} />
+      </div>
+    </div>
+  );
+}
+
+function RecoveredAccount({ acc, n }) {
+  return (
+    <div className="border rounded-lg p-3 bg-card break-inside-avoid">
+      <AccountHeader acc={acc} n={n} right={
+        <div className="text-right">
+          <p className="text-xs text-muted-foreground">Paid last 30 days</p>
+          <p className="text-lg font-bold text-emerald-700">{money(acc.paidTotal)}</p>
+          <Badge variant="outline" className={acc.recoveryStatus === "PAID IN FULL"
+            ? "bg-emerald-50 text-emerald-800 border-emerald-300" : "bg-amber-50 text-amber-800 border-amber-300"}>
+            {acc.recoveryStatus}{acc.remaining > 0 ? ` · ${money(acc.remaining)} still past due` : ""}
+          </Badge>
+        </div>
+      } />
+      <div className="mt-2 text-xs">
+        <p className="font-medium text-muted-foreground mb-1">Payments ({acc.payments.length})</p>
+        <div className="flex flex-wrap gap-x-4 gap-y-0.5">
+          {acc.payments.map(p => (
+            <span key={p.id} className="font-mono">
+              {safeFormat(p.payment_date)} · {money(p.amount)} · inv {p.invoice.number || "—"} (due {safeFormat(p.invoice.due_date)})
+            </span>
+          ))}
+        </div>
+      </div>
+      <div className="mt-2">
+        <p className="text-xs font-medium text-muted-foreground mb-1">Collection efforts ({acc.efforts.length}, newest first)</p>
+        <EffortTable efforts={acc.efforts} />
+      </div>
+    </div>
+  );
+}
+
+function GroupSummary({ g, bucket }) {
+  return (
+    <div className="mb-3">
+      <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-1">{g.label}</p>
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+        {REVIEW_BUCKETS.map(b => (
+          <div key={b} className={`rounded-lg border p-2 text-center ${BUCKET_STYLE[b]} ${bucket !== "all" && bucket !== b ? "opacity-50" : ""}`}>
+            <p className="text-xs font-bold">{b} days</p>
+            <p className="text-sm font-bold">{money(g.buckets[b].total)}</p>
+            <p className="text-xs opacity-70">{g.buckets[b].count} inv</p>
+          </div>
+        ))}
+        <div className="rounded-lg border p-2 text-center bg-foreground text-background">
+          <p className="text-xs font-bold">{g.label} total</p>
+          <p className="text-sm font-bold">{money(g.total)}</p>
+          <p className="text-xs opacity-70">{g.invoiceCount} inv · {g.residentCount} residents</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── print ──
+
+function printHtml(model, namesOf, filterLine) {
+  const effortRows = (efforts) => efforts.length === 0
+    ? `<p class="flag">NO EFFORT LOGGED</p>`
+    : `<table><thead><tr><th>Date</th><th>Method</th><th>Outcome</th><th>By</th><th>Collected</th><th>Promised</th><th>Follow-up</th><th>Notes</th></tr></thead><tbody>${
+      efforts.map(e => `<tr><td>${escapeHtml(e.contact_date || "")}</td><td>${escapeHtml(e.contact_method || "")}</td><td>${escapeHtml(e.outcome || "")}</td><td>${escapeHtml(e.performed_by || "")}</td><td>${e.amount_collected != null ? money(e.amount_collected) : ""}</td><td>${e.promised_amount != null ? money(e.promised_amount) : ""}</td><td>${escapeHtml(e.follow_up_date || "")}</td><td class="notes">${escapeHtml(e.notes || "")}</td></tr>`).join("")
+    }</tbody></table>`;
+  const head = (acc) => {
+    const n = namesOf(acc);
+    const flags = [acc.noEffort && "NO EFFORT LOGGED", acc.caseFlag, acc.holdUntil && `Hold until ${acc.holdUntil}`].filter(Boolean);
+    return `<h3>${escapeHtml(n.resident)} ${flags.map(f => `<span class="flag">${escapeHtml(f)}</span>`).join(" ")}</h3>
+      <p class="sub">${escapeHtml(n.payer)} · ${escapeHtml(n.homes)} · ${escapeHtml(n.llcs)}<br/>Plan / promise: ${escapeHtml(promiseLabel(acc))}</p>`;
+  };
+  const summary = model.groups.map(g => `<table class="sum"><tr><th>${escapeHtml(g.label)}</th>${REVIEW_BUCKETS.map(b => `<th>${b} days</th>`).join("")}<th>Total</th></tr>
+    <tr><td></td>${REVIEW_BUCKETS.map(b => `<td>${money(g.buckets[b].total)}<br/><small>${g.buckets[b].count} inv</small></td>`).join("")}<td><b>${money(g.total)}</b><br/><small>${g.invoiceCount} inv · ${g.residentCount} residents</small></td></tr></table>`).join("");
+  const sections = model.groups.map(g => `<h2>Past due — ${escapeHtml(g.label)} (${g.shownAccounts.length} accounts)</h2>${
+    g.shownAccounts.map(acc => `<div class="acc">${head(acc)}
+      <p><b>${money(acc.total)}</b> past due · oldest due ${escapeHtml(acc.oldestDue)} · bucket ${acc.bucket}</p>
+      <p class="sub">${acc.invoices.map(i => `${escapeHtml(i.number || "—")} due ${escapeHtml(i.due_date)} ${money(i.balance)}`).join(" · ")}</p>
+      ${effortRows(acc.efforts)}</div>`).join("") || "<p>None.</p>"}`).join("");
+  const recovered = model.recovered.map(g => `<h2>Recently Recovered — ${escapeHtml(g.label)} (${g.accounts.length} accounts)</h2>${
+    g.accounts.map(acc => `<div class="acc">${head(acc)}
+      <p>Paid ${money(acc.paidTotal)} in last 30 days · <b>${acc.recoveryStatus}</b>${acc.remaining > 0 ? ` · ${money(acc.remaining)} still past due` : ""}</p>
+      <p class="sub">${acc.payments.map(p => `${escapeHtml(p.payment_date)} ${money(p.amount)} (inv ${escapeHtml(p.invoice.number || "—")})`).join(" · ")}</p>
+      ${effortRows(acc.efforts)}</div>`).join("") || "<p>None.</p>"}`).join("");
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Collections Review ${escapeHtml(model.today)}</title>
+    <style>body{font-family:Arial,sans-serif;font-size:11px;margin:18px;color:#111}h1{font-size:18px;margin:0}h2{font-size:14px;margin:18px 0 6px;border-bottom:2px solid #333}
+    h3{font-size:12px;margin:0 0 2px}.sub{color:#555;margin:2px 0}.acc{border:1px solid #ccc;padding:6px 8px;margin:6px 0;page-break-inside:avoid}
+    table{border-collapse:collapse;width:100%;margin-top:4px}th,td{border:1px solid #ddd;padding:2px 4px;text-align:left;vertical-align:top}
+    td.notes{white-space:pre-wrap;width:45%}.flag{display:inline-block;background:#b91c1c;color:#fff;padding:0 4px;font-size:10px;border-radius:2px}
+    table.sum td,table.sum th{text-align:center}</style></head><body>
+    <h1>Collections Review</h1><p class="sub">As of ${escapeHtml(model.today)} (Pacific) · ${model.includeMasterCare ? "MasterCare INCLUDED (separate sections)" : "Non-MasterCare only"} · ${escapeHtml(filterLine)}</p>
+    ${summary}${sections}${recovered}</body></html>`;
+}
+
+// ── main ──
+
+export default function CollectionsReviewReport({
+  invoices, payments, efforts, residents, facilities, aliasMap, allLLCs, scopeLLCIds,
+  residentId = null, includeMasterCare, onIncludeMasterCareChange,
+}) {
+  const today = todayLA();
+  const [llcCode, setLlcCode] = useState("all");
+  const [facilityId, setFacilityId] = useState("all");
+  const [bucket, setBucket] = useState("all");
+
+  // Loaded here, uncapped — the page's own case / promise queries stop at 500 rows.
+  const casesQ = useQuery({ queryKey: ["collections-review", "cases"],    queryFn: () => listAll("CollectionCase", "-created_date") });
+  const ptpQ   = useQuery({ queryKey: ["collections-review", "promises"], queryFn: () => listAll("PromiseToPay", "-created_date") });
+  const plansQ = useQuery({ queryKey: ["collections-review", "plans"],    queryFn: () => listAll("CollectionPaymentPlan", "-created_at") });
+  const cases = casesQ.data || EMPTY;
+  const ptpRows = ptpQ.data || EMPTY;
+  const plans = plansQ.data || EMPTY;
+  const promises = useMemo(() => ptpRows.filter(isPromise), [ptpRows]);
+
+  const scopedCodes = useMemo(() => buildScopedLLCCodes(scopeLLCIds, allLLCs), [scopeLLCIds, allLLCs]);
+  const llcByCode   = useMemo(() => Object.fromEntries((allLLCs || []).map(l => [l.llc_id, l])), [allLLCs]);
+  const residentMap = useMemo(() => Object.fromEntries(residents.map(r => [r.id, r])), [residents]);
+  const facilityMap = useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f])), [facilities]);
+
+  const llcOptions  = useMemo(() => (allLLCs || []).filter(l => l.llc_id && (!scopedCodes || scopedCodes.has(l.llc_id)))
+    .sort((a, b) => String(a.name).localeCompare(String(b.name))), [allLLCs, scopedCodes]);
+  const homeOptions = useMemo(() => facilities.filter(f =>
+    (!scopedCodes || scopedCodes.has(f.llc_id)) && (llcCode === "all" || f.llc_id === llcCode))
+    .sort((a, b) => String(a.name).localeCompare(String(b.name))), [facilities, scopedCodes, llcCode]);
+
+  const model = useMemo(() => buildCollectionsReview({
+    invoices, payments, cases, efforts, promises, plans, aliasMap, today, includeMasterCare,
+    filters: { llcCodes: scopedCodes, llcCode, facilityId, bucket, residentId },
+  }), [invoices, payments, cases, efforts, promises, plans, aliasMap, today, includeMasterCare, scopedCodes, llcCode, facilityId, bucket, residentId]);
+
+  const namesOf = (acc) => {
+    const r = residentMap[acc.resident_id];
+    return {
+      resident: r ? `${r.first_name || ""} ${r.last_name || ""}`.trim() : "Unknown resident",
+      homes: acc.facilityIds.map(id => facilityMap[id]?.name || "Unknown home").join(", ") || "No home on invoice",
+      llcs: acc.llcCodes.map(c => llcByCode[c]?.name || c).join(", ") || "—",
+      payer: aliasMap[acc.payer_alias_id]?.alias || "Unknown payer",
+    };
+  };
+
+  const filterLine = [
+    llcCode === "all" ? "All LLCs" : (llcByCode[llcCode]?.name || llcCode),
+    facilityId === "all" ? "All homes" : (facilityMap[facilityId]?.name || "home"),
+    bucket === "all" ? "All buckets" : `${bucket} days`,
+  ].join(" · ");
+
+  const onCsv = () => {
+    const rows = collectionsReviewCsvRows(model, namesOf);
+    exportToCSV(rows, `collections_review_${today}${includeMasterCare ? "_with_mastercare" : ""}.csv`);
+  };
+  const onPrint = () => {
+    const win = window.open("", "_blank");
+    if (!win) return;
+    win.document.write(printHtml(model, namesOf, filterLine));
+    win.document.close();
+    win.focus();
+    setTimeout(() => win.print(), 300);
+  };
+
+  const loading = casesQ.isLoading || ptpQ.isLoading || plansQ.isLoading;
+  const loadError = casesQ.error || ptpQ.error || plansQ.error;
+
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <CardTitle className="text-base">Collections Review</CardTitle>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Past due by due date as of {safeFormat(today)} (Pacific). Read-only. {includeMasterCare ? "MasterCare shown in its own sections." : "MasterCare excluded."}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-2 border rounded-md px-3 h-9">
+              <Switch id="include-mastercare" checked={includeMasterCare} onCheckedChange={onIncludeMasterCareChange} />
+              <Label htmlFor="include-mastercare" className="text-sm font-normal cursor-pointer whitespace-nowrap">Include MasterCare</Label>
+            </div>
+            <Button size="sm" variant="outline" onClick={onPrint}><Printer className="w-3.5 h-3.5 mr-1" />Print / PDF</Button>
+            <Button size="sm" variant="outline" onClick={onCsv}><Download className="w-3.5 h-3.5 mr-1" />CSV</Button>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-end gap-3 pt-3">
+          <div className="min-w-48">
+            <Label className="text-xs mb-1 block">LLC</Label>
+            <Select value={llcCode} onValueChange={v => { setLlcCode(v); setFacilityId("all"); }}>
+              <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All LLCs</SelectItem>
+                {llcOptions.map(l => <SelectItem key={l.llc_id} value={l.llc_id}>{l.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="min-w-48">
+            <Label className="text-xs mb-1 block">Home</Label>
+            <Select value={facilityId} onValueChange={setFacilityId}>
+              <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Homes</SelectItem>
+                {homeOptions.map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="min-w-40">
+            <Label className="text-xs mb-1 block">Bucket</Label>
+            <Select value={bucket} onValueChange={setBucket}>
+              <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All buckets</SelectItem>
+                {REVIEW_BUCKETS.map(b => <SelectItem key={b} value={b}>{b} days</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {loading && <p className="text-xs text-muted-foreground">Loading collection cases, promises and plans…</p>}
+        {loadError && <p className="text-xs text-red-700">Could not load collections data: {loadError.message}. Effort trails and plan status may be incomplete.</p>}
+
+        <div>
+          {model.groups.map(g => <GroupSummary key={g.key} g={g} bucket={bucket} />)}
+          <p className="text-[11px] text-muted-foreground">
+            Bucket totals count each invoice by its own due date and include every bucket. The Bucket filter narrows the accounts listed below (by each account's oldest invoice); it does not change these totals. Non-MasterCare and MasterCare totals are never added together.
+          </p>
+        </div>
+
+        {model.groups.map(g => (
+          <section key={g.key} className="space-y-2">
+            <h2 className="text-sm font-bold border-b pb-1">Past due — {g.label} <span className="font-normal text-muted-foreground">({g.shownAccounts.length} accounts)</span></h2>
+            {g.shownAccounts.length === 0
+              ? <p className="text-xs text-muted-foreground">No past-due accounts match these filters.</p>
+              : g.shownAccounts.map(acc => <PastDueAccount key={acc.key} acc={acc} n={namesOf(acc)} />)}
+          </section>
+        ))}
+
+        {model.recovered.map(g => (
+          <section key={`rec-${g.key}`} className="space-y-2">
+            <h2 className="text-sm font-bold border-b pb-1">
+              Recently Recovered — {g.label} <span className="font-normal text-muted-foreground">({g.accounts.length} accounts · payments {safeFormat(model.since)} – {safeFormat(model.today)} on invoices already past due)</span>
+            </h2>
+            {g.accounts.length === 0
+              ? <p className="text-xs text-muted-foreground">No recoveries in the last 30 days for these filters.</p>
+              : g.accounts.map(acc => <RecoveredAccount key={acc.key} acc={acc} n={namesOf(acc)} />)}
+          </section>
+        ))}
+
+        {model.groups.some(g => g.key === "mc_other") && (
+          <p className="text-xs text-amber-700 flex items-center gap-1"><AlertTriangle className="w-3.5 h-3.5" />A MasterCare payer that is neither Long-Term nor Recuperative is shown separately.</p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
