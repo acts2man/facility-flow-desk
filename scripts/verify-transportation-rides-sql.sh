@@ -24,6 +24,7 @@ T="$REPO/supabase/tests/transportation_rides"
 MIGRATION="$REPO/supabase/migrations/20261013171758_transportation_rides_phase1.sql"
 DENTIST="$REPO/supabase/migrations/20261013193728_resident_dentist_and_pcp_address.sql"
 PHASE3="$REPO/supabase/migrations/20261013194221_transportation_rides_phase3_pni_sync.sql"
+PRICELOCK="$REPO/supabase/migrations/20261017040720_transport_paid_ride_price_lock.sql"
 PHASE4="$REPO/supabase/migrations/20261017041045_transportation_payouts_phase4.sql"
 PHASE5="$REPO/supabase/migrations/20261017041047_transportation_phase5_1099_tracking.sql"
 REPORT1099="$REPO/supabase/migrations/20261002194233_vendor_form_1099_type_and_report.sql"
@@ -52,6 +53,9 @@ PGOPTIONS="-c client_min_messages=warning" run -q -f "$DENTIST" >/dev/null
 echo "→ $(basename "$PHASE3") (applied twice)"
 PGOPTIONS="-c client_min_messages=warning" run -q -f "$PHASE3" >/dev/null
 PGOPTIONS="-c client_min_messages=warning" run -q -f "$PHASE3" >/dev/null
+echo "→ $(basename "$PRICELOCK") (applied twice)"
+PGOPTIONS="-c client_min_messages=warning" run -q -f "$PRICELOCK" >/dev/null
+PGOPTIONS="-c client_min_messages=warning" run -q -f "$PRICELOCK" >/dev/null
 echo "→ $(basename "$PHASE4") (applied twice)"
 PGOPTIONS="-c client_min_messages=warning" run -q -f "$PHASE4" >/dev/null
 PGOPTIONS="-c client_min_messages=warning" run -q -f "$PHASE4" >/dev/null
@@ -61,6 +65,7 @@ PGOPTIONS="-c client_min_messages=warning" run -q -f "$PHASE5" >/dev/null
 echo "→ behaviour"
 run -q -f "$T/02_behaviour.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /passed/p; /ERROR/p'
 run -q -f "$T/03_phase3_pni_sync.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /passed/p; /ERROR/p'
+run -q -f "$T/03b_paid_ride_price_lock.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /passed/p; /ERROR/p'
 run -q -f "$T/04_phase4_payouts.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /passed/p; /ERROR/p'
 run -q -f "$T/05_phase5_1099.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /passed/p; /ERROR/p'
 run -q -f "$T/06_payout_protections.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /passed/p; /ERROR/p'
