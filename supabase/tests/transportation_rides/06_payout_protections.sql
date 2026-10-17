@@ -68,10 +68,11 @@ select pg_temp.refused('direct unlink of a paid ride',
 select pg_temp.refused('unlink + change payer in one statement (the review''s double-pay path)',
   $q$update resident_transportation set contractor_payment_id = null, who_pays = 'resident_rp', resident_pay_method = 'backbill' where id = '00000000-0000-0000-0000-00000000f601'$q$,
   'only by recording or voiding');
+-- Driver relinked to another vendor: a paid ride keeps the payee it was paid to.
 update transport_driver set vendor_id = '00000000-0000-0000-0000-00000000a003' where driver_key = 'gina_walker';
-select pg_temp.refused('paid ride: payee can''t change when the driver is relinked',
-  $q$update resident_transportation set notes = 'touch' where id = '00000000-0000-0000-0000-00000000f601'$q$,
-  'who was paid');
+update resident_transportation set notes = 'touch' where id = '00000000-0000-0000-0000-00000000f601';
+select pg_temp.check('relinked driver: editing a paid ride keeps its payee (Gina)',
+  (select vendor_id = '00000000-0000-0000-0000-00000000a001' and notes = 'touch' from resident_transportation where id = '00000000-0000-0000-0000-00000000f601'));
 update transport_driver set vendor_id = '00000000-0000-0000-0000-00000000a001' where driver_key = 'gina_walker';
 
 -- ── 2. no amount / payee / coding edits on a live ride payout or its check ──
@@ -79,12 +80,24 @@ select pg_temp.refused('edit payout amount', format($q$update contractor_payment
 select pg_temp.refused('edit payout payee', format($q$update contractor_payment set vendor_id = '00000000-0000-0000-0000-00000000a003' where id = %L$q$, (select cp from ids)), 'can''t be edited');
 select pg_temp.refused('edit check amount', format($q$update check_register set amount = 555 where id = %L$q$, (select cr from ids)), 'can''t be edited');
 select pg_temp.refused('edit check coding', format($q$update check_register set allocations = '[]'::jsonb where id = %L$q$, (select cr from ids)), 'can''t be edited');
-update check_register set memo = memo || ' (memo edit ok)' where id = (select cr from ids);
-select pg_temp.check('memo / pay-date edits still allowed',
-  (select memo like '%(memo edit ok)' from check_register where id = (select cr from ids)));
-update contractor_payment set pay_date = '2026-10-27' where id = (select cp from ids);
+update check_register set memo = memo || ' (memo edit ok)', check_number = 'P6-A2' where id = (select cr from ids);
+select pg_temp.check('memo and check-number edits still allowed',
+  (select memo like '%(memo edit ok)' and check_number = 'P6-A2' from check_register where id = (select cr from ids)));
+-- The Check Register edit dialog re-sends the lines with extra keys and
+-- category_id = the first line's category: not a change.
+update check_register c
+   set allocations = (select jsonb_agg(e || jsonb_build_object('staff_id', null, 'notes', '') order by e->>'expense_category_id' desc)
+                        from jsonb_array_elements(c.allocations) e),
+       category_id = (select (e->>'expense_category_id')::uuid from jsonb_array_elements(c.allocations) e
+                       order by e->>'expense_category_id' desc limit 1),
+       memo = memo || ' (dialog save)'
+ where id = (select cr from ids);
+select pg_temp.check('a Check Register dialog save with unchanged lines is allowed',
+  (select memo like '%(dialog save)' from check_register where id = (select cr from ids)));
+select pg_temp.refused('edit payout pay date', format($q$update contractor_payment set pay_date = '2025-12-31' where id = %L$q$, (select cp from ids)), 'can''t be edited');
+select pg_temp.refused('edit check date', format($q$update check_register set check_date = '2025-12-31' where id = %L$q$, (select cr from ids)), 'can''t be edited');
 
--- ── 3. no deletes while live ──
+-- ── 3. no deletes, live or voided ──
 select pg_temp.refused('delete a live payout', format($q$delete from contractor_payment where id = %L$q$, (select cp from ids)), 'Void it instead');
 select pg_temp.refused('delete a live payout''s check', format($q$delete from check_register where id = %L$q$, (select cr from ids)), 'Void it instead');
 
@@ -121,10 +134,35 @@ select pg_temp.check('refused restore changed nothing: old check void, old payme
   and (select contractor_payment_id is null from resident_transportation where id = '00000000-0000-0000-0000-00000000f602')
   and (select count(*) = 1 from contractor_payment where status <> 'voided' and '00000000-0000-0000-0000-00000000f601' = any(transport_ride_ids)));
 
--- ── 7. a voided payout may be deleted; its check is already void (no orphan) ──
-delete from contractor_payment where id = (select cp from ids);
-select pg_temp.check('voided payout deleted; its check is void, not outstanding',
-  (select status = 'void' from check_register where id = (select cr from ids)));
+-- ── 7. the reviewer's bypasses on a VOIDED payout and its void check ──
+select pg_temp.refused('A6: delete a voided payout (then its check could be restored with nothing behind it)',
+  format($q$delete from contractor_payment where id = %L$q$, (select cp from ids)), 'can''t be deleted');
+select pg_temp.refused('A5: delete a voided payout''s check (then the payout could be restored with no check)',
+  format($q$delete from check_register where id = %L$q$, (select cr from ids)), 'can''t be deleted');
+select pg_temp.refused('A2: change a void check''s amount',
+  format($q$update check_register set amount = 1, allocations = '[]'::jsonb where id = %L$q$, (select cr from ids)), 'can''t be edited');
+select pg_temp.refused('A3: restore + change amount and payee in one statement',
+  format($q$update check_register set status = 'outstanding', amount = 5, vendor_id = '00000000-0000-0000-0000-00000000a003' where id = %L$q$, (select cr from ids)), 'can''t be edited');
+select pg_temp.refused('A4: change a voided payout''s type / 1099 flag / date',
+  format($q$update contractor_payment set taxable_1099 = false, payment_type = 'other', pay_date = '2025-12-31' where id = %L$q$, (select cp from ids)), 'can''t be edited');
+select pg_temp.check('after all refusals: old payout voided $200 dated as recorded, old check void $200, both still there',
+  (select status = 'voided' and net_amount = 200 and pay_date = '2026-10-26' and payment_type = 'transportation' and taxable_1099
+     from contractor_payment where id = (select cp from ids))
+  and (select status = 'void' and amount = 200 from check_register where id = (select cr from ids)));
+
+-- ── 7b. driver relinked BEFORE paying: the ride is paid to its stored payee ──
+insert into resident_transportation (id, resident_id, appointment_date, appointment_category, driver_id, who_pays, resident_pay_method)
+select '00000000-0000-0000-0000-00000000f604', '00000000-0000-0000-0000-0000000002e1', '2026-10-24', 'medical', id, 'resident_rp', 'backbill'
+  from transport_driver where driver_key = 'gina_walker';
+update transport_driver set vendor_id = '00000000-0000-0000-0000-00000000a003' where driver_key = 'gina_walker';
+create temp table p4 as select pg_temp.pay(array['00000000-0000-0000-0000-00000000f604']::uuid[], 100, 'P6-D') r;
+select pg_temp.check('relink then pay: ride, PNI charge, payment and check all name Gina',
+  (select (r->>'ok')::boolean and r->>'payee_name' = 'Gina Walker' from p4)
+  and (select r.vendor_id = '00000000-0000-0000-0000-00000000a001' and t.description like '% – Gina Walker'
+         from resident_transportation r join pni_transaction t on t.id = r.pni_transaction_id
+        where r.id = '00000000-0000-0000-0000-00000000f604')
+  and (select vendor_id = '00000000-0000-0000-0000-00000000a001' from contractor_payment where id = (select (r->>'contractor_payment_id')::uuid from p4)));
+update transport_driver set vendor_id = '00000000-0000-0000-0000-00000000a001' where driver_key = 'gina_walker';
 
 -- ── 8. hand-typed transportation payment (no ride ids): behaves as before ──
 insert into check_register (id, check_number, llc_id, vendor_id, amount, check_date, check_type) values

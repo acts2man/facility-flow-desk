@@ -56,10 +56,13 @@
 --            re-marks the rides paid — refused if any ride was paid again,
 --            changed payee/LLC, is no longer payable, or no longer adds up to
 --            the payment;
---          - the payment can't be deleted unless it is voided; its check
---            can't be deleted while the payment stands;
---          - amount, payee, LLC and type can't be edited on a live payment or
---            its check (check number, memo and dates still can).
+--          - neither the payment nor its check can be deleted (void instead;
+--            the voided rows stay as the history);
+--          - amount, payee, LLC, type, dates, bank account and coding can't be
+--            edited on the payment or its check, live or voided (check
+--            number and memo still can).
+--      • A paid ride keeps the payee it was paid to even if its driver is
+--        later relinked to another vendor.
 --        Payments without transport_ride_ids (e.g. ones typed by hand) are
 --        left exactly as before.
 --      • Concurrent payouts can't record the same check number twice on one
@@ -457,11 +460,17 @@ begin
         using errcode = '42501';
     end if;
   end if;
-  if tg_op = 'UPDATE' and old.contractor_payment_id is not null
-     and new.contractor_payment_id is not distinct from old.contractor_payment_id
+  -- A paid ride keeps the payee it was paid to. trg_transport_ride_before_write
+  -- re-stamps vendor_id from the driver's CURRENT vendor on every write, so
+  -- after a driver is relinked to another vendor, linking/paying, unlinking or
+  -- editing a paid ride would otherwise move it (and its PNI description) to
+  -- the new vendor while the payment names the old one. Keep the stored one
+  -- whenever the ride is paid before or after this write; record_transport_payout
+  -- pays rides by their stored vendor_id.
+  if tg_op = 'UPDATE'
+     and (old.contractor_payment_id is not null or new.contractor_payment_id is not null)
      and new.vendor_id is distinct from old.vendor_id then
-    raise exception 'This ride''s driver payout is already recorded, so who was paid can''t change. Void the payment first.'
-      using errcode = '23514';
+    new.vendor_id := old.vendor_id;
   end if;
   return new;
 end $$;
@@ -475,8 +484,8 @@ create trigger trg_transport_ride_payout_guard
   before insert or update on public.resident_transportation
   for each row execute function public.tg_transport_ride_payout_guard();
 
--- Ride payouts (transport_ride_ids set): no amount/payee edits while live, no
--- delete unless voided, and a restore re-marks the rides or is refused.
+-- Ride payouts (transport_ride_ids set): no amount/payee/date edits (live or
+-- voided), never deleted, and a restore re-marks the rides or is refused.
 create or replace function public.tg_contractor_payment_transport_guard()
 returns trigger
 language plpgsql
@@ -497,9 +506,11 @@ begin
     return new;
   end if;
 
+  -- Never deleted, voided or not: a deleted payout would leave its check to be
+  -- restored with nothing behind it (orphaned / double payment).
   if tg_op = 'DELETE' then
-    if old.transport_ride_ids is not null and old.status <> 'voided' then
-      raise exception 'This transportation payout paid rides, so it can''t be deleted. Void it instead.'
+    if old.transport_ride_ids is not null then
+      raise exception 'This transportation payout paid rides, so it can''t be deleted. Void it instead; the voided record stays as the history.'
         using errcode = '23514';
     end if;
     return old;
@@ -516,9 +527,9 @@ begin
     raise exception 'The rides a transportation payout paid can''t be changed.' using errcode = '23514';
   end if;
 
-  -- Live payout: what was paid, to whom, from where, can't change.
-  if old.status <> 'voided' and new.status <> 'voided'
-     and (new.net_amount        is distinct from old.net_amount
+  -- What was paid, to whom, from where and when can't change — live OR voided
+  -- (an edit while voided would otherwise ride along with a restore).
+  if    (new.net_amount        is distinct from old.net_amount
        or new.gross             is distinct from old.gross
        or new.adjustments_total is distinct from old.adjustments_total
        or new.loan_deduction    is distinct from old.loan_deduction
@@ -527,8 +538,10 @@ begin
        or new.llc_id            is distinct from old.llc_id
        or new.payment_type      is distinct from old.payment_type
        or new.taxable_1099      is distinct from old.taxable_1099
-       or new.check_register_id is distinct from old.check_register_id) then
-    raise exception 'This transportation payout is tied to the rides it paid, so its amount, payee, LLC and check can''t be edited. Void it and record the rides again.'
+       or new.check_register_id is distinct from old.check_register_id
+       or new.pay_date          is distinct from old.pay_date
+       or new.bank_account_id   is distinct from old.bank_account_id) then
+    raise exception 'This transportation payout is tied to the rides it paid, so its amount, payee, LLC, date and check can''t be edited (voided or not). Void it and record the rides again.'
       using errcode = '23514';
   end if;
 
@@ -572,8 +585,20 @@ create trigger trg_contractor_payment_transport_guard
   before insert or update or delete on public.contractor_payment
   for each row execute function public.tg_contractor_payment_transport_guard();
 
--- Their checks: no amount/coding/payee edits while live, no delete while the
--- payout stands, and a restore must go through the payout's checks above.
+-- The content of a check's coding lines (home, category, resident, amount),
+-- order- and format-independent: the Check Register edit dialog re-sends the
+-- lines with extra keys (staff_id, notes) and that must not count as a change.
+create or replace function public.transport_alloc_key(p jsonb)
+returns text language sql immutable as $$
+  select coalesce(string_agg(k, ',' order by k), '')
+    from (select concat_ws('|', e->>'facility_id', e->>'expense_category_id',
+                           coalesce(nullif(e->>'resident_id', ''), '-'),
+                           round(coalesce(nullif(e->>'amount', ''), '0')::numeric, 2)::text) k
+            from jsonb_array_elements(case when jsonb_typeof(p) = 'array' then p else '[]'::jsonb end) e) x;
+$$;
+
+-- Their checks: no amount/coding/payee/date edits (live or void), never
+-- deleted, and a restore goes through the payout's checks above.
 create or replace function public.tg_check_register_transport_guard()
 returns trigger
 language plpgsql
@@ -592,21 +617,23 @@ begin
   end if;
 
   if tg_op = 'DELETE' then
-    if v_cp.status <> 'voided' then
-      raise exception 'This check paid transportation rides, so it can''t be deleted. Void it instead.'
-        using errcode = '23514';
-    end if;
-    return old;
+    raise exception 'This check paid transportation rides, so it can''t be deleted. Void it instead; the voided check stays as the history.'
+      using errcode = '23514';
   end if;
 
-  if old.status <> 'void' and new.status <> 'void'
-     and (new.amount      is distinct from old.amount
-       or new.allocations is distinct from old.allocations
+  -- Live OR void: an edit made while void would otherwise ride along with a
+  -- restore (or be made in the same statement as the restore).
+  if    (new.amount      is distinct from old.amount
+       or public.transport_alloc_key(new.allocations) is distinct from public.transport_alloc_key(old.allocations)
        or new.vendor_id   is distinct from old.vendor_id
        or new.llc_id      is distinct from old.llc_id
        or new.check_type  is distinct from old.check_type
-       or new.category_id is distinct from old.category_id) then
-    raise exception 'This check paid transportation rides, so its amount, coding, payee and LLC can''t be edited. Void it and record the rides again.'
+       or (new.category_id is distinct from old.category_id
+           and not exists (select 1 from jsonb_array_elements(coalesce(new.allocations, '[]'::jsonb)) e
+                            where e->>'expense_category_id' = new.category_id::text))
+       or new.check_date  is distinct from old.check_date
+       or new.bank_account_id is distinct from old.bank_account_id) then
+    raise exception 'This check paid transportation rides, so its amount, coding, payee, LLC, date and bank account can''t be edited (voided or not). Void it and record the rides again.'
       using errcode = '23514';
   end if;
   return new;

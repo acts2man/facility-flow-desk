@@ -237,8 +237,11 @@ appointment date (`transport_payout_period()`).
 - `contractor_payment.transport_ride_ids` lists the rides a payout paid (set only by the RPC).
   For those payouts: voiding the payment voids its check and vice versa (rides released);
   restoring the check restores the payment and re-marks the rides, or is refused if any ride was
-  paid again / changed / no longer adds up; no delete unless voided; no edits to amount, payee,
-  LLC, type or coding while live. Payments without `transport_ride_ids` (hand-typed, e.g.
+  paid again / changed / no longer adds up; the payment and its check are never deleted (void
+  instead); amount, payee, LLC, type, dates, bank account and coding can't be edited, live or
+  voided (memo and check number can; a Check Register dialog save that re-sends the same lines
+  is accepted). A paid ride keeps the payee it was paid to even if its driver is relinked to
+  another vendor. Payments without `transport_ride_ids` (hand-typed, e.g.
   WF-101626-VB) keep their previous behaviour.
 - The PNI charge description names the payee vendor (same name as the payout memo).
 - Concurrent payouts can't record the same check number twice on one bank account.
