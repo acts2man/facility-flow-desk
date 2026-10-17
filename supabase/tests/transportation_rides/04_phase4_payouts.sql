@@ -1,4 +1,4 @@
--- Behaviour of 20261017050301_transportation_payouts_phase4.sql: pay periods,
+-- Behaviour of 20261017115309_transportation_payouts_phase4.sql: pay periods,
 -- Record Payment (vendor-direct, 240 vs 960 allocation lines per home, ledger
 -- + register rows, rides marked paid), its refusals, void releasing rides,
 -- and the reserve planner counting transportation once.

@@ -92,10 +92,27 @@
 --        The paid-ride charge-link lock above is unchanged.
 --      • A ride with no date can't be paid: record_transport_payout refuses
 --        it, and the ride guard refuses linking any undated ride to a payment.
+--   6d. Fifth review (owner decisions 2026-10-17):
+--      • A voided, removed or written-off (waived) charge stays "no charge"
+--        after the ride's payout is voided: the sync doesn't re-create it on
+--        the next write (notes, amount, restore, paying again), so the
+--        resident is never billed for that ride again. Rides never paid keep
+--        the Phase 3 behaviour; switching the payer away and back still makes
+--        a fresh charge. The paid-ride charge-link lock is unchanged.
+--      • CHECK resident_transportation_paid_needs_date_check: a paid ride must
+--        have a date, whether or not a trigger runs.
 --   7. The PNI charge description names the PAYEE (the vendor the payout goes
 --      to), the same name the payout memo uses, so the two can't disagree.
 --
 -- No existing row is changed by this migration.
+
+-- A ride with no date can't be paid, even by a write no trigger sees (fifth
+-- review). Live had no paid ride and no undated ride when this was written.
+alter table public.resident_transportation
+  drop constraint if exists resident_transportation_paid_needs_date_check;
+alter table public.resident_transportation
+  add constraint resident_transportation_paid_needs_date_check
+  check (contractor_payment_id is null or appointment_date is not null);
 
 alter table public.contractor_payment
   add column if not exists transport_ride_ids uuid[];
@@ -422,7 +439,7 @@ begin
   -- are accepted for older callers and ignored.
 
   -- W-9 / 1099 warnings never block the payment. vendor_1099_payment_warnings()
-  -- is defined by the Phase 5 migration (20261017050303, same PR); plpgsql
+  -- is defined by the Phase 5 migration (20261017115311, same PR); plpgsql
   -- resolves it when this runs, not when it is created.
   v_warnings := v_warnings || public.vendor_1099_payment_warnings(p_vendor_id, p_pay_date, v_total);
 
@@ -972,7 +989,15 @@ begin
   end if;
 
   -- A paid ride whose charge was voided or deleted gets no replacement.
-  if v_paid then
+  -- Nor does a ride paid EARLIER (its payout since voided) whose charge was
+  -- already voided, removed or written off before this write: that charge was
+  -- settled while the driver was paid, so the resident is never billed for the
+  -- ride again (fifth review). Only a charge voided before this write counts:
+  -- one the sync itself just voided above (sent statement) is still replaced.
+  if v_paid
+     or (tg_op = 'UPDATE' and not v_live and new.pni_transaction_id is not null
+         and exists (select 1 from public.contractor_payment cp
+                      where cp.transport_ride_ids @> array[new.id])) then
     return new;
   end if;
 

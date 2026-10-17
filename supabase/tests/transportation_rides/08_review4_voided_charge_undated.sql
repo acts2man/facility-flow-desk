@@ -107,11 +107,15 @@ select pg_temp.proof('V8 paid ride: pointing its charge link at another charge i
   pg_temp.err($q$update resident_transportation set pni_transaction_id = '00000000-0000-0000-0000-0000000007b3' where id = '00000000-0000-0000-0000-0000000008b5'$q$) is not null);
 select pg_temp.proof('V9 paid ride: deleting its charge row is still refused',
   pg_temp.err(format($q$delete from pni_transaction where id = %L$q$, pg_temp.charge('00000000-0000-0000-0000-0000000008b5'))) is not null);
--- An UNPAID ride is unchanged too: the sync still keeps its charge in step.
+-- Fifth review: a ride paid earlier (payout since voided) whose charge was
+-- voided stays "no charge": an amount change doesn't re-bill the resident.
+-- (Before the fifth review this check expected a new live charge.) A ride
+-- that was never paid keeps the Phase 3 behaviour: 09 N10.
 create temp table v10 as select pg_temp.err($q$update resident_transportation set override_total = 140 where id = '00000000-0000-0000-0000-0000000008b1'$q$) e;
-select pg_temp.proof('V10 unpaid ride (payout voided earlier) with a voided charge: an amount change gets a new live charge as before',
-  (select t.voided_at is null and t.amount = 140 from resident_transportation r join pni_transaction t on t.id = r.pni_transaction_id
-    where r.id = '00000000-0000-0000-0000-0000000008b1'));
+select pg_temp.proof('V10 ride paid earlier (payout voided) with a voided charge: an amount change does NOT re-bill the resident',
+  (select e is null from v10) and pg_temp.ride_charges() = (select n from base)
+  and pg_temp.charge('00000000-0000-0000-0000-0000000008b1') = (select charge0 from p where ride = '00000000-0000-0000-0000-0000000008b1'),
+  format('err=%s charges before=%s after=%s', (select e from v10), (select n from base), pg_temp.ride_charges()));
 
 -- ── D: a ride with no date ──
 insert into resident_transportation (id, resident_id, appointment_date, appointment_category, driver_id, who_pays)

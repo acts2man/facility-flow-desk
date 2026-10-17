@@ -262,11 +262,18 @@ appointment date (`transport_payout_period()`).
     from Payments or the Check Register still work. The paid-ride charge-link lock is unchanged.
   - A ride with no date can't be paid (`record_transport_payout` refuses it; the ride guard
     refuses linking an undated ride to a payment).
+- **Fifth review (2026-10-17):**
+  - The "no charge" holds after the payout is voided too: a ride that was ever paid by a ride
+    payout and whose charge was voided, removed or written off before the write gets no new
+    charge (notes, amount, restore, paying again). Rides never paid keep the Phase 3 behaviour;
+    switching the payer away and back still creates a fresh charge.
+  - CHECK `resident_transportation_paid_needs_date_check`: a paid ride must have a date, even on
+    a write no trigger sees.
 - Concurrent payouts can't record the same check number twice on one bank account.
 
 ### Vendor year-to-date, auto "1099 required", W-9 flag (✅ BUILT — Phase 5, Oct 2026)
 
-Migration `20261017050303_transportation_phase5_1099_tracking.sql`. Still **no stored totals**:
+Migration `20261017115311_transportation_phase5_1099_tracking.sql`. Still **no stored totals**:
 
 - `form_1099_report_rows(year)` is the report body (internal, no client grant);
   `get_form_1099_report(year)` is now the finance gate + a select from it (output proved
