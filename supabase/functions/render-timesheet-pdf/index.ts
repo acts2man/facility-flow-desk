@@ -2,7 +2,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { jsPDF } from "npm:jspdf@2.5.1";
 import autoTableMod from "npm:jspdf-autotable@3.8.2";
 import { docNounOf } from "../_shared/caregiverEmails.ts";
-import { authorizeRender, identifyCaller } from "../_shared/timesheetPdfAccess.ts";
+import { authorizeRender, canOpenTimesheetsPage, identifyCaller } from "../_shared/timesheetPdfAccess.ts";
 
 const _at: any = (autoTableMod as any)?.default ?? autoTableMod;
 function table(doc: any, opts: any) {
@@ -110,8 +110,8 @@ Deno.serve(async (req) => {
   const type = body?.type;
   const wantBase64 = body?.return_base64 === true;
 
-  // The caller's own client: anon key + their token, so can_run_payout() sees
-  // their auth.uid() and the timecard read goes through the table's policies.
+  // The caller's own client: anon key + their token, so their own profile and
+  // the timecard are read through the tables' policies, never the service role.
   const asCaller = caller.kind === "user"
     ? createClient(url, Deno.env.get("SUPABASE_ANON_KEY")!, {
         global: { headers: { Authorization: `Bearer ${caller.token}` } },
@@ -122,9 +122,15 @@ Deno.serve(async (req) => {
     caller,
     type,
     timecardId: body?.timecard_id,
-    canRunPayout: async () => {
-      const { data, error } = await asCaller!.rpc("can_run_payout");
-      return !error && data === true;
+    canOpenTimesheets: async () => {
+      const userId = (caller as { userId: string }).userId;
+      const { data: profile, error: pe } = await asCaller!.from("user_profile")
+        .select("email, role, is_admin, is_active, tab_access").eq("id", userId).maybeSingle();
+      if (pe || !profile?.email) return false;
+      const { data: rows, error: fe } = await asCaller!.from("functional_assignment")
+        .select("assigned_role").eq("user_email", profile.email);
+      if (fe) return false;
+      return canOpenTimesheetsPage(profile, rows);
     },
     readTimecard: async (id) => {
       const { data, error } = await asCaller!.from("timecard").select("*").eq("id", id).maybeSingle();

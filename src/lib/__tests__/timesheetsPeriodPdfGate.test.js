@@ -1,50 +1,102 @@
-// /timesheets: the pay-period PDF (it prints rates and totals) is offered only
-// to canViewPayRates; daily PDFs stay for everyone on the page. The edge
-// function refuses 'period' outside can_run_payout() on its own
-// (supabase/functions/_shared/__tests__/timesheetPdfAccess.test.ts); this
-// keeps the buttons from showing a door that answers 403.
+// /timesheets and the pay-period PDF. Owner decision 2026-10-17: anyone who can
+// open /timesheets may download the period sheet, rates included. So:
+//   1. the page offers the period buttons to everyone on it (no extra gate), and
+//   2. render-timesheet-pdf's server copy of "can open /timesheets"
+//      (canOpenTimesheetsPage) agrees with the client's canAccess for every
+//      role, additional role and tab token — this is the drift alarm.
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { canViewPayRates } from "@/lib/permissions";
+import { canAccess, ROLE_NAV_ACCESS } from "@/lib/permissions";
+import { AVAILABLE_TABS, TAB_CHILDREN } from "@/lib/tabAccessConfig";
+import {
+  canOpenTimesheetsPage,
+  TIMESHEETS_BLANKET_ROLES,
+  TIMESHEETS_TAB_TOKENS,
+} from "../../../supabase/functions/_shared/timesheetPdfAccess.ts";
 
 const src = fs.readFileSync(path.join(process.cwd(), "src/pages/Timesheets.jsx"), "utf8");
+const P = "/timesheets";
 
-describe("canViewPayRates seats", () => {
-  it("payroll tier only", () => {
-    for (const r of ["app_manager", "executive_director", "office_manager"]) expect(canViewPayRates(r)).toBe(true);
-    for (const r of ["compliance_manager", "home_director", "home_admin", "accounting_manager", "resident_services_coordinator", "caregiver", null, undefined])
-      expect(canViewPayRates(r)).toBe(false);
+// Every functional role the client knows, plus a role it doesn't.
+const ROLES = [...Object.keys(ROLE_NAV_ACCESS), "made_up_role"];
+// Every stored token shape: bare groups (grantable + legacy route groups) and
+// every Group:child token, including the legacy Workforce:pto key.
+const TOKENS = [
+  ...new Set([
+    ...AVAILABLE_TABS,
+    "Communications", "Compliance", "Documents", "Facilities", "Finance", "Placement",
+    "Reports", "Residents", "Setup", "System Settings", "System", "Workforce", "Bank Activity", "Billing",
+    ...Object.entries(TAB_CHILDREN).flatMap(([g, kids]) => kids.map((k) => `${g}:${k.key}`)),
+    "Workforce:pto",
+  ]),
+];
+
+const active = (o = {}) => ({ email: "x@example.com", role: "user", is_admin: false, is_active: true, tab_access: [], ...o });
+
+describe("server copy of the /timesheets rule matches canAccess", () => {
+  it("every role, with no tab grant", () => {
+    for (const r of ROLES) {
+      expect([r, canOpenTimesheetsPage(active(), [{ assigned_role: r }])]).toEqual([r, canAccess(r, "user", P, [], [])]);
+    }
+  });
+
+  it("every role × every single tab token", () => {
+    for (const r of ROLES) for (const t of TOKENS) {
+      const server = canOpenTimesheetsPage(active({ tab_access: [t] }), [{ assigned_role: r }]);
+      expect([r, t, server]).toEqual([r, t, canAccess(r, "user", P, [], [t])]);
+    }
+  });
+
+  it("additional roles never open it (server ignores them; so does canAccess)", () => {
+    for (const r of ROLES) for (const a of ROLES) {
+      expect([r, a, canAccess(r, "user", P, [a], [])]).toEqual([r, a, canAccess(r, "user", P, [], [])]);
+    }
+  });
+
+  it("the server's role and token lists are exactly what canAccess grants", () => {
+    expect(ROLES.filter((r) => canAccess(r, "user", P, [], []))).toEqual(
+      expect.arrayContaining(TIMESHEETS_BLANKET_ROLES),
+    );
+    expect(ROLES.filter((r) => canAccess(r, "user", P, [], [])).sort()).toEqual([...TIMESHEETS_BLANKET_ROLES].sort());
+    expect(TOKENS.filter((t) => canAccess("home_director", "user", P, [], [t])).sort()).toEqual([...TIMESHEETS_TAB_TOKENS].sort());
+  });
+
+  it("platform admin with no assignment row defaults to app_manager (AuthContext)", () => {
+    expect(canOpenTimesheetsPage(active({ role: "admin" }), [])).toBe(true);
+    expect(canOpenTimesheetsPage(active({ is_admin: true }), [])).toBe(true);
+    expect(canAccess("app_manager", "admin", P)).toBe(true);
+  });
+
+  it("legacy role names are normalized like AuthContext", () => {
+    expect(canOpenTimesheetsPage(active({ tab_access: ["Workforce"] }), [{ assigned_role: "care_home_director" }])).toBe(true);
+    expect(canOpenTimesheetsPage(active(), [{ assigned_role: "care_home_director" }])).toBe(false);
+  });
+
+  it("page gates: inactive → no (Troy excepted); non-admin without a role → no", () => {
+    expect(canOpenTimesheetsPage(active({ is_active: false }), [{ assigned_role: "executive_director" }])).toBe(false);
+    expect(canOpenTimesheetsPage(active({ is_active: false, email: "troy@reputationguardians.net" }), [{ assigned_role: "app_manager" }])).toBe(true);
+    expect(canOpenTimesheetsPage(active({ tab_access: ["Workforce"] }), [])).toBe(false);
+  });
+
+  it("fails closed on odd input", () => {
+    expect(canOpenTimesheetsPage(null, [])).toBe(false);
+    expect(canOpenTimesheetsPage(active(), null)).toBe(false);
+    expect(canOpenTimesheetsPage(active(), [{ assigned_role: "app_manager" }, { assigned_role: "caregiver" }])).toBe(false);
+    expect(canOpenTimesheetsPage(active({ tab_access: "Workforce" }), [{ assigned_role: "home_director" }])).toBe(false);
   });
 });
 
-describe("Timesheets.jsx period PDF gate", () => {
-  it("derives the gate from canViewPayRates(functionalRole)", () => {
-    expect(src).toMatch(/import \{[^}]*\bcanViewPayRates\b[^}]*\} from '@\/lib\/permissions'/);
-    expect(src).toContain("const canPeriodPdf = canViewPayRates(functionalRole);");
+describe("Timesheets.jsx offers the period PDF to everyone on the page", () => {
+  it("no pay-rate gate on the period buttons or the bulk modal", () => {
+    expect(src).not.toMatch(/canPeriodPdf/);
+    expect(src).toMatch(/<Button size="sm" variant="outline" onClick=\{\(\) => setShowBulk\(true\)\}/);
+    expect(src).toContain("{showBulk && <BulkDownloadModal");
+    expect(src).toContain("onDownloadPeriod={downloadPeriod} dlPeriod={dlPeriod}");
+    expect(src).toContain("{r.staffId && r.llcId && (() => {");
   });
 
-  it("hides the bulk 'Download PDFs' button and never mounts the modal without it", () => {
-    expect(src).toMatch(/\{canPeriodPdf && \(\s*<Button[^>]*onClick=\{\(\) => setShowBulk\(true\)\}/);
-    expect(src).toContain("{showBulk && canPeriodPdf && <BulkDownloadModal");
-    // Exactly one place mounts the modal and one opens it.
-    expect(src.match(/<BulkDownloadModal/g)).toHaveLength(1);
-    expect(src.match(/setShowBulk\(true\)/g)).toHaveLength(1);
-  });
-
-  it("per-row period button renders only when a handler is passed, and it is passed only to the gate", () => {
-    expect(src).toContain("onDownloadPeriod={canPeriodPdf ? downloadPeriod : null}");
-    expect(src).toContain("{onDownloadPeriod && r.staffId && r.llcId && (() => {");
-    // Every place handing the period handler down goes through the gate.
-    const passes = src.match(/onDownloadPeriod=\{[^}]*\}/g) || [];
-    expect(passes.length).toBeGreaterThan(0);
-    for (const p of passes) expect(p).toContain("canPeriodPdf");
-    // And the handler itself refuses without it.
-    expect(src).toMatch(/const downloadPeriod = async \(row\) => \{\s*if \(!canPeriodPdf \|\|/);
-  });
-
-  it("daily PDFs are untouched: no gate on downloadDaily or its buttons", () => {
-    expect(src).toMatch(/const downloadDaily = async \(row\) => \{\s*const id = row\?\.tc\?\.id;/);
+  it("daily PDFs are untouched", () => {
     const daily = src.match(/onDownloadDaily=\{[^}]*\}/g) || [];
     expect(daily.length).toBeGreaterThanOrEqual(3);
     for (const p of daily) expect(p).toBe("onDownloadDaily={downloadDaily}");

@@ -7,7 +7,9 @@
 //
 //   no Bearer token, or a token that is not a signed-in user  → 401
 //   the service-role key                                       → allowed (server callers)
-//   'period' (prints pay rates)  → can_run_payout(), run with the CALLER's token → else 403
+//   'period' (prints pay rates)  → the caller can open /timesheets (owner decision
+//                                  2026-10-17: everyone with the page may have the
+//                                  sheet, rates included) → else 403
 //   'daily'  (no money)          → the timecard is read with the CALLER's token, so
 //                                  the table's own permissions decide → else 404
 //
@@ -17,6 +19,50 @@ import { extractBearer } from "./triageAccess.ts";
 import { timingSafeEqual } from "./diagToken.ts";
 
 export type Refusal = { ok: false; status: 400 | 401 | 403 | 404; error: string };
+
+// ── Who can open /timesheets ────────────────────────────────────────────────
+// A copy of the client's rule, which lives in three places:
+//   • AuthContext.jsx   — the primary role is the user's functional_assignment
+//                         row (legacy names normalized); a platform admin with
+//                         no row defaults to app_manager.
+//   • AuthenticatedRoutes.jsx — inactive logins get Under Construction (Troy's
+//                         email excepted); a non-admin with no role gets
+//                         Pending Access.
+//   • permissions.canAccess("/timesheets") — the four blanket roles, a platform
+//                         admin with no role, or a tab_access token that expands
+//                         to /timesheets. No ROLE_NAV_ACCESS allow-list has it.
+// src/lib/__tests__/timesheetsPeriodPdfGate.test.js checks this against
+// canAccess for every role and tab token, so the two cannot drift silently.
+export const TIMESHEETS_BLANKET_ROLES = ["app_manager", "executive_director", "office_manager", "compliance_manager"];
+export const TIMESHEETS_TAB_TOKENS = ["Workforce", "Workforce:timesheets"];
+const TROY_EMAIL = "troy@reputationguardians.net";
+const LEGACY_ROLE_ALIASES: Record<string, string> = {
+  care_home_admin: "home_admin",
+  care_home_director: "home_director",
+  care_home_staff: "caregiver",
+};
+
+export type ProfileRow = {
+  email?: string | null; role?: string | null; is_admin?: boolean | null;
+  is_active?: boolean | null; tab_access?: unknown;
+};
+export type AssignmentRow = { assigned_role?: string | null };
+
+/** True when this login would be let onto /timesheets. Fails closed on odd input. */
+export function canOpenTimesheetsPage(profile: ProfileRow | null, assignments: AssignmentRow[] | null): boolean {
+  if (!profile || !Array.isArray(assignments)) return false;
+  // The client takes "the" row by email; two rows would make that a guess.
+  if (assignments.length > 1) return false;
+  if (profile.is_active !== true && profile.email !== TROY_EMAIL) return false;
+  const isPlatformAdmin = profile.role === "admin" || profile.is_admin === true;
+  const raw = assignments[0]?.assigned_role ?? null;
+  let role = raw ? (LEGACY_ROLE_ALIASES[raw] ?? raw) : null;
+  if (!role && isPlatformAdmin) role = "app_manager";
+  if (!role) return false;
+  if (TIMESHEETS_BLANKET_ROLES.includes(role)) return true;
+  const tabs = Array.isArray(profile.tab_access) ? profile.tab_access : [];
+  return tabs.some((t) => typeof t === "string" && TIMESHEETS_TAB_TOKENS.includes(t));
+}
 
 export type Caller =
   | { ok: true; kind: "service"; token: string }
@@ -53,7 +99,7 @@ export async function authorizeRender<T = Record<string, unknown>>(args: {
   caller: Caller;
   type: unknown;
   timecardId?: unknown;
-  canRunPayout: () => Promise<boolean>;
+  canOpenTimesheets: () => Promise<boolean>;
   readTimecard: (id: string) => Promise<T | null>;
 }): Promise<{ ok: true; timecard?: T } | Refusal> {
   const { caller, type } = args;
@@ -62,7 +108,7 @@ export async function authorizeRender<T = Record<string, unknown>>(args: {
 
   if (type === "period") {
     let allowed = false;
-    try { allowed = (await args.canRunPayout()) === true; } catch { allowed = false; }
+    try { allowed = (await args.canOpenTimesheets()) === true; } catch { allowed = false; }
     return allowed ? { ok: true } : { ok: false, status: 403, error: "forbidden" };
   }
 

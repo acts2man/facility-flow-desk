@@ -37,7 +37,7 @@ import {
 // targeted-send wrapper both scheduling boards use — one module owns the invoke,
 // the auth and the skip vocabulary) only when there is nothing usable.
 import { resendTimesheetLink, rowHasReusableLink, notDueYetRefusalMessage } from '@/lib/timesheetLinkResend';
-import { canApproveDoubleShift, canViewPayRates } from '@/lib/permissions';
+import { canApproveDoubleShift } from '@/lib/permissions';
 import { useAdjustmentScope } from '@/lib/useAdjustmentScope';
 import DoubleShiftBadge from '@/components/workforce/DoubleShiftBadge';
 import PayrollAdjustmentDialog from '@/components/workforce/PayrollAdjustmentDialog';
@@ -872,11 +872,6 @@ export default function Timesheets() {
   const qc = useQueryClient();
   // Only management may approve a double shift; caregivers / Team Leads never see it.
   const canDoubleShift = canApproveDoubleShift(functionalRole);
-  // The pay-period PDF prints each caregiver's rate and total, so its buttons
-  // (per row and the bulk "Download PDFs" modal) are payroll-tier only. The
-  // render-timesheet-pdf function refuses 'period' for anyone else (403) too.
-  // Daily PDFs carry no money and stay available to everyone on this page.
-  const canPeriodPdf = canViewPayRates(functionalRole);
   // Payroll adjustments are money, but an adjustment amount is an EXPENSE, not a
   // wage — so the gate is canCreatePayrollAdjustment, which is WIDER than
   // canViewPayRates and includes the Home Director / Team Lead who actually knows
@@ -1014,7 +1009,7 @@ export default function Timesheets() {
 
   // BUILD 2 — pay-period sheet for one caregiver at one LLC.
   const downloadPeriod = async (row) => {
-    if (!canPeriodPdf || !period || !row?.staffId || !row?.llcId) return;
+    if (!period || !row?.staffId || !row?.llcId) return;
     const key = api.recapKey(row.staffId, row.llcId);
     if (dlPeriod.has(key)) return;
     addTo(setDlPeriod, key);
@@ -1686,11 +1681,9 @@ export default function Timesheets() {
                   <RotateCcw className="w-4 h-4 mr-1" />Reset to default
                 </Button>
               )}
-              {canPeriodPdf && (
-                <Button size="sm" variant="outline" onClick={() => setShowBulk(true)} disabled={!period || !filtered.length}>
-                  <FileDown className="w-4 h-4 mr-1" />Download PDFs
-                </Button>
-              )}
+              <Button size="sm" variant="outline" onClick={() => setShowBulk(true)} disabled={!period || !filtered.length}>
+                <FileDown className="w-4 h-4 mr-1" />Download PDFs
+              </Button>
               <Button size="sm" variant="outline" onClick={() => setShowRecap(true)} disabled={!period || !rows.length}>
                 <MailCheck className="w-4 h-4 mr-1" />Send recaps
               </Button>
@@ -1736,7 +1729,7 @@ export default function Timesheets() {
             onOpenPreview={setPreviewRow}
             onEnter={setEnterRow} onEdit={setEditRow}
             onDownloadDaily={downloadDaily} dlDaily={dlDaily}
-            onDownloadPeriod={canPeriodPdf ? downloadPeriod : null} dlPeriod={dlPeriod}
+            onDownloadPeriod={downloadPeriod} dlPeriod={dlPeriod}
             canDoubleShift={canDoubleShift} onDoubleShift={setDsRow}
             canAdjustRow={canAdjustRow} onAdjust={setAdjRow}
             onResendLink={doResendLink} resending={resending} resentOk={resentOk}
@@ -1944,7 +1937,7 @@ export default function Timesheets() {
         />
       )}
       {showRecap && <SendRecapsModal period={period} rows={rows} onClose={() => setShowRecap(false)} onQueued={refetchRecaps} />}
-      {showBulk && canPeriodPdf && <BulkDownloadModal period={period} rows={filtered} onClose={() => setShowBulk(false)} />}
+      {showBulk && <BulkDownloadModal period={period} rows={filtered} onClose={() => setShowBulk(false)} />}
       <RejectTimecardDialog
         row={rejectRow}
         open={!!rejectRow}
@@ -2345,7 +2338,7 @@ function GridTable({ rows, isLoading, now = Date.now(), selectable, selected, on
                       <div className="flex items-center gap-1.5">
                         <RecapBadge recap={recapByKey[api.recapKey(r.staffId, r.llcId)]} />
                         {/* BUILD 2: per-caregiver pay-period sheet (this caregiver at this LLC). */}
-                        {onDownloadPeriod && r.staffId && r.llcId && (() => {
+                        {r.staffId && r.llcId && (() => {
                           const busy = dlPeriod?.has(api.recapKey(r.staffId, r.llcId));
                           return (
                             <Button

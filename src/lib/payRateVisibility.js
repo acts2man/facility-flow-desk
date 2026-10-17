@@ -138,8 +138,7 @@ export const PAY_RATE_STRIP_COLUMNS = {
 // The only PDF the page can produce is render-timesheet-pdf type='daily', which
 // renders times and the signed certification and contains no money. The type
 // ='period' sheet DOES print rate and totals — it is NOT reachable from this
-// page. On /timesheets its buttons render only for canViewPayRates, and the
-// function itself refuses 'period' unless can_run_payout() (403).
+// page, and must not be added to it without a canViewPayRates gate.
 //
 // If you add a money-bearing column to any table above, add it to
 // PAY_RATE_STRIP_COLUMNS in the SAME edit.

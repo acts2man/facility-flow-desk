@@ -1,7 +1,10 @@
 // Who may call render-timesheet-pdf, asserted without a deploy: the pure gate
 // (identifyCaller / authorizeRender), then the real index.ts handler driven
 // end to end against a fake Supabase so the wiring is proven too — the 401,
-// the 403 on 'period', and the 'daily' read going through the caller's token.
+// the 'period' rule (owner decision 2026-10-17: anyone who can open
+// /timesheets, rates included; everyone else 403), and the 'daily' read going
+// through the caller's token. canOpenTimesheetsPage itself is checked against
+// the client's canAccess in src/lib/__tests__/timesheetsPeriodPdfGate.test.js.
 
 import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
 import { authorizeRender, identifyCaller, type Caller } from "../timesheetPdfAccess.ts";
@@ -38,8 +41,8 @@ describe("identifyCaller", () => {
 });
 
 describe("authorizeRender", () => {
-  it("period: 403 unless can_run_payout() is true", async () => {
-    const r = (v: () => Promise<boolean>) => authorizeRender({ caller: USER, type: "period", canRunPayout: v, readTimecard: never });
+  it("period: 403 unless the caller can open /timesheets", async () => {
+    const r = (v: () => Promise<boolean>) => authorizeRender({ caller: USER, type: "period", canOpenTimesheets: v, readTimecard: never });
     expect(await r(async () => false)).toEqual({ ok: false, status: 403, error: "forbidden" });
     expect(await r(never)).toMatchObject({ ok: false, status: 403 }); // error fails closed
     expect(await r(async () => true)).toEqual({ ok: true });
@@ -47,28 +50,45 @@ describe("authorizeRender", () => {
   it("daily: hands back the row the caller could read, 404 otherwise", async () => {
     const row = { id: "tc1" };
     const r = (read: (id: string) => Promise<unknown>, id: unknown = "tc1") =>
-      authorizeRender({ caller: USER, type: "daily", timecardId: id, canRunPayout: never, readTimecard: read as any });
+      authorizeRender({ caller: USER, type: "daily", timecardId: id, canOpenTimesheets: never, readTimecard: read as any });
     expect(await r(async () => row)).toEqual({ ok: true, timecard: row });
     expect(await r(async () => null)).toEqual({ ok: false, status: 404, error: "timecard_not_found" });
     expect(await r(never)).toMatchObject({ ok: false, status: 404 });
     expect(await r(async () => row, null)).toMatchObject({ ok: false, status: 400 });
   });
   it("service role is allowed both types without lookups", async () => {
-    expect(await authorizeRender({ caller: SVC, type: "period", canRunPayout: never, readTimecard: never })).toEqual({ ok: true });
-    expect(await authorizeRender({ caller: SVC, type: "daily", timecardId: "x", canRunPayout: never, readTimecard: never })).toEqual({ ok: true });
+    expect(await authorizeRender({ caller: SVC, type: "period", canOpenTimesheets: never, readTimecard: never })).toEqual({ ok: true });
+    expect(await authorizeRender({ caller: SVC, type: "daily", timecardId: "x", canOpenTimesheets: never, readTimecard: never })).toEqual({ ok: true });
   });
   it("unknown type is 400", async () => {
-    expect(await authorizeRender({ caller: USER, type: "x", canRunPayout: never, readTimecard: never })).toMatchObject({ ok: false, status: 400 });
+    expect(await authorizeRender({ caller: USER, type: "x", canOpenTimesheets: never, readTimecard: never })).toMatchObject({ ok: false, status: 400 });
   });
 });
 
 // ── The real handler, end to end against a fake Supabase ─────────────────────
 
-// Users by session token. Roles as can_run_payout() would see them.
-const USERS: Record<string, { id: string; payroll: boolean; canRead: string[] }> = {
-  "tok-teamlead": { id: "u-tl", payroll: false, canRead: ["tc-ok"] },
-  "tok-approver": { id: "u-ap", payroll: false, canRead: ["tc-ok"] },
-  "tok-payroll": { id: "u-pr", payroll: true, canRead: ["tc-ok"] },
+// Logins by session token: their user_profile row and functional_assignment
+// rows, as the caller's own client would read them. Shapes match live data
+// read on 2026-10-17 (e.g. the Home Director's access comes from a "Workforce"
+// tab grant, not from the role).
+type Login = { id: string; profile: Record<string, unknown> | null; fa: { assigned_role: string }[]; profileError?: boolean; canRead: string[] };
+const L = (id: string, role: string | null, o: Record<string, unknown> = {}, x: Partial<Login> = {}): Login => ({
+  id,
+  profile: { email: `${id}@example.com`, role: "user", is_admin: false, is_active: true, tab_access: [], ...o },
+  fa: role ? [{ assigned_role: role }] : [],
+  canRead: ["tc-ok"],
+  ...x,
+});
+const USERS: Record<string, Login> = {
+  "tok-ed": L("u-ed", "executive_director", { role: "admin" }),
+  "tok-teamlead": L("u-tl", "compliance_manager", { tab_access: ["Communications", "Documents", "Workforce"] }),
+  "tok-hd": L("u-hd", "home_director", { tab_access: ["Placement", "Residents", "Workforce"] }),
+  "tok-hd-notab": L("u-hd2", "home_director", { tab_access: ["Residents"] }),
+  "tok-acct": L("u-acct", "accounting_manager", { tab_access: ["Facilities:care-homes"] }),
+  "tok-caregiver": L("u-cg", "caregiver"),
+  "tok-inactive-ed": L("u-ied", "executive_director", { is_active: false }),
+  "tok-profile-error": L("u-err", "executive_director", {}, { profileError: true }),
+  "tok-approver": L("u-ap", "home_director", { tab_access: ["Workforce:timecard-approval"] }),
 };
 const TIMECARDS: Record<string, any> = {
   "tc-ok": { id: "tc-ok", staff_id: "s1", facility_id: "f1", work_date: "2026-10-01", clock_in: "2026-10-01T15:00:00Z", clock_out: "2026-10-02T15:00:00Z", signature_name: "A B", signed_at: "2026-10-02T15:00:00Z", entry_source: "link" },
@@ -88,21 +108,25 @@ function fakeClient(key: string, opts?: any) {
   const token = auth ? String(auth).replace(/^Bearer /, "") : null;
   const who = key === SERVICE ? "service" : `caller:${token}`;
   log.clients.push({ key, auth });
+  const me = USERS[token ?? ""];
 
   const query = (table: string) => {
     const f: Record<string, unknown> = {};
-    let cols = "";
     const q: any = {
-      select(c: string) { cols = c; log.reads.push({ client: who, table, cols: c }); return q; },
+      select(c: string) { log.reads.push({ client: who, table, cols: c }); return q; },
       eq(k: string, v: unknown) { f[k] = v; return q; },
       in() { return q; }, gte() { return q; }, lte() { return q; },
       update() { log.updates.push(table); return q; },
       maybeSingle: async () => {
+        if (table === "user_profile") {
+          if (me?.profileError) return { data: null, error: { message: "boom" } };
+          const u = Object.values(USERS).find((x) => x.id === f.id);
+          return { data: u?.profile ?? null, error: null };
+        }
         if (table === "timecard") {
           const row = TIMECARDS[f.id as string] ?? null;
           if (who === "service") return { data: row, error: null };
-          const u = USERS[token ?? ""];
-          return { data: u && row && u.canRead.includes(row.id) ? row : null, error: null };
+          return { data: me && row && me.canRead.includes(row.id) ? row : null, error: null };
         }
         if (table === "staff") return { data: { first_name: "A", last_name: "B", pay_rate: 170 }, error: null };
         if (table === "facility") return { data: { display_name: "Home", llc_id: "L1" }, error: null };
@@ -111,9 +135,13 @@ function fakeClient(key: string, opts?: any) {
         return { data: null, error: null };
       },
       then(res: any, rej: any) {
-        // Awaited list reads (facility list, period timecards).
-        const data = table === "facility" ? [{ id: "f1", display_name: "Home" }]
-          : table === "timecard" ? [{ ...TIMECARDS["tc-ok"] }] : [];
+        // Awaited list reads.
+        let data: unknown[] = [];
+        if (table === "functional_assignment") {
+          const u = Object.values(USERS).find((x) => (x.profile as any)?.email === f.user_email);
+          data = u?.fa ?? [];
+        } else if (table === "facility") data = [{ id: "f1", display_name: "Home" }];
+        else if (table === "timecard") data = [{ ...TIMECARDS["tc-ok"] }];
         return Promise.resolve({ data, error: null }).then(res, rej);
       },
     };
@@ -122,11 +150,7 @@ function fakeClient(key: string, opts?: any) {
 
   return {
     from: query,
-    rpc: async (fn: string) => {
-      log.rpcs.push({ client: who, fn });
-      if (who === "service") return { data: true, error: null };
-      return { data: !!USERS[token ?? ""]?.payroll, error: null };
-    },
+    rpc: async (fn: string) => { log.rpcs.push({ client: who, fn }); return { data: null, error: { message: "no rpc expected" } }; },
     auth: {
       getUser: async (t: string) => {
         const u = USERS[t];
@@ -165,57 +189,65 @@ const call = (body: unknown, token?: string) =>
     body: JSON.stringify(body),
   }));
 const PERIOD = { type: "period", staff_id: "s1", llc_id: "L1", period_start: "2026-10-01", period_end: "2026-10-15" };
+const noMoneyRead = () => log.reads.filter((r) => r.table === "staff" || r.table === "staff_role_assignment");
 
 describe("render-timesheet-pdf handler", () => {
-  it("(a) anon key, no signed-in user → 401, nothing read or written", async () => {
+  it("anon key / no token → 401, nothing read or written", async () => {
     for (const tok of [undefined, ANON]) {
       const res = await call(PERIOD, tok);
       expect(res.status).toBe(401);
       expect(await res.json()).toEqual({ ok: false, error: "unauthorized" });
     }
-    expect(await (await call({ type: "daily", timecard_id: "tc-ok" }, ANON)).status).toBe(401);
+    expect((await call({ type: "daily", timecard_id: "tc-ok" }, ANON)).status).toBe(401);
     expect(log.reads).toEqual([]);
     expect(log.uploads).toEqual([]);
   });
 
-  it("(b) Team Lead asking for a period PDF → 403, no pay rate read, no file", async () => {
-    const res = await call(PERIOD, "tok-teamlead");
-    expect(res.status).toBe(403);
-    const body = await res.json();
-    expect(body).toEqual({ ok: false, error: "forbidden" });
-    expect(JSON.stringify(body)).not.toMatch(/total|rate/);
-    // can_run_payout ran with the Team Lead's own token, not the service role.
-    expect(log.rpcs).toEqual([{ client: "caller:tok-teamlead", fn: "can_run_payout" }]);
-    expect(log.reads.filter((r) => r.table === "staff" || r.table === "staff_role_assignment")).toEqual([]);
-    expect(log.uploads).toEqual([]);
-  });
+  for (const [tok, label] of [["tok-ed", "Executive Director"], ["tok-teamlead", "Team Lead"], ["tok-hd", "Home Director with the Workforce grant"]] as const) {
+    it(`${label} (can open /timesheets) gets the period PDF with rates`, async () => {
+      const res = await call(PERIOD, tok);
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.ok).toBe(true);
+      expect(body.total).toBe(170);
+      // The access lookup used the caller's own client, never the service role.
+      const acl = log.reads.filter((r) => r.table === "user_profile" || r.table === "functional_assignment");
+      expect(acl.map((r) => `${r.client}/${r.table}`)).toEqual([`caller:${tok}/user_profile`, `caller:${tok}/functional_assignment`]);
+      expect(log.clients).toContainEqual({ key: ANON, auth: `Bearer ${tok}` });
+      expect(log.rpcs).toEqual([]);
+    });
+  }
 
-  it("(c) payroll user still gets the period PDF with rates", async () => {
-    const res = await call(PERIOD, "tok-payroll");
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.ok).toBe(true);
-    expect(body.total).toBe(170);
-    expect(body.signed_url).toMatch(/period\/s1\//);
-    expect(log.rpcs).toEqual([{ client: "caller:tok-payroll", fn: "can_run_payout" }]);
-    // The caller client is the anon key carrying the caller's token.
-    expect(log.clients).toContainEqual({ key: ANON, auth: "Bearer tok-payroll" });
-  });
+  for (const [tok, label] of [
+    ["tok-acct", "Accounting Manager (no /timesheets)"],
+    ["tok-caregiver", "caregiver login (no /timesheets)"],
+    ["tok-hd-notab", "Home Director without the Workforce grant"],
+    ["tok-inactive-ed", "inactive Executive Director"],
+    ["tok-profile-error", "profile lookup error (fails closed)"],
+  ] as const) {
+    it(`${label} → 403 on period, no pay read, no file`, async () => {
+      const res = await call(PERIOD, tok);
+      expect(res.status).toBe(403);
+      const body = await res.json();
+      expect(body).toEqual({ ok: false, error: "forbidden" });
+      expect(noMoneyRead()).toEqual([]);
+      expect(log.uploads).toEqual([]);
+      expect(log.updates).toEqual([]);
+    });
+  }
 
-  it("(d) approver gets a daily PDF for a timecard they can read, read with their token", async () => {
+  it("daily: a timecard the caller can read → 200, read with their token, no access lookup", async () => {
     const res = await call({ type: "daily", timecard_id: "tc-ok" }, "tok-approver");
     expect(res.status).toBe(200);
     expect((await res.json()).ok).toBe(true);
-    const tcReads = log.reads.filter((r) => r.table === "timecard");
-    expect(tcReads.map((r) => r.client)).toEqual(["caller:tok-approver"]);
-    expect(log.rpcs).toEqual([]); // daily never needs can_run_payout
+    expect(log.reads.filter((r) => r.table === "timecard").map((r) => r.client)).toEqual(["caller:tok-approver"]);
+    expect(log.reads.filter((r) => r.table === "user_profile")).toEqual([]);
   });
 
-  it("(d) approver is refused a timecard they cannot read → 404, no file", async () => {
+  it("daily: a timecard the caller cannot read → 404, no file", async () => {
     const res = await call({ type: "daily", timecard_id: "tc-hidden" }, "tok-approver");
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({ ok: false, error: "timecard_not_found" });
-    expect(log.reads.filter((r) => r.table === "timecard").map((r) => r.client)).toEqual(["caller:tok-approver"]);
     expect(log.uploads).toEqual([]);
     expect(log.updates).toEqual([]);
   });
@@ -223,6 +255,6 @@ describe("render-timesheet-pdf handler", () => {
   it("service-role caller is still allowed (future server callers)", async () => {
     const res = await call(PERIOD, SERVICE);
     expect(res.status).toBe(200);
-    expect(log.rpcs).toEqual([]);
+    expect(log.reads.filter((r) => r.table === "user_profile")).toEqual([]);
   });
 });
