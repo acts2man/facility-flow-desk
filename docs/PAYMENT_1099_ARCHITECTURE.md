@@ -288,7 +288,7 @@ appointment date (`transport_payout_period()`).
 
 ### Vendor year-to-date, auto "1099 required", W-9 flag (✅ BUILT — Phase 5, Oct 2026)
 
-Migration `20261017115311_transportation_phase5_1099_tracking.sql`. Still **no stored totals**:
+Migration `20261017173419_transportation_phase5_1099_tracking.sql`. Still **no stored totals**:
 
 - `form_1099_report_rows(year)` is the report body (internal, no client grant);
   `get_form_1099_report(year)` is now the finance gate + a select from it (output proved

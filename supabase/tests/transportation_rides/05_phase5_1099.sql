@@ -1,4 +1,4 @@
--- Behaviour of 20261017115311_transportation_phase5_1099_tracking.sql:
+-- Behaviour of 20261017173419_transportation_phase5_1099_tracking.sql:
 -- year-to-date per vendor (live, per calendar year), automatic "1099 required"
 -- at the threshold, the W-9 flag, and the non-blocking Record Payment warning.
 -- Runs after 04 (rides e001/e002 are unpaid again after its void).
