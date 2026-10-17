@@ -65,54 +65,71 @@ jobs:
           ls /usr/lib/postgresql/*/bin/initdb
 
       - name: ach inference proofs
+        if: ${{ !cancelled() }}
         run: bash scripts/verify-ach-inference-sql.sh
 
       - name: staff loan proofs
+        if: ${{ !cancelled() }}
         run: bash scripts/verify-loan-sql.sh
 
       - name: payout unsettled-day proofs
+        if: ${{ !cancelled() }}
         run: bash scripts/verify-payout-unsettled-sql.sh
 
       - name: payout rate-resolution proofs
+        if: ${{ !cancelled() }}
         run: bash scripts/verify-payout-rate-sql.sh
 
       - name: get_outstanding_payouts payroll-tier check proofs (SET ROLE authenticated per login)
+        if: ${{ !cancelled() }}
         run: bash scripts/verify-outstanding-payouts-role-sql.sh
 
       - name: payout / pay-data functions payroll-tier check proofs (SET ROLE authenticated per login, anon, cron path)
+        if: ${{ !cancelled() }}
         run: bash scripts/verify-close-payout-functions-sql.sh
 
       - name: payout engine rate/basis proofs (generate_disbursement_batch)
+        if: ${{ !cancelled() }}
         run: bash scripts/verify-disbursement-rate-sql.sh
 
       - name: task module proofs
+        if: ${{ !cancelled() }}
         run: bash scripts/verify-task-sql.sh
 
       - name: has_matched_payments sync proofs
+        if: ${{ !cancelled() }}
         run: bash scripts/verify-matched-flag-sql.sh
 
       - name: vendor 1099 form type + year-end report proofs
+        if: ${{ !cancelled() }}
         run: bash scripts/verify-form-1099-sql.sh
 
       - name: timesheet link extend-deadline proofs (incl. SET ROLE permission checks)
+        if: ${{ !cancelled() }}
         run: bash scripts/verify-extend-timesheet-links-sql.sh
 
       - name: deposit into another person's account (staff.payout_deposit_*) proofs
+        if: ${{ !cancelled() }}
         run: bash scripts/verify-payout-deposit-holder-sql.sh
 
       - name: PIN-locked sensitive documents (ach_cc_form) proofs (incl. SET ROLE permission checks)
+        if: ${{ !cancelled() }}
         run: bash scripts/verify-pin-locked-documents-sql.sh
 
       - name: one 6-digit PIN for everything (shared lockout, one reset, old PINs cleared) proofs
+        if: ${{ !cancelled() }}
         run: bash scripts/verify-one-pin-sql.sh
 
       - name: lead tentative hold (CHECKs with NULL guards, same-home/same-room trigger, audit rows, no assignment/bed/room/resident change) proofs
+        if: ${{ !cancelled() }}
         run: bash scripts/verify-lead-tentative-hold-sql.sh
 
       - name: transportation rides (phase 1 pricing/LLC/write-in vendor, dentist columns, phase 3 PNI charge sync + paid-ride lock + needs_statement) proofs
+        if: ${{ !cancelled() }}
         run: bash scripts/verify-transportation-rides-sql.sh
 
       - name: placement_type follows the destination home on a move (bed lease <-> regular, through the real transfer_resident) + Robert Single correction proofs
+        if: ${{ !cancelled() }}
         run: bash scripts/verify-placement-type-sync-sql.sh
 
       - name: Reminder — blind spot
