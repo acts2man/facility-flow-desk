@@ -78,15 +78,6 @@ as $$
   select public.pni_recipient_profile_id(p_resident_id) is not null;
 $$;
 
-revoke execute on function public.pni_is_valid_email(text) from public, anon;
-revoke execute on function public.pni_recipient_profile_id(uuid) from public, anon;
-revoke execute on function public.pni_recipient_email(uuid) from public, anon;
-revoke execute on function public.pni_has_private_pay_profile(uuid) from public, anon;
-grant execute on function public.pni_is_valid_email(text) to authenticated, service_role;
-grant execute on function public.pni_recipient_profile_id(uuid) to authenticated, service_role;
-grant execute on function public.pni_recipient_email(uuid) to authenticated, service_role;
-grant execute on function public.pni_has_private_pay_profile(uuid) to authenticated, service_role;
-
 drop function public.get_pni_outstanding(numeric);
 
 create function public.get_pni_outstanding(p_min_owed numeric DEFAULT 0.01)
@@ -177,7 +168,22 @@ where coalesce(r.is_soft_deleted, false) = false
 order by (a.purchases - a.deposits) desc;
 $function$;
 
-revoke execute on function public.get_pni_outstanding(numeric) from public, anon;
+-- ── Grants (explicit, last) ────────────────────────────────────────────────
+-- Executable ONLY by the owner (postgres), authenticated and service_role —
+-- exactly the live ACL of get_pni_outstanding today:
+--   {postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}
+-- A new function gets EXECUTE for PUBLIC by default (and anon inherits it),
+-- so PUBLIC and anon lose everything first. The four helpers get the same ACL.
+revoke all on function public.get_pni_outstanding(numeric) from public, anon;
+revoke all on function public.pni_is_valid_email(text) from public, anon;
+revoke all on function public.pni_recipient_profile_id(uuid) from public, anon;
+revoke all on function public.pni_recipient_email(uuid) from public, anon;
+revoke all on function public.pni_has_private_pay_profile(uuid) from public, anon;
+
 grant execute on function public.get_pni_outstanding(numeric) to authenticated, service_role;
+grant execute on function public.pni_is_valid_email(text) to authenticated, service_role;
+grant execute on function public.pni_recipient_profile_id(uuid) to authenticated, service_role;
+grant execute on function public.pni_recipient_email(uuid) to authenticated, service_role;
+grant execute on function public.pni_has_private_pay_profile(uuid) to authenticated, service_role;
 
 notify pgrst, 'reload schema';
