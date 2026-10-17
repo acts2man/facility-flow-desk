@@ -18,7 +18,7 @@ import { canChangeRoomType } from "@/lib/permissions";
 import { useAuth } from "@/lib/AuthContext";
 import ChangeRoomTypeDialog from "@/components/vacancy/ChangeRoomTypeDialog";
 import { todayLA } from "@/lib/dateLA";
-import { indexTentativeHolds, countTentativeCards, cardPlaceText, TENTATIVE_STYLE } from "@/lib/tentativeHold";
+import { indexTentativeHolds, countTentativeCards, cardPlaceText, cardPlaceTitle, TENTATIVE_STYLE } from "@/lib/tentativeHold";
 import TentativeCard from "@/components/vacancy/TentativeCard";
 import { fetchHoldLeads, HOLD_LEADS_QUERY_KEY } from "@/lib/tentativeHoldData";
 
@@ -374,7 +374,8 @@ function FacilityPanel({ facility, rooms, beds, activeAssignments, facilityIdByB
                     <TentativeCard
                       key={`tentative-${hold.leadId}`}
                       hold={hold}
-                      placeText={cardPlaceText(hold, room.room_number, facilityBeds)}
+                      placeText={cardPlaceText(hold, room.room_number)}
+                      placeTitle={cardPlaceTitle(hold, facilityBeds)}
                     />
                   ))}
                 </React.Fragment>
