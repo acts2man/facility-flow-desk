@@ -472,7 +472,26 @@ The repo is connected to **Netlify** (site `sacramentocrm`). **Merging to `main`
 1. Open a PR against `main` in `acts2man/facility-flow-desk` and get it merged (manual review — see Section 1).
 2. Every PR gets a Netlify **deploy preview** at `https://deploy-preview-<PR#>--sacramentocrm.netlify.app` (posted as a PR comment and the `Redirect rules / Header rules / Pages changed - sacramentocrm` checks). Use it to look at a UI change running **before** merge.
 3. On merge, Netlify builds `main` and publishes it to the live site (**https://sacseniorcarecrm.com**). Merge = live.
-4. Database migrations are separate: the Supabase GitHub integration applies them on the same merge (see §0A). The frontend can be live before or after the migration lands, so a UI change that needs new schema must tolerate the schema not being there yet, or ship its migration first.
+4. Database migrations are separate: the Supabase GitHub integration applies them on the same merge (see §0A). Edge functions deploy on merge only when declared in `supabase/config.toml` (see below). The frontend can be live before or after the migration lands, so a UI change that needs new schema must tolerate the schema not being there yet, or ship its migration first.
+
+### What a merge to `main` deploys (checked 2026-10-17)
+
+There is **no deploy workflow in this repo**. `.github/workflows/` holds only pre-merge lint/verify jobs (they run on `pull_request`, never on a push to `main`). Everything below runs through services configured outside the repo.
+
+| What | How it reaches production on merge | Evidence / unknowns |
+|---|---|---|
+| Frontend | Netlify builds and publishes `main` (site `sacramentocrm`). | Netlify settings are not in the repo (no `netlify.toml`). |
+| Migrations | Supabase GitHub integration, "Deploy to production" (§0A): applies pending `supabase/migrations/*` files. | Ledger rows with `created_by = null` match merges. The integration's settings are not visible from the repo. |
+| Edge functions | Supabase GitHub integration deploys **only the functions declared in `supabase/config.toml`** (`[functions.<slug>]`). Undeclared functions are **never** deployed by a merge. Changing their code on `main` does not change live; someone has to deploy them by hand (`supabase functions deploy <slug>`, the MCP, or the dashboard). | Supabase docs say this. Live data agrees: before #937, `config.toml` declared no functions, and no merge changed a live function. #937 added `[functions.hold-notification-check]`, and live version 66 (the 410 code) appeared at 16:03:04 UTC, 35 s after the merge. Not known: whether a declared function redeploys on every merge or only when its files change, and whether removing a declaration deletes the live function. |
+
+**Today only `hold-notification-check` is declared.** Every other function in `supabase/functions/` deploys by hand, so `main` and live can drift apart. Read live with `get_edge_function` before you assume they match.
+
+**Failed deploys.** The integration runs **after** the merge, so it cannot block that merge. Whether a required "Supabase" status check exists for later PRs is **not known** (branch protection is not visible from the repo). §0A records two months of production migration failures nobody noticed. Treat a failed deploy as silent unless you check the ledger or live functions.
+
+> **⚠️ Do not revert #937, in whole or in part, without reading this.**
+> - Reverting **only the 410 commit** (`1bed294`), or restoring `docs/archive/hold-notification-check.v65.ts.txt` into `supabase/functions/hold-notification-check/index.ts` while the `config.toml` declaration stays, **redeploys the version 65 emailing code on merge.** `email_sandbox` is off. v65 has no go-live cutoff: on its next authenticated call it emails `billing@mastercareplan.com` for every unsent hold (~47 on 2026-10-17) and stamps ~101 `resident_hold_event` rows.
+> - Reverting the **whole merge** removes both the function folder and the declaration. By the documented behaviour nothing is then declared and nothing deploys, so live should stay on the 410 version. That is not tested, and whether the integration then deletes the live function is not known.
+> - The safe way to change it: **move forward, never revert.** Open a new PR that edits `supabase/functions/hold-notification-check/index.ts` to the code you want and keeps `verify_jwt = true`. Merging it deploys that code.
 
 > Lovable traces remain in the code (`lovable-tagger` in `vite.config.js`, Lovable preview-host detection in `index.html`). Lovable is not part of the publish path.
 
