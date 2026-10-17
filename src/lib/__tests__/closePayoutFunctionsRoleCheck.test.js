@@ -142,6 +142,23 @@ describe("payout / pay-data functions are closed to non-payroll logins", () => {
     }
   });
 
+  // UPDATED DELIBERATELY (2026-10-17). This migration left create_extra_days_payout
+  // open because home_director / compliance_manager use it. It is now closed by
+  // 20261017042345_lock_extra_days_1099_and_rate_type_functions.sql with a rule
+  // that keeps those seats, home-scoped (Troy's decision): payroll tier at any
+  // home, home_director / compliance_manager only at their own homes. The
+  // assertion above still holds for THIS file; this one pins where the rule
+  // now lives so "left open on purpose" can no longer be read as current.
+  it("create_extra_days_payout is no longer open: the 20261017042345 migration gates it", () => {
+    const next = fs.readFileSync(
+      path.join(ROOT, "supabase/migrations/20261017042345_lock_extra_days_1099_and_rate_type_functions.sql"),
+      "utf8",
+    );
+    expect(next).toContain("CREATE OR REPLACE FUNCTION public.create_extra_days_payout(");
+    expect(next).toContain("public._has_functional_role(array['home_director','compliance_manager'])");
+    expect(next).toContain("from user_facility_access ufa");
+  });
+
   it("keeps the rollback grants", () => {
     for (const [n, s] of Object.entries(SIGS)) {
       if (n === "check_unbacked_paid_timecards") continue;
