@@ -2,7 +2,7 @@
 //
 // The pay-period rule lives in ONE place in the database —
 // public.transport_payout_period(date), migration
-// 20261016145525_transportation_payouts_phase4.sql — and is mirrored here so
+// 20261017041045_transportation_payouts_phase4.sql — and is mirrored here so
 // the page can group rides without a round trip. transportPayouts.test.js runs
 // the same cases as supabase/tests/transportation_rides/04_phase4_payouts.sql.
 //

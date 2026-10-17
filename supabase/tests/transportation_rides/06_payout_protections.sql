@@ -65,9 +65,11 @@ select pg_temp.check('the link flag is closed again after the payout',
 select pg_temp.refused('direct unlink of a paid ride',
   $q$update resident_transportation set contractor_payment_id = null where id = '00000000-0000-0000-0000-00000000f601'$q$,
   'only by recording or voiding');
+-- Refused by this guard, or (once 20261017040720 is on main) earlier by the
+-- paid-ride price lock; either message is a refusal.
 select pg_temp.refused('unlink + change payer in one statement (the review''s double-pay path)',
   $q$update resident_transportation set contractor_payment_id = null, who_pays = 'resident_rp', resident_pay_method = 'backbill' where id = '00000000-0000-0000-0000-00000000f601'$q$,
-  'only by recording or voiding');
+  'only by recording or voiding|already recorded');
 -- Driver relinked to another vendor: a paid ride keeps the payee it was paid to.
 update transport_driver set vendor_id = '00000000-0000-0000-0000-00000000a003' where driver_key = 'gina_walker';
 update resident_transportation set notes = 'touch' where id = '00000000-0000-0000-0000-00000000f601';

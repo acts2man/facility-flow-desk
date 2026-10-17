@@ -313,7 +313,7 @@ begin
   v_pend   := coalesce(p_period_end, v_pend);
 
   -- W-9 / 1099 warnings never block the payment. vendor_1099_payment_warnings()
-  -- is defined by the Phase 5 migration (20261016145527, same PR); plpgsql
+  -- is defined by the Phase 5 migration (20261017041047, same PR); plpgsql
   -- resolves it when this runs, not when it is created.
   v_warnings := v_warnings || public.vendor_1099_payment_warnings(p_vendor_id, p_pay_date, v_total);
 
