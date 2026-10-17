@@ -1,6 +1,6 @@
 // ── Vendor 1099 year-to-date (Phase 5 of the transportation build) ──────────
 // Totals are NEVER stored. They come from get_vendor_1099_ytd(year, vendor_ids)
-// (supabase/migrations/20261017041047_transportation_phase5_1099_tracking.sql),
+// (supabase/migrations/20261017050303_transportation_phase5_1099_tracking.sql),
 // which uses the same math as the year-end 1099 report. These helpers only
 // shape those rows for the screen.
 import { supabase } from "@/lib/supabaseClient";
