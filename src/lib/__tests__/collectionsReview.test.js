@@ -204,6 +204,20 @@ describe("recently recovered", () => {
     expect(ids).not.toContain("r7"); // only effort is under another payer
     expect(ids).toEqual(expect.arrayContaining(["r1", "r5"]));
   });
+  it("a weekly MasterCare report send (resident blank, linked by case) counts as the effort (owner decision, Option A)", () => {
+    const weekly = { id: "w1", collection_case_id: "c9", resident_id: null, payer_alias_id: null, contact_date: "2026-10-02",
+      contact_method: "email", outcome: "statement_sent",
+      notes: "MasterCare weekly outstanding report sent to billing@mastercareplan.com for week of Sep 28 2026." };
+    const m2 = buildCollectionsReview({
+      invoices: [inv({ id: "p9", resident_id: "r9", payer_alias_id: "lt", due_date: "2026-09-01", balance: 0, status: "paid" })],
+      payments: [{ id: "pay11", invoice_id: "p9", resident_id: "r9", amount: 700, payment_date: "2026-10-09", status: "completed" }],
+      cases: [{ id: "c9", resident_id: "r9", payer_alias_id: "lt", status: "active" }],
+      efforts: [weekly], promises: [], plans: [], aliasMap, today: TODAY, includeMasterCare: true,
+    });
+    const lt = m2.recovered.find(g => g.key === "mc_long_term");
+    expect(lt.accounts.map(a => a.resident_id)).toEqual(["r9"]);
+    expect(lt.accounts[0].efforts.map(e => e.id)).toEqual(["w1"]);
+  });
   it("PARTIAL when past-due balance remains, PAID IN FULL when none", () => {
     expect(rec.find(a => a.resident_id === "r1").recoveryStatus).toBe("PARTIAL");
     expect(rec.find(a => a.resident_id === "r1").remaining).toBe(150);
