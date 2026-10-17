@@ -81,6 +81,17 @@
 --      • A ride dated after today (Pacific) can't be paid. The payout's period
 --        is always the rides' first and last dates; p_period_start/p_period_end
 --        are ignored (kept only so existing callers don't break).
+--   6c. Fourth review (owner decisions 2026-10-17):
+--      • A voided (or deleted) PNI charge counts as "no charge". The PNI sync
+--        (transport_ride_pni_sync, replaced in section 4c) never creates,
+--        replaces or voids the charge of a ride that is paid before or after
+--        the write: a paid ride whose charge was voided keeps pointing at it,
+--        and a charge on a sent statement is left as it is. So a notes edit
+--        and voiding the payout (Payments or Check Register) still work. An
+--        unsent live charge is still updated in place (its link doesn't move).
+--        The paid-ride charge-link lock above is unchanged.
+--      • A ride with no date can't be paid: record_transport_payout refuses
+--        it, and the ride guard refuses linking any undated ride to a payment.
 --   7. The PNI charge description names the PAYEE (the vendor the payout goes
 --      to), the same name the payout memo uses, so the two can't disagree.
 --
@@ -312,6 +323,19 @@ begin
         when v_bad.llc_id is distinct from p_llc_id then 'it belongs to a different LLC'
         else 'it has no total'
       end));
+  end if;
+
+  -- A ride needs its date to be paid (the future check below skips NULLs).
+  select coalesce(nullif(btrim(coalesce(res.first_name, '') || ' ' || coalesce(res.last_name, '')), ''), 'a resident') as res_name
+    into v_bad
+    from public.resident_transportation r
+    left join public.resident res on res.id = r.resident_id
+   where r.id = any(v_ids)
+     and r.appointment_date is null
+   limit 1;
+  if found then
+    return jsonb_build_object('ok', false, 'error', format(
+      'A ride for %s has no date, so it can''t be paid. Add the ride''s date first.', v_bad.res_name));
   end if;
 
   -- A ride is paid only once it has happened (Pacific calendar date).
@@ -546,6 +570,10 @@ begin
     if coalesce(current_setting('app.transport_payout_link', true), '') <> 'on' then
       raise exception 'A ride is marked paid or unpaid only by recording or voiding its driver payout (Transportation Payouts / Check Register).'
         using errcode = '42501';
+    end if;
+    if new.contractor_payment_id is not null and new.appointment_date is null then
+      raise exception 'A ride with no date can''t be paid. Add the ride''s date first.'
+        using errcode = '23514';
     end if;
   end if;
   -- The PNI charge link belongs to the PNI sync trigger (it runs after this
@@ -807,6 +835,168 @@ returns text language sql stable security definer set search_path to 'public' as
 $$;
 
 revoke all on function public.transport_ride_pni_description(public.resident_transportation) from public, anon;
+
+-- ── 4c. PNI sync: a paid ride's charge is settled (fourth review) ───────────
+-- Same function as the Phase 3 migration (20261013194221, live text), with one
+-- change: when the ride is paid before or after the write, the sync never
+-- creates, replaces or voids its charge. A voided (or deleted) charge counts
+-- as "no charge", and a charge on a sent statement is left as it is. Before
+-- this, voiding a paid ride's charge in the PNI ledger (or renaming the payee
+-- while the charge sat on a sent statement) made the next write to the ride,
+-- including voiding its payout, try to create a replacement charge, which
+-- trg_transport_ride_zz_paid_charge_lock refuses: the ride and its payout got
+-- stuck. An unsent live charge is still updated in place (link unchanged).
+create or replace function public.transport_ride_pni_sync()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public'
+as $$
+declare
+  v_total      numeric;
+  v_should     boolean;
+  v_desc       text;
+  v_charge     public.pni_transaction%rowtype;
+  v_live       boolean := false;
+  v_on_sent    boolean;
+  v_llc        text;
+  v_res_name   text;
+  v_actor      text;
+  v_result     jsonb;
+  v_paid       boolean := false;
+begin
+  select coalesce(nullif(btrim(up.email), ''), 'system:transportation')
+    into v_actor from public.user_profile up where up.id = auth.uid();
+  v_actor := coalesce(v_actor, 'system:transportation');
+
+  -- ── DELETE ──
+  if tg_op = 'DELETE' then
+    if old.contractor_payment_id is not null then
+      raise exception 'This ride''s driver payout is already recorded, so it can''t be deleted. Void the payment first.'
+        using errcode = '23514';
+    end if;
+    if old.pni_transaction_id is not null then
+      v_result := public.pni_transaction_void_or_delete(old.pni_transaction_id, 'delete', null, v_actor);
+      if coalesce((v_result->>'must_void')::boolean, false) then
+        perform public.pni_transaction_void_or_delete(old.pni_transaction_id, 'void',
+          'Transportation ride deleted', v_actor);
+      end if;
+    end if;
+    return old;
+  end if;
+
+  -- ── paid-ride lock ──
+  if tg_op = 'UPDATE' and old.contractor_payment_id is not null
+     and new.contractor_payment_id is not distinct from old.contractor_payment_id
+     and (new.who_pays             is distinct from old.who_pays
+       or new.resident_pay_method  is distinct from old.resident_pay_method
+       or new.driver_id            is distinct from old.driver_id
+       or new.driver_other_name    is distinct from old.driver_other_name
+       or new.driver_other_rate    is distinct from old.driver_other_rate
+       or new.total_hours          is distinct from old.total_hours
+       or new.wheelchair           is distinct from old.wheelchair
+       or new.extra_mileage_amount is distinct from old.extra_mileage_amount
+       or new.override_total       is distinct from old.override_total
+       or new.llc_id               is distinct from old.llc_id
+       or new.appointment_date     is distinct from old.appointment_date
+       or (new.status = 'cancelled' and old.status is distinct from 'cancelled')) then
+    raise exception 'This ride''s driver payout is already recorded, so its payer, driver, amount, date and status can''t change. Void the payment first.'
+      using errcode = '23514';
+  end if;
+
+  -- Paid before or after this write (linking and unlinking count too): the
+  -- charge is settled. Never create, replace or void it; a voided/deleted
+  -- charge counts as "no charge" (fourth review, 2026-10-17).
+  v_paid := tg_op = 'UPDATE'
+            and (old.contractor_payment_id is not null or new.contractor_payment_id is not null);
+
+  v_total  := coalesce(new.override_total, new.calculated_total);
+  -- coalesce: a NULL payer must read as "no charge", never as unknown.
+  v_should := coalesce(new.who_pays = 'resident_rp'
+          and new.resident_pay_method = 'backbill'
+          and coalesce(new.status, 'scheduled') <> 'cancelled'
+          and coalesce(v_total, 0) > 0, false);
+
+  if new.pni_transaction_id is not null then
+    select * into v_charge from public.pni_transaction where id = new.pni_transaction_id;
+    v_live := found and v_charge.voided_at is null and v_charge.deleted_at is null;
+  end if;
+
+  -- ── should NOT have a charge ──
+  if not v_should then
+    if v_paid then
+      return new;   -- leave a paid ride's charge and link alone
+    end if;
+    if v_live then
+      v_result := public.pni_transaction_void_or_delete(v_charge.id, 'delete', null, v_actor);
+      if coalesce((v_result->>'must_void')::boolean, false) then
+        perform public.pni_transaction_void_or_delete(v_charge.id, 'void',
+          'Transportation ride no longer backbilled to the resident', v_actor);
+      end if;
+    end if;
+    new.pni_transaction_id := null;
+    return new;
+  end if;
+
+  -- ── SHOULD have a charge ──
+  v_desc := public.transport_ride_pni_description(new);
+
+  if v_live then
+    -- Written off on purpose: leave it exactly as it is.
+    if v_charge.written_off_at is not null or v_charge.reimbursable = false then
+      return new;
+    end if;
+    if v_charge.amount is distinct from v_total
+       or v_charge.transaction_date is distinct from new.appointment_date
+       or v_charge.description is distinct from v_desc then
+      v_on_sent := exists (
+        select 1 from public.pni_statement s
+         where s.sent_at is not null and v_charge.id::text = any (s.transaction_ids::text[]));
+      if not v_on_sent then
+        update public.pni_transaction
+           set amount = v_total, transaction_date = new.appointment_date,
+               description = v_desc, updated_at = now()
+         where id = v_charge.id;
+        return new;
+      end if;
+      -- On a sent statement: void and re-create below — but never for a paid
+      -- ride (its charge stays as it is).
+      if v_paid then
+        return new;
+      end if;
+      perform public.pni_transaction_void_or_delete(v_charge.id, 'void',
+        'Transportation ride changed after the statement was sent; replaced', v_actor);
+    else
+      return new;   -- nothing changed
+    end if;
+  end if;
+
+  -- A paid ride whose charge was voided or deleted gets no replacement.
+  if v_paid then
+    return new;
+  end if;
+
+  -- Create (first time, or replacing a voided one).
+  select nullif(btrim(coalesce(r.llc_id, '')), ''),
+         nullif(btrim(coalesce(r.first_name, '') || ' ' || coalesce(r.last_name, '')), '')
+    into v_llc, v_res_name
+    from public.resident r where r.id = new.resident_id;
+  if v_llc is null then
+    raise exception '% has no LLC on their resident record, so the PNI charge for this ride can''t be created. Set the resident''s LLC first, then choose the payer again.',
+      coalesce(v_res_name, 'This resident') using errcode = '23514';
+  end if;
+
+  insert into public.pni_transaction
+    (resident_id, llc_id, txn_type, amount, transaction_date, description, reimbursable, notes, created_by_email)
+  values
+    (new.resident_id, v_llc, 'purchase', v_total, new.appointment_date, v_desc, true,
+     'Created automatically from a backbilled transportation ride.', v_actor)
+  returning id into new.pni_transaction_id;
+
+  return new;
+end $$;
+
+revoke all on function public.transport_ride_pni_sync() from public, anon, authenticated;
 
 -- Payee names for the payout screen (vendor RLS is finance-only; the payout
 -- seats need the name the check is written to).

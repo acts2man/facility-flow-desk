@@ -255,6 +255,13 @@ appointment date (`transport_payout_period()`).
     the coding rebuilt from the rides (`transport_payout_allocations`) matches the check's.
   - A ride dated after today (Pacific) can't be paid; the payout's period is always the rides'
     first/last dates (the caller's period arguments are ignored).
+- **Fourth review (2026-10-17):**
+  - A voided (or deleted) PNI charge counts as "no charge". The PNI sync never creates, replaces
+    or voids the charge of a ride that is paid before or after the write (a voided charge stays
+    linked; a charge on a sent statement is left as it is), so a notes edit and voiding the payout
+    from Payments or the Check Register still work. The paid-ride charge-link lock is unchanged.
+  - A ride with no date can't be paid (`record_transport_payout` refuses it; the ride guard
+    refuses linking an undated ride to a payment).
 - Concurrent payouts can't record the same check number twice on one bank account.
 
 ### Vendor year-to-date, auto "1099 required", W-9 flag (✅ BUILT — Phase 5, Oct 2026)
