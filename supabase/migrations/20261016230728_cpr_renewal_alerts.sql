@@ -3,9 +3,10 @@
 -- care_home_file.expiration_date and the Renewal Date box.
 --
 -- WHAT
---   1. NEW public.sync_cpr_renewal_alerts(p_as_of date default null), and its
---      read-only helper public.cpr_renewal_due(p_as_of date). EXECUTE on both
---      is revoked from public/anon/authenticated (pg_cron runs as postgres).
+--   1. NEW public.sync_cpr_renewal_alerts(p_as_of date default null), its
+--      read-only helper public.cpr_renewal_due(p_as_of date), and
+--      public.cpr_renewal_job_failed_alert(text). EXECUTE on all three is
+--      revoked from public/anon/authenticated (pg_cron runs as postgres).
 --      For each ACTIVE staff member's CURRENT CPR/First Aid card (latest
 --      renewal date) it raises one system_alert per active compliance_manager
 --      login (primary functional role) for the current stage only:
@@ -19,11 +20,19 @@
 --      'cpr_renewal:<file>:<stage>:<user>' is never raised twice, open or
 --      resolved. Open reminders that no longer apply (next stage, newer card,
 --      date changed/cleared, card removed, staff inactive, login no longer a
---      compliance manager) are resolved; their tasks then close.
+--      compliance manager) are resolved, and their tasks are cancelled in the
+--      same step by a CPR-only UPDATE (alert and task type must both be one of
+--      the four stage types).
 --      Dates are Pacific time (CLAUDE.md §3 rule 10).
 --   2. REPLACES public.refresh_compliance_alerts(): live text copied byte for
 --      byte (md5 of the live definition 957a099fffe9e9094e4543f777371963,
---      2026-10-16), plus ONE call, i := public.sync_cpr_renewal_alerts().
+--      2026-10-16), plus ONE guarded call to public.sync_cpr_renewal_alerts().
+--      The guard is an exception block around that call only: a CPR failure
+--      undoes only the CPR work (the other 8 calls are untouched and keep
+--      their rows), the result line reads 'cpr_renewal: FAILED <error>', and
+--      cpr_renewal_job_failed_alert() raises one open 'cpr_renewal_job_failed'
+--      alert for executive_director. If even that alert can't be written, the
+--      result line says so and the day's other work is still kept.
 --      This is the first committed copy of this function; it was created in
 --      live outside any migration. It still runs in the existing 7am job
 --      (refresh-compliance-alerts-daily). No new scheduled job.
@@ -110,7 +119,7 @@ as $function$
 -- date is today in Pacific time (CLAUDE.md §3 rule 10).
 declare
   v_today date := coalesce(p_as_of, (now() at time zone 'America/Los_Angeles')::date);
-  n_res int := 0; n_ins int := 0;
+  n_res int := 0; n_can int := 0; n_ins int := 0;
 begin
   -- 1. Resolve every open CPR reminder that is no longer due: the next stage
   --    fired, a newer card was uploaded, the date was changed or cleared, the
@@ -137,10 +146,29 @@ begin
          end,
          updated_at = now()
    where sa.alert_domain = 'compliance'
-     and sa.alert_type like 'cpr\_renewal\_%'
+     and sa.alert_type in ('cpr_renewal_30', 'cpr_renewal_15', 'cpr_renewal_7', 'cpr_renewal_expired')
      and sa.resolved_at is null
      and not exists (select 1 from public.cpr_renewal_due(v_today) d where d.ckey = sa.context_key);
   get diagnostics n_res = row_count;
+
+  -- 1b. Cancel the tasks of CPR reminders that are now resolved, in this same
+  --     7am step. CPR task types ONLY: both the alert and the task must be one
+  --     of the four stage types. (The generic resolve_alert_tasks(), run later
+  --     by promote_alerts_to_tasks(), then finds nothing left to cancel here.)
+  update public.task t
+     set status           = 'cancelled',
+         closed_at        = now(),
+         review_note      = coalesce(nullif(trim(a.resolved_notes), ''),
+                                     'Closed automatically: the CPR/First Aid reminder was resolved.'),
+         last_activity_at = now(),
+         updated_at       = now()
+    from public.system_alert a
+   where a.task_id = t.id
+     and a.alert_type in ('cpr_renewal_30', 'cpr_renewal_15', 'cpr_renewal_7', 'cpr_renewal_expired')
+     and t.task_type  in ('cpr_renewal_30', 'cpr_renewal_15', 'cpr_renewal_7', 'cpr_renewal_expired')
+     and a.resolved_at is not null
+     and t.status not in ('approved', 'cancelled');
+  get diagnostics n_can = row_count;
 
   -- 2. Insert what is due and has NEVER been raised (open or resolved), so a
   --    stage fires once per card per login, however often the job runs.
@@ -174,7 +202,46 @@ begin
   on conflict (context_key) where resolved_at is null do nothing;
   get diagnostics n_ins = row_count;
 
-  return 'cpr_renewal: resolved=' || n_res || ' inserted=' || n_ins;
+  return 'cpr_renewal: resolved=' || n_res || ' tasks_cancelled=' || n_can || ' inserted=' || n_ins;
+end;
+$function$;
+
+create or replace function public.cpr_renewal_job_failed_alert(p_error text)
+returns void
+language plpgsql
+set search_path to 'public'
+as $function$
+-- Called ONLY from the guard around sync_cpr_renewal_alerts() in
+-- refresh_compliance_alerts(), when the CPR step throws. Makes the failure
+-- visible as one open alert for the executive_director role.
+--
+-- No duplicates: there is at most ONE open failure alert (fixed context_key
+-- 'cpr_renewal_job_failed', enforced by the partial unique index
+-- system_alert_open_context_key_uidx on open rows). A failure on a later day
+-- while it is still open updates that alert (latest error, last-failed date);
+-- once someone resolves it, the next failure opens a new one.
+declare
+  v_today date := (now() at time zone 'America/Los_Angeles')::date;
+  v_desc  text := 'The daily CPR/First Aid renewal reminder step failed (last failure: '
+                  || to_char(v_today, 'FMMon FMDD, YYYY')
+                  || ', Pacific). No CPR/First Aid reminders were raised or updated on that run; '
+                  || 'the other compliance alerts ran normally. Error: '
+                  || left(coalesce(nullif(trim(p_error), ''), '(no message)'), 500);
+begin
+  update public.system_alert
+     set description = v_desc, severity = 'critical', triggered_at = now(), updated_at = now()
+   where context_key = 'cpr_renewal_job_failed'
+     and resolved_at is null;
+  if not found then
+    insert into public.system_alert
+      (alert_domain, alert_type, severity, assigned_role, notify_roles, triggered_at,
+       triggered_by_action, context_key, title, description, escalation_status)
+    values
+      ('compliance', 'cpr_renewal_job_failed', 'critical', 'executive_director', array['executive_director'], now(),
+       'refresh_compliance_alerts', 'cpr_renewal_job_failed',
+       'CPR/First Aid reminder job FAILED', v_desc, 'none')
+    on conflict (context_key) where resolved_at is null do nothing;
+  end if;
 end;
 $function$;
 
@@ -184,6 +251,7 @@ $function$;
 -- otherwise let any login raise reminders and tasks.
 revoke execute on function public.cpr_renewal_due(date) from public, anon, authenticated;
 revoke execute on function public.sync_cpr_renewal_alerts(date) from public, anon, authenticated;
+revoke execute on function public.cpr_renewal_job_failed_alert(text) from public, anon, authenticated;
 
 CREATE OR REPLACE FUNCTION public.refresh_compliance_alerts()
  RETURNS text
@@ -199,7 +267,16 @@ begin
   f := public.sync_insurance_address_verify_alerts();
   g := public.sync_insurance_renewal_due_alerts();
   h := public.sync_ils_auth_expiry_alerts();
-  i := public.sync_cpr_renewal_alerts();
+  begin
+    i := public.sync_cpr_renewal_alerts();
+  exception when others then
+    i := 'cpr_renewal: FAILED ' || sqlerrm;
+    begin
+      perform public.cpr_renewal_job_failed_alert(sqlerrm);
+    exception when others then
+      i := i || ' (failure alert not written: ' || sqlerrm || ')';
+    end;
+  end;
   return a||'  ||  '||b||'  ||  '||c||'  ||  '||d||'  ||  '||e||'  ||  '||f||'  ||  '||g||'  ||  '||h||'  ||  '||i;
 end; $function$;
 
