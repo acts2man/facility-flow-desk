@@ -2,6 +2,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { jsPDF } from "npm:jspdf@2.5.1";
 import autoTableMod from "npm:jspdf-autotable@3.8.2";
 import { docNounOf } from "../_shared/caregiverEmails.ts";
+import { authorizeRender, canOpenTimesheetsPage, identifyCaller } from "../_shared/timesheetPdfAccess.ts";
 
 const _at: any = (autoTableMod as any)?.default ?? autoTableMod;
 function table(doc: any, opts: any) {
@@ -89,16 +90,62 @@ function certBlock(doc: any, y: number, sig: string, signedAt: string, brand: [n
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
-  const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+  const url = Deno.env.get("SUPABASE_URL")!;
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+  const supabase = createClient(url, serviceKey);
+
+  // Who is calling, before anything else is read. See _shared/timesheetPdfAccess.ts.
+  const caller = await identifyCaller({
+    authHeader: req.headers.get("Authorization"),
+    serviceKey,
+    getUser: async (token) => {
+      const { data, error } = await supabase.auth.getUser(token);
+      return error || !data?.user ? null : { id: data.user.id };
+    },
+  });
+  if (!caller.ok) return json({ ok: false, error: caller.error }, caller.status);
 
   let body: any = {};
   try { body = await req.json(); } catch { return json({ ok: false, error: "bad_json" }, 400); }
   const type = body?.type;
   const wantBase64 = body?.return_base64 === true;
 
+  // The caller's own client: anon key + their token, so their own profile and
+  // the timecard are read through the tables' policies, never the service role.
+  const asCaller = caller.kind === "user"
+    ? createClient(url, Deno.env.get("SUPABASE_ANON_KEY")!, {
+        global: { headers: { Authorization: `Bearer ${caller.token}` } },
+        auth: { persistSession: false, autoRefreshToken: false },
+      })
+    : null;
+  const gate = await authorizeRender({
+    caller,
+    type,
+    timecardId: body?.timecard_id,
+    canOpenTimesheets: async () => {
+      const userId = (caller as { userId: string }).userId;
+      const { data: profile, error: pe } = await asCaller!.from("user_profile")
+        .select("email, role, is_admin, is_active, tab_access").eq("id", userId).maybeSingle();
+      if (pe || !profile?.email) return false;
+      const { data: rows, error: fe } = await asCaller!.from("functional_assignment")
+        .select("assigned_role").eq("user_email", profile.email);
+      if (fe) return false;
+      return canOpenTimesheetsPage(profile, rows);
+    },
+    readTimecard: async (id) => {
+      const { data, error } = await asCaller!.from("timecard").select("*").eq("id", id).maybeSingle();
+      return error ? null : data;
+    },
+  });
+  if (!gate.ok) return json({ ok: false, error: gate.error }, gate.status);
+
   try {
     if (type === "daily") {
-      const { data: tc } = await supabase.from("timecard").select("*").eq("id", body.timecard_id).maybeSingle();
+      // A signed-in user gets the row they could read themselves; only the
+      // service role reads it here.
+      const tc: any = caller.kind === "user"
+        ? gate.timecard
+        : (await supabase.from("timecard").select("*").eq("id", body.timecard_id).maybeSingle()).data;
       if (!tc) return json({ ok: false, error: "timecard_not_found" }, 404);
       const [{ data: st }, { data: fac }] = await Promise.all([
         supabase.from("staff").select("first_name, last_name").eq("id", tc.staff_id).maybeSingle(),
