@@ -137,6 +137,11 @@ describe("payout / pay-data functions are closed to non-payroll logins", () => {
   });
 
   it("does not touch the functions non-payroll roles use", () => {
+    // create_extra_days_payout was left open here on purpose. It is now closed
+    // to the payroll tier plus home_director / Team Lead at their own homes by
+    // 20261017035500_lock_four_payout_functions.sql (owner decision 2026-10-17),
+    // pinned in lockFourPayoutFunctions.test.js. This migration still must not
+    // touch it.
     for (const n of ["create_extra_days_payout", "find_payee_matches", "get_adjustment_period_window"]) {
       expect(live).not.toContain(n);
     }

@@ -608,6 +608,8 @@ export async function createExtraDaysPayout({
     p_note: (note || '').trim() + why,
     p_period_start: period.period_start,
     p_period_end: period.period_end,
+    // Ignored by the server since 20261017035500: approved_by is the signed-in
+    // user. Still sent so the call matches the function's signature.
     p_created_by: createdBy || null,
     p_service_date: String(serviceDate || '').trim() || null,
   });
