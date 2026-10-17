@@ -51,7 +51,14 @@ function computeAgingBuckets(invoiceRows, today) {
 // result set, not the one page the backend returns. All figures are invoice-
 // derived; the component defensively re-filters to invoice, non-soft-deleted
 // rows so it is correct even if handed a mixed array.
-export default function ReportSummaryMetrics({ rows, scope, scopeLabel }) {
+//
+// `paymentRows` is passed ONLY in the Payments view (Transaction Type =
+// Payments), where the invoice cohort is empty. There, Total Collected is the
+// SUM(amount) of the payment rows shown, excluding voided payments
+// (is_soft_deleted / status 'reversed'), and Collection Rate has no invoice
+// denominator so it shows "—". In every other view it is null and nothing
+// below changes.
+export default function ReportSummaryMetrics({ rows, paymentRows = null, scope, scopeLabel }) {
   const invoiceRows = rows.filter(r => r.source === "invoice" && !r.is_soft_deleted);
 
   // Billable cohort for Invoiced/Collected/Rate excludes voided invoices and
@@ -64,7 +71,12 @@ export default function ReportSummaryMetrics({ rows, scope, scopeLabel }) {
   // applied to these invoices), NOT the separate payment/transaction rows —
   // those may pay down invoices outside the set, which produced the wrong
   // (often $0 / 0.0%) figure off the page-capped array.
-  const totalCollected = billableRows.reduce((s, r) => s + (r.amount_paid || 0), 0);
+  const livePayments = paymentRows
+    ? paymentRows.filter(r => r.source === "payment" && !r.is_soft_deleted && r.status !== "reversed")
+    : null;
+  const totalCollected = livePayments
+    ? livePayments.reduce((s, r) => s + (r.amount || 0), 0)
+    : billableRows.reduce((s, r) => s + (r.amount_paid || 0), 0);
   // Outstanding (AR) = SUM(balance) over filtered invoices (paid/void rows carry
   // a 0 balance and so contribute nothing).
   const outstanding    = invoiceRows.reduce((s, r) => s + (r.balance || 0), 0);
@@ -95,7 +107,11 @@ export default function ReportSummaryMetrics({ rows, scope, scopeLabel }) {
         <Metric label="Outstanding (AR)"   value={fmt(outstanding)}    color={outstanding > 0 ? "text-orange-600" : "text-emerald-600"} />
         <Metric label="Total Voided"       value={fmt(totalVoided)}    color="text-red-600" />
         <Metric label="Total Credited"     value={fmt(totalCredited)}  color="text-purple-600" />
-        <Metric label="Collection Rate"    value={`${collectionRate}%`} color={parseFloat(collectionRate) >= 85 ? "text-emerald-600" : "text-orange-600"} sub={`${invoiceCount} invoices`} />
+        {livePayments ? (
+          <Metric label="Collection Rate"  value="—" sub={`${livePayments.length} payments`} />
+        ) : (
+          <Metric label="Collection Rate"  value={`${collectionRate}%`} color={parseFloat(collectionRate) >= 85 ? "text-emerald-600" : "text-orange-600"} sub={`${invoiceCount} invoices`} />
+        )}
       </div>
 
       {/* AR Aging */}

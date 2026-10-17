@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import PageHeader from "@/components/PageHeader";
 import MyHomesCard from "@/components/dashboard/MyHomesCard";
 import TaskDashboardCards from "@/components/dashboard/TaskDashboardCards";
+import ReviewDueTile from "@/components/dashboard/ReviewDueTile";
 import { useFacilityAccess, filterByFacility } from "@/lib/facilityAccess";
 
 function StatCard({ icon: Icon, label, value, sub, accent }) {
@@ -116,6 +117,11 @@ export default function HomeDirectorDashboard({ user }) {
       />
 
       <TaskDashboardCards />
+
+      {/* "Due for Monday review" — for a home_director only the Licensing card
+          renders (each source has its own rule); review_due_items() returns
+          her no lawsuit or permit rows. */}
+      <ReviewDueTile />
 
       {/* Summary */}
       <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3">System Summary</h2>

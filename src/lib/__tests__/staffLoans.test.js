@@ -284,6 +284,9 @@ describe('every change records who made it', () => {
   });
 });
 
+// These pin the 2026-09-05 migration text. The gate itself was later moved to
+// can_run_payout() by 20261012013412_outstanding_payouts_role_check (Part 2);
+// see outstandingPayoutsRoleCheck.test.js.
 describe('every write is behind the same gate as the payout runs', () => {
   it('refuses anyone without finance access', () => {
     expect(OPERATIONS).toContain('Not authorized to change worker loans');

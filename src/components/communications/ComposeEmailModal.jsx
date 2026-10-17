@@ -7,6 +7,7 @@ import { useAuth, useReadOnlyMode } from "@/lib/AuthContext";
 import { READ_ONLY_MESSAGE } from "@/components/ReadOnlyTooltip";
 import { getDepartmentEmailConfig, DEPARTMENT_EMAIL_CONFIG } from "@/lib/departmentEmailConfig";
 import { resolveLlcSenderIdentity, buildLlcSignatureHtml, WORKFORCE_DEPARTMENT_KEY } from "@/lib/llcSenders";
+import { mailboxSignatureHtml, signatureBlockHtml, findSignatureElement, swapSignature } from "@/lib/mailboxSignatures";
 import { useDraftAutoSave } from "@/lib/useDraftAutoSave";
 import { uploadCommunicationAttachment } from "@/lib/supabaseStorageClient";
 import RecipientAutocomplete from "./RecipientAutocomplete";
@@ -42,8 +43,10 @@ export default function ComposeEmailModal({
   // Scoped comms theme class so the (portal-free) fixed overlay re-themes to
   // match the inbox instead of rendering with the global light palette.
   themeClass = "",
-  // The current user's saved email signature (HTML). Seeded into FRESH new
-  // emails only — restored drafts already contain it.
+  // The current user's saved email signature (HTML). Used only when the From
+  // address is a personal mailbox without a mailbox signature (see
+  // src/lib/mailboxSignatures.js). Seeded into FRESH new emails only —
+  // restored drafts already contain it.
   signatureHtml = "",
 }) {
   const { user, actualUser } = useAuth();
@@ -162,6 +165,12 @@ export default function ComposeEmailModal({
 
   const fromName = fromOptions.find(o => o.email === fromEmail)?.name || userDisplayName;
 
+  // Signature tracking for From switches: the address the current signature
+  // was built for, and the signature element's innerHTML as we last set it
+  // (a mismatch means the user edited it by hand — never overwrite that).
+  const sigFromRef = useRef(null);
+  const lastAutoSigRef = useRef(null);
+
   useEffect(() => {
     if (open) {
       setFromEmail(fromOptions[0].email);
@@ -180,10 +189,15 @@ export default function ComposeEmailModal({
         setShowCc(false); setShowBcc(false);
         // Fresh new email: seed with the signature (blank line to type above it).
         // LLC inbox mail signs off as the LLC, not the user (TKT-01051).
-        const sig = (isLlcInbox ? buildLlcSignatureHtml(llcIdentity) : (signatureHtml || "")).trim();
-        const initial = sig ? `<div><br></div><div class="comms-signature">${sig}</div>` : "";
+        // Everything else signs as the From mailbox (mailboxSignatures.js).
+        const sig = (isLlcInbox
+          ? buildLlcSignatureHtml(llcIdentity)
+          : mailboxSignatureHtml(fromOptions[0].email, signatureHtml)).trim();
+        const initial = signatureBlockHtml(sig);
         setBodyHtml(initial);
         if (editorRef.current) editorRef.current.innerHTML = initial;
+        sigFromRef.current = fromOptions[0].email;
+        lastAutoSigRef.current = findSignatureElement(editorRef.current)?.innerHTML ?? null;
       }
       setAttachments([]);
     }
@@ -191,6 +205,21 @@ export default function ComposeEmailModal({
     // would refire this on every From-list memo recomputation.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialDraft?.id]);
+
+  // From switched: swap the signature to the new mailbox's, leaving the
+  // typed text alone. Skipped for LLC inboxes (From is locked) and restored
+  // drafts (their signature may have been edited before saving).
+  useEffect(() => {
+    if (!open || isLlcInbox || initialDraft) return;
+    if (sigFromRef.current == null || fromEmail === sigFromRef.current) return;
+    sigFromRef.current = fromEmail;
+    const editor = editorRef.current;
+    if (!editor) return;
+    const { status, html } = swapSignature(editor, mailboxSignatureHtml(fromEmail, signatureHtml), lastAutoSigRef.current);
+    lastAutoSigRef.current = html;
+    if (status === "replaced" || status === "inserted") setBodyHtml(editor.innerHTML || "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fromEmail]);
 
   // Standalone Compose drafts: thread_id stays empty, recipient/subject/body
   // drive the dirty flag. Auto-save kicks in once the user has actually

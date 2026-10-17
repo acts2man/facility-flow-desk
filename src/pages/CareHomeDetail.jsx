@@ -29,6 +29,8 @@ import CareHomeDocumentsTab from "@/components/carehome/CareHomeDocumentsTab";
 import OperationsTab from "@/components/carehome/operations/OperationsTab";
 import FacilityLicensingChips from "@/components/carehome/operations/FacilityLicensingChips";
 import { operationsTabForEntityType } from "@/lib/facilityDocumentsData";
+import { useAuth } from "@/lib/AuthContext";
+import { canViewFacilityLicensing } from "@/lib/permissions";
 
 const TABS = [
   { id: "overview",    label: "Overview" },
@@ -59,6 +61,10 @@ const TABS = [
 export default function CareHomeDetail() {
   const navigate = useNavigate();
   const qc = useQueryClient();
+  // The licensing chips read the care-home licensing tables, which only these
+  // roles can read (public.is_facility_licensing_access()).
+  const { functionalRole } = useAuth();
+  const showLicensingChips = canViewFacilityLicensing(functionalRole);
   const params = new URLSearchParams(window.location.search);
   const careHomeId = params.get("id");
   const facilityId = params.get("facility_id");
@@ -258,7 +264,7 @@ export default function CareHomeDetail() {
           </div>
         </div>
 
-        {resolvedFacilityId && (
+        {resolvedFacilityId && showLicensingChips && (
           <FacilityLicensingChips facilityId={resolvedFacilityId} onOpenLicensing={openLicensing} />
         )}
       </div>

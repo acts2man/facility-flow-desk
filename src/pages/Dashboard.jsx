@@ -13,6 +13,7 @@ import PlacementAgentDashboard from "@/components/dashboard/PlacementAgentDashbo
 import AppManagerDashboard from "@/components/dashboard/AppManagerDashboard";
 import ResidentServicesCoordinatorDashboard from "@/components/dashboard/ResidentServicesCoordinatorDashboard";
 import OfficeManagerDashboard from "@/components/dashboard/OfficeManagerDashboard";
+import TeamLeadDashboard from "@/components/dashboard/TeamLeadDashboard";
 import BillingExceptionsPanel from "@/components/billing/BillingExceptionsPanel";
 import { Building2, Users, DollarSign, UserCog, AlertTriangle, AlertCircle, Clock, CalendarOff, FileX, ChevronRight, ShieldCheck } from "lucide-react";
 import InsuranceAlertsBanner from "@/components/dashboard/InsuranceAlertsBanner";
@@ -103,7 +104,8 @@ export const ROLE_DASHBOARDS = {
   home_admin:                     HomeAdminDashboard,
   home_director:                  HomeDirectorDashboard,
   executive_director:             ExecutiveDirectorDashboard,
-  compliance_manager:             ExecutiveDirectorDashboard,
+  // Team Lead — NOT the Executive Dashboard (that was an error; see TeamLeadDashboard).
+  compliance_manager:             TeamLeadDashboard,
   office_manager:                 OfficeManagerDashboard,
   accounting_manager:             AccountingManagerDashboard,
   placement_agent:                PlacementAgentDashboard,

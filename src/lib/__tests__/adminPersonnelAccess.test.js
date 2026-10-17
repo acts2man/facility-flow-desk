@@ -46,8 +46,9 @@ describe('/admin-personnel route gating', () => {
   });
 
   it('cannot be unlocked by a tab_access grant', () => {
-    // Every grantable group token, plus the group name this item actually uses.
-    const tokens = ['Workforce', 'System Settings', 'Setup', 'Administrative'];
+    // Every grantable group token, plus the group name this item uses (Executive,
+    // formerly Administrative — the old label is kept in case it was ever stored).
+    const tokens = ['Workforce', 'System Settings', 'Setup', 'Executive', 'Administrative'];
     for (const role of ALL_ROLES) {
       expect(canAccess(role, 'user', P, [], tokens), String(role)).toBe(false);
     }
@@ -63,7 +64,7 @@ describe('/admin-personnel nav gating', () => {
 
   it('hides it even when a tab_access token names its group', () => {
     for (const role of ALL_ROLES) {
-      expect(navCount(role, 'user', ['Administrative', 'System Settings']), String(role)).toBe(0);
+      expect(navCount(role, 'user', ['Executive', 'Administrative', 'System Settings']), String(role)).toBe(0);
     }
   });
 

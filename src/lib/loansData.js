@@ -196,11 +196,14 @@ export async function getLoanEligibleStaff() {
   const { data, error } = await supabase
     .from('staff')
     .select('id, first_name, last_name')
-    .eq('status', 'active')
-    .order('last_name');
+    .eq('status', 'active');
   if (error) throw error;
-  return (data || []).map((s) => ({
-    ...s,
-    name: `${s.first_name || ''} ${s.last_name || ''}`.trim(),
-  }));
+  // The dropdown shows "First Last", so sort on that exact text. The old
+  // order('last_name') looked alphabetical only if you read surnames.
+  return (data || [])
+    .map((s) => ({
+      ...s,
+      name: `${s.first_name || ''} ${s.last_name || ''}`.trim(),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }));
 }

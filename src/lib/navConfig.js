@@ -22,12 +22,16 @@ import {
   Stethoscope, CreditCard, Scale, Award, CheckCircle, Upload, MessageSquare, Bell, Mic,
   Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen, LayoutGrid,
   GraduationCap, History, PauseCircle, LifeBuoy, Wallet, BadgeDollarSign,
-  Landmark, Tag, CalendarClock, Banknote, HandCoins,
+  Landmark, Tag, CalendarClock, Banknote, HandCoins, Cake,
 } from "lucide-react";
 import {
   canAccess, canAccessSecurity, hasFullNavAccess, hasExplicitRouteAccess,
   canAccessAdminPersonnel, ADMIN_PERSONNEL_PATH,
   canAccessAchSetup, ACH_SETUP_PATH,
+  canViewLawsuits, LAWSUITS_PATH,
+  canViewPermitsProjects, PERMITS_PROJECTS_PATH,
+  canViewLicensing, LICENSING_PATH,
+  canViewBirthdayReport, BIRTHDAY_REPORT_PATH,
 } from "@/lib/permissions";
 import { childToken, findChildKeyForPath, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { isRestrictedAlertRole, RESTRICTED_HIDDEN_CATEGORIES } from "@/lib/alertVisibility";
@@ -52,6 +56,10 @@ export const ALL_NAV_ITEMS = [
   // permissions.canAccess. Which LINKS a seat actually sees is decided by RLS
   // on external_link, not by this nav entry.
   { group: null, label: "Links", path: "/links", icon: LinkIcon },
+  // Licensing — TOP-LEVEL (not in the Executive group, which a home_director
+  // cannot see). canViewLicensing: executive_director, app_manager,
+  // home_director — the client twin of the database's is_licensing_access().
+  { group: null, label: "Licensing", path: LICENSING_PATH, icon: ShieldCheck },
 
   { group: "Alerts", label: "All Alerts", path: "/alerts", icon: Bell, badge: "all" },
   { group: "Alerts", label: "Billing Alerts", path: "/alerts?category=billing", icon: AlertTriangle, badge: "billing" },
@@ -129,12 +137,24 @@ export const ALL_NAV_ITEMS = [
   // rows carry pay exposure and bank account last-4 across companies.
   { group: "Payroll", label: "ACH Setups",           path: ACH_SETUP_PATH,                    icon: Landmark, achSetupBadge: true },
 
-  // Executive-only directory of non-caregiver personnel. Deliberately its own
-  // group and NOT under Workforce — these people are not in the caregiver staff
-  // directory, and "Administrative" is absent from tabAccessConfig.AVAILABLE_TABS
-  // so no tab_access token can ever light it. The hard filter in buildNavGroups
-  // is the belt to that suspenders.
-  { group: "Administrative", label: "Administrative Personnel", path: ADMIN_PERSONNEL_PATH, icon: Landmark },
+  // ── Executive (was labelled "Administrative") ─────────────────────────────
+  // The group LABEL is the only thing the rename changed. Every item here is
+  // gated PER PAGE by its own hard filter in buildNavGroups (and the matching
+  // deny-guard in canAccess) — never by the group. "Executive" is absent from
+  // tabAccessConfig.AVAILABLE_TABS, so no tab_access token can light anything
+  // in it. Room is left for later PRs: "Projects / Permits" (executives only)
+  // goes here with its own predicate; "Licensing & New RCFEs" (executives +
+  // Home Director) is planned as its own TOP-LEVEL item, not in this group.
+  //
+  // Executive-only directory of non-caregiver personnel. Deliberately NOT under
+  // Workforce — these people are not in the caregiver staff directory.
+  { group: "Executive", label: "Administrative Personnel", path: ADMIN_PERSONNEL_PATH, icon: Landmark },
+  // Lawsuits — canViewLawsuits (primary role executive_director / app_manager),
+  // the client twin of the database's is_legal_exec().
+  { group: "Executive", label: "Lawsuits", path: LAWSUITS_PATH, icon: Scale },
+  // Permits & Projects — canViewPermitsProjects (today the same seats as
+  // Lawsuits), the client twin of the database's is_exec_projects_access().
+  { group: "Executive", label: "Permits & Projects", path: PERMITS_PROJECTS_PATH, icon: ClipboardList },
 
   { group: "System", label: "System Health", path: "/system-health", icon: ShieldCheck },
   { group: "System", label: "Impersonation Audit", path: "/admin/impersonation-audit", icon: Shield },
@@ -213,6 +233,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Reports", label: "Custom Rates",          path: "/custom-rates",          icon: BadgeDollarSign },
   { group: "Reports", label: "Budget & Spending",     path: "/finance-dashboard",     icon: LayoutDashboard },
   { group: "Reports", label: "Report Center",         path: "/reports",               icon: BarChart2 },
+  { group: "Reports", label: "Weekly Birthday Report", path: BIRTHDAY_REPORT_PATH,    icon: Cake },
   { group: "Reports", label: "Executive Overview",    path: "/executive-overview",    icon: LayoutDashboard },
   { group: "Reports", label: "Placement Reports",     path: "/agent-metrics",         icon: BarChart2 },
   { group: "Reports", label: "Compliance Reports",    path: "/compliance-reports",    icon: Shield },
@@ -334,7 +355,7 @@ export const GROUP_ORDER = [
   "Facilities",
   "Workforce",
   "Payroll",
-  "Administrative",
+  "Executive",
   "Compliance",
   // Finance cluster (Phase 1A nav restructure): the old "Finance" group was
   // dismantled and split into Bank Activity + Setup; Reports pulled adjacent.
@@ -438,6 +459,20 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
     // below would hide it from an exec whose functional role carries a
     // restrictive allow-list.
     if (item.path === ACH_SETUP_PATH) return canAccessAchSetup(platformRole);
+    // Lawsuits — same hard, both-directions filter. Decided by the primary
+    // functional role alone (canViewLawsuits), so neither a tab_access token
+    // nor the default-deny group logic below can move it either way.
+    if (item.path === LAWSUITS_PATH) return canViewLawsuits(functionalRole);
+    // Permits & Projects — same hard, both-directions filter, its own rule.
+    if (item.path === PERMITS_PROJECTS_PATH) return canViewPermitsProjects(functionalRole);
+    // Licensing — same hard, both-directions filter, its own rule.
+    if (item.path === LICENSING_PATH) return canViewLicensing(functionalRole);
+    // Weekly Birthday Report — REMOVE-only: a seat canViewBirthdayReport refuses
+    // never sees it. Seats it allows go through the normal group rules below
+    // (allow-list entry in ROLE_NAV_ACCESS, full-nav seats, or a "Reports" tab
+    // grant), so Team Lead's tab_access-only sidebar stays default-deny
+    // (navGroupGating.test.js). Team Leads open the report from their task.
+    if (item.path === BIRTHDAY_REPORT_PATH && !canViewBirthdayReport(functionalRole)) return false;
     // Home Director / Team Lead (compliance_manager) never see the billing /
     // finance / placement Alert nav entries (or their badges, which live inside
     // the entry). Removes the entry outright, regardless of any tab_access /

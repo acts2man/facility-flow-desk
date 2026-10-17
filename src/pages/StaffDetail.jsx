@@ -30,6 +30,7 @@ import { payoutKeys } from "@/lib/payoutQueries";
 import TimecardDetailModal from "@/components/timesheets/TimecardDetailModal";
 import { akaList } from "@/lib/staffAka";
 import { loadStaffTimecards } from "@/lib/timesheetsData";
+import { showStaffRowPay } from "@/lib/staffPayDisplay";
 
 // How many timecards to list inline on the profile before linking through to
 // the full, pre-filtered Timesheets page.
@@ -86,7 +87,11 @@ export default function StaffDetail() {
   const photoInputRef = useRef();
 
   const { data: staff, isLoading } = useQuery({
-    queryKey: ["staff", id],
+    // showPayroll is in the key because the data layer strips pay_rate for
+    // viewers without canViewPayRates (payRateVisibility.js). Without it, rows
+    // fetched while stripped (e.g. during "View As" a lower role) stay cached
+    // under the same key and are served after the role changes back.
+    queryKey: ["staff", id, { payRates: showPayroll }],
     queryFn: () => base44.entities.Staff.filter({ id }).then(r => r[0]),
     enabled: !!id,
   });
@@ -117,7 +122,7 @@ export default function StaffDetail() {
     enabled: !!id,
   });
   const { data: roleAssignments = [] } = useQuery({
-    queryKey: ["staff-role-assignments", id],
+    queryKey: ["staff-role-assignments", id, { payRates: showPayroll }],
     queryFn: () => base44.entities.StaffRoleAssignment.filter({ staff_id: id }),
     enabled: !!id,
   });
@@ -403,19 +408,19 @@ export default function StaffDetail() {
       )}
 
       {/* Tax ID stays at the staff level. Pay moved to per-role rows above;
-          the legacy staff-level pay card only shows for pre-backfill staff
-          that have no role assignments carrying pay. */}
+          the staff-level pay shows only when no role row carries a rate
+          (no role rows, or role rows without one). See staffPayDisplay.js. */}
       {showPayroll && (
         staff.tax_id_last4 ||
-        (roleAssignments.length === 0 && (staff.pay_rate || staff.pay_frequency))
+        (showStaffRowPay(roleAssignments) && (staff.pay_rate || staff.pay_frequency))
       ) && (
         <Card className="mb-4">
           <CardHeader className="pb-3"><CardTitle className="text-sm text-muted-foreground">Tax & Pay</CardTitle></CardHeader>
           <CardContent className="space-y-2">
             {staff.tax_id_last4 && <Row label="Tax ID" value={`···-··-${staff.tax_id_last4} (${staff.tax_id_type?.toUpperCase() || "—"})`} />}
-            {roleAssignments.length === 0 && staff.pay_rate && <Row label="Pay Rate" value={`$${staff.pay_rate.toLocaleString()} / ${staff.pay_rate_type || "—"}`} />}
-            {roleAssignments.length === 0 && staff.pay_frequency && <Row label="Frequency" value={staff.pay_frequency.replace(/_/g, " ")} />}
-            {roleAssignments.length === 0 && staff.pay_cycle_start_date && <Row label="Cycle Start" value={staff.pay_cycle_start_date} />}
+            {showStaffRowPay(roleAssignments) && staff.pay_rate && <Row label="Pay Rate" value={`$${staff.pay_rate.toLocaleString()} / ${staff.pay_rate_type || "—"}`} />}
+            {showStaffRowPay(roleAssignments) && staff.pay_frequency && <Row label="Frequency" value={staff.pay_frequency.replace(/_/g, " ")} />}
+            {showStaffRowPay(roleAssignments) && staff.pay_cycle_start_date && <Row label="Cycle Start" value={staff.pay_cycle_start_date} />}
           </CardContent>
         </Card>
       )}

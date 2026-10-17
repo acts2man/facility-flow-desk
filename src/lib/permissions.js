@@ -167,7 +167,7 @@ export const ROLE_NAV_ACCESS = {
   // (AuthContext LEGACY_ROLE_ALIASES), so the effective role that reaches
   // canAccess is always home_director. This entry is a defensive fallback for
   // any un-normalized value; kept in sync with home_director below.
-  care_home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health", "/timecard-approval"],
+  care_home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health", "/timecard-approval", "/reports/birthdays"],
 
   // /attendance-alerts is the home-scoped attendance surface for this seat (the
   // Home Admin dashboard links to it). It is operational, never pay data.
@@ -186,7 +186,10 @@ export const ROLE_NAV_ACCESS = {
   // no rate. See lib/timecardApprovalAccess.js. canViewPayRates is UNCHANGED:
   // home_director still cannot reach /payroll-dashboard, /payout-preview,
   // /contractor-disbursement-export or /contractors (PAYROLL_PATHS below).
-  home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health", "/timecard-approval"],
+  // /reports/birthdays: Weekly Birthday Report (owner decision 2026-10-16); the
+  // route itself is decided by canViewBirthdayReport in canAccess — this entry
+  // only lets the sidebar show it.
+  home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health", "/timecard-approval", "/reports/birthdays"],
 
   // Full access — null means unrestricted
   executive_director: null,
@@ -244,7 +247,6 @@ export const ROLE_NAV_ACCESS = {
     "/finance-reports",
     "/mastercare-outstanding",
     "/reports/pni-outstanding",
-    "/cash-not-deposited",
     "/custom-rates",
     "/intercompany-transfers-report",
     "/finance-export",
@@ -258,6 +260,7 @@ export const ROLE_NAV_ACCESS = {
     "/receipts-review",
     "/daily-operations",
     "/reports",
+    "/reports/birthdays", // Weekly Birthday Report (route decided by canViewBirthdayReport)
     "/collector-performance",
     "/executive-overview",
     "/billing-entity-audit",
@@ -339,7 +342,6 @@ export const ROLE_NAV_ACCESS = {
     "/finance-reports",
     "/mastercare-outstanding",
     "/reports/pni-outstanding",
-    "/cash-not-deposited",
     "/custom-rates",
     "/intercompany-transfers-report",
     "/finance-export",
@@ -353,6 +355,7 @@ export const ROLE_NAV_ACCESS = {
     "/deposit-matching",
     "/daily-operations",
     "/reports",
+    "/reports/birthdays", // Weekly Birthday Report (route decided by canViewBirthdayReport)
     "/collector-performance",
     "/executive-overview",
     "/pcp-override-report",
@@ -521,7 +524,6 @@ const TAB_ACCESS_PATHS = {
     "/finance-reports",
     "/mastercare-outstanding",
     "/reports/pni-outstanding",
-    "/cash-not-deposited",
     "/custom-rates",
     "/finance-export",
     "/finance-dashboard",
@@ -561,7 +563,6 @@ const TAB_ACCESS_PATHS = {
     "/finance-reports",
     "/mastercare-outstanding",
     "/reports/pni-outstanding",
-    "/cash-not-deposited",
     "/custom-rates",
     "/finance-dashboard",
     "/finance-export",
@@ -712,6 +713,236 @@ const ACH_SETUP_PATHS = new Set([ACH_SETUP_PATH]);
  */
 export function canAccessAchSetup(platformRole) {
   return platformRole === "admin";
+}
+
+// Cash Not Deposited per Home (/cash-not-deposited) — cash that was cashed and
+// kept and its 50/50 split. Executive-only by the owner's decision (2026-10-08):
+// the PRIMARY functional role must be executive_director or app_manager.
+//
+// Deliberately keyed on the FUNCTIONAL role, not the platform role (unlike
+// Administrative Personnel / ACH Setups above), and on the primary role only —
+// an additional role, a tab_access grant or platform 'admin' cannot widen it.
+// office_manager, accounting_manager, resident_services_coordinator and
+// compliance_manager lost access with this gate on purpose. Like the gates
+// above it is a DENY-GUARD that resolves before the blanket short-circuits in
+// canAccess, so one predicate covers the route, the sidebar and global search.
+//
+// This hides a SCREEN only. The rows stay readable through RLS and other pages.
+export const CASH_NOT_DEPOSITED_PATH = "/cash-not-deposited";
+const CASH_NOT_DEPOSITED_PATHS = new Set([CASH_NOT_DEPOSITED_PATH]);
+
+/**
+ * Whether this seat may open the Cash Not Deposited per Home report.
+ *
+ * @param {string|null|undefined} functionalRole  the PRIMARY functional role
+ * @returns {boolean}
+ */
+export function canViewCashNotDepositedReport(functionalRole) {
+  return functionalRole === "executive_director" || functionalRole === "app_manager";
+}
+
+// Executive Overview (/executive-overview) — company KPIs: AR balance, month
+// revenue, revenue per resident, across LLCs. Team Lead (compliance_manager)
+// reached it only through its blanket route grant; the owner decided
+// (2026-10-09) that a Team Lead must NOT open it. This guard removes exactly
+// that one seat, on the PRIMARY functional role, and changes nobody else's
+// access (the other allow-list entries are listed for the owner to decide
+// page by page). Screen-only: the underlying tables are still readable via RLS.
+export const EXECUTIVE_OVERVIEW_PATH = "/executive-overview";
+
+/**
+ * Whether the executive-overview deny-guard refuses this seat.
+ * @param {string|null|undefined} functionalRole  the PRIMARY functional role
+ */
+export function isBlockedFromExecutiveOverview(functionalRole) {
+  return functionalRole === "compliance_manager";
+}
+
+// Lawsuits (/lawsuits, /lawsuits/:id) — Executive section. The SAME seat rule
+// as Cash Not Deposited above: PRIMARY functional role executive_director or
+// app_manager, nothing else widens it (no additional role, no tab_access token,
+// no platform 'admin'). Unlike Cash Not Deposited this is not screen-only: the
+// database enforces the identical predicate in public.is_legal_exec() — every
+// legal_* table, the legal-documents bucket, the lawsuit review tasks and
+// review_due_items() — so a seat this refuses gets zero rows even by API.
+//
+// Deliberately its own function (not a call to canViewCashNotDepositedReport)
+// so a later change to either report's audience cannot silently move the other.
+// Later Executive pages (Projects/Permits; "Licensing & New RCFEs") get their
+// own predicate and their own deny-guard — gates are per page, never per group.
+export const LAWSUITS_PATH = "/lawsuits";
+const LAWSUITS_ROUTE_RE = /^\/lawsuits(\/[^/]+)?$/;
+
+/**
+ * Whether this seat may open Lawsuits (list, case detail, dashboard tile).
+ * Client twin of public.is_legal_exec().
+ *
+ * @param {string|null|undefined} functionalRole  the PRIMARY functional role
+ * @returns {boolean}
+ */
+export function canViewLawsuits(functionalRole) {
+  return functionalRole === "executive_director" || functionalRole === "app_manager";
+}
+
+/** True when `path` is a Lawsuits route (case-insensitive, trailing slash ignored). */
+export function isLawsuitsPath(path) {
+  return LAWSUITS_ROUTE_RE.test(String(path || "").toLowerCase().replace(/\/+$/, ""));
+}
+
+// Permits & Projects (/permits-projects, /permits-projects/:id) — Executive
+// section. TODAY the same seats as Lawsuits (primary functional role
+// executive_director or app_manager), but a SEPARATE function with its own
+// database twin, public.is_exec_projects_access() — every permit_* table, the
+// permit-documents bucket, the permit review tasks and the permit block of
+// review_due_items(). Widen THIS one (and the SQL function) to open permits to
+// more seats; lawsuit access never moves with it.
+export const PERMITS_PROJECTS_PATH = "/permits-projects";
+const PERMITS_PROJECTS_ROUTE_RE = /^\/permits-projects(\/[^/]+)?$/;
+const PERMITS_PROJECTS_ROLES = new Set(["executive_director", "app_manager"]);
+
+/**
+ * Whether this seat may open Permits & Projects (list, item detail, dashboard
+ * card, permit review tasks). Client twin of public.is_exec_projects_access().
+ *
+ * @param {string|null|undefined} functionalRole  the PRIMARY functional role
+ * @returns {boolean}
+ */
+export function canViewPermitsProjects(functionalRole) {
+  return PERMITS_PROJECTS_ROLES.has(functionalRole);
+}
+
+/** True when `path` is a Permits & Projects route (case-insensitive, trailing slash ignored). */
+export function isPermitsProjectsPath(path) {
+  return PERMITS_PROJECTS_ROUTE_RE.test(String(path || "").toLowerCase().replace(/\/+$/, ""));
+}
+
+// Licensing (/licensing, /licensing/:id) — the FIRST section wider than the
+// executives: PRIMARY functional role executive_director, app_manager or
+// home_director (by ROLE, never by person). Client twin of
+// public.is_licensing_access(); its own function, so neither Lawsuits nor
+// Permits & Projects move with it. Remove (soft delete) is narrower:
+// canRemoveLicensing() / public.is_licensing_admin() — executive_director or
+// app_manager, enforced in the database.
+export const LICENSING_PATH = "/licensing";
+const LICENSING_ROUTE_RE = /^\/licensing(\/[^/]+)?$/;
+const LICENSING_ROLES = new Set(["executive_director", "app_manager", "home_director"]);
+const LICENSING_ADMIN_ROLES = new Set(["executive_director", "app_manager"]);
+
+/**
+ * Whether this seat may open Licensing (list, item detail, dashboard card,
+ * licensing review tasks). Client twin of public.is_licensing_access().
+ *
+ * @param {string|null|undefined} functionalRole  the PRIMARY functional role
+ */
+export function canViewLicensing(functionalRole) {
+  return LICENSING_ROLES.has(functionalRole);
+}
+
+/** Whether this seat may Remove (soft delete) a licensing item. Twin of public.is_licensing_admin(). */
+export function canRemoveLicensing(functionalRole) {
+  return LICENSING_ADMIN_ROLES.has(functionalRole);
+}
+
+/** True when `path` is a Licensing route (case-insensitive, trailing slash ignored). */
+export function isLicensingPath(path) {
+  return LICENSING_ROUTE_RE.test(String(path || "").toLowerCase().replace(/\/+$/, ""));
+}
+
+// Weekly Birthday Report (/reports/birthdays). By PRIMARY functional role only
+// (additional_roles, tab_access and platform 'admin' do not widen it), decided
+// by the owner 2026-10-16. Client twin of public.can_view_birthday_report(),
+// which public.get_weekly_birthdays() enforces — the route gate is not the only
+// gate. "Care home director" is the login role home_director (the legacy value
+// care_home_director is normalized to it, here and by public.normalize_role).
+// weeklyBirthdays.test.js checks this list matches the migration's array.
+// Administrator overseers have no login today; add their role here AND in the
+// SQL function when they get one.
+export const BIRTHDAY_REPORT_PATH = "/reports/birthdays";
+export const BIRTHDAY_REPORT_ROLES = new Set([
+  "resident_services_coordinator", "accounting_manager", "office_manager",
+  "executive_director", "app_manager", "compliance_manager", "home_director",
+]);
+
+/** Whether this seat may open the Weekly Birthday Report. */
+export function canViewBirthdayReport(functionalRole) {
+  const role = functionalRole === "care_home_director" ? "home_director" : functionalRole;
+  return BIRTHDAY_REPORT_ROLES.has(role);
+}
+
+/** True when `path` is the Weekly Birthday Report route (case-insensitive, trailing slash ignored). */
+export function isBirthdayReportPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === BIRTHDAY_REPORT_PATH;
+}
+
+// Vacancy Tracker "Change type" on a room. By PRIMARY functional role only
+// (additional_roles do not count). Client twin of public.can_change_room_type(),
+// which public.set_room_type() enforces — hiding the button is not the gate.
+// roomTypeChange.test.js checks this list matches the migration's array.
+export const ROOM_TYPE_CHANGE_ROLES = new Set([
+  "resident_services_coordinator", "executive_director", "app_manager", "office_manager",
+]);
+
+/** Whether this seat sees the Vacancy Tracker's "Change type" button. */
+export function canChangeRoomType(functionalRole) {
+  return ROOM_TYPE_CHANGE_ROLES.has(functionalRole);
+}
+
+// Care-home licensing (the OLDER tables: facility_license and
+// facility_licensing_visit + children, plus licensing_visit documents) —
+// Operations → Licenses, Operations → Licensing and the header licensing chips.
+// By PRIMARY functional role, never by tab grant. Client twin of
+// public.is_facility_licensing_access(); separate from canViewLicensing()
+// (the #903 /licensing section), so neither moves with the other.
+// It does NOT change who can open the care-home page itself.
+export const FACILITY_LICENSING_ROLES = new Set([
+  "executive_director", "app_manager", "home_director", "compliance_manager", "office_manager",
+]);
+
+/** Whether this seat may see the care-home licensing tabs and chips. Twin of public.is_facility_licensing_access(). */
+export function canViewFacilityLicensing(functionalRole) {
+  return FACILITY_LICENSING_ROLES.has(functionalRole);
+}
+
+/** The care-home Operations sub-tabs that read those tables. */
+export const FACILITY_LICENSING_OPERATIONS_TABS = new Set(["licenses", "licensing"]);
+
+/** Whether this seat sees a given care-home Operations sub-tab (every other sub-tab is unchanged). */
+export function canViewOperationsTab(tabId, functionalRole) {
+  return !FACILITY_LICENSING_OPERATIONS_TABS.has(tabId) || canViewFacilityLicensing(functionalRole);
+}
+
+/**
+ * Whether this seat may CHANGE a user's role or email — user_profile.role /
+ * email / is_admin and functional_assignment.assigned_role / additional_roles /
+ * user_email, or create/remove an assignment row. Client twin of the database's
+ * public.is_role_admin(), which the guard triggers on those two tables enforce:
+ * platform role 'admin' OR primary functional role 'app_manager' (the seats the
+ * /AdminUsers in-page gate already used). Everyone else may still SAVE a form
+ * that re-sends an unchanged role.
+ *
+ * @param {string|null|undefined} platformRole   "admin" | "user"
+ * @param {string|null|undefined} functionalRole the PRIMARY functional role
+ */
+export function canEditUserRoles(platformRole, functionalRole) {
+  return platformRole === "admin" || functionalRole === "app_manager";
+}
+
+// Functional roles that may administer user ACCOUNT settings (active, approval,
+// departments, tab_access, inbox_email, mfa_required, exclude_from_task_assignment)
+// in addition to platform admins. Must match the array in
+// public.can_administer_user_accounts(). To widen (e.g. Operations onboarding),
+// add "office_manager" here AND there.
+export const ACCOUNT_ADMIN_FUNCTIONAL_ROLES = new Set(["app_manager"]);
+
+/**
+ * Client twin of public.can_administer_user_accounts(): may change another
+ * user's account access settings. Role and email changes are canEditUserRoles.
+ *
+ * @param {string|null|undefined} platformRole   "admin" | "user"
+ * @param {string|null|undefined} functionalRole the PRIMARY functional role
+ */
+export function canAdministerUserAccounts(platformRole, functionalRole) {
+  return platformRole === "admin" || ACCOUNT_ADMIN_FUNCTIONAL_ROLES.has(functionalRole);
 }
 
 /**
@@ -1571,6 +1802,33 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   // tier (which includes office_manager), so adding it there would be dead code
   // at best and a second, looser gate at worst.
   if (ACH_SETUP_PATHS.has(path)) return canAccessAchSetup(platformRole);
+  // Cash Not Deposited per Home — exec-only on the primary functional role. See
+  // canViewCashNotDepositedReport. Resolves totally here, before tab_access and
+  // the blanket-role short-circuits below.
+  // Normalized because React Router matches routes case-insensitively and
+  // ignores a trailing slash: "/Cash-Not-Deposited/" renders this page too, and
+  // must not slip past to a blanket-role grant.
+  if (CASH_NOT_DEPOSITED_PATHS.has(String(path || "").toLowerCase().replace(/\/+$/, ""))) {
+    return canViewCashNotDepositedReport(functionalRole);
+  }
+  // Executive Overview — Team Lead is refused (see EXECUTIVE_OVERVIEW_PATH).
+  // Deny-only: every other seat falls through to the rules below unchanged.
+  if (
+    String(path || "").toLowerCase().replace(/\/+$/, "") === EXECUTIVE_OVERVIEW_PATH &&
+    isBlockedFromExecutiveOverview(functionalRole)
+  ) {
+    return false;
+  }
+  // Lawsuits — same shape: resolves totally here, before tab_access and the
+  // blanket-role short-circuits (compliance_manager / office_manager would
+  // otherwise be let in on functional role alone). See canViewLawsuits.
+  if (isLawsuitsPath(path)) return canViewLawsuits(functionalRole);
+  // Permits & Projects — same shape, its own rule (canViewPermitsProjects).
+  if (isPermitsProjectsPath(path)) return canViewPermitsProjects(functionalRole);
+  // Licensing — same shape, its own rule (canViewLicensing; adds home_director).
+  if (isLicensingPath(path)) return canViewLicensing(functionalRole);
+  // Weekly Birthday Report — same shape, its own rule (canViewBirthdayReport).
+  if (isBirthdayReportPath(path)) return canViewBirthdayReport(functionalRole);
   // Block payroll paths for everyone except the payroll role-tier
   // (canAccessPayroll) OR a user whose tab grant explicitly covers the path.
   // This is a DENY-GUARD: it only prevents access; the positive grant for a tab

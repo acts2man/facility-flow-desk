@@ -29,6 +29,8 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { todayLA } from "@/lib/dateLA";
+import { useAuth } from "@/lib/AuthContext";
+import { canViewOperationsTab } from "@/lib/permissions";
 import {
   DOCUMENT_TYPES, EXPIRING_SOON_DAYS, documentExpiryStatus, documentTypeLabel,
   documentsQueryKey, entityTypeLabel, entityTypeOptions, formatFileSize,
@@ -48,6 +50,7 @@ export default function CareHomeDocumentsTab({ careHome, facilityId, onOpenRecor
   const resolvedFacilityId = facilityId || careHome?.facility_id;
   const qc = useQueryClient();
   const { toast } = useToast();
+  const { functionalRole } = useAuth();
   const today = todayLA();
 
   const [search, setSearch] = useState("");
@@ -223,7 +226,10 @@ export default function CareHomeDocumentsTab({ careHome, facilityId, onOpenRecor
                   : expiry?.status === "expired"
                     ? "bg-red-50 dark:bg-red-950/20"
                     : expiry?.status === "expiring" ? "bg-amber-50 dark:bg-amber-950/20" : "";
+                // No link into an Operations sub-tab this seat cannot see
+                // (Licenses / Licensing are by role); the label still shows.
                 const targetTab = operationsTabForEntityType(row.entity_type);
+                const linkable = targetTab && canViewOperationsTab(targetTab, functionalRole);
 
                 return (
                   <tr key={row.id} className={`border-b border-border last:border-0 hover:bg-muted/30 ${rowTone}`}>
@@ -243,7 +249,7 @@ export default function CareHomeDocumentsTab({ careHome, facilityId, onOpenRecor
                     </td>
                     <td className="px-3 py-2">{documentTypeLabel(row.document_type)}</td>
                     <td className="px-3 py-2">
-                      {targetTab && row.entity_id && onOpenRecord ? (
+                      {linkable && row.entity_id && onOpenRecord ? (
                         <button
                           type="button"
                           className="text-blue-600 hover:underline"

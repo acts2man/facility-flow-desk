@@ -5,6 +5,7 @@ import { format, parseISO } from "date-fns";
 import { base44 } from "@/api/base44Client";
 import { useMobileTitle } from "@/contexts/MobileTitleContext";
 import { useAuth } from "@/lib/AuthContext";
+import { canAdministerUserAccounts } from "@/lib/permissions";
 import { useToast } from "@/components/ui/use-toast";
 import MobileEmptyState from "@/components/mobile/MobileEmptyState";
 
@@ -25,7 +26,10 @@ export default function MobilePendingApprovals() {
   useMobileTitle("Approvals");
   const qc = useQueryClient();
   const { toast } = useToast();
-  const { user } = useAuth();
+  const { user, functionalRole } = useAuth();
+  // Approve/Deny an account request is an account-admin action (the database
+  // refuses it for anyone else — guard_user_profile_account_fields).
+  const mayAdminAccounts = canAdministerUserAccounts(user?.role, functionalRole);
   const [denyingId, setDenyingId] = useState(null);
   const [denyReason, setDenyReason] = useState("");
 
@@ -151,6 +155,8 @@ export default function MobilePendingApprovals() {
                       </button>
                     </div>
                   </div>
+                ) : !mayAdminAccounts ? (
+                  <p className="mt-3 text-xs text-muted-foreground">Only an administrator can approve or deny account requests.</p>
                 ) : (
                   <div className="mt-3 flex items-center gap-2">
                     <button

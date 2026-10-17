@@ -5,7 +5,6 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { Building2, BedDouble, MapPin, Phone, ExternalLink, User, ChevronDown, ChevronUp, Filter } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import PageHeader from "@/components/PageHeader";
 import OccupancyBar from "@/components/facility/OccupancyBar";
@@ -13,6 +12,15 @@ import { getFlagColorClass } from "@/lib/healthFlags";
 import { isASC, isILS, isKaiser, isMCRecup } from "@/lib/payerCanonical";
 import { getBedStatusColor, OCCUPIED_STATUSES } from "@/lib/bedStatusColor";
 import { countBookableOpenings } from "@/lib/bookableOpenings";
+import { listAll } from "@/lib/paginatedFetch";
+import { roomTypeLabel, roomMismatches } from "@/lib/roomType";
+import { canChangeRoomType } from "@/lib/permissions";
+import { useAuth } from "@/lib/AuthContext";
+import ChangeRoomTypeDialog from "@/components/vacancy/ChangeRoomTypeDialog";
+import { todayLA } from "@/lib/dateLA";
+import { indexTentativeHolds, countTentativeCards, cardPlaceText, TENTATIVE_STYLE } from "@/lib/tentativeHold";
+import TentativeCard from "@/components/vacancy/TentativeCard";
+import { fetchHoldLeads, HOLD_LEADS_QUERY_KEY } from "@/lib/tentativeHoldData";
 
 // Paginated fetch-all: a bare base44.entities.X.list() returns only the first
 // page (~100 rows), so a single call silently under-counts once active
@@ -31,12 +39,47 @@ async function fetchAllAssignments(pageSize = 100) {
   return results;
 }
 
-const ROOM_TYPE_LABELS = {
-  private:       "Private",
-  shared_male:   "Shared ♂",
-  shared_female: "Shared ♀",
-  caregiver:     "Caregiver",
+// Room-type pill colors, keyed by roomTypeLabel(...).tone.
+const ROOM_TYPE_TONE_CLASS = {
+  male:    "bg-sky-100 text-sky-800 border-sky-300",
+  female:  "bg-pink-100 text-pink-800 border-pink-300",
+  private: "bg-violet-100 text-violet-800 border-violet-300",
+  staff:   "bg-slate-100 text-slate-700 border-slate-300",
+  unset:   "bg-amber-100 text-amber-800 border-amber-400",
 };
+
+// One header row per room in the bed grid: plain-word type, a red Mismatch
+// flag derived live from the room's current residents, and (for the four
+// allowed roles) the Change type button.
+function RoomHeader({ room, residents, canChange, onChangeType }) {
+  const { label, tone } = roomTypeLabel(room.room_type);
+  const mismatched = roomMismatches(room.room_type, residents);
+  return (
+    <div className="col-span-full flex flex-wrap items-center gap-2 pt-1">
+      <span className="text-sm font-semibold text-foreground">Room {room.room_number}</span>
+      <span className={`text-xs font-semibold px-2 py-0.5 rounded-full border ${ROOM_TYPE_TONE_CLASS[tone]}`}>
+        {label}
+      </span>
+      {mismatched.length > 0 && (
+        <span
+          className="text-xs font-bold px-2 py-0.5 rounded-full bg-red-600 text-white"
+          title={`Doesn't match: ${mismatched.map(r => `${r.first_name || ""} ${r.last_name || ""}`.trim()).join(", ")}`}
+        >
+          Mismatch
+        </span>
+      )}
+      {canChange && (
+        <button
+          type="button"
+          onClick={() => onChangeType(room)}
+          className="text-xs font-medium text-primary hover:underline"
+        >
+          Change type
+        </button>
+      )}
+    </div>
+  );
+}
 
 function ResidentAvatar({ resident, size = "lg" }) {
   const imgUrl = resident?.profile_image_url;
@@ -160,8 +203,9 @@ function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, isOnHol
   );
 }
 
-function FacilityPanel({ facility, rooms, beds, activeAssignments, facilityIdByBedId, residentMap, recuperativeResidentIds, onHoldResidentIds, residentPayerColorMap = {}, residentPayerLabelMap, residentAlertsMap = {}, residentHealthFlagsMap = {} }) {
+function FacilityPanel({ facility, rooms, beds, activeAssignments, facilityIdByBedId, residentMap, recuperativeResidentIds, onHoldResidentIds, residentPayerColorMap = {}, residentPayerLabelMap, residentAlertsMap = {}, residentHealthFlagsMap = {}, canChangeType = false, holdIndex = null }) {
   const [expanded, setExpanded] = useState(true);
+  const [typeRoom, setTypeRoom] = useState(null);
 
   const facilityRoomIds = useMemo(() => new Set(rooms.map(r => r.id)), [rooms]);
   const facilityBeds    = useMemo(() => beds.filter(b => facilityRoomIds.has(b.room_id)), [beds, facilityRoomIds]);
@@ -208,6 +252,19 @@ function FacilityPanel({ facility, rooms, beds, activeAssignments, facilityIdByB
     }
     return cards;
   }, [sortedRooms, facilityBeds, activeAssignmentByBed, residentMap, residentPayerLabelMap]);
+
+  // Bed cards grouped under their room, and each room's CURRENT residents
+  // (active assignment -> bed -> room) for the room-type Mismatch flag.
+  const cardsByRoom = useMemo(() => {
+    const map = new Map(sortedRooms.map(r => [r.id, []]));
+    for (const c of allBedCards) map.get(c.room.id)?.push(c);
+    return map;
+  }, [sortedRooms, allBedCards]);
+  const residentsByRoom = useMemo(() => {
+    const map = new Map();
+    for (const [roomId, cards] of cardsByRoom) map.set(roomId, cards.map(c => c.resident).filter(Boolean));
+    return map;
+  }, [cardsByRoom]);
 
   const statusColor =
     pct >= 95 ? "bg-red-100 text-red-700 border-red-300" :
@@ -290,35 +347,63 @@ function FacilityPanel({ facility, rooms, beds, activeAssignments, facilityIdByB
             <p className="text-sm text-muted-foreground text-center py-6">No beds configured for this facility.</p>
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
-              {allBedCards.map(({ bed, assignment, resident, room, payerLabel }) => (
-                <BedCard
-                  key={bed.id}
-                  bed={bed}
-                  assignment={assignment}
-                  resident={resident}
-                  roomLabel={room.room_number}
-                  isRecuperative={!!(resident && recuperativeResidentIds.has(resident.id))}
-                  isOnHold={!!(resident && onHoldResidentIds.has(resident.id))}
-                  payerColor={resident ? (residentPayerColorMap[resident.id] || null) : null}
-                  payerLabel={payerLabel}
-                  residentAlerts={resident ? (residentAlertsMap[resident.id] || []) : []}
-                  healthFlags={resident ? (residentHealthFlagsMap[resident.id] || []) : []}
-                />
+              {sortedRooms.map(room => (
+                <React.Fragment key={room.id}>
+                  <RoomHeader
+                    room={room}
+                    residents={residentsByRoom.get(room.id) || []}
+                    canChange={canChangeType}
+                    onChangeType={setTypeRoom}
+                  />
+                  {(cardsByRoom.get(room.id) || []).map(({ bed, assignment, resident, payerLabel }) => (
+                  <BedCard
+                    key={bed.id}
+                    bed={bed}
+                    assignment={assignment}
+                    resident={resident}
+                    roomLabel={room.room_number}
+                    isRecuperative={!!(resident && recuperativeResidentIds.has(resident.id))}
+                    isOnHold={!!(resident && onHoldResidentIds.has(resident.id))}
+                    payerColor={resident ? (residentPayerColorMap[resident.id] || null) : null}
+                    payerLabel={payerLabel}
+                    residentAlerts={resident ? (residentAlertsMap[resident.id] || []) : []}
+                    healthFlags={resident ? (residentHealthFlagsMap[resident.id] || []) : []}
+                  />
+                  ))}
+                  {(holdIndex?.byRoom.get(room.id) || []).map(hold => (
+                    <TentativeCard
+                      key={`tentative-${hold.leadId}`}
+                      hold={hold}
+                      placeText={cardPlaceText(hold, room.room_number, facilityBeds)}
+                    />
+                  ))}
+                </React.Fragment>
               ))}
             </div>
           )}
         </CardContent>
+      )}
+      {canChangeType && (
+        <ChangeRoomTypeDialog
+          open={!!typeRoom}
+          onOpenChange={(v) => { if (!v) setTypeRoom(null); }}
+          room={typeRoom}
+          facilityName={facility.name}
+          residents={typeRoom ? (residentsByRoom.get(typeRoom.id) || []) : []}
+        />
       )}
     </Card>
   );
 }
 
 export default function Occupancy() {
+  const { functionalRole } = useAuth();
+  const canChangeType = canChangeRoomType(functionalRole);
   const { data: facilities = [],  isLoading: loadingF } = useQuery({ queryKey: ["facilities"],  queryFn: () => base44.entities.Facility.list() });
-  const { data: rooms = [],       isLoading: loadingR } = useQuery({ queryKey: ["all-rooms"],   queryFn: () => base44.entities.Room.list() });
+  const { data: rooms = [],       isLoading: loadingR } = useQuery({ queryKey: ["all-rooms"],   queryFn: () => listAll("Room") });
   const { data: beds = [],        isLoading: loadingB } = useQuery({ queryKey: ["all-beds"],    queryFn: () => base44.entities.Bed.list() });
   const { data: assignments = [], isLoading: loadingA } = useQuery({ queryKey: ["assignments"], queryFn: () => fetchAllAssignments() });
-  const { data: residents = [] }        = useQuery({ queryKey: ["residents", "all"],        queryFn: () => base44.entities.Resident.list() });
+  const { data: residents = [] }        = useQuery({ queryKey: ["residents", "all"],        queryFn: () => listAll("Resident") });
   const { data: billingProfiles = [] }  = useQuery({ queryKey: ["all-billing-profiles"], queryFn: () => base44.entities.BillingProfile.list() });
   const { data: activeHoldEvents = [] } = useQuery({ queryKey: ["all-active-holds"],  queryFn: () => base44.entities.ResidentHoldEvent.filter({ status: "active" }) });
   const { data: allResidentAlerts = [] } = useQuery({ queryKey: ["all-resident-alerts"], queryFn: () => base44.entities.ResidentAlert.filter({ is_active: true }) });
@@ -329,6 +414,11 @@ export default function Occupancy() {
   // read-only, display-only fetch and is intentionally NOT part of `isLoading`
   // (payer colors are an enhancement; the board renders without waiting on it).
   const { data: payerAliases = [] } = useQuery({ queryKey: ["payer-aliases"], queryFn: () => base44.entities.PayerAlias.list() });
+  // Tentative holds from leads (lead.target_room_id / target_bed_id). Display
+  // only, NOT part of isLoading, and never fed into Occupied / Vacant /
+  // openings / Mismatch: each hold is its own card plus the header counter.
+  const { data: holdLeads = [] } = useQuery({ queryKey: HOLD_LEADS_QUERY_KEY, queryFn: fetchHoldLeads });
+  const holdIndex = useMemo(() => indexTentativeHolds(holdLeads, todayLA()), [holdLeads]);
 
   const isLoading = loadingF || loadingR || loadingB || loadingA;
 
@@ -446,6 +536,9 @@ export default function Occupancy() {
   const roomById     = useMemo(() => new Map(mainRooms.map(r => [r.id, r])), [mainRooms]);
   const vacantBeds   = useMemo(() => countBookableOpenings(mainBeds, roomById), [mainBeds, roomById]);
   const pct          = totalBeds > 0 ? Math.round((occupiedBeds / totalBeds) * 100) : 0;
+  // "Tentative move-ins N": the Tentative cards on the board (rooms of main
+  // homes, same scope as the numbers above). Separate from Occupied / Vacant.
+  const tentative    = useMemo(() => countTentativeCards(holdIndex, mainRooms.map(r => r.id)), [holdIndex, mainRooms]);
 
   const roomsByFacility = useMemo(() => {
     const map = {};
@@ -520,6 +613,13 @@ export default function Occupancy() {
               <p className={`text-2xl font-bold ${pct >= 95 ? "text-red-600" : pct >= 80 ? "text-amber-600" : "text-emerald-600"}`}>{pct}%</p>
               <p className="text-xs text-muted-foreground">Occupancy</p>
             </div>
+            <div className="text-center">
+              <p className="text-2xl font-bold" style={{ color: TENTATIVE_STYLE.text }}>{tentative.total}</p>
+              <p className="text-xs text-muted-foreground">Tentative move-ins</p>
+              {tentative.total > 0 && (
+                <p className="text-[10px] text-muted-foreground">{tentative.withDate} with a date</p>
+              )}
+            </div>
           </div>
           <OccupancyBar total={totalBeds} occupied={occupiedBeds} />
         </CardContent>
@@ -572,11 +672,13 @@ export default function Occupancy() {
           { label: "ILS / KAISER",          color: "#3b82f6", text: "#fff" },
           { label: "ASC",                   color: "#228B22", text: "#fff" },
           { label: "NOT AVAILABLE / NOT IN USE", color: "#d1d5db", text: "#374151" },
-        ].map(({ label, color, text }) => (
+          // Not a bed status: a lead's hold, drawn as its own dashed card.
+          { label: "Tentative (not moved in, own card)", color: TENTATIVE_STYLE.background, text: TENTATIVE_STYLE.text, dashed: TENTATIVE_STYLE.border },
+        ].map(({ label, color, text, dashed }) => (
           <div
             key={label}
             className="flex-1 min-w-[120px] flex items-center justify-center py-2 px-3 rounded font-bold text-xs tracking-widest uppercase"
-            style={{ backgroundColor: color, color: text }}
+            style={{ backgroundColor: color, color: text, ...(dashed ? { border: `2px dashed ${dashed}` } : {}) }}
           >
             {label}
           </div>
@@ -607,6 +709,8 @@ export default function Occupancy() {
               residentPayerLabelMap={residentPayerLabelMap}
               residentAlertsMap={residentAlertsMap}
               residentHealthFlagsMap={residentHealthFlagsMap}
+              canChangeType={canChangeType}
+              holdIndex={holdIndex}
             />
           ))}
         </div>

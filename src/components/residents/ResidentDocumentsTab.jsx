@@ -43,6 +43,10 @@ const RD_TYPE_LABELS = {
   ach_cc_form:                   "ACH / Credit Card Form",
   social_security_card:          "Social Security Card",
   calaim_contract:               "CalAIM Contract",
+  ssi_award_letter:              "SSI Award Letter",
+  conservatorship_packet:        "Conservatorship Packet",
+  payee_application:             "Payee Application",
+  medication_list:               "Medication List",
   other:                         "Other",
 };
 
