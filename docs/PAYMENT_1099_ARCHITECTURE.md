@@ -269,6 +269,21 @@ appointment date (`transport_payout_period()`).
     switching the payer away and back still creates a fresh charge.
   - CHECK `resident_transportation_paid_needs_date_check`: a paid ride must have a date, even on
     a write no trigger sees.
+- **Sixth review (2026-10-17):**
+  - A PNI charge a ride points at can't be hard-deleted (`trg_pni_transaction_ride_charge_no_delete`
+    on DELETE, `..._no_truncate` on TRUNCATE), paid or unpaid ride, live or voided charge. Void or
+    write off only. `pni_transaction` has no RLS, so before this any login could delete the row and
+    the next ride write billed the resident again, even for a ride on a sent statement.
+  - The sync never creates a new charge for a ride whose charge was voided, removed or written off,
+    **paid or never paid** (this replaces the fifth review's "rides never paid keep Phase 3").
+    Switching the payer away and back keeps the link to that settled charge. Still re-billed: a
+    LIVE charge the sync removed because the payer changed (then changed back), and a live charge
+    on a sent statement that the sync voids and replaces because the ride changed.
+  - A ride payout's check or payment can't be voided once the check is cleared or matched to a bank
+    line (`status = 'cleared'`, `matched_bank_transaction_id` or `matched_at`). The refusal tells
+    the user to record a correction instead, or have accounting undo the bank match first.
+  - A ride payout's `facility_id`, `period_start`, `period_end`, `method` and `reference` are locked
+    (live or voided), and its check only takes `outstanding`, `cleared` or `void`.
 - Concurrent payouts can't record the same check number twice on one bank account.
 
 ### Vendor year-to-date, auto "1099 required", W-9 flag (✅ BUILT — Phase 5, Oct 2026)

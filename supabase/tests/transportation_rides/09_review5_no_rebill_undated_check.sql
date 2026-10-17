@@ -145,10 +145,15 @@ select pg_temp.proof('N9 paid ride: clearing its (voided) charge link is still r
 update pni_transaction set voided_at = now(), voided_by = 'bookkeeper@x', void_reason = 'test'
  where id = pg_temp.charge('00000000-0000-0000-0000-0000000a5c05');
 create temp table n10 as select pg_temp.err($q$update resident_transportation set override_total = 130 where id = '00000000-0000-0000-0000-0000000a5c05'$q$) e;
-select pg_temp.proof('N10 a ride that was NEVER paid keeps Phase 3: an amount change after its charge was voided gets a new live charge',
+-- Flipped in the sixth review (owner decision 2026-10-17): a ride that was
+-- never paid no longer gets a new charge after its charge was voided either.
+select pg_temp.proof('N10 a ride that was NEVER paid: an amount change after its charge was voided bills nothing new (sixth review)',
   (select e is null from n10)
-  and (select t.voided_at is null and t.amount = 130 from resident_transportation r join pni_transaction t on t.id = r.pni_transaction_id
-        where r.id = '00000000-0000-0000-0000-0000000a5c05'),
+  and (select t.voided_at is not null from resident_transportation r join pni_transaction t on t.id = r.pni_transaction_id
+        where r.id = '00000000-0000-0000-0000-0000000a5c05')
+  and not exists (select 1 from pni_transaction t
+                   where t.resident_id = '00000000-0000-0000-0000-0000000002e1' and t.amount = 130
+                     and t.voided_at is null and t.deleted_at is null and t.description like 'Transportation%'),
   (select e from n10));
 
 -- ── D3–D4: the undated-ride CHECK ──

@@ -78,7 +78,9 @@ create table public.check_register (id uuid primary key default gen_random_uuid(
   bank_account_id uuid, llc_id text not null, vendor_id uuid, category_id uuid, amount numeric not null,
   check_date date not null, memo text, status text not null default 'outstanding', method text,
   allocations jsonb, check_type text not null default 'payment', created_by_user_id uuid,
-  voided_at timestamptz, voided_reason text, disbursement_entry_id uuid, created_at timestamptz not null default now());
+  voided_at timestamptz, voided_reason text, disbursement_entry_id uuid, created_at timestamptz not null default now(),
+  -- bank-rec match columns (live shape, 2026-10-17)
+  matched_bank_transaction_id uuid, matched_at timestamptz, matched_by text);
 create table public.contractor_payment (id uuid primary key default gen_random_uuid(), staff_id uuid, vendor_id uuid,
   llc_id text, facility_id uuid, period_start date, period_end date, pay_date date, method text, reference text,
   bank_account_id uuid, gross numeric, adjustments_total numeric default 0, loan_deduction numeric default 0,

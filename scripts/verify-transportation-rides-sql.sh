@@ -72,3 +72,4 @@ run -q -f "$T/06_payout_protections.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; 
 run -q -f "$T/07_review3_charge_link_restore_future.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /PASS\|FAIL/p; /passed/p; /ERROR/p'
 run -q -f "$T/08_review4_voided_charge_undated.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /PASS\|FAIL/p; /passed/p; /ERROR/p'
 run -q -f "$T/09_review5_no_rebill_undated_check.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /PASS\|FAIL/p; /passed/p; /ERROR/p'
+run -q -f "$T/10_review6_no_hard_delete_cleared_void_locked_fields.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /PASS\|FAIL/p; /passed/p; /ERROR/p'

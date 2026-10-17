@@ -101,6 +101,23 @@
 --        a fresh charge. The paid-ride charge-link lock is unchanged.
 --      • CHECK resident_transportation_paid_needs_date_check: a paid ride must
 --        have a date, whether or not a trigger runs.
+--   6e. Sixth review (owner decisions 2026-10-17):
+--      • A PNI charge a ride points at can't be hard-deleted (DELETE or
+--        TRUNCATE), whether the ride is paid or not and whether the charge is
+--        live or voided. Void it or write it off instead. Rows no ride points
+--        at (deposits, other purchases) are unaffected.
+--      • The sync never creates a new charge for a ride whose charge was
+--        voided, removed or written off, paid or never paid. Switching the
+--        payer away and back keeps the link to that settled charge, so it
+--        doesn't re-bill either. Two cases still make a new charge: a LIVE
+--        charge the sync removes because the payer changed (then changed
+--        back), and a live charge on a sent statement that the sync voids and
+--        replaces because the ride changed.
+--      • A ride payout's check or payment can't be voided once the check has
+--        cleared or is matched to a bank line (the money has left the bank).
+--      • A ride payout's facility_id, period_start, period_end, method and
+--        reference can't be edited, and its check only takes the statuses
+--        outstanding, cleared and void.
 --   7. The PNI charge description names the PAYEE (the vendor the payout goes
 --      to), the same name the payout memo uses, so the two can't disagree.
 --
@@ -656,6 +673,44 @@ create trigger trg_transport_ride_zz_paid_charge_lock
   before update on public.resident_transportation
   for each row execute function public.tg_transport_ride_paid_charge_lock();
 
+-- A ride's PNI charge is never hard-deleted (sixth review). pni_transaction has
+-- no row-level security, so any signed-in login could DELETE the row; the
+-- ride's link was then cleared (ON DELETE SET NULL) and the sync billed the
+-- resident again, even for a ride already on a sent statement. Void or write
+-- off instead. Rows no ride points at are left alone.
+create or replace function public.tg_pni_transaction_ride_charge_no_delete()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public'
+as $$
+begin
+  if tg_op = 'TRUNCATE' then
+    if exists (select 1 from public.resident_transportation where pni_transaction_id is not null) then
+      raise exception 'PNI charges that belong to transportation rides can''t be deleted. Void them or write them off instead.'
+        using errcode = '23514';
+    end if;
+    return null;
+  end if;
+  if exists (select 1 from public.resident_transportation r where r.pni_transaction_id = old.id) then
+    raise exception 'This PNI charge belongs to a transportation ride, so it can''t be deleted. Void it or write it off instead.'
+      using errcode = '23514';
+  end if;
+  return old;
+end $$;
+
+revoke all on function public.tg_pni_transaction_ride_charge_no_delete() from public, anon, authenticated;
+
+drop trigger if exists trg_pni_transaction_ride_charge_no_delete on public.pni_transaction;
+create trigger trg_pni_transaction_ride_charge_no_delete
+  before delete on public.pni_transaction
+  for each row execute function public.tg_pni_transaction_ride_charge_no_delete();
+
+drop trigger if exists trg_pni_transaction_ride_charge_no_truncate on public.pni_transaction;
+create trigger trg_pni_transaction_ride_charge_no_truncate
+  before truncate on public.pni_transaction
+  for each statement execute function public.tg_pni_transaction_ride_charge_no_delete();
+
 -- Ride payouts (transport_ride_ids set): no amount/payee/date edits (live or
 -- voided), never deleted, and a restore re-marks the rides or is refused.
 create or replace function public.tg_contractor_payment_transport_guard()
@@ -713,8 +768,25 @@ begin
        or new.taxable_1099      is distinct from old.taxable_1099
        or new.check_register_id is distinct from old.check_register_id
        or new.pay_date          is distinct from old.pay_date
-       or new.bank_account_id   is distinct from old.bank_account_id) then
-    raise exception 'This transportation payout is tied to the rides it paid, so its amount, payee, LLC, date and check can''t be edited (voided or not). Void it and record the rides again.'
+       or new.bank_account_id   is distinct from old.bank_account_id
+       or new.facility_id       is distinct from old.facility_id
+       or new.period_start      is distinct from old.period_start
+       or new.period_end        is distinct from old.period_end
+       or new.method            is distinct from old.method
+       or new.reference         is distinct from old.reference) then
+    raise exception 'This transportation payout is tied to the rides it paid, so its amount, payee, LLC, home, dates, method, reference and check can''t be edited (voided or not). Void it and record the rides again.'
+      using errcode = '23514';
+  end if;
+
+  -- No void once its check has cleared or is matched to a bank line: the
+  -- money has left the bank, and voiding would free the rides to be paid
+  -- again (sixth review).
+  if new.status = 'voided' and old.status is distinct from 'voided'
+     and (old.status = 'cleared'
+          or exists (select 1 from public.check_register c
+                      where c.id = old.check_register_id
+                        and (c.status = 'cleared' or c.matched_bank_transaction_id is not null or c.matched_at is not null))) then
+    raise exception 'This transportation payout''s check has cleared the bank or is matched to a bank line, so the money really went out and the payout can''t be voided. If the driver was paid by mistake or overpaid, record the correction as a separate entry instead (for example the driver''s refund). If the bank match itself is wrong, have accounting undo the match first, then void.'
       using errcode = '23514';
   end if;
 
@@ -824,6 +896,20 @@ begin
     raise exception 'This check paid transportation rides, so its amount, coding, payee, LLC, date and bank account can''t be edited (voided or not). Void it and record the rides again.'
       using errcode = '23514';
   end if;
+
+  -- Only the statuses live uses (sixth review).
+  if new.status is distinct from old.status
+     and coalesce(new.status, '') not in ('outstanding', 'cleared', 'void') then
+    raise exception 'A check''s status must be outstanding, cleared or void.'
+      using errcode = '23514';
+  end if;
+
+  -- No void once it has cleared or is matched to a bank line (sixth review).
+  if new.status = 'void' and old.status is distinct from 'void'
+     and (old.status = 'cleared' or old.matched_bank_transaction_id is not null or old.matched_at is not null) then
+    raise exception 'This check paid transportation rides and has cleared the bank or is matched to a bank line, so the money really went out and it can''t be voided. If the driver was paid by mistake or overpaid, record the correction as a separate entry instead (for example the driver''s refund). If the bank match itself is wrong, have accounting undo the match first, then void.'
+      using errcode = '23514';
+  end if;
   return new;
 end $$;
 
@@ -881,6 +967,7 @@ declare
   v_actor      text;
   v_result     jsonb;
   v_paid       boolean := false;
+  v_settled    boolean := false;
 begin
   select coalesce(nullif(btrim(up.email), ''), 'system:transportation')
     into v_actor from public.user_profile up where up.id = auth.uid();
@@ -937,12 +1024,15 @@ begin
   if new.pni_transaction_id is not null then
     select * into v_charge from public.pni_transaction where id = new.pni_transaction_id;
     v_live := found and v_charge.voided_at is null and v_charge.deleted_at is null;
+    -- Voided, removed or written off before this write: settled for good
+    -- (sixth review). The ride keeps pointing at it and never gets a new one.
+    v_settled := not v_live or v_charge.written_off_at is not null or v_charge.reimbursable = false;
   end if;
 
   -- ── should NOT have a charge ──
   if not v_should then
-    if v_paid then
-      return new;   -- leave a paid ride's charge and link alone
+    if v_paid or v_settled then
+      return new;   -- leave a paid ride's / a settled charge and its link alone
     end if;
     if v_live then
       v_result := public.pni_transaction_void_or_delete(v_charge.id, 'delete', null, v_actor);
@@ -958,11 +1048,12 @@ begin
   -- ── SHOULD have a charge ──
   v_desc := public.transport_ride_pni_description(new);
 
+  -- Voided, removed or written off: leave it exactly as it is, no new charge.
+  if v_settled then
+    return new;
+  end if;
+
   if v_live then
-    -- Written off on purpose: leave it exactly as it is.
-    if v_charge.written_off_at is not null or v_charge.reimbursable = false then
-      return new;
-    end if;
     if v_charge.amount is distinct from v_total
        or v_charge.transaction_date is distinct from new.appointment_date
        or v_charge.description is distinct from v_desc then
@@ -988,20 +1079,14 @@ begin
     end if;
   end if;
 
-  -- A paid ride whose charge was voided or deleted gets no replacement.
-  -- Nor does a ride paid EARLIER (its payout since voided) whose charge was
-  -- already voided, removed or written off before this write: that charge was
-  -- settled while the driver was paid, so the resident is never billed for the
-  -- ride again (fifth review). Only a charge voided before this write counts:
-  -- one the sync itself just voided above (sent statement) is still replaced.
-  if v_paid
-     or (tg_op = 'UPDATE' and not v_live and new.pni_transaction_id is not null
-         and exists (select 1 from public.contractor_payment cp
-                      where cp.transport_ride_ids @> array[new.id])) then
+  -- A paid ride never gets a new charge. A charge voided, removed or written
+  -- off before this write already returned above (sixth review); only one the
+  -- sync itself just voided (sent statement) is replaced here.
+  if v_paid then
     return new;
   end if;
 
-  -- Create (first time, or replacing a voided one).
+  -- Create (first time, or replacing the one the sync just voided).
   select nullif(btrim(coalesce(r.llc_id, '')), ''),
          nullif(btrim(coalesce(r.first_name, '') || ' ' || coalesce(r.last_name, '')), '')
     into v_llc, v_res_name
