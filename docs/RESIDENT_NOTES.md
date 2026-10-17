@@ -187,3 +187,28 @@ The note card shows **Open approval request** (`/tasks?task=<id>`); the task
 dialog shows **View in resident Notes** (`/residents/:id?tab=notes&note=<id>`).
 Migration: `20261001170620_approval_questions_resident_notes.sql`. Questions and
 the "Question pending" badge: `src/lib/approvalQuestions.js`.
+
+---
+
+## Editing a follow-up from the note edit box (added 2026-10-17)
+
+When a note with an **open** follow-up is in edit mode, the follow-up line turns
+into a due-date picker and the Myself / People / Roles assignee picker. Save
+sends the text, due date and assignee in **one** call:
+`public.note_edit_with_follow_up(note_id, body, follow_up_id, due_date,
+assigned_to_user_id, assigned_to_role)` (client `editNoteWithFollowUp`).
+
+- Same gate as `note_edit` (author within 24h; `user_profile.role`
+  app_manager / executive_director / admin / accounting_manager any time).
+  SECURITY INVOKER; EXECUTE for `authenticated` only. RLS unchanged.
+- Only an open, non-deleted follow-up of that note; due date required; exactly
+  one person or one role.
+- A date/assignee change appends one `snooze_history` entry,
+  `event_type 'edited'`, with `previous_/new_due_date` and
+  `previous_/new_assignee_user_id|role`. `snooze_count` is not touched.
+- No task, alert, email or audit_log write (follow-ups are their own record;
+  the new assignee sees it on My Follow-ups). Reassign is unchanged.
+- Notes without an open follow-up still save through `note_edit`.
+- Follow-up due dates are plain dates and display through `formatPlainDate()`
+  (`src/lib/dateLA.js`), so Oct 19 never shows as Oct 18 in Pacific.
+- Migration: `20261017160606_note_edit_with_follow_up.sql`.

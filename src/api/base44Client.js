@@ -971,6 +971,23 @@ const FUNCTION_ROUTES = {
       p_body: p.body,
     }),
   },
+  // Edit a note's text AND its open follow-up's due date + assignee in one
+  // call. Same gate as note_edit (re-checked server-side). Returns jsonb:
+  // { success:true } | { success:true, unchanged:true } | { error:'...' }
+  // (not_authorized / note_deleted / empty_body / follow_up_not_found /
+  // follow_up_not_open / empty_due_date / invalid_assignee). Assignee is
+  // exactly one of assigned_to_user_id / assigned_to_role.
+  editNoteWithFollowUp: {
+    rpc: 'note_edit_with_follow_up',
+    args: (p = {}) => ({
+      p_note_id: p.note_id,
+      p_body: p.body,
+      p_follow_up_id: p.follow_up_id,
+      p_due_date: p.due_date,
+      p_assigned_to_user_id: p.assigned_to_user_id ?? null,
+      p_assigned_to_role: p.assigned_to_role ?? null,
+    }),
+  },
   // Undo a soft-delete. note_restore returns jsonb: { success:true } |
   // { error:'...' } (not_authorized / note_not_found) | { success:true,
   // already_active:true }. RBAC (author OR app_manager/executive_director/

@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { format } from "date-fns";
+import { formatPlainDate } from "@/lib/dateLA";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -28,7 +28,7 @@ export default function FollowUpCompletionModal({ open, onOpenChange, note, foll
               <span className={`text-xs px-2 py-0.5 rounded-full border ${cfg.color}`}>{cfg.label}</span>
               {followUp?.due_date && (
                 <span className="text-xs text-muted-foreground inline-flex items-center gap-1">
-                  <Clock className="w-3 h-3" /> Due {format(new Date(followUp.due_date), "MMM d, yyyy")}
+                  <Clock className="w-3 h-3" /> Due {formatPlainDate(followUp.due_date, "MMM d, yyyy")}
                 </span>
               )}
             </div>

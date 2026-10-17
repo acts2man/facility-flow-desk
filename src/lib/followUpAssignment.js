@@ -183,3 +183,19 @@ export function groupFollowUpsBySection(items, { userId, primaryRole, additional
 
   return sections;
 }
+
+/**
+ * The assignee-dropdown value for a follow-up's CURRENT assignee — the inverse
+ * of parseAssigneeValue. The current user maps to "Myself"; a role maps to
+ * "role:<role>"; anyone else is their user id. Unassigned -> "".
+ * @param {object|null} followUp  needs assigned_to_role / assigned_to_user_id
+ * @param {string|null|undefined} currentUserId
+ * @returns {string}
+ */
+export function assigneeValueFor(followUp, currentUserId) {
+  if (!followUp) return "";
+  if (followUp.assigned_to_role) return roleAssigneeValue(followUp.assigned_to_role);
+  const id = followUp.assigned_to_user_id;
+  if (!id) return "";
+  return currentUserId && id === currentUserId ? SELF_ASSIGNEE : id;
+}

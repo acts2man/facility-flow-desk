@@ -325,12 +325,20 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
     },
   });
 
-  // ── Edit note (body only) ─────────────────────────────────────────────────────
+  // ── Edit note ─────────────────────────────────────────────────────────────────
+  // Body only (note_edit) when the note has no open follow-up; otherwise text +
+  // follow-up due date + assignee together in one call (note_edit_with_follow_up).
   const editMutation = useMutation({
-    mutationFn: ({ note_id, body }) => base44.functions.invoke("editNote", { note_id, body })
+    mutationFn: ({ note_id, body, followUp }) => (followUp
+      ? base44.functions.invoke("editNoteWithFollowUp", { note_id, body, ...followUp })
+      : base44.functions.invoke("editNote", { note_id, body }))
       .then(r => { if (r.data?.error) throw new Error(r.data.error); return r; }),
-    onSuccess: (r) => {
+    onSuccess: (r, { followUp }) => {
       qc.invalidateQueries({ queryKey: ["resident-notes", residentId] });
+      if (followUp) {
+        qc.invalidateQueries({ queryKey: ["resident-note-followups", residentId] });
+        qc.invalidateQueries({ queryKey: ["my-followups"] });
+      }
       setEditingNoteId(null);
       toast({ title: r.data?.unchanged ? "No changes to save" : "Note updated" });
     },
@@ -342,6 +350,12 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
         toast({ title: "Note deleted", description: "This note was deleted and can no longer be edited.", variant: "destructive" });
       } else if (msg.includes("empty_body")) {
         toast({ title: "Note can't be empty", variant: "destructive" });
+      } else if (msg.includes("follow_up_not_open") || msg.includes("follow_up_not_found")) {
+        toast({ title: "Follow-up can't be edited", description: "It was completed or cancelled. Refresh to see the latest.", variant: "destructive" });
+      } else if (msg.includes("empty_due_date")) {
+        toast({ title: "Pick a follow-up due date", variant: "destructive" });
+      } else if (msg.includes("invalid_assignee")) {
+        toast({ title: "Pick one person or one role for the follow-up", variant: "destructive" });
       } else {
         toast({ title: "Error", description: msg, variant: "destructive" });
       }
@@ -416,7 +430,10 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
           savingEdit={editMutation.isPending}
           onStartEditNote={(note) => setEditingNoteId(note.id)}
           onCancelEditNote={() => setEditingNoteId(null)}
-          onSaveEditNote={(note, body) => editMutation.mutate({ note_id: note.id, body })}
+          onSaveEditNote={(note, body, followUp) => editMutation.mutate({ note_id: note.id, body, followUp })}
+          assigneeUsers={assignableUsers}
+          roleOptions={roleOptions}
+          currentUserId={currentUserId}
           onAddFollowUp={(note, due_date) => addFollowUpMutation.mutate({ note, due_date })}
           addingFollowUp={addFollowUpMutation.isPending}
           onTogglePin={(note) => pinMutation.mutate({ note })}

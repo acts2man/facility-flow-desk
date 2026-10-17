@@ -11,6 +11,7 @@ export default function NoteFeed({
   canDeleteNote, onOpenFollowUp, onDeleteNote, focusNoteId,
   canEditNote, editingNoteId, savingEdit, onStartEditNote, onCancelEditNote, onSaveEditNote,
   onAddFollowUp, addingFollowUp, roleLabelFor, onTogglePin, togglingPinId,
+  assigneeUsers, roleOptions, currentUserId,
 }) {
   const focusRef = useRef(null);
 
@@ -80,6 +81,9 @@ export default function NoteFeed({
               onStartEdit={onStartEditNote}
               onCancelEdit={onCancelEditNote}
               onSaveEdit={onSaveEditNote}
+              assigneeUsers={assigneeUsers}
+              roleOptions={roleOptions}
+              currentUserId={currentUserId}
               onAddFollowUp={onAddFollowUp}
               addingFollowUp={addingFollowUp}
               onTogglePin={onTogglePin}

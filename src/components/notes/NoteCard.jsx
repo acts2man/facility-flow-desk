@@ -9,8 +9,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { NOTE_TYPE_CONFIG } from "./noteTypeConfig";
-import { followUpAssigneeLabel, roleOptionLabel } from "@/lib/followUpAssignment";
+import {
+  followUpAssigneeLabel, roleOptionLabel, assigneeValueFor, parseAssigneeValue,
+} from "@/lib/followUpAssignment";
 import { displayRoleFor } from "@/lib/permissions";
+import { formatPlainDate } from "@/lib/dateLA";
+import FollowUpAssigneeSelect from "./FollowUpAssigneeSelect";
 
 // `roleLabelFor(userId, role)` yields the DISPLAY-ONLY role label for a byline:
 // that user's per-user override when they have one, otherwise the normal role
@@ -50,6 +54,25 @@ function threadKindLabel(t) {
   }
 }
 
+// Assignee label for one side of an "edited" snooze_history entry.
+function historyAssignee(userMap, userId, role) {
+  if (role) return roleOptionLabel(role);
+  return userId ? userLabel(userMap, userId) : "Unassigned";
+}
+
+// "Edited follow-up: due Oct 19 → Oct 25 · Esther → Desiree" — only the parts
+// that changed (written by note_edit_with_follow_up).
+function editedEventText(e, userMap) {
+  const parts = [];
+  if (e.previous_due_date !== e.new_due_date) {
+    parts.push(`due ${formatPlainDate(e.previous_due_date) || "—"} → ${formatPlainDate(e.new_due_date) || "—"}`);
+  }
+  if (e.previous_assignee_user_id !== e.new_assignee_user_id || e.previous_assignee_role !== e.new_assignee_role) {
+    parts.push(`${historyAssignee(userMap, e.previous_assignee_user_id, e.previous_assignee_role)} → ${historyAssignee(userMap, e.new_assignee_user_id, e.new_assignee_role)}`);
+  }
+  return `Edited follow-up${parts.length ? ": " + parts.join(" · ") : ""}`;
+}
+
 /**
  * A single note in the feed. Renders type badge, author, body, attachments, the
  * follow-up indicator (with snooze-count badge), the note thread (completion
@@ -59,7 +82,7 @@ export default function NoteCard({
   note, followUp, userMap, canDelete, canEdit, isEditing, savingEdit,
   onOpenFollowUp, onDelete, onStartEdit, onCancelEdit, onSaveEdit,
   onAddFollowUp, addingFollowUp, highlighted, scrollRef, roleLabelFor,
-  onTogglePin, togglingPin,
+  onTogglePin, togglingPin, assigneeUsers, roleOptions, currentUserId,
 }) {
   const cfg = NOTE_TYPE_CONFIG[note.note_type] || NOTE_TYPE_CONFIG.care;
   const Icon = cfg.icon;
@@ -80,14 +103,40 @@ export default function NoteCard({
   const [addOpen, setAddOpen] = React.useState(false);
   const [fuDate, setFuDate] = React.useState(format(addDays(new Date(), 7), "yyyy-MM-dd"));
 
-  // Inline edit draft — (re)seeded from the current body whenever edit mode opens.
-  const [draft, setDraft] = React.useState(note.body || "");
-  React.useEffect(() => {
-    if (isEditing) setDraft(note.body || "");
-  }, [isEditing, note.body]);
+  // Only an OPEN follow-up is edited alongside the note text; a completed or
+  // cancelled one stays read-only (and the save goes through note_edit as before).
+  const followUpEditable = hasOpenFollowUp && !followUp?.deleted_at;
+  const origDue = followUp?.due_date ? String(followUp.due_date).slice(0, 10) : "";
+  const origAssignee = assigneeValueFor(followUp, currentUserId);
 
-  // Save is disabled while saving, when empty, or when unchanged from the original.
-  const saveDisabled = savingEdit || draft.trim().length === 0 || draft === (note.body || "");
+  // Inline edit draft — (re)seeded from the current note + follow-up whenever
+  // edit mode opens.
+  const [draft, setDraft] = React.useState(note.body || "");
+  const [draftDue, setDraftDue] = React.useState(origDue);
+  const [draftAssignee, setDraftAssignee] = React.useState(origAssignee);
+  React.useEffect(() => {
+    if (isEditing) {
+      setDraft(note.body || "");
+      setDraftDue(origDue);
+      setDraftAssignee(origAssignee);
+    }
+  }, [isEditing, note.body, origDue, origAssignee]);
+
+  const fuChanged = followUpEditable && (draftDue !== origDue || draftAssignee !== origAssignee);
+  // Save is disabled while saving, when the text is empty, when the follow-up
+  // date or assignee is blank, or when nothing changed from the original.
+  const saveDisabled = savingEdit || draft.trim().length === 0
+    || (followUpEditable && (!draftDue || !draftAssignee))
+    || (draft === (note.body || "") && !fuChanged);
+
+  const handleSave = () => {
+    if (!followUpEditable) { onSaveEdit(note, draft, null); return; }
+    onSaveEdit(note, draft, {
+      follow_up_id: followUp.id,
+      due_date: draftDue,
+      ...parseAssigneeValue(draftAssignee, currentUserId),
+    });
+  };
 
   return (
     <div
@@ -186,8 +235,35 @@ export default function NoteCard({
                 autoFocus
                 disabled={savingEdit}
               />
+              {followUpEditable && (
+                <div className="rounded-md border px-3 py-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <Label className="text-xs">Follow-up due date</Label>
+                    <Input
+                      type="date"
+                      value={draftDue}
+                      onChange={(e) => setDraftDue(e.target.value)}
+                      className="mt-1"
+                      disabled={savingEdit}
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs">Assigned to</Label>
+                    <FollowUpAssigneeSelect
+                      value={draftAssignee}
+                      onChange={setDraftAssignee}
+                      users={assigneeUsers}
+                      roleOptions={roleOptions}
+                      currentUserId={currentUserId}
+                      fallbackLabel={followUpAssigneeLabel(followUp, userMap)}
+                      disabled={savingEdit}
+                      className="mt-1"
+                    />
+                  </div>
+                </div>
+              )}
               <div className="flex items-center gap-2">
-                <Button size="sm" onClick={() => onSaveEdit(note, draft)} disabled={saveDisabled}>
+                <Button size="sm" onClick={handleSave} disabled={saveDisabled}>
                   {savingEdit ? "Saving…" : "Save"}
                 </Button>
                 <Button size="sm" variant="ghost" onClick={() => onCancelEdit()} disabled={savingEdit}>
@@ -221,8 +297,9 @@ export default function NoteCard({
             </div>
           )}
 
-          {/* Follow-up indicator */}
-          {followUp && (
+          {/* Follow-up indicator (replaced by the editable fields above while an
+              open follow-up is being edited) */}
+          {followUp && !(isEditing && followUpEditable) && (
             <button
               type="button"
               onClick={() => onOpenFollowUp(note, followUp)}
@@ -235,7 +312,7 @@ export default function NoteCard({
               )}
               <span className="text-muted-foreground">
                 {followUp.status === "completed" ? "Follow-up completed" : "Follow-up"}
-                {followUp.due_date ? ` · due ${format(new Date(followUp.due_date), "MMM d")}` : ""}
+                {followUp.due_date ? ` · due ${formatPlainDate(followUp.due_date)}` : ""}
                 {" · "}{followUpAssigneeLabel(followUp, userMap)}
               </span>
               {snoozeCount > 0 && (
@@ -269,6 +346,8 @@ export default function NoteCard({
                   <Clock className="w-3 h-3 shrink-0" />
                   {e.event_type === "reassigned" ? (
                     <span>Reassigned to {e.new_assignee_role ? roleOptionLabel(e.new_assignee_role) : userLabel(userMap, e.new_assignee_user_id)} on {fmtDate(e.snoozed_at)}</span>
+                  ) : e.event_type === "edited" ? (
+                    <span>{editedEventText(e, userMap)} · {userLabel(userMap, e.by_user_id)} on {fmtDate(e.snoozed_at)}</span>
                   ) : (
                     <span>
                       Snoozed {e.previous_due_date} → {e.new_due_date}
