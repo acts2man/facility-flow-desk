@@ -21,8 +21,8 @@
  *    hardest to contact. The RPC now always mints and reports `needs_email`
  *    instead. The link and its Copy button therefore appear IMMEDIATELY, and
  *    the ask for an address sits underneath as one dismissible line. It stays
- *    because capturing an address is still worth something — it is the same
- *    column that un-blocks the resident's PNI statement — but the link is
+ *    because capturing an address is still worth something — it is saved to
+ *    the private-pay billing profile the PNI statement goes to — but the link is
  *    fully usable whether or not anyone ever answers it.
  */
 import React, { useState, useCallback } from "react";
@@ -110,6 +110,13 @@ export default function GetPniPayLinkButton({
         return;
       }
       setResult(res);
+      if (isSave && res.emailSaveBlocked === "no_private_pay_profile") {
+        toast({
+          title: "Email not saved",
+          description: `${res.residentName || "This resident"} has no private-pay billing profile. Add one on the Billing tab first.`,
+          variant: "destructive",
+        });
+      }
       if (res.emailSaved) {
         setSavedEmail(res.recipientEmail);
         setEmailOpen(false);
@@ -117,7 +124,7 @@ export default function GetPniPayLinkButton({
         onEmailSaved?.(res.recipientEmail);
         toast({
           title: "Email saved",
-          description: `${res.recipientEmail} is now on file for ${res.residentName}.`,
+          description: `${res.recipientEmail} is now on ${res.residentName}'s private-pay billing profile.`,
         });
       }
     } catch (err) {
@@ -195,6 +202,9 @@ export default function GetPniPayLinkButton({
   }
 
   const showNudge = !!result?.needsEmail && !nudgeDismissed;
+  // No private-pay profile: there is nowhere to put an address, so say so
+  // instead of asking (Troy, 2026-10-17). No profile is ever created from here.
+  const showNoProfile = result?.hasPrivatePayProfile === false;
 
   return (
     <Popover open={open} onOpenChange={handleOpen}>
@@ -249,9 +259,18 @@ export default function GetPniPayLinkButton({
                 deposits post. It does not expire.
               </p>
 
+              {showNoProfile && (
+                <div className="rounded-md border border-dashed border-amber-200 bg-amber-50/60 px-2 py-1.5">
+                  <p className="text-[11px] leading-snug text-amber-900">
+                    No private-pay profile — add one on the resident's Billing tab
+                    before an email can be saved for PNI statements.
+                  </p>
+                </div>
+              )}
+
               {/* THE NUDGE. Optional, dismissible, and underneath — an address
-                  is useful (it un-blocks this resident's PNI statement, which
-                  reads the same column) but the link above works without one. */}
+                  is useful (it is saved to the private-pay billing profile, the
+                  PNI statement's recipient) but the link above works without one. */}
               {showNudge && !emailOpen && (
                 <div className="flex items-center justify-between gap-2 rounded-md border border-dashed border-amber-200 bg-amber-50/60 px-2 py-1.5">
                   <p className="text-[11px] leading-snug text-amber-900">
@@ -312,7 +331,8 @@ export default function GetPniPayLinkButton({
                     </button>
                   </div>
                   <p className="text-[11px] leading-snug text-muted-foreground">
-                    Saved to the resident's record — it also un-blocks their PNI statement.
+                    Saved to the resident's private-pay billing profile — the PNI statement
+                    goes to it, and so do that profile's invoices.
                   </p>
                 </form>
               )}
@@ -320,7 +340,7 @@ export default function GetPniPayLinkButton({
               {savedEmail && (
                 <p className="text-[11px] leading-snug text-emerald-700 flex items-center gap-1">
                   <Check className="w-3 h-3 shrink-0" />
-                  {savedEmail} saved to this resident.
+                  {savedEmail} saved to the private-pay billing profile.
                 </p>
               )}
             </>

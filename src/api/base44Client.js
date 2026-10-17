@@ -586,11 +586,13 @@ const FUNCTION_ROUTES = {
   // and reports `needs_email` so the UI can NUDGE rather than block.
   //
   // p_recipient_email remains the ONE write besides the token: passing one saves
-  // it to resident.responsible_party_email (the column get_pni_outstanding reads
-  // as recipient_email), which also un-blocks that resident's PNI statement.
+  // it to billing_contact_email on the resident's chosen private-pay billing
+  // profile (the PNI recipient get_pni_outstanding reads). With no private-pay
+  // profile nothing is written (email_save_blocked:'no_private_pay_profile').
   //
   // Returns { eligible:true, token, url, reused, resident_name, facility_name,
-  // llc_id, llc_name, owed, recipient_email, needs_email, email_saved } |
+  // llc_id, llc_name, owed, recipient_email, has_private_pay_profile,
+  // needs_email, email_saved, email_save_blocked } |
   // { eligible:false, reason } | { error:'not_authorized' }.
   getPniPayLink: {
     rpc: 'get_pni_pay_link',

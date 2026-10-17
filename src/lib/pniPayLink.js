@@ -66,7 +66,7 @@ export function getPniPayLinkEligibility(row, hostedCheckoutEnabled) {
  *
  * Normalizes every shape the RPC can return into one object:
  *   { ok: true,  token, url, reused, residentName, owed, recipientEmail,
- *                needsEmail, emailSaved }
+ *                needsEmail, emailSaved, hasPrivatePayProfile, emailSaveBlocked }
  *   { ok: false, reason }
  *
  * THERE IS NO "MISSING EMAIL" FAILURE. The RPC used to return
@@ -78,8 +78,10 @@ export function getPniPayLinkEligibility(row, hostedCheckoutEnabled) {
  * @param {object} base44         the client (passed in so this stays cycle-free)
  * @param {string} residentId
  * @param {string|null} recipientEmail - only sent when the caller just typed one;
- *   the RPC saves it to resident.responsible_party_email and returns
- *   emailSaved:true. Omitted on every ordinary call.
+ *   the RPC saves it to billing_contact_email on the resident's private-pay
+ *   billing profile (the PNI recipient) and returns emailSaved:true. With no
+ *   private-pay profile nothing is saved (emailSaveBlocked:
+ *   'no_private_pay_profile'). Omitted on every ordinary call.
  */
 export async function fetchPniPayLink(base44, residentId, recipientEmail = null) {
   const res = await base44.functions.invoke("getPniPayLink", {
@@ -107,8 +109,15 @@ export async function fetchPniPayLink(base44, residentId, recipientEmail = null)
     owed: Number(data.owed || 0),
     recipientEmail: data.recipient_email || "",
     // Still worth asking for an address — but only after the link is on screen.
+    // An address on file that is not a valid email counts as none (the RPC
+    // returns needs_email:true for it).
     needsEmail: data.needs_email === true,
     emailSaved: data.email_saved === true,
+    // No active private-pay profile: there is nowhere to save an address, so
+    // the UI says to add a profile instead of asking. Absent (an older RPC) is
+    // read as true so nothing is mislabelled.
+    hasPrivatePayProfile: data.has_private_pay_profile !== false,
+    emailSaveBlocked: data.email_save_blocked || null,
   };
 }
 
