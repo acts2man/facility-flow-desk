@@ -1,0 +1,32 @@
+[
+ {
+  "file": "00_live_get_staff_1099_totals.sql",
+  "name": "get_staff_1099_totals",
+  "old": "  WHERE cp.staff_id = p_staff_id AND cp.status <> 'voided' AND cp.taxable_1099 = true\n",
+  "new": "  -- Payroll tier only; anyone else, and a call with no signed-in user, gets\n  -- zero rows.\n  WHERE (SELECT public.can_run_payout())\n    AND cp.staff_id = p_staff_id AND cp.status <> 'voided' AND cp.taxable_1099 = true\n"
+ },
+ {
+  "file": "00_live_payout_rate_type_at_home.sql",
+  "name": "payout_rate_type_at_home",
+  "old": "  LEFT JOIN role_type rt ON rt.staff_id = st.id AND rt.facility_id = f.id;\n",
+  "new": "  LEFT JOIN role_type rt ON rt.staff_id = st.id AND rt.facility_id = f.id\n -- Payroll tier only; anyone else, and a call with no signed-in user, gets\n -- zero rows. Its one SQL caller, generate_disbursement_batch, already\n -- refuses anyone outside the tier.\n WHERE (SELECT public.can_run_payout());\n"
+ },
+ {
+  "file": "00_live_check_orphaned_timesheet_links.sql",
+  "name": "check_orphaned_timesheet_links",
+  "old": "declare r record; v_n int := 0;\nbegin\n",
+  "new": "declare r record; v_n int := 0;\nbegin\n  -- Payroll tier only (can_run_payout), plus the two callers with no signed-in\n  -- user: the daily pg_cron job check-orphaned-timesheet-links (runs as\n  -- postgres, no SET ROLE, no JWT) and a service-role call. Same guard as\n  -- check_ach_enrollment_gaps / check_unbacked_paid_timecards. Anyone else is\n  -- refused: this writes system_alert rows whose text carries a pay rate.\n  if not (select public.can_run_payout())\n     and not (auth.uid() is null\n              and (current_setting('role') = 'service_role'\n                   or (current_setting('role') = 'none' and session_user = 'postgres'))) then\n    raise exception 'Not authorized to run the orphaned timesheet link check' using errcode = '42501';\n  end if;\n"
+ },
+ {
+  "file": "00_live_create_extra_days_payout.sql",
+  "name": "create_extra_days_payout",
+  "old": "  v_adj_id uuid; v_batch_exists boolean; v_next_end date;\nbegin\n",
+  "new": "  v_adj_id uuid; v_batch_exists boolean; v_next_end date;\n  v_uid uuid := auth.uid(); v_approver text;\nbegin\n  -- WHO MAY (Troy, 2026-10-17): the payroll tier (can_run_payout: app_manager,\n  -- executive_director, office_manager) for any caregiver; home_director and\n  -- compliance_manager (Team Lead) only for a caregiver who works at one of\n  -- their own homes (user_facility_access) in this LLC - the rule\n  -- useAdjustmentScope already applies on /timesheets and /timecard-approval.\n  -- \"Works at\" = a shift, an active role row or a timecard at that home.\n  -- Everyone else, and a call with no signed-in user, is refused.\n  if v_uid is null then\n    raise exception 'Sign in to record an Extra Days payout.' using errcode = '42501';\n  end if;\n  if not (select public.can_run_payout()) then\n    if not public._has_functional_role(array['home_director','compliance_manager']) then\n      raise exception 'Not authorized to record Extra Days payouts.' using errcode = '42501';\n    end if;\n    if not exists (\n      select 1\n        from user_facility_access ufa\n        join facility f on f.id = ufa.facility_id and f.llc_id = p_llc_id\n       where (ufa.user_id = v_uid\n              or lower(ufa.user_email) = (select lower(up.email) from user_profile up where up.id = v_uid))\n         and (exists (select 1 from schedule_assignment sa\n                       where sa.staff_id = p_staff_id and sa.facility_id = f.id)\n              or exists (select 1 from staff_role_assignment sra\n                          where sra.staff_id = p_staff_id and sra.facility_id = f.id\n                            and sra.status = 'active')\n              or exists (select 1 from timecard tc\n                          where tc.staff_id = p_staff_id and tc.facility_id = f.id))) then\n      raise exception 'You can only record Extra Days for staff at your own homes.' using errcode = '42501';\n    end if;\n  end if;\n  -- approved_by is the signed-in user. p_created_by stays in the signature so\n  -- existing callers still bind, but its value is ignored.\n  select coalesce(nullif(btrim(up.display_name), ''),\n                  nullif(btrim(concat_ws(' ', up.first_name, up.last_name)), ''),\n                  up.email)\n    into v_approver from user_profile up where up.id = v_uid;\n  v_approver := coalesce(v_approver, auth.jwt() ->> 'email', v_uid::text);\n"
+ },
+ {
+  "file": "00_live_create_extra_days_payout.sql",
+  "name": "create_extra_days_payout",
+  "old": "     p_period_start, p_period_end, false, p_created_by, p_service_date)\n",
+  "new": "     p_period_start, p_period_end, false, v_approver, p_service_date)\n"
+ }
+]
