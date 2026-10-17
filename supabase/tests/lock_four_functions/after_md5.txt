@@ -1,0 +1,7 @@
+# md5(pg_get_functiondef) after 20261017042345_lock_extra_days_1099_and_rate_type_functions.sql,
+# Computed from 00_live_*.sql + edits.json; all four also read back from
+# production inside rolled-back dry runs on 2026-10-17 and matched.
+public.get_staff_1099_totals(uuid) 368e43ec42e342e61daa66125556ef83
+public.create_extra_days_payout(uuid,text,numeric,text,date,date,text,date) 4ca21cb4bcf401ff4ff26dfa3d6e70fa
+public.check_orphaned_timesheet_links() b496cea9ed98ca6f64a5bd2a44aa89c8
+public.payout_rate_type_at_home() f42aaf817d6744418ae14da1ac51effc
