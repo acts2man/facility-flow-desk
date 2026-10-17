@@ -91,7 +91,7 @@ An Error Found report can name the staff member who made the error, in
 
 ## Review outcome and type
 
-Migration `20261008003359_task_error_review_outcome_and_type.sql` adds four
+Migration `20261017045917_task_error_review_outcome_and_type.sql` adds four
 columns, all NULL unless `task_type = 'error_found'` (`task_error_fields_check`):
 
 - **`error_review_outcome`**: `needs_review` / `confirmed_error` /

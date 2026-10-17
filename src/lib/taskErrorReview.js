@@ -2,7 +2,7 @@
  * Error Found ("Possible correction" on screen) — review outcome and type.
  *
  * Two record-keeping facts on an error_found task, both added by migration
- * 20261008003359_task_error_review_outcome_and_type.sql:
+ * 20261017045917_task_error_review_outcome_and_type.sql:
  *
  *   error_review_outcome   Operations' decision: needs_review / confirmed_error
  *                          / not_an_error. NULL reads as needs_review (there is

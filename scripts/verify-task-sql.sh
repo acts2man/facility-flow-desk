@@ -66,8 +66,8 @@ run -f "$REPO/supabase/tests/task_flow/05_error_made_by_behaviour.sql" 2>&1 |
   grep -v '^INSERT\|^UPDATE\|^SET\|^DO\|^$'
 
 # ── Error Found ("Possible correction"): review outcome + type ─────────────
-echo "→ 20261008003359_task_error_review_outcome_and_type"
-run -q -f "$REPO/supabase/migrations/20261008003359_task_error_review_outcome_and_type.sql" >/dev/null
+echo "→ 20261017045917_task_error_review_outcome_and_type"
+run -q -f "$REPO/supabase/migrations/20261017045917_task_error_review_outcome_and_type.sql" >/dev/null
 
 echo "→ behaviour (error review outcome + type)"
 run -f "$REPO/supabase/tests/task_flow/06_error_review_behaviour.sql" 2>&1 |

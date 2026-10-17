@@ -24,7 +24,7 @@ import {
 
 const MIGRATION = path.resolve(
   __dirname,
-  "../../../supabase/migrations/20261008003359_task_error_review_outcome_and_type.sql",
+  "../../../supabase/migrations/20261017045917_task_error_review_outcome_and_type.sql",
 );
 
 const report = (extra = {}) => ({
