@@ -62,9 +62,11 @@ describe("server copy of the /timesheets rule matches canAccess", () => {
     expect(TOKENS.filter((t) => canAccess("home_director", "user", P, [], [t])).sort()).toEqual([...TIMESHEETS_TAB_TOKENS].sort());
   });
 
-  it("platform admin with no assignment row defaults to app_manager (AuthContext)", () => {
+  it("platform admin (role 'admin') with no assignment row defaults to app_manager (AuthContext)", () => {
     expect(canOpenTimesheetsPage(active({ role: "admin" }), [])).toBe(true);
-    expect(canOpenTimesheetsPage(active({ is_admin: true }), [])).toBe(true);
+    // is_admin never reaches the client (base44.auth.me() drops it), so it
+    // gets Pending Access there; the server must refuse it too.
+    expect(canOpenTimesheetsPage(active({ is_admin: true }), [])).toBe(false);
     expect(canAccess("app_manager", "admin", P)).toBe(true);
   });
 

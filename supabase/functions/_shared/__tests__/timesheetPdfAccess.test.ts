@@ -89,6 +89,8 @@ const USERS: Record<string, Login> = {
   "tok-inactive-ed": L("u-ied", "executive_director", { is_active: false }),
   "tok-profile-error": L("u-err", "executive_director", {}, { profileError: true }),
   "tok-approver": L("u-ap", "home_director", { tab_access: ["Workforce:timecard-approval"] }),
+  "tok-admin-norow": L("u-adm", null, { role: "admin" }),
+  "tok-isadmin-norow": L("u-isa", null, { is_admin: true }),
 };
 const TIMECARDS: Record<string, any> = {
   "tc-ok": { id: "tc-ok", staff_id: "s1", facility_id: "f1", work_date: "2026-10-01", clock_in: "2026-10-01T15:00:00Z", clock_out: "2026-10-02T15:00:00Z", signature_name: "A B", signed_at: "2026-10-02T15:00:00Z", entry_source: "link" },
@@ -203,7 +205,7 @@ describe("render-timesheet-pdf handler", () => {
     expect(log.uploads).toEqual([]);
   });
 
-  for (const [tok, label] of [["tok-ed", "Executive Director"], ["tok-teamlead", "Team Lead"], ["tok-hd", "Home Director with the Workforce grant"]] as const) {
+  for (const [tok, label] of [["tok-ed", "Executive Director"], ["tok-teamlead", "Team Lead"], ["tok-hd", "Home Director with the Workforce grant"], ["tok-admin-norow", "platform admin (role 'admin') with no assignment row"]] as const) {
     it(`${label} (can open /timesheets) gets the period PDF with rates`, async () => {
       const res = await call(PERIOD, tok);
       expect(res.status).toBe(200);
@@ -224,6 +226,7 @@ describe("render-timesheet-pdf handler", () => {
     ["tok-hd-notab", "Home Director without the Workforce grant"],
     ["tok-inactive-ed", "inactive Executive Director"],
     ["tok-profile-error", "profile lookup error (fails closed)"],
+    ["tok-isadmin-norow", "is_admin true but role not 'admin', no assignment row (client: Pending Access)"],
   ] as const) {
     it(`${label} → 403 on period, no pay read, no file`, async () => {
       const res = await call(PERIOD, tok);

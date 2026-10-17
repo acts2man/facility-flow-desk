@@ -24,7 +24,10 @@ export type Refusal = { ok: false; status: 400 | 401 | 403 | 404; error: string 
 // A copy of the client's rule, which lives in three places:
 //   • AuthContext.jsx   — the primary role is the user's functional_assignment
 //                         row (legacy names normalized); a platform admin with
-//                         no row defaults to app_manager.
+//                         no row defaults to app_manager. Platform admin means
+//                         user_profile.role = 'admin' ONLY: base44.auth.me()
+//                         never passes is_admin to the client, so is_admin alone
+//                         gets Pending Access there and must get 403 here.
 //   • AuthenticatedRoutes.jsx — inactive logins get Under Construction (Troy's
 //                         email excepted); a non-admin with no role gets
 //                         Pending Access.
@@ -54,7 +57,8 @@ export function canOpenTimesheetsPage(profile: ProfileRow | null, assignments: A
   // The client takes "the" row by email; two rows would make that a guess.
   if (assignments.length > 1) return false;
   if (profile.is_active !== true && profile.email !== TROY_EMAIL) return false;
-  const isPlatformAdmin = profile.role === "admin" || profile.is_admin === true;
+  // role only — is_admin never reaches the client (see the note above).
+  const isPlatformAdmin = profile.role === "admin";
   const raw = assignments[0]?.assigned_role ?? null;
   let role = raw ? (LEGACY_ROLE_ALIASES[raw] ?? raw) : null;
   if (!role && isPlatformAdmin) role = "app_manager";
