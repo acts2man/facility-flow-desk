@@ -7,25 +7,35 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/components/ui/use-toast";
+import {
+  LEAD_SOURCE_OPTIONS, SOURCE_OTHER, isLegacySource,
+  TRANSITION_FROM_OPTIONS, transitionToOptions,
+  AGENT_PAYMENT_TYPES, AGENT_PAYOUT_HELPER,
+  facilityLabel, buildLeadPayload, leadCardError,
+} from "@/lib/leadCardFields";
+import { applyTentativeHoldRules, tentativeHoldError } from "@/lib/tentativeHold";
+import TentativeHoldFields from "@/components/leads/TentativeHoldFields";
 
+// Radix Select cannot hold "" as an item value; this sentinel clears a field.
+const NONE = "__none__";
+
+// Lead-card groundwork fields (target home, transition, payers, source other,
+// agent use). The agent payment fields are INTENTIONAL GROUNDWORK: recorded
+// now, connected to agent payouts in a later build. Nothing calculates or
+// pays from them yet.
 const empty = {
   first_name: "", last_name: "", date_of_birth: "", gender: "",
   care_level: "", notes: "", status: "lead", source: "", assigned_agent: "",
+  source_other: "", target_facility_id: "",
+  // Tentative hold (build 2): a note on the lead only, never an assignment.
+  target_room_id: "", target_bed_id: "", expected_move_in_date: "",
+  tentative_status: "", tentative_status_other: "",
+  is_transition: false, transition_from: "", transition_to: "",
+  payer_alias_id: "", secondary_payer_alias_id: "", payer_notes: "",
+  using_agent: false, agent_payment_type: "", agent_payment_amount: "",
 };
-
-// Empty form strings must NOT be sent to the lead table: columns like
-// date_of_birth (date) and screening_result (CHECK: null | 'pass' |
-// 'restricted_flagged' | 'prohibited_hold') reject '' and Postgres fails the
-// whole insert. Send null instead (valid for every nullable column, and the
-// way to clear a field on edit) and drop blank values.
-function cleanPayload(obj) {
-  const out = {};
-  for (const [k, v] of Object.entries(obj)) {
-    out[k] = typeof v === "string" && v.trim() === "" ? null : v;
-  }
-  return out;
-}
 
 export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
   const [form, setForm] = useState(empty);
@@ -40,6 +50,25 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
     enabled: open,
   });
 
+  // Full lists, narrowed to active rows below (plus whatever this lead
+  // already has saved, so an edit never silently drops an inactive choice).
+  const { data: allFacilities = [] } = useQuery({
+    queryKey: ["facilities"],
+    queryFn: () => base44.entities.Facility.list(),
+    enabled: open,
+  });
+
+  const { data: allPayerAliases = [] } = useQuery({
+    queryKey: ["payer-aliases"],
+    queryFn: () => base44.entities.PayerAlias.list(),
+    enabled: open,
+  });
+
+  const facilityOptions = activeOrSaved(allFacilities, (x) => x.status === "active", [lead?.target_facility_id])
+    .sort((a, b) => facilityLabel(a).localeCompare(facilityLabel(b), undefined, { numeric: true }));
+  const payerOptions = activeOrSaved(allPayerAliases, (x) => x.active === true, [lead?.payer_alias_id, lead?.secondary_payer_alias_id])
+    .sort((a, b) => (a.alias || "").localeCompare(b.alias || ""));
+
   useEffect(() => {
     if (lead) {
       setForm({
@@ -52,6 +81,22 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
         status: lead.status || "lead",
         source: lead.source || "",
         assigned_agent: lead.assigned_agent || "",
+        source_other: lead.source_other || "",
+        target_facility_id: lead.target_facility_id || "",
+        target_room_id: lead.target_room_id || "",
+        target_bed_id: lead.target_bed_id || "",
+        expected_move_in_date: lead.expected_move_in_date || "",
+        tentative_status: lead.tentative_status || "",
+        tentative_status_other: lead.tentative_status_other || "",
+        is_transition: !!lead.is_transition,
+        transition_from: lead.transition_from || "",
+        transition_to: lead.transition_to || "",
+        payer_alias_id: lead.payer_alias_id || "",
+        secondary_payer_alias_id: lead.secondary_payer_alias_id || "",
+        payer_notes: lead.payer_notes || "",
+        using_agent: !!lead.using_agent,
+        agent_payment_type: lead.agent_payment_type || "",
+        agent_payment_amount: lead.agent_payment_amount ?? "",
       });
       // If existing agent doesn't match any active agent, treat as "other"
       setAgentOther("");
@@ -84,6 +129,12 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
 
   const f = (field) => (e) => setForm(p => ({ ...p, [field]: e.target.value }));
   const fs = (field) => (v) => setForm(p => ({ ...p, [field]: v }));
+  // Select that can be cleared back to "" via the NONE item.
+  const fsNone = (field) => (v) => setForm(p => ({ ...p, [field]: v === NONE ? "" : v }));
+  const formError = leadCardError(form) || tentativeHoldError(form);
+  // The lead's SAVED legacy source (referral, agency, website, ...) stays in
+  // the list for the whole edit, so switching away and back is possible.
+  const legacySource = isLegacySource(lead?.source) ? lead.source : null;
 
   // Resolve the agent value to save: if "other" selected, use the typed name
   const handleSave = () => {
@@ -92,7 +143,10 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
     if (form.assigned_agent === "__other__") {
       raw.assigned_agent = agentOther.trim();
     }
-    const data = cleanPayload(raw);
+    // Blank strings -> null, then the lead-card rules (transition / agent /
+    // source-other clearing) so the save never trips a database CHECK.
+    // Tentative hold: no home -> no room, no room -> no bed (matches the CHECKs).
+    const data = applyTentativeHoldRules(buildLeadPayload(raw));
     // New leads always start in the "Lead" column with their activity/stage
     // clocks initialized so the board's touch-to-extend SLA works immediately.
     // Timestamps MUST be real ISO values (timestamptz columns) — never "now()".
@@ -164,14 +218,131 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
               <Select value={form.source} onValueChange={fs("source")}>
                 <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="referral">Referral</SelectItem>
-                  <SelectItem value="website">Website</SelectItem>
-                  <SelectItem value="agency">Agency</SelectItem>
-                  <SelectItem value="walk_in">Walk-in</SelectItem>
-                  <SelectItem value="other">Other</SelectItem>
+                  {/* A saved value the form no longer offers stays selectable
+                      and saves back unchanged; it is never rewritten. */}
+                  {legacySource && (
+                    <SelectItem value={legacySource}>(legacy) {legacySource}</SelectItem>
+                  )}
+                  {LEAD_SOURCE_OPTIONS.map(o => (
+                    <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {form.source === SOURCE_OTHER && (
+                <Input
+                  className="mt-2"
+                  placeholder="Type the source name"
+                  value={form.source_other}
+                  onChange={f("source_other")}
+                />
+              )}
+            </div>
+          </div>
+          <div>
+            <Label>Target Home</Label>
+            <Select
+              value={form.target_facility_id}
+              // A new home clears the tentative room/bed (they must be in that home).
+              onValueChange={v => setForm(p => ({
+                ...p,
+                target_facility_id: v === NONE ? "" : v,
+                ...((v === NONE ? "" : v) === p.target_facility_id ? {} : { target_room_id: "", target_bed_id: "", tentative_status: "", tentative_status_other: "" }),
+              }))}
+            >
+              <SelectTrigger className="mt-1"><SelectValue placeholder="Select home..." /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value={NONE}>None</SelectItem>
+                {facilityOptions.map(fac => (
+                  <SelectItem key={fac.id} value={fac.id}>
+                    {facilityLabel(fac)}{fac.status !== "active" ? " (inactive)" : ""}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <TentativeHoldFields
+            value={form}
+            onChange={patch => setForm(p => ({ ...p, ...patch }))}
+            leadId={lead?.id || null}
+            enabled={open}
+          />
+          <div className="space-y-2">
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox
+                checked={form.is_transition}
+                onCheckedChange={v => setForm(p => ({
+                  ...p,
+                  is_transition: v === true,
+                  // Unchecking clears both ends.
+                  ...(v === true ? {} : { transition_from: "", transition_to: "" }),
+                }))}
+              />
+              Transition
+            </label>
+            {form.is_transition && (
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <Label>From</Label>
+                  <Select
+                    value={form.transition_from}
+                    onValueChange={v => setForm(p => ({
+                      ...p,
+                      transition_from: v,
+                      // Keep To only if the pair is still allowed.
+                      transition_to: transitionToOptions(v).includes(p.transition_to) ? p.transition_to : "",
+                    }))}
+                  >
+                    <SelectTrigger className="mt-1"><SelectValue placeholder="From" /></SelectTrigger>
+                    <SelectContent>
+                      {TRANSITION_FROM_OPTIONS.map(o => <SelectItem key={o} value={o}>{o}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label>To</Label>
+                  <Select
+                    value={form.transition_to}
+                    onValueChange={fs("transition_to")}
+                    disabled={!form.transition_from}
+                  >
+                    <SelectTrigger className="mt-1"><SelectValue placeholder="To" /></SelectTrigger>
+                    <SelectContent>
+                      {transitionToOptions(form.transition_from).map(o => <SelectItem key={o} value={o}>{o}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <Label>Primary Payer</Label>
+              <Select value={form.payer_alias_id} onValueChange={fsNone("payer_alias_id")}>
+                <SelectTrigger className="mt-1"><SelectValue placeholder="Select payer..." /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NONE}>None</SelectItem>
+                  {payerOptions.map(a => (
+                    <SelectItem key={a.id} value={a.id}>{a.alias}{a.active ? "" : " (inactive)"}</SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>
+            <div>
+              <Label>Secondary Payer</Label>
+              <Select value={form.secondary_payer_alias_id} onValueChange={fsNone("secondary_payer_alias_id")}>
+                <SelectTrigger className="mt-1"><SelectValue placeholder="Select payer..." /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NONE}>None</SelectItem>
+                  {payerOptions.map(a => (
+                    <SelectItem key={a.id} value={a.id}>{a.alias}{a.active ? "" : " (inactive)"}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <div>
+            <Label>Payer Notes</Label>
+            <Textarea value={form.payer_notes} onChange={f("payer_notes")} rows={2} placeholder="Anything about the payer..." />
           </div>
           <div>
             <Label>Assigned Agent</Label>
@@ -199,13 +370,57 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
               />
             )}
           </div>
+          <div className="space-y-2">
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox
+                checked={form.using_agent}
+                onCheckedChange={v => setForm(p => ({
+                  ...p,
+                  using_agent: v === true,
+                  // Unchecking clears the payment fields.
+                  ...(v === true ? {} : { agent_payment_type: "", agent_payment_amount: "" }),
+                }))}
+              />
+              Using an agent
+            </label>
+            {form.using_agent && (
+              <div className="space-y-2">
+                <Select
+                  value={form.agent_payment_type}
+                  onValueChange={v => setForm(p => ({
+                    ...p,
+                    agent_payment_type: v,
+                    ...(v === "other" ? {} : { agent_payment_amount: "" }),
+                  }))}
+                >
+                  <SelectTrigger><SelectValue placeholder="How is the agent paid?" /></SelectTrigger>
+                  <SelectContent>
+                    {AGENT_PAYMENT_TYPES.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+                {form.agent_payment_type === "other" && (
+                  <Input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="Amount"
+                    value={form.agent_payment_amount}
+                    onChange={f("agent_payment_amount")}
+                  />
+                )}
+              </div>
+            )}
+            {/* Groundwork only: a later build connects this to agent payouts. */}
+            <p className="text-xs text-muted-foreground">{AGENT_PAYOUT_HELPER}</p>
+          </div>
           <div><Label>Notes</Label><Textarea value={form.notes} onChange={f("notes")} rows={3} placeholder="Any relevant notes..." /></div>
         </div>
+        {formError && <p className="text-xs text-destructive">{formError}</p>}
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button
             onClick={handleSave}
-            disabled={!form.first_name || !form.last_name || mutation.isPending}
+            disabled={!form.first_name || !form.last_name || !!formError || mutation.isPending}
           >
             {mutation.isPending ? "Saving..." : "Save"}
           </Button>
@@ -213,4 +428,11 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
       </DialogContent>
     </Dialog>
   );
+}
+
+// Active rows, plus any row whose id this lead already has saved (shown as
+// inactive), so editing a lead never silently drops an inactive choice.
+function activeOrSaved(rows, isActive, savedIds) {
+  const keep = new Set(savedIds.filter(Boolean));
+  return rows.filter(r => isActive(r) || keep.has(r.id));
 }

@@ -5,6 +5,8 @@ import { useAuth, useReadOnlyMode } from "@/lib/AuthContext";
 import { READ_ONLY_MESSAGE } from "@/components/ReadOnlyTooltip";
 import { getDepartmentEmailConfig } from "@/lib/departmentEmailConfig";
 import { useLlcSenders, findLlcSender, resolveLlcSenderIdentity, buildLlcSignatureHtml, isWorkforceThread } from "@/lib/llcSenders";
+import { mailboxSignatureHtml, signatureBlockHtml, findSignatureElement, swapSignature } from "@/lib/mailboxSignatures";
+import { fromNameForAddress } from "@/lib/composerFrom";
 import { useDraftAutoSave } from "@/lib/useDraftAutoSave";
 import { uploadCommunicationAttachment } from "@/lib/supabaseStorageClient";
 import {
@@ -202,8 +204,10 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
   // the parent looks it up and passes it here. The composer then prefills
   // from the draft instead of the blank/quoted default. `null` = no draft.
   initialDraft = null,
-  // The current user's saved email signature (HTML). Seeded into fresh
-  // reply/replyAll/forward/new bodies — never into a restored draft.
+  // The current user's saved email signature (HTML). Used only when the From
+  // address is a personal mailbox without a mailbox signature (see
+  // src/lib/mailboxSignatures.js). Seeded into fresh reply/replyAll/forward/new
+  // bodies — never into a restored draft.
   signatureHtml = "",
 }, ref) {
   const { user, actualUser } = useAuth();
@@ -266,6 +270,13 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
     return opts;
   }, [userPersonalFrom, userDisplayName, deptConfig?.public_email, deptConfig?.display_name, deptConfig?.department_name]);
 
+  // Default From for this thread (non-LLC). Shared by the From init effect and
+  // the signature seed so the seeded signature matches the default From.
+  const isTeamThread = !!thread && (thread.inbox_type === "team" || (!thread.inbox_type && !thread.assigned_to));
+  const defaultFromEmail = isTeamThread && deptConfig
+    ? deptConfig.public_email
+    : (user?.inbox_email || deptConfig?.public_email || "noreply@sacseniorcarecrm.com");
+
   // Initialize From / channel / subject from thread context. Same flow as the
   // old docked composer's first useEffect — calendar of state is identical.
   useEffect(() => {
@@ -276,12 +287,10 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
     // LLC inbox From is driven by the dedicated effect below (llcIdentity).
     if (isLlcThread) return;
 
-    const isTeamThread = thread.inbox_type === "team" || (!thread.inbox_type && !thread.assigned_to);
+    setFromEmail(defaultFromEmail);
     if (isTeamThread && deptConfig) {
-      setFromEmail(deptConfig.public_email);
       setFromName(deptConfig.display_name || deptConfig.department_name || "Sacramento Senior Care");
     } else {
-      setFromEmail(user?.inbox_email || deptConfig?.public_email || "noreply@sacseniorcarecrm.com");
       setFromName(`${user?.first_name || ""} ${user?.last_name || ""}`.trim() || "Sacramento Senior Care");
     }
   }, [thread?.id, user?.id, deptConfig?.public_email, isLlcThread]);
@@ -304,6 +313,12 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
   // then the user's keystrokes drive subsequent updates.
   const prefilledKeyRef = useRef(null);
   const draftAppliedRef = useRef(false);
+  // Signature tracking for From switches: the address the seeded signature was
+  // built for (null = no seeded signature to swap — drafts, empty threads,
+  // LLC threads), and the signature element's innerHTML as we last set it (a
+  // mismatch means the user edited it by hand — never overwrite that).
+  const sigFromRef = useRef(null);
+  const lastAutoSigRef = useRef(null);
   useEffect(() => {
     if (!thread) return;
     const key = `${thread.id}::${actionMode}::${messages.length}::${initialDraft?.id || "none"}`;
@@ -320,6 +335,7 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
       setBodyHtml(html);
       if (editorRef.current) editorRef.current.innerHTML = html;
       setBody(initialDraft.body_text || "");
+      sigFromRef.current = null;
       prefilledKeyRef.current = key;
       return;
     }
@@ -350,10 +366,13 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
     // Signature block (blank line to type above + signature). Empty signature
     // ⇒ "" so behavior is unchanged. Seeded into fresh bodies only — the draft
     // branch above returned early, so restored drafts never get it re-added.
-    // LLC inbox threads use "Thank you, <LLC name>" instead of the user's
-    // personal signature (TKT-01051).
-    const sig = (isLlcThread ? buildLlcSignatureHtml(llcIdentity) : (signatureHtml || "")).trim();
-    const sigBlock = sig ? `<div><br></div><div class="comms-signature">${sig}</div>` : "";
+    // LLC inbox threads use "Thank you, <LLC name>" (TKT-01051); everything
+    // else signs as the From mailbox (mailboxSignatures.js).
+    const sigFrom = fromEmail || defaultFromEmail;
+    const sig = (isLlcThread
+      ? buildLlcSignatureHtml(llcIdentity)
+      : mailboxSignatureHtml(sigFrom, signatureHtml)).trim();
+    const sigBlock = signatureBlockHtml(sig);
 
     if (actionMode === "reply") {
       setToEmail(lastInbound?.from_email || linkedContact?.email || "");
@@ -409,8 +428,29 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
       setBodyHtml(sigBlock);
       if (editorRef.current) editorRef.current.innerHTML = sigBlock;
     }
+    sigFromRef.current = isLlcThread ? null : sigFrom;
+    lastAutoSigRef.current = findSignatureElement(editorRef.current)?.innerHTML ?? null;
     prefilledKeyRef.current = key;
   }, [thread?.id, actionMode, messages.length, linkedContact?.email, user?.email, user?.inbox_email, llcSendersFetched]);
+
+  // From switched: swap the signature to the new mailbox's, leaving the typed
+  // text and the quoted message alone. A signature added where there was none
+  // goes above the quoted message.
+  useEffect(() => {
+    if (isLlcThread || sigFromRef.current == null || !fromEmail || fromEmail === sigFromRef.current) return;
+    sigFromRef.current = fromEmail;
+    const editor = editorRef.current;
+    if (!editor) return;
+    const quote = editor.querySelector(':scope > div[style*="border-left"]');
+    const spacer = quote?.previousElementSibling;
+    const insertBefore = spacer && spacer.tagName === "DIV" && spacer.textContent === "" ? spacer : quote;
+    const { status, html } = swapSignature(
+      editor, mailboxSignatureHtml(fromEmail, signatureHtml), lastAutoSigRef.current, { insertBefore },
+    );
+    lastAutoSigRef.current = html;
+    if (status === "replaced" || status === "inserted") setBodyHtml(editor.innerHTML || "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fromEmail]);
 
   async function handleFileSelect(e) {
     const files = Array.from(e.target.files || []);
@@ -646,7 +686,15 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
               : (llcIdentity?.fromName ? `${llcIdentity.fromName} — sending disabled` : "Sending disabled")}
           </span>
         ) : channel === "email" ? (
-          <FromSelect value={fromEmail} onChange={setFromEmail} options={fromOptions} />
+          <FromSelect
+            value={fromEmail}
+            onChange={(email) => {
+              // Name and address switch together — never "Billing Department <njohnson@…>".
+              setFromEmail(email);
+              setFromName(fromNameForAddress(fromOptions, email, fromName));
+            }}
+            options={fromOptions}
+          />
         ) : (
           <span style={{ fontWeight: "600", color: "hsl(var(--foreground))" }}>{userDisplayName}</span>
         )}

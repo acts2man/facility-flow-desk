@@ -27,6 +27,19 @@ create function proof(name text, ok boolean, detail text default null) returns v
 $$;
 grant execute on function proof(text, boolean, text) to anon, authenticated, service_role;
 
+-- Seed dates are RELATIVE to today in Pacific time, so the proofs do not rot
+-- with the calendar. The layout is the one the file was written against, with
+-- 2026-10-14 as "today" (td(0)): 10/02 = td(-12), the open period's lock_at
+-- 10/18 06:59 PT = td(4). What the proofs need: shifts A–T ended long ago, and
+-- tokD's lock_at stays later than now() + 3 days at any time of day.
+create function td(n int) returns date language sql stable as $$
+  select (now() at time zone 'America/Los_Angeles')::date + n
+$$;
+-- Wall-clock time on day td(n), in Pacific time (DST-correct).
+create function tts(n int, hhmi text) returns timestamptz language sql stable as $$
+  select (td(n)::text || ' ' || hhmi)::timestamp at time zone 'America/Los_Angeles'
+$$;
+
 -- ── Seed ────────────────────────────────────────────────────────────────────
 -- Users: one with STANDING finance access (accounting dept), one with a
 -- TEMPORARY grant, one with none.
@@ -52,23 +65,25 @@ insert into staff (id, first_name, last_name) values
   ('00000000-0000-0000-0000-0000000000a3', 'Tom',   'TimecardWithLink'),
   ('00000000-0000-0000-0000-0000000000a4', 'Rae',   'Rejected'),
   ('00000000-0000-0000-0000-0000000000a5', 'Fay',   'Future');
--- 9/19–10/2 locked at 10/4 06:59 PT (as in live); 10/3–10/16 open.
+-- td(-25)–td(-12) locked at td(-10) 06:59 PT (as in live); td(-11)–td(2) open,
+-- lock_at td(4) 06:59 PT. (Was 9/19–10/2 locked 10/4, 10/3–10/16 open 10/18.)
 insert into pay_period (period_start, period_end, lock_at, status, pay_date) values
-  ('2026-09-19', '2026-10-02', '2026-10-04 06:59-07', 'locked', '2026-10-09'),
-  ('2026-10-03', '2026-10-16', '2026-10-18 06:59-07', 'open',   '2026-10-23');
+  (td(-25), td(-12), tts(-10, '06:59'), 'locked', td(-5)),
+  (td(-11), td(2),   tts(4, '06:59'),   'open',   td(9));
 
--- Shifts. Suffix letter = scenario.
+-- Shifts. Suffix letter = scenario. Dates: td(-12) was 10/02, td(-13) 10/01,
+-- td(-10) 10/04, td(-14) 9/30, td(16) 10/30.
 insert into schedule_assignment (id, staff_id, facility_id, service_date, shift_start, shift_end, status) values
-  ('00000000-0000-0000-0000-00000000000a', '00000000-0000-0000-0000-0000000000a1', '00000000-0000-0000-0000-0000000000f1', '2026-10-02', '2026-10-02 07:00-07', '2026-10-03 06:59-07', 'scheduled'), -- A: born-dead issued link, advance-paid
-  ('00000000-0000-0000-0000-00000000000b', '00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000f1', '2026-10-02', '2026-10-02 07:00-07', '2026-10-03 06:59-07', 'scheduled'), -- B: used + issued link
-  ('00000000-0000-0000-0000-00000000000c', '00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000f1', '2026-10-01', '2026-10-01 07:00-07', '2026-10-02 06:59-07', 'scheduled'), -- C: no link
-  ('00000000-0000-0000-0000-00000000000d', '00000000-0000-0000-0000-0000000000d1', '00000000-0000-0000-0000-0000000000f1', '2026-10-04', '2026-10-04 07:00-07', '2026-10-05 06:59-07', 'scheduled'), -- D: link already valid later
-  ('00000000-0000-0000-0000-00000000000e', '00000000-0000-0000-0000-0000000000e1', '00000000-0000-0000-0000-0000000000f1', '2026-10-01', '2026-10-01 07:00-07', '2026-10-02 06:59-07', 'scheduled'), -- E: previous caregiver's link
-  ('00000000-0000-0000-0000-00000000000f', '00000000-0000-0000-0000-0000000000a1', '00000000-0000-0000-0000-0000000000f1', '2026-09-30', '2026-09-30 07:00-07', '2026-10-01 06:59-07', 'cancelled'), -- F: cancelled
-  ('00000000-0000-0000-0000-000000000011', '00000000-0000-0000-0000-0000000000a2', '00000000-0000-0000-0000-0000000000f1', '2026-10-01', '2026-10-01 07:00-07', '2026-10-02 06:59-07', 'scheduled'), -- T1: approved timecard, no link
-  ('00000000-0000-0000-0000-000000000012', '00000000-0000-0000-0000-0000000000a3', '00000000-0000-0000-0000-0000000000f1', '2026-10-01', '2026-10-01 07:00-07', '2026-10-02 06:59-07', 'scheduled'), -- T2: pending timecard + dead issued link
-  ('00000000-0000-0000-0000-000000000013', '00000000-0000-0000-0000-0000000000a4', '00000000-0000-0000-0000-0000000000f1', '2026-10-01', '2026-10-01 07:00-07', '2026-10-02 06:59-07', 'scheduled'), -- T3: rejected timecard at ANOTHER home, no link
-  ('00000000-0000-0000-0000-000000000014', '00000000-0000-0000-0000-0000000000a5', '00000000-0000-0000-0000-0000000000f1', '2026-10-30', now() + interval '20 days', now() + interval '21 days', 'scheduled'); -- N: not ended
+  ('00000000-0000-0000-0000-00000000000a', '00000000-0000-0000-0000-0000000000a1', '00000000-0000-0000-0000-0000000000f1', td(-12), tts(-12, '07:00'), tts(-11, '06:59'), 'scheduled'), -- A: born-dead issued link, advance-paid
+  ('00000000-0000-0000-0000-00000000000b', '00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000f1', td(-12), tts(-12, '07:00'), tts(-11, '06:59'), 'scheduled'), -- B: used + issued link
+  ('00000000-0000-0000-0000-00000000000c', '00000000-0000-0000-0000-0000000000c1', '00000000-0000-0000-0000-0000000000f1', td(-13), tts(-13, '07:00'), tts(-12, '06:59'), 'scheduled'), -- C: no link
+  ('00000000-0000-0000-0000-00000000000d', '00000000-0000-0000-0000-0000000000d1', '00000000-0000-0000-0000-0000000000f1', td(-10), tts(-10, '07:00'), tts(-9, '06:59'), 'scheduled'), -- D: link already valid later
+  ('00000000-0000-0000-0000-00000000000e', '00000000-0000-0000-0000-0000000000e1', '00000000-0000-0000-0000-0000000000f1', td(-13), tts(-13, '07:00'), tts(-12, '06:59'), 'scheduled'), -- E: previous caregiver's link
+  ('00000000-0000-0000-0000-00000000000f', '00000000-0000-0000-0000-0000000000a1', '00000000-0000-0000-0000-0000000000f1', td(-14), tts(-14, '07:00'), tts(-13, '06:59'), 'cancelled'), -- F: cancelled
+  ('00000000-0000-0000-0000-000000000011', '00000000-0000-0000-0000-0000000000a2', '00000000-0000-0000-0000-0000000000f1', td(-13), tts(-13, '07:00'), tts(-12, '06:59'), 'scheduled'), -- T1: approved timecard, no link
+  ('00000000-0000-0000-0000-000000000012', '00000000-0000-0000-0000-0000000000a3', '00000000-0000-0000-0000-0000000000f1', td(-13), tts(-13, '07:00'), tts(-12, '06:59'), 'scheduled'), -- T2: pending timecard + dead issued link
+  ('00000000-0000-0000-0000-000000000013', '00000000-0000-0000-0000-0000000000a4', '00000000-0000-0000-0000-0000000000f1', td(-13), tts(-13, '07:00'), tts(-12, '06:59'), 'scheduled'), -- T3: rejected timecard at ANOTHER home, no link
+  ('00000000-0000-0000-0000-000000000014', '00000000-0000-0000-0000-0000000000a5', '00000000-0000-0000-0000-0000000000f1', td(16), now() + interval '20 days', now() + interval '21 days', 'scheduled'); -- N: not ended
 
 -- Links go in through the LIVE triggers, exactly as "Resend link" inserts them.
 insert into timesheet_link (token, schedule_assignment_id, staff_id, facility_id, llc_id, valid_from, valid_until, status, sent_at) values
@@ -84,13 +99,13 @@ update schedule_assignment set staff_id = '00000000-0000-0000-0000-0000000000e2'
 -- Timecards (T1 matched on staff+day, T2 matched on schedule_assignment_id,
 -- T3 a rejected card for the same caregiver and day at a different home).
 insert into timecard (staff_id, facility_id, work_date, status, schedule_assignment_id) values
-  ('00000000-0000-0000-0000-0000000000a2', '00000000-0000-0000-0000-0000000000f1', '2026-10-01', 'approved', null),
-  ('00000000-0000-0000-0000-0000000000a3', '00000000-0000-0000-0000-0000000000f1', '2026-10-01', 'pending',  '00000000-0000-0000-0000-000000000012'),
-  ('00000000-0000-0000-0000-0000000000a4', gen_random_uuid(),                     '2026-10-01', 'rejected', null),
-  ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000f1', '2026-10-02', 'approved', null);
--- Alice was advance-paid for 9/19–10/2.
+  ('00000000-0000-0000-0000-0000000000a2', '00000000-0000-0000-0000-0000000000f1', td(-13), 'approved', null),
+  ('00000000-0000-0000-0000-0000000000a3', '00000000-0000-0000-0000-0000000000f1', td(-13), 'pending',  '00000000-0000-0000-0000-000000000012'),
+  ('00000000-0000-0000-0000-0000000000a4', gen_random_uuid(),                     td(-13), 'rejected', null),
+  ('00000000-0000-0000-0000-0000000000b1', '00000000-0000-0000-0000-0000000000f1', td(-12), 'approved', null);
+-- Alice was advance-paid for the locked period (was 9/19–10/2, paid 10/1).
 insert into contractor_payment (staff_id, llc_id, period_start, period_end, pay_date, method, net_amount) values
-  ('00000000-0000-0000-0000-0000000000a1', 'LLC-0001', '2026-09-19', '2026-10-02', '2026-10-01', 'check', 1500);
+  ('00000000-0000-0000-0000-0000000000a1', 'LLC-0001', td(-25), td(-12), td(-13), 'check', 1500);
 insert into check_register (amount, payee) values (1500, 'Alice Advance');
 
 create table money_before as

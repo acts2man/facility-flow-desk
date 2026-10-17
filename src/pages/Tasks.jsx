@@ -51,6 +51,11 @@ import { makeLegalAuthorLabel } from "@/lib/legalCases";
 import { canViewPermitsProjects } from "@/lib/permissions";
 import { isPermitTask, withPermitTaskVisibility, inSharedPermitQueue, permitItemHref } from "@/lib/sharedExecTasks";
 import PermitTaskDialog from "@/components/permits/PermitTaskDialog";
+import { canViewLicensing } from "@/lib/permissions";
+import { canViewBirthdayReport, BIRTHDAY_REPORT_PATH } from "@/lib/permissions";
+import { weekForTaskDueDate } from "@/lib/weeklyBirthdays";
+import { isLicensingTask, withLicensingTaskVisibility, inSharedLicensingQueue, licensingItemHref } from "@/lib/licensingTasks";
+import LicensingTaskDialog from "@/components/licensing/LicensingTaskDialog";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import {
   createTaskAlert,
@@ -347,7 +352,7 @@ export default function Tasks() {
   const [showSnoozed, setShowSnoozed] = useState(false);
 
   // ── Data ────────────────────────────────────────────────────────────────
-  const { data: loadedTasks = [], isLoading: tasksLoading } = useQuery({
+  const { data: fetchedTasks = [], isLoading: tasksLoading } = useQuery({
     queryKey: ["tasks"],
     queryFn: async () => {
       const rows = await listAll("Task", "-created_at");
@@ -355,6 +360,14 @@ export default function Tasks() {
     },
     staleTime: 5000,
   });
+
+  // Licensing review tasks (task_type 'licensing_item') follow the Licensing
+  // rule (canViewLicensing: executive_director, app_manager, home_director),
+  // applied first, against the EFFECTIVE ("Viewing as") identity. RLS
+  // (is_licensing_access) already withholds them from the real login. See
+  // src/lib/licensingTasks.js.
+  const canSeeLicensing = canViewLicensing(functionalRole);
+  const loadedTasks = useMemo(() => withLicensingTaskVisibility(fetchedTasks, canSeeLicensing), [fetchedTasks, canSeeLicensing]);
 
   // Permit review tasks (task_type 'permit_item') follow the Permits & Projects
   // rule (canViewPermitsProjects), applied ONCE here against the EFFECTIVE
@@ -2310,6 +2323,9 @@ export default function Tasks() {
         (t) =>
           ((t.assigned_to === user?.id || coveredIds.has(t.assigned_to)) &&
             ["pending", "rework"].includes(t.status)) ||
+          // A licensing review task sits in every Licensing seat's queue
+          // (`tasks` already holds none for any other seat).
+          inSharedLicensingQueue(t) ||
           // A permit review task likewise sits in every Permits & Projects
           // seat's queue (`tasks` already holds none for any other seat).
           inSharedPermitQueue(t) ||
@@ -2868,10 +2884,23 @@ export default function Tasks() {
           }
         }}
       />
+      <LicensingTaskDialog
+        task={tasks.find((t) => t.id === detailTaskId && isLicensingTask(t)) || null}
+        open={!!detailTaskId && tasks.some((t) => t.id === detailTaskId && isLicensingTask(t))}
+        onOpenChange={(v) => {
+          if (v) return;
+          setDetailTaskId(null);
+          if (searchParams.get("task")) {
+            const next = new URLSearchParams(searchParams);
+            next.delete("task");
+            setSearchParams(next, { replace: true });
+          }
+        }}
+      />
       <TaskDetailDialog
         legalNameFor={legalNameFor}
-        task={tasks.find((t) => t.id === detailTaskId && !isPermitTask(t)) || null}
-        open={!!detailTaskId && !tasks.some((t) => t.id === detailTaskId && isPermitTask(t))}
+        task={tasks.find((t) => t.id === detailTaskId && !isPermitTask(t) && !isLicensingTask(t)) || null}
+        open={!!detailTaskId && !tasks.some((t) => t.id === detailTaskId && (isPermitTask(t) || isLicensingTask(t)))}
         onOpenChange={(v) => {
           if (v) return;
           setDetailTaskId(null);
@@ -3178,8 +3207,15 @@ function PriorityBadge({ priority }) {
 //  • timecard — there is still no per-timecard record route
 //    (/timecard-approval is a review queue, not a single-timecard view), so
 //    this returns null and the chip renders as a plain label.
+//  • birthday_report — the Monday "Send weekly birthday list" task. Its source
+//    id is only a per-week key, so the week comes from the due date: due
+//    Friday → the report for the Monday after it.
 function sourceEntityRoute(type, _id, task) {
   if (type === "billing_profile") return billingAuthorizationHref(task?.resident_id);
+  if (type === "birthday_report") {
+    const week = weekForTaskDueDate(task?.due_date);
+    return week ? `${BIRTHDAY_REPORT_PATH}?week=${week}` : BIRTHDAY_REPORT_PATH;
+  }
   return null;
 }
 
@@ -3193,12 +3229,21 @@ const SOURCE_CHIP_LABEL = {
     linked: "Open this resident's billing profile authorization",
     plain: "Raised from a billing profile",
   },
+  birthday_report: {
+    label: "Birthday report",
+    linked: "Open the Weekly Birthday Report for this task's week",
+    plain: "Weekly birthday list task",
+  },
 };
 
 function SourceChip({ task }) {
+  const { functionalRole } = useAuth();
   const copy = SOURCE_CHIP_LABEL[task?.source_entity_type];
   if (!copy) return null;
-  const to = sourceEntityRoute(task.source_entity_type, task.source_entity_id, task);
+  // Never offer a link straight into an Access Denied panel.
+  const to = task.source_entity_type === "birthday_report" && !canViewBirthdayReport(functionalRole)
+    ? null
+    : sourceEntityRoute(task.source_entity_type, task.source_entity_id, task);
   const cls = "border-0 bg-violet-100 text-violet-700 gap-1 inline-flex items-center";
   const inner = (
     <>
@@ -3631,6 +3676,7 @@ function QueueCard({
   canAcknowledge: mayAck = false, onAcknowledge,
   pendingReassignment = null, canRequestReassignment: mayRequestReassign = false, onRequestReassignment,
 }) {
+  if (isLicensingTask(task)) return <LicensingQueueCard task={task} focused={focused} onOpen={onOpen} />;
   if (isPermitTask(task)) return <PermitQueueCard task={task} focused={focused} onOpen={onOpen} />;
   if (isLegalTask(task)) return <LegalQueueCard task={task} focused={focused} onOpen={onOpen} />;
   return (
@@ -3708,6 +3754,38 @@ function PermitQueueCard({ task, focused, onOpen }) {
   );
 }
 
+// A licensing review task in My Queue: shared by everyone with Licensing
+// access, worked from the Licensing page. Log update moves its date; Resolve /
+// Remove close it.
+function LicensingQueueCard({ task, focused, onOpen }) {
+  const overdue = isOverdue(task);
+  return (
+    <Card className={focused ? "ring-2 ring-primary" : ""}>
+      <CardContent className="pt-5">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <button type="button" onClick={onOpen} className="font-semibold hover:underline text-left">{task.title}</button>
+              <Badge variant="secondary">Licensing · shared</Badge>
+              {overdue && (
+                <Badge className="bg-red-100 text-red-700 border-0 gap-1">
+                  <Clock className="w-3 h-3" /> Overdue
+                </Badge>
+              )}
+            </div>
+            <p className="text-xs text-muted-foreground mt-1">
+              Next review {task.due_date || "—"} · any one update moves it for everyone
+            </p>
+          </div>
+          <Button size="sm" asChild className="gap-1.5 self-start">
+            <Link to={licensingItemHref(task, { log: true })}>Log update</Link>
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 function StandardQueueCard({
   task, coveringFor, focused, daysSinceActivity, onSubmit, onAttach, onSnooze, onOpen, busy,
   canAcknowledge: mayAck = false, onAcknowledge,
@@ -3769,6 +3847,9 @@ function StandardQueueCard({
             </p>
             {task.description && (
               <p className="text-xs text-muted-foreground mt-1 whitespace-pre-wrap">{task.description}</p>
+            )}
+            {task.task_type === "birthday_report" && task.status === "approved" && task.review_note && (
+              <p className="text-xs text-emerald-700 mt-1">✓ {task.review_note}</p>
             )}
             {task.status === "rework" && task.review_note && (
               <p className="text-xs text-red-600 mt-1">
@@ -6098,6 +6179,10 @@ function eventLine(ev, nameOf) {
         : `${who} completed this task (no reviewer)${cov}`;
     case "approved":
       if (selfClosed) return null;
+      // Weekly birthday list: one person's Mark done closes the other copies
+      // (trg_task_close_birthday_report_siblings). The detail already names
+      // who sent it and when — show it as written, not as "X approved this".
+      if ((detail || "").startsWith("Closed automatically - sent by ")) return detail;
       if ((detail || "").startsWith("error closed")) {
         return `${who} closed this error report${cov}${detail.includes("not corrected") ? " — not corrected" : " — corrected"}`;
       }

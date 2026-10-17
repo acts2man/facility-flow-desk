@@ -191,6 +191,7 @@ import ExportDownload from '@/pages/ExportDownload';
 import IntercompanyTransfers from '@/pages/IntercompanyTransfers';
 import MastercareOutstandingReport from '@/pages/MastercareOutstandingReport';
 import PniOutstandingReport from '@/pages/PniOutstandingReport';
+import WeeklyBirthdayReport from '@/pages/WeeklyBirthdayReport';
 import PniUnlinkedMatches from '@/pages/PniUnlinkedMatches';
 import CashNotDepositedReport from '@/pages/CashNotDepositedReport';
 import CustomRatesReport from '@/pages/CustomRatesReport';
@@ -200,6 +201,8 @@ import Lawsuits from '@/pages/Lawsuits';
 import LawsuitDetail from '@/pages/LawsuitDetail';
 import PermitsProjects from '@/pages/PermitsProjects';
 import PermitDetail from '@/pages/PermitDetail';
+import Licensing from '@/pages/Licensing';
+import LicensingDetail from '@/pages/LicensingDetail';
 import Support from '@/pages/Support';
 
 const AuthLoadErrorScreen = ({ message, onRetry }) => (
@@ -425,6 +428,8 @@ export default function AuthenticatedRoutes() {
         <Route path="/lawsuits/:id" element={<LawsuitDetail />} />
         <Route path="/permits-projects" element={<PermitsProjects />} />
         <Route path="/permits-projects/:id" element={<PermitDetail />} />
+        <Route path="/licensing" element={<Licensing />} />
+        <Route path="/licensing/:id" element={<LicensingDetail />} />
         <Route path="/AdminUsers" element={<AdminUsers />} />
         <Route path="/user-management" element={<UserManagement />} />
         <Route path="/RolesPermissions" element={<RolesPermissions />} />
@@ -552,6 +557,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/intercompany-transfers" element={<IntercompanyTransfers />} />
         <Route path="/mastercare-outstanding" element={<MastercareOutstandingReport />} />
         <Route path="/reports/pni-outstanding" element={<PniOutstandingReport />} />
+        <Route path="/reports/birthdays" element={<WeeklyBirthdayReport />} />
         <Route path="/reports/pni-unlinked-matches" element={<PniUnlinkedMatches />} />
         <Route path="/cash-not-deposited" element={<CashNotDepositedReport />} />
         <Route path="/custom-rates" element={<CustomRatesReport />} />

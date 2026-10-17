@@ -1,0 +1,11 @@
+# md5(pg_get_functiondef) of each function after 20261012133157_close_open_payout_functions.
+# Read by scripts/verify-close-payout-functions-sql.sh and closePayoutFunctionsRoleCheck.test.js.
+public.check_ach_enrollment_gaps(boolean) f14125c050ba346d9ccfbe6552dd1125
+public.check_unbacked_paid_timecards(boolean,boolean) c6432ac2445eb955f601d4f5c49a9a97
+public.generate_disbursement_batch(date,date,text,boolean,boolean) 2af5cf8911069a4506914b5908123e7c
+public.get_payout_runs(date,date) 09af12a0b5171bb52211edd21ba1b361
+public.get_staff_payment_history(uuid) 966d1ebb719fa37c5b67ff3b69ee4462
+public.get_staff_payout_entries(uuid) 5227fde2d1f65303b3ce0bf69fc83f00
+public.payout_adjustment_lines(uuid,uuid,text) f125bc427c246c2b8ae7ffbba0c9f4ce
+public.payout_adjustment_lines_by_ids(uuid[]) 93cb39f1809b3d45e68b2be2428201a1
+public.payout_rate_at_home() dce2872f678c28f15efeebf900080767

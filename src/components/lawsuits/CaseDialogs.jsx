@@ -42,6 +42,7 @@ export function LlcSelect({ id, llcs, value, onChange, allowNone = true }) {
 
 const EMPTY_CASE = {
   nickname: "", legal_name: "", case_number: "", court: "", llc_id: "",
+  judge: "", department: "", also_known_as: "", court_url: "",
   stage: "tracking", stage_reached_on: "", discovery_turn: "unknown", status_summary: "",
   served_on: "", attorney_name: "", attorney_firm: "", amount_claimed: "",
   review_every_days: 7, review_weekday: 1,
@@ -84,6 +85,10 @@ export function AddCaseDialog({ open, onOpenChange, llcs, onCreated }) {
           <Field label="Legal name (caption) *" htmlFor="ac-legal"><Input id="ac-legal" value={f.legal_name} onChange={set("legal_name")} /></Field>
           <Field label="Case number" htmlFor="ac-num"><Input id="ac-num" value={f.case_number} onChange={set("case_number")} /></Field>
           <Field label="Court" htmlFor="ac-court"><Input id="ac-court" value={f.court} onChange={set("court")} /></Field>
+          <Field label="Judge" htmlFor="ac-judge"><Input id="ac-judge" value={f.judge} onChange={set("judge")} /></Field>
+          <Field label="Department" htmlFor="ac-dept"><Input id="ac-dept" value={f.department} onChange={set("department")} /></Field>
+          <Field label="Also known as" htmlFor="ac-aka"><Input id="ac-aka" value={f.also_known_as} onChange={set("also_known_as")} /></Field>
+          <Field label="Court case link" htmlFor="ac-url"><Input id="ac-url" type="url" placeholder="https://" value={f.court_url} onChange={set("court_url")} /></Field>
           <Field label="LLC" htmlFor="ac-llc"><LlcSelect id="ac-llc" llcs={llcs} value={f.llc_id} onChange={set("llc_id")} /></Field>
           <Field label="Current stage" htmlFor="ac-stage">
             <Select value={f.stage} onValueChange={set("stage")}>

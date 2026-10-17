@@ -21,6 +21,7 @@ import PinPromptDialog from "@/components/security/PinPromptDialog";
 import { PIN_RE, PIN_NOT_SET_MESSAGE, PIN_WRONG_LENGTH_MESSAGE } from "@/lib/pinPolicy";
 import { TAX_ID_DIGITS, VENDOR_REQUIRED_MSG, taxIdErrorMessage } from "@/lib/taxIdErrors";
 import { depositFormFrom, depositFormError, depositFieldsPatch } from "@/lib/staffDepositHolder";
+import { planRoleAssignmentSave } from "@/lib/staffRoleRows";
 
 const SSN_LIKE_TYPES = new Set(["ssn", "itin"]);
 
@@ -417,26 +418,13 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
       }
 
       // ── Expand role groups -> one StaffRoleAssignment per (group, facility) ─
-      // Each role's pay is written to every facility row for that role.
-      const ckey = (facility_id, staff_role) => `${facility_id}::${staff_role}`;
-      const desired = [];
-      for (const g of roleGroups) {
-        for (const fid of g.facility_ids) {
-          desired.push({
-            staff_id: staffId,
-            facility_id: fid,
-            staff_role: g.staff_role,
-            is_primary: g === primaryGroup && fid === primaryFacilityId,
-            status: "active",
-            pay_rate: g.pay_rate === "" || g.pay_rate == null ? null : Number(g.pay_rate),
-            pay_rate_type: g.pay_rate_type || null,
-            pay_frequency: g.pay_frequency || null,
-            pay_cycle_start_date: g.pay_cycle_start_date || null,
-            pay_one_time_date: g.pay_one_time_date || null,
-          });
-        }
-      }
-      const desiredKeys = new Set(desired.map(d => ckey(d.facility_id, d.staff_role)));
+      // Each role's pay is written to every facility row for that role — but
+      // ONLY for a payroll viewer. Everyone else never received the pay columns
+      // (stripped at fetch), so their rows name no pay column and the existing
+      // pay is left as it is. See lib/staffRoleRows.js.
+      const { upserts: desired, deletes } = planRoleAssignmentSave({
+        roleGroups, staffId, primaryGroup, primaryFacilityId, loadedRows, includePay: showPayroll,
+      });
       const roleErrors = [];
 
       // Upsert on the unique (staff_id, facility_id, staff_role) constraint so
@@ -451,13 +439,11 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
         }
       }
       // Remove rows whose (facility, role) pair is no longer selected.
-      for (const r of loadedRows) {
-        if (!desiredKeys.has(ckey(r.facility_id, r.staff_role))) {
-          try {
-            await base44.entities.StaffRoleAssignment.delete(r.id);
-          } catch (err) {
-            roleErrors.push(`delete ${r.facility_id}/${r.staff_role}: ${err.message}`);
-          }
+      for (const r of deletes) {
+        try {
+          await base44.entities.StaffRoleAssignment.delete(r.id);
+        } catch (err) {
+          roleErrors.push(`delete ${r.facility_id}/${r.staff_role}: ${err.message}`);
         }
       }
 

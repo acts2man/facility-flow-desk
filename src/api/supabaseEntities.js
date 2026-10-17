@@ -347,6 +347,10 @@ const KNOWN_TABLES = new Set([
   "resident_contact",
   "resident_transportation",
   "resident_transportation_profile",
+  // Transportation drivers + their editable rates (migration
+  // 20261013171758). TransportDriver snake_cases cleanly to transport_driver.
+  // Read by every signed-in user; writes are finance/admin only (RLS).
+  "transport_driver",
   "move_history",
   "resident_status_history",
   "insurance_workflow",

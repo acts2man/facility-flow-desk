@@ -167,7 +167,7 @@ export const ROLE_NAV_ACCESS = {
   // (AuthContext LEGACY_ROLE_ALIASES), so the effective role that reaches
   // canAccess is always home_director. This entry is a defensive fallback for
   // any un-normalized value; kept in sync with home_director below.
-  care_home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health", "/timecard-approval"],
+  care_home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health", "/timecard-approval", "/reports/birthdays"],
 
   // /attendance-alerts is the home-scoped attendance surface for this seat (the
   // Home Admin dashboard links to it). It is operational, never pay data.
@@ -186,7 +186,10 @@ export const ROLE_NAV_ACCESS = {
   // no rate. See lib/timecardApprovalAccess.js. canViewPayRates is UNCHANGED:
   // home_director still cannot reach /payroll-dashboard, /payout-preview,
   // /contractor-disbursement-export or /contractors (PAYROLL_PATHS below).
-  home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health", "/timecard-approval"],
+  // /reports/birthdays: Weekly Birthday Report (owner decision 2026-10-16); the
+  // route itself is decided by canViewBirthdayReport in canAccess — this entry
+  // only lets the sidebar show it.
+  home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health", "/timecard-approval", "/reports/birthdays"],
 
   // Full access — null means unrestricted
   executive_director: null,
@@ -257,6 +260,7 @@ export const ROLE_NAV_ACCESS = {
     "/receipts-review",
     "/daily-operations",
     "/reports",
+    "/reports/birthdays", // Weekly Birthday Report (route decided by canViewBirthdayReport)
     "/collector-performance",
     "/executive-overview",
     "/billing-entity-audit",
@@ -351,6 +355,7 @@ export const ROLE_NAV_ACCESS = {
     "/deposit-matching",
     "/daily-operations",
     "/reports",
+    "/reports/birthdays", // Weekly Birthday Report (route decided by canViewBirthdayReport)
     "/collector-performance",
     "/executive-overview",
     "/pcp-override-report",
@@ -809,6 +814,101 @@ export function canViewPermitsProjects(functionalRole) {
 /** True when `path` is a Permits & Projects route (case-insensitive, trailing slash ignored). */
 export function isPermitsProjectsPath(path) {
   return PERMITS_PROJECTS_ROUTE_RE.test(String(path || "").toLowerCase().replace(/\/+$/, ""));
+}
+
+// Licensing (/licensing, /licensing/:id) — the FIRST section wider than the
+// executives: PRIMARY functional role executive_director, app_manager or
+// home_director (by ROLE, never by person). Client twin of
+// public.is_licensing_access(); its own function, so neither Lawsuits nor
+// Permits & Projects move with it. Remove (soft delete) is narrower:
+// canRemoveLicensing() / public.is_licensing_admin() — executive_director or
+// app_manager, enforced in the database.
+export const LICENSING_PATH = "/licensing";
+const LICENSING_ROUTE_RE = /^\/licensing(\/[^/]+)?$/;
+const LICENSING_ROLES = new Set(["executive_director", "app_manager", "home_director"]);
+const LICENSING_ADMIN_ROLES = new Set(["executive_director", "app_manager"]);
+
+/**
+ * Whether this seat may open Licensing (list, item detail, dashboard card,
+ * licensing review tasks). Client twin of public.is_licensing_access().
+ *
+ * @param {string|null|undefined} functionalRole  the PRIMARY functional role
+ */
+export function canViewLicensing(functionalRole) {
+  return LICENSING_ROLES.has(functionalRole);
+}
+
+/** Whether this seat may Remove (soft delete) a licensing item. Twin of public.is_licensing_admin(). */
+export function canRemoveLicensing(functionalRole) {
+  return LICENSING_ADMIN_ROLES.has(functionalRole);
+}
+
+/** True when `path` is a Licensing route (case-insensitive, trailing slash ignored). */
+export function isLicensingPath(path) {
+  return LICENSING_ROUTE_RE.test(String(path || "").toLowerCase().replace(/\/+$/, ""));
+}
+
+// Weekly Birthday Report (/reports/birthdays). By PRIMARY functional role only
+// (additional_roles, tab_access and platform 'admin' do not widen it), decided
+// by the owner 2026-10-16. Client twin of public.can_view_birthday_report(),
+// which public.get_weekly_birthdays() enforces — the route gate is not the only
+// gate. "Care home director" is the login role home_director (the legacy value
+// care_home_director is normalized to it, here and by public.normalize_role).
+// weeklyBirthdays.test.js checks this list matches the migration's array.
+// Administrator overseers have no login today; add their role here AND in the
+// SQL function when they get one.
+export const BIRTHDAY_REPORT_PATH = "/reports/birthdays";
+export const BIRTHDAY_REPORT_ROLES = new Set([
+  "resident_services_coordinator", "accounting_manager", "office_manager",
+  "executive_director", "app_manager", "compliance_manager", "home_director",
+]);
+
+/** Whether this seat may open the Weekly Birthday Report. */
+export function canViewBirthdayReport(functionalRole) {
+  const role = functionalRole === "care_home_director" ? "home_director" : functionalRole;
+  return BIRTHDAY_REPORT_ROLES.has(role);
+}
+
+/** True when `path` is the Weekly Birthday Report route (case-insensitive, trailing slash ignored). */
+export function isBirthdayReportPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === BIRTHDAY_REPORT_PATH;
+}
+
+// Vacancy Tracker "Change type" on a room. By PRIMARY functional role only
+// (additional_roles do not count). Client twin of public.can_change_room_type(),
+// which public.set_room_type() enforces — hiding the button is not the gate.
+// roomTypeChange.test.js checks this list matches the migration's array.
+export const ROOM_TYPE_CHANGE_ROLES = new Set([
+  "resident_services_coordinator", "executive_director", "app_manager", "office_manager",
+]);
+
+/** Whether this seat sees the Vacancy Tracker's "Change type" button. */
+export function canChangeRoomType(functionalRole) {
+  return ROOM_TYPE_CHANGE_ROLES.has(functionalRole);
+}
+
+// Care-home licensing (the OLDER tables: facility_license and
+// facility_licensing_visit + children, plus licensing_visit documents) —
+// Operations → Licenses, Operations → Licensing and the header licensing chips.
+// By PRIMARY functional role, never by tab grant. Client twin of
+// public.is_facility_licensing_access(); separate from canViewLicensing()
+// (the #903 /licensing section), so neither moves with the other.
+// It does NOT change who can open the care-home page itself.
+export const FACILITY_LICENSING_ROLES = new Set([
+  "executive_director", "app_manager", "home_director", "compliance_manager", "office_manager",
+]);
+
+/** Whether this seat may see the care-home licensing tabs and chips. Twin of public.is_facility_licensing_access(). */
+export function canViewFacilityLicensing(functionalRole) {
+  return FACILITY_LICENSING_ROLES.has(functionalRole);
+}
+
+/** The care-home Operations sub-tabs that read those tables. */
+export const FACILITY_LICENSING_OPERATIONS_TABS = new Set(["licenses", "licensing"]);
+
+/** Whether this seat sees a given care-home Operations sub-tab (every other sub-tab is unchanged). */
+export function canViewOperationsTab(tabId, functionalRole) {
+  return !FACILITY_LICENSING_OPERATIONS_TABS.has(tabId) || canViewFacilityLicensing(functionalRole);
 }
 
 /**
@@ -1725,6 +1825,10 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (isLawsuitsPath(path)) return canViewLawsuits(functionalRole);
   // Permits & Projects — same shape, its own rule (canViewPermitsProjects).
   if (isPermitsProjectsPath(path)) return canViewPermitsProjects(functionalRole);
+  // Licensing — same shape, its own rule (canViewLicensing; adds home_director).
+  if (isLicensingPath(path)) return canViewLicensing(functionalRole);
+  // Weekly Birthday Report — same shape, its own rule (canViewBirthdayReport).
+  if (isBirthdayReportPath(path)) return canViewBirthdayReport(functionalRole);
   // Block payroll paths for everyone except the payroll role-tier
   // (canAccessPayroll) OR a user whose tab grant explicitly covers the path.
   // This is a DENY-GUARD: it only prevents access; the positive grant for a tab
