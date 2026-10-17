@@ -25,8 +25,12 @@ select '00000000-0000-0000-0000-00000000e3b1', '00000000-0000-0000-0000-00000000
   from transport_driver where driver_key = 'gina_walker';
 insert into contractor_payment (id, vendor_id, llc_id, net_amount) values
   ('00000000-0000-0000-0000-0000000007e1', '00000000-0000-0000-0000-00000000a001', 'LLC-0009', 100);
+-- Once #924 is on main only the payout functions may link a ride; open its
+-- flag the way they do (a no-op setting before that).
+select set_config('app.transport_payout_link', 'on', false);
 update resident_transportation set contractor_payment_id = '00000000-0000-0000-0000-0000000007e1'
  where id = '00000000-0000-0000-0000-00000000e3b1';
+select set_config('app.transport_payout_link', 'off', false);
 create temp table before_lock as
   select r.ride_total, r.resident_id, t.id charge_id, t.amount charge_amount, t.resident_id charge_resident
     from resident_transportation r join pni_transaction t on t.id = r.pni_transaction_id
@@ -62,7 +66,9 @@ select pg_temp.check('paid ride: notes and destination still editable',
   (select notes = 'paid ride note' from resident_transportation where id = '00000000-0000-0000-0000-00000000e3b1'));
 
 -- Unpaid rides are not affected.
+select set_config('app.transport_payout_link', 'on', false);
 update resident_transportation set contractor_payment_id = null where id = '00000000-0000-0000-0000-00000000e3b1';
+select set_config('app.transport_payout_link', 'off', false);
 update resident_transportation set calculated_total = 120 where id = '00000000-0000-0000-0000-00000000e3b1';
 select pg_temp.check('unpaid ride: amount editable, charge follows',
   (select r.ride_total = 120 and t.amount = 120
