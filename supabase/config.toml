@@ -14,3 +14,7 @@ project_id = "facility-flow-desk"
 
 [db]
 major_version = 17
+
+# hold-notification-check is disabled (returns 410). Keep JWT verification on.
+[functions.hold-notification-check]
+verify_jwt = true
