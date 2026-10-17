@@ -5,10 +5,14 @@ import { format, startOfMonth, endOfMonth } from "date-fns";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Users, Building2, UserCog, CheckCircle2, Download, BarChart2 } from "lucide-react";
+import { Users, Building2, UserCog, CheckCircle2, Download, BarChart2, Cake } from "lucide-react";
+import { Link } from "react-router-dom";
+import { useAuth } from "@/lib/AuthContext";
+import { canViewBirthdayReport, BIRTHDAY_REPORT_PATH } from "@/lib/permissions";
 
 export default function ReportCenter() {
   const [activeTab, setActiveTab] = useState("overview");
+  const { functionalRole } = useAuth();
 
   const { data: residents = [] } = useQuery({ queryKey: ["residents", "all"], queryFn: () => base44.entities.Resident.list() });
   const { data: facilities = [] } = useQuery({ queryKey: ["facilities-report"], queryFn: () => base44.entities.Facility.list() });
@@ -52,6 +56,20 @@ export default function ReportCenter() {
           <Download className="w-4 h-4" /> Export CSV
         </Button>
       </div>
+
+      {canViewBirthdayReport(functionalRole) && (
+        <Link to={BIRTHDAY_REPORT_PATH} className="block no-underline">
+          <Card className="hover:border-primary transition-colors">
+            <CardContent className="p-4 flex items-center gap-3">
+              <Cake className="w-6 h-6 text-pink-500" />
+              <div>
+                <p className="font-medium text-gray-900">Weekly Birthday Report</p>
+                <p className="text-sm text-gray-500">Next week's resident birthdays by LLC and home, ready to copy and send to care homes.</p>
+              </div>
+            </CardContent>
+          </Card>
+        </Link>
+      )}
 
       <div className="flex gap-1 border-b border-gray-200">
         {tabs.map(t => (

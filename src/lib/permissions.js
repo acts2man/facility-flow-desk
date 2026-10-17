@@ -167,7 +167,7 @@ export const ROLE_NAV_ACCESS = {
   // (AuthContext LEGACY_ROLE_ALIASES), so the effective role that reaches
   // canAccess is always home_director. This entry is a defensive fallback for
   // any un-normalized value; kept in sync with home_director below.
-  care_home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health", "/timecard-approval"],
+  care_home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health", "/timecard-approval", "/reports/birthdays"],
 
   // /attendance-alerts is the home-scoped attendance surface for this seat (the
   // Home Admin dashboard links to it). It is operational, never pay data.
@@ -186,7 +186,10 @@ export const ROLE_NAV_ACCESS = {
   // no rate. See lib/timecardApprovalAccess.js. canViewPayRates is UNCHANGED:
   // home_director still cannot reach /payroll-dashboard, /payout-preview,
   // /contractor-disbursement-export or /contractors (PAYROLL_PATHS below).
-  home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health", "/timecard-approval"],
+  // /reports/birthdays: Weekly Birthday Report (owner decision 2026-10-16); the
+  // route itself is decided by canViewBirthdayReport in canAccess — this entry
+  // only lets the sidebar show it.
+  home_director: ["/", "/training-dashboard", "/attendance-alerts", "/staff-data-health", "/timecard-approval", "/reports/birthdays"],
 
   // Full access — null means unrestricted
   executive_director: null,
@@ -257,6 +260,7 @@ export const ROLE_NAV_ACCESS = {
     "/receipts-review",
     "/daily-operations",
     "/reports",
+    "/reports/birthdays", // Weekly Birthday Report (route decided by canViewBirthdayReport)
     "/collector-performance",
     "/executive-overview",
     "/billing-entity-audit",
@@ -351,6 +355,7 @@ export const ROLE_NAV_ACCESS = {
     "/deposit-matching",
     "/daily-operations",
     "/reports",
+    "/reports/birthdays", // Weekly Birthday Report (route decided by canViewBirthdayReport)
     "/collector-performance",
     "/executive-overview",
     "/pcp-override-report",
@@ -845,6 +850,32 @@ export function canRemoveLicensing(functionalRole) {
 /** True when `path` is a Licensing route (case-insensitive, trailing slash ignored). */
 export function isLicensingPath(path) {
   return LICENSING_ROUTE_RE.test(String(path || "").toLowerCase().replace(/\/+$/, ""));
+}
+
+// Weekly Birthday Report (/reports/birthdays). By PRIMARY functional role only
+// (additional_roles, tab_access and platform 'admin' do not widen it), decided
+// by the owner 2026-10-16. Client twin of public.can_view_birthday_report(),
+// which public.get_weekly_birthdays() enforces — the route gate is not the only
+// gate. "Care home director" is the login role home_director (the legacy value
+// care_home_director is normalized to it, here and by public.normalize_role).
+// weeklyBirthdays.test.js checks this list matches the migration's array.
+// Administrator overseers have no login today; add their role here AND in the
+// SQL function when they get one.
+export const BIRTHDAY_REPORT_PATH = "/reports/birthdays";
+export const BIRTHDAY_REPORT_ROLES = new Set([
+  "resident_services_coordinator", "accounting_manager", "office_manager",
+  "executive_director", "app_manager", "compliance_manager", "home_director",
+]);
+
+/** Whether this seat may open the Weekly Birthday Report. */
+export function canViewBirthdayReport(functionalRole) {
+  const role = functionalRole === "care_home_director" ? "home_director" : functionalRole;
+  return BIRTHDAY_REPORT_ROLES.has(role);
+}
+
+/** True when `path` is the Weekly Birthday Report route (case-insensitive, trailing slash ignored). */
+export function isBirthdayReportPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === BIRTHDAY_REPORT_PATH;
 }
 
 // Vacancy Tracker "Change type" on a room. By PRIMARY functional role only
@@ -1800,6 +1831,8 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (isPermitsProjectsPath(path)) return canViewPermitsProjects(functionalRole);
   // Licensing — same shape, its own rule (canViewLicensing; adds home_director).
   if (isLicensingPath(path)) return canViewLicensing(functionalRole);
+  // Weekly Birthday Report — same shape, its own rule (canViewBirthdayReport).
+  if (isBirthdayReportPath(path)) return canViewBirthdayReport(functionalRole);
   // Block payroll paths for everyone except the payroll role-tier
   // (canAccessPayroll) OR a user whose tab grant explicitly covers the path.
   // This is a DENY-GUARD: it only prevents access; the positive grant for a tab
