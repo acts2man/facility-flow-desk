@@ -112,6 +112,9 @@ jobs:
       - name: transportation rides (phase 1 pricing/LLC/write-in vendor, dentist columns, phase 3 PNI charge sync + paid-ride lock + needs_statement) proofs
         run: bash scripts/verify-transportation-rides-sql.sh
 
+      - name: placement_type follows the destination home on a move (bed lease <-> regular, through the real transfer_resident) + Robert Single correction proofs
+        run: bash scripts/verify-placement-type-sync-sql.sh
+
       - name: Reminder — blind spot
         if: always()
         run: |
