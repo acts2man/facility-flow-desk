@@ -244,6 +244,17 @@ appointment date (`transport_payout_period()`).
   another vendor. Payments without `transport_ride_ids` (hand-typed, e.g.
   WF-101626-VB) keep their previous behaviour.
 - The PNI charge description names the payee vendor (same name as the payout memo).
+- **Third review (2026-10-17):**
+  - A paid ride's price inputs, resident, payer, LLC and date are locked
+    (`trg_transport_ride_paid_price_lock`, formerly PR #933, folded in).
+  - A ride's PNI charge link (`pni_transaction_id`) is set/cleared only by the PNI sync trigger; a
+    client write that supplies or changes it is refused (42501), and on a paid ride it can't change
+    at all (`trg_transport_ride_zz_paid_charge_lock`, after the sync).
+  - `contractor_payment.transport_ride_snapshot` records each paid ride's resident, payer, pay
+    method, LLC, date, amount and payee. A restore is refused unless every ride still matches and
+    the coding rebuilt from the rides (`transport_payout_allocations`) matches the check's.
+  - A ride dated after today (Pacific) can't be paid; the payout's period is always the rides'
+    first/last dates (the caller's period arguments are ignored).
 - Concurrent payouts can't record the same check number twice on one bank account.
 
 ### Vendor year-to-date, auto "1099 required", W-9 flag (✅ BUILT — Phase 5, Oct 2026)

@@ -67,6 +67,20 @@
 --        left exactly as before.
 --      • Concurrent payouts can't record the same check number twice on one
 --        bank account (transaction advisory lock around the duplicate check).
+--   6b. Third review (owner decisions 2026-10-17):
+--      • A ride's PNI charge link (pni_transaction_id) is set and cleared only
+--        by the PNI sync trigger: any insert/update that supplies or changes it
+--        is refused (42501), except the database clearing it because the charge
+--        row itself was deleted. On a paid ride it can't change at all, not
+--        even by the sync (trigger trg_transport_ride_zz_paid_charge_lock,
+--        named to run after trg_transport_ride_pni_sync).
+--      • contractor_payment.transport_ride_snapshot records, per ride, what was
+--        paid (resident, payer, pay method, LLC, date, amount, payee). A restore
+--        is refused unless every ride still matches it AND the coding rebuilt
+--        from the rides now (transport_payout_allocations) matches the check's.
+--      • A ride dated after today (Pacific) can't be paid. The payout's period
+--        is always the rides' first and last dates; p_period_start/p_period_end
+--        are ignored (kept only so existing callers don't break).
 --   7. The PNI charge description names the PAYEE (the vendor the payout goes
 --      to), the same name the payout memo uses, so the two can't disagree.
 --
@@ -74,6 +88,12 @@
 
 alter table public.contractor_payment
   add column if not exists transport_ride_ids uuid[];
+
+alter table public.contractor_payment
+  add column if not exists transport_ride_snapshot jsonb;
+
+comment on column public.contractor_payment.transport_ride_snapshot is
+  'Per ride paid by this transportation payout: {ride_id: {resident_id, who_pays, resident_pay_method, llc_id, appointment_date, ride_total, vendor_id}} at payment time. Set only by record_transport_payout(); never changed. A restore after a void is refused unless every ride still matches.';
 
 comment on column public.contractor_payment.transport_ride_ids is
   'Rides this transportation payout paid. Set only by record_transport_payout(); NULL on every other payment. Used to re-mark the rides if the payout is restored after a void, and to switch on the payout protections.';
@@ -117,6 +137,79 @@ as $$
 $$;
 
 grant execute on function public.transport_ride_facility(uuid, date, text) to authenticated;
+
+-- ── 2b. coding lines for a set of rides ─────────────────────────────────────
+-- One line per home and category: LLC-paid rides → 240 per home, backbilled
+-- rides → 960 per home + resident. Used when paying AND when restoring, so a
+-- restore can check the check's coding against the rides as they are now.
+-- NULL when a category is missing or a ride has no home in the LLC.
+create or replace function public.transport_payout_allocations(p_ids uuid[], p_llc_id text)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path to 'public'
+as $$
+declare
+  v_cat_llc uuid;
+  v_cat_pni uuid;
+  v_out     jsonb;
+begin
+  select id into v_cat_llc from public.expense_category where code = '240' and coalesce(active, true) order by created_at limit 1;
+  select id into v_cat_pni from public.expense_category where code = '960' and coalesce(active, true) order by created_at limit 1;
+  if v_cat_llc is null or v_cat_pni is null then
+    return null;
+  end if;
+  if exists (select 1 from public.resident_transportation r
+              where r.id = any(p_ids)
+                and public.transport_ride_facility(r.resident_id, r.appointment_date, p_llc_id) is null) then
+    return null;
+  end if;
+  with lines as (
+    select public.transport_ride_facility(r.resident_id, r.appointment_date, p_llc_id) as facility_id,
+           case when r.who_pays = 'llc' then v_cat_llc else v_cat_pni end as category_id,
+           case when r.who_pays = 'llc' then null else r.resident_id end as resident_id,
+           r.who_pays,
+           r.ride_total
+      from public.resident_transportation r
+     where r.id = any(p_ids)
+  )
+  select jsonb_agg(jsonb_build_object(
+           'facility_id',         facility_id,
+           'expense_category_id', category_id,
+           'resident_id',         resident_id,
+           'staff_id',            null,
+           'amount',              amount,
+           'notes',               note)
+         order by facility_id, category_id, resident_id)
+    into v_out
+    from (select facility_id, category_id, resident_id,
+                 round(sum(ride_total), 2) as amount,
+                 case when min(who_pays) = 'llc'
+                      then format('Transportation - %s ride%s', count(*), case when count(*) = 1 then '' else 's' end)
+                      else format('Transportation backbilled to resident (PNI) - %s ride%s', count(*), case when count(*) = 1 then '' else 's' end)
+                 end as note
+            from lines
+           group by facility_id, category_id, resident_id) g;
+  return v_out;
+end $$;
+
+revoke all on function public.transport_payout_allocations(uuid[], text) from public, anon, authenticated;
+
+-- What a ride looked like when it was paid; compared again on restore.
+create or replace function public.transport_ride_paid_state(r public.resident_transportation)
+returns jsonb language sql immutable as $$
+  select jsonb_build_object(
+    'resident_id',         r.resident_id,
+    'who_pays',            r.who_pays,
+    'resident_pay_method', r.resident_pay_method,
+    'llc_id',              r.llc_id,
+    'appointment_date',    r.appointment_date,
+    'ride_total',          r.ride_total,
+    'vendor_id',           r.vendor_id);
+$$;
+
+revoke all on function public.transport_ride_paid_state(public.resident_transportation) from public, anon, authenticated;
 
 -- ── 3. Record Payment ───────────────────────────────────────────────────────
 create or replace function public.record_transport_payout(
@@ -221,6 +314,22 @@ begin
       end));
   end if;
 
+  -- A ride is paid only once it has happened (Pacific calendar date).
+  select r.appointment_date,
+         coalesce(nullif(btrim(coalesce(res.first_name, '') || ' ' || coalesce(res.last_name, '')), ''), 'a resident') as res_name
+    into v_bad
+    from public.resident_transportation r
+    left join public.resident res on res.id = r.resident_id
+   where r.id = any(v_ids)
+     and r.appointment_date > (now() at time zone 'America/Los_Angeles')::date
+   order by r.appointment_date
+   limit 1;
+  if found then
+    return jsonb_build_object('ok', false, 'error', format(
+      'The %s ride for %s hasn''t happened yet, so it can''t be paid. It can be paid from that date on.',
+      to_char(v_bad.appointment_date, 'Mon FMDD, YYYY'), v_bad.res_name));
+  end if;
+
   select round(sum(ride_total), 2) into v_total from public.resident_transportation where id = any(v_ids);
   if round(coalesce(p_amount, -1), 2) <> v_total then
     return jsonb_build_object('ok', false, 'error', format(
@@ -250,34 +359,10 @@ begin
       v_bad.res_name, to_char(v_bad.appointment_date, 'Mon FMDD')));
   end if;
 
-  -- ── allocation lines: LLC rides per home (240); backbilled per home+resident (960) ──
-  with lines as (
-    select public.transport_ride_facility(r.resident_id, r.appointment_date, p_llc_id) as facility_id,
-           case when r.who_pays = 'llc' then v_cat_llc else v_cat_pni end as category_id,
-           case when r.who_pays = 'llc' then null else r.resident_id end as resident_id,
-           r.who_pays,
-           r.ride_total
-      from public.resident_transportation r
-     where r.id = any(v_ids)
-  )
-  select jsonb_agg(jsonb_build_object(
-           'facility_id',         facility_id,
-           'expense_category_id', category_id,
-           'resident_id',         resident_id,
-           'staff_id',            null,
-           'amount',              amount,
-           'notes',               note)
-         order by facility_id, category_id, resident_id),
-         array_agg(distinct facility_id)
-    into v_alloc, v_facilities
-    from (select facility_id, category_id, resident_id,
-                 round(sum(ride_total), 2) as amount,
-                 case when min(who_pays) = 'llc'
-                      then format('Transportation - %s ride%s', count(*), case when count(*) = 1 then '' else 's' end)
-                      else format('Transportation backbilled to resident (PNI) - %s ride%s', count(*), case when count(*) = 1 then '' else 's' end)
-                 end as note
-            from lines
-           group by facility_id, category_id, resident_id) g;
+  -- ── allocation lines (shared with the restore check) ──
+  v_alloc := public.transport_payout_allocations(v_ids, p_llc_id);
+  select array_agg(distinct (e->>'facility_id')::uuid) into v_facilities
+    from jsonb_array_elements(v_alloc) e;
 
   v_header_cat := case when exists (select 1 from public.resident_transportation where id = any(v_ids) and who_pays = 'llc')
                        then v_cat_llc else v_cat_pni end;
@@ -309,8 +394,8 @@ begin
 
   select min(appointment_date), max(appointment_date) into v_pstart, v_pend
     from public.resident_transportation where id = any(v_ids);
-  v_pstart := coalesce(p_period_start, v_pstart);
-  v_pend   := coalesce(p_period_end, v_pend);
+  -- The period is the rides' first and last dates. p_period_start/p_period_end
+  -- are accepted for older callers and ignored.
 
   -- W-9 / 1099 warnings never block the payment. vendor_1099_payment_warnings()
   -- is defined by the Phase 5 migration (20261017041047, same PR); plpgsql
@@ -349,13 +434,16 @@ begin
   insert into public.contractor_payment
     (staff_id, vendor_id, llc_id, facility_id, period_start, period_end, pay_date,
      method, reference, bank_account_id, gross, adjustments_total, loan_deduction, net_amount,
-     payment_type, taxable_1099, check_register_id, status, source, notes, entered_by, transport_ride_ids)
+     payment_type, taxable_1099, check_register_id, status, source, notes, entered_by, transport_ride_ids,
+     transport_ride_snapshot)
   values
     (v_vendor.staff_id, p_vendor_id, p_llc_id,
      case when coalesce(array_length(v_facilities, 1), 0) = 1 then v_facilities[1] end,
      v_pstart, v_pend, p_pay_date,
      p_method, v_reference, v_bank_id, v_total, 0, 0, v_total,
-     'transportation', true, v_cr_id, 'recorded', 'payments_ui', v_memo, coalesce(v_actor, 'transportation payouts'), v_ids)
+     'transportation', true, v_cr_id, 'recorded', 'payments_ui', v_memo, coalesce(v_actor, 'transportation payouts'), v_ids,
+     (select jsonb_object_agg(r.id::text, public.transport_ride_paid_state(r))
+        from public.resident_transportation r where r.id = any(v_ids)))
   returning id into v_cp_id;
 
   update public.resident_transportation set contractor_payment_id = v_cp_id where id = any(v_ids);
@@ -460,6 +548,20 @@ begin
         using errcode = '42501';
     end if;
   end if;
+  -- The PNI charge link belongs to the PNI sync trigger (it runs after this
+  -- one and sets/clears the link itself). A client may not supply or change
+  -- it: clearing it made the sync create a second charge; pointing it at
+  -- another resident's charge made the sync rewrite that charge. The one
+  -- exception is the database clearing it because the charge row was deleted
+  -- (ON DELETE SET NULL).
+  if (tg_op = 'INSERT' and new.pni_transaction_id is not null)
+     or (tg_op = 'UPDATE' and new.pni_transaction_id is distinct from old.pni_transaction_id
+         and not (new.pni_transaction_id is null
+                  and not exists (select 1 from public.pni_transaction t where t.id = old.pni_transaction_id))) then
+    raise exception 'A ride''s PNI charge is set only by the system (when the payer is Resident/RP with backbill). Change the payer instead.'
+      using errcode = '42501';
+  end if;
+
   -- A paid ride keeps the payee it was paid to. trg_transport_ride_before_write
   -- re-stamps vendor_id from the driver's CURRENT vendor on every write, so
   -- after a driver is relinked to another vendor, linking/paying, unlinking or
@@ -484,6 +586,31 @@ create trigger trg_transport_ride_payout_guard
   before insert or update on public.resident_transportation
   for each row execute function public.tg_transport_ride_payout_guard();
 
+-- After the PNI sync has run: a paid ride's charge link can't change at all,
+-- not even by the sync (no replacing or removing the charge of a paid ride).
+-- "zz" keeps it after trg_transport_ride_pni_sync (BEFORE triggers run in
+-- name order).
+create or replace function public.tg_transport_ride_paid_charge_lock()
+returns trigger
+language plpgsql
+set search_path to 'public'
+as $$
+begin
+  if (old.contractor_payment_id is not null or new.contractor_payment_id is not null)
+     and new.pni_transaction_id is distinct from old.pni_transaction_id then
+    raise exception 'This ride''s driver payout is recorded, so its PNI charge can''t be replaced or removed. Void the payment first.'
+      using errcode = '23514';
+  end if;
+  return new;
+end $$;
+
+revoke all on function public.tg_transport_ride_paid_charge_lock() from public, anon, authenticated;
+
+drop trigger if exists trg_transport_ride_zz_paid_charge_lock on public.resident_transportation;
+create trigger trg_transport_ride_zz_paid_charge_lock
+  before update on public.resident_transportation
+  for each row execute function public.tg_transport_ride_paid_charge_lock();
+
 -- Ride payouts (transport_ride_ids set): no amount/payee/date edits (live or
 -- voided), never deleted, and a restore re-marks the rides or is refused.
 create or replace function public.tg_contractor_payment_transport_guard()
@@ -499,7 +626,7 @@ declare
   v_sum   numeric;
 begin
   if tg_op = 'INSERT' then
-    if new.transport_ride_ids is not null
+    if (new.transport_ride_ids is not null or new.transport_ride_snapshot is not null)
        and coalesce(current_setting('app.transport_payout_link', true), '') <> 'on' then
       raise exception 'transport_ride_ids is set only by record_transport_payout.' using errcode = '42501';
     end if;
@@ -517,13 +644,14 @@ begin
   end if;
 
   if old.transport_ride_ids is null then
-    if new.transport_ride_ids is not null then
+    if new.transport_ride_ids is not null or new.transport_ride_snapshot is distinct from old.transport_ride_snapshot then
       raise exception 'transport_ride_ids is set only by record_transport_payout.' using errcode = '42501';
     end if;
     return new;
   end if;
 
-  if new.transport_ride_ids is distinct from old.transport_ride_ids then
+  if new.transport_ride_ids is distinct from old.transport_ride_ids
+     or new.transport_ride_snapshot is distinct from old.transport_ride_snapshot then
     raise exception 'The rides a transportation payout paid can''t be changed.' using errcode = '23514';
   end if;
 
@@ -556,20 +684,35 @@ begin
     v_ids := new.transport_ride_ids;
     v_n := coalesce(array_length(v_ids, 1), 0);
     perform 1 from public.resident_transportation where id = any(v_ids) for update;
-    select count(*), coalesce(sum(ride_total), 0) into v_ok, v_sum
-      from public.resident_transportation
-     where id = any(v_ids)
-       and contractor_payment_id is null
-       and payout_status = 'unpaid'
-       and vendor_id = new.vendor_id
-       and llc_id = new.llc_id;
+    if new.transport_ride_snapshot is null then
+      raise exception 'This payout has no record of what it paid, so it can''t be restored. Record a new payment instead.'
+        using errcode = '23514';
+    end if;
+    -- Every ride: still unpaid and exactly as it was when paid (resident,
+    -- payer, pay method, LLC, date, amount, payee).
+    select count(*), coalesce(sum(r.ride_total), 0) into v_ok, v_sum
+      from public.resident_transportation r
+     where r.id = any(v_ids)
+       and r.contractor_payment_id is null
+       and r.payout_status = 'unpaid'
+       and r.vendor_id = new.vendor_id
+       and r.llc_id = new.llc_id
+       and public.transport_ride_paid_state(r) = new.transport_ride_snapshot -> r.id::text;
     if v_n = 0 or v_ok <> v_n then
-      raise exception 'This payout can''t be restored: % of its % ride(s) are no longer unpaid and payable to the same driver and LLC (one may have been paid again). Record a new payment instead.',
+      raise exception 'This payout can''t be restored: % of its % ride(s) were paid again or changed since (resident, payer, LLC, date, amount or driver). Record a new payment instead.',
         v_n - v_ok, v_n using errcode = '23514';
     end if;
     if round(v_sum, 2) <> round(new.net_amount, 2) then
       raise exception 'This payout can''t be restored: its rides now total %, not %. Record a new payment instead.',
         to_char(v_sum, 'FM$999,999,990.00'), to_char(new.net_amount, 'FM$999,999,990.00') using errcode = '23514';
+    end if;
+    -- The check's coding must still be what the rides give now (a home change
+    -- for the ride date moves the cost to another home's books).
+    if new.check_register_id is not null
+       and public.transport_alloc_key(public.transport_payout_allocations(v_ids, new.llc_id))
+           is distinct from public.transport_alloc_key((select c.allocations from public.check_register c where c.id = new.check_register_id)) then
+      raise exception 'This payout can''t be restored: its check''s coding no longer matches the rides (a resident''s home or the payer changed). Record a new payment instead.'
+        using errcode = '23514';
     end if;
     perform set_config('app.transport_payout_link', 'on', true);
     update public.resident_transportation set contractor_payment_id = new.id where id = any(v_ids);

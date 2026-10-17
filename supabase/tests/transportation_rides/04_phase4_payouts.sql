@@ -106,7 +106,7 @@ select pg_temp.check('check_register: contractor check for Gina, LLC-0002, $200,
 select pg_temp.check('contractor_payment: transportation, 1099, linked to the check, single home, no staff',
   (select cp.payment_type = 'transportation' and cp.taxable_1099 and cp.net_amount = 200 and cp.method = 'check'
           and cp.check_register_id = (select (r->>'check_register_id')::uuid from paid) and cp.staff_id is null
-          and cp.facility_id = '00000000-0000-0000-0000-0000000000f2' and cp.period_start = '2026-10-01' and cp.source = 'payments_ui'
+          and cp.facility_id = '00000000-0000-0000-0000-0000000000f2' and cp.period_start = '2026-10-12' and cp.period_end = '2026-10-13' and cp.source = 'payments_ui'
      from contractor_payment cp where cp.id = (select (r->>'contractor_payment_id')::uuid from paid)));
 select pg_temp.check('both rides paid; backbilled ride still has its PNI charge',
   (select bool_and(payout_status = 'paid') from resident_transportation where id in

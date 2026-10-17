@@ -32,9 +32,9 @@ select set_config('test.can_run_payout', 'on', false);
 -- Ann (Elm, LLC-0002): F1/F2 Gina LLC-paid ($100 each), F3 Compass backbilled.
 insert into resident_transportation (id, resident_id, appointment_date, appointment_category, driver_id, who_pays, resident_pay_method)
 select v.id::uuid, '00000000-0000-0000-0000-0000000002e1', v.d::date, 'medical', d.id, v.who, v.how
-  from (values ('00000000-0000-0000-0000-00000000f601', '2026-10-21', 'gina_walker', 'llc', null),
-               ('00000000-0000-0000-0000-00000000f602', '2026-10-22', 'gina_walker', 'llc', null),
-               ('00000000-0000-0000-0000-00000000f603', '2026-10-23', 'compass', 'resident_rp', 'backbill')) v(id, d, k, who, how)
+  from (values ('00000000-0000-0000-0000-00000000f601', '2026-10-13', 'gina_walker', 'llc', null),
+               ('00000000-0000-0000-0000-00000000f602', '2026-10-14', 'gina_walker', 'llc', null),
+               ('00000000-0000-0000-0000-00000000f603', '2026-10-15', 'compass', 'resident_rp', 'backbill')) v(id, d, k, who, how)
   join transport_driver d on d.driver_key = v.k;
 
 -- ── 1. nobody links or unlinks a ride directly ──
@@ -128,7 +128,7 @@ select pg_temp.check('check void → payment void, rides unpaid',
 create temp table p2 as select pg_temp.pay(array['00000000-0000-0000-0000-00000000f601']::uuid[], 100, 'P6-B') r;
 select pg_temp.check('F1 paid by a new payout', (select (r->>'ok')::boolean from p2));
 select pg_temp.refused('restore the old check after F1 was paid again',
-  format($q$update check_register set status = 'outstanding' where id = %L$q$, (select cr from ids)), 'no longer unpaid');
+  format($q$update check_register set status = 'outstanding' where id = %L$q$, (select cr from ids)), 'no longer unpaid|paid again or changed');
 select pg_temp.check('refused restore changed nothing: old check void, old payment void, F1 on the new payout, F2 unpaid',
   (select status = 'void' from check_register where id = (select cr from ids))
   and (select status = 'voided' from contractor_payment where id = (select cp from ids))
@@ -154,7 +154,7 @@ select pg_temp.check('after all refusals: old payout voided $200 dated as record
 
 -- ── 7b. driver relinked BEFORE paying: the ride is paid to its stored payee ──
 insert into resident_transportation (id, resident_id, appointment_date, appointment_category, driver_id, who_pays, resident_pay_method)
-select '00000000-0000-0000-0000-00000000f604', '00000000-0000-0000-0000-0000000002e1', '2026-10-24', 'medical', id, 'resident_rp', 'backbill'
+select '00000000-0000-0000-0000-00000000f604', '00000000-0000-0000-0000-0000000002e1', '2026-10-16', 'medical', id, 'resident_rp', 'backbill'
   from transport_driver where driver_key = 'gina_walker';
 update transport_driver set vendor_id = '00000000-0000-0000-0000-00000000a003' where driver_key = 'gina_walker';
 create temp table p4 as select pg_temp.pay(array['00000000-0000-0000-0000-00000000f604']::uuid[], 100, 'P6-D') r;

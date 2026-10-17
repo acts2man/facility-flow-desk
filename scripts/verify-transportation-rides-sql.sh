@@ -69,3 +69,4 @@ run -q -f "$T/03b_paid_ride_price_lock.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //
 run -q -f "$T/04_phase4_payouts.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /passed/p; /ERROR/p'
 run -q -f "$T/05_phase5_1099.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /passed/p; /ERROR/p'
 run -q -f "$T/06_payout_protections.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /passed/p; /ERROR/p'
+run -q -f "$T/07_review3_charge_link_restore_future.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /PASS\|FAIL/p; /passed/p; /ERROR/p'
