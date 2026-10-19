@@ -218,6 +218,9 @@ export function getStatementTemplate(id) {
 }
 
 export const NO_TEMPLATE_MESSAGE = "Assign a statement template to this company first.";
+// Owner decision 2026-10-19: a payer with no EIN is never printed ("EIN: Not on
+// file" is not acceptable on a statement).
+export const NO_EIN_MESSAGE = "Add this company's EIN before printing statements.";
 
 /** Fill {year} / {next} in a template string. */
 export function fillYear(text, year) {

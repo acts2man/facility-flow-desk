@@ -21,7 +21,7 @@
 //     rate is resolved (docs/PAYMENT_1099_ARCHITECTURE.md §12 rule 10). Never
 //     staff.pay_rate on its own.
 
-import { getStatementTemplate } from "@/lib/payoutStatementTemplates";
+import { getStatementTemplate, NO_TEMPLATE_MESSAGE, NO_EIN_MESSAGE } from "@/lib/payoutStatementTemplates";
 
 export const SOURCE_CHECK_REGISTER_BACKFILL = "check_register_backfill";
 const COUNTED_TIMECARD_STATUSES = new Set(["approved", "paid"]);
@@ -313,7 +313,7 @@ export function buildPayoutStatements({
     });
     const totalCents = rows.filter((r) => r.taxable).reduce((s, r) => s + cents(r.amount), 0);
     const warnings = [];
-    if (!payer.ein) warnings.push(`${payer.displayName}: no EIN on file — the statement will say "Not on file".`);
+    if (!payer.ein) warnings.push(`${payer.displayName}: no EIN on file. ${NO_EIN_MESSAGE}`);
     if (PARENT_NAME_RE.test(payer.legalName)) warnings.push(`${payer.displayName}: the paying company's legal name contains "Sacramento Senior Care". It is shown because the payer's legal name is always shown in full.`);
     let scheduled = includeScheduled
       ? scheduledRow({ llcId, live, matched, periods, timecards, today, taxYear })
@@ -327,7 +327,10 @@ export function buildPayoutStatements({
       payer,
       templateId: llc?.statement_template_id || null,
       template,
-      blocked: !template,
+      // No template, or no EIN: the statement is not printed (owner decision
+      // 2026-10-19 for the EIN). blockReason is the message staff see.
+      blocked: !template || !payer.ein,
+      blockReason: !template ? NO_TEMPLATE_MESSAGE : !payer.ein ? NO_EIN_MESSAGE : null,
       rows,
       total: totalCents / 100,
       hasNonTaxable: rows.some((r) => !r.taxable),

@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
-  STATEMENT_TEMPLATES, STATEMENT_TEMPLATE_IDS, getStatementTemplate, NO_TEMPLATE_MESSAGE, fillYear,
+  STATEMENT_TEMPLATES, STATEMENT_TEMPLATE_IDS, getStatementTemplate, NO_TEMPLATE_MESSAGE, NO_EIN_MESSAGE, fillYear,
 } from "@/lib/payoutStatementTemplates";
 import {
   buildPayoutStatements, usBankHolidays, nonBusinessDayReason, matchPayPeriod, servicesDescription, payerOf,
@@ -233,8 +233,29 @@ describe("buildPayoutStatements — verification case", () => {
   it("a company without a template is blocked", () => {
     const llcs = LLCS.map((l) => (l.llc_id === "LLC-A" ? { ...l, statement_template_id: null } : l));
     const x = buildPayoutStatements({ ...BASE, llcs, duplicateDecisions: decided(first, "exclude") });
-    expect(x.statements.find((s) => s.llcId === "LLC-A").blocked).toBe(true);
-    expect(x.statements.find((s) => s.llcId === "LLC-B").blocked).toBe(false);
+    expect(x.statements.find((s) => s.llcId === "LLC-A")).toMatchObject({ blocked: true, blockReason: NO_TEMPLATE_MESSAGE });
+    expect(x.statements.find((s) => s.llcId === "LLC-B")).toMatchObject({ blocked: false, blockReason: null });
+  });
+
+  it("a company without an EIN is blocked with the owner's message, never printed as 'Not on file'", () => {
+    const llcs = LLCS.map((l) => (l.llc_id === "LLC-A" ? { ...l, ein: "  " } : l));
+    const x = buildPayoutStatements({ ...BASE, llcs, duplicateDecisions: decided(first, "exclude") });
+    const a = x.statements.find((s) => s.llcId === "LLC-A");
+    expect(a).toMatchObject({ blocked: true, blockReason: "Add this company's EIN before printing statements." });
+    expect(NO_EIN_MESSAGE).toBe("Add this company's EIN before printing statements.");
+    expect(a.warnings.join(" ")).toContain(NO_EIN_MESSAGE);
+    const person = { name: PERSON.name, services: servicesDescription(PERSON.role) };
+    expect(() => renderPayoutStatementPdf({ statement: a, person, model: x })).toThrow(NO_EIN_MESSAGE);
+    const src = readFileSync(join(process.cwd(), "src", "lib", "payoutStatementPdf.js"), "utf8");
+    expect(src).not.toMatch(/Not on file/);
+  });
+
+  it("a payer whose legal name contains the parent name still prints, with an on-screen warning", () => {
+    const llcs = LLCS.map((l) => (l.llc_id === "LLC-A" ? { ...l, name: "Sacramento Senior Care LLC" } : l));
+    const x = buildPayoutStatements({ ...BASE, llcs, duplicateDecisions: decided(first, "exclude") });
+    const a = x.statements.find((s) => s.llcId === "LLC-A");
+    expect(a.blocked).toBe(false);
+    expect(a.warnings.join(" ")).toMatch(/Sacramento Senior Care/);
   });
 
   it("single pay period and custom range", () => {

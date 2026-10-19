@@ -1,6 +1,6 @@
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
-import { fillYear } from "@/lib/payoutStatementTemplates";
+import { fillYear, NO_TEMPLATE_MESSAGE, NO_EIN_MESSAGE } from "@/lib/payoutStatementTemplates";
 
 // ── 1099 Payout Statement PDF ───────────────────────────────────────────────
 // Renders ONE company's statement (from buildPayoutStatements) with that
@@ -54,7 +54,8 @@ export function statementFileName(statement, person, model) {
  */
 export function renderPayoutStatementPdf({ statement, person, model }) {
   const t = statement.template;
-  if (!t) throw new Error("Assign a statement template to this company first.");
+  if (!t) throw new Error(NO_TEMPLATE_MESSAGE);
+  if (!statement.payer?.ein) throw new Error(NO_EIN_MESSAGE);
   const doc = new jsPDF({ unit: "pt", format: "letter" });
   const { accent, tint } = t.color;
   const F = t.fonts;
@@ -130,7 +131,7 @@ export function renderPayoutStatementPdf({ statement, person, model }) {
   const payerLines = [
     payer.displayName,
     ...(payer.dba ? [`Legal name: ${payer.legalName}`] : []),
-    `EIN: ${payer.ein || "Not on file"}`,
+    `EIN: ${payer.ein}`,
     ...(payer.address ? [payer.address] : []),
   ];
   const payeeLines = [person.name, W.engagement, `Services: ${person.services}`];

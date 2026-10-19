@@ -13,7 +13,6 @@ import PayrollAccessGuard from "@/components/PayrollAccessGuard";
 import { todayLA } from "@/lib/dateLA";
 import { buildPayoutStatements, servicesDescription } from "@/lib/payoutStatementModel";
 import { renderPayoutStatementPdf, statementFileName, fmtDate } from "@/lib/payoutStatementPdf";
-import { NO_TEMPLATE_MESSAGE } from "@/lib/payoutStatementTemplates";
 
 // ── 1099 Payout Statements ───────────────────────────────────────────────────
 // Staff-only print tool: pick a person and a range, get ONE statement PDF per
@@ -351,7 +350,7 @@ function PayoutStatementsContent() {
                   <div>
                     <div className="font-medium">{st.payer.displayName}</div>
                     <div className="text-xs text-muted-foreground">
-                      {st.blocked ? <span className="text-destructive">{NO_TEMPLATE_MESSAGE}</span> : <>{st.template.words.title} · {st.rows.length} payout{st.rows.length === 1 ? "" : "s"}{st.scheduled ? " + 1 scheduled" : ""}</>}
+                      {st.blocked ? <span className="text-destructive">{st.blockReason}</span> : <>{st.template.words.title} · {st.rows.length} payout{st.rows.length === 1 ? "" : "s"}{st.scheduled ? " + 1 scheduled" : ""}</>}
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
