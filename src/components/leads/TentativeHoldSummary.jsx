@@ -14,7 +14,8 @@ import { fetchHoldLeads, clearTentativeHold, HOLD_LEADS_QUERY_KEY } from "@/lib/
  * MobileLeadDetail). Unset: explanation + a full-size "Set tentative hold"
  * button. Set: "Tentative: <home> · Rm X · Bed Y", the status label, the date
  * (or "date not set"), "overdue" when past and still open, a same-bed warning,
- * and Change / Clear. Clear writes only the lead's hold columns (Lead.update).
+ * and Change / Clear. With no status yet, a "Set status" button opens the same
+ * Change dialog (onEdit). Clear writes only the lead's hold columns (Lead.update).
  */
 export default function TentativeHoldSummary({ lead, facilities, rooms, beds, onEdit }) {
   const qc = useQueryClient();
@@ -46,7 +47,16 @@ export default function TentativeHoldSummary({ lead, facilities, rooms, beds, on
       {place ? (
         <>
           <p className="text-sm font-semibold" style={{ color: TENTATIVE_STYLE.text }}>{place}</p>
-          <p className="text-sm text-foreground">Status: {status || "not set"}</p>
+          {status ? (
+            <p className="text-sm text-foreground">Status: {status}</p>
+          ) : (
+            // No status yet: make it hard to miss. Opens the same Change dialog
+            // (onEdit); there is no separate save path.
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-sm text-foreground">Status: not set</p>
+              <Button size="sm" variant="secondary" onClick={onEdit}>Set status</Button>
+            </div>
+          )}
           <p className={`text-sm ${overdue ? "font-semibold text-amber-700" : "text-foreground"}`}>
             Move-in: {holdDateText(lead)}{overdue ? " · overdue" : ""}
           </p>

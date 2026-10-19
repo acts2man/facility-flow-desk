@@ -7,7 +7,10 @@ import { TENTATIVE_STYLE } from "@/lib/tentativeHold";
 // sky blue with a dashed border and a TENTATIVE pill where the payer pill sits.
 // Display only: never an assignment, never counted as occupied, never part of
 // openings or the room Mismatch flag.
-export default function TentativeCard({ hold, placeText }) {
+// The top-left label names the ROOM only ("Rm 1"); a chosen bed shows only as
+// the label's hover tooltip ("Prefers Bed A"), so a card next to an occupied
+// bed never reads as a second booking of that bed.
+export default function TentativeCard({ hold, placeText, placeTitle = null }) {
   return (
     <Link
       to={`/leads/${hold.leadId}`}
@@ -18,6 +21,7 @@ export default function TentativeCard({ hold, placeText }) {
       <div
         className="absolute top-2 left-2 text-[10px] font-semibold px-1.5 py-0.5 rounded-full max-w-[60%] truncate"
         style={{ background: "rgba(2,132,199,0.12)", color: TENTATIVE_STYLE.text }}
+        title={placeTitle || undefined}
       >
         {placeText}
       </div>

@@ -161,11 +161,18 @@ export function countTentativeCards(index, roomIds) {
   return { total, withDate };
 }
 
-/** Top-left pill text on a Tentative card, e.g. "Rm 4 · Bed B" / "Rm 4 · room hold". */
-export function cardPlaceText(hold, roomNumber, beds) {
-  if (!hold.bedId) return `Rm ${roomNumber} · room hold`;
+/** Top-left pill text on a Tentative card: the room only, e.g. "Rm 4". */
+export function cardPlaceText(hold, roomNumber) {
+  // Room only, never the bed: the chosen bed may be occupied by a real
+  // resident, and "Rm 1 · Bed A" on a second card reads as a double-booking.
+  return `Rm ${roomNumber}`;
+}
+
+/** Hover tooltip for the card's place label: "Prefers Bed A", or null (room-only hold). */
+export function cardPlaceTitle(hold, beds) {
+  if (!hold?.bedId) return null;
   const bed = (beds || []).find((b) => b.id === hold.bedId);
-  return `Rm ${roomNumber} · Bed ${bed?.bed_label ?? "?"}`;
+  return `Prefers Bed ${bed?.bed_label ?? "?"}`;
 }
 
 /**
