@@ -32,8 +32,8 @@ const FONT_PAIRS = [
 // Body / small / heading / title sizes, in points.
 const SCALES = [
   { name: "compact", body: 8.5, small: 7, heading: 10, title: 16 },
-  { name: "regular", body: 9, small: 7.5, heading: 11, title: 18 },
-  { name: "roomy", body: 9.5, small: 8, heading: 12, title: 20 },
+  { name: "regular", body: 8.75, small: 7.5, heading: 11, title: 18 },
+  { name: "roomy", body: 9.25, small: 7.75, heading: 11.5, title: 20 },
 ];
 
 const ACCENTS = [
@@ -90,7 +90,9 @@ const LABEL_STEP = [0, 1, 2, 3, 6, 7, 1];
 const SECTION_POOLS = {
   payer: ["Payer", "Paid By", "Issuing Company", "Paying Company", "Payer of Record", "From", "Company", "Remitted By"],
   payee: ["Payee", "Paid To", "Contractor", "Recipient", "Independent Contractor", "Payee Name", "Service Provider", "Remitted To"],
-  details: ["Statement Details", "About This Statement", "Engagement", "Summary", "Statement Information", "Terms of Engagement", "Overview", "Record Details"],
+  // The details block holds only the statement period and statement date, so
+  // its heading names the statement, never contract terms or an engagement.
+  details: ["Statement Details", "About This Statement", "Statement Dates", "Summary", "Statement Information", "Statement Info", "Overview", "Record Details"],
   payouts: ["Payouts", "Payment Detail", "Payments Made", "Itemized Payments", "Payment History", "Payout Detail", "Payments Issued", "Compensation Detail"],
   scheduled: ["Upcoming Payout", "Next Scheduled Payment", "Scheduled - Not Yet Paid", "Pending Payout", "Next Payout (Unpaid)", "Coming Payment", "Scheduled Payment", "Expected Next Payout"],
   calendar: ["Payout Calendar {year}", "{year} Pay Schedule", "Pay Dates for {year}", "Scheduled Pay Dates - {year}", "{year} Payout Schedule", "Payday Calendar {year}", "Pay Calendar for {year}", "Payment Calendar, {year}"],
