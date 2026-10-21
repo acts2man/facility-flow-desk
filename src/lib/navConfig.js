@@ -131,6 +131,8 @@ export const ALL_NAV_ITEMS = [
   // the reporting threshold and W-9 status. Reads the 1099 ledger plus
   // contractor checks, never a stored total.
   { group: "Payroll", label: "1099 Report",          path: "/form-1099-report",               icon: FileText },
+  // Per-person payout statement PDFs, one per paying company. PAYROLL_PATHS.
+  { group: "Payroll", label: "1099 Payout Statements", path: "/payout-statements",            icon: FileText },
   // Grouped with Payroll because that is where the operator already is when pay
   // is on their mind, but gated HARDER than the rest of the group: exec-only,
   // decided by the platform role in buildNavGroups below and in canAccess. The
