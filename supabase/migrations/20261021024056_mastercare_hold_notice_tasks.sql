@@ -15,79 +15,108 @@
 --                                    are ever touched (fixed at this file's
 --                                    version time, UTC)
 --        hold_notice_from            sender + reply-to for the send function
---        hold_notice_allowed_domain  the only recipient domain the send
---                                    function may use
+--        hold_notice_allowed_domain  the only recipient domain allowed
 --      and payer_alias.hold_notification_email -> coc@mastercareplan.com on
 --      the two MasterCare rows ONLY (no other column, no other row).
 --
 --   1. resident_hold_event.notification_method ('crm' | 'by_hand', nullable).
 --      notification_sent / notification_sent_at keep meaning "MasterCare
---      notified" (the 48-hour leave notice).
+--      notified" (the 48-hour leave notice). notification_sent = true with
+--      notification_sent_at still NULL means "a send has claimed this hold and
+--      has not confirmed yet".
 --
 --   2. Partial UNIQUE index (source_entity_id, assigned_to) for this task
---      type: one copy per hold per person, ever (closed copies included), so
---      a re-run never recreates a skipped or finished notice.
+--      type: one copy per hold per person, ever (closed copies included).
 --
---   3. hold_notice_check(hold, kind, now) — the one eligibility rule set,
---      shared by the generator and the send function:
---        both kinds: hold exists; hold_start >= go-live; payer (the hold's
---          own payer_alias_id, else its billing profile's) is MasterCare
---          LONG-TERM. Recuperative is refused by name.
---        leave:  status 'active', notification_sent false, out 48h or more,
---                reason in the alias's notify_for_hold_reasons (empty list =
---                the default ER / hospital / SNF list, as the old code did).
---        return: status 'returned', notification_sent TRUE,
---                return_notification_sent false.
+--   3. Rules, in one place:
+--        hold_notice_check(hold, kind, now) — eligibility, shared by the
+--          generator and the send function:
+--          both kinds: hold exists; hold_start >= go-live; payer (the hold's
+--            own payer_alias_id, else its billing profile's) is MasterCare
+--            LONG-TERM. Recuperative is refused by name.
+--          leave:  status 'active', notification_sent false, out 48h or more,
+--                  reason in the alias's notify_for_hold_reasons (empty list =
+--                  the default ER / hospital / SNF list, as the old code did),
+--                  and the notice was not skipped.
+--          return: status 'returned', leave notice confirmed
+--                  (notification_sent AND notification_sent_at),
+--                  return_notification_sent false.
+--        hold_notice_recipient(hold) — the address, read from
+--          payer_alias.hold_notification_email only. Refused when blank, not
+--          one plain address, local part "billing", or a domain other than
+--          hold_notice_allowed_domain.
 --
 --   4. generate_hold_notice_tasks(p_dry_run default true, p_now default now())
---      Creates one copy per assignee for each hold that passes the leave
---      check. High priority, due the Pacific date of hold_start + 72h.
---      assigned_by = the active app_manager. reviewer_id = Nina, except on
---      Nina's own copy, where it is the app_manager. task-reminder-sweep
---      escalates to reviewer_id, so overdue copies go to Nina and Nina's own
---      copy goes to the app_manager. Nothing waits in a review queue: the
---      guard (5) refuses 'submitted'; Send / Skip / Mark notified close the
---      copies directly. Each copy gets a system_alert so the existing morning
---      digest tells the assignee (staff only, never MasterCare). NOT
---      scheduled here: no cron.
+--      One copy per assignee for each hold that passes the leave check and
+--      has no closed copy. High priority, due the Pacific date of
+--      hold_start + 72h. assigned_by = the active app_manager. reviewer_id =
+--      hold_notice_escalate_to (Nina), except Nina's own copy, where it is
+--      the app_manager: task-reminder-sweep escalates to reviewer_id. Each
+--      copy gets a system_alert (task_id set) so the existing morning digest
+--      tells the assignee (staff only, never MasterCare). NOT scheduled here.
 --
 --   5. Guard on task (BEFORE INSERT / UPDATE / DELETE, this type only):
 --        - created only by the generator; never deleted;
---        - task type, hold, and assignee never change;
---        - never 'submitted' or 'rework' (no review queue, no Mark done);
---        - 'approved' only once the hold shows notification_sent = true AND
---          notification_sent_at set (Send or Mark MasterCare notified);
+--        - type, hold, assignee never change; reviewer, assigner, due date,
+--          resident, home, priority, source, title, description and
+--          acceptance criteria change only from these functions;
+--        - never 'submitted' / 'rework' (no review queue, no Mark done);
+--        - 'approved' only from Send (hold_notice_record_sent) or Mark
+--          MasterCare notified, and only once the hold shows
+--          notification_sent AND notification_sent_at;
 --        - 'cancelled' only from Skip, the hold-ended trigger, or the
 --          sibling close;
 --        - a closed copy never reopens.
---      The "only from" paths set the transaction-local flag
---      app.hold_notice_rpc (the legal_case_rpc pattern) and restore it after.
+--      Those paths set the transaction-local flag app.hold_notice_rpc (the
+--      legal_case_rpc pattern) and restore it afterwards.
 --
---   6. Sibling close (the cash-envelope pattern, 20261009033408): when one
---      copy is approved or cancelled, every other open copy for the same hold
---      closes the same way with the same review_note, one task_event each,
---      and its open alerts resolved.
+--   6. Sibling close (cash-envelope pattern): one copy approved/cancelled
+--      closes every other open copy the same way, same review_note, one
+--      task_event each, alerts resolved. Runs once per close (the nested
+--      firing is skipped), so every event names the real closer.
 --
---   7. Hold-ended trigger on resident_hold_event: when a hold leaves 'active'
---      (returned / closed) or is deleted, its open copies are cancelled and,
---      if any were, one resident note "Hold ended before MasterCare notice was
---      sent." is added. It reads the hold and NEVER writes it, so it cannot
---      change billing (status / hold_end). It is wrapped so that if it ever
---      fails, the hold change still goes through, and an alert is raised for
---      the executive director instead.
+--   7. Hold-ended trigger on resident_hold_event: when a hold leaves
+--      'active' or is deleted and NO notice was claimed or sent, its open
+--      copies are cancelled and, if any were, one resident note "Hold ended
+--      before MasterCare notice was sent." is added. If a send has claimed
+--      the hold, the copies are left for the send to close. It reads the hold
+--      and NEVER writes it, so it cannot change billing (status / hold_end).
+--      If it fails, the hold change still goes through and an alert is
+--      raised for the executive director.
 --
---   8. hold_notice_skip(task_id, reason) and hold_notice_mark_by_hand(hold_id):
---      SECURITY DEFINER, fixed search_path, callable by the three assignees
---      and administrators (is_role_admin) only. Skip needs a reason, closes
---      every copy as cancelled, sends nothing, and writes a resident note.
---      Mark by hand stamps the hold (notification_sent, _at, method
---      'by_hand') with a conditional update, closes every copy as approved,
---      and writes a resident note.
+--   8. People (assignees + is_role_admin only; SECURITY DEFINER, fixed
+--      search_path):
+--        hold_notice_skip(task_id, reason) — reason required; refused once a
+--          send has claimed the hold; closes every copy as cancelled; sends
+--          nothing; resident note.
+--        hold_notice_mark_by_hand(hold_id) — stamps the hold
+--          (notification_sent, _at, method 'by_hand'); also recovers a claim
+--          that never confirmed; closes every copy as approved; resident note.
+--
+--   9. For the send function only (service_role; not callable by logins):
+--        hold_notice_claim(hold, kind)    lock, check, recipient check, then
+--                                         the conditional stamp
+--                                         (... = true where ... = false).
+--                                         'ok' or 'refused: <why>'.
+--        hold_notice_release(hold, kind)  undo an unconfirmed claim after a
+--                                         failed send.
+--        hold_notice_record_sent(hold, kind, actor, to, from)
+--                                         confirm: set the _at time
+--                                         (+ method 'crm'), close the copies
+--                                         as approved naming who sent it, To
+--                                         and From, and add a resident note.
+--
+--  10. resolve_alert_tasks() (existing, cron promote-alerts-to-tasks): same
+--      text as live plus one filter so resolving a notice alert in the Alert
+--      Center never tries to cancel a notice task (the guard would refuse it
+--      and fail the whole daily job).
 --
 -- Known gaps (recorded, not changed here; separate job):
 --   - resident_hold_event, payer_alias and app_config have an open
 --     authenticated_all RLS policy: any signed-in login can edit them
---     directly, including these settings and the notice flags.
+--     directly, including these settings (e.g. add themselves to
+--     hold_notice_assignees, or break the go-live value so the generator
+--     and Skip/Mark refuse for everyone) and the notice flags.
 --   - discharge files live in the PUBLIC bucket resident-documents.
 --
 -- Billing: no billing table or column is written. payer_alias changes only
@@ -135,7 +164,7 @@ create unique index if not exists uq_task_mastercare_hold_notice_once
   on public.task (source_entity_id, assigned_to)
   where task_type = 'mastercare_hold_notice';
 
--- ── 3. helpers + the eligibility rule set ───────────────────────────────────
+-- ── 3. helpers + rules ──────────────────────────────────────────────────────
 create or replace function public.hold_notice_go_live()
 returns timestamptz
 language sql
@@ -229,6 +258,21 @@ as $$
          end;
 $$;
 
+-- Display name for notes: first + last, else email.
+create or replace function public.hold_notice_person_name(p_user_id uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = pg_catalog, public
+as $$
+  select coalesce(
+           (select coalesce(nullif(trim(coalesce(up.first_name, '') || ' ' || coalesce(up.last_name, '')), ''), up.email)
+              from public.user_profile up
+             where up.id = p_user_id),
+           'an administrator');
+$$;
+
 -- 'ok', or 'refused: <why>'.
 create or replace function public.hold_notice_check(p_hold_id uuid, p_kind text, p_now timestamptz default now())
 returns text
@@ -285,11 +329,17 @@ begin
     if h.hold_reason is null or not (h.hold_reason = any (v_reasons)) then
       return 'refused: hold reason is not on the notice list';
     end if;
+    if exists (select 1 from public.task t
+                where t.task_type = 'mastercare_hold_notice'
+                  and t.source_entity_id = h.id
+                  and t.status = 'cancelled') then
+      return 'refused: the notice was skipped';
+    end if;
   else
     if h.status is distinct from 'returned' then
       return 'refused: hold is not returned';
     end if;
-    if not h.notification_sent then
+    if not h.notification_sent or h.notification_sent_at is null then
       return 'refused: no leave notice was recorded';
     end if;
     if h.return_notification_sent then
@@ -301,19 +351,38 @@ begin
 end;
 $$;
 
--- Display name for task notes: first + last, else email.
-create or replace function public.hold_notice_person_name(p_user_id uuid)
-returns text
-language sql
+-- The one place the recipient comes from. refusal is NULL when email is good.
+create or replace function public.hold_notice_recipient(p_hold_id uuid, out email text, out refusal text)
+language plpgsql
 stable
 security definer
 set search_path = pg_catalog, public
 as $$
-  select coalesce(
-           (select coalesce(nullif(trim(coalesce(up.first_name, '') || ' ' || coalesce(up.last_name, '')), ''), up.email)
-              from public.user_profile up
-             where up.id = p_user_id),
-           'an administrator');
+declare
+  v_raw    text;
+  v_domain text;
+begin
+  select a.hold_notification_email into v_raw
+    from public.payer_alias a
+   where a.id = public.hold_notice_payer_alias_id(p_hold_id);
+  v_raw := lower(btrim(coalesce(v_raw, '')));
+  select lower(btrim(coalesce(c.value, ''))) into v_domain
+    from public.app_config c where c.key = 'hold_notice_allowed_domain';
+
+  if v_raw = '' then
+    refusal := 'refused: the payer has no hold notice address';
+  elsif v_raw !~ '^[a-z0-9._%+-]+@[a-z0-9.-]+$' then
+    refusal := 'refused: the hold notice address is not one plain email address';
+  elsif split_part(v_raw, '@', 1) = 'billing' then
+    refusal := 'refused: billing@ addresses never receive resident updates';
+  elsif coalesce(v_domain, '') = '' then
+    refusal := 'refused: hold_notice_allowed_domain is not set';
+  elsif split_part(v_raw, '@', 2) <> v_domain then
+    refusal := 'refused: the hold notice address is not at ' || v_domain;
+  else
+    email := v_raw;
+  end if;
+end;
 $$;
 
 -- ── 4. the generator ────────────────────────────────────────────────────────
@@ -384,7 +453,7 @@ begin
      order by e.hold_start, e.id
      -- A hold being changed right now (Mark notified, Mark returned) is
      -- skipped and picked up on the next run, never acted on mid-change.
-     for update of e skip locked
+     for no key update of e skip locked
   loop
     select nullif(trim(coalesce(r.first_name, '') || ' ' || coalesce(r.last_name, '')), '')
       into v_res
@@ -401,6 +470,14 @@ begin
     v_check := public.hold_notice_check(h.id, 'leave', p_now);
     if v_check <> 'ok' then
       return query select ('skipped: ' || v_check)::text, h.id, v_res, v_home,
+                          null::text, null::text, null::text, null::date;
+      continue;
+    end if;
+    if exists (select 1 from public.task t
+                where t.task_type = 'mastercare_hold_notice'
+                  and t.source_entity_id = h.id
+                  and t.status in ('approved', 'cancelled')) then
+      return query select 'skipped: notice already closed'::text, h.id, v_res, v_home,
                           null::text, null::text, null::text, null::date;
       continue;
     end if;
@@ -524,6 +601,19 @@ begin
     raise exception 'The hold and assignee of a MasterCare hold notice task cannot change.'
       using errcode = 'check_violation';
   end if;
+  if not v_rpc
+     and (new.reviewer_id is distinct from old.reviewer_id
+          or new.assigned_by is distinct from old.assigned_by
+          or new.due_date is distinct from old.due_date
+          or new.resident_id is distinct from old.resident_id
+          or new.facility_id is distinct from old.facility_id
+          or new.priority is distinct from old.priority
+          or new.source is distinct from old.source
+          or new.title is distinct from old.title
+          or new.description is distinct from old.description
+          or new.acceptance_criteria is distinct from old.acceptance_criteria) then
+    raise exception 'The details of a MasterCare hold notice task cannot be edited.' using errcode = 'check_violation';
+  end if;
 
   if new.status is distinct from old.status then
     if old.status in ('approved', 'cancelled') then
@@ -534,8 +624,8 @@ begin
         into v_ok
         from public.resident_hold_event h
        where h.id = new.source_entity_id;
-      if not coalesce(v_ok, false) then
-        raise exception 'This task closes only after MasterCare is marked notified (Send or Mark MasterCare notified), or with Skip.'
+      if not v_rpc or not coalesce(v_ok, false) then
+        raise exception 'This task closes only by Send or Mark MasterCare notified (or Skip).'
           using errcode = 'check_violation';
       end if;
     elsif new.status = 'cancelled' then
@@ -585,8 +675,17 @@ begin
      or new.status not in ('approved', 'cancelled') then
     return null;
   end if;
+  -- The copies closed below fire this trigger again; the outer run already
+  -- handles every copy, so the nested run does nothing.
+  if coalesce(current_setting('app.hold_notice_sibling', true), '') = 'on' then
+    return null;
+  end if;
 
-  v_closer_id := coalesce((select up.id from public.user_profile up where up.id = auth.uid()), new.assigned_to);
+  v_closer_id := coalesce(
+    (select up.id from public.user_profile up
+      where up.id = nullif(current_setting('app.hold_notice_actor', true), '')::uuid),
+    (select up.id from public.user_profile up where up.id = auth.uid()),
+    new.assigned_to);
   v_note := coalesce(nullif(btrim(new.review_note), ''),
                      'Closed automatically - '
                      || case when new.status = 'approved' then 'MasterCare notice recorded' else 'cancelled' end
@@ -594,6 +693,7 @@ begin
 
   v_prev := current_setting('app.hold_notice_rpc', true);
   perform set_config('app.hold_notice_rpc', 'on', true);
+  perform set_config('app.hold_notice_sibling', 'on', true);
 
   for v_sib in
     select t.id, t.status
@@ -602,6 +702,7 @@ begin
        and t.source_entity_id = new.source_entity_id
        and t.id <> new.id
        and t.status in ('pending', 'rework', 'submitted')
+     order by t.id
      for update
   loop
     if new.status = 'approved' then
@@ -646,6 +747,7 @@ begin
      and ((a.source_entity_type = 'task' and a.source_entity_id = new.id::text)
           or a.task_id = new.id);
 
+  perform set_config('app.hold_notice_sibling', '', true);
   perform set_config('app.hold_notice_rpc', coalesce(v_prev, ''), true);
   return null;
 end;
@@ -670,9 +772,10 @@ declare
   v_hold_id   uuid;
   v_resident  uuid;
   v_what      text;
+  v_claimed   boolean;
   v_note      text;
   v_now       timestamptz := now();
-  v_actor     uuid := (select up.id from public.user_profile up where up.id = auth.uid());
+  v_actor     uuid;
   v_prev      text;
   v_first     uuid;
   v_n         integer := 0;
@@ -681,14 +784,21 @@ declare
 begin
   if tg_op = 'DELETE' then
     v_hold_id := old.id; v_resident := old.resident_id; v_what := 'deleted';
+    v_claimed := old.notification_sent;
   else
     if old.status is distinct from 'active' or new.status = 'active' then
       return null;
     end if;
+    -- A send has claimed (or confirmed) the notice: leave the copies for it.
+    if new.notification_sent then
+      return null;
+    end if;
     v_hold_id := new.id; v_resident := new.resident_id; v_what := new.status;
+    v_claimed := false;
   end if;
 
   begin
+    v_actor := (select up.id from public.user_profile up where up.id = auth.uid());
     v_note := 'Closed automatically - hold ' ||
               case when v_what = 'deleted' then 'deleted' else 'ended (' || v_what || ')' end ||
               ' before a MasterCare notice was sent';
@@ -726,11 +836,10 @@ begin
                 or a.task_id = v_sib.id);
       end if;
     end loop;
-    -- The first copy closed here fires the sibling trigger, which closes the
-    -- rest; v_n > 0 means at least one copy was open and is now cancelled.
+
     -- The resident check skips the note when the hold is being removed
     -- because the resident itself is being deleted.
-    if v_n > 0 and exists (select 1 from public.resident r where r.id = v_resident) then
+    if v_n > 0 and not v_claimed and exists (select 1 from public.resident r where r.id = v_resident) then
       select hm.llc_id into v_llc from public.hold_notice_home(v_resident) hm;
       insert into public.resident_note (resident_id, llc_id, note_type, body, author_user_id, source_task_id)
       values (v_resident, v_llc, 'administrative', 'Hold ended before MasterCare notice was sent.', v_actor, v_first);
@@ -770,7 +879,7 @@ create or replace trigger trg_hold_notice_on_hold_delete
   for each row
   execute function public.hold_notice_on_hold_end();
 
--- ── 8. Skip and Mark MasterCare notified ────────────────────────────────────
+-- ── 8. Skip and Mark MasterCare notified (people) ───────────────────────────
 create or replace function public.hold_notice_skip(p_task_id uuid, p_reason text)
 returns integer
 language plpgsql
@@ -781,6 +890,7 @@ declare
   v_uid    uuid := auth.uid();
   v_reason text := nullif(btrim(coalesce(p_reason, '')), '');
   t        public.task;
+  h        public.resident_hold_event;
   v_name   text;
   v_note   text;
   v_open   integer;
@@ -803,8 +913,15 @@ begin
     raise exception 'That is not a MasterCare hold notice task.' using errcode = 'P0002';
   end if;
 
+  -- Lock order everywhere: the hold first, then its copies by id.
+  select * into h from public.resident_hold_event where id = t.source_entity_id for update;
+  if found and h.notification_sent then
+    raise exception 'MasterCare is already notified for this hold, or a send is in progress.' using errcode = '55000';
+  end if;
+
   perform 1 from public.task x
    where x.task_type = 'mastercare_hold_notice' and x.source_entity_id = t.source_entity_id
+   order by x.id
    for update;
 
   select count(*) into v_open from public.task x
@@ -865,6 +982,7 @@ declare
   v_name   text;
   v_note   text;
   v_open   integer;
+  v_prev   text;
   v_llc    text;
   v_first  record;
 begin
@@ -888,12 +1006,13 @@ begin
     raise exception 'This hold is no longer active.' using errcode = '55000';
   end if;
 
+  -- Also recovers a send that claimed the hold but never confirmed.
   update public.resident_hold_event e
      set notification_sent    = true,
          notification_sent_at = now(),
          notification_method  = 'by_hand'
    where e.id = p_hold_id
-     and e.notification_sent = false
+     and (e.notification_sent = false or e.notification_sent_at is null)
      and e.status = 'active';
   if not found then
     raise exception 'MasterCare is already marked notified for this hold.' using errcode = '55000';
@@ -902,18 +1021,25 @@ begin
   v_name := public.hold_notice_person_name(v_uid);
   v_note := 'MasterCare notified by hand - marked by ' || v_name;
 
+  perform 1 from public.task x
+   where x.task_type = 'mastercare_hold_notice' and x.source_entity_id = p_hold_id
+   order by x.id
+   for update;
+
   select count(*) into v_open from public.task x
    where x.task_type = 'mastercare_hold_notice' and x.source_entity_id = p_hold_id
      and x.status in ('pending', 'rework', 'submitted');
 
   if v_open > 0 then
+    v_prev := current_setting('app.hold_notice_rpc', true);
+    perform set_config('app.hold_notice_rpc', 'on', true);
+
     select x.id, x.status into v_first
       from public.task x
      where x.task_type = 'mastercare_hold_notice' and x.source_entity_id = p_hold_id
        and x.status in ('pending', 'rework', 'submitted')
      order by (x.assigned_to = v_uid) desc, x.id
-     limit 1
-     for update;
+     limit 1;
 
     update public.task x
        set status = 'approved', reviewed_at = coalesce(x.reviewed_at, now()),
@@ -922,6 +1048,8 @@ begin
 
     insert into public.task_event (task_id, event, from_status, to_status, actor_id, detail)
     values (v_first.id, 'approved', v_first.status, 'approved', v_uid, v_note);
+
+    perform set_config('app.hold_notice_rpc', coalesce(v_prev, ''), true);
   end if;
 
   if exists (select 1 from public.resident r where r.id = h.resident_id) then
@@ -936,22 +1064,221 @@ begin
 end;
 $$;
 
--- ── grants ──────────────────────────────────────────────────────────────────
-revoke all on function public.hold_notice_go_live()                              from public, anon, authenticated;
-revoke all on function public.hold_notice_assignee_ids()                         from public, anon, authenticated;
-revoke all on function public.hold_notice_payer_alias_id(uuid)                   from public, anon, authenticated;
-revoke all on function public.hold_notice_home(uuid)                             from public, anon, authenticated;
-revoke all on function public.hold_notice_person_name(uuid)                      from public, anon, authenticated;
-revoke all on function public.hold_notice_check(uuid, text, timestamptz)         from public, anon, authenticated;
-revoke all on function public.generate_hold_notice_tasks(boolean, timestamptz)   from public, anon, authenticated;
-revoke all on function public.task_hold_notice_guard()                           from public, anon, authenticated;
-revoke all on function public.task_close_hold_notice_siblings()                  from public, anon, authenticated;
-revoke all on function public.hold_notice_on_hold_end()                          from public, anon, authenticated;
-revoke all on function public.hold_notice_can_act()                              from public, anon;
-revoke all on function public.hold_notice_skip(uuid, text)                       from public, anon;
-revoke all on function public.hold_notice_mark_by_hand(uuid)                     from public, anon;
+-- ── 9. for the send function only (service_role) ────────────────────────────
+-- Claim: the conditional stamp that lets exactly one Send through.
+create or replace function public.hold_notice_claim(p_hold_id uuid, p_kind text)
+returns text
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  v_check text;
+  v_rcpt  record;
+begin
+  perform 1 from public.resident_hold_event where id = p_hold_id for update;
 
-grant execute on function public.hold_notice_check(uuid, text, timestamptz)       to service_role;
-grant execute on function public.hold_notice_can_act()                            to authenticated, service_role;
-grant execute on function public.hold_notice_skip(uuid, text)                     to authenticated;
-grant execute on function public.hold_notice_mark_by_hand(uuid)                   to authenticated;
+  v_check := public.hold_notice_check(p_hold_id, p_kind);
+  if v_check <> 'ok' then
+    return v_check;
+  end if;
+  select * into v_rcpt from public.hold_notice_recipient(p_hold_id);
+  if v_rcpt.refusal is not null then
+    return v_rcpt.refusal;
+  end if;
+
+  if p_kind = 'leave' then
+    if not exists (select 1 from public.task t
+                    where t.task_type = 'mastercare_hold_notice'
+                      and t.source_entity_id = p_hold_id
+                      and t.status in ('pending', 'rework', 'submitted')) then
+      return 'refused: no open notice task for this hold';
+    end if;
+    update public.resident_hold_event e
+       set notification_sent = true
+     where e.id = p_hold_id and e.notification_sent = false and e.notification_sent_at is null;
+  else
+    update public.resident_hold_event e
+       set return_notification_sent = true
+     where e.id = p_hold_id and e.return_notification_sent = false;
+  end if;
+  if not found then
+    return 'refused: already claimed';
+  end if;
+  return 'ok';
+end;
+$$;
+
+-- Release: undo a claim that was never confirmed (the send failed).
+create or replace function public.hold_notice_release(p_hold_id uuid, p_kind text)
+returns boolean
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+begin
+  if p_kind = 'leave' then
+    update public.resident_hold_event e
+       set notification_sent = false
+     where e.id = p_hold_id and e.notification_sent = true and e.notification_sent_at is null;
+  elsif p_kind = 'return' then
+    update public.resident_hold_event e
+       set return_notification_sent = false
+     where e.id = p_hold_id and e.return_notification_sent = true and e.return_notification_sent_at is null;
+  else
+    return false;
+  end if;
+  return found;
+end;
+$$;
+
+-- Record: confirm a sent email, close the copies, write who/To/From.
+create or replace function public.hold_notice_record_sent(p_hold_id uuid, p_kind text, p_actor uuid,
+                                                          p_to text, p_from text)
+returns integer
+language plpgsql
+security definer
+set search_path = pg_catalog, public
+as $$
+declare
+  h        public.resident_hold_event;
+  v_actor  uuid := (select up.id from public.user_profile up where up.id = p_actor);
+  v_name   text;
+  v_note   text;
+  v_open   integer := 0;
+  v_prev   text;
+  v_llc    text;
+  v_first  record;
+begin
+  select * into h from public.resident_hold_event where id = p_hold_id for update;
+  if not found then
+    raise exception 'Hold not found.' using errcode = 'P0002';
+  end if;
+  v_name := public.hold_notice_person_name(v_actor);
+
+  if p_kind = 'leave' then
+    update public.resident_hold_event e
+       set notification_sent_at = now(),
+           notification_method  = 'crm'
+     where e.id = p_hold_id and e.notification_sent = true and e.notification_sent_at is null;
+    if not found then
+      raise exception 'There is no unconfirmed leave notice claim on this hold.' using errcode = '55000';
+    end if;
+
+    v_note := 'Sent to MasterCare by ' || v_name || ' - To: ' || coalesce(p_to, '?') || ' - From: ' || coalesce(p_from, '?');
+
+    perform 1 from public.task x
+     where x.task_type = 'mastercare_hold_notice' and x.source_entity_id = p_hold_id
+     order by x.id
+     for update;
+    select count(*) into v_open from public.task x
+     where x.task_type = 'mastercare_hold_notice' and x.source_entity_id = p_hold_id
+       and x.status in ('pending', 'rework', 'submitted');
+
+    if v_open > 0 then
+      v_prev := current_setting('app.hold_notice_rpc', true);
+      perform set_config('app.hold_notice_rpc', 'on', true);
+      perform set_config('app.hold_notice_actor', coalesce(v_actor::text, ''), true);
+
+      select x.id, x.status into v_first
+        from public.task x
+       where x.task_type = 'mastercare_hold_notice' and x.source_entity_id = p_hold_id
+         and x.status in ('pending', 'rework', 'submitted')
+       order by (x.assigned_to = v_actor) desc, x.id
+       limit 1;
+
+      update public.task x
+         set status = 'approved', reviewed_at = coalesce(x.reviewed_at, now()),
+             closed_at = coalesce(x.closed_at, now()), last_activity_at = now(), review_note = v_note
+       where x.id = v_first.id;
+
+      insert into public.task_event (task_id, event, from_status, to_status, actor_id, detail)
+      values (v_first.id, 'approved', v_first.status, 'approved', v_actor, v_note);
+
+      perform set_config('app.hold_notice_actor', '', true);
+      perform set_config('app.hold_notice_rpc', coalesce(v_prev, ''), true);
+    end if;
+
+    v_note := 'MasterCare notice (out 48 hours or more) sent by ' || v_name
+              || '. To: ' || coalesce(p_to, '?') || '. From: ' || coalesce(p_from, '?') || '.';
+  elsif p_kind = 'return' then
+    update public.resident_hold_event e
+       set return_notification_sent_at = now()
+     where e.id = p_hold_id and e.return_notification_sent = true and e.return_notification_sent_at is null;
+    if not found then
+      raise exception 'There is no unconfirmed return notice claim on this hold.' using errcode = '55000';
+    end if;
+    v_note := 'MasterCare return notice sent by ' || v_name
+              || '. To: ' || coalesce(p_to, '?') || '. From: ' || coalesce(p_from, '?') || '.';
+  else
+    raise exception 'Unknown notice kind.' using errcode = '22023';
+  end if;
+
+  if exists (select 1 from public.resident r where r.id = h.resident_id) then
+    select hm.llc_id into v_llc from public.hold_notice_home(h.resident_id) hm;
+    insert into public.resident_note (resident_id, llc_id, note_type, body, author_user_id, source_task_id)
+    values (h.resident_id, v_llc, 'administrative', v_note, v_actor,
+            case when v_open > 0 then v_first.id end);
+  end if;
+
+  return v_open;
+end;
+$$;
+
+-- ── 10. resolve_alert_tasks: leave notice tasks alone ───────────────────────
+-- Live text (20260904072503_alert_to_task_bridge) + the task_type filter.
+create or replace function public.resolve_alert_tasks()
+ returns integer
+ language plpgsql
+ security definer
+ set search_path to 'public'
+as $function$
+declare
+  v_closed integer := 0;
+begin
+  update public.task t
+     set status           = 'cancelled',
+         closed_at        = now(),
+         review_note      = coalesce(
+                              nullif(trim(a.resolved_notes), ''),
+                              'Closed automatically: the system alert that raised this task was resolved.'),
+         last_activity_at = now(),
+         updated_at       = now()
+    from public.system_alert a
+   where a.task_id = t.id
+     and a.resolved_at is not null
+     and t.status not in ('approved', 'cancelled')
+     and t.task_type is distinct from 'mastercare_hold_notice';
+
+  get diagnostics v_closed = row_count;
+  return v_closed;
+end;
+$function$;
+
+-- ── grants ──────────────────────────────────────────────────────────────────
+revoke all on function public.hold_notice_go_live()                                    from public, anon, authenticated;
+revoke all on function public.hold_notice_assignee_ids()                               from public, anon, authenticated;
+revoke all on function public.hold_notice_payer_alias_id(uuid)                         from public, anon, authenticated;
+revoke all on function public.hold_notice_home(uuid)                                   from public, anon, authenticated;
+revoke all on function public.hold_notice_person_name(uuid)                            from public, anon, authenticated;
+revoke all on function public.hold_notice_check(uuid, text, timestamptz)               from public, anon, authenticated;
+revoke all on function public.hold_notice_recipient(uuid)                              from public, anon, authenticated;
+revoke all on function public.generate_hold_notice_tasks(boolean, timestamptz)         from public, anon, authenticated;
+revoke all on function public.task_hold_notice_guard()                                 from public, anon, authenticated;
+revoke all on function public.task_close_hold_notice_siblings()                        from public, anon, authenticated;
+revoke all on function public.hold_notice_on_hold_end()                                from public, anon, authenticated;
+revoke all on function public.hold_notice_claim(uuid, text)                            from public, anon, authenticated;
+revoke all on function public.hold_notice_release(uuid, text)                          from public, anon, authenticated;
+revoke all on function public.hold_notice_record_sent(uuid, text, uuid, text, text)    from public, anon, authenticated;
+revoke all on function public.hold_notice_can_act()                                    from public, anon;
+revoke all on function public.hold_notice_skip(uuid, text)                             from public, anon;
+revoke all on function public.hold_notice_mark_by_hand(uuid)                           from public, anon;
+
+grant execute on function public.hold_notice_check(uuid, text, timestamptz)             to service_role;
+grant execute on function public.hold_notice_recipient(uuid)                            to service_role;
+grant execute on function public.hold_notice_claim(uuid, text)                          to service_role;
+grant execute on function public.hold_notice_release(uuid, text)                        to service_role;
+grant execute on function public.hold_notice_record_sent(uuid, text, uuid, text, text)  to service_role;
+grant execute on function public.hold_notice_can_act()                                  to authenticated, service_role;
+grant execute on function public.hold_notice_skip(uuid, text)                           to authenticated;
+grant execute on function public.hold_notice_mark_by_hand(uuid)                         to authenticated;

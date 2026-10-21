@@ -44,7 +44,8 @@ create table public.task (
   reviewer_id uuid references public.user_profile(id), priority text check (priority in ('low','normal','high')),
   source text, submitted_at timestamptz, reviewed_at timestamptz, review_note text, resident_id uuid, facility_id uuid,
   closed_at timestamptz, last_activity_at timestamptz, source_entity_type text, source_entity_id uuid,
-  first_submitted_at timestamptz, completed_flag boolean, completed_datetime timestamptz, updated_at timestamptz);
+  first_submitted_at timestamptz, completed_flag boolean, completed_datetime timestamptz, updated_at timestamptz,
+  reminder_stage text, last_reminder_at timestamptz, escalated_to uuid, escalated_at timestamptz, snoozed_until timestamptz);
 create table public.task_event (id uuid primary key default gen_random_uuid(), task_id uuid references public.task(id) on delete cascade,
   event text, from_status text, to_status text, actor_id uuid references public.user_profile(id), detail text,
   created_at timestamptz default now());
@@ -104,3 +105,32 @@ insert into public.assignment (resident_id, bed_id, start_date) values
 -- an old hold, before go-live
 insert into public.resident_hold_event (resident_id, hold_start, hold_reason, payer_alias_id)
  values ('aaaaaaaa-0000-4000-8000-000000000001','2026-10-19 12:38-07','emergency_room','70391de7-21d5-4c81-b4b4-7f87b6a7b02b');
+
+-- live system_alert unique indexes
+create unique index system_alert_open_context_key_uidx on public.system_alert (context_key) where resolved_at is null;
+create unique index idx_system_alert_task_once on public.system_alert (task_id) where task_id is not null;
+
+-- live resolve_alert_tasks() as it is BEFORE this migration (no task_type filter)
+create or replace function public.resolve_alert_tasks()
+ returns integer language plpgsql security definer set search_path to 'public'
+as $function$
+declare
+  v_closed integer := 0;
+begin
+  update public.task t
+     set status           = 'cancelled',
+         closed_at        = now(),
+         review_note      = coalesce(
+                              nullif(trim(a.resolved_notes), ''),
+                              'Closed automatically: the system alert that raised this task was resolved.'),
+         last_activity_at = now(),
+         updated_at       = now()
+    from public.system_alert a
+   where a.task_id = t.id
+     and a.resolved_at is not null
+     and t.status not in ('approved', 'cancelled');
+  get diagnostics v_closed = row_count;
+  return v_closed;
+end;
+$function$;
+alter table public.system_alert add column if not exists resolved_notes text;
