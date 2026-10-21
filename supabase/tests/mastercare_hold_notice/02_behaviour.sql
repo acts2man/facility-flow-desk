@@ -258,6 +258,8 @@ select 'S14 after a discharge upload resets the flag', jsonb_build_object(
   'check', public.hold_notice_check((select id from zz_h where tag='E'), 'return'),
   'claim', public.hold_notice_claim((select id from zz_h where tag='E'), 'return'));
 update public.resident_hold_event set return_notification_sent = true where id = (select id from zz_h where tag='E');
+select pg_temp.try('S12b record the return send again', format('select public.hold_notice_record_sent(%L, %L, %L, %L, %L)',
+  (select id from zz_h where tag='E'), 'return', '4e2c7f9b-da59-41a4-80e8-711fcaf3c0de', 'coc@mastercareplan.com', 'x'));
 insert into zz_r (label, data)
 select 'S13 hold E return fields', jsonb_build_object('return_notification_sent', return_notification_sent, 'return_sent_at_set', return_notification_sent_at is not null, 'status', status)
   from public.resident_hold_event where id = (select id from zz_h where tag='E');
@@ -320,6 +322,8 @@ select pg_temp.try('M1 Skip while the claim on returned M is fresh', format('sel
 update public.resident_hold_event set notification_claimed_at = now() - interval '20 minutes' where id = (select id from zz_h where tag='M');
 select pg_temp.try('M2 Skip takes over the dead claim on returned M', format('select public.hold_notice_skip(%L, %L)', (select id from zz_t where tag='M' limit 1), 'send died'));
 insert into zz_r (label, data)
+select 'M2b Skip note after takeover', to_jsonb((select review_note from public.task where source_entity_id = (select id from zz_h where tag='M') order by id limit 1));
+insert into zz_r (label, data)
 select 'M3 hold M after', jsonb_build_object('copies', (select jsonb_agg(status order by id) from public.task where source_entity_id = (select id from zz_h where tag='M')),
   'notification_sent', (select notification_sent from public.resident_hold_event where id = (select id from zz_h where tag='M')));
 select pg_temp.as_user(null);
@@ -331,6 +335,10 @@ update public.resident_hold_event set status = 'closed' where id = (select id fr
 insert into zz_r (label, data)
 select 'O1 hold O ended with no login: event actors', jsonb_agg((select jsonb_agg(e.actor_id) from public.task_event e where e.task_id = t.id) order by t.id)
   from public.task t where t.source_entity_id = (select id from zz_h where tag='O');
+update public.resident_hold_event set notification_claimed_at = 'infinity' where id = (select id from zz_h where tag='L');
+select pg_temp.as_user('7c46209b-2489-4f63-a2eb-8dacb8e0f1a0');
+select pg_temp.try('L1 Mark notified when the claim time was set to the future by hand', format('select public.hold_notice_mark_by_hand(%L)', (select id from zz_h where tag='L')));
+select pg_temp.as_user(null);
 insert into public.resident_hold_event (id, resident_id, hold_start, hold_reason, status, payer_alias_id)
 select 'eeeeeeee-0000-4000-8000-0000000000bb', c.resident_id, now() - interval '2 hours', 'emergency_room', 'active', c.lt_alias from zz_ctx c;
 select pg_temp.as_user('7c46209b-2489-4f63-a2eb-8dacb8e0f1a0');
