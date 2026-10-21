@@ -272,6 +272,12 @@ These overlap but are independent. A payment to SSC for an owner transfer is:
 - Proof suite: `scripts/verify-form-1099-sql.sh` (`supabase/tests/form_1099`),
   run by `verify-migrations.yml`.
 
+- **`/payout-statements`** (✅ BUILT 2026-10-19) — per-person payout statement PDFs, one
+  per paying LLC, computed live from `contractor_payment` (no stored totals). Same
+  exclusions as the report (voided out, `taxable_1099` only in the total). Timecard
+  money (scheduled row, duplicate check) uses `payout_rate_at_home()`. See CLAUDE.md
+  "1099 Payout Statements".
+
 **Open:** the threshold is applied per payee across all LLCs, as requested for the
 first cut; the IRS floor is per issuer (EIN), so a per-(payee, LLC) view and the
 IRIS export below are still 📐. Attorney gross-proceeds routing is still 📐.

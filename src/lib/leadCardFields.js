@@ -86,10 +86,19 @@ export function agentUseLabel(lead) {
 export const AGENT_PAYOUT_HELPER =
   "Recorded for later payout tracking. Nothing is paid or calculated from this yet.";
 
-// UI label for a facility. PDFs strip the #NN prefix; this is UI only.
+// UI label for a facility, with the "#NN " prefix exactly once. PDFs strip the
+// prefix; this is UI only.
+//
+// facility.name is stored WITH the prefix ("#23 Vita Bella Elderly Care III")
+// and home_number holds the bare number ("23"), so prepending "#home_number"
+// to the raw name printed "#23 #23 ...". Strip any leading "#NN " from the
+// name first, then add the prefix once from home_number.
 export function facilityLabel(f) {
   if (!f) return "";
-  return f.home_number ? `#${f.home_number} ${f.name}` : f.name;
+  const name = String(f.name || "").replace(/^#\d+\s*/, "").trim();
+  const num = f.home_number == null ? "" : String(f.home_number).replace(/^#/, "").trim();
+  if (!num) return String(f.name || "").trim();
+  return `#${num} ${name}`.trim();
 }
 
 // Empty form strings must NOT be sent to the lead table: columns like
