@@ -456,7 +456,7 @@ begin
   -- are accepted for older callers and ignored.
 
   -- W-9 / 1099 warnings never block the payment. vendor_1099_payment_warnings()
-  -- is defined by the Phase 5 migration (20261017173419, same PR); plpgsql
+  -- is defined by the Phase 5 migration (20261021035127, same PR); plpgsql
   -- resolves it when this runs, not when it is created.
   v_warnings := v_warnings || public.vendor_1099_payment_warnings(p_vendor_id, p_pay_date, v_total);
 

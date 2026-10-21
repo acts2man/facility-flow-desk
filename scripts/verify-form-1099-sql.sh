@@ -24,7 +24,7 @@ T="$REPO/supabase/tests/form_1099"
 MIGRATION="$REPO/supabase/migrations/20261002194233_vendor_form_1099_type_and_report.sql"
 # Phase 5 of the transportation build moves the report body into
 # form_1099_report_rows(); the behaviour below must still pass unchanged.
-PHASE5="$REPO/supabase/migrations/20261017173419_transportation_phase5_1099_tracking.sql"
+PHASE5="$REPO/supabase/migrations/20261021035127_transportation_phase5_1099_tracking.sql"
 WORK="$(mktemp -d)"
 PORT="${PGPORT:-55438}"
 trap 'pg_ctl -D "$WORK/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
