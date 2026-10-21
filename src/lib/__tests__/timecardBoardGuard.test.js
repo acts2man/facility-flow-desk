@@ -182,7 +182,7 @@ describe('fmtBoardDate matches how the app writes a date', () => {
 // The suite has no Postgres, so these are structural assertions over the
 // migration text. Each one names the defect it prevents.
 const MIGRATION = fs.readFileSync(
-  path.join(process.cwd(), 'supabase/migrations/20260905140000_timecard_approval_requires_board.sql'),
+  path.join(process.cwd(), 'supabase/migrations/20260905140001_timecard_approval_requires_board.sql'),
   'utf8',
 );
 // Comments in this repo quote old buggy code and name tables the change leaves
