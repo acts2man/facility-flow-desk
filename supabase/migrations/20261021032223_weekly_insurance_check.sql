@@ -29,11 +29,14 @@
 -- checked_by / reviewed_by from auth.uid() and checked_at / reviewed_at from
 -- now().
 --
--- SPOT CHECK — app_config 'weekly_insurance_spot_check_emails' (comma-
--- separated login emails; seeded to Nina Johnson). spot_check_pick_10() and
--- mark_spot_check() refuse anyone not listed, and a reviewer can never review
--- a check they recorded. 'wrong' frees the (resident, week) slot so the name
--- returns to the list.
+-- SPOT CHECK — table weekly_insurance_spot_checkers (user_id), seeded with
+-- Nina Johnson. RLS on with no policies and no grants to public / anon /
+-- authenticated, so the app can neither read nor write it: the list changes
+-- ONLY by a migration. (It deliberately does not live in app_config, which any
+-- signed-in user can write.) spot_check_pick_10() and mark_spot_check() refuse
+-- anyone not listed (or not active), and a reviewer can never review a check
+-- they recorded. 'wrong' needs a note; it frees the (resident, week) slot so
+-- the name returns to the list.
 --
 -- SCREENSHOTS — private bucket insurance-check-proofs, png/jpeg/webp, 5 MB.
 -- Path {week_start}/{resident_id}/{uuid}.{png|jpg|jpeg|webp}. Read (signed
@@ -64,9 +67,19 @@ $$;
 revoke all on function public.can_record_weekly_insurance_check() from public, anon;
 grant execute on function public.can_record_weekly_insurance_check() to authenticated;
 
-insert into public.app_config (key, value)
-values ('weekly_insurance_spot_check_emails', 'ninaj1984@gmail.com')
-on conflict (key) do nothing;
+-- Spot checkers: changed only by a migration (no app write path).
+create table if not exists public.weekly_insurance_spot_checkers (
+  user_id  uuid primary key references public.user_profile(id) on delete cascade,
+  added_at timestamptz not null default now()
+);
+
+alter table public.weekly_insurance_spot_checkers enable row level security;
+revoke all on table public.weekly_insurance_spot_checkers from public, anon, authenticated;
+
+-- Nina Johnson (ninaj1984@gmail.com).
+insert into public.weekly_insurance_spot_checkers (user_id)
+values ('7c46209b-2489-4f63-a2eb-8dacb8e0f1a0')
+on conflict (user_id) do nothing;
 
 create or replace function public.is_weekly_insurance_spot_checker()
 returns boolean
@@ -77,16 +90,10 @@ set search_path = public, pg_temp
 as $$
   select exists (
     select 1
-    from public.user_profile up
-    where up.id = auth.uid()
+    from public.weekly_insurance_spot_checkers s
+    join public.user_profile up on up.id = s.user_id
+    where s.user_id = auth.uid()
       and up.is_active
-      and lower(up.email) in (
-        select lower(btrim(e))
-        from public.app_config c,
-             unnest(string_to_array(coalesce(c.value, ''), ',')) as e
-        where c.key = 'weekly_insurance_spot_check_emails'
-          and btrim(e) <> ''
-      )
   );
 $$;
 
@@ -132,7 +139,9 @@ create table if not exists public.weekly_insurance_check (
   constraint weekly_insurance_check_lapse_link
     check ((outcome = 'lapsed') = (lapse_event_id is not null)),
   constraint weekly_insurance_check_review_stamp
-    check ((review_status = 'unreviewed') = (reviewed_by is null and reviewed_at is null))
+    check ((review_status = 'unreviewed') = (reviewed_by is null and reviewed_at is null)),
+  constraint weekly_insurance_check_wrong_needs_note
+    check (review_status <> 'wrong' or nullif(btrim(review_note), '') is not null)
 );
 
 -- One counting check per resident per week. A 'wrong' spot check or an
@@ -484,6 +493,9 @@ begin
   end if;
   if p_result is null or p_result not in ('ok', 'wrong') then
     raise exception 'Result must be ok or wrong.' using errcode = '22023';
+  end if;
+  if p_result = 'wrong' and nullif(btrim(p_note), '') is null then
+    raise exception 'Say what is wrong with this check.' using errcode = '22023';
   end if;
 
   select * into v_row from public.weekly_insurance_check where id = p_check_id for update;

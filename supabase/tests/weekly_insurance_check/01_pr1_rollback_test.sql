@@ -16,7 +16,8 @@
 -- checker), Desiree Morales (owner of a foreign screenshot), an active
 -- home_director login (refused). Residents A–D are the first four in-scope ids by
 -- uuid order; OUT is an active resident with no MasterCare profile.
--- Two throwaway coverage_lapse_event rows are inserted (rolled back).
+-- Two throwaway coverage_lapse_event rows are inserted (rolled back). T05c
+-- writes app_config (rolled back) to prove the spot-check list ignores it.
 
 create temp table zz_r(seq serial, test text, expected text, actual text) on commit drop;
 create temp table zz_f(k text primary key, v text) on commit drop;
@@ -66,6 +67,18 @@ select pg_temp.t('T03 home_director spot_check_pick_10', '42501', format('select
 select pg_temp.t('T04 home_director uploads a screenshot', '42501 (RLS)', format('insert into storage.objects (bucket_id, name, owner, owner_id) values (''insurance-check-proofs'', %L, %L, %L) returning id::text', pg_temp.f('pAHD'), pg_temp.f('hd'), pg_temp.f('hd')));
 select pg_temp.t('T05 home_director reads table directly', 'OK 0 rows', 'select count(*)::text from public.weekly_insurance_check');
 select pg_temp.t('T05b home_director reads proof objects', 'OK 0 rows', 'select count(*)::text from storage.objects where bucket_id = ''insurance-check-proofs''');
+-- (a) a signed-in user with no listed role puts their own email into the old
+--     app_config key (app_config is writable by any signed-in user) and still
+--     gets nothing: the list is not read from app_config.
+select pg_temp.t('T05c home_director writes app_config spot-check key with own email', 'OK (app_config is open; key is ignored)', 'insert into public.app_config (key, value) values (''weekly_insurance_spot_check_emails'', ''unaphyllis@gmail.com'') on conflict (key) do update set value = excluded.value returning value');
+select pg_temp.t('T05d after that: is_weekly_insurance_spot_checker()', 'OK false', 'select public.is_weekly_insurance_spot_checker()::text');
+select pg_temp.t('T05e after that: storage SELECT of proofs', 'OK 0 rows', 'select count(*)::text from storage.objects where bucket_id = ''insurance-check-proofs''');
+select pg_temp.t('T05f after that: spot_check_pick_10', '42501', format('select count(*)::text from public.spot_check_pick_10(%L)', pg_temp.f('week')));
+-- (b) no app write path to the spot-checker list.
+select pg_temp.t('T05g home_director INSERT self into spot checkers', '42501', format('insert into public.weekly_insurance_spot_checkers (user_id) values (%L) returning user_id::text', pg_temp.f('hd')));
+select pg_temp.t('T05h home_director UPDATE spot checkers', '42501', format('update public.weekly_insurance_spot_checkers set user_id = %L returning user_id::text', pg_temp.f('hd')));
+select pg_temp.t('T05i home_director DELETE spot checkers', '42501', 'delete from public.weekly_insurance_spot_checkers returning user_id::text');
+select pg_temp.t('T05j home_director SELECT spot checkers', '42501', 'select count(*)::text from public.weekly_insurance_spot_checkers');
 reset role;
 
 -- ── anon ──
@@ -80,6 +93,9 @@ set local role authenticated;
 select pg_temp.t('T07 RSC uploads screenshot at valid path', 'OK', format('insert into storage.objects (bucket_id, name, owner, owner_id) values (''insurance-check-proofs'', %L, %L, %L) returning ''inserted''', pg_temp.f('pA4'), pg_temp.f('sophia'), pg_temp.f('sophia')));
 select pg_temp.t('T08 RSC uploads at bad path (.gif)', '42501 (RLS)', format('insert into storage.objects (bucket_id, name, owner, owner_id) values (''insurance-check-proofs'', %L, %L, %L) returning ''inserted''', pg_temp.f('pABad'), pg_temp.f('sophia'), pg_temp.f('sophia')));
 select pg_temp.t('T09 RSC spot_check_pick_10 (not listed)', '42501', format('select count(*)::text from public.spot_check_pick_10(%L)', pg_temp.f('week')));
+select pg_temp.t('T09b RSC INSERT self into spot checkers', '42501', format('insert into public.weekly_insurance_spot_checkers (user_id) values (%L) returning user_id::text', pg_temp.f('sophia')));
+select pg_temp.t('T09c RSC UPDATE spot checkers', '42501', format('update public.weekly_insurance_spot_checkers set user_id = %L returning user_id::text', pg_temp.f('sophia')));
+select pg_temp.t('T09d RSC DELETE spot checkers', '42501', 'delete from public.weekly_insurance_spot_checkers returning user_id::text');
 select pg_temp.t('T10 outcome ''foo''', '22023', format('select public.record_weekly_insurance_check(%L, ''foo'', %L)::text', pg_temp.f('A'), pg_temp.f('pA1')));
 select pg_temp.t('T11 missing screenshot (NULL)', '22023 screenshot required', format('select public.record_weekly_insurance_check(%L, ''active'', NULL)::text', pg_temp.f('A')));
 select pg_temp.t('T11b missing screenshot (blank)', '22023 screenshot required', format('select public.record_weekly_insurance_check(%L, ''active'', ''  '')::text', pg_temp.f('A')));
@@ -113,6 +129,8 @@ select pg_temp.t('T33 Nina pick_10: completed, unreviewed, not her own', 'OK 2 r
 select pg_temp.t('T34 Nina reviews her own check (D)', '42501', format('select public.mark_spot_check(id, ''ok'')::text from public.weekly_insurance_check where resident_id = %L', pg_temp.f('D')));
 select pg_temp.t('T35 Nina marks an unable_to_verify (B)', '22023', format('select public.mark_spot_check(id, ''ok'')::text from public.weekly_insurance_check where resident_id = %L order by checked_at limit 1', pg_temp.f('B')));
 select pg_temp.t('T36 Nina marks result ''maybe''', '22023', format('select public.mark_spot_check(id, ''maybe'')::text from public.weekly_insurance_check where resident_id = %L', pg_temp.f('A')));
+select pg_temp.t('T36b Nina marks A wrong with no note', '22023', format('select public.mark_spot_check(id, ''wrong'')::text from public.weekly_insurance_check where resident_id = %L', pg_temp.f('A')));
+select pg_temp.t('T36c Nina marks A wrong with blank note', '22023', format('select public.mark_spot_check(id, ''wrong'', ''   '')::text from public.weekly_insurance_check where resident_id = %L', pg_temp.f('A')));
 select pg_temp.t('T37 Nina marks A wrong', 'OK', format('select coalesce(public.mark_spot_check(id, ''wrong'', ''Screenshot shows another member'')::text, ''void'') from public.weekly_insurance_check where resident_id = %L', pg_temp.f('A')));
 select pg_temp.t('T38 Nina marks A again', '23505 already reviewed', format('select public.mark_spot_check(id, ''ok'')::text from public.weekly_insurance_check where resident_id = %L', pg_temp.f('A')));
 select pg_temp.t('T39 A stamped reviewed_by Nina', 'OK wrong / nina', format('select review_status || '' / '' || (reviewed_by::text = %L)::text || '' / checked_by sophia='' || (checked_by::text = %L)::text from public.weekly_insurance_check where resident_id = %L', pg_temp.f('nina'), pg_temp.f('sophia'), pg_temp.f('A')));
@@ -131,4 +149,5 @@ reset role;
 select seq, test, expected, actual from zz_r
 union all select 900, 'residents used: A/B/C/D', null, (select string_agg(f.k || '=' || btrim(r.first_name || ' ' || r.last_name), ', ' order by f.k) from zz_f f join public.resident r on r.id::text = f.v where f.k in ('A','B','C','D'))
 union all select 901, 'week_start (Pacific)', null, pg_temp.f('week')
+union all select 902, 'spot checkers (table, as postgres)', null, (select string_agg(up.email, ', ') from public.weekly_insurance_spot_checkers s join public.user_profile up on up.id = s.user_id)
 order by seq;
