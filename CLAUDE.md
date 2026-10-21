@@ -427,7 +427,7 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 
 ### Weekly Anthem Insurance Check
 
-> **Added 2026-10-21 (PR 1 of 3: data + server functions; no UI, no cron).** Migration `20261021032223_weekly_insurance_check.sql`. Replaces the monthly `insurance_verification` tasks, whose cron `insurance-verification-daily` stays **inactive** (nothing deleted).
+> **Added 2026-10-21 (PR 1 of 3: data + server functions; no UI, no cron).** Migration `20261021040047_weekly_insurance_check.sql`. Replaces the monthly `insurance_verification` tasks, whose cron `insurance-verification-daily` stays **inactive** (nothing deleted).
 >
 > - **Scope** (`public.weekly_insurance_check_scope()`, internal): active, not soft-deleted residents who are in `v_insurance_verification_targets` (139 on 2026-10-21) **or** have any non-soft-deleted `mastercare_recuperative` billing profile and are not in that view (19: 16 `ended` + 3 `inactive`). 158 total. All are treated as Anthem; `no_anthem_policy` flags those with no active/renewed "Anthem Blue Cross (Medi-Cal)" policy (6). The view itself is unchanged (`sync_insurance_renewal_due_alerts` reads it).
 > - **Week** = Monday–Sunday Pacific, due Friday (`weekly_insurance_week_start()`).

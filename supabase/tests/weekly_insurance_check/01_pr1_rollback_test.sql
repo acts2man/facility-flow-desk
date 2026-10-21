@@ -5,7 +5,7 @@
 --
 -- How to run (Supabase MCP execute_sql, or psql as postgres):
 --   begin;
---   \i supabase/migrations/20261021032223_weekly_insurance_check.sql
+--   \i supabase/migrations/20261021040047_weekly_insurance_check.sql
 --   \i supabase/tests/weekly_insurance_check/01_pr1_rollback_test.sql
 --   rollback;
 -- (With execute_sql, paste the migration text and this file between
