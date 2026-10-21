@@ -115,6 +115,9 @@ jobs:
       - name: placement_type follows the destination home on a move (bed lease <-> regular, through the real transfer_resident) + Robert Single correction proofs
         run: bash scripts/verify-placement-type-sync-sql.sh
 
+      - name: MasterCare Long-Term hold notice tasks (generator, guard, sibling close, hold-ended cancel, Skip / Mark notified) proofs
+        run: bash scripts/verify-mastercare-hold-notice-sql.sh
+
       - name: Reminder — blind spot
         if: always()
         run: |

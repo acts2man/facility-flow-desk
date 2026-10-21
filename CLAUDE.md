@@ -460,6 +460,16 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - **Rules** live in `src/lib/payoutStatementModel.js`: voided rows never show; amount = gross (else net), never loan/advance; only `taxable_1099` counts toward the total; Payout Date = `pay_period.pay_date`, Payment Issued = `contractor_payment.pay_date`; the pay period wins over a row's own period (listed for review); weekend/bank-holiday pay dates are flagged, never moved. The scheduled row and the duplicate check price timecards through `payout_rate_at_home()` only.
 > - **Owner decisions (2026-10-19).** A company with no EIN is **blocked** ("Add this company's EIN before printing statements."); never print "EIN: Not on file". A payer whose legal name is "Sacramento Senior Care LLC" (LLC-0013, the real payer for office staff) **prints**, with the on-screen warning kept. Weekend/holiday pay dates (e.g. Juneteenth, 2027-01-01) stay flagged only; no `pay_period` date is changed.
 
+### MasterCare hold notices (click-to-send)
+
+> **Added 2026-10-21 (PR 1 of 3: database only).** `hold-notification-check` stays disabled (410). Nothing emails MasterCare unless a person clicks Send in the CRM (the `send-hold-notice` edge function, a later step, deployed by hand and **never** listed in `supabase/config.toml`).
+>
+> - Only **MasterCare Long-Term** holds that **start at or after** `app_config 'hold_notice_go_live_at'` are ever touched. Recuperative is refused by name. One rule set, `public.hold_notice_check(hold, 'leave'|'return')`, is shared by the generator and the send function.
+> - `generate_hold_notice_tasks(p_dry_run default true)` makes one `mastercare_hold_notice` task per person in `app_config 'hold_notice_assignees'` once a hold is out 48 h (High, due hold_start + 72 h, Pacific date). `reviewer_id` = `hold_notice_escalate_to` (Nina), except her own copy, which goes to the app_manager, so the reminder sweep escalates there. **No cron is scheduled yet**; adding one is a separate approved step and it must only create tasks.
+> - A notice task closes **only** by Send, `hold_notice_skip(task, reason)` or `hold_notice_mark_by_hand(hold)` (assignees + `is_role_admin()` only). The guard `task_hold_notice_guard` refuses Mark done / submit, a direct cancel, delete, reopen, reassignment, and approval before the hold shows `notification_sent` **and** `notification_sent_at`. One copy closed closes the others (cash-envelope pattern). When a hold leaves active or is deleted, its open copies are cancelled and one resident note is written; the trigger never writes the hold.
+> - Recipient = `payer_alias.hold_notification_email` (coc@ on the two MasterCare rows; `invoice_email` stays billing@). The send function must refuse blank, billing@, or any domain other than `hold_notice_allowed_domain`. Sender/Reply-To = `hold_notice_from`.
+> - **Known gaps (owner-recorded, separate job):** `resident_hold_event`, `payer_alias`, `app_config` have open `authenticated_all` RLS; discharge files are in the public `resident-documents` bucket.
+
 **Error Found task routing** follows the `operations` token in `functional_assignment.additional_roles`, not a functional role — see [`docs/TASK_ERROR_FOUND_ROUTING.md`](docs/TASK_ERROR_FOUND_ROUTING.md). When the Operations position changes hands, move the token on Admin Users; no code changes.
 
 ### is_active Flag
