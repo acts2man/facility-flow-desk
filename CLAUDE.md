@@ -471,6 +471,10 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - Recipient = `payer_alias.hold_notification_email` (coc@ on the two MasterCare rows; `invoice_email` stays billing@). The send function must refuse blank, billing@, or any domain other than `hold_notice_allowed_domain`. Sender/Reply-To = `hold_notice_from`.
 > - **Known gaps (owner-recorded, separate job):** `resident_hold_event`, `payer_alias`, `app_config` have open `authenticated_all` RLS; discharge files are in the public `resident-documents` bucket.
 
+### Pay period lock hold
+
+> **Added 2026-10-21.** The daily `close_lapsed_pay_periods()` cron no longer locks a period whose `lock_at` has passed while a shift in it is past due (not cancelled, ended, no timecard for that staff_id + work_date, the same as the /timesheets Past due tab). It calls `pay_period_lock_sweep(false)` instead, which moves `lock_at` up a ladder of `app_config 'pay_period_hold_grace_days'` (default 7) from the original lock ((period_end + 2) 06:59 PT), never past original + `'pay_period_hold_max_days'` (default 21). It also moves `valid_until` on the outstanding shifts' unused issued links, and raises one `pay_period_held_open` alert per extension to executive_director + accounting_manager. At the cap it locks the period and raises a critical `pay_period_locked_outstanding` alert naming who is still outstanding. Both alerts close themselves when nothing is outstanding. A period with nothing outstanding locks as before, and `locked_at` is now stamped. Only `status = 'open'` rows are read: nothing here reopens a locked or closed period. `enforce_timesheet_link_grace()` and the portal's two gates are unchanged. Dry run: `select * from pay_period_lock_sweep(true[, as_of])`. Pinned by `payPeriodLockHold.test.js`.
+
 **Error Found task routing** follows the `operations` token in `functional_assignment.additional_roles`, not a functional role — see [`docs/TASK_ERROR_FOUND_ROUTING.md`](docs/TASK_ERROR_FOUND_ROUTING.md). When the Operations position changes hands, move the token on Admin Users; no code changes.
 
 ### is_active Flag
