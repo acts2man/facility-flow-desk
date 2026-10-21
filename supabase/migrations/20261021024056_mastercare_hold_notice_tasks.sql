@@ -19,11 +19,14 @@
 --      and payer_alias.hold_notification_email -> coc@mastercareplan.com on
 --      the two MasterCare rows ONLY (no other column, no other row).
 --
---   1. resident_hold_event.notification_method ('crm' | 'by_hand', nullable).
---      notification_sent / notification_sent_at keep meaning "MasterCare
---      notified" (the 48-hour leave notice). notification_sent = true with
---      notification_sent_at still NULL means "a send has claimed this hold and
---      has not confirmed yet".
+--   1. resident_hold_event.notification_method ('crm' | 'by_hand', nullable),
+--      notification_claimed_at and return_notification_claimed_at (when a
+--      send claimed the notice). notification_sent / notification_sent_at keep
+--      meaning "MasterCare notified" (the 48-hour leave notice).
+--      notification_sent = true with notification_sent_at still NULL means "a
+--      send has claimed this hold and has not confirmed yet". A claim older
+--      than 15 minutes is treated as dead: Skip and Mark notified may take it
+--      over. A younger one is "a send is in progress" and is refused.
 --
 --   2. Partial UNIQUE index (source_entity_id, assigned_to) for this task
 --      type: one copy per hold per person, ever (closed copies included).
@@ -93,13 +96,23 @@
 --          (notification_sent, _at, method 'by_hand'); also recovers a claim
 --          that never confirmed; closes every copy as approved; resident note.
 --
---   9. For the send function only (service_role; not callable by logins):
+--   9. For the send function only (service_role; not callable by logins).
+--      Rules for the caller (send-hold-notice, PR 2):
+--        - check the caller's login and permission itself (claim does not);
+--        - claim, then send, then record_sent;
+--        - call release ONLY when the send definitely did not happen (failed
+--          before the request reached the mail provider, or the provider
+--          refused it); never after a timeout or any accepted response;
+--        - if record_sent fails, retry record_sent, never the send.
 --        hold_notice_claim(hold, kind)    lock, check, recipient check, then
 --                                         the conditional stamp
 --                                         (... = true where ... = false).
 --                                         'ok' or 'refused: <why>'.
 --        hold_notice_release(hold, kind)  undo an unconfirmed claim after a
---                                         failed send.
+--                                         failed send; if the hold has ended
+--                                         meanwhile, the open copies are
+--                                         cancelled as the hold-ended trigger
+--                                         would.
 --        hold_notice_record_sent(hold, kind, actor, to, from)
 --                                         confirm: set the _at time
 --                                         (+ method 'crm'), close the copies
@@ -152,6 +165,11 @@ $$;
 -- ── 1. how MasterCare was notified ──────────────────────────────────────────
 alter table public.resident_hold_event
   add column if not exists notification_method text;
+
+alter table public.resident_hold_event
+  add column if not exists notification_claimed_at timestamptz;
+alter table public.resident_hold_event
+  add column if not exists return_notification_claimed_at timestamptz;
 
 alter table public.resident_hold_event
   drop constraint if exists resident_hold_event_notification_method_check;
@@ -342,8 +360,12 @@ begin
     if not h.notification_sent or h.notification_sent_at is null then
       return 'refused: no leave notice was recorded';
     end if;
-    if h.return_notification_sent then
+    if h.return_notification_sent_at is not null then
       return 'refused: return notice already sent';
+    end if;
+    if h.return_notification_sent
+       and coalesce(h.return_notification_claimed_at, '-infinity') > p_now - interval '15 minutes' then
+      return 'refused: a return notice send is in progress';
     end if;
   end if;
 
@@ -373,7 +395,7 @@ begin
     refusal := 'refused: the payer has no hold notice address';
   elsif v_raw !~ '^[a-z0-9._%+-]+@[a-z0-9.-]+$' then
     refusal := 'refused: the hold notice address is not one plain email address';
-  elsif split_part(v_raw, '@', 1) = 'billing' then
+  elsif split_part(v_raw, '@', 1) ~ '^billing([+.-].*)?$' then
     refusal := 'refused: billing@ addresses never receive resident updates';
   elsif coalesce(v_domain, '') = '' then
     refusal := 'refused: hold_notice_allowed_domain is not set';
@@ -681,11 +703,17 @@ begin
     return null;
   end if;
 
-  v_closer_id := coalesce(
-    (select up.id from public.user_profile up
-      where up.id = nullif(current_setting('app.hold_notice_actor', true), '')::uuid),
-    (select up.id from public.user_profile up where up.id = auth.uid()),
-    new.assigned_to);
+  -- app.hold_notice_actor: a user id (set by record_sent), 'none' (a system
+  -- change, e.g. the hold-ended trigger with no login), or empty.
+  if coalesce(current_setting('app.hold_notice_actor', true), '') = 'none' then
+    v_closer_id := null;
+  else
+    v_closer_id := coalesce(
+      (select up.id from public.user_profile up
+        where up.id = nullif(current_setting('app.hold_notice_actor', true), '')::uuid),
+      (select up.id from public.user_profile up where up.id = auth.uid()),
+      new.assigned_to);
+  end if;
   v_note := coalesce(nullif(btrim(new.review_note), ''),
                      'Closed automatically - '
                      || case when new.status = 'approved' then 'MasterCare notice recorded' else 'cancelled' end
@@ -805,6 +833,7 @@ begin
 
     v_prev := current_setting('app.hold_notice_rpc', true);
     perform set_config('app.hold_notice_rpc', 'on', true);
+    perform set_config('app.hold_notice_actor', coalesce(v_actor::text, 'none'), true);
 
     for v_sib in
       select t.id, t.status
@@ -845,6 +874,7 @@ begin
       values (v_resident, v_llc, 'administrative', 'Hold ended before MasterCare notice was sent.', v_actor, v_first);
     end if;
 
+    perform set_config('app.hold_notice_actor', '', true);
     perform set_config('app.hold_notice_rpc', coalesce(v_prev, ''), true);
   exception when others then
     -- Never block the hold change (billing). Leave a visible alert instead.
@@ -916,7 +946,16 @@ begin
   -- Lock order everywhere: the hold first, then its copies by id.
   select * into h from public.resident_hold_event where id = t.source_entity_id for update;
   if found and h.notification_sent then
-    raise exception 'MasterCare is already notified for this hold, or a send is in progress.' using errcode = '55000';
+    if h.notification_sent_at is not null then
+      raise exception 'MasterCare is already notified for this hold.' using errcode = '55000';
+    end if;
+    if coalesce(h.notification_claimed_at, '-infinity') > now() - interval '15 minutes' then
+      raise exception 'A send is in progress for this hold. Try again in a few minutes.' using errcode = '55000';
+    end if;
+    -- A claim that never confirmed (the send died): take it over.
+    update public.resident_hold_event e
+       set notification_sent = false, notification_claimed_at = null
+     where e.id = h.id and e.notification_sent = true and e.notification_sent_at is null;
   end if;
 
   perform 1 from public.task x
@@ -985,6 +1024,7 @@ declare
   v_prev   text;
   v_llc    text;
   v_first  record;
+  v_first_id uuid;
 begin
   if v_uid is null or not public.hold_notice_can_act() then
     raise exception 'Only the MasterCare notice team or an administrator can mark MasterCare notified.'
@@ -1004,6 +1044,10 @@ begin
   end if;
   if h.status is distinct from 'active' then
     raise exception 'This hold is no longer active.' using errcode = '55000';
+  end if;
+  if h.notification_sent and h.notification_sent_at is null
+     and coalesce(h.notification_claimed_at, '-infinity') > now() - interval '15 minutes' then
+    raise exception 'A send is in progress for this hold. Try again in a few minutes.' using errcode = '55000';
   end if;
 
   -- Also recovers a send that claimed the hold but never confirmed.
@@ -1048,6 +1092,7 @@ begin
 
     insert into public.task_event (task_id, event, from_status, to_status, actor_id, detail)
     values (v_first.id, 'approved', v_first.status, 'approved', v_uid, v_note);
+    v_first_id := v_first.id;
 
     perform set_config('app.hold_notice_rpc', coalesce(v_prev, ''), true);
   end if;
@@ -1056,8 +1101,7 @@ begin
     select hm.llc_id into v_llc from public.hold_notice_home(h.resident_id) hm;
     insert into public.resident_note (resident_id, llc_id, note_type, body, author_user_id, source_task_id)
     values (h.resident_id, v_llc, 'administrative',
-            'MasterCare marked notified by hand by ' || v_name || '.', v_uid,
-            case when v_open > 0 then v_first.id end);
+            'MasterCare marked notified by hand by ' || v_name || '.', v_uid, v_first_id);
   end if;
 
   return v_open;
@@ -1095,12 +1139,17 @@ begin
       return 'refused: no open notice task for this hold';
     end if;
     update public.resident_hold_event e
-       set notification_sent = true
+       set notification_sent = true, notification_claimed_at = now()
      where e.id = p_hold_id and e.notification_sent = false and e.notification_sent_at is null;
   else
+    -- A dead return claim (older than 15 minutes, never confirmed) may be
+    -- claimed again; a confirmed return notice never.
     update public.resident_hold_event e
-       set return_notification_sent = true
-     where e.id = p_hold_id and e.return_notification_sent = false;
+       set return_notification_sent = true, return_notification_claimed_at = now()
+     where e.id = p_hold_id
+       and e.return_notification_sent_at is null
+       and (e.return_notification_sent = false
+            or coalesce(e.return_notification_claimed_at, '-infinity') <= now() - interval '15 minutes');
   end if;
   if not found then
     return 'refused: already claimed';
@@ -1116,19 +1165,65 @@ language plpgsql
 security definer
 set search_path = pg_catalog, public
 as $$
+declare
+  h       public.resident_hold_event;
+  v_prev  text;
+  v_first uuid;
+  v_n     integer := 0;
+  v_llc   text;
+  v_note  text;
+  v_sib   record;
 begin
   if p_kind = 'leave' then
     update public.resident_hold_event e
-       set notification_sent = false
-     where e.id = p_hold_id and e.notification_sent = true and e.notification_sent_at is null;
+       set notification_sent = false, notification_claimed_at = null
+     where e.id = p_hold_id and e.notification_sent = true and e.notification_sent_at is null
+    returning * into h;
+    if not found then
+      return false;
+    end if;
+    -- The hold ended while the send was pending: do what the hold-ended
+    -- trigger would have done.
+    if h.status is distinct from 'active' then
+      v_note := 'Closed automatically - hold ended (' || h.status || ') before a MasterCare notice was sent';
+      v_prev := current_setting('app.hold_notice_rpc', true);
+      perform set_config('app.hold_notice_rpc', 'on', true);
+      perform set_config('app.hold_notice_actor', 'none', true);
+      for v_sib in
+        select t.id, t.status from public.task t
+         where t.task_type = 'mastercare_hold_notice' and t.source_entity_id = p_hold_id
+           and t.status in ('pending', 'rework', 'submitted')
+         order by t.id
+         for update
+      loop
+        update public.task t
+           set status = 'cancelled', closed_at = coalesce(t.closed_at, now()),
+               last_activity_at = now(), review_note = v_note
+         where t.id = v_sib.id and t.status in ('pending', 'rework', 'submitted');
+        if found then
+          v_n := v_n + 1;
+          v_first := coalesce(v_first, v_sib.id);
+          insert into public.task_event (task_id, event, from_status, to_status, actor_id, detail)
+          values (v_sib.id, 'cancelled', v_sib.status, 'cancelled', null, v_note);
+        end if;
+      end loop;
+      perform set_config('app.hold_notice_actor', '', true);
+      perform set_config('app.hold_notice_rpc', coalesce(v_prev, ''), true);
+      if v_n > 0 and exists (select 1 from public.resident r where r.id = h.resident_id) then
+        select hm.llc_id into v_llc from public.hold_notice_home(h.resident_id) hm;
+        insert into public.resident_note (resident_id, llc_id, note_type, body, author_user_id, source_task_id)
+        values (h.resident_id, v_llc, 'administrative', 'Hold ended before MasterCare notice was sent.', null, v_first);
+      end if;
+    end if;
+    return true;
   elsif p_kind = 'return' then
     update public.resident_hold_event e
-       set return_notification_sent = false
+       set return_notification_sent = false, return_notification_claimed_at = null
      where e.id = p_hold_id and e.return_notification_sent = true and e.return_notification_sent_at is null;
+    return found;
   else
     return false;
   end if;
-  return found;
 end;
 $$;
 
@@ -1149,6 +1244,7 @@ declare
   v_prev   text;
   v_llc    text;
   v_first  record;
+  v_first_id uuid;
 begin
   select * into h from public.resident_hold_event where id = p_hold_id for update;
   if not found then
@@ -1194,6 +1290,7 @@ begin
 
       insert into public.task_event (task_id, event, from_status, to_status, actor_id, detail)
       values (v_first.id, 'approved', v_first.status, 'approved', v_actor, v_note);
+      v_first_id := v_first.id;
 
       perform set_config('app.hold_notice_actor', '', true);
       perform set_config('app.hold_notice_rpc', coalesce(v_prev, ''), true);
@@ -1217,8 +1314,7 @@ begin
   if exists (select 1 from public.resident r where r.id = h.resident_id) then
     select hm.llc_id into v_llc from public.hold_notice_home(h.resident_id) hm;
     insert into public.resident_note (resident_id, llc_id, note_type, body, author_user_id, source_task_id)
-    values (h.resident_id, v_llc, 'administrative', v_note, v_actor,
-            case when v_open > 0 then v_first.id end);
+    values (h.resident_id, v_llc, 'administrative', v_note, v_actor, v_first_id);
   end if;
 
   return v_open;
