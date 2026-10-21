@@ -129,6 +129,18 @@ describe("statement template registry", () => {
     }
   });
 
+  it("no section heading implies contract terms (the details block only holds the statement period and date)", () => {
+    const contractish = /\b(terms?|engagement|agreement|contract)\b/i;
+    for (const t of STATEMENT_TEMPLATES) {
+      expect(t.words.sections.details, t.id).not.toMatch(contractish);
+      for (const [key, heading] of Object.entries(t.words.sections)) {
+        // The payee heading may name the payee as a contractor ("Independent Contractor"); nothing may say "terms" or "agreement".
+        expect(heading, `${t.id} ${key}`).not.toMatch(/\b(terms?|agreement|engagement)\b/i);
+      }
+    }
+    expect(getStatementTemplate("pst-06").words.sections.details).toBe("Statement Info");
+  });
+
   it("an unknown or missing template id blocks generation", () => {
     expect(getStatementTemplate(null)).toBeNull();
     expect(getStatementTemplate("pst-99")).toBeNull();
@@ -350,5 +362,55 @@ describe("/payout-statements access = the Payroll tier, no wider", () => {
     const src = readFileSync(join(process.cwd(), "src", "pages", "PayoutStatements.jsx"), "utf8");
     expect(src).toMatch(/<PayrollAccessGuard>\s*<PayoutStatementsContent \/>\s*<\/PayrollAccessGuard>/);
     expect(src).not.toMatch(/\.(insert|update|delete|upsert)\(/);
+  });
+});
+
+// ── one page ────────────────────────────────────────────────────────────────
+
+describe("every template fits one page", () => {
+  const first = buildPayoutStatements(BASE);
+  const m = buildPayoutStatements({ ...BASE, duplicateDecisions: decided(first, "exclude") });
+  const person = { name: PERSON.name, services: servicesDescription(PERSON.role) };
+  const kirkLike = m.statements.find((s) => s.llcId === "LLC-B");
+
+  it("the verification case (13 rows + scheduled row + 26-date calendar) is one page on all 24 templates", () => {
+    expect(kirkLike.rows).toHaveLength(13);
+    expect(kirkLike.scheduled).not.toBeNull();
+    expect(m.calendar).toHaveLength(26);
+    for (const template of STATEMENT_TEMPLATES) {
+      const doc = renderPayoutStatementPdf({ statement: { ...kirkLike, template }, person, model: m });
+      expect(doc.getNumberOfPages(), template.id).toBe(1);
+    }
+  });
+
+  it("the worst case (15 rows incl. a non-taxable one, DBA + legal name, long address, 27-date calendar) is one page on all 24 templates", () => {
+    const extra = [
+      { ...kirkLike.rows[0], id: "x1", issued: "2026-10-05", amount: 2240, days: 14 },
+      { ...kirkLike.rows[0], id: "x2", issued: "2026-10-06", amount: 100, days: 1, taxable: false },
+    ];
+    const statement = {
+      ...kirkLike,
+      rows: [...kirkLike.rows, ...extra],
+      hasNonTaxable: true,
+      payer: {
+        ...kirkLike.payer,
+        displayName: "Golden Legacy Senior Care and Assisted Living Homes",
+        dba: "Golden Legacy Senior Care and Assisted Living Homes",
+        legalName: "Diana Garcia Northern California Residential Care (Sole Proprietor)",
+        address: "23 Corporate Plaza Drive, Suite 150-88, Building C, Newport Beach, CA 92660",
+      },
+    };
+    const model = { ...m, calendar: [...m.calendar, { payDate: "2026-12-31", periodStart: "2026-12-12", periodEnd: "2026-12-25" }] };
+    expect(statement.rows).toHaveLength(15);
+    expect(model.calendar).toHaveLength(27);
+    for (const template of STATEMENT_TEMPLATES) {
+      const doc = renderPayoutStatementPdf({ statement: { ...statement, template }, person, model });
+      expect(doc.getNumberOfPages(), template.id).toBe(1);
+      // Nothing dropped: every row amount, the calendar's last date and the footer are on the page.
+      const out = doc.output();
+      expect(out, template.id).toContain("12/31/2026");
+      expect(out, template.id).toContain("$100.00");
+      expect(out, template.id).toContain("1099-NEC");
+    }
   });
 });
