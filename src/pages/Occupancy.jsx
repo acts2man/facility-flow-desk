@@ -10,7 +10,8 @@ import PageHeader from "@/components/PageHeader";
 import OccupancyBar from "@/components/facility/OccupancyBar";
 import { getFlagColorClass } from "@/lib/healthFlags";
 import { isASC, isILS, isKaiser, isMCRecup } from "@/lib/payerCanonical";
-import { getBedStatusColor, OCCUPIED_STATUSES } from "@/lib/bedStatusColor";
+import { getBedStatusColor, OCCUPIED_STATUSES, BED_STATUS_META, isNotInUseBed } from "@/lib/bedStatusColor";
+import { buildBillingReviewMap } from "@/lib/billingReview";
 import { countBookableOpenings } from "@/lib/bookableOpenings";
 import { listAll } from "@/lib/paginatedFetch";
 import { roomTypeLabel, roomMismatches } from "@/lib/roomType";
@@ -102,15 +103,19 @@ function ResidentAvatar({ resident, size = "lg" }) {
   );
 }
 
-function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, isOnHold, payerColor, payerLabel, residentAlerts, healthFlags }) {
+export function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, isOnHold, payerColor, payerLabel, residentAlerts, healthFlags, billingReview = null }) {
   // Color + status come from the shared helper so desktop and mobile can never
   // diverge, and every bed maps to one of the 8 legend states (no bg-card white
   // fall-through). cardStyle keeps the gradient look for occupied substates
   // (incl. the PR #363 blue/forest payer colors) and a flat fill for vacant
   // (red), reserved (cyan), and not-available (gray).
   const { status, cardStyle, textColor, label } = getBedStatusColor({
-    bed, assignment, resident, isOnHold, isRecuperative, payerColor,
+    bed, assignment, resident, isOnHold, isRecuperative, payerColor, billingReview,
   });
+  // Grey "needs billing review" card: light background, so dark text. Its
+  // status line reads the reason (Recup Ended / No Billing Profile) and keeps
+  // the On Hold pill when that applies too.
+  const review = status === "billing_review";
 
   // Show the full resident card only for an occupied substate WITH a resident
   // record. Non-assignment states (vacant/reserved/not-available) and the
@@ -142,21 +147,26 @@ function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, isOnHol
           <>
             <ResidentAvatar resident={resident} size="lg" />
             <div className="text-center">
-              <p className="text-white font-semibold text-sm leading-tight">
+              <p className={`${review ? "text-gray-900" : "text-white"} font-semibold text-sm leading-tight`}>
                 {resident.first_name} {resident.last_name}
               </p>
               {resident.primary_diagnosis && (
-                <p className="text-white/70 text-[11px] mt-0.5 leading-tight line-clamp-1">
+                <p className={`${review ? "text-gray-700" : "text-white/70"} text-[11px] mt-0.5 leading-tight line-clamp-1`}>
                   {resident.primary_diagnosis}
                 </p>
               )}
             </div>
             <div className="flex items-center gap-1 mt-0.5">
-              <div className="w-1.5 h-1.5 rounded-full bg-white/80 animate-pulse" />
-              <span className="text-white/80 text-[10px] font-medium uppercase tracking-wide">
-                {isOnHold ? "On Hold" : isRecuperative ? "Recuperative" : "Occupied"}
+              <div className={`w-1.5 h-1.5 rounded-full ${review ? "bg-gray-700" : "bg-white/80"} animate-pulse`} />
+              <span className={`${review ? "text-gray-800 font-bold" : "text-white/80 font-medium"} text-[10px] uppercase tracking-wide`}>
+                {review ? label : isOnHold ? "On Hold" : isRecuperative ? "Recuperative" : "Occupied"}
               </span>
             </div>
+            {review && isOnHold && (
+              <span className="text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-orange-500 text-white">
+                On Hold
+              </span>
+            )}
             {healthFlags && healthFlags.length > 0 && (
               <div className="w-full mt-1 bg-black/30 rounded-md px-1.5 py-1 flex flex-wrap gap-1">
                 {healthFlags.map((flag, i) => {
@@ -203,7 +213,7 @@ function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, isOnHol
   );
 }
 
-function FacilityPanel({ facility, rooms, beds, activeAssignments, facilityIdByBedId, residentMap, recuperativeResidentIds, onHoldResidentIds, residentPayerColorMap = {}, residentPayerLabelMap, residentAlertsMap = {}, residentHealthFlagsMap = {}, canChangeType = false, holdIndex = null }) {
+function FacilityPanel({ facility, rooms, beds, activeAssignments, facilityIdByBedId, residentMap, recuperativeResidentIds, onHoldResidentIds, residentPayerColorMap = {}, residentPayerLabelMap, residentAlertsMap = {}, residentHealthFlagsMap = {}, canChangeType = false, holdIndex = null, billingReviewMap = null }) {
   const [expanded, setExpanded] = useState(true);
   const [typeRoom, setTypeRoom] = useState(null);
 
@@ -368,6 +378,7 @@ function FacilityPanel({ facility, rooms, beds, activeAssignments, facilityIdByB
                     payerLabel={payerLabel}
                     residentAlerts={resident ? (residentAlertsMap[resident.id] || []) : []}
                     healthFlags={resident ? (residentHealthFlagsMap[resident.id] || []) : []}
+                    billingReview={resident ? (billingReviewMap?.get(resident.id) || null) : null}
                   />
                   ))}
                   {(holdIndex?.byRoom.get(room.id) || []).map(hold => (
@@ -531,6 +542,16 @@ export default function Occupancy() {
     [activeAssignments, facilityIdByBedId, mainFacilityIds],
   );
   const totalBeds    = mainBeds.length;
+  // Grey "needs billing review" (src/lib/billingReview.js) for residents placed
+  // in MAIN homes. Colour/label only: it never touches the counts above/below.
+  const billingReviewMap = useMemo(() => {
+    const placedIds = activeAssignments
+      .filter(a => mainFacilityIds.has(facilityIdByBedId.get(a.bed_id)))
+      .map(a => a.resident_id);
+    return buildBillingReviewMap(placedIds, billingProfiles, aliasMap);
+  }, [activeAssignments, facilityIdByBedId, mainFacilityIds, billingProfiles, aliasMap]);
+  // The slate "Not in use" legend chip shows only when a bed has that status.
+  const hasNotInUseBed = useMemo(() => mainBeds.some(isNotInUseBed), [mainBeds]);
   // Summary "Vacant" = bookable openings only (vacant bed + active room +
   // resident-type room_type). Excludes empty caregiver/office beds so the total
   // matches the per-facility breakdown, which uses the same predicate.
@@ -672,7 +693,8 @@ export default function Occupancy() {
           { label: "RECUPERATIVE",          color: "#ff00ff", text: "#000" },
           { label: "ILS / KAISER",          color: "#3b82f6", text: "#fff" },
           { label: "ASC",                   color: "#228B22", text: "#fff" },
-          { label: "NOT AVAILABLE / NOT IN USE", color: "#d1d5db", text: "#374151" },
+          { label: "NEEDS BILLING REVIEW",  color: BED_STATUS_META.billing_review.color, text: BED_STATUS_META.billing_review.fg },
+          ...(hasNotInUseBed ? [{ label: "NOT IN USE", color: BED_STATUS_META.not_available.color, text: BED_STATUS_META.not_available.fg }] : []),
           // Not a bed status: a lead's hold, drawn as its own dashed card.
           { label: "Tentative (not moved in, own card)", color: TENTATIVE_STYLE.background, text: TENTATIVE_STYLE.text, dashed: TENTATIVE_STYLE.border },
         ].map(({ label, color, text, dashed }) => (
@@ -712,6 +734,7 @@ export default function Occupancy() {
               residentHealthFlagsMap={residentHealthFlagsMap}
               canChangeType={canChangeType}
               holdIndex={holdIndex}
+              billingReviewMap={billingReviewMap}
             />
           ))}
         </div>

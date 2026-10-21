@@ -7,14 +7,16 @@ import { useMobileTitle } from "@/contexts/MobileTitleContext";
 import PullToRefresh from "@/components/mobile/PullToRefresh";
 import ReserveBedSheet from "@/components/mobile/occupancy/ReserveBedSheet";
 import { isASC, isILS, isKaiser, isMCRecup } from "@/lib/payerCanonical";
-import { getBedStatusColor, OCCUPIED_STATUSES, BED_STATUS_LEGEND } from "@/lib/bedStatusColor";
+import { getBedStatusColor, OCCUPIED_STATUSES, BED_STATUS_LEGEND, isNotInUseBed } from "@/lib/bedStatusColor";
+import { buildBillingReviewMap } from "@/lib/billingReview";
 
 // Mobile facility drill-down — bed grid.
 // Each room renders as a card containing bed chips. Chip color + status come
 // from the SHARED helper src/lib/bedStatusColor.js — the same 8-state legend the
 // desktop Vacancy Tracker uses, so the two boards can never diverge:
 //   FILLED=green · VACANT=red · RESERVED=cyan · ON HOLD=orange ·
-//   RECUPERATIVE=magenta · ILS/KAISER=blue · ASC=dark green · NOT AVAILABLE=gray
+//   RECUPERATIVE=magenta · ILS/KAISER=blue · ASC=dark green ·
+//   NEEDS BILLING REVIEW=gray (main homes only) · NOT IN USE=slate
 //
 // Tap an occupied bed → resident profile route /residents/:id.
 // Tap a vacant bed   → ReserveBedSheet bottom sheet.
@@ -143,6 +145,21 @@ export default function MobileFacilityDetail() {
   const occupied = facilityBeds.filter(b => assignmentByBed.get(b.id)?.status === "active").length;
   const reserved = facilityBeds.filter(b => assignmentByBed.get(b.id)?.status === "reserved" || b.status === "reserved").length;
   const total = facilityBeds.length;
+
+  // Grey "needs billing review" — same rule as the desktop board, main homes
+  // only (bed-lease homes are left alone). Colour/label only, never counts.
+  const billingReviewMap = useMemo(() => {
+    if (facility?.facility_type !== "main") return new Map();
+    const placedIds = facilityBeds
+      .map(b => assignmentByBed.get(b.id))
+      .filter(a => a?.status === "active")
+      .map(a => a.resident_id);
+    return buildBillingReviewMap(placedIds, billingProfiles, aliasMap);
+  }, [facility, facilityBeds, assignmentByBed, billingProfiles, aliasMap]);
+  // The slate "Not in Use" legend chip shows only when a bed has that status.
+  const legend = facilityBeds.some(isNotInUseBed)
+    ? BED_STATUS_LEGEND
+    : BED_STATUS_LEGEND.filter(s => s.status !== "not_available");
   const pct = total > 0 ? Math.round((occupied / total) * 100) : 0;
 
   if (!facility) {
@@ -182,10 +199,10 @@ export default function MobileFacilityDetail() {
         </div>
       </div>
 
-      {/* Legend — all 8 states, rendered from the shared color source. */}
+      {/* Legend — rendered from the shared color source. */}
       <div className="-mx-1 px-1 overflow-x-auto mobile-scroll mb-3">
         <div className="flex gap-2 min-w-max text-[10px]">
-          {BED_STATUS_LEGEND.map(s => (
+          {legend.map(s => (
             <span
               key={s.status}
               className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-medium"
@@ -217,9 +234,10 @@ export default function MobileFacilityDetail() {
                   const isOnHold = resident ? onHoldResidentIds.has(resident.id) : false;
                   const isRecuperative = resident ? recuperativeResidentIds.has(resident.id) : false;
                   const payerColor = resident ? (residentPayerColorMap[resident.id] || null) : null;
-                  // Same shared helper the desktop board uses — identical 8 states/colors.
-                  const { status, color, textColor, borderColor } = getBedStatusColor({
-                    bed, assignment, resident, isOnHold, isRecuperative, payerColor,
+                  const billingReview = resident ? (billingReviewMap.get(resident.id) || null) : null;
+                  // Same shared helper the desktop board uses — identical states/colors.
+                  const { status, color, textColor, borderColor, label: statusLabel } = getBedStatusColor({
+                    bed, assignment, resident, isOnHold, isRecuperative, payerColor, billingReview,
                   });
                   const label = bed.name || bed.bed_label || bed.id?.slice(0, 4) || "?";
                   return (
@@ -236,6 +254,11 @@ export default function MobileFacilityDetail() {
                         {resident ? (
                           <span className="text-[10px] truncate max-w-[6rem]">
                             {resident.first_name || ""}
+                          </span>
+                        ) : null}
+                        {status === "billing_review" ? (
+                          <span className="text-[9px] font-bold uppercase">
+                            {statusLabel}{isOnHold ? " · On Hold" : ""}
                           </span>
                         ) : null}
                       </div>
