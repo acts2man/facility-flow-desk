@@ -1,4 +1,4 @@
-// Pins 20261021001240_hold_pay_period_lock_while_timesheets_outstanding.sql.
+// Pins 20261021021900_hold_pay_period_lock_while_timesheets_outstanding.sql.
 // The decisions were dry-run against production inside BEGIN ... ROLLBACK (PR
 // body). This keeps the rules that make it safe from being edited away: only
 // 'open' periods are read, nothing is ever reopened, the link-grace trigger and
@@ -9,7 +9,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 
 const ROOT = process.cwd();
-const VER = "20261021001240";
+const VER = "20261021021900";
 const sql = fs.readFileSync(
   path.join(ROOT, `supabase/migrations/${VER}_hold_pay_period_lock_while_timesheets_outstanding.sql`),
   "utf8",

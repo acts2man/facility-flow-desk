@@ -1,7 +1,7 @@
 -- ROLLBACK REFERENCE - NOT A MIGRATION. Nothing runs this file automatically.
 --
 -- The live definition of close_lapsed_pay_periods() that migration
--- 20261021001240_hold_pay_period_lock_while_timesheets_outstanding.sql replaces,
+-- 20261021021900_hold_pay_period_lock_while_timesheets_outstanding.sql replaces,
 -- read from production (ntkmjjfjlipdqxkykrtw) with pg_get_functiondef() on
 -- 2026-10-21 ~00:15 UTC. md5(pg_get_functiondef) = b711562f8075dcb238b30e3fa25328bc.
 -- It was created outside any migration; this is the first committed copy.

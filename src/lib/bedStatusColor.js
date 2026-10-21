@@ -1,8 +1,10 @@
+import { BILLING_REVIEW_REASONS } from "@/lib/billingReview";
+
 // Single source of truth for Vacancy-Tracker bed-card colors.
 //
 // The desktop board (src/pages/Occupancy.jsx) and the mobile drill-down
 // (src/pages/MobileFacilityDetail.jsx) BOTH import this helper so their cards
-// can never again disagree with each other — or with the 8-state legend defined
+// can never again disagree with each other — or with the legend defined
 // in Occupancy.jsx. The hex values here are exactly the legend's hexes.
 //
 // Placement truth is Assignment-driven (per CLAUDE.md): a bed is "occupied" only
@@ -11,11 +13,16 @@
 // never to override an active assignment's occupied colour (the one exception is
 // an explicit not-in-use bed.status, which by legend precedence wins; see below).
 
-// The 8 canonical statuses, their legend hexes, the desktop card style
+// The 9 canonical statuses, their legend hexes, the desktop card style
 // (gradient for occupied substates — preserving the PR #363 look — flat fill for
 // the non-assignment states), and a readable foreground for label text.
+//
+// Grey (#d1d5db) means NEEDS BILLING REVIEW (src/lib/billingReview.js). A bed
+// whose bed.status is not-in-use keeps working but is the darker slate
+// `not_available` (owner decision 2026-10-21).
 export const BED_STATUS_META = {
-  not_available: { color: "#d1d5db", border: "#d1d5db", grad: null,                                     fg: "#374151", label: "Not in Use" },
+  not_available:  { color: "#475569", border: "#334155", grad: null,                                     fg: "#ffffff", label: "Not in Use" },
+  billing_review: { color: "#d1d5db", border: "#9ca3af", grad: null,                                     fg: "#1f2937", label: "Needs Billing Review" },
   reserved:      { color: "#00ffff", border: "#00ffff", grad: null,                                     fg: "#0f172a", label: "Reserved" },
   vacant:        { color: "#ff0000", border: "#ff0000", grad: null,                                     fg: "#ffffff", label: "Vacant" },
   on_hold:       { color: "#f97316", border: "#f97316", grad: "linear-gradient(135deg, #f97316, #ea580c)", fg: "#ffffff", label: "On Hold" },
@@ -29,7 +36,7 @@ export const BED_STATUS_META = {
 // Occupied substates — these render a resident card (avatar/name) when the
 // resident record resolves. Used by both call sites to branch resident UI vs a
 // plain state chip, and to decide tap→resident navigation on mobile.
-export const OCCUPIED_STATUSES = new Set(["filled", "on_hold", "recuperative", "ils_kaiser", "asc"]);
+export const OCCUPIED_STATUSES = new Set(["filled", "billing_review", "on_hold", "recuperative", "ils_kaiser", "asc"]);
 
 // bed.status values that mean the bed is not usable. Matched case-insensitively.
 // Only "maintenance" is currently written anywhere in the app (see
@@ -42,17 +49,24 @@ const NOT_AVAILABLE_BED_STATUSES = new Set([
   "not_available",
 ]);
 
+/** Is this bed's own status a not-in-use value? (Drives the slate legend chip.) */
+export function isNotInUseBed(bed) {
+  return NOT_AVAILABLE_BED_STATUSES.has((bed?.status ?? "").toString().trim().toLowerCase());
+}
+
 /**
  * Derive a bed's canonical status. Precedence is top-to-bottom, FIRST MATCH WINS:
- *   1. NOT AVAILABLE  — bed.status is a not-in-use value
+ *   1. NOT AVAILABLE  — bed.status is a not-in-use value (slate)
  *   2. RESERVED       — assignment.status === 'reserved', OR (no active
  *                       assignment AND bed.status === 'reserved')
  *   3. VACANT         — no active assignment (and not 1 or 2)
- *   4. ON HOLD        — active assignment + isOnHold
- *   5. RECUPERATIVE   — active assignment + isRecuperative
- *   6. ILS/KAISER     — active assignment + payerColor === 'blue'
- *   7. ASC            — active assignment + payerColor === 'forest'
- *   8. FILLED         — default occupied (includes the edge case of an active
+ *   4. BILLING REVIEW — active assignment + billingReview reason (grey). Wins
+ *                       over ON HOLD; the card still shows the hold.
+ *   5. ON HOLD        — active assignment + isOnHold
+ *   6. RECUPERATIVE   — active assignment + isRecuperative
+ *   7. ILS/KAISER     — active assignment + payerColor === 'blue'
+ *   8. ASC            — active assignment + payerColor === 'forest'
+ *   9. FILLED         — default occupied (includes the edge case of an active
  *                       assignment whose resident record does NOT resolve —
  *                       occupied-by-assignment, so green, never vacant)
  *
@@ -64,9 +78,11 @@ const NOT_AVAILABLE_BED_STATUSES = new Set([
  * @param {boolean} args.isOnHold
  * @param {boolean} args.isRecuperative
  * @param {?string} args.payerColor  - 'blue' (ILS/Kaiser) | 'forest' (ASC) | null
+ * @param {?string} args.billingReview - 'recup_ended' | 'no_profile' | null
+ *                                      (billingReviewReason(); main homes only)
  * @returns {string} one of the BED_STATUS_META keys
  */
-export function getBedStatus({ bed, assignment, isOnHold, isRecuperative, payerColor }) {
+export function getBedStatus({ bed, assignment, isOnHold, isRecuperative, payerColor, billingReview }) {
   const bedStatus = (bed?.status ?? "").toString().trim().toLowerCase();
   const hasActive = !!assignment && assignment.status === "active";
 
@@ -81,7 +97,8 @@ export function getBedStatus({ bed, assignment, isOnHold, isRecuperative, payerC
   // 3. VACANT
   if (!hasActive) return "vacant";
 
-  // 4–8. Occupied substates (an active assignment exists).
+  // 4–9. Occupied substates (an active assignment exists).
+  if (billingReview) return "billing_review";
   if (isOnHold) return "on_hold";
   if (isRecuperative) return "recuperative";
   if (payerColor === "blue") return "ils_kaiser";
@@ -107,13 +124,14 @@ export function getBedStatusColor(args) {
     color: meta.color,
     borderColor: meta.border,
     textColor: meta.fg,
-    label: meta.label,
+    label: status === "billing_review" ? (BILLING_REVIEW_REASONS[args.billingReview] || meta.label) : meta.label,
     cardStyle: { background: meta.grad || meta.color, borderColor: meta.border },
   };
 }
 
 // Legend order (mirrors the desktop legend array in Occupancy.jsx). Handy for
-// rendering a swatch key on mobile from the same source of truth.
+// rendering a swatch key on mobile from the same source of truth. The slate
+// not-in-use chip is last; show it only when a bed actually has that status.
 export const BED_STATUS_LEGEND = [
   "filled",
   "vacant",
@@ -122,5 +140,6 @@ export const BED_STATUS_LEGEND = [
   "recuperative",
   "ils_kaiser",
   "asc",
+  "billing_review",
   "not_available",
 ].map((status) => ({ status, ...BED_STATUS_META[status] }));

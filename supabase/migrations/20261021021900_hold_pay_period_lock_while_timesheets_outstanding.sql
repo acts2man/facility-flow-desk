@@ -57,7 +57,7 @@
 --   select * from pay_period_lock_sweep(true, '2026-10-24 08:15 America/Los_Angeles');
 -- p_as_of is honoured ONLY in a dry run; a real run always uses now().
 --
--- Rollback: supabase/rollback/20261021001240_close_lapsed_pay_periods_before.sql.
+-- Rollback: supabase/rollback/20261021021900_close_lapsed_pay_periods_before.sql.
 
 insert into public.app_config (key, value) values
   ('pay_period_hold_grace_days', '7'),
