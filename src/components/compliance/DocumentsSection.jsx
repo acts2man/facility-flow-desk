@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Upload, FileText, Trash2, ExternalLink, Lock } from "lucide-react";
+import { Upload, FileText, Trash2, ExternalLink, Lock, Pencil } from "lucide-react";
 import { isSensitiveDocType } from "@/lib/sensitiveDocTypes";
 import { useToast } from "@/components/ui/use-toast";
 import { format } from "date-fns";
@@ -19,6 +19,15 @@ import { uploadPinLockedDoc, describePinError } from "@/lib/pinLockedDocsApi";
 import PinLockedDocActions from "@/components/security/PinLockedDocActions";
 import { useUploaderNames } from "@/hooks/useUploaderNames";
 import { uploaderLabel } from "@/lib/uploaderName";
+import { supabase } from "@/lib/supabaseClient";
+import { todayLA } from "@/lib/dateLA";
+import {
+  MONTH_OPTIONS,
+  yearOptions,
+  fromMonthYearDate,
+  formatMonthYear,
+  resolveMonthYear,
+} from "@/lib/documentMonthYear";
 
 // Label map is the source of truth for *rendering* an existing document's
 // badge — it must keep historical keys (form_603/form_604) so legacy records
@@ -187,15 +196,90 @@ const DOC_TYPE_COLORS = {
   other:                         "bg-gray-100 text-gray-600",
 };
 
+// Month + Year pickers for resident_document.document_month_year. Shared by
+// the Upload and Edit dialogs; the caller decides whether a value is required.
+function MonthYearPicker({ month, year, onChange, required }) {
+  const years = yearOptions(Number(todayLA().slice(0, 4)));
+  return (
+    <div>
+      <Label>Document Month/Year{required ? " *" : ""}</Label>
+      <div className="mt-1 grid grid-cols-2 gap-2">
+        <Select value={month} onValueChange={v => onChange({ month: v, year })}>
+          <SelectTrigger aria-label="Document month"><SelectValue placeholder="Month" /></SelectTrigger>
+          <SelectContent>
+            {MONTH_OPTIONS.map(m => <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select value={year} onValueChange={v => onChange({ month, year: v })}>
+          <SelectTrigger aria-label="Document year"><SelectValue placeholder="Year" /></SelectTrigger>
+          <SelectContent>
+            {years.map(y => <SelectItem key={y} value={y}>{y}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      </div>
+    </div>
+  );
+}
+
+function DocTypeSelect({ value, onChange, groups, extraValue }) {
+  return (
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger className="mt-1"><SelectValue placeholder="Select type..." /></SelectTrigger>
+      <SelectContent>
+        {extraValue && (
+          // A legacy type (form_603/form_604) that is no longer offered keeps
+          // showing as the current value in the Edit dialog.
+          <SelectItem value={extraValue}>{DOC_TYPE_LABELS[extraValue] || extraValue}</SelectItem>
+        )}
+        {groups.map(group => (
+          <SelectGroup key={group.label}>
+            <SelectLabel>{group.label}</SelectLabel>
+            {group.options.map(val => (
+              <SelectItem key={val} value={val}>{DOC_TYPE_LABELS[val]}</SelectItem>
+            ))}
+          </SelectGroup>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+// Edit offers every upload type except PIN-locked ones: a locked row can only
+// be written through the PIN flow (guard_pin_locked_resident_document).
+const EDIT_DOC_TYPE_GROUPS = DOC_TYPE_GROUPS
+  .map(g => ({ ...g, options: g.options.filter(v => !isPinLockedDocType(v)) }))
+  .filter(g => g.options.length > 0);
+const EDIT_DOC_TYPE_KEYS = new Set(EDIT_DOC_TYPE_GROUPS.flatMap(g => g.options));
+
 export default function DocumentsSection({ residentId }) {
   const qc = useQueryClient();
   const uploaderNames = useUploaderNames();
   const { toast } = useToast();
   const [open, setOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [form, setForm] = useState({ document_name: "", document_type: "", file: null, pin: "" });
+  const [form, setForm] = useState({ document_name: "", document_type: "", file: null, pin: "", month: "", year: "" });
   const lockedUpload = isPinLockedDocType(form.document_type);
-  const emptyForm = { document_name: "", document_type: "", file: null, pin: "" };
+  const emptyForm = { document_name: "", document_type: "", file: null, pin: "", month: "", year: "" };
+  const [editDoc, setEditDoc] = useState(null);
+  const [editForm, setEditForm] = useState({ document_type: "", month: "", year: "" });
+
+  // Is resident_document.document_month_year there yet? The frontend can go
+  // live before the migration that adds it (CLAUDE.md §11), so the Month/Year
+  // pickers stay hidden (and nothing sends the column) until a probe select
+  // on the column succeeds.
+  const { data: hasMonthYearColumn = false } = useQuery({
+    queryKey: ["resident-document-has-month-year"],
+    queryFn: async () => {
+      const { error } = await supabase.from("resident_document").select("document_month_year").limit(1);
+      return !error;
+    },
+    staleTime: Infinity,
+  });
+  // PIN-locked uploads (ach_cc_form) go through the edge function and never
+  // carry a month/year.
+  const askUploadMonthYear = hasMonthYearColumn && !lockedUpload;
+  const uploadMonthYear = resolveMonthYear(form.month, form.year, { required: true });
+  const editMonthYear = resolveMonthYear(editForm.month, editForm.year, { required: false });
 
   const { data: documents = [], isLoading } = useQuery({
     queryKey: ["resident-docs", residentId],
@@ -226,6 +310,7 @@ export default function DocumentsSection({ residentId }) {
       if (form.document_type === "other" && !form.document_name) {
         throw new Error("Document name is required when type is Other.");
       }
+      if (hasMonthYearColumn && !uploadMonthYear.ok) throw new Error(uploadMonthYear.error);
       const effectiveName =
         form.document_name || DOC_TYPE_LABELS[form.document_type] || form.document_type;
       let file_url = "";
@@ -245,6 +330,7 @@ export default function DocumentsSection({ residentId }) {
         document_name: effectiveName,
         file_url,
         uploaded_at: new Date().toISOString(),
+        ...(hasMonthYearColumn ? { document_month_year: uploadMonthYear.value } : {}),
       });
     },
     onSuccess: () => {
@@ -266,6 +352,36 @@ export default function DocumentsSection({ residentId }) {
       toast({ title: "Document removed" });
     },
   });
+
+  // Edit changes the type and month/year only; the file and document_name stay.
+  const editMutation = useMutation({
+    mutationFn: async () => {
+      if (!editDoc) throw new Error("No document selected.");
+      if (isPinLockedDocType(editDoc.document_type) || isPinLockedDocType(editForm.document_type)) {
+        throw new Error("PIN-locked documents can't be edited here.");
+      }
+      if (!editForm.document_type) throw new Error("Document type is required.");
+      if (hasMonthYearColumn && !editMonthYear.ok) throw new Error(editMonthYear.error);
+      return base44.entities.ResidentDocument.update(editDoc.id, {
+        document_type: editForm.document_type,
+        ...(hasMonthYearColumn ? { document_month_year: editMonthYear.value } : {}),
+      });
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["resident-docs", residentId] });
+      setEditDoc(null);
+      toast({ title: "Document updated" });
+    },
+    onError: (err) => {
+      toast({ title: "Save failed", description: err.message, variant: "destructive" });
+    },
+  });
+
+  const openEdit = (doc) => {
+    const { month, year } = fromMonthYearDate(doc.document_month_year);
+    setEditForm({ document_type: doc.document_type || "", month, year });
+    setEditDoc(doc);
+  };
 
   const sorted = [...documents].sort((a, b) => new Date(b.uploaded_at || b.created_date) - new Date(a.uploaded_at || a.created_date));
 
@@ -293,6 +409,7 @@ export default function DocumentsSection({ residentId }) {
                   <span className={`inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full font-medium ${DOC_TYPE_COLORS[doc.document_type] || "bg-gray-100 text-gray-600"}`}>
                     {isSensitiveDocType(doc.document_type) && <Lock className="w-3 h-3" />}
                     {DOC_TYPE_LABELS[doc.document_type] || doc.document_type}
+                    {doc.document_month_year ? ` · ${formatMonthYear(doc.document_month_year)}` : ""}
                   </span>
                   <p className="text-xs text-muted-foreground mt-0.5">
                     {doc.uploaded_at ? format(new Date(doc.uploaded_at), "MMM d, yyyy") : "—"}
@@ -327,6 +444,9 @@ export default function DocumentsSection({ residentId }) {
                       <ExternalLink className="w-3.5 h-3.5" />
                     </SensitiveDocLink>
                   )}
+                  <Button size="icon" variant="ghost" className="h-7 w-7 text-muted-foreground hover:text-foreground" title="Edit document" onClick={() => openEdit(doc)}>
+                    <Pencil className="w-3.5 h-3.5" />
+                  </Button>
                   <Button size="icon" variant="ghost" className="h-7 w-7 text-destructive hover:text-destructive" onClick={() => deleteMutation.mutate(doc.id)}>
                     <Trash2 className="w-3.5 h-3.5" />
                   </Button>
@@ -344,20 +464,20 @@ export default function DocumentsSection({ residentId }) {
           <div className="space-y-3">
             <div>
               <Label>Document Type *</Label>
-              <Select value={form.document_type} onValueChange={v => setForm({ ...form, document_type: v })}>
-                <SelectTrigger className="mt-1"><SelectValue placeholder="Select type..." /></SelectTrigger>
-                <SelectContent>
-                  {DOC_TYPE_GROUPS.map(group => (
-                    <SelectGroup key={group.label}>
-                      <SelectLabel>{group.label}</SelectLabel>
-                      {group.options.map(val => (
-                        <SelectItem key={val} value={val}>{DOC_TYPE_LABELS[val]}</SelectItem>
-                      ))}
-                    </SelectGroup>
-                  ))}
-                </SelectContent>
-              </Select>
+              <DocTypeSelect
+                value={form.document_type}
+                onChange={v => setForm({ ...form, document_type: v })}
+                groups={DOC_TYPE_GROUPS}
+              />
             </div>
+            {askUploadMonthYear && (
+              <MonthYearPicker
+                month={form.month}
+                year={form.year}
+                required
+                onChange={({ month, year }) => setForm({ ...form, month, year })}
+              />
+            )}
             {!lockedUpload && (
             <div>
               <Label>Document Name{form.document_type === "other" ? " *" : ""}</Label>
@@ -402,8 +522,52 @@ export default function DocumentsSection({ residentId }) {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
-            <Button onClick={() => saveMutation.mutate()} disabled={!form.document_type || (form.document_type === "other" && !form.document_name) || (lockedUpload && (!form.file || form.pin.length !== PIN_LENGTH)) || saveMutation.isPending || uploading}>
+            <Button onClick={() => saveMutation.mutate()} disabled={!form.document_type || (askUploadMonthYear && !uploadMonthYear.ok) || (form.document_type === "other" && !form.document_name) || (lockedUpload && (!form.file || form.pin.length !== PIN_LENGTH)) || saveMutation.isPending || uploading}>
               {uploading ? "Uploading..." : saveMutation.isPending ? "Saving..." : "Save"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!editDoc} onOpenChange={(v) => { if (!v) setEditDoc(null); }}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader><DialogTitle>Edit Document</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <div>
+              <Label>Document Type *</Label>
+              <DocTypeSelect
+                value={editForm.document_type}
+                onChange={v => setEditForm({ ...editForm, document_type: v })}
+                groups={EDIT_DOC_TYPE_GROUPS}
+                extraValue={editDoc?.document_type && !EDIT_DOC_TYPE_KEYS.has(editDoc.document_type) ? editDoc.document_type : undefined}
+              />
+            </div>
+            {hasMonthYearColumn && (
+              <>
+                <MonthYearPicker
+                  month={editForm.month}
+                  year={editForm.year}
+                  required={false}
+                  onChange={({ month, year }) => setEditForm({ ...editForm, month, year })}
+                />
+                {editForm.month || editForm.year ? (
+                  <div className="flex items-center justify-between gap-2">
+                    {!editMonthYear.ok
+                      ? <p className="text-xs text-destructive">{editMonthYear.error}</p>
+                      : <span />}
+                    <Button type="button" size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setEditForm({ ...editForm, month: "", year: "" })}>
+                      Clear
+                    </Button>
+                  </div>
+                ) : null}
+              </>
+            )}
+            <p className="text-xs text-muted-foreground">The file and its name are not changed.</p>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEditDoc(null)}>Cancel</Button>
+            <Button onClick={() => editMutation.mutate()} disabled={!editForm.document_type || (hasMonthYearColumn && !editMonthYear.ok) || editMutation.isPending}>
+              {editMutation.isPending ? "Saving..." : "Save"}
             </Button>
           </DialogFooter>
         </DialogContent>

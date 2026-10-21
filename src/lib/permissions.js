@@ -457,6 +457,9 @@ const PAYROLL_PATHS = new Set([
   // register + 1099 ledger). Same pay-rate tier; record_transport_payout()
   // re-checks can_run_payout() in Postgres.
   "/transportation-payouts",
+  // 1099 payout statements: per-person, per-company statement PDFs from the
+  // 1099 ledger. Same pay-rate tier, no wider.
+  "/payout-statements",
 ]);
 
 // Bank import is a finance-data operation. Tighter than /expense-coding:

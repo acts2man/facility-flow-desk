@@ -344,11 +344,16 @@ describe('the migrations do not collide with what is already applied', () => {
 
   it('the three timestamps #749 took are not reused', () => {
     // The three this work adds — not 20260902130100_staff_loan_llc_id.sql,
-    // which is already on main and named the lending-company column.
-    const mine = fs.readdirSync(MIGRATIONS)
+    // which is already on main and named the lending-company column, and not
+    // the 2026090508xxxx files recovered from the ledger in #806, which carry
+    // the same names at the versions the direct applies recorded.
+    const named = fs.readdirSync(MIGRATIONS)
       .filter((f) => /_(staff_loan_lifecycle|staff_loan_operations|loan_deduction_caps)\.sql$/.test(f));
+    const mine = named.filter((f) => /^20260905140[0-2]00_/.test(f));
     expect(mine.length).toBe(3);
-    for (const f of mine) {
+    // Every file with one of these names, recovered ones included, stays off
+    // #749's timestamps.
+    for (const f of named) {
       const stamp = f.slice(0, 14);
       expect(TAKEN.some((t) => t.startsWith(stamp))).toBe(false);
     }
