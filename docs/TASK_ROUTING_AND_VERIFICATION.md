@@ -85,6 +85,12 @@ onto the resident record.
 
 ## 5. Monthly Anthem insurance verification
 
+> **Superseded (2026-10-21).** The cron `insurance-verification-daily` is
+> inactive, and the weekly check (`weekly_insurance_check`, see CLAUDE.md →
+> "Weekly Anthem Insurance Check") replaces this. Nothing below was deleted.
+> As of 2026-10-21, `insurance_verification_default_assignee` holds Esther
+> Waqalala's login, not Alyssa Kerswell's as the table below says.
+
 - **Affected set** = one view, `v_insurance_verification_targets`: active
   MasterCare (Long-Term / Recuperative) billing profiles on active residents,
   with `has_anthem` = the resident has an *Anthem Blue Cross (Medi-Cal)*
