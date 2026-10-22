@@ -32,6 +32,7 @@ import {
   canViewPermitsProjects, PERMITS_PROJECTS_PATH,
   canViewLicensing, LICENSING_PATH,
   canViewBirthdayReport, BIRTHDAY_REPORT_PATH,
+  canRecordWeeklyInsuranceCheck, WEEKLY_INSURANCE_CHECK_PATH,
 } from "@/lib/permissions";
 import { childToken, findChildKeyForPath, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { isRestrictedAlertRole, RESTRICTED_HIDDEN_CATEGORIES } from "@/lib/alertVisibility";
@@ -166,6 +167,10 @@ export const ALL_NAV_ITEMS = [
   { group: "System", label: "Impersonation Audit", path: "/admin/impersonation-audit", icon: Shield },
 
   { group: "Compliance", label: "Compliance Queue", path: "/intake-queue/compliance", icon: ClipboardCheck },
+  // Weekly Insurance Check — canRecordWeeklyInsuranceCheck (primary role), the
+  // client twin of public.can_record_weekly_insurance_check(). Layout also hides
+  // it behind the launch switch (useWeeklyInsuranceCheckVisibility).
+  { group: "Compliance", label: "Weekly Insurance Check", path: WEEKLY_INSURANCE_CHECK_PATH, icon: ShieldCheck },
 
   // ── Billing (Money In) ──────────────────────────────────────────────────────
   // Portal Queue + Manual Delivery Queue intentionally kept as separate pages,
@@ -479,6 +484,9 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
     // grant), so Team Lead's tab_access-only sidebar stays default-deny
     // (navGroupGating.test.js). Team Leads open the report from their task.
     if (item.path === BIRTHDAY_REPORT_PATH && !canViewBirthdayReport(functionalRole)) return false;
+    // Weekly Insurance Check — same hard, both-directions filter, decided by the
+    // primary functional role alone (the launch switch is applied in Layout).
+    if (item.path === WEEKLY_INSURANCE_CHECK_PATH) return canRecordWeeklyInsuranceCheck(functionalRole);
     // Home Director / Team Lead (compliance_manager) never see the billing /
     // finance / placement Alert nav entries (or their badges, which live inside
     // the entry). Removes the entry outright, regardless of any tab_access /
@@ -528,6 +536,17 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
   }
 
   return groups;
+}
+
+/**
+ * Remove every item with `path` from built nav groups, dropping a group left
+ * empty. Used for launch switches that depend on async data (the Weekly
+ * Insurance Check's app_config switch), which buildNavGroups can't read.
+ */
+export function hideNavPath(groups, path) {
+  return (groups || [])
+    .map(g => ({ ...g, items: (g.items || []).filter(i => i.path !== path) }))
+    .filter(g => g.items.length > 0);
 }
 
 export function isItemActive(item, location) {
