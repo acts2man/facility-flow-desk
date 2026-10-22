@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { useOccupancyData } from "@/hooks/useOccupancyData";
 import { telHref } from "@/lib/telHref";
+import { TRACKER_QUERY_KEYS, fetchTrackerBillingProfiles } from "@/lib/vacancyTrackerData";
 import {
   isMCRecup, isMCLongTerm, isMasterCare, isASC, isILS, isKaiser, isAlta, isPrivatePay,
 } from "@/lib/payerCanonical";
@@ -151,7 +152,8 @@ export default function ResidentSnapshot() {
     staleTime: 5 * 60 * 1000,
   });
   // Shared query keys with Occupancy.jsx so the React Query cache is reused.
-  const billingQ = useQuery({ queryKey: ["all-billing-profiles"], queryFn: () => base44.entities.BillingProfile.list() });
+  // Billing profiles use the tracker's complete read (every row, not 1,000).
+  const billingQ = useQuery({ queryKey: TRACKER_QUERY_KEYS.billingProfiles, queryFn: fetchTrackerBillingProfiles });
   const aliasesQ = useQuery({ queryKey: ["payer-aliases"], queryFn: () => base44.entities.PayerAlias.list() });
   const holdsQ = useQuery({ queryKey: ["all-active-holds"], queryFn: () => base44.entities.ResidentHoldEvent.filter({ status: "active" }) });
 

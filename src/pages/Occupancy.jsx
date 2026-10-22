@@ -13,7 +13,6 @@ import { isASC, isILS, isKaiser, isMCRecup } from "@/lib/payerCanonical";
 import { getBedStatusColor, OCCUPIED_STATUSES, BED_STATUS_META, isNotInUseBed } from "@/lib/bedStatusColor";
 import { buildBillingReviewMap } from "@/lib/billingReview";
 import { countBookableOpenings } from "@/lib/bookableOpenings";
-import { listAll } from "@/lib/paginatedFetch";
 import { roomTypeLabel, roomMismatches } from "@/lib/roomType";
 import { canChangeRoomType } from "@/lib/permissions";
 import { useAuth } from "@/lib/AuthContext";
@@ -22,23 +21,14 @@ import { todayLA } from "@/lib/dateLA";
 import { indexTentativeHolds, countTentativeCards, cardPlaceText, cardPlaceTitle, TENTATIVE_STYLE } from "@/lib/tentativeHold";
 import TentativeCard from "@/components/vacancy/TentativeCard";
 import { fetchHoldLeads, HOLD_LEADS_QUERY_KEY } from "@/lib/tentativeHoldData";
-
-// Paginated fetch-all: a bare base44.entities.X.list() returns only the first
-// page (~100 rows), so a single call silently under-counts once active
-// assignments exceed one page — beds for the overflow rows render as vacant.
-// Loop until a page returns fewer than pageSize rows. Mirrors the helper at
-// base44/functions/importResidents/entry.ts:21-32.
-async function fetchAllAssignments(pageSize = 100) {
-  const results = [];
-  let skip = 0;
-  while (true) {
-    const page = await base44.entities.Assignment.list(undefined, pageSize, skip);
-    results.push(...page);
-    if (page.length < pageSize) break;
-    skip += pageSize;
-  }
-  return results;
-}
+import {
+  TRACKER_QUERY_KEYS,
+  fetchTrackerAssignments,
+  fetchTrackerBeds,
+  fetchTrackerBillingProfiles,
+  fetchTrackerResidents,
+  fetchTrackerRooms,
+} from "@/lib/vacancyTrackerData";
 
 // Room-type pill colors, keyed by roomTypeLabel(...).tone.
 const ROOM_TYPE_TONE_CLASS = {
@@ -412,11 +402,11 @@ export default function Occupancy() {
   const { functionalRole } = useAuth();
   const canChangeType = canChangeRoomType(functionalRole);
   const { data: facilities = [],  isLoading: loadingF } = useQuery({ queryKey: ["facilities"],  queryFn: () => base44.entities.Facility.list() });
-  const { data: rooms = [],       isLoading: loadingR } = useQuery({ queryKey: ["all-rooms"],   queryFn: () => listAll("Room") });
-  const { data: beds = [],        isLoading: loadingB } = useQuery({ queryKey: ["all-beds"],    queryFn: () => base44.entities.Bed.list() });
-  const { data: assignments = [], isLoading: loadingA } = useQuery({ queryKey: ["assignments"], queryFn: () => fetchAllAssignments() });
-  const { data: residents = [] }        = useQuery({ queryKey: ["residents", "all"],        queryFn: () => listAll("Resident") });
-  const { data: billingProfiles = [] }  = useQuery({ queryKey: ["all-billing-profiles"], queryFn: () => base44.entities.BillingProfile.list() });
+  const { data: rooms = [],       isLoading: loadingR } = useQuery({ queryKey: TRACKER_QUERY_KEYS.rooms,       queryFn: fetchTrackerRooms });
+  const { data: beds = [],        isLoading: loadingB } = useQuery({ queryKey: TRACKER_QUERY_KEYS.beds,        queryFn: fetchTrackerBeds });
+  const { data: assignments = [], isLoading: loadingA } = useQuery({ queryKey: TRACKER_QUERY_KEYS.assignments, queryFn: fetchTrackerAssignments });
+  const { data: residents = [] }        = useQuery({ queryKey: TRACKER_QUERY_KEYS.residents,       queryFn: fetchTrackerResidents });
+  const { data: billingProfiles = [] }  = useQuery({ queryKey: TRACKER_QUERY_KEYS.billingProfiles, queryFn: fetchTrackerBillingProfiles });
   const { data: activeHoldEvents = [] } = useQuery({ queryKey: ["all-active-holds"],  queryFn: () => base44.entities.ResidentHoldEvent.filter({ status: "active" }) });
   const { data: allResidentAlerts = [] } = useQuery({ queryKey: ["all-resident-alerts"], queryFn: () => base44.entities.ResidentAlert.filter({ is_active: true }) });
   const { data: allHealthFlags = [] } = useQuery({ queryKey: ["all-resident-health-flags"], queryFn: () => base44.entities.ResidentHealthFlag.list() });
