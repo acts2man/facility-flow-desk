@@ -28,7 +28,7 @@ import {
 //
 // "Verified active" needs the required checklist and a PCP answer; a PCP that
 // does not match or can't be verified raises a Resident Services task in the
-// database (see 20261023152600_weekly_insurance_check_checklist_pcp.sql). Open
+// database (see 20261023160843_weekly_insurance_check_checklist_pcp.sql). Open
 // PCP follow-ups are listed above the worklist (PcpFollowupsPanel).
 //
 // "Lapsed" is not recorded here yet: the existing lapse dialog pauses billing

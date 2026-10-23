@@ -15,7 +15,7 @@ import { imagesFromClipboard } from "@/lib/clipboardImages";
 const root = process.cwd();
 const MIGRATION = "supabase/migrations/20261021040047_weekly_insurance_check.sql";
 const sql = fs.readFileSync(path.join(root, MIGRATION), "utf8");
-const MIGRATION_3B = "supabase/migrations/20261023152600_weekly_insurance_check_checklist_pcp.sql";
+const MIGRATION_3B = "supabase/migrations/20261023160843_weekly_insurance_check_checklist_pcp.sql";
 const sql3b = fs.readFileSync(path.join(root, MIGRATION_3B), "utf8");
 const read = (p) => fs.readFileSync(path.join(root, p), "utf8");
 
@@ -207,8 +207,10 @@ describe("checklist matches the database", () => {
   it("the chase cron is registered inactive and task-reminder-sweep is not touched", () => {
     expect(sql3b).toMatch(/cron\.schedule\('pcp-followup-chase-daily'/);
     expect(sql3b).toMatch(/cron\.alter_job\(v_jobid, active := false\)/);
-    expect(sql3b).not.toMatch(/task-reminder-sweep|task_reminder_sweep/);
-    expect(sql3b).not.toMatch(/coverage_lapse_event\s*(set|\()|insert into public\.coverage_lapse_event|insurance-verification-daily/);
+    // Code only: the header comment names what this file leaves alone.
+    const code = sql3b.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
+    expect(code).not.toMatch(/task-reminder-sweep|task_reminder_sweep/);
+    expect(code).not.toMatch(/update public\.coverage_lapse_event|insert into public\.coverage_lapse_event|insurance-verification-daily/);
   });
 
   it("chase recipients route by role (compliance_manager + care_home_id), never by name or email", () => {

@@ -7,7 +7,7 @@
 -- How to run (Supabase MCP execute_sql, or psql as postgres):
 --   begin;
 --   set local lock_timeout = '10s';   -- fail fast instead of waiting on a busy table
---   \i supabase/migrations/20261023152600_weekly_insurance_check_checklist_pcp.sql
+--   \i supabase/migrations/20261023160843_weekly_insurance_check_checklist_pcp.sql
 --   \i supabase/tests/weekly_insurance_check/02_pr3b_checklist_pcp_rollback_test.sql
 --   rollback;
 -- (With execute_sql, paste the migration text and this file between "begin;"
@@ -22,6 +22,17 @@
 --   alter function public.get_weekly_insurance_worklist(date) rename to zz_pre_pr3b_worklist;
 -- which, inside this rolled-back transaction, has the same effect (the old
 -- versions stop answering to their names). psql runs the file unchanged.
+--
+-- Seats (looked up 2026-10-23): Sophia Castro (only active primary RSC —
+-- recorder and expected task assignee), Nina Johnson (executive_director, spot
+-- checker), the two compliance_manager logins (CM1 jvunimatana, CM2
+-- vunimatanaratu; both have an empty care_home_id today), an active
+-- home_director (refused), Troy (app_manager, platform owner), Alyssa Kerswell
+-- (inactive; still the Resident Services default seat in app_config).
+-- Residents A–G: in-scope residents with a home, Daryl Alston excluded (he
+-- already has this week's check), E at a different home from D. Inside the
+-- transaction C–G get "no PCP" (pcp_status 'unknown'), CM1 is given D's home
+-- as care_home_id, and Alyssa is given a primary RSC role.
 
 create temp table zz_r(seq serial, test text, expected text, actual text, at timestamptz default clock_timestamp()) on commit drop;
 create temp table zz_f(k text primary key, v text) on commit drop;
@@ -80,6 +91,17 @@ update public.resident set pcp_status = 'unknown', current_pcp_name = null
  where id::text in (select v from zz_f where k in ('C','D','E','F','G'));
 update public.functional_assignment set care_home_id = pg_temp.f('homeD')
  where lower(user_email) = 'jvunimatana@gmail.com';
+-- RSC routing trap: Alyssa Kerswell is the Resident Services default seat
+-- (app_config task_department_default_resident_services, left as it is) and an
+-- INACTIVE login older than Sophia's. For this run she also gets a primary
+-- resident_services_coordinator role, so an "oldest RSC" pick that forgot the
+-- is_active filter would choose her. (Inserted as Troy: the role guard admits
+-- administrators only.)
+insert into zz_f values ('alyssa_email', 'sacramentoseniorcare1@gmail.com');
+select pg_temp.as_user(pg_temp.f('troy'));
+insert into public.functional_assignment (user_email, assigned_role)
+values (pg_temp.f('alyssa_email'), 'resident_services_coordinator');
+select set_config('request.jwt.claims', '', true);
 
 -- ═══ Checklist refusals (Sophia) ═══
 select pg_temp.as_user(pg_temp.f('sophia'));
@@ -136,6 +158,16 @@ select pg_temp.t('T21 C follow-up task', 'OK pcp_followup · Sophia · due today
   format('select format(''%%s · %%s · due %%s (expected %%s) · source %%s=%%s'', t.task_type, a.email, t.due_date, %L::date + 14, t.source_entity_type, (t.source_entity_id = c.id)) from public.task t join public.user_profile a on a.id = t.assigned_to join public.weekly_insurance_check c on c.resident_id = t.resident_id where t.resident_id = %L and t.task_type like ''pcp_%%''', pg_temp.f('today'), pg_temp.f('C')));
 select pg_temp.t('T22 alert + created event for B and C tasks', 'OK 2 alerts, 2 created events, 0 routing warnings',
   format('select format(''%%s alerts, %%s created events, %%s routing warnings'', (select count(*) from public.system_alert a join public.task t on t.id = a.task_id where t.resident_id in (%L, %L) and t.task_type like ''pcp_%%'' and a.alert_type = ''task_assigned'' and a.assigned_to_user_id = %L), (select count(*) from public.task_event e join public.task t on t.id = e.task_id where t.resident_id in (%L, %L) and t.task_type like ''pcp_%%'' and e.event = ''created''), (select count(*) from public.task_event e join public.task t on t.id = e.task_id where t.resident_id in (%L, %L) and t.task_type like ''pcp_%%'' and e.event = ''routing_warning''))', pg_temp.f('B'), pg_temp.f('C'), pg_temp.f('sophia'), pg_temp.f('B'), pg_temp.f('C'), pg_temp.f('B'), pg_temp.f('C')));
+
+-- ═══ RSC routing: an ACTIVE login with the RSC role, never the inactive seat ═══
+select pg_temp.t('T22a the Resident Services seat names an inactive login (left unchanged)', 'OK sacramentoseniorcare1@gmail.com · active=false',
+  'select c.value || '' · active='' || up.is_active from public.app_config c join public.user_profile up on lower(up.email) = lower(c.value) where c.key = ''task_department_default_resident_services''');
+select pg_temp.t('T22b Alyssa holds primary RSC in this run and is older than Sophia', 'OK resident_services_coordinator · older=true',
+  format('select fa.assigned_role || '' · older='' || (a.created_at < s.created_at) from public.functional_assignment fa join public.user_profile a on lower(a.email) = lower(fa.user_email) join public.user_profile s on s.id = %L where lower(fa.user_email) = %L', pg_temp.f('sophia'), pg_temp.f('alyssa_email')));
+select pg_temp.t('T22c RSC resolver picks the active RSC', 'OK sophi.3c09@gmail.com fallback=false',
+  'select email || '' fallback='' || is_fallback from public.weekly_insurance_rsc_assignee()');
+select pg_temp.t('T22d B correction + C follow-up both went to Sophia, none to Alyssa', 'OK sophia=2 · alyssa=0',
+  format('select ''sophia='' || count(*) filter (where up.id = %L) || '' · alyssa='' || count(*) filter (where lower(up.email) = %L) from public.task t join public.user_profile up on up.id = t.assigned_to where t.task_type in (''pcp_crm_correction'', ''pcp_followup'') and t.resident_id in (%L, %L)', pg_temp.f('sophia'), pg_temp.f('alyssa_email'), pg_temp.f('B'), pg_temp.f('C')));
 
 insert into zz_f select 'fuC', id::text from public.task where resident_id = pg_temp.f('C')::uuid and task_type = 'pcp_followup';
 
@@ -269,6 +301,11 @@ select pg_temp.t('T60 G re-checked active, does_not_match (RSC excluded)', 'OK <
 reset role;
 select pg_temp.t('T61 G correction went to the platform owner with a routing warning', 'OK troy@reputationguardians.net · 1 routing_warning',
   format('select up.email || '' · '' || (select count(*) from public.task_event e where e.task_id = t.id and e.event = ''routing_warning'') || '' routing_warning'' from public.task t join public.user_profile up on up.id = t.assigned_to where t.resident_id = %L and t.task_type = ''pcp_crm_correction''', pg_temp.f('G')));
+
+select pg_temp.t('T61a no PCP task in this run went to Alyssa (seat or role)', 'OK 0',
+  format('select count(*)::text from public.task t join public.user_profile up on up.id = t.assigned_to where t.task_type like ''pcp_%%'' and lower(up.email) = %L', pg_temp.f('alyssa_email')));
+select pg_temp.t('T61b every RSC task (correction / follow-up) went to an active login', 'OK 0 inactive',
+  'select count(*) || '' inactive'' from public.task t join public.user_profile up on up.id = t.assigned_to where t.task_type in (''pcp_crm_correction'', ''pcp_followup'') and not coalesce(up.is_active, false)');
 
 -- ═══ Worklist columns (Sophia) ═══
 select pg_temp.as_user(pg_temp.f('sophia'));

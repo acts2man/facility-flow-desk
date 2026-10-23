@@ -213,6 +213,7 @@ const ERROR_RULES = [
   [/needs one PCP answer/i, "Choose a PCP answer before saving Verified active."],
   [/PCP answer needs a short note/i, "Write a short note for the PCP answer."],
   [/recorded only with Verified active/i, "The checklist is saved only with Verified active. Untick the boxes or choose Verified active."],
+  [/follow-up closes when a PCP is entered/i, "Enter the PCP on the resident's PCP & Transportation tab first, or (once due) close it as \"Home did not provide PCP\" on the Weekly Insurance Check page."],
   [/Home did not provide PCP needs a note/i, "Write a note saying what the home told you."],
   [/Not due yet/i, "This follow-up isn't due yet. \"Home did not provide PCP\" opens on its due date."],
   [/PCP is now on file/i, "A PCP is now on file for this resident. Mark the task done in Tasks instead."],
