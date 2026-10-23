@@ -6183,6 +6183,10 @@ function eventLine(ev, nameOf) {
       // (trg_task_close_birthday_report_siblings). The detail already names
       // who sent it and when — show it as written, not as "X approved this".
       if ((detail || "").startsWith("Closed automatically - sent by ")) return detail;
+      // PCP chase copies (trg_task_close_pcp_chase_siblings) close the same way.
+      if ((detail || "").startsWith("Closed automatically - done by ")) return detail;
+      // A PCP follow-up closed as the home's gap (close_pcp_followup_home_gap).
+      if ((detail || "").startsWith("Home did not provide PCP")) return `${who} closed this — ${detail}${cov}`;
       if ((detail || "").startsWith("error closed")) {
         return `${who} closed this error report${cov}${detail.includes("not corrected") ? " — not corrected" : " — corrected"}`;
       }

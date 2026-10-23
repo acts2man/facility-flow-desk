@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import PageHeader from "@/components/PageHeader";
 import CheckRow from "@/components/insurancecheck/CheckRow";
 import SpotCheckDialog from "@/components/insurancecheck/SpotCheckDialog";
+import PcpFollowupsPanel from "@/components/insurancecheck/PcpFollowupsPanel";
 import { useWeeklyInsuranceCheckVisibility } from "@/hooks/useWeeklyInsuranceCheckVisibility";
 import {
   STATUS_FILTERS, worklistCounts, filterWorklist, worklistWeek, explainCheckError,
@@ -24,6 +25,11 @@ import {
 // in the browser. Saving uploads the screenshot to the private bucket
 // insurance-check-proofs, then calls record_weekly_insurance_check(), which
 // re-checks role, scope, screenshot and the one-check-per-week rule.
+//
+// "Verified active" needs the required checklist and a PCP answer; a PCP that
+// does not match or can't be verified raises a Resident Services task in the
+// database (see 20261023152600_weekly_insurance_check_checklist_pcp.sql). Open
+// PCP follow-ups are listed above the worklist (PcpFollowupsPanel).
 //
 // "Lapsed" is not recorded here yet: the existing lapse dialog pauses billing
 // immediately, which is not the 30-day rule, so the row only points staff to
@@ -91,6 +97,7 @@ export default function WeeklyInsuranceCheck() {
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["weekly-insurance-worklist"] });
     qc.invalidateQueries({ queryKey: ["weekly-insurance-checks"] });
+    qc.invalidateQueries({ queryKey: ["weekly-insurance-pcp-followups"] });
   };
 
   if (visibilityLoading) {
@@ -128,11 +135,13 @@ export default function WeeklyInsuranceCheck() {
         </div>
       )}
 
+      <PcpFollowupsPanel />
+
       {rows.length > 0 && (
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative min-w-[200px] flex-1">
             <Search className="absolute left-2 top-2.5 w-4 h-4 text-muted-foreground" />
-            <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search resident or home" className="pl-8" />
+            <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search resident, home or Medi-Cal #" className="pl-8" />
           </div>
           <div className="flex flex-wrap gap-1" role="group" aria-label="Filter by status">
             {STATUS_FILTERS.map((f) => (
