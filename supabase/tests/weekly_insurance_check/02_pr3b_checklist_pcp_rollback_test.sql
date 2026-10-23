@@ -31,8 +31,11 @@
 -- (inactive; still the Resident Services default seat in app_config).
 -- Residents A–G: in-scope residents with a home, Daryl Alston excluded (he
 -- already has this week's check), E at a different home from D. Inside the
--- transaction C–G get "no PCP" (pcp_status 'unknown'), CM1 is given D's home
--- as care_home_id, and Alyssa is given a primary RSC role.
+-- transaction C–I get "no PCP" (pcp_status 'unknown'), CM1 is given D's home
+-- and CM2 H's home as care_home_id, and Alyssa is given a primary RSC role.
+-- H and I (homes other than D's and E's, and different from each other) test
+-- the chase raised AT the "Home did not provide PCP" close: H's home has CM2
+-- assigned, I's home has nobody (fallback to both compliance managers).
 
 create temp table zz_r(seq serial, test text, expected text, actual text, at timestamptz default clock_timestamp()) on commit drop;
 create temp table zz_f(k text primary key, v text) on commit drop;
@@ -79,18 +82,31 @@ insert into zz_f select 'E', s.resident_id::text from public.weekly_insurance_ch
    and public.weekly_insurance_resident_home(s.resident_id) <> public.weekly_insurance_resident_home(pg_temp.f('D')::uuid)
  order by s.resident_id limit 1;
 insert into zz_f select 'home' || k, public.weekly_insurance_resident_home(v::uuid)::text from zz_f where k in ('D','E');
+insert into zz_f select 'H', s.resident_id::text from public.weekly_insurance_check_scope() s
+ where s.resident_id::text not in (select v from zz_f where k in ('A','B','C','D','E','F','G','daryl'))
+   and public.weekly_insurance_resident_home(s.resident_id)::text not in (pg_temp.f('homeD'), pg_temp.f('homeE'))
+ order by s.resident_id limit 1;
+insert into zz_f values ('homeH', public.weekly_insurance_resident_home(pg_temp.f('H')::uuid)::text);
+insert into zz_f select 'I', s.resident_id::text from public.weekly_insurance_check_scope() s
+ where s.resident_id::text not in (select v from zz_f where k in ('A','B','C','D','E','F','G','H','daryl'))
+   and public.weekly_insurance_resident_home(s.resident_id)::text not in (pg_temp.f('homeD'), pg_temp.f('homeE'), pg_temp.f('homeH'))
+ order by s.resident_id limit 1;
+insert into zz_f values ('homeI', public.weekly_insurance_resident_home(pg_temp.f('I')::uuid)::text);
+insert into zz_f select 'homeC', public.weekly_insurance_resident_home(pg_temp.f('C')::uuid)::text;
 
 -- Screenshots (owned by Sophia unless named otherwise).
 insert into zz_f select 'p' || x.r || x.n, pg_temp.f('week') || '/' || pg_temp.f(x.r) || '/' || gen_random_uuid() || '.png'
-  from (values ('A','1'),('A','2'),('B','1'),('C','1'),('C','2'),('D','1'),('E','1'),('F','1'),('G','1'),('G','2')) x(r, n);
+  from (values ('A','1'),('A','2'),('B','1'),('C','1'),('C','2'),('D','1'),('E','1'),('F','1'),('G','1'),('G','2'),('H','1'),('I','1')) x(r, n);
 insert into storage.objects (bucket_id, name, owner, owner_id)
-select 'insurance-check-proofs', v, pg_temp.f('sophia')::uuid, pg_temp.f('sophia') from zz_f where k ~ '^p[A-G][0-9]$';
+select 'insurance-check-proofs', v, pg_temp.f('sophia')::uuid, pg_temp.f('sophia') from zz_f where k ~ '^p[A-I][0-9]$';
 
 -- No PCP in the CRM for C–G; CM1 covers D's home.
 update public.resident set pcp_status = 'unknown', current_pcp_name = null
- where id::text in (select v from zz_f where k in ('C','D','E','F','G'));
+ where id::text in (select v from zz_f where k in ('C','D','E','F','G','H','I'));
 update public.functional_assignment set care_home_id = pg_temp.f('homeD')
  where lower(user_email) = 'jvunimatana@gmail.com';
+update public.functional_assignment set care_home_id = pg_temp.f('homeH')
+ where lower(user_email) = 'vunimatanaratu@gmail.com';
 -- RSC routing trap: Alyssa Kerswell is the Resident Services default seat
 -- (app_config task_department_default_resident_services, left as it is) and an
 -- INACTIVE login older than Sophia's. For this run she also gets a primary
@@ -221,6 +237,17 @@ select pg_temp.t('T35 close it again', '23505 already closed',
   format('select public.close_pcp_followup_home_gap(%L, ''again'')::text', pg_temp.f('fuC')));
 select pg_temp.t('T36 Sophia cannot write pcp_home_gap directly', '42501',
   format('insert into public.pcp_home_gap (resident_id, followup_task_id, note, closed_by) values (%L, %L, ''x'', %L) returning id::text', pg_temp.f('C'), pg_temp.f('fuC'), pg_temp.f('sophia')));
+reset role;
+select pg_temp.t('T36a C''s close raised the chase at once (no cron): one copy per recipient of C''s home', 'OK same=true · copies ≥ 1',
+  format('select ''same='' || (array(select up.email from public.task t join public.user_profile up on up.id = t.assigned_to where t.task_type = ''pcp_chase_home'' and t.source_entity_id = %L order by 1) = array(select email from public.pcp_chase_recipients(%L::uuid) order by 1)) || '' · copies '' || (select count(*) from public.task where task_type = ''pcp_chase_home'' and source_entity_id = %L)', pg_temp.f('fuC'), pg_temp.f('homeC'), pg_temp.f('fuC')));
+select pg_temp.t('T36b C chase text counts the days since the follow-up was raised (today)', 'OK PCP today (follow-up raised …)',
+  format('select substring(description from ''PCP today \(follow-up raised [^)]*\)'') from public.task where task_type = ''pcp_chase_home'' and source_entity_id = %L limit 1', pg_temp.f('fuC')));
+select pg_temp.t('T36c C chase created event names the close as the reason', 'OK closed as Home did not provide PCP',
+  format('select substring(e.detail from ''closed as Home did not provide PCP'') from public.task_event e join public.task t on t.id = e.task_id where t.task_type = ''pcp_chase_home'' and t.source_entity_id = %L and e.event = ''created'' limit 1', pg_temp.f('fuC')));
+select pg_temp.t('T36d sweep after the close adds nothing for C (as postgres, today + 30)', 'OK 0 rows for C · chase copies unchanged',
+  format('select (select count(*) from public.pcp_followup_chase_sweep(false, %L::date + 30) s where s.followup_task_id = %L) || '' rows for C · chase copies '' || case when (select count(*) from public.task where task_type = ''pcp_chase_home'' and source_entity_id = %L) = (select count(*) from public.pcp_chase_recipients(%L::uuid)) then ''unchanged'' else ''CHANGED'' end', pg_temp.f('today'), pg_temp.f('fuC'), pg_temp.f('fuC'), pg_temp.f('homeC')));
+select pg_temp.as_user(pg_temp.f('sophia'));
+set local role authenticated;
 
 -- ═══ Follow-ups for D (CM1 covers D's home), E (no CM at E's home), F (PCP added later) ═══
 select pg_temp.t('T37 D not_verified', 'OK <id>',
@@ -246,16 +273,20 @@ select pg_temp.t('T43 sweep before due date', 'OK 0 rows for D/E/F',
   format('select count(*)::text from public.pcp_followup_chase_sweep(true, %L::date + 13) where resident_name in (select btrim(coalesce(first_name, '''') || '' '' || coalesce(last_name, '''')) from public.resident where id in (%L, %L, %L))', pg_temp.f('today'), pg_temp.f('D'), pg_temp.f('E'), pg_temp.f('F')));
 select pg_temp.t('T44 sweep dry run at due date', 'OK D→CM1 (home); E→CM1+CM2 (all); F skipped PCP on file',
   format('select string_agg(action || '':'' || coalesce(assignee_email, ''-'') || '':'' || coalesce(routed_by, ''-''), '' | '' order by followup_task_id, assignee_email) from public.pcp_followup_chase_sweep(true, %L::date + 14) s join public.task t on t.id = s.followup_task_id where t.resident_id in (%L, %L, %L)', pg_temp.f('today'), pg_temp.f('D'), pg_temp.f('E'), pg_temp.f('F')));
-select pg_temp.t('T45 dry run wrote nothing', 'OK 0 chase tasks', 'select count(*) || '' chase tasks'' from public.task where task_type = ''pcp_chase_home''');
+select pg_temp.t('T45 dry run wrote nothing (D/E/F)', 'OK 0 chase tasks',
+  format('select count(*) || '' chase tasks'' from public.task where task_type = ''pcp_chase_home'' and resident_id in (%L, %L, %L)', pg_temp.f('D'), pg_temp.f('E'), pg_temp.f('F')));
 select pg_temp.t('T46 sweep for real', 'OK created ×3 (D:1, E:2), F skipped',
   format('select string_agg(action || '':'' || coalesce(assignee_email, ''-''), '' | '' order by followup_task_id, assignee_email) from public.pcp_followup_chase_sweep(false, %L::date + 14) s join public.task t on t.id = s.followup_task_id where t.resident_id in (%L, %L, %L)', pg_temp.f('today'), pg_temp.f('D'), pg_temp.f('E'), pg_temp.f('F')));
 select pg_temp.t('T47 chase tasks per resident / assignee', 'OK D: jvunimatana | E: jvunimatana, vunimatanaratu',
-  format('select string_agg(r || '': '' || who, '' | '' order by r) from (select case t.resident_id when %L then ''D'' when %L then ''E'' else ''?'' end r, string_agg(split_part(up.email, ''@'', 1), '', '' order by up.email) who from public.task t join public.user_profile up on up.id = t.assigned_to where t.task_type = ''pcp_chase_home'' group by t.resident_id) x', pg_temp.f('D'), pg_temp.f('E')));
-select pg_temp.t('T48 chase alerts (one per copy) + reviewer = assignee', 'OK 3 alerts · 3 self-reviewed',
-  'select (select count(*) from public.system_alert a join public.task t on t.id = a.task_id where t.task_type = ''pcp_chase_home'' and a.assigned_to_user_id = t.assigned_to::text) || '' alerts · '' || (select count(*) from public.task where task_type = ''pcp_chase_home'' and reviewer_id = assigned_to) || '' self-reviewed''');
+  format('select string_agg(r || '': '' || who, '' | '' order by r) from (select case t.resident_id when %L then ''D'' when %L then ''E'' else ''?'' end r, string_agg(split_part(up.email, ''@'', 1), '', '' order by up.email) who from public.task t join public.user_profile up on up.id = t.assigned_to where t.task_type = ''pcp_chase_home'' and t.resident_id in (%L, %L) group by t.resident_id) x', pg_temp.f('D'), pg_temp.f('E'), pg_temp.f('D'), pg_temp.f('E')));
+select pg_temp.t('T48 chase alerts (one per copy) + reviewer = assignee (D/E/F)', 'OK 3 alerts · 3 self-reviewed',
+  format('select (select count(*) from public.system_alert a join public.task t on t.id = a.task_id where t.task_type = ''pcp_chase_home'' and t.resident_id in (%L, %L, %L) and a.assigned_to_user_id = t.assigned_to::text) || '' alerts · '' || (select count(*) from public.task where task_type = ''pcp_chase_home'' and resident_id in (%L, %L, %L) and reviewer_id = assigned_to) || '' self-reviewed''', pg_temp.f('D'), pg_temp.f('E'), pg_temp.f('F'), pg_temp.f('D'), pg_temp.f('E'), pg_temp.f('F')));
+select pg_temp.t('T48a sweep chase text counts the days since raised (14 at the due date)', 'OK PCP 14 days ago (follow-up raised …)',
+  format('select substring(description from ''PCP 14 days ago \(follow-up raised [^)]*\)'') from public.task where task_type = ''pcp_chase_home'' and resident_id = %L limit 1', pg_temp.f('D')));
 select pg_temp.t('T49 sweep again (repeat run)', 'OK skipped: chase already raised ×2, skipped: PCP now on file ×1, created ×0',
   format('select string_agg(action, '' | '' order by action) from public.pcp_followup_chase_sweep(false, %L::date + 14) s join public.task t on t.id = s.followup_task_id where t.resident_id in (%L, %L, %L)', pg_temp.f('today'), pg_temp.f('D'), pg_temp.f('E'), pg_temp.f('F')));
-select pg_temp.t('T50 still 3 chase tasks', 'OK 3', 'select count(*)::text from public.task where task_type = ''pcp_chase_home''');
+select pg_temp.t('T50 still 3 chase tasks (D/E/F)', 'OK 3',
+  format('select count(*)::text from public.task where task_type = ''pcp_chase_home'' and resident_id in (%L, %L, %L)', pg_temp.f('D'), pg_temp.f('E'), pg_temp.f('F')));
 select pg_temp.t('T51 unique backstop: second chase copy for same person', '23505 uq_task_pcp_chase_home_once',
   'insert into public.task (task_type, title, acceptance_criteria, due_date, source_entity_id, assigned_to, status) select ''pcp_chase_home'', ''x'', ''x'', due_date, source_entity_id, assigned_to, ''pending'' from public.task where task_type = ''pcp_chase_home'' limit 1 returning id::text');
 
@@ -290,6 +321,51 @@ select pg_temp.t('T58 E chase alerts all resolved', 'OK 0 open',
   format('select count(*) || '' open'' from public.system_alert a join public.task t on t.id = a.task_id where t.resident_id = %L and t.task_type = ''pcp_chase_home'' and a.resolved_at is null', pg_temp.f('E')));
 
 -- ═══ RSC fallback: no active primary RSC → platform owner + routing_warning ═══
+select pg_temp.t('T58a F (closed because a PCP was entered) has no chase, even after another sweep', 'OK 0 chase · sweep rows for F 0',
+  format('select (select count(*) from public.task where task_type = ''pcp_chase_home'' and source_entity_id = %L) || '' chase · sweep rows for F '' || (select count(*) from public.pcp_followup_chase_sweep(false, %L::date + 30) s where s.followup_task_id = %L)', pg_temp.f('fuF'), pg_temp.f('today'), pg_temp.f('fuF')));
+
+-- ═══ Chase raised at the "Home did not provide PCP" close: H (CM2's home), I (no CM) ═══
+select pg_temp.as_user(pg_temp.f('sophia'));
+set local role authenticated;
+select pg_temp.t('T58b H not_verified', 'OK <id>',
+  format('select public.record_weekly_insurance_check(%L, ''active'', %L, %s, p_pcp_answer => ''not_verified'', p_pcp_note => ''Home unsure'')::text', pg_temp.f('H'), pg_temp.f('pH1'), pg_temp.boxes()));
+select pg_temp.t('T58c I not_verified', 'OK <id>',
+  format('select public.record_weekly_insurance_check(%L, ''active'', %L, %s, p_pcp_answer => ''not_verified'', p_pcp_note => ''Home unsure'')::text', pg_temp.f('I'), pg_temp.f('pI1'), pg_temp.boxes()));
+reset role;
+insert into zz_f select 'fuH', id::text from public.task where resident_id = pg_temp.f('H')::uuid and task_type = 'pcp_followup';
+insert into zz_f select 'fuI', id::text from public.task where resident_id = pg_temp.f('I')::uuid and task_type = 'pcp_followup';
+-- H's follow-up was raised 16 days ago and is 2 days overdue; I's is due today.
+update public.task set created_at = now() - interval '16 days', due_date = pg_temp.f('today')::date - 2 where id = pg_temp.f('fuH')::uuid;
+update public.task set due_date = pg_temp.f('today')::date where id = pg_temp.f('fuI')::uuid;
+select pg_temp.as_user(pg_temp.f('sophia'));
+set local role authenticated;
+select pg_temp.t('T58d Sophia closes H as Home did not provide PCP', 'OK',
+  format('select public.close_pcp_followup_home_gap(%L, ''Home never sent it'')::text', pg_temp.f('fuH')));
+select pg_temp.t('T58e Sophia closes I as Home did not provide PCP', 'OK',
+  format('select public.close_pcp_followup_home_gap(%L, ''Home never sent it'')::text', pg_temp.f('fuI')));
+select pg_temp.t('T58f close H again', '23505 already closed',
+  format('select public.close_pcp_followup_home_gap(%L, ''again'')::text', pg_temp.f('fuH')));
+reset role;
+select pg_temp.t('T58g H chase → only the CM assigned to H''s home', 'OK vunimatanaratu@gmail.com',
+  format('select string_agg(up.email, '', '' order by up.email) from public.task t join public.user_profile up on up.id = t.assigned_to where t.task_type = ''pcp_chase_home'' and t.source_entity_id = %L', pg_temp.f('fuH')));
+select pg_temp.t('T58h H routed as home_compliance_manager', 'OK home_compliance_manager',
+  format('select substring(e.detail from ''routed: ([a-z_]+)'') from public.task_event e join public.task t on t.id = e.task_id where t.task_type = ''pcp_chase_home'' and t.source_entity_id = %L and e.event = ''created''', pg_temp.f('fuH')));
+select pg_temp.t('T58i H chase text: 16 days since the follow-up was raised', 'OK PCP 16 days ago (follow-up raised …)',
+  format('select substring(description from ''PCP 16 days ago \(follow-up raised [^)]*\)'') from public.task where task_type = ''pcp_chase_home'' and source_entity_id = %L', pg_temp.f('fuH')));
+select pg_temp.t('T58j I chase → both compliance managers (nobody assigned to I''s home)', 'OK jvunimatana@gmail.com:all_compliance_managers, vunimatanaratu@gmail.com:all_compliance_managers',
+  format('select string_agg(up.email || '':'' || substring(e.detail from ''routed: ([a-z_]+)''), '', '' order by up.email) from public.task t join public.user_profile up on up.id = t.assigned_to join public.task_event e on e.task_id = t.id and e.event = ''created'' where t.task_type = ''pcp_chase_home'' and t.source_entity_id = %L', pg_temp.f('fuI')));
+select pg_temp.t('T58k after closing H twice and running the sweep: H 1 copy, I 2 copies, sweep rows for H/I 0', 'OK H 1 · I 2 · sweep 0',
+  format('select ''H '' || (select count(*) from public.task where task_type = ''pcp_chase_home'' and source_entity_id = %L) || '' · I '' || (select count(*) from public.task where task_type = ''pcp_chase_home'' and source_entity_id = %L) || '' · sweep '' || (select count(*) from public.pcp_followup_chase_sweep(false, %L::date + 30) s where s.followup_task_id in (%L, %L))', pg_temp.f('fuH'), pg_temp.f('fuI'), pg_temp.f('today'), pg_temp.f('fuH'), pg_temp.f('fuI')));
+select pg_temp.t('T58l calling the shared chase function again for H adds nothing (once-ever guard)', 'OK skipped: chase already raised · H 1',
+  format('select (select string_agg(action, '','') from public.pcp_raise_chase(%L, %L::date, false, ''test'')) || '' · H '' || (select count(*) from public.task where task_type = ''pcp_chase_home'' and source_entity_id = %L)', pg_temp.f('fuH'), pg_temp.f('today'), pg_temp.f('fuH')));
+select pg_temp.t('T58m two gaps recorded for H and I', 'OK 2',
+  format('select count(*)::text from public.pcp_home_gap where followup_task_id in (%L, %L)', pg_temp.f('fuH'), pg_temp.f('fuI')));
+select pg_temp.as_user(pg_temp.f('sophia'));
+set local role authenticated;
+select pg_temp.t('T58n authenticated cannot call the shared chase function directly', '42501',
+  format('select count(*)::text from public.pcp_raise_chase(%L, %L::date, false, ''x'')', pg_temp.f('fuH'), pg_temp.f('today')));
+reset role;
+
 select pg_temp.as_user(pg_temp.f('troy'));
 update public.user_profile set exclude_from_task_assignment = true where id = pg_temp.f('sophia')::uuid;
 select pg_temp.t('T59 RSC resolver with Sophia excluded', 'OK troy@reputationguardians.net fallback=true',

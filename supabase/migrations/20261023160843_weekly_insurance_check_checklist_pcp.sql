@@ -47,13 +47,17 @@
 --   close_pcp_followup_home_gap(task, note): closed as approved with
 --   "Home did not provide PCP: <note>" and one row in pcp_home_gap (the home's
 --   gap, not an RSC miss; listable with list_pcp_home_gaps()).
+--   The chase ('pcp_chase_home') is raised by pcp_raise_chase(): one copy per
+--   compliance_manager (primary role) whose functional_assignment.care_home_id
+--   is the resident's home (Assignment → Bed → Room → Facility); none assigned
+--   there → every active compliance_manager. Never by name or email. At most
+--   one chase per follow-up, ever; one Mark done closes the other copies. Its
+--   description says how many days ago the follow-up was raised (computed).
+--   It is raised AT ONCE when the RSC closes the follow-up as "Home did not
+--   provide PCP" (close_pcp_followup_home_gap), so it never waits on a cron.
 --   pcp_followup_chase_sweep() (cron 'pcp-followup-chase-daily', registered
---   INACTIVE) raises 'pcp_chase_home' for each follow-up that has reached its
---   due date with no PCP: one copy per compliance_manager (primary role)
---   whose functional_assignment.care_home_id is the resident's home
---   (Assignment → Bed → Room → Facility); none assigned there → every active
---   compliance_manager. Never by name or email. At most one chase per
---   follow-up, ever; one Mark done closes the other copies.
+--   INACTIVE) is only a backstop for follow-ups past due and still open; it
+--   calls the same pcp_raise_chase().
 --
 -- Enable the sweep only after the owner approves:
 --   select cron.alter_job((select jobid from cron.job where jobname = 'pcp-followup-chase-daily'), active := true);
@@ -534,6 +538,76 @@ revoke all on function public.record_weekly_insurance_check(uuid, text, text, te
 grant execute on function public.record_weekly_insurance_check(uuid, text, text, text, uuid, boolean, boolean, boolean, boolean, boolean, text, text)
   to authenticated;
 
+-- One chase per follow-up, ever: the shared path for the "Home did not provide
+-- PCP" close and the backstop sweep. Same recipients, same once-ever guard,
+-- same weekly_insurance_raise_task(). p_today is the Pacific date the chase is
+-- raised on (the sweep can pin it for a dry run or a test).
+create or replace function public.pcp_raise_chase(p_followup_id uuid, p_today date, p_dry_run boolean, p_reason text)
+returns table (action text, followup_task_id uuid, resident_name text, assignee_email text, routed_by text)
+language plpgsql
+volatile
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_f     record;
+  v_home  uuid;
+  v_task  uuid;
+  v_days  integer;
+  v_ago   text;
+  c       record;
+begin
+  select t.id, t.resident_id, t.facility_id,
+         (t.created_at at time zone 'America/Los_Angeles')::date as raised_on,
+         btrim(coalesce(r.first_name, '') || ' ' || coalesce(r.last_name, '')) as name
+    into v_f
+    from public.task t
+    join public.resident r on r.id = t.resident_id
+   where t.id = p_followup_id and t.task_type = 'pcp_followup';
+  if not found then
+    return;
+  end if;
+
+  if not p_dry_run then
+    -- Serialise the close and the sweep for the same follow-up.
+    perform pg_advisory_xact_lock(hashtext('pcp_chase:' || p_followup_id::text));
+  end if;
+
+  -- ONE chase per follow-up, ever (any recipient, any status).
+  if exists (select 1 from public.task t where t.task_type = 'pcp_chase_home' and t.source_entity_id = p_followup_id) then
+    return query select 'skipped: chase already raised'::text, v_f.id, v_f.name, null::text, null::text;
+    return;
+  end if;
+
+  v_days := greatest(p_today - v_f.raised_on, 0);
+  v_ago  := case v_days when 0 then 'today' when 1 then '1 day ago' else v_days || ' days ago' end;
+  v_home := coalesce(public.weekly_insurance_resident_home(v_f.resident_id), v_f.facility_id);
+
+  for c in select * from public.pcp_chase_recipients(v_home) loop
+    if p_dry_run then
+      return query select 'would create'::text, v_f.id, v_f.name, c.email, c.routed_by;
+      continue;
+    end if;
+    v_task := public.weekly_insurance_raise_task(
+      'pcp_chase_home', v_f.resident_id, v_home, v_f.name,
+      'Chase home for PCP — ' || v_f.name,
+      'Resident Services asked the home for this resident''s PCP ' || v_ago
+        || ' (follow-up raised ' || to_char(v_f.raised_on, 'Mon FMDD, YYYY') || ') and no PCP is on file yet. '
+        || 'Follow up with the home and make sure the PCP is entered on the PCP & Transportation tab. '
+        || 'One person marking this done closes everyone''s copy.',
+      'The home has provided the PCP and it is entered on the resident''s PCP & Transportation tab.',
+      p_today + 7, c.user_id,
+      'task', v_f.id,
+      format('PCP follow-up %s · %s · routed: %s · assigned to %s', v_f.id, p_reason, c.routed_by, c.email),
+      c.routed_by = 'fallback_platform_owner');
+    return query select case when v_task is null then 'skipped: already created' else 'created' end,
+                        v_f.id, v_f.name, c.email, c.routed_by;
+  end loop;
+end;
+$$;
+
+revoke all on function public.pcp_raise_chase(uuid, date, boolean, text) from public, anon, authenticated;
+
 -- ── 5. pcp_followup closes only with a PCP, or as the home's gap ────────────
 create or replace function public.task_pcp_followup_guard()
 returns trigger
@@ -645,6 +719,9 @@ begin
   update public.system_alert a
      set resolved_at = now(), resolved_by = 'pcp_home_gap_close'
    where a.resolved_at is null and a.task_id = p_task_id;
+
+  -- The home did not provide the PCP: chase it now (no cron needed).
+  perform * from public.pcp_raise_chase(p_task_id, v_today, false, 'closed as Home did not provide PCP');
 end;
 $$;
 
@@ -742,7 +819,9 @@ $$;
 revoke all on function public.get_open_pcp_followups() from public, anon;
 grant execute on function public.get_open_pcp_followups() to authenticated;
 
--- ── 6. chase the home (daily sweep, cron registered INACTIVE) ───────────────
+-- ── 6. chase backstop (daily sweep, cron registered INACTIVE) ───────────────
+-- Follow-ups still OPEN at/after their due date with no PCP. A follow-up the
+-- RSC closed as "Home did not provide PCP" already got its chase at close.
 create or replace function public.pcp_followup_chase_sweep(p_dry_run boolean default true, p_today date default null)
 returns table (action text, followup_task_id uuid, resident_name text, assignee_email text, routed_by text)
 language plpgsql
@@ -752,13 +831,10 @@ set search_path = public, pg_temp
 as $$
 declare
   v_today date := coalesce(p_today, (now() at time zone 'America/Los_Angeles')::date);
-  v_home  uuid;
-  v_task  uuid;
   f       record;
-  c       record;
 begin
   for f in
-    select t.id, t.resident_id, t.facility_id, t.client_name,
+    select t.id, t.resident_id,
            btrim(coalesce(r.first_name, '') || ' ' || coalesce(r.last_name, '')) as name
       from public.task t
       join public.resident r on r.id = t.resident_id
@@ -771,34 +847,7 @@ begin
       return query select 'skipped: PCP now on file'::text, f.id, f.name, null::text, null::text;
       continue;
     end if;
-
-    -- ONE chase per follow-up, ever (any recipient, any status).
-    if exists (select 1 from public.task t where t.task_type = 'pcp_chase_home' and t.source_entity_id = f.id) then
-      return query select 'skipped: chase already raised'::text, f.id, f.name, null::text, null::text;
-      continue;
-    end if;
-
-    v_home := coalesce(public.weekly_insurance_resident_home(f.resident_id), f.facility_id);
-
-    for c in select * from public.pcp_chase_recipients(v_home) loop
-      if p_dry_run then
-        return query select 'would create'::text, f.id, f.name, c.email, c.routed_by;
-        continue;
-      end if;
-      v_task := public.weekly_insurance_raise_task(
-        'pcp_chase_home', f.resident_id, v_home, f.name,
-        'Chase home for PCP — ' || f.name,
-        'Resident Services asked the home for this resident''s PCP 14 days ago and no PCP is on file yet. '
-          || 'Follow up with the home and make sure the PCP is entered on the PCP & Transportation tab. '
-          || 'One person marking this done closes everyone''s copy.',
-        'The home has provided the PCP and it is entered on the resident''s PCP & Transportation tab.',
-        v_today + 7, c.user_id,
-        'task', f.id,
-        format('PCP follow-up %s unresolved at its due date · routed: %s · assigned to %s', f.id, c.routed_by, c.email),
-        c.routed_by = 'fallback_platform_owner');
-      return query select case when v_task is null then 'skipped: already created' else 'created' end,
-                          f.id, f.name, c.email, c.routed_by;
-    end loop;
+    return query select * from public.pcp_raise_chase(f.id, v_today, p_dry_run, 'unresolved at its due date');
   end loop;
 end;
 $$;
