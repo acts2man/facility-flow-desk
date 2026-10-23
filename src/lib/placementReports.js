@@ -126,3 +126,20 @@ export function toFormerResidentExport(rows) {
     }),
   };
 }
+
+export const formerResidentsQueryKey = (args) => ["placement-report-former-residents", args];
+
+/**
+ * What the Former Residents screen shows. Exactly one state at a time:
+ *   "incomplete" — custom range missing a date (only the prompt)
+ *   "loading"    — the call is running
+ *   "error"      — the call failed (only the red message; never a count or the empty box)
+ *   "empty"      — the call succeeded with zero rows (count "0 residents" + the empty box)
+ *   "rows"       — the call succeeded with rows
+ */
+export function formerResidentsView({ customIncomplete, isLoading, error, rows }) {
+  if (customIncomplete) return "incomplete";
+  if (error) return "error";
+  if (isLoading) return "loading";
+  return (rows || []).length === 0 ? "empty" : "rows";
+}
