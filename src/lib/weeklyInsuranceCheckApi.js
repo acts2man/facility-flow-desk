@@ -3,11 +3,13 @@
 // it into a plain sentence with explainCheckError().
 //
 // Nothing here writes a table directly: checks are recorded only through
-// record_weekly_insurance_check() and reviewed only through mark_spot_check()
-// (both SECURITY DEFINER, role-checked in the database). Screenshots go to the
+// record_weekly_insurance_check() and reviewed only through mark_spot_check();
+// PCP follow-ups are read and closed only through get_open_pcp_followups() /
+// close_pcp_followup_home_gap() (all SECURITY DEFINER, role-checked in the
+// database). Screenshots go to the
 // private bucket and are shown through short-lived signed URLs only.
 import { supabase } from "@/lib/supabaseClient";
-import { PROOF_BUCKET, SIGNED_URL_SECONDS, VISIBILITY_CONFIG_KEY } from "@/lib/weeklyInsuranceCheck";
+import { PROOF_BUCKET, SIGNED_URL_SECONDS, VISIBILITY_CONFIG_KEY, REQUIRED_BOXES } from "@/lib/weeklyInsuranceCheck";
 
 function unwrap({ data, error }) {
   if (error) throw error;
@@ -33,7 +35,7 @@ export async function fetchWeekChecks(weekStart) {
   return unwrap(
     await supabase
       .from("weekly_insurance_check")
-      .select("id, resident_id, checked_at, checked_by, outcome, screenshot_path, note, review_status, reviewed_by, reviewed_at, review_note")
+      .select("id, resident_id, checked_at, checked_by, outcome, screenshot_path, note, review_status, reviewed_by, reviewed_at, review_note, checklist_version, pcp_answer, pcp_note")
       .eq("week_start", weekStart)
       .order("checked_at", { ascending: false }),
   ) || [];
@@ -72,16 +74,39 @@ export async function signedProofUrl(path) {
   return data?.signedUrl || null;
 }
 
-/** Record this week's check. Returns the new check id. */
-export async function recordCheck({ residentId, outcome, screenshotPath, note }) {
+/**
+ * Record this week's check. Returns the new check id. For "active", `boxes`
+ * carries every REQUIRED_BOXES key and `pcpAnswer` / `pcpNote` the PCP answer;
+ * the database refuses an incomplete one and raises any PCP task itself. For
+ * "unable_to_verify" no checklist is sent (the database refuses one).
+ */
+export async function recordCheck({ residentId, outcome, screenshotPath, note, boxes, pcpAnswer, pcpNote }) {
+  const checklist = outcome === "active"
+    ? {
+        ...Object.fromEntries(REQUIRED_BOXES.map((b) => [`p_${b.key}`, boxes?.[b.key] === true])),
+        p_pcp_answer: pcpAnswer || null,
+        p_pcp_note: pcpAnswer && pcpAnswer !== "matches" ? (pcpNote || "").trim() || null : null,
+      }
+    : {};
   return unwrap(
     await supabase.rpc("record_weekly_insurance_check", {
       p_resident_id: residentId,
       p_outcome: outcome,
       p_screenshot_path: screenshotPath,
       p_note: note || null,
+      ...checklist,
     }),
   );
+}
+
+/** Open "Get PCP from home" follow-ups (role-checked in the database). */
+export async function fetchOpenPcpFollowups() {
+  return unwrap(await supabase.rpc("get_open_pcp_followups")) || [];
+}
+
+/** Close a due follow-up as "Home did not provide PCP" (note required). */
+export async function closeFollowupHomeGap({ taskId, note }) {
+  unwrap(await supabase.rpc("close_pcp_followup_home_gap", { p_task_id: taskId, p_note: note || null }));
 }
 
 /** True only for the listed spot checkers (Nina today). */

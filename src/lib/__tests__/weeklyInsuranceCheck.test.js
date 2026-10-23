@@ -8,12 +8,15 @@ import { buildNavGroups, hideNavPath } from "@/lib/navConfig";
 import {
   isWeeklyInsuranceCheckVisible, DEFAULT_VISIBLE_TO, filterWorklist, worklistCounts, worklistWeek,
   buildProofPath, proofExtension, saveBlocker, explainCheckError, LAPSED_MESSAGE, RECUPERATIVE_ONLY_SOURCE,
+  REQUIRED_BOXES, PCP_ANSWERS, missingBoxes, residentTabHref, RESIDENT_TABS, crmCoverageText, crmPcpText, formatDob,
 } from "@/lib/weeklyInsuranceCheck";
 import { imagesFromClipboard } from "@/lib/clipboardImages";
 
 const root = process.cwd();
 const MIGRATION = "supabase/migrations/20261021040047_weekly_insurance_check.sql";
 const sql = fs.readFileSync(path.join(root, MIGRATION), "utf8");
+const MIGRATION_3B = "supabase/migrations/20261023160843_weekly_insurance_check_checklist_pcp.sql";
+const sql3b = fs.readFileSync(path.join(root, MIGRATION_3B), "utf8");
 const read = (p) => fs.readFileSync(path.join(root, p), "utf8");
 
 const UUID = "11111111-2222-4333-8444-555555555555";
@@ -137,11 +140,34 @@ describe("screenshot path", () => {
 });
 
 describe("Save button rules", () => {
+  const ALL = Object.fromEntries(REQUIRED_BOXES.map((b) => [b.key, true]));
+  const ready = { outcome: "active", hasScreenshot: true, boxes: ALL, pcpAnswer: "matches" };
+
   it("Verified active stays disabled until a screenshot is attached", () => {
-    expect(saveBlocker({ outcome: "active", hasScreenshot: false })).toMatch(/screenshot/i);
-    expect(saveBlocker({ outcome: "active", hasScreenshot: true })).toBeNull();
+    expect(saveBlocker({ ...ready, hasScreenshot: false })).toMatch(/screenshot/i);
+    expect(saveBlocker(ready)).toBeNull();
   });
-  it("Unable to verify needs a screenshot and a note", () => {
+  it("Verified active stays disabled until EVERY required box is ticked", () => {
+    expect(saveBlocker({ ...ready, boxes: {} })).toMatch(/Tick every box first \(5 left\)/);
+    for (const b of REQUIRED_BOXES) {
+      expect(saveBlocker({ ...ready, boxes: { ...ALL, [b.key]: false } })).toMatch(/1 left/);
+    }
+    expect(missingBoxes({ ...ALL, box_transaction_line: false })).toEqual([
+      REQUIRED_BOXES.find((b) => b.key === "box_transaction_line").label,
+    ]);
+  });
+  it("Verified active needs one PCP answer, and a note unless it matches", () => {
+    expect(saveBlocker({ ...ready, pcpAnswer: null })).toMatch(/PCP answer/);
+    expect(saveBlocker({ ...ready, pcpAnswer: "maybe" })).toMatch(/PCP answer/);
+    for (const a of ["does_not_match", "not_verified"]) {
+      expect(saveBlocker({ ...ready, pcpAnswer: a, pcpNote: "  " })).toMatch(/note/i);
+      expect(saveBlocker({ ...ready, pcpAnswer: a, pcpNote: "Availity shows Dr Lee" })).toBeNull();
+    }
+    expect(PCP_ANSWERS.map((a) => a.label)).toEqual([
+      "Matches the CRM", "Does not match", "No PCP in CRM / could not verify",
+    ]);
+  });
+  it("Unable to verify needs a screenshot and a note (no checklist)", () => {
     expect(saveBlocker({ outcome: "unable_to_verify", hasScreenshot: true, note: "  " })).toMatch(/note/i);
     expect(saveBlocker({ outcome: "unable_to_verify", hasScreenshot: false, note: "portal down" })).toMatch(/screenshot/i);
     expect(saveBlocker({ outcome: "unable_to_verify", hasScreenshot: true, note: "portal down" })).toBeNull();
@@ -150,6 +176,87 @@ describe("Save button rules", () => {
     expect(saveBlocker({ outcome: "lapsed", hasScreenshot: true, note: "x" })).toBe("lapsed");
     expect(LAPSED_MESSAGE).toMatch(/Insurance tab/);
     expect(LAPSED_MESSAGE).toMatch(/Mark Coverage Lapsed/);
+  });
+  it("there is no member ID box", () => {
+    expect(REQUIRED_BOXES.map((b) => b.key).join(" ")).not.toMatch(/member/i);
+  });
+});
+
+describe("checklist matches the database", () => {
+  const fn = sql3b.slice(sql3b.indexOf("create or replace function public.record_weekly_insurance_check("));
+  const params = [...fn.slice(0, fn.indexOf("returns uuid")).matchAll(/p_(box_[a-z_]+)\s+boolean/g)].map((m) => m[1]);
+
+  it("every REQUIRED_BOXES key is a record_weekly_insurance_check() argument and a table column", () => {
+    expect(params.sort()).toEqual(REQUIRED_BOXES.map((b) => b.key).sort());
+    for (const b of REQUIRED_BOXES) expect(sql3b).toMatch(new RegExp(`add column if not exists ${b.key}\\s+boolean`));
+  });
+
+  it("PCP answers equal the CHECK constraint values", () => {
+    const check = sql3b.slice(sql3b.indexOf("weekly_insurance_check_pcp_answer_check\n"));
+    const vals = [...check.slice(0, check.indexOf("),")).matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
+    expect(vals.sort()).toEqual(PCP_ANSWERS.map((a) => a.value).sort());
+  });
+
+  it("the worklist returns date of birth and Medi-Cal number, and keeps its role check", () => {
+    const wl = sql3b.slice(sql3b.indexOf("create or replace function public.get_weekly_insurance_worklist"));
+    expect(wl).toMatch(/date_of_birth\s+date/);
+    expect(wl).toMatch(/medi_cal_cin\s+text/);
+    expect(wl.slice(0, wl.indexOf("return query"))).toMatch(/if not public\.can_record_weekly_insurance_check\(\) then/);
+  });
+
+  it("the chase cron is registered inactive and task-reminder-sweep is not touched", () => {
+    expect(sql3b).toMatch(/cron\.schedule\('pcp-followup-chase-daily'/);
+    expect(sql3b).toMatch(/cron\.alter_job\(v_jobid, active := false\)/);
+    // Code only: the header comment names what this file leaves alone.
+    const code = sql3b.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
+    expect(code).not.toMatch(/task-reminder-sweep|task_reminder_sweep/);
+    expect(code).not.toMatch(/update public\.coverage_lapse_event|insert into public\.coverage_lapse_event|insurance-verification-daily/);
+  });
+
+  it("chase recipients route by role (compliance_manager + care_home_id), never by name or email", () => {
+    const fn2 = sql3b.slice(sql3b.indexOf("function public.pcp_chase_recipients"), sql3b.indexOf("function public.weekly_insurance_resident_home"));
+    expect(fn2).toMatch(/normalize_role\(fa\.assigned_role\) = 'compliance_manager'/);
+    expect(fn2).toMatch(/care_home_id/);
+    expect(fn2).not.toMatch(/@|user_email\)? = '/);
+  });
+});
+
+describe("opening the resident in a new tab", () => {
+  it("links to the Insurance and PCP & Transportation tabs by ?tab=", () => {
+    expect(residentTabHref(RES, "insurance")).toBe(`/residents/${RES}?tab=insurance`);
+    expect(residentTabHref(RES, "pcp")).toBe(`/residents/${RES}?tab=transportation`);
+    expect(residentTabHref(null, "pcp")).toBeNull();
+    expect(residentTabHref(RES, "billing")).toBeNull();
+  });
+  it("ResidentDetail has those tab values and reads ?tab on load", () => {
+    const rd = read("src/pages/ResidentDetail.jsx");
+    for (const v of Object.values(RESIDENT_TABS)) expect(rd).toMatch(new RegExp(`TabsTrigger value="${v}"`));
+    expect(rd).toMatch(/searchParams\.get\("tab"\)/);
+  });
+  it("both links open a new browser tab", () => {
+    const row = read("src/components/insurancecheck/CheckRow.jsx");
+    expect(row).toMatch(/target="_blank" rel="noopener noreferrer"/);
+    expect(row).toMatch(/tab="insurance"/);
+    expect(row).toMatch(/tab="pcp"/);
+  });
+});
+
+describe("what the CRM says", () => {
+  it("coverage dates: 9999-12-31 reads as no end date", () => {
+    expect(crmCoverageText({ anthem_start_date: "2026-01-01", anthem_end_date: "9999-12-31" })).toBe("01/01/2026 – no end date");
+    expect(crmCoverageText({ anthem_start_date: "2026-01-01", anthem_end_date: "2026-12-31" })).toBe("01/01/2026 – 12/31/2026");
+    expect(crmCoverageText({})).toBe("No Anthem dates in the CRM");
+  });
+  it("PCP and DOB", () => {
+    expect(crmPcpText({ crm_pcp_name: "Cheema PCP" })).toBe("Cheema PCP");
+    expect(crmPcpText({ crm_pcp_status: "override" })).toMatch(/bypass/);
+    expect(crmPcpText({ crm_pcp_status: "unknown" })).toBe("No PCP in the CRM");
+    expect(formatDob("1950-03-07")).toBe("03/07/1950");
+    expect(formatDob(null)).toBe("Not on file");
+  });
+  it("search also finds a Medi-Cal number", () => {
+    expect(filterWorklist([{ resident_id: "1", medi_cal_cin: "91234567A" }, { resident_id: "2" }], { search: "91234567a" })
+      .map((r) => r.resident_id)).toEqual(["1"]);
   });
 });
 
@@ -167,6 +274,17 @@ describe("plain-language errors cover every refusal the database can raise", () 
   const NOT_REACHABLE = /week_start must be a Monday|Check not found|Outcome must be|Result must be|coverage lapse|Lapsed needs/;
   it.each(messages.filter((m) => !NOT_REACHABLE.test(m)))(
     "%s",
+    (m) => {
+      expect(explainCheckError({ message: m.replace(/%/g, "x") })).not.toMatch(/^Something went wrong/);
+    },
+  );
+
+  const messages3b = [...sql3b.matchAll(/raise exception '((?:[^']|'')+)'/g)].map((m) => m[1].replace(/''/g, "'"));
+  it("found PR 3b's messages", () => {
+    expect(messages3b.length).toBeGreaterThanOrEqual(10);
+  });
+  it.each(messages3b.filter((m) => !NOT_REACHABLE.test(m)))(
+    "PR 3b: %s",
     (m) => {
       expect(explainCheckError({ message: m.replace(/%/g, "x") })).not.toMatch(/^Something went wrong/);
     },

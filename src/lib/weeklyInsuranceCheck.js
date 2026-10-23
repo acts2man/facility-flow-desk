@@ -76,13 +76,13 @@ export function worklistCounts(rows) {
   };
 }
 
-/** Rows matching the status filter and the search text (resident or home). */
+/** Rows matching the status filter and the search text (resident, home or Medi-Cal number). */
 export function filterWorklist(rows, { status = "all", search = "" } = {}) {
   const q = String(search || "").trim().toLowerCase();
   return (Array.isArray(rows) ? rows : []).filter((r) => {
     if (status !== "all" && r.week_status !== status) return false;
     if (!q) return true;
-    return `${r.resident_name || ""} ${r.home_name || ""}`.toLowerCase().includes(q);
+    return `${r.resident_name || ""} ${r.home_name || ""} ${r.medi_cal_cin || ""}`.toLowerCase().includes(q);
   });
 }
 
@@ -109,18 +109,92 @@ export function buildProofPath({ weekStart, residentId, uuid, mimeType }) {
   return `${weekStart}/${residentId}/${uuid}.${ext}`;
 }
 
+// ── Required checklist (PR 3b) ───────────────────────────────────────────────
+// Every box must be ticked, and one PCP answer chosen, before "Verified active
+// as of today" can be saved. The keys are the record_weekly_insurance_check()
+// argument names without the "p_" (and the table columns); the database refuses
+// an incomplete "active" save on its own, this list only drives the screen.
+export const REQUIRED_BOXES = [
+  { key: "box_active_coverage", label: "Availity shows \"Active Coverage\" in green" },
+  { key: "box_payer_anthem", label: "Payer says Anthem Blue Cross" },
+  { key: "box_name_dob_match", label: "Name and date of birth on the screenshot match this resident" },
+  { key: "box_transaction_line", label: "The screenshot shows the Transaction ID / Transaction Time line" },
+  { key: "box_coverage_dates_match", label: "Coverage dates match the CRM (a CRM end date of 12/31/9999 means no end date)" },
+];
+
+export const PCP_ANSWERS = [
+  { value: "matches", label: "Matches the CRM", needsNote: false },
+  { value: "does_not_match", label: "Does not match", needsNote: true, hint: "Creates a task for Resident Services to correct the CRM." },
+  { value: "not_verified", label: "No PCP in CRM / could not verify", needsNote: true, hint: "The check still counts. Creates a 14-day follow-up for Resident Services to get the PCP from the home." },
+];
+
+export const PCP_ANSWER_LABELS = Object.fromEntries(PCP_ANSWERS.map((a) => [a.value, a.label]));
+
+/** Labels of the boxes not ticked yet, in screen order. */
+export function missingBoxes(boxes) {
+  return REQUIRED_BOXES.filter((b) => boxes?.[b.key] !== true).map((b) => b.label);
+}
+
+// ── Opening the resident in a new tab ────────────────────────────────────────
+// ResidentDetail reads ?tab= on load (useSearchParams), so a plain link opens
+// the right tab. "transportation" is the "PCP & Transportation" tab's value.
+export const RESIDENT_TABS = { insurance: "insurance", pcp: "transportation" };
+
+export function residentTabHref(residentId, tab) {
+  if (!residentId || !RESIDENT_TABS[tab]) return null;
+  return `/residents/${encodeURIComponent(residentId)}?tab=${RESIDENT_TABS[tab]}`;
+}
+
+// ── What the CRM says (shown next to boxes 5 and 6) ─────────────────────────
+// 9999-12-31 is how the CRM stores "no end date".
+export const NO_END_DATE = "9999-12-31";
+
+function usDate(iso) {
+  if (!iso) return "";
+  const [y, m, d] = String(iso).slice(0, 10).split("-");
+  return y && m && d ? `${m}/${d}/${y}` : String(iso);
+}
+
+export function formatDob(iso) {
+  return iso ? usDate(iso) : "Not on file";
+}
+
+export function crmCoverageText(row) {
+  if (!row?.anthem_start_date && !row?.anthem_end_date) return "No Anthem dates in the CRM";
+  const start = row.anthem_start_date ? usDate(row.anthem_start_date) : "no start date";
+  const end = !row.anthem_end_date || String(row.anthem_end_date).slice(0, 10) === NO_END_DATE
+    ? "no end date"
+    : usDate(row.anthem_end_date);
+  return `${start} – ${end}`;
+}
+
+export function crmPcpText(row) {
+  if (row?.crm_pcp_name) return row.crm_pcp_name;
+  if (row?.crm_pcp_status === "override") return "No PCP (bypass on file)";
+  return "No PCP in the CRM";
+}
+
 // ── What the Save button needs ───────────────────────────────────────────────
 /**
  * Why the row can't be saved yet, or null when it can. Lapsed is not saved from
- * this page for now (see LAPSED_MESSAGE).
+ * this page for now (see LAPSED_MESSAGE). "Verified active" also needs every
+ * REQUIRED_BOXES box ticked and one PCP answer (with a note unless "matches").
  */
-export function saveBlocker({ outcome, hasScreenshot, note }) {
+export function saveBlocker({ outcome, hasScreenshot, note, boxes, pcpAnswer, pcpNote }) {
   if (outcome === "lapsed") return "lapsed";
   if (!hasScreenshot) return "Attach a screenshot first.";
   if (outcome === "unable_to_verify" && !String(note || "").trim()) {
     return "Write a note saying why you couldn't verify.";
   }
-  if (outcome !== "active" && outcome !== "unable_to_verify") return "Choose an outcome.";
+  if (outcome === "active") {
+    const missing = missingBoxes(boxes);
+    if (missing.length) return `Tick every box first (${missing.length} left).`;
+    const answer = PCP_ANSWERS.find((a) => a.value === pcpAnswer);
+    if (!answer) return "Choose a PCP answer.";
+    if (answer.needsNote && !String(pcpNote || "").trim()) return "Write a short note for the PCP answer.";
+    return null;
+  }
+  if (outcome !== "unable_to_verify") return "Choose an outcome.";
   return null;
 }
 
@@ -135,6 +209,19 @@ const ERROR_RULES = [
   [/not on the Weekly Insurance Check list/i, "This resident is no longer on this week's list. Refresh the page."],
   [/Screenshot not found/i, "The screenshot didn't finish uploading. Attach it again and save."],
   [/Screenshot path must be/i, "The week changed since you opened this page. Refresh and try again."],
+  [/needs every required box ticked/i, "Tick every required box before saving Verified active."],
+  [/needs one PCP answer/i, "Choose a PCP answer before saving Verified active."],
+  [/PCP answer needs a short note/i, "Write a short note for the PCP answer."],
+  [/recorded only with Verified active/i, "The checklist is saved only with Verified active. Untick the boxes or choose Verified active."],
+  [/follow-up closes when a PCP is entered/i, "Enter the PCP on the resident's PCP & Transportation tab first, or (once due) close it as \"Home did not provide PCP\" on the Weekly Insurance Check page."],
+  [/Home did not provide PCP needs a note/i, "Write a note saying what the home told you."],
+  [/Not due yet/i, "This follow-up isn't due yet. \"Home did not provide PCP\" opens on its due date."],
+  [/PCP is now on file/i, "A PCP is now on file for this resident. Mark the task done in Tasks instead."],
+  [/follow-up is already closed/i, "This follow-up was already closed. Refresh the page."],
+  [/follow-up task not found/i, "That follow-up no longer exists. Refresh the page."],
+  [/assignee or Resident Services may close/i, "Only the assignee or Resident Services can close this follow-up."],
+  [/may list PCP gaps/i, "You don't have permission to do this."],
+  [/Sign in first/i, "Your session ended. Sign in again."],
   [/needs a note/i, "Write a note saying why you couldn't verify."],
   [/A screenshot is required/i, "Attach a screenshot first."],
   [/cannot review a check you recorded/i, "You can't review a check you recorded yourself."],
