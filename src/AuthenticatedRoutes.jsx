@@ -143,7 +143,7 @@ import BankImport from '@/pages/BankImport';
 import HealthCheck from '@/pages/HealthCheck';
 import Documents from '@/pages/Documents';
 import ReportCenter from '@/pages/ReportCenter';
-import AgentMetrics from '@/pages/AgentMetrics';
+import PlacementReports from '@/pages/PlacementReports';
 import ExecutiveOverview from '@/pages/ExecutiveOverview';
 import ComplianceReports from '@/pages/ComplianceReports';
 import CustomReports from '@/pages/CustomReports';
@@ -517,7 +517,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/bank-import" element={<BankImport />} />
         <Route path="/documents" element={<Documents />} />
         <Route path="/reports" element={<ReportCenter />} />
-        <Route path="/agent-metrics" element={<AgentMetrics />} />
+        <Route path="/agent-metrics" element={<PlacementReports />} />
         <Route path="/executive-overview" element={<ExecutiveOverview />} />
         <Route path="/compliance-reports" element={<ComplianceReports />} />
         <Route path="/custom-reports" element={<CustomReports />} />

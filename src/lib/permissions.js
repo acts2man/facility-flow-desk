@@ -881,6 +881,19 @@ export function isBirthdayReportPath(path) {
   return String(path || "").toLowerCase().replace(/\/+$/, "") === BIRTHDAY_REPORT_PATH;
 }
 
+// Placement Reports (/agent-metrics) — a report picker. Every report in it
+// (Agent Performance, Former Residents) uses exactly the gate of the tab
+// itself, owner decision 2026-10-23: whatever canAccess() decides for
+// /agent-metrics. Client twin of public.can_view_placement_reports(), which
+// public.placement_report_former_residents() enforces; placementReports.test.js
+// fails if the two ever disagree.
+export const PLACEMENT_REPORTS_PATH = "/agent-metrics";
+
+/** Whether this seat may open Placement Reports (and so run its reports). */
+export function canViewPlacementReports(functionalRole, platformRole, additionalRoles = [], tabAccess = []) {
+  return canAccess(functionalRole, platformRole, PLACEMENT_REPORTS_PATH, additionalRoles, tabAccess);
+}
+
 // Weekly Anthem Insurance Check (/weekly-insurance-check). By PRIMARY functional
 // role only (additional_roles, tab_access and platform 'admin' do not widen it).
 // Client twin of public.can_record_weekly_insurance_check(), which every RPC and
