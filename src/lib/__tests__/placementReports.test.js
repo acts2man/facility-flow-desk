@@ -9,6 +9,8 @@ import {
   PLACEMENT_REPORT_TYPES, DEFAULT_PLACEMENT_REPORT, allowedPlacementReports, resolvePlacementReport,
   formerResidentsRpcArgs, defaultRange, toFormerResidentExport, FORMER_RESIDENT_HEADERS,
   NO_CONTACT, DATE_NOT_RECORDED, HOME_NOT_RECORDED, homeLabel, notesText,
+  EMPTY_FILTERS, NOT_RECORDED_TYPE, CONTACT_YES, CONTACT_NO, formerResidentFilterOptions,
+  applyFormerResidentFilters, isFormerResidentFilterActive, formerResidentsExportPayload,
 } from "@/lib/placementReports";
 
 const root = path.resolve(__dirname, "../../..");
@@ -188,5 +190,93 @@ describe("Former Residents row model (screen = export)", () => {
 
   it("no diagnosis / health / SSN / income column", () => {
     expect(FORMER_RESIDENT_HEADERS.join(" ").toLowerCase()).not.toMatch(/diagnos|ssn|income|health|medic/);
+  });
+});
+
+describe("Former Residents column filters (screen only)", () => {
+  const mk = (id, type, extra = {}) => ({
+    resident_id: id, first_name: `First${id}`, last_name: `Last${id}`, discharge_type: type,
+    home_name: "#5 Peace", llc_name: "Peace LLC", is_deceased: false, notes: [], discharge_reason: null, ...extra,
+  });
+  // Shaped like All time with the box off: no deceased rows come back from the database.
+  const boxOff = [
+    mk("1", "transferred", { responsible_party_name: "Bo" }), mk("2", "transferred"), mk("3", "transferred"),
+    mk("4", "family", { home_name: "#9 Hill", llc_name: "Hill LLC" }), mk("5", "family"),
+    mk("6", "other", { discharge_reason: "Moved closer to SON" }), mk("7", null), mk("8", null, { home_name: null }),
+    mk("9", "discharged", { notes: [{ note_type: "care", body: "Went to Vita Bella", created_at: "2026-10-01" }] }),
+  ];
+  // Box on: the database adds deceased residents.
+  const boxOn = [...boxOff, mk("10", "deceased", { is_deceased: true }), mk("11", null, { is_deceased: true }), mk("12", "deceased", { is_deceased: true })];
+  const types = (rows, f, o) => applyFormerResidentFilters(rows, { ...EMPTY_FILTERS, ...f }, o).map(r => r.resident_id);
+
+  it("default: nothing filtered, every row shown in the same order", () => {
+    expect(isFormerResidentFilterActive(EMPTY_FILTERS)).toBe(false);
+    expect(applyFormerResidentFilters(boxOff, EMPTY_FILTERS, { includeDeceased: false })).toEqual(boxOff);
+    expect(applyFormerResidentFilters(boxOn, EMPTY_FILTERS, { includeDeceased: true })).toEqual(boxOn);
+  });
+
+  it("type filter narrows correctly", () => {
+    expect(types(boxOff, { types: ["transferred"] })).toEqual(["1", "2", "3"]);
+    expect(types(boxOff, { types: ["family"] })).toEqual(["4", "5"]);
+    expect(types(boxOff, { types: ["transferred", "family"] })).toEqual(["1", "2", "3", "4", "5"]);
+    expect(types(boxOff, { types: [] })).toEqual([]);
+    expect(isFormerResidentFilterActive({ ...EMPTY_FILTERS, types: ["family"] })).toBe(true);
+  });
+
+  it('"Not recorded" matches rows with no type', () => {
+    expect(types(boxOff, { types: [NOT_RECORDED_TYPE] })).toEqual(["7", "8"]);
+    expect(types(boxOn, { types: [NOT_RECORDED_TYPE] }, { includeDeceased: true })).toEqual(["7", "8", "11"]);
+    const opt = formerResidentFilterOptions(boxOff).types.find(o => o.value === NOT_RECORDED_TYPE);
+    expect(opt).toEqual({ value: NOT_RECORDED_TYPE, label: "Not recorded", count: 2 });
+  });
+
+  it("Deceased option appears only when Include deceased is ticked", () => {
+    expect(formerResidentFilterOptions(boxOff, { includeDeceased: false }).types.map(o => o.label))
+      .toEqual(["Discharged", "Family", "Other", "Transferred", "Not recorded"]);
+    // Even if deceased rows were somehow present, the option stays hidden without the box.
+    expect(formerResidentFilterOptions(boxOn, { includeDeceased: false }).types.map(o => o.label)).not.toContain("Deceased");
+    const on = formerResidentFilterOptions(boxOn, { includeDeceased: true }).types;
+    expect(on.find(o => o.label === "Deceased")).toEqual({ value: "deceased", label: "Deceased", count: 2 });
+    expect(types(boxOn, { types: ["deceased"] }, { includeDeceased: true })).toEqual(["10", "12"]);
+  });
+
+  it("filters never add rows and never bring back deceased without the box", () => {
+    expect(types(boxOn, {}, { includeDeceased: false })).toEqual(["1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+    expect(types(boxOn, { types: ["deceased", NOT_RECORDED_TYPE] }, { includeDeceased: false })).toEqual(["7", "8"]);
+    for (const f of [{ types: ["transferred"] }, { homes: ["#9 Hill (Hill LLC)"] }, { contact: [CONTACT_NO] }, { name: "first1" }]) {
+      const out = applyFormerResidentFilters(boxOff, { ...EMPTY_FILTERS, ...f }, {});
+      expect(out.every(r => boxOff.includes(r))).toBe(true);
+      expect(out.length).toBeLessThanOrEqual(boxOff.length);
+    }
+  });
+
+  it("home, contact and text filters", () => {
+    const opts = formerResidentFilterOptions(boxOff);
+    expect(opts.homes).toEqual([
+      { value: "#5 Peace (Peace LLC)", label: "#5 Peace (Peace LLC)", count: 7 },
+      { value: "#9 Hill (Hill LLC)", label: "#9 Hill (Hill LLC)", count: 1 },
+      { value: HOME_NOT_RECORDED, label: HOME_NOT_RECORDED, count: 1 },
+    ]);
+    expect(opts.contact).toEqual([
+      { value: CONTACT_YES, label: "Has contact", count: 1 },
+      { value: CONTACT_NO, label: NO_CONTACT, count: 8 },
+    ]);
+    expect(types(boxOff, { homes: [HOME_NOT_RECORDED] })).toEqual(["8"]);
+    expect(types(boxOff, { contact: [CONTACT_YES] })).toEqual(["1"]);
+    expect(types(boxOff, { name: "LAST4" })).toEqual(["4"]);
+    expect(types(boxOff, { reason: "closer to son" })).toEqual(["6"]);
+    expect(types(boxOff, { notes: "vita bella" })).toEqual(["9"]);
+    expect(types(boxOff, { name: "   " })).toEqual(boxOff.map(r => r.resident_id));
+    expect(isFormerResidentFilterActive({ ...EMPTY_FILTERS, notes: "x" })).toBe(true);
+  });
+
+  it("exports respect filters: same rows, same order as on screen", () => {
+    const f = { ...EMPTY_FILTERS, types: ["transferred", "family"], contact: [CONTACT_NO] };
+    const onScreen = applyFormerResidentFilters(boxOff, f, { includeDeceased: false });
+    const out = formerResidentsExportPayload(boxOff, f, { includeDeceased: false });
+    expect(out.rows.map(r => r[0])).toEqual(onScreen.map(r => `${r.first_name} ${r.last_name}`));
+    expect(out.rows.map(r => r[0])).toEqual(["First2 Last2", "First3 Last3", "First4 Last4", "First5 Last5"]);
+    expect(out).toEqual(toFormerResidentExport(onScreen));
+    expect(formerResidentsExportPayload(boxOff, EMPTY_FILTERS, {})).toEqual(toFormerResidentExport(boxOff));
   });
 });

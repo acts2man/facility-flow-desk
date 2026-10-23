@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabaseClient";
 import { Card, CardContent } from "@/components/ui/card";
@@ -7,17 +7,42 @@ import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Download, Loader2 } from "lucide-react";
+import { Download, Loader2, RotateCcw } from "lucide-react";
+import { MultiSelect } from "@/components/ui/multi-select";
 import { exportCSV, exportXLSX, exportPDF } from "@/lib/reportExporters";
 import { todayLA } from "@/lib/dateLA";
 import {
   formerResidentsRpcArgs, defaultRange, residentName, homeLabel, hasContact, noteTypeLabel,
-  toFormerResidentExport, formerResidentsQueryKey, formerResidentsView, NO_CONTACT, DATE_NOT_RECORDED,
+  formerResidentsQueryKey, formerResidentsView, NO_CONTACT, DATE_NOT_RECORDED,
+  EMPTY_FILTERS, formerResidentFilterOptions, applyFormerResidentFilters, isFormerResidentFilterActive,
+  formerResidentsExportPayload,
 } from "@/lib/placementReports";
+
+// A column multi-select: `null` = everything (the default). Picking every
+// option again stores null, so the column counts as unfiltered.
+function ColumnFilter({ label, options, value, onChange, allLabel }) {
+  const all = options.map(o => o.value);
+  return (
+    <div className="space-y-1">
+      <label className="block text-xs font-medium text-gray-500">{label}</label>
+      <MultiSelect
+        options={options}
+        value={value ?? all}
+        onChange={next => onChange(all.length && all.every(v => next.includes(v)) ? null : next)}
+        showSelectAll
+        allSelectedLabel={allLabel}
+        placeholder="None selected"
+        className="w-52"
+      />
+    </div>
+  );
+}
 
 // Former Residents — read-only. Every rule lives in
 // public.placement_report_former_residents(); this screen only picks the date
-// window and the "Include deceased" box. Exports use the rows on screen.
+// window and the "Include deceased" box. The column filters below only narrow
+// the rows the function returned (applyFormerResidentFilters). Exports use the
+// rows on screen.
 export default function FormerResidentsReport() {
   const initial = defaultRange();
   const [mode, setMode] = useState("last60");
@@ -25,6 +50,8 @@ export default function FormerResidentsReport() {
   const [to, setTo] = useState(initial.to);
   const [includeDeceased, setIncludeDeceased] = useState(false);
   const [openNotes, setOpenNotes] = useState(() => new Set());
+  const [filters, setFilters] = useState(EMPTY_FILTERS);
+  const setFilter = (k, v) => setFilters(f => ({ ...f, [k]: v }));
 
   const args = formerResidentsRpcArgs({ mode, from, to, includeDeceased });
   const customIncomplete = mode === "custom" && (!from || !to);
@@ -40,13 +67,16 @@ export default function FormerResidentsReport() {
   });
 
   const view = formerResidentsView({ customIncomplete, isLoading, error, rows });
+  const options = useMemo(() => formerResidentFilterOptions(rows, { includeDeceased }), [rows, includeDeceased]);
+  const shown = useMemo(() => applyFormerResidentFilters(rows, filters, { includeDeceased }), [rows, filters, includeDeceased]);
+  const filterActive = isFormerResidentFilterActive(filters);
   const rangeText = mode === "all" ? "All time" : mode === "custom" ? `${from || "…"} to ${to || "…"}` : `Last 60 days (${initial.from} to ${initial.to})`;
 
   const doExport = (fn) => {
-    const { headers, rows: body } = toFormerResidentExport(rows);
+    const { headers, rows: body } = formerResidentsExportPayload(rows, filters, { includeDeceased });
     fn({
       filename: `former-residents-${todayLA()}`,
-      title: `Former Residents — ${rangeText}${includeDeceased ? " — including deceased" : ""}`,
+      title: `Former Residents — ${rangeText}${includeDeceased ? " — including deceased" : ""}${filterActive ? " — filtered" : ""}`,
       headers,
       rows: body,
     });
@@ -96,17 +126,38 @@ export default function FormerResidentsReport() {
           Include deceased
         </label>
         <div className="flex gap-2 ml-auto">
-          <Button variant="outline" className="gap-2" disabled={!rows.length} onClick={() => doExport(exportCSV)}><Download className="w-4 h-4" /> CSV</Button>
-          <Button variant="outline" className="gap-2" disabled={!rows.length} onClick={() => doExport(exportXLSX)}><Download className="w-4 h-4" /> Excel</Button>
-          <Button variant="outline" className="gap-2" disabled={!rows.length} onClick={() => doExport(exportPDF)}><Download className="w-4 h-4" /> PDF</Button>
+          <Button variant="outline" className="gap-2" disabled={!shown.length} onClick={() => doExport(exportCSV)}><Download className="w-4 h-4" /> CSV</Button>
+          <Button variant="outline" className="gap-2" disabled={!shown.length} onClick={() => doExport(exportXLSX)}><Download className="w-4 h-4" /> Excel</Button>
+          <Button variant="outline" className="gap-2" disabled={!shown.length} onClick={() => doExport(exportPDF)}><Download className="w-4 h-4" /> PDF</Button>
         </div>
       </div>
 
       {(view === "rows" || view === "empty") && (
         <p className="text-sm text-gray-600" data-testid="former-residents-count">
-          {`${rows.length} resident${rows.length === 1 ? "" : "s"}`} · {rangeText}
+          {filterActive
+            ? `${shown.length} of ${rows.length} resident${rows.length === 1 ? "" : "s"}`
+            : `${rows.length} resident${rows.length === 1 ? "" : "s"}`} · {rangeText}
           {mode !== "all" && " · residents with no discharge date appear only under All time"}
         </p>
+      )}
+
+      {view === "rows" && (
+        <div className="flex flex-wrap items-end gap-3" data-testid="former-residents-filters">
+          <ColumnFilter label="Type" options={options.types} value={filters.types} onChange={v => setFilter("types", v)} allLabel="All types" />
+          <ColumnFilter label="Home left" options={options.homes} value={filters.homes} onChange={v => setFilter("homes", v)} allLabel="All homes" />
+          <ColumnFilter label="Family contact" options={options.contact} value={filters.contact} onChange={v => setFilter("contact", v)} allLabel="Any contact" />
+          {[["name", "Name"], ["reason", "Reason"], ["notes", "Notes"]].map(([k, label]) => (
+            <div key={k} className="space-y-1">
+              <label className="block text-xs font-medium text-gray-500">{label}</label>
+              <Input value={filters[k]} onChange={e => setFilter(k, e.target.value)} placeholder={`Search ${label.toLowerCase()}`} className="w-40" />
+            </div>
+          ))}
+          {filterActive && (
+            <Button variant="ghost" className="gap-2" onClick={() => setFilters(EMPTY_FILTERS)}>
+              <RotateCcw className="w-4 h-4" /> Reset filters
+            </Button>
+          )}
+        </div>
       )}
 
       {view === "incomplete" && <p className="text-sm text-amber-700">Pick both dates to run a custom range.</p>}
@@ -124,7 +175,12 @@ export default function FormerResidentsReport() {
           <p className="p-8 text-center text-sm text-gray-500" data-testid="former-residents-empty">No former residents match these filters.</p>
         </Card>
       )}
-      {view === "rows" && (
+      {view === "rows" && shown.length === 0 && (
+        <Card>
+          <p className="p-8 text-center text-sm text-gray-500" data-testid="former-residents-filtered-empty">No residents match the column filters.</p>
+        </Card>
+      )}
+      {view === "rows" && shown.length > 0 && (
         <Card>
           <CardContent className="p-0 overflow-x-auto">
             <table className="w-full text-sm">
@@ -141,10 +197,10 @@ export default function FormerResidentsReport() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 align-top">
-                {rows.map(r => {
+                {shown.map(r => {
                   const notes = Array.isArray(r.notes) ? r.notes : [];
                   const expanded = openNotes.has(r.resident_id);
-                  const shown = expanded ? notes : notes.slice(0, 1);
+                  const visibleNotes = expanded ? notes : notes.slice(0, 1);
                   return (
                     <tr key={r.resident_id}>
                       <td className="px-3 py-2 font-medium text-gray-900 whitespace-nowrap">
@@ -158,7 +214,7 @@ export default function FormerResidentsReport() {
                       <td className="px-3 py-2 text-gray-700">
                         {notes.length === 0 ? <span className="text-gray-400">—</span> : (
                           <div className="space-y-2">
-                            {shown.map((n, i) => (
+                            {visibleNotes.map((n, i) => (
                               <div key={i} className="whitespace-pre-line">
                                 <span className={`text-xs font-semibold ${n.discharge_related ? "text-amber-700" : "text-gray-500"}`}>
                                   {noteTypeLabel(n.note_type)}{n.created_at ? ` · ${String(n.created_at).slice(0, 10)}` : ""}
