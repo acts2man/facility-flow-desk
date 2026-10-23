@@ -2,9 +2,12 @@ import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
-import { useOccupancyData } from "@/hooks/useOccupancyData";
 import { telHref } from "@/lib/telHref";
-import { TRACKER_QUERY_KEYS, fetchTrackerBillingProfiles } from "@/lib/vacancyTrackerData";
+import {
+  TRACKER_QUERY_KEYS,
+  fetchTrackerAssignments, fetchTrackerBeds, fetchTrackerBillingProfiles, fetchTrackerResidents, fetchTrackerRooms,
+} from "@/lib/vacancyTrackerData";
+import { SNAPSHOT_VIEWS, vacantBedsByFacility, filterSnapshotHomes } from "@/lib/snapshotVacancies";
 import {
   isMCRecup, isMCLongTerm, isMasterCare, isASC, isILS, isKaiser, isAlta, isPrivatePay,
 } from "@/lib/payerCanonical";
@@ -13,11 +16,13 @@ import {
  * Resident Snapshot — live-data port of the approved premium mockup.
  *
  * DATA (all live, no hardcoded roster):
- *   • useOccupancyData() → facilities / rooms / beds / activeAssignments /
- *     perFacility (source of truth: Assignment → Bed → Room → Facility).
- *   • Residents fetched by id via base44.entities.Resident.filter({ id:{ $in } })
- *     (select * — id is included; the name on each row links to /residents/:id)
- *     built from the active assignments (mirrors FinanceCollections.jsx:63-71).
+ *   • Facilities, rooms, beds, assignments and residents come from the SAME
+ *     reads and query keys as the Business Vacancy Tracker (Occupancy.jsx):
+ *     ["facilities"] plus the complete reads in vacancyTrackerData.js, so both
+ *     tabs see the same rows (source of truth: Assignment → Bed → Room →
+ *     Facility). The name on each row links to /residents/:id.
+ *   • Red "open bed" cards: snapshotVacancies.js, using isBookableOpening()
+ *     exactly as the tracker does, so their count is the tracker's Vacant.
  *   • Payer per resident derived through the canonical PayerAlias helpers
  *     (payerCanonical.js) off the resident's active BillingProfile — same
  *     precedence rule Occupancy.jsx uses (primary profile wins).
@@ -129,49 +134,62 @@ function Header({ theme, setTheme, totalPlaced }) {
   );
 }
 
-export default function ResidentSnapshot() {
+// The initial* props only set the starting filters (the tab mounts with none:
+// All homes, payer All, empty search). Tests use them to render each view.
+export default function ResidentSnapshot({ initialView = "all", initialPayer = "ALL", initialQuery = "" } = {}) {
   const [theme, setTheme] = useState("dark");
-  const [query, setQuery] = useState("");
-  const [payer, setPayer] = useState("ALL");
+  const [query, setQuery] = useState(initialQuery);
+  const [payer, setPayer] = useState(initialPayer);
+  const [view, setView] = useState(initialView);
 
   // ── Live reads ────────────────────────────────────────────────────────────
-  const occ = useOccupancyData();
-  const { facilities, rooms, beds, activeAssignments, perFacility } = occ;
-
-  const residentIds = useMemo(
-    () => Array.from(new Set(activeAssignments.map((a) => a.resident_id).filter(Boolean))),
-    [activeAssignments],
-  );
-
-  // Residents by id (mirrors FinanceCollections.jsx:63-71). Explicit limit so a
-  // ~200-resident roster is never clipped by a default page cap.
-  const residentsQ = useQuery({
-    queryKey: ["snapshot-residents", residentIds.length],
-    queryFn: () => (residentIds.length ? base44.entities.Resident.filter({ id: { $in: residentIds } }, null, residentIds.length) : []),
-    enabled: residentIds.length > 0,
-    staleTime: 5 * 60 * 1000,
-  });
-  // Shared query keys with Occupancy.jsx so the React Query cache is reused.
-  // Billing profiles use the tracker's complete read (every row, not 1,000).
+  // Same query keys as Occupancy.jsx so both tabs share one cache and read the
+  // same rows. Beds, rooms, assignments, residents and billing profiles use the
+  // tracker's complete reads (every row, not the first 1,000).
+  const facilitiesQ  = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list() });
+  const roomsQ       = useQuery({ queryKey: TRACKER_QUERY_KEYS.rooms,       queryFn: fetchTrackerRooms });
+  const bedsQ        = useQuery({ queryKey: TRACKER_QUERY_KEYS.beds,        queryFn: fetchTrackerBeds });
+  const assignmentsQ = useQuery({ queryKey: TRACKER_QUERY_KEYS.assignments, queryFn: fetchTrackerAssignments });
+  const residentsQ   = useQuery({ queryKey: TRACKER_QUERY_KEYS.residents,   queryFn: fetchTrackerResidents });
   const billingQ = useQuery({ queryKey: TRACKER_QUERY_KEYS.billingProfiles, queryFn: fetchTrackerBillingProfiles });
   const aliasesQ = useQuery({ queryKey: ["payer-aliases"], queryFn: () => base44.entities.PayerAlias.list() });
   const holdsQ = useQuery({ queryKey: ["all-active-holds"], queryFn: () => base44.entities.ResidentHoldEvent.filter({ status: "active" }) });
 
+  const facilities = facilitiesQ.data || [];
+  const rooms = roomsQ.data || [];
+  const beds = bedsQ.data || [];
+  const assignments = assignmentsQ.data || [];
   const residents = residentsQ.data || [];
   const billingProfiles = billingQ.data || [];
   const payerAliases = aliasesQ.data || [];
   const activeHolds = holdsQ.data || [];
 
   // ── Derivations ───────────────────────────────────────────────────────────
+  const activeAssignments = useMemo(() => assignments.filter((a) => a.status === "active"), [assignments]);
   const residentMap = useMemo(() => Object.fromEntries(residents.map((r) => [r.id, r])), [residents]);
   const aliasMap = useMemo(() => Object.fromEntries(payerAliases.map((a) => [a.id, a])), [payerAliases]);
   const bedById = useMemo(() => new Map(beds.map((b) => [b.id, b])), [beds]);
   const roomById = useMemo(() => new Map(rooms.map((r) => [r.id, r])), [rooms]);
+  // facility id → { occupied, total } for the "N/M" pill: total = beds in the
+  // home's rooms, occupied = active assignments on those beds (same math the
+  // occupancy hook used for this pill).
   const perFacilityById = useMemo(() => {
+    const facilityByRoom = new Map(rooms.map((r) => [r.id, r.facility_id]));
+    const facilityByBed = new Map();
     const m = {};
-    for (const pf of perFacility) m[pf.facility.id] = pf;
+    for (const f of facilities) m[f.id] = { occupied: 0, total: 0 };
+    for (const b of beds) {
+      const fid = facilityByRoom.get(b.room_id);
+      if (!fid || !m[fid]) continue;
+      facilityByBed.set(b.id, fid);
+      m[fid].total++;
+    }
+    for (const a of activeAssignments) {
+      const fid = facilityByBed.get(a.bed_id);
+      if (fid) m[fid].occupied++;
+    }
     return m;
-  }, [perFacility]);
+  }, [facilities, rooms, beds, activeAssignments]);
 
   // resident_id → payer code, primary profile preferred (same rule as Occupancy).
   const payerByResident = useMemo(() => {
@@ -223,35 +241,51 @@ export default function ResidentSnapshot() {
     return map;
   }, [activeAssignments, residentMap, bedById, roomById, payerByResident, onHold]);
 
+  // facility id → open beds (red cards), ordered by room then bed.
+  const vacantByFacility = useMemo(
+    () => vacantBedsByFacility(mainFacilities, rooms, beds),
+    [mainFacilities, rooms, beds],
+  );
+
   const totalPlaced = useMemo(
     () => Object.values(residentsByFacility).reduce((s, l) => s + l.length, 0),
     [residentsByFacility],
   );
 
-  const isLoading = occ.isLoading || residentsQ.isLoading || billingQ.isLoading || aliasesQ.isLoading;
-  const isError = occ.isError || residentsQ.isError || billingQ.isError || aliasesQ.isError;
+  const reads = [facilitiesQ, roomsQ, bedsQ, assignmentsQ, residentsQ, billingQ, aliasesQ];
+  const isLoading = reads.some((r) => r.isLoading);
+  const isError = reads.some((r) => r.isError);
 
   // ── Filter for render ─────────────────────────────────────────────────────
+  // Residents filter exactly as before (payer chip, then search on name / home
+  // / payer). Red cards: hidden by any payer chip other than All, shown in a
+  // search only when it matches the home's name. "Vacancies Only" shows red
+  // cards alone and ignores the payer chips.
   const q = query.trim().toLowerCase();
+  const payersIgnored = view === "vacancies_only";
   const cards = [];
   let shown = 0;
   if (!isLoading && !isError) {
-    mainFacilities.forEach((f) => {
-      let list = residentsByFacility[f.id] || [];
-      if (payer !== "ALL") list = list.filter((r) => r.code === payer);
-      const facName = cleanFacilityName(f.name);
-      if (q) {
-        list = list.filter((r) =>
+    const homes = filterSnapshotHomes({
+      facilities: mainFacilities.map((f) => ({ facility: f, facName: cleanFacilityName(f.name) })),
+      residentsByFacility,
+      vacantByFacility,
+      view,
+      payer,
+      q,
+      matchResident: (r, facName) =>
+        (payer === "ALL" || r.code === payer) &&
+        (!q ||
           r.name.toLowerCase().includes(q) ||
           facName.toLowerCase().includes(q) ||
-          (PAYER_NAME[r.code] || "").toLowerCase().includes(q));
-      }
-      if (!list.length) return;
-      shown += list.length;
-      const pf = perFacilityById[f.id];
-      const occLabel = pf ? `${pf.occupied}/${pf.total}` : `${list.length}`;
-      cards.push({ facility: f, facName, list, occLabel });
+          (PAYER_NAME[r.code] || "").toLowerCase().includes(q)),
     });
+    for (const h of homes) {
+      shown += h.list.length + h.vacant.length;
+      const pf = perFacilityById[h.facility.id];
+      const occLabel = pf ? `${pf.occupied}/${pf.total}` : `${h.list.length}`;
+      cards.push({ ...h, occLabel });
+    }
   }
 
   // ── Render ────────────────────────────────────────────────────────────────
@@ -272,10 +306,18 @@ export default function ResidentSnapshot() {
         </div>
 
         <div className="filters">
+          <span className="fl">Show</span>
+          {SNAPSHOT_VIEWS.map(([value, label]) => (
+            <span key={value} className={`chip ${view === value ? "on" : ""}`} onClick={() => setView(value)}>{label}</span>
+          ))}
+        </div>
+
+        {/* In "Vacancies Only" the payer chips are greyed out and ignored. */}
+        <div className={`filters ${payersIgnored ? "off" : ""}`} aria-disabled={payersIgnored || undefined}>
           <span className="fl">Payer</span>
-          <span className={`chip ${payer === "ALL" ? "on" : ""}`} onClick={() => setPayer("ALL")}>All</span>
+          <span className={`chip ${payer === "ALL" ? "on" : ""}`} onClick={() => !payersIgnored && setPayer("ALL")}>All</span>
           {PAYER_CHIPS.map(([code, label]) => (
-            <span key={code} className={`chip ${payer === code ? "on" : ""}`} onClick={() => setPayer(code)}>
+            <span key={code} className={`chip ${payer === code ? "on" : ""}`} onClick={() => !payersIgnored && setPayer(code)}>
               <span className="swatch" style={{ background: `var(--${code.toLowerCase()})` }} />
               {label}
             </span>
@@ -301,7 +343,7 @@ export default function ResidentSnapshot() {
         ) : (
           <>
             <div className="grid">
-              {cards.map(({ facility, facName, list, occLabel }, i) => (
+              {cards.map(({ facility, facName, list, vacant, occLabel }, i) => (
                 <div className="fac" key={facility.id} style={{ animationDelay: `${i * 30}ms` }}>
                   <div className="fac-h">
                     <div className="fac-id">
@@ -333,6 +375,18 @@ export default function ResidentSnapshot() {
                         </div>
                       </div>
                     ))}
+                    {/* Open beds: red, not clickable. Same beds the Business
+                        Vacancy Tracker counts as Vacant. */}
+                    {vacant.map((v) => (
+                      <div className="bed vacant" key={v.id} data-vacant-bed="">
+                        <div className="avatar">{v.bedLabel}</div>
+                        <div className="vt-nm">Room {v.roomNumber} · Bed {v.bedLabel}</div>
+                        <div className="vt-chips">
+                          <span className="flag">Vacant</span>
+                          <span className="py">{v.typeLabel}</span>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 </div>
               ))}
@@ -340,12 +394,13 @@ export default function ResidentSnapshot() {
             {shown === 0 && (
               <div className="empty">
                 <div className="big">No matches</div>
-                Try a different name or clear the payer filter.
+                Try a different name, clear the payer filter, or switch to All homes.
               </div>
             )}
             <div className="foot">
               Live data from the occupancy tracker (Assignment → Bed → Room → Facility).
               Flags shown: Shared room, LOA (active hold), Pending wrap. Other statuses are hidden until a data source exists.
+              Red cards are open beds, the same beds the Business Vacancy Tracker counts as Vacant.
             </div>
           </>
         )}
