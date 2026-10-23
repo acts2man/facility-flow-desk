@@ -12,7 +12,7 @@ import { exportCSV, exportXLSX, exportPDF } from "@/lib/reportExporters";
 import { todayLA } from "@/lib/dateLA";
 import {
   formerResidentsRpcArgs, defaultRange, residentName, homeLabel, hasContact, noteTypeLabel,
-  toFormerResidentExport, NO_CONTACT, DATE_NOT_RECORDED,
+  toFormerResidentExport, formerResidentsQueryKey, formerResidentsView, NO_CONTACT, DATE_NOT_RECORDED,
 } from "@/lib/placementReports";
 
 // Former Residents — read-only. Every rule lives in
@@ -30,7 +30,7 @@ export default function FormerResidentsReport() {
   const customIncomplete = mode === "custom" && (!from || !to);
 
   const { data: rows = [], isLoading, error } = useQuery({
-    queryKey: ["placement-report-former-residents", args],
+    queryKey: formerResidentsQueryKey(args),
     enabled: !customIncomplete,
     queryFn: async () => {
       const { data, error } = await supabase.rpc("placement_report_former_residents", args);
@@ -39,6 +39,7 @@ export default function FormerResidentsReport() {
     },
   });
 
+  const view = formerResidentsView({ customIncomplete, isLoading, error, rows });
   const rangeText = mode === "all" ? "All time" : mode === "custom" ? `${from || "…"} to ${to || "…"}` : `Last 60 days (${initial.from} to ${initial.to})`;
 
   const doExport = (fn) => {
@@ -101,21 +102,31 @@ export default function FormerResidentsReport() {
         </div>
       </div>
 
-      <p className="text-sm text-gray-600">
-        {isLoading ? "Loading…" : `${rows.length} resident${rows.length === 1 ? "" : "s"}`} · {rangeText}
-        {mode !== "all" && " · residents with no discharge date appear only under All time"}
-      </p>
+      {(view === "rows" || view === "empty") && (
+        <p className="text-sm text-gray-600" data-testid="former-residents-count">
+          {`${rows.length} resident${rows.length === 1 ? "" : "s"}`} · {rangeText}
+          {mode !== "all" && " · residents with no discharge date appear only under All time"}
+        </p>
+      )}
 
-      {customIncomplete && <p className="text-sm text-amber-700">Pick both dates to run a custom range.</p>}
-      {error && <p className="text-sm text-red-600">Could not load the report: {error.message}</p>}
+      {view === "incomplete" && <p className="text-sm text-amber-700">Pick both dates to run a custom range.</p>}
+      {view === "error" && (
+        <p className="text-sm text-red-600" role="alert" data-testid="former-residents-error">
+          Could not load the report: {error?.message || "unknown error"}
+        </p>
+      )}
 
-      <Card>
-        <CardContent className="p-0 overflow-x-auto">
-          {isLoading ? (
-            <div className="p-8 flex justify-center"><Loader2 className="w-5 h-5 animate-spin text-gray-400" /></div>
-          ) : rows.length === 0 ? (
-            <p className="p-8 text-center text-sm text-gray-500">No former residents match these filters.</p>
-          ) : (
+      {view === "loading" && (
+        <div className="p-8 flex justify-center"><Loader2 className="w-5 h-5 animate-spin text-gray-400" /></div>
+      )}
+      {view === "empty" && (
+        <Card>
+          <p className="p-8 text-center text-sm text-gray-500" data-testid="former-residents-empty">No former residents match these filters.</p>
+        </Card>
+      )}
+      {view === "rows" && (
+        <Card>
+          <CardContent className="p-0 overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="bg-gray-50 text-left text-xs uppercase tracking-wide text-gray-500">
                 <tr>
@@ -179,9 +190,9 @@ export default function FormerResidentsReport() {
                 })}
               </tbody>
             </table>
-          )}
-        </CardContent>
-      </Card>
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 }
