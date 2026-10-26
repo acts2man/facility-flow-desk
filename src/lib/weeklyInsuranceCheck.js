@@ -6,6 +6,7 @@
 // (migration 20261021040047_weekly_insurance_check.sql); these helpers only
 // shape what the page shows and say the database's refusals in plain words.
 import { canRecordWeeklyInsuranceCheck } from "@/lib/permissions";
+import { PCP_STATUS_MEDICARE } from "@/lib/pcpStatus";
 
 export const PROOF_BUCKET = "insurance-check-proofs";
 // The bucket refuses anything over 5 MB; stay a little under it.
@@ -171,6 +172,7 @@ export function crmCoverageText(row) {
 export function crmPcpText(row) {
   if (row?.crm_pcp_name) return row.crm_pcp_name;
   if (row?.crm_pcp_status === "override") return "No PCP (bypass on file)";
+  if (row?.crm_pcp_status === PCP_STATUS_MEDICARE) return "No PCP needed (Medicare)";
   return "No PCP in the CRM";
 }
 

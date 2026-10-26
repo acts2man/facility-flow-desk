@@ -7,6 +7,7 @@ import { computeNextInvoiceDate } from "@/lib/computeNextInvoiceDate";
 import { computeNextInvoiceDateFromStart, payTermsStringFromDays, CANONICAL_TO_BILLING_TYPE } from "@/lib/billingProfileDefaults";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { computeActivationScore } from "@/lib/computeActivationScore";
+import { PCP_STATUS_MEDICARE, medicarePcpUpdates, resolveOverrideAlertsForMedicare } from "@/lib/pcpStatus";
 import { persistResidentDocsIdempotent } from "@/lib/residentDocs";
 import ErrorBoundary from "@/components/ui/ErrorBoundary";
 import { allDatesPassValidation, validateYearInRange, currentYearPT } from "@/lib/dateValidation";
@@ -646,6 +647,13 @@ function ActivationWizardBody() {
         residentUpdates.pcp_override_date = new Date().toISOString();
       } else if (draft?.pcp_choice === "unknown") {
         residentUpdates.pcp_status = "unknown";
+      } else if (draft?.pcp_choice === PCP_STATUS_MEDICARE) {
+        // Medicare: no PCP required. Optional chosen doctor only; no
+        // appointment, bypass fields or alert. pcp_address is written only
+        // once the column exists (select * returns the key).
+        Object.assign(residentUpdates, medicarePcpUpdates(draft, {
+          hasAddressColumn: Object.prototype.hasOwnProperty.call(resident || {}, "pcp_address"),
+        }));
       }
 
       // P3.1 backstop: if the discharge-paperwork email was sent from this
@@ -691,6 +699,9 @@ function ActivationWizardBody() {
           pcp_appointment_date: draft.pcp_appointment_date, pcp_appointment_time: draft.pcp_appointment_time,
           current_pcp_name: draft.current_pcp_name,
         }).catch(err => console.error("PCP alert failed:", err));
+      } else if (draft?.pcp_choice === PCP_STATUS_MEDICARE) {
+        // No alert for Medicare. Close a stale bypass alert if one is open.
+        await resolveOverrideAlertsForMedicare(base44, effectiveResidentId, "PCP status set to Medicare - No PCP required via activation wizard");
       } else if (draft?.pcp_choice === "unknown") {
         // existing_resident_import path with no known PCP — raise pcp_unknown_at_import.
         try {

@@ -11,6 +11,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
 import { canEditPCP } from "@/lib/permissions";
+import {
+  PCP_STATUS_MEDICARE, PCP_STATUS_LABELS, MEDICARE_PCP_NOTE,
+  medicarePcpUpdates, medicareChosenDoctor, resolveOverrideAlertsForMedicare,
+} from "@/lib/pcpStatus";
 
 /**
  * PCPSection — Primary Care Physician display + Edit PCP dialog.
@@ -51,7 +55,7 @@ export default function PCPSection({ resident, onUpdated }) {
 
   const handleSavePCP = async () => {
     setSavingPCP(true);
-    const updates = { pcp_status: pcpForm.pcp_status };
+    let updates = { pcp_status: pcpForm.pcp_status };
     // pcp_address ships in migration 20261013193728. Only write it once the
     // column exists (select * returns the key), so a save never fails before
     // the migration is live.
@@ -82,8 +86,16 @@ export default function PCPSection({ resident, onUpdated }) {
       updates.pcp_override_by = userEmail;
       updates.pcp_override_date = new Date().toISOString();
       updates.pcp_override_resolved_at = null;
+    } else if (pcpForm.pcp_status === PCP_STATUS_MEDICARE) {
+      // Chosen doctor is optional; no appointment, bypass or alert fields.
+      updates = medicarePcpUpdates(pcpForm, { hasAddressColumn });
     }
     await base44.entities.Resident.update(resident.id, updates);
+
+    // Medicare needs no PCP, so an open bypass alert no longer applies.
+    if (pcpForm.pcp_status === PCP_STATUS_MEDICARE) {
+      await resolveOverrideAlertsForMedicare(base44, resident.id, "PCP status changed to Medicare - No PCP required via Edit PCP dialog");
+    }
 
     // If the resident is moving OFF "unknown" (i.e. status now set to anything
     // other than null/unknown), resolve any open pcp_unknown_at_import alert
@@ -213,6 +225,25 @@ export default function PCPSection({ resident, onUpdated }) {
           </div>
         )}
 
+        {/* MEDICARE — no PCP required; chosen doctor optional */}
+        {resident.pcp_status === PCP_STATUS_MEDICARE && (() => {
+          const doctor = medicareChosenDoctor(resident);
+          return (
+            <div className="space-y-1.5">
+              <div><span className="text-xs text-muted-foreground block">PCP Status</span>
+                <span className="text-sm font-semibold text-sky-700">{PCP_STATUS_LABELS[PCP_STATUS_MEDICARE]}</span></div>
+              {doctor && (
+                <div>
+                  <span className="text-xs text-muted-foreground block">Chosen doctor</span>
+                  {doctor.name && <span className="text-sm font-medium text-foreground block">{doctor.name}</span>}
+                  {doctor.phone && <span className="text-sm text-foreground block">{doctor.phone}</span>}
+                  {doctor.address && <span className="text-sm text-foreground block">{doctor.address}</span>}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
         {/* OVERRIDE */}
         {(resident.pcp_status === "override" || (!resident.pcp_status && resident.pcp_override_reason)) && (
           <div className="space-y-2">
@@ -270,6 +301,7 @@ export default function PCPSection({ resident, onUpdated }) {
                   { value: "existing", label: "Existing PCP" },
                   { value: "override", label: "Bypass (no appointment)" },
                   { value: "unknown", label: "Unknown — to investigate" },
+                  { value: PCP_STATUS_MEDICARE, label: PCP_STATUS_LABELS[PCP_STATUS_MEDICARE] },
                 ].map(opt => (
                   <div key={opt.value} className="flex items-center gap-2">
                     <input type="radio" id={`pcp_edit_${opt.value}`} checked={pcpForm.pcp_status === opt.value}
@@ -354,6 +386,24 @@ export default function PCPSection({ resident, onUpdated }) {
                     className="mt-1"
                   />
                   <p className="text-xs text-muted-foreground mt-1">Leave blank for permanent. If set, the system auto-resolves and re-evaluates after this date.</p>
+                </div>
+              </>
+            )}
+            {pcpForm.pcp_status === PCP_STATUS_MEDICARE && (
+              <>
+                <p className="text-xs text-sky-800 bg-sky-50 border border-sky-200 rounded-md p-3">{MEDICARE_PCP_NOTE}</p>
+                <p className="text-sm font-medium">Chosen doctor (optional)</p>
+                <div>
+                  <Label>Doctor Name</Label>
+                  <Input placeholder="Dr. Jane Smith" value={pcpForm.current_pcp_name} onChange={e => setPcpForm(f => ({ ...f, current_pcp_name: e.target.value }))} className="mt-1" />
+                </div>
+                <div>
+                  <Label>Doctor Phone</Label>
+                  <Input placeholder="(916) 555-1234" value={pcpForm.current_pcp_phone} onChange={e => setPcpForm(f => ({ ...f, current_pcp_phone: e.target.value }))} className="mt-1" />
+                </div>
+                <div>
+                  <Label>Doctor Address</Label>
+                  <Input placeholder="123 Main St, Sacramento, CA 95814" value={pcpForm.pcp_address} onChange={e => setPcpForm(f => ({ ...f, pcp_address: e.target.value }))} className="mt-1" />
                 </div>
               </>
             )}

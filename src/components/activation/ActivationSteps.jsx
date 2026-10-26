@@ -52,6 +52,7 @@ import {
   WRAP_PACKET_TYPES,
 } from "@/lib/wrapPacket";
 import { persistResidentDocsIdempotent } from "@/lib/residentDocs";
+import { PCP_STATUS_MEDICARE, PCP_STATUS_LABELS, MEDICARE_PCP_NOTE } from "@/lib/pcpStatus";
 
 // ─── Step 1: Placement Details ────────────────────────────────────────────────
 export function Step1PlacementDetails({ resident, assignment, room, facility, bed, inPersonAssessment, onNeedConvert }) {
@@ -1189,17 +1190,19 @@ function PCPOverrideFields({ draft, onDraftChange, showErrors }) {
 function PCPStep({ draft, onDraftChange, showErrors }) {
   const isExistingImport = draft?.activation_mode === "existing_resident_import";
 
-  // New-move-in option set (3) vs existing-import option set (4).
+  // New-move-in option set (4) vs existing-import option set (5).
   const NEW_MOVE_IN_OPTIONS = [
     { value: "cheema",   label: "Cheema PCP — transitioning to Cheema" },
     { value: "existing", label: "Existing PCP — staying with current provider" },
     { value: "override", label: "Bypass — no appointment scheduled (requires category)", emphasis: true },
+    { value: PCP_STATUS_MEDICARE, label: PCP_STATUS_LABELS[PCP_STATUS_MEDICARE] },
   ];
   const EXISTING_IMPORT_OPTIONS = [
     { value: "cheema",   label: "Already a Cheema patient" },
     { value: "existing", label: "Has their own existing PCP" },
     { value: "override", label: "On bypass — no PCP needed (requires category)", emphasis: true },
     { value: "unknown",  label: "Unknown — need to investigate later" },
+    { value: PCP_STATUS_MEDICARE, label: PCP_STATUS_LABELS[PCP_STATUS_MEDICARE] },
   ];
   const options = isExistingImport ? EXISTING_IMPORT_OPTIONS : NEW_MOVE_IN_OPTIONS;
 
@@ -1326,6 +1329,42 @@ function PCPStep({ draft, onDraftChange, showErrors }) {
       {/* Override / bypass branch — shared by both modes */}
       {draft?.pcp_choice === "override" && (
         <PCPOverrideFields draft={draft} onDraftChange={onDraftChange} showErrors={showErrors} />
+      )}
+
+      {/* Medicare branch — both modes. No PCP required; chosen doctor optional,
+          no appointment date, no alert. */}
+      {draft?.pcp_choice === PCP_STATUS_MEDICARE && (
+        <div className="ml-6 space-y-3 p-4 bg-sky-50 border border-sky-200 rounded-lg">
+          <p className="text-xs text-sky-800 font-semibold">{MEDICARE_PCP_NOTE}</p>
+          <p className="text-xs text-sky-800 font-semibold">Chosen doctor (optional)</p>
+          <div>
+            <Label>Doctor Name</Label>
+            <Input
+              placeholder="Dr. Jane Smith"
+              value={draft?.current_pcp_name || ""}
+              onChange={e => onDraftChange({ current_pcp_name: e.target.value })}
+              className="mt-1"
+            />
+          </div>
+          <div>
+            <Label>Doctor Phone</Label>
+            <Input
+              placeholder="(916) 555-1234"
+              value={draft?.current_pcp_phone || ""}
+              onChange={e => onDraftChange({ current_pcp_phone: e.target.value })}
+              className="mt-1"
+            />
+          </div>
+          <div>
+            <Label>Doctor Address</Label>
+            <Input
+              placeholder="123 Main St, Sacramento, CA 95814"
+              value={draft?.pcp_address || ""}
+              onChange={e => onDraftChange({ pcp_address: e.target.value })}
+              className="mt-1"
+            />
+          </div>
+        </div>
       )}
 
       {/* Unknown branch — existing-import only */}
