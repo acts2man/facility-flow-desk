@@ -71,6 +71,7 @@ const DOC_TYPE_LABELS = {
   conservatorship_packet:        "Conservatorship Packet",
   payee_application:             "Payee Application",
   medication_list:               "Medication List",
+  pcs_form:                      "PCS Form",
   other:                         "Other",
 };
 
@@ -138,6 +139,7 @@ const DOC_TYPE_GROUPS = [
       "tb_test",
       "medication_list",
       "conservatorship_packet",
+      "pcs_form",
     ],
   },
   {
@@ -191,6 +193,7 @@ const DOC_TYPE_COLORS = {
   ach_cc_form:                   "bg-red-100 text-red-700",
   ssi_award_letter:              "bg-lime-100 text-lime-700",
   conservatorship_packet:        "bg-slate-100 text-slate-700",
+  pcs_form:                      "bg-teal-100 text-teal-700",
   payee_application:             "bg-emerald-100 text-emerald-700",
   medication_list:               "bg-sky-100 text-sky-700",
   other:                         "bg-gray-100 text-gray-600",
