@@ -47,6 +47,7 @@ const RD_TYPE_LABELS = {
   conservatorship_packet:        "Conservatorship Packet",
   payee_application:             "Payee Application",
   medication_list:               "Medication List",
+  pcs_form:                      "PCS Form",
   other:                         "Other",
 };
 
