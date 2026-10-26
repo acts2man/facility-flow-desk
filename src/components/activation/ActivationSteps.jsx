@@ -1187,7 +1187,8 @@ function PCPOverrideFields({ draft, onDraftChange, showErrors }) {
   );
 }
 
-function PCPStep({ draft, onDraftChange, showErrors }) {
+// Exported so the PCP step can be rendered by tests.
+export function PCPStep({ draft, onDraftChange, showErrors }) {
   const isExistingImport = draft?.activation_mode === "existing_resident_import";
 
   // New-move-in option set (4) vs existing-import option set (5).

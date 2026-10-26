@@ -4,9 +4,13 @@
 // "medicare_no_pcp" — Medicare plans do not assign or require a PCP. The
 // resident may optionally record a doctor they chose (and change it any time).
 // That doctor reuses the existing columns current_pcp_name / current_pcp_phone /
-// pcp_address. No appointment date, no bypass fields, and nothing here raises
-// an alert or a task: fire_pcp_alert and sync_motivecare_prep_alerts match only
-// 'override' / 'cheema' / 'existing' exactly, so this status never reaches them.
+// pcp_address. No appointment date and no bypass fields. Choosing it raises no
+// alert: the wizard never calls fire_pcp_alert for it (that function's else
+// branch WOULD raise an appointment alert for any non-bypass value), and
+// sync_motivecare_prep_alerts reads dates only for cheema/existing. It does NOT
+// stop the weekly insurance check's PCP tasks, which come from the checker's
+// answer; resident_has_crm_pcp() is false for this status (owner decision
+// pending), so such a pcp_followup cannot be closed with Mark done.
 
 export const PCP_STATUS_MEDICARE = "medicare_no_pcp";
 
@@ -19,7 +23,7 @@ export const PCP_STATUS_LABELS = {
 };
 
 export const MEDICARE_PCP_NOTE =
-  "Medicare plans do not require a PCP. No PCP tasks or alerts will be created.";
+  "Medicare plans do not require a PCP. Choosing this creates no PCP appointment alert or bypass review.";
 
 const clean = (v) => {
   const s = typeof v === "string" ? v.trim() : "";

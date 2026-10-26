@@ -1,163 +1,206 @@
 // "Medicare - No PCP required" (resident.pcp_status = 'medicare_no_pcp').
-// Pins: the saved fields with and without a chosen doctor, that no alert or task
-// is raised for it (client save paths and the two database functions that raise
-// PCP alerts), that a stale bypass alert is closed on the switch, and the labels.
-import { describe, it, expect, vi } from "vitest";
-import fs from "node:fs";
-import path from "node:path";
+// These run the save code the activation wizard and the Edit PCP dialog call
+// (src/lib/pcpSave.js) against a recording fake client, and assert on what was
+// written and what alerts ended up open or resolved.
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
   PCP_STATUS_MEDICARE, PCP_STATUS_LABELS, medicarePcpUpdates, medicareChosenDoctor,
   resolveOverrideAlertsForMedicare,
 } from "@/lib/pcpStatus";
+import {
+  wizardPcpResidentUpdates, pcpStepFieldsOk, fireWizardPcpAlerts, dialogPcpUpdates, saveDialogPcp,
+} from "@/lib/pcpSave";
 import { computeIntakeChecklist } from "@/lib/computeIntakeChecklist";
 import { crmPcpText } from "@/lib/weeklyInsuranceCheck";
 
-const read = (p) => fs.readFileSync(path.resolve(process.cwd(), p), "utf8");
 const RES = "9ed17829-c287-4ec0-9f58-4b3add70c02a";
+const OTHER = "11111111-2222-3333-4444-555555555555";
+// A resident row as select * returns it once pcp_address exists.
+const resident = { id: RES, first_name: "Test", last_name: "Resident", pcp_status: "override", pcp_address: null, created_by: "creator@example.com" };
 
-describe("medicare_no_pcp value and label", () => {
+// Recording fake of the base44 alias: Resident.update, SystemAlert
+// filter/update/create over an in-memory table, functions.invoke, auth.me.
+function fakeClient(alerts = []) {
+  const table = alerts.map((a) => ({ ...a }));
+  const calls = { residentUpdates: [], alertCreates: [], alertUpdates: [], invokes: [] };
+  const matches = (row, q) => Object.entries(q).every(([k, v]) => (v === null ? row[k] == null : row[k] === v));
+  return {
+    table, calls,
+    entities: {
+      Resident: { update: vi.fn(async (id, data) => { calls.residentUpdates.push({ id, data }); return { id, ...data }; }) },
+      SystemAlert: {
+        filter: vi.fn(async (q) => table.filter((r) => matches(r, q)).map((r) => ({ ...r }))),
+        update: vi.fn(async (id, data) => { calls.alertUpdates.push({ id, data }); Object.assign(table.find((r) => r.id === id), data); return {}; }),
+        create: vi.fn(async (data) => { calls.alertCreates.push(data); table.push({ id: `new${table.length}`, ...data }); return {}; }),
+      },
+    },
+    functions: { invoke: vi.fn((name, args) => { calls.invokes.push({ name, args }); return Promise.resolve({}); }) },
+    auth: { me: vi.fn(async () => ({ email: "staff@example.com" })) },
+  };
+}
+
+// Open alerts a resident might have when switched to Medicare.
+const seedAlerts = () => [
+  { id: "ov1", context_key: `pcp_override_${RES}`, alert_type: "pcp_override", resolved_at: null },
+  { id: "appt1", context_key: `pcp_appt_${RES}`, alert_type: "pcp_appointment_scheduled", resolved_at: null },
+  { id: "unk1", context_key: `pcp_unknown_${RES}`, alert_type: "pcp_unknown_at_import", resolved_at: null },
+  { id: "ovOther", context_key: `pcp_override_${OTHER}`, alert_type: "pcp_override", resolved_at: null },
+];
+const isOpen = (c, id) => c.table.find((r) => r.id === id).resolved_at == null;
+
+const WITH_DOCTOR = { current_pcp_name: " Dr. Lee ", current_pcp_phone: "916-555-0100", pcp_address: " 1 Main St " };
+const SAVED_WITH_DOCTOR = {
+  pcp_status: "medicare_no_pcp", cheema_pcp: false,
+  current_pcp_name: "Dr. Lee", current_pcp_phone: "916-555-0100", pcp_address: "1 Main St",
+};
+const SAVED_NO_DOCTOR = {
+  pcp_status: "medicare_no_pcp", cheema_pcp: false,
+  current_pcp_name: null, current_pcp_phone: null, pcp_address: null,
+};
+
+describe("value and label", () => {
   it("stores medicare_no_pcp and shows 'Medicare - No PCP required'", () => {
     expect(PCP_STATUS_MEDICARE).toBe("medicare_no_pcp");
     expect(PCP_STATUS_LABELS.medicare_no_pcp).toBe("Medicare - No PCP required");
   });
 });
 
-describe("saving Medicare", () => {
-  it("with a chosen doctor writes name, phone and address (trimmed)", () => {
-    expect(medicarePcpUpdates({ current_pcp_name: " Dr. Lee ", current_pcp_phone: "916-555-0100", pcp_address: " 1 Main St " }))
+describe("activation wizard — resident save (wizardPcpResidentUpdates)", () => {
+  it("with a chosen doctor writes status, cheema_pcp=false, name, phone and address", () => {
+    expect(wizardPcpResidentUpdates({ pcp_choice: "medicare_no_pcp", ...WITH_DOCTOR }, resident)).toEqual(SAVED_WITH_DOCTOR);
+  });
+
+  it("without a doctor writes the status with the doctor fields cleared", () => {
+    expect(wizardPcpResidentUpdates({ pcp_choice: "medicare_no_pcp" }, resident)).toEqual(SAVED_NO_DOCTOR);
+  });
+
+  it("writes no appointment, bypass or expiry fields even if the draft still holds them", () => {
+    const draft = { pcp_choice: "medicare_no_pcp", pcp_appointment_date: "2026-11-01", pcp_override_reason_category: "hospice", pcp_override_expires_at: "2027-01-01", cheema_appt_date: "2026-11-02" };
+    expect(wizardPcpResidentUpdates(draft, resident)).toEqual(SAVED_NO_DOCTOR);
+  });
+
+  it("leaves pcp_address out only when the column is not on the resident row", () => {
+    const { pcp_address: _drop, ...noColumn } = resident;
+    const out = wizardPcpResidentUpdates({ pcp_choice: "medicare_no_pcp", ...WITH_DOCTOR }, noColumn);
+    expect(out).not.toHaveProperty("pcp_address");
+    expect(out.current_pcp_name).toBe("Dr. Lee");
+  });
+
+  it("other statuses write what they did before", () => {
+    expect(wizardPcpResidentUpdates({ pcp_choice: "cheema", cheema_appt_date: "2026-11-01" }, resident))
+      .toEqual({ pcp_status: "cheema", cheema_pcp: true, cheema_appt_date: "2026-11-01", cheema_appt_time: null });
+    expect(wizardPcpResidentUpdates({ pcp_choice: "unknown" }, resident)).toEqual({ pcp_status: "unknown" });
+  });
+});
+
+describe("activation wizard — Next button (pcpStepFieldsOk)", () => {
+  it("lets Medicare through with no doctor, and with one", () => {
+    expect(pcpStepFieldsOk({ pcp_choice: "medicare_no_pcp" })).toBe(true);
+    expect(pcpStepFieldsOk({ pcp_choice: "medicare_no_pcp", ...WITH_DOCTOR })).toBe(true);
+  });
+
+  it("still blocks Existing without name/phone and Bypass without a category", () => {
+    expect(pcpStepFieldsOk({ pcp_choice: "existing", current_pcp_name: "Dr. A" })).toBe(false);
+    expect(pcpStepFieldsOk({ pcp_choice: "override" })).toBe(false);
+    expect(pcpStepFieldsOk({ pcp_choice: "override", pcp_override_reason_category: "hospice" })).toBe(true);
+  });
+});
+
+describe("activation wizard — alerts (fireWizardPcpAlerts)", () => {
+  for (const mode of ["new_move_in", "existing_resident_import"]) {
+    it(`${mode}: Medicare raises nothing and resolves only this resident's open bypass alert`, async () => {
+      const c = fakeClient(seedAlerts());
+      await fireWizardPcpAlerts(c, { draft: { pcp_choice: "medicare_no_pcp", activation_mode: mode, ...WITH_DOCTOR }, residentId: RES, resName: "Test Resident" });
+      expect(c.calls.invokes).toEqual([]);
+      expect(c.calls.alertCreates).toEqual([]);
+      expect(c.calls.alertUpdates).toHaveLength(1);
+      expect(c.calls.alertUpdates[0].id).toBe("ov1");
+      expect(c.calls.alertUpdates[0].data).toEqual({
+        resolved_at: expect.any(String),
+        resolved_by: "pcp_status_set",
+        resolved_notes: "PCP status set to Medicare - No PCP required via activation wizard",
+      });
+      expect(isOpen(c, "ov1")).toBe(false);
+      expect(isOpen(c, "appt1")).toBe(true);
+      expect(isOpen(c, "ovOther")).toBe(true);
+    });
+  }
+
+  it("Bypass still invokes firePCPAlert, Unknown still creates its alert", async () => {
+    const c = fakeClient();
+    await fireWizardPcpAlerts(c, { draft: { pcp_choice: "override", pcp_override_reason: "x" }, residentId: RES, resName: "T R" });
+    expect(c.calls.invokes).toEqual([{ name: "firePCPAlert", args: { pcp_choice: "override", resident_id: RES, res_name: "T R", pcp_override_reason: "x" } }]);
+    await fireWizardPcpAlerts(c, { draft: { pcp_choice: "unknown", activation_mode: "existing_resident_import" }, residentId: RES, resName: "T R" });
+    expect(c.calls.alertCreates.map((a) => a.context_key)).toEqual([`pcp_unknown_${RES}`]);
+  });
+});
+
+describe("Edit PCP dialog — save (saveDialogPcp)", () => {
+  let c;
+  beforeEach(() => { c = fakeClient(seedAlerts()); });
+
+  it("with a chosen doctor writes the doctor and creates no alert", async () => {
+    await saveDialogPcp(c, resident, { pcp_status: "medicare_no_pcp", ...WITH_DOCTOR, pcp_appointment_date: "2026-11-01" });
+    expect(c.calls.residentUpdates).toEqual([{ id: RES, data: SAVED_WITH_DOCTOR }]);
+    expect(c.calls.alertCreates).toEqual([]);
+    expect(c.calls.invokes).toEqual([]);
+  });
+
+  it("without a doctor writes the status with the doctor fields cleared", async () => {
+    await saveDialogPcp(c, resident, { pcp_status: "medicare_no_pcp", current_pcp_name: "", current_pcp_phone: "", pcp_address: "" });
+    expect(c.calls.residentUpdates).toEqual([{ id: RES, data: SAVED_NO_DOCTOR }]);
+    expect(c.calls.alertCreates).toEqual([]);
+  });
+
+  it("resolves this resident's bypass and unknown alerts, nothing else", async () => {
+    await saveDialogPcp(c, resident, { pcp_status: "medicare_no_pcp" });
+    const byId = Object.fromEntries(c.calls.alertUpdates.map((u) => [u.id, u.data]));
+    expect(Object.keys(byId).sort()).toEqual(["ov1", "unk1"]);
+    expect(byId.ov1).toEqual({ resolved_at: expect.any(String), resolved_by: "pcp_status_set", resolved_notes: "PCP status changed to Medicare - No PCP required via Edit PCP dialog" });
+    expect(isOpen(c, "appt1")).toBe(true);
+    expect(isOpen(c, "ovOther")).toBe(true);
+  });
+
+  it("switching to Cheema or Existing leaves the bypass alert open (unchanged, see #962)", async () => {
+    await saveDialogPcp(c, resident, { pcp_status: "existing", current_pcp_name: "Dr. A", current_pcp_phone: "1" });
+    expect(isOpen(c, "ov1")).toBe(true);
+    expect(isOpen(c, "unk1")).toBe(false);
+  });
+
+  it("other statuses write what they did before", async () => {
+    expect(await dialogPcpUpdates(c, resident, { pcp_status: "override", pcp_override_reason_category: "hospice" }))
       .toEqual({
-        pcp_status: "medicare_no_pcp", cheema_pcp: false,
-        current_pcp_name: "Dr. Lee", current_pcp_phone: "916-555-0100", pcp_address: "1 Main St",
+        pcp_status: "override", cheema_pcp: false, pcp_override_reason: null, pcp_override_reason_category: "hospice",
+        pcp_override_expires_at: null, pcp_override_by: "staff@example.com", pcp_override_date: expect.any(String), pcp_override_resolved_at: null,
       });
   });
+});
 
-  it("without a doctor saves the status with the doctor fields empty (nothing required)", () => {
-    expect(medicarePcpUpdates({ current_pcp_name: "  ", current_pcp_phone: "", pcp_address: undefined }))
-      .toEqual({
-        pcp_status: "medicare_no_pcp", cheema_pcp: false,
-        current_pcp_name: null, current_pcp_phone: null, pcp_address: null,
-      });
-    expect(medicarePcpUpdates({})).toMatchObject({ pcp_status: "medicare_no_pcp" });
+describe("resolveOverrideAlertsForMedicare", () => {
+  it("never throws, so the save is not blocked", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const client = { entities: { SystemAlert: { filter: vi.fn().mockRejectedValue(new Error("down")), update: vi.fn() } } };
+    await expect(resolveOverrideAlertsForMedicare(client, RES)).resolves.toBeUndefined();
+    warn.mockRestore();
   });
+});
 
-  it("never writes appointment, bypass or expiration fields", () => {
-    const keys = Object.keys(medicarePcpUpdates({ current_pcp_name: "Dr. Lee" }));
-    for (const k of keys) expect(k).not.toMatch(/appointment|appt|override|expires/);
-  });
-
-  it("leaves pcp_address out when the column is not there yet", () => {
+describe("helpers and displays", () => {
+  it("medicarePcpUpdates / medicareChosenDoctor", () => {
     expect(medicarePcpUpdates({ pcp_address: "x" }, { hasAddressColumn: false })).not.toHaveProperty("pcp_address");
-  });
-
-  it("chosen doctor is null when none was entered", () => {
     expect(medicareChosenDoctor({ current_pcp_name: " ", current_pcp_phone: null })).toBeNull();
     expect(medicareChosenDoctor({ current_pcp_name: "Dr. Lee" })).toEqual({ name: "Dr. Lee", phone: null, address: null });
   });
-});
 
-describe("no alerts or tasks for Medicare", () => {
-  const wizard = read("src/pages/ActivationWizard.jsx");
-  const section = read("src/components/residents/PCPSection.jsx");
-
-  const medicareBranch = (src, marker) => {
-    const start = src.indexOf(marker);
-    expect(start).toBeGreaterThan(-1);
-    const end = src.indexOf("} else if", start + marker.length);
-    return src.slice(start, end);
-  };
-
-  it("the wizard's Medicare alert branch calls no alert/task creator, only the bypass-alert close", () => {
-    const branch = medicareBranch(wizard, "} else if (draft?.pcp_choice === PCP_STATUS_MEDICARE) {\n        // No alert");
-    expect(branch).toContain("resolveOverrideAlertsForMedicare(");
-    expect(branch).not.toMatch(/firePCPAlert|SystemAlert\.create|Task\.create|functions\.invoke/);
-  });
-
-  it("the wizard only invokes firePCPAlert for override, or cheema/existing on a new move-in", () => {
-    const calls = [...wizard.matchAll(/if \(draft\?\.pcp_choice === "override"\) \{\s*base44\.functions\.invoke\('firePCPAlert'/g)];
-    expect(calls).toHaveLength(1);
-    expect(wizard).toContain(`} else if (!isExistingImport && (draft?.pcp_choice === "cheema" || draft?.pcp_choice === "existing")) {`);
-    expect(wizard.match(/invoke\('firePCPAlert'/g)).toHaveLength(2);
-  });
-
-  it("the Edit PCP dialog creates no alert or task", () => {
-    expect(section).not.toMatch(/invoke\('firePCPAlert'|SystemAlert\.create\(|Task\.create\(|functions\.invoke\(/);
-  });
-
-  it("fire_pcp_alert's else-branch would raise an appointment alert, so it must never be called for Medicare", () => {
-    const sql = read("supabase/functions-snapshot/fire_pcp_alert.sql");
-    expect(sql).toMatch(/if p_pcp_choice = 'override' then/);
-    expect(sql).toMatch(/else\s+v_alert_type\s+:= 'pcp_appointment_scheduled'/);
-  });
-
-  it("sync_motivecare_prep_alerts reads an appointment date only for cheema / existing", () => {
-    const sql = read("supabase/functions-snapshot/sync_motivecare_prep_alerts.sql");
-    const cases = sql.match(/case when r\.pcp_status='cheema'[\s\S]*?else null end/g);
-    expect(cases).toHaveLength(2);
-    for (const c of cases) {
-      expect(c).toMatch(/when r\.pcp_status='existing' then nullif\(trim\(r\.pcp_appointment_date::text\),''\)/);
-      expect(c).not.toMatch(/current_pcp_name|medicare/);
-    }
-  });
-});
-
-describe("closing a stale bypass alert on the switch", () => {
-  it("resolves open pcp_override_<id> alerts and nothing else", async () => {
-    const filter = vi.fn().mockResolvedValue([{ id: "a1" }, { id: "a2" }]);
-    const update = vi.fn().mockResolvedValue({});
-    const create = vi.fn();
-    await resolveOverrideAlertsForMedicare({ entities: { SystemAlert: { filter, update, create } } }, RES, "n");
-    expect(filter).toHaveBeenCalledWith({ context_key: `pcp_override_${RES}`, resolved_at: null });
-    expect(update).toHaveBeenCalledTimes(2);
-    expect(update.mock.calls[0][1]).toMatchObject({ resolved_by: "pcp_status_set", resolved_notes: "n" });
-    expect(create).not.toHaveBeenCalled();
-  });
-
-  it("never throws, so the save is not blocked", async () => {
-    const filter = vi.fn().mockRejectedValue(new Error("down"));
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    await expect(resolveOverrideAlertsForMedicare({ entities: { SystemAlert: { filter, update: vi.fn() } } }, RES)).resolves.toBeUndefined();
-    warn.mockRestore();
-  });
-
-  it("is called only for the Medicare status in the Edit PCP dialog", () => {
-    const section = read("src/components/residents/PCPSection.jsx");
-    const i = section.indexOf("await resolveOverrideAlertsForMedicare(");
-    expect(section.slice(i - 200, i)).toContain("if (pcpForm.pcp_status === PCP_STATUS_MEDICARE) {");
-    expect(section.match(/resolveOverrideAlertsForMedicare\(/g)).toHaveLength(1);
-  });
-});
-
-describe("where Medicare is displayed", () => {
-  const track = (resident) => computeIntakeChecklist({ resident, profiles: [], aliases: [], insurancePolicies: [] });
-  const pcpItem = (t) => t.compliance.items.find((i) => i.key === "pcp");
-
-  it("intake checklist counts it as done, with or without a doctor", () => {
+  it("intake checklist counts Medicare as done, with or without a doctor", () => {
     for (const r of [{ id: RES, pcp_status: "medicare_no_pcp" }, { id: RES, pcp_status: "medicare_no_pcp", current_pcp_name: "Dr. Lee" }]) {
-      const item = pcpItem(track(r));
+      const item = computeIntakeChecklist({ resident: r, profiles: [], aliases: [], insurancePolicies: [] }).compliance.items.find((i) => i.key === "pcp");
       expect(item.done).toBe(true);
       expect(item.statusText).toBe("Medicare - No PCP required");
     }
   });
 
-  it("weekly insurance check shows 'No PCP needed (Medicare)' when no doctor name comes back", () => {
+  it("weekly insurance check text", () => {
     expect(crmPcpText({ crm_pcp_status: "medicare_no_pcp", crm_pcp_name: null })).toBe("No PCP needed (Medicare)");
-  });
-
-  it("both wizard option lists and the Edit PCP dialog offer it", () => {
-    const steps = read("src/components/activation/ActivationSteps.jsx");
-    const opt = "{ value: PCP_STATUS_MEDICARE, label: PCP_STATUS_LABELS[PCP_STATUS_MEDICARE] }";
-    const newList = steps.slice(steps.indexOf("const NEW_MOVE_IN_OPTIONS"), steps.indexOf("const EXISTING_IMPORT_OPTIONS"));
-    const importList = steps.slice(steps.indexOf("const EXISTING_IMPORT_OPTIONS"), steps.indexOf("const options = isExistingImport"));
-    expect(newList).toContain(opt);
-    expect(importList).toContain(opt);
-    expect(read("src/components/residents/PCPSection.jsx")).toContain(opt);
-  });
-
-  it("the wizard's Medicare section has no appointment date and no required field", () => {
-    const steps = read("src/components/activation/ActivationSteps.jsx");
-    const start = steps.indexOf("{draft?.pcp_choice === PCP_STATUS_MEDICARE && (");
-    const block = steps.slice(start, steps.indexOf("{/* Unknown branch", start));
-    expect(block).toContain("Chosen doctor (optional)");
-    expect(block).not.toMatch(/appointment|ValidatedDateInput|Required|text-destructive/i);
   });
 });
