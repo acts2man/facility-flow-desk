@@ -10,10 +10,20 @@
 //   drain           → unchanged: the cron token alone (the cron sends no login).
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
+import { readFileSync } from "node:fs";
 
 const SERVICE = "service-role-key-xxxxxxxxxxxxxxxxxxxxxxxx";
 const ANON = "anon-key-yyyyyyyyyyyyyyyyyyyyyyyyyyyy";
-const CRON = "tsk_9f3c1a7e42b84d6ea05c8bd371fe2946";
+// The cron token is not written into this file. index.ts compares the request
+// against its own hard-coded constant, so the accepted value is read from that
+// source at run time; FAKE_CRON is the wrong-token case.
+const CRON = (() => {
+  const src = readFileSync(new URL("../../send-period-recaps/index.ts", import.meta.url), "utf8");
+  const m = src.match(/const CRON_TOKEN = "([^"]+)";/);
+  if (!m) throw new Error("CRON_TOKEN constant not found in send-period-recaps/index.ts");
+  return m[1];
+})();
+const FAKE_CRON = "tsk_fake_not_the_real_token_000000000000";
 
 type Login = { id: string; profile: Record<string, unknown>; fa: { assigned_role: string }[]; profileError?: boolean };
 const L = (id: string, role: string | null, o: Record<string, unknown> = {}, x: Partial<Login> = {}): Login => ({
@@ -215,7 +225,7 @@ describe("send-period-recaps: drain is unchanged (cron token, no login)", () => 
   });
 
   it("wrong or missing cron token → 401, even with a signed-in login", async () => {
-    for (const [body, tok] of [[{ action: "drain" }, undefined], [{ action: "drain", cron_token: "nope" }, "tok-troy"]] as const) {
+    for (const [body, tok] of [[{ action: "drain" }, undefined], [{ action: "drain", cron_token: FAKE_CRON }, "tok-troy"]] as const) {
       const res = await call(body, tok);
       expect(res.status).toBe(401);
       expect(await res.json()).toEqual({ ok: false, error: "unauthorized" });
