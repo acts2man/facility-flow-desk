@@ -1,5 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
-import { docNounOf } from "../_shared/caregiverEmails.ts";
+import { docNounOf } from "./_shared/caregiverEmails.ts";
 
 const CRON_TOKEN = "tsk_9f3c1a7e42b84d6ea05c8bd371fe2946";
 const DRAIN_BATCH = 3;
@@ -131,7 +131,7 @@ Deno.serve(async (req) => {
 
   const ready: any[] = [], blocked: any[] = [], already: any[] = [];
   for (const g of groups.values()) {
-    const { data: st } = await supabase.from("staff").select("first_name, last_name, contact_email, email_bounced_at, email_bounce_reason").eq("id", g.staff_id).maybeSingle();
+    const { data: st } = await supabase.from("staff").select("first_name, last_name, contact_email").eq("id", g.staff_id).maybeSingle();
     const { data: sd } = await supabase.from("llc_sender").select("display_name, domain_verified, is_active").eq("llc_id", g.llc_id).maybeSingle();
     const name = `${st?.first_name ?? ""} ${st?.last_name ?? ""}`.trim();
     const unapproved = g.cards.filter((c) => c.status !== "approved");
@@ -140,11 +140,6 @@ Deno.serve(async (req) => {
     const row = { staff_id: g.staff_id, llc_id: g.llc_id, name, llc: sd?.display_name ?? g.llc_id, days: g.cards.length };
     if (existing && existing.status === "sent") { already.push(row); continue; }
     if (!st?.contact_email) { blocked.push({ ...row, reason: "no email address" }); continue; }
-    // A known-bouncing address is blocked for the SAME reason as a missing one —
-    // the recap cannot arrive — but the reason is stated distinctly so whoever is
-    // running the send knows the fix is the address, not the person. Queuing it
-    // would burn a send and mark the recap 'sent' when nothing was delivered.
-    if (st.email_bounced_at) { blocked.push({ ...row, reason: `email bouncing (${st.email_bounce_reason ?? "hard bounce"}) — fix the address on their profile` }); continue; }
     if (!sd?.is_active || !sd?.domain_verified) { blocked.push({ ...row, reason: "LLC domain not verified" }); continue; }
     if (unapproved.length) { blocked.push({ ...row, reason: `${unapproved.length} day(s) not yet approved`, unapproved_dates: unapproved.map((c) => c.work_date).sort() }); continue; }
     ready.push(row);
@@ -165,13 +160,9 @@ Deno.serve(async (req) => {
 });
 
 async function buildRecap(supabase: any, staffId: string, llcId: string, periodStart: string, periodEnd: string) {
-  const { data: st } = await supabase.from("staff").select("first_name, last_name, contact_email, pay_rate, email_bounced_at").eq("id", staffId).maybeSingle();
+  const { data: st } = await supabase.from("staff").select("first_name, last_name, contact_email, pay_rate").eq("id", staffId).maybeSingle();
   const { data: sd } = await supabase.from("llc_sender").select("display_name, from_address, reply_to, brand_color, brand_button, brand_font, doc_noun").eq("llc_id", llcId).maybeSingle();
   if (!st?.contact_email || !sd?.from_address) return { ok: false, error: "missing staff email or sender" };
-  // Re-checked at drain time, not just at preview: a recap can sit queued while a
-  // bounce arrives in between. The caller marks the row status='failed' with this
-  // reason, so it is visible rather than silently reported as sent.
-  if (st.email_bounced_at) return { ok: false, error: "email bouncing — fix the address on their staff profile" };
 
   const { data: facs } = await supabase.from("facility").select("id, display_name, address").eq("llc_id", llcId);
   const facIds = (facs ?? []).map((f: any) => f.id);
