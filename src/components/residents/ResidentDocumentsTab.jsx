@@ -26,7 +26,7 @@ const RD_TYPE_LABELS = {
   form_604:                      "Form 604",
   rate_justification:            "Rate Justification Letter",
   mc_scorecard:                  "MC Scorecard",
-  discharge_paperwork:           "Discharge Paperwork",
+  discharge_paperwork:           "Hospital/ER Discharge Paperwork",
   poi_charity_letter:            "POI / Charity Letter",
   loa:                           "LOA / Authorization",
   sba:                           "SBA (Statement of Benefits Authorization)",
@@ -48,6 +48,7 @@ const RD_TYPE_LABELS = {
   payee_application:             "Payee Application",
   medication_list:               "Medication List",
   pcs_form:                      "PCS Form",
+  move_out_form:                 "Move-Out Form (Self-Discharge)",
   other:                         "Other",
 };
 

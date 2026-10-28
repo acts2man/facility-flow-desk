@@ -49,7 +49,7 @@ const DOC_TYPE_LABELS = {
   form_604:                      "Form 604",
   rate_justification:            "Rate Justification Letter",
   mc_scorecard:                  "MC Scorecard",
-  discharge_paperwork:           "Discharge Paperwork",
+  discharge_paperwork:           "Hospital/ER Discharge Paperwork",
   poi_charity_letter:            "POI / Charity Letter",
   loa:                           "LOA / Authorization",
   sba:                           "SBA (Statement of Benefits Authorization)",
@@ -72,6 +72,7 @@ const DOC_TYPE_LABELS = {
   payee_application:             "Payee Application",
   medication_list:               "Medication List",
   pcs_form:                      "PCS Form",
+  move_out_form:                 "Move-Out Form (Self-Discharge)",
   other:                         "Other",
 };
 
@@ -140,6 +141,7 @@ const DOC_TYPE_GROUPS = [
       "medication_list",
       "conservatorship_packet",
       "pcs_form",
+      "move_out_form",
     ],
   },
   {
@@ -194,6 +196,7 @@ const DOC_TYPE_COLORS = {
   ssi_award_letter:              "bg-lime-100 text-lime-700",
   conservatorship_packet:        "bg-slate-100 text-slate-700",
   pcs_form:                      "bg-teal-100 text-teal-700",
+  move_out_form:                 "bg-orange-100 text-orange-700",
   payee_application:             "bg-emerald-100 text-emerald-700",
   medication_list:               "bg-sky-100 text-sky-700",
   other:                         "bg-gray-100 text-gray-600",
