@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatPlainDate, calcAgePlain, policyDisplayName } from '@/lib/faceSheetFormat';
+import { formatPlainDate, calcAgePlain, policyDisplayName, faceSheetContactRows } from '@/lib/faceSheetFormat';
 import { codeStatusLabel, CODE_STATUS_OPTIONS } from '@/lib/codeStatus';
 import { canAccess } from '@/lib/permissions';
 
@@ -102,5 +102,31 @@ describe('face-sheet route gating', () => {
 
   it('still denies the profile (and therefore the face sheet) to caregivers', () => {
     expect(canAccess('caregiver', 'user', SHEET, [], [])).toBe(false);
+  });
+});
+
+describe('faceSheetContactRows', () => {
+  const contacts = [
+    { id: 'b', name: 'Ann Lee', relationship: 'Daughter', type: 'family', phone: '916-555-0101', email: 'ann@example.com', notes: 'Call after 5pm', created_at: '2026-10-02T00:00:00Z' },
+    { id: 'a', name: 'Bo Ray', relationship: null, type: 'mastercare_navigator', phone: null, email: null, notes: 'secret', created_at: '2026-10-01T00:00:00Z' },
+  ];
+
+  it('never carries notes onto the face sheet', () => {
+    const rows = faceSheetContactRows(contacts);
+    for (const r of rows) expect(r).not.toHaveProperty('notes');
+    expect(JSON.stringify(rows)).not.toContain('Call after 5pm');
+    expect(JSON.stringify(rows)).not.toContain('secret');
+  });
+
+  it('lists every contact, oldest first, with the type label', () => {
+    const rows = faceSheetContactRows(contacts);
+    expect(rows.map(r => r.id)).toEqual(['a', 'b']);
+    expect(rows[0].type).toBe('MasterCare Navigator');
+    expect(rows[1]).toEqual({ id: 'b', name: 'Ann Lee', relationship: 'Daughter', type: 'Family', phone: '916-555-0101', email: 'ann@example.com' });
+  });
+
+  it('returns [] for no contacts', () => {
+    expect(faceSheetContactRows(null)).toEqual([]);
+    expect(faceSheetContactRows([])).toEqual([]);
   });
 });

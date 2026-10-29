@@ -8,13 +8,14 @@ import MasterCareNavigatorCard from "@/components/residents/MasterCareNavigatorC
 import { emailError, EMAIL_ERROR_MESSAGE } from "@/lib/emailValidation";
 import { calcAge } from "@/lib/residentStatus";
 import { format, parseISO } from "date-fns";
-import { User, Phone, Mail, Calendar, Building2, Tag, Pencil, CreditCard, AlertTriangle } from "lucide-react";
+import { User, Phone, Mail, Calendar, Building2, Tag, Pencil, CreditCard, AlertTriangle, StickyNote } from "lucide-react";
 import { codeStatusLabel } from "@/lib/codeStatus";
 import { telHref } from "@/lib/telHref";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useQueryClient } from "@tanstack/react-query";
 
@@ -59,7 +60,11 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
     responsible_party_email: resident.responsible_party_email || "",
     responsible_party_relationship: resident.responsible_party_relationship || "",
     responsible_party_relationship_other: resident.responsible_party_relationship_other || "",
+    responsible_party_notes: resident.responsible_party_notes || "",
   });
+  // The notes column arrives in its own migration; until it exists on the
+  // loaded row the box stays hidden and the save leaves it out.
+  const hasRpNotes = Object.prototype.hasOwnProperty.call(resident, "responsible_party_notes");
   const [saving, setSaving] = useState(false);
   const [rpEmailError, setRpEmailError] = useState(null);
   const qc = useQueryClient();
@@ -88,6 +93,7 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
       responsible_party_email: rpForm.responsible_party_email,
       responsible_party_relationship: rpForm.responsible_party_relationship || null,
       responsible_party_relationship_other: rpForm.responsible_party_relationship_other || null,
+      ...(hasRpNotes ? { responsible_party_notes: rpForm.responsible_party_notes.trim() || null } : {}),
     });
     qc.invalidateQueries({ queryKey: ["residents"] });
     setSaving(false);
@@ -256,11 +262,11 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
         <div className="rounded-lg border border-blue-200 bg-blue-50/60 px-4 py-3">
           <div className="flex items-center justify-between mb-2">
             <p className="text-sm font-bold text-blue-900 uppercase tracking-wide">Personal Contact / Responsible Party</p>
-            <Button size="sm" variant="ghost" className="h-6 px-2 text-xs text-blue-700 hover:text-blue-900" onClick={() => { setRpForm({ responsible_party_name: resident.responsible_party_name || "", responsible_party_phone: resident.responsible_party_phone || "", responsible_party_email: resident.responsible_party_email || "", responsible_party_relationship: resident.responsible_party_relationship || "", responsible_party_relationship_other: resident.responsible_party_relationship_other || "" }); setEditRPOpen(true); }}>
+            <Button size="sm" variant="ghost" className="h-6 px-2 text-xs text-blue-700 hover:text-blue-900" onClick={() => { setRpForm({ responsible_party_name: resident.responsible_party_name || "", responsible_party_phone: resident.responsible_party_phone || "", responsible_party_email: resident.responsible_party_email || "", responsible_party_relationship: resident.responsible_party_relationship || "", responsible_party_relationship_other: resident.responsible_party_relationship_other || "", responsible_party_notes: resident.responsible_party_notes || "" }); setEditRPOpen(true); }}>
               <Pencil className="w-3 h-3 mr-1" />Edit
             </Button>
           </div>
-          {(resident.responsible_party_name || resident.responsible_party_phone || resident.responsible_party_email) ? (
+          {(resident.responsible_party_name || resident.responsible_party_phone || resident.responsible_party_email || resident.responsible_party_notes) ? (
             <div className="space-y-1.5">
               <InfoRow icon={User} label="Name" value={resident.responsible_party_name} />
               {resident.responsible_party_relationship && (
@@ -278,6 +284,15 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
               )}
               <InfoRow icon={Phone} label="Phone" value={resident.responsible_party_phone} />
               <InfoRow icon={Mail}  label="Email" value={resident.responsible_party_email} />
+              {resident.responsible_party_notes && (
+                <div className="flex items-start gap-2 text-sm">
+                  <StickyNote className="w-3.5 h-3.5 text-muted-foreground mt-0.5 shrink-0" />
+                  <div className="min-w-0">
+                    <span className="text-muted-foreground text-xs block">Notes</span>
+                    <span className="text-foreground whitespace-pre-wrap break-words">{resident.responsible_party_notes}</span>
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <p className="text-xs text-blue-700 italic">No responsible party on file — click Edit to add.</p>
@@ -349,6 +364,19 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
               />
               {rpEmailError && <p className="text-xs text-red-600 mt-1">{EMAIL_ERROR_MESSAGE}</p>}
             </div>
+            {hasRpNotes && (
+              <div>
+                <Label>Notes</Label>
+                <Textarea
+                  value={rpForm.responsible_party_notes}
+                  onChange={e => setRpForm(f => ({ ...f, responsible_party_notes: e.target.value }))}
+                  className="mt-1"
+                  rows={3}
+                  maxLength={2000}
+                  placeholder="e.g. Best time to call, who to ask for"
+                />
+              </div>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditRPOpen(false)}>Cancel</Button>
