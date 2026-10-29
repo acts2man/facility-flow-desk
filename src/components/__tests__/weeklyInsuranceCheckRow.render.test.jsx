@@ -71,6 +71,17 @@ describe("CheckRow markup", () => {
   });
 });
 
+describe("CheckRow — no PCP follow-up line", () => {
+  it("shows it for Medicare and Bypass rows, not for others", () => {
+    const med = renderToString(<CheckRow row={{ ...row, crm_pcp_status: "medicare_no_pcp", crm_pcp_name: null }} check={null} names={{}} />);
+    expect(med).toContain('data-testid="wic-pcp-no-followup"');
+    expect(med).toContain("No PCP follow-up for this resident (Medicare - No PCP required).");
+    const byp = renderToString(<CheckRow row={{ ...row, crm_pcp_status: "override", crm_pcp_name: null }} check={null} names={{}} />);
+    expect(byp).toContain("No PCP follow-up for this resident (Bypass on file).");
+    expect(renderToString(<CheckRow row={row} check={null} names={{}} />)).not.toContain("wic-pcp-no-followup");
+  });
+});
+
 describe("recordCheck → record_weekly_insurance_check arguments", () => {
   beforeEach(() => { rpc.calls.length = 0; });
   const ALL = Object.fromEntries(REQUIRED_BOXES.map((b) => [b.key, true]));

@@ -9,6 +9,7 @@ import {
   isWeeklyInsuranceCheckVisible, DEFAULT_VISIBLE_TO, filterWorklist, worklistCounts, worklistWeek,
   buildProofPath, proofExtension, saveBlocker, explainCheckError, LAPSED_MESSAGE, RECUPERATIVE_ONLY_SOURCE,
   REQUIRED_BOXES, PCP_ANSWERS, missingBoxes, residentTabHref, RESIDENT_TABS, crmCoverageText, crmPcpText, formatDob,
+  PCP_FOLLOWUP_NOT_NEEDED_STATUSES, pcpFollowupNotNeeded, pcpFollowupNotNeededText, pcpAnswerHint,
 } from "@/lib/weeklyInsuranceCheck";
 import { imagesFromClipboard } from "@/lib/clipboardImages";
 
@@ -357,5 +358,45 @@ describe("guard rails in the source", () => {
   it("the role list stays primary-role only (no additional_roles in the gate)", () => {
     expect(canRecordWeeklyInsuranceCheck("resident_services_coordinator")).toBe(true);
     expect(canRecordWeeklyInsuranceCheck("compliance_manager")).toBe(false);
+  });
+});
+
+describe("no PCP follow-up for Medicare / Bypass (migration 20261028235638)", () => {
+  const SKIP = "supabase/migrations/20261028235638_pcp_followup_not_needed.sql";
+  const skipSql = read(SKIP);
+  const fn = skipSql.slice(skipSql.indexOf("create or replace function public.pcp_followup_not_needed("));
+
+  it("the client list equals pcp_followup_not_needed()'s list", () => {
+    const list = fn.slice(0, fn.indexOf("$$;")).match(/pcp_status in \(([^)]*)\)/)[1];
+    const vals = [...list.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
+    expect(vals.sort()).toEqual([...PCP_FOLLOWUP_NOT_NEEDED_STATUSES].sort());
+    expect(PCP_FOLLOWUP_NOT_NEEDED_STATUSES.sort()).toEqual(["medicare_no_pcp", "override"]);
+  });
+
+  it("the new function has no grants and the migration removes no function", () => {
+    expect(skipSql).toMatch(/revoke all on function public\.pcp_followup_not_needed\(uuid\) from public, anon, authenticated;/);
+    expect(skipSql).not.toMatch(/grant execute on function public\.pcp_followup_not_needed/);
+    expect(skipSql).not.toMatch(/\bdrop\b/i);
+  });
+
+  it("only Medicare and Bypass rows are skipped", () => {
+    expect(pcpFollowupNotNeeded({ crm_pcp_status: "medicare_no_pcp" })).toBe(true);
+    expect(pcpFollowupNotNeeded({ crm_pcp_status: "override" })).toBe(true);
+    for (const s of ["existing", "cheema", "unknown", null, undefined]) expect(pcpFollowupNotNeeded({ crm_pcp_status: s })).toBe(false);
+  });
+
+  it("the row line names the reason", () => {
+    expect(pcpFollowupNotNeededText({ crm_pcp_status: "medicare_no_pcp" })).toBe("No PCP follow-up for this resident (Medicare - No PCP required).");
+    expect(pcpFollowupNotNeededText({ crm_pcp_status: "override" })).toBe("No PCP follow-up for this resident (Bypass on file).");
+    expect(pcpFollowupNotNeededText({ crm_pcp_status: "unknown" })).toBeNull();
+  });
+
+  it("the not-verified hint says no task for skipped rows; other hints are unchanged", () => {
+    const nv = PCP_ANSWERS.find((a) => a.value === "not_verified");
+    const dnm = PCP_ANSWERS.find((a) => a.value === "does_not_match");
+    expect(pcpAnswerHint(nv, { crm_pcp_status: "medicare_no_pcp" })).toBe("The check still counts. No follow-up task is created for this resident.");
+    expect(pcpAnswerHint(nv, { crm_pcp_status: "unknown" })).toBe(nv.hint);
+    expect(pcpAnswerHint(dnm, { crm_pcp_status: "override" })).toBe(dnm.hint);
+    expect(pcpAnswerHint(undefined, { crm_pcp_status: "override" })).toBeNull();
   });
 });

@@ -10,7 +10,7 @@ import {
   buildProofPath, explainCheckError, saveBlocker, LAPSED_MESSAGE,
   OUTCOME_LABELS, STATUS_LABELS, RECUPERATIVE_ONLY_SOURCE,
   REQUIRED_BOXES, PCP_ANSWERS, PCP_ANSWER_LABELS, residentTabHref,
-  formatDob, crmCoverageText, crmPcpText,
+  formatDob, crmCoverageText, crmPcpText, pcpAnswerHint, pcpFollowupNotNeededText,
 } from "@/lib/weeklyInsuranceCheck";
 import { uploadProof, recordCheck } from "@/lib/weeklyInsuranceCheckApi";
 
@@ -214,6 +214,9 @@ export default function CheckRow({ row, check, names, onSaved }) {
                 <div className="text-sm">
                   PCP <span className="text-xs text-muted-foreground">(CRM: {crmPcpText(row)})</span>
                 </div>
+                {pcpFollowupNotNeededText(row) && (
+                  <p className="text-xs text-sky-800" data-testid="wic-pcp-no-followup">{pcpFollowupNotNeededText(row)}</p>
+                )}
                 <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="PCP">
                   {PCP_ANSWERS.map((a) => (
                     <Button
@@ -230,7 +233,7 @@ export default function CheckRow({ row, check, names, onSaved }) {
                     </Button>
                   ))}
                 </div>
-                {pcpChoice?.hint && <p className="text-xs text-muted-foreground">{pcpChoice.hint}</p>}
+                {pcpAnswerHint(pcpChoice, row) && <p className="text-xs text-muted-foreground">{pcpAnswerHint(pcpChoice, row)}</p>}
                 {pcpChoice?.needsNote && (
                   <Textarea
                     value={pcpNote}
