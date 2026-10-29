@@ -130,6 +130,33 @@ export const PCP_ANSWERS = [
 
 export const PCP_ANSWER_LABELS = Object.fromEntries(PCP_ANSWERS.map((a) => [a.value, a.label]));
 
+// resident.pcp_status values that never get a PCP follow-up, home gap or chase
+// (owner decisions 2026-10-27): Medicare - No PCP required and Bypass (expired or
+// not). "Does not match" still creates the CRM-correction task for them. Mirrors
+// public.pcp_followup_not_needed() (migration 20261028235638);
+// weeklyInsuranceCheck.test.js fails if the two lists drift.
+export const PCP_FOLLOWUP_NOT_NEEDED_STATUSES = ["medicare_no_pcp", "override"];
+
+/** True when a "No PCP in CRM / could not verify" answer creates no follow-up for this row. */
+export function pcpFollowupNotNeeded(row) {
+  return PCP_FOLLOWUP_NOT_NEEDED_STATUSES.includes(row?.crm_pcp_status);
+}
+
+/** The line shown under the PCP heading when this row never gets a follow-up, else null. */
+export function pcpFollowupNotNeededText(row) {
+  if (!pcpFollowupNotNeeded(row)) return null;
+  const why = row.crm_pcp_status === "override" ? "Bypass on file" : "Medicare - No PCP required";
+  return `No PCP follow-up for this resident (${why}).`;
+}
+
+/** The hint under the chosen PCP answer, for this row. */
+export function pcpAnswerHint(answer, row) {
+  if (answer?.value === "not_verified" && pcpFollowupNotNeeded(row)) {
+    return "The check still counts. No follow-up task is created for this resident.";
+  }
+  return answer?.hint || null;
+}
+
 /** Labels of the boxes not ticked yet, in screen order. */
 export function missingBoxes(boxes) {
   return REQUIRED_BOXES.filter((b) => boxes?.[b.key] !== true).map((b) => b.label);
