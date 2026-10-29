@@ -196,13 +196,19 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
       // Built ONLY when the user (with permission) actually changed the flag or
       // its reason. When unchanged, the DNR columns are never referenced, so
       // ordinary edits keep working even before the migration is run. Turning
-      // ON requires a reason and stamps who/when; turning OFF clears everything.
+      // ON requires a reason and stamps who/when (the database re-stamps who/when
+      // itself and refuses a blank reason). Turning OFF is NOT done here: the
+      // database refuses it from a direct write — removal goes through
+      // "Remove flag" (Executive Director / App Manager, writes a note).
       const prevDnr = resident.do_not_readmit === true;
       const prevDnrReason = resident.do_not_readmit_reason || "";
       const dnrChanged =
         canEditDnr &&
         (dnrOn !== prevDnr || (dnrOn && dnrReason.trim() !== prevDnrReason.trim()));
       let dnrPatch = null;
+      if (dnrChanged && prevDnr && !dnrOn) {
+        throw new Error("Remove a Do Not Readmit flag with \"Remove flag\" on the resident's banner (Executive Director / App Manager).");
+      }
       if (dnrChanged) {
         if (dnrOn) {
           if (!dnrReason.trim()) {
@@ -213,13 +219,6 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
             do_not_readmit_reason: dnrReason.trim(),
             do_not_readmit_set_at: new Date().toISOString(),
             do_not_readmit_set_by: actualUser?.email || null,
-          };
-        } else {
-          dnrPatch = {
-            do_not_readmit: false,
-            do_not_readmit_reason: null,
-            do_not_readmit_set_at: null,
-            do_not_readmit_set_by: null,
           };
         }
       }
@@ -548,6 +547,8 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
                     type="checkbox"
                     id="do_not_readmit"
                     checked={dnrOn}
+                    // An existing flag is removed only through "Remove flag".
+                    disabled={resident?.do_not_readmit === true}
                     onChange={(e) => setDnrOn(e.target.checked)}
                     className="w-4 h-4 mt-0.5 accent-red-600"
                   />
@@ -559,6 +560,11 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
                     <p className="text-xs text-muted-foreground mt-0.5">
                       Blocks admission/placement of this resident with an override warning. Not the medical DNR (Do Not Resuscitate).
                     </p>
+                    {resident?.do_not_readmit === true && (
+                      <p className="text-xs text-red-800 mt-1">
+                        To remove the flag, use "Remove flag" on the resident's banner (Executive Director / App Manager only).
+                      </p>
+                    )}
                   </div>
                 </div>
                 {dnrOn && (

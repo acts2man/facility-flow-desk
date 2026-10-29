@@ -53,3 +53,17 @@ export function formatDoNotReadmitSetAt(setAt) {
     return null;
   }
 }
+
+/**
+ * Primary functional roles that may REMOVE a Do-Not-Readmit flag. Client twin
+ * of public.can_remove_do_not_readmit() (the real gate: the database refuses a
+ * removal from anyone else, and refuses a removal by direct write from
+ * everyone — it only goes through clear_resident_do_not_readmit, which writes
+ * an Administrative note). doNotReadmit.test.js checks the two lists match.
+ */
+export const DO_NOT_READMIT_REMOVE_ROLES = ["executive_director", "app_manager"];
+
+/** @param {string|null|undefined} functionalRole  the PRIMARY functional role */
+export function canRemoveDoNotReadmit(functionalRole) {
+  return DO_NOT_READMIT_REMOVE_ROLES.includes(functionalRole);
+}

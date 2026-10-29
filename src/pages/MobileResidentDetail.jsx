@@ -15,6 +15,13 @@ import CareNoteComposer from "@/components/mobile/residents/CareNoteComposer";
 import IncidentReportWizard from "@/components/mobile/residents/IncidentReportWizard";
 import DoNotReadmitBanner from "@/components/residents/DoNotReadmitBanner";
 import CustomRateBanner from "@/components/residents/CustomRateBanner";
+import DischargedResidentBanner from "@/components/residents/DischargedResidentBanner";
+import DoNotReadmitBadge from "@/components/residents/DoNotReadmitBadge";
+import EditDischargeDialog from "@/components/residents/EditDischargeDialog";
+import DoNotReadmitFlagDialog from "@/components/residents/DoNotReadmitFlagDialog";
+import { useAuth } from "@/lib/AuthContext";
+import { canManageDoNotReadmit, canRemoveDoNotReadmit } from "@/lib/doNotReadmit";
+import { isDischargeStatus } from "@/lib/dischargeTypes";
 
 // Mobile resident detail page.
 // Composition:
@@ -41,6 +48,11 @@ export default function MobileResidentDetail() {
   const [activeTab, setActiveTab] = useState("overview");
   const [noteOpen, setNoteOpen] = useState(false);
   const [incidentOpen, setIncidentOpen] = useState(false);
+  const [editDischargeOpen, setEditDischargeOpen] = useState(false);
+  const [dnrDialogMode, setDnrDialogMode] = useState(null); // null | "set" | "remove"
+  const { actualFunctionalRole, actualUser } = useAuth();
+  const canFlagDnr = canManageDoNotReadmit(actualFunctionalRole, actualUser?.role);
+  const canRemoveDnr = canRemoveDoNotReadmit(actualFunctionalRole);
 
   const { data: resident, isLoading } = useQuery({
     queryKey: ["resident", id],
@@ -120,6 +132,7 @@ export default function MobileResidentDetail() {
           )}
           <div className="flex-1 min-w-0">
             <h1 className="text-base font-semibold text-foreground truncate">{fullName}</h1>
+            <DoNotReadmitBadge resident={resident} className="mt-0.5" />
             <p className="text-xs text-muted-foreground truncate">
               {facilityName}{roomBed ? ` · ${roomBed}` : ""}
             </p>
@@ -164,7 +177,33 @@ export default function MobileResidentDetail() {
       </div>
 
       {/* Do-Not-Readmit safety banner (non-collapsible) */}
-      <DoNotReadmitBanner resident={resident} />
+      <DoNotReadmitBanner
+        resident={resident}
+        canRemove={canRemoveDnr && !isDischargeStatus(resident.status)}
+        onRemove={() => setDnrDialogMode("remove")}
+      />
+
+      {/* Discharged / deceased — same banner and actions as desktop. */}
+      <DischargedResidentBanner
+        resident={resident}
+        onEditDischarge={() => setEditDischargeOpen(true)}
+        onFlagDnr={() => setDnrDialogMode("set")}
+        onRemoveDnr={() => setDnrDialogMode("remove")}
+        canFlagDnr={canFlagDnr}
+        canRemoveDnr={canRemoveDnr}
+      />
+      <EditDischargeDialog
+        open={editDischargeOpen}
+        onOpenChange={setEditDischargeOpen}
+        resident={resident}
+        canFlagDnr={canFlagDnr}
+      />
+      <DoNotReadmitFlagDialog
+        open={!!dnrDialogMode}
+        onOpenChange={(v) => { if (!v) setDnrDialogMode(null); }}
+        resident={resident}
+        mode={dnrDialogMode || "set"}
+      />
 
       {/* Custom rate (informational) — approved exception to the standard rate */}
       <CustomRateBanner residentId={resident?.id} />

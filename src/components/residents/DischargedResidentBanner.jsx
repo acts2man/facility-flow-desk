@@ -1,8 +1,11 @@
 import React from "react";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
-import { LogOut } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { LogOut, Pencil } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { getResidentStatus } from "@/lib/residentStatus";
+import { isDoNotReadmit } from "@/lib/doNotReadmit";
+import DoNotReadmitBadge from "@/components/residents/DoNotReadmitBadge";
 
 // Lifecycle statuses that mean the resident is no longer actively placed.
 // Mirrors DISCHARGE_STATUSES in ResidentEditDialog. The discharge RPC maps
@@ -21,10 +24,24 @@ function humanizeDischargeType(value) {
     .join(" ");
 }
 
-export default function DischargedResidentBanner({ resident }) {
+// Actions are optional so the banner still renders read-only anywhere it is
+// dropped without handlers.
+//   onEditDischarge — opens the Edit discharge dialog
+//   onFlagDnr       — opens the "Flag do not readmit" reason dialog
+//   onRemoveDnr     — opens the "Remove flag" dialog (exec only; also enforced
+//                     in the database)
+export default function DischargedResidentBanner({
+  resident,
+  onEditDischarge,
+  onFlagDnr,
+  onRemoveDnr,
+  canFlagDnr = false,
+  canRemoveDnr = false,
+}) {
   if (!resident || !DISCHARGE_STATUSES.has(resident.status)) return null;
 
   const isDeceased = resident.status === "deceased";
+  const flagged = isDoNotReadmit(resident);
   // STATUS label/color comes from getResidentStatus (correct vocabulary).
   const statusLabel = getResidentStatus(resident.status).label;
   const typeLabel = humanizeDischargeType(resident.discharge_type);
@@ -42,19 +59,44 @@ export default function DischargedResidentBanner({ resident }) {
   const iconToneClass = isDeceased ? "!text-zinc-700" : "!text-red-600";
   const titleToneClass = isDeceased ? "text-zinc-900" : "text-red-800";
   const descToneClass = isDeceased ? "text-zinc-800" : "text-red-900";
+  const linkToneClass = isDeceased ? "text-zinc-700" : "text-red-700";
 
   return (
     <Alert className={`mb-4 w-full px-5 py-4 ${toneClass}`}>
       <LogOut className={`h-5 w-5 ${iconToneClass}`} />
-      <AlertTitle className={`text-base font-bold ${titleToneClass}`}>
-        {statusLabel}
-        {dateStr ? ` · ${dateStr}` : ""}
+      <AlertTitle className={`flex flex-wrap items-center gap-2 text-base font-bold ${titleToneClass}`}>
+        <span>
+          {statusLabel}
+          {dateStr ? ` · ${dateStr}` : " · no discharge date"}
+        </span>
+        <DoNotReadmitBadge resident={resident} />
       </AlertTitle>
       <AlertDescription className={`text-sm font-medium ${descToneClass}`}>
-        {typeLabel && typeLabel !== statusLabel && <span>Type: {typeLabel}. </span>}
-        {resident.discharge_reason
-          ? resident.discharge_reason
-          : "This resident has been discharged and has no active placement."}
+        {typeLabel && typeLabel !== statusLabel && <p>Type: {typeLabel}</p>}
+        {resident.discharge_reason ? (
+          <p className="whitespace-pre-line">{resident.discharge_reason}</p>
+        ) : (
+          <p>This resident has been discharged and has no active placement.</p>
+        )}
+        {(onEditDischarge || (onFlagDnr && canFlagDnr && !flagged) || (onRemoveDnr && canRemoveDnr && flagged)) && (
+          <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+            {onEditDischarge && (
+              <Button size="sm" variant="outline" className="h-8 bg-white" onClick={onEditDischarge}>
+                <Pencil className="w-3.5 h-3.5 mr-1.5" />Edit discharge
+              </Button>
+            )}
+            {onFlagDnr && canFlagDnr && !flagged && (
+              <button type="button" onClick={onFlagDnr} className={`text-xs font-semibold underline underline-offset-2 ${linkToneClass}`}>
+                Flag do not readmit
+              </button>
+            )}
+            {onRemoveDnr && canRemoveDnr && flagged && (
+              <button type="button" onClick={onRemoveDnr} className={`text-xs font-semibold underline underline-offset-2 ${linkToneClass}`}>
+                Remove flag
+              </button>
+            )}
+          </div>
+        )}
       </AlertDescription>
     </Alert>
   );
