@@ -200,4 +200,10 @@ select pg_temp.t('T36 PCP tasks created in this run, by type', 'OK followup=4 co
 select pg_temp.t('T37 new pcp_home_gap rows in this run', 'OK 1',
   format('select (count(*) - %s)::text from public.pcp_home_gap', pg_temp.f('pre_gaps')));
 
+-- The function bodies now in place equal the committed migration (first 8 hex of md5(prosrc)).
+select pg_temp.t('T38 bodies applied = committed migration', 'OK close_pcp_followup_home_gap=6c3e5917 pcp_followup_chase_sweep=c8194843 pcp_followup_not_needed=4addb5bd pcp_raise_chase=d2672d87 record_weekly_insurance_check=d1c8e899 task_pcp_followup_guard=b9d7d831',
+  $q$select string_agg(p.proname || '=' || left(md5(p.prosrc), 8), ' ' order by p.proname)
+     from pg_proc p join pg_namespace s on s.oid = p.pronamespace
+    where s.nspname = 'public' and p.proname in ('pcp_followup_not_needed','record_weekly_insurance_check','pcp_raise_chase','task_pcp_followup_guard','close_pcp_followup_home_gap','pcp_followup_chase_sweep')$q$);
+
 select seq, test, expected, actual from zz_r order by seq;
