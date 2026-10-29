@@ -14,6 +14,8 @@
 -- removes no function, so no RENAME substitution is needed; the temp tables
 -- below go away with the rollback.
 --
+-- Run once on live 2026-10-28 17:04–17:07 PT (PR result in the PR description).
+--
 -- Seats (looked up 2026-10-28): Sophia Castro (active primary RSC: recorder and
 -- task assignee), Troy (app_manager), the two compliance_manager logins (chase
 -- recipients). Residents: in-scope residents with a home and no counting check
@@ -152,7 +154,7 @@ update public.task set due_date = pg_temp.f('today')::date where id::text in (pg
 
 -- ═══ Chase: never for S / SB, still for K ═══
 select set_config('request.jwt.claims', '', true);
-select pg_temp.t('T21 sweep dry run at today + 14: S and SB skipped, K would be chased', 'OK K:would create (one per recipient) · S:skipped: no PCP follow-up needed · SB:skipped: no PCP follow-up needed',
+select pg_temp.t('T21 sweep dry run at today + 14: S and SB skipped, K would be chased', 'OK K:would create (one row per recipient) · S:skipped: no PCP follow-up needed · SB:skipped: no PCP follow-up needed',
   format('select string_agg(who || '':'' || action, '' · '' order by who, action) from (select case s.followup_task_id::text when %L then ''S'' when %L then ''SB'' when %L then ''K'' end who, s.action from public.pcp_followup_chase_sweep(true, %L::date + 14) s where s.followup_task_id::text in (%L, %L, %L)) x',
     pg_temp.f('fuS'), pg_temp.f('fuSB'), pg_temp.f('fuK'), pg_temp.f('today'), pg_temp.f('fuS'), pg_temp.f('fuSB'), pg_temp.f('fuK')));
 select pg_temp.t('T22 pcp_raise_chase called directly for S (not a dry run)', 'OK skipped: no PCP follow-up needed',
@@ -167,9 +169,9 @@ select pg_temp.t('T24 home-gap close refused for S (Medicare)', '22023 No PCP fo
   format('select public.close_pcp_followup_home_gap(%L, ''Home never sent it'')::text', pg_temp.f('fuS')));
 select pg_temp.t('T25 home-gap close refused for SB (Bypass)', '22023 No PCP follow-up is needed',
   format('select public.close_pcp_followup_home_gap(%L, ''Home never sent it'')::text', pg_temp.f('fuSB')));
-select pg_temp.t('T26 Mark done on S follow-up', 'OK submitted',
+select pg_temp.t('T26 Mark done on S follow-up (reviewer = assignee, so it closes straight to approved)', 'OK approved',
   format('update public.task set status = ''submitted'' where id = %L returning status', pg_temp.f('fuS')));
-select pg_temp.t('T27 Mark done on SB follow-up', 'OK submitted',
+select pg_temp.t('T27 Mark done on SB follow-up (reviewer = assignee, so it closes straight to approved)', 'OK approved',
   format('update public.task set status = ''submitted'' where id = %L returning status', pg_temp.f('fuSB')));
 select pg_temp.t('T28 Mark done on K follow-up (no PCP, not skipped) still refused', '23514 closes when a PCP is entered',
   format('update public.task set status = ''submitted'' where id = %L returning status', pg_temp.f('fuK')));
@@ -180,7 +182,7 @@ reset role;
 select pg_temp.t('T30 S after: no chase, no gap', 'OK followup=1 correction=0 chase=0 gap=0', format('select split_part(pg_temp.pcp_rows(%L), '' task_alerts'', 1)', pg_temp.f('S')));
 select pg_temp.t('T31 SB after: no chase, no gap', 'OK followup=1 correction=0 chase=0 gap=0', format('select split_part(pg_temp.pcp_rows(%L), '' task_alerts'', 1)', pg_temp.f('SB')));
 select pg_temp.t('T32 K after: chase raised (one per recipient), one gap', 'OK followup=1 correction=0 chase=<recipients> gap=1', format('select split_part(pg_temp.pcp_rows(%L), '' task_alerts'', 1)', pg_temp.f('K')));
-select pg_temp.t('T33 S / SB follow-up status now', 'OK S=submitted SB=submitted K=approved',
+select pg_temp.t('T33 S / SB follow-up status now', 'OK S=approved SB=approved K=approved',
   format('select format(''S=%%s SB=%%s K=%%s'', (select status from public.task where id = %L), (select status from public.task where id = %L), (select status from public.task where id = %L))', pg_temp.f('fuS'), pg_temp.f('fuSB'), pg_temp.f('fuK')));
 
 -- ═══ Grants as live, the new function closed to clients ═══
