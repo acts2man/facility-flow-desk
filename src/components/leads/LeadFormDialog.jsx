@@ -17,6 +17,9 @@ import {
 } from "@/lib/leadCardFields";
 import { applyTentativeHoldRules, tentativeHoldError } from "@/lib/tentativeHold";
 import TentativeHoldFields from "@/components/leads/TentativeHoldFields";
+import DuplicatePersonStop, { DuplicateReactivateHost } from "@/components/duplicates/DuplicatePersonStop";
+import { useDuplicatePersonCheck } from "@/hooks/useDuplicatePersonCheck";
+import { isDuplicateError } from "@/lib/duplicateCheck";
 
 // Radix Select cannot hold "" as an item value; this sentinel clears a field.
 const NONE = "__none__";
@@ -43,6 +46,12 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const isNew = !lead;
+  // Duplicate person check — new leads only (the database guards INSERT).
+  const dup = useDuplicatePersonCheck({
+    firstName: form.first_name, lastName: form.last_name, dob: form.date_of_birth,
+    enabled: open && isNew,
+    onCloseForm: () => onOpenChange(false),
+  });
 
   const { data: agents = [] } = useQuery({
     queryKey: ["agents"],
@@ -119,6 +128,8 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
     // a swallowed rejection here is exactly what hid the bad-payload bug.
     onError: (err) => {
       console.error("Lead save failed:", err);
+      // The database refused a strong duplicate: show the panel.
+      if (isDuplicateError(err)) dup.checkNow();
       toast({
         title: "Couldn't save lead",
         description: err?.message || String(err),
@@ -137,7 +148,11 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
   const legacySource = isLegacySource(lead?.source) ? lead.source : null;
 
   // Resolve the agent value to save: if "other" selected, use the typed name
-  const handleSave = () => {
+  const handleSave = async () => {
+    if (isNew) {
+      const { blocked } = await dup.checkNow();
+      if (blocked) return;
+    }
     // Resolve the free-text agent BEFORE cleaning so a blank "other" becomes null.
     const raw = { ...form };
     if (form.assigned_agent === "__other__") {
@@ -155,6 +170,7 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
       data.status = "lead";
       data.last_activity_at = now;
       data.stage_entered_at = now;
+      Object.assign(data, dup.overrideFields());
     }
     mutation.mutate(data);
   };
@@ -175,6 +191,7 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
   }, [agents]);
 
   return (
+    <>
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
@@ -415,18 +432,21 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
           </div>
           <div><Label>Notes</Label><Textarea value={form.notes} onChange={f("notes")} rows={3} placeholder="Any relevant notes..." /></div>
         </div>
+        {isNew && <DuplicatePersonStop check={dup} />}
         {formError && <p className="text-xs text-destructive">{formError}</p>}
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button
             onClick={handleSave}
-            disabled={!form.first_name || !form.last_name || !!formError || mutation.isPending}
+            disabled={!form.first_name || !form.last_name || !!formError || mutation.isPending || (isNew && dup.saveBlocked)}
           >
             {mutation.isPending ? "Saving..." : "Save"}
           </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    <DuplicateReactivateHost check={dup} />
+    </>
   );
 }
 
