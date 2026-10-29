@@ -18,15 +18,13 @@
 -- resident table already uses (record_audit_event(); it never blocks the
 -- write and fills audit_log.resident_id from the row's resident_id).
 --
--- Safe to re-run: the columns use "if not exists" and the trigger is dropped
--- (if present) before it is created.
+-- Safe to re-run: the columns use "if not exists" and the trigger uses
+-- "create or replace" (Postgres 14+; live is 17).
 
 alter table public.resident add column if not exists responsible_party_notes text;
 
 alter table public.resident_contact add column if not exists notes text;
 
-drop trigger if exists trg_audit_resident_contact on public.resident_contact;
-
-create trigger trg_audit_resident_contact
+create or replace trigger trg_audit_resident_contact
   after insert or delete or update on public.resident_contact
   for each row execute function public.record_audit_event();
