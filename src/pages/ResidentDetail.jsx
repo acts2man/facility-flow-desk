@@ -52,11 +52,16 @@ import { todayLA } from "@/lib/dateLA";
 import { canReactivateResident } from "@/lib/permissions";
 import { fetchProfilesForDischargeAudit, logDischargeAudit } from "@/lib/dischargeAudit";
 import { displayActor } from "@/lib/billingAudit";
+import EditDischargeDialog, { DoNotReadmitCheckbox } from "@/components/residents/EditDischargeDialog";
+import DoNotReadmitFlagDialog from "@/components/residents/DoNotReadmitFlagDialog";
+import { canManageDoNotReadmit, canRemoveDoNotReadmit } from "@/lib/doNotReadmit";
+import { isDischargeStatus } from "@/lib/dischargeTypes";
+import { setResidentDoNotReadmit } from "@/lib/dischargeEditApi";
 
 // Blank on purpose — discharge_date and discharge_type are REQUIRED. No
 // silently-defaulted "today", no defaulted type: a wrong discharge date
 // misprices the final invoice and a wrong type mislabels the record.
-const EMPTY_DISCHARGE_FORM = { date: "", type: "", reason: "" };
+const EMPTY_DISCHARGE_FORM = { date: "", type: "", reason: "", dnr: false, dnrReason: "" };
 
 export default function ResidentDetail() {
   const { id } = useParams();
@@ -76,6 +81,9 @@ export default function ResidentDetail() {
   const [editOpen, setEditOpen] = useState(false);
   const [noteOpen, setNoteOpen] = useState(false);
   const [reactivateOpen, setReactivateOpen] = useState(false);
+  const [editDischargeOpen, setEditDischargeOpen] = useState(false);
+  // null | "set" | "remove" — the Do Not Readmit reason dialog.
+  const [dnrDialogMode, setDnrDialogMode] = useState(null);
   const [holdDialogOpen, setHoldDialogOpen] = useState(false);
   const [holdDialogMode, setHoldDialogMode] = useState("place"); // "place" | "return"
   const [vacateDate, setVacateDate] = useState("");
@@ -84,6 +92,8 @@ export default function ResidentDetail() {
   const [searchParams] = useSearchParams();
   const { actualFunctionalRole, actualUser } = useAuth();
   const canReactivate = canReactivateResident(actualFunctionalRole, actualUser?.role, actualUser);
+  const canFlagDnr = canManageDoNotReadmit(actualFunctionalRole, actualUser?.role);
+  const canRemoveDnr = canRemoveDoNotReadmit(actualFunctionalRole);
   // Notes tab is hidden entirely for placement_agent.
   const notesHidden = actualFunctionalRole === "placement_agent";
   const focusNoteId = searchParams.get("note") || null;
@@ -194,11 +204,12 @@ export default function ResidentDetail() {
   // without generating final invoices.
   const dischargeMutation = useMutation({
     mutationFn: async () => {
-      const { date, type, reason } = dischargeForm;
+      const { date, type, reason, dnr, dnrReason } = dischargeForm;
       // Belt-and-braces — the confirm button is already disabled without these,
       // and the RPC raises on them too.
       if (!date) throw new Error("Discharge date is required.");
       if (!type) throw new Error("Discharge type is required.");
+      if (dnr && !dnrReason.trim()) throw new Error("A reason is required to flag Do Not Readmit.");
 
       // Snapshot the profiles this discharge is about to close, BEFORE it runs.
       // The RPC returns only a count, and afterwards every one of them reads
@@ -235,7 +246,19 @@ export default function ResidentDetail() {
         performedBy: actualUser ? displayActor(actualUser) : undefined,
       });
 
-      return data;
+      // Do Not Readmit, ticked in this dialog. Runs AFTER the discharge has
+      // committed (discharge_resident is left unchanged); a failure here is
+      // reported but does not undo the discharge.
+      let dnrError = null;
+      if (dnr) {
+        try {
+          await setResidentDoNotReadmit({ residentId: id, reason: dnrReason });
+        } catch (err) {
+          dnrError = err.message;
+        }
+      }
+
+      return { ...data, dnrError };
     },
     onSuccess: (data) => {
       qc.invalidateQueries({ queryKey: ["residents"] });
@@ -264,6 +287,9 @@ export default function ResidentDetail() {
           : "Final invoice: nothing to bill",
         description: skipped.map(s => `${s.payer}: ${s.reason}`).join(" · ") || undefined,
       });
+      if (data.dnrError) {
+        toast({ title: "Discharged, but the Do Not Readmit flag was not saved", description: data.dnrError, variant: "destructive" });
+      }
     },
     onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
   });
@@ -369,9 +395,22 @@ export default function ResidentDetail() {
         <ArrowLeft className="w-4 h-4" /> {backLabel}
       </button>
 
-      <DoNotReadmitBanner resident={resident} />
+      {/* On a discharged resident the Remove flag link lives on the discharged
+          banner below; on anyone else it sits on this banner. */}
+      <DoNotReadmitBanner
+        resident={resident}
+        canRemove={canRemoveDnr && !isDischargeStatus(resident.status)}
+        onRemove={() => setDnrDialogMode("remove")}
+      />
 
-      <DischargedResidentBanner resident={resident} />
+      <DischargedResidentBanner
+        resident={resident}
+        onEditDischarge={() => setEditDischargeOpen(true)}
+        onFlagDnr={() => setDnrDialogMode("set")}
+        onRemoveDnr={() => setDnrDialogMode("remove")}
+        canFlagDnr={canFlagDnr}
+        canRemoveDnr={canRemoveDnr}
+      />
 
       <BedLeasePrivatePayBanner resident={resident} />
 
@@ -575,6 +614,20 @@ export default function ResidentDetail() {
       {/* Dialogs */}
       <ResidentEditDialog open={editOpen} onOpenChange={setEditOpen} resident={resident} />
 
+      <EditDischargeDialog
+        open={editDischargeOpen}
+        onOpenChange={setEditDischargeOpen}
+        resident={resident}
+        canFlagDnr={canFlagDnr}
+      />
+
+      <DoNotReadmitFlagDialog
+        open={!!dnrDialogMode}
+        onOpenChange={(v) => { if (!v) setDnrDialogMode(null); }}
+        resident={resident}
+        mode={dnrDialogMode || "set"}
+      />
+
       <ReactivateResidentDialog
         open={reactivateOpen}
         onOpenChange={setReactivateOpen}
@@ -704,13 +757,22 @@ export default function ResidentDetail() {
                 onChange={e => setDischargeForm(f => ({ ...f, reason: e.target.value }))}
               />
             </div>
+            {canFlagDnr && !resident.do_not_readmit && (
+              <DoNotReadmitCheckbox
+                id="discharge-dnr"
+                checked={dischargeForm.dnr}
+                onCheckedChange={v => setDischargeForm(f => ({ ...f, dnr: v }))}
+                reason={dischargeForm.dnrReason}
+                onReasonChange={v => setDischargeForm(f => ({ ...f, dnrReason: v }))}
+              />
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setDischargeOpen(false)}>Cancel</Button>
             <Button
               className="bg-orange-600 text-white hover:bg-orange-700"
               onClick={() => dischargeMutation.mutate()}
-              disabled={dischargeMutation.isPending || !dischargeForm.date || !dischargeForm.type}
+              disabled={dischargeMutation.isPending || !dischargeForm.date || !dischargeForm.type || (dischargeForm.dnr && !dischargeForm.dnrReason.trim())}
             >
               {dischargeMutation.isPending ? "Discharging..." : "Confirm Discharge"}
             </Button>

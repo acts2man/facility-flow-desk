@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import DoNotReadmitBadge from "@/components/residents/DoNotReadmitBadge";
 import { base44 } from "@/api/base44Client";
 import HealthFlagsSection from "@/components/residents/HealthFlagsSection";
 import BillingFlagsSection from "@/components/billing/BillingFlagsSection";
@@ -166,6 +167,7 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
               {resident.placement_type && (
                 <Badge variant="outline" className="text-xs capitalize">{resident.placement_type.replace("_", " ")}</Badge>
               )}
+              <DoNotReadmitBadge resident={resident} />
             </div>
             {activeBillingProfile && (
               <p className="text-xs text-muted-foreground mt-1">

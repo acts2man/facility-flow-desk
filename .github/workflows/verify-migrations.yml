@@ -132,6 +132,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/verify-placement-type-sync-sql.sh
 
+      - name: edit discharge + do-not-readmit proofs (SET ROLE authenticated per login)
+        if: ${{ !cancelled() }}
+        run: bash scripts/verify-discharge-edit-sql.sh
+
       - name: Reminder — blind spot
         if: always()
         run: |
