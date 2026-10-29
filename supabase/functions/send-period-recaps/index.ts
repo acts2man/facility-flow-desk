@@ -61,7 +61,9 @@ Deno.serve(async (req) => {
 
   let body: any = {};
   try { body = await req.json(); } catch {}
-  const action = body?.action ?? "preview";
+  const action = body?.action;
+  // Unknown or missing action: refused before any login check or table read.
+  if (action !== "drain" && action !== "preview" && action !== "queue") return json({ ok: false, error: "unknown_action" }, 400);
   const isCron = body?.cron_token === CRON_TOKEN;
   if (action === "drain" && !isCron) return json({ ok: false, error: "unauthorized" }, 401);
 

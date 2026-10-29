@@ -156,8 +156,8 @@ describe("send-period-recaps: preview / queue need a signed-in user", () => {
     ["an expired or forged token", "eyJ.forged.token"],
     ["the service-role key (no bypass)", SERVICE],
   ] as const) {
-    for (const body of [PREVIEW, QUEUE, PERIOD /* no action → preview */]) {
-      it(`${label} → 401 on ${(body as any).action ?? "(no action)"}, nothing read or queued`, async () => {
+    for (const body of [PREVIEW, QUEUE]) {
+      it(`${label} → 401 on ${body.action}, nothing read or queued`, async () => {
         const res = await call(body, tok);
         expect(res.status).toBe(401);
         expect(await res.json()).toEqual({ ok: false, error: "unauthorized" });
@@ -214,6 +214,26 @@ describe("send-period-recaps: preview / queue need a signed-in user", () => {
     expect(res.status).toBe(200);
     expect(log.upserts[0].rows[0].sent_by).toBe("u-hd");
   });
+});
+
+describe("send-period-recaps: unknown or missing action → 400 before anything is read", () => {
+  for (const [label, body] of [
+    ["no action", PERIOD],
+    ["an unknown action", { action: "nuke", ...PERIOD }],
+    ["a non-string action", { action: ["preview"], ...PERIOD }],
+    ["an empty body", {}],
+  ] as const) {
+    for (const tok of [undefined, "tok-troy"]) {
+      it(`${label}, ${tok ? "signed in as Troy" : "no login"} → 400 unknown_action, no login check, no read`, async () => {
+        const res = await call(body, tok);
+        expect(res.status).toBe(400);
+        expect(await res.json()).toEqual({ ok: false, error: "unknown_action" });
+        expect(log.getUser).toEqual([]);
+        expect(log.reads).toEqual([]);
+        expect(log.upserts).toEqual([]);
+      });
+    }
+  }
 });
 
 describe("send-period-recaps: drain is unchanged (cron token, no login)", () => {
