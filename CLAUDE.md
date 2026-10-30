@@ -457,6 +457,16 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 >   - Rows link the resident name to `/residents/:id?tab=insurance` and a "PCP tab" button to `?tab=transportation`, both `target="_blank"`.
 >   - Proof: `supabase/tests/weekly_insurance_check/02_pr3b_checklist_pcp_rollback_test.sql` (live, BEGIN … ROLLBACK). Via the Supabase MCP, a statement containing DROP waits for a confirmation prompt; see the file header for the unattended RENAME substitution.
 
+### Duplicate person check (leads + residents)
+
+> **Added 2026-10-29.** Migration `20261029132630_duplicate_person_check.sql`. `public.find_possible_duplicate_people(first, last, dob, exclude_kind, exclude_id)` searches residents (any status, not soft-deleted; home via Assignment → Bed → Room → Facility) and open leads (not `placed` / `closed_lost`, not converted). Names are normalized (trim, spaces, case, accents, punctuation); the FIRST first-name token and every last-name part (split on spaces/hyphens, particles like de/la/van dropped) are compared. **strong** = both DOBs present and (exact DOB and (first token or any last part matches exactly / by dmetaphone) or score ≥ 0.75); DOB blank on either side: name score ≥ 0.85. Non-strong rows ≥ 0.55 are warnings only. `find_possible_duplicate_residents` and `trg_flag_duplicate_resident` are unchanged.
+>
+> - **Enforced in the database:** BEFORE INSERT trigger `guard_duplicate_person()` on `lead` and `resident` refuses a strong match (`check_violation`, hint `duplicate_person`) unless `duplicate_override_reason` is set. With a reason it stamps `duplicate_override_matches` / `_by` / `_at` itself and writes one Administrative note (`resident_note` for residents; appended to `lead.notes` for leads, which have no note table). A reason with no strong match is cleared.
+> - `resident.source_lead_id` = the lead a resident was converted from; the guard ignores that lead, so ConvertToResidentDialog is not stopped by its own lead. The unused live RPC `convert_to_resident()` does not set it, so it would be stopped by its own open lead.
+> - **Import hatch:** `set app.suppress_duplicate_check = 'on'` (or 1/true/yes) skips the check, like `app.suppress_discharge_task`.
+> - **Client:** `src/lib/duplicateCheck.js`, `src/hooks/useDuplicatePersonCheck.js`, `src/components/duplicates/DuplicatePersonStop.jsx`, used by all four create paths (LeadFormDialog new, ConvertToResidentDialog, ResidentEditDialog create, Residents quick-add). The check runs debounced once first/last/DOB are filled and again on Save; a failed lookup never blocks (the trigger still does). Proofs: `scripts/verify-duplicate-person-check-sql.sh`.
+> - Only INSERT is checked. Renaming an existing record into a duplicate is not.
+
 ### Room type changes (Vacancy Tracker)
 
 > **Added 2026-10-12.** The Vacancy Tracker shows each room's type in plain words (Male room / Female room / Private room; amber "Type not set" for NULL) and a red **Mismatch** flag when a current resident (active assignment → bed → room) contradicts it — a recorded female in `shared_male` or male in `shared_female`. Private, blank sex and `other` never mismatch. The flag is derived live, never stored.
