@@ -3,6 +3,8 @@ import { appParams } from '@/lib/app-params';
 import { supabase } from '@/lib/supabaseClient';
 import { makeSupabaseEntities, mapEntityRead, mapEntityWrite } from '@/api/supabaseEntities';
 import { buildInvoicePdfBase64 } from '@/lib/invoicePdfGenerator';
+// Shared with the emailed invoice PDF: one source of truth for "what is owed".
+import { loadArrearsBlock } from '../../supabase/functions/_shared/invoiceArrears.ts';
 import { generateStatementPdf } from '@/lib/statementPdfGenerator';
 import { todayLA } from '@/lib/dateLA';
 
@@ -1287,7 +1289,12 @@ const FUNCTION_ROUTES = {
       const llc = invoice.llc_id
         ? (await supabaseEntities.LLC.filter({ llc_id: invoice.llc_id }))[0] || null
         : null;
-      const pdf_base64 = buildInvoicePdfBase64({ invoice, facility, billingEntity, resident, lineItems, payerAlias, llc });
+      // "What is owed" block: the SAME loader the emailed PDF uses
+      // (render-invoice-pdf / send-invoices), run with the signed-in user's
+      // client. Never throws — any failure returns null and the PDF renders
+      // without the block, as before.
+      const arrears = await loadArrearsBlock(supabase, invoice);
+      const pdf_base64 = buildInvoicePdfBase64({ invoice, facility, billingEntity, resident, lineItems, payerAlias, llc, arrears });
       return {
         pdf_base64,
         invoice_id,
