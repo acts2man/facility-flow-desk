@@ -2,7 +2,6 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { docNounOf } from "../_shared/caregiverEmails.ts";
 import { canOpenTimesheetsPage, identifyCaller } from "../_shared/timesheetPdfAccess.ts";
 
-const CRON_TOKEN = "tsk_9f3c1a7e42b84d6ea05c8bd371fe2946";
 const DRAIN_BATCH = 3;
 const PER_PERSON_GAP_MIN = 4;
 
@@ -64,7 +63,11 @@ Deno.serve(async (req) => {
   const action = body?.action;
   // Unknown or missing action: refused before any login check or table read.
   if (action !== "drain" && action !== "preview" && action !== "queue") return json({ ok: false, error: "unknown_action" }, 400);
-  const isCron = body?.cron_token === CRON_TOKEN;
+  // The cron token comes from the CRON_TOKEN function secret, never this file
+  // (same as task-reminder-sweep). The pg_cron job reads its copy from Vault.
+  const CRON_TOKEN = Deno.env.get("CRON_TOKEN") ?? "";
+  if (action === "drain" && !CRON_TOKEN) return json({ ok: false, error: "server_misconfigured_no_cron_token" }, 500);
+  const isCron = CRON_TOKEN !== "" && body?.cron_token === CRON_TOKEN;
   if (action === "drain" && !isCron) return json({ ok: false, error: "unauthorized" }, 401);
 
   // preview / queue (and anything else that is not drain): a signed-in user who

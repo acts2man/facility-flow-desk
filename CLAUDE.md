@@ -553,6 +553,7 @@ There is **no deploy workflow in this repo**. `.github/workflows/` holds only pr
 
 ### Authentication Notes
 - Secrets (Supabase keys, external service API keys) are stored as environment secrets / Supabase config — **never hardcode in committed files**.
+- **Scheduler token (added 2026-10-30).** pg_cron jobs that call edge functions send `cron_token` read at run time from the Vault secret `timesheet_cron_token`; every function compares it with its `CRON_TOKEN` function secret (`Deno.env.get("CRON_TOKEN")`). The two secrets must hold the same value. Never write the token into a function, a cron command or a migration; `src/lib/__tests__/noCronTokenInSource.test.js` fails if one appears. To rotate: set the new value in BOTH places (Vault `timesheet_cron_token` and the `CRON_TOKEN` function secret) in one sitting; no code or cron change is needed. Until `issue-timesheet-links`, `send-timesheet-reminders` and `send-period-recaps` are redeployed from `main` (they are not in `config.toml`, so a merge does not deploy them), the live copies still compare against a literal in their own source, and rotating would break them.
 - _(Historical, Base44 era:) External webhook functions used direct API key auth, and `asServiceRole` did not work for them. This described Base44's Deno functions and is retained only as historical context._
 
 ---
