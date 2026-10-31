@@ -19,7 +19,7 @@ const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
 
 const FROM_EMAIL = "support@sacseniorcarecrm.com";
-const FROM_NAME = "Sacramento Senior Care — Tasks";
+const FROM_NAME = "Sacramento Senior Care \u2014 Tasks";
 const REPLY_TO = "support@inbox.sacseniorcarecrm.com";
 const APP = "https://sacseniorcarecrm.com";
 
@@ -148,9 +148,9 @@ Deno.serve(async (req) => {
         const due = fmtDue(t.due_date), title = t.title || "Task";
         const doneWhen = (t.acceptance_criteria || "").trim() || "(no acceptance criteria specified)";
         let subject: string, alertTitle: string, sev: string, lines: string[];
-        if (d > 0) { subject = `Overdue: ${title} — was due ${due}`; alertTitle = `Overdue task: ${title}`; sev = "warning"; lines = ["This task is overdue.", `Task: ${title}`, `Done when: ${doneWhen}`, `Was due: ${due}`, `Open it here: ${link(t.id)}`]; }
+        if (d > 0) { subject = `Overdue: ${title} \u2014 was due ${due}`; alertTitle = `Overdue task: ${title}`; sev = "warning"; lines = ["This task is overdue.", `Task: ${title}`, `Done when: ${doneWhen}`, `Was due: ${due}`, `Open it here: ${link(t.id)}`]; }
         else if (d === 0) { subject = `Due today: ${title}`; alertTitle = `Due today: ${title}`; sev = "warning"; lines = ["This task is due today.", `Task: ${title}`, `Done when: ${doneWhen}`, `Due: ${due}`, `Open it here: ${link(t.id)}`]; }
-        else { subject = `Reminder: ${title} — due ${due}`; alertTitle = `Upcoming task: ${title}`; sev = "info"; lines = ["A heads-up on an upcoming task.", `Task: ${title}`, `Done when: ${doneWhen}`, `Due: ${due}`, `Open it here: ${link(t.id)}`]; }
+        else { subject = `Reminder: ${title} \u2014 due ${due}`; alertTitle = `Upcoming task: ${title}`; sev = "info"; lines = ["A heads-up on an upcoming task.", `Task: ${title}`, `Done when: ${doneWhen}`, `Due: ${due}`, `Open it here: ${link(t.id)}`]; }
         const rec = await profile(t.assigned_to);
         if (dryRun) results.push({ task_id: t.id, kind: "reminder", stage, d, to: rec.email, subject, would_send: !!rec.email });
         else {

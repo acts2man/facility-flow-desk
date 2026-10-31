@@ -166,7 +166,29 @@ values
   ('ZZ daily due+1', 'Test due next day.', 'person', (select id from _u where email = 'tikotikocaesther@gmail.com'), null, true, 'shared',
    'work_day', null, null, 1, '2026-11-01', null, false, 'normal'),
   ('ZZ due change', 'Test skipped day.', 'person', (select id from _u where email = 'tikotikocaesther@gmail.com'), null, true, 'shared',
-   'work_day', null, null, 1, '2026-11-01', null, false, 'normal');
+   'work_day', null, null, 1, '2026-11-01', null, false, 'normal'),
+  ('ZZ paused daily', 'Test pause.', 'person', (select id from _u where email = 'tikotikocaesther@gmail.com'), null, true, 'shared',
+   'work_day', null, null, 0, '2026-11-01', null, false, 'normal');
+insert into public.recurring_task_template
+  (title, instructions, recipient_kind, recipient_user_id, mode, cadence, weekday, due_rule, start_date, is_paused)
+values
+  ('ZZ weekly Thu end-of-week', 'Test holiday merge.', 'person', (select id from _u where email = 'tikotikocaesther@gmail.com'),
+   'shared', 'weekly', 4, 'end_of_week', '2026-11-01', false);
+
+-- D5 "last work day of the week" is refused on a daily template
+do $$
+declare v text;
+begin
+  begin
+    insert into public.recurring_task_template (title, instructions, recipient_kind, recipient_role, cadence, due_rule)
+    values ('ZZ bad', 'x', 'role', 'x', 'work_day', 'end_of_week');
+    v := 'allowed';
+  exception when others then v := sqlstate || ': ' || sqlerrm;
+  end;
+  insert into _r (test, expected, actual)
+  values ('D5 daily template with due-by "last work day of the week"',
+          '23514: new row for relation "recurring_task_template" violates check constraint "recurring_task_template_cadence_due_rule_check"', v);
+end $$;
 
 -- E1 start/end: dry run Nov 2–5
 insert into _r (test, expected, actual)
@@ -223,6 +245,7 @@ update public.recurring_task_template
    set recipient_user_id = (select id from _u where email = 'sophi.3c09@gmail.com')
  where title = 'ZZ daily switch';
 update public.recurring_task_template set due_work_days = 0 where title = 'ZZ due change';
+update public.recurring_task_template set is_paused = true where title = 'ZZ paused daily';
 
 -- Live run Tue 2026-11-03: daily copies whose due date passed are replaced
 create temp table _run2 as select * from public.generate_recurring_tasks(false, '2026-11-03');
@@ -279,8 +302,120 @@ select 'N6 each mode miss lists only who did not finish', 'Esther Waqalala',
           from public.recurring_task_miss m join public.recurring_task_template t on t.id = m.template_id
          where t.title = 'ZZ each accounting' and m.task_date = '2026-11-02');
 
+insert into _r (test, expected, actual)
+select 'P1 paused daily template: Monday copy | note | miss rows', 'cancelled | Template paused | 0',
+       (select x.status || ' | ' || x.review_note || ' | ' ||
+               (select count(*) from public.recurring_task_miss m join public.recurring_task_template t on t.id = m.template_id
+                 where t.title = 'ZZ paused daily')
+          from public.task x where x.id = (select task_id from _run1 where template_title = 'ZZ paused daily'));
+
+-- ── Guard on recurring copies, as signed-in users ─────────────────────────
+-- Ids travel in settings; no temp table is read while the role is switched.
+select set_config('test.gd_task',
+  (select task_id::text from _run2 where template_title = 'ZZ daily due+1' and action = 'created'), true);
+select set_config('test.hm_task',
+  (select task_id::text from _run2 where template_title = 'ZZ daily Sophia' and action = 'created'), true);
+select set_config('test.nina', (select id::text from _u where email = 'ninaj1984@gmail.com'), true);
+select set_config('test.esther', (select id::text from _u where email = 'tikotikocaesther@gmail.com'), true);
+select set_config('test.zz_tpl', (select id::text from public.recurring_task_template where title = 'ZZ due change'), true);
+do $$
+declare v text; n int;
+begin
+  -- Esther: assignee, not a manager, not the Operations token holder
+  perform set_config('request.jwt.claims',
+    json_build_object('sub', current_setting('test.esther'), 'role', 'authenticated')::text, true);
+
+  begin
+    execute 'set local role authenticated';
+    update public.task set due_date = due_date + 7 where id = current_setting('test.gd_task')::uuid;
+    v := 'allowed';
+  exception when others then v := sqlstate || ': ' || sqlerrm;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('GD1 assignee moves the due date of her own copy',
+    '42501: Only an executive director or app manager can change a recurring task''s due date or assignee.', v);
+
+  begin
+    execute 'set local role authenticated';
+    update public.task set assigned_to = current_setting('test.nina')::uuid where id = current_setting('test.gd_task')::uuid;
+    v := 'allowed';
+  exception when others then v := sqlstate || ': ' || sqlerrm;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('GD2 assignee hands her copy to someone else',
+    '42501: Only an executive director or app manager can change a recurring task''s due date or assignee.', v);
+
+  begin
+    execute 'set local role authenticated';
+    update public.task set status = 'submitted', submitted_at = now() where id = current_setting('test.gd_task')::uuid;
+    v := 'allowed';
+  exception when others then v := sqlstate || ': ' || sqlerrm;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('GD3 assignee submits a copy that has no reviewer',
+    '42501: A recurring task with no reviewer is closed with Mark done, not submitted for review.', v);
+
+  begin
+    execute 'set local role authenticated';
+    update public.task set priority = 'high' where id = current_setting('test.gd_task')::uuid;
+    get diagnostics n = row_count;
+    v := 'allowed, rows=' || n;
+  exception when others then v := sqlstate || ': ' || sqlerrm;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('GD4 assignee edits another field (priority) — still allowed', 'allowed, rows=1', v);
+
+  -- The reminder sweep's own updates (service_role, no signed-in user)
+  perform set_config('request.jwt.claims', '{}', true);
+  begin
+    execute 'set local role service_role';
+    update public.task
+       set reminder_stage = 'due', last_reminder_at = now(),
+           escalated_at = now(), escalated_to = current_setting('test.nina')::uuid
+     where id = current_setting('test.gd_task')::uuid;
+    get diagnostics n = row_count;
+    v := 'allowed, rows=' || n;
+  exception when others then v := sqlstate || ': ' || sqlerrm;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('GD5 reminder sweep (service_role) updates reminder / escalation fields', 'allowed, rows=1', v);
+  update public.task set reminder_stage = null, last_reminder_at = null, escalated_at = null, escalated_to = null, priority = 'normal'
+   where id = current_setting('test.gd_task')::uuid;
+
+  begin
+    execute 'set local role service_role';
+    insert into public.recurring_task_miss (template_id, task_date, kind)
+    values (current_setting('test.zz_tpl')::uuid, '2026-11-05', 'skipped_day');
+    v := 'allowed';
+  exception when others then v := sqlstate || ': ' || sqlerrm;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('GD6 service_role writes a miss row',
+    '42501: permission denied for table recurring_task_miss', v);
+
+  -- Troy (manager) moves Sophia's Tuesday daily copy to Nina by hand
+  perform set_config('request.jwt.claims',
+    json_build_object('sub', (select id from public.user_profile where lower(email) = 'troy@reputationguardians.net'),
+                      'role', 'authenticated')::text, true);   -- looked up as the admin, before the role switch
+  begin
+    execute 'set local role authenticated';
+    update public.task set assigned_to = current_setting('test.nina')::uuid where id = current_setting('test.hm_task')::uuid;
+    get diagnostics n = row_count;
+    v := 'allowed, rows=' || n;
+  exception when others then v := sqlstate || ': ' || sqlerrm;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('GD7 manager moves a daily copy by hand', 'allowed, rows=1', v);
+end $$;
+
 -- Live run Wed 2026-11-04
 create temp table _run2w as select * from public.generate_recurring_tasks(false, '2026-11-04');
+insert into _r (test, expected, actual)
+select 'GD8 hand-moved copy (Sophia → Nina) not done: note | miss counted for', 'Not completed — replaced by today''s task | Sophia Castro',
+       (select x.review_note from public.task x where x.id = current_setting('test.hm_task')::uuid) || ' | ' ||
+       (select array_to_string(m.assignee_names, ', ')
+          from public.recurring_task_miss m join public.recurring_task_template t on t.id = m.template_id
+         where t.title = 'ZZ daily Sophia' and m.task_date = '2026-11-03' and m.kind = 'not_completed');
 insert into _r (test, expected, actual)
 select 'N7 daily due +1 on Wednesday: Monday copy | Tuesday copy', 'cancelled | pending',
        (select x.status from public.task x where x.id = (select task_id from _run1 where template_title = 'ZZ daily due+1'))
@@ -289,6 +424,12 @@ select 'N7 daily due +1 on Wednesday: Monday copy | Tuesday copy', 'cancelled | 
 
 -- Live run Mon 2026-11-09: weekly copies are NOT superseded
 create temp table _run3 as select * from public.generate_recurring_tasks(false, '2026-11-09');
+insert into _r (test, expected, actual)
+select 'P2 ended daily template (end Nov 4): Nov 4 copy | note | counted', 'cancelled | Template ended | 0',
+       (select x.status || ' | ' || x.review_note || ' | ' ||
+               (select count(*) from public.recurring_task_miss m join public.recurring_task_template t on t.id = m.template_id
+                 where t.title = 'ZZ start-end' and m.task_date = '2026-11-04')
+          from public.task x where x.id = (select task_id from _run2w where template_title = 'ZZ start-end' and action = 'created'));
 insert into _r (test, expected, actual)
 select 'E11 weekly: Nov 2 copy still open after Nov 9 copy created', 'pending,pending',
        string_agg(x.status, ',' order by o.occurrence_date)
@@ -339,8 +480,11 @@ create temp table _re0 as
 select * from public.recurring_task_reassign_open(
   (select id from public.recurring_task_template where title = 'ZZ daily due+1'), '2026-11-10');
 insert into _r (test, expected, actual)
-select 'N8 daily template, no copy created today: Reassign moves nothing', 'nothing to reassign: no open task created today for this template',
-       string_agg(action, ', ') from _re0;
+select 'N8 daily template, no copy created today: Reassign result | Nov 9 copy still held by',
+       'nothing to reassign: no open task created today for this template | Esther Waqalala',
+       (select string_agg(action, ', ') from _re0) || ' | ' ||
+       (select public.recurring_task_person_name(x.assigned_to) from public.task x
+         where x.id = (select task_id from _run3 where template_title = 'ZZ daily due+1' and action = 'created'));
 
 -- E14 reassign cancel: "each accounting" with backups OFF → Esther's Nov 9 copy cancelled
 update public.recurring_task_template set include_backups = false where title = 'ZZ each accounting';
@@ -383,7 +527,7 @@ update public.system_alert
  where source_entity_type = 'task' and source_entity_id = current_setting('test.md_task') and resolved_at is null;
 reset role;
 insert into _r (test, expected, actual)
-select 'E16 Mark done, no reviewer, as signed-in assignee: status | completed_flag | reviewer | open alerts',
+select 'E16 Mark done (guard in place), no reviewer, as signed-in assignee: status | completed_flag | reviewer | open alerts',
        'approved | true | none | 0',
        (select x.status || ' | ' || x.completed_flag || ' | ' || coalesce(x.reviewer_id::text, 'none') || ' | ' ||
                (select count(*) from public.system_alert a where a.resolved_at is null
@@ -466,19 +610,21 @@ begin
     values ('recurring_task', 'auto', 'forged', 'x', '2026-11-09', 'pending', auth.uid(),
             'recurring_task_occurrence', v_occ);
     v := 'allowed';
-  exception when others then v := sqlstate;
+  exception when others then v := sqlstate || ': ' || sqlerrm;
   end;
   execute 'reset role';
-  insert into _r (test, expected, actual) values ('F9 signed-in forge a recurring_task row', '42501', v);
+  insert into _r (test, expected, actual) values ('F9 signed-in forge a recurring_task row',
+    '42501: Recurring tasks are created by the recurring task schedule, not by hand.', v);
 
   begin
     execute 'set local role authenticated';
     update public.task set source_entity_id = gen_random_uuid() where id = v_task;
     v := 'allowed';
-  exception when others then v := sqlstate;
+  exception when others then v := sqlstate || ': ' || sqlerrm;
   end;
   execute 'reset role';
-  insert into _r (test, expected, actual) values ('F10 assignee re-links own recurring copy', '42501', v);
+  insert into _r (test, expected, actual) values ('F10 assignee re-links own recurring copy',
+    '42501: A recurring task cannot be re-typed or re-linked.', v);
 
   begin
     execute 'set local role authenticated';
@@ -512,16 +658,21 @@ begin
   execute 'reset role';
   insert into _r (test, expected, actual) values ('F17 non-manager sees misses', '0', n::text);
 
-  -- A forged 'superseded' event on her own copy does not create a miss.
+  -- A forged 'superseded' event on her own copy: the insert itself succeeds
+  -- (task_event allows it), and the miss record must not change. Fails if the
+  -- insert is refused (then the check proves nothing) or if any miss appears.
   select count(*) into n from public.recurring_task_miss;
   begin
     execute 'set local role authenticated';
     insert into public.task_event (task_id, event, detail) values (v_task, 'superseded', 'forged');
-  exception when others then null;
+    v := 'insert allowed';
+  exception when others then v := 'insert refused: ' || sqlerrm;
   end;
   execute 'reset role';
   insert into _r (test, expected, actual)
-  values ('F18 forged superseded event changes the miss count', n::text, (select count(*) from public.recurring_task_miss)::text);
+  values ('F18 forged superseded event: insert | miss record', 'insert allowed | misses unchanged',
+          v || ' | ' || case when (select count(*) from public.recurring_task_miss) = n
+                             then 'misses unchanged' else 'misses CHANGED' end);
 
   begin
     execute 'set local role authenticated';
@@ -583,30 +734,53 @@ begin
     insert into public.recurring_task_miss (template_id, task_date, kind)
     values (v_tpl, '2026-11-05', 'skipped_day');
     v := 'allowed';
-  exception when others then v := sqlstate;
+  exception when others then v := sqlstate || ': ' || sqlerrm;
   end;
   execute 'reset role';
-  insert into _r (test, expected, actual) values ('F21 manager insert into misses', '42501', v);
+  insert into _r (test, expected, actual) values ('F21 manager insert into misses',
+    '42501: permission denied for table recurring_task_miss', v);
 
   begin
     execute 'set local role authenticated';
     delete from public.recurring_task_miss;
     v := 'allowed';
-  exception when others then v := sqlstate;
+  exception when others then v := sqlstate || ': ' || sqlerrm;
   end;
   execute 'reset role';
-  insert into _r (test, expected, actual) values ('F22 manager delete misses', '42501', v);
+  insert into _r (test, expected, actual) values ('F22 manager delete misses',
+    '42501: permission denied for table recurring_task_miss', v);
 
   begin
     execute 'set local role authenticated';
     delete from public.task where id = v_copy;
     get diagnostics n = row_count;
     v := 'allowed, rows=' || n;
-  exception when others then v := sqlstate;
+  exception when others then v := sqlstate || ': ' || sqlerrm;
   end;
   execute 'reset role';
-  insert into _r (test, expected, actual) values ('F23 manager deletes a recurring copy', '42501', v);
+  insert into _r (test, expected, actual) values ('F23 manager deletes a recurring copy',
+    '42501: A recurring task cannot be deleted; cancel it instead.', v);
 end $$;
+
+-- ── M. Weekly task merged by a holiday (Thursday, due end of week) ─────────
+-- Thu Nov 26 is Thanksgiving → that week's task is created Mon Nov 30, due
+-- Fri Dec 4. Thu Dec 3's task would also be due Dec 4 → merged, not a miss.
+update public.recurring_task_template set is_paused = true
+ where title like 'ZZ %' and title <> 'ZZ weekly Thu end-of-week';
+create temp table _m1 as select * from public.generate_recurring_tasks(false, '2026-11-30');
+create temp table _m2 as select * from public.generate_recurring_tasks(false, '2026-12-03');
+insert into _r (test, expected, actual)
+select 'M1 holiday-moved weekly task: created Nov 30, due', 'created | 2026-12-04',
+       (select action || ' | ' || due_date from _m1 where template_title = 'ZZ weekly Thu end-of-week')
+union all
+select 'M2 Dec 3: result', 'merged with the holiday-moved task created 2026-11-30 (due 2026-12-04)',
+       (select action from _m2 where template_title = 'ZZ weekly Thu end-of-week')
+union all
+select 'M3 Dec 3: logged merged_holiday | counted misses', '1 | 0',
+       (select count(*) from public.recurring_task_miss m join public.recurring_task_template t on t.id = m.template_id
+         where t.title = 'ZZ weekly Thu end-of-week' and m.kind = 'merged_holiday')::text || ' | ' ||
+       (select count(*) from public.recurring_task_miss m join public.recurring_task_template t on t.id = m.template_id
+         where t.title = 'ZZ weekly Thu end-of-week' and m.kind = 'not_completed')::text;
 
 -- ── G. Seeds, live, then compared with the dry run ────────────────────────
 update public.recurring_task_template set is_paused = true  where title like 'ZZ %';

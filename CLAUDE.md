@@ -431,8 +431,11 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 >
 > - **Templates and holidays:** only primary role `executive_director` / `app_manager` (`public.can_manage_recurring_tasks()`). Work day = Mon–Fri not in `public.holidays`.
 > - **Recipients by role:** same rule as `_has_functional_role` (`assigned_role` or `additional_roles` as "backup"; `include_backups` per template). `user_profile.department` is never used. Resolves to nobody → platform owner + `routing_warning`.
-> - **Generated tasks:** `task_type 'recurring_task'`, `source 'auto'`, one `task_assigned` alert each, `acceptance_criteria` = instructions only, `reviewer_id` NULL unless the template names one. The guard trigger refuses inserting, re-linking or deleting these rows from the app.
-> - **Daily copies:** replaced once their due date has passed. A current recipient's copy is a miss, recorded as ONE row per template per day in the locked `recurring_task_miss` (no write grants), listing the assignees. Weekly and monthly copies stay open.
+> - **Generated tasks:** `task_type 'recurring_task'`, `source 'auto'`, one `task_assigned` alert each, `acceptance_criteria` = instructions only, `reviewer_id` NULL unless the template names one.
+> - **Guard (`task_recurring_task_guard`):** the app cannot insert, delete, re-type or re-link these rows. Only `executive_director` / `app_manager` may change a copy's due date. Only they or the `operations` token holder may change its assignee. Only they may submit a copy that has no reviewer. Mark done, review, cancel and the sweep's reminder updates are unchanged. **The Tasks page must hide Delete for recurring copies** (Part 1).
+> - **Daily copies:** replaced once their due date has passed. A current recipient's copy is a miss, and so is a copy a manager moved by hand away from a recipient (counted for the original person; `recurring_task_copy`). It is recorded as ONE row per template per day in the locked `recurring_task_miss` (no write grant to anon / authenticated / service_role), listing the assignees.
+>   - Paused or ended templates' overdue copies are cancelled with "Template paused" / "Template ended" and are not counted. `skipped_day` and `merged_holiday` rows are logged, not counted.
+>   - Weekly and monthly copies stay open.
 > - **Cron `recurring-tasks-daily`** (14:07 UTC Mon–Fri) is registered **inactive**. All 8 seed templates are **paused**.
 > - **`task-reminder-sweep`** has a recurring-tasks-only change (no weekend/holiday reminders; none for daily copies) that is **deployed by hand**. The repo copy was synced to live v35 first; rollback copy is `docs/archive/task-reminder-sweep.v35.ts.txt`. Until that deploy, the repo copy is ahead of live.
 
