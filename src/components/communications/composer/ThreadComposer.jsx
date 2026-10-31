@@ -7,6 +7,7 @@ import { getDepartmentEmailConfig } from "@/lib/departmentEmailConfig";
 import { useLlcSenders, findLlcSender, resolveLlcSenderIdentity, buildLlcSignatureHtml, isWorkforceThread } from "@/lib/llcSenders";
 import { mailboxSignatureHtml, signatureBlockHtml, findSignatureElement, swapSignature } from "@/lib/mailboxSignatures";
 import { fromNameForAddress } from "@/lib/composerFrom";
+import { buildReplyAllRecipients } from "@/lib/replyAllRecipients";
 import { useDraftAutoSave } from "@/lib/useDraftAutoSave";
 import { uploadCommunicationAttachment } from "@/lib/supabaseStorageClient";
 import {
@@ -133,18 +134,6 @@ function ChannelToggle({ channel, onChange }) {
 // accidentally inject markup into the contentEditable.
 const escapeForHtml = (s) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-
-// Strip the viewer's own address (or canonical hosts) out of a recipient list
-// so Reply All doesn't CC the sender back to themselves.
-function splitAndClean(rawList, exclude = []) {
-  if (!rawList) return [];
-  const excludeSet = new Set(exclude.filter(Boolean).map(s => s.toLowerCase().trim()));
-  return String(rawList)
-    .split(/[,;]/)
-    .map(s => s.trim())
-    .filter(Boolean)
-    .filter(e => !excludeSet.has(e.toLowerCase()));
-}
 
 /**
  * Build a quoted-original block in HTML. Mirrors the standard "On <date>,
@@ -385,19 +374,25 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
       setBodyHtml(quoted);
       if (editorRef.current) editorRef.current.innerHTML = quoted;
     } else if (actionMode === "replyAll") {
-      const myEmail = user?.email || "";
-      const myInbox = user?.inbox_email || "";
-      const replyTo = lastInbound?.from_email || linkedContact?.email || "";
-      setToEmail(replyTo);
-      const otherTos = splitAndClean(lastInbound?.to_email, [myEmail, myInbox, replyTo]);
-      const otherCcs = splitAndClean(lastInbound?.cc_email, [myEmail, myInbox, replyTo]);
-      const ccList = [...otherTos, ...otherCcs].join(", ");
-      setCc(ccList);
-      setShowCc(!!ccList);
+      // Reply All answers the LATEST message in the thread, whichever side
+      // sent it. The old code only looked at the last INBOUND message, so a
+      // thread we started (every message outbound) came up with To and CC
+      // empty. Rules live in src/lib/replyAllRecipients.js.
+      const source = [...messages].reverse().find(m => m.channel === "email") || messages[messages.length - 1];
+      const ownAddresses = [
+        user?.email, user?.inbox_email, fromEmail, defaultFromEmail,
+        deptConfig?.public_email, deptConfig?.reply_to_email, deptConfig?.inbox_email,
+        ...(deptConfig?.legacy_inbox_emails || []),
+        llcIdentity?.fromEmail,
+      ];
+      const { to, cc: ccList } = buildReplyAllRecipients(source, ownAddresses);
+      setToEmail(to.length ? to.join(", ") : (linkedContact?.email || ""));
+      setCc(ccList.join(", "));
+      setShowCc(ccList.length > 0);
       setBcc("");
       setShowBcc(false);
       setSubject(baseSubject ? `Re: ${baseSubject}` : "Re: (no subject)");
-      const quoted = sigBlock + buildQuotedHtml(lastInbound);
+      const quoted = sigBlock + buildQuotedHtml(source);
       setBodyHtml(quoted);
       if (editorRef.current) editorRef.current.innerHTML = quoted;
     } else if (actionMode === "forward") {
