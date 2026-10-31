@@ -194,11 +194,42 @@ describe("Tasks page wiring (source guards)", () => {
     expect(src).toMatch(/if \(!mayCloseErrors && e\.event === "edited" && isErrorReviewEventDetail\(e\.detail\)\) continue;/);
   });
 
-  it("renders the review panel in the detail dialog only for closers", () => {
-    expect(src).toMatch(/errorReport && mayCloseErrors && \(\s*<ErrorReviewControls/);
+  it("renders the review panel in the detail dialog only for closers, once the columns exist", () => {
+    expect(src).toMatch(/errorReport && mayCloseErrors && errorReviewReady && \(\s*<ErrorReviewControls/);
   });
 
-  it("shows the outcome on the detail facts only for closers", () => {
-    expect(src).toContain("<ErrorFacts task={task} nameFor={nameFor} showOutcome={mayCloseErrors} />");
+  it("shows the outcome on the detail facts only for closers, once the columns exist", () => {
+    expect(src).toContain("<ErrorFacts task={task} nameFor={nameFor} showOutcome={mayCloseErrors && errorReviewReady} />");
+  });
+
+  // The frontend (and every deploy preview) can run before the migration that
+  // adds the columns (CLAUDE.md §11). PostgREST refuses a write that names an
+  // unknown column ("Could not find the 'error_type' column ... in the schema
+  // cache"), which broke every new report on the PR 892 preview.
+  describe("tolerates the columns not existing yet", () => {
+    it("probes all four new columns", () => {
+      expect(src).toMatch(
+        /\.select\("error_type, error_review_outcome, error_review_decided_by, error_review_decided_at"\)/,
+      );
+    });
+
+    it("the create path writes error_type only once the probe succeeded", () => {
+      expect(src).toContain("...(errorReviewReady ? { error_type: errorTypeValue(form.error_type) } : {}),");
+      expect(src).not.toMatch(/^\s*error_type: errorTypeValue\(form\.error_type\),/m);
+    });
+
+    it("the edit path diffs the type only once the probe succeeded", () => {
+      expect(src).toContain("const type = errorReviewReady && errorTypeEditPatch({");
+    });
+
+    it("the outcome and type mutations refuse before the columns exist", () => {
+      expect(src).toMatch(/mutationFn: async \(\{ task, outcome \}\) => \{\s*if \(!errorReviewReady\) throw/);
+      expect(src).toMatch(/mutationFn: async \(\{ task, errorType \}\) => \{\s*if \(!errorReviewReady\) throw/);
+    });
+
+    it("the Type dropdown and the Errors-tab review panel are hidden until then", () => {
+      expect(src).toMatch(/\{showErrorType && \(\s*<div>\s*<Label>Type/);
+      expect(src).toMatch(/\{reviewReady && \(\s*<div className="mt-3">\s*<ErrorReviewControls/);
+    });
   });
 });

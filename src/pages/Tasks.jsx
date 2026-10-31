@@ -588,6 +588,22 @@ export default function Tasks() {
   // platform owner — never the exec tier at large. Gates the Errors tab, the
   // close controls and the close mutation itself.
   const mayCloseErrors = canCloseErrorFound(functionalRole, additionalRoles);
+  // Are the review-outcome / type columns there yet? The frontend can go live
+  // (and every deploy preview runs) before the migration that adds them
+  // (CLAUDE.md §11), and PostgREST refuses a write naming a column it does not
+  // know — so the Type dropdown and the review panel stay hidden, and neither
+  // column is written, until a probe select on all four succeeds.
+  const { data: errorReviewReady = false } = useQuery({
+    queryKey: ["task-has-error-review-columns"],
+    queryFn: async () => {
+      const { error } = await supabase
+        .from("task")
+        .select("error_type, error_review_outcome, error_review_decided_by, error_review_decided_at")
+        .limit(1);
+      return !error;
+    },
+    staleTime: Infinity,
+  });
   // Is the Operations seat configured — exactly one active holder of the
   // routing token? Anything else is surfaced as a banner below (to the people
   // who can fix it) and on System Health, not just as an event row.
@@ -808,7 +824,7 @@ export default function Tasks() {
                 error_made_by: errorMadeByValue(form.error_made_by),
                 // Optional category. The review outcome is never set at
                 // creation — NULL reads as "needs review".
-                error_type: errorTypeValue(form.error_type),
+                ...(errorReviewReady ? { error_type: errorTypeValue(form.error_type) } : {}),
                 ...(attachments.length > 0 ? { attachments } : {}),
               }
             : { task_type: TASK_TYPE_TASK }),
@@ -1690,6 +1706,7 @@ export default function Tasks() {
   // See src/lib/taskErrorReview.js.
   const setOutcomeMutation = useMutation({
     mutationFn: async ({ task, outcome }) => {
+      if (!errorReviewReady) throw new Error("The review outcome is not available yet. Try again after the next update.");
       const nowIso = new Date().toISOString();
       const res = errorReviewOutcomePatch({
         task,
@@ -1725,6 +1742,7 @@ export default function Tasks() {
   // dialog is not offered on a closed task, so this is the path for those).
   const setErrorTypeMutation = useMutation({
     mutationFn: async ({ task, errorType }) => {
+      if (!errorReviewReady) throw new Error("The type is not available yet. Try again after the next update.");
       const res = errorTypeEditPatch({
         task,
         errorType,
@@ -2266,7 +2284,7 @@ export default function Tasks() {
           parts.push(madeBy.detail);
         }
         // Type: the reporter while the report is open; Operations always.
-        const type = errorTypeEditPatch({
+        const type = errorReviewReady && errorTypeEditPatch({
           task,
           errorType: form.error_type,
           mayEdit: canEditErrorType({ task, mayClose: mayCloseErrors, userId: user?.id }),
@@ -2898,6 +2916,7 @@ export default function Tasks() {
               onConfirmMadeBy={(t, madeBy) => confirmMadeByMutation.mutate({ task: t, madeBy })}
               onSetOutcome={(t, outcome) => setOutcomeMutation.mutate({ task: t, outcome })}
               onSetErrorType={(t, errorType) => setErrorTypeMutation.mutate({ task: t, errorType })}
+              reviewReady={errorReviewReady}
               busy={
                 closeErrorMutation.isPending || setCorrectedMutation.isPending || confirmMadeByMutation.isPending
                 || setOutcomeMutation.isPending || setErrorTypeMutation.isPending
@@ -2989,6 +3008,7 @@ export default function Tasks() {
         routingWarning={routingWarning}
         departmentPreview={departmentPreview}
         errorMadeByUsers={visibleUsers}
+        showErrorType={errorReviewReady}
       />
 
       <PermitTaskDialog
@@ -3088,6 +3108,7 @@ export default function Tasks() {
         }
         onReopenTask={() => reopenMutation.mutate(tasks.find((t) => t.id === detailTaskId))}
         mayCloseErrors={mayCloseErrors}
+        errorReviewReady={errorReviewReady}
         onCloseError={(corrected) =>
           closeErrorMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), corrected })
         }
@@ -4379,7 +4400,7 @@ function PerPersonRollup({ metrics, nameFor }) {
 // Operations seat. Closing one is first-wins (closeErrorMutation).
 function ErrorsQueue({
   reports, nameFor, focusTaskId, onOpen, onClose, onSetCorrected, busy,
-  madeByUsers = [], userMap, onConfirmMadeBy, onSetOutcome, onSetErrorType,
+  madeByUsers = [], userMap, onConfirmMadeBy, onSetOutcome, onSetErrorType, reviewReady = false,
 }) {
   if (reports.length === 0) {
     return <EmptyState text="No possible corrections waiting. 🎉" />;
@@ -4404,6 +4425,7 @@ function ErrorsQueue({
           onConfirmMadeBy={(madeBy) => onConfirmMadeBy?.(t, madeBy)}
           onSetOutcome={(outcome) => onSetOutcome?.(t, outcome)}
           onSetErrorType={(errorType) => onSetErrorType?.(t, errorType)}
+          reviewReady={reviewReady}
           busy={busy}
         />
       ))}
@@ -4413,7 +4435,7 @@ function ErrorsQueue({
 
 function ErrorReportCard({
   task, reporterName, focused, onOpen, onClose, onSetCorrected, busy,
-  nameFor, madeByUsers = [], onConfirmMadeBy, onSetOutcome, onSetErrorType,
+  nameFor, madeByUsers = [], onConfirmMadeBy, onSetOutcome, onSetErrorType, reviewReady = false,
 }) {
   const age = approvalAgeDays(task);
   return (
@@ -4434,7 +4456,7 @@ function ErrorReportCard({
               {age == null ? "" : ` · ${age === 0 ? "today" : `${age} day${age === 1 ? "" : "s"} ago`}`}
               {task.due_date ? ` · due ${task.due_date}` : ""}
             </p>
-            <ErrorFacts task={task} nameFor={nameFor} showOutcome />
+            <ErrorFacts task={task} nameFor={nameFor} showOutcome={reviewReady} />
             {task.description && (
               <p className="text-sm mt-2 whitespace-pre-wrap">{task.description}</p>
             )}
@@ -4442,14 +4464,16 @@ function ErrorReportCard({
               <span className="font-medium text-foreground">Done when:</span> {task.acceptance_criteria}
             </p>
             <AttachmentsRow task={task} />
-            <div className="mt-3">
-              <ErrorReviewControls
-                task={task}
-                onSetOutcome={onSetOutcome}
-                onSetErrorType={onSetErrorType}
-                busy={busy}
-              />
-            </div>
+            {reviewReady && (
+              <div className="mt-3">
+                <ErrorReviewControls
+                  task={task}
+                  onSetOutcome={onSetOutcome}
+                  onSetErrorType={onSetErrorType}
+                  busy={busy}
+                />
+              </div>
+            )}
             <div className="mt-2">
               <ErrorCloseControls
                 task={task}
@@ -5555,6 +5579,8 @@ function TaskFormFields({
   errorMadeByUsers = [],
   // Edit only: true when the editor may not change the type (canEditErrorType).
   errorTypeLocked = false,
+  // False until task.error_type exists in the database (the page's probe).
+  showErrorType = false,
 }) {
   const acCritEmpty = !form.acceptance_criteria.trim();
   const isApproval = form.task_type === TASK_TYPE_APPROVAL;
@@ -5821,6 +5847,7 @@ function TaskFormFields({
           than one that never gets filed. */}
       {isError && (
         <>
+          {showErrorType && (
           <div>
             <Label>Type <span className="text-muted-foreground text-xs">(optional)</span></Label>
             <Select
@@ -5840,6 +5867,7 @@ function TaskFormFields({
               <p className="text-xs text-muted-foreground mt-1">Only Operations can change the type now.</p>
             )}
           </div>
+          )}
           <div>
             <Label>What was wrong <span className="text-muted-foreground text-xs">(optional)</span></Label>
             <Textarea
@@ -6007,6 +6035,8 @@ function CreateTaskDialog({
   residents, facilities, facilityForResident, seed,
   onSubmit, submitting, routingWarning = null, departmentPreview = null,
   errorMadeByUsers = [],
+  // False until task.error_type exists in the database (the page's probe).
+  showErrorType = false,
 }) {
   const [form, setForm] = useState(EMPTY_TASK_FORM);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
@@ -6079,6 +6109,7 @@ function CreateTaskDialog({
           allowDepartments
           departmentPreview={departmentPreview}
           errorMadeByUsers={errorMadeByUsers}
+          showErrorType={showErrorType}
         />
 
         {/* Possible correction only: screenshots and files. Drag and drop, the
@@ -6128,6 +6159,8 @@ function EditTaskDialog({
   // canEditErrorType for the signed-in user. False locks the Type select; the
   // mutation refuses the write regardless (defence in depth).
   canEditType = true,
+  // False until task.error_type exists in the database (the page's probe).
+  showErrorType = false,
 }) {
   const [form, setForm] = useState(EMPTY_TASK_FORM);
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
@@ -6216,6 +6249,7 @@ function EditTaskDialog({
           assigneeLocked={!canReassign}
           errorMadeByUsers={madeByPickerUsers}
           errorTypeLocked={!canEditType}
+          showErrorType={showErrorType}
         />
 
         <p className="text-xs text-muted-foreground">
@@ -6514,6 +6548,8 @@ function TaskDetailDialog({
   onAttachToTask, onEditTask, onCancelTask, onDeleteTask, busy,
   mayCloseErrors = false, onCloseError, onSetCorrected,
   errorMadeByUsers = [], onConfirmMadeBy, onSetErrorOutcome, onSetErrorType,
+  // False until the review-outcome / type columns exist (the page's probe).
+  errorReviewReady = false,
   mayReassign = false, reassignRequests = [],
   onAcknowledge, onRequestReassignment, onReassign, onDeclineReassignment, onRecordOutcome,
   mayDecideApproval, onApproveApproval, onDeclineApproval, onAskApprovalQuestion,
@@ -6826,10 +6862,10 @@ function TaskDetailDialog({
               assignee. Only Operations or an Executive can redirect it.
             </p>
           )}
-          {errorReport && <ErrorFacts task={task} nameFor={nameFor} showOutcome={mayCloseErrors} />}
+          {errorReport && <ErrorFacts task={task} nameFor={nameFor} showOutcome={mayCloseErrors && errorReviewReady} />}
           {/* Operations' review panel — outcome and type — on an open OR
               closed report. Never rendered for the reporter. */}
-          {errorReport && mayCloseErrors && (
+          {errorReport && mayCloseErrors && errorReviewReady && (
             <ErrorReviewControls
               task={task}
               onSetOutcome={onSetErrorOutcome}
@@ -7000,6 +7036,7 @@ function TaskDetailDialog({
             canReassign={mayReassign}
             errorMadeByUsers={errorMadeByUsers}
             canEditType={canEditErrorType({ task, mayClose: mayCloseErrors, userId: currentUser?.id })}
+            showErrorType={errorReviewReady}
           />
         )}
         {mayCancel && (
