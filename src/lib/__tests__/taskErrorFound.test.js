@@ -45,7 +45,7 @@ describe("task type vocabulary", () => {
     expect(TASK_TYPE_OPTIONS.map((o) => o.label)).toEqual([
       "Task",
       "Approval request",
-      "Error Found",
+      "Possible correction",
     ]);
   });
 
@@ -68,7 +68,7 @@ describe("task type vocabulary", () => {
   });
 
   it("labels by bucket", () => {
-    expect(taskTypeLabel({ task_type: "error_found" })).toBe("Error Found");
+    expect(taskTypeLabel({ task_type: "error_found" })).toBe("Possible correction");
     expect(taskTypeLabel({ task_type: "ach_enrollment_gap" })).toBe("Task");
   });
 

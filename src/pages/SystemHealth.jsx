@@ -151,8 +151,8 @@ export default function SystemHealth() {
     return [{
       level: health.status === "unassigned" ? "error" : "warning",
       title: health.status === "unassigned"
-        ? `Error Found reports have no Operations recipient`
-        : `Error Found routing has ${health.holders.length} owners`,
+        ? `Possible corrections have no Operations recipient`
+        : `Possible-correction routing has ${health.holders.length} owners`,
       detail: message,
     }];
   }, [activeUsers, functionalAssignments]);
@@ -401,9 +401,9 @@ export default function SystemHealth() {
           emptyMessage="All time logs have clock-out times."
         />
         <HealthSection
-          title="Error Found Routing"
+          title="Possible Correction Routing"
           issues={routingIssues}
-          emptyMessage={`Exactly one active user holds the "${OPERATIONS_ROLE}" role — Error Found reports route to Operations.`}
+          emptyMessage={`Exactly one active user holds the "${OPERATIONS_ROLE}" role — possible corrections route to Operations.`}
         />
         <HealthSection
           title="Department & Insurance Task Routing"
