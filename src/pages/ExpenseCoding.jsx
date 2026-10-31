@@ -1,6 +1,7 @@
 import { listAll, filterAll, monthDateRange } from "@/lib/paginatedFetch";
 import React, { useMemo, useState, useEffect, useRef, useCallback } from "react";
 import { todayLA } from "@/lib/dateLA";
+import { pendingCountsByLlc, buildLlcCountRows } from "@/lib/pendingCountsByLlc";
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
 import { BUCKETS } from "@/lib/supabaseStorageClient";
@@ -2069,6 +2070,69 @@ function QueueSection({ id, title, subtitle, accent, rows, open, onToggle, onAcc
 // vendor rule or check_register row supplies a CATEGORY, never a facility —
 // so these rows are NEVER one-click; a human picks the home for each one
 // before "Accept all" is even enabled (see acceptDisabled above).
+// The pending queue's own filter (debits/transfers still to code). Shared by the
+// header total and the per-LLC landing counts so the two always agree.
+const PENDING_QUEUE_BASE = Object.freeze({ status: PENDING_CODING_STATUS, direction: { $ne: "credit" } });
+
+// Landing list shown when no LLC and no month are chosen: every LLC with
+// pending rows, its count, and a button that opens that LLC (all months).
+function PendingByLlcList({ llcs, llcCounts, loading, total, onOpen }) {
+  if (loading) {
+    return <div className="flex justify-center py-12"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>;
+  }
+  const { rows, sum, remainder } = buildLlcCountRows(llcs, llcCounts?.counts || new Map(), total);
+  if (rows.length === 0 && remainder === 0) {
+    return <EmptyState icon={Code2} title="Queue empty" description="No transactions pending coding." />;
+  }
+  return (
+    <div>
+      <div className="px-4 pt-4 pb-2">
+        <p className="text-sm font-medium">Pending coding by LLC</p>
+        <p className="text-xs text-muted-foreground">
+          Open an LLC to code its pending transactions (all months), or choose a month above.
+        </p>
+      </div>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>LLC</TableHead>
+            <TableHead className="text-right">Pending</TableHead>
+            <TableHead className="w-28" />
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map(({ llc, code, count }) => (
+            <TableRow key={code}>
+              <TableCell className="text-sm">
+                <span className="font-medium">{llcShortName(llc)}</span>
+                <span className="ml-2 text-xs text-muted-foreground">{code}</span>
+              </TableCell>
+              <TableCell className="text-right font-semibold tabular-nums">{count.toLocaleString()}</TableCell>
+              <TableCell className="text-right">
+                <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onOpen(code)}>
+                  Open
+                </Button>
+              </TableCell>
+            </TableRow>
+          ))}
+          {remainder > 0 && (
+            <TableRow>
+              <TableCell className="text-sm text-muted-foreground italic">Not linked to an LLC</TableCell>
+              <TableCell className="text-right font-semibold tabular-nums">{remainder.toLocaleString()}</TableCell>
+              <TableCell />
+            </TableRow>
+          )}
+          <TableRow className="bg-muted/30 hover:bg-muted/30">
+            <TableCell className="text-sm font-medium">Total</TableCell>
+            <TableCell className="text-right font-bold tabular-nums">{(sum + remainder).toLocaleString()}</TableCell>
+            <TableCell />
+          </TableRow>
+        </TableBody>
+      </Table>
+    </div>
+  );
+}
+
 function HomePickerRow({ t, facilities, llcKeyForRow, value, onChange, colSpan }) {
   const { options } = facilityOptionsForTransaction(facilities, { ...t, llc_id: llcKeyForRow(t) });
   return (
@@ -2123,7 +2187,16 @@ export default function ExpenseCoding() {
   // head-only count: no rows cross the wire.
   const { data: pendingAllTotal = null } = useQuery({
     queryKey: ["bank-transactions", "coding-queue-total"],
-    queryFn: () => base44.entities.BankTransaction.count({ status: PENDING_CODING_STATUS, direction: { $ne: "credit" } }),
+    queryFn: () => base44.entities.BankTransaction.count(PENDING_QUEUE_BASE),
+  });
+
+  // Landing list (All LLCs + All months): pending count per LLC, counts only.
+  // Same filter as the header total, so the list adds up to it.
+  const llcCodesKey = useMemo(() => llcs.map((l) => l.llc_id).filter(Boolean).sort().join(","), [llcs]);
+  const { data: llcCounts = null, isLoading: llcCountsLoading } = useQuery({
+    queryKey: ["bank-transactions", "coding-queue-llc-counts", llcCodesKey],
+    enabled: !isScoped && llcs.length > 0,
+    queryFn: () => pendingCountsByLlc(llcCodesKey.split(","), PENDING_QUEUE_BASE),
   });
 
   const { data: queue = EMPTY_QUEUE, isLoading: queueLoading } = useQuery({
@@ -2156,8 +2229,7 @@ export default function ExpenseCoding() {
       // find_payee_matches) — one flag, both queues, so coding a transaction
       // here also removes it from Payee Matching's scan and vice versa.
       const pending = {
-        status: PENDING_CODING_STATUS,
-        direction: { $ne: "credit" },
+        ...PENDING_QUEUE_BASE,
         // Scope, applied in the database (undefined = no constraint).
         llc_id: llcFilterKeys ? { $in: llcFilterKeys } : undefined,
         transaction_date: monthRange ? { $gte: monthRange.start, $lte: monthRange.end } : undefined,
@@ -2538,10 +2610,13 @@ export default function ExpenseCoding() {
       <Card>
         <CardContent className="p-0">
           {!isScoped ? (
-            <EmptyState
-              icon={Code2}
-              title="Pick an LLC or a month"
-              description="The pending queue is too large to load all at once. Choose an LLC, a month, or both — search, select-all and bulk code then cover every pending row in that choice."
+            <PendingByLlcList
+              llcs={llcs}
+              llcCounts={llcCounts}
+              loading={llcCountsLoading || (llcs.length > 0 && !llcCounts)}
+              total={pendingAllTotal}
+              // Month stays on "All months": the LLC's whole pending queue opens.
+              onOpen={(code) => setLlcFilter(code)}
             />
           ) : isLoading ? (
             <div className="flex justify-center py-12"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>
