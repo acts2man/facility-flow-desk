@@ -9,7 +9,7 @@
 // Pattern mirrors src/components/PayrollAccessGuard.jsx.
 
 import { filterAll } from "@/lib/paginatedFetch";
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -38,6 +38,7 @@ import {
   DATE_FORMAT_CHOICES,
 } from "@/lib/csvImport";
 import { handleImportedTransactionForReceipt } from "@/lib/cardReceiptMatch";
+import { dragHasFiles, pickDroppedCsv } from "@/lib/csvFileDrop";
 import { applyVendorRules, describeApplyResult } from "@/lib/vendorRules";
 import ManualBankTransactionDialog from "@/components/finance/ManualBankTransactionDialog";
 import { Plus } from "lucide-react";
@@ -558,6 +559,78 @@ function StepBankAccount({ bankAccounts, bankAccountId, setBankAccountId, onNext
 }
 
 function StepUpload({ bankAccount, file, parseError, fileRef, onChoose, onBack }) {
+  // Drag-and-drop. A dropped .csv goes to the same onChoose the file picker
+  // calls (handleFileChosen: same parsing, same mapping auto-detect, same
+  // advance to step 3). Nothing else is done with it here.
+  const zoneRef = useRef(null);
+  const dragDepth = useRef(0); // dragenter/leave also fire for child elements
+  const [dragActive, setDragActive] = useState(false);
+  const [dropError, setDropError] = useState(null);
+
+  function choose(f) {
+    setDropError(null);
+    onChoose(f);
+  }
+
+  // While this step is on screen, a file released anywhere on the page outside
+  // the box must not make the browser open or download it. Only file drags
+  // are touched; text/link drags elsewhere keep their normal behaviour.
+  useEffect(() => {
+    function onWindowDragOver(e) {
+      if (!dragHasFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      if (!zoneRef.current?.contains(e.target)) e.dataTransfer.dropEffect = "none";
+    }
+    function onWindowDrop(e) {
+      if (!dragHasFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      dragDepth.current = 0;
+      setDragActive(false);
+    }
+    function onWindowDragEnd() {
+      dragDepth.current = 0;
+      setDragActive(false);
+    }
+    window.addEventListener("dragover", onWindowDragOver);
+    window.addEventListener("drop", onWindowDrop);
+    window.addEventListener("dragend", onWindowDragEnd);
+    return () => {
+      window.removeEventListener("dragover", onWindowDragOver);
+      window.removeEventListener("drop", onWindowDrop);
+      window.removeEventListener("dragend", onWindowDragEnd);
+    };
+  }, []);
+
+  function onDragEnter(e) {
+    if (!dragHasFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    dragDepth.current += 1;
+    setDragActive(true);
+  }
+  function onDragOver(e) {
+    if (!dragHasFiles(e.dataTransfer)) return;
+    e.preventDefault(); // required, or the browser will not allow the drop
+    e.dataTransfer.dropEffect = "copy";
+    if (!dragActive) setDragActive(true);
+  }
+  function onDragLeave(e) {
+    if (!dragHasFiles(e.dataTransfer)) return;
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDragActive(false);
+  }
+  function onDrop(e) {
+    if (!dragHasFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    dragDepth.current = 0;
+    setDragActive(false);
+    const picked = pickDroppedCsv(e.dataTransfer.files);
+    if (picked.error) {
+      setDropError(picked.error);
+      return;
+    }
+    choose(picked.file);
+  }
+
   return (
     <Card>
       <CardHeader>
@@ -574,18 +647,36 @@ function StepUpload({ bankAccount, file, parseError, fileRef, onChoose, onBack }
           className="hidden"
           onChange={e => {
             const f = e.target.files?.[0];
-            if (f) onChoose(f);
+            if (f) choose(f);
           }}
         />
-        <div className="border-2 border-dashed border-muted-foreground/30 rounded-lg p-8 flex flex-col items-center text-center">
-          <Upload className="w-8 h-8 text-muted-foreground mb-2" />
+        <div
+          ref={zoneRef}
+          data-testid="csv-drop-zone"
+          data-drag-active={dragActive ? "true" : "false"}
+          onDragEnter={onDragEnter}
+          onDragOver={onDragOver}
+          onDragLeave={onDragLeave}
+          onDrop={onDrop}
+          className={`border-2 border-dashed rounded-lg p-8 flex flex-col items-center text-center transition-colors ${
+            dragActive ? "border-blue-500 bg-blue-50 ring-2 ring-blue-200" : "border-muted-foreground/30"
+          }`}
+        >
+          <Upload className={`w-8 h-8 mb-2 ${dragActive ? "text-blue-600" : "text-muted-foreground"}`} />
           <p className="text-sm text-muted-foreground mb-3">
-            {file ? `Selected: ${file.name} (${Math.round(file.size / 1024)} KB)` : "Drop a CSV here or click to choose"}
+            {dragActive
+              ? "Release to upload the CSV"
+              : file ? `Selected: ${file.name} (${Math.round(file.size / 1024)} KB)` : "Drop a CSV here or click to choose"}
           </p>
           <Button variant="outline" onClick={() => fileRef.current?.click()}>
             Choose file
           </Button>
         </div>
+        {dropError && (
+          <Alert variant="destructive">
+            <AlertDescription>{dropError}</AlertDescription>
+          </Alert>
+        )}
         {parseError && (
           <Alert variant="destructive">
             <AlertDescription>{parseError}</AlertDescription>
