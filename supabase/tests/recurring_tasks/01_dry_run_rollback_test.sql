@@ -137,6 +137,11 @@ exception when insufficient_privilege then
 end $$;
 
 insert into _d
+select 'D12 tasks whose acceptance_criteria starts with "Done when" (must be 0)', count(*)::text
+  from public.task x
+ where x.task_type = 'recurring_task' and x.acceptance_criteria ilike 'done when%';
+
+insert into _d
 select 'D11 cron job', jobname || ' schedule=' || schedule || ' active=' || active
   from cron.job where jobname = 'recurring-tasks-daily';
 

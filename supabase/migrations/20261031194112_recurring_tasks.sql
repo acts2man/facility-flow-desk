@@ -409,7 +409,8 @@ set search_path = public, pg_temp
 as $$
 declare
   v_task uuid;
-  v_ac   text := 'Done when: ' || btrim(p_template.instructions);
+  -- acceptance_criteria = the instructions only: the Tasks page prints "Done when:" itself.
+  v_ac   text := btrim(p_template.instructions);
 begin
   begin
     insert into public.task (
@@ -444,7 +445,7 @@ begin
   values (
     'task_assigned', 'task', 'info', p_assignee::text,
     'New task: ' || btrim(p_template.title) || ' (due ' || p_due::text || ')',
-    v_ac,
+    'Done when: ' || v_ac,
     '/tasks?task=' || v_task::text, 'task_assigned_' || v_task::text,
     'task', v_task::text, 'recurring_task', 'none',
     v_task, false);
@@ -752,7 +753,7 @@ begin
         alert_type, alert_domain, severity, assigned_to_user_id, title, description, action_url, context_key,
         source_entity_type, source_entity_id, triggered_by_action, escalation_status, task_id, promotable)
       select 'task_assigned', 'task', 'info', v_target::text,
-             'New task: ' || x.title || ' (due ' || x.due_date::text || ')', x.acceptance_criteria,
+             'New task: ' || x.title || ' (due ' || x.due_date::text || ')', 'Done when: ' || x.acceptance_criteria,
              '/tasks?task=' || x.id::text, 'task_assigned_' || x.id::text || '_' || v_target::text,
              'task', x.id::text, 'recurring_task', 'none', x.id, false
         from public.task x where x.id = v_stale.id;
