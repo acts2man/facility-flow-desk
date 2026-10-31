@@ -206,6 +206,7 @@ describe("buildPayoutStatements — verification case", () => {
   it("adds the scheduled row from approved timecards, outside the total", () => {
     expect(byLlc["LLC-B"].scheduled).toEqual({
       payoutDate: "2026-10-23", periodStart: "2026-10-03", periodEnd: "2026-10-16", days: 13, rate: 160, amount: 2080,
+      approvedThrough: "2026-10-15", pending: null,
     });
     expect(byLlc["LLC-A"].scheduled).toBeNull();
     expect(byLlc["LLC-C"].scheduled).toBeNull();
@@ -231,6 +232,35 @@ describe("buildPayoutStatements — verification case", () => {
     const mixed = TIMECARDS.map((t) => (t.status === "approved" && t.work_date === "2026-10-05" ? { ...t, rate: 200 } : t));
     const y = buildPayoutStatements({ ...BASE, timecards: mixed, duplicateDecisions: decided(first, "exclude") });
     expect(y.statements.find((s) => s.llcId === "LLC-B").scheduled).toMatchObject({ days: 13, rate: null, amount: 12 * 160 + 200 });
+  });
+
+  it("the scheduled row names the approved-through date and the pending timecards, without changing the approved line", () => {
+    const sched = (timecards) => buildPayoutStatements({ ...BASE, timecards, duplicateDecisions: decided(first, "exclude") })
+      .statements.find((s) => s.llcId === "LLC-B").scheduled;
+    const tc = (work_date, status, extra = {}) => ({ work_date, status, pay_days: 1, llc_id: "LLC-B", rate: 160, ...extra });
+    const approvedLine = { days: 13, rate: 160, amount: 2080, approvedThrough: "2026-10-15" };
+
+    // No pending cards → pending null.
+    expect(sched(TIMECARDS)).toMatchObject({ ...approvedLine, pending: null });
+
+    // Pending cards in the period (and one outside it, and one at another company) → counted separately.
+    const withPending = [...TIMECARDS, tc("2026-10-16", "pending"), tc("2026-10-14", "pending", { pay_days: 0.5 }),
+      tc("2026-10-17", "pending"), tc("2026-10-16", "pending", { llc_id: "LLC-A" })];
+    expect(sched(withPending)).toMatchObject({ ...approvedLine, pending: { days: 1.5, rate: 160, amount: 240 } });
+
+    // A rejected card changes nothing; a zero-day approved card does not move approvedThrough.
+    expect(sched([...TIMECARDS, tc("2026-10-16", "rejected"), tc("2026-10-16", "approved", { pay_days: 0 })]))
+      .toEqual(sched(TIMECARDS));
+
+    // Mixed pending rates → rate null, amount still summed; a pending day with no rate → amount null.
+    expect(sched([...TIMECARDS, tc("2026-10-16", "pending"), tc("2026-10-15", "pending", { rate: 200 })]).pending)
+      .toEqual({ days: 2, rate: null, amount: 360 });
+    expect(sched([...TIMECARDS, tc("2026-10-16", "pending", { rate: null })]).pending)
+      .toEqual({ days: 1, rate: null, amount: null });
+
+    // Pending days alone never make the box appear.
+    const onlyPending = TIMECARDS.map((t) => (t.status === "approved" ? { ...t, status: "pending" } : t));
+    expect(sched(onlyPending)).toBeNull();
   });
 
   it("only taxable_1099 rows count toward the total", () => {
@@ -342,6 +372,26 @@ describe("renderPayoutStatementPdf", () => {
     expect(texts["LLC-A"]).toContain("$800.00");
   });
 
+  it("the scheduled box always names the approved-through date; the Pending approval line only when pending is set", () => {
+    // The note wraps onto several lines; join the PDF's text runs so a sentence can be matched whole.
+    const pdfText = (raw) => [...raw.matchAll(/\((.*?)\) Tj/g)].map((x) => x[1]).join(" ").replace(/\s+/g, " ");
+    const b = m.statements.find((st) => st.llcId === "LLC-B");
+    for (const template of STATEMENT_TEMPLATES) {
+      const plain = pdfText(renderPayoutStatementPdf({ statement: { ...b, template }, person, model: m }).output());
+      expect(plain, template.id).toContain("Includes approved timecards through 10/15/2026");
+      expect(plain, template.id).not.toContain("Pending approval");
+      const pending = { ...b, template, scheduled: { ...b.scheduled, pending: { days: 2, rate: 160, amount: 320 } } };
+      const out = pdfText(renderPayoutStatementPdf({ statement: pending, person, model: m }).output());
+      expect(out, template.id).toContain("Pending approval");
+      expect(out, template.id).toContain("$320.00");
+      expect(out, template.id).toContain("Includes approved timecards through 10/15/2026");
+      // Mixed pending rates print "—", never "$0.00".
+      const mixed = { ...b, template, scheduled: { ...b.scheduled, pending: { days: 2, rate: null, amount: null } } };
+      const mixedOut = pdfText(renderPayoutStatementPdf({ statement: mixed, person, model: m }).output());
+      expect(mixedOut, template.id).not.toContain("$0.00");
+    }
+  });
+
   it("refuses to render without a template", () => {
     const st = { ...m.statements[0], template: null };
     expect(() => renderPayoutStatementPdf({ statement: st, person, model: m })).toThrow(NO_TEMPLATE_MESSAGE);
@@ -392,7 +442,7 @@ describe("every template fits one page", () => {
     }
   });
 
-  it("the worst case (15 rows incl. a non-taxable one, DBA + legal name, 27-date calendar) is one page on all 24 templates", () => {
+  it("the worst case (15 rows incl. a non-taxable one, DBA + legal name, scheduled + pending rows, 27-date calendar) is one page on all 24 templates", () => {
     const extra = [
       { ...kirkLike.rows[0], id: "x1", issued: "2026-10-05", amount: 2240, days: 14 },
       { ...kirkLike.rows[0], id: "x2", issued: "2026-10-06", amount: 100, days: 1, taxable: false },
@@ -401,6 +451,7 @@ describe("every template fits one page", () => {
       ...kirkLike,
       rows: [...kirkLike.rows, ...extra],
       hasNonTaxable: true,
+      scheduled: { ...kirkLike.scheduled, pending: { days: 3.5, rate: null, amount: 610 } },
       payer: {
         ...kirkLike.payer,
         displayName: "Golden Legacy Senior Care and Assisted Living Homes",
@@ -419,6 +470,7 @@ describe("every template fits one page", () => {
       expect(out, template.id).toContain("12/31/2026");
       expect(out, template.id).toContain("$100.00");
       expect(out, template.id).toContain("1099-NEC");
+      expect(out, template.id).toContain("Pending approval");
     }
   });
 });

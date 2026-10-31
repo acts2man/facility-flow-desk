@@ -167,20 +167,22 @@ export function matchPayPeriod(payment, payPeriods) {
 const amountOf = (p) => Number(p.gross ?? p.net_amount ?? 0);
 const cents = (n) => Math.round(Number(n || 0) * 100);
 
-// Days, money (pay_days × that home's rate) and whether any counted day had
-// no rate, for one company's timecards in [start, end].
+// Days, money (pay_days × that home's rate), whether any counted day had no
+// rate, and the latest work_date with pay_days > 0, for one company's
+// timecards in [start, end].
 function timecardSum(timecards, llcId, start, end, statuses) {
-  let days = 0; let totalCents = 0; let missingRate = false; const rates = new Set();
+  let days = 0; let totalCents = 0; let missingRate = false; let latest = null; const rates = new Set();
   for (const t of timecards) {
     if (t.llc_id !== llcId || !statuses.has(t.status)) continue;
     if (t.work_date < start || t.work_date > end) continue;
     const d = Number(t.pay_days || 0);
     days += d;
+    if (d > 0 && (!latest || t.work_date > latest)) latest = t.work_date;
     if (t.rate == null) { if (d > 0) missingRate = true; continue; }
     totalCents += cents(d * Number(t.rate));
     rates.add(Number(t.rate));
   }
-  return { days, total: totalCents / 100, missingRate, rates: [...rates] };
+  return { days, total: totalCents / 100, missingRate, rates: [...rates], latest };
 }
 
 /** Stable key for a flagged pair (the check-register row first). */
@@ -356,6 +358,15 @@ export function buildPayoutStatements({
  * against it yet, and approved days exist. A day with no resolvable rate
  * returns { missingRate: true } instead of a guessed amount. Never counted in
  * the total.
+ *
+ * Also returned, so the box explains itself (owner decision 2026-10-31):
+ * - approvedThrough: the latest work_date among the approved timecards counted
+ *   (pay_days > 0, inside the period).
+ * - pending: the same company and period's "pending" timecards as
+ *   { days, rate (the single rate, else null), amount (null when a home has no
+ *   rate) }, or null when there are no pending days. It never decides whether
+ *   the row appears, and is never in the amount. "rejected" and "paid" never
+ *   count here.
  */
 function scheduledRow({ llcId, live, matched, periods, timecards, today, taxYear }) {
   const atLlc = live.filter((p) => p.llc_id === llcId);
@@ -371,7 +382,14 @@ function scheduledRow({ llcId, live, matched, periods, timecards, today, taxYear
   if (atLlc.some((p) => matched.get(p.id)?.pp?.id === next.id)) return null;
   const tc = timecardSum(timecards, llcId, next.period_start, next.period_end, new Set(["approved"]));
   if (!(tc.days > 0)) return null;
-  const base = { payoutDate: next.pay_date, periodStart: next.period_start, periodEnd: next.period_end, days: tc.days };
+  const pend = timecardSum(timecards, llcId, next.period_start, next.period_end, new Set(["pending"]));
+  const pending = pend.days > 0
+    ? { days: pend.days, rate: pend.rates.length === 1 ? pend.rates[0] : null, amount: pend.missingRate ? null : pend.total }
+    : null;
+  const base = {
+    payoutDate: next.pay_date, periodStart: next.period_start, periodEnd: next.period_end, days: tc.days,
+    approvedThrough: tc.latest, pending,
+  };
   if (tc.missingRate) return { ...base, missingRate: true, rate: null, amount: null };
   return {
     ...base,

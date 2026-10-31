@@ -11,8 +11,10 @@ import { fillYear, NO_TEMPLATE_MESSAGE, NO_EIN_MESSAGE } from "@/lib/payoutState
 // template prints the payer's legal name (and DBA when set) and EIN in full —
 // never an address (owner decision 2026-10-31) — the payee, the
 // engagement and services, the statement period and date, every payout row
-// with all six fields, the total, the scheduled row when present, the payout
-// calendar and the three footer statements. Never printed: the parent
+// with all six fields, the total, the scheduled row when present (with a grey
+// "Pending approval" line when pending timecards exist, and a note naming the
+// date the approved timecards run through), the payout calendar and the three
+// footer statements. Never printed: the parent
 // organisation's name (unless it IS the payer's legal name), LLC codes, home
 // numbers, the payee's SSN/TIN, bank account numbers.
 
@@ -32,6 +34,9 @@ const WHITE = [255, 255, 255];
 
 const usd = (n) =>
   "$" + Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// The scheduled box's rate/amount: null (mixed home rates, or a home with no
+// rate) prints "—", never "$0.00".
+const usdOrDash = (n) => (n == null ? "—" : usd(n));
 
 export function fmtDate(s) {
   if (!s) return "—";
@@ -233,20 +238,34 @@ export function renderPayoutStatementPdf({ statement, person, model }) {
   // ── scheduled row (separate, never in the total) ─────────────────────────
   if (statement.scheduled) {
     const s = statement.scheduled;
-    y = ensureSpace(doc, y + 6, 80);
+    // Reserve the whole box (heading, head row, 1–2 body rows, a 2–3 line
+    // note) so it is never split off the page bottom.
+    y = ensureSpace(doc, y + 6, s.pending ? 112 : 96);
     const boxTop = y;
     y = sectionHeading(doc, W.sections.scheduled, left + 8, y + 13, t, F, S);
+    const body = [[fmtDate(s.payoutDate), "Scheduled", periodText(s.periodStart, s.periodEnd), String(s.days), usdOrDash(s.rate), usdOrDash(s.amount)]];
+    if (s.pending) body.push(["", "Pending approval", "", String(s.pending.days), usdOrDash(s.pending.rate), usdOrDash(s.pending.amount)]);
     autoTable(doc, {
       ...tableTheme,
       startY: y,
       margin: { left: left + 8, right: PAGE_W - right + 8 },
       head,
-      body: [[fmtDate(s.payoutDate), "Scheduled", periodText(s.periodStart, s.periodEnd), String(s.days), usd(s.rate), usd(s.amount)]],
+      body,
       columnStyles: { 3: { halign: "right" }, 4: { halign: "right" }, 5: { halign: "right" } },
+      // The pending line is the lesser line: italic grey.
+      didParseCell: (data) => {
+        if (data.section === "body" && data.row.index === 1) {
+          data.cell.styles.fontStyle = "italic";
+          data.cell.styles.textColor = GREY;
+        }
+      },
     });
     y = doc.lastAutoTable.finalY + 4;
     font("b", "italic", S.small + 0.5, DARK);
-    const note = doc.splitTextToSize(`${W.scheduledNote} Not included in ${L.total}.`, width - 16);
+    const note = doc.splitTextToSize(
+      `${W.scheduledNote} Includes approved timecards through ${fmtDate(s.approvedThrough)}. Days submitted or approved after that are not shown. Not included in ${L.total}.`,
+      width - 16,
+    );
     doc.text(note, left + 8, y + 7);
     y += 7 + note.length * (S.small + 0.5) * 1.15 + 3;
     doc.setDrawColor(...accent); doc.setLineWidth(0.6); doc.setLineDashPattern([3, 2], 0);
