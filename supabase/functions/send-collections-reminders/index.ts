@@ -1,0 +1,235 @@
+// send-collections-reminders
+//
+// WHO COUNTS AS "EMAILED"
+// Was: delivery_status <> 'manual_delivered'. That records how ONE copy of the
+// invoice happened to go out, not whether we can reach the payer. Candy French
+// is CEPS with sacam6@cepsonline.org on file and her invoice was stamped
+// manual_delivered — she and four others would have been skipped entirely.
+// Now: a payer is emailed when an address actually resolves. The hand-delivered
+// lane is for people we genuinely cannot email, which is what it was always for.
+//
+// LADDER: 7 and 1 days. A payer with a clean record (3+ invoices, never late,
+// nothing past due) gets the 1-day only — four emails a month to someone who
+// always pays teaches them to stop reading any of them.
+//
+// BATCHING: hard cap per run, idempotent. Each invoice costs a PDF render, a
+// download, sometimes a Stripe call and a Resend call; seventy-five in one pass
+// blows the 120s cron timeout and dies part way with no record of where.
+
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
+const json = (b: unknown, status = 200) =>
+  new Response(JSON.stringify(b), { status, headers: { "Content-Type": "application/json", ...corsHeaders } });
+
+const MAX_PER_RUN = 10;
+
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+
+  try {
+    const body = await req.json().catch(() => ({}));
+    const SUPA_URL = Deno.env.get("SUPABASE_URL")!;
+    const SVC = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+    const supa = createClient(SUPA_URL, SVC);
+
+    const authHeader = req.headers.get("Authorization") ?? "";
+    const jwt = authHeader.replace(/^Bearer\s+/i, "").trim();
+    let firedBy = "unknown";
+    if (!jwt) firedBy = "none";
+    else if (jwt === SVC) firedBy = "system_cron";
+    else {
+      try {
+        const { data } = await supa.auth.getUser(jwt);
+        firedBy = data?.user?.email ?? "unresolved";
+      } catch (_) { firedBy = "unresolved"; }
+    }
+
+    const dryRun    = (body as any).dry_run !== false;
+    const forceReal = (body as any).force_real === true;
+    const trigger   = (body as any).trigger ?? (firedBy === "system_cron" ? "auto" : "manual");
+    const maxPerRun = Number((body as any).max_per_run) > 0
+      ? Math.min(Number((body as any).max_per_run), 50) : MAX_PER_RUN;
+
+    const workDate = (body as any).work_date
+      ?? new Date(new Date().toLocaleString("en-US", { timeZone: "America/Los_Angeles" }))
+           .toISOString().slice(0, 10);
+
+    const { data: cads, error: cadErr } = await supa
+      .from("collections_cadence")
+      .select("track,pre_due_days,pre_due_days_reliable,pre_due_auto_send,pre_due_auto_send_from,enabled")
+      .eq("enabled", true);
+    if (cadErr) return json({ ok: false, error: cadErr.message }, 500);
+
+    const allOffsets = new Set<number>();
+    const ladderByTrack = new Map<string, { full: number[]; reliable: number[] }>();
+    for (const c of cads ?? []) {
+      if (!Array.isArray(c.pre_due_days)) continue;
+      if (trigger === "auto") {
+        if (!c.pre_due_auto_send) continue;
+        if (!c.pre_due_auto_send_from) continue;
+        if (workDate < c.pre_due_auto_send_from) continue;
+      }
+      const full = (c.pre_due_days ?? []).map(Number);
+      const reliable = Array.isArray(c.pre_due_days_reliable) ? c.pre_due_days_reliable.map(Number) : full;
+      ladderByTrack.set(c.track, { full, reliable });
+      for (const n of full) allOffsets.add(n);
+      for (const n of reliable) allOffsets.add(n);
+    }
+    if (ladderByTrack.size === 0) {
+      return json({ ok: true, work_date: workDate, trigger, note: "no active pre-due ladder for this date", remaining: 0 });
+    }
+
+    const trackList = [...ladderByTrack.keys()];
+    const { data: payers } = await supa
+      .from("payer_alias").select("id,collections_track").in("collections_track", trackList);
+    const trackOf = new Map((payers ?? []).map((p: any) => [p.id, p.collections_track]));
+    const payerIds = [...trackOf.keys()];
+    if (payerIds.length === 0) return json({ ok: true, work_date: workDate, remaining: 0 });
+
+    const offsets = [...allOffsets];
+    const dueDates = offsets.map(n => {
+      const d = new Date(workDate + "T00:00:00Z");
+      d.setUTCDate(d.getUTCDate() + n);
+      return d.toISOString().slice(0, 10);
+    });
+
+    // NOTE: no delivery_status filter here. Reachability is decided per invoice
+    // by collections_invoice_recipient() below.
+    const { data: invs, error: invErr } = await supa
+      .from("accounting_invoice")
+      .select("id,number,balance,due_date,delivery_status,collections_hold_until,status,is_soft_deleted,voided_at,payer_alias_id,billing_profile_id")
+      .in("payer_alias_id", payerIds)
+      .in("due_date", dueDates)
+      .gt("balance", 0)
+      .not("status", "in", "(paid,void)")
+      .is("voided_at", null);
+    if (invErr) return json({ ok: false, error: invErr.message }, 500);
+
+    const { data: already } = await supa
+      .from("collections_reminder_log")
+      .select("invoice_id")
+      .eq("work_date", workDate).eq("dry_run", false)
+      .in("status", ["sent", "skipped_already_claimed"]);
+    const done = new Set((already ?? []).map((r: any) => r.invoice_id));
+
+    const offsetOf = (dueDate: string) => {
+      const a = new Date(dueDate + "T00:00:00Z").getTime();
+      const b = new Date(workDate + "T00:00:00Z").getTime();
+      return Math.round((a - b) / 86400000);
+    };
+
+    const candidates = (invs ?? []).filter(i =>
+      !i.is_soft_deleted && !done.has(i.id) &&
+      (!i.collections_hold_until || i.collections_hold_until <= workDate)
+    );
+
+    const reliableCache = new Map<string, boolean>();
+    const isReliable = async (bpId: string | null): Promise<boolean> => {
+      if (!bpId) return false;
+      if (reliableCache.has(bpId)) return reliableCache.get(bpId)!;
+      const { data } = await supa.rpc("collections_payer_is_reliable", { p_billing_profile_id: bpId });
+      const v = data === true;
+      reliableCache.set(bpId, v);
+      return v;
+    };
+
+    const eligible: any[] = [];
+    let skippedReliable = 0, skippedNoEmail = 0;
+    for (const inv of candidates) {
+      const track = trackOf.get(inv.payer_alias_id);
+      const ladder = ladderByTrack.get(track as string);
+      if (!ladder) continue;
+
+      // Can we actually reach this payer? A missing address is the ONLY reason
+      // to leave someone out of the emailed lane.
+      const { data: recipient } = await supa.rpc("collections_invoice_recipient", { p_invoice_id: inv.id });
+      if (!recipient) { skippedNoEmail++; continue; }
+
+      const n = offsetOf(inv.due_date);
+      const reliable = await isReliable(inv.billing_profile_id);
+      const rungs = reliable ? ladder.reliable : ladder.full;
+      if (rungs.includes(n)) eligible.push(inv);
+      else if (reliable) skippedReliable++;
+    }
+
+    if (eligible.length === 0) {
+      return json({ ok: true, work_date: workDate, trigger, dry_run: dryRun, remaining: 0,
+        skipped_reliable: skippedReliable, skipped_no_email: skippedNoEmail,
+        note: "nothing left to send today" });
+    }
+
+    if (dryRun) {
+      const rows = eligible.map(i => ({
+        work_date: workDate, days_offset: offsetOf(i.due_date), track: "private_pay",
+        invoice_id: i.id, invoice_number: i.number, amount: i.balance,
+        trigger, dry_run: true, status: "would_send", fired_by: firedBy,
+      }));
+      await supa.from("collections_reminder_log").insert(rows);
+      return json({
+        ok: true, work_date: workDate, trigger, dry_run: true,
+        candidates: eligible.length, skipped_reliable: skippedReliable, skipped_no_email: skippedNoEmail,
+        total_amount: eligible.reduce((s, i) => s + Number(i.balance ?? 0), 0),
+        by_offset: offsets.map(n => ({ days_before_due: n, count: eligible.filter(i => offsetOf(i.due_date) === n).length })),
+        note: "dry run - nothing sent.",
+      });
+    }
+
+    const firstOffset = offsetOf(eligible[0].due_date);
+    const slice = eligible.filter(i => offsetOf(i.due_date) === firstOffset).slice(0, maxPerRun);
+
+    let sent = 0, failed = 0;
+    try {
+      const resp = await fetch(`${SUPA_URL}/functions/v1/send-invoices`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${SVC}` },
+        body: JSON.stringify({
+          invoice_ids: slice.map(s => s.id),
+          force_real: forceReal, reminder: true, days_until_due: firstOffset,
+        }),
+      });
+      const rj = await resp.json();
+      const byNumber = new Map((rj?.results ?? []).map((r: any) => [r.number, r]));
+
+      const rows = slice.map(inv => {
+        const r: any = byNumber.get(inv.number);
+        const ok = r?.status === "sent";
+        if (ok) sent++; else failed++;
+        return {
+          work_date: workDate, days_offset: firstOffset, track: "private_pay",
+          invoice_id: inv.id, invoice_number: inv.number, amount: inv.balance,
+          trigger, dry_run: false, sandbox: rj?.sandbox ?? null,
+          resend_id: r?.resend_id ?? null,
+          status: ok ? "sent" : (r?.status ?? "no_result"),
+          error: r?.error ? String(r.error).slice(0, 500) : null,
+          fired_by: firedBy,
+        };
+      });
+      await supa.from("collections_reminder_log").insert(rows);
+    } catch (err) {
+      return json({ ok: false, work_date: workDate, error: String(err),
+        note: "slice failed and was not logged; the next run will retry it" }, 500);
+    }
+
+    const remaining = eligible.length - slice.length;
+
+    if (remaining === 0) {
+      await supa.from("collections_worklist_item")
+        .update({ status: "done", completed_at: new Date().toISOString() })
+        .eq("work_date", workDate)
+        .in("reason", ["pre_due_email_auto", "pre_due_email_batch"]);
+    }
+
+    return json({ ok: true, work_date: workDate, trigger, dry_run: false,
+      days_until_due: firstOffset, sent, failed, remaining,
+      skipped_reliable: skippedReliable, skipped_no_email: skippedNoEmail,
+      note: remaining > 0 ? "more to send; the next run continues" : "day complete" });
+  } catch (err) {
+    return json({ ok: false, error: String(err) }, 500);
+  }
+});
