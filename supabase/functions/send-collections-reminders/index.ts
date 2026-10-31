@@ -15,8 +15,20 @@
 // BATCHING: hard cap per run, idempotent. Each invoice costs a PDF render, a
 // download, sometimes a Stripe call and a Resend call; seventy-five in one pass
 // blows the 120s cron timeout and dies part way with no record of where.
+//
+// MALFORMED ADDRESSES: an invoice whose resolved address is not a plain
+// address, or that already failed today on Resend's "Invalid `to` field", is
+// skipped (skipped_bad_email) instead of being retried on every 10-minute run.
+// It is tried again on the next work date, so fixing the address is enough.
+//
+// FIRED_BY: the cron job authenticates with the vault's service_role JWT,
+// which is not byte-equal to this function's SUPABASE_SERVICE_ROLE_KEY, so it
+// used to fall through to auth.getUser() and log "unresolved". A token whose
+// role claim is service_role is now logged as system_cron. Reading the claim
+// unverified is safe only because this function runs with verify_jwt = true.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import { isSendableEmail, malformedAddressInvoiceIds, unverifiedJwtRole } from "../_shared/collectionsReminderGuards.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -43,6 +55,7 @@ Deno.serve(async (req) => {
     let firedBy = "unknown";
     if (!jwt) firedBy = "none";
     else if (jwt === SVC) firedBy = "system_cron";
+    else if (unverifiedJwtRole(jwt) === "service_role") firedBy = "system_cron";
     else {
       try {
         const { data } = await supa.auth.getUser(jwt);
@@ -118,6 +131,13 @@ Deno.serve(async (req) => {
       .in("status", ["sent", "skipped_already_claimed"]);
     const done = new Set((already ?? []).map((r: any) => r.invoice_id));
 
+    const { data: failedToday } = await supa
+      .from("collections_reminder_log")
+      .select("invoice_id,status,error")
+      .eq("work_date", workDate).eq("dry_run", false)
+      .eq("status", "failed");
+    const badAddressToday = malformedAddressInvoiceIds(failedToday as any);
+
     const offsetOf = (dueDate: string) => {
       const a = new Date(dueDate + "T00:00:00Z").getTime();
       const b = new Date(workDate + "T00:00:00Z").getTime();
@@ -140,16 +160,20 @@ Deno.serve(async (req) => {
     };
 
     const eligible: any[] = [];
-    let skippedReliable = 0, skippedNoEmail = 0;
+    let skippedReliable = 0, skippedNoEmail = 0, skippedBadEmail = 0;
     for (const inv of candidates) {
       const track = trackOf.get(inv.payer_alias_id);
       const ladder = ladderByTrack.get(track as string);
       if (!ladder) continue;
 
+      // Already failed today on a malformed address: retrying cannot succeed.
+      if (badAddressToday.has(inv.id)) { skippedBadEmail++; continue; }
+
       // Can we actually reach this payer? A missing address is the ONLY reason
       // to leave someone out of the emailed lane.
       const { data: recipient } = await supa.rpc("collections_invoice_recipient", { p_invoice_id: inv.id });
       if (!recipient) { skippedNoEmail++; continue; }
+      if (!isSendableEmail(recipient)) { skippedBadEmail++; continue; }
 
       const n = offsetOf(inv.due_date);
       const reliable = await isReliable(inv.billing_profile_id);
@@ -160,7 +184,7 @@ Deno.serve(async (req) => {
 
     if (eligible.length === 0) {
       return json({ ok: true, work_date: workDate, trigger, dry_run: dryRun, remaining: 0,
-        skipped_reliable: skippedReliable, skipped_no_email: skippedNoEmail,
+        skipped_reliable: skippedReliable, skipped_no_email: skippedNoEmail, skipped_bad_email: skippedBadEmail,
         note: "nothing left to send today" });
     }
 
@@ -173,7 +197,7 @@ Deno.serve(async (req) => {
       await supa.from("collections_reminder_log").insert(rows);
       return json({
         ok: true, work_date: workDate, trigger, dry_run: true,
-        candidates: eligible.length, skipped_reliable: skippedReliable, skipped_no_email: skippedNoEmail,
+        candidates: eligible.length, skipped_reliable: skippedReliable, skipped_no_email: skippedNoEmail, skipped_bad_email: skippedBadEmail,
         total_amount: eligible.reduce((s, i) => s + Number(i.balance ?? 0), 0),
         by_offset: offsets.map(n => ({ days_before_due: n, count: eligible.filter(i => offsetOf(i.due_date) === n).length })),
         note: "dry run - nothing sent.",
@@ -227,7 +251,7 @@ Deno.serve(async (req) => {
 
     return json({ ok: true, work_date: workDate, trigger, dry_run: false,
       days_until_due: firstOffset, sent, failed, remaining,
-      skipped_reliable: skippedReliable, skipped_no_email: skippedNoEmail,
+      skipped_reliable: skippedReliable, skipped_no_email: skippedNoEmail, skipped_bad_email: skippedBadEmail,
       note: remaining > 0 ? "more to send; the next run continues" : "day complete" });
   } catch (err) {
     return json({ ok: false, error: String(err) }, 500);
