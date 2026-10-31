@@ -12,6 +12,8 @@ import {
   eligiblePayeeMatchIdsForLlc,
   runPayeeAutoMatchChunked,
   describePayeeRun,
+  describePayeeFailures,
+  summarizePayeeFailures,
 } from "@/lib/postImportMatching";
 
 /**
@@ -33,6 +35,9 @@ export default function PayeeAutoMatchRerunCard({ defaultLlcId = "" }) {
   const [error, setError] = useState(null);
 
   useEffect(() => { if (defaultLlcId) setLlcId(defaultLlcId); }, [defaultLlcId]);
+
+  // Failures grouped by the RPC's own error code (partial_failures[].error).
+  const failureGroups = run ? summarizePayeeFailures(run.partialFailures) : [];
 
   const reset = () => { setIds(null); setRun(null); setError(null); setProgress(null); };
   const llcLabel = (() => {
@@ -113,7 +118,14 @@ export default function PayeeAutoMatchRerunCard({ defaultLlcId = "" }) {
           <Alert className={run.chunkErrors.length ? "bg-amber-50 border-amber-200" : "bg-blue-50 border-blue-200"}>
             <AlertDescription className="text-xs">
               <strong>{llcLabel}:</strong> {describePayeeRun(run)}.
-              {run.partialFailures.length > 0 && ` ${run.partialFailures.length} match${run.partialFailures.length === 1 ? "" : "es"} could not be applied (already matched elsewhere).`}
+              {failureGroups.length > 0 && ` ${describePayeeFailures(run.partialFailures)}`}
+              {failureGroups.length > 1 && (
+                <ul className="mt-1 list-disc pl-5">
+                  {failureGroups.map((g) => (
+                    <li key={g.code || "none"}>{g.count.toLocaleString()} {g.label}</li>
+                  ))}
+                </ul>
+              )}
             </AlertDescription>
           </Alert>
         )}
