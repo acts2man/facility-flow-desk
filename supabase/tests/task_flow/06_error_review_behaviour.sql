@@ -1,4 +1,4 @@
--- Behavioural proof of 20261017045917_task_error_review_outcome_and_type,
+-- Behavioural proof of 20261031153915_task_error_review_outcome_and_type,
 -- against a real PostgreSQL server. Run with scripts/verify-task-sql.sh. NOT
 -- part of `npm test`. Runs after 05_error_made_by_behaviour.sql on the same
 -- throwaway cluster, so the rows those files left behind are the "existing
