@@ -302,6 +302,11 @@ describe("helpers", () => {
     expect(servicesDescription("caregiver")).toBe("Caregiving services");
     expect(servicesDescription("something_else")).toBe("Contracted services");
     expect(payerOf({ name: "Legal Co LLC", dba_name: "Trade Name", ein: "1" })).toMatchObject({ displayName: "Trade Name", legalName: "Legal Co LLC", dba: "Trade Name" });
+    expect(servicesDescription("licensee")).toBe("Care home services");
+    // Owner decision 2026-10-31: the payer block never carries an address.
+    const payer = payerOf({ name: "Legal Co LLC", ein: "1", principal_address: "7000 Franklin Blvd, Suite 140" });
+    expect(payer).not.toHaveProperty("address");
+    expect(Object.keys(payer).sort()).toEqual(["dba", "displayName", "ein", "legalName"]);
   });
 });
 
@@ -325,6 +330,10 @@ describe("renderPayoutStatementPdf", () => {
       expect(out).toContain(t.words.labels.payoutDate);
       expect(out).toContain(t.words.labels.issued);
       expect(out).not.toMatch(/LLC-[A-Z0-9]/);
+      // No payer address, ever (owner decision 2026-10-31).
+      for (const llc of LLCS) expect(out, t.id).not.toContain(llc.principal_address);
+      expect(out, t.id).not.toContain("Franklin");
+      expect(out, t.id).not.toMatch(/licensee/i);
     }
     expect(texts["LLC-B"]).toContain("$24,480.00");
     expect(texts["LLC-B"]).toContain("10/23/2026");
@@ -383,7 +392,7 @@ describe("every template fits one page", () => {
     }
   });
 
-  it("the worst case (15 rows incl. a non-taxable one, DBA + legal name, long address, 27-date calendar) is one page on all 24 templates", () => {
+  it("the worst case (15 rows incl. a non-taxable one, DBA + legal name, 27-date calendar) is one page on all 24 templates", () => {
     const extra = [
       { ...kirkLike.rows[0], id: "x1", issued: "2026-10-05", amount: 2240, days: 14 },
       { ...kirkLike.rows[0], id: "x2", issued: "2026-10-06", amount: 100, days: 1, taxable: false },
@@ -397,7 +406,6 @@ describe("every template fits one page", () => {
         displayName: "Golden Legacy Senior Care and Assisted Living Homes",
         dba: "Golden Legacy Senior Care and Assisted Living Homes",
         legalName: "Diana Garcia Northern California Residential Care (Sole Proprietor)",
-        address: "23 Corporate Plaza Drive, Suite 150-88, Building C, Newport Beach, CA 92660",
       },
     };
     const model = { ...m, calendar: [...m.calendar, { payDate: "2026-12-31", periodStart: "2026-12-12", periodEnd: "2026-12-25" }] };

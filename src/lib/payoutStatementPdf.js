@@ -8,7 +8,8 @@ import { fillYear, NO_TEMPLATE_MESSAGE, NO_EIN_MESSAGE } from "@/lib/payoutState
 // statement and schedule PDFs. Display only — no fetching, no writes.
 //
 // The template changes the look and the words, never the facts: every
-// template prints the payer's legal name and EIN in full, the payee, the
+// template prints the payer's legal name (and DBA when set) and EIN in full —
+// never an address (owner decision 2026-10-31) — the payee, the
 // engagement and services, the statement period and date, every payout row
 // with all six fields, the total, the scheduled row when present, the payout
 // calendar and the three footer statements. Never printed: the parent
@@ -93,8 +94,7 @@ export function renderPayoutStatementPdf({ statement, person, model }) {
   } else if (header === "centered") {
     font("h", "bold", S.title - 2, DARK);
     doc.text(payer.displayName, PAGE_W / 2, y + 14, { align: "center" });
-    if (payer.address) { font("b", "normal", S.small, GREY); doc.text(payer.address, PAGE_W / 2, y + 28, { align: "center" }); }
-    y += 34;
+    y += 24;
     doc.setDrawColor(...accent); doc.setLineWidth(0.6); doc.line(left + width * 0.2, y, right - width * 0.2, y);
     y += 16;
     font("h", "bold", S.heading + 2, accent);
@@ -138,7 +138,6 @@ export function renderPayoutStatementPdf({ statement, person, model }) {
     payer.displayName,
     ...(payer.dba ? [`Legal name: ${payer.legalName}`] : []),
     `EIN: ${payer.ein}`,
-    ...(payer.address ? [payer.address] : []),
   ];
   const payeeLines = [person.name, W.engagement, `Services: ${person.services}`];
   const detailLines = [

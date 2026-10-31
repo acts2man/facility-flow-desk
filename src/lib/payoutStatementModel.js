@@ -94,7 +94,7 @@ const SERVICES_BY_ROLE = {
   administrator_overseer: "Care home administration oversight services",
   care_home_director: "Care home management services",
   home_director: "Care home management services",
-  licensee: "Care home licensee services",
+  licensee: "Care home services",
 };
 
 /** Plain-words services description from staff.role. */
@@ -102,7 +102,10 @@ export function servicesDescription(role) {
   return SERVICES_BY_ROLE[role] || "Contracted services";
 }
 
-/** Payer block: legal name always in full, DBA when set, EIN, address. */
+/**
+ * Payer block: legal name always in full, DBA when set, EIN. Nothing else.
+ * Owner decision 2026-10-31: no address, ever, on any statement.
+ */
 export function payerOf(llc) {
   const legalName = String(llc?.name || "").trim();
   const dba = String(llc?.dba_name || "").trim();
@@ -111,7 +114,6 @@ export function payerOf(llc) {
     legalName,
     dba: dba || null,
     ein: String(llc?.ein || "").trim() || null,
-    address: String(llc?.principal_address || "").trim() || null,
   };
 }
 
