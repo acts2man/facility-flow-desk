@@ -35,14 +35,16 @@ import MobileBottomTabBar from "@/components/mobile/MobileBottomTabBar";
 import MobileDrawer from "@/components/mobile/MobileDrawer";
 import MobilePWAInstallPrompt from "@/components/mobile/MobilePWAInstallPrompt";
 import { useAuth } from "@/lib/AuthContext";
-import { canAccess, displayRoleFor } from "@/lib/permissions";
+import { canAccess, displayRoleFor, WEEKLY_INSURANCE_CHECK_PATH } from "@/lib/permissions";
 import { SEARCHABLE_PAGES } from "@/lib/searchablePages";
 import {
   CAREGIVER_NAV,
   CARE_HOME_ROLES,
   buildNavGroups,
+  hideNavPath,
   isItemActive,
 } from "@/lib/navConfig";
+import { useWeeklyInsuranceCheckVisibility } from "@/hooks/useWeeklyInsuranceCheckVisibility";
 import { useFacility } from "@/lib/FacilityContext";
 import { insertMyHomesGroup, activeCareHomeFacilityId, canSeeMyHomes, filterFacilitiesByName, MY_HOMES_SEARCH_THRESHOLD } from "@/lib/myHomesNav";
 import { useRecentlyVisited } from "@/hooks/useRecentlyVisited";
@@ -476,6 +478,7 @@ function LayoutShell() {
   const closeMobile = () => setMobileOpen(false);
   const isMobile = useIsMobile();
   const { functionalRole, additionalRoles = [], user: authUser, allowedFacilityIds, actualUser, isImpersonating, tabAccess = [], isAuthReady } = useAuth();
+  const { visible: weeklyInsuranceVisible } = useWeeklyInsuranceCheckVisibility();
   const isCaregiver = CARE_HOME_ROLES.has(functionalRole);
   const { recordVisit } = useRecentlyVisited();
 
@@ -565,7 +568,10 @@ function LayoutShell() {
   if (tabAccess?.length > 0) {
     console.log('Tab access granted:', tabAccess);
   }
-  const baseNavGroups = buildNavGroups(functionalRole, authUser?.role, additionalRoles, tabAccess);
+  // Weekly Insurance Check launch switch (UI only; the database enforces roles).
+  const baseNavGroups = weeklyInsuranceVisible
+    ? buildNavGroups(functionalRole, authUser?.role, additionalRoles, tabAccess)
+    : hideNavPath(buildNavGroups(functionalRole, authUser?.role, additionalRoles, tabAccess), WEEKLY_INSURANCE_CHECK_PATH);
 
   // Inject the data-driven "My Homes" group directly under Facilities. Gated to
   // home_admin / home_director (MY_HOMES_ROLES) so unrestricted back-office roles

@@ -14,6 +14,9 @@ import DoNotReadmitGuardDialog from "@/components/residents/DoNotReadmitGuardDia
 import { isDoNotReadmit } from "@/lib/doNotReadmit";
 import { useAuth } from "@/lib/AuthContext";
 import { canConvertToResident } from "@/lib/permissions";
+import DuplicatePersonStop, { DuplicateReactivateHost } from "@/components/duplicates/DuplicatePersonStop";
+import { useDuplicatePersonCheck } from "@/hooks/useDuplicatePersonCheck";
+import { isDuplicateError } from "@/lib/duplicateCheck";
 
 export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
   const [facilityId, setFacilityId] = useState("");
@@ -31,6 +34,16 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
   // entity writes below — that would create a phantom resident and then bounce
   // them to "Access Denied".
   const canConvert = canConvertToResident(functionalRole, authUser?.role, additionalRoles, tabAccess);
+  // Duplicate person check — only when this conversion creates a resident.
+  // The lead itself is excluded (and passed as source_lead_id so the
+  // database guard ignores it too).
+  const createsResident = open && !!lead && !lead.converted_resident_id;
+  const dup = useDuplicatePersonCheck({
+    firstName: lead?.first_name, lastName: lead?.last_name, dob: lead?.date_of_birth,
+    excludeKind: "lead", excludeId: lead?.id || null,
+    enabled: createsResident,
+    onCloseForm: () => handleClose(),
+  });
 
   const { data: facilities = [] } = useQuery({
     queryKey: ["facilities"],
@@ -103,7 +116,11 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
 
       // If no existing resident, create new one
       if (!resident) {
+        const { blocked } = await dup.checkNow();
+        if (blocked) throw new Error("This person may already be in the CRM. Open the existing record, or confirm a different person and give a reason.");
         resident = await base44.entities.Resident.create({
+          ...dup.overrideFields(),
+          source_lead_id: lead.id,
           first_name: lead.first_name,
           last_name: lead.last_name,
           date_of_birth: lead.date_of_birth || null,
@@ -167,7 +184,10 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
         handleClose();
       }, 1000);
     },
-    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+    onError: (err) => {
+      if (isDuplicateError(err)) dup.checkNow();
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    },
   });
 
   const handleClose = () => {
@@ -186,9 +206,10 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
     convertMutation.mutate();
   };
 
-  if (!lead) return null;
+  if (!lead) return <DuplicateReactivateHost check={dup} />;
 
   return (
+    <>
     <Dialog open={open} onOpenChange={handleClose}>
       <DialogContent className="max-w-md">
         <DialogHeader>
@@ -285,11 +306,13 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
               </div>
             </div>
 
+            {createsResident && <DuplicatePersonStop check={dup} />}
+
             <DialogFooter>
               <Button variant="outline" onClick={handleClose}>Cancel</Button>
               <Button
                 onClick={attemptConvert}
-                disabled={!bedId || !moveInDate || convertMutation.isPending}
+                disabled={!bedId || !moveInDate || convertMutation.isPending || (createsResident && dup.saveBlocked)}
               >
                 {convertMutation.isPending ? "Converting..." : "Convert & Assign"}
               </Button>
@@ -308,5 +331,7 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
         />
       </DialogContent>
     </Dialog>
+    <DuplicateReactivateHost check={dup} />
+    </>
   );
 }

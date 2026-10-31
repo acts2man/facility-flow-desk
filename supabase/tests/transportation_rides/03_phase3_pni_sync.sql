@@ -115,7 +115,11 @@ select pg_temp.expect_refused('backbill for a resident with no LLC', $q$
 -- Paid ride is locked; deleting it is refused.
 insert into contractor_payment (id, vendor_id, llc_id, net_amount) values
   ('00000000-0000-0000-0000-0000000007d1', '00000000-0000-0000-0000-00000000a001', 'LLC-0002', 120);
+-- Linking a payment is reserved to the payout functions (Phase 4 guard);
+-- open its flag the way they do.
+select set_config('app.transport_payout_link', 'on', false);
 update resident_transportation set contractor_payment_id = '00000000-0000-0000-0000-0000000007d1' where id = '00000000-0000-0000-0000-00000000d001';
+select set_config('app.transport_payout_link', 'off', false);
 select pg_temp.expect_refused('paid ride: change payer', $q$update resident_transportation set who_pays = 'llc', resident_pay_method = null where id = '00000000-0000-0000-0000-00000000d001'$q$);
 select pg_temp.expect_refused('paid ride: change amount', $q$update resident_transportation set override_total = 10 where id = '00000000-0000-0000-0000-00000000d001'$q$);
 select pg_temp.expect_refused('paid ride: cancel', $q$update resident_transportation set status = 'cancelled' where id = '00000000-0000-0000-0000-00000000d001'$q$);

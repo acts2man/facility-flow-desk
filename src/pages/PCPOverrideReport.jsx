@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { AlertTriangle, ExternalLink } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
+import { PCP_STATUS_LABELS } from "@/lib/pcpStatus";
 
 export default function PCPOverrideReport() {
   const [facilityFilter, setFacilityFilter] = useState("all");
@@ -141,7 +142,7 @@ export default function PCPOverrideReport() {
                       {updated && (
                         <div className="mt-1">
                           <span className="text-xs text-muted-foreground block">Current PCP Status</span>
-                          <span className="text-sm font-medium text-green-700 capitalize">{r.pcp_status}</span>
+                          <span className="text-sm font-medium text-green-700">{PCP_STATUS_LABELS[r.pcp_status] || r.pcp_status}</span>
                         </div>
                       )}
                     </div>
