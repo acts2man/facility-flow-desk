@@ -425,6 +425,17 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - **Task assignees:** active logins whose primary role is in `app_config 'birthday_report_task_roles'` (default `resident_services_coordinator,compliance_manager`) plus the emails in `app_config 'birthday_report_extra_assignees'` (empty; the place for administrator overseers). One task per person per week (unique index), generator `public.generate_birthday_report_tasks(p_dry_run default true, p_date)`, cron `birthday-report-tasks-daily` (acts on Mondays, Pacific).
 > - **One done closes all (cash-envelope pattern):** each copy's `reviewer_id` is its own assignee, so Mark done closes it straight to approved. Trigger `trg_task_close_birthday_report_siblings` then closes the other open copies for the same week (same `source_entity_id`) as approved with `review_note` "Closed automatically - sent by <name> on <Mon DD, h:mm AM> PT", one `task_event` each, and resolves their alerts and the completer's own. Each UPDATE re-checks the status, so a nested firing can't close or log a copy twice.
 
+### Recurring Tasks
+
+> **Added 2026-10-31 (pending owner approval; not live until merged and turned on).** Migration `20261031194112_recurring_tasks.sql`, full description in [`docs/RECURRING_TASKS.md`](docs/RECURRING_TASKS.md), proof `supabase/tests/recurring_tasks/01_dry_run_rollback_test.sql` (BEGIN … ROLLBACK).
+>
+> - **Templates and holidays:** only primary role `executive_director` / `app_manager` (`public.can_manage_recurring_tasks()`). Work day = Mon–Fri not in `public.holidays`.
+> - **Recipients by role:** same rule as `_has_functional_role` (`assigned_role` or `additional_roles` as "backup"; `include_backups` per template). `user_profile.department` is never used. Resolves to nobody → platform owner + `routing_warning`.
+> - **Generated tasks:** `task_type 'recurring_task'`, `source 'auto'`, one `task_assigned` alert each, `acceptance_criteria` = instructions only, `reviewer_id` NULL unless the template names one. The guard trigger refuses inserting, re-linking or deleting these rows from the app.
+> - **Daily copies:** replaced once their due date has passed. A current recipient's copy is a miss, recorded as ONE row per template per day in the locked `recurring_task_miss` (no write grants), listing the assignees. Weekly and monthly copies stay open.
+> - **Cron `recurring-tasks-daily`** (14:07 UTC Mon–Fri) is registered **inactive**. All 8 seed templates are **paused**.
+> - **`task-reminder-sweep`** has a recurring-tasks-only change (no weekend/holiday reminders; none for daily copies) that is **deployed by hand**. The repo copy was synced to live v35 first; rollback copy is `docs/archive/task-reminder-sweep.v35.ts.txt`. Until that deploy, the repo copy is ahead of live.
+
 ### Placement Reports (report picker) and Former Residents
 
 > **Added 2026-10-23.** `/agent-metrics` (sidebar "Placement Reports") is now a report picker copied from the Financial Reports pattern (`ReportTypeSelector`): `src/pages/PlacementReports.jsx`, list in `src/lib/placementReports.js`, choice kept in `?report=`. **Agent Performance** (default, first) renders the original `src/pages/AgentMetrics.jsx` unchanged. **Former Residents** (second) is read-only.

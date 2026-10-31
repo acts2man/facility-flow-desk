@@ -3,6 +3,16 @@
 // env secret, never hardcoded. Email goes through crm-send-messages with
 // bypass_sandbox:true — task mail is INTERNAL staff notification and must reach
 // the real person even while the billing sandbox is armed.
+//
+// RECURRING TASKS (task_type 'recurring_task', created by
+// public.generate_recurring_tasks) follow two extra rules; every other task
+// type is handled exactly as before:
+//   • no reminder and no escalation on a weekend or a day in public.holidays;
+//   • copies of a DAILY template (cadence 'work_day') get no sweep reminder or
+//     escalation at all — the morning digest is their only email, and the
+//     generator replaces an unfinished copy the next work day.
+// If the recurring lookups fail, recurring tasks are skipped for the run (never
+// reminded by mistake) and the error is returned; other tasks are unaffected.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, content-type" };
@@ -47,9 +57,27 @@ Deno.serve(async (req) => {
   const now = new Date(), nowIso = now.toISOString(), today = laDate(now);
 
   const { data: tasks, error } = await sb.from("task")
-    .select("id, title, acceptance_criteria, due_date, priority, status, assigned_to, assigned_by, reviewer_id, reminder_stage, last_reminder_at, escalated_at, escalated_to")
+    .select("id, title, acceptance_criteria, due_date, priority, status, assigned_to, assigned_by, reviewer_id, reminder_stage, last_reminder_at, escalated_at, escalated_to, task_type, source_entity_id")
     .in("status", ["pending", "rework"]);
   if (error) return json({ ok: false, error: error.message }, 500);
+
+  // Recurring tasks only: is today a work day, and which template cadence does
+  // each open copy come from? Looked up only when a recurring copy is open.
+  const occIds = [...new Set(((tasks ?? []) as any[])
+    .filter((t) => t.task_type === "recurring_task" && t.source_entity_id)
+    .map((t) => String(t.source_entity_id)))];
+  const cadenceByOcc = new Map<string, string>();
+  let todayIsWorkDay = true;
+  let recurringError: string | null = null;
+  if (occIds.length) {
+    const dow = new Date(`${today}T12:00:00Z`).getUTCDay(); // 0 = Sunday … 6 = Saturday
+    const { data: hol, error: hErr } = await sb.from("holidays").select("holiday_date").eq("holiday_date", today);
+    const { data: occ, error: oErr } = await sb.from("recurring_task_occurrence")
+      .select("id, template:template_id(cadence)").in("id", occIds);
+    if (hErr || oErr) recurringError = (hErr ?? oErr)!.message;
+    todayIsWorkDay = dow >= 1 && dow <= 5 && !(hol ?? []).length;
+    for (const o of (occ ?? []) as any[]) cadenceByOcc.set(String(o.id), o.template?.cadence ?? "");
+  }
 
   const pCache = new Map<string, { email: string | null; first: string | null }>();
   const tCache = new Map<string, string | null>();
@@ -101,9 +129,13 @@ Deno.serve(async (req) => {
   };
 
   const results: any[] = [];
-  let reminders = 0, escalations = 0, skipped = 0;
+  let reminders = 0, escalations = 0, skipped = 0, recurringSkipped = 0;
 
   for (const t of (tasks ?? []) as any[]) {
+    if (t.task_type === "recurring_task") {
+      const cadence = cadenceByOcc.get(String(t.source_entity_id)) ?? "";
+      if (recurringError || !todayIsWorkDay || !cadence || cadence === "work_day") { recurringSkipped++; continue; }
+    }
     if (!t.due_date) { skipped++; continue; }
     const d = dayDiff(today, t.due_date);
     const prio = t.priority || "normal";
@@ -153,5 +185,6 @@ Deno.serve(async (req) => {
     }
   }
 
-  return json({ ok: true, dry_run: dryRun, considered: tasks?.length ?? 0, reminders, escalations, skipped, results });
+  return json({ ok: true, dry_run: dryRun, considered: tasks?.length ?? 0, reminders, escalations, skipped,
+                recurring_skipped: recurringSkipped, recurring_error: recurringError, results });
 });

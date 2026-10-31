@@ -5,9 +5,11 @@
 --   • public.holidays                    editable list; work day = Mon–Fri not in it
 --   • public.recurring_task_template     one row per recurring task
 --   • public.recurring_task_occurrence   one row per template per creation day
---   • public.recurring_task_missed       view: daily copies replaced unfinished
+--   • public.recurring_task_miss         locked record of missed / skipped days
+--   • public.recurring_task_missed       view over recurring_task_miss
 --   • task rows: task_type 'recurring_task', source 'auto'
---   • guard trigger: recurring_task rows are created only by these functions
+--   • guard trigger: recurring_task rows are created, re-linked and deleted
+--     only by these functions
 --   • trigger trg_task_close_recurring_task_siblings (shared mode: first to
 --     finish clears all; same pattern as trg_task_close_birthday_report_siblings)
 --   • cron 'recurring-tasks-daily' registered INACTIVE. Turn on only with the
@@ -15,6 +17,8 @@
 --       select cron.alter_job((select jobid from cron.job where jobname = 'recurring-tasks-daily'), active := true);
 --   • 8 seed templates, all PAUSED.
 -- No existing cron job, trigger, policy or constraint is changed.
+-- The reminder sweep (edge function task-reminder-sweep, deployed by hand) has
+-- its own change for recurring tasks; see docs/RECURRING_TASKS.md.
 --
 -- RECIPIENTS BY ROLE use the rule of public._has_functional_role():
 -- normalize_role(functional_assignment.assigned_role) = role ("main role"), or
@@ -30,18 +34,28 @@
 -- "Mark done" on the Tasks page closes the task (status 'approved').
 -- acceptance_criteria = the instructions only (the Tasks page prints "Done when:").
 --
--- DAILY (cadence work_day) copies do not pile up: when today's copy is created
--- for a recipient, that recipient's still-open (pending / rework) copies of the
--- same template from earlier days are cancelled, review_note
--- 'Not completed — replaced by today''s task', with one task_event whose
--- event = 'superseded' (countable; see public.recurring_task_missed). Weekly and
--- monthly copies are never superseded.
+-- DAILY (cadence work_day) copies do not pile up. When the generator runs a
+-- daily template, every still-open (pending / rework) copy of it whose DUE DATE
+-- has passed is cancelled:
+--   • held by a current recipient → review_note 'Not completed — replaced by
+--     today''s task', task_event 'superseded', and ONE row per template per day
+--     in recurring_task_miss (kind 'not_completed', with the list of people it
+--     was assigned to);
+--   • held by someone no longer a recipient → review_note 'Not completed —
+--     recipient changed', task_event 'cancelled', not counted as a miss.
+-- Weekly and monthly copies are never superseded.
+-- A day the generator skips because the template already has a task due that
+-- day (due-by was shortened) is recorded in recurring_task_miss (kind
+-- 'skipped_day'), not only in the run output.
+-- recurring_task_miss has no write grants: only these functions write it.
 --
 -- UNIQUENESS: one occurrence per template per creation day AND per due date;
 -- one task per occurrence per assignee (= template + due date + assignee).
 --
 -- Dates are Pacific: (now() at time zone 'America/Los_Angeles')::date.
 -- Proof: supabase/tests/recurring_tasks/01_dry_run_rollback_test.sql
+-- Client twin (canManageRecurringTasks / RECURRING_TASK_MANAGER_ROLES) will be
+-- src/lib/recurringTasks.js, added with the management screen.
 -- ════════════════════════════════════════════════════════════════════════════
 
 -- ── 1. Who may manage templates and holidays ────────────────────────────────
@@ -178,6 +192,9 @@ declare
   d date := p_date;
   k int  := 0;
 begin
+  if p_n > 366 then
+    raise exception 'add_work_days: at most 366 work days' using errcode = '22023';
+  end if;
   while k < greatest(coalesce(p_n, 0), 0) loop
     d := d + 1;
     if public.is_work_day(d) then
@@ -203,7 +220,10 @@ grant execute on function public.add_work_days(date, int) to authenticated;
 --   monthly_first_work_day  first work day of the month
 --   monthly_day             on month_day (capped at the month's last day); a
 --                           non-work day moves it to the next work day
--- due_work_days: 0 = due the same day; N = due N work days later.
+-- due_rule:
+--   work_days    due_work_days work days later (0 = the same day)
+--   end_of_week  the last work day of that Monday–Friday week, on or after the
+--                creation day (e.g. Wed Nov 25 2026 in Thanksgiving week)
 -- mode: shared = each recipient gets a copy, first to finish clears all;
 --       each   = each recipient must finish their own copy.
 create table if not exists public.recurring_task_template (
@@ -219,6 +239,7 @@ create table if not exists public.recurring_task_template (
   weekday           int,
   month_day         int,
   due_work_days     int not null default 0 check (due_work_days between 0 and 30),
+  due_rule          text not null default 'work_days' check (due_rule in ('work_days', 'end_of_week')),
   start_date        date not null default ((now() at time zone 'America/Los_Angeles')::date),
   end_date          date,
   reviewer_id       uuid references public.user_profile(id),
@@ -242,7 +263,8 @@ create table if not exists public.recurring_task_template (
       else weekday is null and month_day is null
     end
   ),
-  constraint recurring_task_template_end_check check (end_date is null or end_date >= start_date)
+  constraint recurring_task_template_end_check check (end_date is null or end_date >= start_date),
+  constraint recurring_task_template_due_rule_check check (due_rule = 'work_days' or due_work_days = 0)
 );
 
 alter table public.recurring_task_template enable row level security;
@@ -333,11 +355,13 @@ create unique index if not exists task_recurring_task_unique
   on public.task (source_entity_id, assigned_to)
   where task_type = 'recurring_task';
 
--- ── 5. Guard: recurring_task rows come only from these functions ────────────
--- Same shape as task_permit_item_guard: INSERT needs the transaction flag
--- app.recurring_task_rpc = 'on' (set only inside the SECURITY DEFINER functions
--- below); an existing row cannot be re-typed or re-linked. Status changes
--- (Mark done, review) follow the normal task rules.
+-- ── 5. Guard: recurring_task rows belong to these functions ─────────────────
+-- Same shape as task_permit_item_guard. INSERT and DELETE need the transaction
+-- flag app.recurring_task_rpc = 'on' (set only inside the SECURITY DEFINER
+-- functions below); an existing row cannot be re-typed or re-linked. Status
+-- changes (Mark done, review, cancel), edits and manager reassignment on the
+-- Tasks page follow the normal task rules. Deleting is refused so a missed copy
+-- cannot be made to disappear; cancel it instead.
 create or replace function public.task_recurring_task_guard()
 returns trigger
 language plpgsql
@@ -352,6 +376,11 @@ begin
         using errcode = '42501';
     end if;
     return new;
+  elsif tg_op = 'DELETE' then
+    if old.task_type = 'recurring_task' and not v_rpc then
+      raise exception 'A recurring task cannot be deleted; cancel it instead.' using errcode = '42501';
+    end if;
+    return old;
   end if;
   if (old.task_type = 'recurring_task' or new.task_type = 'recurring_task') and not v_rpc
      and (new.task_type is distinct from old.task_type
@@ -372,6 +401,46 @@ create or replace trigger trg_task_recurring_task_guard_upd
   before update on public.task
   for each row when (old.task_type = 'recurring_task' or new.task_type = 'recurring_task')
   execute function public.task_recurring_task_guard();
+
+create or replace trigger trg_task_recurring_task_guard_del
+  before delete on public.task
+  for each row when (old.task_type = 'recurring_task')
+  execute function public.task_recurring_task_guard();
+
+-- ── 5b. Misses (locked) ─────────────────────────────────────────────────────
+-- not_completed : one row per template per creation day whose copies were
+--                 replaced unfinished (shared mode counts once, not per
+--                 person); assignee_ids / assignee_names = who it was assigned to.
+-- skipped_day   : a day the generator did not create the template's task
+--                 because another day's task was already due that day.
+-- RLS on; managers may read; NO write grant to anyone but the owner, so rows
+-- are written only by the SECURITY DEFINER functions below and cannot be
+-- edited, deleted or forged from the app.
+create table if not exists public.recurring_task_miss (
+  id              uuid primary key default gen_random_uuid(),
+  template_id     uuid not null references public.recurring_task_template(id),
+  occurrence_id   uuid references public.recurring_task_occurrence(id),
+  task_date       date not null,
+  kind            text not null check (kind in ('not_completed', 'skipped_day')),
+  assignee_ids    uuid[] not null default '{}',
+  assignee_names  text[] not null default '{}',
+  detail          text,
+  recorded_at     timestamptz not null default now(),
+  constraint recurring_task_miss_unique unique (template_id, task_date, kind)
+);
+
+alter table public.recurring_task_miss enable row level security;
+
+do $$
+begin
+  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'recurring_task_miss' and policyname = 'recurring_task_miss_select') then
+    create policy recurring_task_miss_select on public.recurring_task_miss for select to authenticated
+      using (public.can_manage_recurring_tasks());
+  end if;
+end $$;
+
+revoke all on public.recurring_task_miss from public, anon, authenticated;
+grant select on public.recurring_task_miss to authenticated;
 
 -- ── 6. Recipients ───────────────────────────────────────────────────────────
 create or replace function public.recurring_task_recipients(p_template_id uuid)
@@ -499,6 +568,31 @@ $$;
 
 revoke all on function public.recurring_task_occurs_on(text, int, int, date) from public, anon, authenticated;
 
+-- Due date for a copy created on p_date.
+create or replace function public.recurring_task_due_date(p_due_rule text, p_due_work_days int, p_date date)
+returns date
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  f date;
+begin
+  if p_due_rule = 'end_of_week' then
+    -- Friday of p_date's week, walked back to the last work day; never before p_date.
+    f := p_date + greatest(5 - extract(isodow from p_date)::int, 0);
+    while f > p_date and not public.is_work_day(f) loop
+      f := f - 1;
+    end loop;
+    return f;
+  end if;
+  return public.add_work_days(p_date, p_due_work_days);
+end;
+$$;
+
+revoke all on function public.recurring_task_due_date(text, int, date) from public, anon, authenticated;
+
 -- ── 8. Insert one copy (task + created event + task_assigned alert) ─────────
 -- Returns NULL when the uniqueness index already holds this copy.
 create or replace function public.recurring_task_insert_copy(
@@ -583,49 +677,96 @@ $$;
 
 revoke all on function public.recurring_task_resolve_alerts(uuid, text) from public, anon, authenticated;
 
--- Daily copies only: cancel this recipient's still-open copies of the same
--- template from earlier days. Returns how many were cancelled.
-create or replace function public.recurring_task_supersede(
-  p_template_id uuid, p_assignee uuid, p_today date)
-returns int
+-- Daily templates only (called by the generator). Cancels every still-open
+-- copy of the template from an earlier creation day whose due date has passed.
+-- Current recipients' copies are misses (one recurring_task_miss row per
+-- creation day, listing who it was assigned to); former recipients' copies are
+-- cancelled as "recipient changed" and not counted.
+create or replace function public.recurring_task_supersede(p_template_id uuid, p_today date)
+returns table (action text, person text, task_id uuid)
 language plpgsql
 volatile
 security definer
 set search_path = public, pg_temp
 as $$
 declare
-  v_note constant text := 'Not completed — replaced by today''s task';
-  v_n    int := 0;
-  r      record;
+  v_miss_note constant text := 'Not completed — replaced by today''s task';
+  v_gone_note constant text := 'Not completed — recipient changed';
+  v_rcpt  uuid[];
+  v_owner uuid := public.recurring_task_platform_owner();
+  v_occ   uuid := null;
+  v_date  date;
+  v_ids   uuid[] := '{}';
+  v_names text[] := '{}';
+  v_name  text;
+  r       record;
 begin
+  select coalesce(array_agg(rr.user_id), '{}') into v_rcpt
+    from public.recurring_task_recipients(p_template_id) rr;
+  if cardinality(v_rcpt) = 0 and v_owner is not null then
+    v_rcpt := array[v_owner];   -- the fallback assignee is the current recipient
+  end if;
+
   for r in
-    select x.id, x.status
+    select x.id, x.status, x.assigned_to, o.id as occ_id, o.occurrence_date
       from public.task x
       join public.recurring_task_occurrence o on o.id = x.source_entity_id
      where x.task_type = 'recurring_task'
        and o.template_id = p_template_id
        and o.occurrence_date < p_today
-       and x.assigned_to = p_assignee
+       and x.due_date < p_today
        and x.status in ('pending', 'rework')
+     order by o.occurrence_date, o.id, x.id
      for update of x
   loop
-    update public.task x
-       set status = 'cancelled', closed_at = coalesce(x.closed_at, now()),
-           last_activity_at = now(), review_note = v_note
-     where x.id = r.id and x.status in ('pending', 'rework');
-    if not found then
-      continue;
+    -- New creation day: write the previous day's miss row first.
+    if v_occ is distinct from r.occ_id then
+      if v_occ is not null and cardinality(v_ids) > 0 then
+        insert into public.recurring_task_miss (template_id, occurrence_id, task_date, kind, assignee_ids, assignee_names, detail)
+        values (p_template_id, v_occ, v_date, 'not_completed', v_ids, v_names, v_miss_note)
+        on conflict (template_id, task_date, kind) do nothing;
+      end if;
+      v_occ := r.occ_id; v_date := r.occurrence_date; v_ids := '{}'; v_names := '{}';
     end if;
-    insert into public.task_event (task_id, event, from_status, to_status, actor_id, detail)
-    values (r.id, 'superseded', r.status, 'cancelled', null, v_note);
+
+    v_name := public.recurring_task_person_name(r.assigned_to);
+    if r.assigned_to = any (v_rcpt) then
+      update public.task x
+         set status = 'cancelled', closed_at = coalesce(x.closed_at, now()),
+             last_activity_at = now(), review_note = v_miss_note
+       where x.id = r.id and x.status in ('pending', 'rework');
+      if not found then
+        continue;
+      end if;
+      insert into public.task_event (task_id, event, from_status, to_status, actor_id, detail)
+      values (r.id, 'superseded', r.status, 'cancelled', null, v_miss_note);
+      v_ids := v_ids || r.assigned_to;
+      v_names := v_names || coalesce(v_name, '?');
+      return query select 'superseded (missed)'::text, v_name, r.id;
+    else
+      update public.task x
+         set status = 'cancelled', closed_at = coalesce(x.closed_at, now()),
+             last_activity_at = now(), review_note = v_gone_note
+       where x.id = r.id and x.status in ('pending', 'rework');
+      if not found then
+        continue;
+      end if;
+      insert into public.task_event (task_id, event, from_status, to_status, actor_id, detail)
+      values (r.id, 'cancelled', r.status, 'cancelled', null, v_gone_note);
+      return query select 'cancelled (recipient changed)'::text, v_name, r.id;
+    end if;
     perform public.recurring_task_resolve_alerts(r.id, 'recurring_task_superseded');
-    v_n := v_n + 1;
   end loop;
-  return v_n;
+
+  if v_occ is not null and cardinality(v_ids) > 0 then
+    insert into public.recurring_task_miss (template_id, occurrence_id, task_date, kind, assignee_ids, assignee_names, detail)
+    values (p_template_id, v_occ, v_date, 'not_completed', v_ids, v_names, v_miss_note)
+    on conflict (template_id, task_date, kind) do nothing;
+  end if;
 end;
 $$;
 
-revoke all on function public.recurring_task_supersede(uuid, uuid, date) from public, anon, authenticated;
+revoke all on function public.recurring_task_supersede(uuid, date) from public, anon, authenticated;
 
 -- ── 9. The generator ────────────────────────────────────────────────────────
 -- Creates today's tasks (Pacific). Dry run by default. p_include_paused only
@@ -656,17 +797,17 @@ declare
   v_occ   uuid;
   v_other date;
   v_task  uuid;
-  v_sup   int;
   t       public.recurring_task_template;
   r       record;
+  s       record;
 begin
   if p_include_paused and not p_dry_run then
     raise exception 'p_include_paused is only allowed with a dry run' using errcode = '22023';
   end if;
 
   if not p_dry_run then
-    -- A second run started at the same moment waits here, then finds every
-    -- copy already created and skips it.
+    -- A second run (or a Reassign) started at the same moment waits here; the
+    -- second run then finds every copy already created and skips it.
     perform pg_advisory_xact_lock(hashtext('generate_recurring_tasks'));
   end if;
 
@@ -684,14 +825,21 @@ begin
        and public.recurring_task_occurs_on(tt.cadence, tt.weekday, tt.month_day, v_today)
      order by tt.created_at, tt.id
   loop
-    v_due := public.add_work_days(v_today, t.due_work_days);
+    v_due := public.recurring_task_due_date(t.due_rule, t.due_work_days, v_today);
     v_occ := md5('recurring_task:' || t.id::text || ':' || v_today::text)::uuid;
 
-    -- Another day's occurrence already due that day (due_work_days changed)?
+    -- Another day's task already due that day (due-by was shortened)? Skip,
+    -- and record the skipped day where people can see it.
     select o.occurrence_date into v_other
       from public.recurring_task_occurrence o
      where o.template_id = t.id and o.due_date = v_due and o.occurrence_date <> v_today;
     if found then
+      if not p_dry_run then
+        insert into public.recurring_task_miss (template_id, task_date, kind, detail)
+        values (t.id, v_today, 'skipped_day',
+                'No task created: the task created ' || v_other::text || ' is already due ' || v_due::text)
+        on conflict (template_id, task_date, kind) do nothing;
+      end if;
       return query select ('skipped: this template already has a task due ' || v_due::text
                            || ' (created ' || v_other::text || ')')::text,
                           t.title, null::text, null::text, null::text, v_today, v_due, null::uuid;
@@ -731,20 +879,8 @@ begin
         t, v_occ, v_due, r.user_id,
         'Created by recurring task "' || t.title || '" for ' || v_today::text || ' (' || r.reason || ')',
         r.fallback);
-      if v_task is null then
-        return query select 'skipped: already created'::text, t.title, r.full_name, r.email, r.reason,
-                            v_today, v_due, null::uuid;
-        continue;
-      end if;
-      return query select 'created'::text, t.title, r.full_name, r.email, r.reason, v_today, v_due, v_task;
-
-      if t.cadence = 'work_day' then
-        v_sup := public.recurring_task_supersede(t.id, r.user_id, v_today);
-        if v_sup > 0 then
-          return query select ('superseded ' || v_sup || ' earlier unfinished copy(ies)')::text,
-                              t.title, r.full_name, r.email, r.reason, v_today, v_due, v_task;
-        end if;
-      end if;
+      return query select case when v_task is null then 'skipped: already created' else 'created' end,
+                          t.title, r.full_name, r.email, r.reason, v_today, v_due, v_task;
     end loop;
 
     if not exists (select 1 from public.recurring_task_recipients(t.id)) and v_owner is null then
@@ -753,6 +889,12 @@ begin
     end if;
 
     if not p_dry_run then
+      -- Daily copies whose due date has passed are replaced (see header).
+      if t.cadence = 'work_day' then
+        for s in select * from public.recurring_task_supersede(t.id, v_today) loop
+          return query select s.action, t.title, s.person, null::text, null::text, v_today, v_due, s.task_id;
+        end loop;
+      end if;
       update public.recurring_task_template tt
          set last_created_date = v_today
        where tt.id = t.id;
@@ -855,19 +997,22 @@ $$;
 revoke all on function public.recurring_task_role_options() from public, anon;
 grant execute on function public.recurring_task_role_options() to authenticated;
 
--- ── 10. Reassign the open task ──────────────────────────────────────────────
--- Works on the template's LATEST occurrence (created on or before today) that
--- still has an open copy (pending / rework), so a weekly task created Monday
--- and due Friday can be reassigned on Wednesday. Brings it in line with the
--- template's CURRENT recipients (nobody → the platform owner):
+-- ── 10. Reassign the open task(s) ───────────────────────────────────────────
+-- Brings every occurrence of the template that still has an open copy
+-- (pending / rework, created on or before today) in line with the template's
+-- CURRENT recipients (nobody → the platform owner). For a daily template only
+-- today's occurrence is touched: earlier daily copies are replaced by the
+-- generator, and moving one would hand the new person a copy about to be
+-- cancelled. Per occurrence:
 --   • an open copy held by someone no longer a recipient MOVES to a recipient
 --     who has no copy: assignee, reviewer (if it was the old assignee), the
---     acknowledge / reminder / escalation fields reset, its one alert row
---     re-pointed and reopened (system_alert allows one row per task), sweep
---     reminder alerts resolved, a pending reassignment request closed;
+--     acknowledge / reminder / escalation / snooze / question fields reset, its
+--     one alert row re-pointed and reopened (system_alert allows one row per
+--     task), sweep alerts resolved, a pending reassignment request closed;
 --   • one left over is CANCELLED (pending request declined);
 --   • a recipient still without a copy gets one.
--- Submitted / approved / cancelled copies are left alone.
+-- Submitted / approved / cancelled copies are left alone. Takes the
+-- generator's lock, so it never races a run.
 -- p_as_of exists for the proof script; the screen passes nothing (= today).
 create or replace function public.recurring_task_reassign_open(
   p_template_id uuid,
@@ -887,6 +1032,7 @@ declare
   v_rcpt   uuid[];
   v_fall   boolean;
   v_new    uuid[];
+  v_any    boolean := false;
   v_stale  record;
   v_target uuid;
   v_name   text;
@@ -898,23 +1044,11 @@ begin
       using errcode = '42501';
   end if;
 
+  perform pg_advisory_xact_lock(hashtext('generate_recurring_tasks'));
+
   select * into v_tpl from public.recurring_task_template where id = p_template_id;
   if not found then
     raise exception 'Recurring task template not found' using errcode = 'P0002';
-  end if;
-
-  select o.* into v_occ
-    from public.recurring_task_occurrence o
-   where o.template_id = p_template_id
-     and o.occurrence_date <= v_today
-     and exists (select 1 from public.task x
-                  where x.task_type = 'recurring_task' and x.source_entity_id = o.id
-                    and x.status in ('pending', 'rework'))
-   order by o.occurrence_date desc
-   limit 1;
-  if not found then
-    return query select 'nothing to reassign: this template has no open task'::text, null::text, null::uuid;
-    return;
   end if;
 
   select coalesce(array_agg(rr.user_id order by rr.full_name), '{}') into v_rcpt
@@ -929,108 +1063,131 @@ begin
     v_rcpt := array[v_owner];
   end if;
 
-  select coalesce(array_agg(u order by public.recurring_task_person_name(u)), '{}') into v_new
-    from unnest(v_rcpt) u
-   where not exists (select 1 from public.task x
-                      where x.task_type = 'recurring_task' and x.source_entity_id = v_occ.id
-                        and x.assigned_to = u);
-
-  for v_stale in
-    select x.id, x.assigned_to, x.status, x.reviewer_id
-      from public.task x
-     where x.task_type = 'recurring_task' and x.source_entity_id = v_occ.id
-       and x.status in ('pending', 'rework')
-       and not (x.assigned_to = any (v_rcpt))
-     order by x.created_at
-     for update
+  for v_occ in
+    select o.*
+      from public.recurring_task_occurrence o
+     where o.template_id = p_template_id
+       and o.occurrence_date <= v_today
+       and (v_tpl.cadence <> 'work_day' or o.occurrence_date = v_today)
+       and exists (select 1 from public.task x
+                    where x.task_type = 'recurring_task' and x.source_entity_id = o.id
+                      and x.status in ('pending', 'rework'))
+     order by o.occurrence_date
   loop
-    if cardinality(v_new) > 0 then
-      v_target := v_new[1];
-      v_new := v_new[2:];
-      v_name := public.recurring_task_person_name(v_target);
+    v_any := true;
 
-      update public.task x
-         set assigned_to      = v_target,
-             reviewer_id      = case when x.reviewer_id = v_stale.assigned_to then v_target else x.reviewer_id end,
-             acknowledged_at  = null,
-             acknowledged_by  = null,
-             reminder_stage   = null,
-             last_reminder_at = null,
-             escalated_at     = null,
-             escalated_to     = null,
-             last_activity_at = now()
-       where x.id = v_stale.id;
+    select coalesce(array_agg(u order by public.recurring_task_person_name(u)), '{}') into v_new
+      from unnest(v_rcpt) u
+     where not exists (select 1 from public.task x
+                        where x.task_type = 'recurring_task' and x.source_entity_id = v_occ.id
+                          and x.assigned_to = u);
 
-      insert into public.task_event (task_id, event, actor_id, detail)
-      values (v_stale.id, 'reassigned', v_actor,
-              'Recurring task recipient changed — moved from '
-              || coalesce(public.recurring_task_person_name(v_stale.assigned_to), 'the previous assignee')
-              || ' to ' || coalesce(v_name, 'the new recipient'));
-      if v_fall then
-        insert into public.task_event (task_id, event, actor_id, detail)
-        values (v_stale.id, 'routing_warning', null,
-                'This recurring task resolved to nobody (no active recipient) — assigned to the platform owner instead');
-      end if;
-
-      -- Sweep reminder / escalation alerts (no task_id) belonged to the old assignee.
-      update public.system_alert a
-         set resolved_at = now(), resolved_by = 'recurring_task_reassigned'
-       where a.resolved_at is null and a.task_id is null
-         and a.source_entity_type = 'task' and a.source_entity_id = v_stale.id::text;
-
-      -- The one task-linked alert row: re-point and reopen it.
-      update public.system_alert a
-         set assigned_to_user_id = v_target::text,
-             title       = 'New task: ' || x.title || ' (due ' || x.due_date::text || ')',
-             description = 'Done when: ' || x.acceptance_criteria,
-             resolved_at = null,
-             resolved_by = null,
-             notified_at = null,
-             triggered_at = now()
+    for v_stale in
+      select x.id, x.assigned_to, x.status, x.reviewer_id
         from public.task x
-       where a.task_id = v_stale.id and x.id = v_stale.id;
-      if not found then
-        insert into public.system_alert (
-          alert_type, alert_domain, severity, assigned_to_user_id, title, description, action_url, context_key,
-          source_entity_type, source_entity_id, triggered_by_action, escalation_status, task_id, promotable)
-        select 'task_assigned', 'task', 'info', v_target::text,
-               'New task: ' || x.title || ' (due ' || x.due_date::text || ')', 'Done when: ' || x.acceptance_criteria,
-               '/tasks?task=' || x.id::text, 'task_assigned_' || x.id::text,
-               'task', x.id::text, 'recurring_task', 'none', x.id, false
-          from public.task x where x.id = v_stale.id;
+       where x.task_type = 'recurring_task' and x.source_entity_id = v_occ.id
+         and x.status in ('pending', 'rework')
+         and not (x.assigned_to = any (v_rcpt))
+       order by x.created_at
+       for update
+    loop
+      if cardinality(v_new) > 0 then
+        v_target := v_new[1];
+        v_new := v_new[2:];
+        v_name := public.recurring_task_person_name(v_target);
+
+        update public.task x
+           set assigned_to            = v_target,
+               reviewer_id            = case when x.reviewer_id = v_stale.assigned_to then v_target else x.reviewer_id end,
+               acknowledged_at        = null,
+               acknowledged_by        = null,
+               reminder_stage         = null,
+               last_reminder_at       = null,
+               escalated_at           = null,
+               escalated_to           = null,
+               snoozed_until          = null,
+               question_pending_since = null,
+               last_activity_at       = now()
+         where x.id = v_stale.id;
+
+        insert into public.task_event (task_id, event, actor_id, detail)
+        values (v_stale.id, 'reassigned', v_actor,
+                'Recurring task recipient changed — moved from '
+                || coalesce(public.recurring_task_person_name(v_stale.assigned_to), 'the previous assignee')
+                || ' to ' || coalesce(v_name, 'the new recipient'));
+        if v_fall then
+          insert into public.task_event (task_id, event, actor_id, detail)
+          values (v_stale.id, 'routing_warning', null,
+                  'This recurring task resolved to nobody (no active recipient) — assigned to the platform owner instead');
+        end if;
+
+        -- Sweep reminder / escalation alerts (no task_id) belonged to the old assignee.
+        update public.system_alert a
+           set resolved_at = now(), resolved_by = 'recurring_task_reassigned'
+         where a.resolved_at is null and a.task_id is null
+           and a.source_entity_type = 'task' and a.source_entity_id = v_stale.id::text;
+
+        -- The one task-linked alert row: re-point and reopen it.
+        update public.system_alert a
+           set assigned_to_user_id = v_target::text,
+               title        = 'New task: ' || x.title || ' (due ' || x.due_date::text || ')',
+               description  = 'Done when: ' || x.acceptance_criteria,
+               resolved_at  = null,
+               resolved_by  = null,
+               notified_at  = null,
+               triggered_at = now()
+          from public.task x
+         where a.task_id = v_stale.id and x.id = v_stale.id;
+        if not found then
+          insert into public.system_alert (
+            alert_type, alert_domain, severity, assigned_to_user_id, title, description, action_url, context_key,
+            source_entity_type, source_entity_id, triggered_by_action, escalation_status, task_id, promotable)
+          select 'task_assigned', 'task', 'info', v_target::text,
+                 'New task: ' || x.title || ' (due ' || x.due_date::text || ')', 'Done when: ' || x.acceptance_criteria,
+                 '/tasks?task=' || x.id::text, 'task_assigned_' || x.id::text,
+                 'task', x.id::text, 'recurring_task', 'none', x.id, false
+            from public.task x where x.id = v_stale.id;
+        end if;
+
+        update public.task_reassignment_request q
+           set status = 'reassigned', resolved_at = now(), resolved_by = v_actor,
+               new_assignee_id = v_target, resolution_note = 'Moved by the recurring task schedule',
+               updated_at = now()
+         where q.task_id = v_stale.id and q.status = 'pending';
+
+        return query select 'moved'::text, v_name, v_stale.id;
+      else
+        v_note := 'Cancelled - no longer a recipient of this recurring task';
+        update public.task x
+           set status = 'cancelled', closed_at = coalesce(x.closed_at, now()),
+               last_activity_at = now(), review_note = v_note
+         where x.id = v_stale.id;
+        insert into public.task_event (task_id, event, from_status, to_status, actor_id, detail)
+        values (v_stale.id, 'cancelled', v_stale.status, 'cancelled', v_actor, v_note);
+        perform public.recurring_task_resolve_alerts(v_stale.id, 'recurring_task_reassigned');
+        update public.task_reassignment_request q
+           set status = 'declined', resolved_at = now(), resolved_by = v_actor,
+               resolution_note = v_note, updated_at = now()
+         where q.task_id = v_stale.id and q.status = 'pending';
+        return query select 'cancelled'::text, public.recurring_task_person_name(v_stale.assigned_to), v_stale.id;
       end if;
+    end loop;
 
-      update public.task_reassignment_request q
-         set status = 'reassigned', resolved_at = now(), resolved_by = v_actor,
-             new_assignee_id = v_target, resolution_note = 'Moved by the recurring task schedule',
-             updated_at = now()
-       where q.task_id = v_stale.id and q.status = 'pending';
-
-      return query select 'moved'::text, v_name, v_stale.id;
-    else
-      v_note := 'Cancelled - no longer a recipient of this recurring task';
-      update public.task x
-         set status = 'cancelled', closed_at = coalesce(x.closed_at, now()),
-             last_activity_at = now(), review_note = v_note
-       where x.id = v_stale.id;
-      insert into public.task_event (task_id, event, from_status, to_status, actor_id, detail)
-      values (v_stale.id, 'cancelled', v_stale.status, 'cancelled', v_actor, v_note);
-      perform public.recurring_task_resolve_alerts(v_stale.id, 'recurring_task_reassigned');
-      update public.task_reassignment_request q
-         set status = 'declined', resolved_at = now(), resolved_by = v_actor,
-             resolution_note = v_note, updated_at = now()
-       where q.task_id = v_stale.id and q.status = 'pending';
-      return query select 'cancelled'::text, public.recurring_task_person_name(v_stale.assigned_to), v_stale.id;
-    end if;
+    foreach v_target in array v_new loop
+      v_task := public.recurring_task_insert_copy(
+        v_tpl, v_occ.id, v_occ.due_date, v_target,
+        'Added by "reassign" on recurring task "' || v_tpl.title || '"', v_fall);
+      return query select case when v_task is null then 'skipped: already has a copy' else 'added' end,
+                          public.recurring_task_person_name(v_target), v_task;
+    end loop;
   end loop;
 
-  foreach v_target in array v_new loop
-    v_task := public.recurring_task_insert_copy(
-      v_tpl, v_occ.id, v_occ.due_date, v_target,
-      'Added by "reassign" on recurring task "' || v_tpl.title || '"', v_fall);
-    return query select case when v_task is null then 'skipped: already has a copy' else 'added' end,
-                        public.recurring_task_person_name(v_target), v_task;
-  end loop;
+  if not v_any then
+    return query select case when v_tpl.cadence = 'work_day'
+                             then 'nothing to reassign: no open task created today for this template'
+                             else 'nothing to reassign: this template has no open task' end::text,
+                        null::text, null::uuid;
+  end if;
 end;
 $$;
 
@@ -1122,25 +1279,22 @@ create or replace trigger trg_task_close_recurring_task_siblings
         and old.status is distinct from 'approved')
   execute function public.task_close_recurring_task_siblings();
 
--- ── 12. Who missed what (daily copies replaced unfinished) ──────────────────
--- security_invoker: a reader sees only rows of tasks the task policies let
--- them see (executives see all).
+-- ── 12. Who missed what ─────────────────────────────────────────────────────
+-- Reads the locked recurring_task_miss table. security_invoker: the table's
+-- row security applies, so only an executive director / app manager sees rows.
 create or replace view public.recurring_task_missed
 with (security_invoker = true) as
-select e.created_at                   as superseded_at,
-       o.occurrence_date              as task_date,
-       t.title                        as template_title,
-       x.assigned_to                  as user_id,
-       coalesce(nullif(btrim(btrim(coalesce(up.first_name, '')) || ' ' || btrim(coalesce(up.last_name, ''))), ''),
-                lower(up.email))      as user_name,
-       x.id                           as task_id,
-       o.template_id
-  from public.task_event e
-  join public.task x on x.id = e.task_id and x.task_type = 'recurring_task'
-  join public.recurring_task_occurrence o on o.id = x.source_entity_id
-  join public.recurring_task_template t on t.id = o.template_id
-  left join public.user_profile up on up.id = x.assigned_to
- where e.event = 'superseded';
+select m.task_date,
+       m.kind,
+       t.title           as template_title,
+       m.assignee_names,
+       m.assignee_ids,
+       m.detail,
+       m.recorded_at,
+       m.template_id,
+       m.occurrence_id
+  from public.recurring_task_miss m
+  join public.recurring_task_template t on t.id = m.template_id;
 
 revoke all on public.recurring_task_missed from public, anon, authenticated;
 grant select on public.recurring_task_missed to authenticated;
@@ -1177,20 +1331,20 @@ select v.title, v.instructions, 'person', e.id, 'shared', v.cadence, v.weekday, 
 
 insert into public.recurring_task_template
   (title, instructions, recipient_kind, recipient_role, include_backups, mode, cadence, weekday, due_work_days,
-   priority, is_paused, created_by)
+   due_rule, priority, is_paused, created_by)
 select v.title, v.instructions, 'role', v.role, true, 'shared', v.cadence, v.weekday, v.due,
-       'normal', true, public.recurring_task_platform_owner()
+       v.rule, 'normal', true, public.recurring_task_platform_owner()
   from (values
     (6, 'Send SBAs to the homes and follow up on unsigned ones',
         'Send SBAs to the homes and follow up on any that are still unsigned.',
-        'resident_services_coordinator', 'work_day', null::int, 0),
+        'resident_services_coordinator', 'work_day', null::int, 0, 'work_days'),
     (7, 'Weekly insurance check',
         'Complete this week''s insurance verification on the Weekly Insurance Check page (/weekly-insurance-check).',
-        'resident_services_coordinator', 'weekly', 1, 4),
+        'resident_services_coordinator', 'weekly', 1, 0, 'end_of_week'),
     (8, 'Check the payment box',
         'Collect the payments residents'' admins drop in the black box on the wall by the main door, and post them.',
-        'accounting_manager', 'work_day', null, 0)
-  ) as v(ord, title, instructions, role, cadence, weekday, due)
+        'accounting_manager', 'work_day', null, 0, 'work_days')
+  ) as v(ord, title, instructions, role, cadence, weekday, due, rule)
  where not exists (select 1 from public.recurring_task_template x where x.title = v.title)
  order by v.ord;
 
