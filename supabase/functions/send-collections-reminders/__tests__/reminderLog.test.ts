@@ -144,3 +144,68 @@ describe("terminal results for the day", () => {
     expect(statuses).toContain("bad_address");
   });
 });
+
+describe("FIX C: two overlapping runs claiming the same invoice", () => {
+  // Another run's claim lands between this run's read of today's log and its
+  // own claim insert. FakeDb runs this in a fixed order; it is NOT a test of
+  // real concurrent requests.
+  const otherRunClaims = (invoiceId: string) => {
+    let fired = false;
+    h.db.hooks.beforeInsert = (table, rows) => {
+      if (fired || table !== "collections_reminder_log") return;
+      if (!rows.some((r) => r.invoice_id === invoiceId && r.status === "claimed")) return;
+      fired = true;
+      h.db.tables.collections_reminder_log.push({
+        id: "other-run-claim", work_date: WORK_DATE, days_offset: 7, invoice_id: invoiceId,
+        dry_run: false, status: "claimed", created_at: new Date().toISOString(), track: "private_pay", trigger: "auto",
+      });
+    };
+  };
+  const twoInvoices = () => {
+    h.db.tables.accounting_invoice = [
+      invoice({ id: "inv-1", number: "N-0001" }),
+      invoice({ id: "inv-2", number: "N-0002" }),
+    ];
+  };
+
+  it("with the unique index: the clashing invoice is not sent, the other one is", async () => {
+    h.db.uniques.push({
+      table: "collections_reminder_log", cols: ["work_date", "invoice_id"], name: "crl_one_claim_per_day",
+      where: (r) => r.dry_run === false && (r.status === "claimed" || r.status === "sent"),
+    });
+    twoInvoices();
+    otherRunClaims("inv-1");
+    await run();
+    expect(realSendsTo("N-0001")).toBe(0);
+    expect(realSendsTo("N-0002")).toBe(1);
+  });
+
+  it("without the index (migration not applied yet): the clashing invoice is still not sent", async () => {
+    twoInvoices();
+    otherRunClaims("inv-1");
+    await run();
+    expect(realSendsTo("N-0001")).toBe(0);
+    expect(realSendsTo("N-0002")).toBe(1);
+    const mine = h.db.tables.collections_reminder_log.find((r) => r.invoice_id === "inv-1" && r.id !== "other-run-claim");
+    expect(mine?.status).toBe("skipped_already_claimed");
+  });
+
+  it("a non-unique claim error on the 2nd of 3 invoices -> nothing sent; the next run sends each once", async () => {
+    h.db.tables.accounting_invoice = [
+      invoice({ id: "inv-1", number: "N-0001" }),
+      invoice({ id: "inv-2", number: "N-0002" }),
+      invoice({ id: "inv-3", number: "N-0003" }),
+    ];
+    h.db.fail({ table: "collections_reminder_log", op: "insert", match: (rows) => rows.some((r: any) => r.invoice_id === "inv-2"), message: "boom claim" });
+    const first = await run();
+    expect(first.ok).toBe(false);
+    expect(h.resendCalls).toHaveLength(0);
+    later(10);
+    await run();
+    later(10);
+    await run();
+    expect(realSendsTo("N-0001")).toBe(1);
+    expect(realSendsTo("N-0002")).toBe(1);
+    expect(realSendsTo("N-0003")).toBe(1);
+  });
+});

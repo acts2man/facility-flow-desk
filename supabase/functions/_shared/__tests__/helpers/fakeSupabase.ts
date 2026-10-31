@@ -54,8 +54,13 @@ export interface Fault {
   op: Op;
   match?: (payload: any) => boolean; // patch for update, rows for insert, null for select
   message: string;
+  code?: string; // e.g. "23505"
   times?: number; // default 1
 }
+
+// Emulates a partial unique index: rows of `table` matching `where` must be
+// unique on `cols`. A violating insert/update returns { code: "23505" }.
+export interface UniqueIndex { table: string; cols: string[]; where: (r: Row) => boolean; name: string }
 
 class Query {
   private filters: Array<(r: Row) => boolean> = [];
@@ -90,10 +95,13 @@ class Query {
     const t = (this.db.tables[this.table] ??= []);
     const payload = this.mode === "update" ? this.patch : this.mode === "insert" ? this.rows : null;
     const fault = this.db.takeFault(this.table, this.mode, payload);
-    if (fault) return { data: null, error: { message: fault } };
+    if (fault) return { data: null, error: { message: fault.message, code: fault.code } };
 
     if (this.mode === "insert") {
+      this.db.hooks.beforeInsert?.(this.table, this.rows!);
       const inserted = this.rows!.map((r) => ({ id: r.id ?? `${this.table}-${this.db.seq}`, ...(this.db.defaults[this.table]?.() ?? {}), ...r, _seq: this.db.seq++ }));
+      const clash = this.db.uniqueClash(this.table, inserted, []);
+      if (clash) return { data: null, error: { message: `duplicate key value violates unique constraint "${clash}"`, code: "23505" } };
       t.push(...inserted);
       this.db.log.push({ table: this.table, op: "insert", rows: inserted });
       return { data: this.returning ? inserted.map((r) => ({ ...r })) : null, error: null };
@@ -101,6 +109,9 @@ class Query {
     if (this.mode === "update") this.db.hooks.beforeUpdate?.(this.table, this.patch!);
     const hit = t.filter((r) => this.filters.every((f) => f(r)));
     if (this.mode === "update") {
+      const after = hit.map((r) => ({ ...r, ...this.patch }));
+      const clash = this.db.uniqueClash(this.table, after, hit);
+      if (clash) return { data: null, error: { message: `duplicate key value violates unique constraint "${clash}"`, code: "23505" } };
       for (const r of hit) Object.assign(r, this.patch);
       this.db.log.push({ table: this.table, op: "update", patch: this.patch, ids: hit.map((r) => r.id) });
       return { data: this.returning ? hit.map((r) => ({ id: r.id })) : null, error: null };
@@ -115,7 +126,22 @@ export class FakeDb {
   tables: Record<string, Row[]> = {};
   seq = 1;
   faults: Fault[] = [];
-  hooks: { beforeUpdate?: (table: string, patch: Row) => void } = {};
+  hooks: { beforeUpdate?: (table: string, patch: Row) => void; beforeInsert?: (table: string, rows: Row[]) => void } = {};
+  uniques: UniqueIndex[] = [];
+  uniqueClash(table: string, candidates: Row[], replacing: Row[]): string | null {
+    for (const u of this.uniques.filter((x) => x.table === table)) {
+      const key = (r: Row) => u.cols.map((c) => String(r[c])).join("|");
+      const existing = (this.tables[table] ?? []).filter((r) => !replacing.includes(r) && u.where(r)).map(key);
+      const seen = new Set(existing);
+      for (const c of candidates) {
+        if (!u.where(c)) continue;
+        const k = key(c);
+        if (seen.has(k)) return u.name;
+        seen.add(k);
+      }
+    }
+    return null;
+  }
   rpcs: Record<string, (args: any) => any> = {};
   // Column defaults applied on insert (mirrors live DEFAULTs such as now()).
   defaults: Record<string, () => Row> = {};
@@ -129,11 +155,11 @@ export class FakeDb {
   auth = { getUser: async () => ({ data: { user: null }, error: { message: "not a user" } }) };
   storage = { from: () => ({ download: async () => ({ data: new Blob([new Uint8Array([37, 80, 68, 70])]), error: null }) }) };
   fail(f: Fault) { this.faults.push({ times: 1, ...f }); }
-  takeFault(table: string, op: Op, payload: any): string | null {
+  takeFault(table: string, op: Op, payload: any): Fault | null {
     const f = this.faults.find((x) => x.table === table && x.op === op && (x.times ?? 1) > 0 && (!x.match || x.match(payload)));
     if (!f) return null;
     f.times = (f.times ?? 1) - 1;
-    return f.message;
+    return f;
   }
   // ids returned by each SELECT on a table, in order
   selectsOn(table: string): string[][] {

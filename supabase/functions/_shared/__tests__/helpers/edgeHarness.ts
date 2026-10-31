@@ -18,8 +18,9 @@ export interface Harness {
   sendInvoices: Handler;
   collections: Handler;
   resendCalls: any[];
-  // Set to make Resend reject: return true to reject this payload.
-  resendRejects: (payload: any, n: number) => boolean;
+  // Resend behavior per call: false/undefined = accept, true = reject (429),
+  // "throw" = network error, "badjson" = HTTP 200 with a non-JSON body.
+  resendRejects: (payload: any, n: number) => boolean | "throw" | "badjson";
   // Override what the collections function gets back from send-invoices.
   sendInvoicesOverride: null | ((body: any) => Promise<Response>);
   callSendInvoices: (body: Row) => Promise<any>;
@@ -39,6 +40,7 @@ export function baseTables(): Record<string, Row[]> {
     collections_cadence: [{ track: "private_pay", pre_due_days: [7, 1], pre_due_days_reliable: [1], pre_due_auto_send: true, pre_due_auto_send_from: "2026-01-01", enabled: true }],
     collections_reminder_log: [],
     invoice_delivery_log: [],
+    system_alert: [],
   };
 }
 
@@ -72,6 +74,8 @@ export async function makeHarness(
 ): Promise<Harness> {
   const db = new FakeDb();
   db.tables = baseTables();
+  // Live: system_alert_open_context_key_uidx (context_key) WHERE resolved_at IS NULL
+  db.uniques.push({ table: "system_alert", cols: ["context_key"], where: (r) => r.resolved_at == null && r.context_key != null, name: "system_alert_open_context_key_uidx" });
   db.defaults = {
     invoice_delivery_log: () => ({ sent_at: new Date().toISOString() }),
     collections_reminder_log: () => ({ created_at: new Date().toISOString() }),
@@ -122,7 +126,10 @@ export async function makeHarness(
     if (u.includes("api.resend.com")) {
       const payload = JSON.parse(init.body);
       h.resendCalls.push(payload);
-      return h.resendRejects(payload, h.resendCalls.length)
+      const mode = h.resendRejects(payload, h.resendCalls.length);
+      if (mode === "throw") throw new TypeError("network connection lost");
+      if (mode === "badjson") return new Response("<html>ok</html>", { status: 200 });
+      return mode
         ? new Response(JSON.stringify({ statusCode: 429, name: "rate_limit_exceeded", message: "Too many requests" }), { status: 429 })
         : new Response(JSON.stringify({ id: `re_${h.resendCalls.length}` }));
     }

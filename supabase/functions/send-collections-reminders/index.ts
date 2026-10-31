@@ -226,23 +226,72 @@ Deno.serve(async (req) => {
     const firstOffset = offsetOf(eligible[0].due_date);
     const slice = eligible.filter(i => offsetOf(i.due_date) === firstOffset).slice(0, maxPerRun);
 
-    // 1) CLAIM before sending: one 'claimed' row per invoice. If this write
-    //    fails, nothing is sent, because without it the next run could not
-    //    know these went out.
-    const claimRows = slice.map(inv => ({
+    // 1) CLAIM before sending: one 'claimed' row per invoice, one insert at a
+    //    time so a clash on one invoice does not block the others.
+    //    - Unique violation (23505, index crl_one_claim_per_day): another run
+    //      already claimed it today. Send nothing for that invoice.
+    //    - Any other insert error: stop. Nothing is sent; claims already
+    //      written in this run are set back to 'failed' (retryable, since no
+    //      email went out). If that write fails they stay 'claimed' (final).
+    //    - Without the index (before the migration lands) a post-claim check
+    //      looks for another 'claimed'/'sent' row for the invoice today and,
+    //      if one exists, this run backs off. This narrows the window but does
+    //      not close it; only the index does.
+    const claimRowFor = (inv: any) => ({
       work_date: workDate, days_offset: firstOffset, track: "private_pay",
       invoice_id: inv.id, invoice_number: inv.number, amount: inv.balance,
       trigger, dry_run: false, status: "claimed", fired_by: firedBy,
-    }));
-    const { data: claims, error: claimErr } = await supa
-      .from("collections_reminder_log").insert(claimRows).select("id,invoice_id");
-    if (claimErr || !claims || claims.length !== slice.length) {
-      const msg = claimErr?.message ?? `claim insert returned ${claims?.length ?? 0} of ${slice.length} rows`;
-      console.error(`[send-collections-reminders] NOTHING SENT: could not write claim rows: ${msg}`);
-      return json({ ok: false, work_date: workDate, error: `could not write claim rows: ${msg}`,
-        note: "nothing sent. Fix collections_reminder_log before the next run." }, 500);
+    });
+    const claimIdOf = new Map<string, string>();
+    let skippedClaimedElsewhere = 0;
+    for (const inv of slice) {
+      const { data: ins, error: insErr } = await supa
+        .from("collections_reminder_log").insert(claimRowFor(inv)).select("id,invoice_id");
+      if (insErr && insErr.code === "23505") { skippedClaimedElsewhere++; continue; }
+      if (insErr || !ins || ins.length !== 1) {
+        const msg = insErr?.message ?? `claim insert returned ${ins?.length ?? 0} rows`;
+        console.error(`[send-collections-reminders] NOTHING SENT: could not write claim row for ${inv.number}: ${msg}`);
+        if (claimIdOf.size > 0) {
+          const { error: abortErr } = await supa.from("collections_reminder_log")
+            .update({ status: "failed", error: `batch stopped before sending: ${msg}`.slice(0, 500) })
+            .in("id", [...claimIdOf.values()]);
+          if (abortErr) console.error(`[send-collections-reminders] could not release claims after the stop (they stay 'claimed', not retried today): ${abortErr.message}`);
+        }
+        return json({ ok: false, work_date: workDate, error: `could not write claim rows: ${msg}`,
+          note: "nothing sent. Fix collections_reminder_log before the next run." }, 500);
+      }
+      claimIdOf.set(inv.id, ins[0].id);
     }
-    const claimIdOf = new Map((claims as any[]).map((c) => [c.invoice_id, c.id]));
+
+    if (claimIdOf.size > 0) {
+      const { data: others, error: othersErr } = await supa.from("collections_reminder_log")
+        .select("id,invoice_id,status")
+        .eq("work_date", workDate).eq("dry_run", false)
+        .in("invoice_id", [...claimIdOf.keys()])
+        .in("status", ["claimed", "sent"]);
+      if (othersErr) {
+        console.error(`[send-collections-reminders] NOTHING SENT: post-claim check failed: ${othersErr.message}`);
+        return json({ ok: false, work_date: workDate, error: `post-claim check failed: ${othersErr.message}`,
+          note: "nothing sent; this run's claims stay 'claimed' (not retried today)." }, 500);
+      }
+      for (const o of (others ?? []) as any[]) {
+        const mine = claimIdOf.get(o.invoice_id);
+        if (!mine || o.id === mine) continue;
+        const { error: backErr } = await supa.from("collections_reminder_log")
+          .update({ status: "skipped_already_claimed", error: "another run claimed this invoice today" })
+          .eq("id", mine);
+        if (backErr) console.error(`[send-collections-reminders] could not mark back-off for invoice ${o.invoice_id}: ${backErr.message}`);
+        claimIdOf.delete(o.invoice_id);
+        skippedClaimedElsewhere++;
+      }
+    }
+
+    const toSend = slice.filter((inv) => claimIdOf.has(inv.id));
+    if (toSend.length === 0) {
+      return json({ ok: true, work_date: workDate, trigger, dry_run: false, days_until_due: firstOffset,
+        sent: 0, failed: 0, skipped_claimed_elsewhere: skippedClaimedElsewhere,
+        note: "every invoice in this batch was claimed by another run" });
+    }
 
     // 2) SEND. Timeout, non-JSON or a non-2xx answer = outcome unknown: the
     //    emails may have gone. The claim rows stay 'claimed', so no later run
@@ -254,7 +303,7 @@ Deno.serve(async (req) => {
         method: "POST",
         headers: { "Content-Type": "application/json", "Authorization": `Bearer ${SVC}` },
         body: JSON.stringify({
-          invoice_ids: slice.map(s => s.id),
+          invoice_ids: toSend.map(s => s.id),
           force_real: forceReal, reminder: true, days_until_due: firstOffset,
         }),
       });
@@ -272,9 +321,9 @@ Deno.serve(async (req) => {
         .update({ error: `outcome unknown: ${unknownOutcome}`.slice(0, 500) })
         .in("id", [...claimIdOf.values()]);
       if (noteErr) console.error(`[send-collections-reminders] could not note unknown outcome on claim rows: ${noteErr.message}`);
-      console.error(`[send-collections-reminders] OUTCOME UNKNOWN for ${slice.length} reminder(s): ${unknownOutcome}`);
+      console.error(`[send-collections-reminders] OUTCOME UNKNOWN for ${toSend.length} reminder(s): ${unknownOutcome}`);
       return json({ ok: false, work_date: workDate, days_until_due: firstOffset, error: unknownOutcome,
-        claimed: slice.map(s => s.number),
+        claimed: toSend.map(s => s.number),
         note: "These reminders may have been emailed. They are NOT retried automatically today. Check invoice_delivery_log before sending any by hand." }, 502);
     }
 
@@ -283,7 +332,7 @@ Deno.serve(async (req) => {
     let sent = 0, failed = 0;
     const logWriteErrors: string[] = [];
     const byNumber = new Map((rj.results as any[]).map((r: any) => [r.number, r]));
-    for (const inv of slice) {
+    for (const inv of toSend) {
       const r: any = byNumber.get(inv.number);
       const ok = r?.status === "sent";
       if (ok) sent++; else failed++;
@@ -311,6 +360,7 @@ Deno.serve(async (req) => {
     return json({ ok: logWriteErrors.length === 0, work_date: workDate, trigger, dry_run: false,
       days_until_due: firstOffset, sent, failed, remaining,
       log_write_errors: logWriteErrors.length > 0 ? logWriteErrors : undefined,
+      skipped_claimed_elsewhere: skippedClaimedElsewhere || undefined,
       skipped_reliable: skippedReliable, skipped_no_email: skippedNoEmail, skipped_bad_email: skippedBadEmail,
       note: remaining > 0 ? "more to send; the next run continues" : "day complete" });
   } catch (err) {

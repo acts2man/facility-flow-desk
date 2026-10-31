@@ -72,6 +72,13 @@ const mintPayToken = (): string =>
 // set has reached the payer before, and only a person may send it again.
 const NOT_PREVIOUSLY_DELIVERED = "and(delivered_at.is.null,resend_id.is.null)";
 
+// Exception: a past-due notice (pending_past_due_notice = true, set by
+// run_late_fees on an invoice that WAS delivered) is a new email, not a
+// re-send. It stays retryable up to the usual 5 attempts, then goes to
+// manual_delivery_required with an alert (parkPastDueNotice below).
+const SWEEP_MAY_RETRY = `or(pending_past_due_notice.is.true,${NOT_PREVIOUSLY_DELIVERED})`;
+const MAX_SWEEP_ATTEMPTS = 5;
+
 // Delivery states a reminder's restore may write back as-is.
 const DELIVERED_STATES = new Set(["sent", "manual_delivered"]);
 
@@ -188,8 +195,8 @@ Deno.serve(async (req) => {
     else if (idList) q = q.in("id", idList);
     else q = q.or(
       `and(delivery_status.eq.queued,scheduled_send_at.lte.${nowIso}),` +
-      `and(delivery_status.eq.sending,last_delivery_attempted_at.lt.${staleIso},${NOT_PREVIOUSLY_DELIVERED}),` +
-      `and(delivery_status.eq.failed,or(delivery_attempts.is.null,delivery_attempts.lt.5),${NOT_PREVIOUSLY_DELIVERED})`
+      `and(delivery_status.eq.sending,last_delivery_attempted_at.lt.${staleIso},${SWEEP_MAY_RETRY}),` +
+      `and(delivery_status.eq.failed,or(delivery_attempts.is.null,delivery_attempts.lt.5),${SWEEP_MAY_RETRY})`
     );
     const { data: invs, error: e1 } = await q.limit(isBlanketSweep ? 25 : 200);
     if (e1) return json({ ok: false, error: e1.message }, 500);
@@ -209,17 +216,64 @@ Deno.serve(async (req) => {
     const results: any[] = [];
     let sent = 0, failed = 0;
 
+    // One open billing alert per invoice for the accounting side (same shape
+    // as invoice_no_email). system_alert_open_context_key_uidx keeps it to one
+    // open row; a unique violation means it is already open.
+    const raisePastDueAlert = async (inv: any, detail: string) => {
+      const contextKey = `invoice_past_due_notice_failed_${inv.id}`;
+      const { data: open, error: openErr } = await supa.from("system_alert")
+        .select("id").eq("context_key", contextKey).is("resolved_at", null).limit(1);
+      if (openErr) console.error(`[send-invoices] past-due alert lookup failed for ${inv.number}: ${openErr.message}`);
+      if (Array.isArray(open) && open.length > 0) return;
+      const { error: alertErr } = await supa.from("system_alert").insert({
+        alert_type: "invoice_past_due_notice_failed",
+        alert_domain: "billing",
+        severity: "warning",
+        notify_roles: ["accounting_manager"],
+        resident_id: inv.resident_id ?? null,
+        facility_id: inv.facility_id ?? null,
+        llc_id: inv.llc_id ?? null,
+        title: `Past-due notice not sent — invoice ${inv.number}`,
+        description: `The past-due (late fee) notice for invoice ${inv.number} could not be emailed and will not be retried automatically. ${detail} Send it by hand once the cause is fixed.`.slice(0, 1000),
+        action_url: inv.resident_id ? `/residents/${inv.resident_id}?tab=billing` : null,
+        context_key: contextKey,
+        source_entity_type: "accounting_invoice",
+        source_entity_id: inv.id,
+        triggered_at: new Date().toISOString(),
+        triggered_by_action: "send-invoices",
+        escalation_status: "none",
+      });
+      if (alertErr && alertErr.code !== "23505") {
+        console.error(`[send-invoices] PAST-DUE ALERT NOT RAISED for ${inv.number}: ${alertErr.message}`);
+      }
+    };
+
+    // A past-due notice that will not be retried again goes to a person.
+    const parkPastDueNotice = async (inv: any, detail: string) => {
+      const { error: parkErr } = await supa.from("accounting_invoice").update({
+        delivery_status: "manual_delivery_required",
+        last_delivery_error: `Past-due notice (late fee) not sent: ${detail} Not retried automatically; send it by hand.`.slice(0, 500),
+      }).eq("id", inv.id);
+      if (parkErr) console.error(`[send-invoices] could not park past-due notice for ${inv.number}: ${parkErr.message}`);
+      await raisePastDueAlert(inv, detail);
+    };
+
+    // invoice_delivery_log is the sweep's proof that an email was accepted.
+    // supabase-js returns { error } rather than throwing, so check it, retry
+    // once, and say loudly if it still failed. Returns true when written.
+    const writeDeliveryLog = async (row: Record<string, unknown>, number: string): Promise<boolean> => {
+      let { error } = await supa.from("invoice_delivery_log").insert(row);
+      if (error) ({ error } = await supa.from("invoice_delivery_log").insert(row));
+      if (error) {
+        console.error(`[send-invoices] invoice_delivery_log insert FAILED twice for ${number} (resend ${row.resend_id ?? "none"}): ${error.message}`);
+        return false;
+      }
+      return true;
+    };
+
     for (const inv of invs) {
       let reminderRestore: (() => Promise<string | null>) | null = null;
       try {
-        if (!isExplicit && (inv.delivery_attempts ?? 0) >= 5) {
-          await supa.from("accounting_invoice").update({
-            delivery_status: "manual_delivery_required",
-            last_delivery_error: `delivery attempt cap reached (${inv.delivery_attempts} attempts) — manual delivery required`,
-          }).eq("id", inv.id);
-          results.push({ number: inv.number, status: "attempt_cap_reached" }); failed++; continue;
-        }
-
         // SWEEP ONLY: proof of an earlier send. A stale 'sending' or a 'failed'
         // row is retried only if no email for it was accepted by Resend since
         // its last claim. Covers a 'sent' write that failed after Resend
@@ -236,8 +290,8 @@ Deno.serve(async (req) => {
           }
           const proof = (logRows ?? []).find((r: any) => r.resend_id && !r.error && r.sandbox !== true);
           if (proof) {
-            const patch = inv.delivery_status === "sending"
-              ? { delivery_status: "sent", delivered_at: proof.sent_at, resend_id: proof.resend_id }
+            const patch = (inv.delivery_status === "sending" || inv.pending_past_due_notice === true)
+              ? { delivery_status: "sent", delivered_at: proof.sent_at, resend_id: proof.resend_id, pending_past_due_notice: false }
               : { delivery_status: "manual_delivery_required",
                   last_delivery_error: `An email for this invoice was accepted by Resend (${proof.resend_id}) after its last failed attempt. Not re-sent automatically; check before sending again.` };
             const { error: fixErr } = await supa.from("accounting_invoice").update(patch)
@@ -246,6 +300,18 @@ Deno.serve(async (req) => {
             results.push({ number: inv.number, status: "skipped_already_delivered", resend_id: proof.resend_id, state_write_error: fixErr?.message });
             continue;
           }
+        }
+
+        if (!isExplicit && (inv.delivery_attempts ?? 0) >= MAX_SWEEP_ATTEMPTS) {
+          if (inv.pending_past_due_notice === true) {
+            await parkPastDueNotice(inv, `${inv.delivery_attempts} attempts used (the last run may have stopped part way). Last error: ${inv.last_delivery_error ?? "none recorded"}.`);
+            results.push({ number: inv.number, status: "attempt_cap_reached", past_due: true }); failed++; continue;
+          }
+          await supa.from("accounting_invoice").update({
+            delivery_status: "manual_delivery_required",
+            last_delivery_error: `delivery attempt cap reached (${inv.delivery_attempts} attempts) — manual delivery required`,
+          }).eq("id", inv.id);
+          results.push({ number: inv.number, status: "attempt_cap_reached" }); failed++; continue;
         }
 
         // Reminder-only sends must not change delivery state. A past-due
@@ -311,7 +377,7 @@ Deno.serve(async (req) => {
           last_delivery_attempted_at: claimStamp,
         }).eq("id", inv.id);
         if (isExplicit) claimQ = claimQ.or(`delivery_status.neq.sending,last_delivery_attempted_at.lt.${staleIso},last_delivery_attempted_at.is.null`);
-        else claimQ = claimQ.or(`delivery_status.eq.queued,and(delivery_status.eq.sending,last_delivery_attempted_at.lt.${staleIso},${NOT_PREVIOUSLY_DELIVERED}),and(delivery_status.eq.failed,or(delivery_attempts.is.null,delivery_attempts.lt.5),${NOT_PREVIOUSLY_DELIVERED})`);
+        else claimQ = claimQ.or(`delivery_status.eq.queued,and(delivery_status.eq.sending,last_delivery_attempted_at.lt.${staleIso},${SWEEP_MAY_RETRY}),and(delivery_status.eq.failed,or(delivery_attempts.is.null,delivery_attempts.lt.5),${SWEEP_MAY_RETRY})`);
         const { data: claimed } = await claimQ.select("id");
         if (!claimed || claimed.length === 0) {
           results.push({ number: inv.number, status: "skipped_already_claimed", reason: "already sending (claimed by another run within the last 15 minutes)" });
@@ -481,26 +547,56 @@ Deno.serve(async (req) => {
         };
         if (!effectiveSandbox) payload.bcc = BOOKKEEPING;
 
-        const send = await fetch("https://api.resend.com/emails", {
-          method: "POST",
-          headers: { "Authorization": `Bearer ${RESEND}`, "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-        const sj = await send.json();
+        // A network error, or a 2xx answer we cannot read, means Resend MAY
+        // have accepted the email. That is "outcome unknown": never marked
+        // 'failed' (which the sweep would retry), always handed to a person.
+        let send: Response | null = null;
+        let sj: any = null;
+        let unknownOutcome: string | null = null;
+        try {
+          send = await fetch("https://api.resend.com/emails", {
+            method: "POST",
+            headers: { "Authorization": `Bearer ${RESEND}`, "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+        } catch (netErr) {
+          unknownOutcome = `network error calling Resend: ${String(netErr).slice(0, 200)}`;
+        }
+        if (send) {
+          let raw: string | null = null;
+          try { raw = await send.text(); } catch (_) { raw = null; }
+          try { sj = raw == null ? null : JSON.parse(raw); } catch (_) { sj = null; }
+          if (sj === null && send.ok) unknownOutcome = `Resend answered HTTP ${send.status} with an unreadable body`;
+          if (sj === null && !send.ok) sj = { raw: String(raw ?? "").slice(0, 300) };
+        }
         const resendId = sj?.id ?? null;
 
-        try {
-          await supa.from("invoice_delivery_log").insert({
-            invoice_id: inv.id, invoice_number: inv.number, resend_id: resendId,
-            recipients: to, sandbox: effectiveSandbox, forced_real: forceReal,
-            sent_by_email: actorEmail, sent_by_id: actorId, caller_source: actorSource,
-            error: send.ok ? null : ("resend error: " + JSON.stringify(sj)).slice(0, 500),
-          });
-        } catch (logErr) {
-          console.warn(`[send-invoices] delivery log insert failed (non-blocking) for ${inv.number}: ${logErr}`);
+        const logged = await writeDeliveryLog({
+          invoice_id: inv.id, invoice_number: inv.number, resend_id: resendId,
+          recipients: to, sandbox: effectiveSandbox, forced_real: forceReal,
+          sent_by_email: actorEmail, sent_by_id: actorId, caller_source: actorSource,
+          error: unknownOutcome ? `outcome unknown: ${unknownOutcome}`.slice(0, 500)
+            : send!.ok ? null : ("resend error: " + JSON.stringify(sj)).slice(0, 500),
+        }, inv.number);
+
+        if (unknownOutcome) {
+          console.error(`[send-invoices] OUTCOME UNKNOWN for ${inv.number}: ${unknownOutcome}`);
+          if (reminderRestore) {
+            const restoreError = await reminderRestore();
+            results.push({ number: inv.number, status: "outcome_unknown", reminder: true, error: unknownOutcome, restore_error: restoreError ?? undefined });
+            failed++; continue;
+          }
+          const { error: manualErr } = await supa.from("accounting_invoice").update({
+            delivery_status: "manual_delivery_required",
+            last_delivery_error: `Outcome unknown: ${unknownOutcome}. Resend may have accepted it; check Resend before sending again.`.slice(0, 500),
+          }).eq("id", inv.id);
+          if (manualErr) console.error(`[send-invoices] could not mark ${inv.number} manual_delivery_required after an unknown outcome: ${manualErr.message}`);
+          if (isPastDue) await raisePastDueAlert(inv, `Outcome unknown: ${unknownOutcome}.`);
+          results.push({ number: inv.number, status: "outcome_unknown", error: unknownOutcome });
+          failed++; continue;
         }
 
-        if (!send.ok) throw new Error("resend error: " + JSON.stringify(sj));
+        if (!send!.ok) throw new Error("resend error: " + JSON.stringify(sj));
 
         if (noRecipient) {
           if (reminderRestore) {
@@ -527,7 +623,17 @@ Deno.serve(async (req) => {
           // 'sending' with no delivered_at; the sweep will not re-send it
           // because invoice_delivery_log holds this accepted send (see the
           // proof check above). Report it loudly so a person can fix the row.
-          if (sentErr) console.error(`[send-invoices] EMAIL SENT BUT NOT RECORDED for ${inv.number} (resend ${resendId}): ${sentErr.message}`);
+          if (sentErr) {
+            console.error(`[send-invoices] EMAIL SENT BUT NOT RECORDED for ${inv.number} (resend ${resendId}): ${sentErr.message}`);
+            if (!logged) {
+              // Neither record exists, so nothing would stop a re-send.
+              const { error: manualErr } = await supa.from("accounting_invoice").update({
+                delivery_status: "manual_delivery_required",
+                last_delivery_error: `Accepted by Resend ${resendId}; record writes failed. Do not resend.`,
+              }).eq("id", inv.id);
+              if (manualErr) console.error(`[send-invoices] EMAIL SENT, NOTHING RECORDED, AND THE manual_delivery_required WRITE FAILED for ${inv.number} (resend ${resendId}): ${manualErr.message}. A later sweep may send it again; fix this row by hand.`);
+            }
+          }
           results.push({ number: inv.number, status: "sent", past_due: isPastDue || undefined, arrears: Boolean(arrears) || undefined, from: fromHeader, to, bcc: (!effectiveSandbox ? BOOKKEEPING : null), resend_id: resendId, state_write_error: sentErr?.message });
         }
         sent++;
@@ -539,10 +645,14 @@ Deno.serve(async (req) => {
             // The error is kept in invoice_delivery_log / the caller's log.
             const restoreError = await reminderRestore();
             if (restoreError) results.push({ number: inv.number, status: "restore_failed", reminder: true, restore_error: restoreError });
+          } else if (!isExplicit && inv.pending_past_due_notice === true
+                     && (inv.delivery_attempts ?? 0) + 1 >= MAX_SWEEP_ATTEMPTS) {
+            await parkPastDueNotice(inv, `${(inv.delivery_attempts ?? 0) + 1} attempts failed. Last error: ${String(err).slice(0, 300)}`);
           } else {
-            await supa.from("accounting_invoice").update({
+            const { error: failErr } = await supa.from("accounting_invoice").update({
               delivery_status: "failed", last_delivery_error: String(err).slice(0, 500),
             }).eq("id", inv.id);
+            if (failErr) console.error(`[send-invoices] could not mark ${inv.number} failed: ${failErr.message}`);
           }
         } catch (updErr) {
           console.warn(`[send-invoices] failed to mark invoice ${inv.number} as failed: ${updErr}`);
