@@ -1,5 +1,7 @@
-import { listAll, filterAll } from "@/lib/paginatedFetch";
-import React, { useMemo, useState, useEffect, useRef } from "react";
+import { listAll, filterAll, monthDateRange } from "@/lib/paginatedFetch";
+import React, { useMemo, useState, useEffect, useRef, useCallback } from "react";
+import { todayLA } from "@/lib/dateLA";
+import { pendingCountsByLlc, buildLlcCountRows } from "@/lib/pendingCountsByLlc";
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
 import { BUCKETS } from "@/lib/supabaseStorageClient";
@@ -58,9 +60,31 @@ const EMPTY_QUEUE = { transactions: [], loadedPending: 0, pendingTotal: 0 };
 
 // Read EVERY row matching `query` from bank_transaction via the ONE shared
 // pagination helper (src/lib/paginatedFetch.js) — never a local offset-loop.
+// The query is always SCOPED (an LLC and/or a month, applied in the database),
+// see the queue query in ExpenseCoding below.
 async function fetchAllPending(query) {
   return filterAll("BankTransaction", query, "-transaction_date");
 }
+
+// The last 24 calendar months, newest first, as yyyy-MM, anchored on today in
+// Pacific time (todayLA) so the list never jumps a month early in the evening.
+function recentMonthOptions(count = 24) {
+  const [y, m] = todayLA().split("-").map(Number);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const d = new Date(Date.UTC(y, m - 1 - i, 1));
+    const value = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+    out.push({ value, label: format(new Date(d.getUTCFullYear(), d.getUTCMonth(), 1), "MMM yyyy") });
+  }
+  return out;
+}
+
+// How many rows each queue section draws before a "Show more" row. Rows past
+// this are still loaded, searched, counted and covered by select-all / bulk
+// code; they just aren't turned into DOM until asked for. Drawing every row of
+// a 5,000-row queue at once (each with a checkbox, badges and a button) is
+// what froze the tab.
+const SECTION_RENDER_STEP = 100;
 
 // Optional UUID columns (facility_id, expense_category_id, resident_id,
 // staff_id) reject "" — Postgres raises "invalid input syntax for type uuid".
@@ -1963,6 +1987,10 @@ function ApplyVendorRulesButton() {
 // same "shows a count, confirm to proceed" pattern as BulkCodeBar's dialog.
 function QueueSection({ id, title, subtitle, accent, rows, open, onToggle, onAcceptAll, acceptLabel, acceptPending, acceptDisabled, renderRow, colSpan }) {
   const [confirmOpen, setConfirmOpen] = useState(false);
+  // Rows drawn so far (see SECTION_RENDER_STEP). Accept-all, select-all and the
+  // count badge still use the FULL `rows`; only the DOM is windowed.
+  const [shown, setShown] = useState(SECTION_RENDER_STEP);
+  const hidden = Math.max(0, rows.length - shown);
   const accentClasses = {
     green: "bg-emerald-50 border-emerald-200 text-emerald-800",
     amber: "bg-amber-50 border-amber-200 text-amber-800",
@@ -1999,7 +2027,21 @@ function QueueSection({ id, title, subtitle, accent, rows, open, onToggle, onAcc
           </div>
         </TableCell>
       </TableRow>
-      {open && rows.map(renderRow)}
+      {open && rows.slice(0, shown).map(renderRow)}
+      {open && hidden > 0 && (
+        <TableRow className="hover:bg-transparent">
+          <TableCell colSpan={colSpan} className="py-2 text-center">
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 text-xs"
+              onClick={() => setShown((n) => n + SECTION_RENDER_STEP)}
+            >
+              Show {Math.min(SECTION_RENDER_STEP, hidden).toLocaleString()} more ({hidden.toLocaleString()} not shown)
+            </Button>
+          </TableCell>
+        </TableRow>
+      )}
 
       {onAcceptAll && (
         <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
@@ -2028,6 +2070,69 @@ function QueueSection({ id, title, subtitle, accent, rows, open, onToggle, onAcc
 // vendor rule or check_register row supplies a CATEGORY, never a facility —
 // so these rows are NEVER one-click; a human picks the home for each one
 // before "Accept all" is even enabled (see acceptDisabled above).
+// The pending queue's own filter (debits/transfers still to code). Shared by the
+// header total and the per-LLC landing counts so the two always agree.
+const PENDING_QUEUE_BASE = Object.freeze({ status: PENDING_CODING_STATUS, direction: { $ne: "credit" } });
+
+// Landing list shown when no LLC and no month are chosen: every LLC with
+// pending rows, its count, and a button that opens that LLC (all months).
+function PendingByLlcList({ llcs, llcCounts, loading, total, onOpen }) {
+  if (loading) {
+    return <div className="flex justify-center py-12"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>;
+  }
+  const { rows, sum, remainder } = buildLlcCountRows(llcs, llcCounts?.counts || new Map(), total);
+  if (rows.length === 0 && remainder === 0) {
+    return <EmptyState icon={Code2} title="Queue empty" description="No transactions pending coding." />;
+  }
+  return (
+    <div>
+      <div className="px-4 pt-4 pb-2">
+        <p className="text-sm font-medium">Pending coding by LLC</p>
+        <p className="text-xs text-muted-foreground">
+          Open an LLC to code its pending transactions (all months), or choose a month above.
+        </p>
+      </div>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>LLC</TableHead>
+            <TableHead className="text-right">Pending</TableHead>
+            <TableHead className="w-28" />
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map(({ llc, code, count }) => (
+            <TableRow key={code}>
+              <TableCell className="text-sm">
+                <span className="font-medium">{llcShortName(llc)}</span>
+                <span className="ml-2 text-xs text-muted-foreground">{code}</span>
+              </TableCell>
+              <TableCell className="text-right font-semibold tabular-nums">{count.toLocaleString()}</TableCell>
+              <TableCell className="text-right">
+                <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onOpen(code)}>
+                  Open
+                </Button>
+              </TableCell>
+            </TableRow>
+          ))}
+          {remainder > 0 && (
+            <TableRow>
+              <TableCell className="text-sm text-muted-foreground italic">Not linked to an LLC</TableCell>
+              <TableCell className="text-right font-semibold tabular-nums">{remainder.toLocaleString()}</TableCell>
+              <TableCell />
+            </TableRow>
+          )}
+          <TableRow className="bg-muted/30 hover:bg-muted/30">
+            <TableCell className="text-sm font-medium">Total</TableCell>
+            <TableCell className="text-right font-bold tabular-nums">{(sum + remainder).toLocaleString()}</TableCell>
+            <TableCell />
+          </TableRow>
+        </TableBody>
+      </Table>
+    </div>
+  );
+}
+
 function HomePickerRow({ t, facilities, llcKeyForRow, value, onChange, colSpan }) {
   const { options } = facilityOptionsForTransaction(facilities, { ...t, llc_id: llcKeyForRow(t) });
   return (
@@ -2054,13 +2159,49 @@ function HomePickerRow({ t, facilities, llcKeyForRow, value, onChange, colSpan }
 export default function ExpenseCoding() {
   const qc = useQueryClient();
   const [llcFilter, setLlcFilter] = useState("all");
+  // Statement month, filtered in the database on transaction_date (statement_month
+  // is blank on every row imported since 2026-09-11, so it can't be the key).
+  // Defaults to the current month so the page opens on a bounded set.
+  const [monthFilter, setMonthFilter] = useState(() => todayLA().slice(0, 7));
+  const monthOptions = useMemo(() => recentMonthOptions(), []);
   const [vendorSearch, setVendorSearch] = useState("");
   const [missingReceiptOnly, setMissingReceiptOnly] = useState(false);
   const [coding, setCoding] = useState(null);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
 
-  const { data: queue = EMPTY_QUEUE, isLoading } = useQuery({
-    queryKey: ["bank-transactions", "coding-queue"],
+  // LLC list is needed BEFORE the queue query: the LLC filter is applied in the
+  // database, and older rows may hold the LLC's entity id instead of its
+  // canonical llc_id, so the server filter matches either form.
+  const { data: llcs = [] } = useQuery({ queryKey: ["llcs"], queryFn: () => base44.entities.LLC.list() });
+  const llcFilterKeys = useMemo(() => {
+    if (llcFilter === "all") return null;
+    const match = llcs.find(l => l.llc_id === llcFilter || l.id === llcFilter);
+    return Array.from(new Set([llcFilter, match?.llc_id, match?.id].filter(Boolean)));
+  }, [llcFilter, llcs]);
+  const monthRange = monthFilter === "all" ? null : monthDateRange(monthFilter);
+  // Never load the whole pending set (5,000+ debits since the October import):
+  // the queue only loads once it is narrowed to an LLC or a month (or both).
+  const isScoped = !!llcFilterKeys || !!monthRange;
+
+  // Total pending debits across every LLC and month, for the header. A
+  // head-only count: no rows cross the wire.
+  const { data: pendingAllTotal = null } = useQuery({
+    queryKey: ["bank-transactions", "coding-queue-total"],
+    queryFn: () => base44.entities.BankTransaction.count(PENDING_QUEUE_BASE),
+  });
+
+  // Landing list (All LLCs + All months): pending count per LLC, counts only.
+  // Same filter as the header total, so the list adds up to it.
+  const llcCodesKey = useMemo(() => llcs.map((l) => l.llc_id).filter(Boolean).sort().join(","), [llcs]);
+  const { data: llcCounts = null, isLoading: llcCountsLoading } = useQuery({
+    queryKey: ["bank-transactions", "coding-queue-llc-counts", llcCodesKey],
+    enabled: !isScoped && llcs.length > 0,
+    queryFn: () => pendingCountsByLlc(llcCodesKey.split(","), PENDING_QUEUE_BASE),
+  });
+
+  const { data: queue = EMPTY_QUEUE, isLoading: queueLoading } = useQuery({
+    queryKey: ["bank-transactions", "coding-queue", llcFilterKeys, monthRange?.start || "all"],
+    enabled: isScoped,
     // Expense coding handles DEBITS (money out) only. Incoming deposits (credits)
     // are matched to AR invoices on the Deposit Matching page, not coded here, so
     // exclude them from this queue. Sign-of-amount is the authoritative signal
@@ -2087,7 +2228,12 @@ export default function ExpenseCoding() {
       // (bt.status = 'pending_coding' in run_payee_auto_match /
       // find_payee_matches) — one flag, both queues, so coding a transaction
       // here also removes it from Payee Matching's scan and vice versa.
-      const pending = { status: PENDING_CODING_STATUS, direction: { $ne: "credit" } };
+      const pending = {
+        ...PENDING_QUEUE_BASE,
+        // Scope, applied in the database (undefined = no constraint).
+        llc_id: llcFilterKeys ? { $in: llcFilterKeys } : undefined,
+        transaction_date: monthRange ? { $gte: monthRange.start, $lte: monthRange.end } : undefined,
+      };
       const [rows, pendingTotal] = await Promise.all([
         fetchAllPending(pending),
         // Counted with the SAME filter as the fetch, so loadedPending and
@@ -2102,14 +2248,16 @@ export default function ExpenseCoding() {
       };
     },
   });
-  const transactions = queue.transactions;
+  // A disabled query reports isLoading=false in v5 but has no data; only show
+  // the spinner while a scoped load is actually running.
+  const isLoading = isScoped && queueLoading;
+  const transactions = isScoped ? queue.transactions : EMPTY_QUEUE.transactions;
   const { data: facilities = [] } = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list() });
   const { data: categories = [] } = useQuery({ queryKey: ["expense-categories"], queryFn: () => filterAll("ExpenseCategory", { active: true }, "code") });
   const { data: residents = [] } = useQuery({ queryKey: ["residents", "all"], queryFn: () => base44.entities.Resident.list() });
   const { data: staff = [] } = useQuery({ queryKey: ["staff"], queryFn: () => base44.entities.Staff.list() });
   const { data: cardholders = [] } = useQuery({ queryKey: ["cardholders"], queryFn: () => base44.entities.CardHolder.list() });
   const { data: cardholderContacts = [] } = useQuery({ queryKey: ["cardholder-contacts"], queryFn: () => base44.entities.CardHolderContact.list() });
-  const { data: llcs = [] } = useQuery({ queryKey: ["llcs"], queryFn: () => base44.entities.LLC.list() });
   const { data: bankAccounts = [] } = useQuery({ queryKey: ["bank-accounts", "all"], queryFn: () => base44.entities.BankAccount.list() });
   const { data: vendorRules = [] } = useQuery({ queryKey: ["vendor-rules"], queryFn: () => base44.entities.VendorRule.list() });
   // Shares VendorCombobox/CodingModal's cache key — a cache read, not an
@@ -2175,13 +2323,24 @@ export default function ExpenseCoding() {
   // the canonical custom llc_id (e.g. "LLC-0001"). Some legacy records may
   // still hold the entity id; match either form defensively (same pattern as
   // PR #37 / #43 / #59).
-  const llcKeyForRow = (t) => {
+  // Stable across renders (useCallback) — it is a dependency of the grouping
+  // memo below, and a fresh function every render made that memo re-classify
+  // every row on every keystroke and every checkbox click.
+  const llcKeyForRow = useCallback((t) => {
     if (!t.llc_id) {
       const acct = bankAccountById[t.bank_account_id];
       return acct?.llc_id || null;
     }
     return t.llc_id;
-  };
+  }, [bankAccountById]);
+  const llcByKey = useMemo(() => {
+    const m = new Map();
+    for (const l of llcs) {
+      if (l.id) m.set(l.id, l);
+      if (l.llc_id) m.set(l.llc_id, l);
+    }
+    return m;
+  }, [llcs]);
   // Returns { label, code } for the LLC cell. `label` is what shows in the
   // cell — the LLC.name when available (e.g. "Abounding Peace LLC") because
   // that's the form bookkeepers think in. `code` is the canonical custom
@@ -2189,7 +2348,7 @@ export default function ExpenseCoding() {
   // without widening the column.
   const llcDisplay = (key) => {
     if (!key) return { label: "—", code: null };
-    const match = llcs.find(l => l.llc_id === key || l.id === key);
+    const match = llcByKey.get(key);
     return {
       // Operating (DBA) name when the LLC has one, else the legal name.
       label: llcShortName(match || key),
@@ -2203,8 +2362,8 @@ export default function ExpenseCoding() {
       const rowKey = llcKeyForRow(t);
       if (rowKey !== llcFilter) {
         // Also allow match if the filter value is the entity id and the row stores the canonical (or vice versa).
-        const filterLlc = llcs.find(l => l.llc_id === llcFilter || l.id === llcFilter);
-        const rowLlc = llcs.find(l => l.llc_id === rowKey || l.id === rowKey);
+        const filterLlc = llcByKey.get(llcFilter);
+        const rowLlc = llcByKey.get(rowKey);
         if (!filterLlc || !rowLlc || filterLlc.id !== rowLlc.id) return false;
       }
     }
@@ -2217,7 +2376,7 @@ export default function ExpenseCoding() {
       return (t.vendor_name || "").toLowerCase().includes(q) || (t.description || "").toLowerCase().includes(q);
     }
     return true;
-  }), [transactions, llcFilter, vendorSearch, missingReceiptOnly, llcs, bankAccountById]);
+  }), [transactions, llcFilter, vendorSearch, missingReceiptOnly, llcByKey, llcKeyForRow]);
 
   // Only non-reconciled rows are selectable (reconciled rows can't be recoded).
   // `filtered` spans the ENTIRE pending set (see fetchAllPending), so this — and
@@ -2228,7 +2387,7 @@ export default function ExpenseCoding() {
   // Truncation guard. The paginated fetch stops only once a page comes back
   // empty, so these should always agree; if they ever diverge, the page says so
   // out loud instead of quietly hiding rows the way the old capped fetch did.
-  const isTruncated = !isLoading && queue.loadedPending < queue.pendingTotal;
+  const isTruncated = isScoped && !isLoading && queue.loadedPending < queue.pendingTotal;
 
   // Prune selection to what's still in the filtered/visible set. Keeps the count
   // honest when filters change or coded rows drop off after a bulk run.
@@ -2359,7 +2518,9 @@ export default function ExpenseCoding() {
         description={
           isLoading
             ? "Loading pending transactions…"
-            : `${transactions.length.toLocaleString()} transactions pending categorization`
+            : pendingAllTotal == null
+              ? "Transactions pending categorization"
+              : `${pendingAllTotal.toLocaleString()} transactions pending categorization across all LLCs`
         }
       />
 
@@ -2386,6 +2547,15 @@ export default function ExpenseCoding() {
             ))}
           </SelectContent>
         </Select>
+        <Select value={monthFilter} onValueChange={setMonthFilter}>
+          <SelectTrigger className="w-40 h-8 text-xs" aria-label="Statement month"><SelectValue placeholder="Month" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All months</SelectItem>
+            {monthOptions.map(m => (
+              <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <div className="relative flex-1 min-w-48">
           <Search className="absolute left-2.5 top-2.5 w-3.5 h-3.5 text-muted-foreground" />
           <Input placeholder="Search vendor or description..." value={vendorSearch} onChange={e => setVendorSearch(e.target.value)} className="pl-8 h-8 text-xs" />
@@ -2406,8 +2576,8 @@ export default function ExpenseCoding() {
       {!isLoading && transactions.length > 0 && (
         <div className="mb-3 text-xs text-muted-foreground">
           {isNarrowed
-            ? `Showing ${filtered.length.toLocaleString()} of ${transactions.length.toLocaleString()} pending transactions`
-            : `Showing all ${transactions.length.toLocaleString()} pending transactions`}
+            ? `Showing ${filtered.length.toLocaleString()} of ${transactions.length.toLocaleString()} pending transactions in this LLC / month`
+            : `Showing all ${transactions.length.toLocaleString()} pending transactions in this LLC / month`}
           {/* Only claim full coverage when the load is actually complete — while
               truncated, select-all is disabled and covers nothing. */}
           {selectableFiltered.length > 0 && (
@@ -2439,10 +2609,19 @@ export default function ExpenseCoding() {
 
       <Card>
         <CardContent className="p-0">
-          {isLoading ? (
+          {!isScoped ? (
+            <PendingByLlcList
+              llcs={llcs}
+              llcCounts={llcCounts}
+              loading={llcCountsLoading || (llcs.length > 0 && !llcCounts)}
+              total={pendingAllTotal}
+              // Month stays on "All months": the LLC's whole pending queue opens.
+              onOpen={(code) => setLlcFilter(code)}
+            />
+          ) : isLoading ? (
             <div className="flex justify-center py-12"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>
           ) : filtered.length === 0 ? (
-            <EmptyState icon={Code2} title="Queue empty" description="No transactions pending coding." />
+            <EmptyState icon={Code2} title="Queue empty" description="No transactions pending coding for this LLC and month." />
           ) : (
             <Table>
               <TableHeader>

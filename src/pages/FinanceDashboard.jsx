@@ -1,4 +1,4 @@
-import { listAll, filterAll } from "@/lib/paginatedFetch";
+import { listAll, filterAll, filterAllColumns, monthDateRange } from "@/lib/paginatedFetch";
 import React, { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -37,22 +37,32 @@ export default function FinanceDashboard() {
     queryFn: () => base44.entities.ExpenseCategory.list(),
   });
 
+  // Only the selected month's transactions, filtered in the database. Every
+  // section below already keeps just allocations whose transaction falls in
+  // `month`, so this returns the same figures as the old read of all 12,000+
+  // rows (which this page used to do TWICE, plus the whole pending set).
+  const monthRange = monthDateRange(month);
   const { data: allTransactions = [], isPending: txnsPending } = useQuery({
-    queryKey: ["bank-transactions", "all"],
-    queryFn: () => listAll("BankTransaction", ""),
+    queryKey: ["bank-transactions", "finance-dashboard-month", month],
+    queryFn: () => filterAll(
+      "BankTransaction",
+      { transaction_date: monthRange ? { $gte: monthRange.start, $lte: monthRange.end } : undefined },
+      "",
+    ),
   });
 
+  // The two summary tiles need a count and a dollar total only, so read just
+  // the amount column (all months, all LLCs — unchanged scope).
   const { data: uncodedTransactions = [] } = useQuery({
-    queryKey: ["bank-transactions", "uncoded"],
-    queryFn: () => filterAll("BankTransaction", { status: "pending_coding" }),
+    queryKey: ["bank-transactions", "uncoded-amounts"],
+    queryFn: () => filterAllColumns("BankTransaction", "id,amount", { status: "pending_coding" }),
   });
 
+  // "No receipt" = receipt_url IS NULL (the old check was !receipt_url; no row
+  // stores an empty string — 0 on 2026-10-31).
   const { data: missingReceiptTransactions = [] } = useQuery({
-    queryKey: ["bank-transactions", "missing-receipts"],
-    queryFn: async () => {
-      const all = await listAll("BankTransaction", "");
-      return all.filter(t => !t.receipt_url);
-    },
+    queryKey: ["bank-transactions", "missing-receipt-amounts"],
+    queryFn: () => filterAllColumns("BankTransaction", "id,amount", { receipt_url: null }),
   });
 
   const { data: allocations = [], isPending: allocPending } = useQuery({

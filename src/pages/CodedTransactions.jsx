@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { listAll, filterAll } from "@/lib/paginatedFetch";
+import { listAll, filterAll, monthDateRange } from "@/lib/paginatedFetch";
+import { todayLA } from "@/lib/dateLA";
 import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
 import { format, parseISO } from "date-fns";
@@ -59,6 +60,10 @@ function fmtSigned(n) {
 }
 
 // Generate list of months from past 24 months
+// Rows drawn before a "Show more" button (all rows stay loaded, filtered and
+// totalled — only the DOM is windowed).
+const ROW_RENDER_STEP = 300;
+
 function getMonthOptions() {
   const months = [];
   const now = new Date();
@@ -129,7 +134,11 @@ export default function CodedTransactions() {
   const { toast } = useToast();
 
   const [facilityFilter, setFacilityFilter] = useState("all");
-  const [monthFilter, setMonthFilter] = useState("all");
+  // Defaults to the current month (Pacific) and is applied in the database, so
+  // the page never pulls every coded row. "All months" is still offered; the
+  // table then draws ROW_RENDER_STEP rows at a time.
+  const [monthFilter, setMonthFilter] = useState(() => todayLA().slice(0, 7));
+  const [shownRows, setShownRows] = useState(ROW_RENDER_STEP);
   const [vendorSearch, setVendorSearch] = useState("");
   const [detailsTransaction, setDetailsTransaction] = useState(null);
   const [editTransaction, setEditTransaction] = useState(null);
@@ -156,9 +165,20 @@ export default function CodedTransactions() {
 
   const monthOptions = useMemo(() => getMonthOptions(), []);
 
+  // Was an unpaginated filter(): Supabase silently capped it at 1,000 rows, so
+  // with 3,600+ coded rows everything older than the newest 1,000 never showed.
+  // Now paginated (filterAll) AND narrowed to the chosen month in the database.
+  const monthRange = monthFilter === "all" ? null : monthDateRange(monthFilter);
   const { data: transactions = [], isLoading } = useQuery({
-    queryKey: ["bank-transactions", "coded"],
-    queryFn: () => base44.entities.BankTransaction.filter({ status: "coded" }, "-transaction_date"),
+    queryKey: ["bank-transactions", "coded", monthRange?.start || "all"],
+    queryFn: () => filterAll(
+      "BankTransaction",
+      {
+        status: "coded",
+        transaction_date: monthRange ? { $gte: monthRange.start, $lte: monthRange.end } : undefined,
+      },
+      "-transaction_date",
+    ),
   });
 
   const { data: allocations = [] } = useQuery({
@@ -273,6 +293,11 @@ export default function CodedTransactions() {
   // than inflating it. Mirrors the per-row sign. Under a facility filter this
   // sums only that facility's allocation portions, so it ties out to the
   // Profitability report's total for the same home.
+  // A deep-linked highlight row must be drawn even if it sits past the window.
+  const highlightIndex = highlightTxId ? filtered.findIndex(t => t.id === highlightTxId) : -1;
+  const renderLimit = Math.max(shownRows, highlightIndex + 1);
+  const hiddenRows = Math.max(0, filtered.length - renderLimit);
+
   const totalFiltered = useMemo(() =>
     filtered.reduce((sum, t) => sum + rowSignedAmount(t), 0),
     [filtered, facilityPortionByTx]
@@ -399,7 +424,7 @@ export default function CodedTransactions() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filtered.map(t => {
+                {filtered.slice(0, renderLimit).map(t => {
                   const facilityLabel = facilityLabelByTx.get(t.id) || null;
                   const acctType = accountTypeByTx.get(t.id) || null;
                   // Sign strictly by direction: a deposit (credit) is money in,
@@ -487,6 +512,20 @@ export default function CodedTransactions() {
                     </TableRow>
                   );
                 })}
+                {hiddenRows > 0 && (
+                  <TableRow className="hover:bg-transparent">
+                    <TableCell colSpan={7} className="py-2 text-center">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs"
+                        onClick={() => setShownRows(renderLimit + ROW_RENDER_STEP)}
+                      >
+                        Show {Math.min(ROW_RENDER_STEP, hiddenRows).toLocaleString()} more ({hiddenRows.toLocaleString()} not shown)
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                )}
               </TableBody>
             </Table>
           )}
