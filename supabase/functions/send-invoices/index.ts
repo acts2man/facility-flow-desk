@@ -26,14 +26,29 @@
 // retries with the original wording. Now the status (and the attempt count)
 // captured before the claim is put back after the reminder, whether it was
 // sent or not. The normal send path and the past-due notice are unchanged.
+// The snapshot is re-read just before the claim, the restore matches this
+// call's own claim stamp (status 'sending' + last_delivery_attempted_at), and
+// it never writes a not-delivered state over a delivery made after the
+// snapshot. Every restore error is logged and returned as restore_error.
 //
-// The sweep's stale-'sending' retry also skips any invoice that already has
-// delivered_at AND resend_id: it was delivered once, and a stuck claim on it
-// is not a reason to email the payer the same invoice again.
+// THE SWEEP NEVER SENDS AN INVOICE A SECOND TIME ON ITS OWN:
+//   - its stale-'sending' and 'failed' retries skip any invoice with
+//     delivered_at OR resend_id set;
+//   - before retrying a 'sending'/'failed' row it looks in
+//     invoice_delivery_log for an email Resend accepted since the row's last
+//     claim. Found: a 'sending' row is recorded as 'sent' from that log row;
+//     a 'failed' row goes to manual_delivery_required for a person.
+// This also covers a 'sent' write that fails after Resend accepted the email
+// (now checked and logged as state_write_error).
+//
+// A reminder checks the address it will really send to (bad_address if it is
+// not one plain address). The fake DB in the tests does NOT model
+// concurrency; none of this has been tested under concurrent requests.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { resolveStripeKey } from "../_shared/resolveStripeKey.ts";
 import { loadArrearsBlock, arrearsBlockHtml } from "../_shared/invoiceArrears.ts";
+import { isSendableEmail } from "../_shared/collectionsReminderGuards.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -51,10 +66,14 @@ const PAY_PORTAL_BASE = (Deno.env.get("PAY_PORTAL_BASE_URL") ?? "https://sacseni
 const mintPayToken = (): string =>
   crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, "").slice(0, 8);
 
-// PostgREST filter: true unless the invoice was already delivered once
-// (delivered_at AND resend_id both set). Used only by the blanket sweep's
-// stale-'sending' retry.
-const NOT_PREVIOUSLY_DELIVERED = "or(delivered_at.is.null,resend_id.is.null)";
+// PostgREST filter: true only if the invoice carries NO sign of an earlier
+// delivery (delivered_at AND resend_id both null). Used by the blanket
+// sweep's stale-'sending' and 'failed' retries: an invoice with either one
+// set has reached the payer before, and only a person may send it again.
+const NOT_PREVIOUSLY_DELIVERED = "and(delivered_at.is.null,resend_id.is.null)";
+
+// Delivery states a reminder's restore may write back as-is.
+const DELIVERED_STATES = new Set(["sent", "manual_delivered"]);
 
 const money = (n: unknown) => Number(n ?? 0).toFixed(2);
 
@@ -170,7 +189,7 @@ Deno.serve(async (req) => {
     else q = q.or(
       `and(delivery_status.eq.queued,scheduled_send_at.lte.${nowIso}),` +
       `and(delivery_status.eq.sending,last_delivery_attempted_at.lt.${staleIso},${NOT_PREVIOUSLY_DELIVERED}),` +
-      `and(delivery_status.eq.failed,or(delivery_attempts.is.null,delivery_attempts.lt.5))`
+      `and(delivery_status.eq.failed,or(delivery_attempts.is.null,delivery_attempts.lt.5),${NOT_PREVIOUSLY_DELIVERED})`
     );
     const { data: invs, error: e1 } = await q.limit(isBlanketSweep ? 25 : 200);
     if (e1) return json({ ok: false, error: e1.message }, 500);
@@ -191,7 +210,7 @@ Deno.serve(async (req) => {
     let sent = 0, failed = 0;
 
     for (const inv of invs) {
-      let reminderRestore: (() => Promise<void>) | null = null;
+      let reminderRestore: (() => Promise<string | null>) | null = null;
       try {
         if (!isExplicit && (inv.delivery_attempts ?? 0) >= 5) {
           await supa.from("accounting_invoice").update({
@@ -201,29 +220,98 @@ Deno.serve(async (req) => {
           results.push({ number: inv.number, status: "attempt_cap_reached" }); failed++; continue;
         }
 
-        // Reminder-only sends must not change delivery state. Capture it
-        // BEFORE the claim overwrites it; restoreAfterReminder() puts it back.
-        // A past-due notice sent with reminder:true is a real notice and
-        // keeps the normal path (it writes 'sent' and clears the flag).
+        // SWEEP ONLY: proof of an earlier send. A stale 'sending' or a 'failed'
+        // row is retried only if no email for it was accepted by Resend since
+        // its last claim. Covers a 'sent' write that failed after Resend
+        // accepted the email (the row stays 'sending' with no delivered_at),
+        // and an error raised after the send. Fails closed: if the log cannot
+        // be read, the row is not sent this run.
+        if (!isExplicit && (inv.delivery_status === "sending" || inv.delivery_status === "failed")) {
+          const since = inv.last_delivery_attempted_at ?? new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+          const { data: logRows, error: logErr } = await supa.from("invoice_delivery_log")
+            .select("resend_id,sent_at,error,sandbox").eq("invoice_id", inv.id).gte("sent_at", since).limit(50);
+          if (logErr) {
+            console.error(`[send-invoices] SWEEP SKIPPED ${inv.number}: cannot read invoice_delivery_log (${logErr.message})`);
+            results.push({ number: inv.number, status: "skipped_log_unreadable", error: logErr.message }); failed++; continue;
+          }
+          const proof = (logRows ?? []).find((r: any) => r.resend_id && !r.error && r.sandbox !== true);
+          if (proof) {
+            const patch = inv.delivery_status === "sending"
+              ? { delivery_status: "sent", delivered_at: proof.sent_at, resend_id: proof.resend_id }
+              : { delivery_status: "manual_delivery_required",
+                  last_delivery_error: `An email for this invoice was accepted by Resend (${proof.resend_id}) after its last failed attempt. Not re-sent automatically; check before sending again.` };
+            const { error: fixErr } = await supa.from("accounting_invoice").update(patch)
+              .eq("id", inv.id).eq("delivery_status", inv.delivery_status);
+            if (fixErr) console.error(`[send-invoices] could not record earlier send for ${inv.number}: ${fixErr.message}`);
+            results.push({ number: inv.number, status: "skipped_already_delivered", resend_id: proof.resend_id, state_write_error: fixErr?.message });
+            continue;
+          }
+        }
+
+        // Reminder-only sends must not change delivery state. A past-due
+        // notice sent with reminder:true is a real notice and keeps the normal
+        // path (it writes 'sent' and clears the flag).
         const reminderOnly = isReminder && inv.pending_past_due_notice !== true;
-        const priorStatus = inv.delivery_status ?? null;
-        const priorAttempts = inv.delivery_attempts ?? null;
-        const restoreAfterReminder = async () => {
-          // Only undo our own claim: if something else moved the row off
-          // 'sending' meanwhile, leave it alone.
-          const { error: restoreErr } = await supa.from("accounting_invoice").update({
-            delivery_status: priorStatus, delivery_attempts: priorAttempts,
-          }).eq("id", inv.id).eq("delivery_status", "sending");
-          if (restoreErr) console.warn(`[send-invoices] reminder status restore failed for ${inv.number}: ${restoreErr.message}`);
+
+        // Snapshot for the restore, read immediately before the claim (the
+        // row from the top of the request can be minutes old by now).
+        let prior: any = inv;
+        if (reminderOnly) {
+          const { data: fresh, error: freshErr } = await supa.from("accounting_invoice")
+            .select("delivery_status,delivery_attempts,last_delivery_attempted_at,delivered_at,resend_id")
+            .eq("id", inv.id).maybeSingle();
+          if (freshErr || !fresh) {
+            console.error(`[send-invoices] reminder skipped for ${inv.number}: re-read failed (${freshErr?.message ?? "row not found"})`);
+            results.push({ number: inv.number, status: "failed", reminder: true, error: `re-read failed: ${freshErr?.message ?? "row not found"}` });
+            failed++; continue;
+          }
+          prior = fresh;
+        }
+
+        // This call's own claim. The restore below matches on it, so it can
+        // only ever undo this claim, never a later one.
+        const claimStamp = new Date().toISOString();
+
+        // Puts the snapshot back. Never writes a not-delivered state over a
+        // delivery that happened after the snapshot (e.g. the sweep sent it
+        // between the re-read and the claim). Returns an error message or null.
+        const restoreAfterReminder = async (): Promise<string | null> => {
+          let target = prior.delivery_status ?? null;
+          if (!DELIVERED_STATES.has(target)) {
+            const { data: nowRow, error: nowErr } = await supa.from("accounting_invoice")
+              .select("delivered_at,resend_id").eq("id", inv.id).maybeSingle();
+            if (nowErr) {
+              const msg = `reminder restore skipped for ${inv.number}: cannot re-read row (${nowErr.message})`;
+              console.error(`[send-invoices] ${msg}`);
+              return msg;
+            }
+            const deliveredSince = Boolean(nowRow?.delivered_at && nowRow?.resend_id)
+              && (nowRow.delivered_at !== prior.delivered_at || nowRow.resend_id !== prior.resend_id);
+            if (deliveredSince) target = "sent";
+          }
+          const { data: restored, error: restoreErr } = await supa.from("accounting_invoice").update({
+            delivery_status: target,
+            delivery_attempts: prior.delivery_attempts ?? null,
+            last_delivery_attempted_at: prior.last_delivery_attempted_at ?? null,
+          }).eq("id", inv.id).eq("delivery_status", "sending").eq("last_delivery_attempted_at", claimStamp).select("id");
+          if (restoreErr) {
+            const msg = `reminder restore FAILED for ${inv.number}: ${restoreErr.message} (row left in 'sending')`;
+            console.error(`[send-invoices] ${msg}`);
+            return msg;
+          }
+          if (!restored || restored.length === 0) {
+            console.warn(`[send-invoices] reminder restore for ${inv.number} matched no row: it changed after this claim; left as is`);
+          }
+          return null;
         };
 
         let claimQ = supa.from("accounting_invoice").update({
           delivery_status: "sending",
           delivery_attempts: isExplicit ? 1 : (inv.delivery_attempts ?? 0) + 1,
-          last_delivery_attempted_at: new Date().toISOString(),
+          last_delivery_attempted_at: claimStamp,
         }).eq("id", inv.id);
         if (isExplicit) claimQ = claimQ.or(`delivery_status.neq.sending,last_delivery_attempted_at.lt.${staleIso},last_delivery_attempted_at.is.null`);
-        else claimQ = claimQ.or(`delivery_status.eq.queued,and(delivery_status.eq.sending,last_delivery_attempted_at.lt.${staleIso},${NOT_PREVIOUSLY_DELIVERED}),and(delivery_status.eq.failed,or(delivery_attempts.is.null,delivery_attempts.lt.5))`);
+        else claimQ = claimQ.or(`delivery_status.eq.queued,and(delivery_status.eq.sending,last_delivery_attempted_at.lt.${staleIso},${NOT_PREVIOUSLY_DELIVERED}),and(delivery_status.eq.failed,or(delivery_attempts.is.null,delivery_attempts.lt.5),${NOT_PREVIOUSLY_DELIVERED})`);
         const { data: claimed } = await claimQ.select("id");
         if (!claimed || claimed.length === 0) {
           results.push({ number: inv.number, status: "skipped_already_claimed", reason: "already sending (claimed by another run within the last 15 minutes)" });
@@ -270,13 +358,23 @@ Deno.serve(async (req) => {
 
         if (!effectiveSandbox && noRecipient) {
           if (reminderRestore) {
-            await reminderRestore();
-            results.push({ number: inv.number, status: "no_recipient", reminder: true }); failed++; continue;
+            const restoreError = await reminderRestore();
+            results.push({ number: inv.number, status: "no_recipient", reminder: true, restore_error: restoreError ?? undefined }); failed++; continue;
           }
           await supa.from("accounting_invoice").update({
             delivery_status: "manual_delivery_required", last_delivery_error: "no recipient email resolved",
           }).eq("id", inv.id);
           results.push({ number: inv.number, status: "no_recipient" }); failed++; continue;
+        }
+
+        // A reminder checks the address it would REALLY use. Here realTo can
+        // differ from collections_invoice_recipient(): that RPC trims and skips
+        // blank fields, this ?? chain stops at "" / "   " and does not trim,
+        // and Sutter goes to a fixed address. Normal sends are unchanged.
+        if (reminderRestore && !noRecipient && !realTo.every((a) => isSendableEmail(a))) {
+          const restoreError = await reminderRestore();
+          results.push({ number: inv.number, status: "bad_address", reminder: true, error: "recipient is not a plain email address", restore_error: restoreError ?? undefined });
+          failed++; continue;
         }
 
         const to = effectiveSandbox ? BOOKKEEPING : realTo;
@@ -406,8 +504,8 @@ Deno.serve(async (req) => {
 
         if (noRecipient) {
           if (reminderRestore) {
-            await reminderRestore();
-            results.push({ number: inv.number, status: "no_recipient", reminder: true, note: "sandbox preview sent to bookkeeping", resend_id: resendId });
+            const restoreError = await reminderRestore();
+            results.push({ number: inv.number, status: "no_recipient", reminder: true, note: "sandbox preview sent to bookkeeping", resend_id: resendId, restore_error: restoreError ?? undefined });
             failed++; continue;
           }
           await supa.from("accounting_invoice").update({
@@ -418,14 +516,19 @@ Deno.serve(async (req) => {
         }
 
         if (isReminder && !isPastDue) {
-          if (reminderRestore) await reminderRestore();
-          results.push({ number: inv.number, status: "sent", reminder: true, arrears: Boolean(arrears) || undefined, from: fromHeader, to, resend_id: resendId });
+          const restoreError = reminderRestore ? await reminderRestore() : null;
+          results.push({ number: inv.number, status: "sent", reminder: true, arrears: Boolean(arrears) || undefined, from: fromHeader, to, resend_id: resendId, restore_error: restoreError ?? undefined });
         } else {
-          await supa.from("accounting_invoice").update({
+          const { error: sentErr } = await supa.from("accounting_invoice").update({
             delivery_status: "sent", delivered_at: new Date().toISOString(),
             resend_id: resendId, pending_past_due_notice: false,
           }).eq("id", inv.id);
-          results.push({ number: inv.number, status: "sent", past_due: isPastDue || undefined, arrears: Boolean(arrears) || undefined, from: fromHeader, to, bcc: (!effectiveSandbox ? BOOKKEEPING : null), resend_id: resendId });
+          // The email has gone. If recording that fails, the row stays
+          // 'sending' with no delivered_at; the sweep will not re-send it
+          // because invoice_delivery_log holds this accepted send (see the
+          // proof check above). Report it loudly so a person can fix the row.
+          if (sentErr) console.error(`[send-invoices] EMAIL SENT BUT NOT RECORDED for ${inv.number} (resend ${resendId}): ${sentErr.message}`);
+          results.push({ number: inv.number, status: "sent", past_due: isPastDue || undefined, arrears: Boolean(arrears) || undefined, from: fromHeader, to, bcc: (!effectiveSandbox ? BOOKKEEPING : null), resend_id: resendId, state_write_error: sentErr?.message });
         }
         sent++;
       } catch (err) {
@@ -434,7 +537,8 @@ Deno.serve(async (req) => {
             // A failed reminder is not a failed invoice delivery: put the
             // status back so the sweep does not retry it with invoice wording.
             // The error is kept in invoice_delivery_log / the caller's log.
-            await reminderRestore();
+            const restoreError = await reminderRestore();
+            if (restoreError) results.push({ number: inv.number, status: "restore_failed", reminder: true, restore_error: restoreError });
           } else {
             await supa.from("accounting_invoice").update({
               delivery_status: "failed", last_delivery_error: String(err).slice(0, 500),

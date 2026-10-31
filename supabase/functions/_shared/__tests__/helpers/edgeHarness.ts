@@ -1,0 +1,143 @@
+// Loads real edge-function handlers (send-invoices, send-collections-reminders)
+// into vitest with a FakeDb behind supabase-js and a stubbed fetch.
+// See fakeSupabase.ts: this does NOT model concurrency.
+//
+// Each test file must hoist its own mock of the remote import:
+//   vi.mock("https://esm.sh/@supabase/supabase-js@2.45.0", () => ({
+//     createClient: () => (globalThis as any).__fakeSupa }));
+import { vi } from "vitest";
+import { FakeDb, Row } from "./fakeSupabase.ts";
+
+export const SVC = "service-key";
+export const CRON = "cron-token";
+
+export type Handler = (req: Request) => Promise<Response>;
+
+export interface Harness {
+  db: FakeDb;
+  sendInvoices: Handler;
+  collections: Handler;
+  resendCalls: any[];
+  // Set to make Resend reject: return true to reject this payload.
+  resendRejects: (payload: any, n: number) => boolean;
+  // Override what the collections function gets back from send-invoices.
+  sendInvoicesOverride: null | ((body: any) => Promise<Response>);
+  callSendInvoices: (body: Row) => Promise<any>;
+  callCollections: (body: Row) => Promise<any>;
+  sweep: () => Promise<any>;
+}
+
+export function baseTables(): Record<string, Row[]> {
+  return {
+    accounting_invoice: [],
+    app_config: [{ key: "email_sandbox", value: "off" }],
+    payer_alias: [{ id: "pa-1", canonical: "private_pay", collections_track: "private_pay" }],
+    billing_profile: [{ id: "bp-1", payer_email: "payer@example.com" }],
+    resident: [{ id: "res-1", first_name: "Pat", last_name: "Doe" }],
+    facility: [{ id: "fac-1", name: "#05 Oak House", facility_type: "rcfe" }],
+    llc: [{ llc_id: "LLC-0005", hosted_checkout_enabled: false }],
+    collections_cadence: [{ track: "private_pay", pre_due_days: [7, 1], pre_due_days_reliable: [1], pre_due_auto_send: true, pre_due_auto_send_from: "2026-01-01", enabled: true }],
+    collections_reminder_log: [],
+    invoice_delivery_log: [],
+  };
+}
+
+export function invoice(over: Row = {}): Row {
+  return {
+    id: "inv-1", number: "LLC0005-INV-2026-0099", llc_id: "LLC-0005",
+    resident_id: "res-1", payer_alias_id: "pa-1", billing_profile_id: "bp-1", facility_id: "fac-1",
+    balance: 600, total: 600, status: "open", is_soft_deleted: false, voided_at: null,
+    due_date: "2026-11-04", collections_hold_until: null,
+    delivery_status: "sent", delivery_attempts: 1,
+    delivered_at: "2026-10-01T17:00:00.000Z", resend_id: "re_original",
+    last_delivery_attempted_at: "2026-10-01T16:59:00.000Z",
+    scheduled_send_at: null, pending_past_due_notice: false,
+    delivery_email: null, pdf_url: "inv.pdf",
+    stripe_payment_url: "https://pay.example/x", stripe_link_amount: 600,
+    ...over,
+  };
+}
+
+async function load(importer: () => Promise<unknown>): Promise<Handler> {
+  let h: Handler | null = null;
+  (globalThis as any).Deno.serve = (fn: Handler) => { h = fn; };
+  await importer();
+  if (!h) throw new Error("handler not registered");
+  return h;
+}
+
+export async function makeHarness(
+  importSendInvoices: () => Promise<unknown>,
+  importCollections: () => Promise<unknown>,
+): Promise<Harness> {
+  const db = new FakeDb();
+  db.tables = baseTables();
+  db.defaults = {
+    invoice_delivery_log: () => ({ sent_at: new Date().toISOString() }),
+    collections_reminder_log: () => ({ created_at: new Date().toISOString() }),
+  };
+  // Same resolution order as the live RPC: first non-blank, trimmed, lowercased.
+  db.rpcs.collections_invoice_recipient = ({ p_invoice_id }: any) => {
+    const inv = db.tables.accounting_invoice.find((r) => r.id === p_invoice_id);
+    if (!inv) return null;
+    const bp = db.tables.billing_profile.find((r) => r.id === inv.billing_profile_id) ?? {};
+    const pa = db.tables.payer_alias.find((r) => r.id === inv.payer_alias_id) ?? {};
+    const res = db.tables.resident.find((r) => r.id === inv.resident_id) ?? {};
+    const pick = [inv.delivery_email, bp.billing_contact_email, bp.payer_email, pa.invoice_email, res.responsible_party_email]
+      .map((v) => (typeof v === "string" ? v.trim() : v)).find((v) => v);
+    return pick ? String(pick).toLowerCase() : null;
+  };
+  db.rpcs.collections_payer_is_reliable = () => false;
+  (globalThis as any).__fakeSupa = db;
+
+  const h: Harness = {
+    db,
+    sendInvoices: null as any,
+    collections: null as any,
+    resendCalls: [],
+    resendRejects: () => false,
+    sendInvoicesOverride: null,
+    callSendInvoices: null as any,
+    callCollections: null as any,
+    sweep: null as any,
+  };
+
+  const post = (fn: () => Handler) => async (body: Row) => {
+    const res = await fn()(new Request("http://edge/fn", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${SVC}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }));
+    return res.json();
+  };
+
+  vi.stubGlobal("fetch", async (url: string, init: any) => {
+    const u = String(url);
+    if (u.includes("render-invoice-pdf")) return new Response(JSON.stringify({ path: "inv.pdf" }));
+    if (u.includes("/functions/v1/send-invoices")) {
+      const body = JSON.parse(init.body);
+      if (h.sendInvoicesOverride) return h.sendInvoicesOverride(body);
+      return h.sendInvoices(new Request("http://edge/send-invoices", { method: "POST", headers: init.headers, body: init.body }));
+    }
+    if (u.includes("api.resend.com")) {
+      const payload = JSON.parse(init.body);
+      h.resendCalls.push(payload);
+      return h.resendRejects(payload, h.resendCalls.length)
+        ? new Response(JSON.stringify({ statusCode: 429, name: "rate_limit_exceeded", message: "Too many requests" }), { status: 429 })
+        : new Response(JSON.stringify({ id: `re_${h.resendCalls.length}` }));
+    }
+    throw new Error("unexpected fetch " + u);
+  });
+
+  (globalThis as any).Deno = {
+    env: { get: (k: string) => ({ SUPABASE_URL: "http://edge", SUPABASE_SERVICE_ROLE_KEY: SVC, RESEND_API_KEY: "re_key", INVOICE_SWEEP_CRON_TOKEN: CRON } as Row)[k] },
+    serve: () => {},
+  };
+  vi.resetModules();
+  h.sendInvoices = await load(importSendInvoices);
+  h.collections = await load(importCollections);
+  h.callSendInvoices = post(() => h.sendInvoices);
+  h.callCollections = post(() => h.collections);
+  h.sweep = () => h.callSendInvoices({ cron_token: CRON });
+  return h;
+}
