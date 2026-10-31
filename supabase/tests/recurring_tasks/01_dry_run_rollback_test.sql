@@ -1,24 +1,88 @@
--- Recurring Tasks — proof, run on live inside BEGIN … ROLLBACK.
+-- Recurring Tasks — proof, run on live inside BEGIN … ROLLBACK. Nothing commits.
 --
--- How to run (Supabase MCP execute_sql, or psql):
+-- How to run (Supabase MCP execute_sql, or the SQL editor), in this order:
 --   begin;
+--   <the PRE block below>
 --   <paste supabase/migrations/20261031194112_recurring_tasks.sql>
---   <paste this file from "-- ── A." to the end>
+--   <this file from "-- ── A." to the end>
 --   rollback;
--- The last statement before ROLLBACK is the single JSON result.
--- Nothing here commits. auth.uid() is simulated with request.jwt.claims.
+-- The last statement before ROLLBACK returns one JSON value:
+--   tests        every check: test, expected, actual, PASS / FAIL
+--   A_rows       every task the job would create on the next 10 work days
+--   B_*          the 40-work-day window through Thanksgiving / Christmas / New Year
+--   C_recipients who receives each role template, and why
+-- Signed-in users are simulated with request.jwt.claims; row security is
+-- exercised with SET LOCAL ROLE authenticated (not only as the admin).
 
--- ── A. Dry run: every task the job would create, next 10 work days ─────────
+-- ── PRE (paste BEFORE the migration) ──────────────────────────────────────
+create temp table _cron_before as
+select jobid, jobname, schedule, command, active from cron.job;
+
+-- ── A. Seed dry run: next 10 work days from Mon 2026-11-02 ────────────────
+create temp table _r (n serial, test text, expected text, actual text);
+create temp table _u as
+select lower(email) as email, id from public.user_profile
+ where lower(email) in ('sophi.3c09@gmail.com', 'tikotikocaesther@gmail.com',
+                        'bookkeeping.department02@gmail.com', 'troy@reputationguardians.net',
+                        'ninaj1984@gmail.com');
+
 create temp table _a as
 select row_number() over (order by p.occurrence_date, p.template_title, p.recipient_name) as n,
        p.action, p.template_title as template, p.recipient_name as recipient,
        p.recipient_reason as why, p.occurrence_date as created_on, p.due_date
   from public.preview_recurring_tasks('2026-11-02', 10, true) p;
 
--- ── B. Holiday window: Nov 16 2026 → 40 work days (covers Thanksgiving,
---       Christmas, New Year). Rows per creation date + forbidden-date checks.
+insert into _r (test, expected, actual)
+select 'A1 total rows, next 10 work days', '101', count(*)::text from _a
+union all
+select 'A2 rows on a weekend or Nov 26/27, Dec 25, Jan 1 (created or due)', '0', count(*)::text from _a
+ where extract(isodow from created_on) > 5 or extract(isodow from due_date) > 5
+    or created_on in ('2026-11-26','2026-11-27','2026-12-25','2027-01-01')
+    or due_date   in ('2026-11-26','2026-11-27','2026-12-25','2027-01-01')
+union all
+select 'A3 duplicate template+recipient+due date', '0', count(*)::text
+  from (select 1 from _a group by template, recipient, due_date having count(*) > 1) z
+union all
+select 'A4 actions other than "would create"', '0', count(*)::text from _a where action <> 'would create'
+union all
+select 'A5 count: ' || x.t, x.e::text, (select count(*) from _a where template = x.t)::text
+  from (values ('Run and send time reports to the homes', 10),
+               ('Update holds and returns from home messages', 10),
+               ('Daily office cleaning', 10),
+               ('Order office and kitchen replenishments', 2),
+               ('Monthly deep clean', 1),
+               ('Send SBAs to the homes and follow up on unsigned ones', 40),
+               ('Weekly insurance check', 8),
+               ('Check the payment box', 20)) as x(t, e)
+union all
+select 'A6 shared SBA: one row per recipient on every day (days with 4 distinct recipients)', '10',
+       count(*)::text from (select created_on from _a where template = 'Send SBAs to the homes and follow up on unsigned ones'
+                             group by created_on having count(distinct recipient) = 4 and count(*) = 4) z;
+
+-- ── B. 40 work days from Mon 2026-11-16 (through Jan 14 2027) ─────────────
 create temp table _b as
 select p.* from public.preview_recurring_tasks('2026-11-16', 40, true) p;
+
+insert into _r (test, expected, actual)
+select 'B1 window rows on a weekend or holiday (created or due)', '0', count(*)::text from _b
+ where extract(isodow from occurrence_date) > 5 or extract(isodow from due_date) > 5
+    or occurrence_date in ('2026-11-26','2026-11-27','2026-12-25','2027-01-01')
+    or due_date        in ('2026-11-26','2026-11-27','2026-12-25','2027-01-01')
+union all
+select 'B2 window: distinct creation days', '40', count(distinct occurrence_date)::text from _b
+union all
+select 'B3 monthly deep clean (created → due)', '2026-12-01→2026-12-08, 2027-01-04→2027-01-11',
+       string_agg(distinct occurrence_date::text || '→' || due_date::text, ', ' order by occurrence_date::text || '→' || due_date::text)
+  from _b where template_title = 'Monthly deep clean'
+union all
+select 'B4 weekly replenishment Tuesdays', '2026-11-17,2026-11-24,2026-12-01,2026-12-08,2026-12-15,2026-12-22,2026-12-29,2027-01-05,2027-01-12',
+       string_agg(distinct occurrence_date::text, ',' order by occurrence_date::text)
+  from _b where template_title = 'Order office and kitchen replenishments'
+union all
+select 'B5 weekly insurance (created → due, +4 work days)',
+       '2026-11-16→2026-11-20, 2026-11-23→2026-12-01, 2026-11-30→2026-12-04, 2026-12-07→2026-12-11, 2026-12-14→2026-12-18, 2026-12-21→2026-12-28, 2026-12-28→2027-01-04, 2027-01-04→2027-01-08, 2027-01-11→2027-01-15',
+       string_agg(distinct occurrence_date::text || '→' || due_date::text, ', ' order by occurrence_date::text || '→' || due_date::text)
+  from _b where template_title = 'Weekly insurance check';
 
 -- ── C. Who receives each role template today, and why ─────────────────────
 create temp table _c as
@@ -27,146 +91,444 @@ select t.title, t.recipient_role, r.full_name, r.reason
   cross join lateral public.recurring_task_recipients(t.id) r
  where t.recipient_kind = 'role';
 
--- ── D. Behaviour (live generation inside this transaction only) ───────────
-create temp table _d (step text, result text);
+insert into _r (test, expected, actual)
+select 'C1 recipients: ' || x.t, x.e,
+       (select string_agg(full_name || ' (' || reason || ')', '; ' order by full_name) from _c where title = x.t)
+  from (values
+    ('Send SBAs to the homes and follow up on unsigned ones',
+     'Desiree Morales (backup (additional role)); Esther Waqalala (backup (additional role)); Nina Johnson (backup (additional role)); Sophia Castro (main role)'),
+    ('Weekly insurance check',
+     'Desiree Morales (backup (additional role)); Esther Waqalala (backup (additional role)); Nina Johnson (backup (additional role)); Sophia Castro (main role)'),
+    ('Check the payment box',
+     'Desiree Morales (main role); Esther Waqalala (backup (additional role))')) as x(t, e);
 
-update public.recurring_task_template set is_paused = false;
+-- ── D. Cadence cases (direct) ─────────────────────────────────────────────
+insert into _r (test, expected, actual)
+select 'D1 monthly day 31 (Nov 2026 – Mar 2027; capped / moved past weekends)',
+       '2026-11-30,2026-12-31,2027-02-01,2027-03-01,2027-03-31',
+       string_agg(d::text, ',' order by d)
+  from generate_series('2026-11-01'::date, '2027-03-31'::date, '1 day') g(d)
+ where public.recurring_task_occurs_on('monthly_day', null, 31, d::date)
+union all
+select 'D2 weekly Thursday across Thanksgiving (Nov 26+27 → Mon Nov 30)',
+       '2026-11-05,2026-11-12,2026-11-19,2026-11-30,2026-12-03',
+       string_agg(d::text, ',' order by d)
+  from generate_series('2026-11-01'::date, '2026-12-06'::date, '1 day') g(d)
+ where public.recurring_task_occurs_on('weekly', 4, null, d::date)
+union all
+select 'D3 weekly Friday across Christmas (Dec 25 → Mon Dec 28)',
+       '2026-12-04,2026-12-11,2026-12-18,2026-12-28',
+       string_agg(d::text, ',' order by d)
+  from generate_series('2026-12-01'::date, '2026-12-31'::date, '1 day') g(d)
+ where public.recurring_task_occurs_on('weekly', 5, null, d::date)
+union all
+select 'D4 first work day of Jan 2027 (Jan 1 holiday)', '2027-01-04',
+       string_agg(d::text, ',' order by d)
+  from generate_series('2027-01-01'::date, '2027-01-31'::date, '1 day') g(d)
+ where public.recurring_task_occurs_on('monthly_first_work_day', null, null, d::date);
 
-insert into _d
-select 'D1 first live run 2026-11-02', g.action || ' x' || count(*)
-  from public.generate_recurring_tasks(false, '2026-11-02') g group by g.action;
+-- ── E. Behaviour with test templates (seeds stay paused here) ─────────────
+insert into public.recurring_task_template
+  (title, instructions, recipient_kind, recipient_user_id, recipient_role, include_backups, mode,
+   cadence, weekday, month_day, due_work_days, start_date, end_date, is_paused, priority)
+values
+  ('ZZ daily Sophia', 'Test daily.', 'person', (select id from _u where email = 'sophi.3c09@gmail.com'), null, true, 'shared',
+   'work_day', null, null, 0, '2026-11-01', null, false, 'normal'),
+  ('ZZ start-end', 'Test window.', 'person', (select id from _u where email = 'tikotikocaesther@gmail.com'), null, true, 'shared',
+   'work_day', null, null, 0, '2026-11-03', '2026-11-04', false, 'normal'),
+  ('ZZ each accounting', 'Test each.', 'role', null, 'accounting_manager', true, 'each',
+   'work_day', null, null, 0, '2026-11-01', null, false, 'normal'),
+  ('ZZ RSC backups off', 'Test backups off.', 'role', null, 'resident_services_coordinator', false, 'shared',
+   'work_day', null, null, 0, '2026-11-01', null, false, 'normal'),
+  ('ZZ nobody', 'Test fallback.', 'role', null, 'zz_nobody_role', true, 'shared',
+   'work_day', null, null, 0, '2026-11-01', null, false, 'normal'),
+  ('ZZ weekly Monday Esther', 'Test weekly.', 'person', (select id from _u where email = 'tikotikocaesther@gmail.com'), null, true, 'shared',
+   'weekly', 1, null, 4, '2026-11-01', null, false, 'normal');
 
-insert into _d
-select 'D2 second run same day (must be all skipped)', g.action || ' x' || count(*)
-  from public.generate_recurring_tasks(false, '2026-11-02') g group by g.action;
+-- E1 start/end: dry run Nov 2–5
+insert into _r (test, expected, actual)
+select 'E1 start 2026-11-03 / end 2026-11-04: creation days', '2026-11-03,2026-11-04',
+       string_agg(g.occurrence_date::text, ',' order by g.occurrence_date)
+  from generate_series('2026-11-02'::date, '2026-11-05'::date, '1 day') s(d)
+  cross join lateral public.generate_recurring_tasks(true, s.d::date) g
+ where g.template_title = 'ZZ start-end';
 
-insert into _d
-select 'D3 tasks in table for 2026-11-02 run', count(*)::text
-  from public.task x
-  join public.recurring_task_occurrence o on o.id = x.source_entity_id
- where x.task_type = 'recurring_task' and o.occurrence_date = '2026-11-02';
+-- Live run Mon 2026-11-02 (test templates only; seeds paused)
+create temp table _run1 as select * from public.generate_recurring_tasks(false, '2026-11-02');
 
-insert into _d
-select 'D4 duplicates (template+due+assignee)', count(*)::text
-  from (select x.source_entity_id, x.assigned_to from public.task x
-         where x.task_type = 'recurring_task'
-         group by 1, 2 having count(*) > 1) z;
+insert into _r (test, expected, actual)
+select 'E2 backups OFF: RSC template goes to main role only', 'Sophia Castro',
+       string_agg(recipient_name, ',' order by recipient_name) from _run1 where template_title = 'ZZ RSC backups off'
+union all
+select 'E3 nobody holds the role: platform owner + routing_warning', 'Troy Johnson | created | routing_warning=1',
+       (select string_agg(r.recipient_name || ' | ' || r.action, ',') from _run1 r where r.template_title = 'ZZ nobody')
+       || ' | routing_warning=' ||
+       (select count(*) from public.task_event e join _run1 r on r.task_id = e.task_id
+         where r.template_title = 'ZZ nobody' and e.event = 'routing_warning')::text
+union all
+select 'E4 each mode: one copy per accounting role holder', 'Desiree Morales,Esther Waqalala',
+       string_agg(recipient_name, ',' order by recipient_name) from _run1 where template_title = 'ZZ each accounting';
 
-insert into _d
-select 'D5 alerts created', count(*)::text
-  from public.system_alert a join public.task x on x.id = a.task_id
- where x.task_type = 'recurring_task' and a.alert_type = 'task_assigned';
-
--- Sophia marks her SBA copy done (no reviewer → approved). Siblings must close.
+-- E5 each mode: Desiree finishing does NOT close Esther's copy
 select set_config('request.jwt.claims',
-  json_build_object('sub', (select id from public.user_profile where lower(email) = 'sophi.3c09@gmail.com'),
-                    'role', 'authenticated')::text, true);
+  json_build_object('sub', (select id from _u where email = 'bookkeeping.department02@gmail.com'), 'role', 'authenticated')::text, true);
+update public.task x set status = 'approved', reviewed_at = now(), closed_at = now()
+ where x.id = (select task_id from _run1 where template_title = 'ZZ each accounting' and recipient_name = 'Desiree Morales');
+insert into _r (test, expected, actual)
+select 'E5 each mode: Esther''s copy after Desiree is done', 'pending',
+       (select x.status from public.task x
+         where x.id = (select task_id from _run1 where template_title = 'ZZ each accounting' and recipient_name = 'Esther Waqalala'));
 
-update public.task x
-   set status = 'approved', reviewed_at = now(), closed_at = now()
- where x.task_type = 'recurring_task'
-   and x.title = 'Send SBAs to the homes and follow up on unsigned ones'
-   and x.due_date = '2026-11-02'
-   and x.assigned_to = (select id from public.user_profile where lower(email) = 'sophi.3c09@gmail.com');
+-- E6/E7 two runs: the second creates nothing; the run holds the advisory lock
+create temp table _run1b as select * from public.generate_recurring_tasks(false, '2026-11-02');
+insert into _r (test, expected, actual)
+select 'E6 second run same day: rows created', '0', count(*)::text from _run1b where action like 'created%'
+union all
+select 'E7 generator holds its advisory lock until commit (a concurrent run waits, then skips)', 'true',
+       exists (select 1 from pg_locks l where l.locktype = 'advisory' and l.pid = pg_backend_pid() and l.granted)::text;
 
-insert into _d
-select 'D6 SBA copies after Sophia done: ' || coalesce(nullif(btrim(up.first_name || ' ' || up.last_name), ''), '?'),
-       x.status || ' | ' || coalesce(x.review_note, '(no note)')
-  from public.task x join public.user_profile up on up.id = x.assigned_to
- where x.task_type = 'recurring_task'
-   and x.title = 'Send SBAs to the homes and follow up on unsigned ones'
-   and x.due_date = '2026-11-02';
+-- Live run Tue 2026-11-03: daily copies supersede Monday's unfinished ones
+create temp table _run2 as select * from public.generate_recurring_tasks(false, '2026-11-03');
+insert into _r (test, expected, actual)
+select 'E8 superseded: Sophia''s Monday daily copy', 'cancelled | Not completed — replaced by today''s task | superseded events=1 | open alerts=0',
+       (select x.status || ' | ' || x.review_note || ' | superseded events=' ||
+               (select count(*) from public.task_event e where e.task_id = x.id and e.event = 'superseded') ||
+               ' | open alerts=' ||
+               (select count(*) from public.system_alert a where a.resolved_at is null
+                  and (a.task_id = x.id or (a.source_entity_type = 'task' and a.source_entity_id = x.id::text)))
+          from public.task x
+         where x.id = (select task_id from _run1 where template_title = 'ZZ daily Sophia'))
+union all
+select 'E9 Sophia''s Tuesday daily copy', 'pending',
+       (select x.status from public.task x where x.id = (select task_id from _run2 where template_title = 'ZZ daily Sophia' and action = 'created'))
+union all
+select 'E10 recurring_task_missed lists the superseded copy', 'ZZ daily Sophia | Sophia Castro | 2026-11-02',
+       (select string_agg(m.template_title || ' | ' || m.user_name || ' | ' || m.task_date, ',')
+          from public.recurring_task_missed m where m.template_title = 'ZZ daily Sophia');
 
-insert into _d
-select 'D7 open alerts left on SBA copies', count(*)::text
-  from public.system_alert a join public.task x on x.id = a.task_id
- where x.task_type = 'recurring_task'
-   and x.title = 'Send SBAs to the homes and follow up on unsigned ones'
-   and x.due_date = '2026-11-02' and a.resolved_at is null;
+-- Live run Mon 2026-11-09: weekly copies are NOT superseded
+create temp table _run3 as select * from public.generate_recurring_tasks(false, '2026-11-09');
+insert into _r (test, expected, actual)
+select 'E11 weekly: Nov 2 copy still open after Nov 9 copy created', 'pending,pending',
+       string_agg(x.status, ',' order by o.occurrence_date)
+  from public.task x join public.recurring_task_occurrence o on o.id = x.source_entity_id
+  join public.recurring_task_template t on t.id = o.template_id
+ where t.title = 'ZZ weekly Monday Esther';
 
--- Reassign today's open task. Today's occurrence is built by hand (today may
--- be a weekend, when the generator creates nothing).
+-- E12 reassign (move) on Wednesday Nov 11 for the weekly task created Monday Nov 9
 select set_config('request.jwt.claims',
-  json_build_object('sub', (select id from public.user_profile where lower(email) = 'troy@reputationguardians.net'),
-                    'role', 'authenticated')::text, true);
+  json_build_object('sub', (select id from _u where email = 'troy@reputationguardians.net'), 'role', 'authenticated')::text, true);
+update public.recurring_task_template
+   set recipient_user_id = (select id from _u where email = 'sophi.3c09@gmail.com')
+ where title = 'ZZ weekly Monday Esther';
+create temp table _re1 as
+select * from public.recurring_task_reassign_open(
+  (select id from public.recurring_task_template where title = 'ZZ weekly Monday Esther'), '2026-11-11');
+insert into _r (test, expected, actual)
+select 'E12 reassign Wednesday (task created Monday): result', 'moved → Sophia Castro',
+       string_agg(action || ' → ' || coalesce(recipient_name, '-'), ', ') from _re1
+union all
+select 'E13 moved task: assignee / open alerts / alert owner', 'Sophia Castro | 1 | Sophia Castro',
+       (select public.recurring_task_person_name(x.assigned_to) || ' | ' ||
+               (select count(*) from public.system_alert a where a.resolved_at is null and a.task_id = x.id) || ' | ' ||
+               (select public.recurring_task_person_name(a.assigned_to_user_id::uuid) from public.system_alert a
+                 where a.resolved_at is null and a.task_id = x.id)
+          from public.task x where x.id = (select task_id from _re1 limit 1));
 
+-- E14 reassign cancel: "each accounting" with backups OFF → Esther's Nov 9 copy cancelled
+update public.recurring_task_template set include_backups = false where title = 'ZZ each accounting';
+create temp table _re2 as
+select * from public.recurring_task_reassign_open(
+  (select id from public.recurring_task_template where title = 'ZZ each accounting'), '2026-11-09');
+insert into _r (test, expected, actual)
+select 'E14 reassign with backups OFF: result', 'cancelled → Esther Waqalala',
+       string_agg(action || ' → ' || coalesce(recipient_name, '-'), ', ') from _re2;
+
+-- E15 reassign when the template resolves to nobody → platform owner, not cancelled
+update public.recurring_task_template set recipient_role = 'zz_nobody_role' where title = 'ZZ RSC backups off';
+create temp table _re3 as
+select * from public.recurring_task_reassign_open(
+  (select id from public.recurring_task_template where title = 'ZZ RSC backups off'), '2026-11-09');
+insert into _r (test, expected, actual)
+select 'E15 reassign to nobody: result + routing_warning', 'moved → Troy Johnson | routing_warning=1',
+       (select string_agg(action || ' → ' || coalesce(recipient_name, '-'), ', ') from _re3) || ' | routing_warning=' ||
+       (select count(*) from public.task_event e where e.task_id = (select task_id from _re3 limit 1) and e.event = 'routing_warning')::text;
+
+-- E16 "Mark done" exactly as the Tasks page does it, as the signed-in assignee,
+-- on a copy with NO reviewer (Tasks.jsx submitMutation, no-reviewer branch):
+-- task update → two task_event rows → resolve the task's alerts.
+select set_config('request.jwt.claims',
+  json_build_object('sub', (select id from _u where email = 'sophi.3c09@gmail.com'), 'role', 'authenticated')::text, true);
+-- The task id travels in a setting, so the signed-in part touches no temp table.
+select set_config('test.md_task',
+  (select task_id::text from _run3 where template_title = 'ZZ daily Sophia' and action = 'created'), true);
+set local role authenticated;
+update public.task
+   set status = 'approved', reviewed_at = now(), closed_at = now(), last_activity_at = now(),
+       first_submitted_at = coalesce(first_submitted_at, now()), snoozed_until = null
+ where id = current_setting('test.md_task')::uuid;
+insert into public.task_event (task_id, event, from_status, to_status, actor_id, detail)
+values (current_setting('test.md_task')::uuid, 'submitted', 'pending', 'approved', auth.uid(), 'self-closed (no reviewer)');
+insert into public.task_event (task_id, event, from_status, to_status, actor_id, detail)
+values (current_setting('test.md_task')::uuid, 'approved', 'pending', 'approved', auth.uid(), 'self-closed (no reviewer)');
+update public.system_alert
+   set resolved_at = now(), resolved_by = 'sophi.3c09@gmail.com'
+ where source_entity_type = 'task' and source_entity_id = current_setting('test.md_task') and resolved_at is null;
+reset role;
+insert into _r (test, expected, actual)
+select 'E16 Mark done, no reviewer, as signed-in assignee: status | completed_flag | reviewer | open alerts',
+       'approved | true | none | 0',
+       (select x.status || ' | ' || x.completed_flag || ' | ' || coalesce(x.reviewer_id::text, 'none') || ' | ' ||
+               (select count(*) from public.system_alert a where a.resolved_at is null
+                  and (a.task_id = x.id or (a.source_entity_type = 'task' and a.source_entity_id = x.id::text)))
+          from public.task x where x.id = current_setting('test.md_task')::uuid);
+
+-- ── F. Row security as the signed-in role ─────────────────────────────────
+-- Non-manager (Sophia) — every write refused, reads empty except holidays.
 do $$
 declare
-  v_today date := (now() at time zone 'America/Los_Angeles')::date;
-  t public.recurring_task_template;
-  v_occ uuid;
-  r record;
+  v text; n int;
+  v_task uuid := (select task_id from _run3 where template_title = 'ZZ daily Sophia' and action = 'created');
+  v_occ  uuid := (select id from public.recurring_task_occurrence limit 1);
 begin
-  -- person template: Esther → Troy
-  select * into t from public.recurring_task_template where title = 'Run and send time reports to the homes';
-  v_occ := md5('recurring_task:' || t.id::text || ':' || v_today::text)::uuid;
-  insert into public.recurring_task_occurrence (id, template_id, occurrence_date, due_date)
-  values (v_occ, t.id, v_today, v_today);
-  perform public.recurring_task_insert_copy(t, v_occ, v_today, t.recipient_user_id, 'test', false);
-  update public.recurring_task_template
-     set recipient_user_id = (select id from public.user_profile where lower(email) = 'troy@reputationguardians.net')
-   where id = t.id;
-  for r in select * from public.recurring_task_reassign_today(t.id) loop
-    insert into _d values ('D8 reassign person template', r.action || ' → ' || coalesce(r.recipient_name, '-'));
-  end loop;
+  perform set_config('request.jwt.claims',
+    json_build_object('sub', (select id from _u where email = 'sophi.3c09@gmail.com'), 'role', 'authenticated')::text, true);
 
-  -- role template: RSC with backups (4 copies) → backups OFF
-  select * into t from public.recurring_task_template where title = 'Send SBAs to the homes and follow up on unsigned ones';
-  v_occ := md5('recurring_task:' || t.id::text || ':' || v_today::text)::uuid;
-  insert into public.recurring_task_occurrence (id, template_id, occurrence_date, due_date)
-  values (v_occ, t.id, v_today, v_today);
-  for r in select * from public.recurring_task_recipients(t.id) loop
-    perform public.recurring_task_insert_copy(t, v_occ, v_today, r.user_id, 'test', false);
-  end loop;
-  update public.recurring_task_template set include_backups = false where id = t.id;
-  for r in select * from public.recurring_task_reassign_today(t.id) loop
-    insert into _d values ('D9 reassign role template, backups off', r.action || ' → ' || coalesce(r.recipient_name, '-'));
-  end loop;
+  execute 'set local role authenticated';
+  select count(*) into n from public.recurring_task_template;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('F1 non-manager sees templates', '0', n::text);
+
+  execute 'set local role authenticated';
+  select count(*) into n from public.recurring_task_occurrence;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('F2 non-manager sees occurrences', '0', n::text);
+
+  execute 'set local role authenticated';
+  select count(*) into n from public.holidays;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('F3 non-manager can read holidays', '10', n::text);
+
+  begin
+    execute 'set local role authenticated';
+    insert into public.holidays (holiday_date, name) values ('2026-11-11', 'x');
+    v := 'allowed';
+  exception when others then v := sqlstate;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('F4 non-manager insert holiday', '42501', v);
+
+  execute 'set local role authenticated';
+  delete from public.holidays where holiday_date = '2026-12-25';
+  get diagnostics n = row_count;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('F5 non-manager delete holiday: rows', '0', n::text);
+
+  begin
+    execute 'set local role authenticated';
+    execute 'truncate public.holidays';
+    v := 'allowed';
+  exception when others then v := sqlstate;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('F6 non-manager truncate holidays', '42501', v);
+
+  begin
+    execute 'set local role authenticated';
+    insert into public.recurring_task_template (title, instructions, recipient_kind, recipient_role, cadence)
+    values ('x', 'x', 'role', 'x', 'work_day');
+    v := 'allowed';
+  exception when others then v := sqlstate;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('F7 non-manager insert template', '42501', v);
+
+  begin
+    execute 'set local role authenticated';
+    update public.recurring_task_occurrence set due_date = due_date + 1 where id = v_occ;
+    v := 'allowed';
+  exception when others then v := sqlstate;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('F8 signed-in update occurrence', '42501', v);
+
+  begin
+    execute 'set local role authenticated';
+    insert into public.task (task_type, source, title, acceptance_criteria, due_date, status, assigned_to,
+                             source_entity_type, source_entity_id)
+    values ('recurring_task', 'auto', 'forged', 'x', '2026-11-09', 'pending', auth.uid(),
+            'recurring_task_occurrence', v_occ);
+    v := 'allowed';
+  exception when others then v := sqlstate;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('F9 signed-in forge a recurring_task row', '42501', v);
+
+  begin
+    execute 'set local role authenticated';
+    update public.task set source_entity_id = gen_random_uuid() where id = v_task;
+    v := 'allowed';
+  exception when others then v := sqlstate;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('F10 assignee re-links own recurring copy', '42501', v);
+
+  begin
+    execute 'set local role authenticated';
+    perform * from public.generate_recurring_tasks(true, '2026-11-02');
+    v := 'allowed';
+  exception when others then v := sqlstate;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('F11 signed-in call generator', '42501', v);
+
+  begin
+    execute 'set local role authenticated';
+    perform * from public.preview_recurring_tasks('2026-11-02', 1, true);
+    v := 'allowed';
+  exception when others then v := sqlstate;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('F12 non-manager preview', '42501', v);
+
+  begin
+    execute 'set local role authenticated';
+    perform * from public.recurring_task_reassign_open((select id from public.recurring_task_template limit 1));
+    v := 'allowed';
+  exception when others then v := sqlstate;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('F13 non-manager reassign', '42501', v);
 end $$;
 
--- A non-manager is refused.
-select set_config('request.jwt.claims',
-  json_build_object('sub', (select id from public.user_profile where lower(email) = 'sophi.3c09@gmail.com'),
-                    'role', 'authenticated')::text, true);
+-- Manager (Troy) — templates visible, holiday editable, preview allowed.
 do $$
+declare
+  v text; n int;
 begin
-  perform public.recurring_task_reassign_today((select id from public.recurring_task_template limit 1));
-  insert into _d values ('D10 non-manager reassign', 'NOT refused (FAIL)');
-exception when insufficient_privilege then
-  insert into _d values ('D10 non-manager reassign', 'refused 42501 (expected)');
+  perform set_config('request.jwt.claims',
+    json_build_object('sub', (select id from _u where email = 'troy@reputationguardians.net'), 'role', 'authenticated')::text, true);
+
+  execute 'set local role authenticated';
+  select count(*) into n from public.recurring_task_template;
+  execute 'reset role';
+  insert into _r (test, expected, actual)
+  values ('F14 manager sees every template', (select count(*) from public.recurring_task_template)::text, n::text);
+
+  begin
+    execute 'set local role authenticated';
+    insert into public.holidays (holiday_date, name) values ('2026-11-11', 'Veterans Day (test)');
+    v := 'allowed';
+  exception when others then v := sqlstate;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual)
+  values ('F15 manager adds a holiday; it stops being a work day; created_by stamped',
+          'allowed | false | Troy Johnson',
+          v || ' | ' || public.is_work_day('2026-11-11')::text || ' | ' ||
+          coalesce((select public.recurring_task_person_name(created_by) from public.holidays where holiday_date = '2026-11-11'), '-'));
+
+  execute 'set local role authenticated';
+  delete from public.holidays where holiday_date = '2026-11-11';
+  get diagnostics n = row_count;
+  v := n::text;
+  select count(*) into n from public.preview_recurring_tasks('2026-11-02', 1, true);
+  execute 'reset role';
+  insert into _r (test, expected, actual)
+  values ('F16 manager deletes the holiday again (rows) | can preview (rows > 0)', '1 | true', v || ' | ' || (n > 0)::text);
 end $$;
 
-insert into _d
-select 'D12 tasks whose acceptance_criteria starts with "Done when" (must be 0)', count(*)::text
-  from public.task x
- where x.task_type = 'recurring_task' and x.acceptance_criteria ilike 'done when%';
+-- ── G. Seeds, live, then compared with the dry run ────────────────────────
+update public.recurring_task_template set is_paused = true  where title like 'ZZ %';
+update public.recurring_task_template set is_paused = false where title not like 'ZZ %';
 
-insert into _d
-select 'D11 cron job', jobname || ' schedule=' || schedule || ' active=' || active
-  from cron.job where jobname = 'recurring-tasks-daily';
+create temp table _g1 as select * from public.generate_recurring_tasks(false, '2026-11-02');
+
+insert into _r (test, expected, actual)
+select 'G1 live run Nov 2 vs dry run Nov 2: rows only in one of them', '0',
+       ((select count(*) from (
+          select template, recipient, due_date from _a where created_on = '2026-11-02'
+          except
+          select template_title, recipient_name, due_date from _g1 where action = 'created') z)
+      + (select count(*) from (
+          select template_title, recipient_name, due_date from _g1 where action = 'created'
+          except
+          select template, recipient, due_date from _a where created_on = '2026-11-02') z))::text
+union all
+select 'G2 live run Nov 2: copies created (= dry-run rows for Nov 2)',
+       (select count(*) from _a where created_on = '2026-11-02')::text,
+       count(*)::text from _g1 where action = 'created'
+union all
+select 'G3 one task_assigned alert per created copy', (select count(*) from _g1 where action = 'created')::text,
+       (select count(*) from public.system_alert a join _g1 g on g.task_id = a.task_id
+         where a.alert_type = 'task_assigned' and a.resolved_at is null)::text
+union all
+select 'G4 created copies with a reviewer', '0',
+       (select count(*) from public.task x join _g1 g on g.task_id = x.id where x.reviewer_id is not null)::text
+union all
+select 'G5 acceptance_criteria starting with "Done when"', '0',
+       (select count(*) from public.task x where x.task_type = 'recurring_task' and x.acceptance_criteria ilike 'done when%')::text
+union all
+select 'G6 priorities (low = cleaning, replenishment, deep clean)',
+       'Check the payment box=normal; Daily office cleaning=low; Monthly deep clean=low; Run and send time reports to the homes=normal; Send SBAs to the homes and follow up on unsigned ones=normal; Update holds and returns from home messages=normal; Weekly insurance check=normal',
+       (select string_agg(distinct x.title || '=' || x.priority, '; ' order by x.title || '=' || x.priority)
+          from public.task x join _g1 g on g.task_id = x.id);
+
+create temp table _g2 as select * from public.generate_recurring_tasks(false, '2026-11-02');
+insert into _r (test, expected, actual)
+select 'G7 seeds: second run same day creates nothing', '0', count(*)::text from _g2 where action like 'created%';
+
+-- G8 shared: Sophia marks her SBA copy done (Tasks-page path, signed in) → the 3 others close
+select set_config('request.jwt.claims',
+  json_build_object('sub', (select id from _u where email = 'sophi.3c09@gmail.com'), 'role', 'authenticated')::text, true);
+select set_config('test.sb_task',
+  (select task_id::text from _g1
+    where template_title = 'Send SBAs to the homes and follow up on unsigned ones' and recipient_name = 'Sophia Castro'), true);
+set local role authenticated;
+update public.task set status = 'approved', reviewed_at = now(), closed_at = now(), last_activity_at = now()
+ where id = current_setting('test.sb_task')::uuid;
+update public.system_alert set resolved_at = now(), resolved_by = 'sophi.3c09@gmail.com'
+ where source_entity_type = 'task' and source_entity_id = current_setting('test.sb_task') and resolved_at is null;
+reset role;
+insert into _r (test, expected, actual)
+select 'G8 shared SBA after Sophia is done: statuses of the 4 copies', 'approved,approved,approved,approved',
+       string_agg(x.status, ',') from public.task x join _g1 g on g.task_id = x.id
+ where g.template_title = 'Send SBAs to the homes and follow up on unsigned ones'
+union all
+select 'G9 sibling note', 'Closed automatically - done by Sophia Castro on …',
+       (select regexp_replace(min(x.review_note), ' on .*$', ' on …') from public.task x join _g1 g on g.task_id = x.id
+         where g.template_title = 'Send SBAs to the homes and follow up on unsigned ones' and g.recipient_name <> 'Sophia Castro')
+union all
+select 'G10 open alerts left on the 4 SBA copies', '0',
+       (select count(*) from public.system_alert a join _g1 g on g.task_id = a.task_id
+         where g.template_title = 'Send SBAs to the homes and follow up on unsigned ones' and a.resolved_at is null)::text;
+
+-- ── H. Cron ───────────────────────────────────────────────────────────────
+insert into _r (test, expected, actual)
+select 'H1 other cron jobs changed, added or removed', '0',
+       ((select count(*) from (select * from _cron_before except
+                                select jobid, jobname, schedule, command, active from cron.job where jobname <> 'recurring-tasks-daily') z)
+      + (select count(*) from (select jobid, jobname, schedule, command, active from cron.job where jobname <> 'recurring-tasks-daily'
+                                except select * from _cron_before) z))::text
+union all
+select 'H2 recurring-tasks-daily', '7 14 * * 1-5 | active=false',
+       (select schedule || ' | active=' || active from cron.job where jobname = 'recurring-tasks-daily');
 
 -- ── Result ────────────────────────────────────────────────────────────────
 select json_build_object(
-  'A_rows', (select json_agg(_a order by n) from _a),
-  'A_counts_per_template', (select json_object_agg(template, c) from (select template, count(*) c from _a group by 1) z),
-  'A_total', (select count(*) from _a),
-  'A_bad_dates', (select count(*) from _a
-                   where extract(isodow from created_on) > 5 or extract(isodow from due_date) > 5
-                      or created_on in ('2026-11-26','2026-11-27','2026-12-25','2027-01-01')
-                      or due_date   in ('2026-11-26','2026-11-27','2026-12-25','2027-01-01')),
-  'A_duplicates', (select count(*) from (select template, recipient, due_date from _a group by 1,2,3 having count(*) > 1) z),
-  'B_rows_per_created_date', (select json_object_agg(d, c order by d) from (
-                               select occurrence_date::text || ' ' || to_char(occurrence_date, 'Dy') d, count(*) c
-                                 from _b group by occurrence_date) z),
-  'B_bad_dates', (select count(*) from _b
-                   where extract(isodow from occurrence_date) > 5 or extract(isodow from due_date) > 5
-                      or occurrence_date in ('2026-11-26','2026-11-27','2026-12-25','2027-01-01')
-                      or due_date        in ('2026-11-26','2026-11-27','2026-12-25','2027-01-01')),
-  'B_weekly_monthly', (select json_agg(json_build_object('t', template_title, 'created', occurrence_date, 'due', due_date)
-                                       order by occurrence_date, template_title)
-                         from (select distinct template_title, occurrence_date, due_date from _b
-                                where template_title in ('Order office and kitchen replenishments',
-                                                         'Monthly deep clean', 'Weekly insurance check')) z),
-  'C_recipients', (select json_agg(_c order by title, reason, full_name) from _c),
-  'D_behaviour', (select json_agg(_d) from _d)
+  'summary', (select json_build_object('tests', count(*),
+                                       'pass', count(*) filter (where expected = actual),
+                                       'fail', count(*) filter (where expected is distinct from actual)) from _r),
+  'tests', (select json_agg(json_build_object(
+                     'n', n, 'test', test, 'expected', expected, 'actual', actual,
+                     'result', case when expected = actual then 'PASS' else 'FAIL' end) order by n) from _r),
+  'A_rows', (select json_agg(json_build_object('n', n, 'template', template, 'recipient', recipient,
+                                               'why', why, 'created_on', created_on, 'due', due_date) order by n) from _a),
+  'B_rows_per_day', (select json_object_agg(d, c order by d) from (
+                       select occurrence_date::text || ' ' || to_char(occurrence_date, 'Dy') d, count(*) c
+                         from _b group by occurrence_date) z),
+  'B_per_template', (select json_object_agg(template_title, c) from (
+                       select template_title, count(*) c from _b group by 1) z),
+  'C_recipients', (select json_agg(json_build_object('template', title, 'role', recipient_role,
+                                                     'person', full_name, 'why', reason) order by title, reason, full_name) from _c)
 );
