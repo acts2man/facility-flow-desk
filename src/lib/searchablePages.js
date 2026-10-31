@@ -131,7 +131,7 @@ export const SEARCHABLE_PAGES = [
   { label: "PCP Override Report", path: "/pcp-override-report", section: "Reports", keywords: ["pcp override"] },
 
   // ── Communications ─────────────────────────────────────────────────────────
-  { label: "Conversations", path: "/communications?tab=conversations", section: "Communications", keywords: ["conversations", "inbox", "messages", "email"] },
+  { label: "Emails", path: "/communications?tab=conversations", section: "Communications", keywords: ["conversations", "inbox", "messages", "email"] },
   { label: "Contacts", path: "/communications?tab=contacts", section: "Communications", keywords: ["contacts"] },
   { label: "IVR System", path: "/ivr-system", section: "Communications", keywords: ["ivr", "phone tree"] },
   { label: "Call Recordings", path: "/call-recordings", section: "Communications", keywords: ["calls", "recordings", "voicemail"] },
