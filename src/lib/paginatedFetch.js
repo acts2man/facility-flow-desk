@@ -62,3 +62,31 @@ export async function filterAll(entityName, query, sort = "") {
   if (!entity) return [];
   return (await paginate(entity, "filter", [query, sort])).rows;
 }
+
+/**
+ * filterAll(), but reading only `columns` (e.g. "id,amount"). Use it when a
+ * screen needs a total or a count across a large table and not the rows
+ * themselves: bank_transaction has 12,000+ rows, and reading every column of
+ * every row to add up one number was a large part of why finance screens
+ * froze. Returns raw rows with just those columns.
+ */
+export async function filterAllColumns(entityName, columns, query, sort = "") {
+  const entity = base44.entities?.[entityName];
+  if (!entity || typeof entity.filterColumns !== "function") return [];
+  return (await paginate(entity, "filterColumns", [columns, query, sort])).rows;
+}
+
+/**
+ * First and last calendar day of a "yyyy-MM" month as ISO date strings, for a
+ * server-side transaction_date range filter. Pure string math, no Date/UTC
+ * slice (CLAUDE.md §3 rule 10). Returns null for anything that isn't yyyy-MM.
+ */
+export function monthDateRange(month) {
+  const m = /^(\d{4})-(\d{2})$/.exec(month || "");
+  if (!m) return null;
+  const year = Number(m[1]);
+  const mon = Number(m[2]);
+  if (mon < 1 || mon > 12) return null;
+  const lastDay = new Date(Date.UTC(year, mon, 0)).getUTCDate();
+  return { start: `${m[1]}-${m[2]}-01`, end: `${m[1]}-${m[2]}-${String(lastDay).padStart(2, "0")}` };
+}
