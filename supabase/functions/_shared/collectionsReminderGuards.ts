@@ -47,3 +47,20 @@ export function unverifiedJwtRole(jwt: string): string | null {
     return null;
   }
 }
+
+// No-index fallback for two overlapping collections runs that both claimed the
+// same invoice. A claim yields (backs off) only to an OLDER claim: earlier
+// created_at, or the same created_at and a smaller id. When both runs see both
+// claims, exactly one keeps going. This narrows the double-send window when
+// the unique index crl_one_claim_per_day is missing; it does not close it (a
+// run that checks before the other's insert is visible still proceeds).
+export function claimYieldsTo(
+  mine: { id: string; created_at: string | null },
+  other: { id: string; created_at: string | null },
+): boolean {
+  if (mine.id === other.id) return false;
+  const ma = mine.created_at ? Date.parse(mine.created_at) : Number.POSITIVE_INFINITY;
+  const oa = other.created_at ? Date.parse(other.created_at) : Number.POSITIVE_INFINITY;
+  if (oa !== ma) return oa < ma;
+  return String(other.id) < String(mine.id);
+}

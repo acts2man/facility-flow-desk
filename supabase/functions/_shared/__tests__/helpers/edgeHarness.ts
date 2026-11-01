@@ -21,6 +21,19 @@ export interface Harness {
   // Resend behavior per call: false/undefined = accept, true = reject (429),
   // "throw" = network error, "badjson" = HTTP 200 with a non-JSON body.
   resendRejects: (payload: any, n: number) => boolean | "throw" | "badjson";
+  // Full control of one reply (wins over resendRejects): return a Response,
+  // "throw" for a network error/abort, or null to fall through.
+  resendReply: (payload: any, n: number) => Response | "throw" | null;
+  // Idempotency-Key header of each Resend request, in order (null if absent).
+  resendKeys: (string | null)[];
+  // Emails the emulated Resend actually accepted as NEW sends (replays of a
+  // stored key are not counted). This is what reached a payer.
+  delivered: any[];
+  // ASSUMED Resend idempotency behavior (resend.com docs were unreachable from
+  // this environment, so this is NOT verified): same key + same body -> the
+  // stored original response, no new email; same key + different body -> 409
+  // invalid_idempotent_request. Only accepted (2xx) sends are stored.
+  resendIdempotency: boolean;
   // Override what the collections function gets back from send-invoices.
   sendInvoicesOverride: null | ((body: any) => Promise<Response>);
   callSendInvoices: (body: Row) => Promise<any>;
@@ -100,6 +113,10 @@ export async function makeHarness(
     collections: null as any,
     resendCalls: [],
     resendRejects: () => false,
+    resendReply: () => null,
+    resendKeys: [],
+    delivered: [],
+    resendIdempotency: true,
     sendInvoicesOverride: null,
     callSendInvoices: null as any,
     callCollections: null as any,
@@ -115,6 +132,7 @@ export async function makeHarness(
     return res.json();
   };
 
+  const idemStore = new Map<string, { body: string; response: string }>();
   vi.stubGlobal("fetch", async (url: string, init: any) => {
     const u = String(url);
     if (u.includes("render-invoice-pdf")) return new Response(JSON.stringify({ path: "inv.pdf" }));
@@ -126,12 +144,28 @@ export async function makeHarness(
     if (u.includes("api.resend.com")) {
       const payload = JSON.parse(init.body);
       h.resendCalls.push(payload);
-      const mode = h.resendRejects(payload, h.resendCalls.length);
+      const key = (init.headers?.["Idempotency-Key"] ?? null) as string | null;
+      h.resendKeys.push(key);
+      const n = h.resendCalls.length;
+      if (h.resendIdempotency && key && idemStore.has(key)) {
+        const prior = idemStore.get(key)!;
+        if (prior.body === init.body) return new Response(prior.response, { status: 200 });
+        return new Response(JSON.stringify({ statusCode: 409, name: "invalid_idempotent_request", message: "Same idempotency key used with a different request payload." }), { status: 409 });
+      }
+      const custom = h.resendReply(payload, n);
+      if (custom === "throw") throw new TypeError("network connection lost");
+      if (custom) return custom;
+      const mode = h.resendRejects(payload, n);
       if (mode === "throw") throw new TypeError("network connection lost");
       if (mode === "badjson") return new Response("<html>ok</html>", { status: 200 });
       return mode
         ? new Response(JSON.stringify({ statusCode: 429, name: "rate_limit_exceeded", message: "Too many requests" }), { status: 429 })
-        : new Response(JSON.stringify({ id: `re_${h.resendCalls.length}` }));
+        : (() => {
+            const response = JSON.stringify({ id: `re_${n}` });
+            h.delivered.push(payload);
+            if (h.resendIdempotency && key) idemStore.set(key, { body: init.body, response });
+            return new Response(response);
+          })();
     }
     throw new Error("unexpected fetch " + u);
   });

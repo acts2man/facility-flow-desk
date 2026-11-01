@@ -157,7 +157,8 @@ describe("FIX C: two overlapping runs claiming the same invoice", () => {
       fired = true;
       h.db.tables.collections_reminder_log.push({
         id: "other-run-claim", work_date: WORK_DATE, days_offset: 7, invoice_id: invoiceId,
-        dry_run: false, status: "claimed", created_at: new Date().toISOString(), track: "private_pay", trigger: "auto",
+        // The other run inserted first, so its created_at is earlier.
+        dry_run: false, status: "claimed", created_at: new Date(Date.now() - 1000).toISOString(), track: "private_pay", trigger: "auto",
       });
     };
   };
@@ -207,5 +208,34 @@ describe("FIX C: two overlapping runs claiming the same invoice", () => {
     expect(realSendsTo("N-0001")).toBe(1);
     expect(realSendsTo("N-0002")).toBe(1);
     expect(realSendsTo("N-0003")).toBe(1);
+  });
+});
+
+describe("ITEM 3: no-index fallback, symmetric overlap (FakeDb, fixed order; not real concurrency)", () => {
+  const otherRunClaimAt = (invoiceId: string, createdAt: string, id: string) => {
+    let fired = false;
+    h.db.hooks.beforeInsert = (table, rows) => {
+      if (fired || table !== "collections_reminder_log") return;
+      if (!rows.some((r) => r.invoice_id === invoiceId && r.status === "claimed")) return;
+      fired = true;
+      h.db.tables.collections_reminder_log.push({
+        id, work_date: WORK_DATE, days_offset: 7, invoice_id: invoiceId,
+        dry_run: false, status: "claimed", created_at: createdAt, track: "private_pay", trigger: "auto",
+      });
+    };
+  };
+
+  it("the other run's claim is NEWER -> this run keeps going and sends (the other run is the one that backs off)", async () => {
+    otherRunClaimAt("inv-1", new Date(T0.getTime() + 1000).toISOString(), "zzzz-later");
+    await run();
+    expect(realSendsTo("LLC0005-INV-2026-0099")).toBe(1);
+  });
+
+  it("the other run's claim is OLDER -> this run backs off and sends nothing", async () => {
+    otherRunClaimAt("inv-1", new Date(T0.getTime() - 1000).toISOString(), "aaaa-earlier");
+    await run();
+    expect(realSendsTo("LLC0005-INV-2026-0099")).toBe(0);
+    const mine = h.db.tables.collections_reminder_log.find((r) => r.invoice_id === "inv-1" && r.id !== "aaaa-earlier");
+    expect(mine?.status).toBe("skipped_already_claimed");
   });
 });

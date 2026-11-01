@@ -36,7 +36,7 @@
 // unverified is safe only because this function runs with verify_jwt = true.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
-import { isSendableEmail, malformedAddressInvoiceIds, unverifiedJwtRole } from "../_shared/collectionsReminderGuards.ts";
+import { claimYieldsTo, isSendableEmail, malformedAddressInvoiceIds, unverifiedJwtRole } from "../_shared/collectionsReminderGuards.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -234,19 +234,23 @@ Deno.serve(async (req) => {
     //      written in this run are set back to 'failed' (retryable, since no
     //      email went out). If that write fails they stay 'claimed' (final).
     //    - Without the index (before the migration lands) a post-claim check
-    //      looks for another 'claimed'/'sent' row for the invoice today and,
-    //      if one exists, this run backs off. This narrows the window but does
-    //      not close it; only the index does.
+    //      looks for another 'claimed'/'sent' row for the invoice today. This
+    //      run backs off only if that claim is OLDER (claimYieldsTo: earlier
+    //      created_at, then smaller id), so when two runs see each other's
+    //      claim exactly one keeps going and the day's reminder is not lost.
+    //      This narrows the double-send window but does not close it; only
+    //      the index does.
     const claimRowFor = (inv: any) => ({
       work_date: workDate, days_offset: firstOffset, track: "private_pay",
       invoice_id: inv.id, invoice_number: inv.number, amount: inv.balance,
       trigger, dry_run: false, status: "claimed", fired_by: firedBy,
     });
     const claimIdOf = new Map<string, string>();
+    const claimCreatedAt = new Map<string, string | null>();
     let skippedClaimedElsewhere = 0;
     for (const inv of slice) {
       const { data: ins, error: insErr } = await supa
-        .from("collections_reminder_log").insert(claimRowFor(inv)).select("id,invoice_id");
+        .from("collections_reminder_log").insert(claimRowFor(inv)).select("id,invoice_id,created_at");
       if (insErr && insErr.code === "23505") { skippedClaimedElsewhere++; continue; }
       if (insErr || !ins || ins.length !== 1) {
         const msg = insErr?.message ?? `claim insert returned ${ins?.length ?? 0} rows`;
@@ -261,11 +265,12 @@ Deno.serve(async (req) => {
           note: "nothing sent. Fix collections_reminder_log before the next run." }, 500);
       }
       claimIdOf.set(inv.id, ins[0].id);
+      claimCreatedAt.set(inv.id, (ins[0] as any).created_at ?? null);
     }
 
     if (claimIdOf.size > 0) {
       const { data: others, error: othersErr } = await supa.from("collections_reminder_log")
-        .select("id,invoice_id,status")
+        .select("id,invoice_id,status,created_at")
         .eq("work_date", workDate).eq("dry_run", false)
         .in("invoice_id", [...claimIdOf.keys()])
         .in("status", ["claimed", "sent"]);
@@ -277,6 +282,8 @@ Deno.serve(async (req) => {
       for (const o of (others ?? []) as any[]) {
         const mine = claimIdOf.get(o.invoice_id);
         if (!mine || o.id === mine) continue;
+        // A 'sent' row is final whatever its age; a 'claimed' row wins only if older.
+        if (o.status === "claimed" && !claimYieldsTo({ id: mine, created_at: claimCreatedAt.get(o.invoice_id) ?? null }, { id: o.id, created_at: o.created_at ?? null })) continue;
         const { error: backErr } = await supa.from("collections_reminder_log")
           .update({ status: "skipped_already_claimed", error: "another run claimed this invoice today" })
           .eq("id", mine);
