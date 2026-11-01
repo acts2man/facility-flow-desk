@@ -3,6 +3,7 @@ import {
   reviewBucket, isReviewPastDue, payerGroupOf, minusDays,
   buildCollectionsReview, collectionsReviewCsvRows,
   effortHasNoMatchingPayment, promisePaymentEvidence, promiseLine, planLabel, lastEffortLabel, followUpLabel,
+  hasQualifyingRecoveryEffort, recoveredSummary,
 } from "@/lib/collectionsReview";
 
 const TODAY = "2026-10-16";
@@ -147,9 +148,9 @@ describe("toggle ON — separate MasterCare sections, never blended", () => {
     expect(m.groups[1].buckets["181+"].total).toBe(400);
     expect(m.groups[2].total).toBe(300);
   });
-  it("MasterCare recoveries land in the MasterCare recovered section", () => {
+  it("r3 (MasterCare) is not recovered: its only effort, 2026-09-01, is older than the 30-day window (strict rule)", () => {
     const lt = m.recovered.find(g => g.key === "mc_long_term");
-    expect(lt.accounts.map(a => a.resident_id)).toEqual(["r3"]);
+    expect(lt.accounts.map(a => a.resident_id)).toEqual([]);
     expect(m.recovered.find(g => g.key === "non_mc").accounts.map(a => a.resident_id)).not.toContain("r3");
   });
 });
@@ -204,6 +205,41 @@ describe("recently recovered", () => {
     expect(ids).not.toContain("r7"); // only effort is under another payer
     expect(ids).toEqual(expect.arrayContaining(["r1", "r5"]));
   });
+  it("STRICT RULE: a same-day effort does not count; an effort older than 30 days does not count; one in the window before the payment does", () => {
+    // today 2026-10-16 → window 2026-09-16 … 2026-10-16. Latest payment 2026-10-10.
+    const run = (effortDate) => buildCollectionsReview({
+      invoices: [inv({ id: "s1", resident_id: "rs", payer_alias_id: "pp", due_date: "2026-09-01", balance: 0, status: "paid" })],
+      payments: [{ id: "ps1", invoice_id: "s1", resident_id: "rs", amount: 100, payment_date: "2026-10-10", status: "completed" }],
+      cases: [{ id: "cs", resident_id: "rs", payer_alias_id: "pp", status: "active" }],
+      efforts: [{ id: "es", collection_case_id: "cs", contact_date: effortDate }],
+      promises: [], plans: [], aliasMap, today: TODAY, includeMasterCare: false,
+    }).recovered[0].accounts.map(a => a.resident_id);
+    expect(run("2026-10-10")).toEqual([]);      // same day as the payment
+    expect(run("2026-09-15")).toEqual([]);      // 31 days before today: outside the window
+    expect(run("2026-09-16")).toEqual(["rs"]);  // first day of the window
+    expect(run("2026-10-09")).toEqual(["rs"]);  // day before the payment
+    expect(run("2026-10-11")).toEqual([]);      // after the payment
+    expect(hasQualifyingRecoveryEffort([{ contact_date: "2026-10-02" }], "2026-10-02", "2026-10-02")).toBe(false);
+    expect(hasQualifyingRecoveryEffort([{ contact_date: "2026-07-21" }], "2026-10-02", "2026-10-02")).toBe(false);
+  });
+  it("Grace Nojiri case: only in-window effort is the same day as her 10/2 payment → not recovered", () => {
+    const rec = buildCollectionsReview({
+      invoices: [inv({ id: "g1", resident_id: "rg", payer_alias_id: "pp", due_date: "2026-07-04", balance: 1173.67 })],
+      payments: [{ id: "pg", invoice_id: "g1", resident_id: "rg", amount: 25, payment_date: "2026-10-02", status: "completed" }],
+      cases: [{ id: "cg", resident_id: "rg", payer_alias_id: "pp", status: "active" }],
+      efforts: [{ id: "eg1", collection_case_id: "cg", contact_date: "2026-07-21" }, { id: "eg2", collection_case_id: "cg", contact_date: "2026-10-02" }],
+      promises: [], plans: [], aliasMap, today: "2026-11-01", includeMasterCare: false,
+    }).recovered[0].accounts;
+    expect(rec).toEqual([]);
+  });
+  it("recovered summary counts equal the cards in each section, and include MasterCare only when ON", () => {
+    const off = build(false);
+    expect(recoveredSummary(off)).toEqual([{ key: "non_mc", label: "Non-MasterCare", count: off.recovered[0].accounts.length }]);
+    const on = build(true);
+    const sum = recoveredSummary(on);
+    expect(sum.map(r => r.key)).toEqual(["non_mc", "mc_long_term", "mc_recuperative"]);
+    for (const r of sum) expect(r.count).toBe(on.recovered.find(g => g.key === r.key).accounts.length);
+  });
   it("a weekly MasterCare report send (resident blank, linked by case) counts as the effort (owner decision, Option A)", () => {
     const weekly = { id: "w1", collection_case_id: "c9", resident_id: null, payer_alias_id: null, contact_date: "2026-10-02",
       contact_method: "email", outcome: "statement_sent",
@@ -217,6 +253,15 @@ describe("recently recovered", () => {
     const lt = m2.recovered.find(g => g.key === "mc_long_term");
     expect(lt.accounts.map(a => a.resident_id)).toEqual(["r9"]);
     expect(lt.accounts[0].efforts.map(e => e.id)).toEqual(["w1"]);
+    // Same 30-day + strictly-before conditions apply to the weekly send.
+    const at = (d) => buildCollectionsReview({
+      invoices: [inv({ id: "p9", resident_id: "r9", payer_alias_id: "lt", due_date: "2026-09-01", balance: 0, status: "paid" })],
+      payments: [{ id: "pay11", invoice_id: "p9", resident_id: "r9", amount: 700, payment_date: "2026-10-09", status: "completed" }],
+      cases: [{ id: "c9", resident_id: "r9", payer_alias_id: "lt", status: "active" }],
+      efforts: [{ ...weekly, contact_date: d }], promises: [], plans: [], aliasMap, today: TODAY, includeMasterCare: true,
+    }).recovered.find(g => g.key === "mc_long_term").accounts.length;
+    expect(at("2026-10-09")).toBe(0); // weekly send the same day as the payment
+    expect(at("2026-09-11")).toBe(0); // weekly send older than the window
   });
   it("PARTIAL when past-due balance remains, PAID IN FULL when none", () => {
     expect(rec.find(a => a.resident_id === "r1").recoveryStatus).toBe("PARTIAL");

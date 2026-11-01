@@ -16,6 +16,7 @@ import { isPromise } from "@/lib/ptpStatus";
 import {
   REVIEW_BUCKETS, LONG_NOTE_CHARS, buildCollectionsReview, collectionsReviewCsvRows, promiseLabel,
   planLabel, promiseLine, lastEffortLabel, followUpLabel, PROMISE_EVIDENCE_DAYS, EFFORT_PAYMENT_MATCH_DAYS,
+  recoveredSummary,
 } from "@/lib/collectionsReview";
 
 /**
@@ -311,6 +312,33 @@ function GroupSummary({ g, bucket }) {
   );
 }
 
+const RECOVERED_ANCHOR = "recently-recovered";
+
+/**
+ * "Recently recovered" line in the summary area. Each count is the number of
+ * cards its section renders (both read model.recovered[].accounts), so the
+ * line and the section can't disagree. The link scrolls instead of setting a
+ * URL hash, so it works whatever the router does with hashes.
+ */
+function RecoveredSummaryLine({ model }) {
+  const rows = recoveredSummary(model);
+  const jump = (e) => {
+    e.preventDefault();
+    document.getElementById(RECOVERED_ANCHOR)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+  return (
+    <p className="mt-1 mb-2 rounded border border-emerald-200 bg-emerald-50 px-2 py-1.5 text-xs text-emerald-900 break-words" data-testid="recovered-summary">
+      <span className="font-semibold">Recently recovered</span>{" "}
+      (paid {safeFormat(model.since)} – {safeFormat(model.today)}):{" "}
+      {rows.map((r, i) => (
+        <span key={r.key}>{i > 0 && " · "}{r.label} <span className="font-semibold" data-testid={`recovered-count-${r.key}`}>{r.count}</span></span>
+      ))}
+      {" "}
+      <a href={`#${RECOVERED_ANCHOR}`} onClick={jump} className="ml-1 font-medium text-emerald-800 underline">Jump to Recently Recovered ↓</a>
+    </p>
+  );
+}
+
 // ── print ──
 
 function printHtml(model, namesOf, filterLine, payerOf) {
@@ -339,7 +367,7 @@ function printHtml(model, namesOf, filterLine, payerOf) {
       <p><b>${money(acc.total)}</b> past due · oldest due ${escapeHtml(acc.oldestDue)} · bucket ${acc.bucket}</p>
       <p class="sub">${acc.invoices.map(i => `${escapeHtml(i.number || "—")} due ${escapeHtml(i.due_date)} ${money(i.balance)}`).join(" · ")}</p>
       ${effortRows(acc.efforts)}${otherRows(acc)}</div>`).join("") || "<p>None.</p>"}`).join("");
-  const recovered = model.recovered.map(g => `<h2>Recently Recovered — ${escapeHtml(g.label)} (${g.accounts.length} accounts; paid in last 30 days on past-due invoices, with an effort logged before the payment date)</h2>${
+  const recovered = model.recovered.map(g => `<h2>Recently Recovered — ${escapeHtml(g.label)} (${g.accounts.length} accounts; paid in last 30 days on past-due invoices, with an effort logged in that window before the payment date)</h2>${
     g.accounts.map(acc => `<div class="acc">${head(acc)}
       <p>Paid ${money(acc.paidTotal)} in last 30 days · <b>${acc.recoveryStatus}</b>${acc.remaining > 0 ? ` · ${money(acc.remaining)} still past due` : ""}</p>
       <p class="sub">${acc.payments.map(p => `${escapeHtml(p.payment_date)} ${money(p.amount)} (inv ${escapeHtml(p.invoice.number || "—")})`).join(" · ")}</p>
@@ -352,7 +380,7 @@ function printHtml(model, namesOf, filterLine, payerOf) {
     table.sum td,table.sum th{text-align:center}.note{white-space:pre-wrap;margin:2px 0;border-left:3px solid #6366f1;padding-left:4px}
     .warn{color:#9a3412;font-size:9px;font-weight:bold}td{overflow-wrap:anywhere}</style></head><body>
     <h1>Collections Review</h1><p class="sub">As of ${escapeHtml(model.today)} (Pacific) · ${model.includeMasterCare ? "MasterCare INCLUDED (separate sections)" : "Non-MasterCare only"} · ${escapeHtml(filterLine)}</p>
-    ${summary}${sections}${recovered}</body></html>`;
+    ${summary}<p class="sub"><b>Recently recovered</b> (paid ${escapeHtml(model.since)} – ${escapeHtml(model.today)}): ${recoveredSummary(model).map(r => `${escapeHtml(r.label)} ${r.count}`).join(" · ")}</p>${sections}${recovered}</body></html>`;
 }
 
 // ── main ──
@@ -482,6 +510,7 @@ export default function CollectionsReviewReport({
 
         <div>
           {model.groups.map(g => <GroupSummary key={g.key} g={g} bucket={bucket} />)}
+          <RecoveredSummaryLine model={model} />
           <p className="text-[11px] text-muted-foreground">
             Bucket totals count each invoice by its own due date and include every bucket. The Bucket filter narrows the accounts listed below (by each account's oldest invoice); it does not change these totals. Non-MasterCare and MasterCare totals are never added together.
           </p>
@@ -496,16 +525,18 @@ export default function CollectionsReviewReport({
           </section>
         ))}
 
+        <div id={RECOVERED_ANCHOR} className="scroll-mt-4 space-y-4">
         {model.recovered.map(g => (
-          <section key={`rec-${g.key}`} className="space-y-2">
+          <section key={`rec-${g.key}`} className="space-y-2" data-testid={`recovered-${g.key}`}>
             <h2 className="text-sm font-bold border-b pb-1">
-              Recently Recovered — {g.label} <span className="font-normal text-muted-foreground">({g.accounts.length} accounts · payments {safeFormat(model.since)} – {safeFormat(model.today)} on invoices already past due, with an effort logged before the payment date)</span>
+              Recently Recovered — {g.label} <span className="font-normal text-muted-foreground">({g.accounts.length} accounts · payments {safeFormat(model.since)} – {safeFormat(model.today)} on invoices already past due, with an effort logged in that window before the payment date)</span>
             </h2>
             {g.accounts.length === 0
               ? <p className="text-xs text-muted-foreground">No recoveries in the last 30 days for these filters.</p>
               : g.accounts.map(acc => <RecoveredAccount key={acc.key} acc={acc} n={namesOf(acc)} payerOf={payerOf} />)}
           </section>
         ))}
+        </div>
 
         {model.groups.some(g => g.key === "mc_other") && (
           <p className="text-xs text-amber-700 flex items-center gap-1"><AlertTriangle className="w-3.5 h-3.5" />A MasterCare payer that is neither Long-Term nor Recuperative is shown separately.</p>

@@ -22,15 +22,20 @@
  *                       collections_track = 'mastercare') split by canonical
  *                       into Long-Term and Recuperative. Groups are never
  *                       summed together.
- *   Recently recovered — an account with (a) a completed, non-deleted payment
- *                       in the last 30 days applied to an invoice that was
- *                       already past due on the payment date, AND (b) at
- *                       least one collection_effort for that resident (same
- *                       payer, or payer blank) dated STRICTLY BEFORE that
- *                       payment's date — a same-day effort usually just
- *                       records the payment (owner rule, 2026-10-16). "Remaining"
- *                       is the account's past-due balance today: 0 = PAID IN
- *                       FULL.
+ *   Recently recovered — STRICT rule (owner, 2026-11-01). An account with
+ *                       (a) a completed, non-deleted CARE payment dated in
+ *                       the last 30 days (Pacific: today-30 … today) applied
+ *                       to an invoice that was already past due on the
+ *                       payment date, AND (b) at least one collection_effort
+ *                       for that resident (same payer, or payer blank — the
+ *                       payer comes from the effort's case when blank, so the
+ *                       weekly MasterCare report send counts, owner Option A)
+ *                       dated INSIDE THAT SAME 30-day window AND STRICTLY
+ *                       BEFORE the latest such payment. A same-day effort
+ *                       usually just records the payment and does not count;
+ *                       an effort older than the window does not count.
+ *                       "Remaining" is the account's past-due balance today:
+ *                       0 = PAID IN FULL.
  *
  * Effort → account: collection_effort.resident_id / payer_alias_id are often
  * blank and are then inherited from the effort's collection_case. An effort
@@ -101,6 +106,23 @@ export function promisePaymentEvidence(promise, residentPayments = []) {
     .filter(p => isReceivedPayment(p) && p.payment_date && p.payment_date >= start && p.payment_date <= end)
     .sort((a, b) => String(a.payment_date).localeCompare(String(b.payment_date)));
   return { total: round2(pays.reduce((s, p) => s + Number(p.amount || 0), 0)), payments: pays };
+}
+
+/**
+ * Recently Recovered rule (b), strict: some effort dated on/after `since`
+ * (the 30-day window start) AND strictly before `latestPaymentDate`.
+ * Same-day efforts and efforts older than the window do not count.
+ */
+export function hasQualifyingRecoveryEffort(efforts, latestPaymentDate, since) {
+  return (efforts || []).some(e => {
+    const d = e?.contact_date ? String(e.contact_date).slice(0, 10) : null;
+    return !!d && d >= since && d < latestPaymentDate;
+  });
+}
+
+/** Recently Recovered counts per visible payer group, for the summary line. */
+export function recoveredSummary(model) {
+  return (model?.recovered || []).map(g => ({ key: g.key, label: g.label, count: g.accounts.length }));
 }
 
 /** 'YYYY-MM-DD' plus n days. */
@@ -310,7 +332,7 @@ export function buildCollectionsReview({
   const invoiceById = Object.fromEntries(invoices.map(i => [i.id, i]));
   const recoveredByAccount = {};
   for (const p of payments) {
-    if (p.is_soft_deleted || p.status !== "completed") continue;
+    if (!isReceivedPayment(p)) continue;
     if (!p.payment_date || p.payment_date < since || p.payment_date > today) continue;
     const inv = invoiceById[p.invoice_id];
     if (!inv || !inv.due_date || !(String(inv.due_date).slice(0, 10) < p.payment_date)) continue;
@@ -324,10 +346,9 @@ export function buildCollectionsReview({
     const g = recIndex[payerGroupOf(aliasMap[inv.payer_alias_id])];
     if (!g) continue;
     pays.sort((a, b) => String(b.payment_date).localeCompare(String(a.payment_date)));
-    // Rule (b): some effort (same payer or payer blank) dated strictly before
-    // a qualifying payment's date. The latest payment is the loosest bound.
-    const effortDates = effortsFor(inv.resident_id, inv.payer_alias_id).map(e => e.contact_date).filter(Boolean);
-    if (!effortDates.some(d => String(d).slice(0, 10) < pays[0].payment_date)) continue;
+    // Rule (b), strict: an effort (same payer or payer blank) dated inside
+    // the same 30-day window AND strictly before the latest qualifying payment.
+    if (!hasQualifyingRecoveryEffort(effortsFor(inv.resident_id, inv.payer_alias_id), pays[0].payment_date, since)) continue;
     const remainingInvs = (pastDueByAccount[k] || []).filter(invoiceInScope);
     const remaining = round2(remainingInvs.reduce((s, i) => s + Number(i.balance), 0));
     g.accounts.push(decorate({
