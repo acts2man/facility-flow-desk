@@ -11,6 +11,9 @@ import { mailboxSignatureHtml, signatureBlockHtml, findSignatureElement, swapSig
 import { useDraftAutoSave } from "@/lib/useDraftAutoSave";
 import { uploadCommunicationAttachment } from "@/lib/supabaseStorageClient";
 import RecipientAutocomplete from "./RecipientAutocomplete";
+import SaveAsContactOptions from "./SaveAsContactOptions";
+import { useSaveAsContact } from "@/hooks/useSaveAsContact";
+import { cleanAddressList, normalizeEmail, describeSaveResult } from "@/lib/emailRecipients";
 import RichTextToolbar from "./composer/RichTextToolbar";
 import AttachmentPreviewList from "./composer/AttachmentPreviewList";
 
@@ -160,6 +163,8 @@ export default function ComposeEmailModal({
   const [bcc, setBcc] = useState("");
   const [showCc, setShowCc] = useState(false);
   const [showBcc, setShowBcc] = useState(false);
+  // "Save as contact" boxes; ticked addresses are saved after a successful send.
+  const saveAsContact = useSaveAsContact();
   const [bodyHtml, setBodyHtml] = useState("");
   const [attachments, setAttachments] = useState([]); // [{ name, url, uploading }]
 
@@ -173,6 +178,7 @@ export default function ComposeEmailModal({
 
   useEffect(() => {
     if (open) {
+      saveAsContact.reset();
       setFromEmail(fromOptions[0].email);
       if (initialDraft) {
         setToEmail(initialDraft.to_email || "");
@@ -326,7 +332,10 @@ export default function ComposeEmailModal({
 
   const sendMutation = useMutation({
     mutationFn: async () => {
-      if (!toEmail.trim()) throw new Error("Recipient email is required");
+      const toList = cleanAddressList(toEmail);
+      const ccList = cleanAddressList(cc);
+      const bccList = cleanAddressList(bcc);
+      if (!toList) throw new Error("Recipient email is required");
       if (!subject.trim()) throw new Error("Subject is required");
       const plainText = getPlainText();
       if (!plainText.trim()) throw new Error("Message body is required");
@@ -371,6 +380,12 @@ export default function ComposeEmailModal({
         "assigned_to:", threadAssignedTo,
       );
 
+      // The picked suggestion describes the recipient only when it is the
+      // one and only address in To.
+      const pickedOnly = matchedRecipient && normalizeEmail(toList) === normalizeEmail(matchedRecipient.email)
+        ? matchedRecipient
+        : null;
+
       const thread = await base44.entities.CommunicationThread.create({
         inbox_type: threadInboxType,
         department_key: threadDepartmentKey,
@@ -383,9 +398,9 @@ export default function ComposeEmailModal({
         last_message_at: new Date().toISOString(),
         // Recipient identity so the inbox name-resolver can match this thread
         // to a known contact by email (and link the contact panel directly).
-        to_email: toEmail.trim(),
-        contact_email: toEmail.trim(),
-        contact_id: matchedRecipient?.source === "communication_contact" ? matchedRecipient.id : undefined,
+        to_email: toList,
+        contact_email: toList,
+        contact_id: pickedOnly?.source === "communication_contact" ? pickedOnly.id : undefined,
       });
 
       // Diagnostic: confirm the rich-text HTML actually leaves the client
@@ -396,27 +411,37 @@ export default function ComposeEmailModal({
 
       await base44.functions.invoke("crmSendMessage", {
         type: "email",
-        to_email: toEmail.trim(),
+        to_email: toList,
         from_email: isLlcInbox ? llcIdentity.fromEmail : fromEmail,
         from_display_name: isLlcInbox ? llcIdentity.fromName : fromName,
         reply_to_email: isLlcInbox ? llcIdentity.replyTo : (deptConfig?.reply_to_email || fromEmail),
         // contact_name feeds the backend's upsertContactForEmail so a fresh
         // CommunicationContact gets a real name instead of just an email.
-        contact_name: matchedRecipient?.name || undefined,
+        contact_name: pickedOnly?.name || undefined,
         conversation_id: thread.id,
         thread_id: thread.id,
         text: plainText.trim(),
         body_html: html,
         subject: subject.trim(),
-        cc: cc.trim() || undefined,
-        bcc: bcc.trim() || undefined,
+        cc: ccList || undefined,
+        bcc: bccList || undefined,
         attachment_urls: attachmentUrls.length ? attachmentUrls : undefined,
       });
 
-      return thread;
+      // Sent. Now save any ticked "Save as contact" addresses (never throws).
+      const saveResult = await saveAsContact.saveTicked([toList, ccList, bccList]);
+      return { thread, saveResult };
     },
-    onSuccess: async (thread) => {
+    onSuccess: async ({ thread, saveResult }) => {
       toast({ title: "Email sent" });
+      const saved = describeSaveResult(saveResult);
+      if (saved) {
+        toast({
+          title: saved.failed ? "Email sent, contact not saved" : "Contact saved",
+          description: saved.description,
+          variant: saved.failed ? "destructive" : undefined,
+        });
+      }
       // Standalone draft is now redundant — delete it before the parent
       // reacts to onClose so the Drafts folder doesn't briefly show a
       // stale entry.
@@ -559,8 +584,10 @@ export default function ComposeEmailModal({
             <span style={labelStyle}>To:</span>
             <RecipientAutocomplete
               autoFocus
+              multiple
               value={toEmail}
               onChange={(v, matched) => { setToEmail(v); setMatchedRecipient(matched); }}
+              onPick={saveAsContact.rememberName}
               inputStyle={inputStyle}
             />
             <button onClick={() => setShowCc(s => !s)} style={toggleBtnStyle(showCc)}>CC</button>
@@ -570,18 +597,36 @@ export default function ComposeEmailModal({
           {showCc && (
             <div style={fieldStyle}>
               <span style={labelStyle}>CC:</span>
-              <input type="text" value={cc} onChange={e => setCc(e.target.value)}
-                placeholder="cc@example.com" style={inputStyle} />
+              <RecipientAutocomplete
+                multiple
+                value={cc}
+                onChange={v => setCc(v)}
+                onPick={saveAsContact.rememberName}
+                placeholder="cc@example.com"
+                inputStyle={inputStyle}
+              />
             </div>
           )}
 
           {showBcc && (
             <div style={fieldStyle}>
               <span style={labelStyle}>BCC:</span>
-              <input type="text" value={bcc} onChange={e => setBcc(e.target.value)}
-                placeholder="bcc@example.com" style={inputStyle} />
+              <RecipientAutocomplete
+                multiple
+                value={bcc}
+                onChange={v => setBcc(v)}
+                onPick={saveAsContact.rememberName}
+                placeholder="bcc@example.com"
+                inputStyle={inputStyle}
+              />
             </div>
           )}
+
+          <SaveAsContactOptions
+            fields={[toEmail, cc, bcc]}
+            ticked={saveAsContact.ticked}
+            onToggle={saveAsContact.toggle}
+          />
 
           <div style={fieldStyle}>
             <span style={labelStyle}>Subject:</span>

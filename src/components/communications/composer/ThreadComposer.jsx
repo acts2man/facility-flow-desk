@@ -12,13 +12,17 @@ import { buildQuotedHtml, escapeForHtml } from "@/lib/replyQuote";
 import { useDraftAutoSave } from "@/lib/useDraftAutoSave";
 import { uploadCommunicationAttachment } from "@/lib/supabaseStorageClient";
 import {
-  Send, Loader2, Mail, MessageSquare, SquarePen, Paperclip,
+  Send, Loader2, Mail, MessageSquare, Paperclip,
   Image as ImageIcon, Sparkles,
 } from "lucide-react";
 import VoiceToTextButton from "../VoiceToTextButton";
 import RichTextToolbar from "./RichTextToolbar";
 import AttachmentPreviewList from "./AttachmentPreviewList";
 import { useToast } from "@/components/ui/use-toast";
+import RecipientAutocomplete from "../RecipientAutocomplete";
+import SaveAsContactOptions from "../SaveAsContactOptions";
+import { useSaveAsContact } from "@/hooks/useSaveAsContact";
+import { cleanAddressList, describeSaveResult } from "@/lib/emailRecipients";
 
 // ── Shared composer chrome helpers ─────────────────────────────────────────
 // These were lifted verbatim from GHLThreadPanel so the pop-out composer
@@ -181,6 +185,10 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
   const [showBcc, setShowBcc] = useState(false);
   const [attachments, setAttachments] = useState([]);
   const [composerFocused, setComposerFocused] = useState(false);
+  // "Save as contact" boxes; ticked addresses are saved after a successful send.
+  const saveAsContact = useSaveAsContact();
+  const resetSaveAsContact = saveAsContact.reset;
+  useEffect(() => { resetSaveAsContact(); }, [thread?.id, actionMode, resetSaveAsContact]);
 
   const { data: linkedContact } = useQuery({
     queryKey: ["comm-contact", thread?.contact_id],
@@ -574,13 +582,16 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
           text: body.trim(),
         });
       } else {
-        if (!toEmail) throw new Error("No recipient email");
+        const toList = cleanAddressList(toEmail);
+        const ccList = cleanAddressList(cc);
+        const bccList = cleanAddressList(bcc);
+        if (!toList) throw new Error("No recipient email");
         const targetThreadId = thread.id;
         const emailPlainText = (() => { const d = document.createElement("div"); d.innerHTML = bodyHtml; return d.textContent || d.innerText || ""; })();
         const attachmentUrls = attachments.filter(a => a.url).map(a => a.url);
         await base44.functions.invoke("crmSendMessage", {
           type: "email",
-          to_email: toEmail,
+          to_email: toList,
           from_email: isLlcThread ? llcIdentity.fromEmail : fromEmail,
           from_display_name: isLlcThread ? llcIdentity.fromName : (fromName || deptConfig?.display_name || null),
           reply_to_email: isLlcThread ? llcIdentity.replyTo : (deptConfig?.reply_to_email || null),
@@ -590,14 +601,28 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
           text: emailPlainText.trim(),
           body_html: bodyHtml,
           subject: subject.trim() || `Re: ${thread.subject || "(No subject)"}`,
-          cc: cc.trim() || undefined,
-          bcc: bcc.trim() || undefined,
+          cc: ccList || undefined,
+          bcc: bccList || undefined,
           attachment_urls: attachmentUrls.length ? attachmentUrls : undefined,
         });
       }
       await base44.entities.CommunicationThread.update(thread.id, { last_message_at: new Date().toISOString() });
+      // Sent. Now save any ticked "Save as contact" addresses (never throws).
+      if (channel === "email") {
+        return saveAsContact.saveTicked([toEmail, cc, bcc]);
+      }
+      return null;
     },
-    onSuccess: async () => {
+    onSuccess: async (saveResult) => {
+      const saved = describeSaveResult(saveResult);
+      if (saved) {
+        toast({
+          title: saved.failed ? "Reply sent, contact not saved" : "Contact saved",
+          description: saved.description,
+          variant: saved.failed ? "destructive" : undefined,
+        });
+      }
+      saveAsContact.reset();
       setBody(""); setBodyHtml("");
       setAttachments([]);
       if (editorRef.current) editorRef.current.innerHTML = "";
@@ -669,13 +694,14 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
         <span style={{ opacity: 0.5 }}>→</span>
         <span style={{ fontWeight: "600" }}>To:</span>
         {channel === "email" ? (
-          <input
-            type="email"
+          <RecipientAutocomplete
+            multiple
             value={toEmail}
-            onChange={e => setToEmail(e.target.value)}
+            onChange={v => setToEmail(v)}
+            onPick={saveAsContact.rememberName}
             placeholder="recipient@example.com"
-            style={{
-              flex: 1, minWidth: "120px", border: "none", background: "transparent",
+            inputStyle={{
+              width: "100%", minWidth: "120px", border: "none", background: "transparent",
               fontSize: "0.6875rem", outline: "none", color: "hsl(var(--foreground))",
             }}
           />
@@ -693,14 +719,22 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
       {showCc && channel === "email" && (
         <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", padding: "0.3rem 1rem", borderBottom: "1px solid hsl(var(--border)/0.6)", flexShrink: 0 }}>
           <span style={{ fontSize: "0.6875rem", fontWeight: "600", color: "hsl(var(--muted-foreground))", width: "2rem" }}>CC:</span>
-          <input value={cc} onChange={e => setCc(e.target.value)} placeholder="cc@example.com" style={{ flex: 1, border: "none", background: "transparent", fontSize: "0.6875rem", outline: "none", color: "hsl(var(--foreground))" }} />
+          <RecipientAutocomplete multiple value={cc} onChange={v => setCc(v)} onPick={saveAsContact.rememberName} placeholder="cc@example.com" inputStyle={{ width: "100%", border: "none", background: "transparent", fontSize: "0.6875rem", outline: "none", color: "hsl(var(--foreground))" }} />
         </div>
       )}
       {showBcc && channel === "email" && (
         <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", padding: "0.3rem 1rem", borderBottom: "1px solid hsl(var(--border)/0.6)", flexShrink: 0 }}>
           <span style={{ fontSize: "0.6875rem", fontWeight: "600", color: "hsl(var(--muted-foreground))", width: "2rem" }}>BCC:</span>
-          <input value={bcc} onChange={e => setBcc(e.target.value)} placeholder="bcc@example.com" style={{ flex: 1, border: "none", background: "transparent", fontSize: "0.6875rem", outline: "none", color: "hsl(var(--foreground))" }} />
+          <RecipientAutocomplete multiple value={bcc} onChange={v => setBcc(v)} onPick={saveAsContact.rememberName} placeholder="bcc@example.com" inputStyle={{ width: "100%", border: "none", background: "transparent", fontSize: "0.6875rem", outline: "none", color: "hsl(var(--foreground))" }} />
         </div>
+      )}
+      {channel === "email" && (
+        <SaveAsContactOptions
+          compact
+          fields={[toEmail, cc, bcc]}
+          ticked={saveAsContact.ticked}
+          onToggle={saveAsContact.toggle}
+        />
       )}
 
       {channel === "email" && (

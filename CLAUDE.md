@@ -337,6 +337,12 @@ Enforced at the query level, never just the UI:
 - Emails to department addresses (e.g. `placement@inbox.sacseniorcarecrm.com`) → `inbox_type = "team"`, `assigned_to` = null
 - Internal chat threads → `inbox_type = "internal"`
 
+### Recipient suggestions and "Save as contact" (added 2026-11-01)
+- To / CC / BCC in Compose and in the reply box suggest addresses as you type (`RecipientAutocomplete`, helpers in `src/lib/emailRecipients.js`, calls in `src/lib/emailRecipientsApi.js`). Server suggestions come from `public.email_recipient_suggestions(q, limit)` (migration `20261101151450_email_recipient_suggestions.sql`): addresses in past emails of threads the caller can open, plus saved contacts, ranked typed-prefix first, then recent + frequent use (each use weighs 0.5^(age days / 30)). Asked from 2 typed characters. CRM `sacseniorcarecrm.com` and no-reply addresses are left out. The old browser-side lists (team members, contacts, resident and billing contacts) still fill the rest.
+- **Access is decided in the database** by `public.email_recipient_access()`, a copy of `filterThreadsByAccess` in `src/lib/threadAccess.js` (needed because `communication_thread` / `communication_message` RLS is `authenticated_all`). `emailRecipients.test.js` fails if the supervisor / workforce role lists or role aliases drift. Change both sides together.
+- **Save as contact:** one checkbox per valid To / CC / BCC address that is not already a saved contact. Ticked addresses are saved **after** a successful send via `public.save_communication_contact(email, name)`, which checks for an existing contact first and never updates one. Unique index `communication_contact_email_lower_uniq` on `lower(btrim(email))` (blank emails excluded) makes a duplicate impossible, including from the manual Add Contact form, which now errors on a duplicate address. Writes `communication_contact` only. All three functions are SECURITY INVOKER, no anon grant.
+- Live proof: `supabase/tests/email_recipient_suggestions/01_rollback_test.sql` (migration + checks in one batch that always ends in RAISE EXCEPTION, so it rolls back).
+
 ### Department List
 - placement, accounting, resident_services, billing, admin
 
