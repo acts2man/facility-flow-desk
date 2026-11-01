@@ -479,7 +479,13 @@ export default function ResidentFaceSheet() {
             <p className="fs-value">
               {facility?.administrator_name || <Missing />}
               {"  ·  "}
-              {facility?.administrator_contact || <Missing />}
+              {/* Facility phone, from the SAME `facilityPhone` the header prints,
+                  so header and footer can never disagree. The administrator's
+                  own contact (facility.administrator_contact) is deliberately
+                  not printed and is never a fallback. */}
+              {facilityPhone
+                ? `Facility phone: ${facilityPhone}`
+                : <span className="fs-missing">Facility phone not on file</span>}
             </p>
             <p className="fs-confidential" style={{ marginTop: 4 }}>
               CONFIDENTIAL — This document contains protected health information.
