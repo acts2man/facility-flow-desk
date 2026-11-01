@@ -255,7 +255,7 @@ export const ALL_NAV_ITEMS = [
   // Collector Performance merged into Collections as a "Performance" tab
   // (/finance-collections?tab=performance); route /collector-performance kept alive.
 
-  { group: "Communications", label: "Conversations",  path: "/communications?tab=conversations", icon: MessageSquare },
+  { group: "Communications", label: "Emails",         path: "/communications?tab=conversations", icon: MessageSquare },
   { group: "Communications", label: "Contacts",       path: "/communications?tab=contacts",      icon: Users },
   { group: "Communications", label: "IVR System",     path: "/ivr-system",                       icon: Zap },
   { group: "Communications", label: "Call Recordings", path: "/call-recordings",                  icon: Mic },
@@ -320,7 +320,7 @@ export const SECURITY_NAV_ITEMS = [
 ];
 
 export const IT_COMMUNICATIONS_NAV_ITEMS = [
-  { group: "Communications", label: "Conversations",   path: "/communications?tab=conversations", icon: MessageSquare },
+  { group: "Communications", label: "Emails",          path: "/communications?tab=conversations", icon: MessageSquare },
   { group: "Communications", label: "Contacts",        path: "/communications?tab=contacts",      icon: Users },
   { group: "Communications", label: "IVR System",      path: "/ivr-system",                       icon: Zap },
   { group: "Communications", label: "Call Recordings", path: "/call-recordings",                  icon: Mic },
