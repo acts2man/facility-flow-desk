@@ -12,6 +12,7 @@ import { getInternalCounterpartName } from "@/lib/internalChat";
 import { resolveThreadContactName } from "@/lib/contactResolution";
 import DraftsList from "@/components/communications/workspace/DraftsList";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
+import { fetchSentThreadIds, filterSentThreads } from "@/lib/sentThreads";
 
 function formatTime(dateStr) {
   if (!dateStr) return "";
@@ -218,13 +219,20 @@ export default function GHLInboxPanel({
     });
   }
 
+  // Sent = threads in this view holding at least one outbound message (see
+  // src/lib/sentThreads.js). Fetched only while the Sent tab is open.
+  const threadIdsKey = useMemo(() => threads.map(t => t.id).sort().join(","), [threads]);
+  const { data: sentThreadIds, isLoading: sentLoading } = useQuery({
+    queryKey: ["comm-sent-thread-ids", threadIdsKey],
+    queryFn: () => fetchSentThreadIds(threads.map(t => t.id)),
+    enabled: filterTab === "Sent" && threads.length > 0,
+    staleTime: 20000,
+  });
+
   const filtered = useMemo(() => {
     let list = [...threads];
     if (filterTab === "Unread") list = list.filter(t => isThreadUnread(t));
-    if (filterTab === "Sent") {
-      const myId = user?.id, myEmail = user?.email;
-      list = list.filter(t => t.assigned_to === myId || t.assigned_to === myEmail);
-    }
+    if (filterTab === "Sent") list = filterSentThreads(list, sentThreadIds);
     if (filterTab === "Starred") list = list.filter(t => starred.has(t.id));
     if (search.trim()) {
       const q = search.toLowerCase();
@@ -274,7 +282,7 @@ export default function GHLInboxPanel({
       list.sort((a, b) => tsOf(b) - tsOf(a));
     }
     return list;
-  }, [threads, filterTab, search, starred, contactMap, user, sortOrder, isThreadUnread, fAttachment, fChannels, fDate, fDepts]);
+  }, [threads, filterTab, search, starred, contactMap, user, sortOrder, isThreadUnread, fAttachment, fChannels, fDate, fDepts, sentThreadIds]);
 
   const unreadCount = threads.filter(t => isThreadUnread(t)).length;
 
@@ -787,7 +795,7 @@ export default function GHLInboxPanel({
         </div>
       ) : (
       <div className="flex-1 overflow-y-auto">
-        {isLoading ? (
+        {(isLoading || (filterTab === "Sent" && sentLoading)) ? (
           <div className="flex justify-center py-8">
             <div className="w-5 h-5 rounded-full border-2 border-primary border-t-transparent animate-spin motion-reduce:animate-none" />
           </div>
