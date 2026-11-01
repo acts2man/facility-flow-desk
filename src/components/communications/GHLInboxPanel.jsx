@@ -12,7 +12,7 @@ import { getInternalCounterpartName } from "@/lib/internalChat";
 import { resolveThreadContactName } from "@/lib/contactResolution";
 import DraftsList from "@/components/communications/workspace/DraftsList";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
-import { fetchSentThreadIds, filterSentThreads } from "@/lib/sentThreads";
+import { filterSentThreads } from "@/lib/sentThreads";
 
 function formatTime(dateStr) {
   if (!dateStr) return "";
@@ -58,6 +58,12 @@ export default function GHLInboxPanel({
   // owns its own state (back-compat for any caller not in the workspace).
   controlledFilterTab,
   onFilterTabChange,
+  // Sent tab: ids of the sent threads in this user's scopes, fetched by the
+  // page while Sent is open (src/lib/sentThreads.js). The page also merges
+  // older sent threads into `threads`, so this covers every sent thread in
+  // the view, not only the newest ones loaded.
+  sentThreadIds,
+  sentLoading = false,
   // Drafts count for the chip badge. Mirrors the count shown by the
   // sidebar Drafts row so both surfaces agree.
   draftsCount = 0,
@@ -219,16 +225,8 @@ export default function GHLInboxPanel({
     });
   }
 
-  // Sent = threads in this view holding at least one outbound message (see
-  // src/lib/sentThreads.js). Fetched only while the Sent tab is open.
-  const threadIdsKey = useMemo(() => threads.map(t => t.id).sort().join(","), [threads]);
-  const { data: sentThreadIds, isLoading: sentLoading } = useQuery({
-    queryKey: ["comm-sent-thread-ids", threadIdsKey],
-    queryFn: () => fetchSentThreadIds(threads.map(t => t.id)),
-    enabled: filterTab === "Sent" && threads.length > 0,
-    staleTime: 20000,
-  });
-
+  // Sent = threads in this view holding at least one outbound message
+  // (sentThreadIds comes from the page; see src/lib/sentThreads.js).
   const filtered = useMemo(() => {
     let list = [...threads];
     if (filterTab === "Unread") list = list.filter(t => isThreadUnread(t));
