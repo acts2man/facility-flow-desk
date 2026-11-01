@@ -19,6 +19,18 @@
 // Until that migration is live the RPC does not exist; fetchSentThreads()
 // then falls back to the old behaviour (outbound thread_ids among the threads
 // already loaded), so the frontend can ship before the migration.
+//
+// Automatic system emails are left out of Sent (owner decision 2026-11-01).
+// They are recognised by communication_thread.inbox_type, which only system
+// code writes (task: send-alert-task-emails, task-reminder-sweep,
+// taskAlertEmails.js; unavailability: unavailabilityNotify.js; timecard:
+// timecardReject.js; attendance: attendanceAlertEmails.js). No compose path
+// creates these values. They still show under All for the viewers who could
+// see them before. filterSentThreads() is the one place this applies, so it
+// covers both the RPC rows and the pre-migration fallback. Workforce (LLC
+// timesheet) threads deliberately stay in Sent: people also write real emails
+// from LLC inboxes and those threads carry the same inbox_type/department_key,
+// so there is no reliable marker there.
 
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
@@ -29,10 +41,17 @@ const PAGE = 1000;
 export const SENT_THREADS_RPC = "communication_sent_threads";
 const WORKFORCE = "workforce";
 
-/** Pure: keep threads whose id is in sentIds. */
+export const SYSTEM_INBOX_TYPES = Object.freeze(["task", "unavailability", "timecard", "attendance"]);
+
+/** Pure: true for an automatic system-email thread (never shown in Sent). */
+export function isSystemThread(thread) {
+  return SYSTEM_INBOX_TYPES.includes(thread?.inbox_type);
+}
+
+/** Pure: keep non-system threads whose id is in sentIds. */
 export function filterSentThreads(threads, sentIds) {
   if (!sentIds) return [];
-  return (threads || []).filter(t => sentIds.has(String(t.id)));
+  return (threads || []).filter(t => !isSystemThread(t) && sentIds.has(String(t.id)));
 }
 
 /**

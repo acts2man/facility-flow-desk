@@ -42,6 +42,7 @@ vi.mock("@/lib/supabaseClient", () => ({
 
 import {
   fetchSentThreadIds, filterSentThreads, buildSentScopes, fetchSentThreads, mergeThreadsById,
+  isSystemThread, SYSTEM_INBOX_TYPES,
 } from "../sentThreads.js";
 
 beforeEach(() => {
@@ -138,6 +139,48 @@ describe("fallback lookup (fetchSentThreadIds)", () => {
   it("returns nothing before ids load", async () => {
     expect((await fetchSentThreadIds([])).size).toBe(0);
     expect(filterSentThreads([{ id: "a" }], undefined)).toEqual([]);
+  });
+
+  it("hides task, unavailability, timecard and attendance threads; keeps Billing and workforce", () => {
+    const threads = [
+      { id: "55707ea8-4689-45e7-a746-1cd4c058a45c", inbox_type: "team", department_key: "billing", subject: "Welcome Duyen Vo!" },
+      { id: "w1", inbox_type: "team", department_key: "workforce" },
+      { id: "p1", inbox_type: "personal", department_key: "personal" },
+      { id: "s-task", inbox_type: "task" },
+      { id: "s-unav", inbox_type: "unavailability" },
+      { id: "s-tc", inbox_type: "timecard" },
+      { id: "s-att", inbox_type: "attendance" },
+    ];
+    const allSent = new Set(threads.map(t => t.id));
+    expect(filterSentThreads(threads, allSent).map(t => t.id))
+      .toEqual(["55707ea8-4689-45e7-a746-1cd4c058a45c", "w1", "p1"]);
+  });
+
+  it("system types are exactly the four non-inbox types", () => {
+    expect([...SYSTEM_INBOX_TYPES].sort()).toEqual(["attendance", "task", "timecard", "unavailability"]);
+    expect(isSystemThread({ inbox_type: "team", department_key: "workforce" })).toBe(false);
+    expect(isSystemThread(null)).toBe(false);
+  });
+});
+
+describe("system emails on the communication_sent_threads path", () => {
+  it("supervisor Emails view: RPC returns system threads, Sent still drops the four types", async () => {
+    const rows = [
+      { id: "55707ea8-4689-45e7-a746-1cd4c058a45c", inbox_type: "team", department_key: "billing", subject: "Welcome Duyen Vo!" },
+      { id: "w1", inbox_type: "team", department_key: "workforce" },
+      { id: "s-task", inbox_type: "task" },
+      { id: "s-unav", inbox_type: "unavailability" },
+      { id: "s-tc", inbox_type: "timecard" },
+      { id: "s-att", inbox_type: "attendance" },
+    ];
+    rpcState.rows = rows;
+    const scopes = buildSentScopes({ isSupervisor: true, user: { id: "sup" } });
+    const { ids, fallback, byScope } = await fetchSentThreads(scopes);
+    expect(fallback).toBe(false);
+    expect(rpcCalls[0].name).toBe("communication_sent_threads");
+    expect(ids.size).toBe(6); // the RPC itself is unchanged: it returns every sent thread
+    expect(filterSentThreads(byScope.all, ids).map(t => t.id))
+      .toEqual(["55707ea8-4689-45e7-a746-1cd4c058a45c", "w1"]);
   });
 });
 

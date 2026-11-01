@@ -225,8 +225,9 @@ export default function GHLInboxPanel({
     });
   }
 
-  // Sent = threads in this view holding at least one outbound message
-  // (sentThreadIds comes from the page; see src/lib/sentThreads.js).
+  // Sent = non-system threads in this view holding at least one outbound
+  // message. sentThreadIds comes from the page (communication_sent_threads,
+  // src/lib/sentThreads.js); filterSentThreads() drops the four system types.
   const filtered = useMemo(() => {
     let list = [...threads];
     if (filterTab === "Unread") list = list.filter(t => isThreadUnread(t));
