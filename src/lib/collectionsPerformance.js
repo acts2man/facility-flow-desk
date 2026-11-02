@@ -198,6 +198,8 @@ export const OUTCOME_LABELS = {
   disputed: "Disputed",
   refused: "Refused",
   bad_contact: "Bad contact",
+  statement_sent: "Weekly statement sent",
+  reminder_resent: "Reminder resent",
   other: "Other",
   unrecorded: "Not recorded",
 };
@@ -212,6 +214,7 @@ export const OUTCOME_COLORS = {
   disputed: "#ef4444",
   refused: "#991b1b",
   bad_contact: "#b45309",
+  reminder_resent: "#a1a1aa",
   other: "#6b7280",
   unrecorded: "#cbd5e1",
 };

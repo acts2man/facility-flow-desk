@@ -355,6 +355,31 @@ describe("worklistProgress", () => {
     expect(p).toMatchObject({ total: 1, doneCount: 1, deferredCount: 1, pct: 100, allClear: true });
   });
 
+  // closed_reason (2026-11): only a person working the item counts as done.
+  it("counts only worked rows as done; payment / carry-forward closures sit outside", () => {
+    const p = worklistProgress(
+      buildWorklistItems(
+        [
+          row({ id: "a", status: "open" }),
+          row({ id: "b", status: "done", closed_reason: "worked" }),
+          row({ id: "c", status: "done", closed_reason: "effort_trigger" }),
+          row({ id: "d", status: "done", closed_reason: "payment" }),
+          row({ id: "e", status: "done", closed_reason: "carried_forward" }),
+          row({ id: "f", status: "deferred", closed_reason: "plan_deferred" }),
+        ],
+        CTX
+      )
+    );
+    expect(p).toMatchObject({
+      total: 3, doneCount: 2, remaining: 1, deferredCount: 1, closedWithoutWorkCount: 2,
+    });
+  });
+
+  it("reads a done row with no closed_reason (written before the column) as worked", () => {
+    const p = worklistProgress(items(["done", "open"]));
+    expect(p).toMatchObject({ total: 2, doneCount: 1, closedWithoutWorkCount: 0 });
+  });
+
   it("an empty sweep is all clear at 100%, not 0%", () => {
     expect(worklistProgress([])).toMatchObject({ total: 0, pct: 100, allClear: true });
   });
