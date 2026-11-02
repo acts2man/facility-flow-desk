@@ -9,6 +9,14 @@ import ReserveBedSheet from "@/components/mobile/occupancy/ReserveBedSheet";
 import { isASC, isILS, isKaiser, isMCRecup } from "@/lib/payerCanonical";
 import { getBedStatusColor, OCCUPIED_STATUSES, BED_STATUS_LEGEND, isNotInUseBed } from "@/lib/bedStatusColor";
 import { buildBillingReviewMap } from "@/lib/billingReview";
+import {
+  TRACKER_QUERY_KEYS,
+  fetchTrackerAssignments,
+  fetchTrackerBeds,
+  fetchTrackerBillingProfiles,
+  fetchTrackerResidents,
+  fetchTrackerRooms,
+} from "@/lib/vacancyTrackerData";
 
 // Mobile facility drill-down — bed grid.
 // Each room renders as a card containing bed chips. Chip color + status come
@@ -22,9 +30,10 @@ import { buildBillingReviewMap } from "@/lib/billingReview";
 // Tap a vacant bed   → ReserveBedSheet bottom sheet.
 // Tap a reserved / not-available bed → no-op.
 //
-// Reuses the existing entity reads (Facility, Room, Bed, Assignment, Resident,
-// ResidentHoldEvent, BillingProfile, PayerAlias) via the same React Query keys
-// the desktop Occupancy page uses.
+// Room, Bed, Assignment, Resident and BillingProfile come from the Vacancy
+// Tracker's complete reads (vacancyTrackerData.js: every row, own keys shared
+// with the desktop tracker). Facility, ResidentHoldEvent and PayerAlias keep
+// their shared keys.
 
 export default function MobileFacilityDetail() {
   const { id } = useParams();
@@ -46,17 +55,17 @@ export default function MobileFacilityDetail() {
     queryFn: () => base44.entities.Facility.get(id),
     enabled: !!id,
   });
-  const { data: rooms = [] } = useQuery({ queryKey: ["all-rooms"], queryFn: () => base44.entities.Room.list() });
-  const { data: beds = [] } = useQuery({ queryKey: ["all-beds"], queryFn: () => base44.entities.Bed.list() });
-  const { data: assignments = [] } = useQuery({ queryKey: ["assignments"], queryFn: () => base44.entities.Assignment.list() });
-  const { data: residents = [] } = useQuery({ queryKey: ["residents"], queryFn: () => base44.entities.Resident.list() });
+  const { data: rooms = [] } = useQuery({ queryKey: TRACKER_QUERY_KEYS.rooms, queryFn: fetchTrackerRooms });
+  const { data: beds = [] } = useQuery({ queryKey: TRACKER_QUERY_KEYS.beds, queryFn: fetchTrackerBeds });
+  const { data: assignments = [] } = useQuery({ queryKey: TRACKER_QUERY_KEYS.assignments, queryFn: fetchTrackerAssignments });
+  const { data: residents = [] } = useQuery({ queryKey: TRACKER_QUERY_KEYS.residents, queryFn: fetchTrackerResidents });
   const { data: activeHolds = [] } = useQuery({
     queryKey: ["all-active-holds"],
     queryFn: () => base44.entities.ResidentHoldEvent.filter({ status: "active" }),
   });
   const { data: billingProfiles = [] } = useQuery({
-    queryKey: ["all-billing-profiles"],
-    queryFn: () => base44.entities.BillingProfile.list(),
+    queryKey: TRACKER_QUERY_KEYS.billingProfiles,
+    queryFn: fetchTrackerBillingProfiles,
   });
   // PayerAlias drives the ILS/Kaiser + ASC chip colors (ASC has no distinct
   // payer_type; only PayerAlias.canonical === 'asc' identifies it). Same query

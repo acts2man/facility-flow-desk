@@ -1,5 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { docNounOf } from "../_shared/caregiverEmails.ts";
+import { canOpenTimesheetsPage, identifyCaller } from "../_shared/timesheetPdfAccess.ts";
 
 const CRON_TOKEN = "tsk_9f3c1a7e42b84d6ea05c8bd371fe2946";
 const DRAIN_BATCH = 3;
@@ -54,14 +55,60 @@ ${officeNote}
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
-  const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+  const url = Deno.env.get("SUPABASE_URL")!;
+  const supabase = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
   const RESEND_KEY = Deno.env.get("RESEND_API_KEY");
 
   let body: any = {};
   try { body = await req.json(); } catch {}
-  const action = body?.action ?? "preview";
+  const action = body?.action;
+  // Unknown or missing action: refused before any login check or table read.
+  if (action !== "drain" && action !== "preview" && action !== "queue") return json({ ok: false, error: "unknown_action" }, 400);
   const isCron = body?.cron_token === CRON_TOKEN;
   if (action === "drain" && !isCron) return json({ ok: false, error: "unauthorized" }, 401);
+
+  // preview / queue (and anything else that is not drain): a signed-in user who
+  // can open /timesheets, checked before anything is read. Drain keeps the cron
+  // token above — the 2-minute cron sends no login, so verify_jwt stays off.
+  //   no token, the anon/publishable key, an expired or forged token → 401
+  //   signed in but cannot open /timesheets                          → 403
+  // Same rule and shared code as render-timesheet-pdf (_shared/timesheetPdfAccess.ts).
+  // No service-role bypass: serviceKey is not passed, so that key is refused too.
+  // Any lookup error fails closed.
+  let callerUserId: string | null = null;
+  if (action !== "drain") {
+    const caller = await identifyCaller({
+      authHeader: req.headers.get("Authorization"),
+      serviceKey: null,
+      getUser: async (token) => {
+        const { data, error } = await supabase.auth.getUser(token);
+        return error || !data?.user ? null : { id: data.user.id };
+      },
+    });
+    if (!caller.ok) return json({ ok: false, error: caller.error }, caller.status);
+    if (caller.kind !== "user") return json({ ok: false, error: "unauthorized" }, 401);
+    let allowed = false;
+    try {
+      const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
+      if (anonKey) {
+        // The caller's own client: their profile is read through the table's
+        // policies, never the service role.
+        const asCaller = createClient(url, anonKey, {
+          global: { headers: { Authorization: `Bearer ${caller.token}` } },
+          auth: { persistSession: false, autoRefreshToken: false },
+        });
+        const { data: profile, error: pe } = await asCaller.from("user_profile")
+          .select("email, role, is_admin, is_active, tab_access").eq("id", caller.userId).maybeSingle();
+        if (!pe && profile?.email) {
+          const { data: rows, error: fe } = await asCaller.from("functional_assignment")
+            .select("assigned_role").eq("user_email", profile.email);
+          allowed = !fe && canOpenTimesheetsPage(profile, rows);
+        }
+      }
+    } catch { allowed = false; }
+    if (!allowed) return json({ ok: false, error: "forbidden" }, 403);
+    callerUserId = caller.userId;
+  }
 
   const now = new Date();
 
@@ -155,7 +202,7 @@ Deno.serve(async (req) => {
 
   if (action === "queue") {
     if (!ready.length) return json({ ok: false, error: "nothing_ready", blocked });
-    const rows = ready.map((r) => ({ staff_id: r.staff_id, llc_id: r.llc_id, period_start: periodStart, period_end: periodEnd, status: "queued", sent_by: body?.user_id ?? null }));
+    const rows = ready.map((r) => ({ staff_id: r.staff_id, llc_id: r.llc_id, period_start: periodStart, period_end: periodEnd, status: "queued", sent_by: callerUserId }));
     const { error } = await supabase.from("timesheet_recap").upsert(rows, { onConflict: "staff_id,llc_id,period_start,period_end", ignoreDuplicates: true });
     if (error) return json({ ok: false, error: error.message }, 500);
     return json({ ok: true, queued: rows.length, blocked_count: blocked.length, blocked, note: "Recaps are queued and will be delivered over the next few minutes." });

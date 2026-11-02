@@ -8,7 +8,7 @@ import { todayLA } from "@/lib/dateLA";
 import { formatFacilityDisplayName } from "@/lib/facilityNames";
 import { codeStatusLabel } from "@/lib/codeStatus";
 import { logFaceSheetGenerated } from "@/lib/faceSheetAudit";
-import { formatPlainDate, calcAgePlain, policyDisplayName } from "@/lib/faceSheetFormat";
+import { formatPlainDate, calcAgePlain, policyDisplayName, faceSheetContactRows } from "@/lib/faceSheetFormat";
 import { getResidentStatus } from "@/lib/residentStatus";
 
 /**
@@ -140,6 +140,15 @@ export default function ResidentFaceSheet() {
     queryFn: () => base44.entities.InsurancePolicy.filter({ resident_id: residentId }),
     enabled: !!residentId,
   });
+
+  const { data: residentContacts = [] } = useQuery({
+    queryKey: ["face-sheet", "contacts", residentId],
+    queryFn: () => base44.entities.ResidentContact.filter({ resident_id: residentId }),
+    enabled: !!residentId,
+  });
+
+  // Printed fields only — contact notes are never put on the face sheet.
+  const contactRows = useMemo(() => faceSheetContactRows(residentContacts), [residentContacts]);
 
   // Drop inactive coverage, primary first. Nothing here reads ssn_encrypted.
   const policies = useMemo(
@@ -433,6 +442,36 @@ export default function ResidentFaceSheet() {
           </div>
         </Section>
 
+        {/* ── 7. Additional Contacts ─────────────────────────────────────── */}
+        <Section number="7" title="Additional Contacts">
+          <table className="fs-table">
+            <thead>
+              <tr>
+                <th style={{ width: "24%" }}>Name</th>
+                <th>Relationship</th>
+                <th>Type</th>
+                <th>Phone</th>
+                <th>Email</th>
+              </tr>
+            </thead>
+            <tbody>
+              {contactRows.length === 0 ? (
+                <tr><td colSpan={5}><Missing /></td></tr>
+              ) : (
+                contactRows.map(c => (
+                  <tr key={c.id}>
+                    <td>{c.name || <Missing />}</td>
+                    <td>{c.relationship || <Missing />}</td>
+                    <td>{c.type || <Missing />}</td>
+                    <td>{c.phone || <Missing />}</td>
+                    <td>{c.email || <Missing />}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </Section>
+
         {/* ── Footer ─────────────────────────────────────────────────────── */}
         <div className="fs-footer">
           <div>
@@ -440,7 +479,13 @@ export default function ResidentFaceSheet() {
             <p className="fs-value">
               {facility?.administrator_name || <Missing />}
               {"  ·  "}
-              {facility?.administrator_contact || <Missing />}
+              {/* Facility phone, from the SAME `facilityPhone` the header prints,
+                  so header and footer can never disagree. The administrator's
+                  own contact (facility.administrator_contact) is deliberately
+                  not printed and is never a fallback. */}
+              {facilityPhone
+                ? `Facility phone: ${facilityPhone}`
+                : <span className="fs-missing">Facility phone not on file</span>}
             </p>
             <p className="fs-confidential" style={{ marginTop: 4 }}>
               CONFIDENTIAL — This document contains protected health information.

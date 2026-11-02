@@ -453,6 +453,10 @@ const PAYROLL_PATHS = new Set([
   // Year-end 1099 report: per-payee totals from the 1099 ledger and the
   // contractor check register, with W-9 status. Same pay-rate tier.
   "/form-1099-report",
+  // Transportation driver payouts: records payments to drivers (check
+  // register + 1099 ledger). Same pay-rate tier; record_transport_payout()
+  // re-checks can_run_payout() in Postgres.
+  "/transportation-payouts",
   // 1099 payout statements: per-person, per-company statement PDFs from the
   // 1099 ledger. Same pay-rate tier, no wider.
   "/payout-statements",
@@ -875,6 +879,42 @@ export function canViewBirthdayReport(functionalRole) {
 /** True when `path` is the Weekly Birthday Report route (case-insensitive, trailing slash ignored). */
 export function isBirthdayReportPath(path) {
   return String(path || "").toLowerCase().replace(/\/+$/, "") === BIRTHDAY_REPORT_PATH;
+}
+
+// Placement Reports (/agent-metrics) — a report picker. Every report in it
+// (Agent Performance, Former Residents) uses exactly the gate of the tab
+// itself, owner decision 2026-10-23: whatever canAccess() decides for
+// /agent-metrics. Client twin of public.can_view_placement_reports(), which
+// public.placement_report_former_residents() enforces; placementReports.test.js
+// fails if the two ever disagree.
+export const PLACEMENT_REPORTS_PATH = "/agent-metrics";
+
+/** Whether this seat may open Placement Reports (and so run its reports). */
+export function canViewPlacementReports(functionalRole, platformRole, additionalRoles = [], tabAccess = []) {
+  return canAccess(functionalRole, platformRole, PLACEMENT_REPORTS_PATH, additionalRoles, tabAccess);
+}
+
+// Weekly Anthem Insurance Check (/weekly-insurance-check). By PRIMARY functional
+// role only (additional_roles, tab_access and platform 'admin' do not widen it).
+// Client twin of public.can_record_weekly_insurance_check(), which every RPC and
+// the private screenshot bucket enforce — this route gate is not the only gate.
+// weeklyInsuranceCheck.test.js checks this list matches the migration's array.
+// The page is ALSO hidden behind app_config 'weekly_insurance_check_visible_to'
+// during launch (see src/lib/weeklyInsuranceCheck.js); that is UI only.
+export const WEEKLY_INSURANCE_CHECK_PATH = "/weekly-insurance-check";
+export const WEEKLY_INSURANCE_CHECK_ROLES = new Set([
+  "resident_services_coordinator", "executive_director", "office_manager",
+  "accounting_manager", "app_manager",
+]);
+
+/** Whether this seat may open the Weekly Insurance Check and record checks. */
+export function canRecordWeeklyInsuranceCheck(functionalRole) {
+  return WEEKLY_INSURANCE_CHECK_ROLES.has(functionalRole);
+}
+
+/** True when `path` is the Weekly Insurance Check route (case-insensitive, trailing slash ignored). */
+export function isWeeklyInsuranceCheckPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === WEEKLY_INSURANCE_CHECK_PATH;
 }
 
 // Vacancy Tracker "Change type" on a room. By PRIMARY functional role only
@@ -1832,6 +1872,8 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (isLicensingPath(path)) return canViewLicensing(functionalRole);
   // Weekly Birthday Report — same shape, its own rule (canViewBirthdayReport).
   if (isBirthdayReportPath(path)) return canViewBirthdayReport(functionalRole);
+  // Weekly Insurance Check — same shape, its own rule (canRecordWeeklyInsuranceCheck).
+  if (isWeeklyInsuranceCheckPath(path)) return canRecordWeeklyInsuranceCheck(functionalRole);
   // Block payroll paths for everyone except the payroll role-tier
   // (canAccessPayroll) OR a user whose tab grant explicitly covers the path.
   // This is a DENY-GUARD: it only prevents access; the positive grant for a tab

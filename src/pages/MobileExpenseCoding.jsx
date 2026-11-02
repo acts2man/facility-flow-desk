@@ -1,4 +1,3 @@
-import { listAll } from "@/lib/paginatedFetch";
 import { useCallback, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search, Receipt, X, Camera } from "lucide-react";
@@ -14,13 +13,19 @@ import { PENDING_CODING_STATUS } from "@/lib/codingQueue";
 
 // Mobile expense coding — "My Charges".
 //
-// Lists BankTransactions in `status: "pending_coding"`. Each card shows the
+// Lists the newest BankTransactions in `status: "pending_coding"` (capped,
+// see MOBILE_SECTION_LIMIT). Each card shows the
 // vendor / merchant, amount, date, and a missing-receipt flag. Tap → opens
 // CodeTransactionSheet to assign a single facility / expense-category
 // allocation and (optionally) attach a receipt photo via the existing
 // CameraCapture component. The desktop /expense-coding page supports
 // multi-line splits; mobile keeps to a single allocation per coding event,
 // with a hint pointing power users to the desktop for splits.
+
+// Newest rows read per section. A phone can't parse and draw thousands of
+// cards (this page used to read all 12,000+ bank rows); the full queue is on
+// desktop /expense-coding, filtered by LLC and month.
+const MOBILE_SECTION_LIMIT = 300;
 
 const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 
@@ -30,10 +35,27 @@ export default function MobileExpenseCoding() {
   const [search, setSearch] = useState("");
   const [activeTx, setActiveTx] = useState(null);
 
-  const { data: transactions = [], isLoading } = useQuery({
-    queryKey: ["bank-transactions"],
-    queryFn: () => listAll("BankTransaction", ""),
+  // Both lists are filtered in the database and capped at the newest
+  // MOBILE_SECTION_LIMIT rows each (well under the 1,000-row request cap).
+  // Keys stay under the "bank-transactions" prefix so every existing
+  // invalidateQueries(["bank-transactions"]) still refreshes them.
+  const { data: pendingRows = [], isLoading: pendingLoading } = useQuery({
+    queryKey: ["bank-transactions", "mobile-pending"],
+    queryFn: () => base44.entities.BankTransaction.filter(
+      { status: PENDING_CODING_STATUS, direction: { $ne: "credit" } },
+      "-transaction_date",
+      MOBILE_SECTION_LIMIT,
+    ),
   });
+  const { data: missingRows = [], isLoading: missingLoading } = useQuery({
+    queryKey: ["bank-transactions", "mobile-missing-receipt"],
+    queryFn: () => base44.entities.BankTransaction.filter(
+      { status: "coded", receipt_url: null },
+      "-transaction_date",
+      MOBILE_SECTION_LIMIT,
+    ),
+  });
+  const isLoading = pendingLoading || missingLoading;
 
   const handleRefresh = useCallback(
     () => qc.invalidateQueries({ queryKey: ["bank-transactions"] }),
@@ -45,13 +67,15 @@ export default function MobileExpenseCoding() {
   // matched to AR invoices on /deposit-matching, not coded here. Mirror the desktop
   // ExpenseCoding fix and exclude deposits via the shared isDepositTransaction helper.
   const pending = useMemo(
-    () => transactions.filter(t => t.status === PENDING_CODING_STATUS && !isDepositTransaction(t)),
-    [transactions],
+    () => pendingRows.filter(t => t.status === PENDING_CODING_STATUS && !isDepositTransaction(t)),
+    [pendingRows],
   );
   const codedMissingReceipt = useMemo(
-    () => transactions.filter(t => t.status === "coded" && !t.receipt_url && Math.abs(Number(t.amount) || 0) >= 25),
-    [transactions],
+    () => missingRows.filter(t => t.status === "coded" && !t.receipt_url && Math.abs(Number(t.amount) || 0) >= 25),
+    [missingRows],
   );
+  const pendingCapped = pendingRows.length >= MOBILE_SECTION_LIMIT;
+  const missingCapped = missingRows.length >= MOBILE_SECTION_LIMIT;
 
   const filterByQuery = (list) => {
     const q = search.trim().toLowerCase();
@@ -68,11 +92,16 @@ export default function MobileExpenseCoding() {
     return <MobileListSkeleton rows={4} />;
   }
 
-  const Section = ({ title, items, missingReceipt }) => (
+  const Section = ({ title, items, missingReceipt, capped }) => (
     <div className="space-y-2">
       <p className="text-[11px] uppercase tracking-wider text-muted-foreground px-1">
-        {title} <span className="text-muted-foreground/70">({items.length})</span>
+        {title} <span className="text-muted-foreground/70">({items.length}{capped ? "+" : ""})</span>
       </p>
+      {capped ? (
+        <p className="text-[11px] text-muted-foreground px-1">
+          Showing the newest {MOBILE_SECTION_LIMIT}. Open /expense-coding on desktop for older charges.
+        </p>
+      ) : null}
       {items.length === 0 ? (
         <div className="bg-card border border-border rounded-xl p-5">
           <MobileEmptyState
@@ -147,8 +176,8 @@ export default function MobileExpenseCoding() {
         ) : null}
       </div>
 
-      <Section title="Pending coding" items={filteredPending} missingReceipt={false} />
-      <Section title="Needs a receipt" items={filteredMissing} missingReceipt={true} />
+      <Section title="Pending coding" items={filteredPending} missingReceipt={false} capped={pendingCapped} />
+      <Section title="Needs a receipt" items={filteredMissing} missingReceipt={true} capped={missingCapped} />
 
       <p className="text-[11px] text-muted-foreground px-1 leading-relaxed">
         Splitting a single charge across multiple facilities or categories is a

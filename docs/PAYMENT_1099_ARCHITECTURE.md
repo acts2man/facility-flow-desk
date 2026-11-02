@@ -214,6 +214,101 @@ worker's timecards to the batch. See
   and no matching against `BankTransaction` is performed. The columns exist on both
   tables so the matcher can be added without another migration.
 
+### Transportation driver payouts (✅ BUILT — Phase 4, Oct 2026)
+
+`/transportation-payouts` (Payroll group, same tier as Payout Runs) pays resident-transportation
+drivers — vendors that may have no Staff record (Gina Walker, Compass). `record_transport_payout()`
+writes the same pair the other paths write, in one transaction: a `check_register` row
+(`check_type 'contractor'`, outstanding) and a `contractor_payment` row (`payment_type
+'transportation'`, `source 'payments_ui'`, `taxable_1099`), with `vendor_id` set directly and
+`staff_id` copied from `vendor.staff_id` when the driver is also staff. Allocation lines are one per
+home: **240 Transportation** for rides the LLC absorbs, **960 Reimbursable – Resident** for rides
+backbilled to the resident's PNI account. Rides link to the ledger row
+(`resident_transportation.contractor_payment_id`); voiding the payment — on Payments, or on the Check
+Register (a transportation-only register→ledger cascade; the general one covers Payout Run checks
+only) — releases the rides. Pay periods: rides 1st–15th paid the 20th, 16th–end paid the 5th, by
+appointment date (`transport_payout_period()`).
+
+**Protections (owner decision 2026-10-16, after an independent review):**
+- Only `record_transport_payout` and the void/restore triggers may set or clear
+  `resident_transportation.contractor_payment_id` (trigger `trg_transport_ride_payout_guard`,
+  transaction-local flag `app.transport_payout_link`). Any other write that touches it is refused
+  (42501), including service-role and SQL-editor writes; a deliberate manual fix must set the flag.
+- `contractor_payment.transport_ride_ids` lists the rides a payout paid (set only by the RPC).
+  For those payouts: voiding the payment voids its check and vice versa (rides released);
+  restoring the check restores the payment and re-marks the rides, or is refused if any ride was
+  paid again / changed / no longer adds up; the payment and its check are never deleted (void
+  instead); amount, payee, LLC, type, dates, bank account and coding can't be edited, live or
+  voided (memo and check number can; a Check Register dialog save that re-sends the same lines
+  is accepted). A paid ride keeps the payee it was paid to even if its driver is relinked to
+  another vendor. Payments without `transport_ride_ids` (hand-typed, e.g.
+  WF-101626-VB) keep their previous behaviour.
+- The PNI charge description names the payee vendor (same name as the payout memo).
+- **Third review (2026-10-17):**
+  - A paid ride's price inputs, resident, payer, LLC and date are locked
+    (`trg_transport_ride_paid_price_lock`, formerly PR #933, folded in).
+  - A ride's PNI charge link (`pni_transaction_id`) is set/cleared only by the PNI sync trigger; a
+    client write that supplies or changes it is refused (42501), and on a paid ride it can't change
+    at all (`trg_transport_ride_zz_paid_charge_lock`, after the sync).
+  - `contractor_payment.transport_ride_snapshot` records each paid ride's resident, payer, pay
+    method, LLC, date, amount and payee. A restore is refused unless every ride still matches and
+    the coding rebuilt from the rides (`transport_payout_allocations`) matches the check's.
+  - A ride dated after today (Pacific) can't be paid; the payout's period is always the rides'
+    first/last dates (the caller's period arguments are ignored).
+- **Fourth review (2026-10-17):**
+  - A voided (or deleted) PNI charge counts as "no charge". The PNI sync never creates, replaces
+    or voids the charge of a ride that is paid before or after the write (a voided charge stays
+    linked; a charge on a sent statement is left as it is), so a notes edit and voiding the payout
+    from Payments or the Check Register still work. The paid-ride charge-link lock is unchanged.
+  - A ride with no date can't be paid (`record_transport_payout` refuses it; the ride guard
+    refuses linking an undated ride to a payment).
+- **Fifth review (2026-10-17):**
+  - The "no charge" holds after the payout is voided too: a ride that was ever paid by a ride
+    payout and whose charge was voided, removed or written off before the write gets no new
+    charge (notes, amount, restore, paying again). Rides never paid keep the Phase 3 behaviour;
+    switching the payer away and back still creates a fresh charge.
+  - CHECK `resident_transportation_paid_needs_date_check`: a paid ride must have a date, even on
+    a write no trigger sees.
+- **Sixth review (2026-10-17):**
+  - A PNI charge a ride points at can't be hard-deleted (`trg_pni_transaction_ride_charge_no_delete`
+    on DELETE, `..._no_truncate` on TRUNCATE), paid or unpaid ride, live or voided charge. Void or
+    write off only. `pni_transaction` has no RLS, so before this any login could delete the row and
+    the next ride write billed the resident again, even for a ride on a sent statement.
+  - The sync never creates a new charge for a ride whose charge was voided, removed or written off,
+    **paid or never paid** (this replaces the fifth review's "rides never paid keep Phase 3").
+    Switching the payer away and back keeps the link to that settled charge. Still re-billed: a
+    LIVE charge the sync removed because the payer changed (then changed back), and a live charge
+    on a sent statement that the sync voids and replaces because the ride changed.
+  - A ride payout's check or payment can't be voided once the check is cleared or matched to a bank
+    line (`status = 'cleared'`, `matched_bank_transaction_id` or `matched_at`). The refusal tells
+    the user to record a correction instead, or have accounting undo the bank match first.
+  - A ride payout's `facility_id`, `period_start`, `period_end`, `method` and `reference` are locked
+    (live or voided), and its check only takes `outstanding`, `cleared` or `void`.
+- Concurrent payouts can't record the same check number twice on one bank account.
+
+### Vendor year-to-date, auto "1099 required", W-9 flag (✅ BUILT — Phase 5, Oct 2026)
+
+Migration `20261021035127_transportation_phase5_1099_tracking.sql`. Still **no stored totals**:
+
+- `form_1099_report_rows(year)` is the report body (internal, no client grant);
+  `get_form_1099_report(year)` is now the finance gate + a select from it (output proved
+  identical on live: 202 rows, 0 differences).
+- `get_vendor_1099_ytd(year, vendor_ids)` — per vendor: calendar-year total across form types,
+  per-LLC split, threshold, `is_1099`, `has_w9` (the `w9_on_file` box **or** an uploaded W-9),
+  and `w9_flag` (at/over the threshold, not typed `none`, no W-9). Finance or `can_run_payout()`.
+  Shown on /vendors (column + "W-9 needed" filter + the edit dialog, with the LLC split), on
+  /transportation-payouts (per driver) and in Record Payment.
+- **Auto "1099 required":** AFTER triggers on `contractor_payment` and contractor
+  `check_register` rows call `vendor_1099_auto_flag()`, which sets `vendor.is_1099 = true`
+  (+ one `audit_log` row, source `system`) once the vendor's calendar-year total reaches
+  `form_1099_threshold(year)`. It never clears the flag (a void lowers the total, not the flag),
+  skips `form_1099_type = 'none'`, and any error is downgraded to a WARNING — it never blocks a
+  payment. Live on 2026-10-16 it changed 0 vendors (every vendor over $2,000 was already 1099).
+- **Record Payment warning:** `vendor_1099_payment_warnings(vendor, pay_date, amount)` —
+  "at or over the threshold and no W-9", "will be marked 1099 required", or the plain "No W-9 on
+  file". Returned in `record_transport_payout`'s `warnings`; the dialog shows the same thing
+  before saving. Never blocks.
+
 ---
 
 ## 6. Two classification systems (do not conflate them)

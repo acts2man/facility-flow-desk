@@ -172,3 +172,13 @@
 .vt-snapshot .sk-shimmer{ position:relative; overflow:hidden; }
 .vt-snapshot .sk-shimmer::after{ content:""; position:absolute; inset:0; transform:translateX(-100%); background:linear-gradient(90deg,transparent,rgba(127,127,127,.10),transparent); animation:vt-shimmer 1.3s infinite; }
 @keyframes vt-shimmer{ to{ transform:translateX(100%); } }
+
+/* Resident Snapshot: open-bed (vacant) cards — red, not clickable — and the
+   payer chips greyed out while "Vacancies Only" is on. */
+.vt-snapshot,
+.vt-snapshot[data-theme="dark"] { --vac:#ff5f5f; --vac-d:#3d1212; }
+.vt-snapshot[data-theme="light"] { --vac:#dc2626; --vac-d:#fee2e2; }
+.vt-snapshot .bed.vacant{ --acc:var(--vac); --accd:var(--vac-d); border-color:color-mix(in srgb,var(--vac) 35%,transparent); background:color-mix(in srgb,var(--vac) 7%,transparent); cursor:default; }
+.vt-snapshot .bed.vacant:hover{ transform:none; }
+.vt-snapshot .bed.vacant .vt-nm{ color:var(--vac); }
+.vt-snapshot .filters.off .chip{ opacity:.4; cursor:not-allowed; pointer-events:none; }

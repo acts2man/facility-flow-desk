@@ -12,6 +12,7 @@ import { getInternalCounterpartName } from "@/lib/internalChat";
 import { resolveThreadContactName } from "@/lib/contactResolution";
 import DraftsList from "@/components/communications/workspace/DraftsList";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
+import { filterSentThreads } from "@/lib/sentThreads";
 
 function formatTime(dateStr) {
   if (!dateStr) return "";
@@ -57,6 +58,12 @@ export default function GHLInboxPanel({
   // owns its own state (back-compat for any caller not in the workspace).
   controlledFilterTab,
   onFilterTabChange,
+  // Sent tab: ids of the sent threads in this user's scopes, fetched by the
+  // page while Sent is open (src/lib/sentThreads.js). The page also merges
+  // older sent threads into `threads`, so this covers every sent thread in
+  // the view, not only the newest ones loaded.
+  sentThreadIds,
+  sentLoading = false,
   // Drafts count for the chip badge. Mirrors the count shown by the
   // sidebar Drafts row so both surfaces agree.
   draftsCount = 0,
@@ -218,13 +225,13 @@ export default function GHLInboxPanel({
     });
   }
 
+  // Sent = non-system threads in this view holding at least one outbound
+  // message. sentThreadIds comes from the page (communication_sent_threads,
+  // src/lib/sentThreads.js); filterSentThreads() drops the four system types.
   const filtered = useMemo(() => {
     let list = [...threads];
     if (filterTab === "Unread") list = list.filter(t => isThreadUnread(t));
-    if (filterTab === "Sent") {
-      const myId = user?.id, myEmail = user?.email;
-      list = list.filter(t => t.assigned_to === myId || t.assigned_to === myEmail);
-    }
+    if (filterTab === "Sent") list = filterSentThreads(list, sentThreadIds);
     if (filterTab === "Starred") list = list.filter(t => starred.has(t.id));
     if (search.trim()) {
       const q = search.toLowerCase();
@@ -274,7 +281,7 @@ export default function GHLInboxPanel({
       list.sort((a, b) => tsOf(b) - tsOf(a));
     }
     return list;
-  }, [threads, filterTab, search, starred, contactMap, user, sortOrder, isThreadUnread, fAttachment, fChannels, fDate, fDepts]);
+  }, [threads, filterTab, search, starred, contactMap, user, sortOrder, isThreadUnread, fAttachment, fChannels, fDate, fDepts, sentThreadIds]);
 
   const unreadCount = threads.filter(t => isThreadUnread(t)).length;
 
@@ -787,7 +794,7 @@ export default function GHLInboxPanel({
         </div>
       ) : (
       <div className="flex-1 overflow-y-auto">
-        {isLoading ? (
+        {(isLoading || (filterTab === "Sent" && sentLoading)) ? (
           <div className="flex justify-center py-8">
             <div className="w-5 h-5 rounded-full border-2 border-primary border-t-transparent animate-spin motion-reduce:animate-none" />
           </div>

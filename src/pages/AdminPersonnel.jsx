@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Plus, Search, Landmark } from "lucide-react";
+import { Plus, Search, Landmark, UserCheck, UserX, Users, EyeOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -12,6 +12,45 @@ import AdminPersonnelFormDialog from "@/components/adminPersonnel/AdminPersonnel
 import { listAdminPersonnel, relationshipLabel } from "@/lib/adminPersonnelData";
 import { useAuth } from "@/lib/AuthContext";
 import { canAccessAdminPersonnel } from "@/lib/permissions";
+import { cn } from "@/lib/utils";
+
+/**
+ * Status tabs. The filter is on admin_personnel.is_active (boolean, NOT NULL,
+ * default true): true = Active, false = Inactive. The page always opens on
+ * "active"; the choice is plain component state and is never remembered.
+ */
+const STATUS_TABS = [
+  {
+    key: "active",
+    label: "Active",
+    icon: UserCheck,
+    match: (p) => p.is_active === true,
+    selected: "bg-primary text-primary-foreground border-primary shadow-sm",
+    idle: "bg-background text-foreground border-border hover:bg-muted",
+    badgeSelected: "bg-primary-foreground/20 text-primary-foreground",
+    badgeIdle: "bg-primary/10 text-primary",
+  },
+  {
+    key: "inactive",
+    label: "Inactive",
+    icon: UserX,
+    match: (p) => p.is_active !== true,
+    selected: "bg-amber-500 text-white border-amber-500 shadow-sm dark:bg-amber-500 dark:text-amber-950",
+    idle: "bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-700 dark:hover:bg-amber-900/50",
+    badgeSelected: "bg-white/25 text-white dark:bg-amber-950/25 dark:text-amber-950",
+    badgeIdle: "bg-orange-500 text-white dark:bg-orange-500 dark:text-white",
+  },
+  {
+    key: "all",
+    label: "All People",
+    icon: Users,
+    match: () => true,
+    selected: "bg-slate-800 text-white border-slate-800 shadow-sm dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100",
+    idle: "bg-background text-foreground border-border hover:bg-muted",
+    badgeSelected: "bg-white/20 text-white dark:bg-slate-900/15 dark:text-slate-900",
+    badgeIdle: "bg-muted text-muted-foreground",
+  },
+];
 
 /**
  * Administrative Personnel — the executive-only directory of non-caregiver
@@ -38,6 +77,7 @@ export default function AdminPersonnel() {
   const isExec = canAccessAdminPersonnel(user?.role);
 
   const [search, setSearch] = useState("");
+  const [statusTab, setStatusTab] = useState("active");
   const [selectedId, setSelectedId] = useState(null);
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -52,15 +92,27 @@ export default function AdminPersonnel() {
     staleTime: 0,
   });
 
+  // Tab counts ignore the search box, so each badge always shows the size of
+  // that whole tab.
+  const tabCounts = useMemo(() => {
+    const counts = {};
+    for (const t of STATUS_TABS) counts[t.key] = people.filter(t.match).length;
+    return counts;
+  }, [people]);
+
+  const activeTab = STATUS_TABS.find(t => t.key === statusTab) || STATUS_TABS[0];
+
+  // Search runs within the selected tab only.
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const inTab = people.filter(activeTab.match);
     const list = q
-      ? people.filter(p =>
+      ? inTab.filter(p =>
           `${p.full_legal_name || ""} ${p.preferred_name || ""}`.toLowerCase().includes(q))
-      : people;
+      : inTab;
     return [...list].sort((a, b) =>
       (a.full_legal_name || "").localeCompare(b.full_legal_name || ""));
-  }, [people, search]);
+  }, [people, search, activeTab]);
 
   // Read the selected person back out of the live list so a secret update
   // refreshes the panel's last-4 without any second copy of the row in state.
@@ -82,6 +134,47 @@ export default function AdminPersonnel() {
       >
         <Button onClick={openAdd}><Plus className="w-4 h-4 mr-1.5" />Add Person</Button>
       </PageHeader>
+
+      <div role="tablist" aria-label="Filter by status" className="flex flex-wrap gap-2 mb-3">
+        {STATUS_TABS.map(t => {
+          const isSel = t.key === statusTab;
+          const Icon = t.icon;
+          return (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              aria-selected={isSel}
+              onClick={() => setStatusTab(t.key)}
+              className={cn(
+                "inline-flex items-center gap-2 h-12 px-5 rounded-lg border-2 text-base font-bold transition-colors",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+                isSel ? t.selected : t.idle,
+              )}
+            >
+              <Icon className="w-5 h-5" />
+              {t.label}
+              <span
+                className={cn(
+                  "min-w-[1.75rem] px-2 py-0.5 rounded-full text-sm font-bold text-center",
+                  isSel ? t.badgeSelected : t.badgeIdle,
+                )}
+              >
+                {isLoading ? "…" : tabCounts[t.key]}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {statusTab !== "active" && (
+        <div className="flex items-center gap-2 mb-3 px-3 py-1.5 rounded-md border border-amber-300 bg-amber-50 text-amber-900 text-sm font-medium dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
+          <EyeOff className="w-4 h-4 shrink-0" />
+          {statusTab === "inactive"
+            ? "Showing inactive people"
+            : "Showing inactive people (All People includes Active and Inactive)"}
+        </div>
+      )}
 
       <div className="flex items-center gap-3 mb-4 flex-wrap">
         <div className="relative">
@@ -111,10 +204,12 @@ export default function AdminPersonnel() {
       ) : filtered.length === 0 ? (
         <EmptyState
           icon={Landmark}
-          title={search ? "No matches" : "No records yet"}
+          title={search ? "No matches" : people.length === 0 ? "No records yet" : `No ${activeTab.label.toLowerCase()} people`}
           description={search
-            ? "No one in the directory matches that name."
-            : "Add an executive, owner, administrator or consultant to get started."}
+            ? `No one in the ${activeTab.label} tab matches that name.`
+            : people.length === 0
+              ? "Add an executive, owner, administrator or consultant to get started."
+              : "Switch tabs to see the rest of the directory."}
         />
       ) : (
         <div className="rounded-lg border overflow-hidden">
@@ -147,7 +242,10 @@ export default function AdminPersonnel() {
                     </Badge>
                   </TableCell>
                   <TableCell>
-                    <Badge variant={p.is_active ? "default" : "outline"} className="text-xs">
+                    <Badge
+                      variant={p.is_active ? "default" : "outline"}
+                      className={cn("text-xs", !p.is_active && "bg-muted text-muted-foreground")}
+                    >
                       {p.is_active ? "Active" : "Inactive"}
                     </Badge>
                   </TableCell>

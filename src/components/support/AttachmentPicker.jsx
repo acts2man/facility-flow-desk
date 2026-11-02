@@ -4,6 +4,7 @@ import React, {
 import { Paperclip, X, FileText, UploadCloud } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { MAX_ATTACHMENT_BYTES } from "./supportApi";
+import { imagesFromClipboard } from "@/lib/clipboardImages";
 
 // Accept images + common docs. Kept in sync with the bucket's intended use.
 const ACCEPT = "image/*,.pdf,.doc,.docx,.xls,.xlsx,.txt";
@@ -89,17 +90,8 @@ const AttachmentPicker = forwardRef(function AttachmentPicker(
   }, []);
 
   const handlePaste = useCallback((e) => {
-    const cbItems = e.clipboardData?.items;
-    if (!cbItems || disabled) return;
-    const images = [];
-    for (const it of cbItems) {
-      if (it.kind === "file" && it.type?.startsWith("image/")) {
-        const blob = it.getAsFile();
-        if (blob) {
-          images.push(new File([blob], `screenshot-${Date.now()}.png`, { type: blob.type || "image/png" }));
-        }
-      }
-    }
+    if (!e.clipboardData?.items || disabled) return;
+    const images = imagesFromClipboard(e.clipboardData);
     if (images.length) {
       // Only swallow the paste when we actually captured an image, so pasting
       // text into the textarea still works normally.

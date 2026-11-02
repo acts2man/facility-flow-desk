@@ -52,6 +52,7 @@ import PayoutRuns from '@/pages/PayoutRuns';
 import Loans from '@/pages/Loans';
 import PayoutSummary from '@/pages/PayoutSummary';
 import Form1099Report from '@/pages/Form1099Report';
+import TransportationPayouts from '@/pages/TransportationPayouts';
 import PayoutStatements from '@/pages/PayoutStatements';
 import Contractors from '@/pages/Contractors';
 import AchSetupNeeded from '@/pages/AchSetupNeeded';
@@ -142,7 +143,7 @@ import BankImport from '@/pages/BankImport';
 import HealthCheck from '@/pages/HealthCheck';
 import Documents from '@/pages/Documents';
 import ReportCenter from '@/pages/ReportCenter';
-import AgentMetrics from '@/pages/AgentMetrics';
+import PlacementReports from '@/pages/PlacementReports';
 import ExecutiveOverview from '@/pages/ExecutiveOverview';
 import ComplianceReports from '@/pages/ComplianceReports';
 import CustomReports from '@/pages/CustomReports';
@@ -193,6 +194,7 @@ import IntercompanyTransfers from '@/pages/IntercompanyTransfers';
 import MastercareOutstandingReport from '@/pages/MastercareOutstandingReport';
 import PniOutstandingReport from '@/pages/PniOutstandingReport';
 import WeeklyBirthdayReport from '@/pages/WeeklyBirthdayReport';
+import WeeklyInsuranceCheck from '@/pages/WeeklyInsuranceCheck';
 import PniUnlinkedMatches from '@/pages/PniUnlinkedMatches';
 import CashNotDepositedReport from '@/pages/CashNotDepositedReport';
 import CustomRatesReport from '@/pages/CustomRatesReport';
@@ -410,6 +412,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/loans" element={<Loans />} />
         <Route path="/payout-summary" element={<PayoutSummary />} />
         <Route path="/form-1099-report" element={<Form1099Report />} />
+        <Route path="/transportation-payouts" element={<TransportationPayouts />} />
         <Route path="/payout-statements" element={<PayoutStatements />} />
         <Route path="/contractors" element={<Contractors />} />
         {/* Executive-only, despite sitting in the Payroll nav group — every row
@@ -514,7 +517,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/bank-import" element={<BankImport />} />
         <Route path="/documents" element={<Documents />} />
         <Route path="/reports" element={<ReportCenter />} />
-        <Route path="/agent-metrics" element={<AgentMetrics />} />
+        <Route path="/agent-metrics" element={<PlacementReports />} />
         <Route path="/executive-overview" element={<ExecutiveOverview />} />
         <Route path="/compliance-reports" element={<ComplianceReports />} />
         <Route path="/custom-reports" element={<CustomReports />} />
@@ -560,6 +563,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/mastercare-outstanding" element={<MastercareOutstandingReport />} />
         <Route path="/reports/pni-outstanding" element={<PniOutstandingReport />} />
         <Route path="/reports/birthdays" element={<WeeklyBirthdayReport />} />
+        <Route path="/weekly-insurance-check" element={<WeeklyInsuranceCheck />} />
         <Route path="/reports/pni-unlinked-matches" element={<PniUnlinkedMatches />} />
         <Route path="/cash-not-deposited" element={<CashNotDepositedReport />} />
         <Route path="/custom-rates" element={<CustomRatesReport />} />

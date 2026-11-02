@@ -7,6 +7,7 @@ import { computeNextInvoiceDate } from "@/lib/computeNextInvoiceDate";
 import { computeNextInvoiceDateFromStart, payTermsStringFromDays, CANONICAL_TO_BILLING_TYPE } from "@/lib/billingProfileDefaults";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { computeActivationScore } from "@/lib/computeActivationScore";
+import { wizardPcpResidentUpdates, pcpStepFieldsOk, fireWizardPcpAlerts } from "@/lib/pcpSave";
 import { persistResidentDocsIdempotent } from "@/lib/residentDocs";
 import ErrorBoundary from "@/components/ui/ErrorBoundary";
 import { allDatesPassValidation, validateYearInRange, currentYearPT } from "@/lib/dateValidation";
@@ -624,29 +625,8 @@ function ActivationWizardBody() {
       }
 
       // ─── Save PCP data to Resident ───────────────────────────────────────
-      const residentUpdates = { pcp_status: draft?.pcp_choice || null };
+      const residentUpdates = wizardPcpResidentUpdates(draft, resident);
       const resName = `${resident?.first_name} ${resident?.last_name}`;
-      if (draft?.pcp_choice === "cheema") {
-        residentUpdates.cheema_pcp = true;
-        residentUpdates.cheema_appt_date = draft.cheema_appt_date || null;
-        residentUpdates.cheema_appt_time = draft.cheema_appt_time || null;
-      } else if (draft?.pcp_choice === "existing") {
-        residentUpdates.cheema_pcp = false;
-        residentUpdates.current_pcp_name = draft.current_pcp_name || null;
-        residentUpdates.current_pcp_phone = draft.current_pcp_phone || null;
-        residentUpdates.pcp_appointment_date = draft.pcp_appointment_date || null;
-        residentUpdates.pcp_appointment_time = draft.pcp_appointment_time || null;
-      } else if (draft?.pcp_choice === "override") {
-        residentUpdates.cheema_pcp = false;
-        residentUpdates.pcp_override_reason = draft.pcp_override_reason || null;
-        residentUpdates.pcp_override_reason_category = draft.pcp_override_reason_category || null;
-        residentUpdates.pcp_override_expires_at = draft.pcp_override_expires_at || null;
-        residentUpdates.pcp_override_resolved_at = null;
-        residentUpdates.pcp_override_by = resident?.created_by || "staff";
-        residentUpdates.pcp_override_date = new Date().toISOString();
-      } else if (draft?.pcp_choice === "unknown") {
-        residentUpdates.pcp_status = "unknown";
-      }
 
       // P3.1 backstop: if the discharge-paperwork email was sent from this
       // wizard but the inline write in ActivationSteps.handleSend didn't
@@ -673,46 +653,8 @@ function ActivationWizardBody() {
 
       await base44.entities.Resident.update(effectiveResidentId, residentUpdates);
 
-      // Fire PCP alerts. existing_resident_import "Already Cheema" / "Has
-      // existing PCP" record current state and do not surface an
-      // appointment-scheduled alert — only invoke firePCPAlert for the
-      // override path (which raises the canonical pcp_override alert) and
-      // the new-move-in scheduled paths.
-      const isExistingImport = draft?.activation_mode === "existing_resident_import";
-      if (draft?.pcp_choice === "override") {
-        base44.functions.invoke('firePCPAlert', {
-          pcp_choice: draft.pcp_choice, resident_id: effectiveResidentId, res_name: resName,
-          pcp_override_reason: draft.pcp_override_reason,
-        }).catch(err => console.error("PCP alert failed:", err));
-      } else if (!isExistingImport && (draft?.pcp_choice === "cheema" || draft?.pcp_choice === "existing")) {
-        base44.functions.invoke('firePCPAlert', {
-          pcp_choice: draft.pcp_choice, resident_id: effectiveResidentId, res_name: resName,
-          cheema_appt_date: draft.cheema_appt_date, cheema_appt_time: draft.cheema_appt_time,
-          pcp_appointment_date: draft.pcp_appointment_date, pcp_appointment_time: draft.pcp_appointment_time,
-          current_pcp_name: draft.current_pcp_name,
-        }).catch(err => console.error("PCP alert failed:", err));
-      } else if (draft?.pcp_choice === "unknown") {
-        // existing_resident_import path with no known PCP — raise pcp_unknown_at_import.
-        try {
-          await base44.entities.SystemAlert.create({
-            alert_domain: 'compliance',
-            alert_type: 'pcp_unknown_at_import',
-            severity: 'warning',
-            assigned_role: 'resident_services_coordinator',
-            notify_roles: ['resident_services_coordinator'],
-            resident_id: effectiveResidentId,
-            triggered_at: new Date().toISOString(),
-            triggered_by_action: 'activation_wizard',
-            context_key: `pcp_unknown_${effectiveResidentId}`,
-            title: `PCP status unknown — ${resName}`,
-            description: 'Resident imported without PCP status determined. Investigate and update.',
-            action_url: `/residents/${effectiveResidentId}?tab=transportation`,
-            escalation_status: 'none',
-          });
-        } catch (err) {
-          console.warn("[ActivationWizard] pcp_unknown_at_import create failed (non-blocking):", err);
-        }
-      }
+      // Fire PCP alerts (see fireWizardPcpAlerts for which statuses raise one).
+      await fireWizardPcpAlerts(base44, { draft, residentId: effectiveResidentId, resName });
 
       // ─── Save uploaded documents ─────────────────────────────────────────
       // Persisted idempotently (by document_type + file_url) so this save and the
@@ -1127,22 +1069,7 @@ function ActivationWizardBody() {
                     if ((aliasIsKaiser(selectedAlias) || aliasIsSutter(selectedAlias)) && !draft?.transition_plan_approved) { setShowStep5Errors(true); return; }
                     const payeeOk = !!draft?.payee_method;
                     const pcpOk = !!draft?.pcp_choice;
-                    const pcpFieldsOk = (() => {
-                      // Cheema/PCP appointment date+time are OPTIONAL in both
-                      // new_move_in and existing_resident_import modes — the
-                      // resident may already be a Cheema patient with no known
-                      // next appointment, or the date may simply be unknown at
-                      // the time of activation. Operators can still fill them
-                      // in when available, and they persist to the Resident
-                      // record either way.
-                      if (draft?.pcp_choice === "cheema") return true;
-                      if (draft?.pcp_choice === "existing") return !!draft?.current_pcp_name?.trim() && !!draft?.current_pcp_phone?.trim();
-                      // P2.5b: bypass requires a categorical reason ONLY. Notes
-                      // (pcp_override_reason) are optional and the expiration
-                      // date is optional (blank = permanent bypass).
-                      if (draft?.pcp_choice === "override") return !!draft?.pcp_override_reason_category;
-                      return true;
-                    })();
+                    const pcpFieldsOk = pcpStepFieldsOk(draft);
                     if (!payeeOk || !pcpOk || !pcpFieldsOk) { setShowStep5Errors(true); return; }
                     setShowStep5Errors(false);
                   }

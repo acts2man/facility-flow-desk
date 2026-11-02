@@ -16,6 +16,13 @@ end $$;
 create or replace function public.has_finance_access() returns boolean
 language sql stable as $$ select coalesce(current_setting('app.finance', true)::boolean, true) $$;
 
+-- Read by the transportation Phase 5 migration (applied after the report migration).
+create or replace function public.can_run_payout() returns boolean language sql stable as $$ select false $$;
+create table public.user_profile (id uuid primary key, email text);
+create table public.audit_log (id uuid primary key default gen_random_uuid(), occurred_at timestamptz not null default now(),
+  actor_id uuid, actor_email text, actor_name text, source text not null, event_category text not null, action text not null,
+  entity_type text, entity_id text, resident_id text, field_changes jsonb, ip_address text, user_agent text, notes text);
+
 create table public.llc (
   id uuid primary key default gen_random_uuid(),
   llc_id text unique, name text);
@@ -35,6 +42,7 @@ create table public.vendor (
   staff_id uuid references public.staff(id),
   w9_url text, w9_received_at date,
   tax_id_type text, tax_id_last4 text,
+  w9_on_file boolean default false,  -- added 2026-10-13 (transportation Phase 1); read by Phase 5
   created_at timestamptz not null default now());
 
 create table public.check_register (

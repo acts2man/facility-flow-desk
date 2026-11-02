@@ -84,12 +84,12 @@ async function getPayees() {
 }
 
 async function getLlcsWithTemplates() {
-  const full = await supabase.from("llc").select("llc_id, name, dba_name, ein, principal_address, statement_template_id");
+  const full = await supabase.from("llc").select("llc_id, name, dba_name, ein, statement_template_id");
   if (!full.error) return { llcs: full.data || [], templatesLive: true };
   // The statement_template_id migration may not be deployed yet (the
   // frontend can go live first). Read without it: every company is then
   // blocked with the "assign a template" message instead of the page failing.
-  const basic = await supabase.from("llc").select("llc_id, name, dba_name, ein, principal_address");
+  const basic = await supabase.from("llc").select("llc_id, name, dba_name, ein");
   if (basic.error) throw basic.error;
   return { llcs: basic.data || [], templatesLive: false };
 }

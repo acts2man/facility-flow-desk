@@ -1,12 +1,14 @@
 import React, { useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { supabase } from "@/lib/supabaseClient";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Plus, Pencil, Trash2, Phone, Mail } from "lucide-react";
+import { Plus, Pencil, Trash2, Phone, Mail, StickyNote } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { CONTACT_TYPE_OPTIONS, MASTERCARE_NAVIGATOR_TYPE, contactTypeLabel } from "@/lib/residentContactTypes";
@@ -19,7 +21,7 @@ const TYPE_COLORS = {
   other:      "bg-gray-100 text-gray-600",
 };
 
-const empty = { name: "", relationship: "", phone: "", email: "", type: "family" };
+const empty = { name: "", relationship: "", phone: "", email: "", type: "family", notes: "" };
 
 export default function ResidentContactsSection({ residentId }) {
   const qc = useQueryClient();
@@ -33,10 +35,24 @@ export default function ResidentContactsSection({ residentId }) {
     enabled: !!residentId,
   });
 
+  // resident_contact.notes arrives in its own migration; the Notes box stays
+  // hidden (and the save leaves it out) until a probe select on it succeeds.
+  const { data: hasNotesColumn = false } = useQuery({
+    queryKey: ["resident-contact-has-notes"],
+    queryFn: async () => {
+      const { error } = await supabase.from("resident_contact").select("notes").limit(1);
+      return !error;
+    },
+    staleTime: Infinity,
+  });
+
   const saveMutation = useMutation({
-    mutationFn: (data) => editing
-      ? base44.entities.ResidentContact.update(editing.id, data)
-      : base44.entities.ResidentContact.create({ ...data, resident_id: residentId }),
+    mutationFn: ({ notes, ...rest }) => {
+      const data = hasNotesColumn ? { ...rest, notes: notes.trim() || null } : rest;
+      return editing
+        ? base44.entities.ResidentContact.update(editing.id, data)
+        : base44.entities.ResidentContact.create({ ...data, resident_id: residentId });
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["resident-contacts", residentId] });
       setOpen(false); setEditing(null); setForm(empty);
@@ -49,7 +65,7 @@ export default function ResidentContactsSection({ residentId }) {
   });
 
   const openNew = () => { setEditing(null); setForm(empty); setOpen(true); };
-  const openEdit = (c) => { setEditing(c); setForm({ name: c.name, relationship: c.relationship || "", phone: c.phone || "", email: c.email || "", type: c.type || "family" }); setOpen(true); };
+  const openEdit = (c) => { setEditing(c); setForm({ name: c.name, relationship: c.relationship || "", phone: c.phone || "", email: c.email || "", type: c.type || "family", notes: c.notes || "" }); setOpen(true); };
   const f = (field) => (e) => setForm({ ...form, [field]: e.target.value });
 
   return (
@@ -76,6 +92,11 @@ export default function ResidentContactsSection({ residentId }) {
                       {c.phone && <span className="flex items-center gap-1"><Phone className="w-3 h-3" />{c.phone}</span>}
                       {c.email && <span className="flex items-center gap-1"><Mail className="w-3 h-3" />{c.email}</span>}
                     </div>
+                    {c.notes && (
+                      <p className="flex items-start gap-1 text-xs text-muted-foreground whitespace-pre-wrap break-words">
+                        <StickyNote className="w-3 h-3 mt-0.5 shrink-0" />{c.notes}
+                      </p>
+                    )}
                   </div>
                   <div className="flex gap-1 shrink-0">
                     <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEdit(c)}><Pencil className="w-3 h-3" /></Button>
@@ -109,6 +130,9 @@ export default function ResidentContactsSection({ residentId }) {
             </div>
             <div><Label>Phone</Label><Input value={form.phone} onChange={f("phone")} /></div>
             <div><Label>Email</Label><Input type="email" value={form.email} onChange={f("email")} /></div>
+            {hasNotesColumn && (
+              <div><Label>Notes</Label><Textarea value={form.notes} onChange={f("notes")} rows={3} maxLength={2000} placeholder="e.g. Best time to call, who to ask for" /></div>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>

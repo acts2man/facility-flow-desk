@@ -20,6 +20,9 @@ import StopBedLeasePayoutPrompt from "@/components/residents/StopBedLeasePayoutP
 import { fetchProfilesForDischargeAudit, logDischargeAudit } from "@/lib/dischargeAudit";
 import { displayActor } from "@/lib/billingAudit";
 import { emailError, EMAIL_ERROR_MESSAGE } from "@/lib/emailValidation";
+import DuplicatePersonStop, { DuplicateReactivateHost } from "@/components/duplicates/DuplicatePersonStop";
+import { useDuplicatePersonCheck } from "@/hooks/useDuplicatePersonCheck";
+import { isDuplicateError } from "@/lib/duplicateCheck";
 
 export default function ResidentEditDialog({ open, onOpenChange, resident }) {
   const qc = useQueryClient();
@@ -44,6 +47,12 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
   const [dischargeDate, setDischargeDate] = useState("");
   const [dischargeType, setDischargeType] = useState("");
   const isNewResident = !resident;
+  // Duplicate person check — create only (the database guards INSERT).
+  const dup = useDuplicatePersonCheck({
+    firstName: form.first_name, lastName: form.last_name, dob: form.date_of_birth,
+    enabled: open && isNewResident,
+    onCloseForm: () => onOpenChange(false),
+  });
 
   const formatDateForInput = (dateStr) => {
     if (!dateStr) return "";
@@ -135,6 +144,9 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
 
       // Create new resident
       const newResident = await base44.entities.Resident.create({
+        ...dup.overrideFields(),
+        // Linking to the matched lead: the duplicate guard ignores that lead.
+        ...(leadMatchDialog?.choice === true && leadMatchDialog?.lead ? { source_lead_id: leadMatchDialog.lead.id } : {}),
         first_name: data.first_name,
         last_name: data.last_name,
         middle_name: data.middle_name || null,
@@ -173,7 +185,10 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
       setLeadMatchDialog(null);
       onOpenChange(false);
     },
-    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+    onError: (err) => {
+      if (isDuplicateError(err)) dup.checkNow();
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    },
   });
 
   const handleLeadMatchChoice = (choice) => {
@@ -664,18 +679,22 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
           </div>
         </div>
 
+        {isNewResident && <DuplicatePersonStop check={dup} />}
+
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button onClick={() => {
+          <Button onClick={async () => {
             const emailProblem = emailError(form.responsible_party_email);
             if (emailProblem) { setRpEmailError(emailProblem); return; }
             setRpEmailError(null);
             if (isNewResident) {
+              const { blocked } = await dup.checkNow();
+              if (blocked) return;
               saveMutation.mutate(form);
             } else {
               updateMutation.mutate(form);
             }
-          }} disabled={!form.first_name || !form.last_name || saveMutation.isPending || updateMutation.isPending || checkingMatch || (!isNewResident && canEditDnr && dnrOn && !dnrReason.trim()) || !dischargeReady}>
+          }} disabled={!form.first_name || !form.last_name || saveMutation.isPending || updateMutation.isPending || checkingMatch || (!isNewResident && canEditDnr && dnrOn && !dnrReason.trim()) || !dischargeReady || (isNewResident && dup.saveBlocked)}>
             {checkingMatch ? "Checking..." : saveMutation.isPending || updateMutation.isPending ? "Saving..." : isNewResident ? "Create Resident" : "Save Changes"}
           </Button>
         </DialogFooter>
@@ -713,6 +732,10 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
         </Dialog>
       </DialogContent>
     </Dialog>
+
+    {/* Reactivation wizard picked from the duplicate panel; a sibling so it
+        survives the form closing. */}
+    <DuplicateReactivateHost check={dup} />
 
     {/* Linked payout-stop prompt — shown after a discharge that left an active
         bed-lease payout rate. Rendered as a sibling so it survives the edit
