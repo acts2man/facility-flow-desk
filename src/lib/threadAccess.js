@@ -15,6 +15,61 @@ export function isSupervisorAccess(functionalRole, platformRole) {
   return SUPERVISOR_FUNCTIONAL_ROLES.has(functionalRole);
 }
 
+// ── Standard team inboxes + role-based grants ────────────────────────────────
+// The five standard team inboxes shown in Communications (the DEPARTMENTS list
+// in SupervisorNavPanel.jsx). "admin" is special: see ADMIN_INBOX_ROLES below.
+export const ADMIN_DEPARTMENT_KEY = "admin";
+const STANDARD_TEAM_INBOXES = ["placement", "accounting", "resident_services", "billing", "admin"];
+const NON_ADMIN_FOUR = ["billing", "accounting", "resident_services", "placement"];
+
+// Role-based team-inbox grants, ADDED on top of a user's own `departments`.
+// Keyed on the PRIMARY functional role (the same role string every other gate
+// in permissions.js uses), so a new hire into one of these seats gets the
+// inboxes automatically — no per-user department edits. (Owner decision
+// 2026-11-03.)
+//   • accounting_manager / resident_services_coordinator → the four non-admin
+//       inboxes (Billing, Accounting, Resident Services, Placement).
+//   • office_manager → all five, Admin included (owner-tier seat).
+// Supervisors (executives: executive_director / app_manager, or platform admin)
+// are handled by isSupervisorAccess and see every inbox regardless of this map.
+const ROLE_INBOX_GRANTS = {
+  accounting_manager: NON_ADMIN_FOUR,
+  resident_services_coordinator: NON_ADMIN_FOUR,
+  office_manager: STANDARD_TEAM_INBOXES,
+};
+
+// Non-supervisor roles allowed to see the Admin team inbox. Admin is NEVER
+// grantable through plain `departments` membership — only supervisors and the
+// roles listed here. Enforced in getAccessibleDepartments (and mirrored by the
+// SQL twin public.email_recipient_access()).
+const ADMIN_INBOX_ROLES = new Set(["office_manager"]);
+
+/**
+ * The full set of standard/department team-inbox keys a user may see, as an
+ * array. This is the single source of truth for the Communications sidebar
+ * list, the per-department thread fetch, the Sent scopes, and the
+ * filterThreadsByAccess safety net — change the grants in ONE place (above) and
+ * every path follows.
+ *
+ *   • Supervisors → all five standard inboxes.
+ *   • Everyone else → their own `departments` PLUS any ROLE_INBOX_GRANTS for
+ *     their functional role, with "admin" removed unless they are an
+ *     ADMIN_INBOX_ROLE. A user's non-standard departments (e.g. it_department)
+ *     are preserved so existing single-department access is unchanged.
+ *
+ * Does NOT include the workforce/LLC inbox class — that stays on its own path
+ * (getWorkforceInboxScope / the workforce branch of filterThreadsByAccess).
+ */
+export function getAccessibleDepartments(user, functionalRole) {
+  if (isSupervisorAccess(functionalRole, user?.role)) {
+    return [...STANDARD_TEAM_INBOXES];
+  }
+  const set = new Set(getUserDepartments(user));
+  for (const d of (ROLE_INBOX_GRANTS[functionalRole] || [])) set.add(d);
+  if (!ADMIN_INBOX_ROLES.has(functionalRole)) set.delete(ADMIN_DEPARTMENT_KEY);
+  return [...set];
+}
+
 // Team inbox key for the per-LLC "timesheet"/workforce inboxes. These are the
 // ONLY per-entity team inboxes: rows with inbox_type='team',
 // department_key='workforce', department_inbox_id=<LLC code> (e.g. 'LLC-0002').
@@ -102,7 +157,7 @@ export function getThreadAccessDescriptor(user, functionalRole) {
     type: "scoped",
     userId: user?.id,
     userEmail: user?.email,
-    departments: getUserDepartments(user),
+    departments: getAccessibleDepartments(user, functionalRole),
   };
 }
 
@@ -145,7 +200,10 @@ export function isInternalParticipant(thread, user) {
 export function filterThreadsByAccess(threads, user, functionalRole) {
   if (isSupervisorAccess(functionalRole, user?.role)) return threads;
 
-  const userDepts = new Set(getUserDepartments(user));
+  // Standard/department team inboxes this user may see: own departments +
+  // role-based grants, with Admin gated to office_manager (see
+  // getAccessibleDepartments). Computed once, not per thread.
+  const userDepts = new Set(getAccessibleDepartments(user, functionalRole));
 
   return threads.filter(t => {
     // Internal chat: only participants

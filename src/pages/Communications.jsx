@@ -12,7 +12,7 @@ import NewDirectMessageModal from "@/components/communications/NewDirectMessageM
 import ComposeEmailModal from "@/components/communications/ComposeEmailModal";
 import SignatureEditorModal from "@/components/communications/SignatureEditorModal";
 import ContactsTab from "@/components/communications/ContactsTab";
-import { isSupervisorAccess, filterThreadsByAccess, isInternalParticipant, getUserDepartments, getWorkforceInboxScope, canSeeWorkforceInboxes } from "@/lib/threadAccess";
+import { isSupervisorAccess, filterThreadsByAccess, isInternalParticipant, getAccessibleDepartments, getWorkforceInboxScope, canSeeWorkforceInboxes } from "@/lib/threadAccess";
 import FolderRail from "@/components/communications/workspace/FolderRail";
 import ReadingPaneActionBar from "@/components/communications/workspace/ReadingPaneActionBar";
 import ResizeHandle from "@/components/communications/workspace/ResizeHandle";
@@ -51,7 +51,14 @@ export default function Communications() {
   const qc = useQueryClient();
   const { isThreadUnread, markThreadRead } = useThreadReadState();
   const isSupervisor = isSupervisorAccess(functionalRole, user?.role);
-  const userDepartments = getUserDepartments(user);
+  // Team inboxes this user may see = their own departments + any role-based
+  // grants (accounting_manager / resident_services_coordinator → the four
+  // non-admin inboxes; office_manager → all five incl. Admin), with Admin gated
+  // to supervisors + office_manager. Drives the sidebar list, the per-inbox
+  // fetch, the Sent scopes and the multi-dept vs regular variant — all from the
+  // one helper in threadAccess.js. Supervisors fetch everything separately, so
+  // their value here is only informational.
+  const userDepartments = getAccessibleDepartments(user, functionalRole);
   // Multi-department view sits between regular and supervisor — same sidebar
   // shape as supervisor but limited to the user's own assigned departments
   // and with no individual-inboxes section.

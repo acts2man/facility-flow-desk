@@ -323,14 +323,21 @@ SUM(invoice.total) // ignores payments already made
 | `crmSendMessage` | Sends outbound email or SMS |
 
 ### Inbox Access Control — HARD RULES
-Enforced at the query level, never just the UI:
+Enforced by the app's query scoping + the `filterThreadsByAccess()` safety net, applied on every query, component and code path. **Not** by database RLS — `communication_thread` / `communication_message` carry a single `authenticated_all` (`qual = true`) policy, so the DB returns every thread to any authenticated caller; access is an application concern. ("Query level" above means the client's query construction.)
 
-- **App Manager / Admin / Executive Director:** Full access to all threads
-- **All other users:** Can ONLY see:
-  - `inbox_type = "personal"` AND `assigned_to` = their own user ID
-  - OR `inbox_type = "team"` AND `department` = their own department
-- A placement agent must NEVER see billing threads and vice versa
-- These rules apply to every query, every component, every code path
+- **Supervisors (= "executives": primary functional role `executive_director` / `app_manager`, legacy `executive` / `director`, or platform role `admin`):** full access to all threads, all five team inboxes incl. Admin. `isSupervisorAccess()`.
+- **Everyone else** sees:
+  - `inbox_type = "personal"` AND `assigned_to` = their own id/email; and
+  - `inbox_type = "team"` AND `department_key ∈ getAccessibleDepartments(user, functionalRole)`.
+- **`getAccessibleDepartments()`** (`src/lib/threadAccess.js`) is the single source of truth for the sidebar list, the per-inbox thread fetch (`Communications.jsx`), the Sent scopes (`buildSentScopes`) and the `filterThreadsByAccess` net. It returns the user's own `departments` PLUS **role-based grants** (owner decision 2026-11-03, built by ROLE so a new hire inherits them — no per-user department edits):
+  - `accounting_manager`, `resident_services_coordinator` → **Billing, Accounting, Resident Services, Placement** (the four non-admin inboxes).
+  - `office_manager` → **all five, Admin included** (owner-tier seat).
+  - everyone else → only their own `departments`.
+- **Admin inbox:** supervisors + `office_manager` only. **No plain `departments` membership can grant Admin** — `getAccessibleDepartments` strips `admin` for anyone who is not a supervisor or `office_manager`. So a placement agent / home director / compliance / IT / caregiver never sees Admin in any view (All, Emails, search, unread counts, Sent — all derive from the same scoped/filtered set).
+- A placement agent must NEVER see billing threads and vice versa.
+- The grants are keyed on the **primary** functional role (`additional_roles` are not used), matching every other gate in `permissions.js`. Pinned by `src/lib/__tests__/threadAccess.test.js` (one case per live login role + an Admin-leak guard across filter and Sent scopes).
+- **The workforce / LLC "timesheet" inboxes stay on their own path** (`getWorkforceInboxScope`: `home_director` / `compliance_manager` see every LLC inbox; this never grants any of the five standard inboxes).
+- **DB twin:** `public.email_recipient_access()` (email-suggestions feature, PR #992) mirrors these rules in SQL and **must carry the same role grants + Admin gate** — see that PR / its migration. Keep the two in sync.
 
 ### Inbox Routing Rules
 - Emails to personal addresses (e.g. `djohnson@inbox.sacseniorcarecrm.com`) → `inbox_type = "personal"`, `assigned_to` = matched user ID
