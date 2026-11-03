@@ -1,5 +1,7 @@
 -- Email recipient suggestions (To / CC / BCC) + "Save as contact".
--- Approved by the owner 2026-11-01. Dry run: supabase/tests/email_recipient_suggestions/01_rollback_test.sql
+-- Approved by the owner 2026-11-01; access rules updated 2026-11-03 to match
+-- PR #996 (role-based team-inbox grants). Dry run:
+-- supabase/tests/email_recipient_suggestions/01_rollback_test.sql
 --
 -- New objects only. No existing row is inserted, updated or deleted.
 --   1. public.email_recipient_access()           -- who can open which threads (twin of src/lib/threadAccess.js)
@@ -14,13 +16,28 @@
 -- billing_contact, invoice, payment or payout tables.
 
 -- 1 ── Access descriptor for the signed-in user ──────────────────────────────
--- Mirrors filterThreadsByAccess() in src/lib/threadAccess.js:
---   supervisor  = platform role 'admin', or functional role executive_director /
---                 app_manager / executive / director (a platform admin with no
---                 functional_assignment row defaults to app_manager, as AuthContext does)
---   workforce   = functional role home_director / compliance_manager → every
---                 team thread with department_key 'workforce'
---   departments = user_profile.departments (array), else legacy department
+-- SQL twin of src/lib/threadAccess.js (PR #996): isSupervisorAccess,
+-- getAccessibleDepartments and getWorkforceInboxScope. Keep both in sync;
+-- emailRecipients.test.js fails if they drift.
+--   functional role = the PRIMARY functional_assignment.assigned_role (legacy
+--     aliases mapped); a platform admin with no row defaults to app_manager,
+--     as AuthContext does. additional_roles are not used.
+--   is_supervisor   = platform role 'admin', or functional role
+--                     executive_director / app_manager / executive / director.
+--                     Sees every thread.
+--   departments     = getAccessibleDepartments():
+--                     supervisors → the five standard team inboxes;
+--                     everyone else → own departments (user_profile.departments,
+--                     else legacy department) PLUS the role grants
+--                       accounting_manager, resident_services_coordinator →
+--                         billing, accounting, resident_services, placement
+--                       office_manager → those four + admin
+--                     with 'admin' removed unless the role is office_manager.
+--   workforce_all   = getWorkforceInboxScope(): home_director / compliance_manager
+--                     see every LLC/workforce team thread. office_manager does NOT
+--                     (PR #996 pins getWorkforceInboxScope('office_manager') = null).
+--                     Anyone with 'workforce' in their own departments still matches
+--                     those threads through `departments`.
 create or replace function public.email_recipient_access()
 returns table (user_id uuid, user_email text, is_supervisor boolean, workforce_all boolean, departments text[])
 language sql
@@ -29,12 +46,14 @@ security invoker
 set search_path = public, pg_temp
 as $$
   with me as (
-    select up.id, up.email, up.role, coalesce(up.is_admin, false) as is_admin,
+    select up.id, up.email,
+      (coalesce(up.role = 'admin', false) or coalesce(up.is_admin, false)) as is_platform_admin,
+      coalesce(up.role = 'admin', false) as role_admin,
       coalesce(
         case when jsonb_typeof(up.departments) = 'array' and jsonb_array_length(up.departments) > 0
              then (select array_agg(d) from jsonb_array_elements_text(up.departments) d where d <> '') end,
         case when nullif(up.department, '') is not null then array[up.department] end,
-        '{}'::text[]) as departments,
+        '{}'::text[]) as own_departments,
       (select case fa.assigned_role
                 when 'care_home_admin'    then 'home_admin'
                 when 'care_home_director' then 'home_director'
@@ -45,14 +64,40 @@ as $$
         limit 1) as frole
     from user_profile up
     where up.id = auth.uid()
+  ),
+  r as (
+    select me.*,
+      coalesce(me.frole, case when me.is_platform_admin then 'app_manager' end) as role,
+      me.role_admin
+        or coalesce(coalesce(me.frole, case when me.is_platform_admin then 'app_manager' end)
+             in ('executive_director', 'app_manager', 'executive', 'director'), false) as sup
+    from me
+  ),
+  g as (
+    select r.*,
+      -- ROLE_INBOX_GRANTS in src/lib/threadAccess.js
+      case r.role
+        when 'accounting_manager'            then array['billing', 'accounting', 'resident_services', 'placement']
+        when 'resident_services_coordinator' then array['billing', 'accounting', 'resident_services', 'placement']
+        when 'office_manager'                then array['placement', 'accounting', 'resident_services', 'billing', 'admin']
+        else '{}'::text[]
+      end as grants
+    from r
   )
-  select me.id, me.email,
-    coalesce(me.role = 'admin', false)
-      or coalesce(coalesce(me.frole, case when me.is_admin then 'app_manager' end)
-         in ('executive_director', 'app_manager', 'executive', 'director'), false),
-    coalesce(me.frole in ('home_director', 'compliance_manager'), false),
-    coalesce(me.departments, '{}'::text[])
-  from me
+  select g.id, g.email, g.sup,
+    -- WORKFORCE_INBOX_ROLES in src/lib/threadAccess.js
+    coalesce(g.role in ('home_director', 'compliance_manager'), false),
+    case
+      -- STANDARD_TEAM_INBOXES
+      when g.sup then array['placement', 'accounting', 'resident_services', 'billing', 'admin']
+      else coalesce((
+        select array_agg(distinct d order by d)
+        from unnest(g.own_departments || g.grants) d
+        -- ADMIN_INBOX_ROLES in src/lib/threadAccess.js
+        where d <> 'admin' or g.role in ('office_manager')
+      ), '{}'::text[])
+    end
+  from g
 $$;
 
 -- 2 ── Suggestions ────────────────────────────────────────────────────────────

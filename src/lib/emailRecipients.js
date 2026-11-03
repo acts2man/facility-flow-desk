@@ -7,7 +7,7 @@
  *
  * Server side: public.email_recipient_suggestions() and
  * public.save_communication_contact() (migration
- * 20261101151450_email_recipient_suggestions.sql). Calls live in
+ * 20261103140457_email_recipient_suggestions.sql). Calls live in
  * src/lib/emailRecipientsApi.js.
  */
 

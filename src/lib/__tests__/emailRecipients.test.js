@@ -86,28 +86,95 @@ describe("suggestion merge", () => {
   });
 });
 
-describe("SQL access rules match src/lib/threadAccess.js", () => {
+describe("SQL access rules match src/lib/threadAccess.js (PR #996)", () => {
   const threadAccess = read("src/lib/threadAccess.js");
   const auth = read("src/lib/AuthContext.jsx");
   const setFrom = (src, name) => {
     const m = src.match(new RegExp(`const ${name} = new Set\\(\\[([^\\]]*)\\]`));
     return [...m[1].matchAll(/"([a-z_]+)"/g)].map(x => x[1]).sort();
   };
+  const quoted = (txt) => [...txt.matchAll(/'([a-z_]+)'/g)].map(x => x[1]);
 
-  it("supervisor roles match", () => {
-    const sql = migration.match(/in \(('executive_director'[^)]*)\), false\)/)[1];
-    const sqlRoles = [...sql.matchAll(/'([a-z_]+)'/g)].map(x => x[1]).sort();
-    expect(sqlRoles).toEqual(setFrom(threadAccess, "SUPERVISOR_FUNCTIONAL_ROLES"));
-    expect(threadAccess).toMatch(/platformRole === "admin"/);
-    expect(migration).toMatch(/me\.role = 'admin'/);
+  // ── The SQL rules, parsed out of email_recipient_access() ──
+  const accessFn = migration.slice(
+    migration.indexOf("create or replace function public.email_recipient_access()"),
+    migration.indexOf("-- 2 ── Suggestions"),
+  );
+  const grantsBlock = accessFn.match(/case r\.role([\s\S]*?)else '\{\}'::text\[\]/)[1];
+  const SQL_GRANTS = Object.fromEntries(
+    [...grantsBlock.matchAll(/when '([a-z_]+)'\s+then array\[([^\]]*)\]/g)].map(m => [m[1], quoted(m[2])]),
+  );
+  const SQL_STANDARD = quoted(accessFn.match(/when g\.sup then array\[([^\]]*)\]/)[1]);
+  const SQL_ADMIN_ROLES = quoted(accessFn.match(/where d <> 'admin' or g\.role in \(([^)]*)\)/)[1]);
+  const SQL_SUPERVISOR = quoted(accessFn.match(/in \(('executive_director'[^)]*)\), false\) as sup/)[1]);
+  const SQL_WORKFORCE = quoted(accessFn.match(/coalesce\(g\.role in \(([^)]*)\), false\)/)[1]);
+
+  // JS model of the SQL, so it can be compared with getAccessibleDepartments.
+  function sqlAccess({ role, platformRole = "user", departments = [] }) {
+    const sup = platformRole === "admin" || SQL_SUPERVISOR.includes(role);
+    if (sup) return { sup, workforce: SQL_WORKFORCE.includes(role), depts: [...SQL_STANDARD].sort() };
+    const set = new Set([...departments, ...(SQL_GRANTS[role] || [])]);
+    if (!SQL_ADMIN_ROLES.includes(role)) set.delete("admin");
+    return { sup, workforce: SQL_WORKFORCE.includes(role), depts: [...set].sort() };
+  }
+
+  // Live seats (2026-11-03) and what PR #996 says each one sees.
+  const FOUR = ["accounting", "billing", "placement", "resident_services"];
+  const SEATS = [
+    { who: "Troy (app_manager, platform admin)", role: "app_manager", platformRole: "admin", departments: [],
+      depts: ["accounting", "admin", "billing", "placement", "resident_services"], sup: true },
+    { who: "Desiree (accounting_manager)", role: "accounting_manager", departments: ["accounting", "placement"], depts: FOUR },
+    { who: "Sophia (resident_services_coordinator)", role: "resident_services_coordinator", departments: ["resident_services", "placement", "accounting"], depts: FOUR },
+    { who: "Esther (office_manager)", role: "office_manager", departments: ["resident_services", "accounting"],
+      depts: ["accounting", "admin", "billing", "placement", "resident_services"], workforce: false },
+    { who: "placement agent", role: "placement_agent", departments: ["placement"], depts: ["placement"] },
+    { who: "IT", role: "it_department", departments: ["it_department"], depts: ["it_department"] },
+    { who: "Una (home_director)", role: "home_director", departments: [], depts: [], workforce: true },
+    { who: "compliance manager", role: "compliance_manager", departments: [], depts: [], workforce: true },
+    { who: "Talica (caregiver)", role: "caregiver", departments: [], depts: [] },
+    { who: "anyone with admin in departments", role: "accounting_manager", departments: ["admin"], depts: FOUR },
+  ];
+
+  it.each(SEATS)("$who: SQL grants the inboxes PR #996 grants", (seat) => {
+    const got = sqlAccess(seat);
+    expect(got.depts).toEqual([...seat.depts].sort());
+    expect(got.sup).toBe(!!seat.sup);
+    expect(got.workforce).toBe(!!seat.workforce);
   });
 
-  it("workforce (LLC inbox) roles match", () => {
-    const sql = migration.match(/me\.frole in \(([^)]*)\)/)[1];
-    const sqlRoles = [...sql.matchAll(/'([a-z_]+)'/g)].map(x => x[1]).sort();
-    expect(sqlRoles).toEqual(setFrom(threadAccess, "WORKFORCE_INBOX_ROLES"));
+  it("matches getAccessibleDepartments / getWorkforceInboxScope when the branch has them", async () => {
+    const ta = await import("@/lib/threadAccess");
+    if (typeof ta.getAccessibleDepartments !== "function") {
+      // PR #996 not merged into this branch yet: the SEATS table above is the check.
+      expect(threadAccess).not.toMatch(/ROLE_INBOX_GRANTS/);
+      return;
+    }
+    for (const seat of SEATS) {
+      const user = { role: seat.platformRole || "user", departments: seat.departments };
+      const js = [...ta.getAccessibleDepartments(user, seat.role)].sort();
+      expect(sqlAccess(seat).depts, seat.who).toEqual(js);
+      expect(SQL_WORKFORCE.includes(seat.role), seat.who).toBe(ta.getWorkforceInboxScope(seat.role) !== null);
+    }
+  });
+
+  it("supervisor roles match", () => {
+    expect([...SQL_SUPERVISOR].sort()).toEqual(setFrom(threadAccess, "SUPERVISOR_FUNCTIONAL_ROLES"));
+    expect(threadAccess).toMatch(/platformRole === "admin"/);
+    expect(accessFn).toMatch(/up\.role = 'admin'/);
+  });
+
+  it("workforce (LLC inbox) roles match, and office_manager is not one", () => {
+    expect([...SQL_WORKFORCE].sort()).toEqual(setFrom(threadAccess, "WORKFORCE_INBOX_ROLES"));
+    expect(SQL_WORKFORCE).not.toContain("office_manager");
     expect(threadAccess).toMatch(/WORKFORCE_DEPARTMENT_KEY = "workforce"/);
     expect(migration).toMatch(/t\.department_key = 'workforce' and acc\.workforce_all/);
+  });
+
+  it("only supervisors and office_manager can get the Admin inbox", () => {
+    expect(SQL_ADMIN_ROLES).toEqual(["office_manager"]);
+    for (const [role, list] of Object.entries(SQL_GRANTS)) {
+      if (role !== "office_manager") expect(list, role).not.toContain("admin");
+    }
   });
 
   it("legacy role aliases match AuthContext", () => {
@@ -128,7 +195,15 @@ describe("migration stays in its lane", () => {
   it("writes only communication_contact, and touches no resident, lead or billing table", () => {
     const inserts = [...body.matchAll(/insert\s+into\s+([a-z_.]+)/gi)].map(m => m[1]);
     expect(inserts).toEqual(["communication_contact"]);
-    expect(body).not.toMatch(/\b(resident|lead|billing_contact|accounting_\w+|invoice\w*|payment\w*|payout\w*|contractor_payment)\b/i);
+    // Every table read or written: only the communication / user tables.
+    const tables = [...new Set([...body.matchAll(/\b(?:from|join|into|update)\s+(?:public\.)?([a-z_]+)\b/gi)]
+      .map(m => m[1].toLowerCase()))].sort();
+    expect(tables.filter(t => !["communication_contact", "communication_message", "communication_thread",
+      "functional_assignment", "user_profile", "email_recipient_access", "unnest", "jsonb_array_elements_text",
+      "regexp_split_to_table", "acc", "addr", "hist", "merged", "msgs", "pat", "q", "saved", "me", "r", "g",
+      // keywords / variables, not tables: "join lateral", "revoke … from public", "into v_id"
+      "lateral", "public", "v_id"].includes(t))).toEqual([]);
+    expect(body).not.toMatch(/\b(?:from|join|into|update)\s+(?:public\.)?(resident|lead|billing_contact|accounting_\w+|\w*invoice\w*|\w*payment\w*|\w*payout\w*)\b/i);
   });
 
   it("functions run as the caller and are not granted to anon", () => {

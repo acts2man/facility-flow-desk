@@ -1,6 +1,6 @@
 /**
  * Database calls for recipient suggestions and "Save as contact".
- * Rules live in the SQL (20261101151450_email_recipient_suggestions.sql);
+ * Rules live in the SQL (20261103140457_email_recipient_suggestions.sql);
  * pure helpers in src/lib/emailRecipients.js.
  */
 import { supabase } from "@/lib/supabaseClient";
