@@ -69,3 +69,25 @@ from public.accounting_invoice ai
 where ai.delivery_status = 'manual_delivered'
   and ai.pending_past_due_notice = true
 order by ai.number;
+
+-- ── 5. Delivered before, then stranded 'failed' at 5 attempts ────────────────
+-- The invoice ALREADY reached the payer (delivered_at is set) but a LATER send
+-- — a reminder before the restore fix, or a re-send — failed 5 times and left
+-- the row 'failed' at the cap. It is NOT a past-due (late-fee) notice. The
+-- sweep's strict skip (Leadership decision) never re-sends a row that has
+-- delivered_at or resend_id set, and it ignores 'failed' rows at 5 attempts, so
+-- nothing moves these on its own. They are safe (the payer has the invoice);
+-- they just sit in a scary-looking state.
+-- TO DO: confirm in invoice_delivery_log that the original send reached the
+-- payer, then with Leadership set the row back to 'sent' (or 'manual_delivered'
+-- if the latest copy went out by hand). Do NOT auto-resend — that would email
+-- the payer the same invoice again.
+select '5_delivered_then_failed_at_cap' as bucket, ai.number, ai.delivery_attempts,
+       ai.last_delivery_attempted_at, ai.delivered_at,
+       left(ai.last_delivery_error, 120) as last_error
+from public.accounting_invoice ai
+where ai.delivery_status = 'failed'
+  and coalesce(ai.delivery_attempts, 0) >= 5
+  and ai.delivered_at is not null
+  and coalesce(ai.pending_past_due_notice, false) = false
+order by ai.last_delivery_attempted_at desc;

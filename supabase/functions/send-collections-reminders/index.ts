@@ -37,6 +37,14 @@
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { claimYieldsTo, isSendableEmail, malformedAddressInvoiceIds, unverifiedJwtRole } from "../_shared/collectionsReminderGuards.ts";
+import { raiseOpenBillingAlert, reminderUnknownContextKey } from "../_shared/billingAlerts.ts";
+import { pacificDate } from "../_shared/resendOutcome.ts";
+
+// A claim left in 'claimed' this long with no resend_id means a run stopped
+// part way (timeout, crash, or an unclear answer from send-invoices). It MAY
+// or may not have emailed, so it is never retried automatically; it is
+// surfaced as an alert so a person checks invoice_delivery_log.
+const STUCK_CLAIM_MINUTES = 30;
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -70,6 +78,37 @@ Deno.serve(async (req) => {
         const { data } = await supa.auth.getUser(jwt);
         firedBy = data?.user?.email ?? "unresolved";
       } catch (_) { firedBy = "unresolved"; }
+    }
+
+    // START OF RUN: surface reminder claims stuck in 'claimed' with no outcome
+    // (>30 min, no resend_id). One deduped alert per row (context_key carries
+    // the log row id), raised for real rows only (dry_run = false). This never
+    // blocks the run: a failed scan is logged and the run continues. No cron is
+    // added — the 10-minute collections run is the cadence. (Mirrors the
+    // read-only scripts/check-stuck-reminder-claims.sql query.)
+    try {
+      const stuckBefore = new Date(Date.now() - STUCK_CLAIM_MINUTES * 60 * 1000).toISOString();
+      const { data: stuckRows, error: stuckErr } = await supa.from("collections_reminder_log")
+        .select("id,invoice_id,invoice_number,work_date,created_at")
+        .eq("dry_run", false).eq("status", "claimed").is("resend_id", null)
+        .lt("created_at", stuckBefore).limit(200);
+      if (stuckErr) {
+        console.error(`[send-collections-reminders] stuck-claim scan failed (run continues): ${stuckErr.message}`);
+      } else {
+        for (const row of (stuckRows ?? []) as any[]) {
+          if (!row.invoice_id) continue;
+          await raiseOpenBillingAlert(supa, {
+            alertType: "collections_reminder_stuck_claimed",
+            contextKey: `collections_reminder_stuck_claimed_${row.id}`,
+            title: `Collections reminder claim stuck — invoice ${row.invoice_number ?? row.invoice_id}`,
+            description: `A collections reminder for invoice ${row.invoice_number ?? row.invoice_id} was claimed (work date ${row.work_date}) but never recorded an outcome, so it is not known whether the payer was emailed. It is not retried automatically. Check invoice_delivery_log for this invoice before sending the reminder by hand.`,
+            triggeredByAction: "send-collections-reminders",
+            invoice: { id: row.invoice_id },
+          });
+        }
+      }
+    } catch (scanErr) {
+      console.error(`[send-collections-reminders] stuck-claim scan threw (run continues): ${String(scanErr)}`);
     }
 
     const dryRun    = (body as any).dry_run !== false;
@@ -328,6 +367,22 @@ Deno.serve(async (req) => {
         .update({ error: `outcome unknown: ${unknownOutcome}`.slice(0, 500) })
         .in("id", [...claimIdOf.values()]);
       if (noteErr) console.error(`[send-collections-reminders] could not note unknown outcome on claim rows: ${noteErr.message}`);
+      // The send-invoices CALL as a whole gave no clear answer, so its own
+      // per-invoice reminder-unknown alerts may not have run. Raise one open
+      // billing alert per claimed invoice here, with the SAME context_key
+      // send-invoices uses (invoice + Pacific date), so there is at most one
+      // open alert per invoice per day whichever side raised it.
+      const todayPacific = pacificDate(new Date());
+      for (const inv of toSend) {
+        await raiseOpenBillingAlert(supa, {
+          alertType: "reminder_outcome_unknown",
+          contextKey: reminderUnknownContextKey(inv.id, todayPacific),
+          title: `Reminder outcome unknown — invoice ${inv.number}`,
+          description: `A payment reminder for invoice ${inv.number} was sent but the outcome could not be read (${unknownOutcome}), so it is not known whether the payer received it. It is not retried automatically today. Check invoice_delivery_log before sending another reminder for it.`,
+          triggeredByAction: "send-collections-reminders",
+          invoice: { id: inv.id, billing_profile_id: inv.billing_profile_id },
+        });
+      }
       console.error(`[send-collections-reminders] OUTCOME UNKNOWN for ${toSend.length} reminder(s): ${unknownOutcome}`);
       return json({ ok: false, work_date: workDate, days_until_due: firstOffset, error: unknownOutcome,
         claimed: toSend.map(s => s.number),

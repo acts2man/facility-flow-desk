@@ -26,6 +26,14 @@ export interface Harness {
   resendReply: (payload: any, n: number) => Response | "throw" | null;
   // Idempotency-Key header of each Resend request, in order (null if absent).
   resendKeys: (string | null)[];
+  // Control the render-invoice-pdf call per invoice (n = 1-based render count):
+  // null = the normal { path } reply; a Response to return; "throw-timeout" to
+  // simulate AbortSignal.timeout firing (a DOMException named "TimeoutError").
+  // AbortSignal.timeout uses real timers, which the Date-only fake clock does
+  // not advance, so a timeout is simulated here rather than waited out.
+  renderReply: (n: number) => Response | "throw-timeout" | null;
+  // Payloads of each render-invoice-pdf call, in order.
+  renderCalls: any[];
   // Emails the emulated Resend actually accepted as NEW sends (replays of a
   // stored key are not counted). This is what reached a payer.
   delivered: any[];
@@ -115,6 +123,8 @@ export async function makeHarness(
     resendRejects: () => false,
     resendReply: () => null,
     resendKeys: [],
+    renderReply: () => null,
+    renderCalls: [],
     delivered: [],
     resendIdempotency: true,
     sendInvoicesOverride: null,
@@ -135,7 +145,13 @@ export async function makeHarness(
   const idemStore = new Map<string, { body: string; response: string }>();
   vi.stubGlobal("fetch", async (url: string, init: any) => {
     const u = String(url);
-    if (u.includes("render-invoice-pdf")) return new Response(JSON.stringify({ path: "inv.pdf" }));
+    if (u.includes("render-invoice-pdf")) {
+      h.renderCalls.push(init?.body ? JSON.parse(init.body) : null);
+      const r = h.renderReply(h.renderCalls.length);
+      if (r === "throw-timeout") throw new DOMException("The signal has been aborted", "TimeoutError");
+      if (r) return r;
+      return new Response(JSON.stringify({ path: "inv.pdf" }));
+    }
     if (u.includes("/functions/v1/send-invoices")) {
       const body = JSON.parse(init.body);
       if (h.sendInvoicesOverride) return h.sendInvoicesOverride(body);

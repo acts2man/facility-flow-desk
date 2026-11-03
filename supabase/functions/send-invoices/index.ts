@@ -50,10 +50,39 @@ import { resolveStripeKey } from "../_shared/resolveStripeKey.ts";
 import { loadArrearsBlock, arrearsBlockHtml } from "../_shared/invoiceArrears.ts";
 import { isSendableEmail } from "../_shared/collectionsReminderGuards.ts";
 import { classifyResendReply, idempotencyKeyFor, pacificDate } from "../_shared/resendOutcome.ts";
+import { raiseOpenBillingAlert, reminderUnknownContextKey } from "../_shared/billingAlerts.ts";
 
 // A Resend call that takes longer than this is aborted and treated as
 // "outcome unknown" (never retried automatically).
 const RESEND_TIMEOUT_MS = 30_000;
+
+// Everything BEFORE the Resend call is bounded too, so one hung upstream call
+// cannot run the whole request into the edge-function wall-clock limit. A
+// timeout on the PDF render or a Stripe call is a definite NOT-SENT (the
+// per-invoice path below restores a reminder or marks the invoice a failed
+// attempt). Only a timeout DURING the Resend call is "outcome unknown".
+const RENDER_TIMEOUT_MS = 15_000;
+const STRIPE_TIMEOUT_MS = 10_000;
+
+// The blanket sweep runs inside one edge-function request. Supabase returns a
+// 504 if a function sends no response within the REQUEST IDLE TIMEOUT of 150s
+// (the free-plan wall-clock worker limit is also 150s; paid is 400s).
+// [VERIFIED 2026-11-03 from supabase.com/docs/guides/functions/limits.] We stop
+// STARTING new invoices once 60% of that window is spent, leaving the rest for
+// the invoice already in flight (each of its calls bounded above) and for
+// returning the response. Invoices not started are left exactly as they were
+// for the next run. NOTE: the fake DB in the tests cannot model real
+// wall-clock, so the budget is exercised with a fake clock, not a real kill.
+const REQUEST_IDLE_TIMEOUT_MS = 150_000;
+const SWEEP_TIME_BUDGET_MS = Math.round(REQUEST_IDLE_TIMEOUT_MS * 0.6); // 90_000
+
+// Max invoices a single blanket sweep claims. Small enough that a normal run
+// (sub-second renders, cached pay links) finishes well inside the budget; the
+// budget above is the backstop, not this.
+const SWEEP_BATCH_SIZE = 10;
+
+// name of the DOMException AbortSignal.timeout(...) raises when it fires.
+const isTimeout = (err: unknown): boolean => (err as any)?.name === "TimeoutError";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -203,7 +232,7 @@ Deno.serve(async (req) => {
       `and(delivery_status.eq.sending,last_delivery_attempted_at.lt.${staleIso},${SWEEP_MAY_RETRY}),` +
       `and(delivery_status.eq.failed,or(delivery_attempts.is.null,delivery_attempts.lt.5),${SWEEP_MAY_RETRY})`
     );
-    const { data: invs, error: e1 } = await q.limit(isBlanketSweep ? 25 : 200);
+    const { data: invs, error: e1 } = await q.limit(isBlanketSweep ? SWEEP_BATCH_SIZE : 200);
     if (e1) return json({ ok: false, error: e1.message }, 500);
     if (!invs || invs.length === 0) return json({ ok: true, sandbox, force_real: forceReal, sent: 0, failed: 0, note: "nothing to send" });
 
@@ -220,6 +249,11 @@ Deno.serve(async (req) => {
 
     const results: any[] = [];
     let sent = 0, failed = 0;
+
+    // Wall-clock budget for the blanket sweep (see SWEEP_TIME_BUDGET_MS).
+    const sweepStartedAt = Date.now();
+    let timeBudgetStopped = false;
+    let stoppedAtIndex = invs.length; // invoices [0, stoppedAtIndex) were started
 
     // One open billing alert per invoice for the accounting side (same shape
     // as invoice_no_email: alert_domain billing, severity warning,
@@ -297,7 +331,18 @@ Deno.serve(async (req) => {
       return true;
     };
 
-    for (const inv of invs) {
+    for (let invIndex = 0; invIndex < invs.length; invIndex++) {
+      const inv = invs[invIndex];
+      // Stop STARTING new invoices once the budget is spent. The invoices not
+      // started are left exactly as they were (never claimed), so the next run
+      // picks them up. Only the blanket sweep is time-boxed here; an explicit
+      // person/collections send returns its per-invoice results regardless.
+      if (isBlanketSweep && Date.now() - sweepStartedAt >= SWEEP_TIME_BUDGET_MS) {
+        timeBudgetStopped = true;
+        stoppedAtIndex = invIndex;
+        console.warn(`[send-invoices] sweep time budget reached after ${invIndex} invoice(s); ${invs.length - invIndex} left for the next run`);
+        break;
+      }
       let reminderRestore: (() => Promise<string | null>) | null = null;
       try {
         // SWEEP ONLY: proof of an earlier send. A stale 'sending' or a 'failed'
@@ -417,10 +462,22 @@ Deno.serve(async (req) => {
             method: "POST",
             headers: { "Content-Type": "application/json", "Authorization": `Bearer ${SVC}` },
             body: JSON.stringify({ invoice_id: inv.id }),
+            signal: AbortSignal.timeout(RENDER_TIMEOUT_MS),
           });
           const gj = await gen.json();
           if (gj?.path) path = gj.path;
-        } catch (_) { /* use stored path */ }
+        } catch (renderErr) {
+          // A TIMEOUT here is a hung render BEFORE Resend: treat it as a
+          // definite not-sent so the request cannot run into the wall-clock
+          // limit. It is thrown to the per-invoice catch, which restores a
+          // reminder's state or marks the invoice a failed attempt (retried by
+          // a later run). A non-timeout render error keeps the old fallback to
+          // the stored PDF path.
+          if (isTimeout(renderErr)) {
+            throw new Error(`render-invoice-pdf timed out after ${RENDER_TIMEOUT_MS}ms (before Resend; not sent)`);
+          }
+          /* non-timeout: use stored path */
+        }
 
         const dl = await supa.storage.from("invoices").download(path);
         if (dl.error || !dl.data) throw new Error("pdf download failed");
@@ -511,7 +568,7 @@ Deno.serve(async (req) => {
               priceBody.set("currency", "usd");
               priceBody.set("unit_amount", String(Math.round(Number(inv.balance) * 100)));
               priceBody.set("product_data[name]", `Invoice ${inv.number} — Amount Due`);
-              const priceRes = await fetch("https://api.stripe.com/v1/prices", { method: "POST", headers: stripeHeaders, body: priceBody.toString() });
+              const priceRes = await fetch("https://api.stripe.com/v1/prices", { method: "POST", headers: stripeHeaders, body: priceBody.toString(), signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS) });
               const price = await priceRes.json();
               if (!priceRes.ok || !price?.id) throw new Error("stripe price: " + JSON.stringify(price));
               const linkBody = new URLSearchParams();
@@ -523,7 +580,7 @@ Deno.serve(async (req) => {
               linkBody.set("metadata[invoice_number]", inv.number ?? "");
               linkBody.set("metadata[llc_id]", inv.llc_id ?? "");
               linkBody.set("metadata[resident_id]", inv.resident_id ?? "");
-              const linkRes = await fetch("https://api.stripe.com/v1/payment_links", { method: "POST", headers: stripeHeaders, body: linkBody.toString() });
+              const linkRes = await fetch("https://api.stripe.com/v1/payment_links", { method: "POST", headers: stripeHeaders, body: linkBody.toString(), signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS) });
               const link = await linkRes.json();
               if (!linkRes.ok || !link?.url || !link?.id) throw new Error("stripe link: " + JSON.stringify(link));
               payUrl = link.url;
@@ -534,6 +591,17 @@ Deno.serve(async (req) => {
             }
           }
         } catch (stripeErr) {
+          // A Stripe TIMEOUT before Resend is a definite not-sent (same rule as
+          // the render timeout): rethrow so the per-invoice catch restores a
+          // reminder or marks a failed attempt, rather than hanging the run.
+          // A non-timeout Stripe error stays non-blocking — the invoice is sent
+          // without an online-pay link, as before. TRADE-OFF (Leadership to
+          // confirm): during a genuine Stripe outage a timeout will defer the
+          // invoice (retried, then parked at the attempt cap) instead of
+          // sending without a pay link; bounding the call was the explicit ask.
+          if (isTimeout(stripeErr)) {
+            throw new Error(`Stripe timed out after ${STRIPE_TIMEOUT_MS}ms (before Resend; not sent)`);
+          }
           console.warn(`[send-invoices] Stripe link skipped (non-blocking) for ${inv.number}: ${stripeErr}`);
         }
         }
@@ -615,7 +683,20 @@ Deno.serve(async (req) => {
         if (unknownOutcome) {
           console.error(`[send-invoices] OUTCOME UNKNOWN for ${inv.number}: ${unknownOutcome}`);
           if (reminderRestore) {
+            // A reminder with an unknown outcome does NOT park the invoice (its
+            // own delivery state is restored), but it must not alert nobody:
+            // one open billing alert per invoice per Pacific day. The same
+            // context_key is used by send-collections-reminders, so a reminder
+            // driven by the collections run dedupes to one alert either way.
             const restoreError = await reminderRestore();
+            await raiseOpenBillingAlert(supa, {
+              alertType: "reminder_outcome_unknown",
+              contextKey: reminderUnknownContextKey(inv.id, pacificDate(new Date())),
+              title: `Reminder outcome unknown — invoice ${inv.number}`,
+              description: `A payment reminder for invoice ${inv.number} was sent to Resend but the outcome could not be read, so it is not known whether the payer received it (${unknownOutcome}). The invoice's own delivery state was left unchanged. Check Resend before sending another reminder for it today.`,
+              triggeredByAction: "send-invoices",
+              invoice: inv,
+            });
             results.push({ number: inv.number, status: "outcome_unknown", reminder: true, error: unknownOutcome, restore_error: restoreError ?? undefined });
             failed++; continue;
           }
@@ -692,7 +773,10 @@ Deno.serve(async (req) => {
       }
     }
 
-    return json({ ok: true, sandbox, force_real: forceReal, reminder: isReminder, actor_source: actorSource, sent_by_email: actorEmail, sent, failed, results });
+    return json({ ok: true, sandbox, force_real: forceReal, reminder: isReminder, actor_source: actorSource, sent_by_email: actorEmail, sent, failed,
+      time_budget_stopped: timeBudgetStopped || undefined,
+      left_unstarted: timeBudgetStopped ? invs.length - stoppedAtIndex : undefined,
+      results });
   } catch (err) {
     return json({ ok: false, error: String(err) }, 500);
   }
