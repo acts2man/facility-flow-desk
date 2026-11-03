@@ -112,8 +112,8 @@ describe("filterThreadsByAccess — each role sees exactly its inboxes", () => {
     expect(ids(seen(residentCoord))).toEqual(["a1", "b1", "p1", "pm1", "r1"]);
   });
 
-  it("office_manager: all five team inboxes incl admin + own personal; not another's personal", () => {
-    expect(ids(seen(officeManager))).toEqual(["a1", "ad1", "b1", "p1", "pm1", "r1"]);
+  it("office_manager: all five team inboxes incl admin + ALL workforce/LLC inboxes + own personal; not another's personal", () => {
+    expect(ids(seen(officeManager))).toEqual(["a1", "ad1", "b1", "p1", "pm1", "r1", "wf1", "wf2"]);
   });
 
   it("placement_agent: only placement + own personal", () => {
@@ -183,24 +183,26 @@ describe("Admin inbox never leaks to anyone but supervisors + office_manager", (
 });
 
 describe("getWorkforceInboxScope — LLC/workforce inbox grant (unchanged)", () => {
-  it("grants ALL LLCs to home_director and compliance_manager", () => {
+  it("grants ALL LLCs to home_director, compliance_manager and office_manager", () => {
     expect(getWorkforceInboxScope("home_director")).toBe(WORKFORCE_ALL_LLCS);
     expect(getWorkforceInboxScope("compliance_manager")).toBe(WORKFORCE_ALL_LLCS);
+    expect(getWorkforceInboxScope("office_manager")).toBe(WORKFORCE_ALL_LLCS);
   });
 
   it("grants nothing (null) to other roles", () => {
     expect(getWorkforceInboxScope("executive_director")).toBe(null);
     expect(getWorkforceInboxScope("accounting_manager")).toBe(null);
-    expect(getWorkforceInboxScope("office_manager")).toBe(null);
+    expect(getWorkforceInboxScope("resident_services_coordinator")).toBe(null);
     expect(getWorkforceInboxScope("caregiver")).toBe(null);
     expect(getWorkforceInboxScope(null)).toBe(null);
   });
 });
 
 describe("canSeeWorkforceInboxes — surfacing the LLC inbox list (unchanged)", () => {
-  it("true for the workforce-inbox roles and supervisors", () => {
+  it("true for the workforce-inbox roles (incl. office_manager) and supervisors", () => {
     expect(canSeeWorkforceInboxes("home_director", "user", homeDirector.user)).toBe(true);
     expect(canSeeWorkforceInboxes("compliance_manager", "user", complianceManager.user)).toBe(true);
+    expect(canSeeWorkforceInboxes("office_manager", "user", officeManager.user)).toBe(true);
     expect(canSeeWorkforceInboxes("executive_director", "user", executiveDirector.user)).toBe(true);
     expect(canSeeWorkforceInboxes(null, "admin", { role: "admin" })).toBe(true);
   });

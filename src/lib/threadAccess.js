@@ -82,14 +82,18 @@ export const WORKFORCE_ALL_LLCS = "__all__";
 // ── Workforce / LLC inbox class ──────────────────────────────────────────────
 // Roles that may see the workforce/LLC inbox class (department_key='workforce')
 // WITHOUT being full supervisors — deliberately NOT the supervisor set, so this
-// grants ONLY the LLC inboxes and never billing/placement/etc. Both roles below
+// grants ONLY the LLC inboxes and never billing/placement/etc. All roles below
 // are unscoped today (not in FACILITY_SCOPED_ROLES), so each sees ALL LLC
 // inboxes:
 //   • home_director   — home directors oversee facilities across LLCs.
 //   • compliance_manager — the "Team Lead" seat (display-only relabel).
-// Adding a role to the supervisor set would expose every department inbox; this
-// list is the narrow, explicit alternative.
-const WORKFORCE_INBOX_ROLES = new Set(["home_director", "compliance_manager"]);
+//   • office_manager  — owner-tier seat; sees the LLC/timesheet inboxes on top
+//       of all five standard inboxes (owner decision 2026-11-03). This is the
+//       LLC grant ONLY; office_manager's standard-inbox grant (all five incl.
+//       Admin) lives in ROLE_INBOX_GRANTS above.
+// Adding a role to the supervisor set would expose every department inbox and
+// every individual inbox; this list is the narrow, explicit alternative.
+const WORKFORCE_INBOX_ROLES = new Set(["home_director", "compliance_manager", "office_manager"]);
 
 /**
  * The LLC/workforce inbox scope for a NON-supervisor user:
