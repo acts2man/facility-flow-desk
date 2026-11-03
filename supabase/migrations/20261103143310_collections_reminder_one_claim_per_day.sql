@@ -13,6 +13,15 @@
 -- Pre-check on live (read-only, 2026-10-31): 0 (work_date, invoice_id) groups
 -- with more than one non-dry-run 'claimed'/'sent' row, across 322 covered rows.
 -- No data is changed here. The function works with or without this index.
+--
+-- VERSION (round 4, 2026-11-03): renamed from 20261031223242 to this current
+-- UTC version because the live ledger had moved past the old one and
+-- "Deploy to production" refuses a pending file older than max(version).
+-- Compared immediately before commit against the live ledger max
+-- 20261101151550 (communication_sent_threads) and the newest migration on
+-- origin/main (also 20261101151550); this version sorts after both. The
+-- ledger keeps moving, so re-check max(version) right before the merge and,
+-- after the merge, read the index back from pg_indexes.
 
 create unique index if not exists crl_one_claim_per_day
   on public.collections_reminder_log (work_date, invoice_id)
