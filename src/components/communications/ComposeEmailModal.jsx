@@ -9,6 +9,7 @@ import { getDepartmentEmailConfig, DEPARTMENT_EMAIL_CONFIG } from "@/lib/departm
 import { resolveLlcSenderIdentity, buildLlcSignatureHtml, WORKFORCE_DEPARTMENT_KEY } from "@/lib/llcSenders";
 import { mailboxSignatureHtml, signatureBlockHtml, findSignatureElement, swapSignature } from "@/lib/mailboxSignatures";
 import { useDraftAutoSave } from "@/lib/useDraftAutoSave";
+import { assertCrmSendOk } from "@/lib/crmSendResult";
 import { uploadCommunicationAttachment } from "@/lib/supabaseStorageClient";
 import RecipientAutocomplete from "./RecipientAutocomplete";
 import RichTextToolbar from "./composer/RichTextToolbar";
@@ -394,7 +395,14 @@ export default function ComposeEmailModal({
       console.log("[Compose] sending bodyText:", plainText);
       console.log("[Compose] matched recipient:", matchedRecipient);
 
-      await base44.functions.invoke("crmSendMessage", {
+      // crm-send-messages ALWAYS answers HTTP 200 — a Resend failure comes back
+      // as { error } in the body, not as a thrown error — so the resolved
+      // invoke is NOT proof the email left. Inspect the result and throw on any
+      // failure (or a missing provider id), which routes to onError: the draft
+      // is kept, the window stays open, and the real reason is shown. Without
+      // this the compose showed "Email sent", deleted the draft, and lost the
+      // message on a send that never happened (2026-11-02 incident).
+      const sendResult = await base44.functions.invoke("crmSendMessage", {
         type: "email",
         to_email: toEmail.trim(),
         from_email: isLlcInbox ? llcIdentity.fromEmail : fromEmail,
@@ -412,6 +420,7 @@ export default function ComposeEmailModal({
         bcc: bcc.trim() || undefined,
         attachment_urls: attachmentUrls.length ? attachmentUrls : undefined,
       });
+      assertCrmSendOk(sendResult);
 
       return thread;
     },

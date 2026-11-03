@@ -10,6 +10,7 @@ import { fromNameForAddress } from "@/lib/composerFrom";
 import { buildReplyAllRecipients, buildReplyRecipients, buildReplySubject, pickReplySource } from "@/lib/replyAllRecipients";
 import { buildQuotedHtml, escapeForHtml } from "@/lib/replyQuote";
 import { useDraftAutoSave } from "@/lib/useDraftAutoSave";
+import { assertCrmSendOk } from "@/lib/crmSendResult";
 import { uploadCommunicationAttachment } from "@/lib/supabaseStorageClient";
 import {
   Send, Loader2, Mail, MessageSquare, SquarePen, Paperclip,
@@ -565,7 +566,10 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
       if (channel === "sms") {
         const phone = linkedContact?.phone;
         if (!phone) throw new Error("No phone number for this contact");
-        await base44.functions.invoke("crmSendMessage", {
+        // crm-send-messages always returns HTTP 200 even on failure (the error
+        // is in the body), so inspect the result and throw on any failure —
+        // which routes to onError, keeping the draft and surfacing the reason.
+        const smsResult = await base44.functions.invoke("crmSendMessage", {
           type: "sms",
           to_phone: phone,
           contact_name: toEmail || phone,
@@ -573,12 +577,16 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
           thread_id: thread.id,
           text: body.trim(),
         });
+        assertCrmSendOk(smsResult);
       } else {
         if (!toEmail) throw new Error("No recipient email");
         const targetThreadId = thread.id;
         const emailPlainText = (() => { const d = document.createElement("div"); d.innerHTML = bodyHtml; return d.textContent || d.innerText || ""; })();
         const attachmentUrls = attachments.filter(a => a.url).map(a => a.url);
-        await base44.functions.invoke("crmSendMessage", {
+        // crm-send-messages always returns HTTP 200 even on failure (the error
+        // is in the body), so the resolved invoke is NOT proof the email left.
+        // Throw on any failure → onError keeps the draft and shows the reason.
+        const emailResult = await base44.functions.invoke("crmSendMessage", {
           type: "email",
           to_email: toEmail,
           from_email: isLlcThread ? llcIdentity.fromEmail : fromEmail,
@@ -594,6 +602,7 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
           bcc: bcc.trim() || undefined,
           attachment_urls: attachmentUrls.length ? attachmentUrls : undefined,
         });
+        assertCrmSendOk(emailResult);
       }
       await base44.entities.CommunicationThread.update(thread.id, { last_message_at: new Date().toISOString() });
     },
@@ -610,6 +619,9 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
       qc.invalidateQueries({ queryKey: ["communication-drafts", actualUser?.id] });
       if (onSent) onSent();
     },
+    // A failed send throws before onSuccess, so the draft is NOT deleted and
+    // the window is NOT closed; surface the reason instead of failing silently.
+    onError: (err) => toast({ title: "Failed to send", description: err.message, variant: "destructive" }),
   });
 
   React.useImperativeHandle(ref, () => ({
