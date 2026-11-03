@@ -1,6 +1,7 @@
 -- Email recipient suggestions (To / CC / BCC) + "Save as contact".
 -- Approved by the owner 2026-11-01; access rules updated 2026-11-03 to match
--- PR #996 (role-based team-inbox grants). Dry run:
+-- PR #996 at commit 23eced7 (role-based team-inbox grants; office_manager also
+-- gets the LLC/workforce inboxes). Dry run:
 -- supabase/tests/email_recipient_suggestions/01_rollback_test.sql
 --
 -- New objects only. No existing row is inserted, updated or deleted.
@@ -33,11 +34,13 @@
 --                         billing, accounting, resident_services, placement
 --                       office_manager → those four + admin
 --                     with 'admin' removed unless the role is office_manager.
---   workforce_all   = getWorkforceInboxScope(): home_director / compliance_manager
---                     see every LLC/workforce team thread. office_manager does NOT
---                     (PR #996 pins getWorkforceInboxScope('office_manager') = null).
---                     Anyone with 'workforce' in their own departments still matches
---                     those threads through `departments`.
+--   workforce_all   = getWorkforceInboxScope(): home_director / compliance_manager /
+--                     office_manager see every LLC/workforce team thread
+--                     (WORKFORCE_INBOX_ROLES; office_manager added by #996 commit
+--                     23eced7, owner decision 2026-11-03). This is the LLC grant
+--                     only; it never adds a standard inbox. Anyone with 'workforce'
+--                     in their own departments still matches those threads through
+--                     `departments`.
 create or replace function public.email_recipient_access()
 returns table (user_id uuid, user_email text, is_supervisor boolean, workforce_all boolean, departments text[])
 language sql
@@ -86,7 +89,7 @@ as $$
   )
   select g.id, g.email, g.sup,
     -- WORKFORCE_INBOX_ROLES in src/lib/threadAccess.js
-    coalesce(g.role in ('home_director', 'compliance_manager'), false),
+    coalesce(g.role in ('home_director', 'compliance_manager', 'office_manager'), false),
     case
       -- STANDARD_TEAM_INBOXES
       when g.sup then array['placement', 'accounting', 'resident_services', 'billing', 'admin']

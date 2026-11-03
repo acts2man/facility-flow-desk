@@ -13,10 +13,10 @@
 --
 -- The leak check does NOT reuse email_recipient_access(): each person's
 -- visible threads are written out by hand from PR #996's rules
--- (src/lib/threadAccess.js getAccessibleDepartments + getWorkforceInboxScope):
+-- at commit 23eced7 (src/lib/threadAccess.js getAccessibleDepartments + getWorkforceInboxScope):
 --   Desiree  accounting_manager            team billing/accounting/resident_services/placement + own personal
 --   Sophia   resident_services_coordinator same four + own personal
---   Esther   office_manager                the four + admin + own personal; NO workforce/LLC
+--   Esther   office_manager                the four + admin + team workforce (every LLC) + own personal
 --   Una      home_director                 team workforce (every LLC) + own personal
 --   Talica   caregiver                     own personal only
 do $dry$
@@ -37,7 +37,7 @@ begin
   insert into dry_people values
     ('Desiree', '115f6bc1-ba33-400d-9dc2-c4a0e1c842e0', 'bookkeeping.department02@gmail.com', array['billing','accounting','resident_services','placement'], false),
     ('Sophia',  '2d118e7e-a3c5-43d1-930e-699a13c570e0', 'sophi.3c09@gmail.com',               array['billing','accounting','resident_services','placement'], false),
-    ('Esther',  '4e2c7f9b-da59-41a4-80e8-711fcaf3c0de', 'tikotikocaesther@gmail.com',         array['billing','accounting','resident_services','placement','admin'], false),
+    ('Esther',  '4e2c7f9b-da59-41a4-80e8-711fcaf3c0de', 'tikotikocaesther@gmail.com',         array['billing','accounting','resident_services','placement','admin'], true),
     ('Una',     '56e8c703-491b-4d22-98b5-cb982d92dd1a', 'unaphyllis@gmail.com',               '{}'::text[], true),
     ('Talica',  '0591e9bb-18d4-41e9-857d-5457b8c0260f', 'loveandserenity16@gmail.com',        '{}'::text[], false);
 

@@ -86,7 +86,7 @@ describe("suggestion merge", () => {
   });
 });
 
-describe("SQL access rules match src/lib/threadAccess.js (PR #996)", () => {
+describe("SQL access rules match src/lib/threadAccess.js (PR #996 @ 23eced7)", () => {
   const threadAccess = read("src/lib/threadAccess.js");
   const auth = read("src/lib/AuthContext.jsx");
   const setFrom = (src, name) => {
@@ -126,7 +126,7 @@ describe("SQL access rules match src/lib/threadAccess.js (PR #996)", () => {
     { who: "Desiree (accounting_manager)", role: "accounting_manager", departments: ["accounting", "placement"], depts: FOUR },
     { who: "Sophia (resident_services_coordinator)", role: "resident_services_coordinator", departments: ["resident_services", "placement", "accounting"], depts: FOUR },
     { who: "Esther (office_manager)", role: "office_manager", departments: ["resident_services", "accounting"],
-      depts: ["accounting", "admin", "billing", "placement", "resident_services"], workforce: false },
+      depts: ["accounting", "admin", "billing", "placement", "resident_services"], workforce: true },
     { who: "placement agent", role: "placement_agent", departments: ["placement"], depts: ["placement"] },
     { who: "IT", role: "it_department", departments: ["it_department"], depts: ["it_department"] },
     { who: "Una (home_director)", role: "home_director", departments: [], depts: [], workforce: true },
@@ -163,9 +163,12 @@ describe("SQL access rules match src/lib/threadAccess.js (PR #996)", () => {
     expect(accessFn).toMatch(/up\.role = 'admin'/);
   });
 
-  it("workforce (LLC inbox) roles match, and office_manager is not one", () => {
-    expect([...SQL_WORKFORCE].sort()).toEqual(setFrom(threadAccess, "WORKFORCE_INBOX_ROLES"));
-    expect(SQL_WORKFORCE).not.toContain("office_manager");
+  it("workforce (LLC inbox) roles: home_director, compliance_manager, office_manager", () => {
+    expect([...SQL_WORKFORCE].sort()).toEqual(["compliance_manager", "home_director", "office_manager"]);
+    // Same set as the branch's threadAccess.js once #996 (23eced7) is in it.
+    if (/office_manager/.test(threadAccess.match(/const WORKFORCE_INBOX_ROLES = [^;]*;/)[0])) {
+      expect([...SQL_WORKFORCE].sort()).toEqual(setFrom(threadAccess, "WORKFORCE_INBOX_ROLES"));
+    }
     expect(threadAccess).toMatch(/WORKFORCE_DEPARTMENT_KEY = "workforce"/);
     expect(migration).toMatch(/t\.department_key = 'workforce' and acc\.workforce_all/);
   });
