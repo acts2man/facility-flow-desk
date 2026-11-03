@@ -1,16 +1,29 @@
 import React, { useState, useMemo, useRef, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
-import { User as UserIcon, Mail, Briefcase, Heart, CreditCard } from "lucide-react";
+import { User as UserIcon, Mail, Briefcase, Heart, CreditCard, History } from "lucide-react";
 import { makeUserVisibility } from "@/lib/userVisibility";
+import {
+  currentToken, replaceCurrentToken, mergeSuggestions, serverRowToCandidate,
+  SERVER_SUGGEST_MIN_CHARS,
+} from "@/lib/emailRecipients";
+import { fetchRecipientSuggestions } from "@/lib/emailRecipientsApi";
 
 /**
- * To-field autocomplete used by ComposeEmailModal.
+ * Recipient autocomplete for the To / CC / BCC fields (Compose and Reply).
  *
- * Searches across User, CommunicationContact, ResidentContact, and
- * BillingContact. Allows free-form input — when the typed value isn't a
- * known contact the user can still send (the backend's
- * upsertContactForEmail will create one and it will appear next time).
+ * Suggestions, best first:
+ *   1. public.email_recipient_suggestions(): addresses from past emails in
+ *      threads this user can open (the database applies the inbox access
+ *      rules) plus saved contacts, ranked by typed-prefix match, then recent
+ *      and frequent use. Asked from SERVER_SUGGEST_MIN_CHARS typed characters.
+ *   2. The browser-side directories: team members' inbox addresses,
+ *      CommunicationContact, ResidentContact and BillingContact (unchanged).
+ * Free-form input is always allowed.
+ *
+ * With `multiple`, the field holds comma-separated addresses: suggestions are
+ * for the address being typed (after the last comma) and a pick replaces only
+ * that part.
  *
  * Props:
  *   value         — current email string
@@ -19,6 +32,8 @@ import { makeUserVisibility } from "@/lib/userVisibility";
  *                   suggestion was selected, null when the user typed.
  *   onBlur        — optional, fires on blur
  *   inputStyle    — passed to the underlying input
+ *   onPick        — optional (candidate) => void, fires when a suggestion is chosen
+ *   multiple      — comma-separated list field (CC / BCC / Reply To)
  *   placeholder
  *   autoFocus
  */
@@ -29,10 +44,29 @@ export default function RecipientAutocomplete({
   inputStyle,
   placeholder = "recipient@example.com",
   autoFocus = false,
+  onPick,
+  multiple = false,
 }) {
   const [open, setOpen] = useState(false);
   const [highlight, setHighlight] = useState(0);
   const wrapperRef = useRef(null);
+
+  // The address currently being typed (whole value for a single field).
+  const token = multiple ? currentToken(value).token : (value || "").trim();
+  const q = token.toLowerCase();
+
+  // Server suggestions, debounced so a burst of keystrokes is one request.
+  const [debouncedQ, setDebouncedQ] = useState(q);
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQ(q), 200);
+    return () => clearTimeout(t);
+  }, [q]);
+  const { data: serverRows = [] } = useQuery({
+    queryKey: ["email-recipient-suggestions", debouncedQ],
+    queryFn: () => fetchRecipientSuggestions(debouncedQ, 8).catch(() => []),
+    enabled: open && debouncedQ.length >= SERVER_SUGGEST_MIN_CHARS,
+    staleTime: 60 * 1000,
+  });
 
   // Pull all four directories. They're cached for the whole session and
   // reused by the resolver elsewhere — no extra round trips.
@@ -129,7 +163,6 @@ export default function RecipientAutocomplete({
   }, [users, commContacts, residentContacts, billingContacts, vis]);
 
   const matches = useMemo(() => {
-    const q = (value || "").toLowerCase().trim();
     if (!q) return [];
     const out = candidates.filter(
       c =>
@@ -146,8 +179,12 @@ export default function RecipientAutocomplete({
       const bn = b.name.toLowerCase().startsWith(q) ? 0 : 1;
       return an - bn;
     });
-    return out.slice(0, 8);
-  }, [value, candidates]);
+    // Server rows are only used while they answer what is typed now.
+    const fromServer = debouncedQ === q && q.length >= SERVER_SUGGEST_MIN_CHARS
+      ? serverRows.map(serverRowToCandidate)
+      : [];
+    return mergeSuggestions(fromServer, out, 8);
+  }, [q, debouncedQ, serverRows, candidates]);
 
   // Close on outside click.
   useEffect(() => {
@@ -160,13 +197,33 @@ export default function RecipientAutocomplete({
     return () => document.removeEventListener("mousedown", handle);
   }, []);
 
+  // The list is drawn with position: fixed under the input so a parent with
+  // overflow: hidden (the reply composer) can't clip it.
+  const [anchor, setAnchor] = useState(null);
+  const showList = open && matches.length > 0;
+  useEffect(() => {
+    if (!showList) return undefined;
+    function place() {
+      const r = wrapperRef.current?.getBoundingClientRect();
+      if (r) setAnchor({ top: r.bottom + 4, left: r.left, width: r.width });
+    }
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [showList, value]);
+
   // Reset highlight when matches change.
   useEffect(() => {
     setHighlight(0);
   }, [value]);
 
   function pick(c) {
-    onChange(c.email, c);
+    onChange(replaceCurrentToken(value, c.email, { multiple }), c);
+    if (onPick) onPick(c);
     setOpen(false);
   }
 
@@ -193,6 +250,7 @@ export default function RecipientAutocomplete({
     if (source === "user") return Briefcase;
     if (source === "resident_contact") return Heart;
     if (source === "billing_contact") return CreditCard;
+    if (source === "history") return History;
     return UserIcon;
   }
 
@@ -215,10 +273,11 @@ export default function RecipientAutocomplete({
         spellCheck={false}
       />
 
-      {open && matches.length > 0 && (
+      {showList && anchor && (
         <div
           style={{
-            position: "absolute", top: "calc(100% + 4px)", left: 0, right: 0,
+            position: "fixed", top: anchor.top, left: anchor.left,
+            width: Math.max(anchor.width, 260),
             background: "hsl(var(--background))",
             border: "1px solid hsl(var(--border))",
             borderRadius: "0.5rem",
