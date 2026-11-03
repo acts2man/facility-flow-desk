@@ -33,7 +33,9 @@
  *                       dated INSIDE THAT SAME 30-day window AND STRICTLY
  *                       BEFORE the latest such payment. A same-day effort
  *                       usually just records the payment and does not count;
- *                       an effort older than the window does not count.
+ *                       an effort older than the window does not count; an
+ *                       invoice resend never counts (owner, 2026-11-03,
+ *                       isResendEffort).
  *                       "Remaining" is the account's past-due balance today:
  *                       0 = PAID IN FULL.
  *
@@ -109,12 +111,36 @@ export function promisePaymentEvidence(promise, residentPayments = []) {
 }
 
 /**
+ * The note text the collections resend dialogs write (SendReminderDialog:
+ * "Invoice reminder resent: <numbers>."; SendGroupReminderDialog: "Invoice
+ * reminder resent to <email> as part of a recipient batch: …"). On live,
+ * 2026-11-03: 83 efforts, all email / other, every one starting with this.
+ */
+export const RESEND_NOTE_PREFIX = "invoice reminder resent";
+
+/**
+ * An invoice resend (owner, 2026-11-03): outcome 'reminder_resent' (the
+ * explicit marker PR #994 adds) OR a note that starts with the resend dialogs'
+ * text. Works with or without #994: before it, resends carry outcome 'other'
+ * and are recognised by the note. A hand-written email ("resent invoice",
+ * "sent reminder…") is NOT a resend here and keeps counting.
+ */
+export function isResendEffort(e) {
+  if (!e) return false;
+  if (e.outcome === "reminder_resent") return true;
+  return String(e.notes || "").trim().toLowerCase().startsWith(RESEND_NOTE_PREFIX);
+}
+
+/**
  * Recently Recovered rule (b), strict: some effort dated on/after `since`
  * (the 30-day window start) AND strictly before `latestPaymentDate`.
  * Same-day efforts and efforts older than the window do not count.
+ * An invoice resend never counts (owner, 2026-11-03); a call, text, written
+ * email or the weekly MasterCare report send still does.
  */
 export function hasQualifyingRecoveryEffort(efforts, latestPaymentDate, since) {
   return (efforts || []).some(e => {
+    if (isResendEffort(e)) return false;
     const d = e?.contact_date ? String(e.contact_date).slice(0, 10) : null;
     return !!d && d >= since && d < latestPaymentDate;
   });

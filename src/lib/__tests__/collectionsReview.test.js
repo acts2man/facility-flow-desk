@@ -3,7 +3,7 @@ import {
   reviewBucket, isReviewPastDue, payerGroupOf, minusDays,
   buildCollectionsReview, collectionsReviewCsvRows,
   effortHasNoMatchingPayment, promisePaymentEvidence, promiseLine, planLabel, lastEffortLabel, followUpLabel,
-  hasQualifyingRecoveryEffort, recoveredSummary,
+  hasQualifyingRecoveryEffort, recoveredSummary, isResendEffort,
 } from "@/lib/collectionsReview";
 
 const TODAY = "2026-10-16";
@@ -263,6 +263,76 @@ describe("recently recovered", () => {
     expect(at("2026-10-09")).toBe(0); // weekly send the same day as the payment
     expect(at("2026-09-11")).toBe(0); // weekly send older than the window
   });
+  // ── Owner decision 2026-11-03: an invoice resend never counts as the effort
+  // that recovered an account. A call, text, written email or the weekly
+  // MasterCare send still does. Live resends (83, Sep 11 – Oct 29) all carry
+  // outcome 'other' and a note starting "Invoice reminder resent"; PR #994
+  // adds outcome 'reminder_resent'. Both forms are recognised.
+  describe("an invoice resend never counts (owner, 2026-11-03)", () => {
+    // today 2026-10-16 → window 2026-09-16 … 2026-10-16; payment 2026-10-10.
+    const RESEND = { contact_method: "email", outcome: "other", notes: "Invoice reminder resent: LLC0001-INV-2026-0014." };
+    const runWith = (effs, { alias = "pp", mc = false } = {}) => buildCollectionsReview({
+      invoices: [inv({ id: "s1", resident_id: "rs", payer_alias_id: alias, due_date: "2026-09-01", balance: 0, status: "paid" })],
+      payments: [{ id: "ps1", invoice_id: "s1", resident_id: "rs", amount: 100, payment_date: "2026-10-10", status: "completed" }],
+      cases: [{ id: "cs", resident_id: "rs", payer_alias_id: alias, status: "active" }],
+      efforts: effs.map((e, i) => ({ id: `es${i}`, collection_case_id: "cs", ...e })),
+      promises: [], plans: [], aliasMap, today: TODAY, includeMasterCare: mc,
+    }).recovered.flatMap(g => g.accounts.map(a => `${g.key}:${a.resident_id}`));
+
+    it("a resend-only account is excluded (note form, today's live rows)", () => {
+      expect(runWith([{ ...RESEND, contact_date: "2026-10-05" }])).toEqual([]);
+    });
+    it("a resend-only account is excluded (outcome 'reminder_resent', PR #994's marker)", () => {
+      expect(runWith([{ contact_method: "email", outcome: "reminder_resent", notes: "anything", contact_date: "2026-10-05" }])).toEqual([]);
+    });
+    it("a group-batch resend is excluded too", () => {
+      expect(runWith([{ ...RESEND, notes: "Invoice reminder resent to a@b.org as part of a recipient batch: X1.", contact_date: "2026-10-05" }])).toEqual([]);
+    });
+    it("resend plus a call → included", () => {
+      expect(runWith([{ ...RESEND, contact_date: "2026-10-05" },
+                      { contact_method: "phone", outcome: "no_answer", notes: "left vm", contact_date: "2026-10-06" }])).toEqual(["non_mc:rs"]);
+    });
+    it("resend plus a written email → included (a hand-logged email, even one about resending, still counts)", () => {
+      expect(runWith([{ ...RESEND, contact_date: "2026-10-05" },
+                      { contact_method: "email", outcome: "other", notes: "resent invoice usually paid via QB", contact_date: "2026-10-06" }])).toEqual(["non_mc:rs"]);
+    });
+    it("resend plus a text → included", () => {
+      expect(runWith([{ ...RESEND, contact_date: "2026-10-05" },
+                      { contact_method: "text", outcome: "other", notes: "texted the daughter", contact_date: "2026-10-06" }])).toEqual(["non_mc:rs"]);
+    });
+    it("the weekly MasterCare send still counts", () => {
+      expect(runWith([{ contact_method: "email", outcome: "statement_sent", resident_id: null, payer_alias_id: null,
+        notes: "MasterCare weekly outstanding report sent to billing@mastercareplan.com for week of Oct 05 2026.",
+        contact_date: "2026-10-05" }], { alias: "lt", mc: true })).toEqual(["mc_long_term:rs"]);
+    });
+    it("a same-day effort still does not count, resend or not", () => {
+      expect(runWith([{ contact_method: "phone", outcome: "spoke_to_rp", contact_date: "2026-10-10" }])).toEqual([]);
+      expect(runWith([{ ...RESEND, contact_date: "2026-10-05" },
+                      { contact_method: "phone", outcome: "spoke_to_rp", contact_date: "2026-10-10" }])).toEqual([]);
+    });
+    it("isResendEffort: exact markers only", () => {
+      expect(isResendEffort({ outcome: "reminder_resent" })).toBe(true);
+      expect(isResendEffort({ outcome: "other", notes: "Invoice reminder resent: A1." })).toBe(true);
+      expect(isResendEffort({ outcome: "other", notes: "  invoice REMINDER resent: A1." })).toBe(true);
+      expect(isResendEffort({ outcome: "other", notes: "Resent invoice" })).toBe(false);
+      expect(isResendEffort({ outcome: "statement_sent", notes: "MasterCare weekly outstanding report sent" })).toBe(false);
+      expect(isResendEffort({ outcome: "other", notes: null })).toBe(false);
+      expect(isResendEffort(null)).toBe(false);
+    });
+    it("only Recently Recovered changes: a resend-only account still shows its resend in the past-due list", () => {
+      const m3 = buildCollectionsReview({
+        invoices: [inv({ id: "o1", resident_id: "ro", payer_alias_id: "pp", due_date: "2026-09-01", balance: 80 })],
+        payments: [], cases: [{ id: "co", resident_id: "ro", payer_alias_id: "pp", status: "active" }],
+        efforts: [{ id: "eo", collection_case_id: "co", ...RESEND, contact_date: "2026-10-05" }],
+        promises: [], plans: [], aliasMap, today: TODAY, includeMasterCare: false,
+      });
+      const acc = m3.groups[0].accounts.find(a => a.resident_id === "ro");
+      expect(acc.efforts.map(e => e.id)).toEqual(["eo"]);
+      expect(acc.noEffort).toBe(false);
+      expect(acc.lastEffortDate).toBe("2026-10-05");
+    });
+  });
+
   it("PARTIAL when past-due balance remains, PAID IN FULL when none", () => {
     expect(rec.find(a => a.resident_id === "r1").recoveryStatus).toBe("PARTIAL");
     expect(rec.find(a => a.resident_id === "r1").remaining).toBe(150);
