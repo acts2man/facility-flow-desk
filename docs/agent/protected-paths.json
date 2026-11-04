@@ -1,0 +1,212 @@
+{
+  "version": 1,
+  "description": "Machine-readable protected-path rules. Single source for: the CI check (scripts/check-protected-paths.mjs, run by .github/workflows/protected-paths.yml), the Claude Code PreToolUse guards (.claude/hooks/guard.mjs), and the drift test that keeps .github/CODEOWNERS in step (scripts/__tests__/protectedPaths.test.js). Human-readable policy: docs/agent/AUTONOMOUS_WORKFLOW.md.",
+  "authorizers": ["acts2man"],
+  "tiers": {
+    "2": {
+      "name": "owner approval",
+      "ci": "A PR comment by an authorizer: `/authorize-protected tier2 <full head sha>` (or tier3), or an approving review by an authorizer on the current head sha.",
+      "local": "Set CLAUDE_PROTECTED_AUTH=tier2 in the environment that launches Claude Code. Agents cannot set it for their own hooks."
+    },
+    "3": {
+      "name": "locked (exact-form authorization)",
+      "ci": "A PR comment by an authorizer: `/authorize-protected tier3 <full head sha>` that ALSO contains the BILLING_GUARDRAIL.md exact form: `I authorize modification to <function> for <reason>`.",
+      "local": "Set CLAUDE_PROTECTED_AUTH=tier3 in the environment that launches Claude Code."
+    }
+  },
+  "rules": [
+    {
+      "id": "billing-engine",
+      "tier": 3,
+      "reason": "Live billing engine and invoice numbering. BILLING_GUARDRAIL.md requires the operator's exact-form authorization before any modification, and a Modification log entry afterwards.",
+      "docs": ["BILLING_GUARDRAIL.md", "src/BILLING_ARCHITECTURE.md", "src/PRIVATE_PAY_BILLING_RULES.md"],
+      "requiresAlsoChanged": ["BILLING_GUARDRAIL.md"],
+      "patterns": [
+        "BILLING_GUARDRAIL.md",
+        "base44/**",
+        "supabase/functions/triggerCatchUpOnProfileCreate/**",
+        "supabase/functions-snapshot/generate_invoices_for_profile.sql",
+        "supabase/functions-snapshot/generate_admission_catchup_for_profile.sql",
+        "supabase/functions-snapshot/compute_admission_catchup.sql",
+        "supabase/functions-snapshot/activate_resident.sql",
+        "supabase/functions-snapshot/claim_invoice_number.sql",
+        "supabase/functions-snapshot/claim_invoice_number_2.sql",
+        "supabase/functions-snapshot/derive_usage_based_segments.sql",
+        "supabase/functions-snapshot/advance_next_invoice_date.sql",
+        "supabase/functions-snapshot/advance_anchor.sql",
+        "supabase/functions-snapshot/apply_hold_adjustment.sql",
+        "supabase/functions-snapshot/apply_transfer_hold_adjustment.sql",
+        "supabase/functions-snapshot/billing_period_start.sql",
+        "supabase/functions-snapshot/compute_billing_period.sql",
+        "supabase/functions-snapshot/compute_next_invoice_date_from_start.sql",
+        "supabase/functions-snapshot/enforce_mc_recup_billing_type.sql",
+        "supabase/functions-snapshot/run_recurring_billing.sql",
+        "supabase/functions-snapshot/run_recuperative_autostop.sql",
+        "supabase/functions-snapshot/generate_transfer_final_invoice.sql",
+        "supabase/functions-snapshot/generate_discharge_final_invoice.sql",
+        "supabase/functions-snapshot/generate_loa_invoice.sql",
+        "src/database/migration-claim-invoice-number.sql"
+      ],
+      "contentPatterns": [
+        {
+          "label": "a migration (re)defines a locked billing function",
+          "appliesTo": ["supabase/migrations/**", "**/*.sql"],
+          "regex": "(create|replace)\\s+(or\\s+replace\\s+)?function\\s+(public\\.)?\"?(generate_invoices_for_profile|generate_admission_catchup_for_profile|compute_admission_catchup|activate_resident|claim_invoice_number|derive_usage_based_segments|advance_next_invoice_date|advance_anchor|apply_hold_adjustment|apply_transfer_hold_adjustment|billing_period_start|compute_billing_period|compute_next_invoice_date_from_start|enforce_mc_recup_billing_type|run_recurring_billing|run_recuperative_autostop|generate_transfer_final_invoice|generate_discharge_final_invoice|generate_loa_invoice)\\b"
+        }
+      ]
+    },
+    {
+      "id": "payments-core",
+      "tier": 3,
+      "reason": "The payment/1099 single source of truth (the sacred quad, one rate-resolution function, payout loop rules). docs/PAYMENT_1099_ARCHITECTURE.md section 12 is a contract every PR must honor. Money-moving database functions.",
+      "docs": ["docs/PAYMENT_1099_ARCHITECTURE.md", "CLAUDE_OPERATING_RULES.md"],
+      "patterns": [
+        "docs/PAYMENT_1099_ARCHITECTURE.md",
+        "supabase/functions-snapshot/generate_disbursement_batch.sql",
+        "supabase/functions-snapshot/get_period_payout_preview.sql",
+        "supabase/functions-snapshot/edit_payment_amount.sql",
+        "supabase/functions-snapshot/guard_payment_not_income_coded.sql",
+        "supabase/functions-snapshot/reconcile_deposit_to_payment.sql",
+        "supabase/functions-snapshot/reconcile_deposit_to_payments.sql",
+        "supabase/functions-snapshot/match_deposit_to_payments.sql"
+      ],
+      "contentPatterns": [
+        {
+          "label": "a migration (re)defines a payment / payout / 1099 function",
+          "appliesTo": ["supabase/migrations/**", "**/*.sql"],
+          "regex": "(create|replace)\\s+(or\\s+replace\\s+)?function\\s+(public\\.)?\"?(record_contractor_payment|record_transport_payout|record_payment|record_bed_lease_payout|void_contractor_payment|payout_rate_at_home|payout_rate_type_at_home|generate_disbursement_batch|create_extra_days_payout|form_1099_report_rows|get_form_1099_report|get_vendor_1099_ytd|can_run_payout|edit_payment_amount|get_outstanding_payouts|get_period_payout_preview)\\b"
+        }
+      ]
+    },
+    {
+      "id": "deploy-surface",
+      "tier": 3,
+      "reason": "supabase/config.toml decides which edge functions a merge deploys. hold-notification-check must only move forward (CLAUDE.md section 11: do not revert #937).",
+      "docs": ["CLAUDE.md", "supabase/functions-snapshot/README.md"],
+      "patterns": ["supabase/config.toml", "supabase/functions/hold-notification-check/**", "docs/archive/hold-notification-check*"]
+    },
+    {
+      "id": "migrations",
+      "tier": 2,
+      "reason": "Schema reaches production only by merging a migration file to main (CLAUDE.md section 0A). Includes RLS, grants and SECURITY DEFINER functions.",
+      "docs": ["CLAUDE.md", "docs/MIGRATION_CUTOVER_PLAN.md"],
+      "patterns": [
+        "supabase/migrations/**",
+        "supabase/rollback/**",
+        "supabase/seed/**",
+        "supabase/functions-snapshot/**",
+        ".github/recovered-migrations.txt",
+        "scripts/lint-migrations.mjs",
+        "scripts/reconcile-migration-history.sh",
+        "db/**"
+      ]
+    },
+    {
+      "id": "edge-functions-and-integrations",
+      "tier": 2,
+      "reason": "Edge functions hold service-role access and external integrations (Stripe, Resend, Pingram, sensitive documents, payment links, timesheet and pay portals).",
+      "docs": ["CLAUDE.md", "docs/runbooks/scheduled-functions.md"],
+      "patterns": ["supabase/functions/**"]
+    },
+    {
+      "id": "permissions-and-access",
+      "tier": 2,
+      "reason": "Role gates, inbox access and the data-access layer. Client gates must match their SQL twins (see CLAUDE.md section 8 and section 10).",
+      "docs": ["CLAUDE.md", "docs/TASK_ROUTING_AND_VERIFICATION.md", "docs/TASK_ERROR_FOUND_ROUTING.md"],
+      "patterns": [
+        "src/lib/permissions.js",
+        "src/lib/threadAccess.js",
+        "src/lib/alertVisibility.js",
+        "src/lib/supabaseClient.js",
+        "src/api/**"
+      ]
+    },
+    {
+      "id": "payments-and-payouts-ui",
+      "tier": 2,
+      "reason": "Client payment, payout, vendor-1099 and PNI logic. Read docs/PAYMENT_1099_ARCHITECTURE.md first; never add stored derived totals.",
+      "docs": ["docs/PAYMENT_1099_ARCHITECTURE.md"],
+      "patterns": [
+        "src/components/payments/**",
+        "src/lib/payment*.js",
+        "src/lib/payout*.js",
+        "src/lib/payroll*.js",
+        "src/lib/invoice*.js",
+        "src/lib/pni*.js",
+        "src/lib/vendor1099.js",
+        "src/lib/transportPayouts.js",
+        "src/lib/transportRidePricing.js",
+        "src/lib/transportRides.js",
+        "src/pages/Payments.jsx",
+        "src/pages/CheckRegister.jsx",
+        "src/pages/Form1099Report.jsx",
+        "src/pages/PayoutRuns.jsx",
+        "src/pages/PayoutPreview.jsx",
+        "src/pages/PayoutStatements.jsx",
+        "src/pages/TransportationPayouts.jsx"
+      ]
+    },
+    {
+      "id": "governance-and-tooling",
+      "tier": 2,
+      "reason": "The files that enforce every other rule (CI, hooks, agents, lint, deploy and dependency surface). A change here can silently weaken the controls.",
+      "docs": ["docs/agent/AUTONOMOUS_WORKFLOW.md"],
+      "patterns": [
+        ".github/**",
+        ".claude/**",
+        "docs/agent/protected-paths.json",
+        "scripts/check-protected-paths.mjs",
+        "scripts/lint-ratchet.mjs",
+        "scripts/eslint-baseline.json",
+        "scripts/lib/**",
+        "scripts/agent/**",
+        "eslint.config.js",
+        "vitest.config.js",
+        "vite.config.js",
+        "package.json",
+        "package-lock.json",
+        "bun.lock",
+        "vercel.json",
+        "netlify.toml",
+        ".env*",
+        "CLAUDE.md",
+        "CLAUDE_OPERATING_RULES.md"
+      ]
+    },
+    {
+      "id": "operating-docs",
+      "tier": 2,
+      "reason": "Documents that other rules defer to. Editing them changes policy, not just prose.",
+      "docs": ["CLAUDE.md"],
+      "patterns": [
+        "docs/MIGRATION_CUTOVER_PLAN.md",
+        "docs/TASK_ROUTING_AND_VERIFICATION.md",
+        "docs/TASK_ERROR_FOUND_ROUTING.md"
+      ]
+    }
+  ],
+  "bash": {
+    "denyAlways": [
+      { "regex": "\\bgit\\s+push\\b[^;&|]*(\\s|:|/)(main|master)\\b", "why": "Never push to main. Push a feature branch and open a draft PR." },
+      { "regex": "\\bgit\\s+push\\b[^;&|]*--delete\\b", "why": "Deleting remote branches needs the owner." },
+      { "regex": "\\bgit\\s+push\\b[^;&|]*\\s:\\S+", "why": "A `:ref` push deletes a remote ref." },
+      { "regex": "\\bgh\\s+pr\\s+(merge|ready|review)\\b", "why": "Agents never merge, approve, or mark ready." },
+      { "regex": "\\bgh\\s+api\\b[^;&|]*(-X|--method)\\s*(PUT|PATCH|DELETE|POST)\\b[^;&|]*(merge|reviews|labels|branches)", "why": "Agents never merge, review, label or change branches through the API." },
+      { "regex": "\\bsupabase\\s+(db\\s+(push|reset|remote|dump)|functions\\s+(deploy|delete)|migration\\s+(up|repair)|link|secrets|branches|projects|start)\\b", "why": "Schema and functions reach production only by merging to main (CLAUDE.md section 0A and 11)." },
+      { "regex": "\\b(netlify|vercel|npx\\s+netlify)\\s+(deploy|--prod)", "why": "Deploys happen only on merge to main." },
+      { "regex": "\\bnpm\\s+publish\\b", "why": "No publishing." },
+      { "regex": "\\b(curl|wget)\\b[^;&|]*(supabase\\.co|api\\.stripe\\.com|slack\\.com|api\\.resend\\.com|telnyx\\.com|pingram)", "why": "No direct calls to production services or messaging APIs from the shell." },
+      { "regex": "\\bpsql\\b[^;&|]*(supabase\\.co|pooler\\.supabase)", "why": "Never connect to the live database from the shell." }
+    ],
+    "askAlways": [
+      { "regex": "\\bgit\\s+push\\b[^;&|]*(--force\\b|--force-with-lease|\\s-f\\b)", "why": "Force-push rewrites history. Only on a branch whose PR is unmerged, and only with the owner's OK (CLAUDE.md RULE 4)." },
+      { "regex": "\\bgit\\s+reset\\s+--hard\\b", "why": "Discards work." }
+    ],
+    "writeTokens": ["\\s>>?\\s*\\S", "\\btee\\b", "\\bsed\\s+(-[a-zA-Z]*i|--in-place)", "\\bperl\\s+-[a-zA-Z]*i", "\\b(mv|cp|rm|truncate|install|ln)\\b", "\\bgit\\s+(checkout|restore|apply|rm|mv)\\b", "\\bpatch\\b", "\\bdd\\b"]
+  },
+  "sql": {
+    "description": "Only read-only SQL may be sent to the live database through MCP. Anything else is denied; the owner runs it.",
+    "allowedFirstWords": ["select", "with", "explain", "show", "table", "values"],
+    "forbiddenWords": ["insert", "update", "delete", "drop", "alter", "create", "grant", "revoke", "truncate", "merge", "copy", "call", "do", "vacuum", "analyze", "reindex", "cluster", "refresh", "comment", "lock", "listen", "notify", "set", "reset", "begin", "commit", "rollback", "savepoint", "prepare", "execute", "pg_sleep", "pg_terminate_backend", "pg_cancel_backend", "nextval", "setval", "lo_import", "lo_export", "dblink", "pg_read_file", "pg_read_binary_file", "pg_ls_dir", "pg_stat_file", "set_config"]
+  }
+}
