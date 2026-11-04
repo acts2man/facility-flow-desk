@@ -1,0 +1,49 @@
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -9,8 +9,8 @@
+ #   - The 260 `unused-imports/no-unused-imports` ESLint errors: frozen in
+ #     scripts/eslint-baseline.json; the ratchet fails only on NEW errors.
+ #
+-# Required-check names for branch protection: "ci / test", "ci / build", "ci / lint-ratchet",
+-# "ci / sql-proofs-extra". Read-only token: nothing here can write to the repository.
++# Required-check names for the ruleset (a status context is the JOB name, not "workflow / job"): `ci-test`,
++# `ci-build`, `ci-lint-ratchet`, `ci-sql-proofs-extra`. Unique prefixes so no other workflow or app can collide. Read-only token: nothing here can write to the repository.
+ 
+ on:
+   pull_request:
+@@ -26,7 +26,7 @@
+ 
+ jobs:
+   test:
+-    name: test
++    name: ci-test
+     runs-on: ubuntu-latest
+     timeout-minutes: 20
+     steps:
+@@ -40,7 +40,7 @@
+         run: npx vitest run
+ 
+   build:
+-    name: build
++    name: ci-build
+     runs-on: ubuntu-latest
+     timeout-minutes: 20
+     steps:
+@@ -54,7 +54,7 @@
+         run: npm run build
+ 
+   lint-ratchet:
+-    name: lint-ratchet
++    name: ci-lint-ratchet
+     runs-on: ubuntu-latest
+     timeout-minutes: 15
+     steps:
+@@ -69,7 +69,7 @@
+ 
+   sql-proofs-extra:
+     # Proof suites that existed in scripts/ but were not run by verify-migrations.yml.
+-    name: sql-proofs-extra
++    name: ci-sql-proofs-extra
+     runs-on: ubuntu-latest
+     timeout-minutes: 15
+     steps:

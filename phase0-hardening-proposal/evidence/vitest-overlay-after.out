@@ -1,0 +1,14 @@
+ ✓ src/lib/__tests__/agent/protectedPaths.test.js (20 tests) 31ms
+ ✓ src/lib/__tests__/agent/agentConfig.test.js (15 tests) 15ms
+ ✓ src/lib/__tests__/agent/repairLedger.test.js (4 tests) 4ms
+ ✓ src/lib/__tests__/agent/lintRatchet.test.js (4 tests) 5ms
+ ✓ src/lib/__tests__/agent/gateHardening.test.js (36 tests) 1004ms
+   ✓ H1: the GitHub 3,000-file listing cap no longer hides protected files > a protected file that is #3001+ is still found (git has no cap)  734ms
+ ✓ src/lib/__tests__/agent/domainIndex.test.js (3 tests) 5ms
+ ✓ src/lib/__tests__/agent/hookGuard.test.js (10 tests) 1410ms
+
+ Test Files  7 passed (7)
+      Tests  92 passed (92)
+   Start at  05:20:21
+   Duration  1.74s (transform 249ms, setup 0ms, collect 398ms, tests 2.47s, environment 1ms, prepare 520ms)
+

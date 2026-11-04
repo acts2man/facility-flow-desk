@@ -1,0 +1,19 @@
+== A. proof test BEFORE function hardening (expect FAIL naming the definer functions)
+psql:/var/tmp/pgdemo-agentro/01_rollback_test.sql:41: ERROR:  FAIL agent_ro can EXECUTE SECURITY DEFINER functions: record_payment(numeric), harmless()
+== B. THE HOLE: agent_ro calls a write RPC through the default PUBLIC grant
+ record_payment 
+----------------
+payment rows now: 2
+== C. direct table access is refused
+ERROR:  permission denied for table resident
+ERROR:  permission denied for table payment
+ERROR:  permission denied for table payment
+ 20261104000000 | x
+(1 row)
+
+ERROR:  permission denied for schema supabase_migrations
+== D. apply 02 hardening, then re-run
+ERROR:  permission denied for function record_payment
+payment rows now: 2
+== E. proof test AFTER hardening (expect AGENT_RO_PROOF_OK)
+psql:/var/tmp/pgdemo-agentro/01_rollback_test.sql:41: ERROR:  AGENT_RO_PROOF_OK (rolled back on purpose)

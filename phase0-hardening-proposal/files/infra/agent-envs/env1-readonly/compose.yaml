@@ -1,0 +1,45 @@
+name: agent-env1-readonly
+# The agent container is attached ONLY to an internal network (no route to the internet or the host).
+# The sole way out is the egress proxy, which allows the model API and nothing else.
+services:
+  egress-proxy:
+    image: REPLACE_SQUID_IMAGE_BY_DIGEST
+    volumes: ["./squid.conf:/etc/squid/squid.conf:ro"]
+    networks: [isolated, outbound]
+    read_only: true
+    tmpfs: ["/var/run", "/var/spool/squid", "/var/log/squid"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  analysis:
+    image: REPLACE_AGENT_IMAGE_BY_DIGEST
+    depends_on: [egress-proxy]
+    networks: [isolated]
+    user: "10001:10001"
+    read_only: true
+    tmpfs: ["/tmp:size=64m", "/home/agent:size=64m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 2g
+    environment:
+      HTTPS_PROXY: http://egress-proxy:3128
+      HTTP_PROXY: http://egress-proxy:3128
+    secrets: [anthropic_api_key]          # a spend-capped, model-only key; the ONLY credential in this environment
+    volumes:
+      - "${REPO_SNAPSHOT}:/workspace:ro"
+      - "./managed-settings.json:/etc/claude-code/managed-settings.json:ro"
+      - "./agents:/etc/agent/agents:ro"
+      - "${PROMPT_FILE}:/input/prompt.md:ro"
+    working_dir: /workspace
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        ANTHROPIC_API_KEY="$$(cat /run/secrets/anthropic_api_key)" exec claude -p "$$(cat /input/prompt.md)"
+        --bare --tools "Read,Grep,Glob" --strict-mcp-config --setting-sources "" --no-session-persistence
+        --permission-mode dontAsk --max-turns 40 --output-format json
+        --agents "$$(cat /etc/agent/agents/agents.json)"
+networks:
+  isolated: { internal: true }
+  outbound: {}
+secrets:
+  anthropic_api_key: { file: /etc/agent/secrets/anthropic_api_key }

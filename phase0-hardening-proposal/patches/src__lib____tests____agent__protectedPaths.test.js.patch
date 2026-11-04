@@ -1,0 +1,78 @@
+--- a/src/lib/__tests__/agent/protectedPaths.test.js
++++ b/src/lib/__tests__/agent/protectedPaths.test.js
+@@ -5,13 +5,12 @@
+ import { readFileSync } from "node:fs";
+ import { join } from "node:path";
+ import {
+-  globToRegExp, matchesGlob, matchPath, evaluateChange, evaluateAuthorization, checkWritePath,
++  globToRegExp, matchesGlob, matchPath, evaluateChange, checkWritePath,
+   checkBashCommand, checkReadonlyBash, checkRestrictedWrite, checkReadonlySql, addedLines,
+ } from "../../../../scripts/lib/protectedPaths.mjs";
+ 
+ const ROOT = join(__dirname, "../../../..");
+ const rules = JSON.parse(readFileSync(join(ROOT, "docs/agent/protected-paths.json"), "utf8"));
+-const SHA = "a".repeat(40);
+ 
+ describe("glob matching", () => {
+   it("** crosses directories, * does not", () => {
+@@ -48,11 +47,11 @@
+   it("every BILLING_GUARDRAIL.md protected function is covered by a tier-3 path rule and a content rule", () => {
+     const guardrail = readFileSync(join(ROOT, "BILLING_GUARDRAIL.md"), "utf8");
+     const fns = ["generate_invoices_for_profile", "generate_admission_catchup_for_profile", "compute_admission_catchup", "activate_resident"];
+-    const cps = rules.rules.flatMap((r) => r.contentPatterns || []).map((c) => new RegExp(c.regex, "i"));
++    const locked = new Set(rules.rules.flatMap((r) => r.contentTokens || []).flatMap((c) => c.names));
+     for (const fn of fns) {
+       expect(guardrail).toContain(fn);
+       expect(matchPath(rules, `supabase/functions-snapshot/${fn}.sql`).some((h) => h.rule.tier === 3), fn).toBe(true);
+-      expect(cps.some((re) => re.test(`create or replace function public.${fn}(`)), `content ${fn}`).toBe(true);
++      expect(locked.has(fn), `content ${fn}`).toBe(true);
+     }
+     expect(matchPath(rules, "supabase/functions/triggerCatchUpOnProfileCreate/index.ts").some((h) => h.rule.tier === 3)).toBe(true);
+     expect(matchPath(rules, "BILLING_GUARDRAIL.md").some((h) => h.rule.tier === 3)).toBe(true);
+@@ -103,41 +102,11 @@
+   });
+ });
+ 
+-describe("evaluateAuthorization (bound to the head sha)", () => {
+-  const owner = { user: { login: "acts2man" }, author_association: "OWNER" };
+-  it("no protected paths: ok", () => {
+-    expect(evaluateAuthorization({ rules, requiredTier: 0, headSha: SHA }).ok).toBe(true);
+-  });
+-  it("tier 2 via comment for the current sha", () => {
+-    const c = [{ ...owner, body: `/authorize-protected tier2 ${SHA}` }];
+-    expect(evaluateAuthorization({ rules, requiredTier: 2, headSha: SHA, comments: c }).ok).toBe(true);
+-  });
+-  it("a comment for an OLD sha is rejected after a new push", () => {
+-    const c = [{ ...owner, body: `/authorize-protected tier2 ${"b".repeat(40)}` }];
+-    expect(evaluateAuthorization({ rules, requiredTier: 2, headSha: SHA, comments: c }).ok).toBe(false);
+-  });
+-  it("a non-authorizer or non-owner association is rejected", () => {
+-    expect(evaluateAuthorization({ rules, requiredTier: 2, headSha: SHA, comments: [{ user: { login: "someone" }, author_association: "OWNER", body: `/authorize-protected tier2 ${SHA}` }] }).ok).toBe(false);
+-    expect(evaluateAuthorization({ rules, requiredTier: 2, headSha: SHA, comments: [{ user: { login: "acts2man" }, author_association: "NONE", body: `/authorize-protected tier2 ${SHA}` }] }).ok).toBe(false);
+-  });
+-  it("a tier 2 comment does not satisfy tier 3", () => {
+-    const c = [{ ...owner, body: `/authorize-protected tier2 ${SHA}` }];
+-    expect(evaluateAuthorization({ rules, requiredTier: 3, headSha: SHA, comments: c }).ok).toBe(false);
+-  });
+-  it("tier 3 needs the BILLING_GUARDRAIL exact form in the same comment", () => {
+-    const bare = [{ ...owner, body: `/authorize-protected tier3 ${SHA}` }];
+-    expect(evaluateAuthorization({ rules, requiredTier: 3, headSha: SHA, comments: bare }).ok).toBe(false);
+-    const full = [{ ...owner, body: `/authorize-protected tier3 ${SHA}\nYes, I authorize modification to generate_invoices_for_profile for the gap fix.` }];
+-    expect(evaluateAuthorization({ rules, requiredTier: 3, headSha: SHA, comments: full }).ok).toBe(true);
+-  });
+-  it("an approving review counts for tier 2 only, only on the current sha", () => {
+-    const rv = (sha) => [{ user: { login: "acts2man" }, state: "APPROVED", commit_id: sha }];
+-    expect(evaluateAuthorization({ rules, requiredTier: 2, headSha: SHA, reviews: rv(SHA) }).ok).toBe(true);
+-    expect(evaluateAuthorization({ rules, requiredTier: 2, headSha: SHA, reviews: rv("c".repeat(40)) }).ok).toBe(false);
+-    expect(evaluateAuthorization({ rules, requiredTier: 3, headSha: SHA, reviews: rv(SHA) }).ok).toBe(false);
+-  });
+-  it("a malformed head sha fails closed", () => {
+-    expect(evaluateAuthorization({ rules, requiredTier: 2, headSha: "abc" }).ok).toBe(false);
++describe("comment-based authorization is gone (hardening)", () => {
++  it("the module no longer exports evaluateAuthorization and the rules name no authorizers", async () => {
++    const mod = await import("../../../../scripts/lib/protectedPaths.mjs");
++    expect(mod.evaluateAuthorization).toBeUndefined();
++    expect(rules.authorizers).toBeUndefined();
+   });
+ });
+ 
