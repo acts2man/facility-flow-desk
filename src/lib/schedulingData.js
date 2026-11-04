@@ -333,21 +333,28 @@ export async function getSchedulingBootstrap() {
 // ── Staff who HAVE a pay rate on file (id-only — never an amount) ───────────
 // Used by the board's NO-PAY-RATE issue detector. A scheduler / Team Lead may
 // not see pay AMOUNTS (payRateVisibility gates the columns), but they must be
-// able to see WHO would be paid $0. This returns only the set of staff ids that
-// carry a rate SOMEWHERE — on `staff.pay_rate` OR on any `staff_role_assignment`
-// row — by FILTERING on the pay column without ever SELECTING it. The dollar
+// able to see WHO would be paid $0. Same lookup order as the one rate
+// definition, public.payout_rate_at_home() (2026-11-04): a home's own rate,
+// else the person's default. The set holds
+//   '<staff_id>'               a DEFAULT rate on `staff.pay_rate` (every home)
+//   '<staff_id>@<facility_id>' an ACTIVE role row with its own rate there
+// built by FILTERING on the pay column without ever SELECTING it. The dollar
 // figure never crosses the wire; only ids do. Enhancement-only: on any error it
 // returns an empty set and the detector simply skips the rule (see caller).
+export const payRateHomeKey = (staffId, facilityId) => `${staffId}@${facilityId}`;
+
 export async function getStaffWithPayRate() {
   const ids = new Set();
   const [staffR, sraR] = await Promise.all([
     supabase.from('staff').select('id').not('pay_rate', 'is', null),
-    supabase.from('staff_role_assignment').select('staff_id').not('pay_rate', 'is', null),
+    supabase.from('staff_role_assignment').select('staff_id,facility_id').eq('status', 'active').not('pay_rate', 'is', null),
   ]);
   if (staffR.error) throw staffR.error;
   (staffR.data || []).forEach((r) => { if (r.id) ids.add(r.id); });
   // staff_role_assignment is enhancement data — degrade gracefully if it errors.
-  if (!sraR.error) (sraR.data || []).forEach((r) => { if (r.staff_id) ids.add(r.staff_id); });
+  if (!sraR.error) (sraR.data || []).forEach((r) => {
+    if (r.staff_id && r.facility_id) ids.add(payRateHomeKey(r.staff_id, r.facility_id));
+  });
   return ids;
 }
 

@@ -4,6 +4,7 @@ import PayrollAccessGuard from "@/components/PayrollAccessGuard";
 import PageHeader from "@/components/PageHeader";
 import PayPeriodHeader from "@/components/scheduling/PayPeriodHeader";
 import PayoutPreviewPanel from "@/components/scheduling/PayoutPreviewPanel";
+import PayoutPrepWarnings from "@/components/payroll/PayoutPrepWarnings";
 import { getPayPeriod, getSchedulingBootstrap } from "@/lib/schedulingData";
 import { todayLA } from "@/lib/dateLA";
 
@@ -86,6 +87,8 @@ function PayoutPreviewContent() {
           Failed to load the pay period: {periodQ.error.message || String(periodQ.error)}
         </div>
       )}
+
+      <PayoutPrepWarnings />
 
       <PayoutPreviewPanel period={period} llcLabelFor={llcLabelFor} />
     </div>

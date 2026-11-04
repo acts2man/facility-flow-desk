@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
 import PayrollAccessGuard from "@/components/PayrollAccessGuard";
 import PageHeader from "@/components/PageHeader";
+import PayoutPrepWarnings from "@/components/payroll/PayoutPrepWarnings";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -90,6 +91,10 @@ export default function PayrollDashboard() {
           Export Disbursements
         </Button>
       </PageHeader>
+
+      <div className="mb-4">
+        <PayoutPrepWarnings />
+      </div>
 
       {isLoading ? (
         <div className="flex items-center justify-center h-64">
