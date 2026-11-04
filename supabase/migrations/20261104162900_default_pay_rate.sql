@@ -46,6 +46,26 @@
 -- Dry run: supabase/tests/default_pay_rate/01_rollback_test.sql.
 
 
+-- ── 0. Snapshot with the OLD rule, before anything below is replaced ─────────
+-- An inline copy of the two helpers exactly as they are before this migration
+-- (their own gate would return no rows here). Used ONLY by check d at the end,
+-- so the check also covers the change to the helpers themselves, not just the
+-- data step. Not a second definition: it is dropped at commit.
+CREATE TEMP TABLE _dpr_old ON COMMIT DROP AS
+WITH role_rate AS (
+  SELECT sra.staff_id, sra.facility_id, max(sra.pay_rate) AS pay_rate,
+         (array_agg(sra.pay_rate_type ORDER BY sra.pay_rate DESC NULLS LAST, sra.id))[1] AS pay_rate_type
+    FROM public.staff_role_assignment sra
+   WHERE sra.status = 'active' AND sra.staff_id IS NOT NULL AND sra.facility_id IS NOT NULL
+   GROUP BY sra.staff_id, sra.facility_id
+)
+SELECT st.id AS staff_id, f.id AS facility_id,
+       COALESCE(rr.pay_rate, st.pay_rate) AS pay_rate,
+       COALESCE(rr.pay_rate_type, st.pay_rate_type) AS pay_rate_type
+  FROM public.staff st
+  CROSS JOIN public.facility f
+  LEFT JOIN role_rate rr ON rr.staff_id = st.id AND rr.facility_id = f.id;
+
 -- ── 1. The one rate definition ──────────────────────────────────────────────
 
 CREATE OR REPLACE FUNCTION public.payout_rate_at_home()
@@ -1109,6 +1129,18 @@ begin
    where b.pay_rate is not null
      and (a.pay_rate is distinct from b.pay_rate
           or coalesce(a.pay_rate_type, 'daily') <> coalesce(b.pay_rate_type, 'daily'));
+  -- ...and against the OLD rule (section 0), so a change in the helpers is caught too.
+  if v_bad is null then
+    select string_agg(format('%s @ %s: %s/%s -> %s/%s (old rule)', o.staff_id, o.facility_id,
+                             o.pay_rate, coalesce(o.pay_rate_type, 'blank'),
+                             a.pay_rate, coalesce(a.pay_rate_type, 'blank')), '; ')
+      into v_bad
+      from _dpr_old o
+      left join _dpr_after a on a.staff_id = o.staff_id and a.facility_id = o.facility_id
+     where o.pay_rate is not null
+       and (a.pay_rate is distinct from o.pay_rate
+            or coalesce(a.pay_rate_type, 'daily') <> coalesce(o.pay_rate_type, 'daily'));
+  end if;
   if v_bad is not null or v_after <> v_before then
     raise exception 'default pay rate migration STOPPED - nothing applied. A resolved rate would change (% before, % after): %',
       v_before, v_after, coalesce(v_bad, 'row count changed');

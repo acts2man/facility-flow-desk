@@ -31,14 +31,20 @@ export const ROLE_PAY_FIELDS = [
 
 const roleKey = (facility_id, staff_role) => `${facility_id}::${staff_role}`;
 
-/** The pay a home row stores: its override, or NULL ("uses the default"). */
-export function homeOverrideFor(group, facilityId, defaultPay) {
+/**
+ * The pay a home row stores: its override, or NULL ("uses the default").
+ * `otherRateAtHome`: another role row at the same home carries a rate. Then a
+ * rate equal to the default is KEPT, because payout_rate_at_home takes the
+ * highest rate across every active row at a home: nulling this one would let
+ * the other (possibly lower) rate win.
+ */
+export function homeOverrideFor(group, facilityId, defaultPay, otherRateAtHome = false) {
   const o = group?.home_rates?.[facilityId];
   const rate = o?.pay_rate === "" || o?.pay_rate == null ? null : Number(o.pay_rate);
   if (rate == null || Number.isNaN(rate)) return { pay_rate: null, pay_rate_type: null };
   const type = o?.pay_rate_type || defaultPay?.pay_rate_type || null;
   const defRate = defaultPay?.pay_rate === "" || defaultPay?.pay_rate == null ? null : Number(defaultPay.pay_rate);
-  if (defRate != null && rate === defRate && (type || null) === (defaultPay?.pay_rate_type || null)) {
+  if (!otherRateAtHome && defRate != null && rate === defRate && (type || null) === (defaultPay?.pay_rate_type || null)) {
     return { pay_rate: null, pay_rate_type: null }; // same as the default -> uses default
   }
   return { pay_rate: rate, pay_rate_type: type };
@@ -69,7 +75,12 @@ export function planRoleAssignmentSave({
         status: "active",
       };
       if (includePay && g.home_rates) {
-        Object.assign(row, homeOverrideFor(g, fid, defaultPay));
+        const otherRateAtHome = (roleGroups || []).some((o) => o !== g
+          && (o.facility_ids || []).includes(fid)
+          && (o.home_rates
+            ? o.home_rates[fid]?.pay_rate !== "" && o.home_rates[fid]?.pay_rate != null
+            : o.pay_rate !== "" && o.pay_rate != null));
+        Object.assign(row, homeOverrideFor(g, fid, defaultPay, otherRateAtHome));
         row.pay_frequency = g.pay_frequency || null;
         row.pay_cycle_start_date = g.pay_cycle_start_date || null;
         row.pay_one_time_date = g.pay_one_time_date || null;

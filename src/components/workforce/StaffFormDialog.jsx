@@ -121,7 +121,10 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
 
   // Existing per-facility role rows for this staff (HR dimension).
   const { data: existingRoleRows = [] } = useQuery({
-    queryKey: ["staff-role-assignments", staff?.id],
+    // Keyed on pay visibility like StaffDetail: rows cached without the pay
+    // columns must never seed a payroll viewer's form (a save would blank
+    // every home override).
+    queryKey: ["staff-role-assignments", staff?.id, { payRates: showPayroll }],
     queryFn: () => base44.entities.StaffRoleAssignment.filter({ staff_id: staff.id }),
     enabled: !!staff?.id && open,
   });

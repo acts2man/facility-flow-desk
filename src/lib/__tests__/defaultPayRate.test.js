@@ -62,6 +62,9 @@ describe("migration: one rate definition", () => {
     expect(MIG).toContain("default pay rate migration STOPPED - nothing applied. Conflicting rates");
     expect(MIG).toContain("default pay rate migration STOPPED - nothing applied. A resolved rate would change");
     expect(MIG).not.toMatch(/delete\s+from\s+staff_role_assignment/i);
+    // check d also compares against the OLD rule, snapshotted before section 1.
+    expect(MIG.indexOf("CREATE TEMP TABLE _dpr_old")).toBeLessThan(MIG.indexOf("CREATE OR REPLACE FUNCTION public.payout_rate_at_home()"));
+    expect(MIG).toContain("from _dpr_old o");
   });
 });
 
@@ -76,6 +79,17 @@ describe("staff form save: default + optional home override", () => {
   it("an override equal to the default saves as NULL, so a raised default reaches it", () => {
     expect(homeOverrideFor(g({ h1: { pay_rate: 160, pay_rate_type: "daily" } }), "h1", def))
       .toEqual({ pay_rate: null, pay_rate_type: null });
+  });
+
+  it("a rate equal to the default is KEPT when another role at that home has a rate", () => {
+    const cg = { staff_role: "caregiver", facility_ids: ["h1"], home_rates: { h1: { pay_rate: 160, pay_rate_type: "daily" } } };
+    const lic = { staff_role: "licensee", facility_ids: ["h1"], home_rates: { h1: { pay_rate: 100, pay_rate_type: "daily" } } };
+    const { upserts } = planRoleAssignmentSave({
+      roleGroups: [cg, lic], staffId: "s1", primaryGroup: cg, primaryFacilityId: "h1",
+      loadedRows: [], includePay: true, defaultPay: def,
+    });
+    expect(upserts.find((r) => r.staff_role === "caregiver").pay_rate).toBe(160);
+    expect(upserts.find((r) => r.staff_role === "licensee").pay_rate).toBe(100);
   });
 
   it("a different rate is kept for that home only", () => {
