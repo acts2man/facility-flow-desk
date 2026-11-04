@@ -7,7 +7,7 @@ const jwt = (role) => `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ role 
 
 describe("secret scan", () => {
   it("finds real secret shapes and returns labels only", () => {
-    const labels = scanText(["-----BEGIN RSA PRIVATE KEY-----", "ghp_" + "a".repeat(36), "AKIA" + "A".repeat(16), "sk_live_" + "b".repeat(20), `const password = "${"x".repeat(26)}"`, jwt("service_role")].join("\n"));
+    const labels = scanText(["-----BEGIN " + "RSA PRIVATE KEY-----", "ghp_" + "a".repeat(36), "AKIA" + "A".repeat(16), "sk_live_" + "b".repeat(20), `const password = "${"x".repeat(26)}"`, jwt("service_role")].join("\n"));
     expect(labels).toEqual(expect.arrayContaining(["private-key-block", "github-token", "aws-access-key", "stripe-live-key", "credential-assignment", "jwt-non-anon-role"]));
     expect(JSON.stringify(labels)).not.toMatch(/ghp_|AKIA/);
   });
