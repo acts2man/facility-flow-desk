@@ -1,4 +1,5 @@
--- Scheduler token out of plain text in five pg_cron job bodies (2026-10-30).
+-- Scheduler token out of plain text in five pg_cron job bodies (written 2026-10-30; re-stamped 2026-11-04).
+-- Proof on a throwaway cluster: bash scripts/verify-cron-token-from-vault-sql.sh
 --
 -- Five hand-created jobs posted the scheduler token as a literal in their
 -- command text (readable by anyone who can read cron.job):
@@ -7,13 +8,13 @@
 --   deactivate-paid-payment-links-10min
 -- They now read it from the Vault secret 'timesheet_cron_token' at run time,
 -- exactly like send-alert-task-emails (jobid 38) already does. On 2026-10-30
--- that secret held the same value as the literal (checked read-only), so the
+-- that secret held the same value as the literal (checked read-only; re-checked 2026-11-04), so the
 -- token each function receives does not change.
 --
 -- Only each job's command changes (cron.alter_job, never a direct cron.job
 -- write); schedule and active flag are untouched. Re-running sets the same
--- commands again. Aborts if the Vault secret or any of the five jobs is
--- missing.
+-- commands again. Aborts (changing nothing) if the Vault secret or any of the
+-- five jobs is missing, or a job no longer calls the function listed here.
 --
 -- The edge functions compare against their CRON_TOKEN function secret; the
 -- matching code change (no literal in the source) is in the same PR and is
@@ -26,6 +27,7 @@ declare
   v_base constant text := 'https://ntkmjjfjlipdqxkykrtw.supabase.co/functions/v1/';
   r record;
   v_id bigint;
+  v_cmd text;
 begin
   -- No earlier migration has read Vault at apply time (only at run time), so a
   -- permission error here is reported and skipped rather than failing the
@@ -47,9 +49,14 @@ begin
       ('deactivate-paid-payment-links-10min', 'deactivate-paid-payment-links', true,  null)
     ) as t(jobname, fn, service_auth, action)
   loop
-    select jobid into v_id from cron.job where jobname = r.jobname;
+    select jobid, command into v_id, v_cmd from cron.job where jobname = r.jobname;
     if v_id is null then
       raise exception 'cron job "%" not found; not changing any cron job', r.jobname;
+    end if;
+    -- The whole command is rewritten, so refuse if the job no longer calls the function this migration expects
+    -- (someone repointed it since): better to stop than to silently undo that change.
+    if position(v_base || r.fn in v_cmd) = 0 then
+      raise exception 'cron job "%" no longer calls %; not changing any cron job', r.jobname, r.fn;
     end if;
 
     perform cron.alter_job(
