@@ -9,7 +9,7 @@
 // Pattern mirrors src/components/PayrollAccessGuard.jsx.
 
 import { filterAll } from "@/lib/paginatedFetch";
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -38,7 +38,15 @@ import {
   DATE_FORMAT_CHOICES,
 } from "@/lib/csvImport";
 import { handleImportedTransactionForReceipt } from "@/lib/cardReceiptMatch";
-import { applyVendorRules, describeApplyResult } from "@/lib/vendorRules";
+import { dragHasFiles, pickDroppedCsv } from "@/lib/csvFileDrop";
+import { describeApplyResult } from "@/lib/vendorRules";
+import {
+  idsForImportBatches,
+  applyVendorRulesChunked,
+  runPayeeAutoMatchChunked,
+  describePayeeRun,
+} from "@/lib/postImportMatching";
+import PayeeAutoMatchRerunCard from "@/components/finance/PayeeAutoMatchRerunCard";
 import ManualBankTransactionDialog from "@/components/finance/ManualBankTransactionDialog";
 import { Plus } from "lucide-react";
 
@@ -139,9 +147,16 @@ export default function BankImportPage() {
     queryKey: ["bank-transactions", "import-existing", bankAccountId, dateRange?.start, dateRange?.end],
     queryFn: async () => {
       if (!bankAccountId || !dateRange) return [];
-      // Pull a window slightly wider than the import range to be safe.
-      // We filter client-side.
-      return filterAll("BankTransaction", { bank_account_id: bankAccountId }, "");
+      // Only this account's rows inside the file's date range, filtered in
+      // the database. buildDedupMap keys on transaction_date + amount, so a
+      // row outside [start, end] can never match an incoming row — reading
+      // the account's whole history (1,600+ rows on the largest) added
+      // nothing but load.
+      return filterAll(
+        "BankTransaction",
+        { bank_account_id: bankAccountId, transaction_date: { $gte: dateRange.start, $lte: dateRange.end } },
+        "",
+      );
     },
     enabled: step === 4 && !!bankAccountId && !!dateRange,
   });
@@ -230,6 +245,9 @@ export default function BankImportPage() {
       .filter(({ r, idx }) => r.ok && (importAnyway || !dedupMap.has(idx)));
 
     let createdCount = 0;
+    // import_batch_id of every row this run created (one per row — see
+    // postImportMatching.idsForImportBatches). Drives the post-import steps.
+    const importedBatchIds = [];
     const skipped = []; // { reason }
     // When forcing the flagged rows through, they are being imported, not
     // deduped — so they don't count as "already in CRM" on the result screen.
@@ -265,6 +283,7 @@ export default function BankImportPage() {
           skipped.push({ rowIndex: idx, reason: "server_dedup" });
         } else {
           createdCount += 1;
+          if (data.import_batch_id) importedBatchIds.push(data.import_batch_id);
           // Card-charge -> receipt-request loop. Best-effort; never blocks import.
           await handleImportedTransactionForReceipt({
             bank_account_id: bankAccountId,
@@ -279,47 +298,51 @@ export default function BankImportPage() {
       }
     }
 
-    // Vendor rules, applied to the batch we just landed. Imported rows arrive
-    // with status='pending_coding' and no payee_vendor_id, so this is the point
-    // where a saved rule can actually earn its keep: it stamps the vendor and,
-    // when the LLC resolves to exactly one active facility, codes the row
-    // outright. NULL ids = "every pending_coding transaction" (the RPC's own
-    // sweep), which also catches rows stranded by earlier imports that ran
-    // before the rule existed. dry_run=false — this is the real run.
+    // Post-import matching, run ONLY on the rows this import created and in
+    // chunks of 100 (src/lib/postImportMatching.js). Both steps used to be
+    // called with no ids, which makes each RPC sweep the WHOLE pending queue
+    // in one request: after the October bulk imports that was 2,693 rows for
+    // the payee engine (~8 ms each), past the 8 s statement timeout, so a
+    // 486-row Love and Serenity import got "Payee auto-match could not run:
+    // canceling statement due to statement timeout" and nothing was matched.
+    // Older stranded rows are no longer swept here; use "Re-run payee
+    // auto-match" (PayeeAutoMatchRerunCard) for one LLC instead.
     //
-    // Best-effort: an RPC failure must never make a successful import look
+    // Best-effort: a failure here must never make a successful import look
     // failed. The counts (or the failure) are surfaced in the result screen.
-    let ruleApply = null;
-    let ruleApplyError = null;
+    let importedIds = [];
+    let idLookupError = null;
     if (createdCount > 0) {
       try {
-        ruleApply = await applyVendorRules({ dryRun: false });
+        importedIds = await idsForImportBatches(importedBatchIds);
       } catch (err) {
-        ruleApplyError = err?.message || "Unknown error";
+        idLookupError = err?.message || "Unknown error";
+      }
+    }
+
+    // Vendor rules on the new rows: stamps the vendor and, when the LLC
+    // resolves to exactly one active facility, codes the row outright.
+    let ruleApply = null;
+    let ruleApplyError = idLookupError ? `could not find the imported rows (${idLookupError})` : null;
+    if (importedIds.length > 0) {
+      ruleApply = await applyVendorRulesChunked(importedIds);
+      if (ruleApply.chunkErrors.length) {
+        ruleApplyError = `${ruleApply.chunkErrors.length} of ${ruleApply.chunks} batches failed: ${ruleApply.chunkErrors[0].error}`;
       }
     }
 
     // Shared payee-matching engine (check # -> check_register, ACH tail ->
-    // vendor.ach_account_last4) — the SAME engine the Payee Matching
-    // screen's "Run Scan" and Expense Coding's suggestion-on-open call
-    // (find_payee_matches, via run_payee_auto_match /
+    // vendor.ach_account_last4) — the SAME engine Expense Coding's
+    // suggestion-on-open calls (find_payee_matches, via run_payee_auto_match /
     // get_payee_match_suggestion — see
     // supabase/migrations/20260911073933_shared_payee_matching_engine.sql).
-    // Complements applyVendorRules above (name/pattern based) rather than
-    // replacing it — different signal, same "auto-code confident matches on
-    // import" goal. Bulk-applies CONFIDENT matches only; ambiguous rows are
-    // left for the Payee Matching queue. NULL ids = every eligible pending
-    // debit (its own sweep), so this also self-heals rows stranded by
-    // earlier imports. Best-effort: never makes a successful import look
-    // failed.
+    // Bulk-applies CONFIDENT matches only; ambiguous rows are left for review.
     let payeeMatchApply = null;
-    let payeeMatchApplyError = null;
-    if (createdCount > 0) {
-      try {
-        const res = await base44.functions.invoke("runPayeeAutoMatch", { dry_run: false });
-        payeeMatchApply = res?.data || null;
-      } catch (err) {
-        payeeMatchApplyError = err?.message || "Unknown error";
+    let payeeMatchApplyError = idLookupError ? `could not find the imported rows (${idLookupError})` : null;
+    if (importedIds.length > 0) {
+      payeeMatchApply = await runPayeeAutoMatchChunked(importedIds);
+      if (payeeMatchApply.chunkErrors.length) {
+        payeeMatchApplyError = `${payeeMatchApply.chunkErrors.length} of ${payeeMatchApply.chunks} batches failed: ${payeeMatchApply.chunkErrors[0].error}`;
       }
     }
 
@@ -360,10 +383,10 @@ export default function BankImportPage() {
 
     // e.g. "412 imported — 87 vendors matched, 12 fully coded, 75 need a home"
     if (createdCount > 0) {
-      const payeeMatchNote = payeeMatchApply?.committed?.length
-        ? ` ${payeeMatchApply.committed.length} payee${payeeMatchApply.committed.length === 1 ? "" : "s"} auto-matched by check#/ACH tail.`
-        : payeeMatchApplyError
-          ? ` Payee auto-match could not run: ${payeeMatchApplyError}.`
+      const payeeMatchNote = payeeMatchApplyError
+        ? ` Payee auto-match did not fully run: ${payeeMatchApplyError}.`
+        : payeeMatchApply?.committed?.length
+          ? ` ${payeeMatchApply.committed.length} payee${payeeMatchApply.committed.length === 1 ? "" : "s"} auto-matched by check#/ACH tail.`
           : "";
       toast({
         title: `${createdCount} imported`,
@@ -430,6 +453,10 @@ export default function BankImportPage() {
           setBankAccountId={setBankAccountId}
           onNext={() => setStep(2)}
         />
+      )}
+      {step === 1 && (
+        // Lets a timed-out post-import auto-match be re-run with no re-import.
+        <PayeeAutoMatchRerunCard defaultLlcId={selectedBankAccount?.llc_id || ""} />
       )}
 
       {step === 2 && (
@@ -558,6 +585,78 @@ function StepBankAccount({ bankAccounts, bankAccountId, setBankAccountId, onNext
 }
 
 function StepUpload({ bankAccount, file, parseError, fileRef, onChoose, onBack }) {
+  // Drag-and-drop. A dropped .csv goes to the same onChoose the file picker
+  // calls (handleFileChosen: same parsing, same mapping auto-detect, same
+  // advance to step 3). Nothing else is done with it here.
+  const zoneRef = useRef(null);
+  const dragDepth = useRef(0); // dragenter/leave also fire for child elements
+  const [dragActive, setDragActive] = useState(false);
+  const [dropError, setDropError] = useState(null);
+
+  function choose(f) {
+    setDropError(null);
+    onChoose(f);
+  }
+
+  // While this step is on screen, a file released anywhere on the page outside
+  // the box must not make the browser open or download it. Only file drags
+  // are touched; text/link drags elsewhere keep their normal behaviour.
+  useEffect(() => {
+    function onWindowDragOver(e) {
+      if (!dragHasFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      if (!zoneRef.current?.contains(e.target)) e.dataTransfer.dropEffect = "none";
+    }
+    function onWindowDrop(e) {
+      if (!dragHasFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      dragDepth.current = 0;
+      setDragActive(false);
+    }
+    function onWindowDragEnd() {
+      dragDepth.current = 0;
+      setDragActive(false);
+    }
+    window.addEventListener("dragover", onWindowDragOver);
+    window.addEventListener("drop", onWindowDrop);
+    window.addEventListener("dragend", onWindowDragEnd);
+    return () => {
+      window.removeEventListener("dragover", onWindowDragOver);
+      window.removeEventListener("drop", onWindowDrop);
+      window.removeEventListener("dragend", onWindowDragEnd);
+    };
+  }, []);
+
+  function onDragEnter(e) {
+    if (!dragHasFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    dragDepth.current += 1;
+    setDragActive(true);
+  }
+  function onDragOver(e) {
+    if (!dragHasFiles(e.dataTransfer)) return;
+    e.preventDefault(); // required, or the browser will not allow the drop
+    e.dataTransfer.dropEffect = "copy";
+    if (!dragActive) setDragActive(true);
+  }
+  function onDragLeave(e) {
+    if (!dragHasFiles(e.dataTransfer)) return;
+    dragDepth.current = Math.max(0, dragDepth.current - 1);
+    if (dragDepth.current === 0) setDragActive(false);
+  }
+  function onDrop(e) {
+    if (!dragHasFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    dragDepth.current = 0;
+    setDragActive(false);
+    const picked = pickDroppedCsv(e.dataTransfer.files);
+    if (picked.error) {
+      setDropError(picked.error);
+      return;
+    }
+    choose(picked.file);
+  }
+
   return (
     <Card>
       <CardHeader>
@@ -574,18 +673,36 @@ function StepUpload({ bankAccount, file, parseError, fileRef, onChoose, onBack }
           className="hidden"
           onChange={e => {
             const f = e.target.files?.[0];
-            if (f) onChoose(f);
+            if (f) choose(f);
           }}
         />
-        <div className="border-2 border-dashed border-muted-foreground/30 rounded-lg p-8 flex flex-col items-center text-center">
-          <Upload className="w-8 h-8 text-muted-foreground mb-2" />
+        <div
+          ref={zoneRef}
+          data-testid="csv-drop-zone"
+          data-drag-active={dragActive ? "true" : "false"}
+          onDragEnter={onDragEnter}
+          onDragOver={onDragOver}
+          onDragLeave={onDragLeave}
+          onDrop={onDrop}
+          className={`border-2 border-dashed rounded-lg p-8 flex flex-col items-center text-center transition-colors ${
+            dragActive ? "border-blue-500 bg-blue-50 ring-2 ring-blue-200" : "border-muted-foreground/30"
+          }`}
+        >
+          <Upload className={`w-8 h-8 mb-2 ${dragActive ? "text-blue-600" : "text-muted-foreground"}`} />
           <p className="text-sm text-muted-foreground mb-3">
-            {file ? `Selected: ${file.name} (${Math.round(file.size / 1024)} KB)` : "Drop a CSV here or click to choose"}
+            {dragActive
+              ? "Release to upload the CSV"
+              : file ? `Selected: ${file.name} (${Math.round(file.size / 1024)} KB)` : "Drop a CSV here or click to choose"}
           </p>
           <Button variant="outline" onClick={() => fileRef.current?.click()}>
             Choose file
           </Button>
         </div>
+        {dropError && (
+          <Alert variant="destructive">
+            <AlertDescription>{dropError}</AlertDescription>
+          </Alert>
+        )}
         {parseError && (
           <Alert variant="destructive">
             <AlertDescription>{parseError}</AlertDescription>
@@ -861,6 +978,7 @@ function StepResult({ result, bankAccount, onAnotherFile, onReset }) {
   if (!result) return null;
   const everythingClean = result.errorCount === 0;
   return (
+    <>
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base">
@@ -901,6 +1019,23 @@ function StepResult({ result, bankAccount, onAnotherFile, onReset }) {
           </Alert>
         )}
 
+        {/* Payee auto-match ran on this import's rows only, 100 at a time. */}
+        {result.payeeMatchApply && !result.payeeMatchApplyError && (
+          <Alert className="bg-blue-50 border-blue-200">
+            <AlertDescription className="text-blue-900 text-xs">
+              <strong>Payee auto-match:</strong> {describePayeeRun(result.payeeMatchApply)}.
+            </AlertDescription>
+          </Alert>
+        )}
+        {result.payeeMatchApplyError && (
+          <Alert variant="destructive">
+            <AlertDescription className="text-xs">
+              Transactions imported fine, but the payee auto-match did not fully run: {result.payeeMatchApplyError}.
+              Use <strong>Re-run payee auto-match</strong> below to retry for this LLC — no re-import needed.
+            </AlertDescription>
+          </Alert>
+        )}
+
         {result.errors.length > 0 && (
           <Alert variant="destructive">
             <AlertDescription className="space-y-1 text-xs">
@@ -928,5 +1063,7 @@ function StepResult({ result, bankAccount, onAnotherFile, onReset }) {
         </div>
       </CardContent>
     </Card>
+    <PayeeAutoMatchRerunCard defaultLlcId={bankAccount?.llc_id || ""} />
+    </>
   );
 }

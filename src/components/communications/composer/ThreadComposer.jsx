@@ -7,16 +7,23 @@ import { getDepartmentEmailConfig } from "@/lib/departmentEmailConfig";
 import { useLlcSenders, findLlcSender, resolveLlcSenderIdentity, buildLlcSignatureHtml, isWorkforceThread } from "@/lib/llcSenders";
 import { mailboxSignatureHtml, signatureBlockHtml, findSignatureElement, swapSignature } from "@/lib/mailboxSignatures";
 import { fromNameForAddress } from "@/lib/composerFrom";
+import { buildReplyAllRecipients, buildReplyRecipients, buildReplySubject, pickReplySource } from "@/lib/replyAllRecipients";
+import { buildQuotedHtml, escapeForHtml } from "@/lib/replyQuote";
 import { useDraftAutoSave } from "@/lib/useDraftAutoSave";
+import { assertCrmSendOk } from "@/lib/crmSendResult";
 import { uploadCommunicationAttachment } from "@/lib/supabaseStorageClient";
 import {
-  Send, Loader2, Mail, MessageSquare, SquarePen, Paperclip,
+  Send, Loader2, Mail, MessageSquare, Paperclip,
   Image as ImageIcon, Sparkles,
 } from "lucide-react";
 import VoiceToTextButton from "../VoiceToTextButton";
 import RichTextToolbar from "./RichTextToolbar";
 import AttachmentPreviewList from "./AttachmentPreviewList";
 import { useToast } from "@/components/ui/use-toast";
+import RecipientAutocomplete from "../RecipientAutocomplete";
+import SaveAsContactOptions from "../SaveAsContactOptions";
+import { useSaveAsContact } from "@/hooks/useSaveAsContact";
+import { cleanAddressList, describeSaveResult } from "@/lib/emailRecipients";
 
 // ── Shared composer chrome helpers ─────────────────────────────────────────
 // These were lifted verbatim from GHLThreadPanel so the pop-out composer
@@ -129,58 +136,6 @@ function ChannelToggle({ channel, onChange }) {
   );
 }
 
-// Tiny HTML-escape so dictated text containing `<`, `>`, `&` doesn't
-// accidentally inject markup into the contentEditable.
-const escapeForHtml = (s) =>
-  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-
-// Strip the viewer's own address (or canonical hosts) out of a recipient list
-// so Reply All doesn't CC the sender back to themselves.
-function splitAndClean(rawList, exclude = []) {
-  if (!rawList) return [];
-  const excludeSet = new Set(exclude.filter(Boolean).map(s => s.toLowerCase().trim()));
-  return String(rawList)
-    .split(/[,;]/)
-    .map(s => s.trim())
-    .filter(Boolean)
-    .filter(e => !excludeSet.has(e.toLowerCase()));
-}
-
-/**
- * Build a quoted-original block in HTML. Mirrors the standard "On <date>,
- * <sender> wrote:" pattern that most mail clients emit so the reply renders
- * cleanly in the recipient's inbox.
- */
-function buildQuotedHtml(sourceMsg, options = {}) {
-  if (!sourceMsg) return "";
-  const senderName = sourceMsg.from_name || sourceMsg.from_email || "Unknown";
-  const senderEmail = sourceMsg.from_email || "";
-  let dateLabel = "";
-  try {
-    const norm = sourceMsg.created_date && !sourceMsg.created_date.endsWith("Z")
-      ? sourceMsg.created_date + "Z" : sourceMsg.created_date;
-    dateLabel = norm
-      ? new Date(norm).toLocaleString("en-US", { timeZone: "America/Los_Angeles", dateStyle: "medium", timeStyle: "short" })
-      : "";
-  } catch { /* noop */ }
-
-  const hasHtml = !!(sourceMsg.body_html && sourceMsg.body_html.trim());
-  const bodyHtml = hasHtml
-    ? sourceMsg.body_html
-    : `<p>${(sourceMsg.body_text || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>")}</p>`;
-
-  const intro = options.forwarding
-    ? `<p style="color:#666; margin:0 0 8px;">---------- Forwarded message ----------<br>` +
-      `From: <strong>${escapeForHtml(senderName)}</strong>${senderEmail ? ` &lt;${escapeForHtml(senderEmail)}&gt;` : ""}<br>` +
-      `Date: ${escapeForHtml(dateLabel)}<br>` +
-      (sourceMsg.subject ? `Subject: ${escapeForHtml(sourceMsg.subject)}<br>` : "") +
-      (sourceMsg.to_email ? `To: ${escapeForHtml(sourceMsg.to_email)}` : "") +
-      `</p>`
-    : `<p style="color:#666; margin:0 0 8px;">On ${escapeForHtml(dateLabel)}, ${escapeForHtml(senderName)} wrote:</p>`;
-
-  return `<div><br></div><div style="border-left: 2px solid #ccc; padding-left: 12px; color: #555;">${intro}${bodyHtml}</div>`;
-}
-
 /**
  * ThreadComposer
  *
@@ -231,6 +186,10 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
   const [showBcc, setShowBcc] = useState(false);
   const [attachments, setAttachments] = useState([]);
   const [composerFocused, setComposerFocused] = useState(false);
+  // "Save as contact" boxes; ticked addresses are saved after a successful send.
+  const saveAsContact = useSaveAsContact();
+  const resetSaveAsContact = saveAsContact.reset;
+  useEffect(() => { resetSaveAsContact(); }, [thread?.id, actionMode, resetSaveAsContact]);
 
   const { data: linkedContact } = useQuery({
     queryKey: ["comm-contact", thread?.contact_id],
@@ -375,29 +334,47 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
     const sigBlock = signatureBlockHtml(sig);
 
     if (actionMode === "reply") {
-      setToEmail(lastInbound?.from_email || linkedContact?.email || "");
-      setSubject(baseSubject ? `Re: ${baseSubject}` : "Re: (no subject)");
+      // Reply answers the LATEST email in the thread, whichever side sent it
+      // (same source as Reply All). The old code used the last INBOUND
+      // message only, so a thread we started came up with an empty To and an
+      // empty quote. Rules live in src/lib/replyAllRecipients.js.
+      const source = pickReplySource(messages);
+      const ownAddresses = [
+        user?.email, user?.inbox_email, fromEmail, defaultFromEmail,
+        deptConfig?.public_email, deptConfig?.reply_to_email, deptConfig?.inbox_email,
+        ...(deptConfig?.legacy_inbox_emails || []),
+        llcIdentity?.fromEmail,
+      ];
+      const to = buildReplyRecipients(source, ownAddresses);
+      setToEmail(to.length ? to.join(", ") : (linkedContact?.email || ""));
+      setSubject(buildReplySubject(source, thread.subject));
       setCc("");
       setBcc("");
       setShowCc(false);
       setShowBcc(false);
-      const quoted = sigBlock + buildQuotedHtml(lastInbound);
+      const quoted = sigBlock + buildQuotedHtml(source);
       setBodyHtml(quoted);
       if (editorRef.current) editorRef.current.innerHTML = quoted;
     } else if (actionMode === "replyAll") {
-      const myEmail = user?.email || "";
-      const myInbox = user?.inbox_email || "";
-      const replyTo = lastInbound?.from_email || linkedContact?.email || "";
-      setToEmail(replyTo);
-      const otherTos = splitAndClean(lastInbound?.to_email, [myEmail, myInbox, replyTo]);
-      const otherCcs = splitAndClean(lastInbound?.cc_email, [myEmail, myInbox, replyTo]);
-      const ccList = [...otherTos, ...otherCcs].join(", ");
-      setCc(ccList);
-      setShowCc(!!ccList);
+      // Reply All answers the LATEST message in the thread, whichever side
+      // sent it. The old code only looked at the last INBOUND message, so a
+      // thread we started (every message outbound) came up with To and CC
+      // empty. Rules live in src/lib/replyAllRecipients.js.
+      const source = [...messages].reverse().find(m => m.channel === "email") || messages[messages.length - 1];
+      const ownAddresses = [
+        user?.email, user?.inbox_email, fromEmail, defaultFromEmail,
+        deptConfig?.public_email, deptConfig?.reply_to_email, deptConfig?.inbox_email,
+        ...(deptConfig?.legacy_inbox_emails || []),
+        llcIdentity?.fromEmail,
+      ];
+      const { to, cc: ccList } = buildReplyAllRecipients(source, ownAddresses);
+      setToEmail(to.length ? to.join(", ") : (linkedContact?.email || ""));
+      setCc(ccList.join(", "));
+      setShowCc(ccList.length > 0);
       setBcc("");
       setShowBcc(false);
       setSubject(baseSubject ? `Re: ${baseSubject}` : "Re: (no subject)");
-      const quoted = sigBlock + buildQuotedHtml(lastInbound);
+      const quoted = sigBlock + buildQuotedHtml(source);
       setBodyHtml(quoted);
       if (editorRef.current) editorRef.current.innerHTML = quoted;
     } else if (actionMode === "forward") {
@@ -597,7 +574,10 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
       if (channel === "sms") {
         const phone = linkedContact?.phone;
         if (!phone) throw new Error("No phone number for this contact");
-        await base44.functions.invoke("crmSendMessage", {
+        // crm-send-messages always returns HTTP 200 even on failure (the error
+        // is in the body), so inspect the result and throw on any failure —
+        // which routes to onError, keeping the draft and surfacing the reason.
+        const smsResult = await base44.functions.invoke("crmSendMessage", {
           type: "sms",
           to_phone: phone,
           contact_name: toEmail || phone,
@@ -605,14 +585,21 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
           thread_id: thread.id,
           text: body.trim(),
         });
+        assertCrmSendOk(smsResult);
       } else {
-        if (!toEmail) throw new Error("No recipient email");
+        const toList = cleanAddressList(toEmail);
+        const ccList = cleanAddressList(cc);
+        const bccList = cleanAddressList(bcc);
+        if (!toList) throw new Error("No recipient email");
         const targetThreadId = thread.id;
         const emailPlainText = (() => { const d = document.createElement("div"); d.innerHTML = bodyHtml; return d.textContent || d.innerText || ""; })();
         const attachmentUrls = attachments.filter(a => a.url).map(a => a.url);
-        await base44.functions.invoke("crmSendMessage", {
+        // crm-send-messages always returns HTTP 200 even on failure (the error
+        // is in the body), so the resolved invoke is NOT proof the email left.
+        // Throw on any failure → onError keeps the draft and shows the reason.
+        const emailResult = await base44.functions.invoke("crmSendMessage", {
           type: "email",
-          to_email: toEmail,
+          to_email: toList,
           from_email: isLlcThread ? llcIdentity.fromEmail : fromEmail,
           from_display_name: isLlcThread ? llcIdentity.fromName : (fromName || deptConfig?.display_name || null),
           reply_to_email: isLlcThread ? llcIdentity.replyTo : (deptConfig?.reply_to_email || null),
@@ -622,14 +609,29 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
           text: emailPlainText.trim(),
           body_html: bodyHtml,
           subject: subject.trim() || `Re: ${thread.subject || "(No subject)"}`,
-          cc: cc.trim() || undefined,
-          bcc: bcc.trim() || undefined,
+          cc: ccList || undefined,
+          bcc: bccList || undefined,
           attachment_urls: attachmentUrls.length ? attachmentUrls : undefined,
         });
+        assertCrmSendOk(emailResult);
       }
       await base44.entities.CommunicationThread.update(thread.id, { last_message_at: new Date().toISOString() });
+      // Sent. Now save any ticked "Save as contact" addresses (never throws).
+      if (channel === "email") {
+        return saveAsContact.saveTicked([toEmail, cc, bcc]);
+      }
+      return null;
     },
-    onSuccess: async () => {
+    onSuccess: async (saveResult) => {
+      const saved = describeSaveResult(saveResult);
+      if (saved) {
+        toast({
+          title: saved.failed ? "Reply sent, contact not saved" : "Contact saved",
+          description: saved.description,
+          variant: saved.failed ? "destructive" : undefined,
+        });
+      }
+      saveAsContact.reset();
       setBody(""); setBodyHtml("");
       setAttachments([]);
       if (editorRef.current) editorRef.current.innerHTML = "";
@@ -642,6 +644,9 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
       qc.invalidateQueries({ queryKey: ["communication-drafts", actualUser?.id] });
       if (onSent) onSent();
     },
+    // A failed send throws before onSuccess, so the draft is NOT deleted and
+    // the window is NOT closed; surface the reason instead of failing silently.
+    onError: (err) => toast({ title: "Failed to send", description: err.message, variant: "destructive" }),
   });
 
   React.useImperativeHandle(ref, () => ({
@@ -701,13 +706,14 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
         <span style={{ opacity: 0.5 }}>→</span>
         <span style={{ fontWeight: "600" }}>To:</span>
         {channel === "email" ? (
-          <input
-            type="email"
+          <RecipientAutocomplete
+            multiple
             value={toEmail}
-            onChange={e => setToEmail(e.target.value)}
+            onChange={v => setToEmail(v)}
+            onPick={saveAsContact.rememberName}
             placeholder="recipient@example.com"
-            style={{
-              flex: 1, minWidth: "120px", border: "none", background: "transparent",
+            inputStyle={{
+              width: "100%", minWidth: "120px", border: "none", background: "transparent",
               fontSize: "0.6875rem", outline: "none", color: "hsl(var(--foreground))",
             }}
           />
@@ -725,14 +731,22 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
       {showCc && channel === "email" && (
         <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", padding: "0.3rem 1rem", borderBottom: "1px solid hsl(var(--border)/0.6)", flexShrink: 0 }}>
           <span style={{ fontSize: "0.6875rem", fontWeight: "600", color: "hsl(var(--muted-foreground))", width: "2rem" }}>CC:</span>
-          <input value={cc} onChange={e => setCc(e.target.value)} placeholder="cc@example.com" style={{ flex: 1, border: "none", background: "transparent", fontSize: "0.6875rem", outline: "none", color: "hsl(var(--foreground))" }} />
+          <RecipientAutocomplete multiple value={cc} onChange={v => setCc(v)} onPick={saveAsContact.rememberName} placeholder="cc@example.com" inputStyle={{ width: "100%", border: "none", background: "transparent", fontSize: "0.6875rem", outline: "none", color: "hsl(var(--foreground))" }} />
         </div>
       )}
       {showBcc && channel === "email" && (
         <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", padding: "0.3rem 1rem", borderBottom: "1px solid hsl(var(--border)/0.6)", flexShrink: 0 }}>
           <span style={{ fontSize: "0.6875rem", fontWeight: "600", color: "hsl(var(--muted-foreground))", width: "2rem" }}>BCC:</span>
-          <input value={bcc} onChange={e => setBcc(e.target.value)} placeholder="bcc@example.com" style={{ flex: 1, border: "none", background: "transparent", fontSize: "0.6875rem", outline: "none", color: "hsl(var(--foreground))" }} />
+          <RecipientAutocomplete multiple value={bcc} onChange={v => setBcc(v)} onPick={saveAsContact.rememberName} placeholder="bcc@example.com" inputStyle={{ width: "100%", border: "none", background: "transparent", fontSize: "0.6875rem", outline: "none", color: "hsl(var(--foreground))" }} />
         </div>
+      )}
+      {channel === "email" && (
+        <SaveAsContactOptions
+          compact
+          fields={[toEmail, cc, bcc]}
+          ticked={saveAsContact.ticked}
+          onToggle={saveAsContact.toggle}
+        />
       )}
 
       {channel === "email" && (

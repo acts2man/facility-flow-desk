@@ -323,19 +323,32 @@ SUM(invoice.total) // ignores payments already made
 | `crmSendMessage` | Sends outbound email or SMS |
 
 ### Inbox Access Control — HARD RULES
-Enforced at the query level, never just the UI:
+Enforced by the app's query scoping + the `filterThreadsByAccess()` safety net, applied on every query, component and code path. **Not** by database RLS — `communication_thread` / `communication_message` carry a single `authenticated_all` (`qual = true`) policy, so the DB returns every thread to any authenticated caller; access is an application concern. ("Query level" above means the client's query construction.)
 
-- **App Manager / Admin / Executive Director:** Full access to all threads
-- **All other users:** Can ONLY see:
-  - `inbox_type = "personal"` AND `assigned_to` = their own user ID
-  - OR `inbox_type = "team"` AND `department` = their own department
-- A placement agent must NEVER see billing threads and vice versa
-- These rules apply to every query, every component, every code path
+- **Supervisors (= "executives": primary functional role `executive_director` / `app_manager`, legacy `executive` / `director`, or platform role `admin`):** full access to all threads, all five team inboxes incl. Admin. `isSupervisorAccess()`.
+- **Everyone else** sees:
+  - `inbox_type = "personal"` AND `assigned_to` = their own id/email; and
+  - `inbox_type = "team"` AND `department_key ∈ getAccessibleDepartments(user, functionalRole)`.
+- **`getAccessibleDepartments()`** (`src/lib/threadAccess.js`) is the single source of truth for the sidebar list, the per-inbox thread fetch (`Communications.jsx`), the Sent scopes (`buildSentScopes`) and the `filterThreadsByAccess` net. It returns the user's own `departments` PLUS **role-based grants** (owner decision 2026-11-03, built by ROLE so a new hire inherits them — no per-user department edits):
+  - `accounting_manager`, `resident_services_coordinator` → **Billing, Accounting, Resident Services, Placement** (the four non-admin inboxes).
+  - `office_manager` → **all five, Admin included** (owner-tier seat). It **also** gets the LLC/workforce timesheet inboxes — see the workforce bullet below.
+  - everyone else → only their own `departments`.
+- **Admin inbox:** supervisors + `office_manager` only. **No plain `departments` membership can grant Admin** — `getAccessibleDepartments` strips `admin` for anyone who is not a supervisor or `office_manager`. So a placement agent / home director / compliance / IT / caregiver never sees Admin in any view (All, Emails, search, unread counts, Sent — all derive from the same scoped/filtered set).
+- A placement agent must NEVER see billing threads and vice versa.
+- The grants are keyed on the **primary** functional role (`additional_roles` are not used), matching every other gate in `permissions.js`. Pinned by `src/lib/__tests__/threadAccess.test.js` (one case per live login role + an Admin-leak guard across filter and Sent scopes).
+- **The workforce / LLC "timesheet" inboxes stay on their own path** (`getWorkforceInboxScope` / `WORKFORCE_INBOX_ROLES`: `home_director`, `compliance_manager` and `office_manager` each see every LLC inbox). This path grants the LLC/timesheet inboxes ONLY and never any of the five standard inboxes; conversely the standard-inbox grants above never grant an LLC inbox. `office_manager` is the only role in both lists (all five standard + Admin, and all LLC inboxes).
+- **DB twin:** `public.email_recipient_access()` (email-suggestions feature, PR #992) mirrors these rules in SQL and **must carry the same role grants + Admin gate** — see that PR / its migration. Keep the two in sync.
 
 ### Inbox Routing Rules
 - Emails to personal addresses (e.g. `djohnson@inbox.sacseniorcarecrm.com`) → `inbox_type = "personal"`, `assigned_to` = matched user ID
 - Emails to department addresses (e.g. `placement@inbox.sacseniorcarecrm.com`) → `inbox_type = "team"`, `assigned_to` = null
 - Internal chat threads → `inbox_type = "internal"`
+
+### Recipient suggestions and "Save as contact" (added 2026-11-01)
+- To / CC / BCC in Compose and in the reply box suggest addresses as you type (`RecipientAutocomplete`, helpers in `src/lib/emailRecipients.js`, calls in `src/lib/emailRecipientsApi.js`). Server suggestions come from `public.email_recipient_suggestions(q, limit)` (migration `20261103140457_email_recipient_suggestions.sql`): addresses in past emails of threads the caller can open, plus saved contacts, ranked typed-prefix first, then recent + frequent use (each use weighs 0.5^(age days / 30)). Asked from 2 typed characters. CRM `sacseniorcarecrm.com` and no-reply addresses are left out. The old browser-side lists (team members, contacts, resident and billing contacts) still fill the rest.
+- **Access is decided in the database** by `public.email_recipient_access()`, the SQL twin of `src/lib/threadAccess.js` as changed by PR #996 (needed because `communication_thread` / `communication_message` RLS is `authenticated_all`): supervisors see everything; everyone else gets own departments + role grants (`accounting_manager` / `resident_services_coordinator` → billing, accounting, resident_services, placement; `office_manager` → those four + admin), with admin removed for anyone but supervisors and `office_manager`; `home_director` / `compliance_manager` / `office_manager` see every LLC/workforce thread (office_manager added by #996 commit 23eced7). Primary functional role only. `emailRecipients.test.js` checks the SQL grants per live seat and, once #996 is in the branch, against `getAccessibleDepartments` / `getWorkforceInboxScope` directly. Change both sides together. **Merge #996 before (or with) #992**, or suggestions would offer those role grants before the inbox shows them.
+- **Save as contact:** one checkbox per valid To / CC / BCC address that is not already a saved contact. Ticked addresses are saved **after** a successful send via `public.save_communication_contact(email, name)`, which checks for an existing contact first and never updates one. Unique index `communication_contact_email_lower_uniq` on `lower(btrim(email))` (blank emails excluded) makes a duplicate impossible, including from the manual Add Contact form, which now errors on a duplicate address. Writes `communication_contact` only. All three functions are SECURITY INVOKER, no anon grant.
+- Live proof: `supabase/tests/email_recipient_suggestions/01_rollback_test.sql` (migration + checks in one batch that always ends in RAISE EXCEPTION, so it rolls back).
 
 ### Department List
 - placement, accounting, resident_services, billing, admin

@@ -172,17 +172,17 @@ function copyFor(alertType, task) {
       };
     case TASK_ALERT_TYPES.ERROR_REPORTED:
       return {
-        title: `Error found: ${title}`,
+        title: `Possible correction: ${title}`,
         description: task.error_what_wrong
           ? `What was wrong: ${task.error_what_wrong}`
-          : "An error was reported and is waiting for Operations to review and close it.",
+          : "A possible correction was submitted and is waiting for Operations to review and close it.",
       };
     case TASK_ALERT_TYPES.ERROR_CLOSED:
       return {
-        title: `Error closed: ${title}`,
+        title: `Possible correction closed: ${title}`,
         description: task.error_corrected
-          ? "Operations closed your error report as corrected."
-          : "Operations closed your error report.",
+          ? "Operations closed your possible correction as corrected."
+          : "Operations closed your possible correction.",
       };
     // The reassignment fields ride in on transient properties the caller
     // spreads onto the task (reassign_reason / reassign_decline_reason /
