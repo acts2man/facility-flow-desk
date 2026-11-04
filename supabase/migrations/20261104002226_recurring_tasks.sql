@@ -10,9 +10,12 @@
 --   • public.recurring_task_missed       view over recurring_task_miss
 --   • task rows: task_type 'recurring_task', source 'auto'
 --   • guard trigger: recurring_task rows are created, re-linked and deleted
---     only by these functions; only an executive director / app manager may
---     change a copy's due date or assignee (Operations token: assignee only)
---     or submit a copy that has no reviewer
+--     only by these functions; non-managers cannot change a copy's due date,
+--     assignee (active Operations token holder excepted) or reviewer, cannot
+--     cancel it, submit it only when it has a reviewer, and approve it only
+--     as assignee (no reviewer) or as reviewer after submit (section 5)
+--   • resolve_alert_tasks() skips recurring copies (section 11b; one added
+--     condition, every other task type unchanged)
 --   • trigger trg_task_close_recurring_task_siblings (shared mode: first to
 --     finish clears all; same pattern as trg_task_close_birthday_report_siblings)
 --   • cron 'recurring-tasks-daily' registered INACTIVE. Turn on only with the
@@ -366,22 +369,28 @@ create unique index if not exists task_recurring_task_unique
   where task_type = 'recurring_task';
 
 -- ── 5. Guard: recurring_task rows belong to these functions ─────────────────
--- Same shape as task_permit_item_guard. Without the transaction flag
--- app.recurring_task_rpc = 'on' (set only inside the SECURITY DEFINER
--- functions below):
---   • INSERT and DELETE of a recurring_task row are refused (cancel instead of
---     deleting, so a missed copy cannot disappear);
---   • an existing row cannot be re-typed or re-linked;
---   • only an executive director / app manager (can_manage_recurring_tasks())
---     may change its due date or assignee — plus the Operations token holder
---     for the assignee only (CLAUDE.md: only executive_director, app_manager or
---     the operations token may change task.assigned_to);
---   • only an executive director / app manager may move a copy that has NO
---     reviewer to 'submitted' (with no reviewer, Mark done closes it straight
---     to 'approved'; 'submitted' would park it where nothing supersedes it).
--- Everything else follows the normal task rules: Mark done, review, cancel,
--- the edit dialog's other fields, and the reminder sweep's own updates
--- (reminder_stage, last_reminder_at, escalated_at, escalated_to).
+-- Same shape as task_permit_item_guard. The schedule's own functions carry
+-- `set app.recurring_task_rpc = 'on'` (Postgres restores it on exit), so their
+-- writes pass. Everyone else, on a recurring_task row:
+--   • cannot INSERT or DELETE it (cancel, don't delete);
+--   • cannot re-type or re-link it, in either direction;
+-- and, unless an executive director / app manager (can_manage_recurring_tasks()):
+--   • cannot change its due date;
+--   • cannot change its assignee — except the ACTIVE Operations token holder
+--     (CLAUDE.md: only executive_director, app_manager or the operations token
+--     may change task.assigned_to);
+--   • cannot change its reviewer;
+--   • cannot cancel it (a cancelled copy is never superseded, so its miss
+--     would disappear);
+--   • can submit it only when it already has a reviewer that is not being
+--     changed;
+--   • can approve it only (i) as its assignee when it has no reviewer or the
+--     reviewer is the assignee (Mark done), or (ii) as its reviewer once it has
+--     been submitted.
+-- Every other change follows the normal task rules (send back, question,
+-- snooze, acknowledge, title / priority edits, and the reminder sweep's own
+-- reminder / escalation fields). The role checks run only when one of the
+-- fields above changes, so the sweep never reaches them.
 create or replace function public.task_recurring_task_guard()
 returns trigger
 language plpgsql
@@ -389,6 +398,7 @@ set search_path = public, pg_temp
 as $$
 declare
   v_rpc boolean := coalesce(current_setting('app.recurring_task_rpc', true), '') = 'on';
+  v_uid uuid;
 begin
   if v_rpc then
     return case when tg_op = 'DELETE' then old else new end;
@@ -408,23 +418,49 @@ begin
     raise exception 'A recurring task cannot be re-typed or re-linked.' using errcode = '42501';
   end if;
 
-  -- The role checks run only when a protected field actually changes, so the
-  -- sweep's reminder / escalation updates never reach them.
+  -- Nothing protected changes → no role check at all.
+  if new.due_date is not distinct from old.due_date
+     and new.assigned_to is not distinct from old.assigned_to
+     and new.reviewer_id is not distinct from old.reviewer_id
+     and new.status is not distinct from old.status then
+    return new;
+  end if;
+
+  if public.can_manage_recurring_tasks() then
+    return new;
+  end if;
+
+  v_uid := auth.uid();
+
   if new.due_date is distinct from old.due_date then
-    if not public.can_manage_recurring_tasks() then
-      raise exception 'Only an executive director or app manager can change a recurring task''s due date or assignee.'
-        using errcode = '42501';
-    end if;
+    raise exception 'Only an executive director or app manager can change a recurring task''s due date.'
+      using errcode = '42501';
   end if;
-  if new.assigned_to is distinct from old.assigned_to then
-    if not public.can_manage_recurring_tasks() and not public._has_functional_role(array['operations']) then
-      raise exception 'Only an executive director or app manager can change a recurring task''s due date or assignee.'
-        using errcode = '42501';
-    end if;
+
+  if new.assigned_to is distinct from old.assigned_to
+     and not (public._has_functional_role(array['operations'])
+              and exists (select 1 from public.user_profile up
+                           where up.id = v_uid and coalesce(up.is_active, false))) then
+    raise exception 'Only an executive director, app manager or Operations can change a recurring task''s assignee.'
+      using errcode = '42501';
   end if;
-  if new.status = 'submitted' and old.status is distinct from 'submitted' and new.reviewer_id is null then
-    if not public.can_manage_recurring_tasks() then
-      raise exception 'A recurring task with no reviewer is closed with Mark done, not submitted for review.'
+
+  if new.reviewer_id is distinct from old.reviewer_id then
+    raise exception 'Only an executive director or app manager can change a recurring task''s reviewer.'
+      using errcode = '42501';
+  end if;
+
+  if new.status is distinct from old.status then
+    if new.status = 'cancelled' then
+      raise exception 'Only an executive director or app manager can cancel a recurring task.'
+        using errcode = '42501';
+    elsif new.status = 'submitted' and old.reviewer_id is null then
+      raise exception 'A recurring task can be submitted for review only when it already has a reviewer; with no reviewer, use Mark done.'
+        using errcode = '42501';
+    elsif new.status = 'approved'
+          and not (   (v_uid = new.assigned_to and (new.reviewer_id is null or new.reviewer_id = new.assigned_to))
+                   or (v_uid = old.reviewer_id and old.status = 'submitted')) then
+      raise exception 'A recurring task is closed by its assignee (Mark done, when it has no reviewer) or by its reviewer after it is submitted.'
         using errcode = '42501';
     end if;
   end if;
@@ -693,12 +729,12 @@ language plpgsql
 volatile
 security definer
 set search_path = public, pg_temp
+set app.recurring_task_rpc = 'on'   -- the guard lets the schedule's own writes through; restored on exit
 as $$
 declare
   v_task uuid;
   v_ac   text := btrim(p_template.instructions);
 begin
-  perform set_config('app.recurring_task_rpc', 'on', true);
   begin
     insert into public.task (
       task_type, source, source_entity_type, source_entity_id,
@@ -712,10 +748,8 @@ begin
       p_template.reviewer_id, now())
     returning id into v_task;
   exception when unique_violation then
-    perform set_config('app.recurring_task_rpc', 'off', true);
     return null;
   end;
-  perform set_config('app.recurring_task_rpc', 'off', true);
 
   insert into public.recurring_task_copy (task_id, occurrence_id, schedule_assignee)
   values (v_task, p_occurrence_id, p_assignee);
@@ -781,6 +815,7 @@ language plpgsql
 volatile
 security definer
 set search_path = public, pg_temp
+set app.recurring_task_rpc = 'on'   -- the guard lets the schedule's own writes through; restored on exit
 as $$
 declare
   v_miss_note constant text := 'Not completed — replaced by today''s task';
@@ -874,6 +909,7 @@ language plpgsql
 volatile
 security definer
 set search_path = public, pg_temp
+set app.recurring_task_rpc = 'on'   -- the guard lets the schedule's own writes through; restored on exit
 as $$
 declare
   v_note text;
@@ -1181,6 +1217,7 @@ language plpgsql
 volatile
 security definer
 set search_path = public, pg_temp
+set app.recurring_task_rpc = 'on'   -- the guard lets the schedule's own writes through; restored on exit
 as $$
 declare
   v_today  constant date := coalesce(p_as_of, (now() at time zone 'America/Los_Angeles')::date);
@@ -1255,7 +1292,6 @@ begin
         v_new := v_new[2:];
         v_name := public.recurring_task_person_name(v_target);
 
-        perform set_config('app.recurring_task_rpc', 'on', true);
         update public.task x
            set assigned_to            = v_target,
                reviewer_id            = case when x.reviewer_id = v_stale.assigned_to then v_target else x.reviewer_id end,
@@ -1269,7 +1305,6 @@ begin
                question_pending_since = null,
                last_activity_at       = now()
          where x.id = v_stale.id;
-        perform set_config('app.recurring_task_rpc', 'off', true);
         update public.recurring_task_copy c set schedule_assignee = v_target where c.task_id = v_stale.id;
 
         insert into public.task_event (task_id, event, actor_id, detail)
@@ -1364,6 +1399,7 @@ returns trigger
 language plpgsql
 security definer
 set search_path = pg_catalog, public
+set app.recurring_task_rpc = 'on'   -- the guard lets the schedule's own writes through; restored on exit
 as $$
 declare
   v_closer uuid := coalesce(auth.uid(), new.assigned_to);
@@ -1440,6 +1476,44 @@ create or replace trigger trg_task_close_recurring_task_siblings
         and new.status = 'approved'
         and old.status is distinct from 'approved')
   execute function public.task_close_recurring_task_siblings();
+
+-- ── 11b. resolve_alert_tasks(): skip recurring copies ───────────────────────
+-- Live text (pg_get_functiondef, 2026-11-04) with ONE added condition:
+--   and t.task_type is distinct from 'recurring_task'
+-- Why: it cancels any open task whose task_id-linked alert is resolved. The
+-- generator's task_assigned alert carries task_id (the morning digest needs
+-- it), and the Tasks page resolves that alert when a copy is reassigned,
+-- submitted for review or (refused) deleted, so the next 15:45 UTC
+-- promote_alerts_to_tasks run would silently cancel the copy — no event, no
+-- miss. Every other task type is handled exactly as before. Owner, grants
+-- (CREATE OR REPLACE keeps them) and signature are unchanged.
+create or replace function public.resolve_alert_tasks()
+ returns integer
+ language plpgsql
+ security definer
+ set search_path to 'public'
+as $function$
+declare
+  v_closed integer := 0;
+begin
+  update public.task t
+     set status           = 'cancelled',
+         closed_at        = now(),
+         review_note      = coalesce(
+                              nullif(trim(a.resolved_notes), ''),
+                              'Closed automatically: the system alert that raised this task was resolved.'),
+         last_activity_at = now(),
+         updated_at       = now()
+    from public.system_alert a
+   where a.task_id = t.id
+     and a.resolved_at is not null
+     and t.status not in ('approved', 'cancelled')
+     and t.task_type is distinct from 'recurring_task';
+
+  get diagnostics v_closed = row_count;
+  return v_closed;
+end;
+$function$;
 
 -- ── 12. Who missed what ─────────────────────────────────────────────────────
 -- Reads the locked recurring_task_miss table. security_invoker: the table's

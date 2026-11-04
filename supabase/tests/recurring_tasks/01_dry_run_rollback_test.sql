@@ -74,6 +74,22 @@ select 'A6 shared SBA: one row per recipient on every day (days with 4 distinct 
        count(*)::text from (select created_on from _a where template = 'Send SBAs to the homes and follow up on unsigned ones'
                              group by created_on having count(distinct recipient) = 4 and count(*) = 4) z;
 
+-- A-next (informational): the same dry run for the 10 work days starting
+-- tomorrow (Pacific), i.e. the dates a live run would actually use. Only
+-- generic checks here; the counts above are pinned to the fixed Nov 2 window.
+create temp table _an as
+select row_number() over (order by p.occurrence_date, p.template_title, p.recipient_name) as n,
+       p.action, p.template_title as template, p.recipient_name as recipient,
+       p.recipient_reason as why, p.occurrence_date as created_on, p.due_date
+  from public.preview_recurring_tasks(((now() at time zone 'America/Los_Angeles')::date + 1), 10, true) p;
+insert into _r (test, expected, actual)
+select 'A7 next 10 work days from tomorrow: rows on a weekend or holiday', '0', count(*)::text from _an
+ where extract(isodow from created_on) > 5 or extract(isodow from due_date) > 5
+    or created_on in (select holiday_date from public.holidays) or due_date in (select holiday_date from public.holidays)
+union all
+select 'A8 next 10 work days from tomorrow: duplicate template+recipient+due date', '0', count(*)::text
+  from (select 1 from _an group by template, recipient, due_date having count(*) > 1) z;
+
 -- ── B. 40 work days from Mon 2026-11-16 (through Jan 14 2027) ─────────────
 create temp table _b as
 select p.* from public.preview_recurring_tasks('2026-11-16', 40, true) p;
@@ -200,6 +216,9 @@ select 'E1 start 2026-11-03 / end 2026-11-04: creation days', '2026-11-03,2026-1
 
 -- Live run Mon 2026-11-02 (test templates only; seeds paused)
 create temp table _run1 as select * from public.generate_recurring_tasks(false, '2026-11-02');
+insert into _r (test, expected, actual)
+values ('FL1 schedule flag after a generator run', 'not on',
+        case when coalesce(current_setting('app.recurring_task_rpc', true), '') = 'on' then 'ON (leaked)' else 'not on' end);
 
 insert into _r (test, expected, actual)
 select 'E2 backups OFF: RSC template goes to main role only', 'Sophia Castro',
@@ -318,6 +337,10 @@ select set_config('test.hm_task',
 select set_config('test.nina', (select id::text from _u where email = 'ninaj1984@gmail.com'), true);
 select set_config('test.esther', (select id::text from _u where email = 'tikotikocaesther@gmail.com'), true);
 select set_config('test.zz_tpl', (select id::text from public.recurring_task_template where title = 'ZZ due change'), true);
+-- An ordinary task of Esther's, for GD12 (re-typing into a recurring task).
+insert into public.task (title, acceptance_criteria, due_date, status, task_type, source, assigned_to)
+values ('ZZ ordinary task', 'x', '2026-11-04', 'pending', 'task', 'manual', (select id from _u where email = 'tikotikocaesther@gmail.com'));
+select set_config('test.plain_task', (select id::text from public.task where title = 'ZZ ordinary task'), true);
 do $$
 declare v text; n int;
 begin
@@ -333,7 +356,7 @@ begin
   end;
   execute 'reset role';
   insert into _r (test, expected, actual) values ('GD1 assignee moves the due date of her own copy',
-    '42501: Only an executive director or app manager can change a recurring task''s due date or assignee.', v);
+    '42501: Only an executive director or app manager can change a recurring task''s due date.', v);
 
   begin
     execute 'set local role authenticated';
@@ -343,7 +366,7 @@ begin
   end;
   execute 'reset role';
   insert into _r (test, expected, actual) values ('GD2 assignee hands her copy to someone else',
-    '42501: Only an executive director or app manager can change a recurring task''s due date or assignee.', v);
+    '42501: Only an executive director, app manager or Operations can change a recurring task''s assignee.', v);
 
   begin
     execute 'set local role authenticated';
@@ -353,7 +376,48 @@ begin
   end;
   execute 'reset role';
   insert into _r (test, expected, actual) values ('GD3 assignee submits a copy that has no reviewer',
-    '42501: A recurring task with no reviewer is closed with Mark done, not submitted for review.', v);
+    '42501: A recurring task can be submitted for review only when it already has a reviewer; with no reviewer, use Mark done.', v);
+
+  begin
+    execute 'set local role authenticated';
+    update public.task set status = 'cancelled' where id = current_setting('test.gd_task')::uuid;
+    v := 'allowed';
+  exception when others then v := sqlstate || ': ' || sqlerrm;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('GD9 assignee cancels her own copy',
+    '42501: Only an executive director or app manager can cancel a recurring task.', v);
+
+  begin
+    execute 'set local role authenticated';
+    update public.task set reviewer_id = current_setting('test.nina')::uuid, status = 'submitted', submitted_at = now()
+     where id = current_setting('test.gd_task')::uuid;
+    v := 'allowed';
+  exception when others then v := sqlstate || ': ' || sqlerrm;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('GD10 assignee sets a reviewer and submits in one save',
+    '42501: Only an executive director or app manager can change a recurring task''s reviewer.', v);
+
+  begin
+    execute 'set local role authenticated';
+    update public.task set task_type = 'task' where id = current_setting('test.gd_task')::uuid;
+    v := 'allowed';
+  exception when others then v := sqlstate || ': ' || sqlerrm;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('GD11 assignee re-types her copy into an ordinary task',
+    '42501: A recurring task cannot be re-typed or re-linked.', v);
+
+  begin
+    execute 'set local role authenticated';
+    update public.task set task_type = 'recurring_task' where id = current_setting('test.plain_task')::uuid;
+    v := 'allowed';
+  exception when others then v := sqlstate || ': ' || sqlerrm;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('GD12 assignee re-types an ordinary task into a recurring one',
+    '42501: A recurring task cannot be re-typed or re-linked.', v);
 
   begin
     execute 'set local role authenticated';
@@ -454,6 +518,9 @@ update public.task
 create temp table _re1 as
 select * from public.recurring_task_reassign_open(
   (select id from public.recurring_task_template where title = 'ZZ weekly Monday Esther'), '2026-11-11');
+insert into _r (test, expected, actual)
+values ('FL2 schedule flag after Reassign', 'not on',
+        case when coalesce(current_setting('app.recurring_task_rpc', true), '') = 'on' then 'ON (leaked)' else 'not on' end);
 insert into _r (test, expected, actual)
 select 'E12 reassign Wednesday: every open weekly copy (Nov 2 and Nov 9) moves', 'moved → Sophia Castro, moved → Sophia Castro',
        string_agg(action || ' → ' || coalesce(recipient_name, '-'), ', ') from _re1
@@ -782,6 +849,154 @@ select 'M3 Dec 3: logged merged_holiday | counted misses', '1 | 0',
        (select count(*) from public.recurring_task_miss m join public.recurring_task_template t on t.id = m.template_id
          where t.title = 'ZZ weekly Thu end-of-week' and m.kind = 'not_completed')::text;
 
+-- ── R. resolve_alert_tasks() must not cancel a recurring copy ─────────────
+-- The Tasks page resolves a copy's task_id-linked alert when it reassigns,
+-- submits or (tries to) delete it. Then the 15:45 UTC job runs
+-- resolve_alert_tasks(). Each copy must stay open and no miss may change.
+-- A control ordinary task proves every other task type is still cancelled.
+insert into public.recurring_task_template
+  (title, instructions, recipient_kind, recipient_user_id, reviewer_id, cadence, is_paused)
+values
+  ('ZZ resolve', 'Test resolve.', 'person', (select id from _u where email = 'tikotikocaesther@gmail.com'), null, 'work_day', true),
+  ('ZZ reviewer', 'Test reviewer.', 'person', (select id from _u where email = 'tikotikocaesther@gmail.com'),
+   (select id from _u where email = 'sophi.3c09@gmail.com'), 'work_day', true);
+insert into public.recurring_task_occurrence (id, template_id, occurrence_date, due_date)
+select md5('zz-occ:' || t.title)::uuid, t.id, '2026-12-07', '2026-12-07'
+  from public.recurring_task_template t where t.title in ('ZZ resolve', 'ZZ reviewer');
+select set_config('test.ra', public.recurring_task_insert_copy(t, md5('zz-occ:ZZ resolve')::uuid, '2026-12-07',
+                  (select id from _u where email = 'sophi.3c09@gmail.com'), 'test', false)::text, true)
+  from public.recurring_task_template t where t.title = 'ZZ resolve';
+select set_config('test.rd', public.recurring_task_insert_copy(t, md5('zz-occ:ZZ resolve')::uuid, '2026-12-07',
+                  (select id from _u where email = 'tikotikocaesther@gmail.com'), 'test', false)::text, true)
+  from public.recurring_task_template t where t.title = 'ZZ resolve';
+select set_config('test.rb', public.recurring_task_insert_copy(t, md5('zz-occ:ZZ reviewer')::uuid, '2026-12-07',
+                  (select id from _u where email = 'tikotikocaesther@gmail.com'), 'test', false)::text, true)
+  from public.recurring_task_template t where t.title = 'ZZ reviewer';
+-- Control: an ordinary task with a task_id-linked alert.
+insert into public.task (title, acceptance_criteria, due_date, status, task_type, source, assigned_to)
+values ('ZZ control task', 'x', '2026-12-07', 'pending', 'task', 'manual', (select id from _u where email = 'tikotikocaesther@gmail.com'));
+select set_config('test.rc', (select id::text from public.task where title = 'ZZ control task'), true);
+insert into public.system_alert (alert_type, alert_domain, severity, assigned_to_user_id, title, description,
+                                 action_url, context_key, source_entity_type, source_entity_id, task_id, escalation_status)
+values ('test_alert', 'task', 'info', (select id::text from _u where email = 'tikotikocaesther@gmail.com'), 'ZZ control', 'x',
+        '/tasks', 'zz_control_' || current_setting('test.rc'), 'task', current_setting('test.rc'),
+        current_setting('test.rc')::uuid, 'none');
+select set_config('test.miss_before', (select count(*)::text || '/' || coalesce(sum(cardinality(assignee_ids)), 0)::text
+                                          from public.recurring_task_miss), true);
+
+do $$
+declare v text; n int;
+begin
+  -- R1 reassign path (Troy, manager): resolve the copy's alerts, add the
+  -- client's own alert (no task_id), move the copy to Nina.
+  perform set_config('request.jwt.claims',
+    json_build_object('sub', (select id from public.user_profile where lower(email) = 'troy@reputationguardians.net'),
+                      'role', 'authenticated')::text, true);
+  execute 'set local role authenticated';
+  update public.system_alert set resolved_at = now(), resolved_by = 'troy'
+   where source_entity_type = 'task' and source_entity_id = current_setting('test.ra') and resolved_at is null;
+  insert into public.system_alert (alert_type, alert_domain, severity, assigned_to_user_id, title, description,
+                                   action_url, context_key, source_entity_type, source_entity_id, triggered_by_action, escalation_status)
+  values ('task_reassigned', 'task', 'info', current_setting('test.nina'), 'Reassigned to you', 'x',
+          '/tasks?task=' || current_setting('test.ra'), 'task_reassigned_' || current_setting('test.ra'),
+          'task', current_setting('test.ra'), 'task_module', 'none');
+  update public.task set assigned_to = current_setting('test.nina')::uuid where id = current_setting('test.ra')::uuid;
+  execute 'reset role';
+
+  -- AP1 assignee tries to approve a copy that has a separate reviewer → refused
+  perform set_config('request.jwt.claims',
+    json_build_object('sub', current_setting('test.esther'), 'role', 'authenticated')::text, true);
+  begin
+    execute 'set local role authenticated';
+    update public.task set status = 'approved', reviewed_at = now(), closed_at = now() where id = current_setting('test.rb')::uuid;
+    v := 'allowed';
+  exception when others then v := sqlstate || ': ' || sqlerrm;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('AP1 assignee approves a copy that has a separate reviewer',
+    '42501: A recurring task is closed by its assignee (Mark done, when it has no reviewer) or by its reviewer after it is submitted.', v);
+
+  -- R2 submit path (Esther): submit (reviewer set, unchanged) → allowed;
+  -- then the Tasks page resolves her alerts.
+  begin
+    execute 'set local role authenticated';
+    update public.task set status = 'submitted', submitted_at = now() where id = current_setting('test.rb')::uuid;
+    get diagnostics n = row_count;
+    update public.system_alert set resolved_at = now(), resolved_by = 'esther'
+     where source_entity_type = 'task' and source_entity_id = current_setting('test.rb') and resolved_at is null;
+    v := 'allowed, rows=' || n;
+  exception when others then v := sqlstate || ': ' || sqlerrm;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('AP2 assignee submits a copy that has a reviewer', 'allowed, rows=1', v);
+
+  -- R3 delete path (Esther): alerts resolved first, then the delete is refused.
+  begin
+    execute 'set local role authenticated';
+    update public.system_alert set resolved_at = now(), resolved_by = 'esther'
+     where source_entity_type = 'task' and source_entity_id = current_setting('test.rd') and resolved_at is null;
+    begin
+      delete from public.task where id = current_setting('test.rd')::uuid;
+    exception when others then null;
+    end;
+  exception when others then null;
+  end;
+  execute 'reset role';
+end $$;
+
+-- Control alert resolved, then the job runs.
+update public.system_alert set resolved_at = now(), resolved_by = 'test' where context_key = 'zz_control_' || current_setting('test.rc');
+create temp table _rat as select public.resolve_alert_tasks() as closed;
+
+insert into _r (test, expected, actual)
+select 'R0 the copies'' task_id-linked alerts were resolved before the job ran', '0',
+       (select count(*) from public.system_alert a
+         where a.task_id in (current_setting('test.ra')::uuid, current_setting('test.rb')::uuid, current_setting('test.rd')::uuid)
+           and a.resolved_at is null)::text
+union all
+select 'R1 reassigned copy after resolve_alert_tasks(): status | holder', 'pending | Nina Johnson',
+       (select status || ' | ' || public.recurring_task_person_name(assigned_to) from public.task where id = current_setting('test.ra')::uuid)
+union all
+select 'R2 submitted copy after resolve_alert_tasks()', 'submitted',
+       (select status from public.task where id = current_setting('test.rb')::uuid)
+union all
+select 'R3 copy whose delete was refused, after resolve_alert_tasks()', 'pending',
+       (select status from public.task where id = current_setting('test.rd')::uuid)
+union all
+select 'R4 control ordinary task with a resolved task_id alert IS still cancelled', 'cancelled',
+       (select status from public.task where id = current_setting('test.rc')::uuid)
+union all
+select 'R5 miss record (rows / names) unchanged by the job', current_setting('test.miss_before'),
+       (select count(*)::text || '/' || coalesce(sum(cardinality(assignee_ids)), 0)::text from public.recurring_task_miss);
+
+-- AP3 the reviewer approves the submitted copy → allowed
+do $$
+declare v text; n int;
+begin
+  perform set_config('request.jwt.claims',
+    json_build_object('sub', (select id from public.user_profile where lower(email) = 'sophi.3c09@gmail.com'),
+                      'role', 'authenticated')::text, true);
+  begin
+    execute 'set local role authenticated';
+    update public.task set status = 'approved', reviewed_at = now(), closed_at = now() where id = current_setting('test.rb')::uuid;
+    get diagnostics n = row_count;
+    v := 'allowed, rows=' || n;
+  exception when others then v := sqlstate || ': ' || sqlerrm;
+  end;
+  execute 'reset role';
+  insert into _r (test, expected, actual) values ('AP3 reviewer approves the submitted copy', 'allowed, rows=1', v);
+end $$;
+
+-- GX the guard exists (this line FAILS if the guard triggers are missing or
+-- disabled; GD1–GD3, GD9–GD12, F9, F10, F23 and AP1 also fail without it)
+insert into _r (test, expected, actual)
+select 'GX guard triggers present and enabled on task', '3',
+       (select count(*) from pg_trigger
+         where tgrelid = 'public.task'::regclass and not tgisinternal and tgenabled <> 'D'
+           and tgname in ('trg_task_recurring_task_guard_ins', 'trg_task_recurring_task_guard_upd',
+                          'trg_task_recurring_task_guard_del')
+           and tgfoid = 'public.task_recurring_task_guard'::regproc)::text;
+
 -- ── G. Seeds, live, then compared with the dry run ────────────────────────
 update public.recurring_task_template set is_paused = true  where title like 'ZZ %';
 update public.recurring_task_template set is_paused = false where title not like 'ZZ %';
@@ -873,6 +1088,8 @@ select json_build_object(
                      'result', case when expected = actual then 'PASS' else 'FAIL' end) order by n) from _r),
   'A_rows', (select json_agg(json_build_object('n', n, 'template', template, 'recipient', recipient,
                                                'why', why, 'created_on', created_on, 'due', due_date) order by n) from _a),
+  'A_next_rows', (select json_agg(json_build_object('n', n, 'template', template, 'recipient', recipient,
+                                                    'why', why, 'created_on', created_on, 'due', due_date) order by n) from _an),
   'B_rows_per_day', (select json_object_agg(d, c order by d) from (
                        select occurrence_date::text || ' ' || to_char(occurrence_date, 'Dy') d, count(*) c
                          from _b group by occurrence_date) z),

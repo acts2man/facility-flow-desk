@@ -29,15 +29,39 @@ Reminder sweep change: `supabase/functions/task-reminder-sweep/index.ts` (deploy
 
 ## Guard on recurring copies (`task_recurring_task_guard`)
 
-Fires only on `task` rows whose old or new `task_type` is `recurring_task`. Without the schedule's transaction flag, it refuses:
-- inserting or deleting a recurring copy. Cancel a copy instead of deleting it.
-  - **Part 1 must hide Delete for recurring copies on the Tasks page**, as is already done for lawsuit tasks. Today's Delete resolves the task's alerts *before* deleting, so a refused delete would leave an open copy with no alert.
-- re-typing a copy, or re-linking it to a different occurrence;
-- changing a copy's **due date**, unless the person is an executive director or app manager;
-- changing a copy's **assignee**, unless the person is an executive director, an app manager, or the **Operations** token holder (CLAUDE.md's rule for `task.assigned_to`);
-- moving a copy that has **no reviewer** to `submitted`, unless the person is an executive director or app manager. With no reviewer, Mark done closes it straight to `approved`.
+Fires only on `task` rows whose old or new `task_type` is `recurring_task`. The schedule's own functions run with `set app.recurring_task_rpc = 'on'` on the function, which Postgres restores on exit, so their writes pass. Everyone else:
+- **cannot** insert or delete a recurring copy. Cancel it instead of deleting it.
+- **cannot** re-type a copy, re-type another task into a recurring one, or re-link a copy to a different occurrence.
 
-Everything else follows the normal task rules: Mark done, review, cancel, the edit dialog's other fields, and the reminder sweep's own updates (`reminder_stage`, `last_reminder_at`, `escalated_*`). The role checks run only when a protected field changes.
+Unless they're an executive director or app manager, they also:
+- **cannot** change a copy's due date;
+- **cannot** change its assignee. The exception is the **active** Operations token holder (CLAUDE.md's rule for `task.assigned_to`).
+- **cannot** change its reviewer;
+- **cannot** cancel it, because a cancelled copy is never superseded and its miss would disappear;
+- **can submit it** only when it already has a reviewer that isn't being changed;
+- **can approve it** only:
+  - as its assignee, when it has no reviewer or the reviewer is the assignee ("Mark done"), or
+  - as its reviewer, once it has been submitted.
+
+Everything else follows the normal task rules: send back, question, snooze, acknowledge, title and priority edits, and the reminder sweep's own reminder and escalation fields. The role checks run only when one of the fields above changes.
+
+## resolve_alert_tasks() skips recurring copies
+
+Live `resolve_alert_tasks()` runs from the 15:45 UTC `promote-alerts-to-tasks` job and from an ACH-enrollment trigger. It cancels any open task whose `task_id`-linked alert has been resolved.
+
+The generator's `task_assigned` alert carries `task_id`, because the morning digest needs it. The Tasks page resolves that alert when a copy is reassigned, submitted for review, or (refused) deleted. So the job would silently cancel the copy, with no event and no miss.
+
+The migration replaces the function with its live text plus **one** condition:
+
+```diff
+    where a.task_id = t.id
+      and a.resolved_at is not null
+-     and t.status not in ('approved', 'cancelled');
++     and t.status not in ('approved', 'cancelled')
++     and t.task_type is distinct from 'recurring_task';
+```
+
+Every other task type is handled exactly as before, including tasks with no `task_type`. Owner, grants and signature are unchanged. Proof lines R0–R5 cover it, with an ordinary control task that must still be cancelled.
 
 ## Daily copies and misses
 
@@ -117,3 +141,14 @@ The recurring-tasks proof script runs in the database. It does **not** run the e
 3. Unpause the approved templates on the management screen.
 4. `select cron.alter_job((select jobid from cron.job where jobname = 'recurring-tasks-daily'), active := true);`
 5. After the first run, compare the live rows with the dry run from a separate query.
+
+## Notes (not built — listed for later decisions)
+
+- **Same hand-move cancel on two existing task types (NOTE ONLY, not built).** `discharge_billing_review` tasks and the weekly insurance check's PCP tasks (`pcp_crm_correction` / `pcp_followup`, raised by `weekly_insurance_raise_task`) also put `task_id` on their alert. [INFERRED from the function source and the fourth review's count of alerts with `task_id`] If someone reassigns or submits one on the Tasks page, `resolve_alert_tasks()` appears to cancel it the same way. This feature only excludes `recurring_task`. Narrowing the job further (for example to tasks the alert raised, `source_entity_type = 'system_alert'`) needs its own decision and review.
+- **Part 1 (Tasks page), to build with Part 1:**
+  - Hide Delete for recurring copies, as is done for lawsuit tasks. Today Delete resolves the alerts before deleting.
+  - For recurring copies, the reassignment-request approval must update the task **before** marking the request "reassigned". Otherwise the one-copy-per-person index can fail the move while the request still shows "reassigned".
+- **Coverage:** a colleague covering for an absent assignee (`user_coverage`) cannot Mark done or cancel a recurring copy under the guard's approve rule. Only the assignee, the reviewer after submit, or an executive director / app manager can. Decide whether coverage should count as the assignee.
+- **Operations exception:** it can't be exercised on live data, because the only token holder is also an executive director.
+- **`resolve_alert_tasks()` grants:** it is executable by `anon` and `authenticated` today (existing; unchanged here).
+- **Live run dates:** the proof's pinned counts use the window starting Mon Nov 2 2026. Its `A_next_rows` lists the next 10 work days from the day it runs. Re-run that listing the morning the job is turned on, and compare the first live run with it.
