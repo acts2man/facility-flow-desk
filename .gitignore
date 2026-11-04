@@ -29,3 +29,7 @@ dist-ssr
 
 .env
 .vite
+
+# Claude Code: per-user overrides and per-checkout agent state (never committed)
+.claude/settings.local.json
+.claude/state/
