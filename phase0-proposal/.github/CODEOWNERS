@@ -1,0 +1,130 @@
+# Protected billing logic
+# Troy must approve all changes to these files.
+# See BILLING_GUARDRAIL.md at repo root for context.
+
+# Ported from base44/functions/ → supabase/functions/ (Option B, 2026-06-15)
+supabase/functions/triggerCatchUpOnProfileCreate/** @acts2man
+base44/functions/recurringBillingRun/** @acts2man
+base44/functions/sweepMissedAdmissionInvoices/** @acts2man
+base44/functions/autoStopRecuperativeBilling/** @acts2man
+base44/functions/claimInvoiceNumber/** @acts2man
+base44/_shared/computeAdmissionCatchUp.ts @acts2man
+
+# Audit functions — Troy should be aware of changes
+base44/functions/auditAllResidentBillingInvoices/** @acts2man
+base44/functions/dailyBillingAudit/** @acts2man
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Phase 0 autonomous-engineering foundation (generated from docs/agent/protected-paths.json).
+# Every path glob in that file is listed here; src/lib/__tests__/agent/codeowners.test.js fails
+# if the two drift. Tier 3 = locked (BILLING_GUARDRAIL.md exact-form authorization);
+# tier 2 = owner approval. Content rules (a migration that redefines a locked function) are
+# enforced by the protected-paths CI check, not by CODEOWNERS.
+# Enforced only if branch protection requires code-owner review (docs/agent/AUTONOMOUS_WORKFLOW.md).
+# ─────────────────────────────────────────────────────────────────────────────
+
+# tier 3 — billing-engine
+/BILLING_GUARDRAIL.md @acts2man
+/base44/** @acts2man
+/supabase/functions/triggerCatchUpOnProfileCreate/** @acts2man
+/supabase/functions-snapshot/generate_invoices_for_profile.sql @acts2man
+/supabase/functions-snapshot/generate_admission_catchup_for_profile.sql @acts2man
+/supabase/functions-snapshot/compute_admission_catchup.sql @acts2man
+/supabase/functions-snapshot/activate_resident.sql @acts2man
+/supabase/functions-snapshot/claim_invoice_number.sql @acts2man
+/supabase/functions-snapshot/claim_invoice_number_2.sql @acts2man
+/supabase/functions-snapshot/derive_usage_based_segments.sql @acts2man
+/supabase/functions-snapshot/advance_next_invoice_date.sql @acts2man
+/supabase/functions-snapshot/advance_anchor.sql @acts2man
+/supabase/functions-snapshot/apply_hold_adjustment.sql @acts2man
+/supabase/functions-snapshot/apply_transfer_hold_adjustment.sql @acts2man
+/supabase/functions-snapshot/billing_period_start.sql @acts2man
+/supabase/functions-snapshot/compute_billing_period.sql @acts2man
+/supabase/functions-snapshot/compute_next_invoice_date_from_start.sql @acts2man
+/supabase/functions-snapshot/enforce_mc_recup_billing_type.sql @acts2man
+/supabase/functions-snapshot/run_recurring_billing.sql @acts2man
+/supabase/functions-snapshot/run_recuperative_autostop.sql @acts2man
+/supabase/functions-snapshot/generate_transfer_final_invoice.sql @acts2man
+/supabase/functions-snapshot/generate_discharge_final_invoice.sql @acts2man
+/supabase/functions-snapshot/generate_loa_invoice.sql @acts2man
+/src/database/migration-claim-invoice-number.sql @acts2man
+
+# tier 3 — payments-core
+/docs/PAYMENT_1099_ARCHITECTURE.md @acts2man
+/supabase/functions-snapshot/generate_disbursement_batch.sql @acts2man
+/supabase/functions-snapshot/get_period_payout_preview.sql @acts2man
+/supabase/functions-snapshot/edit_payment_amount.sql @acts2man
+/supabase/functions-snapshot/guard_payment_not_income_coded.sql @acts2man
+/supabase/functions-snapshot/reconcile_deposit_to_payment.sql @acts2man
+/supabase/functions-snapshot/reconcile_deposit_to_payments.sql @acts2man
+/supabase/functions-snapshot/match_deposit_to_payments.sql @acts2man
+
+# tier 3 — deploy-surface
+/supabase/config.toml @acts2man
+/supabase/functions/hold-notification-check/** @acts2man
+/docs/archive/hold-notification-check* @acts2man
+
+# tier 2 — migrations
+/supabase/migrations/** @acts2man
+/supabase/rollback/** @acts2man
+/supabase/seed/** @acts2man
+/supabase/functions-snapshot/** @acts2man
+/.github/recovered-migrations.txt @acts2man
+/scripts/lint-migrations.mjs @acts2man
+/scripts/reconcile-migration-history.sh @acts2man
+/db/** @acts2man
+
+# tier 2 — edge-functions-and-integrations
+/supabase/functions/** @acts2man
+
+# tier 2 — permissions-and-access
+/src/lib/permissions.js @acts2man
+/src/lib/threadAccess.js @acts2man
+/src/lib/alertVisibility.js @acts2man
+/src/lib/supabaseClient.js @acts2man
+/src/api/** @acts2man
+
+# tier 2 — payments-and-payouts-ui
+/src/components/payments/** @acts2man
+/src/lib/payment*.js @acts2man
+/src/lib/payout*.js @acts2man
+/src/lib/payroll*.js @acts2man
+/src/lib/invoice*.js @acts2man
+/src/lib/pni*.js @acts2man
+/src/lib/vendor1099.js @acts2man
+/src/lib/transportPayouts.js @acts2man
+/src/lib/transportRidePricing.js @acts2man
+/src/lib/transportRides.js @acts2man
+/src/pages/Payments.jsx @acts2man
+/src/pages/CheckRegister.jsx @acts2man
+/src/pages/Form1099Report.jsx @acts2man
+/src/pages/PayoutRuns.jsx @acts2man
+/src/pages/PayoutPreview.jsx @acts2man
+/src/pages/PayoutStatements.jsx @acts2man
+/src/pages/TransportationPayouts.jsx @acts2man
+
+# tier 2 — governance-and-tooling
+/.github/** @acts2man
+/.claude/** @acts2man
+/docs/agent/protected-paths.json @acts2man
+/scripts/check-protected-paths.mjs @acts2man
+/scripts/lint-ratchet.mjs @acts2man
+/scripts/eslint-baseline.json @acts2man
+/scripts/lib/** @acts2man
+/scripts/agent/** @acts2man
+/eslint.config.js @acts2man
+/vitest.config.js @acts2man
+/vite.config.js @acts2man
+/package.json @acts2man
+/package-lock.json @acts2man
+/bun.lock @acts2man
+/vercel.json @acts2man
+/netlify.toml @acts2man
+/.env* @acts2man
+/CLAUDE.md @acts2man
+/CLAUDE_OPERATING_RULES.md @acts2man
+
+# tier 2 — operating-docs
+/docs/MIGRATION_CUTOVER_PLAN.md @acts2man
+/docs/TASK_ROUTING_AND_VERIFICATION.md @acts2man
+/docs/TASK_ERROR_FOUND_ROUTING.md @acts2man

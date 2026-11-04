@@ -1,0 +1,53 @@
+name: protected-paths (pre-merge)
+
+# Blocks a pull request that changes a protected path (docs/agent/protected-paths.json)
+# unless an authorizer approved the PR's CURRENT head commit.
+#
+# SECURITY DESIGN. This uses `pull_request_target`, so the workflow, the script and the rules
+# are read from the BASE branch, never from the pull request: a PR cannot edit this check
+# (or the rules) to pass itself. The job checks out the base commit only and never runs code
+# from the PR; it reads the PR's file list, comments and reviews through the GitHub API with
+# a read-only token.
+#
+# To authorize: an authorizer listed in the rules comments on the PR
+#     /authorize-protected tier2 <full head sha>
+# (tier3 additionally needs the BILLING_GUARDRAIL.md exact form in the same comment), then
+# re-runs this job. A new push changes the head sha and withdraws the authorization.
+#
+# Takes effect only after this workflow exists on `main` (the PR that adds it is not checked).
+# Make "protected-paths / check" a required status check in branch protection.
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+
+concurrency:
+  group: protected-paths-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the BASE branch (trusted code only)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Protected-path gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/check-protected-paths.mjs --ci

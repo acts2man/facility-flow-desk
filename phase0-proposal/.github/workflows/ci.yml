@@ -1,0 +1,91 @@
+name: ci (pre-merge)
+
+# Baseline quality gates that did not run in CI before: the Vitest suite, the production
+# build, and a whole-repo ESLint ratchet. The three older workflows (migration guards + SQL
+# proofs, fetch-limit lint, import-cycle/TDZ lint) are unchanged and still run.
+#
+# Pre-existing, deliberately NOT gated (see docs/agent/AUTONOMOUS_WORKFLOW.md section 5):
+#   - `tsc -p jsconfig.json`: 19,904 errors on main, mostly generated code and test mocks.
+#   - The 260 `unused-imports/no-unused-imports` ESLint errors: frozen in
+#     scripts/eslint-baseline.json; the ratchet fails only on NEW errors.
+#
+# Required-check names for branch protection: "ci / test", "ci / build", "ci / lint-ratchet",
+# "ci / sql-proofs-extra". Read-only token: nothing here can write to the repository.
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Vitest (all 264+ files)
+        run: npx vitest run
+
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Production build
+        run: npm run build
+
+  lint-ratchet:
+    name: lint-ratchet
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: ESLint ratchet (fails only on NEW errors vs scripts/eslint-baseline.json)
+        run: node scripts/lint-ratchet.mjs
+
+  sql-proofs-extra:
+    # Proof suites that existed in scripts/ but were not run by verify-migrations.yml.
+    name: sql-proofs-extra
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure PostgreSQL server binaries
+        run: |
+          if ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql
+          fi
+          ls /usr/lib/postgresql/*/bin/initdb
+      - name: lead card groundwork proofs
+        run: bash scripts/verify-lead-card-groundwork-sql.sh
+      - name: cash envelope pickup proofs
+        if: ${{ !cancelled() }}
+        run: bash scripts/verify-cash-envelope-pickup-sql.sh
+      - name: Reminder - blind spot
+        if: always()
+        run: echo "These proofs run as a local superuser and do not exercise production's permission model."
