@@ -1,7 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { docNounOf } from "../_shared/caregiverEmails.ts";
 
-const CRON_TOKEN = "tsk_9f3c1a7e42b84d6ea05c8bd371fe2946";
 const FIRE_WINDOW_MIN = 20;
 
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, content-type" };
@@ -57,6 +56,10 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   let opts: any = {};
   try { opts = await req.json(); } catch { /* cron */ }
+  // The cron token comes from the CRON_TOKEN function secret, never this file
+  // (same as task-reminder-sweep). The pg_cron job reads its copy from Vault.
+  const CRON_TOKEN = Deno.env.get("CRON_TOKEN");
+  if (!CRON_TOKEN) return json({ ok: false, error: "server_misconfigured_no_cron_token" }, 500);
   if (opts?.cron_token !== CRON_TOKEN) return json({ ok: false, error: "unauthorized" }, 401);
 
   const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
