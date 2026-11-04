@@ -81,8 +81,23 @@ What the deploy also ships (merged earlier, never deployed; schema verified comp
 
 ## 3. Gates before rotating [OWNER]
 
-- **G1** Dashboard → Edge Functions → `deactivate-paid-payment-links` → Code: confirm it reads `Deno.env.get("CRON_TOKEN")` and has **no token literal**. If it has a literal, replace it with the env read and redeploy it (with its current JWT setting) before step 4. (Job 15 would otherwise fail after rotation; it only housekeeps paid payment links, so it is not urgent, but fix it.)
-- **G2** Dashboard → Edge Functions → Secrets: note whether `TIMESHEET_CRON_TOKEN` exists.
+- **G1 + G2 (one command, run BEFORE step 4 and again AFTER step 2):**
+  ```bash
+  bash scripts/ops/check-live-function-secrets.sh        # needs the Supabase CLI, logged in
+  ```
+  It downloads each deployed receiver into a temp folder and prints booleans only (never source). Required: `PASS` for all eight
+  rows (`envCRON = yes`, `literal = no`, `retired = no`). Before step 2 the three functions are expected to FAIL (they still hold the
+  literal); after step 2 they must PASS. `deactivate-paid-payment-links` (no source in the repo) must PASS **before** rotating: if it
+  FAILs it holds a literal, so put `Deno.env.get("CRON_TOKEN")` in its source and redeploy it (keeping its current JWT setting) first,
+  otherwise job 15 fails after rotation. A `long-strings` count above 0 is a hint to look for another hard-coded secret.
+  If the CLI is not available: Dashboard → Edge Functions → `deactivate-paid-payment-links` → Code, and look for the env read and for any literal.
+- **G2 `TIMESHEET_CRON_TOKEN`:** Dashboard → Edge Functions → Secrets (names only) tells you whether it exists; it cannot be read from the repo or from SQL.
+  The repo reads it in exactly two places, both as a fallback behind `CRON_TOKEN` (`CRON_TOKEN ?? TIMESHEET_CRON_TOKEN`):
+  `send-accounting-exceptions-digest` (deployed; its job 44 is inactive, no calls in the last 3 days of logs) and `send-payout-check-list`
+  (not deployed; job 43 inactive). The script's `envTIMESHEET` column covers the live code, including `deactivate-paid-payment-links`.
+  **It is safe to delete after rotation** when no row shows `envCRON = no` together with `envTIMESHEET = yes`: with `CRON_TOKEN` set
+  (it is, and rotation re-sets it) the fallback is never consulted, and a leftover copy holding the retired value would silently
+  become valid again the day someone unsets `CRON_TOKEN`. Delete it in step 6.
 - **G3** All three functions deployed from the fix, `verify_jwt: false` each, and one clean cron run of each (step 2).
 - **G4** `bash scripts/ops/check-retired-cron-token.sh --expect 200` → "ALL AS EXPECTED" (dry-run calls; proves the test works while the old token still does). Add `--include-drain` only if `recaps_queued = 0`.
 
@@ -117,7 +132,7 @@ If 401s persist more than ~10 minutes after the writes, a warm instance may stil
 
 ## 6. Clean up [OWNER]
 
-- Delete `TIMESHEET_CRON_TOKEN` if G2 found it (two functions fall back to it when `CRON_TOKEN` is unset).
+- Delete `TIMESHEET_CRON_TOKEN` if G2 found it, then re-run `bash scripts/ops/check-live-function-secrets.sh` (all `PASS`).
 - Destroy any copy of the retired value; the new value lives only in the two secrets and the password manager.
 - Record the rotation date in the incident log. The retired value stays in git history; it is dead, so a history purge is cosmetic.
 
