@@ -29,17 +29,22 @@ run -d happy -f "$T/03_rerun.sql" 2>&1 | quiet | tee -a "$WORK/out.txt"
 [ "$(grep -c '^psql.*PASS\|PASS' "$WORK/out.txt")" -ge 6 ] || { echo "FAIL: fewer than 6 PASS lines"; exit 1; }
 ! grep -q FAIL "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
 
-refuse() { # name, setup sql
-  createdb -h "$WORK/run" -p "$PORT" -U postgres "$1"
-  run -d "$1" -q -f "$T/01_fixture.sql" >/dev/null
-  run -d "$1" -q -c "$2" >/dev/null
-  if run -d "$1" -q -f "$MIG" >"$WORK/$1.out" 2>&1; then echo "FAIL: migration was NOT refused for case $1"; exit 1; fi
-  run -d "$1" -f "$T/04_assert_unchanged.sql" 2>&1 | quiet
-  echo "   refused ($1): $(grep -m1 -o 'cron job.*not found\|cron job.*no longer calls [a-z-]*\|Vault secret.*empty\|missing or empty' "$WORK/$1.out" | head -1)"
+refuse() { # name, expected message (regex), setup sql  — the migration must be refused FOR THAT REASON and change nothing
+  local name="$1" want="$2" setup="$3"
+  createdb -h "$WORK/run" -p "$PORT" -U postgres "$name"
+  run -d "$name" -q -f "$T/01_fixture.sql" >/dev/null
+  run -d "$name" -q -c "$setup" >/dev/null
+  if run -d "$name" -q -f "$MIG" >"$WORK/$name.out" 2>&1; then echo "FAIL: migration was NOT refused for case $name"; exit 1; fi
+  grep -Eq "$want" "$WORK/$name.out" || { echo "FAIL: case $name was refused, but not for the expected reason ($want)"; sed -n 1,3p "$WORK/$name.out"; exit 1; }
+  run -d "$name" -f "$T/04_assert_unchanged.sql" 2>&1 | quiet
+  echo "   refused ($name): $(grep -m1 -oE "$want" "$WORK/$name.out")"
 }
-echo "== refusal cases (migration must abort and change nothing)"
-refuse missing_job    "delete from cron.job where jobid = 7"
-refuse missing_secret "delete from vault.decrypted_secrets where name = 'timesheet_cron_token'"
-refuse empty_secret   "update vault.decrypted_secrets set decrypted_secret = '' where name = 'timesheet_cron_token'"
-refuse repointed_job  "update cron.job set command = replace(command, '/send-timesheet-reminders', '/some-other-function') where jobid = 7"
+echo "== refusal cases (migration must abort, for the right reason, and change nothing)"
+refuse missing_job    'cron job "send-timesheet-reminders-5min" not found' "delete from cron.job where jobid = 7"
+refuse missing_secret 'Vault secret "timesheet_cron_token" is missing or empty' "delete from vault.decrypted_secrets where name = 'timesheet_cron_token'"
+refuse empty_secret   'Vault secret "timesheet_cron_token" is missing or empty' "update vault.decrypted_secrets set decrypted_secret = '' where name = 'timesheet_cron_token'"
+refuse repointed_job  'cron job "send-timesheet-reminders-5min" no longer calls send-timesheet-reminders' "update cron.job set command = replace(command, '/send-timesheet-reminders', '/some-other-function') where jobid = 7"
+refuse repointed_longer_name 'cron job "send-timesheet-reminders-5min" no longer calls send-timesheet-reminders' "update cron.job set command = replace(command, '/send-timesheet-reminders'||chr(39), '/send-timesheet-reminders-v2'||chr(39)) where jobid = 7"
+refuse extra_timeout_arg 'carries an argument this migration would drop' "update cron.job set command = replace(command, 'body := ', 'timeout_milliseconds := 110000, body := ') where jobid = 8"
+refuse extra_params_arg  'carries an argument this migration would drop' "update cron.job set command = replace(command, 'body := ', 'params := ' || chr(39) || '{}' || chr(39) || '::jsonb, body := ') where jobid = 6"
 echo "ALL PROOFS PASSED"

@@ -14,7 +14,8 @@
 -- Only each job's command changes (cron.alter_job, never a direct cron.job
 -- write); schedule and active flag are untouched. Re-running sets the same
 -- commands again. Aborts (changing nothing) if the Vault secret or any of the
--- five jobs is missing, or a job no longer calls the function listed here.
+-- five jobs is missing, a job no longer calls the function listed here, or a job
+-- carries an argument this rewrite would drop.
 --
 -- The edge functions compare against their CRON_TOKEN function secret; the
 -- matching code change (no literal in the source) is in the same PR and is
@@ -55,8 +56,14 @@ begin
     end if;
     -- The whole command is rewritten, so refuse if the job no longer calls the function this migration expects
     -- (someone repointed it since): better to stop than to silently undo that change.
-    if position(v_base || r.fn in v_cmd) = 0 then
+    -- The quoted URL is matched whole, so a repoint to a longer name (".../fn-v2") is refused too.
+    if position('''' || v_base || r.fn || '''' in v_cmd) = 0 then
       raise exception 'cron job "%" no longer calls %; not changing any cron job', r.jobname, r.fn;
+    end if;
+    -- The rewrite rebuilds url, headers and body only. An extra argument (timeout_milliseconds, params) would be
+    -- dropped back to pg_net's default, so refuse rather than change the job's behaviour.
+    if v_cmd ~* '(timeout_milliseconds|params)\s*:=' then
+      raise exception 'cron job "%" carries an argument this migration would drop; not changing any cron job', r.jobname;
     end if;
 
     perform cron.alter_job(
