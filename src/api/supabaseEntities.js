@@ -784,6 +784,26 @@ function makeEntity(supabase, name) {
       return mapReadList(table, data);
     },
 
+    // Same as filter(), but reads ONLY the named columns (a PostgREST select
+    // list such as "id,amount,status"). For summary tiles that need a sum or a
+    // count across thousands of rows: reading 2-3 columns instead of `*` cuts
+    // the payload ~20x. Read-only; the rows are returned as-is (no read
+    // mapping), so callers must ask only for plain stored columns.
+    // Paginate it with paginate(entity, "filterColumns", [columns, query, sort]).
+    async filterColumns(columns, query, sort, limit, offset) {
+      if (!isMigrated) return [];
+      let q = supabase.from(table).select(columns || "id");
+      q = applyFilters(q, query);
+      q = applySort(q, sort);
+      if (typeof offset === "number") {
+        q = q.order("id", { ascending: true });
+      }
+      q = applyLimit(q, limit, offset);
+      const { data, error } = await q;
+      if (error) throw error;
+      return data || [];
+    },
+
     // Exact number of rows matching a filter, WITHOUT transferring them
     // (head: true sends no body). Lets a caller that paginates a large set state
     // "N of N loaded" honestly, and detect it if the fetch is ever truncated

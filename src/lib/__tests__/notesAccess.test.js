@@ -65,18 +65,23 @@ describe("canSoftDeleteNote — deletion policy", () => {
     expect(canSoftDeleteNote("accounting_manager", freshNote, "author1", now)).toBe(true);
   });
 
+  // accounting_manager is an override role (owner-confirmed 2026-11-01; added in
+  // PR #296), so the "ordinary user" cases below use roles with no override.
   it("author cannot delete own note after 1 hour", () => {
     expect(canSoftDeleteNote("caregiver", oldNote, "author1", now)).toBe(false);
-    expect(canSoftDeleteNote("accounting_manager", oldNote, "author1", now)).toBe(false);
+    expect(canSoftDeleteNote("home_director", oldNote, "author1", now)).toBe(false);
   });
 
   it("non-author within window cannot delete", () => {
-    expect(canSoftDeleteNote("accounting_manager", freshNote, "someone_else", now)).toBe(false);
+    expect(canSoftDeleteNote("home_director", freshNote, "someone_else", now)).toBe(false);
+    expect(canSoftDeleteNote("caregiver", freshNote, "someone_else", now)).toBe(false);
   });
 
-  it("app_manager and executive_director can delete any note any time", () => {
+  it("app_manager, executive_director, admin and accounting_manager can delete any note any time", () => {
     expect(canSoftDeleteNote("app_manager", oldNote, "someone_else", now)).toBe(true);
     expect(canSoftDeleteNote("executive_director", oldNote, "someone_else", now)).toBe(true);
+    expect(canSoftDeleteNote("admin", oldNote, "someone_else", now)).toBe(true);
+    expect(canSoftDeleteNote("accounting_manager", oldNote, "someone_else", now)).toBe(true);
   });
 
   it("returns false for missing note", () => {

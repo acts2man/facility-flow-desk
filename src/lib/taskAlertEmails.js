@@ -294,11 +294,11 @@ function buildEmail(alertType, { task, recipient, actorName, commentBody }) {
     // record, not an approval: the recipient reviews it and closes it.
     case ALERT.ERROR_REPORTED:
       return {
-        subject: `Error found: ${title}`,
+        subject: `Possible correction: ${title}`,
         lines: [
           `Hi ${first},`,
-          `${actor} reported an error.`,
-          `Error: ${title}`,
+          `${actor} submitted a possible correction.`,
+          `Item: ${title}`,
           `What was wrong: ${task.error_what_wrong?.trim() || "(not given)"}`,
           `What it affected: ${task.error_what_affected?.trim() || "(not given)"}`,
           `Corrected: ${task.error_corrected ? "yes" : "not yet"}`,
@@ -308,11 +308,11 @@ function buildEmail(alertType, { task, recipient, actorName, commentBody }) {
       };
     case ALERT.ERROR_CLOSED:
       return {
-        subject: `Error closed: ${title}`,
+        subject: `Possible correction closed: ${title}`,
         lines: [
           `Hi ${first},`,
-          `${actor} closed your error report${task.error_corrected ? " as corrected" : ""}.`,
-          `Error: ${title}`,
+          `${actor} closed your possible correction${task.error_corrected ? " as corrected" : ""}.`,
+          `Item: ${title}`,
           `View it here: ${link}`,
         ],
       };

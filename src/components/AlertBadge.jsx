@@ -1,4 +1,3 @@
-import { listAll } from "@/lib/paginatedFetch";
 import React, { useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -6,6 +5,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { Badge } from "@/components/ui/badge";
 import { differenceInDays, parseISO } from "date-fns";
 import { filterVisibleAlerts, canSeeAlertCategory } from "@/lib/alertVisibility";
+import { todayLA } from "@/lib/dateLA";
 
 /**
  * AlertBadge component
@@ -36,12 +36,24 @@ export default function AlertBadge({ category = null, showZero = false }) {
   const { data: financeData = null } = useQuery({
     queryKey: ["finance-alerts", category],
     enabled: !categoryHiddenForRole,
+    // Counts only, computed in the database. This badge sits in the sidebar on
+    // every page; it used to download EVERY bank_transaction row (12,000+) and
+    // every invoice just to count them, again on each window focus.
+    //   overdue          = not paid/void, due_date before today (Pacific). Same
+    //                      rows as the old differenceInDays(today, due) > 0;
+    //                      a NULL due_date never matches, as before.
+    //   uncoded          = status pending_coding
+    //   missingReceipts  = status coded AND receipt_url IS NULL (no row stores
+    //                      an empty string — 0 on 2026-10-31)
     queryFn: async () => {
       if (category !== "finance") return null;
-      const invoices = await listAll("AccountingInvoice", "-date");
-      const transactions = await listAll("BankTransaction", "");
-      const collections = await base44.entities.CollectionCase.list("-created_date", 500);
-      return { invoices, transactions, collections };
+      const [overdueCount, uncodedCount, missingReceiptCount, collections] = await Promise.all([
+        base44.entities.AccountingInvoice.count({ status: { $nin: ["paid", "void"] }, due_date: { $lt: todayLA() } }),
+        base44.entities.BankTransaction.count({ status: "pending_coding" }),
+        base44.entities.BankTransaction.count({ status: "coded", receipt_url: null }),
+        base44.entities.CollectionCase.list("-created_date", 500),
+      ]);
+      return { overdueCount, uncodedCount, missingReceiptCount, collections };
     },
     staleTime: 5000,
   });
@@ -101,19 +113,12 @@ export default function AlertBadge({ category = null, showZero = false }) {
   // Compute finance alert count
   let financeCount = 0;
   if (category === "finance" && financeData) {
-    const overdueInvoices = financeData.invoices.filter(inv => {
-      if (inv.status === "paid" || inv.status === "void") return false;
-      if (!inv.due_date) return false;
-      return differenceInDays(today, parseISO(inv.due_date)) > 0;
-    });
-    const uncoded = financeData.transactions.filter(t => t.status === "pending_coding");
-    const missingReceipts = financeData.transactions.filter(t => t.status === "coded" && !t.receipt_url);
     const staleCases = financeData.collections.filter(c => {
       if (c.status === "closed" || c.status === "resolved") return false;
       if (!c.last_attempt_date) return true;
       return differenceInDays(today, parseISO(c.last_attempt_date)) >= 7;
     });
-    financeCount = overdueInvoices.length + uncoded.length + missingReceipts.length + staleCases.length;
+    financeCount = financeData.overdueCount + financeData.uncodedCount + financeData.missingReceiptCount + staleCases.length;
   }
 
   // Hidden category for this role → render nothing at all (STEP 1).
