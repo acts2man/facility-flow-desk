@@ -3,7 +3,7 @@
 -- How to run (Supabase MCP execute_sql, or the SQL editor), in this order:
 --   begin;
 --   <the PRE block below>
---   <paste supabase/migrations/20261031194112_recurring_tasks.sql>
+--   <paste supabase/migrations/20261104002226_recurring_tasks.sql>
 --   <this file from "-- ── A." to the end>
 --   rollback;
 -- The last statement before ROLLBACK returns one JSON value:
