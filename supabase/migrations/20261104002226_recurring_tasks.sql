@@ -369,9 +369,12 @@ create unique index if not exists task_recurring_task_unique
   where task_type = 'recurring_task';
 
 -- ── 5. Guard: recurring_task rows belong to these functions ─────────────────
--- Same shape as task_permit_item_guard. The schedule's own functions carry
--- `set app.recurring_task_rpc = 'on'` (Postgres restores it on exit), so their
--- writes pass. Everyone else, on a recurring_task row:
+-- Same shape as task_permit_item_guard. The schedule's own functions set the
+-- transaction flag app.recurring_task_rpc = 'on' around their task writes and
+-- then RESTORE the previous value (not 'off', so a nested sibling-close cannot
+-- switch it off under an outer one), so their writes pass. A function-level
+-- SET clause would be cleaner but cannot be created by the non-superuser
+-- deploy role (42501 on live). Everyone else, on a recurring_task row:
 --   • cannot INSERT or DELETE it (cancel, don't delete);
 --   • cannot re-type or re-link it, in either direction;
 -- and, unless an executive director / app manager (can_manage_recurring_tasks()):
@@ -384,9 +387,11 @@ create unique index if not exists task_recurring_task_unique
 --     would disappear);
 --   • can submit it only when it already has a reviewer that is not being
 --     changed;
---   • can approve it only (i) as its assignee when it has no reviewer or the
---     reviewer is the assignee (Mark done), or (ii) as its reviewer once it has
---     been submitted.
+--   • can approve it only (i) as its assignee (before the change) when it has
+--     no reviewer or the reviewer is the assignee (Mark done; a 'submitted'
+--     that self-approves under Rule 1 counts as approving), or (ii) as its
+--     reviewer once it has been submitted;
+--   • cannot reopen a cancelled or approved copy.
 -- Every other change follows the normal task rules (send back, question,
 -- snooze, acknowledge, title / priority edits, and the reminder sweep's own
 -- reminder / escalation fields). The role checks run only when one of the
@@ -451,15 +456,24 @@ begin
   end if;
 
   if new.status is distinct from old.status then
-    if new.status = 'cancelled' then
+    -- A closed copy stays closed (a superseded / missed copy must not be
+    -- turned into "done"); reopening is a manager action, as in the Tasks page.
+    if old.status in ('cancelled', 'approved') then
+      raise exception 'Only an executive director or app manager can reopen a closed recurring task.'
+        using errcode = '42501';
+    elsif new.status = 'cancelled' then
       raise exception 'Only an executive director or app manager can cancel a recurring task.'
         using errcode = '42501';
     elsif new.status = 'submitted' and old.reviewer_id is null then
       raise exception 'A recurring task can be submitted for review only when it already has a reviewer; with no reviewer, use Mark done.'
         using errcode = '42501';
-    elsif new.status = 'approved'
-          and not (   (v_uid = new.assigned_to and (new.reviewer_id is null or new.reviewer_id = new.assigned_to))
-                   or (v_uid = old.reviewer_id and old.status = 'submitted')) then
+    elsif (new.status = 'approved'
+           -- 'submitted' with reviewer = assignee becomes 'approved' in
+           -- task_sync_completed_flag (Rule 1), so it is held to the same rule
+           or (new.status = 'submitted' and new.reviewer_id = new.assigned_to))
+          and not (   (v_uid = old.assigned_to and new.assigned_to is not distinct from old.assigned_to
+                       and (old.reviewer_id is null or old.reviewer_id = old.assigned_to))
+                   or (new.status = 'approved' and v_uid = old.reviewer_id and old.status = 'submitted')) then
       raise exception 'A recurring task is closed by its assignee (Mark done, when it has no reviewer) or by its reviewer after it is submitted.'
         using errcode = '42501';
     end if;
@@ -729,12 +743,13 @@ language plpgsql
 volatile
 security definer
 set search_path = public, pg_temp
-set app.recurring_task_rpc = 'on'   -- the guard lets the schedule's own writes through; restored on exit
 as $$
 declare
   v_task uuid;
   v_ac   text := btrim(p_template.instructions);
+  v_prev text := current_setting('app.recurring_task_rpc', true);
 begin
+  perform set_config('app.recurring_task_rpc', 'on', true);   -- let the guard pass this insert
   begin
     insert into public.task (
       task_type, source, source_entity_type, source_entity_id,
@@ -748,8 +763,10 @@ begin
       p_template.reviewer_id, now())
     returning id into v_task;
   exception when unique_violation then
+    perform set_config('app.recurring_task_rpc', coalesce(v_prev, ''), true);
     return null;
   end;
+  perform set_config('app.recurring_task_rpc', coalesce(v_prev, ''), true);   -- restore, never just 'off'
 
   insert into public.recurring_task_copy (task_id, occurrence_id, schedule_assignee)
   values (v_task, p_occurrence_id, p_assignee);
@@ -815,9 +832,9 @@ language plpgsql
 volatile
 security definer
 set search_path = public, pg_temp
-set app.recurring_task_rpc = 'on'   -- the guard lets the schedule's own writes through; restored on exit
 as $$
 declare
+  v_prev  text := current_setting('app.recurring_task_rpc', true);
   v_miss_note constant text := 'Not completed — replaced by today''s task';
   v_gone_note constant text := 'Not completed — recipient changed';
   v_rcpt  uuid[];
@@ -830,6 +847,7 @@ declare
   v_name  text;
   r       record;
 begin
+  perform set_config('app.recurring_task_rpc', 'on', true);
   select coalesce(array_agg(rr.user_id), '{}') into v_rcpt
     from public.recurring_task_recipients(p_template_id) rr;
   if cardinality(v_rcpt) = 0 and v_owner is not null then
@@ -895,6 +913,7 @@ begin
   if v_occ is not null and cardinality(v_ids) > 0 then
     perform public.recurring_task_record_miss(p_template_id, v_occ, v_date, v_ids, v_names, v_miss_note);
   end if;
+  perform set_config('app.recurring_task_rpc', coalesce(v_prev, ''), true);
 end;
 $$;
 
@@ -909,12 +928,13 @@ language plpgsql
 volatile
 security definer
 set search_path = public, pg_temp
-set app.recurring_task_rpc = 'on'   -- the guard lets the schedule's own writes through; restored on exit
 as $$
 declare
+  v_prev  text := current_setting('app.recurring_task_rpc', true);
   v_note text;
   r      record;
 begin
+  perform set_config('app.recurring_task_rpc', 'on', true);
   for r in
     select x.id, x.status, x.assigned_to, t.title, t.is_paused
       from public.task x
@@ -942,6 +962,7 @@ begin
     return query select ('cancelled (' || lower(v_note) || ')')::text, r.title,
                         public.recurring_task_person_name(r.assigned_to), r.id;
   end loop;
+  perform set_config('app.recurring_task_rpc', coalesce(v_prev, ''), true);
 end;
 $$;
 
@@ -1217,9 +1238,9 @@ language plpgsql
 volatile
 security definer
 set search_path = public, pg_temp
-set app.recurring_task_rpc = 'on'   -- the guard lets the schedule's own writes through; restored on exit
 as $$
 declare
+  v_prev   text := current_setting('app.recurring_task_rpc', true);
   v_today  constant date := coalesce(p_as_of, (now() at time zone 'America/Los_Angeles')::date);
   v_actor  uuid := auth.uid();
   v_owner  uuid := public.recurring_task_platform_owner();
@@ -1259,6 +1280,7 @@ begin
     v_rcpt := array[v_owner];
   end if;
 
+  perform set_config('app.recurring_task_rpc', 'on', true);
   for v_occ in
     select o.*
       from public.recurring_task_occurrence o
@@ -1379,6 +1401,7 @@ begin
     end loop;
   end loop;
 
+  perform set_config('app.recurring_task_rpc', coalesce(v_prev, ''), true);
   if not v_any then
     return query select case when v_tpl.cadence = 'work_day'
                              then 'nothing to reassign: no open task created today for this template'
@@ -1399,9 +1422,9 @@ returns trigger
 language plpgsql
 security definer
 set search_path = pg_catalog, public
-set app.recurring_task_rpc = 'on'   -- the guard lets the schedule's own writes through; restored on exit
 as $$
 declare
+  v_prev   text := current_setting('app.recurring_task_rpc', true);
   v_closer uuid := coalesce(auth.uid(), new.assigned_to);
   v_name   text;
   v_note   text;
@@ -1426,6 +1449,7 @@ begin
               || to_char(coalesce(new.completed_datetime, new.closed_at, v_now) at time zone 'America/Los_Angeles',
                          'Mon FMDD, FMHH12:MI AM') || ' PT';
 
+    perform set_config('app.recurring_task_rpc', 'on', true);
     for v_sib in
       select t.id, t.status
         from public.task t
@@ -1457,6 +1481,7 @@ begin
        where a.resolved_at is null
          and (a.task_id = v_sib.id or (a.source_entity_type = 'task' and a.source_entity_id = v_sib.id::text));
     end loop;
+    perform set_config('app.recurring_task_rpc', coalesce(v_prev, ''), true);
   end if;
 
   -- The completer's own alerts are finished (both modes).

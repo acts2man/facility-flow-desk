@@ -29,7 +29,13 @@ Reminder sweep change: `supabase/functions/task-reminder-sweep/index.ts` (deploy
 
 ## Guard on recurring copies (`task_recurring_task_guard`)
 
-Fires only on `task` rows whose old or new `task_type` is `recurring_task`. The schedule's own functions run with `set app.recurring_task_rpc = 'on'` on the function, which Postgres restores on exit, so their writes pass. Everyone else:
+Fires only on `task` rows whose old or new `task_type` is `recurring_task`.
+
+The schedule's own functions set the transaction flag `app.recurring_task_rpc = 'on'` around their task writes, so their writes pass. They then **restore the previous value**, not plain "off", so a nested first-to-finish close can't switch it off under an outer one.
+
+A function-level `SET` clause would have been simpler, but the deploy role isn't a superuser and gets 42501 (fifth review, verified on live).
+
+Everyone else:
 - **cannot** insert or delete a recurring copy. Cancel it instead of deleting it.
 - **cannot** re-type a copy, re-type another task into a recurring one, or re-link a copy to a different occurrence.
 
@@ -40,8 +46,10 @@ Unless they're an executive director or app manager, they also:
 - **cannot** cancel it, because a cancelled copy is never superseded and its miss would disappear;
 - **can submit it** only when it already has a reviewer that isn't being changed;
 - **can approve it** only:
-  - as its assignee, when it has no reviewer or the reviewer is the assignee ("Mark done"), or
+  - as its assignee (before the change), when it has no reviewer or the reviewer is the assignee ("Mark done"), or
   - as its reviewer, once it has been submitted.
+  - A `submitted` that would self-approve (reviewer = assignee, Rule 1 of `task_sync_completed_flag`) counts as approving.
+- **cannot** reopen a cancelled or approved copy. A superseded (missed) copy can't be turned into "done".
 
 Everything else follows the normal task rules: send back, question, snooze, acknowledge, title and priority edits, and the reminder sweep's own reminder and escalation fields. The role checks run only when one of the fields above changes.
 
@@ -150,5 +158,7 @@ The recurring-tasks proof script runs in the database. It does **not** run the e
   - For recurring copies, the reassignment-request approval must update the task **before** marking the request "reassigned". Otherwise the one-copy-per-person index can fail the move while the request still shows "reassigned".
 - **Coverage:** a colleague covering for an absent assignee (`user_coverage`) cannot Mark done or cancel a recurring copy under the guard's approve rule. Only the assignee, the reviewer after submit, or an executive director / app manager can. Decide whether coverage should count as the assignee.
 - **Operations exception:** it can't be exercised on live data, because the only token holder is also an executive director.
-- **`resolve_alert_tasks()` grants:** it is executable by `anon` and `authenticated` today (existing; unchanged here).
+- **`resolve_alert_tasks()` grants:** it is executable by `anon` and `authenticated` today. The repo migrations say service_role only, so live has drifted. This is existing and unchanged here.
+- **Operations check:** `_has_functional_role` matches email case-sensitively, while `can_manage_recurring_tasks()` lowercases. Nothing differs on today's data.
+- **Proof script:** E16 and G8 run as top-level statements. If the guard ever refused them, the whole run would stop with that error instead of printing FAIL.
 - **Live run dates:** the proof's pinned counts use the window starting Mon Nov 2 2026. Its `A_next_rows` lists the next 10 work days from the day it runs. Re-run that listing the morning the job is turned on, and compare the first live run with it.
