@@ -76,7 +76,7 @@ async function main() {
     const gi = JSON.parse(docker(["inspect", gw]).out)[0];
     const hc = gi.HostConfig;
     rec("Process privileges", "gateway: non-root, read-only root, all capabilities dropped, no-new-privileges, not privileged", gi.Config.User === "10001:10001" && hc.ReadonlyRootfs === true && (hc.CapDrop ?? []).includes("ALL") && !(hc.CapAdd ?? []).length && (hc.SecurityOpt ?? []).includes("no-new-privileges:true") && hc.Privileged === false, JSON.stringify({ u: gi.Config.User, ro: hc.ReadonlyRootfs, cd: hc.CapDrop, ca: hc.CapAdd, so: hc.SecurityOpt }));
-    rec("Gateway restrictions", "gateway holds only the dummy key and no GitHub/runner variables", gi.Config.Env.some((e) => e === `ANTHROPIC_API_KEY=${DUMMY_KEY}`) && !gi.Config.Env.some((e) => /GITHUB|ACTIONS|RUNNER|TOKEN/.test(e)));
+    rec("Gateway restrictions", "gateway holds only the dummy key and no GitHub/runner variables", gi.Config.Env.some((e) => e === `ANTHROPIC_API_KEY=${DUMMY_KEY}`) && !gi.Config.Env.some((e) => /^(GITHUB|GH_|ACTIONS|RUNNER)|(^|_)TOKEN=/.test(e))); // (GATEWAY_MAX_OUTPUT_TOKENS is a limit, not a credential)
     rec("Gateway restrictions", "gateway mounts nothing from the host", (gi.Mounts ?? []).length === 0, JSON.stringify(gi.Mounts));
     rec("Gateway restrictions", "gateway log never contains the key", !docker(["logs", gw]).out.includes(DUMMY_KEY) && !docker(["logs", gw]).err.includes(DUMMY_KEY));
 
