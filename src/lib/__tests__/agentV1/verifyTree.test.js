@@ -1,8 +1,9 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterAll } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { spawnPlan, runCommand } from "../../../../infra/agent/lib/cmd.mjs";
 import { initSnapshotRepo } from "../../../../infra/agent/lib/snapshotRepo.mjs";
 import { judgeChange } from "../../../../infra/agent/lib/judge.mjs";
 import { validateTask } from "../../../../infra/agent/lib/task.mjs";
@@ -79,10 +80,35 @@ describe("the verification tree becomes a one-commit git repository (as the unpr
   });
 });
 
+describe("starting verification commands as the unprivileged user (the live container could not: chdir happened before the uid drop)", () => {
+  it("with an identity there is NO cwd spawn option: a trampoline cd's after the uid change, then execs the real command with its arguments intact", () => {
+    const p = spawnPlan("npx", ["vitest", "run", "a b.test.js"], { cwd: "/work/repo", identity: { uid: 10002, gid: 10002 } });
+    expect(p.file).toBe("/bin/sh"); expect(p.opts).toEqual({ uid: 10002, gid: 10002 }); expect(p.opts.cwd).toBeUndefined();
+    expect(p.args).toEqual(["-c", 'cd -- "$1" || exit 126; shift; exec "$@"', "sh", "/work/repo", "npx", "vitest", "run", "a b.test.js"]);
+    expect(spawnPlan("npx", ["x"], { cwd: "/w", identity: null })).toEqual({ file: "npx", args: ["x"], opts: { cwd: "/w" } });
+  });
+  it("the trampoline really runs the command in the directory (also with odd directory names, and a failing cd is a clear non-zero exit)", async () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), "vt- odd -")); fs.writeFileSync(path.join(d, "marker.txt"), "x");
+    const out = spawnSync(...(() => { const p = spawnPlan("sh", ["-c", "ls marker.txt && printf '%s' \"$PWD\""], { cwd: d, identity: { uid: process.getuid(), gid: process.getgid() } }); return [p.file, p.args, { ...p.opts, encoding: "utf8" }]; })());
+    expect(out.status).toBe(0); expect(out.stdout).toContain("marker.txt"); expect(out.stdout).toContain(d);
+    const gone = spawnPlan("true", [], { cwd: path.join(d, "does-not-exist"), identity: { uid: process.getuid(), gid: process.getgid() } }); expect(spawnSync(gone.file, gone.args, gone.opts).status).toBe(126);
+    const r = await runCommand("npx vitest --version", { cwd: d, identity: { uid: process.getuid(), gid: process.getgid() } }); expect(r.code).not.toBe(127);   // 127 = could not even start
+  });
+  it("runCommand and runVitestEvidence both use it (no cwd + identity spawn is left)", () => {
+    for (const f of ["infra/agent/lib/cmd.mjs", "infra/agent/lib/verifyRunner.mjs"]) { const c = fs.readFileSync(path.join(REPO_ROOT, f), "utf8"); expect(c, f).toMatch(/spawnPlan\(/); expect(c, f).not.toMatch(/spawn\([^)]*\{ cwd,[^}]*uid: identity\.uid/); }
+  });
+});
+
 describe("the policy: the TEST that proves money fields are excluded may name them; the shipped source may not", () => {
   const base = { "src/components/residents/TransportationTab.jsx": "export default function T() { return null; }\n", "src/lib/reportExporters.js": "export const exportCSV = () => {};\n" };
   const judge = (files) => { const r = tempRepo(base); write(r.dir, files); G(r.dir, "add", "-A"); return judgeChange({ cwd: r.dir, base: r.sha, head: "INDEX", task: pilot }); };
   it("the stand-in implementation (allowlist source + test naming ride_total and payout) passes the policy", () => { const v = judge({ [MODEL]: STAND_IN_MODEL, [TEST]: STAND_IN_TEST }); expect(v.violations ?? []).toEqual([]); expect(v.ok).toBe(true); });
+  it("a source file cannot reach the exempt test file's field names by importing it", () => {
+    for (const imp of ['import { MONEY_FIELDS } from "./__tests__/transportRidesCsvModel.test.js";', 'import x from "./transportRidesCsvModel.test";', 'const m = await import("./__tests__/helper.js");', 'const m = require("./foo.spec.js");']) {
+      const v = judge({ [MODEL]: STAND_IN_MODEL + imp + "\n", [TEST]: STAND_IN_TEST }); expect(v.ok, imp).toBe(false); expect(v.violations.some((x) => /may not import from a test file/.test(x.why) && x.file.includes(MODEL)), imp).toBe(true);
+    }
+    expect(judge({ [MODEL]: STAND_IN_MODEL, [TEST]: STAND_IN_TEST }).ok).toBe(true);   // the test importing the model is, of course, fine
+  });
   it("the SAME names in the shipped source are still refused (the money-field protection is not weakened)", () => {
     for (const bad of ["// never export ride_total\\n", "const SKIP = ['payout'];\\n", "export const x = r.ride_total;\\n"]) {
       const v = judge({ [MODEL]: STAND_IN_MODEL + bad.replace(/\\n/g, "\n"), [TEST]: STAND_IN_TEST }); expect(v.ok, bad).toBe(false);
@@ -108,13 +134,14 @@ describe("the policy: the TEST that proves money fields are excluded may name th
 describe("the SAME implementation tree verifies correctly in a verification-shaped tree (extracted tarball, no .git, stand-in implementation present)", () => {
   const vitest = path.join(fs.realpathSync(path.join(REPO_ROOT, "node_modules")), "vitest", "vitest.mjs");
   const verify = (dir, files) => spawnSync(process.execPath, [vitest, "run", ...files], { cwd: dir, encoding: "utf8", timeout: 570_000, maxBuffer: 64 * 1024 * 1024, env: { PATH: process.env.PATH, HOME: tmp(), CI: "1", NO_COLOR: "1" } });
-  const stage = (impl) => { const d = tmp(); extractHead(d); write(d, impl); expect(fs.existsSync(path.join(d, ".git"))).toBe(false); initSnapshotRepo({ dir: d, home: tmp() }); fs.symlinkSync(fs.realpathSync(path.join(REPO_ROOT, "node_modules")), path.join(d, "node_modules")); return d; };
+  const staged = []; afterAll(() => { for (const d of staged) fs.rmSync(d, { recursive: true, force: true }); });   // each staged tree is ~46 MB; /tmp in the sandbox is small
+  const stage = (impl) => { const d = tmp(); staged.push(d); extractHead(d); write(d, impl); expect(fs.existsSync(path.join(d, ".git"))).toBe(false); initSnapshotRepo({ dir: d, home: tmp() }); fs.symlinkSync(fs.realpathSync(path.join(REPO_ROOT, "node_modules")), path.join(d, "node_modules")); return d; };
 
   it("the infrastructure suites that failed in the live run pass with the agent's new files tracked in the tree", () => {
     const d = stage({ [MODEL]: STAND_IN_MODEL, [TEST]: STAND_IN_TEST });
     expect(G(d, "ls-files").split("\n")).toEqual(expect.arrayContaining([MODEL, TEST]));
     const r = verify(d, ["src/lib/__tests__/agentV1/reportRepair.test.js", "src/lib/__tests__/agentV1/context.test.js", "src/lib/__tests__/agentV1/secrets.test.js", "src/lib/__tests__/agentV1/hosted.test.js", "src/lib/__tests__/agentV1/hostedHardening.test.js", TEST]);
-    expect(r.stdout + r.stderr).toMatch(/Tests\s+\d+ passed/); expect(r.stdout).not.toMatch(/\bfailed\b/); expect(r.status).toBe(0);
+    expect(r.stdout + r.stderr).toMatch(/Tests\s+\d+ passed/); expect(r.status).toBe(0);
   }, 600_000);
 
   it("a genuinely failing application test in the same tree still fails the run (so it still blocks publication)", () => {

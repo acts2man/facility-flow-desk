@@ -14,7 +14,7 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { commandEnv, runAll } from "./cmd.mjs";
+import { commandEnv, runAll, spawnPlan } from "./cmd.mjs";
 import { parseEvidence, evaluatePassed, evaluateRed } from "./evidence.mjs";
 
 export const TEST_IDENTITY = { uid: 10002, gid: 10002 };
@@ -45,7 +45,8 @@ export function proveIsolation({ identity, probe = "/opt/agent/lib/isolationProb
 export function runVitestEvidence({ files, cwd, identity, vitestBin = "/opt/deps/node_modules/vitest/vitest.mjs", reporter = "/opt/agent/vitest-reporter.mjs", timeoutMs = 15 * 60_000, nonce, env = commandEnv() }) {
   return new Promise((resolve) => {
     const args = [vitestBin, "run", ...files, `--reporter=${reporter}`, "--pool=forks", "--no-color", "--passWithNoTests=false"];
-    const child = spawn(process.execPath, args, { cwd, env, stdio: ["ignore", "pipe", "pipe", "pipe"], detached: true, ...(identity ? { uid: identity.uid, gid: identity.gid } : {}) });
+    const plan = spawnPlan(process.execPath, args, { cwd, identity });   // see spawnPlan: no cwd option when dropping privileges
+    const child = spawn(plan.file, plan.args, { ...plan.opts, env, stdio: ["ignore", "pipe", "pipe", "pipe"], detached: true });
     let out = ""; let killed = false;
     const killGroup = () => { try { process.kill(-child.pid, "SIGKILL"); } catch { /* gone */ } };
     const timer = setTimeout(() => { killed = true; killGroup(); }, timeoutMs);

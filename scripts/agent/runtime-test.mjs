@@ -115,11 +115,12 @@ async function main() {
     {
       const vtree = fs.mkdtempSync(path.join(os.tmpdir(), "care-hub-rtverify-"));
       const probe = `import { it, expect } from "vitest";\nimport { execFileSync } from "node:child_process";\nconst g = (...a) => execFileSync("git", a, { encoding: "utf8" }).trim();\nit("the verification tree is a one-commit git checkout, run as the unprivileged user, with a clean status", () => {\n  expect(g("rev-parse", "--is-inside-work-tree")).toBe("true"); expect(g("ls-files")).toContain("src/lib/__tests__/probe.test.js");\n  expect(g("rev-list", "--count", "HEAD")).toBe("1"); expect(g("status", "--porcelain")).toBe(""); expect(process.getuid()).not.toBe(0);\n});\n`;
-      fs.mkdirSync(path.join(vtree, "src/lib/__tests__"), { recursive: true }); fs.writeFileSync(path.join(vtree, "src/lib/__tests__/probe.test.js"), probe); fs.writeFileSync(path.join(vtree, ".gitignore"), "node_modules\n");
+      fs.mkdirSync(path.join(vtree, "src/lib/__tests__"), { recursive: true }); fs.writeFileSync(path.join(vtree, "src/lib/__tests__/probe.test.js"), probe); fs.writeFileSync(path.join(vtree, ".gitignore"), "node_modules\n"); fs.chmodSync(vtree, 0o755);
       const failing = fs.mkdtempSync(path.join(os.tmpdir(), "care-hub-rtverify-"));
-      fs.mkdirSync(path.join(failing, "src/lib/__tests__"), { recursive: true }); fs.writeFileSync(path.join(failing, "src/lib/__tests__/probe.test.js"), 'import { it, expect } from "vitest";\nit("fails on purpose", () => { expect(1 + 1).toBe(3); });\n'); fs.writeFileSync(path.join(failing, ".gitignore"), "node_modules\n");
+      fs.mkdirSync(path.join(failing, "src/lib/__tests__"), { recursive: true }); fs.writeFileSync(path.join(failing, "src/lib/__tests__/probe.test.js"), 'import { it, expect } from "vitest";\nit("fails on purpose", () => { expect(1 + 1).toBe(3); });\n'); fs.writeFileSync(path.join(failing, ".gitignore"), "node_modules\n"); fs.chmodSync(failing, 0o755);   // (mkdtemp is 0700; a real `git archive` has no root-directory entry)
       const vtask = { schema_version: 1, id: "runtime-verify-probe", type: "feature", title: "Runtime verification probe", goal: "Exercise the verification container end to end with a tiny tree: staging, git checkout, test run and verdict.", proven_when: "The probe test passes inside the verification container.",
         allowed_paths: ["src/lib/__tests__/probe.test.js"], required_tests: ["src/lib/__tests__/probe.test.js"], test_commands: ["npx vitest run src/lib/__tests__/probe.test.js"], verify_commands: ["npx vitest run src/lib/__tests__/probe.test.js"], require_investigation: false, max_files: 3, max_added_lines: 100, max_repair_cycles: 1, timeout_minutes: 10, max_budget_usd: 1 };
+      try {
       const vv = validateTask(vtask); rec("Verification flow", "the probe task is a valid task", vv.ok, vv.errors?.join("; "));
       if (vv.ok) {
         const vtf = path.join(runDir, "verify", "task.json"); fs.mkdirSync(path.dirname(vtf), { recursive: true }); fs.writeFileSync(vtf, JSON.stringify(vtask), { mode: 0o644 });   // (the mount source must be named task.json)
@@ -130,8 +131,9 @@ async function main() {
           docker(["rm", "-f", nm]); return { code: r.code, verdict: v, out: r.out + r.err };
         };
         const good = verifyOnce(vtree, "ok"); rec("Verification flow", "a tarball tree is staged as a git checkout for the unprivileged user and its test passes (exit 0, nonce-bound verdict ok)", good.code === 0 && good.verdict?.ok === true, good.out.slice(-600));
-        const bad = verifyOnce(failing, "bad"); fs.rmSync(vtree, { recursive: true, force: true }); fs.rmSync(failing, { recursive: true, force: true }); rec("Verification flow", "a genuinely failing test in the tree fails the step (non-zero exit, verdict not ok): publication stays blocked", bad.code !== 0 && bad.verdict?.ok === false, bad.out.slice(-400));
+        const bad = verifyOnce(failing, "bad"); rec("Verification flow", "a genuinely failing test in the tree fails the step (vitest ran and exited 1; verdict not ok): publication stays blocked", bad.code !== 0 && bad.verdict?.ok === false && bad.verdict?.details?.steps?.[0]?.code === 1, bad.out.slice(-400));
       }
+      } finally { fs.rmSync(vtree, { recursive: true, force: true }); fs.rmSync(failing, { recursive: true, force: true }); }
     }
 
     // 4b. the model path end to end with NO real key and NO internet: the real Claude CLI (in the sandbox shape) -> the real gateway code -> a fake upstream.
