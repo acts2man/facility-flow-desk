@@ -26,6 +26,8 @@ import {
   TRANSPORT_TYPE_MOTIVECARE, TRANSPORT_TYPE_PRIVATE,
   transportType, isPrivateAppointment,
 } from "@/lib/transportationType";
+import { exportCSV } from "@/lib/reportExporters";
+import { buildTransportRidesCsv } from "@/lib/transportRidesCsvModel";
 import PrescheduledPill from "@/components/residents/PrescheduledPill";
 import TransportRideDriverFields from "@/components/residents/TransportRideDriverFields";
 import TransportDriverRatesDialog from "@/components/residents/TransportDriverRatesDialog";
@@ -607,6 +609,13 @@ export default function TransportationTab({ residentId, resident }) {
       <div className="flex justify-between items-center flex-wrap gap-2">
         <h3 className="text-base font-semibold text-foreground">Transportation Appointments</h3>
         <div className="flex gap-2">
+          <Button size="sm" variant="outline" disabled={appointments.length === 0}
+            onClick={() => exportCSV({
+              filename: `transportation-rides-${new Date().toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" })}`,
+              ...buildTransportRidesCsv(appointments, driversById),
+            })}>
+            Export CSV
+          </Button>
           {canEditRates && drivers.length > 0 && (
             <Button size="sm" variant="outline" onClick={() => setRatesOpen(true)}>Driver rates</Button>
           )}
