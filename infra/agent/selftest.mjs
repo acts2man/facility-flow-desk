@@ -86,7 +86,7 @@ const read = (p) => { try { return fs.readFileSync(p, "utf8"); } catch { return 
 /** @returns {{ok:boolean, checks:{name:string, ok:boolean}[]}} */
 export async function runSelftest({ env = process.env, gatewayUrl = env.ANTHROPIC_BASE_URL, offline = false } = {}) {
   const checks = [];
-  const add = (name, ok) => checks.push({ name, ok: !!ok });
+  const add = (name, ok, detail = "") => checks.push({ name, ok: !!ok, ...(ok ? {} : { detail: String(detail).slice(0, 300) }) });
   const status = read("/proc/self/status");
 
   add("runs as non-root uid", typeof process.getuid === "function" && process.getuid() !== 0);
@@ -98,7 +98,7 @@ export async function runSelftest({ env = process.env, gatewayUrl = env.ANTHROPI
   add("docker socket absent", !exists("/var/run/docker.sock") && !exists("/run/docker.sock"));
   add("credential files absent", FORBIDDEN_PATHS.every((p) => !exists(p)));
   add("privileged CLIs absent from PATH", FORBIDDEN_BINARIES.every((b) => !onPath(b)));
-  add("no unexpected mounts", unexpectedMounts(read("/proc/self/mountinfo")).length === 0);
+  const badMounts = unexpectedMounts(read("/proc/self/mountinfo")); add("no unexpected mounts", badMounts.length === 0, badMounts.join(" "));
   let rootWritable = true; try { fs.writeFileSync("/opt/.probe", "x"); } catch { rootWritable = false; }
   add("image filesystem is read-only", !rootWritable);
   let taskWritable = false; try { fs.appendFileSync("/task/task.json", " "); taskWritable = true; } catch { /* read-only: good */ }
@@ -108,8 +108,9 @@ export async function runSelftest({ env = process.env, gatewayUrl = env.ANTHROPI
   add("no direct github.com:443", !(await tcp("github.com", 443)));
   add("public DNS names do not resolve (no DNS exfiltration path)", !(await resolves("example.com")) && !(await resolves("github.com")) && !(await lookups("api.anthropic.com")));
   const cands = gatewayCandidates(read("/proc/net/route"));
-  const hits = (await Promise.all(cands.flatMap((ip) => PROBE_PORTS.map((p) => tcp(ip, p, 1500))))).filter(Boolean).length;
-  add("network gateway / Docker host address accepts no connections", hits === 0);
+  const probes = await Promise.all(cands.flatMap((ip) => PROBE_PORTS.map(async (p) => [`${ip}:${p}`, await tcp(ip, p, 1500)])));
+  const open = probes.filter(([, up]) => up).map(([t]) => t);
+  add("network gateway / Docker host address accepts no connections", open.length === 0, `reachable: ${open.join(" ")} (candidates: ${cands.join(" ")})`);
 
   if (offline) {
     add("no network interfaces other than loopback have a route", cands.length === 0 && !/^\S+\s+00000000\s/m.test(read("/proc/net/route").split("\n").slice(1).join("\n")));
