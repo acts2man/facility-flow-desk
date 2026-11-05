@@ -99,6 +99,12 @@ The last command is a dry run (judge + fresh-container verification + `pr-body.m
 
 `npx vitest run src/lib/__tests__/agentV1` (adversarial regression tests for every control above: protected paths, test weakening, forged verification, PR-body injection, cleanup and signals, docker argv mutations, gateway, key-leak variants, output frame, index staleness, investigation validation, bug-fix red/green, tamper-after-verify).
 
+## Runtime validation (hosted, credential-free)
+
+`.github/workflows/agent-runtime-test.yml` runs on every PR that touches the agent (and manually): a disposable GitHub-hosted Ubuntu runner builds the image from the exact PR head commit and runs the REAL containers, then reports PASS/FAIL per boundary (`scripts/agent/runtime-test.mjs`, report uploaded as an artifact and in the job summary). It has `contents: read` only, no secrets, no persisted token, never mounts the Docker socket into a test container, uses a dummy gateway key and makes no model request. First hosted run found and fixed: the per-run bridge gave the host an address (`172.18.0.1`) on which the runner's sshd answered (fixed with `inhibit_ipv4`), and Docker 28's init mount. Last result: all boundaries PASS (image build, process privileges, filesystem, network, DNS, gateway, secrets, runner/test-user separation, resource limits, cleanup).
+
+Still not proven by it: a real model run through the gateway, the Claude CLI honouring `ANTHROPIC_BASE_URL`, a full vitest + `npm run build` inside the 6 GB sandbox, and behaviour on the owner's own Docker (Desktop/VM differences).
+
 ## NOT verified without a real Docker daemon (UNVERIFIED until run on your machine)
 
 Unit tests prove the argv, policy, gateway logic, publisher pipeline and loop. They cannot prove Docker enforces them. The first `investigate.mjs` run performs the real in-container self-test (capabilities, seccomp, no-new-privileges, read-only root, mounts, env, no direct internet, DNS exfiltration, gateway address probe, gateway behaviour) and stops if any check fails. Also unproven until a real run: the Claude CLI honouring `ANTHROPIC_BASE_URL` with the placeholder key and not hanging on blocked endpoints; the 6 GB memory budget for a full vitest + build inside the sandbox; the Dockerfile build.
