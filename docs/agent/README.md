@@ -109,7 +109,7 @@ Nested `.gitattributes`/`.gitignore`/`.npmrc` denied everywhere and the verifica
 
 Since then (final hardening): tests run as a separate user from the verification runner (finding 1); required tests are proven by trusted reporter evidence, with red-for-the-expected-defect and green for bug fixes (finding 2); the publisher registers and releases everything it creates, handles signals and deadlines, and ships `cleanup.mjs` (finding 3).
 
-Still open (documented, not fixed): tests under a different uid from the runner; verify-time check that the new test file actually ran (the task's own test command must cover it); the publisher has no signal handler of its own (relies on `--rm`, Docker signal proxying and the in-container deadline); the image's task validator and the host's can drift (rebuild the image after merging tooling changes).
+Still open (documented, not fixed): the image's task validator and the host's can drift (rebuild the image after merging tooling changes); the evidence reporter lives in the test user's vitest process (see residual risks); nothing here has been run inside Docker.
 
 ## Residual risks (accepted, documented)
 
