@@ -163,7 +163,8 @@ describe("environment, .git/config and hooks of a reused codespace", () => {
     g("update-index", "--no-assume-unchanged", "a.txt"); expect(pf()).not.toMatch(/hidden/);
     fs.writeFileSync(path.join(d, ".git/index"), "garbage"); expect(pf()).toMatch(/could not read the git index/);
     for (const f of ["hosted-run", "hosted-implement", "hosted-publish"]) expect(code(`scripts/agent/${f}.mjs`), f).toMatch(/git status FAILED/);
-    for (const f of ["investigate", "run-agent"]) expect(code(`scripts/agent/${f}.mjs`), f).toMatch(/GIT-FAILED/);
+    for (const f of ["investigate", "run-agent"]) expect(code(`scripts/agent/${f}.mjs`), f).toMatch(/guardKeyedRun\(/);
+    expect(code("scripts/agent/lib/guardedLaunch.mjs")).toMatch(/GIT-FAILED/);
   });
   it("variables that move git's object/config locations or log TLS secrets are dropped from git/gh and refused in the shell", () => {
     const e = gitEnv({ GIT_COMMON_DIR: "/tmp/c", GIT_OBJECT_DIRECTORY: "/tmp/o", GIT_ALTERNATE_OBJECT_DIRECTORIES: "/tmp/a", GIT_NAMESPACE: "x", SSLKEYLOGFILE: "/tmp/k", OPENSSL_CONF: "/tmp/o.cnf", GH_PAGER: "x", GH_EDITOR: "x", EDITOR: "x", VISUAL: "x", BROWSER: "x", GITHUB_TOKEN: "t" });
@@ -315,8 +316,9 @@ makeSupervisor().run(process.execPath, [${JSON.stringify(child)}], { env: { PATH
     handlers.get("SIGINT")(); expect(order).toEqual(["kill", "cleanup-start", "cleanup-end", "exit"]);
     expect(code("scripts/agent/cleanup.mjs")).toMatch(/for \(const sig of \["SIGINT", "SIGHUP", "SIGTERM"\]\) process\.on\(sig, \(\) => \{\}\)/);
   });
-  it("direct use of run-agent / investigate inside a Codespace runs the same trust preflight, and their git calls are hardened", () => {
-    for (const f of ["run-agent", "investigate"]) { const c = code(`scripts/agent/${f}.mjs`); expect(c, f).toMatch(/preflightTrust\(\{ env: process\.env, repoRoot \}\)/); expect(c, f).toMatch(/gitEnv\(safeEnv\(\)\)/); expect(c, f).not.toMatch(/env: safeEnv\(\) \}\)\.stdout/); }
+  it("direct use of run-agent / investigate inside a Codespace runs the same guard (one shared implementation), and their git calls are hardened", () => {
+    for (const f of ["run-agent", "investigate"]) { const c = code(`scripts/agent/${f}.mjs`); expect(c, f).toMatch(/guardKeyedRun\(\{ env: process\.env, key, repoRoot,/); expect(c, f).toMatch(/gitEnv\(safeEnv\(\)\)/); expect(c, f).not.toMatch(/env: safeEnv\(\) \}\)\.stdout/); }
+    const g = code("scripts/agent/lib/guardedLaunch.mjs"); expect(g).toMatch(/preflightTrust\(/); expect(g).toMatch(/gitEnv\(safeEnv\(\)\)/); expect(g).toMatch(/GIT-FAILED/);
   });
   it("the output of a long paid run keeps its END (where the result JSON is printed)", async () => {
     const sup = makeSupervisor(); const r = await sup.run(process.execPath, ["-e", "process.stdout.write(('x'.repeat(100)+'\\n').repeat(50)+'END_MARK\\n')"], { env: { PATH: "/usr/bin:/bin" }, maxBytes: 1000 });
@@ -326,7 +328,12 @@ makeSupervisor().run(process.execPath, [${JSON.stringify(child)}], { env: { PATH
   });
   it("cleanup runs in its OWN session (a terminal Ctrl-C reaches neither it nor its docker children), and a docker that cannot be asked counts as FAILED", () => {
     const d = detached("/bin/echo", ["x"]);
-    if (d.cmd.endsWith("setsid")) { const sid = (cmd, a) => spawnSync(cmd, a, { encoding: "utf8" }).stdout.trim(); const mine = sid("ps", ["-o", "sid=", "-p", String(process.pid)]); const theirs = spawnSync(d.cmd, ["--wait", "/bin/sh", "-c", "ps -o sid= -p $$"], { encoding: "utf8" }).stdout.trim(); expect(theirs).not.toBe(mine); }
+    if (d.cmd.endsWith("setsid")) {   // session ids from /proc (the verification image has no `ps`)
+      const sidFromStat = (t) => Number(t.slice(t.lastIndexOf(")") + 2).split(" ")[3]);
+      const mine = sidFromStat(fs.readFileSync("/proc/self/stat", "utf8"));
+      const theirs = Number(sidFromStat(spawnSync(d.cmd, ["--wait", "/bin/sh", "-c", "cat /proc/$$/stat"], { encoding: "utf8" }).stdout));
+      expect(Number.isInteger(mine) && Number.isInteger(theirs)).toBe(true); expect(theirs).not.toBe(mine);
+    }
     const dir = tmp(); const bad = path.join(dir, "docker"); fs.writeFileSync(bad, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     expect(verifiedCleanup({ node: process.execPath, docker: bad, repoRoot: REPO_ROOT, env: { PATH: "/usr/bin:/bin" }, delayMs: 1 }).ok, "docker unreachable").toBe(false);
     const left = path.join(dir, "docker2"); fs.writeFileSync(left, '#!/bin/sh\n[ "$1" = ps ] && echo abc123\nexit 0\n', { mode: 0o755 });

@@ -16,6 +16,7 @@ import { git } from "./lib/changeSet.mjs";
 import { buildIndex } from "./lib/archIndex.mjs";
 import { frame } from "./lib/frame.mjs";
 import { runVerification, TEST_IDENTITY, checkRunnerStatus, proveIsolation } from "./lib/verifyRunner.mjs";
+import { initSnapshotRepo } from "./lib/snapshotRepo.mjs";
 import { PLACEHOLDER_KEY } from "./proxy/model-gateway.mjs";
 
 const WORK = "/work/repo", OUT = "/out", ARCH = "/work/arch/index.json";
@@ -36,10 +37,14 @@ function ensureCacheDir() { try { fs.mkdirSync("/tmp/nm-cache", { recursive: tru
 /** Verification: ALL agent-authored bytes are handled by the unprivileged test user; the root runner only supervises. */
 function stageTreeAsTestUser() {
   const as = { uid: TEST_IDENTITY.uid, gid: TEST_IDENTITY.gid };
-  for (const [cmd, args, opts] of [["mkdir", ["-p", WORK, "/tmp/nm-cache"], {}], ["tar", ["-x", "-C", WORK, "--no-same-owner", "--no-same-permissions"], { stdio: ["inherit", "inherit", "inherit"] }], ["ln", ["-s", "/opt/deps/node_modules", `${WORK}/node_modules`], {}]]) {
+  for (const [cmd, args, opts] of [["mkdir", ["-p", WORK, "/tmp/nm-cache"], {}], ["tar", ["-x", "-C", WORK, "--no-same-owner", "--no-same-permissions"], { stdio: ["inherit", "inherit", "inherit"] }]]) {
     const r = spawnSync(cmd, args, { ...opts, ...as });
     if (r.status !== 0) die(`could not stage the tree as the test user (${cmd})`);
   }
+  // The tree becomes a one-commit repository BEFORE node_modules is linked in (so it is not part of it): the repository's own tests need a checkout.
+  try { initSnapshotRepo({ dir: WORK, as }); } catch (e) { die(e.message); }
+  const r = spawnSync("ln", ["-s", "/opt/deps/node_modules", `${WORK}/node_modules`], as);
+  if (r.status !== 0) die("could not stage the tree as the test user (ln)");
 }
 function installDeps() {
   if (fs.existsSync("/opt/deps/node_modules")) execFileSync("cp", ["-a", "/opt/deps/node_modules", `${WORK}/node_modules`]);

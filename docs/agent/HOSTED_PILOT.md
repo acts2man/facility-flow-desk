@@ -136,6 +136,10 @@ Two further scripts, deliberately separate. Nothing here merges or deploys, and 
 
 If step 4 ends without `VERIFIED`, nothing is publishable; send the lines starting with `REFUSED`, `FAIL` or `diagnosis`. Not proven yet: the Claude CLI's Edit/Write tool use through the gateway, and whether a 2-core / 8 GB Codespace has memory for the full test run plus build inside the sandbox; both are first proven by this run.
 
+### If an implementation attempt ends with a verification failure (first live run, 2026)
+
+The first live implementation produced code that the policy accepted, then failed the full `npx vitest run` for reasons unrelated to the change: (1) infrastructure tests used the surrounding checkout as the "before the change" snapshot and objected to the files the task creates; (2) a test shelled out to `ps`, which the sandbox image does not have; (3) a test expected one refusal message but, in an image without docker, got the earlier "docker not found" trust failure; (4) the verification container's tree was not a git repository, which much of the repository's own suite needs; (5) the task's "never mention money fields" patterns also rejected the TEST that proves the fields are excluded. All five are fixed (see `src/lib/__tests__/agentV1/verifyTree.test.js`, which verifies the same stand-in implementation in a verification-shaped tree and checks that a genuinely failing test still fails). The money-field patterns now live in `forbidden_added_patterns_source_only` (source files only; the test may name the fields; data-layer, network and clock patterns still apply to tests). Because the task file changed, **the earlier investigation report is invalid for the new commit**: run `hosted-run.mjs` again on the merged `main` before `hosted-implement.mjs`.
+
 ## Not proven yet
 
 Docker-in-docker behaves differently from the hosted CI runner; the validation step re-checks every boundary there and refuses to continue if any fails. A real model run through the gateway, the Claude CLI honouring `ANTHROPIC_BASE_URL`, and the sandbox memory fit are first proven by this run.

@@ -68,14 +68,27 @@ describe("run-agent.mjs applies the same key guards as investigate.mjs", () => {
     expect(resolveLimits({})).toEqual({ maxRequests: 150, hardMin: 30, maxOutputTokens: 32000, maxTotalMb: 64 });
     expect(() => resolveLimits({ AGENT_MAX_REQUESTS: "1" })).toThrow(/AGENT_MAX_REQUESTS/);
   });
-  const git = (over = {}) => (a) => ({ "rev-parse --abbrev-ref HEAD": "main", "rev-parse HEAD": HEAD, "rev-parse origin/main": HEAD, "status --porcelain --untracked-files=all": "", ...over })[a.join(" ")] ?? "";
-  const call = (o) => guardKeyedRun({ env: { CODESPACES: "true", CODESPACE_NAME: "cs", AGENT_MAX_REQUESTS: "120", AGENT_HARD_DEADLINE_MIN: "25" }, key: KEY, git: git(), task: { type: "feature", max_budget_usd: 1.5, timeout_minutes: 20, require_investigation: true }, limits: { maxRequests: 120 }, confirmSha: "a".repeat(12), ref: "HEAD", stage: "implement", ...o });
+  const git = (over = {}) => (a) => ({ "rev-parse --abbrev-ref HEAD": "main", "rev-parse HEAD": HEAD, "rev-parse origin/main": HEAD, "status --porcelain --untracked-files=all --ignore-submodules=all": "", ...over })[a.join(" ")] ?? "";
+  const call = (o) => guardKeyedRun({ env: { CODESPACES: "true", CODESPACE_NAME: "cs", AGENT_MAX_REQUESTS: "120", AGENT_HARD_DEADLINE_MIN: "25" }, key: KEY, git: git(), preflight: () => ({ ok: true, problems: [] }), task: { type: "feature", max_budget_usd: 1.5, timeout_minutes: 20, require_investigation: true }, limits: { maxRequests: 120 }, confirmSha: "a".repeat(12), ref: "HEAD", stage: "implement", ...o });
   it("in a Codespace: allows only the verified main, explicit caps, --ref HEAD", () => {
     expect(() => call({})).not.toThrow();
     expect(() => call({ git: git({ "rev-parse --abbrev-ref HEAD": "feature/x" }) })).toThrow(/not main/);
     expect(() => call({ ref: "origin/main" })).toThrow(/--ref HEAD/);
     expect(() => call({ confirmSha: undefined })).toThrow(/confirm-sha/);
     expect(() => call({ env: { CODESPACES: "true", CODESPACE_NAME: "cs" } })).toThrow(/explicitly/);
+  });
+  it("the guard refuses in a fixed ORDER, so a missing docker never masks the real reason (verification images have no docker)", () => {
+    const needs = []; const noDocker = (n) => { needs.push(n.join()); return n.includes("docker") ? { ok: false, problems: ["docker: docker not found in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin"] } : { ok: true, problems: [] }; };
+    // wrong commit confirmation: reported as a precondition failure, docker is never even looked for
+    expect(() => call({ preflight: noDocker, confirmSha: "0".repeat(12) })).toThrow(/hosted preconditions failed[\s\S]*confirm-sha/); expect(needs).toEqual(["git"]);
+    // dirty tree, wrong branch: the same
+    needs.length = 0; expect(() => call({ preflight: noDocker, git: git({ "rev-parse --abbrev-ref HEAD": "base" }) })).toThrow(/hosted preconditions failed[\s\S]*not main/);
+    needs.length = 0; expect(() => call({ preflight: noDocker, env: { CODESPACES: "true", CODESPACE_NAME: "cs" } })).toThrow(/explicitly/); expect(needs).toEqual(["git"]);
+    needs.length = 0; expect(() => call({ preflight: noDocker, ref: "origin/main" })).toThrow(/--ref HEAD/);
+    // everything else fine: only now is the missing docker reported, as a TRUST failure
+    needs.length = 0; expect(() => call({ preflight: noDocker })).toThrow(/not in a trusted state[\s\S]*docker not found/); expect(needs).toEqual(["git", "docker,git"]);
+    // static problems (no confirmation at all) are reported before git is consulted
+    needs.length = 0; expect(() => call({ preflight: noDocker, confirmSha: undefined })).toThrow(/hosted preconditions failed/); expect(needs).toEqual([]);
   });
   it("without a key or outside a Codespace the guard does not interfere", () => { expect(() => call({ key: undefined })).not.toThrow(); expect(() => call({ env: {} })).not.toThrow(); });
 });

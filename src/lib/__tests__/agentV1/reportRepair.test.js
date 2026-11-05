@@ -13,9 +13,17 @@ import { tempRepo, REPO_ROOT } from "./helpers.js";
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "rr-"));
 const SHA = "a".repeat(40);
 
-// ---- the REAL pilot task against the REAL repository index (what the second live run used)
+// ---- the REAL pilot task against a SNAPSHOT of the repository as it was BEFORE the task's change.
+// These tests are about the report contract for a task whose files do not exist yet. They must therefore not read "the current checkout":
+// once the agent (or a merged PR) has created src/lib/transportRidesCsvModel.js and its test, the checkout legitimately contains them, and a
+// validator that is told "this is a NEW file" would rightly object. The fixture is a throw-away git repository holding the REAL contents of
+// the few existing files the task touches or cites, and none of the files the task creates. (It is also independent of whether the checkout
+// that runs the tests is a git repository at all.)
 const pilot = validateTask(JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "docs/agent/tasks/transportation-rides-csv-export.task.json"), "utf8"))).task;
-let realIndex; const index = () => (realIndex ??= buildIndex({ root: REPO_ROOT }));
+const EXISTING_FILES = ["src/components/residents/TransportationTab.jsx", "src/lib/reportExporters.js", "src/api/base44Client.js", "src/lib/__tests__/lockFourFunctions.test.js"];
+const CREATED_BY_TASK = [...pilot.required_tests, ...pilot.allowed_paths.filter((p) => !EXISTING_FILES.includes(p))];
+let fixtureRepo; const fixture0 = () => (fixtureRepo ??= tempRepo(Object.fromEntries(EXISTING_FILES.map((f) => [f, fs.readFileSync(path.join(REPO_ROOT, f), "utf8")]))));
+let realIndex; const index = () => (realIndex ??= buildIndex({ root: fixture0().dir }));
 const GOOD = () => ({
   summary: "Add an Export CSV button to the Transportation tab built from the rides the tab already loaded.",
   understanding: "TransportationTab.jsx loads the resident's rides and renders them; a pure model can turn those rows into CSV text using exportCSV from reportExporters.",
@@ -25,9 +33,14 @@ const GOOD = () => ({
   proposed_allowed_paths: ["src/components/residents/TransportationTab.jsx", "src/lib/transportRidesCsvModel.js", "src/lib/__tests__/transportRidesCsvModel.test.js"],
   proposed_modifiable_tests: [], plan: ["write the model", "write the test", "wire the button"], risks: [], needs_elevated_review: false, elevated_reason: "",
 });
-const validate = (raw, task = pilot) => validateInvestigation({ raw, task, index: index(), root: REPO_ROOT, sourceSha: SHA });
+const validate = (raw, task = pilot) => validateInvestigation({ raw, task, index: index(), root: fixture0().dir, sourceSha: SHA });
 
-describe("the second live run's three failures, reproduced with the real task and the real repository index", () => {
+describe("the second live run's three failures, reproduced with the real task and a snapshot of the repository before the change", () => {
+  it("the snapshot fixture holds none of the files the task creates, whatever the surrounding checkout contains", () => {
+    for (const p of CREATED_BY_TASK) expect(fs.existsSync(path.join(fixture0().dir, p)), p).toBe(false);
+    expect(CREATED_BY_TASK).toContain("src/lib/transportRidesCsvModel.js"); expect(Object.keys(index().files)).toEqual(expect.arrayContaining(EXISTING_FILES));
+  });
+
   it("a correct report for the pilot task is accepted (so the contract is satisfiable)", () => { const v = validate(GOOD()); expect(v.errors).toEqual([]); expect(v.report.status).toBe("ready"); });
 
   it("ATTEMPT 0: a proposed 'modifiable test' that is a NEW file in a wrong directory is rejected, and the message now says exactly why and what to do", () => {

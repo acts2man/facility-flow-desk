@@ -90,7 +90,7 @@ describe("M2: trusted execution needs the exact main commit AND a human confirma
     }
   });
   it("direct runs outside a Codespace still get safe default limits (150 requests, 30 minutes) and the key is removed from the process environment", () => {
-    const s = fs.readFileSync(path.join(REPO_ROOT, "scripts/agent/investigate.mjs"), "utf8");
+    const s = fs.readFileSync(path.join(REPO_ROOT, "scripts/agent/investigate.mjs"), "utf8") + fs.readFileSync(path.join(REPO_ROOT, "scripts/agent/lib/guardedLaunch.mjs"), "utf8");
     expect(s).toMatch(/AGENT_MAX_REQUESTS", 5, 2000\) \?\? 150/); expect(s).toMatch(/AGENT_HARD_DEADLINE_MIN", 5, 120\) \?\? 30/); expect(s).toMatch(/delete process\.env\.ANTHROPIC_API_KEY/);
     const w = fs.readFileSync(path.join(REPO_ROOT, "scripts/agent/hosted-run.mjs"), "utf8"); expect(w).toMatch(/delete process\.env\.ANTHROPIC_API_KEY/); expect(w).toMatch(/"--confirm-sha", confirmSha/);
   });

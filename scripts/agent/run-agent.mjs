@@ -13,7 +13,7 @@ import { stripTerminal } from "./lib/hostedGuards.mjs";
 import { resolveLimits, guardKeyedRun } from "./lib/guardedLaunch.mjs";
 import { launch } from "./lib/launcher.mjs";
 import { exitWithParent } from "./lib/supervisor.mjs";
-import { trustedPath, gitEnv, preflightTrust } from "./lib/trust.mjs";
+import { trustedPath, gitEnv } from "./lib/trust.mjs";
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   const args = process.argv.slice(2);
@@ -31,10 +31,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   if (key && process.env.CODESPACES === "true") process.env.PATH = trustedPath();   // docker/git/tar are looked up in system directories only
   const launchEnv = { ...process.env, ...(key ? { ANTHROPIC_API_KEY: key } : {}) };
   try {
-    if (key && process.env.CODESPACES === "true") { const t = preflightTrust({ env: process.env, repoRoot }); if (!t.ok) throw new Error(`this Codespace is not in a trusted state:\n - ${t.problems.join("\n - ")}`); }   // same checks as the hosted wrappers
     const limits = resolveLimits(process.env);
-    const git = (a) => { const r = spawnSync("git", a, { cwd: repoRoot, encoding: "utf8", env: gitEnv(safeEnv()) }); return r.status === 0 ? r.stdout.trim() : "GIT-FAILED"; };   // a failing git is never "clean"
-    guardKeyedRun({ env: process.env, key, git, task: JSON.parse(fs.readFileSync(path.resolve(taskFile), "utf8")), limits, confirmSha, ref, stage: "implement" });
+    guardKeyedRun({ env: process.env, key, repoRoot, task: JSON.parse(fs.readFileSync(path.resolve(taskFile), "utf8")), limits, confirmSha, ref, stage: "implement" });
     if (ref === "origin/main") run("git", ["fetch", "origin", "main"], { cwd: repoRoot, env: gitEnv(safeEnv()) });   // snapshot the current main, not a stale local copy
     const r = await launch({ mode: "implement", repoRoot, taskFile: path.resolve(taskFile), investigationFile: investigationFile && path.resolve(investigationFile), ref, env: launchEnv, run: runAsync, runSync: run,
       maxRequests: limits.maxRequests, maxOutputTokens: limits.maxOutputTokens, maxTotalMb: limits.maxTotalMb, hardDeadlineMs: limits.hardMin * 60_000 });

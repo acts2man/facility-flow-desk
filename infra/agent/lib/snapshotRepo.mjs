@@ -1,0 +1,18 @@
+// The verification container extracts the candidate tree from a tarball, so it is NOT a git repository. A large part of this repository's own
+// test suite (the architecture index, the domain map, the snapshot secret scan, `git check-ignore` rules, the agent infrastructure tests)
+// legitimately needs a checkout, exactly as it has in CI and in the agent's own sandbox (which git-inits its snapshot in main.mjs freshRepo).
+// So the verifier turns the extracted tree into a one-commit repository, as the unprivileged test user, with the same hardened git settings
+// as every other git call here: no hooks, no fsmonitor, no global config (so no init template directory either), no filters.
+import { spawnSync } from "node:child_process";
+import { gitSafeEnv } from "./gitEnv.mjs";
+
+const ID = ["-c", "user.name=agent", "-c", "user.email=agent@invalid", "-c", "commit.gpgsign=false"];
+
+/** @param as { uid, gid } the unprivileged identity to run git as (omit in tests) */
+export function initSnapshotRepo({ dir, as = {}, spawn = spawnSync, home = "/tmp" }) {
+  const env = { ...gitSafeEnv(), HOME: home };
+  for (const args of [["init", "-q", "-b", "base"], ["add", "-A"], [...ID, "commit", "-q", "--allow-empty", "-m", "snapshot"]]) {
+    const r = spawn("git", args, { cwd: dir, env, encoding: "utf8", ...as });
+    if (r.status !== 0) throw new Error(`could not create the snapshot repository (git ${args.filter((a) => !a.startsWith("-") && !a.includes("="))[0]} failed: ${String(r.stderr ?? "").trim().slice(0, 200)})`);
+  }
+}

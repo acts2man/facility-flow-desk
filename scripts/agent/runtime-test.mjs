@@ -13,6 +13,7 @@ import { gitSafeEnv } from "../../infra/agent/lib/gitEnv.mjs";
 import { IMAGE, selftestArgs, gatewayArgs, agentArgs, verifyArgs, internalNetworkArgs, assertHardened } from "./lib/dockerArgs.mjs";
 import { makeCleanup } from "./lib/launcher.mjs";
 import { text, dockerEnv } from "./lib/exec.mjs";
+import { validateTask } from "../../infra/agent/lib/task.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const results = []; const denv = dockerEnv();
@@ -107,6 +108,31 @@ async function main() {
     run("agent sandbox probe", selftestArgs({ name: `agentprobe-rt-${id}`, network: net, gateway: gw, taskFile, probe: true }), "selftest", 300_000);
     run("verification sandbox self-test", selftestArgs({ name: `agentoff-rt-${id}`, taskFile, offline: true }), "selftest-offline");
     run("verification sandbox probe (as the test user)", selftestArgs({ name: `agentoffp-rt-${id}`, taskFile, offline: true, probe: true }), "selftest-offline", 300_000);
+
+    // 4a. a REAL verification step on a tiny candidate tree. The first live implementation failed in exactly this part (the verifier's tree handling),
+    //     which nothing here exercised: the tree arrives as a tarball, must become a git checkout for the UNPRIVILEGED user (the repository's own tests
+    //     need one), must not contain node_modules, and a genuinely failing test must make the step fail.
+    {
+      const vtree = fs.mkdtempSync(path.join(os.tmpdir(), "care-hub-rtverify-"));
+      const probe = `import { it, expect } from "vitest";\nimport { execFileSync } from "node:child_process";\nconst g = (...a) => execFileSync("git", a, { encoding: "utf8" }).trim();\nit("the verification tree is a one-commit git checkout, run as the unprivileged user, with a clean status", () => {\n  expect(g("rev-parse", "--is-inside-work-tree")).toBe("true"); expect(g("ls-files")).toContain("src/lib/__tests__/probe.test.js");\n  expect(g("rev-list", "--count", "HEAD")).toBe("1"); expect(g("status", "--porcelain")).toBe(""); expect(process.getuid()).not.toBe(0);\n});\n`;
+      fs.mkdirSync(path.join(vtree, "src/lib/__tests__"), { recursive: true }); fs.writeFileSync(path.join(vtree, "src/lib/__tests__/probe.test.js"), probe); fs.writeFileSync(path.join(vtree, ".gitignore"), "node_modules\n");
+      const failing = fs.mkdtempSync(path.join(os.tmpdir(), "care-hub-rtverify-"));
+      fs.mkdirSync(path.join(failing, "src/lib/__tests__"), { recursive: true }); fs.writeFileSync(path.join(failing, "src/lib/__tests__/probe.test.js"), 'import { it, expect } from "vitest";\nit("fails on purpose", () => { expect(1 + 1).toBe(3); });\n'); fs.writeFileSync(path.join(failing, ".gitignore"), "node_modules\n");
+      const vtask = { schema_version: 1, id: "runtime-verify-probe", type: "feature", title: "Runtime verification probe", goal: "Exercise the verification container end to end with a tiny tree: staging, git checkout, test run and verdict.", proven_when: "The probe test passes inside the verification container.",
+        allowed_paths: ["src/lib/__tests__/probe.test.js"], required_tests: ["src/lib/__tests__/probe.test.js"], test_commands: ["npx vitest run src/lib/__tests__/probe.test.js"], verify_commands: ["npx vitest run src/lib/__tests__/probe.test.js"], require_investigation: false, max_files: 3, max_added_lines: 100, max_repair_cycles: 1, timeout_minutes: 10, max_budget_usd: 1 };
+      const vv = validateTask(vtask); rec("Verification flow", "the probe task is a valid task", vv.ok, vv.errors?.join("; "));
+      if (vv.ok) {
+        const vtf = path.join(runDir, "verify-task.json"); fs.writeFileSync(vtf, JSON.stringify(vtask), { mode: 0o644 });
+        const verifyOnce = (tree, label) => {
+          const nonce = crypto.randomBytes(16).toString("hex"); const nm = `agentverify-rt-${label}-${id}`; const args = verifyArgs({ name: nm, taskFile: vtf, step: "verify", nonce }); assertHardened(args, { kind: "verify", ...ra }); cleanup.register("container", nm);
+          const tar = spawnSync("tar", ["-cf", "-", "-C", tree, "."], { maxBuffer: 64 * 1024 * 1024 }); const r = docker(args, { input: tar.stdout, timeout: 600_000 });
+          const line = r.out.split("\n").find((l) => l.startsWith(`VERDICT:${nonce}:`)); let v = null; try { v = JSON.parse(Buffer.from(line.split(":")[2], "base64").toString("utf8")); } catch { /* no verdict */ }
+          docker(["rm", "-f", nm]); return { code: r.code, verdict: v, out: r.out + r.err };
+        };
+        const good = verifyOnce(vtree, "ok"); rec("Verification flow", "a tarball tree is staged as a git checkout for the unprivileged user and its test passes (exit 0, nonce-bound verdict ok)", good.code === 0 && good.verdict?.ok === true, good.out.slice(-600));
+        const bad = verifyOnce(failing, "bad"); fs.rmSync(vtree, { recursive: true, force: true }); fs.rmSync(failing, { recursive: true, force: true }); rec("Verification flow", "a genuinely failing test in the tree fails the step (non-zero exit, verdict not ok): publication stays blocked", bad.code !== 0 && bad.verdict?.ok === false, bad.out.slice(-400));
+      }
+    }
 
     // 4b. the model path end to end with NO real key and NO internet: the real Claude CLI (in the sandbox shape) -> the real gateway code -> a fake upstream.
     //     This is the check that would have caught the first live-run failure (the CLI asks for max_tokens above the gateway ceiling).

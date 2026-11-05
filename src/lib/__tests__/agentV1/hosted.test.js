@@ -82,7 +82,7 @@ describe("launcher: request cap and hard deadline for the whole run", () => {
     void p;
   });
   it("investigate.mjs validates the hosted limits it reads from the environment", () => {
-    const s = fs.readFileSync(path.join(REPO_ROOT, "scripts/agent/investigate.mjs"), "utf8"); expect(s).toMatch(/AGENT_MAX_REQUESTS/); expect(s).toMatch(/AGENT_HARD_DEADLINE_MIN/);
+    const s = fs.readFileSync(path.join(REPO_ROOT, "scripts/agent/investigate.mjs"), "utf8") + fs.readFileSync(path.join(REPO_ROOT, "scripts/agent/lib/guardedLaunch.mjs"), "utf8"); expect(s).toMatch(/AGENT_MAX_REQUESTS/); expect(s).toMatch(/AGENT_HARD_DEADLINE_MIN/);
     const r = spawnSync("node", [path.join(REPO_ROOT, "scripts/agent/investigate.mjs"), "docs/agent/tasks/transportation-rides-csv-export.task.json", "--ref", "HEAD"], { cwd: REPO_ROOT, encoding: "utf8", env: { PATH: process.env.PATH, AGENT_MAX_REQUESTS: "99999" } });
     expect(r.stderr).toMatch(/AGENT_MAX_REQUESTS must be an integer/);
   });
