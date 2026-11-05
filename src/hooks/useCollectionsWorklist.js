@@ -76,9 +76,10 @@ export function useCollectionsWorklist() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("collections_worklist_item")
-        .select(
-          "id, work_date, collection_case_id, invoice_id, track, reason, reason_detail, days_offset, amount, section, status, completed_at, completed_by, created_at"
-        )
+        // "*" rather than a column list so the screen keeps loading if this
+        // build reaches Netlify before the closed_reason migration is applied
+        // (an explicit unknown column would make PostgREST refuse the read).
+        .select("*")
         .eq("work_date", today)
         .order("created_at", { ascending: true });
       if (error) throw error;

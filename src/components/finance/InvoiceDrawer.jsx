@@ -50,7 +50,7 @@ const METHOD_LABELS = {
 const OUTCOME_LABELS = {
   no_answer: "No Answer", left_voicemail: "Voicemail", spoke_to_rp: "Spoke to RP",
   payment_promised: "Promised", payment_received: "Received",
-  disputed: "Disputed", other: "Other",
+  disputed: "Disputed", reminder_resent: "Reminder resent", other: "Other",
 };
 
 export default function InvoiceDrawer({ invoice, residentId, collectionCase, onClose, colSpan = 14 }) {

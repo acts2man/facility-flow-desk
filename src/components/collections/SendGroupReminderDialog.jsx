@@ -38,9 +38,10 @@ import { collectionCaseInvoicesQueryKey } from "@/hooks/useCollectionCaseInvoice
  *     refused with a 422 rather than quietly first-sent from a collections
  *     screen.
  *
- * ONE collection_effort is logged per CASE that actually sent — a reminder that
- * leaves no trace is one the ladder asks for again tomorrow — and only for
- * cases whose sends succeeded.
+ * ONE collection_effort (outcome 'reminder_resent') is logged per CASE that
+ * actually sent, and only for cases whose sends succeeded. The resend is
+ * system-generated: on a non-MasterCare case it does not count as an attempt
+ * or close worklist items (see SendReminderDialog). MasterCare is unchanged.
  */
 
 function fmtDate(v) {
@@ -177,7 +178,9 @@ export default function SendGroupReminderDialog({ open, onOpenChange, group, onS
           const resp = await base44.functions.invoke("logCollectionEffort", {
             collection_case_id: caseId,
             contact_method: "email",
-            outcome: "other",
+            // An explicit marker, not note text: the database treats this row as
+            // system-generated (no attempt counted, no worklist item closed).
+            outcome: "reminder_resent",
             notes:
               `Invoice reminder resent to ${group.recipientEmail} as part of a recipient batch: ${numbers}.` +
               (sandboxed ? " Email sandbox was ON — delivered to bookkeeping, not the payer." : ""),

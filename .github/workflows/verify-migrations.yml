@@ -136,6 +136,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/verify-duplicate-person-check-sql.sh
 
+      - name: collections system efforts (resends not counted as attempts on non-MasterCare cases, worklist closed_reason, MasterCare identical before/after) proofs
+        if: ${{ !cancelled() }}
+        run: bash scripts/verify-collections-system-efforts-sql.sh
+
       - name: Reminder — blind spot
         if: always()
         run: |

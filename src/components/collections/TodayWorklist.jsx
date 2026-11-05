@@ -510,6 +510,9 @@ export default function TodayWorklist({
               {progress.doneCount} of {progress.total} done
               {progress.carriedCount > 0 ? ` · ${progress.carriedCount} carried over` : ""}
               {progress.deferredCount > 0 ? ` · ${progress.deferredCount} deferred` : ""}
+              {progress.closedWithoutWorkCount > 0
+                ? ` · ${progress.closedWithoutWorkCount} closed by payment`
+                : ""}
             </span>
             <span className="text-muted-foreground">{progress.pct}%</span>
           </div>

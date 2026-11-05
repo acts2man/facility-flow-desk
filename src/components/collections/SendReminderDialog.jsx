@@ -32,9 +32,12 @@ import { useCollectionCaseInvoices } from "@/hooks/useCollectionCaseInvoices";
  * places; there is exactly one, and this is a caller of it.
  *
  * After the sends, ONE collection_effort is logged for the case (method
- * 'email') naming the invoices that went out, so the cadence advances — a
- * reminder that leaves no trace is a reminder the ladder will ask for again
- * tomorrow.
+ * 'email', outcome 'reminder_resent') naming the invoices that went out, so the
+ * case timeline shows the reminder. A resend is SYSTEM-GENERATED: on a
+ * non-MasterCare case it does not move last_attempt_date, add to attempt_count,
+ * close the case's worklist items or count toward the "three attempts, nobody
+ * reached" alert — only a real contact does (see the
+ * collections_system_efforts migration). MasterCare cases are unchanged.
  */
 export default function SendReminderDialog({
   open,
@@ -106,7 +109,9 @@ export default function SendReminderDialog({
         const resp = await base44.functions.invoke("logCollectionEffort", {
           collection_case_id: collectionCase.id,
           contact_method: "email",
-          outcome: "other",
+          // An explicit marker, not note text: the database treats this row as
+          // system-generated (no attempt counted, no worklist item closed).
+          outcome: "reminder_resent",
           notes: `Invoice reminder resent: ${numbers}.${sandboxed ? " Email sandbox was ON — delivered to bookkeeping, not the payer." : ""}`,
           follow_up_date: followUpDate || undefined,
           performed_by: displayActor(actor),

@@ -269,6 +269,11 @@ export function buildWorklistItem(row, ctx = {}) {
     isDeferred: row.status === "deferred",
     completedAt: row.completed_at || null,
     completedBy: row.completed_by || null,
+    // Why a done row was closed (collections_worklist_item.closed_reason):
+    // 'worked' (a person ticked it), 'effort_trigger' (a logged contact closed
+    // it), 'payment', 'carried_forward', 'plan_deferred'. NULL on rows written
+    // before the column existed, which read as worked (the old behaviour).
+    closedReason: row.closed_reason || null,
 
     // What the database said, verbatim
     section: row.section,
@@ -411,8 +416,21 @@ export function groupBySection(items = []) {
  * future. Leaving those in would make 100% unreachable, which is the exact
  * failure the old client-side worklist had.
  */
+/**
+ * Closed reasons that are NOT a person working the item. A row closed this way
+ * left the list without anyone answering it — a payment arrived, or the
+ * carry-forward rolled it to the next day — so it counts neither as done nor
+ * as remaining (like `deferred`), and is reported on its own.
+ */
+export const NOT_WORKED_CLOSED_REASONS = new Set(["carried_forward", "payment"]);
+
+export function isClosedWithoutWork(item) {
+  return item.status === "done" && NOT_WORKED_CLOSED_REASONS.has(item.closedReason);
+}
+
 export function worklistProgress(items = []) {
-  const counted = items.filter((i) => i.status !== "deferred");
+  const closedWithoutWork = items.filter(isClosedWithoutWork);
+  const counted = items.filter((i) => i.status !== "deferred" && !isClosedWithoutWork(i));
   const doneCount = counted.filter((i) => i.status === "done").length;
   const total = counted.length;
   const remaining = total - doneCount;
@@ -420,7 +438,9 @@ export function worklistProgress(items = []) {
     total,
     doneCount,
     remaining,
-    deferredCount: items.length - counted.length,
+    deferredCount: items.filter((i) => i.status === "deferred").length,
+    // Closed by a payment or by the carry-forward, not by anyone working them.
+    closedWithoutWorkCount: closedWithoutWork.length,
     // How much of today's list is work that already went unanswered at least
     // once, and how much of it has been skipped CARRY_STALE_DAYS mornings or
     // more. Both are inside `total`; they are reported so the bar can say what

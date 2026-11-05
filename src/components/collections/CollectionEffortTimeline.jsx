@@ -15,6 +15,8 @@ const OUTCOME_LABELS = {
   refused:          "Refused to pay",
   escalated:        "Escalated",
   bad_contact:      "Wrong number / bad contact",
+  statement_sent:   "Weekly statement sent",
+  reminder_resent:  "Reminder resent (system)",
   other:            "Other",
 };
 
