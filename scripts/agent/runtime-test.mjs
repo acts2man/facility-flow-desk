@@ -1,0 +1,144 @@
+#!/usr/bin/env node
+// Credential-free runtime validation of the sandbox, meant for a disposable Docker host (a GitHub-hosted runner). It builds the image from
+// the checked-out commit, then runs the REAL containers with the REAL argv builders and reports PASS/FAIL per security boundary.
+// It uses a dummy gateway key that matches no account, makes no model request, never mounts the Docker socket into any container, and
+// passes the docker CLI only PATH/HOME/DOCKER_* variables. Exit code 1 if any boundary FAILs.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { IMAGE, selftestArgs, gatewayArgs, agentArgs, verifyArgs, internalNetworkArgs, assertHardened } from "./lib/dockerArgs.mjs";
+import { makeCleanup } from "./lib/launcher.mjs";
+import { text, dockerEnv } from "./lib/exec.mjs";
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const results = []; const denv = dockerEnv();
+// built at run time so the source never contains a key-shaped literal (the snapshot secret scan would, rightly, refuse it)
+const DUMMY_KEY = ["sk", "ant", "runtime", "test", "NOT", "A", "REAL", "KEY", "0000000000"].join("-");
+const rec = (boundary, name, ok, detail = "") => { results.push({ boundary, name, status: ok ? "PASS" : "FAIL", detail: String(detail).slice(0, 300) }); console.log(`${ok ? "PASS" : "FAIL"}  [${boundary}] ${name}${detail && !ok ? ` -- ${String(detail).slice(0, 200)}` : ""}`); };
+const sh = (cmd, args, o = {}) => { const r = spawnSync(cmd, args, { env: o.env ?? denv, input: o.input, encoding: "utf8", timeout: o.timeout ?? 180_000, maxBuffer: 64 * 1024 * 1024, cwd: o.cwd }); return { code: r.status ?? 1, out: r.stdout ?? "", err: r.stderr ?? "" }; };
+const docker = (args, o) => sh("docker", args, o);
+
+const boundaryOf = (n) => {
+  if (/dns/i.test(n)) return "DNS blocking";
+  if (/gateway (name|health|refuses|address)|gateway configured|network gateway/i.test(n)) return /address|network gateway/i.test(n) ? "Network restrictions" : "Gateway restrictions";
+  if (/direct internet|github\.com|cannot connect|metadata/i.test(n)) return "Network restrictions";
+  if (/isolation|runner|test user|separation|SETUID/i.test(n)) return "Verification isolation (runner vs tests)";
+  if (/pid limit|memory|cpu|ulimit|limit/i.test(n)) return "Resource limits";
+  if (/uid|capabilit|privileges|seccomp|no-new-privileges/i.test(n)) return "Process privileges";
+  if (/credential|environment|model key|token|GitHub|runner \/ GitHub/i.test(n)) return "Secrets / environment";
+  return "Filesystem isolation";
+};
+
+function fromChecks(label, out, code) {
+  let doc; try { doc = JSON.parse(out); } catch { rec("Harness", `${label}: container produced a result`, false, `exit ${code}: ${out.slice(0, 200)}`); return; }
+  for (const c of doc.checks ?? []) rec(boundaryOf(c.name), `${label}: ${c.name}`, c.ok, c.detail);
+  rec("Harness", `${label}: container exit code matches its result`, (code === 0) === !!(doc.checks ?? []).every((c) => c.ok), `exit ${code}`);
+}
+
+async function main() {
+  // 0. facts + credential-free proof
+  const head = sh("git", ["rev-parse", "HEAD"], { cwd: repoRoot }).out.trim();
+  console.log(`commit ${head}\n${docker(["version", "--format", "client {{.Client.Version}} / server {{.Server.Version}}"]).out}`);
+  const leaked = Object.keys(process.env).filter((k) => /^(ANTHROPIC|GITHUB_TOKEN|GH_TOKEN|SUPABASE|NETLIFY|AWS_)/i.test(k));
+  rec("Secrets / environment", "the test harness itself holds no model, GitHub, Supabase, Netlify or AWS credential", leaked.length === 0, leaked.join(","));
+  rec("Harness", "Docker daemon available on this runner", docker(["info", "--format", "{{.ServerVersion}}"]).code === 0);
+
+  // 1. build from the exact commit
+  const b = sh("node", ["scripts/agent/build-image.mjs", "--ref", "HEAD"], { cwd: repoRoot, timeout: 25 * 60_000 });
+  rec("Image build", `image ${IMAGE} builds from the checked-out commit`, b.code === 0, (b.err + b.out).slice(-300));
+  if (b.code !== 0) return;
+  const insp = docker(["image", "inspect", IMAGE, "--format", "{{.Config.User}}|{{json .Config.Entrypoint}}|{{index .Config.Labels \"care-hub.lockfile-sha\"}}"]);
+  rec("Image build", "image runs as the non-root user by default and has the fixed entrypoint", /^10001:10001\|\["node","\/opt\/agent\/main\.mjs"\]\|/.test(insp.out), insp.out);
+
+  // 2. run shapes
+  const id = crypto.randomBytes(3).toString("hex");
+  const runRoot = fs.mkdtempSync(path.join(os.tmpdir(), "care-hub-agent-rt-")); const runDir = path.join(runRoot, "run"); fs.mkdirSync(runDir, { recursive: true });
+  const taskFile = path.join(runDir, "task.json"); fs.copyFileSync(path.join(repoRoot, "docs/agent/tasks/transportation-rides-csv-export.task.json"), taskFile); fs.chmodSync(taskFile, 0o644);
+  const net = `agentnet-rt-${id}`, gw = `agentgw-rt-${id}`; const ra = { runRoot };
+  const cleanup = makeCleanup((c, a, o) => { const r = docker(a, { timeout: 60_000 }); return { code: r.code, stdout: Buffer.from(r.out), stderr: Buffer.from(r.err) }; });
+  try {
+    cleanup.register("network", net);
+    rec("Harness", "per-run --internal network created", docker(internalNetworkArgs(net)).code === 0);
+    const net_inspect = JSON.parse(docker(["network", "inspect", net]).out || "[{}]")[0];
+    rec("Network restrictions", "the per-run network is internal (no route to the internet)", net_inspect.Internal === true);
+
+    // gateway (dummy key; no model request is ever made)
+    const ga = gatewayArgs({ name: gw, network: net }); assertHardened(ga, { kind: "gateway", ...ra });
+    cleanup.register("container", gw);
+    const gr = docker(ga, { env: { ...denv, ANTHROPIC_API_KEY: DUMMY_KEY } });
+    rec("Gateway restrictions", "gateway container starts hardened", gr.code === 0, gr.err);
+    docker(["network", "connect", "bridge", gw]);
+    let ready = false; for (let i = 0; i < 40 && !ready; i++) { ready = /"event":"listening"/.test(docker(["logs", gw]).out); if (!ready) spawnSync("sleep", ["0.5"]); }
+    rec("Gateway restrictions", "gateway listens", ready);
+    const gi = JSON.parse(docker(["inspect", gw]).out)[0];
+    const hc = gi.HostConfig;
+    rec("Process privileges", "gateway: non-root, read-only root, all capabilities dropped, no-new-privileges, not privileged", gi.Config.User === "10001:10001" && hc.ReadonlyRootfs === true && (hc.CapDrop ?? []).includes("ALL") && !(hc.CapAdd ?? []).length && (hc.SecurityOpt ?? []).includes("no-new-privileges:true") && hc.Privileged === false, JSON.stringify({ u: gi.Config.User, ro: hc.ReadonlyRootfs, cd: hc.CapDrop, ca: hc.CapAdd, so: hc.SecurityOpt }));
+    rec("Gateway restrictions", "gateway holds only the dummy key and no GitHub/runner variables", gi.Config.Env.some((e) => e === `ANTHROPIC_API_KEY=${DUMMY_KEY}`) && !gi.Config.Env.some((e) => /GITHUB|ACTIONS|RUNNER|TOKEN/.test(e)));
+    rec("Gateway restrictions", "gateway mounts nothing from the host", (gi.Mounts ?? []).length === 0, JSON.stringify(gi.Mounts));
+    rec("Gateway restrictions", "gateway log never contains the key", !docker(["logs", gw]).out.includes(DUMMY_KEY) && !docker(["logs", gw]).err.includes(DUMMY_KEY));
+
+    // 3. configuration as Docker actually applied it (create + inspect the exact shapes, never started)
+    const shapes = { "agent sandbox": { kind: "agent", args: agentArgs({ name: `agent-rt-${id}`, network: net, gateway: gw, taskFile }) }, "verification runner": { kind: "verify", args: verifyArgs({ name: `agentverify-rt-${id}`, taskFile, nonce: crypto.randomBytes(16).toString("hex") }) } };
+    for (const [label, { kind, args }] of Object.entries(shapes)) {
+      assertHardened(args, { kind, ...ra });
+      const createArgs = ["create", ...args.slice(1)]; const nm = args[args.indexOf("--name") + 1]; cleanup.register("container", nm);
+      const cr = docker(createArgs); if (cr.code !== 0) { rec("Harness", `${label}: docker create`, false, cr.err); continue; }
+      const i = JSON.parse(docker(["inspect", nm]).out)[0]; const h = i.HostConfig; const verify = kind === "verify";
+      const mem = 6 * 1024 ** 3;
+      rec("Process privileges", `${label}: not privileged, no host pid/ipc/uts/userns, no devices`, h.Privileged === false && !h.PidMode && (h.IpcMode === "private" || h.IpcMode === "") && !h.UTSMode && !h.UsernsMode && !(h.Devices ?? []).length, JSON.stringify({ p: h.Privileged, pid: h.PidMode, ipc: h.IpcMode, uts: h.UTSMode, dev: h.Devices }));
+      rec("Process privileges", `${label}: user ${verify ? "root runner (0:0)" : "10001:10001"}, capabilities ${verify ? "exactly SETUID/SETGID/KILL" : "none"}`, i.Config.User === (verify ? "0:0" : "10001:10001") && (h.CapDrop ?? []).includes("ALL") && (verify ? [...(h.CapAdd ?? [])].map((c) => c.replace(/^CAP_/, "")).sort().join() === "KILL,SETGID,SETUID" : !(h.CapAdd ?? []).length), JSON.stringify({ u: i.Config.User, ca: h.CapAdd }));
+      rec("Process privileges", `${label}: no-new-privileges and the default seccomp profile (not unconfined)`, (h.SecurityOpt ?? []).includes("no-new-privileges:true") && !(h.SecurityOpt ?? []).some((s) => /unconfined|seccomp=/.test(s)), JSON.stringify(h.SecurityOpt));
+      rec("Filesystem isolation", `${label}: read-only root filesystem`, h.ReadonlyRootfs === true);
+      rec("Filesystem isolation", `${label}: the ONLY host mount is the task file, read-only; no Docker socket`, (i.Mounts ?? []).length === 1 && i.Mounts[0].Destination === "/task/task.json" && i.Mounts[0].RW === false && !JSON.stringify(i.Mounts).includes("docker.sock"), JSON.stringify(i.Mounts));
+      rec("Resource limits", `${label}: memory 6g, no swap, 512 pids, 2 cpus, nofile 4096`, h.Memory === mem && h.MemorySwap === mem && h.PidsLimit === 512 && h.NanoCpus === 2e9 && (h.Ulimits ?? []).some((u) => u.Name === "nofile" && u.Soft === 4096 && u.Hard === 4096), JSON.stringify({ m: h.Memory, s: h.MemorySwap, p: h.PidsLimit, c: h.NanoCpus, u: h.Ulimits }));
+      rec("Network restrictions", `${label}: ${verify ? "network none" : "only the per-run internal network"}`, verify ? h.NetworkMode === "none" : h.NetworkMode === net, h.NetworkMode);
+      rec("Secrets / environment", `${label}: environment holds no real key, GitHub or runner variable`, !i.Config.Env.some((e) => /sk-ant-(?!runtime)|GITHUB|ACTIONS|RUNNER|TOKEN|SUPABASE/.test(e)) && (verify ? true : i.Config.Env.includes("ANTHROPIC_API_KEY=gateway-placeholder-not-a-real-key")), i.Config.Env.filter((e) => !/^(PATH|NODE_|YARN_)/.test(e)).join(" ").replace(/AGENT_NONCE=\w+/, "AGENT_NONCE=…"));
+      rec("Harness", `${label}: carries the care-hub-agent label (found by cleanup)`, i.Config.Labels?.["care-hub-agent"] === "1");
+      docker(["rm", "-f", nm]);
+    }
+
+    // 4. the real in-container self-tests and probes
+    const run = (label, args, kind, timeout = 240_000) => { assertHardened(args, { kind, ...ra }); const nm = args[args.indexOf("--name") + 1]; cleanup.register("container", nm); const r = docker(args, { timeout }); fromChecks(label, r.out, r.code); return r; };
+    run("agent sandbox self-test", selftestArgs({ name: `agentself-rt-${id}`, network: net, gateway: gw, taskFile }), "selftest");
+    run("agent sandbox probe", selftestArgs({ name: `agentprobe-rt-${id}`, network: net, gateway: gw, taskFile, probe: true }), "selftest", 300_000);
+    run("verification sandbox self-test", selftestArgs({ name: `agentoff-rt-${id}`, taskFile, offline: true }), "selftest-offline");
+    run("verification sandbox probe (as the test user)", selftestArgs({ name: `agentoffp-rt-${id}`, taskFile, offline: true, probe: true }), "selftest-offline", 300_000);
+
+    // 5. resource-limit MECHANISM check on a throw-away container (the real containers' limits are asserted above and the pid limit in the probe)
+    const oom = docker(["run", "--rm", "--network", "none", "--memory", "96m", "--memory-swap", "96m", "--read-only", "--cap-drop", "ALL", "--label", "care-hub-agent=1", "--entrypoint", "node", IMAGE, "-e", "const a=[];for(;;)a.push(Buffer.alloc(8*1024*1024,1))"], { timeout: 120_000 });
+    rec("Resource limits", "memory limit is enforced by the kernel (96m test container is OOM-killed, exit 137)", oom.code === 137, `exit ${oom.code}`);
+    const tmpfsFull = docker(["run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--label", "care-hub-agent=1", "--tmpfs", "/out:rw,noexec,nosuid,nodev,size=1m,uid=10001,gid=10001", "--user", "10001:10001", "--entrypoint", "node", IMAGE, "-e", "try{require('fs').writeFileSync('/out/big',Buffer.alloc(8*1024*1024));process.exit(1)}catch(e){process.exit(e.code==='ENOSPC'?0:2)}"], { timeout: 60_000 });
+    rec("Resource limits", "tmpfs size limits stop disk filling (writing 8 MB into a 1 MB tmpfs fails with ENOSPC)", tmpfsFull.code === 0, `exit ${tmpfsFull.code}`);
+  } finally {
+    cleanup.run();
+  }
+
+  // 6. cleanup: the registered cleanup removed everything, and the recovery tool removes orphans
+  const left = () => ({ c: docker(["ps", "-aq", "--filter", "label=care-hub-agent=1"]).out.trim().split("\n").filter(Boolean), n: docker(["network", "ls", "--format", "{{.Name}}", "--filter", "name=agentnet-"]).out.trim().split("\n").filter(Boolean) });
+  const l1 = left(); rec("Cleanup", "after a run no labelled container and no agent network remain", l1.c.length === 0 && l1.n.length === 0, JSON.stringify(l1));
+  const orphanNet = `agentnet-orphan-${id}`, orphan = `agentgw-orphan-${id}`;
+  docker(internalNetworkArgs(orphanNet)); docker(gatewayArgs({ name: orphan, network: orphanNet }), { env: { ...denv, ANTHROPIC_API_KEY: DUMMY_KEY } });
+  const l2 = left(); rec("Cleanup", "an orphaned gateway container and network (simulated crash) exist before recovery", l2.c.length === 1 && l2.n.includes(orphanNet));
+  const cl = sh("node", ["scripts/agent/cleanup.mjs", "--yes"], { cwd: repoRoot }); rec("Cleanup", "cleanup.mjs --yes runs", cl.code === 0, cl.err);
+  const l3 = left(); rec("Cleanup", "cleanup.mjs removed the orphaned container and network", l3.c.length === 0 && !l3.n.includes(orphanNet), JSON.stringify(l3));
+}
+
+let crashed = null; try { await main(); } catch (e) { crashed = e; rec("Harness", "runtime test completed without an unexpected error", false, e?.stack ?? e); }
+
+const order = ["Image build", "Process privileges", "Filesystem isolation", "Network restrictions", "DNS blocking", "Gateway restrictions", "Secrets / environment", "Verification isolation (runner vs tests)", "Resource limits", "Cleanup", "Harness"];
+const md = ["# Sandbox runtime validation (credential-free)\n", `Commit: \`${sh("git", ["rev-parse", "HEAD"], { cwd: repoRoot }).out.trim()}\`  \n`];
+let allPass = true;
+for (const b of order) {
+  const rs = results.filter((r) => r.boundary === b); if (!rs.length) { if (b !== "Harness" && b !== "DNS blocking") { md.push(`## ${b}: **FAIL** (not exercised)\n`); allPass = false; } continue; }
+  const pass = rs.every((r) => r.status === "PASS"); allPass &&= pass;
+  md.push(`## ${b}: **${pass ? "PASS" : "FAIL"}** (${rs.filter((r) => r.status === "PASS").length}/${rs.length})\n`, ...rs.map((r) => `- ${r.status === "PASS" ? "✅" : "❌"} ${r.name}${r.status === "FAIL" && r.detail ? ` — \`${r.detail.replace(/`/g, "'").slice(0, 200)}\`` : ""}`), "");
+}
+md.unshift(`# OVERALL: ${allPass && !crashed ? "PASS" : "FAIL"}\n`);
+fs.mkdirSync(path.join(repoRoot, "runtime-report"), { recursive: true });
+fs.writeFileSync(path.join(repoRoot, "runtime-report/report.json"), JSON.stringify(results, null, 1)); fs.writeFileSync(path.join(repoRoot, "runtime-report/report.md"), md.join("\n"));
+if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, md.join("\n"));
+console.log("\n" + md.join("\n"));
+process.exit(allPass && !crashed ? 0 : 1);
