@@ -29,3 +29,7 @@ dist-ssr
 
 .env
 .vite
+
+# agent run outputs (never commit)
+runtime-report/
+investigation-report/

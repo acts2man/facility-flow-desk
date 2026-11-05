@@ -57,7 +57,7 @@ describe("review #4: the gateway refuses requests that make Anthropic's servers 
     expect(inspectBody(body({ model: "claude-x-1" }), { "anthropic-beta": "mcp-client-2025-04-04" })).toBeTruthy();
     expect(inspectBody(body({ model: "claude-x-1" }), { "anthropic-beta": "web-search-2025-03-05" })).toBeTruthy();
     expect(inspectBody(Buffer.from("not json"))).toBeTruthy();
-    expect(inspectBody(body({ model: "claude-sonnet-5-5", tools: [{ name: "Read", input_schema: {} }, { type: "custom", name: "Edit", input_schema: {} }], messages: [] }), { "anthropic-beta": "claude-code-20250219,interleaved-thinking-2025-05-14" })).toBeNull();
+    expect(inspectBody(body({ model: "claude-sonnet-5-5", max_tokens: 4096, tools: [{ name: "Read", input_schema: {} }, { type: "custom", name: "Edit", input_schema: {} }], messages: [] }), { "anthropic-beta": "claude-code-20250219,interleaved-thinking-2025-05-14" })).toBeNull();
   });
   it("end to end: such a request gets a 400 and never reaches upstream", async () => {
     const seen = []; const up = http.createServer((q, r) => { seen.push(q.url); r.end("{}"); }); await new Promise((r) => up.listen(0, "127.0.0.1", r));

@@ -39,11 +39,12 @@ export function isPrivateIp(ip) {
 const BAD_BETA = /(mcp|web|code-execution|computer|files|skills|search)/i;
 const MODEL_RE = /^claude-[a-z0-9.\-]{3,60}$/;
 /** Server-side tools and MCP servers would let Anthropic's servers make outbound calls carrying the snapshot: refuse them. */
-export function inspectBody(buf, headers = {}) {
+export function inspectBody(buf, headers = {}, { path = "/v1/messages", maxOutputTokens = 32000 } = {}) {
   let j; try { j = JSON.parse(buf.toString("utf8")); } catch { return "body is not JSON"; }
   if (!j || typeof j !== "object" || Array.isArray(j)) return "body is not an object";
   if (j.mcp_servers !== undefined) return "mcp_servers refused";
   if (j.container !== undefined) return "container refused";
+  if (path === "/v1/messages" && !(Number.isInteger(j.max_tokens) && j.max_tokens >= 1 && j.max_tokens <= maxOutputTokens)) return `max_tokens must be an integer 1-${maxOutputTokens}`;
   if (j.model !== undefined && !MODEL_RE.test(String(j.model))) return "model not allowed";
   for (const t of Array.isArray(j.tools) ? j.tools : []) if (t && typeof t === "object" && t.type !== undefined && t.type !== "custom") return `server tool ${String(t.type).slice(0, 40)} refused`;
   const beta = String(headers["anthropic-beta"] ?? "");
@@ -51,9 +52,9 @@ export function inspectBody(buf, headers = {}) {
   return null;
 }
 
-export function createGateway({ apiKey, upstreamHost = "api.anthropic.com", upstreamPort = 443, transport = https, dialAddress = (a) => a, lookup = (h) => dns.lookup(h, { all: true }), maxBody = 8 * 1024 * 1024, maxRequests = 2000, maxConcurrent = 8, log = () => {} }) {
+export function createGateway({ apiKey, upstreamHost = "api.anthropic.com", upstreamPort = 443, transport = https, dialAddress = (a) => a, lookup = (h) => dns.lookup(h, { all: true }), maxBody = 4 * 1024 * 1024, maxRequests = 2000, maxConcurrent = 8, maxOutputTokens = 32000, maxTotalBytes = 64 * 1024 * 1024, log = () => {} }) {
   if (!apiKey) throw new Error("gateway needs the real model key");
-  let served = 0, active = 0;
+  let served = 0, active = 0, totalBytes = 0;
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://gw");
     const reply = (code, msg) => { if (!res.headersSent) res.writeHead(code, { "content-type": "text/plain" }); res.end(msg + "\n"); };
@@ -69,7 +70,9 @@ export function createGateway({ apiKey, upstreamHost = "api.anthropic.com", upst
     let bytes = 0; const chunks = [];
     for await (const c of req) { bytes += c.length; if (bytes > maxBody) { reply(413, "body too large"); req.destroy(); return; } chunks.push(c); }
     const bodyBuf = Buffer.concat(chunks);
-    const refusal = inspectBody(bodyBuf, req.headers);
+    totalBytes += bytes;
+    if (totalBytes > maxTotalBytes) { log({ event: "refused", code: 429, why: "total request volume cap" }); return reply(429, "total request volume cap reached for this run"); }
+    const refusal = inspectBody(bodyBuf, req.headers, { path: url.pathname, maxOutputTokens });
     if (refusal) { log({ event: "refused", code: 400, why: refusal }); return reply(400, refusal); }
     let addrs;
     try { addrs = await lookup(upstreamHost); } catch { return reply(502, "upstream lookup failed"); }
@@ -98,6 +101,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) { console.error("ANTHROPIC_API_KEY missing"); process.exit(2); }
   const port = Number(process.env.GATEWAY_PORT ?? 3128);
-  setTimeout(() => process.exit(0), Number(process.env.GATEWAY_LIFETIME_S ?? 4 * 3600) * 1000);   // never outlives a run, even if the launcher is killed
-  createGateway({ apiKey, maxRequests: Number(process.env.GATEWAY_MAX_REQUESTS ?? 2000), log: (e) => console.log(JSON.stringify(e)) }).listen(port, "0.0.0.0", () => console.log(JSON.stringify({ event: "listening", port })));
+  setTimeout(() => process.exit(0), Math.min(1800, Number(process.env.GATEWAY_LIFETIME_S ?? 1800)) * 1000);   // never outlives a run, even if the launcher is killed
+  createGateway({ apiKey, maxRequests: Number(process.env.GATEWAY_MAX_REQUESTS ?? 2000), maxOutputTokens: Number(process.env.GATEWAY_MAX_OUTPUT_TOKENS ?? 32000), maxTotalBytes: Number(process.env.GATEWAY_MAX_TOTAL_MB ?? 64) * 1024 * 1024, log: (e) => console.log(JSON.stringify(e)) }).listen(port, "0.0.0.0", () => console.log(JSON.stringify({ event: "listening", port })));
 }

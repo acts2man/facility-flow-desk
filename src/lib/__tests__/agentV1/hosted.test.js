@@ -11,7 +11,7 @@ import os from "node:os";
 import { REPO_ROOT } from "./helpers.js";
 
 const KEY = "sk-ant-api03-" + "Hq5".repeat(14);
-const good = () => ({ env: { CODESPACES: "true", CODESPACE_NAME: "cs-abc", ANTHROPIC_API_KEY: KEY }, git: { branch: "main", head: "a".repeat(40), originMain: "a".repeat(40), porcelain: "" }, task: { type: "feature", max_budget_usd: 1, timeout_minutes: 20, require_investigation: true }, requests: 120 });
+const good = () => ({ env: { CODESPACES: "true", CODESPACE_NAME: "cs-abc", ANTHROPIC_API_KEY: KEY }, git: { branch: "main", head: "a".repeat(40), originMain: "a".repeat(40), porcelain: "" }, task: { type: "feature", max_budget_usd: 1, timeout_minutes: 20, require_investigation: true }, requests: 120, confirmSha: "a".repeat(12) });
 const pre = (mut) => { const f = good(); mut(f); return checkHostedPreconditions(f); };
 
 describe("hosted pilot: the key may only meet merged, reviewed code inside a Codespace", () => {
@@ -28,18 +28,18 @@ describe("hosted pilot: the key may only meet merged, reviewed code inside a Cod
   it("paid children get a scrubbed environment: no GitHub / Codespaces / cloud / Supabase variables", () => {
     const env = { PATH: "/bin", HOME: "/home/vscode", DOCKER_HOST: "unix:///x", GITHUB_TOKEN: "t", GH_TOKEN: "t", CODESPACE_NAME: "n", GITHUB_CODESPACE_TOKEN: "t", CLOUDENV_ENVIRONMENT_ID: "x", SUPABASE_SERVICE_ROLE_KEY: "s", AWS_SECRET_ACCESS_KEY: "a", NETLIFY_AUTH_TOKEN: "n", ANTHROPIC_API_KEY: KEY };
     const free = childEnv(env, {}); expect(Object.keys(free).sort()).toEqual(["DOCKER_HOST", "HOME", "PATH"]);
-    const paid = childEnv(env, { withKey: true, requests: 120, deadlineMin: 25 }); expect(Object.keys(paid).sort()).toEqual(["AGENT_HARD_DEADLINE_MIN", "AGENT_MAX_REQUESTS", "ANTHROPIC_API_KEY", "DOCKER_HOST", "HOME", "PATH"]);
+    const paid = childEnv(env, { withKey: true, requests: 120, deadlineMin: 25 }); expect(Object.keys(paid).sort()).toEqual(["AGENT_HARD_DEADLINE_MIN", "AGENT_MAX_OUTPUT_TOKENS", "AGENT_MAX_REQUESTS", "AGENT_MAX_TOTAL_MB", "ANTHROPIC_API_KEY", "DOCKER_HOST", "HOME", "PATH"]);
     expect(JSON.stringify(paid)).not.toMatch(/GITHUB|GH_TOKEN|SUPABASE|AWS|NETLIFY|CODESPACE/);
   });
   it("the credential-free validation step runs with NO key (childEnv without withKey)", () => {
     const s = fs.readFileSync(path.join(REPO_ROOT, "scripts/agent/hosted-run.mjs"), "utf8");
-    expect(s).toMatch(/runtime-test\.mjs"\], \{ cwd: repoRoot, env: childEnv\(process\.env, \{\}\)/); expect(s).toMatch(/investigate\.mjs/); const code = s.split("\n").filter((l) => !l.trim().startsWith("//")).map((l) => l.replace(/\/\/ .*$/, "")).join("\n");
+    expect(s).toMatch(/runtime-test\.mjs"\], \{ cwd: repoRoot, env: childEnv\(facts\.env, \{\}\)/); expect(s).toMatch(/investigate\.mjs/); const code = s.split("\n").filter((l) => !l.trim().startsWith("//")).map((l) => l.replace(/\/\/ .*$/, "")).join("\n");
     expect(code).not.toMatch(/run-agent|publish\.mjs|"implement"|mode: "implement"/);
     expect(s.indexOf("runtime-test.mjs")).toBeLessThan(s.indexOf("withKey: true"));
   });
   it("the wrapper refuses a task outside docs/agent/tasks, never prints the key, and cleans up in finally", () => {
     const s = fs.readFileSync(path.join(REPO_ROOT, "scripts/agent/hosted-run.mjs"), "utf8");
-    expect(s).toMatch(/docs\\\/agent\\\/tasks/); expect(s).toMatch(/split\(key\)\.join\("\[redacted\]"\)/); expect(s).toMatch(/finally \{\s*cleanup\(\);/);
+    expect(s).toMatch(/docs\\\/agent\\\/tasks/); expect(s).toMatch(/split\(key\)\.join\("\[redacted\]"\)/); expect(s).toMatch(/finally \{\s*const clean = cleanup\(\);/);
     const r = spawnSync("node", [path.join(REPO_ROOT, "scripts/agent/hosted-run.mjs"), "../../etc/passwd"], { encoding: "utf8", env: { PATH: process.env.PATH } });
     expect(r.status).not.toBe(0); expect(r.stderr).toMatch(/REFUSED/);
     const r2 = spawnSync("node", [path.join(REPO_ROOT, "scripts/agent/hosted-run.mjs")], { encoding: "utf8", env: { PATH: process.env.PATH, ANTHROPIC_API_KEY: KEY } });

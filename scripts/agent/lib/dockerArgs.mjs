@@ -43,10 +43,10 @@ export function verifyArgs({ name, taskFile, step = "verify", nonce }) {
   return ["run", "-i", "--name", name, ...VERIFY_BASE, "--network", "none", ...taskMount(taskFile), "-e", `AGENT_NONCE=${nonce}`, IMAGE, step];
 }
 /** The gateway holds the real key, passed by NAME so its value is never in argv. Starts on the internal network; outbound is added after. */
-export function gatewayArgs({ name, network, maxRequests = 2000 }) {
+export function gatewayArgs({ name, network, maxRequests = 2000, maxOutputTokens = 32000, maxTotalMb = 64, lifetimeS = 1800 }) {
   return ["run", "-d", "--name", name, "--rm", "--init", "--user", UID, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
     "--pids-limit", "64", "--memory", "256m", "--memory-swap", "256m", "--cpus", "0.5", "--stop-timeout", "5", "--ulimit", "nofile=4096:4096", ...LABEL, "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m,uid=10001,gid=10001",
-    "--network", network, "-e", "ANTHROPIC_API_KEY", "-e", `GATEWAY_MAX_REQUESTS=${maxRequests}`, "--entrypoint", "node", IMAGE, "/opt/agent/proxy/model-gateway.mjs"];
+    "--network", network, "-e", "ANTHROPIC_API_KEY", "-e", `GATEWAY_MAX_REQUESTS=${maxRequests}`, "-e", `GATEWAY_MAX_OUTPUT_TOKENS=${maxOutputTokens}`, "-e", `GATEWAY_MAX_TOTAL_MB=${maxTotalMb}`, "-e", `GATEWAY_LIFETIME_S=${lifetimeS}`, "--entrypoint", "node", IMAGE, "/opt/agent/proxy/model-gateway.mjs"];
 }
 
 // ---- the allowlist parser ----------------------------------------------------------------------------------------------
@@ -132,6 +132,9 @@ export function assertHardened(argv, { kind, runRoot }) {
     if (names.has(k)) fail(`duplicate env ${k}`); names.add(k);
     if (gw && k === "ANTHROPIC_API_KEY" && v === undefined) continue;                      // by name: value never in argv
     if (gw && k === "GATEWAY_MAX_REQUESTS" && /^\d{1,4}$/.test(v ?? "")) continue;
+    if (gw && k === "GATEWAY_MAX_OUTPUT_TOKENS" && /^\d{3,6}$/.test(v ?? "") && Number(v) <= 64000) continue;
+    if (gw && k === "GATEWAY_MAX_TOTAL_MB" && /^\d{1,3}$/.test(v ?? "") && Number(v) >= 1 && Number(v) <= 200) continue;
+    if (gw && k === "GATEWAY_LIFETIME_S" && /^\d{2,4}$/.test(v ?? "") && Number(v) >= 60 && Number(v) <= 1800) continue;   // never longer than 30 minutes
     if (!gw && k === "ANTHROPIC_API_KEY" && v === PLACEHOLDER_KEY) continue;
     if (!gw && k === "ANTHROPIC_BASE_URL" && /^http:\/\/agentgw-[a-z0-9-]+:3128$/.test(v ?? "")) continue;
     if (kind === "verify" && k === "AGENT_NONCE" && /^[0-9a-f]{32}$/.test(v ?? "")) continue;
