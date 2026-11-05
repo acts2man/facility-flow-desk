@@ -18,6 +18,8 @@ import { containsSecretValue } from "./secretValue.mjs";
 import { text, dockerEnv } from "./exec.mjs";
 import { makeResources } from "./resources.mjs";
 import { safeEnv } from "../../../infra/agent/lib/safeEnv.mjs";
+import { gitSafeEnv } from "../../../infra/agent/lib/gitEnv.mjs";
+import { gitEnv } from "./trust.mjs";
 
 const fail = (stage, why, detail) => ({ ok: false, stage, why, detail });
 const readJson = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
@@ -50,7 +52,7 @@ export function judgePatch({ repoRoot, sha, patchFile, task, resources }) {
 /** Base tree + ONLY the given paths taken from `tree`. This is the tree the regression test must fail on. */
 export function treeWithPaths({ repoRoot, base, tree, paths }) {
   const idxFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "care-hub-idx-")), "index");
-  const env = { ...safeEnv(), GIT_INDEX_FILE: idxFile };
+  const env = { ...gitSafeEnv(), GIT_INDEX_FILE: idxFile };
   const g = (args, input) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: repoRoot, env, input, maxBuffer: 64 * 1024 * 1024 }).toString().trim();
   try {
     g(["read-tree", base]);
@@ -69,7 +71,7 @@ export function treeWithPaths({ repoRoot, base, tree, paths }) {
  */
 export function archiveMatchesTree({ repoRoot, tree, tar }) {
   const want = git(["ls-tree", "-r", "-z", "--name-only", tree], { cwd: repoRoot }).toString("utf8").split("\0").filter(Boolean).sort();
-  const r = spawnSync("tar", ["-t", "-f", "-"], { input: tar, maxBuffer: 256 * 1024 * 1024 });
+  const r = spawnSync("tar", ["-t", "-f", "-"], { input: tar, maxBuffer: 256 * 1024 * 1024, env: safeEnv() });   // no token, no TAR_OPTIONS
   if (r.status !== 0) return false;
   const got = r.stdout.toString("utf8").split("\n").filter((l) => l && !l.endsWith("/")).sort();
   return got.length === want.length && got.every((x, i) => x === want[i]);
@@ -78,9 +80,10 @@ export function archiveMatchesTree({ repoRoot, tree, tar }) {
 /** Publisher/agent code must equal origin/main. Called before verification when publishing, and again inside publish(). */
 export function assertToolingMatchesMain({ repoRoot, run }) {
   const must = (r, what) => { if (r.code !== 0) throw new Error(`${what} failed: ${text(r.stderr).trim().slice(0, 300)}`); return r; };
-  must(run("git", ["fetch", "origin", "main"], { cwd: repoRoot }), "git fetch");
-  if (run("git", ["diff", "--quiet", "origin/main", "--", "scripts/agent", "infra/agent"], { cwd: repoRoot }).code !== 0) throw new Error("publisher/agent code in this checkout differs from origin/main; publish only with reviewed, merged tooling");
-  if (text(run("git", ["status", "--porcelain", "--", "scripts/agent", "infra/agent"], { cwd: repoRoot }).stdout).trim()) throw new Error("uncommitted changes in publisher/agent code");
+  const env = gitEnv(process.env);   // hooks/fsmonitor/external diff disabled; GitHub credentials stay available to git itself only
+  must(run("git", ["fetch", "origin", "main"], { cwd: repoRoot, env }), "git fetch");
+  if (run("git", ["diff", "--quiet", "origin/main", "--", "scripts/agent", "infra/agent"], { cwd: repoRoot, env }).code !== 0) throw new Error("publisher/agent code in this checkout differs from origin/main; publish only with reviewed, merged tooling");
+  if (text(run("git", ["status", "--porcelain", "--", "scripts/agent", "infra/agent"], { cwd: repoRoot, env }).stdout).trim()) throw new Error("uncommitted changes in publisher/agent code");
 }
 
 const VERDICT_RE = /^VERDICT:([0-9a-f]{32}):(.*)$/;
@@ -180,7 +183,7 @@ async function prepareInner({ repoRoot, runDir, hostTaskFile, run, env = process
 }
 
 /** Push agent/<id> and open a DRAFT PR with the owner's own credential. Publishes the verified TREE after re-judging it from git objects. */
-export function publish({ repoRoot, prepared, run }) {
+export function publish({ repoRoot, prepared, run, bin = null }) {   // bin: absolute, trust-checked paths (hosted); null in tests/local use
   const must = (r, what) => { if (r.code !== 0) throw new Error(`${what} failed: ${text(r.stderr).trim().slice(0, 300)}`); return r; };
   const { tree, meta, task } = prepared;
   try { git(["cat-file", "-e", `${tree}^{tree}`], { cwd: repoRoot }); } catch { throw new Error("the verified tree no longer exists in the repository"); }
@@ -188,11 +191,16 @@ export function publish({ repoRoot, prepared, run }) {
   if (!again.ok || again.files.map((f) => f.filename).sort().join("\n") !== prepared.files.map((f) => f.filename).sort().join("\n")) throw new Error("the verified tree no longer passes the policy; refusing to publish");
 
   assertToolingMatchesMain({ repoRoot, run });
-  if (text(must(run("git", ["ls-remote", "--heads", "origin", prepared.branch], { cwd: repoRoot }), "git ls-remote").stdout).trim()) throw new Error(`branch ${prepared.branch} already exists on origin; refusing to overwrite`);
+  const genv = gitEnv(process.env);
+  if (text(must(run("git", ["ls-remote", "--heads", "origin", prepared.branch], { cwd: repoRoot, env: genv }), "git ls-remote").stdout).trim()) throw new Error(`branch ${prepared.branch} already exists on origin; refusing to overwrite`);
 
-  const commit = text(must(run("git", ["-c", "user.name=care-hub-agent", "-c", "user.email=agent@users.noreply.invalid", "-c", "core.hooksPath=/dev/null", "commit-tree", tree, "-p", meta.source_sha, "-m", `${prepared.title}\n\nTask: ${task.id}\nBase: ${meta.source_sha}`], { cwd: repoRoot }), "git commit-tree").stdout).trim();
-  must(run("git", ["push", "origin", `${commit}:refs/heads/${prepared.branch}`], { cwd: repoRoot }), "git push");
+  const commit = text(must(run("git", ["-c", "user.name=care-hub-agent", "-c", "user.email=agent@users.noreply.invalid", "-c", "core.hooksPath=/dev/null", "commit-tree", tree, "-p", meta.source_sha, "-m", `${prepared.title}\n\nTask: ${task.id}\nBase: ${meta.source_sha}`], { cwd: repoRoot, env: genv }), "git commit-tree").stdout).trim();
+  // Hooks must never run here: this is the one call that carries the GitHub credential. core.hooksPath=/dev/null comes from the environment
+  // (beats .git/config and global config) and --no-verify skips pre-push even if a hook were found.
+  must(run("git", ["push", "origin", `${commit}:refs/heads/${prepared.branch}`, "--no-verify"], { cwd: repoRoot, env: genv }), "git push");
   const bodyFile = path.join(os.tmpdir(), `care-hub-pr-${Date.now()}.md`); fs.writeFileSync(bodyFile, prepared.body, { mode: 0o600 });
-  try { return text(must(run("gh", ["pr", "create", "--draft", "--base", "main", "--head", prepared.branch, "--title", prepared.title, "--body-file", bodyFile], { cwd: repoRoot }), "gh pr create").stdout).trim(); }
-  finally { fs.rmSync(bodyFile, { force: true }); }
+  const ghConfig = fs.mkdtempSync(path.join(os.tmpdir(), "care-hub-ghcfg-"));   // empty: no hosts.yml/config.yml can redirect gh (http_unix_socket, hosts, aliases)
+  if (bin && !bin.gh) throw new Error("gh is not installed in a root-owned system directory, so the pull request was not opened");
+  try { return text(must(run(bin?.gh ?? "gh", ["pr", "create", "--repo", "acts2man/facility-flow-desk", "--draft", "--base", "main", "--head", prepared.branch, "--title", prepared.title, "--body-file", bodyFile], { cwd: repoRoot, env: { ...genv, GH_CONFIG_DIR: ghConfig, GH_PROMPT_DISABLED: "1" } }), "gh pr create").stdout).trim(); }
+  finally { fs.rmSync(bodyFile, { force: true }); fs.rmSync(ghConfig, { recursive: true, force: true }); }
 }

@@ -9,6 +9,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { gitSafeEnv } from "../../infra/agent/lib/gitEnv.mjs";
 import { IMAGE, selftestArgs, gatewayArgs, agentArgs, verifyArgs, internalNetworkArgs, assertHardened } from "./lib/dockerArgs.mjs";
 import { makeCleanup } from "./lib/launcher.mjs";
 import { text, dockerEnv } from "./lib/exec.mjs";
@@ -18,7 +19,7 @@ const results = []; const denv = dockerEnv();
 // built at run time so the source never contains a key-shaped literal (the snapshot secret scan would, rightly, refuse it)
 const DUMMY_KEY = ["sk", "ant", "runtime", "test", "NOT", "A", "REAL", "KEY", "0000000000"].join("-");
 const rec = (boundary, name, ok, detail = "") => { results.push({ boundary, name, status: ok ? "PASS" : "FAIL", detail: String(detail).slice(0, 300) }); console.log(`${ok ? "PASS" : "FAIL"}  [${boundary}] ${name}${detail && !ok ? ` -- ${String(detail).slice(0, 200)}` : ""}`); };
-const sh = (cmd, args, o = {}) => { const r = spawnSync(cmd, args, { env: o.env ?? denv, input: o.input, encoding: "utf8", timeout: o.timeout ?? 180_000, maxBuffer: 64 * 1024 * 1024, cwd: o.cwd }); return { code: r.status ?? 1, out: r.stdout ?? "", err: r.stderr ?? "" }; };
+const sh = (cmd, args, o = {}) => { const r = spawnSync(cmd, args, { env: o.env ?? (cmd === "git" ? gitSafeEnv() : denv), input: o.input, encoding: "utf8", timeout: o.timeout ?? 180_000, maxBuffer: 64 * 1024 * 1024, cwd: o.cwd }); return { code: r.status ?? 1, out: r.stdout ?? "", err: r.stderr ?? "" }; };
 const docker = (args, o) => sh("docker", args, o);
 
 const boundaryOf = (n) => {

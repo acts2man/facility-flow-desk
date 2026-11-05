@@ -1,13 +1,15 @@
+import { trustedPath } from "./trust.mjs";
+import { emptyDockerConfig } from "./dockerConfig.mjs";
 // Preconditions for the hosted (GitHub Codespaces) investigation run. Pure: facts in, verdict out. The paid key is only ever used when
 // EVERY one of these holds; there is no override flag. See docs/agent/HOSTED_PILOT.md.
 export const LIMITS = { maxBudgetUsd: 1.5, maxTaskMinutes: 20, defaultRequests: 120, maxRequests: 300, hardDeadlineMin: 25, maxOutputTokens: 32000, maxTotalMb: 40, gatewayLifetimeMaxS: 1800 };
 const KEY_RE = /^sk-ant-[A-Za-z0-9_-]{20,}$/;
 
 /**
- * @param facts { env, git: { branch, head, originMain, porcelain }, task, requests }
+ * @param facts { env, git: { branch, head, originMain, porcelain }, task, requests, confirmSha, stage: "investigate" | "implement" }
  * @returns { ok, problems: string[] }
  */
-export function checkHostedPreconditions({ env, git, task, requests, confirmSha }) {
+export function checkHostedPreconditions({ env, git, task, requests, confirmSha, stage = "investigate" }) {
   const p = [];
   if (env.CODESPACES !== "true" || !env.CODESPACE_NAME) p.push("not running inside a GitHub Codespace (the key exists only there); this wrapper has no local or CI mode");
   if (!KEY_RE.test(env.ANTHROPIC_API_KEY ?? "")) p.push("ANTHROPIC_API_KEY is missing or not shaped like an Anthropic key (add it as a Codespaces user secret for this repository)");
@@ -18,7 +20,8 @@ export function checkHostedPreconditions({ env, git, task, requests, confirmSha 
   else {
     if (!(task.max_budget_usd <= LIMITS.maxBudgetUsd)) p.push(`task budget ${task.max_budget_usd} USD exceeds the hosted pilot limit ${LIMITS.maxBudgetUsd}`);
     if (!(task.timeout_minutes <= LIMITS.maxTaskMinutes)) p.push(`task timeout ${task.timeout_minutes} min exceeds the hosted pilot limit ${LIMITS.maxTaskMinutes}`);
-    if (task.require_investigation === false) p.push("unexpected task shape for an investigation run");
+    if (task.require_investigation === false) p.push(stage === "implement" ? "hosted implementation needs a task with require_investigation (an investigation of this commit must exist)" : "unexpected task shape for an investigation run");
+    if (stage === "implement" && task.type !== "feature" && task.type !== "bugfix") p.push("unsupported task type for hosted implementation");
   }
   // Human confirmation: the owner copies the first 12 characters of the latest commit on main from GitHub (the merged PR), so running
   // a different commit needs a deliberate act. Not an override: it must equal HEAD, which must equal origin/main.
@@ -29,8 +32,10 @@ export function checkHostedPreconditions({ env, git, task, requests, confirmSha 
 
 /** The ONLY environment the paid child processes get: no GITHUB_TOKEN, no Codespaces tokens, no cloud or Supabase variables. */
 export function childEnv(env, { withKey, requests, deadlineMin }) {
-  const keep = ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "XDG_RUNTIME_DIR", "LANG", "TERM"];
+  const keep = ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "XDG_RUNTIME_DIR", "LANG", "TERM"];
   const out = Object.fromEntries(keep.filter((k) => env[k]).map((k) => [k, env[k]]));
+  out.DOCKER_CONFIG = emptyDockerConfig();   // a fresh empty docker config: ~/.docker/cli-plugins and credential helpers must not run
+  out.PATH = trustedPath();   // never the inherited PATH: a shim in ~/.local/bin, node_modules/.bin or the checkout cannot stand in for docker/git/node
   if (withKey) { out.ANTHROPIC_API_KEY = env.ANTHROPIC_API_KEY; out.AGENT_MAX_REQUESTS = String(requests); out.AGENT_HARD_DEADLINE_MIN = String(deadlineMin); out.AGENT_MAX_OUTPUT_TOKENS = String(LIMITS.maxOutputTokens); out.AGENT_MAX_TOTAL_MB = String(LIMITS.maxTotalMb); }
   return out;
 }

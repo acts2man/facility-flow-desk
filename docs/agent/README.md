@@ -42,7 +42,7 @@ Everything fails closed: no Docker, no image, no key, failed self-test, invalid 
 
 No branch protection or required reviews on a private personal repo. So the agent has no GitHub credential at all; the publisher runs on **your** machine with **your** `git`/`gh` login, pushing only `agent/<task-id>` and opening a draft PR (if drafts are unavailable on your plan, `gh pr create --draft` fails closed). Merging stays a manual click. Optional extra brake: turn Netlify auto-publish off.
 
-**Hosted pilot (no local Docker):** see `docs/agent/HOSTED_PILOT.md` (GitHub Codespaces, investigation only).
+**Hosted pilot (no local Docker):** see `docs/agent/HOSTED_PILOT.md` (GitHub Codespaces: investigation, then separate hosted implementation and confirmed publication).
 
 ## Environment and accounts needed
 

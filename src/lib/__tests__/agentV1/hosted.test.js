@@ -27,8 +27,8 @@ describe("hosted pilot: the key may only meet merged, reviewed code inside a Cod
 
   it("paid children get a scrubbed environment: no GitHub / Codespaces / cloud / Supabase variables", () => {
     const env = { PATH: "/bin", HOME: "/home/vscode", DOCKER_HOST: "unix:///x", GITHUB_TOKEN: "t", GH_TOKEN: "t", CODESPACE_NAME: "n", GITHUB_CODESPACE_TOKEN: "t", CLOUDENV_ENVIRONMENT_ID: "x", SUPABASE_SERVICE_ROLE_KEY: "s", AWS_SECRET_ACCESS_KEY: "a", NETLIFY_AUTH_TOKEN: "n", ANTHROPIC_API_KEY: KEY };
-    const free = childEnv(env, {}); expect(Object.keys(free).sort()).toEqual(["DOCKER_HOST", "HOME", "PATH"]);
-    const paid = childEnv(env, { withKey: true, requests: 120, deadlineMin: 25 }); expect(Object.keys(paid).sort()).toEqual(["AGENT_HARD_DEADLINE_MIN", "AGENT_MAX_OUTPUT_TOKENS", "AGENT_MAX_REQUESTS", "AGENT_MAX_TOTAL_MB", "ANTHROPIC_API_KEY", "DOCKER_HOST", "HOME", "PATH"]);
+    const free = childEnv(env, {}); expect(Object.keys(free).sort()).toEqual(["DOCKER_CONFIG", "DOCKER_HOST", "HOME", "PATH"]); expect(free.DOCKER_CONFIG).not.toBe(env.DOCKER_CONFIG);
+    const paid = childEnv(env, { withKey: true, requests: 120, deadlineMin: 25 }); expect(Object.keys(paid).sort()).toEqual(["AGENT_HARD_DEADLINE_MIN", "AGENT_MAX_OUTPUT_TOKENS", "AGENT_MAX_REQUESTS", "AGENT_MAX_TOTAL_MB", "ANTHROPIC_API_KEY", "DOCKER_CONFIG", "DOCKER_HOST", "HOME", "PATH"]);
     expect(JSON.stringify(paid)).not.toMatch(/GITHUB|GH_TOKEN|SUPABASE|AWS|NETLIFY|CODESPACE/);
   });
   it("the credential-free validation step runs with NO key (childEnv without withKey)", () => {

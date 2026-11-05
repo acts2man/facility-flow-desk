@@ -148,8 +148,8 @@ describe("L3: cleanup is verified and failures are reported, never ignored", () 
     expect(cleanupWith("exit 0").status).toBe(0);
   });
   it("the hosted wrapper verifies cleanup itself and shouts if it fails", () => {
-    const w = fs.readFileSync(path.join(REPO_ROOT, "scripts/agent/hosted-run.mjs"), "utf8"); expect(w).toMatch(/CLEANUP FAILED/); expect(w).toMatch(/label=care-hub-agent=1/); expect(w).toMatch(/DELETE THIS CODESPACE NOW/);
-    const fn = w.slice(w.indexOf("const cleanup ="), w.indexOf("for (const sig")); expect(fn).not.toMatch(/stdio: "ignore"/); expect(fn).toMatch(/nets\.status !== 0/);
+    const w = fs.readFileSync(path.join(REPO_ROOT, "scripts/agent/hosted-run.mjs"), "utf8") + fs.readFileSync(path.join(REPO_ROOT, "scripts/agent/lib/hostedCleanup.mjs"), "utf8"); expect(w).toMatch(/CLEANUP FAILED/); expect(w).toMatch(/label=care-hub-agent=1/); expect(w).toMatch(/DELETE THIS CODESPACE NOW/);
+    const fn = fs.readFileSync(path.join(REPO_ROOT, "scripts/agent/lib/hostedCleanup.mjs"), "utf8"); expect(fn).not.toMatch(/stdio: "ignore"/); expect(fn).toMatch(/nets\.status === 0/);
   });
 });
 

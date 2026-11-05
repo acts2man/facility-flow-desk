@@ -15,6 +15,10 @@ import { checkHostedPreconditions, childEnv, LIMITS, stripTerminal, runDirAllowe
 import { validateTask } from "../../infra/agent/lib/task.mjs";
 import { scanText } from "../../infra/agent/lib/secretScan.mjs";
 import { containsSecretValue } from "./lib/secretValue.mjs";
+import { preflightTrust, gitEnv, trustedPath } from "./lib/trust.mjs";
+import { lineRedactor } from "./lib/lineRedactor.mjs";
+import { verifiedCleanup } from "./lib/hostedCleanup.mjs";
+import { installInterruptHandlers } from "./lib/supervisor.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 // The key leaves the process environment at once: nothing spawned below (git, docker, tar, cleanup) inherits it. It is passed explicitly,
@@ -24,34 +28,40 @@ const args = process.argv.slice(2);
 const ci = args.indexOf("--confirm-sha"); const confirmSha = ci === -1 ? undefined : args.splice(ci, 2)[1];
 const ri = args.indexOf("--requests"); const requests = ri === -1 ? LIMITS.defaultRequests : Number(args.splice(ri, 2)[1]);
 const taskArg = args[0] ?? "docs/agent/tasks/transportation-rides-csv-export.task.json";
-const g = (a) => spawnSync("git", a, { cwd: repoRoot, encoding: "utf8" });   // full environment: Codespaces' git login is only used here, read-only
+let gitBin = "git";
+const g = (a) => spawnSync(gitBin, a, { cwd: repoRoot, encoding: "utf8", env: gitEnv(process.env) });   // Codespaces' git login is used here, read-only; hooks/fsmonitor disabled
 const say = (m) => console.log(`[hosted-run] ${m}`);
 const die = (m, code = 2) => { console.error(`[hosted-run] REFUSED: ${m}`); process.exit(code); };
+
+const trust = preflightTrust({ env: process.env, repoRoot });
+if (!trust.ok) die(`this Codespace is not in a trusted state:\n - ${trust.problems.join("\n - ")}\n\nSee "When an existing Codespace may be reused" in docs/agent/HOSTED_PILOT.md. If in doubt, delete it and create a new one on main.`);
+gitBin = trust.bin.git; process.env.PATH = trustedPath();   // executables are looked up in root-owned system directories only
 
 if (!/^docs\/agent\/tasks\/[a-z0-9-]+\.task\.json$/.test(taskArg)) die("the task must be a file under docs/agent/tasks/ (committed on main)");
 const taskFile = path.join(repoRoot, taskArg);
 let task = null; try { const v = validateTask(JSON.parse(fs.readFileSync(taskFile, "utf8"))); task = v.ok ? v.task : null; } catch { /* handled by the checks */ }
 
-g(["fetch", "origin", "main"]);
-const facts = { env: { ...process.env, ANTHROPIC_API_KEY: KEY }, task, requests, confirmSha, git: { branch: g(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim(), head: g(["rev-parse", "HEAD"]).stdout.trim(), originMain: g(["rev-parse", "origin/main"]).stdout.trim(), porcelain: g(["status", "--porcelain", "--untracked-files=all"]).stdout } };
+const fetched = g(["fetch", "origin", "main"]);
+const facts = { env: { ...process.env, ANTHROPIC_API_KEY: KEY }, task, requests, confirmSha, git: { branch: g(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim(), head: g(["rev-parse", "HEAD"]).stdout.trim(), originMain: g(["rev-parse", "origin/main"]).stdout.trim(), porcelain: (() => { const st = g(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]); return st.status === 0 ? st.stdout : "?? git status FAILED\n"; })() } };
 const pre = checkHostedPreconditions(facts);
-if (!pre.ok) die(`\n - ${pre.problems.join("\n - ")}\n\nHEAD is ${facts.git.head.slice(0, 12)}. Compare it with the latest commit on main at https://github.com/acts2man/facility-flow-desk/commits/main (the merged, reviewed change), then re-run with --confirm-sha <those 12 characters>.`);
+if (!pre.ok) die(`${fetched.status !== 0 ? `\n(git fetch origin main FAILED: ${String(fetched.stderr).trim().slice(0, 160)} -- origin/main below may be stale)` : ""}\n - ${pre.problems.join("\n - ")}\n\nHEAD is ${facts.git.head.slice(0, 12)}. Compare it with the latest commit on main at https://github.com/acts2man/facility-flow-desk/commits/main (the merged, reviewed change), then re-run with --confirm-sha <those 12 characters>.`);
+if (fetched.status !== 0) die(`could not fetch origin/main (${String(fetched.stderr).trim().slice(0, 200)}); the HEAD == origin/main check would run on a stale value`);
 if (spawnSync("docker", ["info"], { stdio: "ignore", env: childEnv(process.env, {}) }).status !== 0) die("Docker is not available in this Codespace (use the repository's .devcontainer, which enables it)");
 const key = KEY;
 say(`commit ${facts.git.head} on main; task ${task.id}; limits: ${requests} model requests, task budget ${task.max_budget_usd} USD, hard deadline ${LIMITS.hardDeadlineMin} min`);
 
 const cleanup = () => {
-  const r = spawnSync("node", ["scripts/agent/cleanup.mjs", "--yes"], { cwd: repoRoot, env: childEnv(facts.env, {}), encoding: "utf8", timeout: 120_000 });
-  const left = spawnSync("docker", ["ps", "-aq", "--filter", "label=care-hub-agent=1"], { env: childEnv(facts.env, {}), encoding: "utf8", timeout: 30_000 });
-  const nets = spawnSync("docker", ["network", "ls", "--format", "{{.Name}}", "--filter", "name=agentnet-"], { env: childEnv(facts.env, {}), encoding: "utf8", timeout: 30_000 });
-  const remaining = `${left.stdout ?? ""}${nets.stdout ?? ""}`.trim();
-  if (r.status !== 0 || left.status !== 0 || nets.status !== 0 || remaining) {
-    console.error(`\n[hosted-run] !!! CLEANUP FAILED !!!  containers/networks may remain (${remaining.replace(/\s+/g, " ").slice(0, 200) || "docker unreachable"}).\n[hosted-run] A leftover gateway holds the API key in its environment. DELETE THIS CODESPACE NOW (github.com/codespaces) and rotate the key.`);
+  const r = verifiedCleanup({ node: process.execPath, docker: trust.bin.docker, repoRoot, env: childEnv(facts.env, {}) });
+  if (!r.ok) {
+    console.error(`\n[hosted-run] !!! CLEANUP FAILED !!!  containers/networks may remain (${r.remaining}).\n[hosted-run] A leftover gateway holds the API key in its environment. DELETE THIS CODESPACE NOW (github.com/codespaces) and rotate the key.`);
     return false;
   }
   return true;
 };
-for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(sig, () => { cleanup(); process.exit(130); });
+let paidChild = null;   // the paid child runs in its own process group; an interrupt kills it (and its subprocesses) BEFORE cleanup
+const killPaid = () => { try { if (paidChild?.pid) process.kill(-paidChild.pid, "SIGKILL"); } catch { /* already gone */ } };
+// `on` + a fired flag (NOT once): a second Ctrl-C must not restore the default action and kill this process in the middle of cleanup.
+installInterruptHandlers({ supervisor: { killAll: killPaid }, cleanup, log: (m) => console.error(`[hosted-run] ${m}`) });
 let exitCode = 1;
 const stop = (m, code = 2) => { throw Object.assign(new Error(m), { refuse: true, code }); };   // (process.exit would skip the cleanup below)
 try {
@@ -64,10 +74,14 @@ try {
 
   // 3. the paid, investigation-only run
   say("step 2/2: investigation (paid, capped)...");
-  const child = spawn("node", ["scripts/agent/investigate.mjs", taskArg, "--ref", "HEAD", "--confirm-sha", confirmSha], { cwd: repoRoot, env: childEnv(facts.env, { withKey: true, requests, deadlineMin: LIMITS.hardDeadlineMin }), stdio: ["ignore", "pipe", "pipe"] });
-  let out = ""; child.stdout.on("data", (d) => { out += d; }); child.stderr.on("data", (d) => process.stderr.write(stripTerminal(String(d).split(key).join("[redacted]"))));
-  const killer = setTimeout(() => child.kill("SIGKILL"), (LIMITS.hardDeadlineMin + 2) * 60_000);
-  const code = await new Promise((res) => child.on("close", (c) => res(c ?? 1))); clearTimeout(killer);
+  const child = spawn("node", ["scripts/agent/investigate.mjs", taskArg, "--ref", "HEAD", "--confirm-sha", confirmSha, "--exit-with-parent"], { cwd: repoRoot, env: childEnv(facts.env, { withKey: true, requests, deadlineMin: LIMITS.hardDeadlineMin }), detached: true, stdio: ["pipe", "pipe", "pipe"] });
+  paidChild = child;
+  let out = "";
+  child.stdout.on("data", (d) => { out += d; if (out.length > 8 * 1024 * 1024) { out = out.slice(-8 * 1024 * 1024); const nl = out.indexOf("\n"); out = nl === -1 ? "" : out.slice(nl + 1); } });   // keep the END (the result JSON is last); cut on a line boundary so a key can never be split by the cut
+  const errOut = lineRedactor({ secrets: [key], redact: stripTerminal, write: (t) => process.stderr.write(t) });
+  child.stderr.on("data", (d) => errOut.push(String(d))); child.stderr.on("end", () => errOut.end());
+  const killer = setTimeout(() => killPaid(), (LIMITS.hardDeadlineMin + 2) * 60_000);
+  const code = await new Promise((res) => child.on("close", (c) => res(c ?? 1))); clearTimeout(killer); killPaid();
   const safe = out.split(key).join("[redacted]"); console.log(stripTerminal(safe).split("\n").filter((l) => !/^\s*$/.test(l)).slice(0, 80).join("\n"));
   const m = /"run_dir":\s*"([^"]+)"/.exec(out);
   if (!m) stop(`no report was produced (investigate exit ${code})`, code || 1);

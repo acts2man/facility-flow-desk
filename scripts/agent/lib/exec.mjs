@@ -1,6 +1,7 @@
 // Thin argv-only process wrappers (never a shell). `run` is synchronous (cleanup, publisher); `runAsync` is for long container runs so
 // signals can be handled while they are in flight. Both are injected into the launcher and publisher so tests can fake them.
 import { spawn, spawnSync } from "node:child_process";
+import { emptyDockerConfig } from "./dockerConfig.mjs";
 
 export function run(cmd, args, { input, env, cwd, maxBuffer = 512 * 1024 * 1024, timeout } = {}) {
   const r = spawnSync(cmd, args, { input, env, cwd, maxBuffer, timeout, stdio: ["pipe", "pipe", "pipe"] });
@@ -26,4 +27,4 @@ export function runAsync(cmd, args, { input, env, cwd, timeout, maxBuffer = 24 *
 export const text = (b) => (Buffer.isBuffer(b) ? b.toString("utf8") : String(b ?? ""));
 
 /** The only environment variables the docker CLI needs. The model key is added by the caller for the gateway start and nowhere else. */
-export const dockerEnv = (env = process.env) => Object.fromEntries(["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "XDG_RUNTIME_DIR"].filter((k) => env[k]).map((k) => [k, env[k]]));
+export const dockerEnv = (env = process.env) => ({ ...Object.fromEntries(["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "XDG_RUNTIME_DIR"].filter((k) => env[k]).map((k) => [k, env[k]])), DOCKER_CONFIG: emptyDockerConfig() });   // never the user's ~/.docker (cli-plugins run code)
