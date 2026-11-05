@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Activity, ArrowRight, Bot, CheckCircle2, CircleDashed, ClipboardCopy,
-  GitPullRequest, LockKeyhole, PlayCircle, ShieldCheck, Terminal, Workflow,
+  GitPullRequest, LockKeyhole, PlayCircle, ShieldCheck, Terminal, Workflow, Clock3, FileCode2, ServerCog, AlertTriangle,
 } from "lucide-react";
 
 const STEPS = [
@@ -47,14 +47,14 @@ function makeBrief(task) {
 
 function Metric({ label, value, note, icon: Icon }) {
   return (
-    <Card className="border-border/70">
-      <CardContent className="p-4 flex items-start justify-between gap-3">
+    <Card className="border-[#dfe5ef] shadow-none rounded-2xl bg-white dark:bg-card">
+      <CardContent className="p-5 flex items-start justify-between gap-3">
         <div>
-          <p className="text-xs font-medium text-muted-foreground">{label}</p>
-          <p className="mt-2 text-2xl font-semibold tracking-tight text-foreground">{value}</p>
+          <p className="text-xs font-medium text-[#64748b] dark:text-muted-foreground">{label}</p>
+          <p className="mt-2 text-[27px] font-bold tracking-tight text-[#111c35] dark:text-foreground">{value}</p>
           <p className="mt-1 text-xs text-muted-foreground">{note}</p>
         </div>
-        <span className="rounded-lg bg-muted p-2"><Icon className="h-4 w-4 text-muted-foreground" /></span>
+        <span className="rounded-lg bg-[#e9f1ff] p-2.5"><Icon className="h-4 w-4 text-[#3977c7]" /></span>
       </CardContent>
     </Card>
   );
@@ -147,46 +147,43 @@ export default function AIDeveloper() {
   };
 
   return (
-    <div className="max-w-7xl mx-auto p-4 md:p-7 space-y-6">
-      <div className="flex flex-wrap gap-4 justify-between items-start">
+    <div className="w-full max-w-[1440px] mx-auto py-1 space-y-6 text-[#12213a] dark:text-foreground">
+      <div className="flex flex-wrap gap-4 justify-between items-start pt-5">
         <div>
-          <div className="flex items-center gap-2 text-xs uppercase tracking-widest font-semibold text-muted-foreground">
-            <Bot className="h-4 w-4" /> Engineering workspace
-          </div>
-          <h1 className="text-3xl font-bold tracking-tight mt-2">AI Developer</h1>
-          <p className="mt-2 text-sm text-muted-foreground max-w-2xl">
+          <h1 className="text-[23px] font-bold tracking-tight">AI Developer</h1>
+          <p className="mt-1 text-sm text-[#7183a3] dark:text-muted-foreground max-w-2xl">
             Describe what needs fixing or building. Review the plan, watch the checks,
             and approve code changes before anything reaches your CRM.
           </p>
         </div>
-        <Badge variant="outline" className="gap-2 px-3 py-2 text-xs">
+        <Badge variant="outline" className="gap-2 px-3 py-2 text-xs border-[#dfe5ef] bg-white dark:bg-card">
           <CircleDashed className="h-3.5 w-3.5" /> Worker connection pending
         </Badge>
       </div>
 
-      <div className="rounded-xl border border-amber-300/60 bg-amber-50/70 dark:bg-amber-950/20 dark:border-amber-900 px-4 py-3 flex items-start gap-3">
-        <ShieldCheck className="w-5 h-5 shrink-0 text-amber-700 dark:text-amber-300 mt-0.5" />
+      <div className="rounded-xl border border-[#e6e9f0] bg-white dark:bg-card px-4 py-3 flex items-start gap-3">
+        <ServerCog className="w-5 h-5 shrink-0 text-[#b07f22] mt-0.5" />
         <div>
-          <p className="font-semibold text-sm">Persistent queue — secure execution worker pending</p>
+          <p className="font-semibold text-sm">Job queue is configured; execution service is not online</p>
           <p className="text-sm text-muted-foreground mt-1">
             This dashboard saves your assignments to an administrator-restricted queue after its migration is deployed. The execution worker is not connected yet. Saving a task does not run Claude or change code. Never include passwords, credentials, or resident information in assignments.
           </p>
         </div>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-3">
-        <Metric label="Worker status" value="Offline" note="No background runner connected" icon={Activity} />
-        <Metric label="Tasks prepared" value={jobs.length} note="Assignments in the database queue" icon={Workflow} />
-        <Metric label="Approval policy" value="Manual" note="No automatic merges or deployments" icon={ShieldCheck} />
-      </div>
+      <div className="space-y-2"><p className="text-[11px] tracking-[0.13em] font-semibold text-[#64748b] uppercase">Engineering overview</p><div className="grid gap-3 sm:grid-cols-3">
+        <Metric label="Worker status" value="Not connected" note="Secure execution host required" icon={ServerCog} />
+        <Metric label="Assignments" value={jobs.length} note="Saved engineering requests" icon={FileCode2} />
+        <Metric label="Review control" value="Manual" note="No automatic merges or deployments" icon={ShieldCheck} />
+      </div></div>
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1.3fr)_minmax(300px,0.9fr)]">
-        <Card className="overflow-hidden">
-          <CardHeader className="border-b bg-muted/20">
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,1.35fr)_minmax(300px,0.85fr)]">
+        <Card className="overflow-hidden border-[#dfe5ef] rounded-2xl shadow-none">
+          <CardHeader className="border-b border-[#e7ebf2] bg-white dark:bg-card">
             <div className="flex items-center gap-3">
-              <span className="rounded-xl bg-primary/10 p-2"><Bot className="w-5 h-5 text-primary" /></span>
+              <span className="rounded-lg bg-[#fff3d2] p-2"><Bot className="w-5 h-5 text-[#bd8420]" /></span>
               <div>
-                <CardTitle className="text-lg">New assignment</CardTitle>
+                <CardTitle className="text-[17px]">New assignment</CardTitle>
                 <p className="text-xs text-muted-foreground mt-1">Explain the outcome you want in everyday language.</p>
               </div>
             </div>
@@ -225,7 +222,7 @@ export default function AIDeveloper() {
               {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <span className="text-xs text-muted-foreground">Do not include secrets or resident data.</span>
-                <Button type="submit" disabled={!canPrepare || enqueue.isPending}>{enqueue.isPending ? "Saving..." : "Save assignment"} <ArrowRight className="w-4 h-4 ml-2" /></Button>
+                <Button className="bg-[#17294c] hover:bg-[#243c68] text-white" type="submit" disabled={!canPrepare || enqueue.isPending || Boolean(queueError)}>{enqueue.isPending ? "Saving..." : "Submit assignment"} <ArrowRight className="w-4 h-4 ml-2" /></Button>
               </div>
             </form>
           </CardContent>
@@ -261,8 +258,8 @@ export default function AIDeveloper() {
         </div>
       </div>
 
-      <Card>
-        <CardHeader className="flex flex-row flex-wrap gap-3 justify-between items-center border-b">
+      <Card className="border-[#dfe5ef] rounded-2xl shadow-none">
+        <CardHeader className="flex flex-row flex-wrap gap-3 justify-between items-center border-b border-[#e7ebf2]">
           <div>
             <CardTitle className="text-lg">Task workspace</CardTitle>
             <p className="text-xs text-muted-foreground mt-1">Persisted assignments and worker events. Processing remains disabled until a secure worker is deployed.</p>
