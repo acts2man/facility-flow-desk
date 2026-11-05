@@ -11,10 +11,14 @@ import { run, runAsync } from "./lib/exec.mjs";
 import { safeEnv } from "../../infra/agent/lib/safeEnv.mjs";
 import { checkHostedPreconditions, stripTerminal } from "./lib/hostedGuards.mjs";
 import { launch } from "./lib/launcher.mjs";
+import { exitWithParent } from "./lib/supervisor.mjs";
+import { trustedPath } from "./lib/trust.mjs";
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   const args = process.argv.slice(2);
   const take = (flag) => { const i = args.indexOf(flag); return i === -1 ? undefined : args.splice(i, 2)[1]; };
+  const watchParent = args.includes("--exit-with-parent"); if (watchParent) args.splice(args.indexOf("--exit-with-parent"), 1);
+  if (watchParent) exitWithParent(process.stdin, () => process.kill(process.pid, "SIGTERM"));   // supervisor died: run the launcher's own cleanup
   const ref = take("--ref") ?? "origin/main", confirmSha = take("--confirm-sha");
   const taskFile = args[0];
   if (!taskFile) { console.error("usage: investigate.mjs <task.json> [--ref origin/main] [--confirm-sha <12 hex>]"); process.exit(64); }
@@ -22,6 +26,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   // The key is taken out of the process environment immediately: every git/docker/tar child below inherits NOTHING secret. It is handed
   // to the launcher explicitly, and the launcher gives it only to the gateway container's `docker run`.
   const key = process.env.ANTHROPIC_API_KEY; delete process.env.ANTHROPIC_API_KEY;
+  if (key && process.env.CODESPACES === "true") process.env.PATH = trustedPath();   // docker/git/tar are looked up in system directories only
   const launchEnv = { ...process.env, ...(key ? { ANTHROPIC_API_KEY: key } : {}) };
   try {
     const int = (name, lo, hi) => { const v = process.env[name]; if (v === undefined) return undefined; const n = Number(v); if (!Number.isInteger(n) || n < lo || n > hi) throw new Error(`${name} must be an integer ${lo}-${hi}`); return n; };

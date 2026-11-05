@@ -1,4 +1,4 @@
-# Hosted pilot: first real investigation, no local Docker
+# Hosted pilot: investigation, implementation and publication in a GitHub Codespace, no local Docker
 
 ## Why GitHub Actions alone is not enough on GitHub Free
 
@@ -19,6 +19,7 @@ A Codespaces **user secret** is injected into **every codespace of the repositor
 ## What stops the key from meeting unreviewed code
 
 1. `scripts/agent/hosted-run.mjs` refuses unless it is inside a Codespace, on `main`, `HEAD == origin/main`, with a clean tree (no modified or untracked files), the key is present, the task is within budget/time limits **and you pass `--confirm-sha <first 12 characters of the latest commit on main as shown on GitHub>`**. It prints the HEAD it found; compare it with https://github.com/acts2man/facility-flow-desk/commits/main (the merged, reviewed change) before confirming. No override flag. `scripts/agent/investigate.mjs` applies the same checks itself when run inside a Codespace, and in any run uses safe defaults (150 requests, 30 minutes) when no limits are given. Do **not** create a codespace on any other branch (the user secret is injected into every codespace for the repo).
+1b. **Trust preflight before anything else** (`scripts/agent/lib/trust.mjs`, run by `hosted-run`, `hosted-implement` and `hosted-publish`): `docker`, `git` (and `gh` for publication) are resolved **only from root-owned system directories** (`/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`) and refused unless the file and every parent directory is owned by root and not group/world-writable. Every child gets that fixed `PATH` (the directory of the running `node` is appended last), so a shim in `~/.local/bin`, `node_modules/.bin`, the checkout or a poisoned `PATH` is **ignored**, not detected. Every git call runs with hooks, `core.fsmonitor` and external diff **disabled through the environment** (it beats repo, global and system config); inherited `GIT_CONFIG_*` is dropped. The scripts refuse to start if the shell has `NODE_OPTIONS`, `NODE_PATH`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `BASH_ENV`, `ENV`, `GIT_EXEC_PATH`, `GIT_SSH(_COMMAND)`, `GIT_DIR`, `GIT_CONFIG_*` or a non-local `DOCKER_HOST`/`DOCKER_CONTEXT`, if `.git/config` sets anything that can run code or redirect credentials (`core.hooksPath`, `core.fsmonitor`, `core.sshCommand`, `credential.*`, `url.*`, `alias.*`, `include*`, `filter.*`, `remote.*.pushurl`, ...) or if `remote.origin.url` is not this repository on GitHub, or if `.git/hooks` holds anything but `*.sample` files. (If your terminal legitimately sets one of those variables, run `unset NAME` in that shell and start the script again; the refusal names each variable.)
 2. `.devcontainer/devcontainer.json` has **no lifecycle commands**: nothing runs until you run it.
 3. It first runs the **credential-free** sandbox validation on that machine with **no key in the environment**. It must be OVERALL PASS or the key is never used.
 4. The key is removed from the process environment as soon as the script starts and passed explicitly to one place: the `docker run` that starts the **gateway container**. `git`, `docker rm`, `tar` and every other child get an allowlisted environment without it. The sandbox gets a placeholder; the gateway forwards only `POST /v1/messages`, refuses MCP / server tools / odd betas / non-Claude models, requires `max_tokens` <= 32,000, caps requests (120 for the run), total request volume (40 MB) and body size (4 MB), and exits on its own after at most **30 minutes**.
@@ -47,6 +48,36 @@ A Codespaces **user secret** is injected into **every codespace of the repositor
 
 If anything fails, copy the lines starting with `FAIL`/`REFUSED` and send them; nothing paid has run unless step 2/2 appears.
 
+## When an existing Codespace may be reused, and when a fresh one is required
+
+The key is injected into every shell of the codespace, so the question is only whether anything in it could have been changed by code you did not review. The scripts verify what code can verify (`main` == `origin/main`, clean tree, root-owned executables, clean environment, `.git/config`, `.git/hooks`). They **cannot** see your shell startup files (`~/.bashrc`, `~/.profile`, aliases, shell functions), VS Code settings/extensions, `~/.gitconfig`, `~/.docker`, dotfiles, or a replaced `node` binary. Those run before the script does.
+
+**Reuse is fine** (this is the normal workflow) when ALL of these hold:
+1. The codespace was created **from `main`** (Code > Codespaces > Create codespace on main) and has only ever had `main` checked out.
+2. In it you only ran the commands in this document (`git pull --ff-only` on `main`, the three `hosted-*.mjs` scripts, reading files). You did not run `npm install`/`npm test`/`npm run ...`, any other repository script, or code from a PR, an issue, a chat or an AI session; you did not edit dotfiles or install extensions or dev-container features.
+3. No other person or tool has used its terminal.
+4. Update `main` with hooks disabled, then check, before each session:
+   ```bash
+   git -c core.hooksPath=/dev/null fetch origin main
+   git -c core.hooksPath=/dev/null checkout main
+   git -c core.hooksPath=/dev/null pull --ff-only origin main
+   git status --short                      # must print nothing
+   type -a node docker git gh              # each must resolve ONLY to /usr/... or /usr/local/... (nvm's node under /usr/local/share/nvm is expected)
+   alias; declare -F | head                # must show nothing you did not create
+   env | grep -E '^(NODE_OPTIONS|LD_PRELOAD|BASH_ENV|GIT_)' || echo clean
+   ```
+   If `main` changed `.devcontainer/` (rarely), rebuild the codespace instead of pulling.
+
+**A fresh Codespace (created on `main`) is REQUIRED** when any of these is true, or you are not sure:
+* it was ever created from, or had checked out, a branch other than `main`, a pull request, a fork or a link someone sent;
+* you ran `npm install`, `npm test`, `npm run`, `npx`, or any script or code other than the ones named above, in it;
+* a script refused with "not in a trusted state", or `type -a`/`alias`/`env` above shows anything unexpected;
+* the preflight reported a hook, a `.git/config` key or an environment variable, or `git status` shows any file;
+* it has been shared, or you pasted a command from an untrusted source into it;
+* a run printed `CLEANUP FAILED` (a gateway container may still hold the key): delete it and rotate the key.
+
+Deleting a codespace and creating a new one on `main` takes about two minutes and costs nothing; when in doubt, do that.
+
 ## Hosted implementation and publication (second stage)
 
 Two further scripts, deliberately separate. Nothing here merges or deploys, and the model never gets a GitHub credential or a way to publish.
@@ -68,15 +99,21 @@ Two further scripts, deliberately separate. Nothing here merges or deploys, and 
 
 `run-agent.mjs` itself now also removes the key from `process.env`, applies safe default limits and (in a Codespace) the same trust checks as `investigate.mjs`, so using it directly is no weaker than using the wrapper.
 
-**`hosted-publish.mjs <run-dir> <task>`** needs an interactive terminal. It refuses unless `main` == `origin/main`, the tree is clean and `main` is still the commit the run was made on. It re-runs the independent verification, prints the files that would be published, and asks you to type `publish-<first 10 characters of the verified tree>`. Anything else pushes nothing. On confirmation it publishes the verified **tree object** as a single commit on `agent/<task-id>` (refusing if that branch exists) and opens a **draft** PR. Codespaces' GitHub token may not be allowed to open pull requests; if the push works but the PR step fails, the script prints the compare URL so you can open the draft in the browser.
+**Interruption.** Every child of `hosted-implement.mjs` (runtime test, the paid `run-agent.mjs`, the verification) runs in its **own process group**. SIGINT, SIGTERM and SIGHUP kill all of those groups (the paid run and everything it spawned) **first**, then run the verified cleanup, then exit (130 for SIGINT, 143 otherwise); the 27-minute hard deadline kills the whole group the same way; and a `finally` kills any straggler before cleanup. If `hosted-implement` itself is killed with SIGKILL (nothing can catch that), the paid child holds an open pipe to it, sees the pipe close and runs the launcher's own SIGTERM cleanup (containers removed, key gone). `hosted-run.mjs` does the same for the investigation child. Steps that never hold the key (runtime test, verification) are supervised the same way, so a signal is never deferred behind a blocking call.
+
+**`hosted-publish.mjs <run-dir> <task>`** needs an interactive terminal. It refuses unless `main` == `origin/main`, the tree is clean and `main` is still the commit the run was made on. It re-runs the independent verification and prints a **verified change summary** (task, base commit, verified tree, branch, every file with lines added/removed, the independent checks that passed, the exact `git diff` command, what publishing does not do) before it asks you to type `publish-<first 10 characters of the verified tree>`. Anything else pushes nothing.
+
+**What the confirmation is and is not.** It stops *accidental or unattended* publishing: a piped or scripted run has no terminal and is refused, a pasted command cannot answer it, and nothing is pushed before the summary was shown. It is not a defense against malicious code already running in the Codespace: such code can allocate a pseudo-terminal, type the token (it is printed on screen) and already holds the Codespace's GitHub login. That is why the trust preflight, the clean `main` checkout and the reuse rules below matter more than the prompt. **Hooks never run during publication:** `git fetch`, `ls-remote`, `commit-tree` and `push` run with `core.hooksPath=/dev/null` and `core.fsmonitor=false` from the environment, and `git push --no-verify`; the PR is created with a hardened git environment and the fixed `PATH`. On confirmation it publishes the verified **tree object** as a single commit on `agent/<task-id>` (refusing if that branch exists) and opens a **draft** PR. Codespaces' GitHub token may not be allowed to open pull requests; if the push works but the PR step fails, the script prints the compare URL so you can open the draft in the browser.
 
 ### Safest exact sequence for the next live implementation test
 
 1. Review and merge the PR that adds these scripts (on GitHub; nothing here merges it for you). **Do not reuse the earlier report**: `main` changed, so the old report (made for `eda98b04`) is correctly refused.
-2. In the existing Codespace (created from `main`; if you are unsure, delete it and create a new one **on main**):
+2. In the existing Codespace, only if it meets the reuse conditions above (otherwise create a new one **on main**):
    ```bash
-   git fetch origin && git checkout main && git pull --ff-only origin main
-   git status --short        # must print nothing
+   git -c core.hooksPath=/dev/null fetch origin main
+   git -c core.hooksPath=/dev/null checkout main
+   git -c core.hooksPath=/dev/null pull --ff-only origin main
+   git status --short        # must print nothing (run the `type -a` / `alias` / `env` checks from the reuse section too)
    git log -1 --format=%H    # compare the first 12 characters with github.com/acts2man/facility-flow-desk/commits/main
    ```
 3. Re-run the investigation on the new commit (about 5-8 minutes, small cost), then read `investigation-report/investigation.md`:

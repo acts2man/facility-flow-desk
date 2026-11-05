@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { prepare, publish, treeWithPaths } from "../../../../scripts/agent/lib/publisher.mjs";
 import { buildPrBody } from "../../../../scripts/agent/lib/prBody.mjs";
 import { tempRepo, baseTask, G } from "./helpers.js";
+import { run as realRun } from "../../../../scripts/agent/lib/exec.mjs";
 
 const ok = (stdout = "") => ({ code: 0, stdout: Buffer.from(stdout), stderr: Buffer.alloc(0) });
 const bad = (stderr = "boom", code = 1) => ({ code, stdout: Buffer.alloc(0), stderr: Buffer.from(stderr) });
@@ -201,5 +202,45 @@ describe("publisher: what is published is the verified tree (H8)", () => {
     const m = makeRun(); const p = await prep(m);
     let f = publishFake(m, p, { "git ls-remote": () => ok("abc\trefs/heads/agent/demo-task\n") }); expect(() => publish({ repoRoot: m.repo.dir, prepared: p, run: f.run })).toThrow(/already exists/); expect(f.calls.some((c) => c[1][0] === "push")).toBe(false);
     f = publishFake(m, p, { "git diff": () => ({ code: 1, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }) }); expect(() => publish({ repoRoot: m.repo.dir, prepared: p, run: f.run })).toThrow(/differs from origin\/main/); expect(f.calls.some((c) => c[1][0] === "push")).toBe(false);
+  });
+});
+
+describe("publisher: Git hooks never run with the GitHub credential (adversarial)", () => {
+  const FAKE_TOKEN = "ghs_" + "x1".repeat(18);
+  /** A repo whose every hook route is booby-trapped: .git/hooks, a core.hooksPath in .git/config, and core.fsmonitor. Each trap records the credential it could see. */
+  const trapped = () => {
+    const m = makeRun(); const p = m.repo.dir; const marks = tmp(); const bare = path.join(tmp(), "origin.git");
+    execFileSync("git", ["init", "-q", "--bare", bare]); G(p, "remote", "add", "origin", bare); G(p, "push", "-q", "origin", "HEAD:refs/heads/main"); G(p, "fetch", "-q", "origin", "main");
+    const trap = (name) => `#!/bin/sh\necho "${name} token=$GITHUB_TOKEN" >> ${marks}/${name}.log\ncat >/dev/null 2>&1\nexit 0\n`;
+    for (const h of ["pre-push", "reference-transaction", "pre-auto-gc", "post-commit"]) fs.writeFileSync(path.join(p, ".git/hooks", h), trap(h), { mode: 0o755 });
+    const alt = tmp(); for (const h of ["pre-push", "reference-transaction"]) fs.writeFileSync(path.join(alt, h), trap(`alt-${h}`), { mode: 0o755 });
+    G(p, "config", "core.hooksPath", alt);
+    fs.writeFileSync(path.join(marks, "fsm.sh"), trap("fsmonitor"), { mode: 0o755 }); G(p, "config", "core.fsmonitor", path.join(marks, "fsm.sh"));
+    return { m, p, marks, bare };
+  };
+  const logs = (marks) => fs.readdirSync(marks).filter((f) => f.endsWith(".log"));
+  it("CONTROL: a plain `git push` in the same repository does fire the hooks and exposes the token", () => {
+    const { p, marks } = trapped(); const prev = process.env.GITHUB_TOKEN; process.env.GITHUB_TOKEN = FAKE_TOKEN;
+    try { G(p, "push", "-q", "origin", "HEAD:refs/heads/control"); } catch { /* a hook may fail; irrelevant */ } finally { if (prev === undefined) delete process.env.GITHUB_TOKEN; else process.env.GITHUB_TOKEN = prev; }
+    expect(logs(marks).length).toBeGreaterThan(0); expect(fs.readFileSync(path.join(marks, logs(marks)[0]), "utf8")).toContain(FAKE_TOKEN);
+  });
+  it("publish(): fetch, ls-remote, commit-tree and push run NO hook, fsmonitor or alternate hooksPath; the branch is still pushed; the PR is a draft", async () => {
+    const { m, marks, bare } = trapped(); const p = await prep(m); expect(p.ok).toBe(true);
+    for (const f of logs(marks)) fs.rmSync(path.join(marks, f));   // anything fired while preparing the fixture is not what is under test
+    const calls = []; const run = (cmd, args, o) => { calls.push([cmd, args, o]); return cmd === "gh" ? ok("https://example.invalid/pr/1\n") : realRun(cmd, args, o); };
+    const prev = process.env.GITHUB_TOKEN; process.env.GITHUB_TOKEN = FAKE_TOKEN;
+    try { expect(publish({ repoRoot: m.repo.dir, prepared: p, run })).toContain("https://"); } finally { if (prev === undefined) delete process.env.GITHUB_TOKEN; else process.env.GITHUB_TOKEN = prev; }
+    expect(logs(marks)).toEqual([]);
+    expect(execFileSync("git", ["--git-dir", bare, "rev-parse", "--verify", "refs/heads/agent/demo-task^{tree}"]).toString().trim()).toBe(p.tree);
+    const push = calls.find((c) => c[0] === "git" && c[1][0] === "push"); expect(push[1]).toContain("--no-verify");
+    for (const c of calls.filter((x) => x[0] === "git" || x[0] === "gh")) { expect(c[2].env.GIT_CONFIG_COUNT, c[1].join(" ")).toBeDefined(); const kv = Object.fromEntries(Object.keys(c[2].env).filter((k) => /^GIT_CONFIG_KEY_/.test(k)).map((k) => [c[2].env[k], c[2].env[k.replace("KEY", "VALUE")]])); expect(kv["core.hooksPath"]).toBe("/dev/null"); expect(kv["core.fsmonitor"]).toBe("false"); }
+  });
+  it("an environment that tries to inject its own git configuration is overridden, not honoured", async () => {
+    const { m, marks } = trapped(); const p = await prep(m);
+    const prev = { ...process.env }; process.env.GIT_CONFIG_COUNT = "1"; process.env.GIT_CONFIG_KEY_0 = "core.hooksPath"; process.env.GIT_CONFIG_VALUE_0 = path.join(marks, "evil");
+    for (const f of logs(marks)) fs.rmSync(path.join(marks, f));
+    try { publish({ repoRoot: m.repo.dir, prepared: p, run: (cmd, args, o) => (cmd === "gh" ? ok("https://x/\n") : realRun(cmd, args, o)) }); }
+    finally { for (const k of ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"]) { if (prev[k] === undefined) delete process.env[k]; else process.env[k] = prev[k]; } }
+    expect(logs(marks)).toEqual([]);
   });
 });

@@ -15,6 +15,7 @@ import { checkHostedPreconditions, childEnv, LIMITS, stripTerminal, runDirAllowe
 import { validateTask } from "../../infra/agent/lib/task.mjs";
 import { scanText } from "../../infra/agent/lib/secretScan.mjs";
 import { containsSecretValue } from "./lib/secretValue.mjs";
+import { preflightTrust, gitEnv, trustedPath } from "./lib/trust.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 // The key leaves the process environment at once: nothing spawned below (git, docker, tar, cleanup) inherits it. It is passed explicitly,
@@ -24,9 +25,14 @@ const args = process.argv.slice(2);
 const ci = args.indexOf("--confirm-sha"); const confirmSha = ci === -1 ? undefined : args.splice(ci, 2)[1];
 const ri = args.indexOf("--requests"); const requests = ri === -1 ? LIMITS.defaultRequests : Number(args.splice(ri, 2)[1]);
 const taskArg = args[0] ?? "docs/agent/tasks/transportation-rides-csv-export.task.json";
-const g = (a) => spawnSync("git", a, { cwd: repoRoot, encoding: "utf8" });   // full environment: Codespaces' git login is only used here, read-only
+let gitBin = "git";
+const g = (a) => spawnSync(gitBin, a, { cwd: repoRoot, encoding: "utf8", env: gitEnv(process.env) });   // Codespaces' git login is used here, read-only; hooks/fsmonitor disabled
 const say = (m) => console.log(`[hosted-run] ${m}`);
 const die = (m, code = 2) => { console.error(`[hosted-run] REFUSED: ${m}`); process.exit(code); };
+
+const trust = preflightTrust({ env: process.env, repoRoot });
+if (!trust.ok) die(`this Codespace is not in a trusted state:\n - ${trust.problems.join("\n - ")}\n\nSee "When an existing Codespace may be reused" in docs/agent/HOSTED_PILOT.md. If in doubt, delete it and create a new one on main.`);
+gitBin = trust.bin.git; process.env.PATH = trustedPath();   // executables are looked up in root-owned system directories only
 
 if (!/^docs\/agent\/tasks\/[a-z0-9-]+\.task\.json$/.test(taskArg)) die("the task must be a file under docs/agent/tasks/ (committed on main)");
 const taskFile = path.join(repoRoot, taskArg);
@@ -51,7 +57,9 @@ const cleanup = () => {
   }
   return true;
 };
-for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(sig, () => { cleanup(); process.exit(130); });
+let paidChild = null;   // the paid child runs in its own process group; an interrupt kills it (and its subprocesses) BEFORE cleanup
+const killPaid = () => { try { if (paidChild?.pid) process.kill(-paidChild.pid, "SIGKILL"); } catch { /* already gone */ } };
+for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(sig, () => { killPaid(); cleanup(); process.exit(130); });
 let exitCode = 1;
 const stop = (m, code = 2) => { throw Object.assign(new Error(m), { refuse: true, code }); };   // (process.exit would skip the cleanup below)
 try {
@@ -64,10 +72,11 @@ try {
 
   // 3. the paid, investigation-only run
   say("step 2/2: investigation (paid, capped)...");
-  const child = spawn("node", ["scripts/agent/investigate.mjs", taskArg, "--ref", "HEAD", "--confirm-sha", confirmSha], { cwd: repoRoot, env: childEnv(facts.env, { withKey: true, requests, deadlineMin: LIMITS.hardDeadlineMin }), stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn("node", ["scripts/agent/investigate.mjs", taskArg, "--ref", "HEAD", "--confirm-sha", confirmSha, "--exit-with-parent"], { cwd: repoRoot, env: childEnv(facts.env, { withKey: true, requests, deadlineMin: LIMITS.hardDeadlineMin }), detached: true, stdio: ["pipe", "pipe", "pipe"] });
+  paidChild = child;
   let out = ""; child.stdout.on("data", (d) => { out += d; }); child.stderr.on("data", (d) => process.stderr.write(stripTerminal(String(d).split(key).join("[redacted]"))));
-  const killer = setTimeout(() => child.kill("SIGKILL"), (LIMITS.hardDeadlineMin + 2) * 60_000);
-  const code = await new Promise((res) => child.on("close", (c) => res(c ?? 1))); clearTimeout(killer);
+  const killer = setTimeout(() => killPaid(), (LIMITS.hardDeadlineMin + 2) * 60_000);
+  const code = await new Promise((res) => child.on("close", (c) => res(c ?? 1))); clearTimeout(killer); killPaid();
   const safe = out.split(key).join("[redacted]"); console.log(stripTerminal(safe).split("\n").filter((l) => !/^\s*$/.test(l)).slice(0, 80).join("\n"));
   const m = /"run_dir":\s*"([^"]+)"/.exec(out);
   if (!m) stop(`no report was produced (investigate exit ${code})`, code || 1);

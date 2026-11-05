@@ -1,5 +1,5 @@
 {
-  "name": "care-hub agent pilot (investigation only)",
+  "name": "care-hub agent pilot (hosted investigation, implementation and publication)",
   "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
   "features": {
     "ghcr.io/devcontainers/features/docker-in-docker:2": {},
@@ -8,7 +8,7 @@
   "hostRequirements": { "cpus": 2, "memory": "8gb", "storage": "32gb" },
   "secrets": {
     "ANTHROPIC_API_KEY": {
-      "description": "Dedicated, spend-limited Anthropic key for the agent pilot. Only used by scripts/agent/hosted-run.mjs on main. Add it as a Codespaces USER secret scoped to this repository, never as a repository or Actions secret.",
+      "description": "Dedicated, spend-limited Anthropic key for the agent pilot. Only used by scripts/agent/hosted-run.mjs (investigation) and scripts/agent/hosted-implement.mjs (implementation) on main; the publication step (hosted-publish.mjs) never receives it. Add it as a Codespaces USER secret scoped to this repository, never as a repository or Actions secret.",
       "documentationUrl": "https://github.com/acts2man/facility-flow-desk/blob/main/docs/agent/HOSTED_PILOT.md"
     }
   }

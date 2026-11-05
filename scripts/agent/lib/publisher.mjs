@@ -18,6 +18,7 @@ import { containsSecretValue } from "./secretValue.mjs";
 import { text, dockerEnv } from "./exec.mjs";
 import { makeResources } from "./resources.mjs";
 import { safeEnv } from "../../../infra/agent/lib/safeEnv.mjs";
+import { gitEnv } from "./trust.mjs";
 
 const fail = (stage, why, detail) => ({ ok: false, stage, why, detail });
 const readJson = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
@@ -78,9 +79,10 @@ export function archiveMatchesTree({ repoRoot, tree, tar }) {
 /** Publisher/agent code must equal origin/main. Called before verification when publishing, and again inside publish(). */
 export function assertToolingMatchesMain({ repoRoot, run }) {
   const must = (r, what) => { if (r.code !== 0) throw new Error(`${what} failed: ${text(r.stderr).trim().slice(0, 300)}`); return r; };
-  must(run("git", ["fetch", "origin", "main"], { cwd: repoRoot }), "git fetch");
-  if (run("git", ["diff", "--quiet", "origin/main", "--", "scripts/agent", "infra/agent"], { cwd: repoRoot }).code !== 0) throw new Error("publisher/agent code in this checkout differs from origin/main; publish only with reviewed, merged tooling");
-  if (text(run("git", ["status", "--porcelain", "--", "scripts/agent", "infra/agent"], { cwd: repoRoot }).stdout).trim()) throw new Error("uncommitted changes in publisher/agent code");
+  const env = gitEnv(process.env);   // hooks/fsmonitor/external diff disabled; GitHub credentials stay available to git itself only
+  must(run("git", ["fetch", "origin", "main"], { cwd: repoRoot, env }), "git fetch");
+  if (run("git", ["diff", "--quiet", "origin/main", "--", "scripts/agent", "infra/agent"], { cwd: repoRoot, env }).code !== 0) throw new Error("publisher/agent code in this checkout differs from origin/main; publish only with reviewed, merged tooling");
+  if (text(run("git", ["status", "--porcelain", "--", "scripts/agent", "infra/agent"], { cwd: repoRoot, env }).stdout).trim()) throw new Error("uncommitted changes in publisher/agent code");
 }
 
 const VERDICT_RE = /^VERDICT:([0-9a-f]{32}):(.*)$/;
@@ -188,11 +190,14 @@ export function publish({ repoRoot, prepared, run }) {
   if (!again.ok || again.files.map((f) => f.filename).sort().join("\n") !== prepared.files.map((f) => f.filename).sort().join("\n")) throw new Error("the verified tree no longer passes the policy; refusing to publish");
 
   assertToolingMatchesMain({ repoRoot, run });
-  if (text(must(run("git", ["ls-remote", "--heads", "origin", prepared.branch], { cwd: repoRoot }), "git ls-remote").stdout).trim()) throw new Error(`branch ${prepared.branch} already exists on origin; refusing to overwrite`);
+  const genv = gitEnv(process.env);
+  if (text(must(run("git", ["ls-remote", "--heads", "origin", prepared.branch], { cwd: repoRoot, env: genv }), "git ls-remote").stdout).trim()) throw new Error(`branch ${prepared.branch} already exists on origin; refusing to overwrite`);
 
-  const commit = text(must(run("git", ["-c", "user.name=care-hub-agent", "-c", "user.email=agent@users.noreply.invalid", "-c", "core.hooksPath=/dev/null", "commit-tree", tree, "-p", meta.source_sha, "-m", `${prepared.title}\n\nTask: ${task.id}\nBase: ${meta.source_sha}`], { cwd: repoRoot }), "git commit-tree").stdout).trim();
-  must(run("git", ["push", "origin", `${commit}:refs/heads/${prepared.branch}`], { cwd: repoRoot }), "git push");
+  const commit = text(must(run("git", ["-c", "user.name=care-hub-agent", "-c", "user.email=agent@users.noreply.invalid", "-c", "core.hooksPath=/dev/null", "commit-tree", tree, "-p", meta.source_sha, "-m", `${prepared.title}\n\nTask: ${task.id}\nBase: ${meta.source_sha}`], { cwd: repoRoot, env: genv }), "git commit-tree").stdout).trim();
+  // Hooks must never run here: this is the one call that carries the GitHub credential. core.hooksPath=/dev/null comes from the environment
+  // (beats .git/config and global config) and --no-verify skips pre-push even if a hook were found.
+  must(run("git", ["push", "origin", `${commit}:refs/heads/${prepared.branch}`, "--no-verify"], { cwd: repoRoot, env: genv }), "git push");
   const bodyFile = path.join(os.tmpdir(), `care-hub-pr-${Date.now()}.md`); fs.writeFileSync(bodyFile, prepared.body, { mode: 0o600 });
-  try { return text(must(run("gh", ["pr", "create", "--draft", "--base", "main", "--head", prepared.branch, "--title", prepared.title, "--body-file", bodyFile], { cwd: repoRoot }), "gh pr create").stdout).trim(); }
+  try { return text(must(run("gh", ["pr", "create", "--draft", "--base", "main", "--head", prepared.branch, "--title", prepared.title, "--body-file", bodyFile], { cwd: repoRoot, env: genv }), "gh pr create").stdout).trim(); }
   finally { fs.rmSync(bodyFile, { force: true }); }
 }

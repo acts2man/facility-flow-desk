@@ -64,7 +64,7 @@ describe("run-agent.mjs applies the same key guards as investigate.mjs", () => {
   it("scrubs the key from process.env, passes limits explicitly, and has safe defaults", () => {
     const c = code("scripts/agent/run-agent.mjs");
     expect(c).toMatch(/const key = process\.env\.ANTHROPIC_API_KEY; delete process\.env\.ANTHROPIC_API_KEY;/);
-    expect(c).toMatch(/guardKeyedRun\(/); expect(c).toMatch(/maxRequests: limits\.maxRequests/); expect(c).toMatch(/hardDeadlineMs: limits\.hardMin \* 60_000/); expect(c).toMatch(/env: safeEnv\(\)/);
+    expect(c).toMatch(/guardKeyedRun\(/); expect(c).toMatch(/maxRequests: limits\.maxRequests/); expect(c).toMatch(/hardDeadlineMs: limits\.hardMin \* 60_000/); expect(c).toMatch(/env: gitEnv\(safeEnv\(\)\)/);
     expect(resolveLimits({})).toEqual({ maxRequests: 150, hardMin: 30, maxOutputTokens: 32000, maxTotalMb: 64 });
     expect(() => resolveLimits({ AGENT_MAX_REQUESTS: "1" })).toThrow(/AGENT_MAX_REQUESTS/);
   });
@@ -87,11 +87,11 @@ describe("hosted-implement.mjs: implementation only, never publishes", () => {
     expect(c.match(/withKey: true/g)).toHaveLength(1); expect(c).toMatch(/run-agent\.mjs/);
     expect(c.indexOf("runtime-test.mjs")).toBeLessThan(c.indexOf("withKey: true"));
     expect(c.indexOf("revalidateReport(")).toBeLessThan(c.indexOf("runtime-test.mjs"));
-    const verify = c.slice(c.indexOf("publish.mjs\", runDir")); expect(verify.slice(0, 200)).toMatch(/childEnv\(facts\.env, \{\}\)/);
+    const verify = c.slice(c.indexOf("publish.mjs\", runDir")); expect(verify.slice(0, 260)).toMatch(/childEnv\(facts\.env, \{\}\)/);
   });
   it("deletes the key from the environment first, verifies cleanup in finally, and restricts the report location", () => {
-    expect(c.indexOf("delete process.env.ANTHROPIC_API_KEY")).toBeLessThan(c.indexOf("spawnSync(\"git\""));
-    expect(c).toMatch(/finally \{[\s\S]*cleanup\(\)/); expect(c).toMatch(/CLEANUP FAILED/); expect(c).toMatch(/runDirAllowed\(invFile\)/); expect(c).toMatch(/stage: "implement"/);
+    expect(c.indexOf("delete process.env.ANTHROPIC_API_KEY")).toBeLessThan(c.indexOf("preflightTrust("));
+    expect(c).toMatch(/finally \{[\s\S]*supervisor\.killAll\(\);[\s\S]*cleanup\(\)/); expect(c).toMatch(/CLEANUP FAILED/); expect(c).toMatch(/runDirAllowed\(invFile\)/); expect(c).toMatch(/stage: "implement"/);
   });
   it("refuses outside a Codespace before doing anything (real process, fake key)", () => {
     const r = spawnSync("node", ["scripts/agent/hosted-implement.mjs", "--confirm-sha", "a".repeat(12)], { cwd: REPO_ROOT, encoding: "utf8", env: { PATH: process.env.PATH, HOME: os.tmpdir(), ANTHROPIC_API_KEY: KEY } });
