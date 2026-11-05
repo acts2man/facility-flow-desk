@@ -122,7 +122,7 @@ async function main() {
         allowed_paths: ["src/lib/__tests__/probe.test.js"], required_tests: ["src/lib/__tests__/probe.test.js"], test_commands: ["npx vitest run src/lib/__tests__/probe.test.js"], verify_commands: ["npx vitest run src/lib/__tests__/probe.test.js"], require_investigation: false, max_files: 3, max_added_lines: 100, max_repair_cycles: 1, timeout_minutes: 10, max_budget_usd: 1 };
       const vv = validateTask(vtask); rec("Verification flow", "the probe task is a valid task", vv.ok, vv.errors?.join("; "));
       if (vv.ok) {
-        const vtf = path.join(runDir, "verify-task.json"); fs.writeFileSync(vtf, JSON.stringify(vtask), { mode: 0o644 });
+        const vtf = path.join(runDir, "verify", "task.json"); fs.mkdirSync(path.dirname(vtf), { recursive: true }); fs.writeFileSync(vtf, JSON.stringify(vtask), { mode: 0o644 });   // (the mount source must be named task.json)
         const verifyOnce = (tree, label) => {
           const nonce = crypto.randomBytes(16).toString("hex"); const nm = `agentverify-rt-${label}-${id}`; const args = verifyArgs({ name: nm, taskFile: vtf, step: "verify", nonce }); assertHardened(args, { kind: "verify", ...ra }); cleanup.register("container", nm);
           const tar = spawnSync("tar", ["-cf", "-", "-C", tree, "."], { maxBuffer: 64 * 1024 * 1024 }); const r = docker(args, { input: tar.stdout, timeout: 600_000 });
