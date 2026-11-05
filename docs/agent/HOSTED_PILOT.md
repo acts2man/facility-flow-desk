@@ -69,3 +69,9 @@ Docker-in-docker behaves differently from the hosted CI runner; the validation s
 | `unknown` | not recognised | send the `excerpt` |
 
 The credential-free CI job (`sandbox isolation (real Docker)`) now also runs the real Claude CLI inside the sandbox against the real gateway code and a fake upstream (dummy key, no network): it would have caught the first failure, and it asserts that a refused request is reported as `gateway-refused`.
+
+## If the investigation report is rejected (second live run)
+
+The run reached Claude and the gateway worked, but all three reports failed validation. Causes (all in the prompt/validator contract, none a protection rule): the model was given a one-line field list with no rules, did not know the repository keeps tests under `src/**/__tests__/`, mistook `proposed_modifiable_tests` (EXISTING tests to edit) for "tests to add", never saw the owner's approved scope, and on each repair got only a bare error list with no task, schema or its own previous report (every call is a new conversation).
+
+Now: the first prompt carries the full schema with types and limits, the rules, the owner's approved `allowed_paths` / `required_tests`, and a worked example that the tests validate against the real validator; the model can self-check for free with `node /opt/agent/tools/arch.mjs check-report`; every error is explained ("-> ..."); a repair prompt re-sends the task, the schema, the errors and the model's own previous report. Nothing about protection changed: protected files are reported (`needs_elevated_review`), never allowed, and the host re-validates every report itself. The per-attempt error lists are kept in the run's `repair-ledger.json`.

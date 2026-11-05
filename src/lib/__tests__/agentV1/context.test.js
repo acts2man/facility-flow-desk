@@ -79,7 +79,7 @@ describe("architecture index", () => {
 
 describe("investigation report: the model proposes, the harness decides", () => {
   const setup = () => { const { dir, sha } = mk(); const index = buildIndex({ root: dir, domains: [] }); return { dir, sha, index }; };
-  const task = baseTask({ allowed_paths: ["src/components/things/ThingTab.jsx"], id: "thing-task" });
+  const task = baseTask({ allowed_paths: ["src/components/things/ThingTab.jsx", "src/lib/thingCsv.js", "src/lib/__tests__/thingCsv.test.js"], id: "thing-task", required_tests: ["src/lib/__tests__/thingCsv.test.js"] });
   const good = () => ({
     summary: "Add a CSV export to the Thing tab", understanding: "The Thing tab loads rows through base44.entities.Thing and renders them.", affected: [{ path: "src/components/things/ThingTab.jsx", reason: "add the button" }, { path: "src/lib/thingCsv.js", reason: "new model" }],
     related: [{ path: "src/lib/thingModel.js", reason: "shape of a row" }], db_dependencies: [{ kind: "entity", name: "Thing", note: "already loaded" }], permissions: [{ gate: "canViewThing", note: "unchanged" }],

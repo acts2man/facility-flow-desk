@@ -6,7 +6,7 @@
 // `needs_elevated_review` and the implementation stage refuses to start from it.
 
 import { validateTask } from "./task.mjs";
-import { protectedReason } from "./policy.mjs";
+import { protectedReason, matchesGlob } from "./policy.mjs";
 import { isTestFile } from "./testPolicy.mjs";
 import { checkIndex, deps, testsFor } from "./archIndex.mjs";
 
@@ -38,36 +38,56 @@ export function validateInvestigation({ raw, task, index, root, sourceSha }) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, errors: ["investigation is not a JSON object"], report: null };
   const err = (m) => errors.push(m);
   const known = (p) => !!index.files[p];
-  const pathField = (x, key, { mustExist = true, test = null } = {}) => {
+  const NEW_TEST_RE = /^src\/(?:.*\/)?__tests__\/.*\.test\.jsx?$/;   // where this repository's vitest config looks
+  const pathField = (x, key, { mustExist = true, test = null, where = "" } = {}) => {
     const p = x?.[key];
-    if (typeof p !== "string" || !PATH_RE.test(p) || p.length > 200 || p.startsWith("/") || p.includes("..")) { err(`bad path ${JSON.stringify(String(p).slice(0, 60))}`); return null; }
-    if (mustExist && !known(p)) { err(`path not in the codebase index: ${p}`); return null; }
-    if (test === true && !isTestFile(p)) { err(`${p} is not a test file`); return null; }
+    const at = where ? ` in ${where}` : "";
+    if (typeof p !== "string" || !PATH_RE.test(p) || p.length > 200 || p.startsWith("/") || p.includes("..")) { err(`bad path ${JSON.stringify(String(p).slice(0, 60))}${at}`); return null; }
+    if (mustExist && !known(p)) { err(`path not in the codebase index: ${p}${at}`); return null; }
+    if (test === true && !isTestFile(p)) { err(`${p} is not a test file${at}`); return null; }
     return p;
   };
 
   const summary = clean(raw.summary, 1000), understanding = clean(raw.understanding, 2000);
-  if (summary.length < 10) err("summary missing");
-  if (understanding.length < 20) err("understanding missing");
+  if (summary.length < 10) err("summary missing (a string of 10-1000 characters)");
+  if (understanding.length < 20) err("understanding missing (a string of at least 20 characters)");
   const probable_cause = clean(raw.probable_cause, 1500);
   if (task.type === "bugfix" && probable_cause.length < 20) err("a bug investigation needs a probable_cause");
 
-  const affected = list(raw, "affected", 20, errors, (x) => { const p = pathField(x, "path", { mustExist: false }); return p ? { path: p, exists: known(p), reason: clean(x.reason, 300) } : null; });
-  if (affected.length === 0) err("affected must name at least one file");
-  const related = list(raw, "related", 30, errors, (x) => { const p = pathField(x, "path"); return p ? { path: p, reason: clean(x.reason, 300) } : null; });
-  const existing_tests = list(raw, "existing_tests", 20, errors, (x) => { const p = pathField(x, "path", { test: true }); return p ? { path: p, covers: clean(x.covers, 300) } : null; });
-  const new_tests_needed = list(raw, "new_tests_needed", 10, errors, (x) => { const p = pathField(x, "path", { mustExist: false, test: true }); return p ? { path: p, description: clean(x.description, 400) } : null; });
-  if (new_tests_needed.length === 0) err("new_tests_needed must name at least one test to write");
+  const affected = list(raw, "affected", 20, errors, (x) => { const p = pathField(x, "path", { mustExist: false, where: "affected" }); return p ? { path: p, exists: known(p), reason: clean(x.reason, 300) } : null; });
+  if (affected.length === 0) err("affected must name at least one file (objects with path and reason, including NEW files)");
+  const related = list(raw, "related", 30, errors, (x) => { const p = pathField(x, "path", { where: "related" }); return p ? { path: p, reason: clean(x.reason, 300) } : null; });
+  const existing_tests = list(raw, "existing_tests", 20, errors, (x) => { const p = pathField(x, "path", { test: true, where: "existing_tests" }); return p ? { path: p, covers: clean(x.covers, 300) } : null; });
+  const new_tests_needed = list(raw, "new_tests_needed", 3, errors, (x) => {
+    const p = pathField(x, "path", { mustExist: false, test: true, where: "new_tests_needed" }); if (!p) return null;
+    if (!NEW_TEST_RE.test(p)) { err(`new_tests_needed: ${p} must be src/**/__tests__/**/*.test.js (or .test.jsx): the only place this repository's test runner looks`); return null; }
+    if (known(p)) { err(`new_tests_needed: ${p} already exists; new_tests_needed lists tests that do NOT exist yet (an existing test you want edited goes in proposed_modifiable_tests)`); return null; }
+    return { path: p, description: clean(x.description, 400) };
+  });
+  if (new_tests_needed.length === 0) err("new_tests_needed must name at least one test to write (1-3 NEW test files under src/**/__tests__/)");
   const db_dependencies = list(raw, "db_dependencies", 30, errors, (x) => (typeof x?.name === "string" ? { kind: ["table", "rpc", "entity", "bucket"].includes(x.kind) ? x.kind : "other", name: clean(x.name, 80), note: clean(x.note, 200) } : null));
   const permissions = list(raw, "permissions", 20, errors, (x) => (typeof x?.gate === "string" ? { gate: clean(x.gate, 80), note: clean(x.note, 200) } : null));
   const plan = list(raw, "plan", 15, errors, (x) => (typeof x === "string" ? clean(x, 400) : null));
-  if (plan.length === 0) err("plan must have at least one step");
+  if (plan.length === 0) err("plan must have at least one step (a list of strings)");
   const risks = list(raw, "risks", 10, errors, (x) => (typeof x === "string" ? clean(x, 300) : null));
-  const proposed_modifiable_tests = list(raw, "proposed_modifiable_tests", 3, errors, (x) => (typeof x === "string" && PATH_RE.test(x) && known(x) && isTestFile(x) ? x : (err(`bad modifiable test ${JSON.stringify(String(x).slice(0, 60))}`), null)));
+  const proposed_modifiable_tests = list(raw, "proposed_modifiable_tests", 3, errors, (x) => {
+    if (typeof x === "string" && PATH_RE.test(x) && known(x) && isTestFile(x)) return x;
+    const why = typeof x !== "string" || !PATH_RE.test(x) ? "it must be a repository-relative path string" : !isTestFile(x) ? "it is not a test file" : "it does not exist in the repository";
+    err(`bad modifiable test ${JSON.stringify(String(x).slice(0, 60))}: ${why}. proposed_modifiable_tests lists EXISTING test files that need editing; a NEW test goes in new_tests_needed (under src/**/__tests__/). Use [] if no existing test needs editing.`);
+    return null;
+  });
   const proposed_allowed_paths = list(raw, "proposed_allowed_paths", 20, errors, (x) => (typeof x === "string" && PATH_RE.test(x.replace(/\*/g, "")) && x.length <= 200 ? x : (err(`bad allowed path ${JSON.stringify(String(x).slice(0, 60))}`), null)));
-  if (proposed_allowed_paths.length === 0) err("proposed_allowed_paths must be present");
-  const regression_test = raw.regression_test === undefined ? undefined : pathField({ p: raw.regression_test }, "p", { mustExist: false, test: true });
+  if (proposed_allowed_paths.length === 0) err("proposed_allowed_paths must be present (1-20 file paths: every non-protected affected file and every new test file)");
+  const regression_test = raw.regression_test === undefined ? undefined : pathField({ p: raw.regression_test }, "p", { mustExist: false, test: true, where: "regression_test" });
   if (task.type === "bugfix" && !regression_test) err("a bug investigation needs a regression_test path");
+
+  // Consistency the implementation stage will demand later, checked now so the model can fix it: the approved required tests are planned, and
+  // every non-protected file to change is inside the proposed allow-list. (Protected files are reported, never allowed.)
+  const planned = new Set(new_tests_needed.map((t) => t.path));
+  for (const rt of task.required_tests ?? []) if (!planned.has(rt)) err(`new_tests_needed does not include the approved required test ${rt}: plan to write exactly that file (the publisher must see it run)`);
+  const covered = (pth) => proposed_allowed_paths.some((g) => g === pth || matchesGlob(g, pth));
+  for (const a of affected) if (!protectedReason(a.path) && proposed_allowed_paths.length && !covered(a.path)) err(`proposed_allowed_paths does not cover affected file ${a.path}: add that exact path`);
+  for (const t of new_tests_needed) if (proposed_allowed_paths.length && !covered(t.path)) err(`proposed_allowed_paths does not cover new test ${t.path}: add that exact path`);
 
   // The proposed allow-list must itself be a valid, unprotected task allow-list.
   const expected_failure = clean(raw.expected_failure, 200);
@@ -93,7 +113,7 @@ export function validateInvestigation({ raw, task, index, root, sourceSha }) {
     elevated_reason: needs ? clean(protected_hits.length ? `protected paths: ${protected_hits.map((h) => h.path).join(", ")}` : raw.elevated_reason, 600) : "",
     summary, understanding, probable_cause, affected, related, db_dependencies, permissions, existing_tests, new_tests_needed,
     proposed_allowed_paths, proposed_modifiable_tests, regression_test: regression_test ?? undefined, expected_failure: expected_failure || undefined, plan, risks,
-    computed: { protected_hits, dependents: computed_dependents, index_fresh: stale.fresh, index_drift: stale.counts ?? null },
+    computed: { protected_hits, scope_gaps: (task.allowed_paths ?? []).filter((g) => !proposed_allowed_paths.includes(g) && !affected.some((a) => a.path === g) && !new_tests_needed.some((t) => t.path === g)), dependents: computed_dependents, index_fresh: stale.fresh, index_drift: stale.counts ?? null },
   };
   return { ok: true, errors: [], report };
 }
@@ -111,6 +131,7 @@ export function renderInvestigation(r) {
     "## Existing tests", L(r.existing_tests, (t) => `- \`${t.path}\` — ${md(t.covers)}`), "",
     "## New tests needed", L(r.new_tests_needed, (t) => `- \`${t.path}\` — ${md(t.description)}`), "",
     "## Verified by the harness (not by the model)",
+    ...(r.computed.scope_gaps?.length ? [`- NOTE: the owner's task lists paths this report does not support: ${r.computed.scope_gaps.map((g) => `\`${g}\``).join(", ")} (the implementation stage will refuse until the task is narrowed or the report updated)`] : []),
     L(r.computed.protected_hits, (h) => `- PROTECTED \`${h.path}\` (${h.rule})`),
     L(r.computed.dependents, (d) => `- \`${d.path}\` is imported by ${d.importedBy.length} module(s); direct tests: ${d.tests.direct.length}`),
     `- index fresh: ${r.computed.index_fresh}`, "",
