@@ -43,9 +43,9 @@ export function parseNumstatZ(out) {
 /** Everything the policy needs about the change between `base` and `head` (a commit, or "INDEX" for the staged tree). */
 export function changedFiles({ cwd, base, head = "HEAD" }) {
   const target = head === "INDEX" ? ["--cached", base] : [base, head];
-  const common = ["--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", "--full-index"];
+  const common = ["--ignore-submodules=none", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", "--full-index"];
   const raw = parseRawZ(git(["diff", "--raw", "-z", ...common, ...target], { cwd }));
-  const num = parseNumstatZ(git(["diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", ...target], { cwd }));
+  const num = parseNumstatZ(git(["diff", "--numstat", "-z", "--ignore-submodules=none", "--no-renames", "--no-ext-diff", "--no-textconv", ...target], { cwd }));
   return raw.map((f) => ({ ...f, ...(num.get(f.filename) ?? { binary: false, added: 0, deleted: 0 }) }));
 }
 
@@ -57,7 +57,7 @@ export function addedLinesByFile({ cwd, base, head = "HEAD", files }) {
     if (f.status === "removed" || f.binary) continue;
     let diff;
     try {
-      diff = git(["diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", ...target, "--", `:(literal)${f.filename}`], { cwd, maxBuffer: 16 * 1024 * 1024 }).toString("utf8");
+      diff = git(["diff", "-U0", "--ignore-submodules=none", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", ...target, "--", `:(literal)${f.filename}`], { cwd, maxBuffer: 16 * 1024 * 1024 }).toString("utf8");
     } catch { return null; }
     const lines = [];
     let n = 0;

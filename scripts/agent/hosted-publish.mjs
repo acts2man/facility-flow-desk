@@ -31,7 +31,7 @@ const g = (a) => spawnSync(trust.bin.git, a, { cwd: repoRoot, encoding: "utf8", 
 const fetched = g(["fetch", "origin", "main"]);
 let meta = null; try { meta = JSON.parse(fs.readFileSync(path.join(runDir, "meta.json"), "utf8")); } catch { /* checked below */ }
 const pre = checkPublishPreconditions({ env: process.env, meta, isTTY: !!(process.stdin.isTTY && process.stdout.isTTY),
-  git: { branch: g(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim(), head: g(["rev-parse", "HEAD"]).stdout.trim(), originMain: g(["rev-parse", "origin/main"]).stdout.trim(), porcelain: g(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]).stdout } });
+  git: { branch: g(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim(), head: g(["rev-parse", "HEAD"]).stdout.trim(), originMain: g(["rev-parse", "origin/main"]).stdout.trim(), porcelain: (() => { const st = g(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]); return st.status === 0 ? st.stdout : "?? git status FAILED\n"; })() } });
 if (!pre.ok) die(`\n - ${pre.problems.join("\n - ")}`);
 if (fetched.status !== 0) die(`could not fetch origin/main (${String(fetched.stderr).trim().slice(0, 200)}); the HEAD == origin/main check would run on a stale value`);
 

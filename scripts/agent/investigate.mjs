@@ -36,7 +36,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     const maxOutputTokens = int("AGENT_MAX_OUTPUT_TOKENS", 1000, 64000) ?? 32000, maxTotalMb = int("AGENT_MAX_TOTAL_MB", 1, 200) ?? 64;
     if (key && process.env.CODESPACES === "true") {
       // Inside a Codespace the user secret is in the environment of every shell on every branch: apply the same trust checks as the wrapper.
-      const sh = (a) => spawnSync("git", a, { cwd: repoRoot, encoding: "utf8", env: gitEnv(safeEnv()) }).stdout.trim();
+      const sh = (a) => { const r = spawnSync("git", a, { cwd: repoRoot, encoding: "utf8", env: gitEnv(safeEnv()) }); return r.status === 0 ? r.stdout.trim() : "GIT-FAILED"; };   // a failing git is never "clean"
       const pre = checkHostedPreconditions({ env: { ...process.env, ANTHROPIC_API_KEY: key }, requests: maxRequests, confirmSha,
         git: { branch: sh(["rev-parse", "--abbrev-ref", "HEAD"]), head: sh(["rev-parse", "HEAD"]), originMain: sh(["rev-parse", "origin/main"]), porcelain: sh(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]) },
         task: JSON.parse(fs.readFileSync(path.resolve(taskFile), "utf8")) });

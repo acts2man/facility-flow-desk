@@ -12,6 +12,7 @@ import { archiveTar, resolveCommit } from "../../../../scripts/agent/lib/snapsho
 import { lineRedactor } from "../../../../scripts/agent/lib/lineRedactor.mjs";
 import { dockerEnv } from "../../../../scripts/agent/lib/exec.mjs";
 import { publish } from "../../../../scripts/agent/lib/publisher.mjs";
+import { changedFiles } from "../../../../infra/agent/lib/changeSet.mjs";
 import { renderPublishSummary } from "../../../../scripts/agent/lib/publishGuards.mjs";
 import { REPO_ROOT } from "./helpers.js";
 
@@ -143,6 +144,39 @@ describe("environment, .git/config and hooks of a reused codespace", () => {
     const long = []; const r2 = lineRedactor({ secrets: [key], redact: (s) => s, write: (t) => long.push(t), maxLine: 30 }); const blob = "a".repeat(50) + key + "b".repeat(50); for (let i = 0; i < blob.length; i += 7) r2.push(blob.slice(i, i + 7)); r2.end();
     expect(long.join("")).not.toContain(key.slice(0, 25)); expect(long.join("")).toContain("[redacted]");
     const c = code("scripts/agent/hosted-run.mjs") + code("scripts/agent/hosted-implement.mjs"); expect(c).toMatch(/lineRedactor\(\{ secrets: \[key\]/);
+  });
+  it("a model patch that adds a submodule (mode 160000) is still SEEN by the policy diff (no ignoreSubmodules in the hardening)", () => {
+    const d = tmp(); const g = (...a) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false", ...a], { cwd: d, encoding: "utf8", env: gitEnv({ PATH: process.env.PATH, HOME: tmp() }) });
+    g("init", "-q"); fs.writeFileSync(path.join(d, "a.txt"), "x"); g("add", "-A"); g("commit", "-q", "-m", "i");
+    const patch = path.join(d, "p.patch"); fs.writeFileSync(patch, `diff --git a/src/lib/thing.js b/src/lib/thing.js\nnew file mode 160000\nindex 0000000..${"a".repeat(40)}\n--- /dev/null\n+++ b/src/lib/thing.js\n@@ -0,0 +1 @@\n+Subproject commit ${"a".repeat(40)}\n`);
+    expect(g("apply", "--index", patch).status).toBe(0);
+    const files = changedFiles({ cwd: d, base: "HEAD", head: "INDEX" }); expect(files.map((f) => f.filename)).toContain("src/lib/thing.js"); expect(files.find((f) => f.filename === "src/lib/thing.js").mode ?? files.find((f) => f.filename === "src/lib/thing.js").newMode ?? "160000").toBeDefined();
+    expect(src("infra/agent/lib/gitEnv.mjs")).not.toMatch(/ignoreSubmodules/);
+  });
+  it("hidden edits (skip-worktree / assume-unchanged) and a corrupt index fail the preflight closed", () => {
+    const d = tmp(); const g = (...a) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false", ...a], { cwd: d, encoding: "utf8" });
+    g("init", "-q"); fs.writeFileSync(path.join(d, "a.txt"), "x"); g("add", "-A"); g("commit", "-q", "-m", "i");
+    const pf = () => preflightTrust({ env: { PATH: "/usr/bin" }, repoRoot: d, hooksDir: path.join(d, ".git"), dockerHome: tmp() }).problems.join();
+    if (!resolveSystemBinary("git").path) return;
+    expect(pf()).not.toMatch(/hidden|index/); g("update-index", "--skip-worktree", "a.txt"); expect(pf()).toMatch(/hidden from git status/);
+    g("update-index", "--no-skip-worktree", "a.txt"); g("update-index", "--assume-unchanged", "a.txt"); expect(pf()).toMatch(/hidden from git status/);
+    g("update-index", "--no-assume-unchanged", "a.txt"); expect(pf()).not.toMatch(/hidden/);
+    fs.writeFileSync(path.join(d, ".git/index"), "garbage"); expect(pf()).toMatch(/could not read the git index/);
+    for (const f of ["hosted-run", "hosted-implement", "hosted-publish"]) expect(code(`scripts/agent/${f}.mjs`), f).toMatch(/git status FAILED/);
+    for (const f of ["investigate", "run-agent"]) expect(code(`scripts/agent/${f}.mjs`), f).toMatch(/GIT-FAILED/);
+  });
+  it("variables that move git's object/config locations or log TLS secrets are dropped from git/gh and refused in the shell", () => {
+    const e = gitEnv({ GIT_COMMON_DIR: "/tmp/c", GIT_OBJECT_DIRECTORY: "/tmp/o", GIT_ALTERNATE_OBJECT_DIRECTORIES: "/tmp/a", GIT_NAMESPACE: "x", SSLKEYLOGFILE: "/tmp/k", OPENSSL_CONF: "/tmp/o.cnf", GH_PAGER: "x", GH_EDITOR: "x", EDITOR: "x", VISUAL: "x", BROWSER: "x", GITHUB_TOKEN: "t" });
+    for (const k of ["GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "SSLKEYLOGFILE", "OPENSSL_CONF", "GH_PAGER", "GH_EDITOR", "EDITOR", "VISUAL", "BROWSER"]) expect(e[k], k).toBeUndefined();
+    expect(e.GITHUB_TOKEN).toBe("t");
+    for (const k of ["GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "SSLKEYLOGFILE", "OPENSSL_CONF"]) expect(checkEnvironment({ [k]: "x" }).join(), k).toContain(k);
+  });
+  it("redaction also catches a key that terminal stripping joins, and overlapping secrets at a forced flush", () => {
+    const key = "sk-ant-api03-" + "Ab2".repeat(14); const strip = (t) => t.replace(/\u001b\[[0-9;]*m/g, "");
+    const out = []; const r = lineRedactor({ secrets: [key], redact: strip, write: (t) => out.push(t) }); r.push(`value ${key.slice(0, 20)}\u001b[0m${key.slice(20)} end\n`); r.end(); expect(out.join("")).not.toContain(key.slice(0, 20)); expect(out.join("")).toContain("[redacted]");
+    const a = "SECRET-ALPHA-1234567890", b = "ALPHA-1234567890-OMEGA"; const o2 = []; const r2 = lineRedactor({ secrets: [a, b], redact: (s) => s, write: (t) => o2.push(t), maxLine: 10 });
+    const blob = "x".repeat(5) + "SECRET-ALPHA-1234567890-OMEGA" + "y".repeat(30); for (let i = 0; i < blob.length; i += 3) r2.push(blob.slice(i, i + 3)); r2.end();
+    expect(o2.join("")).not.toMatch(/ALPHA-12345|OMEGA|SECRET-/);
   });
   it("hooks: only the shipped .sample files are acceptable", () => {
     const d = tmp(); fs.mkdirSync(path.join(d, "hooks")); fs.writeFileSync(path.join(d, "hooks/pre-push.sample"), ""); expect(checkHooks(d)).toEqual([]);

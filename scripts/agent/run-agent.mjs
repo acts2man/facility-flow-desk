@@ -33,7 +33,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   try {
     if (key && process.env.CODESPACES === "true") { const t = preflightTrust({ env: process.env, repoRoot }); if (!t.ok) throw new Error(`this Codespace is not in a trusted state:\n - ${t.problems.join("\n - ")}`); }   // same checks as the hosted wrappers
     const limits = resolveLimits(process.env);
-    const git = (a) => spawnSync("git", a, { cwd: repoRoot, encoding: "utf8", env: gitEnv(safeEnv()) }).stdout.trim();
+    const git = (a) => { const r = spawnSync("git", a, { cwd: repoRoot, encoding: "utf8", env: gitEnv(safeEnv()) }); return r.status === 0 ? r.stdout.trim() : "GIT-FAILED"; };   // a failing git is never "clean"
     guardKeyedRun({ env: process.env, key, git, task: JSON.parse(fs.readFileSync(path.resolve(taskFile), "utf8")), limits, confirmSha, ref, stage: "implement" });
     if (ref === "origin/main") run("git", ["fetch", "origin", "main"], { cwd: repoRoot, env: gitEnv(safeEnv()) });   // snapshot the current main, not a stale local copy
     const r = await launch({ mode: "implement", repoRoot, taskFile: path.resolve(taskFile), investigationFile: investigationFile && path.resolve(investigationFile), ref, env: launchEnv, run: runAsync, runSync: run,

@@ -19,7 +19,7 @@ export function trustedPath(execPath = process.execPath) {
 export { GIT_HARDENING };
 
 /** Variables that can write credentials to a file, disable TLS checks, route traffic through a proxy, or run code; never passed to git/gh/tar. */
-const DROP_FROM_GIT = /^(GIT_(TRACE\w*|CURL_VERBOSE|SSL_\w+|CONFIG_\w+|EXEC_PATH|SSH\w*|PROXY_COMMAND|DIR|WORK_TREE|INDEX_FILE|EXTERNAL_DIFF)|SSL_CERT_\w+|CURL_CA_BUNDLE|REQUESTS_CA_BUNDLE|(HTTPS?|ALL|NO|FTP)_PROXY|GH_CONFIG_DIR|GH_HOST|GH_ENTERPRISE_TOKEN|GH_DEBUG|GH_PATH|TAR_OPTIONS|NODE_\w+|LD_\w+|BASH_ENV|ENV|PROMPT_COMMAND|GIT_ASKPASS|SSH_ASKPASS\w*|GIT_EDITOR|GIT_SEQUENCE_EDITOR|GIT_PAGER|PAGER|GIT_ALLOW_PROTOCOL|GIT_TEMPLATE_DIR|GH_REPO|VSCODE_GIT_\w+)$/i;
+const DROP_FROM_GIT = /^(GIT_\w+|SSLKEYLOGFILE|OPENSSL_\w+|GH_PAGER|GH_EDITOR|GH_BROWSER|EDITOR|VISUAL|BROWSER|SSL_CERT_\w+|CURL_CA_BUNDLE|REQUESTS_CA_BUNDLE|(HTTPS?|ALL|NO|FTP)_PROXY|GH_CONFIG_DIR|GH_HOST|GH_ENTERPRISE_TOKEN|GH_DEBUG|GH_PATH|TAR_OPTIONS|NODE_\w+|LD_\w+|BASH_ENV|ENV|PROMPT_COMMAND|GIT_ASKPASS|SSH_ASKPASS\w*|GIT_EDITOR|GIT_SEQUENCE_EDITOR|GIT_PAGER|PAGER|GIT_ALLOW_PROTOCOL|GIT_TEMPLATE_DIR|GH_REPO|VSCODE_GIT_\w+)$/i;
 
 /**
  * @returns a copy of env for a git/gh child: dangerous variables removed; hooks/fsmonitor/external diff disabled; the USER's global git
@@ -55,7 +55,7 @@ export function resolveSystemBinary(name, { exists = (p) => { try { fs.accessSyn
   return { path: null, problems: [`${name} not found in ${SYSTEM_DIRS.join(" ")}`] };
 }
 
-const FORBIDDEN_ENV = ["GIT_TRACE", "GIT_TRACE_CURL", "GIT_TRACE_PACKET", "GIT_TRACE_SETUP", "GIT_TRACE_REDACT", "GIT_CURL_VERBOSE", "GIT_SSL_NO_VERIFY", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "GH_CONFIG_DIR", "GH_HOST", "TAR_OPTIONS", "NODE_OPTIONS", "NODE_PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "BASH_ENV", "ENV", "GIT_EXEC_PATH", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_PROXY_COMMAND", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_EXTERNAL_DIFF"];
+const FORBIDDEN_ENV = ["GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "SSLKEYLOGFILE", "OPENSSL_CONF", "OPENSSL_MODULES", "GIT_TRACE", "GIT_TRACE_CURL", "GIT_TRACE_PACKET", "GIT_TRACE_SETUP", "GIT_TRACE_REDACT", "GIT_CURL_VERBOSE", "GIT_SSL_NO_VERIFY", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "GH_CONFIG_DIR", "GH_HOST", "TAR_OPTIONS", "NODE_OPTIONS", "NODE_PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "BASH_ENV", "ENV", "GIT_EXEC_PATH", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_PROXY_COMMAND", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_EXTERNAL_DIFF"];
 
 /** Environment of the shell that starts a hosted script. (Children get an allowlist anyway; this catches a poisoned parent.) */
 /** ~/.docker/config.json can switch the CLI to a remote context, add proxies (injected into containers) or load plugins. */
@@ -118,7 +118,16 @@ export function preflightTrust({ env = process.env, repoRoot, needs = ["docker",
   const gitDir = hooksDir ?? path.join(repoRoot, ".git");
   problems.push(...checkHooks(gitDir));
   try { if (fs.existsSync(path.join(gitDir, "modules"))) problems.push(".git/modules exists (nested repositories carry their own config, filters and hooks)"); } catch { /* unreadable: ignore */ }
-  if (bin.git && !localConfig) { const r = spawnSync(bin.git, ["-C", repoRoot, "ls-files", "-s", "-z"], { encoding: "utf8", env: gitEnv(env), maxBuffer: 256 * 1024 * 1024 }); if (r.status === 0 && r.stdout.split("\0").some((e) => e.startsWith("160000 "))) problems.push("the index contains a nested repository / submodule entry (mode 160000): its own config and filters would run during `git status`"); }
+  if (bin.git && !localConfig) {
+    const ls = (flag) => spawnSync(bin.git, ["-C", repoRoot, "ls-files", flag, "-z"], { encoding: "utf8", env: gitEnv(env), maxBuffer: 256 * 1024 * 1024 });
+    const s1 = ls("-s"), v1 = ls("-v");
+    if (s1.status !== 0 || v1.status !== 0) problems.push("could not read the git index (corrupt?)");   // fail closed: an unreadable index must not look like a clean tree
+    else {
+      if (s1.stdout.split("\0").some((e) => e.startsWith("160000 "))) problems.push("the index contains a nested repository / submodule entry (mode 160000): its own config and filters would run during `git status`");
+      const hidden = v1.stdout.split("\0").filter((e) => e && e[0] !== "H").slice(0, 5).map((e) => e.slice(2));
+      if (hidden.length) problems.push(`files are hidden from git status with skip-worktree/assume-unchanged (${hidden.join(", ")}); \`git update-index --no-skip-worktree --no-assume-unchanged\` them or use a fresh codespace`);
+    }
+  }
   try { if (!fs.statSync(gitDir).isDirectory()) problems.push(".git is not a directory (a linked worktree or gitfile); use the normal clone"); } catch { /* checked elsewhere */ }
   try { const alt = path.join(gitDir, "objects", "info", "alternates"); if (fs.existsSync(alt) && fs.readFileSync(alt, "utf8").trim()) problems.push(".git/objects/info/alternates is not empty (an alternate object store can name a command through core.alternateRefsCommand and is outside this checkout)"); } catch { /* unreadable: ignore */ }
   try { const attr = path.join(gitDir, "info", "attributes"); if (fs.existsSync(attr) && fs.readFileSync(attr, "utf8").split("\n").some((l) => l.trim() && !l.trim().startsWith("#"))) problems.push(".git/info/attributes is not empty (attributes can select clean/smudge filters)"); } catch { /* unreadable: ignore */ }
