@@ -52,7 +52,7 @@ export function installSignalHandlers(cleanup, { exit = process.exit, proc = pro
   return () => { for (const [s, fn] of hs) proc.removeListener(s, fn); };
 }
 
-export async function launch({ mode, repoRoot, taskFile, investigationFile = null, ref = "origin/main", env = process.env, run = runAsync, runSync = runSyncDefault, log = console.log, runsDir = path.join(os.tmpdir(), "care-hub-agent"), waitMs = 12000, signals = true }) {
+export async function launch({ mode, repoRoot, taskFile, investigationFile = null, ref = "origin/main", env = process.env, run = runAsync, runSync = runSyncDefault, log = console.log, runsDir = path.join(os.tmpdir(), "care-hub-agent"), waitMs = 12000, signals = true, maxRequests = 2000, hardDeadlineMs = null, exit = process.exit }) {
   if (!["investigate", "implement"].includes(mode)) throw new Error(`unknown mode ${mode}`);
   const must = (r, what) => { if (r.code !== 0) throw new Error(`${what} failed: ${text(r.stderr).trim().slice(0, 300)}`); return r; };
   const key = env.ANTHROPIC_API_KEY;
@@ -60,6 +60,7 @@ export async function launch({ mode, repoRoot, taskFile, investigationFile = nul
   const denv = dockerEnv(env);
   const cleanup = makeCleanup(runSync);
   const uninstall = signals ? installSignalHandlers(cleanup) : () => {};   // before anything can be started
+  let deadline = null;
   try {
   const { raw, task } = loadTaskFile(taskFile);
   must(await run("docker", ["version", "--format", "{{.Server.Version}}"], { env: denv }), "Docker daemon check (is Docker running?)");
@@ -92,11 +93,13 @@ export async function launch({ mode, repoRoot, taskFile, investigationFile = nul
 
   const net = `agentnet-${id}`, gw = `agentgw-${id}`;
   const ra = { runRoot: runsDir };
+  // Hard wall-clock limit for the WHOLE run (builds, self-test, model work): on expiry everything is removed and the process exits 124.
+  deadline = hardDeadlineMs ? setTimeout(() => { try { cleanup.run(); } finally { exit(124); } }, hardDeadlineMs) : null;
     cleanup.register("network", net);
     must(await run("docker", internalNetworkArgs(net), { env: denv }), "internal network");
 
     // The gateway is the only holder of the real key, and the only start that receives it.
-    const ga = gatewayArgs({ name: gw, network: net }); assertHardened(ga, { kind: "gateway", ...ra });
+    const ga = gatewayArgs({ name: gw, network: net, maxRequests }); assertHardened(ga, { kind: "gateway", ...ra });
     cleanup.register("container", gw);
     must(await run("docker", ga, { env: { ...denv, ANTHROPIC_API_KEY: key } }), "model gateway");
     must(await run("docker", ["network", "connect", "bridge", gw], { env: denv }), "gateway outbound network");
@@ -139,6 +142,6 @@ export async function launch({ mode, repoRoot, taskFile, investigationFile = nul
     } else if (mode === "investigate") out.outputOk = false;
     return out;
   } finally {
-    uninstall(); cleanup.run();
+    if (deadline) clearTimeout(deadline); uninstall(); cleanup.run();
   }
 }

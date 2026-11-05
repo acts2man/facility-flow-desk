@@ -16,7 +16,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
   try {
     if (ref === "origin/main") run("git", ["fetch", "origin", "main"], { cwd: repoRoot });   // snapshot the current main, not a stale local copy
-    const r = await launch({ mode: "investigate", repoRoot, taskFile: path.resolve(taskFile), ref, run: runAsync, runSync: run });
+    const int = (name, lo, hi) => { const v = process.env[name]; if (v === undefined) return undefined; const n = Number(v); if (!Number.isInteger(n) || n < lo || n > hi) throw new Error(`${name} must be an integer ${lo}-${hi}`); return n; };
+    const maxRequests = int("AGENT_MAX_REQUESTS", 5, 2000), hardMin = int("AGENT_HARD_DEADLINE_MIN", 5, 120);   // set by the hosted wrapper
+    const r = await launch({ mode: "investigate", repoRoot, taskFile: path.resolve(taskFile), ref, run: runAsync, runSync: run, ...(maxRequests ? { maxRequests } : {}), ...(hardMin ? { hardDeadlineMs: hardMin * 60_000 } : {}) });
     console.log(JSON.stringify({ run_dir: r.runDir, source_sha: r.sha, status: r.report?.status ?? r.result?.status, elevated_reason: r.report?.elevated_reason || undefined, output_ok: r.outputOk, problems: r.problems }, null, 2));
     if (r.report) console.log(`\nRead: ${path.join(r.runDir, "investigation.md")}`);
     if (r.report?.status === "ready") console.log(`Then: node scripts/agent/run-agent.mjs ${taskFile} --investigation ${path.join(r.runDir, "investigation.json")}`);

@@ -30,8 +30,8 @@
   "max_files": 3,
   "max_added_lines": 400,
   "max_repair_cycles": 3,
-  "timeout_minutes": 30,
-  "max_budget_usd": 5,
+  "timeout_minutes": 20,
+  "max_budget_usd": 1,
   "require_investigation": true,
   "notes": "Read src/lib/reportExporters.js (exportCSV) and an existing export model such as src/lib/pniOutstandingExportModel.js for the pattern. Read src/lib/transportRides.js only to learn field names; it is protected and you cannot change it. Do not edit package.json or add dependencies."
 }
