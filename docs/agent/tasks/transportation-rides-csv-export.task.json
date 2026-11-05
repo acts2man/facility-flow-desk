@@ -10,6 +10,9 @@
     "src/lib/transportRidesCsvModel.js",
     "src/lib/__tests__/transportRidesCsvModel.test.js"
   ],
+  "required_tests": [
+    "src/lib/__tests__/transportRidesCsvModel.test.js"
+  ],
   "forbidden_added_patterns": [
     "\\.from\\(",
     "\\.rpc\\(",

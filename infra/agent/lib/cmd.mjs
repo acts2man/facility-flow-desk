@@ -12,14 +12,14 @@ export function commandEnv(extra = {}) {
 }
 
 /** Run one allowlisted project command. Never throws: failures are returned as { code !== 0 }. */
-export function runCommand(command, { cwd, env, timeoutMs = 20 * 60_000 }) {
+export function runCommand(command, { cwd, env, timeoutMs = 20 * 60_000, identity = null }) {
   timeoutMs = Math.max(1000, timeoutMs);
   return new Promise((resolve) => {
     if (!isAllowedCommand(command)) return resolve({ command, code: 126, ms: 0, tail: "command not allowed by the harness" });
     const [bin, ...args] = command.split(" ");
     const started = Date.now();
     let out = "";
-    const child = spawn(bin, args, { cwd, env: env ?? commandEnv(), stdio: ["ignore", "pipe", "pipe"], detached: true });
+    const child = spawn(bin, args, { cwd, env: env ?? commandEnv(), stdio: ["ignore", "pipe", "pipe"], detached: true, ...(identity ? { uid: identity.uid, gid: identity.gid } : {}) });
     const add = (d) => { out += d; if (out.length > TAIL * 4) out = out.slice(-TAIL * 2); };
     child.stdout.on("data", add); child.stderr.on("data", add);
     const timer = setTimeout(() => { try { process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ } add(`\n[harness] killed after ${Math.round(timeoutMs / 1000)}s\n`); }, timeoutMs);

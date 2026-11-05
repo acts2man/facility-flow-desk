@@ -16,6 +16,7 @@ import { buildPrBody } from "./prBody.mjs";
 import { verifyArgs, selftestArgs, assertHardened, IMAGE } from "./dockerArgs.mjs";
 import { containsSecretValue } from "./secretValue.mjs";
 import { text, dockerEnv } from "./exec.mjs";
+import { makeResources } from "./resources.mjs";
 
 const fail = (stage, why, detail) => ({ ok: false, stage, why, detail });
 const readJson = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
@@ -30,9 +31,10 @@ function readOut(dir, name) {
 }
 
 /** Apply the patch in a throw-away worktree and judge the resulting tree. */
-export function judgePatch({ repoRoot, sha, patchFile, task }) {
+export function judgePatch({ repoRoot, sha, patchFile, task, resources }) {
   const wt = fs.mkdtempSync(path.join(os.tmpdir(), "care-hub-publish-"));
-  const cleanup = () => { try { git(["worktree", "remove", "--force", wt], { cwd: repoRoot }); } catch { /* best effort */ } fs.rmSync(wt, { recursive: true, force: true }); };
+  resources?.addWorktree(repoRoot, wt);
+  const cleanup = () => { try { git(["worktree", "remove", "--force", wt], { cwd: repoRoot }); } catch { /* best effort */ } fs.rmSync(wt, { recursive: true, force: true }); resources?.releasePath(wt); };
   try {
     git(["worktree", "add", "--detach", wt, sha], { cwd: repoRoot });
     try { git(["apply", "--check", "--index", "--whitespace=nowarn", patchFile], { cwd: wt }); git(["apply", "--index", "--whitespace=nowarn", patchFile], { cwd: wt }); }
@@ -80,19 +82,45 @@ export function assertToolingMatchesMain({ repoRoot, run }) {
   if (text(run("git", ["status", "--porcelain", "--", "scripts/agent", "infra/agent"], { cwd: repoRoot }).stdout).trim()) throw new Error("uncommitted changes in publisher/agent code");
 }
 
-/** One verification step in a fresh container. ok = exit code 0 and nothing else. */
-export function verifyStep({ run, repoRoot, tree, taskFile, runRoot, step }) {
-  const name = `agentverify-${crypto.randomBytes(5).toString("hex")}`;
-  const args = verifyArgs({ name, taskFile, step }); assertHardened(args, { kind: "verify", runRoot });
-  const tar = git(["archive", "--format=tar", tree], { cwd: repoRoot });
-  if (!archiveMatchesTree({ repoRoot, tree, tar })) return { step, ok: false, code: -1 };   // files hidden from the check (export-ignore) -> fail
-  const r = run("docker", args, { input: tar, env: dockerEnv(), timeout: 45 * 60_000 });
-  try { run("docker", ["rm", "-f", name], { env: dockerEnv() }); } catch { /* already gone (--rm) */ }
-  return { step, ok: r.code === 0 && !r.timedOut, code: r.code };
+const VERDICT_RE = /^VERDICT:([0-9a-f]{32}):(.*)$/;
+/** The verdict line is printed by the root runner only; it counts only with THIS step's nonce. Everything else in stdout is ignored. */
+export function parseVerdict(stdout, nonce) {
+  const line = text(stdout).split("\n").reverse().find((l) => { const m = VERDICT_RE.exec(l.trim()); return m && m[1] === nonce; });
+  if (!line) return null;
+  try { return JSON.parse(Buffer.from(VERDICT_RE.exec(line.trim())[2], "base64").toString("utf8")); } catch { return null; }
 }
 
-/** Everything up to (not including) pushing. */
-export function prepare({ repoRoot, runDir, hostTaskFile, run, env = process.env }) {
+/**
+ * One verification step in a fresh container. ok requires ALL of: container exit code 0, no timeout, a verdict line carrying this step's
+ * nonce, verdict.ok === true and verdict.mode === the step. A hard per-step deadline kills the container by name.
+ */
+export async function verifyStep({ run, repoRoot, tree, taskFile, runRoot, step, resources, timeoutMs }) {
+  const nonce = crypto.randomBytes(16).toString("hex");
+  const name = `agentverify-${crypto.randomBytes(5).toString("hex")}`;
+  const args = verifyArgs({ name, taskFile, step, nonce }); assertHardened(args, { kind: "verify", runRoot });
+  const tar = git(["archive", "--format=tar", tree], { cwd: repoRoot });
+  if (!archiveMatchesTree({ repoRoot, tree, tar })) return { step, ok: false, code: -1, why: "the archive does not contain exactly the tree's files" };   // export-ignore etc.
+  resources?.addContainer(name);
+  try {
+    const r = await run("docker", args, { input: tar, env: dockerEnv(), timeout: timeoutMs });
+    if (r.timedOut) { try { await run("docker", ["rm", "-f", name], { env: dockerEnv() }); } catch { /* gone */ } return { step, ok: false, code: r.code, why: "step deadline reached; container killed" }; }
+    const verdict = parseVerdict(r.stdout, nonce);
+    const ok = r.code === 0 && !!verdict && verdict.ok === true && verdict.mode === step;
+    return { step, ok, code: r.code, verdict: ok ? verdict : null, why: ok ? undefined : (verdict?.details?.why ?? (verdict ? "verdict says the check failed" : "no verdict carrying this step's nonce")) };
+  } finally {
+    try { await run("docker", ["rm", "-f", name], { env: dockerEnv() }); } catch { /* --rm already removed it */ }
+    resources?.releaseContainer(name);
+  }
+}
+
+/** Everything up to (not including) pushing. `run` may be sync (tests) or async (real docker runs). */
+export async function prepare(opts) {
+  const own = opts.resources ? null : makeResources((c, a, o) => opts.run(c, a, o));   // we clean up what we created ourselves
+  try { return await prepareInner({ ...opts, resources: opts.resources ?? own }); } finally { own?.cleanup(); }
+}
+
+async function prepareInner({ repoRoot, runDir, hostTaskFile, run, env = process.env, resources, stepTimeoutMs }) {
+  const res = resources;
   const meta = readJson(path.join(runDir, "meta.json"));
   const rawTask = fs.readFileSync(hostTaskFile);
   if (crypto.createHash("sha256").update(rawTask).digest("hex") !== meta.task_sha256) return fail("task", "the task file changed since the run started");
@@ -108,29 +136,37 @@ export function prepare({ repoRoot, runDir, hostTaskFile, run, env = process.env
   if (env.ANTHROPIC_API_KEY && containsSecretValue(patchBuf, env.ANTHROPIC_API_KEY)) return fail("output", "the patch contains the model key");
 
   const runRoot = path.dirname(runDir);
-  // The verification containers mount a fresh copy of the host-verified task file from inside the run directory.
   fs.mkdirSync(path.join(runDir, "verify"), { recursive: true, mode: 0o700 });
   const taskFile = path.join(runDir, "verify", "task.json"); fs.writeFileSync(taskFile, rawTask, { mode: 0o644 });
-  const judged = judgePatch({ repoRoot, sha: meta.source_sha, patchFile: path.join(outDir, "changes.patch"), task });
+  const judged = judgePatch({ repoRoot, sha: meta.source_sha, patchFile: path.join(outDir, "changes.patch"), task, resources: res });
+  const perStep = stepTimeoutMs ?? Math.min(40, task.timeout_minutes + 10) * 60_000;
   try {
     if (!judged.ok) return fail(judged.stage, judged.why, judged.detail);
     const steps = [];
-    const offline = selftestArgs({ name: `agentoffline-${crypto.randomBytes(5).toString("hex")}`, taskFile, offline: true }); assertHardened(offline, { kind: "selftest-offline", runRoot });
-    const so = run("docker", offline, { env: dockerEnv(), timeout: 120_000 });
-    try { run("docker", ["rm", "-f", offline[offline.indexOf("--name") + 1]], { env: dockerEnv() }); } catch { /* --rm already removed it */ }
-    steps.push({ step: "offline self-test", ok: so.code === 0, code: so.code });
-    if (so.code !== 0) return fail("verify", "the offline verification sandbox failed its self-test", steps);
+    const offName = `agentoffline-${crypto.randomBytes(5).toString("hex")}`;
+    const offline = selftestArgs({ name: offName, taskFile, offline: true }); assertHardened(offline, { kind: "selftest-offline", runRoot });
+    res.addContainer(offName);
+    let so;
+    try { so = await run("docker", offline, { env: dockerEnv(), timeout: 180_000 }); } finally { try { await run("docker", ["rm", "-f", offName], { env: dockerEnv() }); } catch { /* gone */ } res.releaseContainer(offName); }
+    steps.push({ step: "offline self-test", ok: so.code === 0 && !so.timedOut, code: so.code });
+    if (!steps.at(-1).ok) return fail("verify", "the verification sandbox failed its self-test (runner/test-user separation not proven)", steps);
 
-    let redTree = null;
+    const stepArgs = { run, repoRoot, taskFile, runRoot, resources: res, timeoutMs: perStep };
+    const stop = (why) => fail("verify", why, steps.map((s) => ({ step: s.step, ok: s.ok, code: s.code, why: s.why })));
     if (task.type === "bugfix") {
-      redTree = treeWithPaths({ repoRoot, base: meta.source_sha, tree: judged.tree, paths: [task.regression_test] });
-      steps.push(verifyStep({ run, repoRoot, tree: redTree, taskFile, runRoot, step: "verify-red" }));
-      if (!steps.at(-1).ok) return fail("verify", "the regression test does not fail on the unfixed code (not a reproduction)", steps);
-      steps.push(verifyStep({ run, repoRoot, tree: judged.tree, taskFile, runRoot, step: "verify-green" }));
-      if (!steps.at(-1).ok) return fail("verify", "the regression test does not pass on the fixed tree", steps);
+      const redTree = treeWithPaths({ repoRoot, base: meta.source_sha, tree: judged.tree, paths: [task.regression_test] });
+      steps.push(await verifyStep({ ...stepArgs, tree: redTree, step: "verify-red" }));
+      if (!steps.at(-1).ok) return stop("the regression test did not fail on the original code for the expected defect");
+      steps.push(await verifyStep({ ...stepArgs, tree: judged.tree, step: "verify-green" }));
+      if (!steps.at(-1).ok) return stop("the regression test did not run and pass on the fixed tree");
+      // the cases that failed on the original code must be exactly the ones that now pass
+      const redNames = steps.at(-2).verdict.details.files.flatMap((f) => f.names), greenNames = new Set(steps.at(-1).verdict.details.files.flatMap((f) => f.names));
+      if (!redNames.length || !redNames.every((n) => greenNames.has(n))) { steps.at(-1).ok = false; return stop("cases that failed on the original code do not pass on the fix"); }
     }
-    steps.push(verifyStep({ run, repoRoot, tree: judged.tree, taskFile, runRoot, step: "verify" }));
-    if (!steps.at(-1).ok) return fail("verify", "tests/build did not pass in the independent sandbox", steps);
+    steps.push(await verifyStep({ ...stepArgs, tree: judged.tree, step: "verify-required" }));
+    if (!steps.at(-1).ok) return stop("a required new test did not run and pass");
+    steps.push(await verifyStep({ ...stepArgs, tree: judged.tree, step: "verify" }));
+    if (!steps.at(-1).ok) return stop("tests/build did not pass in the independent sandbox");
 
     let ledger = []; try { ledger = JSON.parse(readOut(outDir, "repair-ledger.json")); } catch { /* optional */ }
     let notes = ""; try { notes = readOut(outDir, "pr-description.md").toString("utf8"); } catch { /* optional */ }

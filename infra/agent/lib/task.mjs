@@ -24,7 +24,7 @@ const ID_RE = /^[a-z0-9][a-z0-9-]{2,48}$/;
 const KEYS = new Set([
   "schema_version", "id", "title", "goal", "proven_when", "allowed_paths", "forbidden_paths", "forbidden_added_patterns",
   "test_commands", "verify_commands", "max_files", "max_added_lines", "max_repair_cycles", "timeout_minutes",
-  "max_budget_usd", "notes", "type", "regression_test", "modifiable_tests", "require_investigation",
+  "max_budget_usd", "notes", "type", "regression_test", "modifiable_tests", "require_investigation", "required_tests", "expected_failure",
 ]);
 export const TASK_TYPES = ["feature", "bugfix"];
 
@@ -100,6 +100,23 @@ export function validateTask(input) {
       const r = protectedReason(t); if (r) e(`modifiable_tests: ${t} is protected (${r.rule})`);
     }
   }
+  // The tests the publisher must SEE run. Features list their new tests; a bug fix defaults to its regression test.
+  let required = input.required_tests;
+  if (required === undefined && type === "bugfix" && typeof input.regression_test === "string") required = [input.regression_test];
+  if (required === undefined) e("required_tests is required: the new test file(s) the publisher must see run and pass");
+  else if (!Array.isArray(required) || required.length < 1 || required.length > 3) e("required_tests must list 1-3 test files");
+  else for (const t of required) {
+    if (typeof t !== "string" || !GLOB_RE.test(t) || /[*?]/.test(t)) { e(`required_tests: ${JSON.stringify(t)} must be one literal path`); continue; }
+    if (!/\.(test|spec)\.[cm]?[jt]sx?$/.test(t)) e(`required_tests: ${t} must be a *.test.* or *.spec.* file`);
+    if (!covered(t)) e(`required_tests: ${t} must be inside allowed_paths`);
+    if (protectedReason(t)) e(`required_tests: ${t} is in a protected area`);
+  }
+  if (type === "bugfix" && required && input.regression_test && !required.includes(input.regression_test)) e("required_tests must include the regression_test");
+  if (type === "bugfix") {
+    const ef = input.expected_failure;
+    if (typeof ef !== "string" || ef.trim().length < 6 || ef.length > 200) e("a bugfix task needs expected_failure: text (6-200 chars) the red test's assertion message must contain");
+    else if (/[\u0000-\u001f]/.test(ef)) e("expected_failure contains control characters");
+  } else if (input.expected_failure !== undefined) e("expected_failure is only for bugfix tasks");
   if (input.require_investigation !== undefined && typeof input.require_investigation !== "boolean") e("require_investigation must be true or false");
 
   if (input.forbidden_added_patterns !== undefined) {
@@ -133,6 +150,7 @@ export function validateTask(input) {
     task: {
       ...input,
       type,
+      required_tests: required,
       modifiable_tests: input.modifiable_tests ?? [],
       require_investigation: input.require_investigation ?? true,
       forbidden_paths: input.forbidden_paths ?? [],

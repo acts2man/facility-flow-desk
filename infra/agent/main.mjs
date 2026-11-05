@@ -15,7 +15,7 @@ import { runAgent, runInvestigation, claudeEnv, OUTPUT_FILES } from "./agent-loo
 import { git } from "./lib/changeSet.mjs";
 import { buildIndex } from "./lib/archIndex.mjs";
 import { frame } from "./lib/frame.mjs";
-import { runRegression, redOk, greenOk } from "./lib/vitestJson.mjs";
+import { runVerification, TEST_IDENTITY, checkRunnerStatus, proveIsolation } from "./lib/verifyRunner.mjs";
 import { PLACEHOLDER_KEY } from "./proxy/model-gateway.mjs";
 
 const WORK = "/work/repo", OUT = "/out", ARCH = "/work/arch/index.json";
@@ -32,6 +32,15 @@ function extractStdinTar() {
   const r = spawnSync("tar", ["-x", "-C", WORK, "--no-same-owner", "--no-same-permissions"], { stdio: ["inherit", "inherit", "inherit"] });
   if (r.status !== 0) die("could not extract the source snapshot");
 }
+function ensureCacheDir() { try { fs.mkdirSync("/tmp/nm-cache", { recursive: true }); } catch { /* best effort */ } }
+/** Verification: ALL agent-authored bytes are handled by the unprivileged test user; the root runner only supervises. */
+function stageTreeAsTestUser() {
+  const as = { uid: TEST_IDENTITY.uid, gid: TEST_IDENTITY.gid };
+  for (const [cmd, args, opts] of [["mkdir", ["-p", WORK, "/tmp/nm-cache"], {}], ["tar", ["-x", "-C", WORK, "--no-same-owner", "--no-same-permissions"], { stdio: ["inherit", "inherit", "inherit"] }], ["ln", ["-s", "/opt/deps/node_modules", `${WORK}/node_modules`], {}]]) {
+    const r = spawnSync(cmd, args, { ...opts, ...as });
+    if (r.status !== 0) die(`could not stage the tree as the test user (${cmd})`);
+  }
+}
 function installDeps() {
   if (fs.existsSync("/opt/deps/node_modules")) execFileSync("cp", ["-a", "/opt/deps/node_modules", `${WORK}/node_modules`]);
 }
@@ -44,7 +53,7 @@ function requireGateway() {
   if (!/^http:\/\/agentgw-[a-z0-9-]+:3128$/.test(process.env.ANTHROPIC_BASE_URL ?? "")) die("no model gateway configured");
 }
 function stageTree() {
-  extractStdinTar(); installDeps(); freshRepo();
+  ensureCacheDir(); extractStdinTar(); installDeps(); freshRepo();
   fs.mkdirSync("/work/arch", { recursive: true });
   const index = buildIndex({ root: WORK });
   fs.writeFileSync(ARCH, JSON.stringify(index));
@@ -61,10 +70,24 @@ function emit(result) {
 
 const mode = process.argv[2];
 try {
-  if (mode === "selftest" || mode === "selftest-offline") {
-    const r = await runSelftest({ offline: mode === "selftest-offline" });
+  if (mode === "selftest") {
+    const r = await runSelftest({ offline: false });
     console.log(JSON.stringify(r, null, 2));
     process.exit(r.ok ? 0 : 3);
+  } else if (mode === "selftest-offline") {
+    // verification-shaped container: prove the runner/test-user separation, then run the boundary checks FROM the test user's side
+    const checks = [];
+    const rs = checkRunnerStatus(fs.readFileSync("/proc/self/status", "utf8"), { uid: process.getuid() });
+    checks.push({ name: "runner is root with exactly SETUID+SETGID+KILL, no-new-privileges and seccomp", ok: rs.ok });
+    const iso = rs.ok ? proveIsolation({ identity: TEST_IDENTITY }) : { ok: false, checks: [] };
+    checks.push(...iso.checks.map((c) => ({ name: `isolation: ${c.name}`, ok: c.ok })), { name: "isolation of the test user from the runner is proven", ok: iso.ok });
+    if (iso.ok) {
+      const c = spawnSync(process.execPath, ["/opt/agent/selftest-child.mjs"], { uid: TEST_IDENTITY.uid, gid: TEST_IDENTITY.gid, encoding: "utf8", timeout: 60_000, env: { PATH: process.env.PATH, HOME: "/tmp" } });
+      try { checks.push(...JSON.parse(c.stdout).checks); } catch { checks.push({ name: "boundary checks as the test user ran", ok: false }); }
+    }
+    const ok = checks.length > 0 && checks.every((x) => x.ok);
+    console.log(JSON.stringify({ ok, checks }, null, 2));
+    process.exit(ok ? 0 : 3);
   } else if (mode === "investigate" || mode === "agent") {
     const task = loadTask(); requireGateway(); hardDeadline(task);
     const index = stageTree();
@@ -78,20 +101,13 @@ try {
       let planText = ""; try { planText = fs.readFileSync("/task/plan.md", "utf8").slice(0, 12000); } catch { /* no investigation attached */ }
       emit(await runAgent({ task, repoDir: WORK, outDir: OUT, env, systemPrompt, planText }));
     }
-  } else if (mode === "verify" || mode === "verify-red" || mode === "verify-green") {
+  } else if (["verify", "verify-required", "verify-red", "verify-green"].includes(mode)) {
     const task = loadTask(); hardDeadline(task);
-    extractStdinTar(); installDeps();
-    let ok = false, detail = {};
-    if (mode === "verify") {
-      const r = await runAll([...task.test_commands, ...task.verify_commands], { cwd: WORK, timeoutMs: 20 * 60_000 });
-      ok = r.ok; detail = { steps: r.results.map((x) => ({ command: x.command, code: x.code })) };
-    } else {
-      if (!task.regression_test) die("no regression_test in the task");
-      const r = await runRegression({ file: task.regression_test, cwd: WORK });
-      ok = mode === "verify-red" ? redOk(r) : greenOk(r);
-      detail = { failed: r.result?.failed ?? null, passed: r.result?.passed ?? null };
-    }
-    console.log("VERIFYSTEP:" + JSON.stringify({ mode, ok, ...detail }));   // display only: the host trusts the exit code
-    process.exit(ok ? 0 : 1);
+    const nonce = process.env.AGENT_NONCE ?? ""; delete process.env.AGENT_NONCE;
+    if (!/^[0-9a-f]{32}$/.test(nonce)) die("AGENT_NONCE missing or malformed");
+    stageTreeAsTestUser();
+    const res = await runVerification({ mode, task, workDir: WORK, identity: TEST_IDENTITY, enforce: true });
+    console.log(`VERDICT:${nonce}:${Buffer.from(JSON.stringify(res)).toString("base64")}`);   // only this process can write here
+    process.exit(res.ok ? 0 : 1);
   } else die(`unknown mode ${JSON.stringify(mode)}`);
 } catch (e) { die(`fatal: ${e?.message ?? e}`); }

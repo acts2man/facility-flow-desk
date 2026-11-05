@@ -8,9 +8,10 @@ export function run(cmd, args, { input, env, cwd, maxBuffer = 512 * 1024 * 1024,
 }
 
 /** Async run with an output cap (the process is killed past it) and a hard timeout (SIGKILL to the client). */
-export function runAsync(cmd, args, { input, env, cwd, timeout, maxBuffer = 24 * 1024 * 1024 } = {}) {
+export function runAsync(cmd, args, { input, env, cwd, timeout, maxBuffer = 24 * 1024 * 1024, onChild } = {}) {
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { env, cwd, stdio: ["pipe", "pipe", "pipe"] });
+    onChild?.(child);
     const out = [], err = []; let outN = 0, truncated = false, timedOut = false;
     const timer = timeout ? setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, timeout) : null;
     child.stdout.on("data", (d) => { outN += d.length; if (outN > maxBuffer) { truncated = true; child.kill("SIGKILL"); } else out.push(d); });

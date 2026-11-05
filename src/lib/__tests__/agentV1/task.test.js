@@ -4,7 +4,7 @@ import path from "node:path";
 import { validateTask, isAllowedCommand } from "../../../../infra/agent/lib/task.mjs";
 import { REPO_ROOT } from "./helpers.js";
 
-const good = () => ({ schema_version: 1, id: "demo-task", title: "T", goal: "A goal that is long enough.", proven_when: "It works fine.", allowed_paths: ["src/lib/thing.js"], test_commands: ["npx vitest run"] });
+const good = () => ({ schema_version: 1, id: "demo-task", title: "T", goal: "A goal that is long enough.", proven_when: "It works fine.", allowed_paths: ["src/lib/thing.js", "src/lib/__tests__/thing.test.js"], required_tests: ["src/lib/__tests__/thing.test.js"], test_commands: ["npx vitest run"] });
 
 describe("task format", () => {
   it("accepts a minimal task and fills defaults", () => {
@@ -26,7 +26,7 @@ describe("task format", () => {
   it.each(["src/**", "**/*.js", "/etc/passwd", "../x/y.js", "src/./a.js", "src/lib/**", "src/components/*/Thing.jsx", "src/components/billing/Foo.jsx", "src/contexts/AuthX.jsx", "src/lib/financeAccess.js", "src/lib/__tests__/agentV1/x.test.js", "package.json", "supabase/migrations/a.js", "src/lib/permissions.js", ".github/workflows/x.js", "infra/agent/a.mjs", "docs/agent/x.md"])("refuses allowed_paths %s", (g) => {
     expect(validateTask({ ...good(), allowed_paths: [g] }).ok).toBe(false);
   });
-  it("accepts a bounded glob", () => { expect(validateTask({ ...good(), allowed_paths: ["src/lib/__tests__/**"] }).ok).toBe(true); expect(validateTask({ ...good(), allowed_paths: ["src/components/transportation/**"] }).ok).toBe(true); });
+  it("accepts a bounded glob", () => { expect(validateTask({ ...good(), allowed_paths: ["src/lib/__tests__/**"] }).ok).toBe(true); expect(validateTask({ ...good(), allowed_paths: ["src/components/transportation/**"], required_tests: ["src/components/transportation/x.test.js"] }).ok).toBe(true); });
   it.each(["src/components/finance/Report.jsx", "src/components/payroll/Run.jsx", "src/components/security/Gate.jsx", "src/components/communications/Inbox.jsx", "src/lib/authorizationPolicy.js", "src/components/ProtectedRoute.jsx", "src/hooks/useRoleLabelOverrides.js", "src/lib/bedLeaseLedger.js", "src/lib/collectionsAging.js"])("refuses protected allowed path %s", (g) => {
     expect(validateTask({ ...good(), allowed_paths: [g] }).ok).toBe(false);
   });
@@ -34,7 +34,7 @@ describe("task format", () => {
     const t = validateTask(good()).task; expect(t.type).toBe("feature"); expect(t.require_investigation).toBe(true); expect(t.modifiable_tests).toEqual([]);
   });
   it("bugfix needs a regression_test inside allowed_paths; features cannot have one", () => {
-    const bug = { ...good(), type: "bugfix", allowed_paths: ["src/lib/thing.js", "src/lib/__tests__/thing.test.js"] };
+    const bug = { ...good(), type: "bugfix", expected_failure: "expected 0 to be 1", allowed_paths: ["src/lib/thing.js", "src/lib/__tests__/thing.test.js"] };
     expect(validateTask(bug).ok).toBe(false);
     expect(validateTask({ ...bug, regression_test: "src/lib/__tests__/thing.test.js" }).ok).toBe(true);
     expect(validateTask({ ...bug, regression_test: "src/lib/__tests__/other.test.js" }).ok).toBe(false);

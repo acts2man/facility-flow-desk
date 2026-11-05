@@ -28,10 +28,12 @@ An AI coding agent that can **investigate** a request, **implement** a feature o
 | Output | No writable output mount. The container prints one framed line; the **host** decodes it, accepts only named files with size caps, and writes them itself (mode 0600, run dir 0700) | `infra/agent/lib/frame.mjs` |
 | Scope | Every changed path must match the task's allow-list AND be outside the protected areas AND be a plain text add/modify. See "Protected areas". Judged from git objects, by the same code in the sandbox (feedback) and in the publisher (verdict) | `infra/agent/lib/{policy,testPolicy,judge}.mjs` |
 | Tests | New tests are required. Existing tests may be edited only if the task names them in `modifiable_tests`, and only strengthened (no fewer assertions/cases, no skip/only/todo/mock added, ≤10 lines deleted). Guard tests are never touched | `infra/agent/lib/testPolicy.mjs` |
-| Verification | One step per **fresh** container (`--network none`, no key, no output mount). The **exit code is the only trusted result**; nothing the container prints is believed. Bug fixes: regression test must be RED on base+test and GREEN on the fix | `scripts/agent/lib/publisher.mjs` |
+| Verification isolation | In a verification container the **runner is root with exactly SETUID+SETGID+KILL** and starts *every* piece of agent-authored code as **uid 10002**. Before the first test it checks its own privileges and runs a probe as that user: the test user must be unable to signal, read the memory/environment/descriptors of, or write to the runner, the verifier code (`/opt/agent`), the task file or the dependencies (`/opt/deps`, read-only, root-owned). The runner's stdout is unreachable to the test user. Any doubt = nothing runs | `infra/agent/lib/verifyRunner.mjs`, `isolationProbe.mjs` |
+| Proof the required tests ran | A trusted vitest reporter (in the read-only image, given a nonce on fd 3 that test processes never receive) emits per-case results. The runner judges them against what the test file *declares*: every declared case ran and **passed**, none skipped/todo/hidden by `.only`, the exact required file. Bug fixes: the regression test must **fail on the original code with an `AssertionError` whose message contains the task's `expected_failure` text** (import/type/setup errors and unrelated failures are refused), and the same cases must **pass on the fix** (cross-checked on the host between two containers). Reporter lines printed by test code, assertion counts, file existence and unrelated green suites prove nothing | `infra/agent/vitest-reporter.mjs`, `lib/evidence.mjs` |
+| Verification steps | One step per **fresh** container (`--network none`, no key, no output mount): `verify-required` (or `verify-red` then `verify-green`), then `verify` (the task's commands). A step passes only with exit code 0 **and** a verdict line carrying that step's random nonce, `ok:true`, and the right mode | `scripts/agent/lib/publisher.mjs` |
 | PR text | Built from host-computed facts only. Agent text is quoted in an untrusted, fenced, neutralised block | `scripts/agent/lib/prBody.mjs` |
 | Publication | What is pushed is the **verified tree object** (`commit-tree`), re-judged from git objects right before the push. Branch `agent/<id>`, never overwritten, DRAFT PR | `publisher.mjs: publish()` |
-| Cleanup | Every container/network is registered **before** it starts and removed on success, failure, timeout, SIGINT/SIGTERM/SIGHUP; containers first, network last. In-container hard deadline too | `launcher.mjs`, `main.mjs` |
+| Cleanup | Launcher **and publisher** register every container, worktree and temp path **before** creating it and remove them on success, failure, per-step timeout, a hard overall deadline, SIGINT/SIGTERM/SIGHUP and uncaught errors. Docker runs are async so signals are handled while they run. Containers carry the label `care-hub-agent=1` and an in-container deadline; after a crash that code cannot survive (`kill -9`, power loss) run `node scripts/agent/cleanup.mjs --yes` | `launcher.mjs`, `resources.mjs`, `publisher.mjs`, `cleanup.mjs`, `main.mjs` |
 | Approval | No auto-merge, no deploy, no production DB access anywhere in the chain | By construction; you merge |
 
 Everything fails closed: no Docker, no image, no key, failed self-test, invalid task, a secret in the snapshot, a missing/stale/elevated investigation, an unapplyable patch, a failed re-verification: all stop the run. There is no "run without the sandbox" option.
@@ -39,6 +41,13 @@ Everything fails closed: no Docker, no image, no key, failed self-test, invalid 
 ## GitHub Free
 
 No branch protection or required reviews on a private personal repo. So the agent has no GitHub credential at all; the publisher runs on **your** machine with **your** `git`/`gh` login, pushing only `agent/<task-id>` and opening a draft PR (if drafts are unavailable on your plan, `gh pr create --draft` fails closed). Merging stays a manual click. Optional extra brake: turn Netlify auto-publish off.
+
+## Environment and accounts needed
+
+* A machine (Linux or macOS) with **Docker Engine/Desktop running**, a few GB of RAM free (6 GB per container) and ~10 GB disk; `git`, **Node 22**, and the **GitHub CLI `gh`** logged in as the repo owner (`gh auth status`).
+* **Anthropic API account** with a **new API key dedicated to this agent and a low monthly spend limit** (console: create a workspace/key with a limit). Exported only in the shell that runs `investigate.mjs` / `run-agent.mjs`; it is handed to the gateway container only.
+* Network: outbound access from that machine to `registry.npmjs.org`, `github.com` and `api.anthropic.com` (image build and publishing). The sandboxes themselves have none.
+* No other account or secret. The agent and verification containers get **no** GitHub, Supabase, Netlify or cron credentials.
 
 ## One-time setup (the minimum)
 
@@ -55,10 +64,11 @@ No branch protection or required reviews on a private personal repo. So the agen
 ```json
 { "schema_version": 1, "id": "fix-example", "type": "bugfix", "title": "...", "goal": "what is wrong, how to see it, what correct looks like", "proven_when": "...",
   "allowed_paths": ["src/lib/exampleModel.js", "src/lib/__tests__/exampleModelBug.test.js"], "regression_test": "src/lib/__tests__/exampleModelBug.test.js",
+  "expected_failure": "expected 'null' to be ''",   // text the failing assertion message must contain: the defect, not just any failure
   "modifiable_tests": [], "test_commands": ["npx vitest run src/lib/__tests__/exampleModelBug.test.js"] }
 ```
 
-`require_investigation` defaults to **true**. Implementation then needs a **fresh** (same commit), **ready** (no protected file needed) investigation of the same task and type, and the task may only **narrow** what it proposed. Wildcards in `allowed_paths` are allowed only in the file name or as a trailing `/**` under three literal directories, and never over a protected area.
+Every task names `required_tests` (1-3 NEW `*.test.*` files inside `allowed_paths`; a bug fix defaults to its regression test). The publisher must see each of them run and pass. `require_investigation` defaults to **true**. Implementation then needs a **fresh** (same commit), **ready** (no protected file needed) investigation of the same task and type, and the task may only **narrow** what it proposed. Wildcards in `allowed_paths` are allowed only in the file name or as a trailing `/**` under three literal directories, and never over a protected area.
 
 ## Protected areas (never changeable through this workflow)
 
@@ -96,6 +106,8 @@ Unit tests prove the argv, policy, gateway logic, publisher pipeline and loop. T
 ## Review findings addressed after the independent diff review
 
 Nested `.gitattributes`/`.gitignore`/`.npmrc` denied everywhere and the verification archive must list exactly the tree's files; red/green need exit code + reporter; inspector signal disabled; the gateway parses request bodies and refuses MCP servers, server-side tools (web/code/computer), dangerous betas and non-Claude models, prefers IPv4, and exits on its own after 4 hours; more protected money/access/shell code (token-based name rules, prefix directory rules, App/Layout/nav/ViewAs/MFA/public); wildcards need three literal directory levels; an added test must contain a test case with an assertion; assertion counts ignore comments and bare `expect()`; `/sbin/docker-init` mount tolerated; cross-references neutralised; tooling-equals-main check runs before verification when publishing; launcher signal handlers install before any Docker call; default snapshot ref is fetched first.
+
+Since then (final hardening): tests run as a separate user from the verification runner (finding 1); required tests are proven by trusted reporter evidence, with red-for-the-expected-defect and green for bug fixes (finding 2); the publisher registers and releases everything it creates, handles signals and deadlines, and ships `cleanup.mjs` (finding 3).
 
 Still open (documented, not fixed): tests under a different uid from the runner; verify-time check that the new test file actually ran (the task's own test command must cover it); the publisher has no signal handler of its own (relies on `--rm`, Docker signal proxying and the in-container deadline); the image's task validator and the host's can drift (rebuild the image after merging tooling changes).
 

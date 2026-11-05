@@ -118,10 +118,10 @@ describe("investigation report: the model proposes, the harness decides", () => 
     expect(run(r).report.status).toBe("needs_elevated_review");
   });
   it("a bug investigation needs a probable cause and a regression test", () => {
-    const bug = baseTask({ type: "bugfix", id: "thing-bug", allowed_paths: ["src/lib/thingModel.js", "src/lib/__tests__/thingBug.test.js"], regression_test: "src/lib/__tests__/thingBug.test.js" });
+    const bug = baseTask({ type: "bugfix", id: "thing-bug", allowed_paths: ["src/lib/thingModel.js", "src/lib/__tests__/thingBug.test.js"], regression_test: "src/lib/__tests__/thingBug.test.js", required_tests: ["src/lib/__tests__/thingBug.test.js"], expected_failure: "expected null to be" });
     const r = good(); r.proposed_allowed_paths = ["src/lib/thingModel.js", "src/lib/__tests__/thingBug.test.js"]; r.new_tests_needed = [{ path: "src/lib/__tests__/thingBug.test.js", description: "reproduces" }]; r.affected = [{ path: "src/lib/thingModel.js", reason: "bug" }];
     expect(run(r, bug).ok).toBe(false);
-    r.probable_cause = "fmt stringifies null as the text null instead of empty"; r.regression_test = "src/lib/__tests__/thingBug.test.js";
+    r.probable_cause = "fmt stringifies null as the text null instead of empty"; r.regression_test = "src/lib/__tests__/thingBug.test.js"; expect(run(r, bug).ok).toBe(false); r.expected_failure = "expected null to be";
     const v = run(r, bug); expect(v.errors).toEqual([]); expect(v.report.regression_test).toBe("src/lib/__tests__/thingBug.test.js");
   });
   it("extracts JSON from a fenced block or plain text, and nothing from prose", () => {
@@ -135,7 +135,7 @@ describe("investigation report: the model proposes, the harness decides", () => 
   describe("the gate between investigation and implementation", () => {
     const ready = () => run(good()).report;
     it("passes only for the same task, type and commit, and may only narrow the report", () => {
-      const rep = ready(); const t = baseTask({ id: "thing-task", allowed_paths: ["src/components/things/ThingTab.jsx", "src/lib/thingCsv.js"] });
+      const rep = ready(); const t = baseTask({ id: "thing-task", allowed_paths: ["src/components/things/ThingTab.jsx", "src/lib/thingCsv.js", "src/lib/__tests__/thingCsv.test.js"], required_tests: ["src/lib/__tests__/thingCsv.test.js"] });
       expect(investigationCoversTask({ report: rep, task: t, sourceSha: rep.source_sha }).ok).toBe(true);
       expect(investigationCoversTask({ report: rep, task: t, sourceSha: "b".repeat(40) }).why.join()).toMatch(/different commit/);
       expect(investigationCoversTask({ report: rep, task: { ...t, id: "other-task" }, sourceSha: rep.source_sha }).ok).toBe(false);

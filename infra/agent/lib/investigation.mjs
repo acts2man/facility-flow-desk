@@ -70,8 +70,11 @@ export function validateInvestigation({ raw, task, index, root, sourceSha }) {
   if (task.type === "bugfix" && !regression_test) err("a bug investigation needs a regression_test path");
 
   // The proposed allow-list must itself be a valid, unprotected task allow-list.
+  const expected_failure = clean(raw.expected_failure, 200);
+  if (task.type === "bugfix" && expected_failure.length < 6) err("a bug investigation needs expected_failure (text the failing assertion message will contain)");
   const probe = validateTask({ schema_version: 1, id: "probe-task", title: "probe", goal: "probe goal for validation", proven_when: "probe proof text", allowed_paths: proposed_allowed_paths.length ? proposed_allowed_paths : ["src/probe/probe/probe.js"], test_commands: ["npx vitest run"],
-    ...(task.type === "bugfix" ? { type: "bugfix", regression_test } : {}), ...(proposed_modifiable_tests.length ? { modifiable_tests: proposed_modifiable_tests } : {}) });
+    required_tests: new_tests_needed.map((t) => t.path).filter((p) => /\.(test|spec)\./.test(p)).slice(0, 3),
+    ...(task.type === "bugfix" ? { type: "bugfix", regression_test, expected_failure } : {}), ...(proposed_modifiable_tests.length ? { modifiable_tests: proposed_modifiable_tests } : {}) });
   if (!probe.ok) for (const m of probe.errors) err(`proposed task shape: ${m}`);
 
   if (errors.length) return { ok: false, errors, report: null };
@@ -89,7 +92,7 @@ export function validateInvestigation({ raw, task, index, root, sourceSha }) {
     status: needs ? "needs_elevated_review" : "ready",
     elevated_reason: needs ? clean(protected_hits.length ? `protected paths: ${protected_hits.map((h) => h.path).join(", ")}` : raw.elevated_reason, 600) : "",
     summary, understanding, probable_cause, affected, related, db_dependencies, permissions, existing_tests, new_tests_needed,
-    proposed_allowed_paths, proposed_modifiable_tests, regression_test: regression_test ?? undefined, plan, risks,
+    proposed_allowed_paths, proposed_modifiable_tests, regression_test: regression_test ?? undefined, expected_failure: expected_failure || undefined, plan, risks,
     computed: { protected_hits, dependents: computed_dependents, index_fresh: stale.fresh, index_drift: stale.counts ?? null },
   };
   return { ok: true, errors: [], report };
@@ -129,6 +132,8 @@ export function investigationCoversTask({ report, task, sourceSha }) {
   const mod = new Set(report.proposed_modifiable_tests ?? []);
   for (const t of task.modifiable_tests ?? []) if (!mod.has(t)) why.push(`modifiable test not supported by the investigation: ${t}`);
   if (task.type === "bugfix" && report.regression_test !== task.regression_test) why.push("regression_test differs from the investigation");
+  const planned = new Set((report.new_tests_needed ?? []).map((t) => t.path));
+  for (const t of task.required_tests ?? []) if (!planned.has(t)) why.push(`required test not planned by the investigation: ${t}`);
   return { ok: why.length === 0, why };
 }
 
@@ -138,6 +143,8 @@ export function proposeTask({ report, title, goal, proven_when }) {
     schema_version: 1, id: report.task_id, type: report.type, title, goal, proven_when,
     allowed_paths: report.proposed_allowed_paths, ...(report.proposed_modifiable_tests.length ? { modifiable_tests: report.proposed_modifiable_tests } : {}),
     ...(report.type === "bugfix" ? { regression_test: report.regression_test } : {}),
+    required_tests: report.new_tests_needed.map((t) => t.path).filter((p) => /\.(test|spec)\./.test(p)).slice(0, 3),
+    ...(report.type === "bugfix" ? { expected_failure: report.expected_failure } : {}),
     test_commands: [`npx vitest run ${report.new_tests_needed[0].path}`],
   };
 }

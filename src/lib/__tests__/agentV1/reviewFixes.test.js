@@ -16,7 +16,7 @@ import { assertHardened, verifyArgs, gatewayArgs } from "../../../../scripts/age
 import { tempRepo, G, baseTask } from "./helpers.js";
 
 const f = (filename, over = {}) => ({ filename, status: "modified", mode: "100644", old_mode: "100644", added: 5, deleted: 0, binary: false, ...over });
-const good = { id: "demo-task", schema_version: 1, title: "T", goal: "A goal that is long enough.", proven_when: "It works fine.", test_commands: ["npx vitest run"] };
+const good = { id: "demo-task", schema_version: 1, title: "T", goal: "A goal that is long enough.", proven_when: "It works fine.", required_tests: ["src/components/transportation/__tests__/x.test.js"], test_commands: ["npx vitest run"] };
 
 describe("review #1: git attribute files cannot hide files from verification", () => {
   it.each(["src/lib/.gitattributes", "a/b/c/.gitignore", "x/.gitmodules", "src/lib/.npmrc", "src/lib/.gitkeep"])("refuses %s anywhere in the tree", (p) => { expect(protectedReason(p)).not.toBeNull(); });
@@ -80,13 +80,13 @@ describe("review #5: more money / access / shell code is protected", () => {
   });
   it.each(["src/lib/a b.js", "src/lib/a⁠b.js", "src/lib/a­b.js", "src/lib/a　b.js"])("refuses look-alike space / invisible characters in %j", (p) => { expect(unusualPathReason(p)).not.toBeNull(); });
   it("a task cannot use a wildcard in a shallow directory (src/lib/*)", () => {
-    for (const g of ["src/lib/*", "src/lib/*.js", "src/components/*.jsx"]) expect(validateTask({ ...good, allowed_paths: [g] }).ok, g).toBe(false);
-    expect(validateTask({ ...good, allowed_paths: ["src/components/transportation/*.jsx"] }).ok).toBe(true);
+    for (const g of ["src/lib/*", "src/lib/*.js", "src/components/*.jsx"]) expect(validateTask({ ...good, allowed_paths: [g, "src/components/transportation/__tests__/x.test.js"] }).ok, g).toBe(false);
+    expect(validateTask({ ...good, allowed_paths: ["src/components/transportation/*.jsx", "src/components/transportation/__tests__/x.test.js"] }).ok).toBe(true);
   });
 });
 
 describe("review #6/#7: a 'new test' must be real, and weakening is measured on comment-free matcher counts", () => {
-  const T = baseTask({ allowed_paths: ["src/lib/__tests__/a.test.js", "src/lib/__tests__/old.test.js"], modifiable_tests: ["src/lib/__tests__/old.test.js"] });
+  const T = baseTask({ required_tests: ["src/lib/__tests__/a.test.js"], allowed_paths: ["src/lib/__tests__/a.test.js", "src/lib/__tests__/old.test.js"], modifiable_tests: ["src/lib/__tests__/old.test.js"] });
   const added = f("src/lib/__tests__/a.test.js", { status: "added" });
   const run = (next) => evaluateTestChanges({ files: [added], task: T, contents: { "src/lib/__tests__/a.test.js": { old: "", next } } }).map((x) => x.rule);
   it("an empty, comment-only or assertion-free added test does not satisfy the requirement", () => {
@@ -110,7 +110,7 @@ describe("review #6/#7: a 'new test' must be real, and weakening is measured on 
 describe("review #8-#10: first-run and hygiene fixes", () => {
   it("the init binary mount that older Docker adds is not flagged", () => { expect(unexpectedMounts("1 0 0:1 / / ro - overlay overlay rw\n2 1 8:1 /usr/bin/docker-init /sbin/docker-init ro - ext4 /dev/sda1 rw")).toEqual([]); });
   it("memory and tmpfs sizes are bounded and non-zero", () => {
-    const v = verifyArgs({ name: "agentverify-12345", taskFile: "/tmp/care/r/task.json" });
+    const v = verifyArgs({ name: "agentverify-12345", taskFile: "/tmp/care/r/task.json", nonce: "cd".repeat(16) });
     const m = [...v]; m[m.indexOf("--memory") + 1] = "0g"; m[m.indexOf("--memory-swap") + 1] = "0g"; expect(() => assertHardened(m, { kind: "verify", runRoot: "/tmp/care" })).toThrow();
     const t = [...v]; t[t.indexOf("--tmpfs") + 1] = "/work:rw,exec,nosuid,nodev,size=9999g,uid=10001,gid=10001"; expect(() => assertHardened(t, { kind: "verify", runRoot: "/tmp/care" })).toThrow();
   });

@@ -4,7 +4,8 @@
 // agent/<task-id> and opens a DRAFT PR using YOUR git and gh credentials. Nothing is merged or deployed.
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { run } from "./lib/exec.mjs";
+import { run, runAsync } from "./lib/exec.mjs";
+import { makeResources, installGuards } from "./lib/resources.mjs";
 import { prepare, publish, assertToolingMatchesMain } from "./lib/publisher.mjs";
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
@@ -13,12 +14,18 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   const [runDir, taskFile] = args.filter((a) => !a.startsWith("--"));
   if (!runDir || !taskFile) { console.error("usage: publish.mjs <run-dir> <task.json> [--publish]"); process.exit(64); }
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+  const resources = makeResources(run);
+  const uninstall = installGuards(resources, { deadlineMs: 2 * 60 * 60_000, log: (m) => console.error(`publisher: ${m}; cleaning up`) });
+  const mixed = (cmd, args, o) => (cmd === "docker" ? runAsync(cmd, args, o) : run(cmd, args, o));   // long container runs stay interruptible
   try {
     if (doPublish) assertToolingMatchesMain({ repoRoot, run });   // before any verification runs with this checkout
-    const p = prepare({ repoRoot, runDir: path.resolve(runDir), hostTaskFile: path.resolve(taskFile), run });
-    if (!p.ok) { console.error(`REFUSED at ${p.stage}: ${p.why}`); if (p.detail) console.error(JSON.stringify(p.detail, null, 2)); process.exit(1); }
-    console.log(`Verified: ${p.totals.files} files, ${p.totals.added} added lines.\nPR body: ${path.join(path.resolve(runDir), "pr-body.md")}`);
-    if (!doPublish) { console.log("Dry run only. Re-run with --publish to push the branch and open a DRAFT PR."); process.exit(0); }
-    console.log(publish({ repoRoot, prepared: p, run }));
-  } catch (e) { console.error(`REFUSED: ${e.message}`); process.exit(2); }
+    const p = await prepare({ repoRoot, runDir: path.resolve(runDir), hostTaskFile: path.resolve(taskFile), run: mixed, resources });
+    if (!p.ok) { console.error(`REFUSED at ${p.stage}: ${p.why}`); if (p.detail) console.error(JSON.stringify(p.detail, null, 2)); process.exitCode = 1; }
+    else {
+      console.log(`Verified: ${p.totals.files} files, ${p.totals.added} added lines.\nPR body: ${path.join(path.resolve(runDir), "pr-body.md")}`);
+      if (!doPublish) console.log("Dry run only. Re-run with --publish to push the branch and open a DRAFT PR.");
+      else console.log(publish({ repoRoot, prepared: p, run }));
+    }
+  } catch (e) { console.error(`REFUSED: ${e.message}`); process.exitCode = 2; }
+  finally { uninstall(); resources.cleanup(); }
 }

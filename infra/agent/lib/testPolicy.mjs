@@ -53,6 +53,10 @@ export function evaluateTestChanges({ files, task, contents }) {
     if (a1 > a0 && countCases(c.next) > countCases(c.old)) strengthened++;
   }
 
+  for (const rt of task.required_tests ?? []) {
+    const rf = files.find((x) => x.filename === rt);
+    if (!rf || rf.status !== "added") add("required-test-missing", rt, "the task's required test must be a NEW file in the patch");
+  }
   if (task.require_new_test !== false && added + strengthened === 0) add("no-new-test", "", "the patch adds no new test (or strengthens none): every change must come with a regression test");
   if (task.type === "bugfix" && task.regression_test) {
     const f = files.find((x) => x.filename === task.regression_test);

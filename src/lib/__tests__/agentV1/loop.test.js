@@ -111,8 +111,8 @@ describe("BUGFIX: reproduce (red) then fix (green)", () => {
 });
 
 describe("INVESTIGATION stage is read-only", () => {
-  const GOODREPORT = { summary: "Fix thing formatting", understanding: "thing.js builds the value returned to the tab.", probable_cause: "thing.js returns the old constant instead of the computed value.", affected: [{ path: "src/lib/thing.js", reason: "bug" }], related: [], existing_tests: [], new_tests_needed: [{ path: "src/lib/__tests__/thing.test.js", description: "reproduces" }], proposed_allowed_paths: ["src/lib/thing.js", "src/lib/__tests__/thing.test.js"], regression_test: "src/lib/__tests__/thing.test.js", plan: ["write test", "fix"], risks: [] };
-  const inv = (steps, t = task({ type: "bugfix", id: "demo-bug", regression_test: "src/lib/__tests__/thing.test.js" })) => {
+  const GOODREPORT = { summary: "Fix thing formatting", understanding: "thing.js builds the value returned to the tab.", probable_cause: "thing.js returns the old constant instead of the computed value.", affected: [{ path: "src/lib/thing.js", reason: "bug" }], related: [], existing_tests: [], new_tests_needed: [{ path: "src/lib/__tests__/thing.test.js", description: "reproduces" }], proposed_allowed_paths: ["src/lib/thing.js", "src/lib/__tests__/thing.test.js"], regression_test: "src/lib/__tests__/thing.test.js", expected_failure: "expected old to be", plan: ["write test", "fix"], risks: [] };
+  const inv = (steps, t = task({ type: "bugfix", id: "demo-bug", regression_test: "src/lib/__tests__/thing.test.js", expected_failure: "expected old to be" })) => {
     const index = buildIndex({ root: repo, domains: [] });
     return runInvestigation({ task: t, repoDir: repo, outDir: out, index, root: repo, sourceSha: "a".repeat(40), claudeBin: makeStub(dir, steps), env: { PATH: process.env.PATH, HOME: dir } });
   };

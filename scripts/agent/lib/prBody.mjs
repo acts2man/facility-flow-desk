@@ -5,11 +5,12 @@ const ZW = String.fromCharCode(0x200b);
 const neutral = (s, max) => String(s ?? "").replace(/`/g, "'").replace(/@/g, "@" + ZW).replace(/#(?=\d)/g, "#" + ZW).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").slice(0, max);
 const md = (s) => String(s ?? "").replace(/[\r\n]+/g, " ").replace(/#(?=\d)/g, "#" + ZW).replace(/[`*_<>\[\]|@#()!\\]/g, (c) => (c === "@" ? "@" + ZW : "\\" + c));
 const num = (n) => (Number.isFinite(Number(n)) ? Math.trunc(Number(n)) : 0);
-const LABEL = { "offline self-test": "Offline sandbox self-test", "verify-red": "Regression test FAILS on the unfixed code (red)", "verify-green": "Regression test PASSES on the fixed code (green)", verify: "Tests + build in a fresh no-network sandbox" };
+const LABEL = { "offline self-test": "Offline sandbox self-test", "verify-red": "Regression test FAILS on the unfixed code (red)", "verify-green": "Regression test PASSES on the fixed code (green)", "verify-required": "Required new test(s) RAN and PASSED (trusted reporter evidence)", verify: "Tests + build in a fresh no-network sandbox" };
+const count = (s) => { const f = s?.verdict?.details?.files; return Array.isArray(f) ? ` — ${f.map((x) => `${num(x.passed)}/${num(x.declared)} declared cases`).filter((t) => !t.startsWith("0/0")).join(", ")}`.replace(/ — $/, "") : ""; };
 
 export function buildPrBody({ task, steps, files, totals, agent, agentNotes, sourceSha, investigation }) {
   const rows = (files ?? []).map((f) => `- \`${String(f.filename).replace(/`/g, "")}\` (+${num(f.added)}/-${num(f.deleted)}, ${f.status === "added" ? "new" : "modified"})`).join("\n");
-  const checks = (steps ?? []).map((s) => `- ${LABEL[s.step] ?? "Check"}: ${s.ok ? "passed" : "FAILED"} (exit ${num(s.code)})`).join("\n");
+  const checks = (steps ?? []).map((s) => `- ${LABEL[s.step] ?? "Check"}: ${s.ok ? "passed" : "FAILED"} (exit ${num(s.code)})${s.ok ? count(s) : ""}`).join("\n");
   return [
     `## ${md(task.title).slice(0, 120)}`, "",
     `Prepared by the autonomous developer for task \`${task.id}\` (${task.type}). **Draft. A human must review and merge; nothing deploys until then.**`, "",

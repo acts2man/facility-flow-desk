@@ -5,18 +5,19 @@ import { agentArgs, investigateArgs, selftestArgs, verifyArgs, gatewayArgs, asse
 import { REPO_ROOT } from "./helpers.js";
 
 const R = "/tmp/care-hub-agent";
+const NONCE = "ab".repeat(16);
 const p = { name: "agent-demo-1234", network: "agentnet-demo-1234", gateway: "agentgw-demo-1234", taskFile: `${R}/demo/task.json`, planFile: `${R}/demo/plan.md`, sourceSha: "a".repeat(40) };
 const ra = { runRoot: R };
 const kinds = {
   agent: () => agentArgs(p), investigate: () => investigateArgs(p), selftest: () => selftestArgs(p), "selftest-offline": () => selftestArgs({ ...p, offline: true }),
-  verify: () => verifyArgs({ name: "agentverify-12345", taskFile: p.taskFile }), gateway: () => gatewayArgs({ name: p.gateway, network: p.network }),
+  verify: () => verifyArgs({ name: "agentverify-12345", taskFile: p.taskFile, nonce: NONCE }), gateway: () => gatewayArgs({ name: p.gateway, network: p.network }),
 };
 
 describe("docker argv: builders pass the allowlist parser", () => {
   for (const [k, mk] of Object.entries(kinds)) it(`${k} is accepted`, () => { expect(assertHardened(mk(), { kind: k, ...ra })).toBe(true); });
   it("verify steps red/green/verify are the only verify modes", () => {
-    for (const step of ["verify", "verify-red", "verify-green"]) expect(assertHardened(verifyArgs({ name: "agentverify-12345", taskFile: p.taskFile, step }), { kind: "verify", ...ra })).toBe(true);
-    expect(() => assertHardened(verifyArgs({ name: "agentverify-12345", taskFile: p.taskFile, step: "agent" }), { kind: "verify", ...ra })).toThrow();
+    for (const step of ["verify", "verify-required", "verify-red", "verify-green"]) expect(assertHardened(verifyArgs({ name: "agentverify-12345", taskFile: p.taskFile, step, nonce: NONCE }), { kind: "verify", ...ra })).toBe(true);
+    expect(() => assertHardened(verifyArgs({ name: "agentverify-12345", taskFile: p.taskFile, step: "agent", nonce: NONCE }), { kind: "verify", ...ra })).toThrow();
   });
 });
 
@@ -31,8 +32,8 @@ describe("M3/H9: the real model key never reaches the sandbox", () => {
   it("only the gateway takes the key, by name (no value in argv)", () => {
     const g = kinds.gateway(); expect(g).toContain("ANTHROPIC_API_KEY"); expect(g.join(" ")).not.toMatch(/ANTHROPIC_API_KEY=/);
   });
-  it("verification containers get no environment at all, and no network", () => {
-    const v = kinds.verify(); expect(v).not.toContain("-e"); expect(v[v.indexOf("--network") + 1]).toBe("none");
+  it("verification containers get exactly the publisher nonce, and no network", () => {
+    const v = kinds.verify(); expect(v.filter((x) => x === "-e")).toHaveLength(1); expect(v).toContain(`AGENT_NONCE=${NONCE}`); expect(v[v.indexOf("--network") + 1]).toBe("none"); expect(v.join(" ")).not.toMatch(/ANTHROPIC|sk-ant/);
   });
   it.each([
     ["a real-looking key in a sandbox", "agent", (a) => a.splice(a.indexOf(`ANTHROPIC_API_KEY=${PLACEHOLDER_KEY}`), 1, "ANTHROPIC_API_KEY=sk-ant-api03-" + "x".repeat(30))],
@@ -41,6 +42,8 @@ describe("M3/H9: the real model key never reaches the sandbox", () => {
     ["a value-bearing credential", "agent", (a) => a.splice(1, 0, "-e", "SUPABASE_KEY=abc")],
     ["a base url to the internet", "agent", (a) => a.splice(a.findIndex((x) => x.startsWith("ANTHROPIC_BASE_URL")), 1, "ANTHROPIC_BASE_URL=https://evil.example")],
     ["a model key given to verification", "verify", (a) => a.splice(1, 0, "-e", "ANTHROPIC_API_KEY")],
+    ["a malformed nonce", "verify", (a) => { a[a.indexOf(`AGENT_NONCE=${NONCE}`)] = "AGENT_NONCE=short"; }], ["a missing nonce", "verify", (a) => a.splice(a.indexOf(`AGENT_NONCE=${NONCE}`) - 1, 2)],
+    ["a second variable for verification", "verify", (a) => a.splice(1, 0, "-e", "FOO=bar")], ["any env for the offline self-test", "selftest-offline", (a) => a.splice(1, 0, "-e", `AGENT_NONCE=${NONCE}`)],
     ["a key VALUE in the gateway argv", "gateway", (a) => a.splice(a.indexOf("ANTHROPIC_API_KEY"), 1, "ANTHROPIC_API_KEY=sk-ant-api03-" + "y".repeat(30))],
   ])("refuses %s", (_n, kind, fn) => { const a = kinds[kind](); fn(a); expect(() => assertHardened(a, { kind, ...ra })).toThrow(/refusing/); });
 });
@@ -70,6 +73,23 @@ describe("dangerous mounts and execution overrides are refused (allowlist parser
     ["missing /out tmpfs", (a) => { const i = a.findIndex((x) => x.startsWith("/out:")); a.splice(i - 1, 2); }],
   ];
   it.each(cases)("agent refuses: %s", (_n, fn) => { const a = agentArgs(p); fn(a); expect(() => assertHardened(a, { kind: "agent", ...ra })).toThrow(/refusing/); });
+  describe("verification isolation (finding 1): runner root + exactly SETUID/SETGID/KILL, tests as another user", () => {
+    const VK = ["verify", "selftest-offline"];
+    const mk = (k) => (k === "verify" ? kinds.verify() : kinds["selftest-offline"]());
+    it("the verification runner is root with exactly three capabilities, tmpfs owned by the test user, and nothing else extra", () => {
+      for (const k of VK) { const a = mk(k); expect(a[a.indexOf("--user") + 1]).toBe("0:0"); expect(a.filter((x, i) => a[i - 1] === "--cap-add")).toEqual(["SETUID", "SETGID", "KILL"]); expect(a.join(" ")).toContain("uid=10002,gid=10002"); expect(a.join(" ")).not.toContain("uid=10001"); }
+    });
+    it.each([["an extra capability", (a) => a.splice(a.indexOf("--cap-add"), 0, "--cap-add", "SYS_ADMIN")], ["a missing capability", (a) => a.splice(a.indexOf("--cap-add"), 2)],
+      ["DAC_OVERRIDE", (a) => a.splice(a.indexOf("--cap-add"), 0, "--cap-add", "DAC_OVERRIDE")], ["SYS_PTRACE", (a) => a.splice(a.indexOf("--cap-add"), 0, "--cap-add", "SYS_PTRACE")],
+      ["running the runner as the test user (no separation)", (a) => { a[a.indexOf("--user") + 1] = "10002:10002"; }], ["running the runner as the agent user", (a) => { a[a.indexOf("--user") + 1] = "10001:10001"; }],
+      ["tmpfs owned by the agent user", (a) => { for (let i = 0; i < a.length; i++) a[i] = a[i].replace(/uid=10002,gid=10002/, "uid=10001,gid=10001"); }], ["cap-drop missing", (a) => a.splice(a.indexOf("--cap-drop"), 2)],
+      ["a network", (a) => { a[a.indexOf("--network") + 1] = "agentnet-x-1234"; }], ["a writable root fs", (a) => a.splice(a.indexOf("--read-only"), 1)], ["the label removed", (a) => a.splice(a.indexOf("--label"), 2)]])("refuses %s", (_n, fn) => {
+      for (const k of VK) { const a = mk(k); fn(a); expect(() => assertHardened(a, { kind: k, ...ra }), k).toThrow(/refusing/); }
+    });
+    it("no sandbox or gateway container may be root or hold added capabilities", () => {
+      for (const k of ["agent", "investigate", "selftest", "gateway"]) { const a = kinds[k](); a[a.indexOf("--user") + 1] = "0:0"; expect(() => assertHardened(a, { kind: k, ...ra }), k).toThrow(); const b = kinds[k](); b.splice(1, 0, "--cap-add", "SETUID"); expect(() => assertHardened(b, { kind: k, ...ra }), k).toThrow(); }
+    });
+  });
   it("selftest/investigate/verify/gateway refuse the same core mutations", () => {
     for (const k of ["investigate", "selftest", "verify", "gateway"]) for (const fn of [(a) => a.splice(1, 0, "--privileged"), (a) => a.splice(1, 0, "-v", "/:/h"), (a) => a.splice(a.indexOf("--user"), 2), (a) => { a[a.indexOf("--cap-drop") + 1] = "NONE"; }]) {
       const a = kinds[k](); fn(a); expect(() => assertHardened(a, { kind: k, ...ra }), k).toThrow(/refusing/);
