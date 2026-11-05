@@ -18,6 +18,7 @@ import { containsSecretValue } from "./secretValue.mjs";
 import { text, dockerEnv } from "./exec.mjs";
 import { makeResources } from "./resources.mjs";
 import { safeEnv } from "../../../infra/agent/lib/safeEnv.mjs";
+import { gitSafeEnv } from "../../../infra/agent/lib/gitEnv.mjs";
 import { gitEnv } from "./trust.mjs";
 
 const fail = (stage, why, detail) => ({ ok: false, stage, why, detail });
@@ -51,7 +52,7 @@ export function judgePatch({ repoRoot, sha, patchFile, task, resources }) {
 /** Base tree + ONLY the given paths taken from `tree`. This is the tree the regression test must fail on. */
 export function treeWithPaths({ repoRoot, base, tree, paths }) {
   const idxFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "care-hub-idx-")), "index");
-  const env = { ...safeEnv(), GIT_INDEX_FILE: idxFile };
+  const env = { ...gitSafeEnv(), GIT_INDEX_FILE: idxFile };
   const g = (args, input) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: repoRoot, env, input, maxBuffer: 64 * 1024 * 1024 }).toString().trim();
   try {
     g(["read-tree", base]);

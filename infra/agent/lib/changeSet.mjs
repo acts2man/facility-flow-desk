@@ -3,12 +3,12 @@
 // drivers disabled. Nothing from the patch is executed.
 
 import { execFileSync } from "node:child_process";
-import { safeEnv } from "./safeEnv.mjs";
+import { gitSafeEnv } from "./gitEnv.mjs";
 
 const SAFE = ["-c", "core.quotepath=off", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.external=", "-c", "core.attributesFile=/dev/null"];
 
 export function git(args, { cwd, input, maxBuffer = 512 * 1024 * 1024 } = {}) {
-  return execFileSync("git", [...SAFE, ...args], { cwd, input, maxBuffer, env: safeEnv(), stdio: ["pipe", "pipe", "pipe"] });
+  return execFileSync("git", [...SAFE, ...args], { cwd, input, maxBuffer, env: gitSafeEnv(), stdio: ["pipe", "pipe", "pipe"] });
 }
 
 /** Parse `git diff --raw -z --no-renames`. A rename shows as delete + add, so both paths are judged. */

@@ -9,7 +9,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { protectedReason, matchesGlob } from "./policy.mjs";
 import { isTestFile } from "./testPolicy.mjs";
-import { safeEnv } from "./safeEnv.mjs";
+import { gitSafeEnv } from "./gitEnv.mjs";
 
 export const INDEX_VERSION = 1;
 const SRC_RE = /^(src\/.*\.(jsx?|tsx?|mjs)|supabase\/functions\/.*\.(ts|js))$/;
@@ -17,7 +17,7 @@ const DOC_RE = /^(docs\/(?!archive\/|agent\/).*\.md|src\/[A-Za-z_]+\.md|[A-Z_]+\
 const EXTS = ["", ".js", ".jsx", ".ts", ".tsx", ".mjs", "/index.js", "/index.jsx", "/index.ts", "/index.tsx"];
 const MAX_BYTES = 600_000;
 
-const git = (root, args) => execFileSync("git", ["-c", "core.quotepath=off", ...args], { cwd: root, maxBuffer: 256 * 1024 * 1024, env: safeEnv() });
+const git = (root, args) => execFileSync("git", ["-c", "core.quotepath=off", ...args], { cwd: root, maxBuffer: 256 * 1024 * 1024, env: gitSafeEnv() });
 
 /** [{ path, sha }] of every tracked file (index version, NUL-safe). */
 export function trackedFiles(root) {

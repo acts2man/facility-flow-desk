@@ -3,9 +3,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { trustedPath, gitEnv, chainProblems, resolveSystemBinary, checkEnvironment, checkDockerConfig, checkLocalGitConfig, parseConfigZ, checkHooks, preflightTrust, SYSTEM_DIRS, GIT_HARDENING } from "../../../../scripts/agent/lib/trust.mjs";
+import { detached, trustedPath, gitEnv, chainProblems, resolveSystemBinary, checkEnvironment, checkDockerConfig, checkLocalGitConfig, parseConfigZ, checkHooks, preflightTrust, SYSTEM_DIRS, GIT_HARDENING } from "../../../../scripts/agent/lib/trust.mjs";
 import { makeSupervisor, installInterruptHandlers, exitWithParent, killGroup } from "../../../../scripts/agent/lib/supervisor.mjs";
 import { childEnv } from "../../../../scripts/agent/lib/hostedGuards.mjs";
+import { verifiedCleanup } from "../../../../scripts/agent/lib/hostedCleanup.mjs";
+import { git as changeSetGit } from "../../../../infra/agent/lib/changeSet.mjs";
+import { archiveTar, resolveCommit } from "../../../../scripts/agent/lib/snapshot.mjs";
 import { renderPublishSummary } from "../../../../scripts/agent/lib/publishGuards.mjs";
 import { REPO_ROOT } from "./helpers.js";
 
@@ -64,7 +67,8 @@ describe("environment, .git/config and hooks of a reused codespace", () => {
     expect(checkDockerConfig("/home/v", rf({ auths: {} }))).toEqual([]); expect(checkDockerConfig("/home/v", { readFile: () => { throw new Error("no file"); } })).toEqual([]);
     expect(checkDockerConfig("/home/v", rf({ currentContext: "default" }))).toEqual([]);
     expect(checkDockerConfig("/home/v", rf({ currentContext: "remote-box" })).join()).toMatch(/context/);
-    for (const k of ["proxies", "cliPluginsExtraDirs", "credsStore"]) expect(checkDockerConfig("/home/v", rf({ [k]: k === "credsStore" ? "x" : k === "cliPluginsExtraDirs" ? ["/tmp"] : { default: { httpProxy: "http://x" } } })).join(), k).toMatch(new RegExp(k));
+    for (const k of ["proxies", "cliPluginsExtraDirs"]) expect(checkDockerConfig("/home/v", rf({ [k]: k === "cliPluginsExtraDirs" ? ["/tmp"] : { default: { httpProxy: "http://x" } } })).join(), k).toMatch(new RegExp(k));
+    expect(checkDockerConfig("/home/v", rf({ credsStore: "dev-containers-x" })), "a credentials helper only matters for pulls").toEqual([]);
     expect(checkDockerConfig("/home/v", { readFile: () => "{bad" })[0]).toMatch(/not valid JSON/);
   });
   it("a hostile PATH does not by itself fail the check (it is ignored, not trusted)", () => { expect(checkEnvironment({ PATH: "./x::/tmp/y:/usr/bin" })).toEqual([]); });
@@ -72,15 +76,25 @@ describe("environment, .git/config and hooks of a reused codespace", () => {
     const good = ["core.repositoryformatversion=0", "remote.origin.url=https://github.com/acts2man/facility-flow-desk", "branch.main.remote=origin"];
     expect(checkLocalGitConfig(good)).toEqual([]);
     for (const bad of ["core.hooksPath=/tmp/h", "core.fsmonitor=/tmp/x", "core.sshCommand=/tmp/x", "credential.helper=!/tmp/x", "url.https://evil/.insteadOf=https://github.com/", "alias.push=!x", "include.path=/tmp/x", "remote.origin.pushurl=https://evil/x", "filter.lfs.process=x", "core.pager=/tmp/x"]) expect(checkLocalGitConfig([...good, bad]).length, bad).toBeGreaterThan(0);
-    for (const bad of ["http.sslverify=false", "http.https://x.example/.extraheader=Authorization: x", "extensions.worktreeconfig=true", "diff.a=b.textconv=x", "http.https://a=b.example/.proxy=http://x"]) expect(checkLocalGitConfig(parseConfigZ(`${bad.replace("=", "\n")}\0`)).length, bad).toBeGreaterThan(0);
+    for (const bad of ["http.sslverify=false", "http.https://x.example/.extraheader=Authorization: x", "extensions.worktreeconfig=true", "http.https://a=b.example/.proxy=http://x"]) expect(checkLocalGitConfig(parseConfigZ(`${bad.replace(/=([^=]*)$/, "\n$1")}\0`)).length, bad).toBeGreaterThan(0);
+    expect(checkLocalGitConfig([["diff.a=b.textconv", "x"]]).length).toBe(1);
     expect(parseConfigZ("http.https://a=b.example/.proxy\nhttp://x\0core.bare\nfalse\0")).toEqual([["http.https://a=b.example/.proxy", "http://x"], ["core.bare", "false"]]);
     expect(checkLocalGitConfig(["remote.origin.url=https://github.com/evil/facility-flow-desk"]).join()).toMatch(/not this repository/);
-    expect(checkLocalGitConfig(["remote.origin.url=git@github.com:acts2man/facility-flow-desk.git"])).toEqual([]);
+    expect(checkLocalGitConfig(["remote.origin.url=git@github.com:acts2man/facility-flow-desk.git"]).join(), "ssh would read ~/.ssh/config").toMatch(/not this repository/);
+    expect(checkLocalGitConfig(["merge.conflictstyle=diff3", "diff.algorithm=patience", "safe.directory=/x", "branch.main.remote=origin", "core.filemode=true"])).toEqual([]);
+    expect(checkLocalGitConfig(["diff.ext.textconv=/tmp/x", "diff.external=/tmp/x", "merge.x.driver=/tmp/x", "submodule.s.update=!x"]).length).toBe(4);
   });
   it("a per-worktree config (invisible to `git config --local`) is refused, in a real repository", () => {
     const d = tmp(); spawnSync("git", ["init", "-q"], { cwd: d }); fs.writeFileSync(path.join(d, ".git/config.worktree"), "[credential]\n\thelper = !evil\n");
     const r = preflightTrust({ env: { PATH: "/usr/bin" }, repoRoot: d, hooksDir: path.join(d, ".git"), dockerHome: tmp(), localConfig: [] });
     expect(r.problems.join()).toMatch(/config\.worktree/);
+  });
+  it("a non-empty .git/info/attributes (filter selection) and a gitfile .git are refused", () => {
+    const d = tmp(); spawnSync("git", ["init", "-q"], { cwd: d }); const gd = path.join(d, ".git"); fs.mkdirSync(path.join(gd, "info"), { recursive: true });
+    const pf = () => preflightTrust({ env: { PATH: "/usr/bin" }, repoRoot: d, hooksDir: gd, dockerHome: tmp(), localConfig: [] }).problems.join();
+    fs.writeFileSync(path.join(gd, "info/attributes"), "# comment\n"); expect(pf()).not.toMatch(/attributes/);
+    fs.writeFileSync(path.join(gd, "info/attributes"), "* filter=x\n"); expect(pf()).toMatch(/attributes/);
+    const f = tmp(); fs.writeFileSync(path.join(f, ".git"), "gitdir: /elsewhere\n"); expect(preflightTrust({ env: { PATH: "/usr/bin" }, repoRoot: f, hooksDir: path.join(f, ".git"), dockerHome: tmp(), localConfig: [] }).problems.join()).toMatch(/not a directory/);
   });
   it("hooks: only the shipped .sample files are acceptable", () => {
     const d = tmp(); fs.mkdirSync(path.join(d, "hooks")); fs.writeFileSync(path.join(d, "hooks/pre-push.sample"), ""); expect(checkHooks(d)).toEqual([]);
@@ -110,6 +124,26 @@ describe("environment, .git/config and hooks of a reused codespace", () => {
     g(gitEnv(base), "init", "-q"); g(gitEnv(base), "status", "--porcelain"); const url = g(gitEnv(base), "ls-remote", "https://github.com/acts2man/none").stderr;
     expect(fs.existsSync(mark)).toBe(false); expect(url).not.toMatch(/evil\.example/);
     g(base, "status"); expect(fs.existsSync(mark)).toBe(true);   // control: with the plain environment the global config does run code
+  });
+  it("gitEnv also drops askpass, editor, pager, protocol and template overrides", () => {
+    const e = gitEnv({ GIT_ASKPASS: "/tmp/a", SSH_ASKPASS: "/tmp/a", SSH_ASKPASS_REQUIRE: "force", GIT_EDITOR: "x", GIT_SEQUENCE_EDITOR: "x", GIT_PAGER: "x", PAGER: "x", GIT_ALLOW_PROTOCOL: "ext", GIT_TEMPLATE_DIR: "/tmp/t", GH_REPO: "evil/x", VSCODE_GIT_ASKPASS_NODE: "x", GITHUB_TOKEN: "t" });
+    for (const k of ["GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_PAGER", "PAGER", "GIT_ALLOW_PROTOCOL", "GIT_TEMPLATE_DIR", "GH_REPO", "VSCODE_GIT_ASKPASS_NODE"]) expect(e[k], k).toBeUndefined();
+    expect(e.GITHUB_TOKEN).toBe("t"); expect(e.GIT_TERMINAL_PROMPT).toBe("0");
+  });
+  it("every git helper that runs with a key or token in its process (changeSet, snapshot, publisher, resources, cleanup) ignores the user's global config: a smudge filter in ~/.gitconfig + .git/info/attributes does NOT run", () => {
+    const home = tmp(), repo = tmp(), mark = path.join(home, "ran"); const evil = path.join(home, "evil.sh"); fs.writeFileSync(evil, `#!/bin/sh\ntouch ${mark}\ncat\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(home, ".gitconfig"), `[filter "x"]\n\tsmudge = ${evil}\n\tclean = ${evil}\n[user]\n\tname = t\n\temail = t@t.invalid\n`);
+    const env = { PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: "1" }; const g = (...a) => spawnSync("git", a, { cwd: repo, encoding: "utf8", env });
+    g("init", "-q"); fs.writeFileSync(path.join(repo, "f.txt"), "x\n"); fs.writeFileSync(path.join(repo, ".git/info/attributes"), "* filter=x\n");
+    g("add", "-A"); g("-c", "commit.gpgsign=false", "commit", "-q", "-m", "i"); fs.rmSync(mark, { force: true });
+    const prevHome = process.env.HOME, prevNs = process.env.GIT_CONFIG_NOSYSTEM; process.env.HOME = home; process.env.GIT_CONFIG_NOSYSTEM = "1";
+    try {
+      const sha = resolveCommit(repo, "HEAD"); archiveTar(repo, sha); changeSetGit(["archive", "--format=tar", "HEAD"], { cwd: repo });
+      const wt = path.join(tmp(), "wt"); changeSetGit(["worktree", "add", "--detach", wt, "HEAD"], { cwd: repo }); changeSetGit(["worktree", "remove", "--force", wt], { cwd: repo });
+      expect(fs.existsSync(mark), "a filter ran in a hardened helper").toBe(false);
+      spawnSync("git", ["archive", "--format=tar", "HEAD"], { cwd: repo, env: { PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: "1" } }); expect(fs.existsSync(mark), "control: a plain git archive does run the filter").toBe(true);
+    } finally { process.env.HOME = prevHome; if (prevNs === undefined) delete process.env.GIT_CONFIG_NOSYSTEM; else process.env.GIT_CONFIG_NOSYSTEM = prevNs; }
+    for (const f of ["infra/agent/lib/changeSet.mjs", "infra/agent/lib/archIndex.mjs", "scripts/agent/lib/snapshot.mjs", "scripts/agent/lib/resources.mjs", "scripts/agent/cleanup.mjs"]) expect(code(f), f).toMatch(/gitSafeEnv\(\)/);
   });
   it("hostile git config in a real repository cannot run code through the hardened environment (fsmonitor, hooksPath)", () => {
     const d = tmp(); const mark = path.join(d, "ran"); const run = (e, ...a) => spawnSync("git", a, { cwd: d, encoding: "utf8", env: e });
@@ -206,6 +240,17 @@ makeSupervisor().run(process.execPath, [${JSON.stringify(child)}], { env: { PATH
     const sup = makeSupervisor(); const r = await sup.run(process.execPath, ["-e", "process.stdout.write('x'.repeat(5000)+'END_MARK')"], { env: { PATH: "/usr/bin:/bin" }, maxBytes: 1000 });
     expect(r.truncated).toBe(true); expect(r.stdout.endsWith("END_MARK")).toBe(true); expect(r.stdout.length).toBe(1000);
     expect(code("scripts/agent/hosted-implement.mjs")).toMatch(/maxBytes: 32 \* 1024 \* 1024, holdStdinOpen: true/);
+  });
+  it("cleanup runs in its OWN session (a terminal Ctrl-C reaches neither it nor its docker children), and a docker that cannot be asked counts as FAILED", () => {
+    const d = detached("/bin/echo", ["x"]);
+    if (d.cmd.endsWith("setsid")) { const sid = (cmd, a) => spawnSync(cmd, a, { encoding: "utf8" }).stdout.trim(); const mine = sid("ps", ["-o", "sid=", "-p", String(process.pid)]); const theirs = spawnSync(d.cmd, ["--wait", "/bin/sh", "-c", "ps -o sid= -p $$"], { encoding: "utf8" }).stdout.trim(); expect(theirs).not.toBe(mine); }
+    const dir = tmp(); const bad = path.join(dir, "docker"); fs.writeFileSync(bad, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    expect(verifiedCleanup({ node: process.execPath, docker: bad, repoRoot: REPO_ROOT, env: { PATH: "/usr/bin:/bin" }, delayMs: 1 }).ok, "docker unreachable").toBe(false);
+    const left = path.join(dir, "docker2"); fs.writeFileSync(left, '#!/bin/sh\n[ "$1" = ps ] && echo abc123\nexit 0\n', { mode: 0o755 });
+    const r = verifiedCleanup({ node: process.execPath, docker: left, repoRoot: REPO_ROOT, env: { PATH: "/usr/bin:/bin" }, delayMs: 1 }); expect(r.ok).toBe(false); expect(r.remaining).toContain("abc123");
+    for (const f of ["hosted-run", "hosted-implement"]) { const c = code(`scripts/agent/${f}.mjs`); expect(c, f).toMatch(/verifiedCleanup\(/); expect(c, f).toMatch(/could not fetch origin\/main/); }
+    expect(code("scripts/agent/hosted-publish.mjs")).toMatch(/could not fetch origin\/main/);
+    expect(code("scripts/agent/cleanup.mjs")).toMatch(/docker could not be queried/);
   });
   it("exitWithParent fires once on end/close/error", () => {
     let n = 0; const h = {}; exitWithParent({ on: (e, f) => { h[e] = f; }, resume: () => {} }, () => n++); h.end(); h.close(); h.error(); expect(n).toBe(1);

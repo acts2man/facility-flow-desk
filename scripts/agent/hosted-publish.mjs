@@ -28,11 +28,12 @@ const trust = preflightTrust({ env: process.env, repoRoot, needs: ["docker", "gi
 if (!trust.ok) die(`this Codespace is not in a trusted state:\n - ${trust.problems.join("\n - ")}\n\nSee "When an existing Codespace may be reused" in docs/agent/HOSTED_PILOT.md. If in doubt, delete it and create a new one on main.`);
 process.env.PATH = trustedPath();   // git, gh and docker are looked up in root-owned system directories only
 const g = (a) => spawnSync(trust.bin.git, a, { cwd: repoRoot, encoding: "utf8", env: gitEnv(process.env) });   // hooks/fsmonitor disabled
-g(["fetch", "origin", "main"]);
+const fetched = g(["fetch", "origin", "main"]);
 let meta = null; try { meta = JSON.parse(fs.readFileSync(path.join(runDir, "meta.json"), "utf8")); } catch { /* checked below */ }
 const pre = checkPublishPreconditions({ env: process.env, meta, isTTY: !!(process.stdin.isTTY && process.stdout.isTTY),
   git: { branch: g(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim(), head: g(["rev-parse", "HEAD"]).stdout.trim(), originMain: g(["rev-parse", "origin/main"]).stdout.trim(), porcelain: g(["status", "--porcelain", "--untracked-files=all"]).stdout } });
 if (!pre.ok) die(`\n - ${pre.problems.join("\n - ")}`);
+if (fetched.status !== 0) die(`could not fetch origin/main (${String(fetched.stderr).trim().slice(0, 200)}); the HEAD == origin/main check would run on a stale value`);
 
 const resources = makeResources(run);
 const uninstall = installGuards(resources, { deadlineMs: 3 * 60 * 60_000, log: (m) => console.error(`publisher: ${m}; cleaning up`) });

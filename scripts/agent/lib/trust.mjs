@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { GIT_HARDENING } from "../../../infra/agent/lib/gitEnv.mjs";
 
 /** The only directories executables are looked up in for children. Resolved binaries must be root-owned all the way up. */
 export const SYSTEM_DIRS = ["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"];
@@ -15,11 +16,10 @@ export function trustedPath(execPath = process.execPath) {
   return [...SYSTEM_DIRS, ...(SYSTEM_DIRS.includes(d) ? [] : [d])].join(":");
 }
 
-/** Git configuration injected through the environment (highest precedence, beats repo/global/system config) for every git call we make. */
-export const GIT_HARDENING = [["core.hooksPath", "/dev/null"], ["core.fsmonitor", "false"], ["diff.external", ""], ["core.attributesFile", "/dev/null"], ["protocol.ext.allow", "never"], ["core.pager", "cat"]];
+export { GIT_HARDENING };
 
 /** Variables that can write credentials to a file, disable TLS checks, route traffic through a proxy, or run code; never passed to git/gh/tar. */
-const DROP_FROM_GIT = /^(GIT_(TRACE\w*|CURL_VERBOSE|SSL_\w+|CONFIG_\w+|EXEC_PATH|SSH\w*|PROXY_COMMAND|DIR|WORK_TREE|INDEX_FILE|EXTERNAL_DIFF)|SSL_CERT_\w+|CURL_CA_BUNDLE|REQUESTS_CA_BUNDLE|(HTTPS?|ALL|NO|FTP)_PROXY|GH_CONFIG_DIR|GH_HOST|GH_ENTERPRISE_TOKEN|GH_DEBUG|GH_PATH|TAR_OPTIONS|NODE_\w+|LD_\w+|BASH_ENV|ENV|PROMPT_COMMAND)$/i;
+const DROP_FROM_GIT = /^(GIT_(TRACE\w*|CURL_VERBOSE|SSL_\w+|CONFIG_\w+|EXEC_PATH|SSH\w*|PROXY_COMMAND|DIR|WORK_TREE|INDEX_FILE|EXTERNAL_DIFF)|SSL_CERT_\w+|CURL_CA_BUNDLE|REQUESTS_CA_BUNDLE|(HTTPS?|ALL|NO|FTP)_PROXY|GH_CONFIG_DIR|GH_HOST|GH_ENTERPRISE_TOKEN|GH_DEBUG|GH_PATH|TAR_OPTIONS|NODE_\w+|LD_\w+|BASH_ENV|ENV|PROMPT_COMMAND|GIT_ASKPASS|SSH_ASKPASS\w*|GIT_EDITOR|GIT_SEQUENCE_EDITOR|GIT_PAGER|PAGER|GIT_ALLOW_PROTOCOL|GIT_TEMPLATE_DIR|GH_REPO|VSCODE_GIT_\w+)$/i;
 
 /**
  * @returns a copy of env for a git/gh child: dangerous variables removed; hooks/fsmonitor/external diff disabled; the USER's global git
@@ -28,7 +28,7 @@ const DROP_FROM_GIT = /^(GIT_(TRACE\w*|CURL_VERBOSE|SSL_\w+|CONFIG_\w+|EXEC_PATH
  */
 export function gitEnv(env = process.env, { path: p = trustedPath() } = {}) {
   const out = Object.fromEntries(Object.entries(env).filter(([k]) => !DROP_FROM_GIT.test(k)));
-  out.PATH = p; out.GIT_CONFIG_GLOBAL = "/dev/null"; out.GIT_CONFIG_COUNT = String(GIT_HARDENING.length);
+  out.PATH = p; out.GIT_CONFIG_GLOBAL = "/dev/null"; out.GIT_TERMINAL_PROMPT = "0"; out.GIT_CONFIG_COUNT = String(GIT_HARDENING.length);
   GIT_HARDENING.forEach(([k, v], i) => { out[`GIT_CONFIG_KEY_${i}`] = k; out[`GIT_CONFIG_VALUE_${i}`] = v; });
   return out;
 }
@@ -65,7 +65,7 @@ export function checkDockerConfig(home, { readFile = (f) => fs.readFileSync(f, "
   let c; try { c = JSON.parse(raw); } catch { return ["~/.docker/config.json is not valid JSON"]; }
   const p = [];
   if (c.currentContext && c.currentContext !== "default") p.push(`~/.docker/config.json selects the Docker context "${String(c.currentContext).slice(0, 40)}" (a remote or non-default daemon would receive the model key)`);
-  for (const k of ["proxies", "cliPluginsExtraDirs", "plugins", "aliases", "credHelpers", "credsStore"]) if (c[k] !== undefined && JSON.stringify(c[k]) !== "{}" && JSON.stringify(c[k]) !== "[]") p.push(`~/.docker/config.json sets ${k}`);
+  for (const k of ["proxies", "cliPluginsExtraDirs", "plugins", "aliases"]) if (c[k] !== undefined && JSON.stringify(c[k]) !== "{}" && JSON.stringify(c[k]) !== "[]") p.push(`~/.docker/config.json sets ${k}`);
   return p;
 }
 
@@ -80,8 +80,8 @@ export function checkEnvironment(env) {
   return p;
 }
 
-const BAD_LOCAL_KEY = /^(core\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|gitproxy|attributesfile|worktree)|credential\..*|url\..*|include\..*|includeif\..*|filter\..*|alias\..*|diff\..*|merge\..*|http\..*|https\..*|remote\..*\.(pushurl|proxy|receivepack|uploadpack|vcs)|gpg\..*|protocol\..*|extensions\.worktreeconfig|ssh\..*|safe\..*|init\..*|transfer\..*|fetch\.(fsck|credential).*|push\.pushoption)$/i;
-export const EXPECTED_ORIGIN = /^(https:\/\/github\.com\/|git@github\.com:)acts2man\/facility-flow-desk(\.git)?$/;
+const BAD_LOCAL_KEY = /^(core\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|gitproxy|attributesfile|worktree)|credential\..*|url\..*|include\..*|includeif\..*|filter\..*|alias\..*|diff\.external|diff\..*\.(command|textconv)|merge\..*\.driver|http\..*|https\..*|remote\..*\.(pushurl|proxy|receivepack|uploadpack|vcs)|gpg\.program|protocol\..*|extensions\.worktreeconfig|submodule\..*\.update)$/i;
+export const EXPECTED_ORIGIN = /^https:\/\/github\.com\/acts2man\/facility-flow-desk(\.git)?$/;   // https only: ssh would read ~/.ssh/config (ProxyCommand/LocalCommand)
 
 /** @param entries array of [key, value] pairs (or "key=value" strings, split at the FIRST "=") */
 export function checkLocalGitConfig(entries, { expectedOrigin = EXPECTED_ORIGIN } = {}) {
@@ -117,6 +117,13 @@ export function preflightTrust({ env = process.env, repoRoot, needs = ["docker",
   if (cfg === null) problems.push("could not read .git/config"); else problems.push(...checkLocalGitConfig(cfg));
   const gitDir = hooksDir ?? path.join(repoRoot, ".git");
   problems.push(...checkHooks(gitDir));
+  try { if (!fs.statSync(gitDir).isDirectory()) problems.push(".git is not a directory (a linked worktree or gitfile); use the normal clone"); } catch { /* checked elsewhere */ }
+  try { const attr = path.join(gitDir, "info", "attributes"); if (fs.existsSync(attr) && fs.readFileSync(attr, "utf8").split("\n").some((l) => l.trim() && !l.trim().startsWith("#"))) problems.push(".git/info/attributes is not empty (attributes can select clean/smudge filters)"); } catch { /* unreadable: ignore */ }
   try { if (fs.existsSync(path.join(gitDir, "config.worktree"))) problems.push(".git/config.worktree exists (a per-worktree config is not shown by `git config --local`)"); } catch { /* unreadable: ignore */ }
   return { ok: problems.length === 0, problems, bin };
+}
+
+/** Run a command in its OWN session (setsid) so a terminal Ctrl-C / hang-up reaches neither it nor its children: used for cleanup, which must finish. */
+export function detached(bin, args) {
+  const r = resolveSystemBinary("setsid"); return r.path && !r.problems.length ? { cmd: r.path, args: ["--wait", bin, ...args] } : { cmd: bin, args };
 }

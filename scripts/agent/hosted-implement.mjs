@@ -16,6 +16,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { checkHostedPreconditions, childEnv, LIMITS, stripTerminal, runDirAllowed } from "./lib/hostedGuards.mjs";
+import { verifiedCleanup } from "./lib/hostedCleanup.mjs";
 import { revalidateReport } from "./lib/revalidate.mjs";
 import { preflightTrust, gitEnv, trustedPath } from "./lib/trust.mjs";
 import { makeSupervisor, installInterruptHandlers } from "./lib/supervisor.mjs";
@@ -44,10 +45,11 @@ if (invFile !== path.join(repoRoot, "investigation-report", "investigation.json"
 const taskFile = path.join(repoRoot, taskArg);
 let task = null; try { const v = validateTask(JSON.parse(fs.readFileSync(taskFile, "utf8"))); task = v.ok ? v.task : null; } catch { /* handled by the checks */ }
 
-g(["fetch", "origin", "main"]);
+const fetched = g(["fetch", "origin", "main"]);
 const facts = { env: { ...process.env, ANTHROPIC_API_KEY: KEY }, task, requests, confirmSha, stage: "implement", git: { branch: g(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim(), head: g(["rev-parse", "HEAD"]).stdout.trim(), originMain: g(["rev-parse", "origin/main"]).stdout.trim(), porcelain: g(["status", "--porcelain", "--untracked-files=all"]).stdout } };
 const pre = checkHostedPreconditions(facts);
 if (!pre.ok) die(`\n - ${pre.problems.join("\n - ")}\n\nHEAD is ${facts.git.head.slice(0, 12)}. Compare it with the latest commit on main at https://github.com/acts2man/facility-flow-desk/commits/main (the merged, reviewed change), then re-run with --confirm-sha <those 12 characters>.`);
+if (fetched.status !== 0) die(`could not fetch origin/main (${String(fetched.stderr).trim().slice(0, 200)}); the HEAD == origin/main check would run on a stale value`);
 const rv = revalidateReport({ reportFile: invFile, task, head: facts.git.head });
 if (!rv.ok) die(`the investigation report cannot be used:\n - ${rv.problems.join("\n - ")}`);
 if (spawnSync(trust.bin.docker, ["info"], { stdio: "ignore", env: childEnv(process.env, {}) }).status !== 0) die("Docker is not available in this Codespace (use the repository's .devcontainer, which enables it)");
@@ -55,17 +57,9 @@ const key = KEY;
 say(`commit ${facts.git.head} on main; task ${task.id}; report revalidated for this commit; limits: ${requests} model requests, task budget ${task.max_budget_usd} USD, hard deadline ${LIMITS.hardDeadlineMin} min`);
 
 const cleanup = () => {
-  const env = childEnv(facts.env, {});
-  const r = spawnSync(NODE, ["scripts/agent/cleanup.mjs", "--yes"], { cwd: repoRoot, env, encoding: "utf8", timeout: 120_000 });
-  const left = spawnSync(trust.bin.docker, ["ps", "-aq", "--filter", "label=care-hub-agent=1"], { env, encoding: "utf8", timeout: 30_000 });
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2500);   // a docker client killed mid-create can still be finished by the daemon: look again
-  const left2 = spawnSync(trust.bin.docker, ["ps", "-aq", "--filter", "label=care-hub-agent=1"], { env, encoding: "utf8", timeout: 30_000 });
-  if ((left2.stdout ?? "").trim()) spawnSync(NODE, ["scripts/agent/cleanup.mjs", "--yes"], { cwd: repoRoot, env, encoding: "utf8", timeout: 120_000 });
-  const left3 = spawnSync(trust.bin.docker, ["ps", "-aq", "--filter", "label=care-hub-agent=1"], { env, encoding: "utf8", timeout: 30_000 });
-  const nets = spawnSync(trust.bin.docker, ["network", "ls", "--format", "{{.Name}}", "--filter", "name=agentnet-"], { env, encoding: "utf8", timeout: 30_000 });
-  const remaining = `${left3.stdout ?? ""}${nets.stdout ?? ""}`.trim();
-  if (r.status !== 0 || left.status !== 0 || left3.status !== 0 || nets.status !== 0 || remaining) {
-    console.error(`\n[hosted-implement] !!! CLEANUP FAILED !!!  containers/networks may remain (${remaining.replace(/\s+/g, " ").slice(0, 200) || "docker unreachable"}).\n[hosted-implement] A leftover gateway holds the API key in its environment. DELETE THIS CODESPACE NOW (github.com/codespaces) and rotate the key.`);
+  const r = verifiedCleanup({ node: NODE, docker: trust.bin.docker, repoRoot, env: childEnv(facts.env, {}) });
+  if (!r.ok) {
+    console.error(`\n[hosted-implement] !!! CLEANUP FAILED !!!  containers/networks may remain (${r.remaining}).\n[hosted-implement] A leftover gateway holds the API key in its environment. DELETE THIS CODESPACE NOW (github.com/codespaces) and rotate the key.`);
     return false;
   }
   return true;

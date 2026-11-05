@@ -15,7 +15,7 @@ export function checkPublishPreconditions({ env, git, meta, isTTY }) {
   return { ok: p.length === 0, problems: p };
 }
 
-const clean = (x, n = 200) => String(x ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, "").slice(0, n);
+const clean = (x, n = 200) => String(x ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, "?").slice(0, n);
 
 /**
  * The summary shown BEFORE the confirmation prompt. Everything in it comes from the host-side verification (never from model text),
