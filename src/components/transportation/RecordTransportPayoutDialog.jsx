@@ -19,7 +19,10 @@ const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" 
 const money = (n) => Math.round(Number(n || 0) * 100) / 100;
 
 /**
- * Record Payment for ONE driver at ONE LLC for one pay period.
+ * Record Payment for ONE driver at ONE paying LLC for one pay period. The
+ * paying LLC is the driver's staff.payout_llc_override when set, else the
+ * rides' own LLC; the bank account is the paying LLC's, and each ride's cost
+ * is still booked to the resident's own home (which may be in another LLC).
  *
  * Calls record_transport_payout() — one transaction that writes the check
  * register row (one allocation line per home: 240 for LLC-paid rides, 960 for
@@ -29,9 +32,10 @@ const money = (n) => Math.round(Number(n || 0) * 100) / 100;
  * can_run_payout() — the same seats as Payout Runs.
  *
  * Props: open, onOpenChange, group ({ llc_id, llc_name, driver_name, vendor_id,
- * unpaid[], period_start, period_end, pay_on }), residentName(id), onRecorded(result)
+ * unpaid[], period_start, period_end, pay_on }), residentName(id),
+ * rideHome(ride) → home name or null, onRecorded(result)
  */
-export default function RecordTransportPayoutDialog({ open, onOpenChange, group, residentName, onRecorded }) {
+export default function RecordTransportPayoutDialog({ open, onOpenChange, group, residentName, rideHome = () => null, onRecorded }) {
   const rides = useMemo(() => group?.unpaid || [], [group]);
   const [selected, setSelected] = useState(new Set());
   const [payDate, setPayDate] = useState("");
@@ -89,6 +93,9 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
     return next;
   });
 
+  // Rides whose home is in another LLC (the driver's override pays them).
+  const otherLlcRides = chosen.filter((r) => r.llc_id && r.llc_id !== group?.llc_id).length;
+
   const amountMismatch = amount !== "" && money(amount) !== total;
   const canSave = chosen.length > 0 && payDate && method && !amountMismatch && !saving
     && (method !== "check" || reference.trim()) && (bankAccountId || defaultBankAccount(bankQ.data).single);
@@ -133,7 +140,7 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
           <DialogTitle>Record payment — {group.driver_name}</DialogTitle>
         </DialogHeader>
         <p className="text-xs text-muted-foreground">
-          {group.llc_name} · rides {group.period_start} to {group.period_end}
+          Paid by {group.llc_name} · rides {group.period_start} to {group.period_end}
         </p>
         {group.payee_name && (
           <p className="text-sm">
@@ -146,7 +153,10 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
             <label key={r.id} className="flex items-center gap-3 px-3 py-2 cursor-pointer">
               <Checkbox checked={selected.has(r.id)} onCheckedChange={() => toggle(r.id)} />
               <span className="w-20 shrink-0">{r.appointment_date}</span>
-              <span className="flex-1 truncate">{residentName(r.resident_id)} · {rideCategoryLabel(r)}</span>
+              <span className="flex-1 truncate">
+                {residentName(r.resident_id)} · {rideCategoryLabel(r)}
+                {rideHome(r) && <span className="text-xs text-muted-foreground"> · {rideHome(r)}</span>}
+              </span>
               <span className="text-xs text-muted-foreground shrink-0">{payerLabel(r)}</span>
               <span className="w-20 text-right font-medium shrink-0">{USD.format(Number(r.ride_total || 0))}</span>
             </label>
@@ -154,7 +164,13 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
         </div>
 
         <div className="text-xs text-muted-foreground space-y-0.5">
-          <div>Booked to each resident's home in {group.llc_name}:</div>
+          <div>Paid from {group.llc_name}'s bank account. Each ride's cost is booked to the resident's own home:</div>
+          {otherLlcRides > 0 && (
+            <div>
+              {otherLlcRides} ride{otherLlcRides === 1 ? " is" : "s are"} at a home in another LLC. {group.driver_name} is always
+              paid by {group.llc_name}, so the payment and the 1099 are {group.llc_name}'s; the cost stays on each home.
+            </div>
+          )}
           {split.llc > 0 && <div>• {USD.format(split.llc)} to <b>240 Transportation</b> (LLC pays)</div>}
           {split.backbill > 0 && <div>• {USD.format(split.backbill)} to <b>960 Reimbursable – Resident</b> (backbilled; the resident repays through PNI)</div>}
         </div>

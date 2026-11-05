@@ -43,6 +43,11 @@ const money = (n) => Math.round(Number(n || 0) * 100) / 100;
  *
  * @param {Array<object>} rides  resident_transportation rows with a driver
  * @param {string} today         'YYYY-MM-DD' (Pacific — pass todayLA())
+ * @param {(ride) => string} driverName
+ * @param {(ride) => string|null} payingLlc  the LLC that pays the ride's
+ *        driver — public.transport_payout_rides() (the driver's
+ *        staff.payout_llc_override when set, else the ride's own LLC; for a
+ *        paid ride, the LLC of the payment). Defaults to the ride's llc_id.
  * @returns {{
  *   periods: Array<{ key, period_start, period_end, available_on, pay_on,
  *                    llcs: Array<{ llc_id, drivers: Array<{ key, vendor_id, driver_id, driver_name,
@@ -57,7 +62,7 @@ const money = (n) => Math.round(Number(n || 0) * 100) / 100;
  * unpaid rides in periods not open yet. Rides with no payer are listed apart:
  * they cannot be paid until the payer is chosen.
  */
-export function buildPayoutPreview(rides = [], today, driverName = () => "") {
+export function buildPayoutPreview(rides = [], today, driverName = () => "", payingLlc = (r) => r?.llc_id || null) {
   const periods = new Map();
   const upcoming = new Map();
   const payerNotSet = [];
@@ -81,8 +86,11 @@ export function buildPayoutPreview(rides = [], today, driverName = () => "") {
     }
 
     const per = periods.get(key) || { key, ...p, llcs: new Map(), unpaid_total: 0 };
-    const llcKey = r.llc_id || "—";
-    const llc = per.llcs.get(llcKey) || { llc_id: r.llc_id || null, drivers: new Map(), unpaid_total: 0, paid_total: 0 };
+    // Grouped by the PAYING LLC, not the ride's home LLC: a driver with a
+    // paying-company override (Jim → Golden Legacy) gets one payment there.
+    const payer = payingLlc(r) || null;
+    const llcKey = payer || "—";
+    const llc = per.llcs.get(llcKey) || { llc_id: payer, drivers: new Map(), unpaid_total: 0, paid_total: 0 };
     const dKey = `${r.vendor_id || "novendor"}|${r.driver_id}`;
     const drv = llc.drivers.get(dKey) || {
       key: dKey, vendor_id: r.vendor_id || null, driver_id: r.driver_id,

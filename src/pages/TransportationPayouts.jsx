@@ -15,6 +15,7 @@ import { todayLA } from "@/lib/dateLA";
 import { buildPayoutPreview } from "@/lib/transportPayouts";
 import { rideCategoryLabel, rideDriverName, payerLabel } from "@/lib/transportRides";
 import { fetchVendor1099Ytd, fetchPayeeNames, yearOf } from "@/lib/vendor1099";
+import { supabase } from "@/lib/supabaseClient";
 
 const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const fmtDay = (d) => (d ? new Date(`${d}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "");
@@ -26,8 +27,12 @@ const fmtDay = (d) => (d ? new Date(`${d}T12:00:00`).toLocaleDateString("en-US",
 // public.transport_payout_period). Payout dates follow the APPOINTMENT date.
 // Only LLC-paid and Resident/RP-backbilled rides appear; MotiveCare and
 // "pays the company directly" rides are logged on the resident but never paid
-// here. One preview per LLC, each driver with their rides and totals, and a
-// Record Payment per LLC per driver (record_transport_payout()).
+// here. One preview per PAYING LLC, each driver with their rides and totals,
+// and a Record Payment per paying LLC per driver (record_transport_payout()).
+// The paying LLC is the driver's staff.payout_llc_override when set (Jim →
+// Golden Legacy), else the ride's own LLC; it comes from
+// public.transport_payout_rides(), which also names each ride's home (the
+// cost stays on that home's books whichever LLC pays).
 //
 // Doubly gated like the rest of the Payroll group: PAYROLL_PATHS + this guard,
 // and can_run_payout() re-checks inside the RPC.
@@ -96,6 +101,22 @@ function TransportationPayoutsContent() {
   });
   const payeeNames = payeeQ.data || {};
 
+  // Paying LLC + home per ride (server-side, same rule record_transport_payout
+  // enforces). Until it loads the preview is not shown, so a ride is never
+  // offered under the wrong LLC.
+  const rideIds = useMemo(() => rides.map((r) => r.id).sort(), [rides]);
+  const payingQ = useQuery({
+    queryKey: ["transport-payout-paying", rideIds.join(",")],
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("transport_payout_rides", { p_ride_ids: rideIds });
+      if (error) throw error;
+      return Object.fromEntries((data || []).map((x) => [x.ride_id, x]));
+    },
+    enabled: rideIds.length > 0,
+  });
+  const payingByRide = useMemo(() => payingQ.data || {}, [payingQ.data]);
+  const rideHome = (r) => payingByRide[r.id]?.home_name || null;
+
   const driversById = useMemo(() => Object.fromEntries((driversQ.data || []).map((d) => [d.id, d])), [driversQ.data]);
   const residentName = useMemo(() => {
     const m = new Map((residentsQ.data || []).map((r) => [r.id, `${r.first_name || ""} ${r.last_name || ""}`.trim()]));
@@ -104,12 +125,18 @@ function TransportationPayoutsContent() {
   const llcName = useMemo(() => llcNamer(llcsQ.data || []), [llcsQ.data]);
 
   const preview = useMemo(
-    () => buildPayoutPreview(rides, today, (r) => rideDriverName(r, driversById)),
-    [rides, today, driversById],
+    () => buildPayoutPreview(
+      payingQ.isSuccess || rides.length === 0 ? rides : [],
+      today,
+      (r) => rideDriverName(r, driversById),
+      (r) => payingByRide[r.id]?.paying_llc_id || r.llc_id || null,
+    ),
+    [rides, today, driversById, payingQ.isSuccess, payingByRide],
   );
 
   const onRecorded = (result) => {
     qc.invalidateQueries({ queryKey: ["transport-payout-rides"] });
+    qc.invalidateQueries({ queryKey: ["transport-payout-paying"] });
     qc.invalidateQueries({ queryKey: ["transportation-appointments"] });
     qc.invalidateQueries({ queryKey: ["vendor-1099-ytd"] });
     const warnings = (result?.warnings || []).join(" ");
@@ -119,7 +146,7 @@ function TransportationPayoutsContent() {
     });
   };
 
-  const loading = ridesQ.isLoading || driversQ.isLoading;
+  const loading = ridesQ.isLoading || driversQ.isLoading || (rideIds.length > 0 && payingQ.isLoading);
 
   return (
     <div className="p-4 md:p-6 space-y-4 max-w-5xl">
@@ -132,6 +159,7 @@ function TransportationPayoutsContent() {
       </div>
 
       {ridesQ.error && <p className="text-sm text-destructive">Could not load rides: {ridesQ.error.message}</p>}
+      {payingQ.error && <p className="text-sm text-destructive">Could not work out which LLC pays each ride: {payingQ.error.message}</p>}
       {loading && <p className="text-sm text-muted-foreground">Loading…</p>}
 
       {preview.payerNotSet.length > 0 && (
@@ -216,7 +244,10 @@ function TransportationPayoutsContent() {
                       {[...d.unpaid, ...d.paid].map((r) => (
                         <div key={r.id} className="flex items-center gap-3 px-3 py-1.5">
                           <span className="w-14 shrink-0 text-muted-foreground">{fmtDay(r.appointment_date)}</span>
-                          <span className="flex-1 truncate">{residentName(r.resident_id)} · {rideCategoryLabel(r)}</span>
+                          <span className="flex-1 truncate">
+                            {residentName(r.resident_id)} · {rideCategoryLabel(r)}
+                            {rideHome(r) && <span className="text-xs text-muted-foreground"> · {rideHome(r)}</span>}
+                          </span>
                           <span className="text-xs text-muted-foreground shrink-0">{payerLabel(r)}</span>
                           {r.payout_status === "paid"
                             ? <Badge className="bg-emerald-100 text-emerald-700 text-xs"><CheckCircle2 className="w-3 h-3 mr-1" />Paid</Badge>
@@ -238,6 +269,7 @@ function TransportationPayoutsContent() {
         onOpenChange={(v) => { if (!v) setRecording(null); }}
         group={recording}
         residentName={residentName}
+        rideHome={rideHome}
         onRecorded={onRecorded}
       />
     </div>

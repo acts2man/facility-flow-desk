@@ -67,4 +67,21 @@ describe("buildPayoutPreview", () => {
     expect(payoutCategorySplit([ride("a", "2026-10-02"), ride("b", "2026-10-02", { who_pays: "resident_rp", ride_total: 75.5 })]))
       .toEqual({ llc: 100, backbill: 75.5 });
   });
+
+  it("groups by the paying LLC when one is given (driver override), keeping each ride", () => {
+    const r = (id, d, llc, vendor = "v-jim") => ({ id, appointment_date: d, payout_status: "unpaid", driver_id: "jim", vendor_id: vendor, llc_id: llc, ride_total: 65 });
+    const rides = [r("a", "2026-10-19", "LLC-0012"), r("b", "2026-10-19", "LLC-0003"), r("c", "2026-10-27", "LLC-0007"),
+                   r("g", "2026-10-20", "LLC-0012", "v-gina")];
+    const paying = { a: "LLC-0004", b: "LLC-0004", c: "LLC-0004", g: "LLC-0012" };
+    const p = buildPayoutPreview(rides, "2026-11-05", () => "Driver", (x) => paying[x.id]);
+    const oct = p.periods.find((x) => x.period_start === "2026-10-16");
+    expect(oct.llcs.map((l) => [l.llc_id, l.unpaid_total])).toEqual([["LLC-0004", 195], ["LLC-0012", 65]]);
+    expect(oct.llcs[0].drivers).toHaveLength(1);
+    expect(oct.llcs[0].drivers[0].unpaid.map((x) => x.llc_id)).toEqual(["LLC-0012", "LLC-0003", "LLC-0007"]);
+  });
+
+  it("without a paying-LLC function groups by the ride's own LLC (unchanged)", () => {
+    const rides = [{ id: "x", appointment_date: "2026-10-20", payout_status: "unpaid", driver_id: "g", vendor_id: "v", llc_id: "LLC-0012", ride_total: 100 }];
+    expect(buildPayoutPreview(rides, "2026-11-05", () => "Gina").periods[0].llcs[0].llc_id).toBe("LLC-0012");
+  });
 });
