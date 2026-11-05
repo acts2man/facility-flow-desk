@@ -50,3 +50,22 @@ If anything fails, copy the lines starting with `FAIL`/`REFUSED` and send them; 
 ## Not proven yet
 
 Docker-in-docker behaves differently from the hosted CI runner; the validation step re-checks every boundary there and refuses to continue if any fails. A real model run through the gateway, the Claude CLI honouring `ANTHROPIC_BASE_URL`, and the sandbox memory fit are first proven by this run.
+
+## If the model run fails: what the output tells you
+
+`hosted-run.mjs` / `investigate.mjs` now print a `diagnosis` and a `gateway` block instead of an empty reason. Nothing in them is a prompt, response, header or key (everything is scrubbed and capped, and the host re-validates what the container reports).
+
+| `diagnosis.category` | Meaning | First thing to check |
+|---|---|---|
+| `gateway-refused` | OUR gateway refused the request (tokens, tools, model, beta header, path) | `gateway.refused` shows which rule and how often. The first live failure was this: the CLI asked for `max_tokens` 128000, above the 32000 ceiling. Fixed by pinning the model and `CLAUDE_CODE_MAX_OUTPUT_TOKENS=16000`. |
+| `gateway-limit` | request / volume / concurrency cap reached | raise nothing; the run was too chatty |
+| `gateway-unreachable` | the CLI could not connect to the gateway | `gateway.listening` false or `forwarded` 0 |
+| `gateway-upstream` | the gateway could not reach api.anthropic.com | codespace network / DNS |
+| `auth` | the Anthropic API rejected the key | the Codespaces secret value, or the key was revoked |
+| `account-limit` | credit / spend limit | Anthropic console |
+| `provider-rate-limit`, `provider-unavailable`, `provider-rejected`, `model-not-found` | Anthropic-side responses | `gateway.upstream_status` shows the HTTP codes |
+| `cli-usage`, `cli-config`, `cli-missing`, `cli-install` | the Claude CLI itself | flags / read-only state directory / not installed |
+| `timeout`, `killed`, `budget-exceeded` | limits | deadline, memory limit, per-call budget |
+| `unknown` | not recognised | send the `excerpt` |
+
+The credential-free CI job (`sandbox isolation (real Docker)`) now also runs the real Claude CLI inside the sandbox against the real gateway code and a fake upstream (dummy key, no network): it would have caught the first failure, and it asserts that a refused request is reported as `gateway-refused`.

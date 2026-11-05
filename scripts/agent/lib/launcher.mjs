@@ -17,6 +17,7 @@ import { validateInvestigation, renderInvestigation, investigationCoversTask } f
 import { resolveCommit, scanSnapshot, archiveTar, indexForCommit } from "./snapshot.mjs";
 import { IMAGE, agentArgs, investigateArgs, selftestArgs, gatewayArgs, internalNetworkArgs, assertHardened } from "./dockerArgs.mjs";
 import { containsSecretValue } from "./secretValue.mjs";
+import { sanitizeDiagnosis, summarizeGatewayLog } from "../../../infra/agent/lib/modelDiagnostics.mjs";
 import { text, dockerEnv, run as runSyncDefault, runAsync } from "./exec.mjs";
 
 export { IMAGE };
@@ -129,6 +130,9 @@ export async function launch({ mode, repoRoot, taskFile, investigationFile = nul
     assertHardened(args, { kind: mode === "investigate" ? "investigate" : "agent", ...ra });
     cleanup.register("container", name);
     const res = await run("docker", args, { input: archiveTar(repoRoot, sha), env: denv, timeout: (task.timeout_minutes + 5) * 60_000 });
+    // What did the gateway see? Counts only (it never logs headers, bodies or keys). Collected BEFORE cleanup removes it.
+    let gateway = null;
+    try { const gl = await run("docker", ["logs", "--tail", "2000", gw], { env: denv, timeout: 30_000 }); gateway = summarizeGatewayLog(`${text(gl.stdout)}\n${text(gl.stderr)}`); fs.writeFileSync(path.join(runDir, "gateway-summary.json"), JSON.stringify(gateway, null, 1), { mode: 0o600 }); } catch { /* diagnostics only */ }
     if (res.timedOut || res.truncated) { cleanup.run(); }
     const fr = unframe(res.stdout, { allowed: mode === "investigate" ? INVESTIGATE_FILES : IMPLEMENT_FILES, required: ["result.json"] });
     const problems = [...fr.problems];
@@ -136,7 +140,9 @@ export async function launch({ mode, repoRoot, taskFile, investigationFile = nul
     for (const [n, buf] of Object.entries(fr.files)) fs.writeFileSync(path.join(outDir, n), buf, { mode: 0o600 });
 
     let result = null; try { result = JSON.parse(text(fr.files["result.json"] ?? "")); } catch { problems.push("result.json unreadable"); }
-    const out = { id, runDir, outDir, sha, agentExit: res.code, timedOut: !!res.timedOut, problems, outputOk: problems.length === 0 && !!result, result };
+    const diagnosis = sanitizeDiagnosis(result?.diagnosis);   // never trust the container's text: re-validated and re-scrubbed here
+    if (diagnosis) fs.writeFileSync(path.join(runDir, "diagnosis.json"), JSON.stringify(diagnosis, null, 1), { mode: 0o600 });
+    const out = { id, runDir, outDir, sha, agentExit: res.code, timedOut: !!res.timedOut, problems, outputOk: problems.length === 0 && !!result, result, diagnosis, gateway };
 
     if (mode === "investigate" && result?.status === "passed" && fr.files["investigation-raw.json"]) {
       const idx = await indexForCommit(repoRoot, sha);

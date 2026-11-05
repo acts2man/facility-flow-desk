@@ -11,7 +11,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { validateTask } from "./lib/task.mjs";
 import { runAll } from "./lib/cmd.mjs";
 import { runSelftest } from "./selftest.mjs";
-import { runAgent, runInvestigation, claudeEnv, OUTPUT_FILES } from "./agent-loop.mjs";
+import { runAgent, runInvestigation, claudeEnv, smokeModel, OUTPUT_FILES } from "./agent-loop.mjs";
 import { git } from "./lib/changeSet.mjs";
 import { buildIndex } from "./lib/archIndex.mjs";
 import { frame } from "./lib/frame.mjs";
@@ -74,6 +74,12 @@ try {
     const r = await runSelftest({ offline: false });
     console.log(JSON.stringify(r, null, 2));
     process.exit(r.ok ? 0 : 3);
+  } else if (mode === "model-smoke") {
+    // one tiny model call through the gateway with the real CLI and the real flags; used by the credential-free end-to-end check
+    requireGateway(); fs.mkdirSync("/tmp/smoke", { recursive: true });
+    const s = await smokeModel({ env: claudeEnv({ baseUrl: process.env.ANTHROPIC_BASE_URL, placeholderKey: PLACEHOLDER_KEY }), cwd: "/tmp/smoke" });
+    const checks = [{ name: "the Claude CLI answered through the gateway (exit 0, no API error)", ok: s.ok, detail: s.diagnosis ? `${s.diagnosis.category}: ${s.diagnosis.excerpt}` : "" }, { name: "the CLI's usage/cost output is parseable", ok: s.usage_parsed }, { name: "the reply was received", ok: s.reply_ok }];
+    console.log(JSON.stringify({ ok: checks.every((c) => c.ok), checks, diagnosis: s.diagnosis })); process.exit(checks.every((c) => c.ok) ? 0 : 1);
   } else if (mode === "runtime-probe") {
     const r = spawnSync(process.execPath, ["/opt/agent/runtime-probe.mjs"], { encoding: "utf8", timeout: 120_000 }); process.stdout.write(r.stdout ?? ""); process.exit(r.status ?? 3);
   } else if (mode === "runtime-probe-offline") {

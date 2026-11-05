@@ -15,6 +15,7 @@ import { runAll } from "./lib/cmd.mjs";
 import { MAX_REPAIR_CYCLES } from "./lib/task.mjs";
 import { runRegression, redOk, greenOk } from "./lib/vitestJson.mjs";
 import { extractJson, validateInvestigation } from "./lib/investigation.mjs";
+import { classifyModelFailure } from "./lib/modelDiagnostics.mjs";
 
 export const OUTPUT_FILES = ["changes.patch", "result.json", "pr-description.md", "test-log.txt", "repair-ledger.json", "investigation-raw.json"];
 const NOTE_MAX = 4000;
@@ -22,14 +23,18 @@ const WRITE_TOOLS = "Read,Grep,Glob,Edit,Write,Bash";
 const READ_TOOLS = "Read,Grep,Glob,Bash";
 
 /** The headless Claude Code invocation. The prompt goes after `--` because --allowedTools is variadic. */
-export function claudeArgs({ prompt, systemPrompt, budgetUsd, tools = WRITE_TOOLS }) {
-  return ["-p", "--output-format", "json", "--permission-mode", "dontAsk", "--tools", tools, "--allowedTools", tools,
+// The CLI's own default model is the most expensive one and its default max_tokens (64000-128000) exceeds the gateway ceiling (32000), which
+// made the first live run fail with "API Error: 400 max_tokens must be an integer 1-32000". Pin a mid-priced model and ask for 16000 output tokens.
+export const DEFAULT_MODEL = "claude-sonnet-5-5";
+export const MAX_OUTPUT_TOKENS = 16000;
+export function claudeArgs({ prompt, systemPrompt, budgetUsd, tools = WRITE_TOOLS, model = DEFAULT_MODEL }) {
+  return ["-p", "--output-format", "json", "--model", model, "--permission-mode", "dontAsk", "--tools", tools, "--allowedTools", tools,
     "--strict-mcp-config", "--setting-sources", "user", "--no-session-persistence", "--max-budget-usd", String(budgetUsd), "--append-system-prompt", systemPrompt, "--", prompt];
 }
 
 /** The model process gets a placeholder key and the gateway URL. The real key never enters this container. */
 export function claudeEnv({ baseUrl, placeholderKey, home = "/home/agent" }) {
-  const e = { PATH: process.env.PATH, HOME: home, CLAUDE_CONFIG_DIR: `${home}/.claude`, CI: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", DISABLE_TELEMETRY: "1", ARCH_ROOT: process.env.ARCH_ROOT, ARCH_INDEX: process.env.ARCH_INDEX };
+  const e = { PATH: process.env.PATH, HOME: home, CLAUDE_CONFIG_DIR: `${home}/.claude`, CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(MAX_OUTPUT_TOKENS), CI: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", DISABLE_TELEMETRY: "1", ARCH_ROOT: process.env.ARCH_ROOT, ARCH_INDEX: process.env.ARCH_INDEX };
   if (placeholderKey) e.ANTHROPIC_API_KEY = placeholderKey;
   if (baseUrl) e.ANTHROPIC_BASE_URL = baseUrl;
   for (const k of Object.keys(e)) if (e[k] === undefined) delete e[k];
@@ -89,7 +94,7 @@ export async function runAgent({ task, repoDir, outDir, claudeBin = "claude", en
   const basePrompt = taskPrompt(task, planText);
   let phase = task.type === "bugfix" ? "reproduce" : "implement";
   let prompt = phase === "reproduce" ? reproducePrompt(task, basePrompt) : basePrompt;
-  let spent = 0, lastText = "", testLog = "", status = "failed", reason = "", red = null;
+  let spent = 0, lastText = "", testLog = "", status = "failed", reason = "", red = null, diagnosis = null;
 
   for (let attempt = 0; attempt <= cycles; attempt++) {
     const remainingMs = deadline - now();
@@ -103,9 +108,9 @@ export async function runAgent({ task, repoDir, outDir, claudeBin = "claude", en
     spent += parsed.cost; lastText = parsed.text || lastText;
     const entry = { attempt, phase, model_exit: c.code, timed_out: c.timedOut, cost_usd: +parsed.cost.toFixed(4), stage: "", detail: "" };
     ledger.push(entry);
+    if (c.timedOut) { diagnosis = classifyModelFailure({ exitCode: c.code, timedOut: true, stdout: c.out, stderr: c.err }); entry.stage = "timeout"; entry.detail = diagnosis.category; reason = "time limit reached"; break; }
+    if (c.code !== 0 || parsed.isError) { diagnosis = classifyModelFailure({ exitCode: c.code, timedOut: c.timedOut, stdout: c.out, stderr: c.err }); entry.stage = "model"; entry.detail = `${diagnosis.category}: ${diagnosis.excerpt}`.slice(0, 300); reason = `the model run failed (${diagnosis.category})`; break; }
     if (parsed.unparsed) { entry.stage = "usage-unparsed"; reason = "usage output could not be parsed: the whole budget is treated as spent"; break; }
-    if (c.timedOut) { entry.stage = "timeout"; reason = "time limit reached"; break; }
-    if (c.code !== 0 || parsed.isError) { entry.stage = "model"; entry.detail = (c.err || parsed.text).slice(-500); reason = "the model run failed"; break; }
 
     const verdict = checkPatch({ repoDir, base, task });
     if (!verdict.ok) {
@@ -159,7 +164,7 @@ export async function runAgent({ task, repoDir, outDir, claudeBin = "claude", en
   }
   w("test-log.txt", testLog); w("repair-ledger.json", JSON.stringify(ledger, null, 2));
   w("pr-description.md", `Agent notes (untrusted, written by the model):\n\n${lastText.slice(0, NOTE_MAX)}\n`);
-  const result = { schema_version: 1, mode: "implement", task_id: task.id, type: task.type, status, reason, base_sha: base, attempts: ledger.length, repair_cycles_used: Math.max(0, ledger.length - 1), cost_usd: +spent.toFixed(4), files, patch_bytes: patchBytes, red };
+  const result = { schema_version: 1, mode: "implement", task_id: task.id, type: task.type, status, reason, base_sha: base, attempts: ledger.length, repair_cycles_used: Math.max(0, ledger.length - 1), cost_usd: +spent.toFixed(4), files, patch_bytes: patchBytes, red, diagnosis };
   w("result.json", JSON.stringify(result, null, 2));
   return result;
 }
@@ -167,7 +172,7 @@ export async function runAgent({ task, repoDir, outDir, claudeBin = "claude", en
 /** Read-only analysis. Returns after the model produced a report that passes validation (up to two repair rounds). */
 export async function runInvestigation({ task, repoDir, outDir, index, root, sourceSha, claudeBin = "claude", env, systemPrompt = "", now = Date.now }) {
   const deadline = now() + Math.min(task.timeout_minutes, 20) * 60_000;
-  const ledger = []; let spent = 0, status = "failed", reason = "", raw = null;
+  const ledger = []; let spent = 0, status = "failed", reason = "", raw = null, diagnosis = null;
   let prompt = [
     `INVESTIGATE task ${task.id} (${task.type}) — do not change any file.`, "", "REQUEST:", task.goal, "", "SUCCESS LOOKS LIKE:", task.proven_when, ...(task.notes ? ["", "NOTES:", task.notes] : []), "",
     "Use `node /opt/agent/tools/arch.mjs` (search, file, deps, tests, protected, stale) plus Read/Grep to learn how this part of the CRM works, then answer with ONE JSON object in a ```json block:",
@@ -181,8 +186,8 @@ export async function runInvestigation({ task, repoDir, outDir, index, root, sou
     const c = await runClaude({ bin: claudeBin, args: claudeArgs({ prompt, systemPrompt, budgetUsd: budget, tools: READ_TOOLS }), cwd: repoDir, env, timeoutMs: remainingMs });
     const parsed = parseClaude(c.out, budget); spent += parsed.cost;
     const entry = { attempt, phase: "investigate", model_exit: c.code, cost_usd: +parsed.cost.toFixed(4), stage: "", detail: "" }; ledger.push(entry);
+    if (c.timedOut || c.code !== 0 || parsed.isError) { diagnosis = classifyModelFailure({ exitCode: c.code, timedOut: c.timedOut, stdout: c.out, stderr: c.err }); entry.stage = "model"; entry.detail = `${diagnosis.category}: ${diagnosis.excerpt}`.slice(0, 300); reason = `the model run failed (${diagnosis.category})`; break; }
     if (parsed.unparsed) { entry.stage = "usage-unparsed"; reason = "usage output could not be parsed: the whole budget is treated as spent"; break; }
-    if (c.code !== 0 || parsed.isError) { entry.stage = "model"; reason = "the model run failed"; break; }
     if (git(["status", "--porcelain"], { cwd: repoDir }).toString().trim()) { entry.stage = "modified-workspace"; reason = "the investigation changed files, which it must not do"; break; }
     const obj = extractJson(parsed.text);
     if (!obj) { entry.stage = "no-json"; prompt = repairPrompt(task, { kind: "report format", detail: "Reply with the single JSON object in a ```json block." }); reason = "no JSON report"; continue; }
@@ -194,7 +199,15 @@ export async function runInvestigation({ task, repoDir, outDir, index, root, sou
   const w = (n, s) => fs.writeFileSync(path.join(outDir, n), s, { mode: 0o644 });
   if (raw) w("investigation-raw.json", JSON.stringify(raw));
   w("repair-ledger.json", JSON.stringify(ledger, null, 2));
-  const result = { schema_version: 1, mode: "investigate", task_id: task.id, type: task.type, status, reason, attempts: ledger.length, cost_usd: +spent.toFixed(4) };
+  const result = { schema_version: 1, mode: "investigate", task_id: task.id, type: task.type, status, reason, attempts: ledger.length, cost_usd: +spent.toFixed(4), diagnosis };
   w("result.json", JSON.stringify(result, null, 2));
   return result;
+}
+
+/** One tiny, tool-less model call through the gateway, classified. Used by the credential-free end-to-end check (stub upstream) and available for diagnosis. */
+export async function smokeModel({ claudeBin = "claude", env, cwd, timeoutMs = 90_000 }) {
+  const c = await runClaude({ bin: claudeBin, args: claudeArgs({ prompt: "Reply with exactly: OK", systemPrompt: "You are a connectivity test. Reply with exactly: OK", budgetUsd: 0.05, tools: READ_TOOLS }), cwd, env, timeoutMs });
+  const parsed = parseClaude(c.out, 0);
+  const ok = c.code === 0 && !parsed.isError && !parsed.unparsed;
+  return { ok, exit_code: c.code, usage_parsed: !parsed.unparsed, diagnosis: ok ? null : classifyModelFailure({ exitCode: c.code, timedOut: c.timedOut, stdout: c.out, stderr: c.err }), reply_ok: /\bOK\b/.test(parsed.text ?? "") };
 }

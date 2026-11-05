@@ -59,9 +59,9 @@ export function createGateway({ apiKey, upstreamHost = "api.anthropic.com", upst
     const url = new URL(req.url, "http://gw");
     const reply = (code, msg) => { if (!res.headersSent) res.writeHead(code, { "content-type": "text/plain" }); res.end(msg + "\n"); };
     if (req.method === "GET" && url.pathname === "/healthz") return reply(200, "ok");
-    if (!ALLOWED_PATHS.has(url.pathname)) { log({ event: "refused", code: 404 }); return reply(404, "not found"); }
-    if (req.method !== "POST") { log({ event: "refused", code: 405 }); return reply(405, "POST only"); }
-    if (served >= maxRequests) { log({ event: "refused", code: 429 }); return reply(429, "request cap reached for this run"); }
+    if (!ALLOWED_PATHS.has(url.pathname)) { log({ event: "refused", code: 404, path: url.pathname.replace(/[^A-Za-z0-9/_.-]/g, "?").slice(0, 80), why: "not found" }); return reply(404, "not found"); }
+    if (req.method !== "POST") { log({ event: "refused", code: 405, path: url.pathname.replace(/[^A-Za-z0-9/_.-]/g, "?").slice(0, 80), why: "POST only" }); return reply(405, "POST only"); }
+    if (served >= maxRequests) { log({ event: "refused", code: 429, why: "request cap reached" }); return reply(429, "request cap reached for this run"); }
     if (active >= maxConcurrent) return reply(429, "too many concurrent requests");
     served++; active++;
     const done = () => { active--; };
@@ -77,17 +77,19 @@ export function createGateway({ apiKey, upstreamHost = "api.anthropic.com", upst
     let addrs;
     try { addrs = await lookup(upstreamHost); } catch { return reply(502, "upstream lookup failed"); }
     const list = Array.isArray(addrs) ? addrs : [addrs];
-    if (!list.length || list.some((a) => isPrivateIp(a.address))) { log({ event: "refused", why: "upstream address not public" }); return reply(403, "upstream address refused"); }
+    if (!list.length || list.some((a) => isPrivateIp(a.address))) { log({ event: "refused", code: 403, why: "upstream address refused" }); return reply(403, "upstream address refused"); }
 
     const headers = {};
     for (const h of PASS_REQ) if (req.headers[h]) headers[h] = req.headers[h];
     headers["x-api-key"] = apiKey; headers.host = upstreamHost; headers["content-length"] = String(bytes);
-    const up = transport.request({ host: dialAddress((list.find((a) => a.family === 4) ?? list[0]).address), port: upstreamPort, servername: upstreamHost, method: "POST", path: url.pathname + url.search, headers, timeout: 15 * 60_000 }, (ur) => {
+    const dialHost = await dialAddress((list.find((a) => a.family === 4) ?? list[0]).address);
+    const up = transport.request({ host: dialHost, port: upstreamPort, servername: upstreamHost, method: "POST", path: url.pathname + url.search, headers, timeout: 15 * 60_000 }, (ur) => {
       const out = {}; for (const h of PASS_RES) if (ur.headers[h]) out[h] = ur.headers[h];
+      log({ event: "upstream", path: url.pathname, status: ur.statusCode ?? 0 });
       res.writeHead(ur.statusCode ?? 502, out); ur.pipe(res);
     });
     up.on("timeout", () => up.destroy());
-    up.on("error", () => reply(502, "upstream error"));
+    up.on("error", () => { log({ event: "refused", code: 502, why: "upstream error" }); reply(502, "upstream error"); });
     res.on("close", () => up.destroy());
     up.end(bodyBuf);
     log({ event: "forwarded", path: url.pathname, bytes });
