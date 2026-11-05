@@ -21,7 +21,7 @@
 --   • cron 'recurring-tasks-daily' registered INACTIVE. Turn on only with the
 --     owner's OK:
 --       select cron.alter_job((select jobid from cron.job where jobname = 'recurring-tasks-daily'), active := true);
---   • 8 seed templates, all PAUSED.
+--   • 12 seed templates, all PAUSED.
 -- No existing cron job, trigger, policy or constraint is changed.
 -- The reminder sweep (edge function task-reminder-sweep, deployed by hand) has
 -- its own change for recurring tasks; see docs/RECURRING_TASKS.md.
@@ -231,6 +231,11 @@ grant execute on function public.add_work_days(date, int) to authenticated;
 --   monthly_first_work_day  first work day of the month
 --   monthly_day             on month_day (capped at the month's last day); a
 --                           non-work day moves it to the next work day
+-- non_work_day_rule (weekly / monthly_day only): when the cadence date is not a
+--   work day, create the task on the 'next' work day (default) or on the
+--   'previous' business day (e.g. the 14th on a Saturday → Friday the 13th;
+--   Jan 1 2027, a holiday → Thu Dec 31 2026). Ignored for work_day and
+--   monthly_first_work_day.
 -- due_rule:
 --   work_days    due_work_days work days later (0 = the same day)
 --   end_of_week  the last work day of that Monday–Friday week, on or after the
@@ -252,6 +257,7 @@ create table if not exists public.recurring_task_template (
   month_day         int,
   due_work_days     int not null default 0 check (due_work_days between 0 and 30),
   due_rule          text not null default 'work_days' check (due_rule in ('work_days', 'end_of_week')),
+  non_work_day_rule text not null default 'next' check (non_work_day_rule in ('next', 'previous')),
   start_date        date not null default ((now() at time zone 'America/Los_Angeles')::date),
   end_date          date,
   reviewer_id       uuid references public.user_profile(id),
@@ -657,8 +663,43 @@ $$;
 revoke all on function public.recurring_task_person_name(uuid) from public, anon, authenticated, service_role;
 
 -- ── 7. Cadence ──────────────────────────────────────────────────────────────
+create or replace function public.prev_work_day_on_or_before(p_date date)
+returns date
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  d date := p_date;
+begin
+  while not public.is_work_day(d) loop
+    d := d - 1;
+  end loop;
+  return d;
+end;
+$$;
+
+revoke all on function public.prev_work_day_on_or_before(date) from public, anon;
+grant execute on function public.prev_work_day_on_or_before(date) to authenticated;
+
+-- The day a cadence date t is actually used: itself on a work day, else the
+-- next work day ('next') or the previous business day ('previous').
+create or replace function public.recurring_task_shift(p_date date, p_rule text)
+returns date
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select case when p_rule = 'previous' then public.prev_work_day_on_or_before(p_date)
+              else public.next_work_day_on_or_after(p_date) end;
+$$;
+
+revoke all on function public.recurring_task_shift(date, text) from public, anon, authenticated, service_role;
+
 create or replace function public.recurring_task_occurs_on(
-  p_cadence text, p_weekday int, p_month_day int, p_date date)
+  p_cadence text, p_weekday int, p_month_day int, p_date date, p_rule text default 'next')
 returns boolean
 language plpgsql
 stable
@@ -666,8 +707,9 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
-  t date;
-  m date;
+  t  date;
+  m  date;
+  t0 date;
 begin
   if not public.is_work_day(p_date) then
     return false;
@@ -677,21 +719,29 @@ begin
     return true;
 
   elsif p_cadence = 'weekly' then
-    -- Latest date on/before p_date that is the chosen weekday; it lands on
-    -- p_date, or was moved forward to p_date by holidays.
-    t := p_date - ((extract(isodow from p_date)::int - p_weekday + 7) % 7);
-    return public.next_work_day_on_or_after(t) = p_date;
+    -- The chosen weekday on/after p_date (t0) and the week before it: a
+    -- 'next' shift can only move a date forward onto p_date, a 'previous'
+    -- shift only backward, and never by a whole week.
+    t0 := p_date + ((p_weekday - extract(isodow from p_date)::int + 7) % 7);
+    foreach t in array array[t0 - 7, t0] loop
+      if public.recurring_task_shift(t, p_rule) = p_date then
+        return true;
+      end if;
+    end loop;
+    return false;
 
   elsif p_cadence = 'monthly_first_work_day' then
     return public.next_work_day_on_or_after(date_trunc('month', p_date)::date) = p_date;
 
   elsif p_cadence = 'monthly_day' then
-    -- This month's target, or last month's when non-work days pushed it over.
-    foreach m in array array[date_trunc('month', p_date)::date,
-                             (date_trunc('month', p_date) - interval '1 month')::date] loop
+    -- Last, this and next month's target (a shift can cross a month end,
+    -- e.g. Jan 1 2027 → Thu Dec 31 2026 with 'previous').
+    foreach m in array array[(date_trunc('month', p_date) - interval '1 month')::date,
+                             date_trunc('month', p_date)::date,
+                             (date_trunc('month', p_date) + interval '1 month')::date] loop
       t := m + (least(p_month_day,
                       extract(day from (m + interval '1 month' - interval '1 day'))::int) - 1);
-      if public.next_work_day_on_or_after(t) = p_date then
+      if public.recurring_task_shift(t, p_rule) = p_date then
         return true;
       end if;
     end loop;
@@ -702,7 +752,7 @@ begin
 end;
 $$;
 
-revoke all on function public.recurring_task_occurs_on(text, int, int, date) from public, anon, authenticated, service_role;
+revoke all on function public.recurring_task_occurs_on(text, int, int, date, text) from public, anon, authenticated, service_role;
 
 -- Due date for a copy created on p_date.
 create or replace function public.recurring_task_due_date(p_due_rule text, p_due_work_days int, p_date date)
@@ -1029,7 +1079,7 @@ begin
      where (not tt.is_paused or p_include_paused)
        and tt.start_date <= v_today
        and (tt.end_date is null or tt.end_date >= v_today)
-       and public.recurring_task_occurs_on(tt.cadence, tt.weekday, tt.month_day, v_today)
+       and public.recurring_task_occurs_on(tt.cadence, tt.weekday, tt.month_day, v_today, tt.non_work_day_rule)
      order by tt.created_at, tt.id
   loop
     v_due := public.recurring_task_due_date(t.due_rule, t.due_work_days, v_today);
@@ -1606,6 +1656,34 @@ select v.title, v.instructions, 'role', v.role, true, 'shared', v.cadence, v.wee
         'Collect the payments residents'' admins drop in the black box on the wall by the main door, and post them.',
         'accounting_manager', 'work_day', null, 0, 'work_days')
   ) as v(ord, title, instructions, role, cadence, weekday, due, rule)
+ where not exists (select 1 from public.recurring_task_template x where x.title = v.title)
+ order by v.ord;
+
+-- Seeds 9–12 (added 2026-11-05, owner request), also PAUSED. Esther =
+-- tikotikocaesther@gmail.com, Nina = ninaj1984@gmail.com; a missing login
+-- inserts nothing for that template. 10 and 11 use the business day BEFORE
+-- when the date is not a work day; 9 and 12 use the default (next work day).
+-- 12 is ONE combined task, not one per LLC.
+insert into public.recurring_task_template
+  (title, instructions, recipient_kind, recipient_user_id, mode, cadence, weekday, month_day,
+   due_work_days, non_work_day_rule, priority, is_paused, created_by)
+select v.title, v.instructions, 'person', u.id, 'shared', v.cadence, v.weekday, v.month_day,
+       v.due, v.rule, 'normal', true, public.recurring_task_platform_owner()
+  from (values
+    (9,  'tikotikocaesther@gmail.com', 'Shred everything in the shred basket',
+         'Shred everything in the shred basket.',
+         'weekly', 5, null::int, 0, 'next'),
+    (10, 'ninaj1984@gmail.com', 'Check the placement bank account',
+         'Check the placement bank account.',
+         'monthly_day', null, 14, 0, 'previous'),
+    (11, 'ninaj1984@gmail.com', 'Pay out placement agents',
+         'Pay out the placement agents. They are paid by hand until the lead pipeline is fixed and this is automated.',
+         'monthly_day', null, 1, 2, 'previous'),
+    (12, 'ninaj1984@gmail.com', 'Process all placement fees from the LLCs to Sac Senior Placement for any move-ins last week',
+         'Process all placement fees from the LLCs to Sac Senior Placement for any move-ins last week, as one combined task for all LLCs. Paid by hand until the lead pipeline is fixed and this is automated.',
+         'weekly', 2, null, 0, 'next')
+  ) as v(ord, email, title, instructions, cadence, weekday, month_day, due, rule)
+  join public.user_profile u on lower(u.email) = v.email
  where not exists (select 1 from public.recurring_task_template x where x.title = v.title)
  order by v.ord;
 

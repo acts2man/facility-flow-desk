@@ -41,6 +41,17 @@ select lower(email) as email, id from public.user_profile
                         'bookkeeping.department02@gmail.com', 'troy@reputationguardians.net',
                         'ninaj1984@gmail.com');
 
+insert into _r (test, expected, actual)
+select 'A0 seed templates after the migration: count | paused', '12 | 12',
+       count(*)::text || ' | ' || count(*) filter (where is_paused)::text
+  from public.recurring_task_template;
+
+-- The migration gives each seed start_date = the day it is applied (today).
+-- The pinned windows below replay dates from Mon 2026-11-02 on, so the seeds'
+-- start_date is moved back to Nov 1 INSIDE this rolled-back run only;
+-- otherwise every pinned check before today would fail for a date reason.
+update public.recurring_task_template set start_date = '2026-11-01' where title not like 'ZZ %';
+
 create temp table _a as
 select row_number() over (order by p.occurrence_date, p.template_title, p.recipient_name) as n,
        p.action, p.template_title as template, p.recipient_name as recipient,
@@ -48,7 +59,7 @@ select row_number() over (order by p.occurrence_date, p.template_title, p.recipi
   from public.preview_recurring_tasks('2026-11-02', 10, true) p;
 
 insert into _r (test, expected, actual)
-select 'A1 total rows, next 10 work days', '101', count(*)::text from _a
+select 'A1 total rows, next 10 work days', '106', count(*)::text from _a
 union all
 select 'A2 rows on a weekend or Nov 26/27, Dec 25, Jan 1 (created or due)', '0', count(*)::text from _a
  where extract(isodow from created_on) > 5 or extract(isodow from due_date) > 5
@@ -68,7 +79,14 @@ select 'A5 count: ' || x.t, x.e::text, (select count(*) from _a where template =
                ('Monthly deep clean', 1),
                ('Send SBAs to the homes and follow up on unsigned ones', 40),
                ('Weekly insurance check', 8),
-               ('Check the payment box', 20)) as x(t, e)
+               ('Check the payment box', 20),
+               ('Shred everything in the shred basket', 2),
+               ('Check the placement bank account', 1),
+               ('Pay out placement agents', 0),
+               ('Process all placement fees from the LLCs to Sac Senior Placement for any move-ins last week', 2)) as x(t, e)
+union all
+select 'A9 placement bank account: Sat Nov 14 → created and due Fri Nov 13', '2026-11-13→2026-11-13',
+       string_agg(created_on::text || '→' || due_date::text, ', ') from _a where template = 'Check the placement bank account'
 union all
 select 'A6 shared SBA: one row per recipient on every day (days with 4 distinct recipients)', '10',
        count(*)::text from (select created_on from _a where template = 'Send SBAs to the homes and follow up on unsigned ones'
@@ -113,7 +131,26 @@ union all
 select 'B5 weekly insurance (created → due: last work day of the week)',
        '2026-11-16→2026-11-20, 2026-11-23→2026-11-25, 2026-11-30→2026-12-04, 2026-12-07→2026-12-11, 2026-12-14→2026-12-18, 2026-12-21→2026-12-24, 2026-12-28→2026-12-31, 2027-01-04→2027-01-08, 2027-01-11→2027-01-15',
        string_agg(distinct occurrence_date::text || '→' || due_date::text, ', ' order by occurrence_date::text || '→' || due_date::text)
-  from _b where template_title = 'Weekly insurance check';
+  from _b where template_title = 'Weekly insurance check'
+union all
+select 'B6 pay out placement agents (1st; business day BEFORE; due +2 work days)',
+       '2026-12-01→2026-12-03, 2026-12-31→2027-01-05',
+       string_agg(distinct occurrence_date::text || '→' || due_date::text, ', ' order by occurrence_date::text || '→' || due_date::text)
+  from _b where template_title = 'Pay out placement agents'
+union all
+select 'B7 placement bank account (14th; business day BEFORE)', '2026-12-14→2026-12-14, 2027-01-14→2027-01-14',
+       string_agg(distinct occurrence_date::text || '→' || due_date::text, ', ' order by occurrence_date::text || '→' || due_date::text)
+  from _b where template_title = 'Check the placement bank account'
+union all
+select 'B8 shred basket Fridays (holiday Friday → next work day)',
+       '2026-11-20,2026-11-30,2026-12-04,2026-12-11,2026-12-18,2026-12-28,2027-01-04,2027-01-08',
+       string_agg(distinct occurrence_date::text, ',' order by occurrence_date::text)
+  from _b where template_title = 'Shred everything in the shred basket'
+union all
+select 'B9 placement fees Tuesdays (one combined task each)',
+       '2026-11-17,2026-11-24,2026-12-01,2026-12-08,2026-12-15,2026-12-22,2026-12-29,2027-01-05,2027-01-12 | rows=9',
+       string_agg(distinct occurrence_date::text, ',' order by occurrence_date::text) || ' | rows=' || count(*)
+  from _b where template_title = 'Process all placement fees from the LLCs to Sac Senior Placement for any move-ins last week';
 
 -- ── C. Who receives each role template today, and why ─────────────────────
 create temp table _c as
@@ -156,7 +193,27 @@ union all
 select 'D4 first work day of Jan 2027 (Jan 1 holiday)', '2027-01-04',
        string_agg(d::text, ',' order by d)
   from generate_series('2027-01-01'::date, '2027-01-31'::date, '1 day') g(d)
- where public.recurring_task_occurs_on('monthly_first_work_day', null, null, d::date);
+ where public.recurring_task_occurs_on('monthly_first_work_day', null, null, d::date)
+union all
+select 'D6 monthly 14th, business day BEFORE (Nov 14 Sat → Fri Nov 13)', '2026-11-13,2026-12-14,2027-01-14',
+       string_agg(d::text, ',' order by d)
+  from generate_series('2026-11-01'::date, '2027-01-31'::date, '1 day') g(d)
+ where public.recurring_task_occurs_on('monthly_day', null, 14, d::date, 'previous')
+union all
+select 'D7 monthly 1st, business day BEFORE (Nov 1 Sun → Fri Oct 30; Jan 1 holiday → Thu Dec 31)',
+       '2026-10-30,2026-12-01,2026-12-31',
+       string_agg(d::text, ',' order by d)
+  from generate_series('2026-10-26'::date, '2027-01-31'::date, '1 day') g(d)
+ where public.recurring_task_occurs_on('monthly_day', null, 1, d::date, 'previous')
+union all
+select 'D8 due 2 work days after Dec 1 | after Dec 31 (Jan 1 holiday, weekend)', '2026-12-03 | 2027-01-05',
+       public.recurring_task_due_date('work_days', 2, '2026-12-01')::text || ' | ' ||
+       public.recurring_task_due_date('work_days', 2, '2026-12-31')::text
+union all
+select 'D9 weekly Friday, business day BEFORE (Dec 25 → Thu Dec 24)', '2026-12-04,2026-12-11,2026-12-18,2026-12-24',
+       string_agg(d::text, ',' order by d)
+  from generate_series('2026-12-01'::date, '2026-12-31'::date, '1 day') g(d)
+ where public.recurring_task_occurs_on('weekly', 5, null, d::date, 'previous');
 
 -- ── E. Behaviour with test templates (seeds stay paused here) ─────────────
 insert into public.recurring_task_template
@@ -1131,9 +1188,9 @@ union all
 select 'G5 acceptance_criteria starting with "Done when"', '0',
        (select count(*) from public.task x where x.task_type = 'recurring_task' and x.acceptance_criteria ilike 'done when%')::text
 union all
-select 'G6b seed template priorities and due-by (direct)',
-       'Check the payment box=normal/work_days; Daily office cleaning=low/work_days; Monthly deep clean=low/work_days; Order office and kitchen replenishments=low/work_days; Run and send time reports to the homes=normal/work_days; Send SBAs to the homes and follow up on unsigned ones=normal/work_days; Update holds and returns from home messages=normal/work_days; Weekly insurance check=normal/end_of_week',
-       (select string_agg(title || '=' || priority || '/' || due_rule, '; ' order by title)
+select 'G6b seed templates: priority / due-by / non-work-day rule (direct)',
+       'Check the payment box=normal/work_days/next; Check the placement bank account=normal/work_days/previous; Daily office cleaning=low/work_days/next; Monthly deep clean=low/work_days/next; Order office and kitchen replenishments=low/work_days/next; Pay out placement agents=normal/work_days/previous; Process all placement fees from the LLCs to Sac Senior Placement for any move-ins last week=normal/work_days/next; Run and send time reports to the homes=normal/work_days/next; Send SBAs to the homes and follow up on unsigned ones=normal/work_days/next; Shred everything in the shred basket=normal/work_days/next; Update holds and returns from home messages=normal/work_days/next; Weekly insurance check=normal/end_of_week/next',
+       (select string_agg(title || '=' || priority || '/' || due_rule || '/' || non_work_day_rule, '; ' order by title)
           from public.recurring_task_template where title not like 'ZZ %')
 union all
 select 'G6 priorities on the Nov 2 copies (low = cleaning, deep clean)',

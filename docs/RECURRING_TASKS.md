@@ -20,6 +20,9 @@ Reminder sweep change: `supabase/functions/task-reminder-sweep/index.ts` (deploy
   - A holiday moves weekly and monthly dates to the next work day.
   - Day 31 is capped at the month's last day.
 - **Work days**: Monday–Friday, excluding `public.holidays`. Managers edit the holidays list on the management screen. A holiday on a weekend changes nothing.
+- **When the cadence date isn't a work day** (`non_work_day_rule`, weekly and day-N monthly only):
+  - `next` (default): create it on the next work day.
+  - `previous`: create it on the business day **before**. For example, the 14th on a Saturday → Fri 13th; Jan 1 2027 (holiday) → Thu Dec 31.
 - **Due-by**: same day, N work days later, or **the last work day of that week**. For example, Thanksgiving week → Wed Nov 25; Christmas week → Thu Dec 24; New Year week → Thu Dec 31.
   - "Last work day of the week" is not allowed on daily templates (CHECK `recurring_task_template_cadence_due_rule_check`).
 - **Generator**: `generate_recurring_tasks(p_dry_run default true, p_date, p_include_paused)`.
@@ -162,3 +165,11 @@ The recurring-tasks proof script runs in the database. It does **not** run the e
 - **Operations check:** `_has_functional_role` matches email case-sensitively, while `can_manage_recurring_tasks()` lowercases. Nothing differs on today's data.
 - **Proof script:** E16 and G8 run as top-level statements. If the guard ever refused them, the whole run would stop with that error instead of printing FAIL.
 - **Live run dates:** the proof's pinned counts use the window starting Mon Nov 2 2026. Its `A_next_rows` lists the next 10 work days from the day it runs. Re-run that listing the morning the job is turned on, and compare the first live run with it.
+- **Seeds 9–12 (added 2026-11-05, paused):**
+  - 9 Esther, Fridays: shred basket.
+  - 10 Nina, 14th, business day before: placement bank account.
+  - 11 Nina, 1st, business day before, due +2 work days: pay out placement agents.
+  - 12 Nina, Tuesdays, one combined task: placement fees from the LLCs to Sac Senior Placement.
+
+  The transportation payout task is **not** a template. The existing `transportation-payment-tasks-daily` job is unchanged.
+- **Every other week from a start date:** not supported. See the PR notes for what adding it would involve. Not built.
