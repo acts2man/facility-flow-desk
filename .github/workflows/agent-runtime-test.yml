@@ -1,0 +1,50 @@
+name: agent-runtime-test (credential-free sandbox validation)
+
+# Builds the autonomous developer's Docker image from the exact PR head commit on a disposable GitHub-hosted Ubuntu runner and runs the
+# REAL container isolation self-tests. It uses NO secrets: it does not reference `secrets.*`, the job token is read-only (contents: read) and
+# is not persisted on disk, the Docker socket is never mounted into any test container, and no model request is made. Nothing is deployed.
+# Triggers only on pull requests that touch the agent, and manually. Never `pull_request_target`.
+
+on:
+  pull_request:
+    paths:
+      - "infra/agent/**"
+      - "scripts/agent/**"
+      - ".github/workflows/agent-runtime-test.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-runtime-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sandbox:
+    name: sandbox isolation (real Docker)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Show the commit under test
+        run: git log -1 --format='%H %s'
+      - name: Build the image and run the sandbox validation
+        run: node scripts/agent/runtime-test.mjs
+        env:
+          # the harness refuses to continue if any credential-looking variable reaches it
+          CI: "1"
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sandbox-runtime-report
+          path: runtime-report/
+          if-no-files-found: warn

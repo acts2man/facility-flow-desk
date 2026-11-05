@@ -8,7 +8,7 @@ export const UID = "10001:10001";
 export const LIMITS = { pids: "512", memory: "6g", cpus: "2" };
 export const PLACEHOLDER_KEY = "gateway-placeholder-not-a-real-key";
 export const GATEWAY_PORT = 3128;
-export const MODES = { selftest: ["selftest"], "selftest-offline": ["selftest-offline"], investigate: ["investigate"], agent: ["agent"], verify: ["verify", "verify-required", "verify-red", "verify-green"], gateway: ["/opt/agent/proxy/model-gateway.mjs"] };
+export const MODES = { selftest: ["selftest", "runtime-probe"], "selftest-offline": ["selftest-offline", "runtime-probe-offline"], investigate: ["investigate"], agent: ["agent"], verify: ["verify", "verify-required", "verify-red", "verify-green"], gateway: ["/opt/agent/proxy/model-gateway.mjs"] };
 
 export const TEST_UID = "10002";
 const LABEL = ["--label", "care-hub-agent=1"];
@@ -27,8 +27,8 @@ const model = (gateway) => ["-e", `ANTHROPIC_API_KEY=${PLACEHOLDER_KEY}`, "-e", 
 
 export const internalNetworkArgs = (name) => ["network", "create", "--internal", name];
 
-export function selftestArgs({ name, network, gateway, taskFile, offline = false }) {
-  return ["run", "--name", name, ...(offline ? VERIFY_BASE : BASE), "--network", offline ? "none" : network, ...taskMount(taskFile), ...(offline ? [] : model(gateway)), IMAGE, offline ? "selftest-offline" : "selftest"];
+export function selftestArgs({ name, network, gateway, taskFile, offline = false, probe = false }) {
+  return ["run", "--name", name, ...(offline ? VERIFY_BASE : BASE), "--network", offline ? "none" : network, ...taskMount(taskFile), ...(offline ? [] : model(gateway)), IMAGE, probe ? (offline ? "runtime-probe-offline" : "runtime-probe") : (offline ? "selftest-offline" : "selftest")];
 }
 export function investigateArgs({ name, network, gateway, taskFile, sourceSha }) {
   return ["run", "-i", "--name", name, ...BASE, "--network", network, ...taskMount(taskFile), ...model(gateway), "-e", `AGENT_SOURCE_SHA=${sourceSha}`, IMAGE, "investigate"];

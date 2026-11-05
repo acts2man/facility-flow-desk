@@ -74,6 +74,14 @@ try {
     const r = await runSelftest({ offline: false });
     console.log(JSON.stringify(r, null, 2));
     process.exit(r.ok ? 0 : 3);
+  } else if (mode === "runtime-probe") {
+    const r = spawnSync(process.execPath, ["/opt/agent/runtime-probe.mjs"], { encoding: "utf8", timeout: 120_000 }); process.stdout.write(r.stdout ?? ""); process.exit(r.status ?? 3);
+  } else if (mode === "runtime-probe-offline") {
+    const rs = checkRunnerStatus(fs.readFileSync("/proc/self/status", "utf8"), { uid: process.getuid() });
+    const iso = rs.ok ? proveIsolation({ identity: TEST_IDENTITY }) : { ok: false };
+    if (!iso.ok) { console.log(JSON.stringify({ checks: [{ name: "runner/test-user separation proven before probing", ok: false }] })); process.exit(3); }
+    const r = spawnSync(process.execPath, ["/opt/agent/runtime-probe.mjs"], { uid: TEST_IDENTITY.uid, gid: TEST_IDENTITY.gid, encoding: "utf8", timeout: 120_000, env: { PATH: process.env.PATH, HOME: "/tmp" } });
+    process.stdout.write(r.stdout ?? ""); process.exit(r.status ?? 3);
   } else if (mode === "selftest-offline") {
     // verification-shaped container: prove the runner/test-user separation, then run the boundary checks FROM the test user's side
     const checks = [];
