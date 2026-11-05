@@ -16,6 +16,7 @@ import { MAX_REPAIR_CYCLES } from "./lib/task.mjs";
 import { runRegression, redOk, greenOk } from "./lib/vitestJson.mjs";
 import { extractJson, validateInvestigation } from "./lib/investigation.mjs";
 import { classifyModelFailure } from "./lib/modelDiagnostics.mjs";
+import { investigationPrompt, repairInvestigationPrompt } from "./lib/reportSchema.mjs";
 
 export const OUTPUT_FILES = ["changes.patch", "result.json", "pr-description.md", "test-log.txt", "repair-ledger.json", "investigation-raw.json"];
 const NOTE_MAX = 4000;
@@ -173,12 +174,7 @@ export async function runAgent({ task, repoDir, outDir, claudeBin = "claude", en
 export async function runInvestigation({ task, repoDir, outDir, index, root, sourceSha, claudeBin = "claude", env, systemPrompt = "", now = Date.now }) {
   const deadline = now() + Math.min(task.timeout_minutes, 20) * 60_000;
   const ledger = []; let spent = 0, status = "failed", reason = "", raw = null, diagnosis = null;
-  let prompt = [
-    `INVESTIGATE task ${task.id} (${task.type}) — do not change any file.`, "", "REQUEST:", task.goal, "", "SUCCESS LOOKS LIKE:", task.proven_when, ...(task.notes ? ["", "NOTES:", task.notes] : []), "",
-    "Use `node /opt/agent/tools/arch.mjs` (search, file, deps, tests, protected, stale) plus Read/Grep to learn how this part of the CRM works, then answer with ONE JSON object in a ```json block:",
-    '{"summary","understanding","probable_cause"(bugfix),"affected":[{"path","reason"}],"related":[{"path","reason"}],"db_dependencies":[{"kind":"table|rpc|entity|bucket","name","note"}],"permissions":[{"gate","note"}],"existing_tests":[{"path","covers"}],"new_tests_needed":[{"path","description"}],"proposed_allowed_paths":[...],"proposed_modifiable_tests":[...],"regression_test"(bugfix),"expected_failure"(bugfix: text the failing assertion message will contain),"plan":[...],"risks":[...],"needs_elevated_review":false,"elevated_reason":""}',
-    "Put in `affected` every file that must change, including new files. If a protected file must change, say so honestly: set needs_elevated_review true and explain. Do not try to work around a protected path.",
-  ].join("\n");
+  let prompt = investigationPrompt(task);
   for (let attempt = 0; attempt <= 2; attempt++) {
     const remainingMs = deadline - now(), budget = +(task.max_budget_usd - spent).toFixed(2);
     if (remainingMs <= 0) { reason = "time limit reached"; break; }
@@ -190,9 +186,9 @@ export async function runInvestigation({ task, repoDir, outDir, index, root, sou
     if (parsed.unparsed) { entry.stage = "usage-unparsed"; reason = "usage output could not be parsed: the whole budget is treated as spent"; break; }
     if (git(["status", "--porcelain"], { cwd: repoDir }).toString().trim()) { entry.stage = "modified-workspace"; reason = "the investigation changed files, which it must not do"; break; }
     const obj = extractJson(parsed.text);
-    if (!obj) { entry.stage = "no-json"; prompt = repairPrompt(task, { kind: "report format", detail: "Reply with the single JSON object in a ```json block." }); reason = "no JSON report"; continue; }
+    if (!obj) { entry.stage = "no-json"; entry.detail = "the reply contained no JSON object"; prompt = repairInvestigationPrompt(task, { kind: "no-json", errors: [], previousReply: parsed.text }); reason = "no JSON report"; continue; }
     const v = validateInvestigation({ raw: obj, task, index, root, sourceSha });
-    if (!v.ok) { entry.stage = "invalid"; entry.detail = v.errors.slice(0, 20).join("\n"); prompt = repairPrompt(task, { kind: "report validation", detail: entry.detail }); reason = "report failed validation"; continue; }
+    if (!v.ok) { entry.stage = "invalid"; entry.errors = v.errors.slice(0, 40).map((e) => String(e).slice(0, 400)); entry.detail = v.errors.slice(0, 8).map((e) => String(e).slice(0, 160)).join(" | ").slice(0, 600); prompt = repairInvestigationPrompt(task, { kind: "invalid", errors: v.errors.slice(0, 40), previousReply: JSON.stringify(obj, null, 1) }); reason = "report failed validation"; continue; }
     raw = obj; entry.stage = "valid"; status = "passed"; reason = ""; break;
   }
   fs.mkdirSync(outDir, { recursive: true });
