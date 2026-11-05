@@ -11,7 +11,7 @@ import { isTestFile } from "./testPolicy.mjs";
 import { checkIndex, deps, testsFor } from "./archIndex.mjs";
 
 export const REPORT_VERSION = 1;
-const CTRL = new RegExp("[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069\\u200b-\\u200f\\ufeff]", "g");
+const CTRL = new RegExp("[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069\\u200b-\\u200f\\ufeff]", "g");
 const clean = (s, max) => String(s ?? "").replace(CTRL, "").slice(0, max);
 const PATH_RE = /^[A-Za-z0-9_.\-/@+]+$/;
 

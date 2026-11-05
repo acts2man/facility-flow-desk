@@ -99,15 +99,15 @@ describe("launcher fails closed, and always cleans up (H5)", () => {
 
 describe("cleanup helpers and interruption (H5)", () => {
   it("removes containers before networks, newest first, and only once", () => {
-    const calls = []; const c = makeCleanup((cmd, args) => { calls.push(args.join(" ")); return ok(); });
+    const calls = []; const c = makeCleanup((cmd, args) => { calls.push(args.join(" ")); return args[0] === "inspect" || args[1] === "inspect" ? bad("gone") : ok(); });
     c.register("network", "n1"); c.register("container", "a"); c.register("container", "b");
     c.run(); c.run();
-    expect(calls).toEqual(["rm -f b", "rm -f a", "network rm n1"]);
+    expect(calls.filter((x) => /rm /.test(x))).toEqual(["rm -f b", "rm -f a", "network rm n1"]);
   });
   it("keeps going when one removal throws", () => {
-    const calls = []; const c = makeCleanup((cmd, args) => { calls.push(args.join(" ")); if (args[2] === "b") throw new Error("gone"); return ok(); });
+    const calls = []; const c = makeCleanup((cmd, args) => { calls.push(args.join(" ")); if (args[2] === "b" && args[0] === "rm") throw new Error("gone"); return args[0] === "inspect" || args[1] === "inspect" ? bad("gone") : ok(); });
     c.register("container", "a"); c.register("container", "b"); c.register("network", "n"); c.run();
-    expect(calls).toEqual(["rm -f b", "rm -f a", "network rm n"]);
+    expect(calls.filter((x) => /rm /.test(x))).toEqual(["rm -f b", "rm -f a", "network rm n"]);
   });
   it("SIGINT, SIGTERM and SIGHUP run cleanup and exit non-zero", () => {
     for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 143]]) {

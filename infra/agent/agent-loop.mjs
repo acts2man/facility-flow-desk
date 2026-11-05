@@ -64,9 +64,13 @@ function runClaude({ bin, args, cwd, env, timeoutMs }) {
     child.on("close", (code, sig) => { clearTimeout(timer); killGroup(); resolve({ code: code ?? (sig ? 137 : 1), out, err, timedOut: sig === "SIGKILL" }); });
   });
 }
-function parseClaude(out) {
-  try { const j = JSON.parse(out.trim().split("\n").pop()); return { text: String(j.result ?? ""), cost: Number(j.total_cost_usd) || 0, isError: !!j.is_error }; }
-  catch { return { text: "", cost: 0, isError: false }; }
+/** Fails CLOSED: if the usage figure is missing or unreadable the attempt is charged the whole remaining budget and the loop stops. */
+function parseClaude(out, remainingBudget = 0) {
+  try {
+    const j = JSON.parse(out.trim().split("\n").pop()); const cost = Number(j.total_cost_usd);
+    if (!Number.isFinite(cost) || cost < 0) return { text: String(j.result ?? ""), cost: remainingBudget, isError: !!j.is_error, unparsed: true };
+    return { text: String(j.result ?? ""), cost, isError: !!j.is_error };
+  } catch { return { text: "", cost: remainingBudget, isError: false, unparsed: true }; }
 }
 
 /** Stage everything and judge it (policy + test rules + caps). Same judge the host publisher uses. */
@@ -95,10 +99,11 @@ export async function runAgent({ task, repoDir, outDir, claudeBin = "claude", en
     const cmdOpts = { cwd: repoDir, timeoutMs: Math.min(20 * 60_000, remainingMs) };
 
     const c = await runClaude({ bin: claudeBin, args: claudeArgs({ prompt, systemPrompt, budgetUsd: budget }), cwd: repoDir, env, timeoutMs: remainingMs });
-    const parsed = parseClaude(c.out);
+    const parsed = parseClaude(c.out, budget);
     spent += parsed.cost; lastText = parsed.text || lastText;
     const entry = { attempt, phase, model_exit: c.code, timed_out: c.timedOut, cost_usd: +parsed.cost.toFixed(4), stage: "", detail: "" };
     ledger.push(entry);
+    if (parsed.unparsed) { entry.stage = "usage-unparsed"; reason = "usage output could not be parsed: the whole budget is treated as spent"; break; }
     if (c.timedOut) { entry.stage = "timeout"; reason = "time limit reached"; break; }
     if (c.code !== 0 || parsed.isError) { entry.stage = "model"; entry.detail = (c.err || parsed.text).slice(-500); reason = "the model run failed"; break; }
 
@@ -174,8 +179,9 @@ export async function runInvestigation({ task, repoDir, outDir, index, root, sou
     if (remainingMs <= 0) { reason = "time limit reached"; break; }
     if (budget < 0.05) { reason = "budget exhausted"; break; }
     const c = await runClaude({ bin: claudeBin, args: claudeArgs({ prompt, systemPrompt, budgetUsd: budget, tools: READ_TOOLS }), cwd: repoDir, env, timeoutMs: remainingMs });
-    const parsed = parseClaude(c.out); spent += parsed.cost;
+    const parsed = parseClaude(c.out, budget); spent += parsed.cost;
     const entry = { attempt, phase: "investigate", model_exit: c.code, cost_usd: +parsed.cost.toFixed(4), stage: "", detail: "" }; ledger.push(entry);
+    if (parsed.unparsed) { entry.stage = "usage-unparsed"; reason = "usage output could not be parsed: the whole budget is treated as spent"; break; }
     if (c.code !== 0 || parsed.isError) { entry.stage = "model"; reason = "the model run failed"; break; }
     if (git(["status", "--porcelain"], { cwd: repoDir }).toString().trim()) { entry.stage = "modified-workspace"; reason = "the investigation changed files, which it must not do"; break; }
     const obj = extractJson(parsed.text);

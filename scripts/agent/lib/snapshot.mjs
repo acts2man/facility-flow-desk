@@ -3,8 +3,9 @@
 import { execFileSync } from "node:child_process";
 import { scanText, isEnvFile } from "../../../infra/agent/lib/secretScan.mjs";
 import { unusualPathReason } from "../../../infra/agent/lib/policy.mjs";
+import { safeEnv } from "../../../infra/agent/lib/safeEnv.mjs";
 
-const G = (args, cwd, opts = {}) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd, maxBuffer: 1024 * 1024 * 1024, ...opts });
+const G = (args, cwd, opts = {}) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd, maxBuffer: 1024 * 1024 * 1024, env: safeEnv(), ...opts });
 
 export function resolveCommit(repoRoot, ref) {
   return G(["rev-parse", "--verify", `${ref}^{commit}`], repoRoot).toString().trim();

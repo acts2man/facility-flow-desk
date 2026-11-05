@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import http from "node:http";
 import { createGateway, isPrivateIp, PLACEHOLDER_KEY } from "../../../../infra/agent/proxy/model-gateway.mjs";
 
+const BODY = JSON.stringify({ model: "claude-x-1", max_tokens: 1000 });
 const REAL = "sk-ant-api03-" + "R".repeat(40);
 
 async function rig({ lookup, maxRequests, maxBody } = {}) {
@@ -28,12 +29,12 @@ describe("model gateway", () => {
   });
   it("injects the real key, drops client credentials and cookies, and strips response cookies", async () => {
     const r = await rig();
-    const res = await r.call("POST", "/v1/messages?beta=true", { headers: { "content-type": "application/json", "x-api-key": PLACEHOLDER_KEY, authorization: "Bearer stolen", cookie: "s=1", "anthropic-version": "2023-06-01", "x-forwarded-for": "1.2.3.4" }, body: '{"model":"claude-test-1"}' });
+    const res = await r.call("POST", "/v1/messages?beta=true", { headers: { "content-type": "application/json", "x-api-key": PLACEHOLDER_KEY, authorization: "Bearer stolen", cookie: "s=1", "anthropic-version": "2023-06-01", "x-forwarded-for": "1.2.3.4" }, body: '{"model":"claude-test-1","max_tokens":1000}' });
     expect(res.status).toBe(200); expect(res.body).toContain("ok");
     const got = r.seen[0];
     expect(got.headers["x-api-key"]).toBe(REAL);
     expect(got.headers.authorization).toBeUndefined(); expect(got.headers.cookie).toBeUndefined(); expect(got.headers["x-forwarded-for"]).toBeUndefined();
-    expect(got.headers["anthropic-version"]).toBe("2023-06-01"); expect(got.body).toBe('{"model":"claude-test-1"}'); expect(got.url).toBe("/v1/messages?beta=true");
+    expect(got.headers["anthropic-version"]).toBe("2023-06-01"); expect(got.body).toBe('{"model":"claude-test-1","max_tokens":1000}'); expect(got.url).toBe("/v1/messages?beta=true");
     expect(res.headers["set-cookie"]).toBeUndefined(); expect(res.headers["x-secret"]).toBeUndefined();
     expect(JSON.stringify(res)).not.toContain(REAL);
     r.close();
@@ -45,17 +46,17 @@ describe("model gateway", () => {
     expect((await r2.call("GET", "/v1/messages")).status).toBe(405);
     expect(await r2.connect("github.com:443")).toBe(405); expect(await r2.connect("169.254.169.254:80")).toBe(405);
     expect(r2.seen).toHaveLength(0);
-    expect((await r2.call("POST", "/v1/messages/count_tokens", { body: "{}" })).status).toBe(200);
+    expect((await r2.call("POST", "/v1/messages/count_tokens", { body: BODY })).status).toBe(200);
     r2.close();
   });
   it("refuses when the upstream name resolves to a private address (rebinding)", async () => {
-    for (const addr of ["169.254.169.254", "10.0.0.5", "127.0.0.1"]) { const r = await rig({ lookup: async () => [{ address: addr, family: 4 }] }); expect((await r.call("POST", "/v1/messages", { body: "{}" })).status).toBe(403); r.close(); }
-    const r = await rig({ lookup: async () => [{ address: "8.8.8.8", family: 4 }, { address: "10.0.0.1", family: 4 }] }); expect((await r.call("POST", "/v1/messages", { body: "{}" })).status).toBe(403); r.close();
+    for (const addr of ["169.254.169.254", "10.0.0.5", "127.0.0.1"]) { const r = await rig({ lookup: async () => [{ address: addr, family: 4 }] }); expect((await r.call("POST", "/v1/messages", { body: BODY })).status).toBe(403); r.close(); }
+    const r = await rig({ lookup: async () => [{ address: "8.8.8.8", family: 4 }, { address: "10.0.0.1", family: 4 }] }); expect((await r.call("POST", "/v1/messages", { body: BODY })).status).toBe(403); r.close();
   });
   it("caps the number of requests and the body size", async () => {
     const r = await rig({ lookup: async () => [{ address: "10.0.0.1", family: 4 }], maxRequests: 2 });
-    await r.call("POST", "/v1/messages", { body: "{}" }); await r.call("POST", "/v1/messages", { body: "{}" });
-    expect((await r.call("POST", "/v1/messages", { body: "{}" })).status).toBe(429); r.close();
+    await r.call("POST", "/v1/messages", { body: BODY }); await r.call("POST", "/v1/messages", { body: BODY });
+    expect((await r.call("POST", "/v1/messages", { body: BODY })).status).toBe(429); r.close();
     const r3 = await rig({ lookup: async () => [{ address: "10.0.0.1", family: 4 }], maxBody: 10 });
     expect([413, 0]).toContain((await r3.call("POST", "/v1/messages", { body: "x".repeat(100) })).status); r3.close();
   });

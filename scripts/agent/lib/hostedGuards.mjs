@@ -1,0 +1,54 @@
+// Preconditions for the hosted (GitHub Codespaces) investigation run. Pure: facts in, verdict out. The paid key is only ever used when
+// EVERY one of these holds; there is no override flag. See docs/agent/HOSTED_PILOT.md.
+export const LIMITS = { maxBudgetUsd: 1.5, maxTaskMinutes: 20, defaultRequests: 120, maxRequests: 300, hardDeadlineMin: 25, maxOutputTokens: 32000, maxTotalMb: 40, gatewayLifetimeMaxS: 1800 };
+const KEY_RE = /^sk-ant-[A-Za-z0-9_-]{20,}$/;
+
+/**
+ * @param facts { env, git: { branch, head, originMain, porcelain }, task, requests }
+ * @returns { ok, problems: string[] }
+ */
+export function checkHostedPreconditions({ env, git, task, requests, confirmSha }) {
+  const p = [];
+  if (env.CODESPACES !== "true" || !env.CODESPACE_NAME) p.push("not running inside a GitHub Codespace (the key exists only there); this wrapper has no local or CI mode");
+  if (!KEY_RE.test(env.ANTHROPIC_API_KEY ?? "")) p.push("ANTHROPIC_API_KEY is missing or not shaped like an Anthropic key (add it as a Codespaces user secret for this repository)");
+  if (git.branch !== "main") p.push(`the codespace is on branch "${git.branch}", not main: the key may only meet merged, reviewed code`);
+  if (!git.head || git.head !== git.originMain) p.push("HEAD is not exactly origin/main (pull main, or the codespace was created from another commit)");
+  if (git.porcelain.trim()) p.push("the working tree is not clean (modified or untracked files): the key may only meet reviewed code");
+  if (!task || task.type === undefined) p.push("task unreadable");
+  else {
+    if (!(task.max_budget_usd <= LIMITS.maxBudgetUsd)) p.push(`task budget ${task.max_budget_usd} USD exceeds the hosted pilot limit ${LIMITS.maxBudgetUsd}`);
+    if (!(task.timeout_minutes <= LIMITS.maxTaskMinutes)) p.push(`task timeout ${task.timeout_minutes} min exceeds the hosted pilot limit ${LIMITS.maxTaskMinutes}`);
+    if (task.require_investigation === false) p.push("unexpected task shape for an investigation run");
+  }
+  // Human confirmation: the owner copies the first 12 characters of the latest commit on main from GitHub (the merged PR), so running
+  // a different commit needs a deliberate act. Not an override: it must equal HEAD, which must equal origin/main.
+  if (!/^[0-9a-f]{12}$/.test(confirmSha ?? "") || !git.head?.startsWith(confirmSha)) p.push("--confirm-sha <first 12 characters of the commit you reviewed on GitHub> is missing or does not match HEAD");
+  if (!Number.isInteger(requests) || requests < 5 || requests > LIMITS.maxRequests) p.push(`request limit must be an integer 5-${LIMITS.maxRequests}`);
+  return { ok: p.length === 0, problems: p };
+}
+
+/** The ONLY environment the paid child processes get: no GITHUB_TOKEN, no Codespaces tokens, no cloud or Supabase variables. */
+export function childEnv(env, { withKey, requests, deadlineMin }) {
+  const keep = ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "XDG_RUNTIME_DIR", "LANG", "TERM"];
+  const out = Object.fromEntries(keep.filter((k) => env[k]).map((k) => [k, env[k]]));
+  if (withKey) { out.ANTHROPIC_API_KEY = env.ANTHROPIC_API_KEY; out.AGENT_MAX_REQUESTS = String(requests); out.AGENT_HARD_DEADLINE_MIN = String(deadlineMin); out.AGENT_MAX_OUTPUT_TOKENS = String(LIMITS.maxOutputTokens); out.AGENT_MAX_TOTAL_MB = String(LIMITS.maxTotalMb); }
+  return out;
+}
+
+/** Remove terminal escape sequences and other control characters from text that came (even indirectly) from a model before printing it. */
+export function stripTerminal(s) {
+  return String(s ?? "")
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/g, "")        // OSC (titles, hyperlinks, clipboard)
+    .replace(/\u001b[P^_X][\s\S]*?(?:\u001b\\|$)/g, "")                    // DCS / PM / APC / SOS strings
+    .replace(/\u001b\[[0-?]*[ -\/]*[@-~]/g, "")                             // CSI (colours, cursor movement, erase)
+    .replace(/\u001b[@-Z\\-_]/g, "")                                          // other two-character escapes
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, "");   // remaining C0/C1/bidi controls (\n and \t kept)
+}
+
+/** The run directory must be inside the launcher's own area under the temp root used by the child (which has no TMPDIR). */
+export function runDirAllowed(runDir, tmpRoot = "/tmp") {
+  const norm = (p) => String(p).replace(/\/+$/, "");
+  const base = `${norm(tmpRoot)}/care-hub-agent/`;
+  const resolved = String(runDir).replace(/\/\.\//g, "/");
+  return resolved.startsWith(base) && !resolved.includes("..") && resolved.length > base.length;
+}

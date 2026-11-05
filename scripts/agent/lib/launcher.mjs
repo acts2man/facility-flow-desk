@@ -31,15 +31,24 @@ export function loadTaskFile(file) {
   return { raw: rawBuf, task: v.task };
 }
 
-/** Removes everything a run created. Safe to call twice. Containers first (they pin the network), network last. */
-export function makeCleanup(runSync) {
-  const items = []; let done = false;
+/**
+ * Removes everything a run created, then VERIFIES it is gone. Containers first (they pin the network), network last. Safe to call twice.
+ * `problems` lists anything still present afterwards; the caller reports it loudly (a gateway left behind still holds the key in its environment).
+ */
+export function makeCleanup(runSync, { log = () => {} } = {}) {
+  const items = []; let done = false; const problems = [];
+  const gone = (kind, name) => { try { return runSync("docker", kind === "network" ? ["network", "inspect", name] : ["inspect", "--type", "container", name]).code !== 0; } catch { return false; } };
   return {
+    problems,
     register: (kind, name) => { items.push([kind, name]); },
     run: () => {
-      if (done) return; done = true;
-      for (const [kind, name] of [...items].reverse().filter(([k]) => k === "container")) { try { runSync("docker", ["rm", "-f", name]); } catch { /* keep going */ } }
-      for (const [kind, name] of [...items].reverse().filter(([k]) => k === "network")) { try { runSync("docker", ["network", "rm", name]); } catch { /* keep going */ } }
+      if (done) return problems; done = true;
+      const ordered = [...items].reverse();
+      for (const [kind, name] of [...ordered.filter(([k]) => k === "container"), ...ordered.filter(([k]) => k === "network")]) {
+        let rm = null; try { rm = runSync("docker", kind === "network" ? ["network", "rm", name] : ["rm", "-f", name], { timeout: 30_000 }); } catch (e) { rm = { code: -1, stderr: Buffer.from(String(e.message)) }; }
+        if (!gone(kind, name)) { const why = `${kind} ${name} is STILL PRESENT after cleanup (exit ${rm?.code}): ${text(rm?.stderr).trim().slice(0, 120)}`; problems.push(why); log(`CLEANUP FAILED: ${why}`); }
+      }
+      return problems;
     },
     count: () => items.length,
   };
@@ -52,14 +61,16 @@ export function installSignalHandlers(cleanup, { exit = process.exit, proc = pro
   return () => { for (const [s, fn] of hs) proc.removeListener(s, fn); };
 }
 
-export async function launch({ mode, repoRoot, taskFile, investigationFile = null, ref = "origin/main", env = process.env, run = runAsync, runSync = runSyncDefault, log = console.log, runsDir = path.join(os.tmpdir(), "care-hub-agent"), waitMs = 12000, signals = true }) {
+export async function launch({ mode, repoRoot, taskFile, investigationFile = null, ref = "origin/main", env = process.env, run = runAsync, runSync = runSyncDefault, log = console.log, runsDir = path.join(os.tmpdir(), "care-hub-agent"), waitMs = 12000, signals = true, maxRequests = 2000, maxOutputTokens = 32000, maxTotalMb = 64, hardDeadlineMs = null, exit = process.exit }) {
   if (!["investigate", "implement"].includes(mode)) throw new Error(`unknown mode ${mode}`);
   const must = (r, what) => { if (r.code !== 0) throw new Error(`${what} failed: ${text(r.stderr).trim().slice(0, 300)}`); return r; };
   const key = env.ANTHROPIC_API_KEY;
   if (!key) throw new Error("ANTHROPIC_API_KEY is not set (use a spend-capped key made for this agent)");
   const denv = dockerEnv(env);
-  const cleanup = makeCleanup(runSync);
+  const safeRunSync = (c, a, o = {}) => runSync(c, a, { ...o, env: o.env ?? denv });   // cleanup and other sync calls never inherit the key
+  const cleanup = makeCleanup(safeRunSync, { log: (m) => console.error(m) });
   const uninstall = signals ? installSignalHandlers(cleanup) : () => {};   // before anything can be started
+  let deadline = null;
   try {
   const { raw, task } = loadTaskFile(taskFile);
   must(await run("docker", ["version", "--format", "{{.Server.Version}}"], { env: denv }), "Docker daemon check (is Docker running?)");
@@ -92,11 +103,13 @@ export async function launch({ mode, repoRoot, taskFile, investigationFile = nul
 
   const net = `agentnet-${id}`, gw = `agentgw-${id}`;
   const ra = { runRoot: runsDir };
+  // Hard wall-clock limit for the WHOLE run (builds, self-test, model work): on expiry everything is removed and the process exits 124.
+  deadline = hardDeadlineMs ? setTimeout(() => { try { cleanup.run(); } finally { exit(124); } }, hardDeadlineMs) : null;
     cleanup.register("network", net);
     must(await run("docker", internalNetworkArgs(net), { env: denv }), "internal network");
 
     // The gateway is the only holder of the real key, and the only start that receives it.
-    const ga = gatewayArgs({ name: gw, network: net }); assertHardened(ga, { kind: "gateway", ...ra });
+    const ga = gatewayArgs({ name: gw, network: net, maxRequests, maxOutputTokens, maxTotalMb, lifetimeS: hardDeadlineMs ? Math.min(1800, Math.ceil(hardDeadlineMs / 1000) + 300) : 1800 }); assertHardened(ga, { kind: "gateway", ...ra });
     cleanup.register("container", gw);
     must(await run("docker", ga, { env: { ...denv, ANTHROPIC_API_KEY: key } }), "model gateway");
     must(await run("docker", ["network", "connect", "bridge", gw], { env: denv }), "gateway outbound network");
@@ -139,6 +152,6 @@ export async function launch({ mode, repoRoot, taskFile, investigationFile = nul
     } else if (mode === "investigate") out.outputOk = false;
     return out;
   } finally {
-    uninstall(); cleanup.run();
+    if (deadline) clearTimeout(deadline); uninstall(); const left = cleanup.run(); if (left.length) console.error(`CLEANUP INCOMPLETE (${left.length}): run "node scripts/agent/cleanup.mjs --yes" and delete this machine.`);
   }
 }
