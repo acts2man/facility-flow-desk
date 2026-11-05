@@ -22,5 +22,7 @@ export function containsSecretValue(data, secret) {
   if (forms.some((f) => f.length >= 8 && hay.includes(f))) return true;
   const core = alnum(secret);
   if (core.length >= 12 && (hayLow.includes(core) || hayLow.includes([...core].reverse().join("")))) return true;
+  // any long run of the key survives inserted junk: look for 16-character windows of it
+  if (core.length >= 24) for (let i = 0; i + 16 <= core.length; i += 4) if (hayLow.includes(core.slice(i, i + 16))) return true;
   return false;
 }

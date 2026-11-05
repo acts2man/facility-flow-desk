@@ -1,76 +1,101 @@
 # Autonomous developer V1
 
-An AI coding agent that can investigate a task, write code, run tests, repair failures and hand back a **verified patch**. It cannot publish, merge, deploy or touch production. A human does the last step.
+An AI coding agent that can **investigate** a request, **implement** a feature or **fix a bug**, run tests, repair failures and hand back a **verified patch**. It cannot publish, merge, deploy or touch production. A human does the last step.
 
 ```
- task.json ─► launcher ─► [ sandbox container ] ─► out/changes.patch ─► publisher ─► DRAFT PR ─► you review & merge
-              (host)       no credentials,           (untrusted)        (host, your     (nothing deploys
-                           egress only to the        3 repair cycles     credentials,    until you merge)
-                           model API                 max                 re-verifies)
+ task.json
+   │
+   ▼  1  node scripts/agent/investigate.mjs        READ-ONLY sandbox: searches the CRM (architecture index + docs), reports
+   │       → investigation.md / .json              affected files, DB objects, permission gates, dependents, tests, plan
+   │       (protected file needed? → STOP: elevated human review, no agent run)
+   ▼  2  you read investigation.md, approve/narrow the task
+   ▼  3  node scripts/agent/run-agent.mjs ... --investigation <...>/investigation.json
+   │       FEATURE: implement + new tests + repair loop (≤3 cycles)
+   │       BUGFIX : write failing regression test (RED) → fix → GREEN → regression checks
+   ▼  4  node scripts/agent/publish.mjs <run-dir> <task.json> [--publish]     (your machine, your credentials)
+           re-judges the resulting tree, re-verifies in fresh no-network containers, opens a DRAFT PR
+   ▼  5  you review and merge. Nothing deploys until you do.
 ```
 
 ## What each part guarantees
 
 | Part | Guarantee | Enforced by |
 |---|---|---|
-| Sandbox | Non-root (uid 10001), read-only root, all capabilities dropped, no-new-privileges, pid/memory/cpu limits, no Docker socket, no host mounts except `/out` and the task file (read-only) | `scripts/agent/lib/dockerArgs.mjs` (`assertHardened` refuses any other argv) |
-| Network | Agent sits on a per-run `--internal` Docker network. Its only way out is the proxy, which allows `api.anthropic.com:443` and nothing else (no GitHub, Supabase, private or metadata addresses) | `infra/agent/proxy/allowlist-proxy.mjs`; self-test proves it before every run |
-| Credentials | The agent gets one spend-capped model key. No GitHub, Supabase, Netlify or cron secrets exist in the image, environment or snapshot | Snapshot secret scan, environment self-test |
-| Source | Tracked files of one commit (`git archive`), re-committed as a single local commit with no remote. No `.env`, no history | `scripts/agent/lib/snapshot.mjs` |
-| Scope | A patch is accepted only if every file is in the task's allow-list **and** outside the protected list (billing, payments, payroll, migrations, permissions, workflows, config, secrets, the agent's own tooling) **and** is a plain text add/modify. No deletes, symlinks, submodules, mode changes, binaries, odd names. Capped files and lines. Secrets and forbidden code in added lines are rejected | `infra/agent/lib/policy.mjs`, run in the sandbox (feedback) and again by the publisher (the verdict that counts) |
-| Verification | The publisher re-runs the task's tests and the build in a fresh `--network none` container with no key | `scripts/agent/lib/publisher.mjs` |
-| Approval | Publisher opens a **draft** PR only. No auto-merge, no deploy, no production DB access anywhere in the chain | By construction; you merge |
+| Sandbox | Non-root (uid 10001), read-only root, all capabilities dropped, no-new-privileges, pid/memory/cpu limits, no swap, no Docker socket, no host mounts except the named task files (read-only). `docker run` argv is checked by an **allowlist parser**: unknown flag, mount, env or entrypoint = refused | `scripts/agent/lib/dockerArgs.mjs` |
+| Network | Agent is on a per-run `--internal` Docker network. Its only peer is the **model gateway**. Self-test proves: no direct internet, public DNS names do not resolve, the network gateway / Docker host address accepts no connections | `infra/agent/selftest.mjs`, run inside the real container before every task |
+| **Model key** | The real key exists **only in the gateway container**. The sandbox holds a placeholder and `ANTHROPIC_BASE_URL`. The gateway accepts only `POST /v1/messages[/count_tokens]`, drops client credentials, injects the key, caps requests. Outputs are also scanned for the key (plain, hex, base64, reversed, split) | `infra/agent/proxy/model-gateway.mjs`, `secretValue.mjs` |
+| Source | Tracked files of one commit (`git archive`), re-committed as a single local commit with no remote. Secret scan first | `scripts/agent/lib/snapshot.mjs` |
+| Output | No writable output mount. The container prints one framed line; the **host** decodes it, accepts only named files with size caps, and writes them itself (mode 0600, run dir 0700) | `infra/agent/lib/frame.mjs` |
+| Scope | Every changed path must match the task's allow-list AND be outside the protected areas AND be a plain text add/modify. See "Protected areas". Judged from git objects, by the same code in the sandbox (feedback) and in the publisher (verdict) | `infra/agent/lib/{policy,testPolicy,judge}.mjs` |
+| Tests | New tests are required. Existing tests may be edited only if the task names them in `modifiable_tests`, and only strengthened (no fewer assertions/cases, no skip/only/todo/mock added, ≤10 lines deleted). Guard tests are never touched | `infra/agent/lib/testPolicy.mjs` |
+| Verification | One step per **fresh** container (`--network none`, no key, no output mount). The **exit code is the only trusted result**; nothing the container prints is believed. Bug fixes: regression test must be RED on base+test and GREEN on the fix | `scripts/agent/lib/publisher.mjs` |
+| PR text | Built from host-computed facts only. Agent text is quoted in an untrusted, fenced, neutralised block | `scripts/agent/lib/prBody.mjs` |
+| Publication | What is pushed is the **verified tree object** (`commit-tree`), re-judged from git objects right before the push. Branch `agent/<id>`, never overwritten, DRAFT PR | `publisher.mjs: publish()` |
+| Cleanup | Every container/network is registered **before** it starts and removed on success, failure, timeout, SIGINT/SIGTERM/SIGHUP; containers first, network last. In-container hard deadline too | `launcher.mjs`, `main.mjs` |
+| Approval | No auto-merge, no deploy, no production DB access anywhere in the chain | By construction; you merge |
 
-Everything fails closed: no Docker, no image, no key, failed self-test, invalid task, a secret in the snapshot, an unapplyable patch or failed re-verification all stop the run. There is no "run without the sandbox" option.
+Everything fails closed: no Docker, no image, no key, failed self-test, invalid task, a secret in the snapshot, a missing/stale/elevated investigation, an unapplyable patch, a failed re-verification: all stop the run. There is no "run without the sandbox" option.
 
-## What GitHub Free cannot do (so it is done outside GitHub)
+## GitHub Free
 
-No branch protection, rulesets or required reviews on a private personal repo. So the agent has no GitHub credential at all, and the publisher runs on **your** machine with **your** credential, pushing only `agent/<task-id>` and refusing to overwrite an existing branch. Merging stays a manual click. Optional extra brake: turn Netlify auto-publish off.
+No branch protection or required reviews on a private personal repo. So the agent has no GitHub credential at all; the publisher runs on **your** machine with **your** `git`/`gh` login, pushing only `agent/<task-id>` and opening a draft PR (if drafts are unavailable on your plan, `gh pr create --draft` fails closed). Merging stays a manual click. Optional extra brake: turn Netlify auto-publish off.
 
 ## One-time setup (the minimum)
 
-1. Docker running on your machine, plus `git`, `node` 22 and `gh` (logged in as you).
-2. A **new spend-capped** Anthropic API key made only for this agent. `export ANTHROPIC_API_KEY=...` in the shell that runs the agent. Never commit it.
+1. Docker running, plus `git`, `node` 22 and `gh` (logged in as you).
+2. A **new spend-capped** Anthropic API key made only for this agent: `export ANTHROPIC_API_KEY=...` in the shell that runs the scripts. It is given only to the gateway container.
 3. Merge this PR (the publisher refuses to publish with tooling that differs from `origin/main`), then `git fetch origin && git checkout main && git pull`.
 4. `node scripts/agent/build-image.mjs`
 
-## Run a task
+## Task types
 
-```bash
-node scripts/agent/run-agent.mjs docs/agent/tasks/transportation-rides-csv-export.task.json
+* **FEATURE** (`"type": "feature"`, default): investigate → implement within `allowed_paths` → new tests → repair → verify.
+* **BUGFIX** (`"type": "bugfix"`, needs `"regression_test": "<new test path>"` inside `allowed_paths`): investigate (must state a probable cause) → phase 1 the agent may only add the regression test, which must fail with a real assertion → phase 2 fix → the same test must pass → regression checks. The publisher repeats red (base + test only) and green (fixed tree) in separate containers.
+
+```json
+{ "schema_version": 1, "id": "fix-example", "type": "bugfix", "title": "...", "goal": "what is wrong, how to see it, what correct looks like", "proven_when": "...",
+  "allowed_paths": ["src/lib/exampleModel.js", "src/lib/__tests__/exampleModelBug.test.js"], "regression_test": "src/lib/__tests__/exampleModelBug.test.js",
+  "modifiable_tests": [], "test_commands": ["npx vitest run src/lib/__tests__/exampleModelBug.test.js"] }
 ```
 
-It builds the network and proxy, runs the security self-test (refuses to continue if any check fails), snapshots `origin/main`, runs the agent, and prints a run directory.
+`require_investigation` defaults to **true**. Implementation then needs a **fresh** (same commit), **ready** (no protected file needed) investigation of the same task and type, and the task may only **narrow** what it proposed. Wildcards in `allowed_paths` are allowed only in the file name or as a trailing `/**` under three literal directories, and never over a protected area.
 
+## Protected areas (never changeable through this workflow)
+
+A change is refused if the path is in the hard list (`.github`, `infra`, `scripts`, `supabase`, `src/api`, config and lock files, env files, `*.sql`/keys, operating docs...), **or** any directory segment is one of billing, finance, collections, bedlease, loans, payroll, payments, payouts, hostedpay, security, admin, adminPersonnel, lawsuits, licensing, permits, insurancecheck, accounting, vendor, qb, ivr, budget, timesheets, workforce, transactions, system, communications, auth, contexts, migrations, functions, **or** the file name contains billing, payment, payout, invoice, payroll, 1099, credential, secret, password, token, ledger, migration, permission, auth, access, guard, role, route, session, policy, supabase, stripe, cron, finance, collection, bedlease, loan, mastercare, statement..., **or** it is a guard test. Matching is case-insensitive. If an investigation finds such a file must change, the report says `needs_elevated_review` and the implementation stage refuses to run: a person decides. Edit the lists in `infra/agent/lib/policy.mjs` through a normal reviewed PR.
+
+## Understanding the CRM: the architecture index
+
+* **Computed, never stale for a run.** At the start of every run the sandbox builds an index of the snapshot: modules, imports and reverse imports, exports, database objects (`entity:`, `rpc:`, `table-or-bucket:`), permission gates (`can*`, `is*Access`), routes, tests that cover each module, docs and headings, protection verdict per file.
+* **Curated domain map** `docs/agent/context/domains.json`: domain → path globs, description, docs, tables, protected flag.
+* **Drift is detected, not hoped away.** `node scripts/agent/arch-index.mjs --check` (and a test in the suite) fails on dead globs, missing docs, or any source file that belongs to no domain, so a new area added without a domain breaks the build until someone describes it. Inside a run, `arch.mjs stale` compares the working tree to the index and `arch.mjs reindex` rebuilds it. Investigation reports record the commit and are rejected at implementation time if it differs.
+* The investigator uses it through `node /opt/agent/tools/arch.mjs search|file|deps|tests|protected|stale|reindex`, plus Read/Grep. The harness recomputes facts (protection, dependents, tests) itself and never trusts the model's version. The index is a candidate finder (regex static analysis), not proof: dynamic imports and string-built table names are invisible to it.
+
+## Run it
+
+```bash
+node scripts/agent/investigate.mjs docs/agent/tasks/transportation-rides-csv-export.task.json
+```
+```bash
+node scripts/agent/run-agent.mjs docs/agent/tasks/transportation-rides-csv-export.task.json --investigation <run-dir>/investigation.json
+```
 ```bash
 node scripts/agent/publish.mjs <run-dir> docs/agent/tasks/transportation-rides-csv-export.task.json
 ```
 
-Dry run: judges the patch, verifies it in a no-network container, writes `<run-dir>/pr-body.md`. Read it, then:
-
-```bash
-node scripts/agent/publish.mjs <run-dir> docs/agent/tasks/transportation-rides-csv-export.task.json --publish
-```
-
-## Writing a task
-
-See `infra/agent/lib/task.mjs`. A task names the goal, the proof of done, the **few files** it may change (`allowed_paths`, at least two literal directories before any `**`), extra forbidden code patterns, and the allowed commands (`npx vitest run [file]`, `npm test`, `npm run build`, `node scripts/lint-*.mjs`; no shell). Unknown keys are refused. The protected list is not overridable by a task.
-
-## Protected paths (never changeable by the agent)
-
-`.github/`, `.claude/`, `infra/`, `scripts/`, `docs/agent/`, `supabase/`, `db/`, `base44/`, `src/api/`, `src/integrations/`, access-control and client-config libs, payments / payout / payroll / invoice / 1099 / transport-payout code and pages, operating docs, package and lock files, build and deploy config, env files, `*.sql`, keys, `node_modules`, `dist`, and any file whose name contains billing, payment, payout, invoice, payroll, 1099, credential, secret, password, token, ledger, migration or permission. Edit `HARD_DENY_GLOBS` in `infra/agent/lib/policy.mjs` through a normal reviewed PR.
+The last command is a dry run (judge + fresh-container verification + `pr-body.md`). Add `--publish` to push `agent/<id>` and open the draft PR.
 
 ## Tests
 
-`npx vitest run src/lib/__tests__/agentV1` covers the task format, patch policy (incl. real git repos with 3,100 files, newline names, symlinks, modes, binaries, deletes, renames), secret scan (incl. this repo's own tree), docker argv hardening (every forbidden flag is a failing mutation), the proxy, the repair loop (with a stub model), the publisher pipeline and the launcher's fail-closed behaviour.
+`npx vitest run src/lib/__tests__/agentV1` (adversarial regression tests for every control above: protected paths, test weakening, forged verification, PR-body injection, cleanup and signals, docker argv mutations, gateway, key-leak variants, output frame, index staleness, investigation validation, bug-fix red/green, tamper-after-verify).
 
-## Not verified without a real Docker daemon
+## NOT verified without a real Docker daemon (UNVERIFIED until run on your machine)
 
-The tests prove the argv, policy, proxy logic and pipeline. They cannot prove that Docker enforces them. Run `node scripts/agent/run-agent.mjs ...` once: its built-in self-test checks capabilities, no-new-privileges, read-only root, env, absent socket/credential files, no direct internet, and proxy allow/deny **inside the real container**, and stops if any fails. Until that has passed on your machine, treat container isolation as **UNVERIFIED**.
+Unit tests prove the argv, policy, gateway logic, publisher pipeline and loop. They cannot prove Docker enforces them. The first `investigate.mjs` run performs the real in-container self-test (capabilities, seccomp, no-new-privileges, read-only root, mounts, env, no direct internet, DNS exfiltration, gateway address probe, gateway behaviour) and stops if any check fails. Also unproven until a real run: the Claude CLI honouring `ANTHROPIC_BASE_URL` with the placeholder key and not hanging on blocked endpoints; the 6 GB memory budget for a full vitest + build inside the sandbox; the Dockerfile build.
 
-## Known limits / follow-ups
+## Residual risks (accepted, documented)
 
-- Base image is pinned by tag, not digest. Pin a digest after the first successful build.
-- The real Claude CLI invocation (flags for CLI 2.1.318) is exercised only against a stub here; the first real run is the proof.
-- Self-test reads `/proc` and probes the network from inside the agent image; it does not prove the host kernel/Docker configuration beyond that.
-- The `docs/` and `README` are not required reading for the agent; it sees only the snapshot and its task.
+* Agent-written test code runs inside the verification container as the same user as the step runner; a determined malicious test could try to interfere with that step. Mitigations: fresh container per step, the exit code is the only trusted result, no network/key/output mount, full existing suite in the same step, and a human reads the diff. **Read the whole diff before running an agent PR's tests locally.**
+* Kernel/Docker escape vulnerabilities are out of scope (no gVisor/microVM).
+* Source and `CLAUDE.md` (including staff names) are sent to the Anthropic API during runs. Confirm that is acceptable.
+* The base image is pinned by tag, not digest.

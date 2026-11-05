@@ -36,7 +36,7 @@ export function isPrivateIp(ip) {
   return true;
 }
 
-export function createGateway({ apiKey, upstreamHost = "api.anthropic.com", upstreamPort = 443, transport = https, lookup = (h) => dns.lookup(h, { all: true }), maxBody = 8 * 1024 * 1024, maxRequests = 400, maxConcurrent = 8, log = () => {} }) {
+export function createGateway({ apiKey, upstreamHost = "api.anthropic.com", upstreamPort = 443, transport = https, dialAddress = (a) => a, lookup = (h) => dns.lookup(h, { all: true }), maxBody = 8 * 1024 * 1024, maxRequests = 400, maxConcurrent = 8, log = () => {} }) {
   if (!apiKey) throw new Error("gateway needs the real model key");
   let served = 0, active = 0;
   const server = http.createServer(async (req, res) => {
@@ -61,7 +61,7 @@ export function createGateway({ apiKey, upstreamHost = "api.anthropic.com", upst
     const headers = {};
     for (const h of PASS_REQ) if (req.headers[h]) headers[h] = req.headers[h];
     headers["x-api-key"] = apiKey; headers.host = upstreamHost; headers["content-length"] = String(bytes);
-    const up = transport.request({ host: list[0].address, port: upstreamPort, servername: upstreamHost, method: "POST", path: url.pathname + url.search, headers, timeout: 15 * 60_000 }, (ur) => {
+    const up = transport.request({ host: dialAddress(list[0].address), port: upstreamPort, servername: upstreamHost, method: "POST", path: url.pathname + url.search, headers, timeout: 15 * 60_000 }, (ur) => {
       const out = {}; for (const h of PASS_RES) if (ur.headers[h]) out[h] = ur.headers[h];
       res.writeHead(ur.statusCode ?? 502, out); ur.pipe(res);
     });

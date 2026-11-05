@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "id": "transportation-rides-csv-export",
+  "type": "feature",
   "title": "Transportation rides CSV export",
   "goal": "Add an \"Export CSV\" button to the existing resident Transportation tab (src/components/residents/TransportationTab.jsx). The export must use the ride data the tab has ALREADY loaded: add no new database query, RPC, fetch, permission or role check. Put all row-building logic in a new pure module src/lib/transportRidesCsvModel.js (headers + rows) and download it with the existing exportCSV helper from src/lib/reportExporters.js. Include NON-FINANCIAL fields only (for example ride date, pickup time, destination or appointment type, driver name, status, cancelled flag); never include prices, totals, mileage charges, payer, payout or any money field. Protect every text cell against CSV formula injection (a cell starting with =, +, -, @, tab or carriage return must be neutralised, for example by a leading apostrophe). Format dates and times in Pacific time (America/Los_Angeles) using existing date helpers, never a UTC ISO slice. Write unit tests for the model covering injection, Pacific time around midnight UTC and daylight-saving boundaries, empty input and the exclusion of financial fields.",
   "proven_when": "The Transportation tab shows an Export CSV button; clicking it downloads a CSV built from the already-loaded rides with only non-financial columns, formula-injection-safe cells and Pacific-time dates; npx vitest run passes for the new model tests and the whole suite, and npm run build succeeds.",
@@ -28,5 +29,6 @@
   "max_repair_cycles": 3,
   "timeout_minutes": 30,
   "max_budget_usd": 5,
+  "require_investigation": true,
   "notes": "Read src/lib/reportExporters.js (exportCSV) and an existing export model such as src/lib/pniOutstandingExportModel.js for the pattern. Read src/lib/transportRides.js only to learn field names; it is protected and you cannot change it. Do not edit package.json or add dependencies."
 }

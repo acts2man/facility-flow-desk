@@ -97,11 +97,13 @@ export const PROTECTED_TEST_GLOBS = [
   "supabase/functions/**/__tests__/**",
 ];
 
+const HARD_DENY_LOWER = HARD_DENY_GLOBS.map((g) => g.toLowerCase());
+
 /** Why a path may never be changed through the ordinary workflow, or null. Ordered: structural, hard list, directories, names. */
 export function protectedReason(path) {
   const odd = unusualPathReason(path);
   if (odd) return { rule: "unusual-path", why: odd };
-  if (matchesAny(HARD_DENY_GLOBS, path)) return { rule: "hard-deny", why: "protected path: never changed by the agent" };
+  if (matchesAny(HARD_DENY_GLOBS, path) || matchesAny(HARD_DENY_LOWER, path.toLowerCase())) return { rule: "hard-deny", why: "protected path: never changed by the agent" };
   const segs = path.split("/");
   const dir = segs.slice(0, -1).find((sgm) => SENSITIVE_SEGMENT_REGEX.test(sgm));
   if (dir) return { rule: "sensitive-dir", why: `directory "${dir}" holds money, access or executive-only code` };
