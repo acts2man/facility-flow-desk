@@ -13,11 +13,12 @@ export const TRANSPORT_RIDES_CSV_HEADERS = [
   "Cancelled",
 ];
 
-// Neutralise spreadsheet formula injection: prefix an apostrophe when the cell
-// starts with =, +, -, @, tab or carriage return.
+// Neutralise spreadsheet formulas even when hidden behind leading whitespace
+// or invisible formatting characters. Preserve the original cell text.
 export function safeCsvText(value) {
   const s = value === null || value === undefined ? "" : String(value);
-  return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  const formulaPrefix = /^[\\p{White_Space}\\p{Default_Ignorable_Code_Point}]*[=+\\-@]/u;
+  return /^[\\t\\r]/.test(s) || formulaPrefix.test(s) ? `'${s}` : s;
 }
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
