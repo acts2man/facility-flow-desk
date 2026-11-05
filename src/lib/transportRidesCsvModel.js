@@ -17,8 +17,8 @@ export const TRANSPORT_RIDES_CSV_HEADERS = [
 // or invisible formatting characters. Preserve the original cell text.
 export function safeCsvText(value) {
   const s = value === null || value === undefined ? "" : String(value);
-  const formulaPrefix = /^[\\p{White_Space}\\p{Default_Ignorable_Code_Point}]*[=+\\-@]/u;
-  return /^[\\t\\r]/.test(s) || formulaPrefix.test(s) ? `'${s}` : s;
+  const formulaPrefix = /^[\p{White_Space}\p{Default_Ignorable_Code_Point}]*[=+\-@]/u;
+  return /^[\t\r]/.test(s) || formulaPrefix.test(s) ? `'${s}` : s;
 }
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
