@@ -9,6 +9,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { run, text, dockerEnv } from "./lib/exec.mjs";
 
+// A second Ctrl-C / closed terminal must not abort the removal of a container that holds the model key: finish, then report.
+for (const sig of ["SIGINT", "SIGHUP", "SIGTERM"]) process.on(sig, () => {});
 const args = process.argv.slice(2);
 if (!args.includes("--yes")) { console.error("usage: cleanup.mjs --yes [--older-than <minutes>]  (removes agent containers, networks and temp dirs)"); process.exit(64); }
 const olderIdx = args.indexOf("--older-than"); const olderMs = olderIdx === -1 ? 0 : Math.max(0, Number(args[olderIdx + 1]) || 0) * 60_000;

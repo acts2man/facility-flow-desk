@@ -232,6 +232,7 @@ describe("publisher: Git hooks never run with the GitHub credential (adversarial
     try { expect(publish({ repoRoot: m.repo.dir, prepared: p, run })).toContain("https://"); } finally { if (prev === undefined) delete process.env.GITHUB_TOKEN; else process.env.GITHUB_TOKEN = prev; }
     expect(logs(marks)).toEqual([]);
     expect(execFileSync("git", ["--git-dir", bare, "rev-parse", "--verify", "refs/heads/agent/demo-task^{tree}"]).toString().trim()).toBe(p.tree);
+    const gh = calls.find((c) => c[0] === "gh"); expect(gh[2].env.GH_CONFIG_DIR).toMatch(/care-hub-ghcfg-/); expect(fs.existsSync(gh[2].env.GH_CONFIG_DIR)).toBe(false); expect(gh[2].env.GIT_CONFIG_GLOBAL).toBe("/dev/null");
     const push = calls.find((c) => c[0] === "git" && c[1][0] === "push"); expect(push[1]).toContain("--no-verify");
     for (const c of calls.filter((x) => x[0] === "git" || x[0] === "gh")) { expect(c[2].env.GIT_CONFIG_COUNT, c[1].join(" ")).toBeDefined(); const kv = Object.fromEntries(Object.keys(c[2].env).filter((k) => /^GIT_CONFIG_KEY_/.test(k)).map((k) => [c[2].env[k], c[2].env[k.replace("KEY", "VALUE")]])); expect(kv["core.hooksPath"]).toBe("/dev/null"); expect(kv["core.fsmonitor"]).toBe("false"); }
   });

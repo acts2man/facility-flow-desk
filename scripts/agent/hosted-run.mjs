@@ -16,6 +16,7 @@ import { validateTask } from "../../infra/agent/lib/task.mjs";
 import { scanText } from "../../infra/agent/lib/secretScan.mjs";
 import { containsSecretValue } from "./lib/secretValue.mjs";
 import { preflightTrust, gitEnv, trustedPath } from "./lib/trust.mjs";
+import { installInterruptHandlers } from "./lib/supervisor.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 // The key leaves the process environment at once: nothing spawned below (git, docker, tar, cleanup) inherits it. It is passed explicitly,
@@ -30,7 +31,7 @@ const g = (a) => spawnSync(gitBin, a, { cwd: repoRoot, encoding: "utf8", env: gi
 const say = (m) => console.log(`[hosted-run] ${m}`);
 const die = (m, code = 2) => { console.error(`[hosted-run] REFUSED: ${m}`); process.exit(code); };
 
-const trust = preflightTrust({ env: process.env, repoRoot });
+const trust = preflightTrust({ env: process.env, repoRoot, optional: [] });
 if (!trust.ok) die(`this Codespace is not in a trusted state:\n - ${trust.problems.join("\n - ")}\n\nSee "When an existing Codespace may be reused" in docs/agent/HOSTED_PILOT.md. If in doubt, delete it and create a new one on main.`);
 gitBin = trust.bin.git; process.env.PATH = trustedPath();   // executables are looked up in root-owned system directories only
 
@@ -59,7 +60,8 @@ const cleanup = () => {
 };
 let paidChild = null;   // the paid child runs in its own process group; an interrupt kills it (and its subprocesses) BEFORE cleanup
 const killPaid = () => { try { if (paidChild?.pid) process.kill(-paidChild.pid, "SIGKILL"); } catch { /* already gone */ } };
-for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(sig, () => { killPaid(); cleanup(); process.exit(130); });
+// `on` + a fired flag (NOT once): a second Ctrl-C must not restore the default action and kill this process in the middle of cleanup.
+installInterruptHandlers({ supervisor: { killAll: killPaid }, cleanup, log: (m) => console.error(`[hosted-run] ${m}`) });
 let exitCode = 1;
 const stop = (m, code = 2) => { throw Object.assign(new Error(m), { refuse: true, code }); };   // (process.exit would skip the cleanup below)
 try {

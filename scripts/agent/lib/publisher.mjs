@@ -70,7 +70,7 @@ export function treeWithPaths({ repoRoot, base, tree, paths }) {
  */
 export function archiveMatchesTree({ repoRoot, tree, tar }) {
   const want = git(["ls-tree", "-r", "-z", "--name-only", tree], { cwd: repoRoot }).toString("utf8").split("\0").filter(Boolean).sort();
-  const r = spawnSync("tar", ["-t", "-f", "-"], { input: tar, maxBuffer: 256 * 1024 * 1024 });
+  const r = spawnSync("tar", ["-t", "-f", "-"], { input: tar, maxBuffer: 256 * 1024 * 1024, env: safeEnv() });   // no token, no TAR_OPTIONS
   if (r.status !== 0) return false;
   const got = r.stdout.toString("utf8").split("\n").filter((l) => l && !l.endsWith("/")).sort();
   return got.length === want.length && got.every((x, i) => x === want[i]);
@@ -198,6 +198,7 @@ export function publish({ repoRoot, prepared, run }) {
   // (beats .git/config and global config) and --no-verify skips pre-push even if a hook were found.
   must(run("git", ["push", "origin", `${commit}:refs/heads/${prepared.branch}`, "--no-verify"], { cwd: repoRoot, env: genv }), "git push");
   const bodyFile = path.join(os.tmpdir(), `care-hub-pr-${Date.now()}.md`); fs.writeFileSync(bodyFile, prepared.body, { mode: 0o600 });
-  try { return text(must(run("gh", ["pr", "create", "--draft", "--base", "main", "--head", prepared.branch, "--title", prepared.title, "--body-file", bodyFile], { cwd: repoRoot, env: genv }), "gh pr create").stdout).trim(); }
-  finally { fs.rmSync(bodyFile, { force: true }); }
+  const ghConfig = fs.mkdtempSync(path.join(os.tmpdir(), "care-hub-ghcfg-"));   // empty: no hosts.yml/config.yml can redirect gh (http_unix_socket, hosts, aliases)
+  try { return text(must(run("gh", ["pr", "create", "--draft", "--base", "main", "--head", prepared.branch, "--title", prepared.title, "--body-file", bodyFile], { cwd: repoRoot, env: { ...genv, GH_CONFIG_DIR: ghConfig, GH_PROMPT_DISABLED: "1" } }), "gh pr create").stdout).trim(); }
+  finally { fs.rmSync(bodyFile, { force: true }); fs.rmSync(ghConfig, { recursive: true, force: true }); }
 }

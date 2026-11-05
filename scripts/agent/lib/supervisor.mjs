@@ -17,7 +17,7 @@ export function makeSupervisor() {
         const child = spawn(cmd, args, { env, cwd, detached: true, stdio: [holdStdinOpen ? "pipe" : "ignore", "pipe", "pipe"] });
         if (child.pid) live.add(child.pid);
         let out = "", err = "", truncated = false, timedOut = false;
-        const add = (cur, d) => (cur.length + d.length > maxBytes ? (truncated = true, cur) : cur + d);
+        const add = (cur, d) => { const n = cur + d; if (n.length <= maxBytes) return n; truncated = true; return n.slice(n.length - maxBytes); };   // keep the END: the result JSON is printed last
         child.stdout.on("data", (d) => { out = add(out, String(d)); onStdout?.(String(d)); });
         child.stderr.on("data", (d) => { err = add(err, String(d)); onStderr?.(String(d)); });
         const timer = timeoutMs ? setTimeout(() => { timedOut = true; killGroup(child.pid); }, timeoutMs) : null;
@@ -36,7 +36,7 @@ export function installInterruptHandlers({ supervisor, cleanup, exit = process.e
   const h = (sig) => () => {
     if (fired) return; fired = true;
     log(`${sig}: stopping child processes, then cleaning up`);
-    try { supervisor.killAll(); } finally { try { cleanup(); } finally { exit(sig === "SIGINT" ? 130 : 143); } }
+    try { supervisor.killAll(); } finally { try { cleanup(); } finally { exit({ SIGINT: 130, SIGHUP: 129, SIGTERM: 143 }[sig]); } }
   };
   const hs = ["SIGINT", "SIGTERM", "SIGHUP"].map((s) => [s, h(s)]);
   for (const [s, fn] of hs) proc.on(s, fn);

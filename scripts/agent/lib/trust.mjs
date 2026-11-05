@@ -18,10 +18,17 @@ export function trustedPath(execPath = process.execPath) {
 /** Git configuration injected through the environment (highest precedence, beats repo/global/system config) for every git call we make. */
 export const GIT_HARDENING = [["core.hooksPath", "/dev/null"], ["core.fsmonitor", "false"], ["diff.external", ""], ["core.attributesFile", "/dev/null"], ["protocol.ext.allow", "never"], ["core.pager", "cat"]];
 
-/** @returns a copy of env for a git child: no inherited GIT_CONFIG_*, hooks/fsmonitor/external-diff disabled, trusted PATH. */
+/** Variables that can write credentials to a file, disable TLS checks, route traffic through a proxy, or run code; never passed to git/gh/tar. */
+const DROP_FROM_GIT = /^(GIT_(TRACE\w*|CURL_VERBOSE|SSL_\w+|CONFIG_\w+|EXEC_PATH|SSH\w*|PROXY_COMMAND|DIR|WORK_TREE|INDEX_FILE|EXTERNAL_DIFF)|SSL_CERT_\w+|CURL_CA_BUNDLE|REQUESTS_CA_BUNDLE|(HTTPS?|ALL|NO|FTP)_PROXY|GH_CONFIG_DIR|GH_HOST|GH_ENTERPRISE_TOKEN|GH_DEBUG|GH_PATH|TAR_OPTIONS|NODE_\w+|LD_\w+|BASH_ENV|ENV|PROMPT_COMMAND)$/i;
+
+/**
+ * @returns a copy of env for a git/gh child: dangerous variables removed; hooks/fsmonitor/external diff disabled; the USER's global git
+ * config switched off (GIT_CONFIG_GLOBAL=/dev/null: it could hold credential helpers, url rewrites, proxies, sshCommand); the root-owned
+ * /etc/gitconfig (Codespaces' credential helper) still applies; the repo config is checked by preflightTrust and overridden for hooks.
+ */
 export function gitEnv(env = process.env, { path: p = trustedPath() } = {}) {
-  const out = Object.fromEntries(Object.entries(env).filter(([k]) => !/^GIT_CONFIG_/.test(k)));
-  out.PATH = p; out.GIT_CONFIG_COUNT = String(GIT_HARDENING.length);
+  const out = Object.fromEntries(Object.entries(env).filter(([k]) => !DROP_FROM_GIT.test(k)));
+  out.PATH = p; out.GIT_CONFIG_GLOBAL = "/dev/null"; out.GIT_CONFIG_COUNT = String(GIT_HARDENING.length);
   GIT_HARDENING.forEach(([k, v], i) => { out[`GIT_CONFIG_KEY_${i}`] = k; out[`GIT_CONFIG_VALUE_${i}`] = v; });
   return out;
 }
@@ -48,33 +55,47 @@ export function resolveSystemBinary(name, { exists = (p) => { try { fs.accessSyn
   return { path: null, problems: [`${name} not found in ${SYSTEM_DIRS.join(" ")}`] };
 }
 
-const FORBIDDEN_ENV = ["NODE_OPTIONS", "NODE_PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "BASH_ENV", "ENV", "GIT_EXEC_PATH", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_PROXY_COMMAND", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_EXTERNAL_DIFF"];
+const FORBIDDEN_ENV = ["GIT_TRACE", "GIT_TRACE_CURL", "GIT_TRACE_PACKET", "GIT_TRACE_SETUP", "GIT_TRACE_REDACT", "GIT_CURL_VERBOSE", "GIT_SSL_NO_VERIFY", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "GH_CONFIG_DIR", "GH_HOST", "TAR_OPTIONS", "NODE_OPTIONS", "NODE_PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "BASH_ENV", "ENV", "GIT_EXEC_PATH", "GIT_SSH", "GIT_SSH_COMMAND", "GIT_PROXY_COMMAND", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_EXTERNAL_DIFF"];
 
 /** Environment of the shell that starts a hosted script. (Children get an allowlist anyway; this catches a poisoned parent.) */
+/** ~/.docker/config.json can switch the CLI to a remote context, add proxies (injected into containers) or load plugins. */
+export function checkDockerConfig(home, { readFile = (f) => fs.readFileSync(f, "utf8") } = {}) {
+  if (!home) return [];
+  let raw; try { raw = readFile(path.join(home, ".docker", "config.json")); } catch { return []; }
+  let c; try { c = JSON.parse(raw); } catch { return ["~/.docker/config.json is not valid JSON"]; }
+  const p = [];
+  if (c.currentContext && c.currentContext !== "default") p.push(`~/.docker/config.json selects the Docker context "${String(c.currentContext).slice(0, 40)}" (a remote or non-default daemon would receive the model key)`);
+  for (const k of ["proxies", "cliPluginsExtraDirs", "plugins", "aliases", "credHelpers", "credsStore"]) if (c[k] !== undefined && JSON.stringify(c[k]) !== "{}" && JSON.stringify(c[k]) !== "[]") p.push(`~/.docker/config.json sets ${k}`);
+  return p;
+}
+
 export function checkEnvironment(env) {
   const p = [];
   for (const k of FORBIDDEN_ENV) if (env[k] !== undefined && env[k] !== "") p.push(`environment variable ${k} is set (it can run or redirect code); unset it`);
   for (const k of Object.keys(env)) if (/^GIT_CONFIG_(KEY|VALUE)_/.test(k)) p.push(`environment variable ${k} is set`);
-  if (env.DOCKER_HOST && !/^unix:\/\//.test(env.DOCKER_HOST)) p.push("DOCKER_HOST points at a non-local daemon: the sandbox and the key would run elsewhere");
+  if (env.DOCKER_HOST && env.DOCKER_HOST !== "unix:///var/run/docker.sock") p.push("DOCKER_HOST is not the local daemon socket (unset it, or unix:///var/run/docker.sock): the gateway's `docker run` sends the model key to whatever listens there");
   if (env.DOCKER_CONTEXT && env.DOCKER_CONTEXT !== "default") p.push("DOCKER_CONTEXT is not the default context");
   if (env.DOCKER_CONFIG && env.HOME && path.resolve(env.DOCKER_CONFIG) !== path.join(env.HOME, ".docker")) p.push("DOCKER_CONFIG points away from ~/.docker");
   // PATH is deliberately NOT inspected: it is ignored. Every credential-adjacent child gets trustedPath() and absolute system binaries.
   return p;
 }
 
-const BAD_LOCAL_KEY = /^(core\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|gitproxy|attributesfile)|credential\..*|url\..*|include\..*|includeif\..*|filter\..*|alias\..*|diff\..*\.(command|textconv)|merge\..*\.driver|remote\..*\.(pushurl|proxy|receivepack|uploadpack|vcs)|http\..*proxy|gpg\.program|protocol\..*)$/i;
+const BAD_LOCAL_KEY = /^(core\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|gitproxy|attributesfile|worktree)|credential\..*|url\..*|include\..*|includeif\..*|filter\..*|alias\..*|diff\..*|merge\..*|http\..*|https\..*|remote\..*\.(pushurl|proxy|receivepack|uploadpack|vcs)|gpg\..*|protocol\..*|extensions\.worktreeconfig|ssh\..*|safe\..*|init\..*|transfer\..*|fetch\.(fsck|credential).*|push\.pushoption)$/i;
 export const EXPECTED_ORIGIN = /^(https:\/\/github\.com\/|git@github\.com:)acts2man\/facility-flow-desk(\.git)?$/;
 
-/** @param lines output lines of `git config --local --list`  (key=value) */
-export function checkLocalGitConfig(lines, { expectedOrigin = EXPECTED_ORIGIN } = {}) {
+/** @param entries array of [key, value] pairs (or "key=value" strings, split at the FIRST "=") */
+export function checkLocalGitConfig(entries, { expectedOrigin = EXPECTED_ORIGIN } = {}) {
   const p = [];
-  for (const line of lines.filter(Boolean)) {
-    const i = line.indexOf("="); const k = i === -1 ? line : line.slice(0, i), v = i === -1 ? "" : line.slice(i + 1);
-    if (/^remote\.origin\.url$/i.test(k)) { if (!expectedOrigin.test(v)) p.push(`remote.origin.url is not this repository on GitHub (${v.slice(0, 80)})`); }
-    else if (BAD_LOCAL_KEY.test(k)) p.push(`.git/config sets ${k} (it can run code or redirect credentials); remove it or use a fresh codespace`);
+  for (const e of entries.filter(Boolean)) {
+    let k, v; if (Array.isArray(e)) [k, v] = e; else { const i = e.indexOf("="); k = i === -1 ? e : e.slice(0, i); v = i === -1 ? "" : e.slice(i + 1); }
+    if (/^remote\.origin\.url$/i.test(k)) { if (!expectedOrigin.test(v)) p.push(`remote.origin.url is not this repository on GitHub (${String(v).slice(0, 80)})`); }
+    else if (BAD_LOCAL_KEY.test(k)) p.push(`.git/config sets ${String(k).slice(0, 80)} (it can run code or redirect credentials); remove it or use a fresh codespace`);
   }
   return p;
 }
+
+/** `git config --local --list -z` output: "key\nvalue\0" records, so keys/values containing "=" are unambiguous. */
+export function parseConfigZ(out) { return String(out).split("\0").filter(Boolean).map((r) => { const i = r.indexOf("\n"); return i === -1 ? [r, ""] : [r.slice(0, i), r.slice(i + 1)]; }); }
 
 /** Hooks other than the shipped *.sample files. */
 export function checkHooks(gitDir, { readdir = fs.readdirSync } = {}) {
@@ -83,15 +104,19 @@ export function checkHooks(gitDir, { readdir = fs.readdirSync } = {}) {
 }
 
 /**
- * All the checks, once, before a key or a token is used. `needs` are resolved from the system directories only.
+ * All the checks, once, before a key or a token is used. `needs` are resolved from the system directories only and must be present and
+ * trustworthy; `optional` ones (gh) are checked only if present.
  * @returns {{ok:boolean, problems:string[], bin:Record<string,string>}}
  */
-export function preflightTrust({ env = process.env, repoRoot, needs = ["docker", "git"], localConfig, hooksDir, deps = {} }) {
-  const problems = [...checkEnvironment(env)]; const bin = {};
+export function preflightTrust({ env = process.env, repoRoot, needs = ["docker", "git"], optional = [], localConfig, hooksDir, dockerHome = env.HOME, deps = {} }) {
+  const problems = [...checkEnvironment(env), ...checkDockerConfig(dockerHome)]; const bin = {};
   for (const n of needs) { const r = resolveSystemBinary(n, deps); if (r.path) bin[n] = r.path; for (const x of r.problems) problems.push(`${n}: ${x}`); }
+  for (const n of optional) { const r = resolveSystemBinary(n, deps); if (r.path) { bin[n] = r.path; for (const x of r.problems) problems.push(`${n}: ${x}`); } }
   if (!/^\/.+/.test(process.execPath) || (repoRoot && process.execPath.startsWith(`${repoRoot}/`)) || process.execPath.startsWith("/tmp/")) problems.push(`node itself runs from an unexpected location (${process.execPath})`);
-  const cfg = localConfig ?? (bin.git ? (() => { const r = spawnSync(bin.git, ["-C", repoRoot, "config", "--local", "--list"], { encoding: "utf8", env: gitEnv(env) }); return r.status === 0 ? r.stdout.split("\n") : null; })() : []);
+  const cfg = localConfig ?? (bin.git ? (() => { const r = spawnSync(bin.git, ["-C", repoRoot, "config", "--local", "--list", "-z"], { encoding: "utf8", env: gitEnv(env) }); return r.status === 0 ? parseConfigZ(r.stdout) : null; })() : []);
   if (cfg === null) problems.push("could not read .git/config"); else problems.push(...checkLocalGitConfig(cfg));
-  problems.push(...checkHooks(hooksDir ?? path.join(repoRoot, ".git")));
+  const gitDir = hooksDir ?? path.join(repoRoot, ".git");
+  problems.push(...checkHooks(gitDir));
+  try { if (fs.existsSync(path.join(gitDir, "config.worktree"))) problems.push(".git/config.worktree exists (a per-worktree config is not shown by `git config --local`)"); } catch { /* unreadable: ignore */ }
   return { ok: problems.length === 0, problems, bin };
 }

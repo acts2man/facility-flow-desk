@@ -24,7 +24,7 @@ if (!runDirArg || !taskArg) die("usage: hosted-publish.mjs <run-dir> <docs/agent
 if (!/^docs\/agent\/tasks\/[a-z0-9-]+\.task\.json$/.test(taskArg)) die("the task must be a file under docs/agent/tasks/ (committed on main)");
 const runDir = path.resolve(runDirArg);
 if (!runDirAllowed(runDir)) die("the run directory must be inside /tmp/care-hub-agent/");
-const trust = preflightTrust({ env: process.env, repoRoot, needs: ["docker", "git", "gh"] });
+const trust = preflightTrust({ env: process.env, repoRoot, needs: ["docker", "git"], optional: ["gh"] });   // without gh the branch is still pushed and a compare URL is printed
 if (!trust.ok) die(`this Codespace is not in a trusted state:\n - ${trust.problems.join("\n - ")}\n\nSee "When an existing Codespace may be reused" in docs/agent/HOSTED_PILOT.md. If in doubt, delete it and create a new one on main.`);
 process.env.PATH = trustedPath();   // git, gh and docker are looked up in root-owned system directories only
 const g = (a) => spawnSync(trust.bin.git, a, { cwd: repoRoot, encoding: "utf8", env: gitEnv(process.env) });   // hooks/fsmonitor disabled

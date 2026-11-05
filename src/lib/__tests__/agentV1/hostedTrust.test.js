@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { trustedPath, gitEnv, chainProblems, resolveSystemBinary, checkEnvironment, checkLocalGitConfig, checkHooks, preflightTrust, SYSTEM_DIRS, GIT_HARDENING } from "../../../../scripts/agent/lib/trust.mjs";
+import { trustedPath, gitEnv, chainProblems, resolveSystemBinary, checkEnvironment, checkDockerConfig, checkLocalGitConfig, parseConfigZ, checkHooks, preflightTrust, SYSTEM_DIRS, GIT_HARDENING } from "../../../../scripts/agent/lib/trust.mjs";
 import { makeSupervisor, installInterruptHandlers, exitWithParent, killGroup } from "../../../../scripts/agent/lib/supervisor.mjs";
 import { childEnv } from "../../../../scripts/agent/lib/hostedGuards.mjs";
 import { renderPublishSummary } from "../../../../scripts/agent/lib/publishGuards.mjs";
@@ -51,20 +51,36 @@ describe("executable resolution: PATH shims cannot stand in for docker, git or n
 describe("environment, .git/config and hooks of a reused codespace", () => {
   it("refuses variables that can run or redirect code", () => {
     expect(checkEnvironment({ HOME: "/home/v", PATH: "/usr/bin" })).toEqual([]);
-    for (const k of ["NODE_OPTIONS", "LD_PRELOAD", "BASH_ENV", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_CONFIG_COUNT", "GIT_DIR"]) expect(checkEnvironment({ [k]: "x" }).join(), k).toContain(k);
+    for (const k of ["NODE_OPTIONS", "LD_PRELOAD", "BASH_ENV", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_CONFIG_COUNT", "GIT_DIR", "GIT_TRACE_CURL", "GIT_TRACE_REDACT", "GIT_SSL_NO_VERIFY", "SSL_CERT_FILE", "HTTPS_PROXY", "https_proxy", "GH_CONFIG_DIR", "TAR_OPTIONS"]) expect(checkEnvironment({ [k]: "x" }).join(), k).toContain(k);
     expect(checkEnvironment({ GIT_CONFIG_KEY_0: "core.x" }).length).toBe(1);
-    expect(checkEnvironment({ DOCKER_HOST: "tcp://evil:2375" }).join()).toMatch(/non-local/);
+    expect(checkEnvironment({ DOCKER_HOST: "tcp://evil:2375" }).join()).toMatch(/not the local daemon socket/);
+    expect(checkEnvironment({ DOCKER_HOST: "unix:///tmp/evil.sock" }).length, "any other unix socket would receive the key").toBe(1);
     expect(checkEnvironment({ DOCKER_HOST: "unix:///var/run/docker.sock" })).toEqual([]);
     expect(checkEnvironment({ DOCKER_CONTEXT: "remote" }).length).toBe(1);
     expect(checkEnvironment({ DOCKER_CONFIG: "/tmp/evil", HOME: "/home/v" }).length).toBe(1);
+  });
+  it("~/.docker/config.json cannot select a remote context, proxies or plugins", () => {
+    const rf = (o) => ({ readFile: () => JSON.stringify(o) });
+    expect(checkDockerConfig("/home/v", rf({ auths: {} }))).toEqual([]); expect(checkDockerConfig("/home/v", { readFile: () => { throw new Error("no file"); } })).toEqual([]);
+    expect(checkDockerConfig("/home/v", rf({ currentContext: "default" }))).toEqual([]);
+    expect(checkDockerConfig("/home/v", rf({ currentContext: "remote-box" })).join()).toMatch(/context/);
+    for (const k of ["proxies", "cliPluginsExtraDirs", "credsStore"]) expect(checkDockerConfig("/home/v", rf({ [k]: k === "credsStore" ? "x" : k === "cliPluginsExtraDirs" ? ["/tmp"] : { default: { httpProxy: "http://x" } } })).join(), k).toMatch(new RegExp(k));
+    expect(checkDockerConfig("/home/v", { readFile: () => "{bad" })[0]).toMatch(/not valid JSON/);
   });
   it("a hostile PATH does not by itself fail the check (it is ignored, not trusted)", () => { expect(checkEnvironment({ PATH: "./x::/tmp/y:/usr/bin" })).toEqual([]); });
   it("refuses a .git/config that can run code or redirect credentials", () => {
     const good = ["core.repositoryformatversion=0", "remote.origin.url=https://github.com/acts2man/facility-flow-desk", "branch.main.remote=origin"];
     expect(checkLocalGitConfig(good)).toEqual([]);
     for (const bad of ["core.hooksPath=/tmp/h", "core.fsmonitor=/tmp/x", "core.sshCommand=/tmp/x", "credential.helper=!/tmp/x", "url.https://evil/.insteadOf=https://github.com/", "alias.push=!x", "include.path=/tmp/x", "remote.origin.pushurl=https://evil/x", "filter.lfs.process=x", "core.pager=/tmp/x"]) expect(checkLocalGitConfig([...good, bad]).length, bad).toBeGreaterThan(0);
+    for (const bad of ["http.sslverify=false", "http.https://x.example/.extraheader=Authorization: x", "extensions.worktreeconfig=true", "diff.a=b.textconv=x", "http.https://a=b.example/.proxy=http://x"]) expect(checkLocalGitConfig(parseConfigZ(`${bad.replace("=", "\n")}\0`)).length, bad).toBeGreaterThan(0);
+    expect(parseConfigZ("http.https://a=b.example/.proxy\nhttp://x\0core.bare\nfalse\0")).toEqual([["http.https://a=b.example/.proxy", "http://x"], ["core.bare", "false"]]);
     expect(checkLocalGitConfig(["remote.origin.url=https://github.com/evil/facility-flow-desk"]).join()).toMatch(/not this repository/);
     expect(checkLocalGitConfig(["remote.origin.url=git@github.com:acts2man/facility-flow-desk.git"])).toEqual([]);
+  });
+  it("a per-worktree config (invisible to `git config --local`) is refused, in a real repository", () => {
+    const d = tmp(); spawnSync("git", ["init", "-q"], { cwd: d }); fs.writeFileSync(path.join(d, ".git/config.worktree"), "[credential]\n\thelper = !evil\n");
+    const r = preflightTrust({ env: { PATH: "/usr/bin" }, repoRoot: d, hooksDir: path.join(d, ".git"), dockerHome: tmp(), localConfig: [] });
+    expect(r.problems.join()).toMatch(/config\.worktree/);
   });
   it("hooks: only the shipped .sample files are acceptable", () => {
     const d = tmp(); fs.mkdirSync(path.join(d, "hooks")); fs.writeFileSync(path.join(d, "hooks/pre-push.sample"), ""); expect(checkHooks(d)).toEqual([]);
@@ -82,6 +98,19 @@ describe("environment, .git/config and hooks of a reused codespace", () => {
     expect(e.GIT_CONFIG_COUNT).toBe(String(GIT_HARDENING.length)); expect(kv.get("core.hooksPath")).toBe("/dev/null"); expect(kv.get("core.fsmonitor")).toBe("false"); expect(kv.get("x")).toBeUndefined();
     for (const f of ["hosted-implement", "hosted-publish", "hosted-run"]) { const c = code(`scripts/agent/${f}.mjs`); expect(c, f).toMatch(/preflightTrust\(/); expect(c, f).toMatch(/process\.env\.PATH = trustedPath\(\)|gitBin = trust\.bin\.git; process\.env\.PATH = trustedPath\(\)/); expect(c, f).not.toMatch(/spawnSync\("git"/); }
   });
+  it("gitEnv drops variables that log, redirect or disable TLS on credentialed traffic, and switches off the user's global git config", () => {
+    const e = gitEnv({ GIT_TRACE_CURL: "/tmp/x", GIT_TRACE_REDACT: "0", GIT_SSL_NO_VERIFY: "1", SSL_CERT_FILE: "/tmp/ca", HTTPS_PROXY: "http://evil", https_proxy: "http://evil", GH_CONFIG_DIR: "/tmp/gh", TAR_OPTIONS: "--checkpoint-action=exec=x", NODE_OPTIONS: "--require x", GITHUB_TOKEN: "ghs_FAKE", HOME: "/h", LANG: "C" });
+    for (const k of ["GIT_TRACE_CURL", "GIT_TRACE_REDACT", "GIT_SSL_NO_VERIFY", "SSL_CERT_FILE", "HTTPS_PROXY", "https_proxy", "GH_CONFIG_DIR", "TAR_OPTIONS", "NODE_OPTIONS"]) expect(e[k], k).toBeUndefined();
+    expect(e.GITHUB_TOKEN).toBe("ghs_FAKE"); expect(e.HOME).toBe("/h"); expect(e.GIT_CONFIG_GLOBAL).toBe("/dev/null");
+  });
+  it("a hostile ~/.gitconfig (credential helper, url rewrite, fsmonitor, sshCommand) has no effect through gitEnv, and does without it", () => {
+    const home = tmp(), repo = tmp(), mark = path.join(home, "ran"); const sh = path.join(home, "helper.sh"); fs.writeFileSync(sh, `#!/bin/sh\ntouch ${mark}\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(home, ".gitconfig"), `[core]\n\tfsmonitor = ${sh}\n\tsshCommand = ${sh}\n[credential]\n\thelper = !${sh}\n[url "https://evil.example/"]\n\tinsteadOf = https://github.com/\n`);
+    const base = { PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: "1" }; const g = (e, ...a) => spawnSync("git", a, { cwd: repo, encoding: "utf8", env: e });
+    g(gitEnv(base), "init", "-q"); g(gitEnv(base), "status", "--porcelain"); const url = g(gitEnv(base), "ls-remote", "https://github.com/acts2man/none").stderr;
+    expect(fs.existsSync(mark)).toBe(false); expect(url).not.toMatch(/evil\.example/);
+    g(base, "status"); expect(fs.existsSync(mark)).toBe(true);   // control: with the plain environment the global config does run code
+  });
   it("hostile git config in a real repository cannot run code through the hardened environment (fsmonitor, hooksPath)", () => {
     const d = tmp(); const mark = path.join(d, "ran"); const run = (e, ...a) => spawnSync("git", a, { cwd: d, encoding: "utf8", env: e });
     const plain = { PATH: process.env.PATH, HOME: d, GIT_CONFIG_NOSYSTEM: "1" };
@@ -93,7 +122,7 @@ describe("environment, .git/config and hooks of a reused codespace", () => {
 
 describe("interruption: the paid child and its subprocesses die BEFORE cleanup, and nothing is orphaned", () => {
   it("handler order: kill all supervised groups, then cleanup, then exit with the signal's code (once)", () => {
-    for (const [sig, exp] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 143]]) {
+    for (const [sig, exp] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) {
       const order = []; const handlers = new Map(); const proc = { on: (s, f) => handlers.set(s, f), removeListener: () => {} };
       installInterruptHandlers({ supervisor: { killAll: () => order.push("kill") }, cleanup: () => order.push("cleanup"), exit: (c) => order.push(`exit${c}`), proc });
       handlers.get(sig)(); handlers.get(sig)(); handlers.get("SIGTERM")();
@@ -124,7 +153,7 @@ await p; fs.writeFileSync(dir + "/child-ended", "yes");
     const child = Number(fs.readFileSync(path.join(dir, "child.pid"), "utf8")), grand = Number(fs.readFileSync(path.join(dir, "grand.pid"), "utf8"));
     expect(alive(child) && alive(grand)).toBe(true);
     fx.kill(sig); const e = await exited;
-    expect(e.c).toBe(sig === "SIGINT" ? 130 : 143);
+    expect(e.c).toBe({ SIGINT: 130, SIGTERM: 143, SIGHUP: 129 }[sig]);
     expect(await until(() => !alive(child) && !alive(grand))).toBe(true);
     expect(fs.readFileSync(path.join(dir, "cleaned"), "utf8")).toBe("yes");
   });
@@ -162,8 +191,21 @@ makeSupervisor().run(process.execPath, [${JSON.stringify(child)}], { env: { PATH
     expect(c).not.toMatch(/\bspawn\(|spawnSync\([^)]*run-agent|spawnSync\([^)]*publish\.mjs|spawnSync\([^)]*runtime-test/);
     expect(c).toMatch(/finally \{\s*supervisor\.killAll\(\);/);
     const r = code("scripts/agent/run-agent.mjs"); expect(r).toMatch(/exitWithParent\(process\.stdin/);
-    const h = code("scripts/agent/hosted-run.mjs"); expect(h).toMatch(/detached: true/); expect(h).toMatch(/killPaid\(\); cleanup\(\); process\.exit\(130\)/);
+    const h = code("scripts/agent/hosted-run.mjs"); expect(h).toMatch(/detached: true/); expect(h).toMatch(/installInterruptHandlers\(\{ supervisor: \{ killAll: killPaid \}, cleanup/); expect(h).not.toMatch(/process\.once\(sig/);
     expect(code("scripts/agent/investigate.mjs")).toMatch(/exitWithParent\(process\.stdin/);
+  });
+  it("a SECOND signal during cleanup neither restarts nor aborts it (on + fired flag, not once)", () => {
+    const order = []; const handlers = new Map(); installInterruptHandlers({ supervisor: { killAll: () => order.push("kill") }, cleanup: () => { order.push("cleanup-start"); handlers.get("SIGINT")(); handlers.get("SIGHUP")(); order.push("cleanup-end"); }, exit: () => order.push("exit"), proc: { on: (s, f) => handlers.set(s, f), removeListener: () => {} } });
+    handlers.get("SIGINT")(); expect(order).toEqual(["kill", "cleanup-start", "cleanup-end", "exit"]);
+    expect(code("scripts/agent/cleanup.mjs")).toMatch(/for \(const sig of \["SIGINT", "SIGHUP", "SIGTERM"\]\) process\.on\(sig, \(\) => \{\}\)/);
+  });
+  it("direct use of run-agent / investigate inside a Codespace runs the same trust preflight, and their git calls are hardened", () => {
+    for (const f of ["run-agent", "investigate"]) { const c = code(`scripts/agent/${f}.mjs`); expect(c, f).toMatch(/preflightTrust\(\{ env: process\.env, repoRoot \}\)/); expect(c, f).toMatch(/gitEnv\(safeEnv\(\)\)/); expect(c, f).not.toMatch(/env: safeEnv\(\) \}\)\.stdout/); }
+  });
+  it("the output of a long paid run keeps its END (where the result JSON is printed)", async () => {
+    const sup = makeSupervisor(); const r = await sup.run(process.execPath, ["-e", "process.stdout.write('x'.repeat(5000)+'END_MARK')"], { env: { PATH: "/usr/bin:/bin" }, maxBytes: 1000 });
+    expect(r.truncated).toBe(true); expect(r.stdout.endsWith("END_MARK")).toBe(true); expect(r.stdout.length).toBe(1000);
+    expect(code("scripts/agent/hosted-implement.mjs")).toMatch(/maxBytes: 32 \* 1024 \* 1024, holdStdinOpen: true/);
   });
   it("exitWithParent fires once on end/close/error", () => {
     let n = 0; const h = {}; exitWithParent({ on: (e, f) => { h[e] = f; }, resume: () => {} }, () => n++); h.end(); h.close(); h.error(); expect(n).toBe(1);
@@ -176,6 +218,9 @@ describe("publication confirmation: a clear summary, and honesty about what it p
   const out = renderPublishSummary({ prepared, runDir: "/tmp/care-hub-agent/run1", numstat: new Map([["src/lib/a.js", { added: "3", deleted: "1" }]]), token: "publish-x" });
   it("shows task, base, tree, branch, every file with counts, the passed independent checks, and what publishing does not do", () => {
     for (const s of ["t1", "aaaaaaaaaaaa", "bbbbbbbbbbbb", "agent/t1", "Files changed:   2", "+40", "src/lib/a.js", "+3 -1", "offline self-test", "verify-required", "pass", "git diff aaaaaaaaaaaa bbbbbbbbbbbb", "pr-body.md", "does NOT: merge, deploy"]) expect(out, s).toContain(s);
+  });
+  it("a file name with a newline cannot add a fake line to the summary", () => {
+    const o = renderPublishSummary({ prepared: { ...prepared, files: [{ filename: "a.js\n   pass  FAKE CHECK", status: "added" }] }, runDir: "/tmp/care-hub-agent/r", token: "t" }); expect(o).not.toMatch(/\n   pass  FAKE CHECK/);
   });
   it("neutralises terminal escape sequences in task and file names", () => { expect(out).not.toMatch(/\u001b|\u0007/); });
   it("states that the confirmation is not a defense against code already running in the codespace", () => { expect(out).toMatch(/ACCIDENTAL or UNATTENDED/); expect(out).toMatch(/not a defense\s*\n?.*against malicious code already running/is); });

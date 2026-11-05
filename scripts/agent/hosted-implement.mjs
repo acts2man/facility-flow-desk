@@ -58,9 +58,13 @@ const cleanup = () => {
   const env = childEnv(facts.env, {});
   const r = spawnSync(NODE, ["scripts/agent/cleanup.mjs", "--yes"], { cwd: repoRoot, env, encoding: "utf8", timeout: 120_000 });
   const left = spawnSync(trust.bin.docker, ["ps", "-aq", "--filter", "label=care-hub-agent=1"], { env, encoding: "utf8", timeout: 30_000 });
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2500);   // a docker client killed mid-create can still be finished by the daemon: look again
+  const left2 = spawnSync(trust.bin.docker, ["ps", "-aq", "--filter", "label=care-hub-agent=1"], { env, encoding: "utf8", timeout: 30_000 });
+  if ((left2.stdout ?? "").trim()) spawnSync(NODE, ["scripts/agent/cleanup.mjs", "--yes"], { cwd: repoRoot, env, encoding: "utf8", timeout: 120_000 });
+  const left3 = spawnSync(trust.bin.docker, ["ps", "-aq", "--filter", "label=care-hub-agent=1"], { env, encoding: "utf8", timeout: 30_000 });
   const nets = spawnSync(trust.bin.docker, ["network", "ls", "--format", "{{.Name}}", "--filter", "name=agentnet-"], { env, encoding: "utf8", timeout: 30_000 });
-  const remaining = `${left.stdout ?? ""}${nets.stdout ?? ""}`.trim();
-  if (r.status !== 0 || left.status !== 0 || nets.status !== 0 || remaining) {
+  const remaining = `${left3.stdout ?? ""}${nets.stdout ?? ""}`.trim();
+  if (r.status !== 0 || left.status !== 0 || left3.status !== 0 || nets.status !== 0 || remaining) {
     console.error(`\n[hosted-implement] !!! CLEANUP FAILED !!!  containers/networks may remain (${remaining.replace(/\s+/g, " ").slice(0, 200) || "docker unreachable"}).\n[hosted-implement] A leftover gateway holds the API key in its environment. DELETE THIS CODESPACE NOW (github.com/codespaces) and rotate the key.`);
     return false;
   }
@@ -79,7 +83,7 @@ try {
 
   say("step 2/3: implementation (paid, capped)...");
   const paid = await supervisor.run(NODE, ["scripts/agent/run-agent.mjs", taskArg, "--investigation", invFile, "--ref", "HEAD", "--confirm-sha", confirmSha, "--exit-with-parent"],
-    { cwd: repoRoot, env: childEnv(facts.env, { withKey: true, requests, deadlineMin: LIMITS.hardDeadlineMin }), timeoutMs: (LIMITS.hardDeadlineMin + 2) * 60_000, holdStdinOpen: true, onStderr: (d) => process.stderr.write(redact(d)) });
+    { cwd: repoRoot, env: childEnv(facts.env, { withKey: true, requests, deadlineMin: LIMITS.hardDeadlineMin }), timeoutMs: (LIMITS.hardDeadlineMin + 2) * 60_000, maxBytes: 32 * 1024 * 1024, holdStdinOpen: true, onStderr: (d) => process.stderr.write(redact(d)) });
   const out = paid.stdout, code = paid.code;
   console.log(redact(out).split("\n").filter((l) => !/^\s*$/.test(l)).slice(0, 80).join("\n"));
   const m = /"run_dir":\s*"([^"]+)"/.exec(out);
