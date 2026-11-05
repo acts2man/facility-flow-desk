@@ -35,6 +35,77 @@ function legacyLineRedactor({ secrets, write, redact, maxLine = 64 * 1024 }) {
 }
 
 
+/** CONTROL 2: the redactor from commit 2963444e (second version), verbatim apart from renamed identifiers. */
+const V2_MAX_ESCAPE = 4096;
+const V2_WINDOW = 12;
+const V2_ST = "\u001b\\";
+
+/** Index of the start of an escape sequence that begins in `raw` and is not complete by its end, or -1. */
+function v2UnfinishedEscape(raw) {
+  const n = raw.length;
+  for (let i = raw.indexOf("\u001b"); i !== -1;) {
+    const c = raw[i + 1]; let end;
+    if (c === undefined) return i;
+    if (c === "[") {   // CSI: parameter bytes 0-?, intermediate bytes space-/, one final byte @-~
+      let j = i + 2; while (j < n && raw[j] >= "0" && raw[j] <= "?") j++; while (j < n && raw[j] >= " " && raw[j] <= "/") j++;
+      if (j >= n) return i; end = raw[j] >= "@" && raw[j] <= "~" ? j + 1 : i + 1;
+    } else if (c === "]") {   // OSC: body up to BEL, ESC \ or another ESC
+      let j = i + 2; while (j < n && raw[j] !== "\u0007" && raw[j] !== "\u001b") j++;
+      if (j >= n) return i;
+      if (raw[j] === "\u0007") end = j + 1; else { if (j + 1 >= n) return i; end = raw[j + 1] === "\\" ? j + 2 : j; }
+    } else if (c === "P" || c === "^" || c === "_" || c === "X") {   // DCS / PM / APC / SOS: body (may contain ESC) up to ESC \
+      const st = raw.indexOf(V2_ST, i + 2); if (st === -1) return i; end = st + 2;
+    } else end = i + 2;   // two-character escape, or an ESC stripTerminal drops on its own
+    i = raw.indexOf("\u001b", end);
+  }
+  return -1;
+}
+
+function lineRedactorV2({ secrets, write, redact, maxLine = 64 * 1024 }) {
+  const list = secrets.filter(Boolean);
+  const wins = new Set(), prefixes = new Set(), lens = new Set();
+  for (const k of list) { const w = Math.min(V2_WINDOW, k.length); lens.add(w); for (let j = 0; j + w <= k.length; j++) { wins.add(k.slice(j, j + w)); for (let m = 1; m < w; m++) prefixes.add(k.slice(j, j + m)); } }
+  const maxW = Math.max(0, ...lens), maxSecret = Math.max(0, ...list.map((k) => k.length));
+  const hardMax = Math.max(2 * maxLine, 2 * maxSecret + 64);   // a real secret is always held whole; only endless key text is flushed
+  /** Merged [start, end) spans of every window hit (a whole secret is a chain of overlapping windows). */
+  const spans = (s) => {
+    const hits = []; for (const w of lens) for (let i = 0; i + w <= s.length; i++) if (wins.has(s.slice(i, i + w))) hits.push([i, i + w]);
+    if (!hits.length) return hits; hits.sort((a, b) => a[0] - b[0]);
+    const out = [hits[0].slice()]; for (const [a, b] of hits.slice(1)) { const last = out[out.length - 1]; if (a <= last[1]) last[1] = Math.max(last[1], b); else out.push([a, b]); }
+    return out;
+  };
+  const once = (s) => {
+    if (!wins.size) return s; const sp = spans(s); if (!sp.length) return s;
+    let out = "", pos = 0; for (const [a, b] of sp) { out += s.slice(pos, a) + "[redacted]"; pos = b; } return out + s.slice(pos);
+  };
+  const strip = (s) => (redact ? redact(s) : s);
+  let raw = "";     // not yet stripped: a trailing incomplete escape sequence (plus the newest chunk)
+  let buf = "";     // stripped, not yet written
+  const intake = (final) => {
+    let end = raw.length;
+    if (!final) { const u = v2UnfinishedEscape(raw); if (u !== -1 && raw.length - u <= V2_MAX_ESCAPE) end = u; }
+    buf += strip(raw.slice(0, end)); raw = raw.slice(end);
+  };
+  const flush = () => {
+    const nl = buf.lastIndexOf("\n");
+    if (nl !== -1) { write(once(buf.slice(0, nl + 1))); buf = buf.slice(nl + 1); }
+    if (buf.length > maxLine) {
+      // Hold back from the earliest point where a window could still be CONTINUING (the buffer ends with a prefix of one) ...
+      let cut = buf.length;
+      for (let m = Math.min(maxW - 1, buf.length); m >= 1; m--) if (prefixes.has(buf.slice(buf.length - m))) { cut = buf.length - m; break; }
+      // ... and never cut inside a hit: move to the start of the merged span that contains the cut.
+      for (const [a, b] of spans(buf)) if (a < cut && cut < b) { cut = a; break; }
+      // A single span can outgrow the buffer (endless key text): flush it as one marker rather than grow without bound.
+      if (cut === 0 && buf.length > hardMax) cut = Math.max(1, buf.length - Math.max(0, maxW - 1));
+      if (cut > 0) { write(once(buf.slice(0, cut))); buf = buf.slice(cut); }
+    }
+  };
+  return {
+    push(chunk) { raw += chunk; intake(false); flush(); },
+    end() { intake(true); if (buf) { write(once(buf)); buf = ""; } },
+  };
+}
+
 const run = (make, chunks, opts = {}) => { const out = []; const r = make({ secrets: [KEY], redact: stripTerminal, write: (t) => out.push(t), ...opts }); for (const c of chunks) r.push(c); r.end(); return out.join(""); };
 const chunked = (s, n) => { const a = []; for (let i = 0; i < s.length; i += n) a.push(s.slice(i, i + n)); return a; };
 /** What a perfect, non-streaming redactor prints: strip first, then replace the union of every 12-character window of every secret. */
@@ -46,7 +117,7 @@ const whole = (text, secrets = [KEY]) => {
   for (const [a, b] of hits) { if (cs >= 0 && a <= ce) ce = Math.max(ce, b); else { emit(); cs = a; ce = b; } } emit(); return o + s.slice(pos);
 };
 /** No 12-character window of the key may ever appear in what was printed. */
-const windows = (k) => { const w = new Set(); for (let j = 0; j + WIN <= k.length; j++) w.add(k.slice(j, j + WIN)); return w; };
+const windows = (k) => { const w = new Set(), n = Math.min(WIN, k.length); for (let j = 0; j + n <= k.length; j++) w.add(k.slice(j, j + n)); return w; };
 const leaks = (out, k = KEY) => [...windows(k)].some((w) => out.includes(w));
 
 // The exact scenario the independent reviewer reproduced: a line longer than maxLine, the key split by the early flush, escape codes inside it.
@@ -110,6 +181,44 @@ describe("lineRedactor: the second review's findings on this change", () => {
   it("an endless run of key text cannot grow the buffer without bound", () => {
     const out = []; const r = lineRedactor({ secrets: [KEY], redact: stripTerminal, write: (t) => out.push(t), maxLine: 500 });
     for (let i = 0; i < 400; i++) r.push(KEY); r.end(); const printed = out.join(""); expect(leaks(printed)).toBe(false); expect(out.length).toBeGreaterThan(5);   // flushed along the way
+  });
+});
+
+describe("lineRedactor: the third review's findings", () => {
+  const stream = (make, text, n, opts = {}, secrets = [KEY]) => { const out = []; const r = make({ secrets, redact: stripTerminal, write: (t) => out.push(t), ...opts }); for (let i = 0; i < text.length; i += n) r.push(text.slice(i, i + n)); r.end(); return out.join(""); };
+  it("1. a forced flush of endless key text never prints a 12-character window (aligned periodic stream, default maxLine, 4096-byte reads)", () => {
+    const piece = KEY.slice(40, 104);
+    for (const off of [0, 1, 11, 22, 33, 63]) {
+      const text = (piece + piece).slice(off, off + 64) .repeat(1); let long = ""; while (long.length < 140_000 + 64) long += piece; long = long.slice(off) + "\n";
+      expect(leaks(stream(lineRedactor, long, 4096)), `offset ${off}`).toBe(false); expect(text.length).toBeGreaterThan(0);
+    }
+    let whole = ""; while (whole.length < 140_000) whole += KEY; expect(leaks(stream(lineRedactor, whole + "\n", 4096)), "key from its start").toBe(false);
+    expect(leaks(stream(lineRedactor, whole.slice(7) + " tail text\n", 777))).toBe(false);
+  });
+  it("1b. the same, with the stream ending or changing right after the forced flush (the kept characters are not printed in clear)", () => {
+    let long = ""; while (long.length < 140_000) long += KEY.slice(40, 104);
+    for (const after of ["", "\n", " plain text after\n", "!"]) expect(leaks(stream(lineRedactor, long.slice(5) + after, 4096)), JSON.stringify(after)).toBe(false);
+  });
+  it("1c. CONTROL: the previous commit's redactor (2963444e, embedded verbatim below) printed contiguous key characters in the reviewer's scenario", () => {
+    const piece = KEY.slice(40, 104); let long = piece.slice(22); while (long.length < 33 * 4096) long += piece; long = long.slice(0, 33 * 4096) + "\n";   // 33 pushes of 4096, then a newline
+    expect(leaks(stream(lineRedactorV2, long, 4096))).toBe(true); expect(leaks(stream(lineRedactor, long, 4096))).toBe(false);
+  });
+  it("a secret shorter than 12 characters is also safe under a forced flush", () => {
+    const sec = "ab-~xyz"; let long = ""; while (long.length < 140_000) long += sec;
+    for (const off of [0, 3]) expect(stream(lineRedactor, long.slice(off) + "\n", 4096, {}, [sec])).not.toContain(sec);
+  });
+  it("2. small reads of endless key text and of a self-overlapping secret stay fast", () => {
+    const t0 = Date.now(); let k = ""; while (k.length < 600_000) k += KEY; stream(lineRedactor, k, 64); expect(Date.now() - t0).toBeLessThan(15_000);
+    const t1 = Date.now(); const out = stream(lineRedactor, "a".repeat(200_000), 1, {}, ["aaaaaaaaaaaaaaa"]); expect(out).not.toContain("aaaaaaaaaaaaaaa"); expect(Date.now() - t1).toBeLessThan(15_000);
+  });
+  it("3. ESC ESC [ ... split at the chunk boundary does not leave the rest of the sequence visible", () => {
+    const out = run(lineRedactor, ["sk-an\u001b\u001b", "[1m" + KEY.slice(5) + " rest\n"]); expect(leaks(out)).toBe(false); expect(out).not.toContain("[1m");
+    for (const seq of ["\u001b\u001b[1;31m", "\u001b\u001b]0;title\u0007", "\u001b\u001bP body \u001b\\"]) for (let cut = 1; cut < seq.length; cut++) {
+      const t = "pre " + KEY.slice(0, 50) + seq + KEY.slice(50) + " post\n"; const a = t.indexOf(seq) + cut; expect(leaks(run(lineRedactor, [t.slice(0, a), t.slice(a)], { maxLine: 5 })), JSON.stringify(seq) + cut).toBe(false);
+    }
+  });
+  it("5. invisible characters that stripTerminal keeps (CR, soft hyphen, zero-width characters, BOM) cannot split the key into short pieces", () => {
+    for (const ch of ["\r", "\u00ad", "\u200b", "\u200c", "\u200d", "\u2060", "\ufeff"]) { let t = ""; for (let i = 0; i < KEY.length; i++) t += KEY[i] + (i % 7 === 6 ? ch : ""); expect(leaks(run(lineRedactor, [t + "\n"])), JSON.stringify(ch)).toBe(false); expect(run(lineRedactor, [t + "\n"])).toBe("[redacted]\n"); }
   });
 });
 
