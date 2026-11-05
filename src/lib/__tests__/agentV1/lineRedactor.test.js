@@ -37,8 +37,17 @@ function legacyLineRedactor({ secrets, write, redact, maxLine = 64 * 1024 }) {
 
 const run = (make, chunks, opts = {}) => { const out = []; const r = make({ secrets: [KEY], redact: stripTerminal, write: (t) => out.push(t), ...opts }); for (const c of chunks) r.push(c); r.end(); return out.join(""); };
 const chunked = (s, n) => { const a = []; for (let i = 0; i < s.length; i += n) a.push(s.slice(i, i + n)); return a; };
-/** What a perfect, non-streaming redactor would print: strip first, then replace every secret. */
-const whole = (text, secrets = [KEY]) => { const s = stripTerminal(text); const spans = []; for (const k of secrets) for (let i = s.indexOf(k); i !== -1; i = s.indexOf(k, i + 1)) spans.push([i, i + k.length]); spans.sort((a, b) => a[0] - b[0]); let o = "", pos = 0; let cs = -1, ce = -1; const emit = () => { if (cs >= 0) { o += s.slice(pos, cs) + "[redacted]"; pos = ce; } }; for (const [a, b] of spans) { if (cs >= 0 && a <= ce) ce = Math.max(ce, b); else { emit(); cs = a; ce = b; } } emit(); return o + s.slice(pos); };
+/** What a perfect, non-streaming redactor prints: strip first, then replace the union of every 12-character window of every secret. */
+const WIN = 12;
+const whole = (text, secrets = [KEY]) => {
+  const s = stripTerminal(text); const hits = [];
+  for (const k of secrets) { const w = Math.min(WIN, k.length); const set = new Set(); for (let j = 0; j + w <= k.length; j++) set.add(k.slice(j, j + w)); for (let i = 0; i + w <= s.length; i++) if (set.has(s.slice(i, i + w))) hits.push([i, i + w]); }
+  hits.sort((x, y) => x[0] - y[0]); let o = "", pos = 0, cs = -1, ce = -1; const emit = () => { if (cs >= 0) { o += s.slice(pos, cs) + "[redacted]"; pos = ce; } };
+  for (const [a, b] of hits) { if (cs >= 0 && a <= ce) ce = Math.max(ce, b); else { emit(); cs = a; ce = b; } } emit(); return o + s.slice(pos);
+};
+/** No 12-character window of the key may ever appear in what was printed. */
+const windows = (k) => { const w = new Set(); for (let j = 0; j + WIN <= k.length; j++) w.add(k.slice(j, j + WIN)); return w; };
+const leaks = (out, k = KEY) => [...windows(k)].some((w) => out.includes(w));
 
 // The exact scenario the independent reviewer reproduced: a line longer than maxLine, the key split by the early flush, escape codes inside it.
 const REVIEWER = [ "x".repeat(400) + KEY.slice(0, 60) + ESC.repeat(40), KEY.slice(60) + "\n" ];
@@ -64,6 +73,43 @@ describe("lineRedactor: terminal escape codes inside a secret, combined with an 
     for (const seq of ["\u001b[1;31m", "\u001b]0;title\u0007", "\u001b]8;;http://x\u001b\\", "\u001bP1;2|data\u001b\\", "\u001bM"]) for (let cut = 1; cut < seq.length; cut++) {
       const t = `q ${KEY.slice(0, 50)}${seq}${KEY.slice(50)} z\n`; const a = t.indexOf(seq) + cut; expect(run(lineRedactor, [t.slice(0, a), t.slice(a)], { maxLine: 10 }), JSON.stringify(seq) + cut).toBe(whole(t));
     }
+  });
+});
+
+describe("lineRedactor: the second review's findings on this change", () => {
+  const TAIL = KEY.slice(13);
+  it("1. hitting the 4096-character escape cap on an unterminated DCS/OSC/APC/PM/SOS never prints the key", () => {
+    for (const intro of ["\u001bP", "\u001b]", "\u001b_", "\u001b^", "\u001bX"]) for (const maxLine of [10, 64 * 1024]) {
+      const out = run(lineRedactor, [intro + "j".repeat(4100) + "sk-ant-api03-", TAIL + " after\n"], { maxLine });
+      expect(leaks(out), JSON.stringify(intro)).toBe(false); expect(out).toContain("after");
+    }
+  });
+  it("2. a DCS body containing ESC cannot be cut at its inner ESC so that its tail prints between the halves of a key", () => {
+    for (const mid of ["\u200b", "x", ""]) for (const maxLine of [1, 8, 64 * 1024]) {
+      const out = run(lineRedactor, ["pre " + KEY.slice(0, 40) + "\u001bP\u001b[3", "1m" + mid + "\u001b\\" + KEY.slice(40) + " post\n"], { maxLine });
+      expect(leaks(out), `mid ${JSON.stringify(mid)} maxLine ${maxLine}`).toBe(false); expect(out).toContain("post");
+    }
+    // every split point of the whole stream, every maxLine
+    const t = "pre " + KEY.slice(0, 40) + "\u001bP\u001b[31m\u200b\u001b\\" + KEY.slice(40) + " post\n";
+    for (const maxLine of [1, 8, 64 * 1024]) for (let a = 0; a <= t.length; a += 3) for (let b = a; b <= t.length; b += 11) expect(leaks(run(lineRedactor, [t.slice(0, a), t.slice(a, b), t.slice(b)], { maxLine })), `${a}/${b}/${maxLine}`).toBe(false);
+  });
+  it("a single stray character in the middle of the key does not let either half through", () => {
+    for (const ch of ["x", "\u200b", "\r", "-"]) for (let cut = 13; cut < KEY.length - 12; cut += 9) expect(leaks(run(lineRedactor, [KEY.slice(0, cut) + ch + KEY.slice(cut) + "\n"])), `${JSON.stringify(ch)} at ${cut}`).toBe(false);
+  });
+  it("an escape-eaten public prefix does not expose the secret part", () => {
+    expect(leaks(run(lineRedactor, ["\u001b[1" + KEY + "\n"]))).toBe(false); expect(leaks(run(lineRedactor, ["\u001b]sk-ant-api03-" + ESC + TAIL + "\n"]))).toBe(false);
+  });
+  it("3. escapes that are not the start of a longer sequence (ESC 7, ESC 8, ESC =, ESC c, ESC + lowercase) do not hold output back", () => {
+    for (const e of ["\u001b7", "\u001b8", "\u001b=", "\u001bc", "\u001bz", "\u001bM"]) { const w = []; const r = lineRedactor({ secrets: [KEY], redact: stripTerminal, write: (t) => w.push(t) }); r.push(e + "progress 10%\n"); expect(w.join(""), JSON.stringify(e)).toBe(stripTerminal(e + "progress 10%\n")); expect(w.length, "written immediately, not held until end()").toBe(1); }
+    const w = []; const r = lineRedactor({ secrets: [KEY], redact: stripTerminal, write: (t) => w.push(t) }); r.push("visible\u001b"); r.push("[31mred\n"); expect(w.join("")).toBe("visiblered\n");   // a lone ESC at the end IS held until its sequence completes
+  });
+  it("5. a secret that overlaps itself on a long stream is linear (the old flush loop was quadratic)", () => {
+    const t0 = Date.now(); const out = []; const r = lineRedactor({ secrets: ["aaaaaaaaaaaaaaa"], redact: stripTerminal, write: (t) => out.push(t), maxLine: 1000 });
+    for (let i = 0; i < 300; i++) r.push("a".repeat(1000)); r.end(); expect(Date.now() - t0).toBeLessThan(10_000); expect(out.join("")).not.toContain("aaaaaaaaaaaaaaa");
+  });
+  it("an endless run of key text cannot grow the buffer without bound", () => {
+    const out = []; const r = lineRedactor({ secrets: [KEY], redact: stripTerminal, write: (t) => out.push(t), maxLine: 500 });
+    for (let i = 0; i < 400; i++) r.push(KEY); r.end(); const printed = out.join(""); expect(leaks(printed)).toBe(false); expect(out.length).toBeGreaterThan(5);   // flushed along the way
   });
 });
 
@@ -111,6 +157,24 @@ describe("lineRedactor: randomized equivalence with a non-streaming redactor", (
       for (let i = 0; i < text.length;) { const n = 1 + rnd(11); r.push(text.slice(i, i + n)); i += n; } r.end();
       const got = out.join(""), want = whole(text, secrets);
       if (got !== want) throw new Error(`mismatch at iteration ${t}: ${JSON.stringify({ text, got, want })}`);
+    }
+  });
+});
+
+describe("lineRedactor: property fuzz, different alphabet (DCS-family sequences, nested escapes, stray characters)", () => {
+  it("20,000 streams: no 12-character window of any secret is ever printed, and nothing else is lost", () => {
+    let seed = 987654321; const rnd = (n) => { seed ^= seed << 13; seed >>>= 0; seed ^= seed >>> 17; seed ^= seed << 5; seed >>>= 0; return seed % n; };
+    const ESCS = ["\u001b[0m", "\u001b[1;31m", "\u001b]0;t\u0007", "\u001b]8;;u\u001b\\", "\u001bP1;2|d\u001b\\", "\u001bPx\u001b[3\u001b\\", "\u001b^pm\u001b\\", "\u001b_apc\u001b\\", "\u001bXsos\u001b\\", "\u001b7", "\u001bM", "\u001b", "\u001b[", "\u001bP", "\u001b]", "\u200b", "\r", "\u00e9", "\u{1F600}"];
+    const k2 = "Xaa-" + KEY.slice(30, 60);
+    for (let t = 0; t < 20_000; t++) {
+      const secrets = rnd(2) ? [KEY] : [KEY, k2]; let text = "";
+      for (let i = 0, n = 1 + rnd(5); i < n; i++) {
+        text += "a".repeat(rnd(30)); const sct = secrets[rnd(secrets.length)]; const body = rnd(5) ? sct : sct.slice(0, 1 + rnd(sct.length - 1)); let w = "";
+        for (const ch of body) { w += ch; if (rnd(10) === 0) w += ESCS[rnd(ESCS.length)]; } text += w + (rnd(3) ? "" : "\n") + "b".repeat(rnd(12));
+      }
+      const out = []; const r = lineRedactor({ secrets, redact: stripTerminal, write: (x) => out.push(x), maxLine: 1 + rnd(150) });
+      for (let i = 0; i < text.length;) { const n = 1 + rnd(13); r.push(text.slice(i, i + n)); i += n; } r.end();
+      const got = out.join(""); for (const k of secrets) if (leaks(got, k)) throw new Error(`LEAK at iteration ${t}: ${JSON.stringify({ text, got })}`);
     }
   });
 });

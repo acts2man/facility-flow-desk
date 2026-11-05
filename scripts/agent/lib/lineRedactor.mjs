@@ -1,48 +1,77 @@
-// Redact secrets from a stream that arrives in arbitrary chunks.
+// Redact secrets from a stream that arrives in arbitrary chunks (child stderr, in arbitrary Buffer-sized pieces).
 //
-// Pipeline, in this order:
-//   1. TERMINAL CODES FIRST. The caller's `redact` function (stripTerminal) is applied to the incoming text before any secret matching, so a
-//      key with escape sequences between its characters is contiguous again when it is compared. An escape sequence that is not complete yet
-//      (it ends the buffer) is HELD and only stripped once its end arrives; stripping a fragment would print the rest of the sequence as
-//      visible characters between two halves of a key. An unterminated sequence is held for at most MAX_ESCAPE characters.
-//   2. SECRET MATCHING on the clean text, as whole lines. On an early flush (a line longer than `maxLine`) it holds back the tail that could
-//      still be the START of a secret and never cuts through a complete match (even an overlapping one), so a key straddling the flush
-//      boundary is still caught.
-// Memory is bounded: clean text <= maxLine + one chunk + the longest secret; the held escape tail <= MAX_ESCAPE + one chunk.
+// 1. TERMINAL CODES FIRST. The caller's `redact` function (stripTerminal) is applied to incoming text before any secret matching, so a key
+//    with escape sequences between its characters is contiguous again when it is compared. A sequence that has STARTED but is not complete
+//    at the end of the buffer (CSI, OSC, DCS/PM/APC/SOS, or a lone ESC) is held, found by a small scanner that mirrors what stripTerminal
+//    removes (a DCS-family body may contain ESC and ends only at ESC \). Anything else is released at once. An unterminated sequence is held
+//    for at most MAX_ESCAPE characters, after which it is stripped as it stands.
+// 2. SECRETS ARE MATCHED BY WINDOWS, not only as a whole: every WINDOW-character run of a secret is redacted, and overlapping/adjacent hits
+//    are merged. A key that is cut, partly eaten by an escape sequence, or has a stray character inserted in the middle still has all of its
+//    long pieces redacted (at most WINDOW-1 characters next to each break can remain). A whole key is just a chain of overlapping windows.
+// 3. EARLY FLUSH. A line longer than `maxLine` is flushed early, but the tail that could still be the START of a window is held, and a flush
+//    never cuts through a hit (the cut moves to the start of the merged span). If a single hit span itself outgrows the buffer (an endless
+//    run of key text) it is flushed as one marker so memory stays bounded: clean text <= max(2*maxLine, 2*longest secret + 64) + one chunk; held escape <= MAX_ESCAPE + one chunk.
 const MAX_ESCAPE = 4096;
-// A complete terminal sequence, anchored at its ESC (the same families stripTerminal removes: CSI, OSC, DCS/PM/APC/SOS strings, two-character escapes).
-const COMPLETE_ESCAPE = /^\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[P^_X][\s\S]*?\u001b\\|[@-OQ-WYZ\\])/;   // (a bare ESC followed by [ ] P X ^ _ is only the START of a longer sequence)
+const WINDOW = 12;
+const ST = "\u001b\\";
+
+/** Index of the start of an escape sequence that begins in `raw` and is not complete by its end, or -1. */
+function unfinishedEscape(raw) {
+  const n = raw.length;
+  for (let i = raw.indexOf("\u001b"); i !== -1;) {
+    const c = raw[i + 1]; let end;
+    if (c === undefined) return i;
+    if (c === "[") {   // CSI: parameter bytes 0-?, intermediate bytes space-/, one final byte @-~
+      let j = i + 2; while (j < n && raw[j] >= "0" && raw[j] <= "?") j++; while (j < n && raw[j] >= " " && raw[j] <= "/") j++;
+      if (j >= n) return i; end = raw[j] >= "@" && raw[j] <= "~" ? j + 1 : i + 1;
+    } else if (c === "]") {   // OSC: body up to BEL, ESC \ or another ESC
+      let j = i + 2; while (j < n && raw[j] !== "\u0007" && raw[j] !== "\u001b") j++;
+      if (j >= n) return i;
+      if (raw[j] === "\u0007") end = j + 1; else { if (j + 1 >= n) return i; end = raw[j + 1] === "\\" ? j + 2 : j; }
+    } else if (c === "P" || c === "^" || c === "_" || c === "X") {   // DCS / PM / APC / SOS: body (may contain ESC) up to ESC \
+      const st = raw.indexOf(ST, i + 2); if (st === -1) return i; end = st + 2;
+    } else end = i + 2;   // two-character escape, or an ESC stripTerminal drops on its own
+    i = raw.indexOf("\u001b", end);
+  }
+  return -1;
+}
 
 export function lineRedactor({ secrets, write, redact, maxLine = 64 * 1024 }) {
   const list = secrets.filter(Boolean);
-  const once = (s) => {   // replace the UNION of all matches, so overlapping secrets leave no tail behind
-    const spans = []; for (const k of list) for (let i = s.indexOf(k); i !== -1; i = s.indexOf(k, i + 1)) spans.push([i, i + k.length]);
-    if (!spans.length) return s; spans.sort((x, y) => x[0] - y[0]);
-    let out = "", pos = 0, [cs, ce] = spans[0];
-    for (const [a, b] of spans.slice(1)) { if (a <= ce) ce = Math.max(ce, b); else { out += s.slice(pos, cs) + "[redacted]"; pos = ce; cs = a; ce = b; } }
-    return out + s.slice(pos, cs) + "[redacted]" + s.slice(ce);
+  const wins = new Set(), prefixes = new Set(), lens = new Set();
+  for (const k of list) { const w = Math.min(WINDOW, k.length); lens.add(w); for (let j = 0; j + w <= k.length; j++) { wins.add(k.slice(j, j + w)); for (let m = 1; m < w; m++) prefixes.add(k.slice(j, j + m)); } }
+  const maxW = Math.max(0, ...lens), maxSecret = Math.max(0, ...list.map((k) => k.length));
+  const hardMax = Math.max(2 * maxLine, 2 * maxSecret + 64);   // a real secret is always held whole; only endless key text is flushed
+  /** Merged [start, end) spans of every window hit (a whole secret is a chain of overlapping windows). */
+  const spans = (s) => {
+    const hits = []; for (const w of lens) for (let i = 0; i + w <= s.length; i++) if (wins.has(s.slice(i, i + w))) hits.push([i, i + w]);
+    if (!hits.length) return hits; hits.sort((a, b) => a[0] - b[0]);
+    const out = [hits[0].slice()]; for (const [a, b] of hits.slice(1)) { const last = out[out.length - 1]; if (a <= last[1]) last[1] = Math.max(last[1], b); else out.push([a, b]); }
+    return out;
+  };
+  const once = (s) => {
+    if (!wins.size) return s; const sp = spans(s); if (!sp.length) return s;
+    let out = "", pos = 0; for (const [a, b] of sp) { out += s.slice(pos, a) + "[redacted]"; pos = b; } return out + s.slice(pos);
   };
   const strip = (s) => (redact ? redact(s) : s);
-  let raw = "";     // not yet stripped: only ever a trailing, incomplete escape sequence (plus the newest chunk)
+  let raw = "";     // not yet stripped: a trailing incomplete escape sequence (plus the newest chunk)
   let buf = "";     // stripped, not yet written
-  /** Move raw -> buf, except an escape sequence that has started but is not complete (unless it is already longer than MAX_ESCAPE). */
   const intake = (final) => {
     let end = raw.length;
-    if (!final) {
-      const esc = raw.lastIndexOf("\u001b");
-      if (esc !== -1 && raw.length - esc <= MAX_ESCAPE && !COMPLETE_ESCAPE.test(raw.slice(esc))) end = esc;
-    }
+    if (!final) { const u = unfinishedEscape(raw); if (u !== -1 && raw.length - u <= MAX_ESCAPE) end = u; }
     buf += strip(raw.slice(0, end)); raw = raw.slice(end);
   };
   const flush = () => {
     const nl = buf.lastIndexOf("\n");
     if (nl !== -1) { write(once(buf.slice(0, nl + 1))); buf = buf.slice(nl + 1); }
     if (buf.length > maxLine) {
-      // Hold back everything from the earliest point where a secret could still be CONTINUING (the buffer ends with a prefix of it), then
-      // never cut inside a complete match (move to its START: the whole span stays buffered until it can be redacted as a unit).
+      // Hold back from the earliest point where a window could still be CONTINUING (the buffer ends with a prefix of one) ...
       let cut = buf.length;
-      for (const k of list) for (let p = Math.max(0, buf.length - k.length + 1); p < buf.length; p++) if (k.startsWith(buf.slice(p))) { cut = Math.min(cut, p); break; }
-      for (let moved = true; moved;) { moved = false; for (const k of list) for (let i = buf.indexOf(k); i !== -1; i = buf.indexOf(k, i + 1)) if (i < cut && i + k.length > cut) { cut = i; moved = true; } }
+      for (let m = Math.min(maxW - 1, buf.length); m >= 1; m--) if (prefixes.has(buf.slice(buf.length - m))) { cut = buf.length - m; break; }
+      // ... and never cut inside a hit: move to the start of the merged span that contains the cut.
+      for (const [a, b] of spans(buf)) if (a < cut && cut < b) { cut = a; break; }
+      // A single span can outgrow the buffer (endless key text): flush it as one marker rather than grow without bound.
+      if (cut === 0 && buf.length > hardMax) cut = Math.max(1, buf.length - Math.max(0, maxW - 1));
       if (cut > 0) { write(once(buf.slice(0, cut))); buf = buf.slice(cut); }
     }
   };
