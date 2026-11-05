@@ -79,6 +79,7 @@ import PendingApprovals from '@/pages/PendingApprovals';
 import AdminToggle from '@/pages/AdminToggle';
 import DisclaimerSettings from '@/pages/DisclaimerSettings';
 import Dashboard from '@/pages/Dashboard';
+import AIDeveloper from '@/pages/AIDeveloper';
 import TeamHub from '@/pages/TeamHub';
 import TeamHubArticle from '@/pages/TeamHubArticle';
 import MobileHome from '@/pages/MobileHome';
@@ -553,6 +554,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/email-operations-setup" element={<EmailOperationsSetup />} />
         <Route path="/caregiver-portal" element={<CaregiverPortal />} />
         <Route path="/automations" element={<AutomationsManagement />} />
+        <Route path="/ai-developer" element={<AIDeveloper />} />
         <Route path="/admin/impersonation-audit" element={<ImpersonationAudit />} />
         <Route path="/qb-migration" element={<QbMigrationWizard />} />
         <Route path="/migration-follow-ups" element={<MigrationFollowUps />} />
