@@ -185,7 +185,7 @@ async function main() {
 
 let crashed = null; try { await main(); } catch (e) { crashed = e; rec("Harness", "runtime test completed without an unexpected error", false, e?.stack ?? e); }
 
-const order = ["Image build", "Process privileges", "Filesystem isolation", "Network restrictions", "DNS blocking", "Gateway restrictions", "Model path (stub upstream)", "Secrets / environment", "Verification isolation (runner vs tests)", "Resource limits", "Cleanup", "Harness"];
+const order = ["Image build", "Process privileges", "Filesystem isolation", "Network restrictions", "DNS blocking", "Gateway restrictions", "Model path (stub upstream)", "Secrets / environment", "Verification isolation (runner vs tests)", "Verification flow", "Resource limits", "Cleanup", "Harness"];
 const md = ["# Sandbox runtime validation (credential-free)\n", `Commit: \`${sh("git", ["rev-parse", "HEAD"], { cwd: repoRoot }).out.trim()}\`  \n`];
 let allPass = true;
 for (const b of order) {

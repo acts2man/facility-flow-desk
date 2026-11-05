@@ -64,7 +64,7 @@ describe("the verification tree becomes a one-commit git repository (as the unpr
     expect(fs.existsSync(mark)).toBe(false); expect(fs.existsSync(path.join(d, ".git", "hooks", "post-commit"))).toBe(false);
   });
   it("fails closed with a clear message if git cannot do it", () => {
-    expect(() => initSnapshotRepo({ dir: tmp(), spawn: () => ({ status: 128, stderr: "fatal: boom" }) })).toThrow(/could not create the snapshot repository \(git init failed: fatal: boom\)/);
+    expect(() => initSnapshotRepo({ dir: tmp(), spawn: () => ({ status: 128, stderr: "fatal: boom" }) })).toThrow(/could not create the snapshot repository \(git init failed: exit 128; fatal: boom\)/);
     expect(() => initSnapshotRepo({ dir: tmp(), spawn: (c, a) => ({ status: a[0] === "add" ? 1 : 0, stderr: "no" }) })).toThrow(/git add failed/);
   });
   it("infra/agent/main.mjs stages the verification tree this way: after extraction, before node_modules is linked, and a failure stops verification", () => {
