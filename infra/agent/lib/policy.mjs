@@ -11,6 +11,9 @@
 
 import { scanText } from "./secretScan.mjs";
 import { evaluateTestChanges } from "./testPolicy.mjs";
+/** Only real test files (*.test.* / *.spec.*) are exempt from source-only patterns; a helper that merely lives in a __tests__ folder is not. */
+const TEST_FILE_NAME_RE = /\.(test|spec)\.[cm]?[jt]sx?$/;
+const TEST_IMPORT_RE = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["'](?:[^"']*__tests__[^"']*|[^"']*\.(?:test|spec)(?:\.[cm]?[jt]sx?)?)["']/;
 
 /** Convert a glob (`**`, `*`, `?`) to an anchored RegExp. `**` crosses `/`; `*` and `?` do not. */
 export function globToRegExp(glob) {
@@ -184,10 +187,13 @@ export function evaluatePatch({ files, task, added = null, testContents = null }
 
   if (added) {
     const taskPatterns = (task.forbidden_added_patterns ?? []).map((s) => ({ label: `task pattern /${s}/`, re: new RegExp(s) }));
+    const sourcePatterns = (task.forbidden_added_patterns_source_only ?? []).map((s) => ({ label: `task source pattern /${s}/`, re: new RegExp(s) }));   // not applied to test files
     for (const [path, lines] of Object.entries(added)) {
       for (const { line, text } of lines) {
         for (const r of ALWAYS_FORBIDDEN_ADDED) if (r.re.test(text)) v("forbidden-content", path, `${r.label} at line ${line}`);
         for (const r of taskPatterns) if (r.re.test(text)) v("forbidden-content", path, `${r.label} at line ${line}`);
+        if (!TEST_FILE_NAME_RE.test(path) && sourcePatterns.length && TEST_IMPORT_RE.test(text)) v("forbidden-content", path, `a source file may not import from a test file or a __tests__ folder (the test files are exempt from this task's source-only patterns) at line ${line}`);
+        if (!TEST_FILE_NAME_RE.test(path)) for (const r of sourcePatterns) if (r.re.test(text)) v("forbidden-content", path, `${r.label} at line ${line}`);
         for (const label of scanText(text)) v("secret", path, `${label} at line ${line}`);
       }
     }

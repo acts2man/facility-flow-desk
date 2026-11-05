@@ -6,16 +6,14 @@ export const LIMITS = { maxBudgetUsd: 1.5, maxTaskMinutes: 20, defaultRequests: 
 const KEY_RE = /^sk-ant-[A-Za-z0-9_-]{20,}$/;
 
 /**
- * @param facts { env, git: { branch, head, originMain, porcelain }, task, requests, confirmSha, stage: "investigate" | "implement" }
+ * The checks that need nothing but the environment and the task (no git, no docker): Codespace marker, key shape, task limits, the SHAPE of
+ * --confirm-sha, request cap. Run FIRST, so a bad invocation is refused before any binary is looked up.
  * @returns { ok, problems: string[] }
  */
-export function checkHostedPreconditions({ env, git, task, requests, confirmSha, stage = "investigate" }) {
+export function checkHostedStatic({ env, task, requests, confirmSha, stage = "investigate" }) {
   const p = [];
   if (env.CODESPACES !== "true" || !env.CODESPACE_NAME) p.push("not running inside a GitHub Codespace (the key exists only there); this wrapper has no local or CI mode");
   if (!KEY_RE.test(env.ANTHROPIC_API_KEY ?? "")) p.push("ANTHROPIC_API_KEY is missing or not shaped like an Anthropic key (add it as a Codespaces user secret for this repository)");
-  if (git.branch !== "main") p.push(`the codespace is on branch "${git.branch}", not main: the key may only meet merged, reviewed code`);
-  if (!git.head || git.head !== git.originMain) p.push("HEAD is not exactly origin/main (pull main, or the codespace was created from another commit)");
-  if (git.porcelain.trim()) p.push("the working tree is not clean (modified or untracked files): the key may only meet reviewed code");
   if (!task || task.type === undefined) p.push("task unreadable");
   else {
     if (!(task.max_budget_usd <= LIMITS.maxBudgetUsd)) p.push(`task budget ${task.max_budget_usd} USD exceeds the hosted pilot limit ${LIMITS.maxBudgetUsd}`);
@@ -25,9 +23,30 @@ export function checkHostedPreconditions({ env, git, task, requests, confirmSha,
   }
   // Human confirmation: the owner copies the first 12 characters of the latest commit on main from GitHub (the merged PR), so running
   // a different commit needs a deliberate act. Not an override: it must equal HEAD, which must equal origin/main.
-  if (!/^[0-9a-f]{12}$/.test(confirmSha ?? "") || !git.head?.startsWith(confirmSha)) p.push("--confirm-sha <first 12 characters of the commit you reviewed on GitHub> is missing or does not match HEAD");
+  if (!/^[0-9a-f]{12}$/.test(confirmSha ?? "")) p.push("--confirm-sha <first 12 characters of the commit you reviewed on GitHub> is missing or does not match HEAD");
   if (!Number.isInteger(requests) || requests < 5 || requests > LIMITS.maxRequests) p.push(`request limit must be an integer 5-${LIMITS.maxRequests}`);
   return { ok: p.length === 0, problems: p };
+}
+
+/** The checks that need git facts: branch main, HEAD == origin/main, clean tree, and HEAD equals what the owner confirmed. */
+export function checkHostedGit({ git, confirmSha }) {
+  const p = [];
+  if (git.branch !== "main") p.push(`the codespace is on branch "${git.branch}", not main: the key may only meet merged, reviewed code`);
+  if (!git.head || git.head !== git.originMain) p.push("HEAD is not exactly origin/main (pull main, or the codespace was created from another commit)");
+  if (git.porcelain.trim()) p.push("the working tree is not clean (modified or untracked files): the key may only meet reviewed code");
+  if (/^[0-9a-f]{12}$/.test(confirmSha ?? "") && !git.head?.startsWith(confirmSha)) p.push("--confirm-sha <first 12 characters of the commit you reviewed on GitHub> is missing or does not match HEAD");
+  return { ok: p.length === 0, problems: p };
+}
+
+/**
+ * Everything at once (the hosted wrappers, which have already resolved trusted binaries).
+ * @param facts { env, git: { branch, head, originMain, porcelain }, task, requests, confirmSha, stage: "investigate" | "implement" }
+ * @returns { ok, problems: string[] }
+ */
+export function checkHostedPreconditions({ env, git, task, requests, confirmSha, stage = "investigate" }) {
+  const s = checkHostedStatic({ env, task, requests, confirmSha, stage }), g = checkHostedGit({ git, confirmSha });
+  const problems = [...new Set([...s.problems, ...g.problems])];
+  return { ok: problems.length === 0, problems };
 }
 
 /** The ONLY environment the paid child processes get: no GITHUB_TOKEN, no Codespaces tokens, no cloud or Supabase variables. */

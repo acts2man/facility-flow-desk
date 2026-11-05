@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { checkHostedPreconditions, childEnv, LIMITS, stripTerminal, runDirAllowed } from "./lib/hostedGuards.mjs";
+import { checkHostedStatic, checkHostedPreconditions, childEnv, LIMITS, stripTerminal, runDirAllowed } from "./lib/hostedGuards.mjs";
 import { validateTask } from "../../infra/agent/lib/task.mjs";
 import { scanText } from "../../infra/agent/lib/secretScan.mjs";
 import { containsSecretValue } from "./lib/secretValue.mjs";
@@ -33,14 +33,17 @@ const g = (a) => spawnSync(gitBin, a, { cwd: repoRoot, encoding: "utf8", env: gi
 const say = (m) => console.log(`[hosted-run] ${m}`);
 const die = (m, code = 2) => { console.error(`[hosted-run] REFUSED: ${m}`); process.exit(code); };
 
-const trust = preflightTrust({ env: process.env, repoRoot });
-if (!trust.ok) die(`this Codespace is not in a trusted state:\n - ${trust.problems.join("\n - ")}\n\nSee "When an existing Codespace may be reused" in docs/agent/HOSTED_PILOT.md. If in doubt, delete it and create a new one on main.`);
-gitBin = trust.bin.git; process.env.PATH = trustedPath();   // executables are looked up in root-owned system directories only
 
 if (!/^docs\/agent\/tasks\/[a-z0-9-]+\.task\.json$/.test(taskArg)) die("the task must be a file under docs/agent/tasks/ (committed on main)");
 const taskFile = path.join(repoRoot, taskArg);
 let task = null; try { const v = validateTask(JSON.parse(fs.readFileSync(taskFile, "utf8"))); task = v.ok ? v.task : null; } catch { /* handled by the checks */ }
 
+// 1. Everything that needs only the environment and the task is checked BEFORE any binary is looked up or any git command runs.
+{ const early = checkHostedStatic({ env: { ...process.env, ANTHROPIC_API_KEY: KEY }, task, requests, confirmSha });
+  if (!early.ok) die(`\n - ${early.problems.join("\n - ")}`); }
+const trust = preflightTrust({ env: process.env, repoRoot });
+if (!trust.ok) die(`this Codespace is not in a trusted state:\n - ${trust.problems.join("\n - ")}\n\nSee "When an existing Codespace may be reused" in docs/agent/HOSTED_PILOT.md. If in doubt, delete it and create a new one on main.`);
+gitBin = trust.bin.git; process.env.PATH = trustedPath();   // executables are looked up in root-owned system directories only
 const fetched = g(["fetch", "origin", "main"]);
 const facts = { env: { ...process.env, ANTHROPIC_API_KEY: KEY }, task, requests, confirmSha, git: { branch: g(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim(), head: g(["rev-parse", "HEAD"]).stdout.trim(), originMain: g(["rev-parse", "origin/main"]).stdout.trim(), porcelain: (() => { const st = g(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]); return st.status === 0 ? st.stdout : "?? git status FAILED\n"; })() } };
 const pre = checkHostedPreconditions(facts);

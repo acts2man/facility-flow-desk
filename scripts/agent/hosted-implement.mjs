@@ -15,7 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { checkHostedPreconditions, childEnv, LIMITS, stripTerminal, runDirAllowed } from "./lib/hostedGuards.mjs";
+import { checkHostedStatic, checkHostedPreconditions, childEnv, LIMITS, stripTerminal, runDirAllowed } from "./lib/hostedGuards.mjs";
 import { lineRedactor } from "./lib/lineRedactor.mjs";
 import { verifiedCleanup } from "./lib/hostedCleanup.mjs";
 import { revalidateReport } from "./lib/revalidate.mjs";
@@ -33,11 +33,6 @@ const taskArg = args[0] ?? "docs/agent/tasks/transportation-rides-csv-export.tas
 const say = (m) => console.log(`[hosted-implement] ${m}`);
 const die = (m, code = 2) => { console.error(`[hosted-implement] REFUSED: ${m}`); process.exit(code); };
 
-const trust = preflightTrust({ env: process.env, repoRoot });
-if (!trust.ok) die(`this Codespace is not in a trusted state:\n - ${trust.problems.join("\n - ")}\n\nSee "When an existing Codespace may be reused" in docs/agent/HOSTED_PILOT.md. If in doubt, delete it and create a new one on main.`);
-const NODE = process.execPath;
-process.env.PATH = trustedPath();   // from here on nothing in this process (or any child) looks anything up in the user's PATH
-const g = (a) => spawnSync(trust.bin.git, a, { cwd: repoRoot, encoding: "utf8", env: gitEnv(process.env) });   // hooks/fsmonitor disabled
 
 if (!/^docs\/agent\/tasks\/[a-z0-9-]+\.task\.json$/.test(taskArg)) die("the task must be a file under docs/agent/tasks/ (committed on main)");
 // The report must be the exported one next to the checkout, or inside the launcher's own run area; nothing else.
@@ -46,6 +41,14 @@ if (invFile !== path.join(repoRoot, "investigation-report", "investigation.json"
 const taskFile = path.join(repoRoot, taskArg);
 let task = null; try { const v = validateTask(JSON.parse(fs.readFileSync(taskFile, "utf8"))); task = v.ok ? v.task : null; } catch { /* handled by the checks */ }
 
+// 1. Everything that needs only the environment and the task is checked BEFORE any binary is looked up or any git command runs.
+{ const early = checkHostedStatic({ env: { ...process.env, ANTHROPIC_API_KEY: KEY }, task, requests, confirmSha, stage: "implement" });
+  if (!early.ok) die(`\n - ${early.problems.join("\n - ")}`); }
+const trust = preflightTrust({ env: process.env, repoRoot });
+if (!trust.ok) die(`this Codespace is not in a trusted state:\n - ${trust.problems.join("\n - ")}\n\nSee "When an existing Codespace may be reused" in docs/agent/HOSTED_PILOT.md. If in doubt, delete it and create a new one on main.`);
+const NODE = process.execPath;
+process.env.PATH = trustedPath();   // from here on nothing in this process (or any child) looks anything up in the user's PATH
+const g = (a) => spawnSync(trust.bin.git, a, { cwd: repoRoot, encoding: "utf8", env: gitEnv(process.env) });   // hooks/fsmonitor disabled
 const fetched = g(["fetch", "origin", "main"]);
 const facts = { env: { ...process.env, ANTHROPIC_API_KEY: KEY }, task, requests, confirmSha, stage: "implement", git: { branch: g(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim(), head: g(["rev-parse", "HEAD"]).stdout.trim(), originMain: g(["rev-parse", "origin/main"]).stdout.trim(), porcelain: (() => { const st = g(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]); return st.status === 0 ? st.stdout : "?? git status FAILED\n"; })() } };
 const pre = checkHostedPreconditions(facts);

@@ -22,7 +22,7 @@ export const isAllowedCommand = (c) => typeof c === "string" && c.length <= 200 
 const GLOB_RE = /^[A-Za-z0-9_.\-/*?@+]+$/;
 const ID_RE = /^[a-z0-9][a-z0-9-]{2,48}$/;
 const KEYS = new Set([
-  "schema_version", "id", "title", "goal", "proven_when", "allowed_paths", "forbidden_paths", "forbidden_added_patterns",
+  "schema_version", "id", "title", "goal", "proven_when", "allowed_paths", "forbidden_paths", "forbidden_added_patterns", "forbidden_added_patterns_source_only",
   "test_commands", "verify_commands", "max_files", "max_added_lines", "max_repair_cycles", "timeout_minutes",
   "max_budget_usd", "notes", "type", "regression_test", "modifiable_tests", "require_investigation", "required_tests", "expected_failure",
 ]);
@@ -119,11 +119,14 @@ export function validateTask(input) {
   } else if (input.expected_failure !== undefined) e("expected_failure is only for bugfix tasks");
   if (input.require_investigation !== undefined && typeof input.require_investigation !== "boolean") e("require_investigation must be true or false");
 
-  if (input.forbidden_added_patterns !== undefined) {
-    if (!Array.isArray(input.forbidden_added_patterns) || input.forbidden_added_patterns.length > 30) e("forbidden_added_patterns must be a list of at most 30 regular expressions");
-    else for (const s of input.forbidden_added_patterns) {
-      if (typeof s !== "string" || s.length === 0 || s.length > 200) { e("forbidden_added_patterns: each entry must be a non-empty string of at most 200 characters"); continue; }
-      try { new RegExp(s); } catch { e(`forbidden_added_patterns: invalid regular expression ${JSON.stringify(s)}`); }
+  // forbidden_added_patterns apply to every added line. forbidden_added_patterns_source_only apply to NON-test files only: a test that
+  // proves "this field is not exported" has to be able to NAME the field, while the shipped source must not mention it at all.
+  for (const key of ["forbidden_added_patterns", "forbidden_added_patterns_source_only"]) {
+    if (input[key] === undefined) continue;
+    if (!Array.isArray(input[key]) || input[key].length > 30) e(`${key} must be a list of at most 30 regular expressions`);
+    else for (const s of input[key]) {
+      if (typeof s !== "string" || s.length === 0 || s.length > 200) { e(`${key}: each entry must be a non-empty string of at most 200 characters`); continue; }
+      try { new RegExp(s); } catch { e(`${key}: invalid regular expression ${JSON.stringify(s)}`); }
     }
   }
 
@@ -155,6 +158,7 @@ export function validateTask(input) {
       require_investigation: input.require_investigation ?? true,
       forbidden_paths: input.forbidden_paths ?? [],
       forbidden_added_patterns: input.forbidden_added_patterns ?? [],
+      forbidden_added_patterns_source_only: input.forbidden_added_patterns_source_only ?? [],
       verify_commands: input.verify_commands ?? [...DEFAULT_VERIFY_COMMANDS],
       max_files: input.max_files ?? 6,
       max_added_lines: input.max_added_lines ?? 600,
