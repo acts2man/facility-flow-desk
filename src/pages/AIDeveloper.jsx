@@ -1,4 +1,6 @@
-import React, { useMemo, useState } from "react";
+import React, { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { supabase } from "@/lib/supabaseClient";
 import { Link } from "react-router-dom";
 import { useAuth } from "@/lib/AuthContext";
 import { Badge } from "@/components/ui/badge";
@@ -67,13 +69,54 @@ export default function AIDeveloper() {
   const { actualUser, isImpersonating } = useAuth();
   const owner = !isImpersonating && actualUser?.role === "admin";
   const [task, setTask] = useState(INITIAL_TASK);
-  const [drafts, setDrafts] = useState([]);
+  const qc = useQueryClient();
   const [selected, setSelected] = useState(null);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
 
   const canPrepare = task.title.trim().length >= 5 && task.description.trim().length >= 15;
-  const current = useMemo(() => drafts.find((d) => d.id === selected) || null, [drafts, selected]);
+  const { data: jobs = [], error: queueError } = useQuery({
+    queryKey: ["ai-dev-jobs", actualUser?.id],
+    enabled: owner,
+    queryFn: async () => {
+      const { data, error } = await supabase.from("ai_developer_job")
+        .select("id,kind,title,description,acceptance,status,cost_usd,draft_pr_url,error_summary,created_at")
+        .order("created_at", { ascending: false }).limit(50);
+      if (error) throw error;
+      return data || [];
+    },
+    refetchInterval: 10000,
+  });
+  const current = jobs.find((job) => job.id === selected) || jobs[0] || null;
+  const { data: events = [] } = useQuery({
+    queryKey: ["ai-dev-events", current?.id],
+    enabled: owner && Boolean(current?.id),
+    queryFn: async () => {
+      const { data, error } = await supabase.from("ai_developer_event")
+        .select("id,stage,status,message,created_at")
+        .eq("job_id", current.id).order("created_at").limit(200);
+      if (error) throw error;
+      return data || [];
+    },
+    refetchInterval: 10000,
+  });
+  const enqueue = useMutation({
+    mutationFn: async (input) => {
+      const { data, error } = await supabase.from("ai_developer_job")
+        .insert({ kind: input.kind, title: input.title.trim(), description: input.description.trim(), acceptance: input.acceptance.trim() })
+        .select("id").single();
+      if (error) throw error;
+      return data;
+    },
+    onSuccess: (job) => {
+      setSelected(job.id);
+      setTask(INITIAL_TASK);
+      setError("");
+      setCopied(false);
+      qc.invalidateQueries({ queryKey: ["ai-dev-jobs"] });
+    },
+    onError: () => setError("Could not save assignment. Check that the queue migration is deployed and your account is an administrator."),
+  });
 
   if (!owner) {
     return (
@@ -89,17 +132,13 @@ export default function AIDeveloper() {
     event.preventDefault();
     setError("");
     if (!canPrepare) { setError("Add a title and describe what should change before preparing the task."); return; }
-    const id = `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    setDrafts((items) => [{ id, ...task, brief: makeBrief(task), createdAt: new Date().toISOString() }, ...items]);
-    setSelected(id);
-    setTask(INITIAL_TASK);
-    setCopied(false);
+    enqueue.mutate(task);
   };
 
   const copyBrief = async () => {
     if (!current) return;
     try {
-      await navigator.clipboard.writeText(current.brief);
+      await navigator.clipboard.writeText(makeBrief(current));
       setCopied(true);
       setError("");
     } catch {
@@ -128,18 +167,16 @@ export default function AIDeveloper() {
       <div className="rounded-xl border border-amber-300/60 bg-amber-50/70 dark:bg-amber-950/20 dark:border-amber-900 px-4 py-3 flex items-start gap-3">
         <ShieldCheck className="w-5 h-5 shrink-0 text-amber-700 dark:text-amber-300 mt-0.5" />
         <div>
-          <p className="font-semibold text-sm">Dashboard foundation — not connected to execution yet</p>
+          <p className="font-semibold text-sm">Persistent queue — secure execution worker pending</p>
           <p className="text-sm text-muted-foreground mt-1">
-            This version prepares task briefs locally in this page only. It does not submit work,
-            save to a database, run Claude, use your API key, or publish code.
-            Closing or refreshing this page clears your drafts. A secure backend queue is the next step.
+            This dashboard saves your assignments to an administrator-restricted queue after its migration is deployed. The execution worker is not connected yet. Saving a task does not run Claude or change code. Never include passwords, credentials, or resident information in assignments.
           </p>
         </div>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-3">
         <Metric label="Worker status" value="Offline" note="No background runner connected" icon={Activity} />
-        <Metric label="Tasks prepared" value={drafts.length} note="Temporary drafts in this page" icon={Workflow} />
+        <Metric label="Tasks prepared" value={jobs.length} note="Assignments in the database queue" icon={Workflow} />
         <Metric label="Approval policy" value="Manual" note="No automatic merges or deployments" icon={ShieldCheck} />
       </div>
 
@@ -187,8 +224,8 @@ export default function AIDeveloper() {
               </div>
               {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <span className="text-xs text-muted-foreground">No credentials or resident data are sent.</span>
-                <Button type="submit" disabled={!canPrepare}>Prepare task brief <ArrowRight className="w-4 h-4 ml-2" /></Button>
+                <span className="text-xs text-muted-foreground">Do not include secrets or resident data.</span>
+                <Button type="submit" disabled={!canPrepare || enqueue.isPending}>{enqueue.isPending ? "Saving..." : "Save assignment"} <ArrowRight className="w-4 h-4 ml-2" /></Button>
               </div>
             </form>
           </CardContent>
@@ -228,25 +265,25 @@ export default function AIDeveloper() {
         <CardHeader className="flex flex-row flex-wrap gap-3 justify-between items-center border-b">
           <div>
             <CardTitle className="text-lg">Task workspace</CardTitle>
-            <p className="text-xs text-muted-foreground mt-1">Drafts created in this browser tab, not an active job queue.</p>
+            <p className="text-xs text-muted-foreground mt-1">Persisted assignments and worker events. Processing remains disabled until a secure worker is deployed.</p>
           </div>
-          <Badge variant="secondary">Local drafts only</Badge>
+          <Badge variant="secondary">Queued jobs</Badge>
         </CardHeader>
         <CardContent className="pt-5">
-          {drafts.length === 0 ? (
+          {queueError ? (<p role="alert" className="text-sm text-destructive">Queue is unavailable. Apply the reviewed migration before using this screen.</p>) : jobs.length === 0 ? (
             <div className="text-center py-10">
               <Terminal className="w-8 h-8 text-muted-foreground mx-auto" />
-              <p className="mt-3 font-semibold">No assignments prepared</p>
-              <p className="mt-1 text-sm text-muted-foreground">Create an assignment above to generate a clear engineering brief.</p>
+              <p className="mt-3 font-semibold">No assignments saved</p>
+              <p className="mt-1 text-sm text-muted-foreground">Save an assignment above. It will wait for the worker to be connected.</p>
             </div>
           ) : (
             <div className="grid gap-4 md:grid-cols-[minmax(220px,0.7fr)_minmax(0,1.3fr)]">
               <div className="space-y-2">
-                {drafts.map((item) => (
+                {jobs.map((item) => (
                   <button type="button" key={item.id} onClick={() => { setSelected(item.id); setCopied(false); setError(""); }}
                     className={`w-full text-left rounded-lg p-3 border ${item.id === selected ? "border-primary bg-primary/5" : "border-border hover:bg-muted/40"}`}>
                     <span className="font-medium text-sm block truncate">{item.title}</span>
-                    <span className="mt-1 block text-xs text-muted-foreground">{item.kind === "bugfix" ? "Bug fix" : "Feature"} · Prepared, not submitted</span>
+                    <span className="mt-1 block text-xs text-muted-foreground">{item.kind === "bugfix" ? "Bug fix" : "Feature"} · {item.status}</span>
                   </button>
                 ))}
               </div>
@@ -258,9 +295,22 @@ export default function AIDeveloper() {
                       <ClipboardCopy className="h-4 w-4 mr-2" /> {copied ? "Copied" : "Copy brief"}
                     </Button>
                   </div>
-                  <textarea readOnly aria-label="Prepared assignment brief" value={current.brief}
+                  <textarea readOnly aria-label="Prepared assignment brief" value={makeBrief(current)}
                     className="w-full min-h-[230px] rounded-md border bg-muted/20 p-3 text-xs font-mono text-foreground" />
-                  <p className="text-xs text-muted-foreground">Copying the brief does not start the agent. Task submission will be enabled only after the secure worker connection is reviewed.</p>
+                  <div className="flex flex-wrap gap-2 items-center text-xs text-muted-foreground">
+                    <Badge variant="outline">{current.status}</Badge>
+                    <span>Spend: $${Number(current.cost_usd ?? 0).toFixed(4)}</span>
+                    {typeof current.draft_pr_url === "string" && /^https:\/\/github\.com\/acts2man\/facility-flow-desk\/pull\/\d+$/.test(current.draft_pr_url) &&
+                      <a href={current.draft_pr_url} target="_blank" rel="noopener noreferrer" className="underline">Open draft pull request</a>}
+                  </div>
+                  {current.error_summary && <p role="alert" className="text-xs text-destructive">{current.error_summary}</p>}
+                  {events.length > 0 && <div className="border rounded-md p-3 space-y-2">
+                    <p className="text-xs font-semibold">Agent activity</p>
+                    {events.map(event => <p key={event.id} className="text-xs text-muted-foreground">
+                      <strong>{event.stage} / {event.status}</strong>: {event.message}
+                    </p>)}
+                  </div>}
+                  <p className="text-xs text-muted-foreground">The assignment is saved, but no agent will run until the isolated worker and approval service are connected.</p>
                 </div>
               )}
             </div>
