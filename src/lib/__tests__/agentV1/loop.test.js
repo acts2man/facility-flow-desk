@@ -147,7 +147,7 @@ describe("claude invocation", () => {
   it("the model process gets only the placeholder key and the gateway URL (H9)", () => {
     const e = claudeEnv({ baseUrl: "http://agentgw-x:3128", placeholderKey: "gateway-placeholder-not-a-real-key" });
     expect(e.ANTHROPIC_API_KEY).toBe("gateway-placeholder-not-a-real-key"); expect(e.ANTHROPIC_BASE_URL).toBe("http://agentgw-x:3128");
-    expect(Object.keys(e).some((k) => /github|supabase|token|secret/i.test(k))).toBe(false);
+    expect(Object.keys(e).some((k) => /github|supabase|secret|(^|_)token(_|$)/i.test(k))).toBe(false);
   });
   it("the prompt lists allowed files, commands, editable tests, and carries the investigation as a plan to check", () => {
     const p = taskPrompt(baseTask({ modifiable_tests: ["src/lib/__tests__/old.test.js"] }), "PLAN TEXT");

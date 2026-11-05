@@ -68,7 +68,7 @@ try {
   let out = ""; child.stdout.on("data", (d) => { out += d; }); child.stderr.on("data", (d) => process.stderr.write(stripTerminal(String(d).split(key).join("[redacted]"))));
   const killer = setTimeout(() => child.kill("SIGKILL"), (LIMITS.hardDeadlineMin + 2) * 60_000);
   const code = await new Promise((res) => child.on("close", (c) => res(c ?? 1))); clearTimeout(killer);
-  const safe = out.split(key).join("[redacted]"); console.log(stripTerminal(safe).split("\n").filter((l) => !/^\s*$/.test(l)).slice(0, 30).join("\n"));
+  const safe = out.split(key).join("[redacted]"); console.log(stripTerminal(safe).split("\n").filter((l) => !/^\s*$/.test(l)).slice(0, 80).join("\n"));
   const m = /"run_dir":\s*"([^"]+)"/.exec(out);
   if (!m) stop(`no report was produced (investigate exit ${code})`, code || 1);
   const runDir = m[1];

@@ -40,7 +40,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     }
     if (ref === "origin/main") run("git", ["fetch", "origin", "main"], { cwd: repoRoot, env: safeEnv() });   // snapshot the current main, not a stale local copy
     const r = await launch({ mode: "investigate", repoRoot, taskFile: path.resolve(taskFile), ref, env: launchEnv, run: runAsync, runSync: run, maxRequests, maxOutputTokens, maxTotalMb, hardDeadlineMs: hardMin * 60_000 });
-    console.log(JSON.stringify({ run_dir: r.runDir, source_sha: r.sha, status: r.report?.status ?? r.result?.status, elevated_reason: r.report?.elevated_reason || undefined, output_ok: r.outputOk, problems: r.problems }, null, 2));
+    console.log(JSON.stringify({ run_dir: r.runDir, source_sha: r.sha, status: r.report?.status ?? r.result?.status, reason: r.result?.reason, attempts: r.result?.attempts, cost_usd: r.result?.cost_usd, elevated_reason: r.report?.elevated_reason || undefined, output_ok: r.outputOk, problems: r.problems,
+      diagnosis: r.diagnosis ?? undefined, gateway: r.gateway ? { listening: r.gateway.listening, forwarded: r.gateway.forwarded, upstream_status: r.gateway.upstream_status, refused: r.gateway.refused } : undefined }, null, 2));
     if (r.report) console.log(`\nRead: ${path.join(r.runDir, "investigation.md")}`);
     if (r.report?.status === "ready") console.log(`Then: node scripts/agent/run-agent.mjs ${taskFile} --investigation ${path.join(r.runDir, "investigation.json")}`);
     process.exit(r.outputOk && r.report?.status === "ready" ? 0 : r.report?.status === "needs_elevated_review" ? 3 : 1);

@@ -107,6 +107,36 @@ async function main() {
     run("verification sandbox self-test", selftestArgs({ name: `agentoff-rt-${id}`, taskFile, offline: true }), "selftest-offline");
     run("verification sandbox probe (as the test user)", selftestArgs({ name: `agentoffp-rt-${id}`, taskFile, offline: true, probe: true }), "selftest-offline", 300_000);
 
+    // 4b. the model path end to end with NO real key and NO internet: the real Claude CLI (in the sandbox shape) -> the real gateway code -> a fake upstream.
+    //     This is the check that would have caught the first live-run failure (the CLI asks for max_tokens above the gateway ceiling).
+    const small = ["--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--user", "10001:10001", "--pids-limit", "128", "--memory", "256m", "--memory-swap", "256m", "--label", "care-hub-agent=1", "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m,uid=10001,gid=10001", "--network", net];
+    const stub = `agentstub-rt-${id}`; cleanup.register("container", stub);
+    docker(["run", "-d", "--name", stub, "--rm", ...small, "-e", `STUB_EXPECT_KEY=${DUMMY_KEY}`, "--entrypoint", "node", IMAGE, "/opt/agent/proxy/stub-upstream.mjs"]);
+    const waitLog = (n, re) => { for (let i = 0; i < 40; i++) { const l = docker(["logs", n]); if (re.test(l.out + l.err)) return true; spawnSync("sleep", ["0.5"]); } return false; };
+    rec("Model path (stub upstream)", "fake upstream starts", waitLog(stub, /"event":"listening"/));
+    const startTestGateway = (suffix, maxTokens) => { const n = `agentgw-${suffix}-${id}`; cleanup.register("container", n); docker(["run", "-d", "--name", n, "--rm", ...small, "-e", `ANTHROPIC_API_KEY=${DUMMY_KEY}`, "-e", `GATEWAY_TEST_UPSTREAM=${stub}:8080`, "-e", `GATEWAY_MAX_OUTPUT_TOKENS=${maxTokens}`, "--entrypoint", "node", IMAGE, "/opt/agent/proxy/test-gateway.mjs"]); return waitLog(n, /"event":"listening"/) ? n : null; };
+    const tg = startTestGateway("smoke", 32000);
+    rec("Model path (stub upstream)", "test gateway (real gateway code, fake upstream, dummy key) starts", !!tg);
+    if (tg) {
+      const smoke = (label, gwName) => { const a = selftestArgs({ name: `agentsmoke-${label}-${id}`, network: net, gateway: gwName, taskFile, smoke: true }); assertHardened(a, { kind: "selftest", ...ra }); cleanup.register("container", a[a.indexOf("--name") + 1]); return docker(a, { timeout: 240_000 }); };
+      const ok = smoke("ok", tg);
+      let doc = null; try { doc = JSON.parse(ok.out); } catch { /* reported below */ }
+      rec("Model path (stub upstream)", "the real Claude CLI completes a request through the gateway (exit 0)", ok.code === 0 && doc?.ok === true, `${doc ? JSON.stringify(doc.diagnosis ?? doc.checks.filter((c) => !c.ok)) : ok.out + ok.err}`);
+      const seen = docker(["logs", stub]).out.split("\n").map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter((e) => e?.event === "req");
+      rec("Model path (stub upstream)", "upstream received at least one request, all on /v1/messages", seen.length > 0 && seen.every((e) => /^\/v1\/messages/.test(e.path)), JSON.stringify(seen.map((e) => e.path)));
+      rec("Model path (stub upstream)", "requested max_tokens stays within the gateway ceiling (<= 32000)", seen.length > 0 && seen.every((e) => e.max_tokens <= 32000), JSON.stringify(seen.map((e) => e.max_tokens)));
+      rec("Model path (stub upstream)", "the pinned model was requested (claude-sonnet-5-5)", seen.length > 0 && seen.every((e) => e.model === "claude-sonnet-5-5"), JSON.stringify(seen.map((e) => e.model)));
+      rec("Model path (stub upstream)", "the gateway injected the key (the sandbox only held a placeholder) and dropped authorization/cookies", seen.length > 0 && seen.every((e) => e.key_ok && !e.has_authorization && !e.has_cookie));
+      rec("Model path (stub upstream)", "only built-in client tools were offered (no server tools)", seen.length > 0 && seen.every((e) => e.tools.every((t) => !/^(web|code|computer|mcp|bash_|text_editor)/.test(t) || t === "Bash")), JSON.stringify(seen.map((e) => e.tools)));
+      // negative: a gateway with a LOW token ceiling must make the run fail with the right DIAGNOSIS
+      const tg2 = startTestGateway("low", 1000);
+      if (tg2) {
+        const bad = smoke("low", tg2); let bd = null; try { bd = JSON.parse(bad.out); } catch { /* below */ }
+        rec("Model path (stub upstream)", "diagnostics: a refused max_tokens is reported as category gateway-refused with HTTP 400", bad.code !== 0 && bd?.diagnosis?.category === "gateway-refused" && bd.diagnosis.http_status === 400, JSON.stringify(bd?.diagnosis ?? bad.out.slice(0, 200)));
+        const gl = docker(["logs", tg2]); rec("Model path (stub upstream)", "diagnostics: the gateway log counted the refusal (and shows no key)", /"why":"max_tokens must be/.test(gl.out) && !(gl.out + gl.err).includes(DUMMY_KEY));
+      } else rec("Model path (stub upstream)", "low-ceiling test gateway starts", false);
+    }
+
     // 5. resource-limit MECHANISM check on a throw-away container (the real containers' limits are asserted above and the pid limit in the probe)
     const oom = docker(["run", "--rm", "--network", "none", "--memory", "96m", "--memory-swap", "96m", "--read-only", "--cap-drop", "ALL", "--label", "care-hub-agent=1", "--entrypoint", "node", IMAGE, "-e", "const a=[];for(;;)a.push(Buffer.alloc(8*1024*1024,1))"], { timeout: 120_000 });
     rec("Resource limits", "memory limit is enforced by the kernel (96m test container is OOM-killed, exit 137)", oom.code === 137, `exit ${oom.code}`);
@@ -128,7 +158,7 @@ async function main() {
 
 let crashed = null; try { await main(); } catch (e) { crashed = e; rec("Harness", "runtime test completed without an unexpected error", false, e?.stack ?? e); }
 
-const order = ["Image build", "Process privileges", "Filesystem isolation", "Network restrictions", "DNS blocking", "Gateway restrictions", "Secrets / environment", "Verification isolation (runner vs tests)", "Resource limits", "Cleanup", "Harness"];
+const order = ["Image build", "Process privileges", "Filesystem isolation", "Network restrictions", "DNS blocking", "Gateway restrictions", "Model path (stub upstream)", "Secrets / environment", "Verification isolation (runner vs tests)", "Resource limits", "Cleanup", "Harness"];
 const md = ["# Sandbox runtime validation (credential-free)\n", `Commit: \`${sh("git", ["rev-parse", "HEAD"], { cwd: repoRoot }).out.trim()}\`  \n`];
 let allPass = true;
 for (const b of order) {
