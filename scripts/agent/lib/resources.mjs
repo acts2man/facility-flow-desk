@@ -1,4 +1,5 @@
 import { gitSafeEnv } from "../../../infra/agent/lib/gitEnv.mjs";
+import { dockerEnv } from "./exec.mjs";
 // Everything the publisher (and anything else on the host) creates that must not outlive it: containers, worktrees, temp files.
 // Registered BEFORE it is created, removed on normal exit, failure, timeout, SIGINT/SIGTERM/SIGHUP, uncaught errors and a hard overall
 // deadline. Cleanup never throws and is idempotent. A host that is SIGKILLed or loses power cannot run any code, so containers also
@@ -13,7 +14,7 @@ export function makeResources(runSync) {
     releaseContainer: (n) => { containers.delete(n); }, releasePath: (p) => { paths.delete(p); worktrees.delete(p); },
     pending: () => ({ containers: [...containers], paths: [...paths], worktrees: [...worktrees.keys()] }),
     cleanup() {
-      for (const n of containers) swallow(() => runSync("docker", ["rm", "-f", n], { timeout: 30_000 }));
+      for (const n of containers) swallow(() => runSync("docker", ["rm", "-f", n], { timeout: 30_000, env: dockerEnv() }));
       containers.clear();
       for (const [wt, repoRoot] of worktrees) swallow(() => runSync("git", ["worktree", "remove", "--force", wt], { cwd: repoRoot, env: gitSafeEnv() }));
       for (const p of [...worktrees.keys(), ...paths]) swallow(() => fs.rmSync(p, { recursive: true, force: true }));

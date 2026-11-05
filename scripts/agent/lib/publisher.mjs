@@ -200,6 +200,6 @@ export function publish({ repoRoot, prepared, run }) {
   must(run("git", ["push", "origin", `${commit}:refs/heads/${prepared.branch}`, "--no-verify"], { cwd: repoRoot, env: genv }), "git push");
   const bodyFile = path.join(os.tmpdir(), `care-hub-pr-${Date.now()}.md`); fs.writeFileSync(bodyFile, prepared.body, { mode: 0o600 });
   const ghConfig = fs.mkdtempSync(path.join(os.tmpdir(), "care-hub-ghcfg-"));   // empty: no hosts.yml/config.yml can redirect gh (http_unix_socket, hosts, aliases)
-  try { return text(must(run("gh", ["pr", "create", "--draft", "--base", "main", "--head", prepared.branch, "--title", prepared.title, "--body-file", bodyFile], { cwd: repoRoot, env: { ...genv, GH_CONFIG_DIR: ghConfig, GH_PROMPT_DISABLED: "1" } }), "gh pr create").stdout).trim(); }
+  try { return text(must(run("gh", ["pr", "create", "--repo", "acts2man/facility-flow-desk", "--draft", "--base", "main", "--head", prepared.branch, "--title", prepared.title, "--body-file", bodyFile], { cwd: repoRoot, env: { ...genv, GH_CONFIG_DIR: ghConfig, GH_PROMPT_DISABLED: "1" } }), "gh pr create").stdout).trim(); }
   finally { fs.rmSync(bodyFile, { force: true }); fs.rmSync(ghConfig, { recursive: true, force: true }); }
 }

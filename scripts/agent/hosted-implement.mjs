@@ -48,7 +48,7 @@ let task = null; try { const v = validateTask(JSON.parse(fs.readFileSync(taskFil
 const fetched = g(["fetch", "origin", "main"]);
 const facts = { env: { ...process.env, ANTHROPIC_API_KEY: KEY }, task, requests, confirmSha, stage: "implement", git: { branch: g(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim(), head: g(["rev-parse", "HEAD"]).stdout.trim(), originMain: g(["rev-parse", "origin/main"]).stdout.trim(), porcelain: g(["status", "--porcelain", "--untracked-files=all"]).stdout } };
 const pre = checkHostedPreconditions(facts);
-if (!pre.ok) die(`\n - ${pre.problems.join("\n - ")}\n\nHEAD is ${facts.git.head.slice(0, 12)}. Compare it with the latest commit on main at https://github.com/acts2man/facility-flow-desk/commits/main (the merged, reviewed change), then re-run with --confirm-sha <those 12 characters>.`);
+if (!pre.ok) die(`${fetched.status !== 0 ? `\n(git fetch origin main FAILED: ${String(fetched.stderr).trim().slice(0, 160)} -- origin/main below may be stale)` : ""}\n - ${pre.problems.join("\n - ")}\n\nHEAD is ${facts.git.head.slice(0, 12)}. Compare it with the latest commit on main at https://github.com/acts2man/facility-flow-desk/commits/main (the merged, reviewed change), then re-run with --confirm-sha <those 12 characters>.`);
 if (fetched.status !== 0) die(`could not fetch origin/main (${String(fetched.stderr).trim().slice(0, 200)}); the HEAD == origin/main check would run on a stale value`);
 const rv = revalidateReport({ reportFile: invFile, task, head: facts.git.head });
 if (!rv.ok) die(`the investigation report cannot be used:\n - ${rv.problems.join("\n - ")}`);

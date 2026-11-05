@@ -80,7 +80,7 @@ export function checkEnvironment(env) {
   return p;
 }
 
-const BAD_LOCAL_KEY = /^(core\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|gitproxy|attributesfile|worktree)|credential\..*|url\..*|include\..*|includeif\..*|filter\..*|alias\..*|diff\.external|diff\..*\.(command|textconv)|merge\..*\.driver|http\..*|https\..*|remote\..*\.(pushurl|proxy|receivepack|uploadpack|vcs)|gpg\.program|protocol\..*|extensions\.worktreeconfig|submodule\..*\.update)$/i;
+const BAD_LOCAL_KEY = /^(core\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|gitproxy|attributesfile|worktree|alternaterefscommand|alternaterefsprefixes|excludesfile)|credential\..*|url\..*|include\..*|includeif\..*|filter\..*|alias\..*|diff\.external|diff\..*\.(command|textconv)|merge\..*\.driver|http\..*|https\..*|remote\..*\.(pushurl|proxy|receivepack|uploadpack|vcs)|gpg\.program|protocol\..*|extensions\.worktreeconfig|submodule\..*\.update)$/i;
 export const EXPECTED_ORIGIN = /^https:\/\/github\.com\/acts2man\/facility-flow-desk(\.git)?$/;   // https only: ssh would read ~/.ssh/config (ProxyCommand/LocalCommand)
 
 /** @param entries array of [key, value] pairs (or "key=value" strings, split at the FIRST "=") */
@@ -118,6 +118,7 @@ export function preflightTrust({ env = process.env, repoRoot, needs = ["docker",
   const gitDir = hooksDir ?? path.join(repoRoot, ".git");
   problems.push(...checkHooks(gitDir));
   try { if (!fs.statSync(gitDir).isDirectory()) problems.push(".git is not a directory (a linked worktree or gitfile); use the normal clone"); } catch { /* checked elsewhere */ }
+  try { const alt = path.join(gitDir, "objects", "info", "alternates"); if (fs.existsSync(alt) && fs.readFileSync(alt, "utf8").trim()) problems.push(".git/objects/info/alternates is not empty (an alternate object store can name a command through core.alternateRefsCommand and is outside this checkout)"); } catch { /* unreadable: ignore */ }
   try { const attr = path.join(gitDir, "info", "attributes"); if (fs.existsSync(attr) && fs.readFileSync(attr, "utf8").split("\n").some((l) => l.trim() && !l.trim().startsWith("#"))) problems.push(".git/info/attributes is not empty (attributes can select clean/smudge filters)"); } catch { /* unreadable: ignore */ }
   try { if (fs.existsSync(path.join(gitDir, "config.worktree"))) problems.push(".git/config.worktree exists (a per-worktree config is not shown by `git config --local`)"); } catch { /* unreadable: ignore */ }
   return { ok: problems.length === 0, problems, bin };
@@ -125,5 +126,7 @@ export function preflightTrust({ env = process.env, repoRoot, needs = ["docker",
 
 /** Run a command in its OWN session (setsid) so a terminal Ctrl-C / hang-up reaches neither it nor its children: used for cleanup, which must finish. */
 export function detached(bin, args) {
-  const r = resolveSystemBinary("setsid"); return r.path && !r.problems.length ? { cmd: r.path, args: ["--wait", bin, ...args] } : { cmd: bin, args };
+  const r = resolveSystemBinary("setsid"); if (r.path && !r.problems.length) return { cmd: r.path, args: ["--wait", bin, ...args] };
+  if (!detached.warned) { detached.warned = true; console.error("[trust] WARNING: setsid is not available from a root-owned system directory; cleanup runs in your terminal session, so a repeated Ctrl-C can interrupt it. Verify the result below."); }
+  return { cmd: bin, args };
 }

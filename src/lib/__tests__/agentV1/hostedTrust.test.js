@@ -83,6 +83,7 @@ describe("environment, .git/config and hooks of a reused codespace", () => {
     expect(checkLocalGitConfig(["remote.origin.url=git@github.com:acts2man/facility-flow-desk.git"]).join(), "ssh would read ~/.ssh/config").toMatch(/not this repository/);
     expect(checkLocalGitConfig(["merge.conflictstyle=diff3", "diff.algorithm=patience", "safe.directory=/x", "branch.main.remote=origin", "core.filemode=true"])).toEqual([]);
     expect(checkLocalGitConfig(["diff.ext.textconv=/tmp/x", "diff.external=/tmp/x", "merge.x.driver=/tmp/x", "submodule.s.update=!x"]).length).toBe(4);
+    expect(checkLocalGitConfig(["core.alternateRefsCommand=/tmp/x", "core.alternateRefsPrefixes=x", "core.excludesFile=/tmp/x"]).length, "alternates run a command during fetch").toBe(3);
   });
   it("a per-worktree config (invisible to `git config --local`) is refused, in a real repository", () => {
     const d = tmp(); spawnSync("git", ["init", "-q"], { cwd: d }); fs.writeFileSync(path.join(d, ".git/config.worktree"), "[credential]\n\thelper = !evil\n");
@@ -95,6 +96,22 @@ describe("environment, .git/config and hooks of a reused codespace", () => {
     fs.writeFileSync(path.join(gd, "info/attributes"), "# comment\n"); expect(pf()).not.toMatch(/attributes/);
     fs.writeFileSync(path.join(gd, "info/attributes"), "* filter=x\n"); expect(pf()).toMatch(/attributes/);
     const f = tmp(); fs.writeFileSync(path.join(f, ".git"), "gitdir: /elsewhere\n"); expect(preflightTrust({ env: { PATH: "/usr/bin" }, repoRoot: f, hooksDir: path.join(f, ".git"), dockerHome: tmp(), localConfig: [] }).problems.join()).toMatch(/not a directory/);
+  });
+  it("a non-empty .git/objects/info/alternates is refused; and core.alternateRefsCommand cannot run during fetch through the hardened environment", () => {
+    const d = tmp(); spawnSync("git", ["init", "-q"], { cwd: d }); const gd = path.join(d, ".git"); const pf = () => preflightTrust({ env: { PATH: "/usr/bin" }, repoRoot: d, hooksDir: gd, dockerHome: tmp(), localConfig: [] }).problems.join();
+    fs.mkdirSync(path.join(gd, "objects/info"), { recursive: true }); fs.writeFileSync(path.join(gd, "objects/info/alternates"), "\n"); expect(pf()).not.toMatch(/alternates/);
+    fs.writeFileSync(path.join(gd, "objects/info/alternates"), "/tmp/elsewhere/objects\n"); expect(pf()).toMatch(/alternates/);
+    // behaviour: a fetch from a local origin with a hostile alternateRefsCommand (kept in the repo config) runs nothing under gitEnv, and does without it
+    const bare = path.join(tmp(), "o.git"); spawnSync("git", ["init", "-q", "--bare", bare]);
+    const seed = tmp(); const sg = (...a) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false", ...a], { cwd: seed, encoding: "utf8" });
+    sg("init", "-q", "-b", "main"); fs.writeFileSync(path.join(seed, "f"), "x"); sg("add", "-A"); sg("commit", "-q", "-m", "i"); sg("push", "-q", bare, "main");   // the remote needs refs so fetch really negotiates
+   const mark = path.join(d, "ran"); const alt = path.join(tmp(), "alt.git"); spawnSync("git", ["init", "-q", "--bare", alt]);
+    const cmd = path.join(d, "cmd.sh"); fs.writeFileSync(cmd, `#!/bin/sh\ntouch ${mark}\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(gd, "objects/info/alternates"), path.join(alt, "objects") + "\n"); spawnSync("git", ["config", "core.alternateRefsCommand", cmd], { cwd: d });
+    spawnSync("git", ["remote", "add", "origin", bare], { cwd: d });
+    const base = { PATH: process.env.PATH, HOME: tmp(), GIT_CONFIG_NOSYSTEM: "1" };
+    spawnSync("git", ["fetch", "origin"], { cwd: d, env: gitEnv(base) }); expect(fs.existsSync(mark)).toBe(false);
+    spawnSync("git", ["fetch", "origin"], { cwd: d, env: base }); expect(fs.existsSync(mark)).toBe(true);   // control
   });
   it("hooks: only the shipped .sample files are acceptable", () => {
     const d = tmp(); fs.mkdirSync(path.join(d, "hooks")); fs.writeFileSync(path.join(d, "hooks/pre-push.sample"), ""); expect(checkHooks(d)).toEqual([]);
@@ -143,7 +160,7 @@ describe("environment, .git/config and hooks of a reused codespace", () => {
       expect(fs.existsSync(mark), "a filter ran in a hardened helper").toBe(false);
       spawnSync("git", ["archive", "--format=tar", "HEAD"], { cwd: repo, env: { PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: "1" } }); expect(fs.existsSync(mark), "control: a plain git archive does run the filter").toBe(true);
     } finally { process.env.HOME = prevHome; if (prevNs === undefined) delete process.env.GIT_CONFIG_NOSYSTEM; else process.env.GIT_CONFIG_NOSYSTEM = prevNs; }
-    for (const f of ["infra/agent/lib/changeSet.mjs", "infra/agent/lib/archIndex.mjs", "scripts/agent/lib/snapshot.mjs", "scripts/agent/lib/resources.mjs", "scripts/agent/cleanup.mjs"]) expect(code(f), f).toMatch(/gitSafeEnv\(\)/);
+    for (const f of ["infra/agent/lib/changeSet.mjs", "infra/agent/lib/archIndex.mjs", "scripts/agent/lib/snapshot.mjs", "scripts/agent/lib/resources.mjs", "scripts/agent/cleanup.mjs", "scripts/agent/build-image.mjs", "scripts/agent/runtime-test.mjs"]) expect(code(f), f).toMatch(/gitSafeEnv\(\)/);
   });
   it("hostile git config in a real repository cannot run code through the hardened environment (fsmonitor, hooksPath)", () => {
     const d = tmp(); const mark = path.join(d, "ran"); const run = (e, ...a) => spawnSync("git", a, { cwd: d, encoding: "utf8", env: e });
@@ -251,6 +268,20 @@ makeSupervisor().run(process.execPath, [${JSON.stringify(child)}], { env: { PATH
     for (const f of ["hosted-run", "hosted-implement"]) { const c = code(`scripts/agent/${f}.mjs`); expect(c, f).toMatch(/verifiedCleanup\(/); expect(c, f).toMatch(/could not fetch origin\/main/); }
     expect(code("scripts/agent/hosted-publish.mjs")).toMatch(/could not fetch origin\/main/);
     expect(code("scripts/agent/cleanup.mjs")).toMatch(/docker could not be queried/);
+  });
+  it("hosted-run still reads the paid child's stderr (a heavy-stderr child must not hang until the deadline) and cuts output on a line boundary", async () => {
+    const c = code("scripts/agent/hosted-run.mjs"); expect(c).toMatch(/\n\s+child\.stderr\.on\("data"/); expect(c).toMatch(/child\.stdout\.on\("data"/);
+    const sup = makeSupervisor(); const t0 = Date.now();
+    const r = await sup.run(process.execPath, ["-e", "process.stderr.write('e'.repeat(3e6)); process.stdout.write('done')"], { env: { PATH: "/usr/bin:/bin" }, timeoutMs: 20000 });
+    expect(r.stdout).toBe("done"); expect(Date.now() - t0).toBeLessThan(15000);
+    const key = "sk-ant-api03-" + "Zz9".repeat(14); const out = `x\n${key}\nlast line\n`;
+    const r2 = await makeSupervisor().run(process.execPath, ["-e", `process.stdout.write(${JSON.stringify(out)})`], { env: { PATH: "/usr/bin:/bin" }, maxBytes: 10 + 10 });
+    expect(r2.stdout).not.toMatch(/sk-ant/); expect(r2.stdout.endsWith("last line\n")).toBe(true);
+  });
+  it("gh is pinned to this repository, docker rm in resources gets no token, and a missing setsid is announced", () => {
+    expect(code("scripts/agent/lib/publisher.mjs")).toMatch(/"pr", "create", "--repo", "acts2man\/facility-flow-desk"/);
+    expect(code("scripts/agent/lib/resources.mjs")).toMatch(/\["rm", "-f", n\], \{ timeout: 30_000, env: dockerEnv\(\) \}/);
+    expect(code("scripts/agent/lib/trust.mjs")).toMatch(/setsid is not available/);
   });
   it("exitWithParent fires once on end/close/error", () => {
     let n = 0; const h = {}; exitWithParent({ on: (e, f) => { h[e] = f; }, resume: () => {} }, () => n++); h.end(); h.close(); h.error(); expect(n).toBe(1);

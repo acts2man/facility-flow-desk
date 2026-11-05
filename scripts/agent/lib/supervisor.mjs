@@ -17,7 +17,7 @@ export function makeSupervisor() {
         const child = spawn(cmd, args, { env, cwd, detached: true, stdio: [holdStdinOpen ? "pipe" : "ignore", "pipe", "pipe"] });
         if (child.pid) live.add(child.pid);
         let out = "", err = "", truncated = false, timedOut = false;
-        const add = (cur, d) => { const n = cur + d; if (n.length <= maxBytes) return n; truncated = true; return n.slice(n.length - maxBytes); };   // keep the END: the result JSON is printed last
+        const add = (cur, d) => { const n = cur + d; if (n.length <= maxBytes) return n; truncated = true; const t = n.slice(n.length - maxBytes); return t.slice(t.indexOf("\n") + 1); };   // keep the END: the result JSON is printed last
         child.stdout.on("data", (d) => { out = add(out, String(d)); onStdout?.(String(d)); });
         child.stderr.on("data", (d) => { err = add(err, String(d)); onStderr?.(String(d)); });
         const timer = timeoutMs ? setTimeout(() => { timedOut = true; killGroup(child.pid); }, timeoutMs) : null;
