@@ -15,7 +15,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   if (!runDir || !taskFile) { console.error("usage: publish.mjs <run-dir> <task.json> [--publish]"); process.exit(64); }
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
   const resources = makeResources(run);
-  const uninstall = installGuards(resources, { deadlineMs: 2 * 60 * 60_000, log: (m) => console.error(`publisher: ${m}; cleaning up`) });
+  const uninstall = installGuards(resources, { deadlineMs: 3 * 60 * 60_000, log: (m) => console.error(`publisher: ${m}; cleaning up`) });
   const mixed = (cmd, args, o) => (cmd === "docker" ? runAsync(cmd, args, o) : run(cmd, args, o));   // long container runs stay interruptible
   try {
     if (doPublish) assertToolingMatchesMain({ repoRoot, run });   // before any verification runs with this checkout

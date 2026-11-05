@@ -26,7 +26,7 @@ describe("task format", () => {
   it.each(["src/**", "**/*.js", "/etc/passwd", "../x/y.js", "src/./a.js", "src/lib/**", "src/components/*/Thing.jsx", "src/components/billing/Foo.jsx", "src/contexts/AuthX.jsx", "src/lib/financeAccess.js", "src/lib/__tests__/agentV1/x.test.js", "package.json", "supabase/migrations/a.js", "src/lib/permissions.js", ".github/workflows/x.js", "infra/agent/a.mjs", "docs/agent/x.md"])("refuses allowed_paths %s", (g) => {
     expect(validateTask({ ...good(), allowed_paths: [g] }).ok).toBe(false);
   });
-  it("accepts a bounded glob", () => { expect(validateTask({ ...good(), allowed_paths: ["src/lib/__tests__/**"] }).ok).toBe(true); expect(validateTask({ ...good(), allowed_paths: ["src/components/transportation/**"], required_tests: ["src/components/transportation/x.test.js"] }).ok).toBe(true); });
+  it("accepts a bounded glob", () => { expect(validateTask({ ...good(), allowed_paths: ["src/lib/__tests__/**"] }).ok).toBe(true); expect(validateTask({ ...good(), allowed_paths: ["src/components/transportation/**"], required_tests: ["src/components/transportation/__tests__/x.test.js"] }).ok).toBe(true); });
   it.each(["src/components/finance/Report.jsx", "src/components/payroll/Run.jsx", "src/components/security/Gate.jsx", "src/components/communications/Inbox.jsx", "src/lib/authorizationPolicy.js", "src/components/ProtectedRoute.jsx", "src/hooks/useRoleLabelOverrides.js", "src/lib/bedLeaseLedger.js", "src/lib/collectionsAging.js"])("refuses protected allowed path %s", (g) => {
     expect(validateTask({ ...good(), allowed_paths: [g] }).ok).toBe(false);
   });

@@ -10,7 +10,9 @@ const clip = (s, n) => String(s ?? "").replace(/[\u0000-\u0008\u000b\u000c\u000e
 function collect(task, acc, titles = []) {
   const path = task.type === "suite" ? [...titles, task.name] : titles;
   if (task.type === "test" || task.type === "custom") {
-    const st = task.result?.state ?? (task.mode === "skip" ? "skip" : task.mode === "todo" ? "todo" : "run");
+    let st = task.result?.state ?? (task.mode === "skip" ? "skip" : task.mode === "todo" ? "todo" : "run");
+    if (task.fails) st = "inverted";                          // it.fails() passes when the assertion FAILS: not proof of anything
+    else if ((task.result?.retryCount ?? 0) > 0 || (task.retry ?? 0) > 0) st = "retried";   // flaky-by-design tests are not proof either
     acc.push({ name: [...titles, task.name].join(" > "), state: st === "pass" ? "passed" : st === "fail" ? "failed" : st, errors: (task.result?.errors ?? []).slice(0, 3).map((e) => ({ name: clip(e?.name, 60), message: clip(e?.message, 400) })) });
   }
   for (const t of task.tasks ?? []) collect(t, acc, task.type === "suite" ? path : titles);

@@ -26,7 +26,7 @@ for (const n of text(run("docker", ["network", "ls", "--format", "{{.Name}}", "-
 }
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 for (const d of fs.readdirSync(os.tmpdir())) {
-  if (!/^care-hub-(publish|idx|index|push)-/.test(d)) continue;
+  if (!/^care-hub-(publish|idx|index|push|image|pr)-/.test(d)) continue;
   const p = path.join(os.tmpdir(), d); let st; try { st = fs.lstatSync(p); } catch { continue; }
   if (olderMs && !(now - st.mtimeMs > olderMs)) continue;
   fs.rmSync(p, { recursive: true, force: true }); removed.dirs.push(d);

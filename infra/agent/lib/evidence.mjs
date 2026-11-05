@@ -8,9 +8,11 @@ export function declaredTitles(text) {
   const out = [];
   const re = /(?:^|[^.\w$])(?:it|test)(?:\.\w+)*(?:\.each\s*\([^)]*\))?\s*\(\s*(['"`])((?:\\.|(?!\1)[^\\])*)\1/g;
   const t = String(text ?? "").replace(/\/\*[\s\S]*?\*\//g, " ").replace(/(^|[^:"'`\\])\/\/.*$/gm, "$1");
-  for (const m of t.matchAll(re)) out.push(m[2].replace(/\\(['"`\\])/g, "$1"));
+  for (const m of t.matchAll(re)) { if (/[%$]/.test(m[2])) continue; out.push(m[2].replace(/\\(['"`\\])/g, "$1")); }   // templated / each-style titles cannot be matched by name
   return out;
 }
+/** True when the file declares cases whose names are only known at run time (it.each, %s, ${}). */
+export const hasDynamicCases = (text) => /\.each\s*[(`]|(?:it|test)\s*\(\s*(?:`[^`]*\$\{|['"][^'"]*%[sdifjoOp#])/.test(String(text ?? ""));
 
 /** The EVIDENCE:<nonce>:<base64> line. Only the exact nonce is believed; the LAST matching line wins. */
 export function parseEvidence(stdout, nonce) {
@@ -37,11 +39,12 @@ export function evaluatePassed({ evidence, file, text }) {
   if (!fe) return { ok: false, why: [`the required test file did not run: ${file}`] };
   if (fe.state !== "pass" || fe.setupError) why.push("the file did not finish in a passing state");
   const titles = declaredTitles(text);
-  if (titles.length < 1) why.push("the file declares no test case");
+  const dynamic = hasDynamicCases(text);
+  if (titles.length < 1 && !dynamic) why.push("the file declares no test case");
   const passed = fe.tests.filter((t) => t.state === "passed");
   for (const t of fe.tests) if (t.state !== "passed") why.push(`a test is ${t.state}: ${t.name.slice(0, 80)}`);
   for (const title of titles) if (!passed.some((t) => endsWithTitle(t.name, title))) why.push(`declared case did not run and pass: ${title.slice(0, 80)}`);
-  if (passed.length < titles.length || passed.length < 1) why.push("fewer tests passed than the file declares");
+  if (passed.length < titles.length || passed.length < 1 || (dynamic && passed.length < 1)) why.push("fewer tests passed than the file declares");
   if (evidence.unhandled) why.push("unhandled errors during the run");
   return { ok: why.length === 0, why: why.slice(0, 6), passed: passed.length, declared: titles.length, names: passed.map((t) => t.name) };
 }

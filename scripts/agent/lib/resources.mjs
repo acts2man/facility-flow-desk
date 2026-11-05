@@ -12,7 +12,7 @@ export function makeResources(runSync) {
     releaseContainer: (n) => { containers.delete(n); }, releasePath: (p) => { paths.delete(p); worktrees.delete(p); },
     pending: () => ({ containers: [...containers], paths: [...paths], worktrees: [...worktrees.keys()] }),
     cleanup() {
-      for (const n of containers) swallow(() => runSync("docker", ["rm", "-f", n]));
+      for (const n of containers) swallow(() => runSync("docker", ["rm", "-f", n], { timeout: 30_000 }));
       containers.clear();
       for (const [wt, repoRoot] of worktrees) swallow(() => runSync("git", ["worktree", "remove", "--force", wt], { cwd: repoRoot }));
       for (const p of [...worktrees.keys(), ...paths]) swallow(() => fs.rmSync(p, { recursive: true, force: true }));

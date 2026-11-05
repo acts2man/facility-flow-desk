@@ -149,3 +149,42 @@ describe("finding 2 (BUGFIX): red for the EXPECTED defect on the original code, 
     expect((await run("verify", { type: "feature", test_commands: ["node scripts/lint-fetch-limits.mjs"], verify_commands: [] }, dir)).ok).toBe(false);   // script absent -> non-zero
   });
 });
+
+describe("review of the final pass: vacuous tests, dynamic titles, vitest include, first-run cache paths", () => {
+  it("it.fails (inverted) and retried tests are NOT proof, even though vitest calls them passed", async () => {
+    const inv = project({ [T]: HEAD + "it.fails('inverted', () => { expect(1).toBe(2); });\nit('real', () => { expect(1).toBe(1); });\n" });
+    expect((await run("verify-required", feature(), inv)).ok).toBe(false);
+    const retried = project({ [T]: HEAD + "let n = 0;\nit('flaky', { retry: 3 }, () => { n++; expect(n).toBe(2); });\n" });
+    expect((await run("verify-required", feature(), retried)).ok).toBe(false);
+  });
+  it("legitimate it.each / templated titles are accepted when they run and pass", async () => {
+    const dir = project({ [T]: HEAD + "it.each([1, 2, 3])('doubles %i', (n) => { expect(n * 2).toBe(n + n); });\nit('plain', () => { expect(1).toBe(1); });\n" });
+    const r = await run("verify-required", feature(), dir); expect(r.ok, JSON.stringify(r.details)).toBe(true);
+    const only = project({ [T]: HEAD + "it.each([1, 2])('case %i', (n) => { expect(n).toBeGreaterThan(0); });\n" });
+    expect((await run("verify-required", feature(), only)).ok).toBe(true);
+    const failing = project({ [T]: HEAD + "it.each([1, 2])('case %i', (n) => { expect(n).toBe(1); });\n" });
+    expect((await run("verify-required", feature(), failing)).ok).toBe(false);
+  });
+  it("declaredTitles skips templated names rather than demanding a literal match", () => {
+    expect(declaredTitles("it.each([1])('n %i', () => {}); it('p', () => {}); it(`t ${'${x}'}`, () => {})")).toEqual(["p"]);
+  });
+  it("required_tests must live where the repo's vitest config looks (src/**/__tests__/**/*.test.js[x])", async () => {
+    const { validateTask } = await import("../../../../infra/agent/lib/task.mjs");
+    const base = { schema_version: 1, id: "demo-task", title: "T", goal: "A goal that is long enough.", proven_when: "It works fine.", test_commands: ["npx vitest run"] };
+    for (const [t, okExpected] of [["src/lib/__tests__/a.test.js", true], ["src/lib/__tests__/a.test.jsx", true], ["src/lib/__tests__/a.test.ts", false], ["src/lib/__tests__/a.test.mjs", false], ["src/lib/a.test.js", false], ["supabase/functions/x/__tests__/a.test.js", false]])
+      expect(validateTask({ ...base, allowed_paths: [t], required_tests: [t] }).ok, t).toBe(okExpected);
+  });
+  it("the runner nonce comes from crypto.randomBytes, not Math.random", () => {
+    const s = fs.readFileSync(path.join(REPO_ROOT, "infra/agent/lib/verifyRunner.mjs"), "utf8"); expect(s).toMatch(/crypto\.randomBytes\(24\)/); expect(s).not.toMatch(/Math\.random/);
+  });
+  it("first-run: vite's temp/cache directory names all point at tmpfs so the dependency tree can stay read-only", () => {
+    const df = fs.readFileSync(path.join(REPO_ROOT, "infra/agent/Dockerfile"), "utf8");
+    for (const n of [".vite", ".vitest", ".vite-temp"]) expect(df).toContain(`/opt/deps/node_modules/${n}`);
+    expect(fs.readFileSync(path.join(REPO_ROOT, "infra/agent/selftest-child.mjs"), "utf8")).toMatch(/vite-temp/);
+  });
+  it("the agent is told the required tests and, for bug fixes, the text its failing assertion must contain", async () => {
+    const { taskPrompt } = await import("../../../../infra/agent/agent-loop.mjs");
+    const p = taskPrompt({ id: "x", type: "bugfix", title: "t", goal: "g", proven_when: "p", allowed_paths: ["a/b/c.js"], modifiable_tests: [], required_tests: ["src/lib/__tests__/x.test.js"], expected_failure: "expected 1 to be 2", test_commands: ["npx vitest run"] });
+    expect(p).toContain("src/lib/__tests__/x.test.js"); expect(p).toContain("expected 1 to be 2"); expect(p).toMatch(/no skip\/only\/todo\/fails\/retry/);
+  });
+});

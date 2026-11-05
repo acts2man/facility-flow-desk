@@ -11,6 +11,7 @@
 // The verdict is printed by this process only (the test user cannot reach its stdout) with the publisher's nonce.
 
 import fs from "node:fs";
+import crypto from "node:crypto";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { commandEnv, runAll } from "./cmd.mjs";
@@ -75,7 +76,7 @@ export async function runVerification({ mode, task, workDir, identity, enforce =
     if (!iso.ok) return fail(`isolation not proven: ${iso.checks.filter((c) => !c.ok).map((c) => c.name).join("; ")}`);
   }
   const testEnv = commandEnv({ HOME: "/tmp" });
-  const nonce = (nonceFn ?? (() => Buffer.from(Array.from({ length: 24 }, () => Math.floor(Math.random() * 256))).toString("hex")))();
+  const nonce = (nonceFn ?? (() => crypto.randomBytes(24).toString("hex")))();
   const read = (rel) => fs.readFileSync(path.join(workDir, rel), "utf8");   // read BEFORE any agent code runs
 
   if (mode === "verify") {

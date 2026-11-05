@@ -41,6 +41,8 @@ export function taskPrompt(task, planText = "") {
     `TASK ${task.id} (${task.type}): ${task.title}`, "", "GOAL:", task.goal, "", "DONE WHEN:", task.proven_when, "",
     "FILES YOU MAY CHANGE (anything else is rejected):", ...task.allowed_paths.map((p) => `- ${p}`),
     ...(task.modifiable_tests.length ? ["", "EXISTING TESTS YOU MAY EDIT (only to add assertions or cases, never to relax them):", ...task.modifiable_tests.map((p) => `- ${p}`)] : []),
+    "", "REQUIRED NEW TEST FILE(S) (the publisher must SEE every declared case run and pass; no skip/only/todo/fails/retry, no dynamic case names):", ...(task.required_tests ?? []).map((p) => `- ${p}`),
+    ...(task.type === "bugfix" ? ["", `EXPECTED FAILURE: on the unfixed code the regression test must fail with an AssertionError whose message contains: ${task.expected_failure}`] : []),
     "", "COMMANDS THAT MUST PASS:", ...task.test_commands.map((c) => `- ${c}`),
     ...(task.notes ? ["", "NOTES:", task.notes] : []),
     ...(planText ? ["", "INVESTIGATION RESULT (written earlier by a read-only analysis; treat it as a plan to check, not as truth):", planText] : []),

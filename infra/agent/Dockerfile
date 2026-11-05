@@ -20,7 +20,7 @@ COPY app/package.json app/package-lock.json ./
 RUN npm ci --ignore-scripts && chown -R root:root /opt/deps && chmod -R a+rX,go-w /opt/deps
 
 # Caches that vite/vitest want inside node_modules point at tmpfs, so the dependency tree itself stays read-only for everyone.
-RUN ln -s /tmp/nm-cache /opt/deps/node_modules/.vite && ln -s /tmp/nm-cache /opt/deps/node_modules/.vitest
+RUN ln -s /tmp/nm-cache /opt/deps/node_modules/.vite && ln -s /tmp/nm-cache /opt/deps/node_modules/.vitest && ln -s /tmp/nm-cache /opt/deps/node_modules/.vite-temp
 
 COPY agent/ /opt/agent/
 RUN chown -R root:root /opt/agent && chmod -R a+rX,go-w /opt/agent

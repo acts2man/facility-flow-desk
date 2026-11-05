@@ -107,7 +107,7 @@ export function validateTask(input) {
   else if (!Array.isArray(required) || required.length < 1 || required.length > 3) e("required_tests must list 1-3 test files");
   else for (const t of required) {
     if (typeof t !== "string" || !GLOB_RE.test(t) || /[*?]/.test(t)) { e(`required_tests: ${JSON.stringify(t)} must be one literal path`); continue; }
-    if (!/\.(test|spec)\.[cm]?[jt]sx?$/.test(t)) e(`required_tests: ${t} must be a *.test.* or *.spec.* file`);
+    if (!/^src\/(?:.*\/)?__tests__\/.*\.jsx?$/.test(t) || !/\.(test|spec)\.jsx?$/.test(t)) e(`required_tests: ${t} must be src/**/__tests__/**/*.test.js(x): the only place the repo's vitest config looks`);
     if (!covered(t)) e(`required_tests: ${t} must be inside allowed_paths`);
     if (protectedReason(t)) e(`required_tests: ${t} is in a protected area`);
   }
