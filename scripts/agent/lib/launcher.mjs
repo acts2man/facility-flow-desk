@@ -58,6 +58,9 @@ export async function launch({ mode, repoRoot, taskFile, investigationFile = nul
   const key = env.ANTHROPIC_API_KEY;
   if (!key) throw new Error("ANTHROPIC_API_KEY is not set (use a spend-capped key made for this agent)");
   const denv = dockerEnv(env);
+  const cleanup = makeCleanup(runSync);
+  const uninstall = signals ? installSignalHandlers(cleanup) : () => {};   // before anything can be started
+  try {
   const { raw, task } = loadTaskFile(taskFile);
   must(await run("docker", ["version", "--format", "{{.Server.Version}}"], { env: denv }), "Docker daemon check (is Docker running?)");
   must(await run("docker", ["image", "inspect", IMAGE], { env: denv }), `image ${IMAGE} not found (run build-image first)`);
@@ -88,10 +91,7 @@ export async function launch({ mode, repoRoot, taskFile, investigationFile = nul
   fs.writeFileSync(path.join(runDir, "meta.json"), JSON.stringify(meta, null, 2), { mode: 0o600 });
 
   const net = `agentnet-${id}`, gw = `agentgw-${id}`;
-  const cleanup = makeCleanup(runSync);
-  const uninstall = signals ? installSignalHandlers(cleanup) : () => {};
   const ra = { runRoot: runsDir };
-  try {
     cleanup.register("network", net);
     must(await run("docker", internalNetworkArgs(net), { env: denv }), "internal network");
 

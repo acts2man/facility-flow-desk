@@ -8,12 +8,14 @@ export const MAX_TEST_LINES_DELETED = 10;
 
 export const isTestFile = (p) => /(^|\/)__tests__\//.test(p) || /\.(test|spec)\.[cm]?[jt]sx?$/.test(p);
 
-const ASSERT_RE = /\b(expect|assert)\s*[.(]|\bt\.(is|true|false|deepEqual|throws)\s*\(/g;
+const ASSERT_RE = /\.\s*(to[A-Z]\w*|resolves|rejects)\b|\bassert\s*\.\s*\w+\s*\(|\bt\.(is|true|false|deepEqual|throws)\s*\(/g;
 const CASE_RE = /(^|[^.\w])(it|test)(\.each\([^)]*\))?\s*\(/g;
-const WEAKEN_RE = /\b(it|test|describe)\.(skip|only|todo|fails|concurrent\.skip)\b|\b(xit|xdescribe|xtest|fit|fdescribe)\s*\(|\bvi\.(mock|doMock)\s*\(|\.skipIf\b/;
+const WEAKEN_RE = /\bvi\.spyOn\s*\(|\b(it|test)\.runIf\b|\bif\s*\(\s*(false|0)\s*\)|\b(it|test|describe)\.(skip|only|todo|fails|concurrent\.skip)\b|\b(xit|xdescribe|xtest|fit|fdescribe)\s*\(|\bvi\.(mock|doMock)\s*\(|\.skipIf\b/;
 
-export const countAssertions = (text) => (String(text ?? "").match(ASSERT_RE) ?? []).length;
-export const countCases = (text) => (String(text ?? "").match(CASE_RE) ?? []).length;
+const stripComments = (t) => String(t ?? "").replace(/\/\*[\s\S]*?\*\//g, " ").replace(/(^|[^:"'`\\])\/\/.*$/gm, "$1");
+export const countAssertions = (text) => (stripComments(text).match(ASSERT_RE) ?? []).length;
+export const countCases = (text) => (stripComments(text).match(CASE_RE) ?? []).length;
+export const isTestCaseFile = (p) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(p);
 
 /**
  * @param files     changed files [{ filename, status, added, deleted }]
@@ -31,7 +33,14 @@ export function evaluateTestChanges({ files, task, contents }) {
 
   for (const f of tests) {
     const c = contents?.[f.filename];
-    if (f.status === "added") { added++; continue; }
+    if (f.status === "added") {
+      // an added test only counts if it really contains a test case with an assertion (an empty file does not satisfy "needs a test")
+      const c0 = contents?.[f.filename];
+      if (!isTestCaseFile(f.filename)) continue;
+      if (!c0 || typeof c0.next !== "string") { add("empty-test", f.filename, "added test contents unavailable"); continue; }
+      if (countCases(c0.next) < 1 || countAssertions(c0.next) < 1) { add("empty-test", f.filename, "an added test must contain at least one test case with an assertion"); continue; }
+      added++; continue;
+    }
     // existing test edited
     if (!modifiable.has(f.filename)) { add("test-modification", f.filename, "editing an existing test needs the task to list it in modifiable_tests"); continue; }
     if (!c || typeof c.next !== "string" || typeof c.old !== "string") { add("test-modification", f.filename, "test contents unavailable to validate the edit"); continue; }

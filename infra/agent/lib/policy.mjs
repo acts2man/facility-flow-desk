@@ -47,7 +47,7 @@ export function unusualPathReason(path) {
   if (p === "") return "empty path";
   if (/[\u0000-\u001f\u007f\u0080-\u009f]/.test(p)) return "control character in path";
   if (/[\u2028\u2029]/.test(p)) return "Unicode line/paragraph separator in path";
-  if (/[\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]/.test(p)) return "bidi or zero-width character in path";
+  if (/[\u202a-\u202e\u2060-\u206f\u200b-\u200f\ufeff\u00a0\u00ad\u180e\u2000-\u200a\u3000]/.test(p)) return "bidi, zero-width or look-alike space character in path";
   if (p.includes("\ufffd")) return "invalid UTF-8 bytes in path";
   if (p.includes("\\")) return "backslash in path";
   if (p.split("/").some((s) => s === ".." || s === ".")) return "dot segment in path";
@@ -77,7 +77,10 @@ export const HARD_DENY_GLOBS = [
   "package.json", "package-lock.json", "bun.lock", "bun.lockb", "pnpm-lock.yaml", "yarn.lock", ".npmrc",
   "vite.config.js", "vitest.config.js", "eslint.config.js", "jsconfig.json", "tailwind.config.js", "postcss.config.js",
   "netlify.toml", "vercel.json", "index.html", "public/_redirects", "public/_headers",
-  ".gitignore", ".gitattributes", ".dockerignore",
+  ".gitignore", ".gitattributes", ".dockerignore", "**/.gitattributes", "**/.gitignore", "**/.gitmodules", "**/.npmrc", "**/.dockerignore", "**/.git*",
+  // application shell, routing and gating, impersonation, MFA, service worker and public assets
+  "src/App.jsx", "src/AuthenticatedApp.jsx", "src/AuthenticatedRoutes.jsx", "src/main.jsx", "src/PreAuthBoot.jsx", "src/components/Layout.jsx", "src/lib/navConfig.js",
+  "src/components/ViewAsPicker.jsx", "src/components/MfaEnrollment.jsx", "src/components/ImpersonationRouteLogger.jsx", "public/**",
   // secrets, keys, generated and vendored trees
   ".env*", "**/.env*", "**/*.sql", "**/*.pem", "**/*.key", "**/*.p12", "**/node_modules/**", "**/dist/**",
 ];
@@ -88,8 +91,12 @@ export const HARD_DENY_GLOBS = [
  */
 export const NAME_DENY_REGEX = /(billing|payment|payout|invoice|payroll|1099|credential|secret|password|token|ledger|migration|permission|auth|access|guard|role|route|session|policy|rls|supabase|netlify|stripe|telnyx|resend|pingram|cron|financ|collection|bedlease|loan|mastercare|statement|impersonat)/i;
 
+/** camelCase / snake / kebab tokens of a base name: payPortalClient -> pay, portal, client. */
+export const nameTokens = (name) => name.replace(/\.[^.]*$/, "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+export const DENY_TOKENS = new Set(["pay", "payer", "payers", "price", "prices", "pricing", "rate", "rates", "wage", "wages", "salary", "salaries", "tax", "taxes", "ssn", "cash", "fund", "funds", "admin", "pin", "pins", "approval", "approvals", "nav", "mfa", "viewas", "autoapply", "envelope", "deposit", "deposits", "refund", "refunds", "credit", "credits", "debit", "balance", "balances", "writeoff", "writeoffs"]);
+
 /** Any DIRECTORY segment matching this puts the whole subtree out of reach (billing, finance, payroll, access, exec-only sections...). */
-export const SENSITIVE_SEGMENT_REGEX = /^(billing|finance|financial|collections?|bedlease|loans?|payroll|payments?|payouts?|hostedpay|security|adminpersonnel|admin|lawsuits?|licensing|permits?|insurancecheck|accounting|vendors?|qb|ivr|budget|timesheets?|workforce|transactions?|system|communications|auth|contexts|__fixtures__|migrations?|functions)$/i;
+export const SENSITIVE_SEGMENT_REGEX = /^(billing|invoice|payer|payment|payout|payroll|finance|financial|collection|bedlease|loan|hostedpay|security|admin|lawsuit|licensing|permit|insurance|accounting|vendor|qb|ivr|budget|timesheet|workforce|transaction|system|communication|auth|context|migration|function|__fixtures__)/i;
 
 /** Tests that guard security, access or the agent itself: never added to, edited or relaxed by the agent. */
 export const PROTECTED_TEST_GLOBS = [
@@ -107,7 +114,8 @@ export function protectedReason(path) {
   const segs = path.split("/");
   const dir = segs.slice(0, -1).find((sgm) => SENSITIVE_SEGMENT_REGEX.test(sgm));
   if (dir) return { rule: "sensitive-dir", why: `directory "${dir}" holds money, access or executive-only code` };
-  if (NAME_DENY_REGEX.test(segs[segs.length - 1])) return { rule: "name-deny", why: "the file name suggests money, credentials or access control" };
+  const base = segs[segs.length - 1];
+  if (NAME_DENY_REGEX.test(base) || nameTokens(base).some((t) => DENY_TOKENS.has(t))) return { rule: "name-deny", why: "the file name suggests money, credentials or access control" };
   if (matchesAny(PROTECTED_TEST_GLOBS, path)) return { rule: "protected-test", why: "this test guards security or the agent and is never edited" };
   return null;
 }

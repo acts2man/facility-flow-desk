@@ -8,7 +8,7 @@ const TAIL = 6000;
 const keepTail = (s) => (s.length > TAIL ? "…" + s.slice(-TAIL) : s);
 
 export function commandEnv(extra = {}) {
-  return { PATH: process.env.PATH, HOME: process.env.HOME ?? "/home/agent", CI: "1", NODE_ENV: "test", ...extra };
+  return { PATH: process.env.PATH, HOME: process.env.HOME ?? "/home/agent", CI: "1", NODE_ENV: "test", NODE_OPTIONS: "--disable-sigusr1", ...extra };
 }
 
 /** Run one allowlisted project command. Never throws: failures are returned as { code !== 0 }. */

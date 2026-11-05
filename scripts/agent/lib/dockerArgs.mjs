@@ -35,7 +35,7 @@ export function verifyArgs({ name, taskFile, step = "verify" }) {
   return ["run", "-i", "--name", name, ...BASE, "--network", "none", ...taskMount(taskFile), IMAGE, step];
 }
 /** The gateway holds the real key, passed by NAME so its value is never in argv. Starts on the internal network; outbound is added after. */
-export function gatewayArgs({ name, network, maxRequests = 400 }) {
+export function gatewayArgs({ name, network, maxRequests = 2000 }) {
   return ["run", "-d", "--name", name, "--rm", "--init", "--user", UID, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
     "--pids-limit", "64", "--memory", "256m", "--memory-swap", "256m", "--cpus", "0.5", "--stop-timeout", "5", "--ulimit", "nofile=4096:4096", "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m,uid=10001,gid=10001",
     "--network", network, "-e", "ANTHROPIC_API_KEY", "-e", `GATEWAY_MAX_REQUESTS=${maxRequests}`, "--entrypoint", "node", IMAGE, "/opt/agent/proxy/model-gateway.mjs"];
@@ -74,7 +74,7 @@ export function assertHardened(argv, { kind, runRoot }) {
   if (seen.get("--security-opt") !== "no-new-privileges:true") fail("security option must be exactly no-new-privileges:true");
   if (!NAME_RE.test(seen.get("--name") ?? "")) fail("bad container name");
   const pids = Number(seen.get("--pids-limit")); if (!(pids >= 16 && pids <= 1024)) fail("pids limit out of range");
-  const mem = /^(\d{1,4})([mg])$/.exec(seen.get("--memory") ?? ""); if (!mem || Number(mem[1]) * (mem[2] === "g" ? 1024 : 1) > 8192) fail("memory limit missing or too large");
+  const mem = /^(\d{1,4})([mg])$/.exec(seen.get("--memory") ?? ""); if (!mem || Number(mem[1]) <= 0 || Number(mem[1]) * (mem[2] === "g" ? 1024 : 1) > 8192) fail("memory limit missing or too large");
   if (seen.get("--memory-swap") !== seen.get("--memory")) fail("swap must equal memory (no swap)");
   const cpus = Number(seen.get("--cpus")); if (!(cpus > 0 && cpus <= 4)) fail("cpu limit out of range");
   const st = Number(seen.get("--stop-timeout")); if (!(st >= 1 && st <= 30)) fail("stop timeout missing");
@@ -88,7 +88,10 @@ export function assertHardened(argv, { kind, runRoot }) {
   else if (!/^agentnet-[a-z0-9-]+$/.test(net)) fail("must use the per-run internal network");
 
   // tmpfs
-  for (const t of tmpfs) if (!TMPFS_RE.test(t)) fail(`tmpfs not allowed: ${t}`);
+  for (const t of tmpfs) {
+    if (!TMPFS_RE.test(t)) fail(`tmpfs not allowed: ${t}`);
+    const sz = /size=(\d+)([mg])/.exec(t); if (!sz || Number(sz[1]) <= 0 || Number(sz[1]) * (sz[2] === "g" ? 1024 : 1) > 4096) fail(`tmpfs size out of range: ${t}`);
+  }
   const mp = new Set(tmpfs.map((t) => t.split(":")[0]));
   if (gw) { if (!mp.has("/tmp") || mp.size !== 1) fail("gateway tmpfs must be /tmp only"); }
   else for (const need of ["/work", "/home/agent", "/tmp", "/out"]) if (!mp.has(need)) fail(`missing tmpfs ${need}`);

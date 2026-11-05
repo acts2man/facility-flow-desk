@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { git } from "../../../infra/agent/lib/changeSet.mjs";
 import { judgeChange } from "../../../infra/agent/lib/judge.mjs";
 import { validateTask } from "../../../infra/agent/lib/task.mjs";
@@ -60,11 +60,32 @@ export function treeWithPaths({ repoRoot, base, tree, paths }) {
   } finally { fs.rmSync(path.dirname(idxFile), { recursive: true, force: true }); }
 }
 
+/**
+ * The archive fed to a verification container must contain EXACTLY the files of the tree: `git archive` honours export-ignore from
+ * .gitattributes inside the tree, which could hide files from the check that are still published. Compare lists; refuse on any gap.
+ */
+export function archiveMatchesTree({ repoRoot, tree, tar }) {
+  const want = git(["ls-tree", "-r", "-z", "--name-only", tree], { cwd: repoRoot }).toString("utf8").split("\0").filter(Boolean).sort();
+  const r = spawnSync("tar", ["-t", "-f", "-"], { input: tar, maxBuffer: 256 * 1024 * 1024 });
+  if (r.status !== 0) return false;
+  const got = r.stdout.toString("utf8").split("\n").filter((l) => l && !l.endsWith("/")).sort();
+  return got.length === want.length && got.every((x, i) => x === want[i]);
+}
+
+/** Publisher/agent code must equal origin/main. Called before verification when publishing, and again inside publish(). */
+export function assertToolingMatchesMain({ repoRoot, run }) {
+  const must = (r, what) => { if (r.code !== 0) throw new Error(`${what} failed: ${text(r.stderr).trim().slice(0, 300)}`); return r; };
+  must(run("git", ["fetch", "origin", "main"], { cwd: repoRoot }), "git fetch");
+  if (run("git", ["diff", "--quiet", "origin/main", "--", "scripts/agent", "infra/agent"], { cwd: repoRoot }).code !== 0) throw new Error("publisher/agent code in this checkout differs from origin/main; publish only with reviewed, merged tooling");
+  if (text(run("git", ["status", "--porcelain", "--", "scripts/agent", "infra/agent"], { cwd: repoRoot }).stdout).trim()) throw new Error("uncommitted changes in publisher/agent code");
+}
+
 /** One verification step in a fresh container. ok = exit code 0 and nothing else. */
 export function verifyStep({ run, repoRoot, tree, taskFile, runRoot, step }) {
   const name = `agentverify-${crypto.randomBytes(5).toString("hex")}`;
   const args = verifyArgs({ name, taskFile, step }); assertHardened(args, { kind: "verify", runRoot });
   const tar = git(["archive", "--format=tar", tree], { cwd: repoRoot });
+  if (!archiveMatchesTree({ repoRoot, tree, tar })) return { step, ok: false, code: -1 };   // files hidden from the check (export-ignore) -> fail
   const r = run("docker", args, { input: tar, env: dockerEnv(), timeout: 45 * 60_000 });
   try { run("docker", ["rm", "-f", name], { env: dockerEnv() }); } catch { /* already gone (--rm) */ }
   return { step, ok: r.code === 0 && !r.timedOut, code: r.code };
@@ -96,6 +117,7 @@ export function prepare({ repoRoot, runDir, hostTaskFile, run, env = process.env
     const steps = [];
     const offline = selftestArgs({ name: `agentoffline-${crypto.randomBytes(5).toString("hex")}`, taskFile, offline: true }); assertHardened(offline, { kind: "selftest-offline", runRoot });
     const so = run("docker", offline, { env: dockerEnv(), timeout: 120_000 });
+    try { run("docker", ["rm", "-f", offline[offline.indexOf("--name") + 1]], { env: dockerEnv() }); } catch { /* --rm already removed it */ }
     steps.push({ step: "offline self-test", ok: so.code === 0, code: so.code });
     if (so.code !== 0) return fail("verify", "the offline verification sandbox failed its self-test", steps);
 
@@ -128,9 +150,7 @@ export function publish({ repoRoot, prepared, run }) {
   const again = judgeChange({ cwd: repoRoot, base: meta.source_sha, head: tree, task });
   if (!again.ok || again.files.map((f) => f.filename).sort().join("\n") !== prepared.files.map((f) => f.filename).sort().join("\n")) throw new Error("the verified tree no longer passes the policy; refusing to publish");
 
-  must(run("git", ["fetch", "origin", "main"], { cwd: repoRoot }), "git fetch");
-  if (run("git", ["diff", "--quiet", "origin/main", "--", "scripts/agent", "infra/agent"], { cwd: repoRoot }).code !== 0) throw new Error("publisher/agent code in this checkout differs from origin/main; publish only with reviewed, merged tooling");
-  if (text(run("git", ["status", "--porcelain", "--", "scripts/agent", "infra/agent"], { cwd: repoRoot }).stdout).trim()) throw new Error("uncommitted changes in publisher/agent code");
+  assertToolingMatchesMain({ repoRoot, run });
   if (text(must(run("git", ["ls-remote", "--heads", "origin", prepared.branch], { cwd: repoRoot }), "git ls-remote").stdout).trim()) throw new Error(`branch ${prepared.branch} already exists on origin; refusing to overwrite`);
 
   const commit = text(must(run("git", ["-c", "user.name=care-hub-agent", "-c", "user.email=agent@users.noreply.invalid", "-c", "core.hooksPath=/dev/null", "commit-tree", tree, "-p", meta.source_sha, "-m", `${prepared.title}\n\nTask: ${task.id}\nBase: ${meta.source_sha}`], { cwd: repoRoot }), "git commit-tree").stdout).trim();

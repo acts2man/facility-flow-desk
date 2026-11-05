@@ -68,6 +68,7 @@ export function validateTask(input) {
     if (star2 !== -1 && (star2 !== dirs.length - 1 || star2 < 3)) e(`allowed_paths: ${g} may only end in "/**" under at least three literal directories`);
     if (segs[segs.length - 1] === "**" && segs.length - 1 < 3) e(`allowed_paths: ${g} is too broad ("**" needs three literal directories before it)`);
     const literal = segs.filter((x) => !/[*?]/.test(x));
+    if (/[*?]/.test(g) && segs.slice(0, -1).filter((x) => !/[*?]/.test(x)).length < 3) e(`allowed_paths: ${g} uses a wildcard in a directory with fewer than three literal levels`);
     // the literal directories and the concretised pattern must not be protected
     const concrete = g.replace(/\*\*/g, "zz").replace(/[*?]/g, "z");
     for (const probe of [concrete, literal.join("/") + "/zz.js"]) {

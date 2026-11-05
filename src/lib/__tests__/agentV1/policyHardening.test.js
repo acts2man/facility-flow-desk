@@ -8,6 +8,7 @@ import path from "node:path";
 
 const f = (filename, over = {}) => ({ filename, status: "modified", mode: "100644", old_mode: "100644", added: 5, deleted: 0, binary: false, ...over });
 const newTest = f("src/lib/__tests__/thing.test.js", { status: "added", old_mode: "000000" });
+const NT = { "src/lib/__tests__/thing.test.js": { old: "", next: "it('n',()=>{expect(1).toBe(1)});" } };
 const rules = (r) => r.violations.map((v) => v.rule);
 const T = (over = {}) => baseTask({ allowed_paths: ["src/lib/thing.js", "src/lib/__tests__/thing.test.js", "src/lib/__tests__/old.test.js"], ...over });
 
@@ -32,7 +33,7 @@ describe("H1: protected paths cover money, finance, payroll, authorization and s
 });
 
 describe("H2: existing tests cannot be weakened", () => {
-  const ev = (files, contents, task = T()) => evaluateTestChanges({ files, task, contents });
+  const ev = (files, contents, task = T()) => evaluateTestChanges({ files, task, contents: { ...NT, ...contents } });
   const edit = (name, over = {}) => f(name, over);
   it("editing an existing test needs the task to name it", () => {
     expect(ev([edit("src/lib/__tests__/old.test.js"), newTest], { "src/lib/__tests__/old.test.js": { old: "it('a',()=>{expect(1).toBe(1)})", next: "it('a',()=>{expect(1).toBe(1);expect(2).toBe(2)})" } }).map((x) => x.rule)).toContain("test-modification");
@@ -63,13 +64,13 @@ describe("H2: existing tests cannot be weakened", () => {
   });
   it("a patch must carry a new test", () => {
     expect(rules(evaluatePatch({ files: [f("src/lib/thing.js")], task: T() }))).toContain("no-new-test");
-    expect(rules(evaluatePatch({ files: [f("src/lib/thing.js"), newTest], task: T() }))).not.toContain("no-new-test");
+    expect(rules(evaluatePatch({ files: [f("src/lib/thing.js"), newTest], task: T(), testContents: NT }))).not.toContain("no-new-test");
   });
   it("counts assertions in common styles", () => { expect(countAssertions("expect(a).toBe(1); assert.equal(1,1); expect.soft(x)")).toBeGreaterThanOrEqual(2); expect(isTestFile("a/__tests__/b.js")).toBe(true); expect(isTestFile("a/b.test.jsx")).toBe(true); expect(isTestFile("a/b.js")).toBe(false); });
   it("bugfix: the declared regression test must be a NEW file in the patch", () => {
     const bug = T({ type: "bugfix", regression_test: "src/lib/__tests__/thing.test.js" });
-    expect(rules(evaluatePatch({ files: [f("src/lib/thing.js"), f("src/lib/__tests__/other.test.js", { status: "added" })], task: bug }))).toContain("no-regression-test");
-    expect(rules(evaluatePatch({ files: [f("src/lib/thing.js"), newTest], task: bug }))).not.toContain("no-regression-test");
+    expect(rules(evaluatePatch({ files: [f("src/lib/thing.js"), f("src/lib/__tests__/other.test.js", { status: "added" })], task: bug, testContents: NT }))).toContain("no-regression-test");
+    expect(rules(evaluatePatch({ files: [f("src/lib/thing.js"), newTest], task: bug, testContents: NT }))).not.toContain("no-regression-test");
   });
 });
 

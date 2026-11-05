@@ -11,8 +11,8 @@ export function judgeChange({ cwd, base, head = "INDEX", task }) {
   if (added === null) return { ok: false, files, totals: { files: files.length, added: 0 }, violations: [{ rule: "unreadable", file: '""', why: "a diff could not be read" }] };
   const testContents = {};
   for (const f of files) {
-    if (!isTestFile(f.filename) || f.status !== "modified") continue;
-    testContents[f.filename] = { old: blobText({ cwd, rev: base, path: f.filename }), next: blobText({ cwd, rev: head, path: f.filename }) };
+    if (!isTestFile(f.filename) || f.status === "removed") continue;
+    testContents[f.filename] = { old: f.status === "added" ? "" : blobText({ cwd, rev: base, path: f.filename }), next: blobText({ cwd, rev: head, path: f.filename }) };
   }
   return { ...evaluatePatch({ files, task, added, testContents }), files };
 }

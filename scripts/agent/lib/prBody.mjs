@@ -2,8 +2,8 @@
 // nothing the agent or the verification code could write is copied into those claims. Agent text appears only inside a fenced,
 // truncated, neutralised block that is labelled untrusted. The agent does not influence the title.
 const ZW = String.fromCharCode(0x200b);
-const neutral = (s, max) => String(s ?? "").replace(/`/g, "'").replace(/@/g, "@" + ZW).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").slice(0, max);
-const md = (s) => String(s ?? "").replace(/[\r\n]+/g, " ").replace(/[`*_<>\[\]|@#()!\\]/g, (c) => (c === "@" ? "@" + ZW : "\\" + c));
+const neutral = (s, max) => String(s ?? "").replace(/`/g, "'").replace(/@/g, "@" + ZW).replace(/#(?=\d)/g, "#" + ZW).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").slice(0, max);
+const md = (s) => String(s ?? "").replace(/[\r\n]+/g, " ").replace(/#(?=\d)/g, "#" + ZW).replace(/[`*_<>\[\]|@#()!\\]/g, (c) => (c === "@" ? "@" + ZW : "\\" + c));
 const num = (n) => (Number.isFinite(Number(n)) ? Math.trunc(Number(n)) : 0);
 const LABEL = { "offline self-test": "Offline sandbox self-test", "verify-red": "Regression test FAILS on the unfixed code (red)", "verify-green": "Regression test PASSES on the fixed code (green)", verify: "Tests + build in a fresh no-network sandbox" };
 

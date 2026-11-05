@@ -15,7 +15,7 @@ import { runAgent, runInvestigation, claudeEnv, OUTPUT_FILES } from "./agent-loo
 import { git } from "./lib/changeSet.mjs";
 import { buildIndex } from "./lib/archIndex.mjs";
 import { frame } from "./lib/frame.mjs";
-import { runRegression, isRed, isGreen } from "./lib/vitestJson.mjs";
+import { runRegression, redOk, greenOk } from "./lib/vitestJson.mjs";
 import { PLACEHOLDER_KEY } from "./proxy/model-gateway.mjs";
 
 const WORK = "/work/repo", OUT = "/out", ARCH = "/work/arch/index.json";
@@ -88,7 +88,7 @@ try {
     } else {
       if (!task.regression_test) die("no regression_test in the task");
       const r = await runRegression({ file: task.regression_test, cwd: WORK });
-      ok = mode === "verify-red" ? isRed(r.result) : isGreen(r.result);
+      ok = mode === "verify-red" ? redOk(r) : greenOk(r);
       detail = { failed: r.result?.failed ?? null, passed: r.result?.passed ?? null };
     }
     console.log("VERIFYSTEP:" + JSON.stringify({ mode, ok, ...detail }));   // display only: the host trusts the exit code

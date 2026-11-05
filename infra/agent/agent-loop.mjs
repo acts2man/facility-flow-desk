@@ -13,7 +13,7 @@ import { git } from "./lib/changeSet.mjs";
 import { judgeChange } from "./lib/judge.mjs";
 import { runAll } from "./lib/cmd.mjs";
 import { MAX_REPAIR_CYCLES } from "./lib/task.mjs";
-import { runRegression, isRed, isGreen } from "./lib/vitestJson.mjs";
+import { runRegression, redOk, greenOk } from "./lib/vitestJson.mjs";
 import { extractJson, validateInvestigation } from "./lib/investigation.mjs";
 
 export const OUTPUT_FILES = ["changes.patch", "result.json", "pr-description.md", "test-log.txt", "repair-ledger.json", "investigation-raw.json"];
@@ -111,7 +111,7 @@ export async function runAgent({ task, repoDir, outDir, claudeBin = "claude", en
       const stray = verdict.files.filter((f) => f.filename !== task.regression_test);
       if (stray.length) { entry.stage = "reproduce"; entry.detail = `phase 1 may only add ${task.regression_test}; also changed: ${stray.map((f) => f.filename).join(", ")}`; prompt = repairPrompt(task, { kind: "reproduce phase", detail: entry.detail }); reason = "reproduce phase changed other files"; continue; }
       const r = await regress({ file: task.regression_test, cwd: repoDir, timeoutMs: cmdOpts.timeoutMs });
-      if (!isRed(r.result)) {
+      if (!redOk(r)) {
         entry.stage = "not-red"; entry.detail = r.result ? `the regression test did not fail (failed=${r.result.failed}, passed=${r.result.passed}); it must fail on the current code because of the bug` : "the regression test could not run (import or syntax error?) — it must run and fail an assertion";
         prompt = repairPrompt(task, { kind: "regression test is not red", detail: entry.detail }); reason = "regression test is not red"; continue;
       }
@@ -128,7 +128,7 @@ export async function runAgent({ task, repoDir, outDir, claudeBin = "claude", en
     if (task.type === "bugfix") {
       const g = await regress({ file: task.regression_test, cwd: repoDir, timeoutMs: cmdOpts.timeoutMs });
       const stillRed = red?.names.filter((n) => !g.result?.names.passed.includes(n)) ?? [];
-      if (!isGreen(g.result) || stillRed.length) { entry.stage = "not-green"; entry.detail = g.result ? `failed=${g.result.failed}, passed=${g.result.passed}, still failing: ${stillRed.join("; ").slice(0, 300)}` : "regression test could not run"; prompt = repairPrompt(task, { kind: "regression test is not green", detail: entry.detail }); reason = "regression test is not green"; continue; }
+      if (!greenOk(g) || stillRed.length) { entry.stage = "not-green"; entry.detail = g.result ? `failed=${g.result.failed}, passed=${g.result.passed}, still failing: ${stillRed.join("; ").slice(0, 300)}` : "regression test could not run"; prompt = repairPrompt(task, { kind: "regression test is not green", detail: entry.detail }); reason = "regression test is not green"; continue; }
     }
 
     const verify = await runAll(task.verify_commands, { ...cmdOpts, timeoutMs: Math.min(20 * 60_000, Math.max(1000, deadline - now())) });

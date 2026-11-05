@@ -36,7 +36,22 @@ export function isPrivateIp(ip) {
   return true;
 }
 
-export function createGateway({ apiKey, upstreamHost = "api.anthropic.com", upstreamPort = 443, transport = https, dialAddress = (a) => a, lookup = (h) => dns.lookup(h, { all: true }), maxBody = 8 * 1024 * 1024, maxRequests = 400, maxConcurrent = 8, log = () => {} }) {
+const BAD_BETA = /(mcp|web|code-execution|computer|files|skills|search)/i;
+const MODEL_RE = /^claude-[a-z0-9.\-]{3,60}$/;
+/** Server-side tools and MCP servers would let Anthropic's servers make outbound calls carrying the snapshot: refuse them. */
+export function inspectBody(buf, headers = {}) {
+  let j; try { j = JSON.parse(buf.toString("utf8")); } catch { return "body is not JSON"; }
+  if (!j || typeof j !== "object" || Array.isArray(j)) return "body is not an object";
+  if (j.mcp_servers !== undefined) return "mcp_servers refused";
+  if (j.container !== undefined) return "container refused";
+  if (j.model !== undefined && !MODEL_RE.test(String(j.model))) return "model not allowed";
+  for (const t of Array.isArray(j.tools) ? j.tools : []) if (t && typeof t === "object" && t.type !== undefined && t.type !== "custom") return `server tool ${String(t.type).slice(0, 40)} refused`;
+  const beta = String(headers["anthropic-beta"] ?? "");
+  if (beta.split(",").some((b) => BAD_BETA.test(b.trim()))) return "anthropic-beta feature refused";
+  return null;
+}
+
+export function createGateway({ apiKey, upstreamHost = "api.anthropic.com", upstreamPort = 443, transport = https, dialAddress = (a) => a, lookup = (h) => dns.lookup(h, { all: true }), maxBody = 8 * 1024 * 1024, maxRequests = 2000, maxConcurrent = 8, log = () => {} }) {
   if (!apiKey) throw new Error("gateway needs the real model key");
   let served = 0, active = 0;
   const server = http.createServer(async (req, res) => {
@@ -53,6 +68,9 @@ export function createGateway({ apiKey, upstreamHost = "api.anthropic.com", upst
 
     let bytes = 0; const chunks = [];
     for await (const c of req) { bytes += c.length; if (bytes > maxBody) { reply(413, "body too large"); req.destroy(); return; } chunks.push(c); }
+    const bodyBuf = Buffer.concat(chunks);
+    const refusal = inspectBody(bodyBuf, req.headers);
+    if (refusal) { log({ event: "refused", code: 400, why: refusal }); return reply(400, refusal); }
     let addrs;
     try { addrs = await lookup(upstreamHost); } catch { return reply(502, "upstream lookup failed"); }
     const list = Array.isArray(addrs) ? addrs : [addrs];
@@ -61,14 +79,14 @@ export function createGateway({ apiKey, upstreamHost = "api.anthropic.com", upst
     const headers = {};
     for (const h of PASS_REQ) if (req.headers[h]) headers[h] = req.headers[h];
     headers["x-api-key"] = apiKey; headers.host = upstreamHost; headers["content-length"] = String(bytes);
-    const up = transport.request({ host: dialAddress(list[0].address), port: upstreamPort, servername: upstreamHost, method: "POST", path: url.pathname + url.search, headers, timeout: 15 * 60_000 }, (ur) => {
+    const up = transport.request({ host: dialAddress((list.find((a) => a.family === 4) ?? list[0]).address), port: upstreamPort, servername: upstreamHost, method: "POST", path: url.pathname + url.search, headers, timeout: 15 * 60_000 }, (ur) => {
       const out = {}; for (const h of PASS_RES) if (ur.headers[h]) out[h] = ur.headers[h];
       res.writeHead(ur.statusCode ?? 502, out); ur.pipe(res);
     });
     up.on("timeout", () => up.destroy());
     up.on("error", () => reply(502, "upstream error"));
     res.on("close", () => up.destroy());
-    up.end(Buffer.concat(chunks));
+    up.end(bodyBuf);
     log({ event: "forwarded", path: url.pathname, bytes });
   });
   server.on("connect", (req, socket) => { socket.end("HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n"); });
@@ -80,5 +98,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) { console.error("ANTHROPIC_API_KEY missing"); process.exit(2); }
   const port = Number(process.env.GATEWAY_PORT ?? 3128);
-  createGateway({ apiKey, maxRequests: Number(process.env.GATEWAY_MAX_REQUESTS ?? 400), log: (e) => console.log(JSON.stringify(e)) }).listen(port, "0.0.0.0", () => console.log(JSON.stringify({ event: "listening", port })));
+  setTimeout(() => process.exit(0), Number(process.env.GATEWAY_LIFETIME_S ?? 4 * 3600) * 1000);   // never outlives a run, even if the launcher is killed
+  createGateway({ apiKey, maxRequests: Number(process.env.GATEWAY_MAX_REQUESTS ?? 2000), log: (e) => console.log(JSON.stringify(e)) }).listen(port, "0.0.0.0", () => console.log(JSON.stringify({ event: "listening", port })));
 }

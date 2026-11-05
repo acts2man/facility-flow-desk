@@ -28,12 +28,12 @@ describe("model gateway", () => {
   });
   it("injects the real key, drops client credentials and cookies, and strips response cookies", async () => {
     const r = await rig();
-    const res = await r.call("POST", "/v1/messages?beta=true", { headers: { "content-type": "application/json", "x-api-key": PLACEHOLDER_KEY, authorization: "Bearer stolen", cookie: "s=1", "anthropic-version": "2023-06-01", "x-forwarded-for": "1.2.3.4" }, body: '{"model":"m"}' });
+    const res = await r.call("POST", "/v1/messages?beta=true", { headers: { "content-type": "application/json", "x-api-key": PLACEHOLDER_KEY, authorization: "Bearer stolen", cookie: "s=1", "anthropic-version": "2023-06-01", "x-forwarded-for": "1.2.3.4" }, body: '{"model":"claude-test-1"}' });
     expect(res.status).toBe(200); expect(res.body).toContain("ok");
     const got = r.seen[0];
     expect(got.headers["x-api-key"]).toBe(REAL);
     expect(got.headers.authorization).toBeUndefined(); expect(got.headers.cookie).toBeUndefined(); expect(got.headers["x-forwarded-for"]).toBeUndefined();
-    expect(got.headers["anthropic-version"]).toBe("2023-06-01"); expect(got.body).toBe('{"model":"m"}'); expect(got.url).toBe("/v1/messages?beta=true");
+    expect(got.headers["anthropic-version"]).toBe("2023-06-01"); expect(got.body).toBe('{"model":"claude-test-1"}'); expect(got.url).toBe("/v1/messages?beta=true");
     expect(res.headers["set-cookie"]).toBeUndefined(); expect(res.headers["x-secret"]).toBeUndefined();
     expect(JSON.stringify(res)).not.toContain(REAL);
     r.close();

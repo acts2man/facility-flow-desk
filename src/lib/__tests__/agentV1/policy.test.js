@@ -11,7 +11,7 @@ const rules = (r) => r.violations.map((v) => v.rule);
 describe("patch policy (pure)", () => {
   const task = baseTask();
   it("accepts an in-scope ordinary change", () => {
-    expect(evaluatePatch({ files: [f("src/lib/thing.js"), f("src/lib/__tests__/thing.test.js", { status: "added", old_mode: "000000" })], task }).ok).toBe(true);
+    expect(evaluatePatch({ files: [f("src/lib/thing.js"), f("src/lib/__tests__/thing.test.js", { status: "added", old_mode: "000000" })], task, testContents: { "src/lib/__tests__/thing.test.js": { old: "", next: "it('x',()=>{expect(1).toBe(1)})" } } }).ok).toBe(true);
   });
   it("refuses an empty patch", () => { expect(rules(evaluatePatch({ files: [], task }))).toContain("empty"); });
   it.each([

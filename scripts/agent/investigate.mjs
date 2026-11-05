@@ -15,6 +15,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   if (!taskFile) { console.error("usage: investigate.mjs <task.json> [--ref origin/main]"); process.exit(64); }
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
   try {
+    if (ref === "origin/main") run("git", ["fetch", "origin", "main"], { cwd: repoRoot });   // snapshot the current main, not a stale local copy
     const r = await launch({ mode: "investigate", repoRoot, taskFile: path.resolve(taskFile), ref, run: runAsync, runSync: run });
     console.log(JSON.stringify({ run_dir: r.runDir, source_sha: r.sha, status: r.report?.status ?? r.result?.status, elevated_reason: r.report?.elevated_reason || undefined, output_ok: r.outputOk, problems: r.problems }, null, 2));
     if (r.report) console.log(`\nRead: ${path.join(r.runDir, "investigation.md")}`);

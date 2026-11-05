@@ -15,6 +15,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   if (!taskFile) { console.error("usage: run-agent.mjs <task.json> [--investigation <investigation.json>] [--ref origin/main]"); process.exit(64); }
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
   try {
+    if (ref === "origin/main") run("git", ["fetch", "origin", "main"], { cwd: repoRoot });   // snapshot the current main, not a stale local copy
     const r = await launch({ mode: "implement", repoRoot, taskFile: path.resolve(taskFile), investigationFile: investigationFile && path.resolve(investigationFile), ref, run: runAsync, runSync: run });
     console.log(JSON.stringify({ run_dir: r.runDir, source_sha: r.sha, status: r.result?.status, reason: r.result?.reason, agent_exit: r.agentExit, timed_out: r.timedOut, output_ok: r.outputOk, problems: r.problems }, null, 2));
     console.log(`\nNext: node scripts/agent/publish.mjs ${r.runDir} ${taskFile}`);

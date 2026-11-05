@@ -33,3 +33,7 @@ export function runRegression({ file, cwd, timeoutMs = 10 * 60_000 }) {
     child.on("close", (code) => { clearTimeout(timer); try { process.kill(-child.pid, "SIGKILL"); } catch { /* none left */ } resolve({ code: code ?? 1, result: parseVitestJson(out) }); });
   });
 }
+
+/** Both the reporter output AND the process exit code must agree (stdout alone can be forged by test code). */
+export const redOk = (run) => !!run && run.code !== 0 && isRed(run.result);
+export const greenOk = (run) => !!run && run.code === 0 && isGreen(run.result);
