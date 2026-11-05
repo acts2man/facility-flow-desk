@@ -10,6 +10,7 @@
 // Anything that cannot be classified is refused (fail closed).
 
 import { scanText } from "./secretScan.mjs";
+import { evaluateTestChanges } from "./testPolicy.mjs";
 
 /** Convert a glob (`**`, `*`, `?`) to an anchored RegExp. `**` crosses `/`; `*` and `?` do not. */
 export function globToRegExp(glob) {
@@ -81,8 +82,33 @@ export const HARD_DENY_GLOBS = [
   ".env*", "**/.env*", "**/*.sql", "**/*.pem", "**/*.key", "**/*.p12", "**/node_modules/**", "**/dist/**",
 ];
 
-/** Files whose NAME suggests money, credentials or access control are refused wherever they live. Fail closed. */
-export const NAME_DENY_REGEX = /(billing|payment|payout|invoice|payroll|1099|credential|secret|password|token|ledger|migration|permission)/i;
+/**
+ * Files whose NAME suggests money, credentials, access control or an external integration are refused wherever they live.
+ * Matched case-insensitively against the base name. Fail closed: a false positive costs an elevated review, a miss costs more.
+ */
+export const NAME_DENY_REGEX = /(billing|payment|payout|invoice|payroll|1099|credential|secret|password|token|ledger|migration|permission|auth|access|guard|role|route|session|policy|rls|supabase|netlify|stripe|telnyx|resend|pingram|cron|financ|collection|bedlease|loan|mastercare|statement|impersonat)/i;
+
+/** Any DIRECTORY segment matching this puts the whole subtree out of reach (billing, finance, payroll, access, exec-only sections...). */
+export const SENSITIVE_SEGMENT_REGEX = /^(billing|finance|financial|collections?|bedlease|loans?|payroll|payments?|payouts?|hostedpay|security|adminpersonnel|admin|lawsuits?|licensing|permits?|insurancecheck|accounting|vendors?|qb|ivr|budget|timesheets?|workforce|transactions?|system|communications|auth|contexts|__fixtures__|migrations?|functions)$/i;
+
+/** Tests that guard security, access or the agent itself: never added to, edited or relaxed by the agent. */
+export const PROTECTED_TEST_GLOBS = [
+  "**/__tests__/agentV1/**", "**/__tests__/lock*.test.*", "**/__tests__/*Guard*.test.*", "**/__tests__/*guard*.test.*",
+  "supabase/functions/**/__tests__/**",
+];
+
+/** Why a path may never be changed through the ordinary workflow, or null. Ordered: structural, hard list, directories, names. */
+export function protectedReason(path) {
+  const odd = unusualPathReason(path);
+  if (odd) return { rule: "unusual-path", why: odd };
+  if (matchesAny(HARD_DENY_GLOBS, path)) return { rule: "hard-deny", why: "protected path: never changed by the agent" };
+  const segs = path.split("/");
+  const dir = segs.slice(0, -1).find((sgm) => SENSITIVE_SEGMENT_REGEX.test(sgm));
+  if (dir) return { rule: "sensitive-dir", why: `directory "${dir}" holds money, access or executive-only code` };
+  if (NAME_DENY_REGEX.test(segs[segs.length - 1])) return { rule: "name-deny", why: "the file name suggests money, credentials or access control" };
+  if (matchesAny(PROTECTED_TEST_GLOBS, path)) return { rule: "protected-test", why: "this test guards security or the agent and is never edited" };
+  return null;
+}
 
 /** Added lines matching these are refused in every task. */
 export const ALWAYS_FORBIDDEN_ADDED = [
@@ -93,6 +119,18 @@ export const ALWAYS_FORBIDDEN_ADDED = [
   { label: "document.write", re: /\bdocument\.write\s*\(/ },
   { label: "dangerouslySetInnerHTML", re: /dangerouslySetInnerHTML/ },
   { label: "inline <script>", re: /<script[\s>]/i },
+  // Obfuscation and exfiltration routes that a static review can miss.
+  { label: "computed global access", re: /\b(globalThis|window|self|global)\s*\[/ },
+  { label: ".constructor()", re: /\.constructor\s*\(/ },
+  { label: "dynamic import of a non-literal", re: /\bimport\s*\(\s*[^'"`\s)]/ },
+  { label: "navigator.sendBeacon", re: /\bsendBeacon\b/ },
+  { label: "WebSocket/EventSource", re: /\b(WebSocket|EventSource)\b/ },
+  { label: "XMLHttpRequest", re: /\bXMLHttpRequest\b/ },
+  { label: "new Image()", re: /\bnew\s+Image\s*\(/ },
+  { label: "importScripts/Worker", re: /\b(importScripts|SharedWorker|ServiceWorker)\b/ },
+  { label: "document.cookie", re: /\bdocument\.cookie\b/ },
+  { label: "process.env / import.meta.env read", re: /\b(process\.env|import\.meta\.env)\b/ },
+  { label: "string-built identifier", re: /["'](ev|Fun|child_|proc)["']\s*\+\s*["']/ },
 ];
 
 const DEFAULT_CAPS = { max_files: 6, max_added_lines: 600 };
@@ -103,7 +141,7 @@ const DEFAULT_CAPS = { max_files: 6, max_added_lines: 600 };
  * @param added  optional { [path]: [{ line, text }] } added lines per file, for the content scan
  * @returns { ok, violations: [{ rule, file, why }], totals }
  */
-export function evaluatePatch({ files, task, added = null }) {
+export function evaluatePatch({ files, task, added = null, testContents = null }) {
   const violations = [];
   const v = (rule, file, why) => violations.push({ rule, file: JSON.stringify(String(file)), why });
   const maxFiles = task.max_files ?? DEFAULT_CAPS.max_files;
@@ -126,9 +164,9 @@ export function evaluatePatch({ files, task, added = null }) {
     if (f.status === "modified" && f.old_mode && f.mode && f.old_mode !== f.mode) v("mode-change", p, `file mode ${f.old_mode} -> ${f.mode}`);
     if (f.status === "added" && f.mode && f.mode !== "100644") v("mode", p, `new file has mode ${f.mode}; only plain 100644 files are allowed`);
     if (f.binary) v("binary", p, "binary files are not allowed");
-    if (matchesAny(HARD_DENY_GLOBS, p)) v("hard-deny", p, "protected path: never changed by the agent");
+    const prot = protectedReason(p);
+    if (prot) v(prot.rule, p, prot.why);
     if (extraDeny.length && matchesAny(extraDeny, p)) v("task-forbidden", p, "the task forbids this path");
-    if (NAME_DENY_REGEX.test(p.split("/").pop())) v("name-deny", p, "the file name suggests money, credentials or access control");
     if (!matchesAny(allowed, p)) v("not-allowed", p, "not in the task's allowed_paths");
     addedLines += Number.isFinite(f.added) ? f.added : 0;
   }
@@ -144,5 +182,6 @@ export function evaluatePatch({ files, task, added = null }) {
       }
     }
   }
+  for (const tv of evaluateTestChanges({ files, task, contents: testContents })) v(tv.rule, tv.file, tv.why);
   return { ok: violations.length === 0, violations, totals: { files: files.length, added: addedLines } };
 }

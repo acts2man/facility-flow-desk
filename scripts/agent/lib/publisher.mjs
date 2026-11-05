@@ -1,23 +1,35 @@
-// Trusted publisher core. Runs on the host with the OWNER's credentials; the agent never sees them. Everything the agent
-// produced is treated as hostile input: only changes.patch is applied, and only after it is judged against the host's own
-// copy of the task. Verification re-runs in a fresh no-network container. Any failure stops with a reason; nothing is skipped.
+// Trusted publisher core. Runs on the host with the OWNER's credentials; the agent never sees them. Everything the agent produced is
+// hostile input: only changes.patch is used, it is applied in a throw-away worktree and the RESULTING TREE is judged against the host's
+// own copy of the task. Verification happens in fresh no-network containers, one step per container, and the only trusted result of a
+// step is the container's EXIT CODE. What is published is the verified tree object itself (commit-tree), never a re-applied patch,
+// and it is re-judged from git objects immediately before the push.
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { evaluatePatch } from "../../../infra/agent/lib/policy.mjs";
-import { changedFiles, addedLinesByFile, git } from "../../../infra/agent/lib/changeSet.mjs";
-import { validateTask } from "../../../infra/agent/lib/task.mjs";
-import { checkOutDir } from "./outputCheck.mjs";
-import { buildPrBody } from "./prBody.mjs";
-import { verifyArgs, assertHardened } from "./dockerArgs.mjs";
-import { IMAGE } from "./launcher.mjs";
-import { text } from "./exec.mjs";
 import crypto from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { git } from "../../../infra/agent/lib/changeSet.mjs";
+import { judgeChange } from "../../../infra/agent/lib/judge.mjs";
+import { validateTask } from "../../../infra/agent/lib/task.mjs";
+import { investigationCoversTask } from "../../../infra/agent/lib/investigation.mjs";
+import { buildPrBody } from "./prBody.mjs";
+import { verifyArgs, selftestArgs, assertHardened, IMAGE } from "./dockerArgs.mjs";
+import { containsSecretValue } from "./secretValue.mjs";
+import { text, dockerEnv } from "./exec.mjs";
 
 const fail = (stage, why, detail) => ({ ok: false, stage, why, detail });
 const readJson = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
+const MAX = { "changes.patch": 5 * 1024 * 1024, default: 1024 * 1024 };
+const STAGES = new Set(["passed", "tests", "verify", "policy", "reproduce", "not-red", "not-green", "red-confirmed", "model", "timeout", "valid"]);
 
-/** Judge a patch against a task in a throw-away worktree. Returns { ok, stage, ...} and, on success, the verified tree. */
+/** Read a host-written output file: regular file only, size capped. */
+function readOut(dir, name) {
+  const p = path.join(dir, name); const st = fs.lstatSync(p);
+  if (!st.isFile() || st.size > (MAX[name] ?? MAX.default)) throw new Error(`${name} is not an acceptable file`);
+  return fs.readFileSync(p);
+}
+
+/** Apply the patch in a throw-away worktree and judge the resulting tree. */
 export function judgePatch({ repoRoot, sha, patchFile, task }) {
   const wt = fs.mkdtempSync(path.join(os.tmpdir(), "care-hub-publish-"));
   const cleanup = () => { try { git(["worktree", "remove", "--force", wt], { cwd: repoRoot }); } catch { /* best effort */ } fs.rmSync(wt, { recursive: true, force: true }); };
@@ -25,71 +37,105 @@ export function judgePatch({ repoRoot, sha, patchFile, task }) {
     git(["worktree", "add", "--detach", wt, sha], { cwd: repoRoot });
     try { git(["apply", "--check", "--index", "--whitespace=nowarn", patchFile], { cwd: wt }); git(["apply", "--index", "--whitespace=nowarn", patchFile], { cwd: wt }); }
     catch (e) { return { ...fail("apply", "the patch does not apply cleanly to the snapshot commit", String(e.stderr ?? e.message).slice(0, 300)), cleanup }; }
-    const files = changedFiles({ cwd: wt, base: sha, head: "INDEX" });
-    const added = addedLinesByFile({ cwd: wt, base: sha, head: "INDEX", files });
-    if (added === null) return { ...fail("policy", "a diff could not be read"), cleanup };
-    const verdict = evaluatePatch({ files, task, added });
+    const verdict = judgeChange({ cwd: wt, base: sha, head: "INDEX", task });
     if (!verdict.ok) return { ...fail("policy", "patch violates the policy", verdict.violations), cleanup };
     const tree = git(["write-tree"], { cwd: wt }).toString().trim();
-    return { ok: true, wt, tree, files, totals: verdict.totals, cleanup };
+    return { ok: true, tree, files: verdict.files, totals: verdict.totals, cleanup };
   } catch (e) { return { ...fail("worktree", "could not prepare the worktree", String(e.message).slice(0, 300)), cleanup }; }
 }
 
-export function verifyInContainer({ run, repoRoot, tree, taskFile, runDir }) {
-  const vout = path.join(runDir, "verify-out"); fs.mkdirSync(vout, { recursive: true, mode: 0o777 }); fs.chmodSync(vout, 0o777);
-  const args = verifyArgs({ name: `agentverify-${crypto.randomBytes(4).toString("hex")}`, image: IMAGE, outDir: vout, taskFile });
-  assertHardened(args, { kind: "verify" });
+/** Base tree + ONLY the given paths taken from `tree`. This is the tree the regression test must fail on. */
+export function treeWithPaths({ repoRoot, base, tree, paths }) {
+  const idxFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "care-hub-idx-")), "index");
+  const env = { ...process.env, GIT_INDEX_FILE: idxFile };
+  const g = (args, input) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: repoRoot, env, input, maxBuffer: 64 * 1024 * 1024 }).toString().trim();
+  try {
+    g(["read-tree", base]);
+    for (const p of paths) {
+      const ls = g(["ls-tree", tree, "--", p]); const m = /^(\d{6}) blob ([0-9a-f]+)\t/.exec(ls);
+      if (!m) throw new Error(`regression test not in the patched tree: ${p}`);
+      g(["update-index", "--add", "--cacheinfo", `${m[1]},${m[2]},${p}`]);
+    }
+    return g(["write-tree"]);
+  } finally { fs.rmSync(path.dirname(idxFile), { recursive: true, force: true }); }
+}
+
+/** One verification step in a fresh container. ok = exit code 0 and nothing else. */
+export function verifyStep({ run, repoRoot, tree, taskFile, runRoot, step }) {
+  const name = `agentverify-${crypto.randomBytes(5).toString("hex")}`;
+  const args = verifyArgs({ name, taskFile, step }); assertHardened(args, { kind: "verify", runRoot });
   const tar = git(["archive", "--format=tar", tree], { cwd: repoRoot });
-  const r = run("docker", args, { input: tar, env: { PATH: process.env.PATH, HOME: process.env.HOME, DOCKER_HOST: process.env.DOCKER_HOST }, timeout: 45 * 60_000 });
-  let verify = null; try { verify = readJson(path.join(vout, "verify.json")); } catch { /* handled below */ }
-  if (r.code !== 0 || !verify?.ok) return fail("verify", "independent verification did not pass", verify?.results?.filter((x) => x.code !== 0).map((x) => `${x.command} -> exit ${x.code}`) ?? text(r.stderr).slice(0, 300));
-  return { ok: true, verify };
+  const r = run("docker", args, { input: tar, env: dockerEnv(), timeout: 45 * 60_000 });
+  try { run("docker", ["rm", "-f", name], { env: dockerEnv() }); } catch { /* already gone (--rm) */ }
+  return { step, ok: r.code === 0 && !r.timedOut, code: r.code };
 }
 
 /** Everything up to (not including) pushing. */
-export function prepare({ repoRoot, runDir, hostTaskFile, run }) {
+export function prepare({ repoRoot, runDir, hostTaskFile, run, env = process.env }) {
   const meta = readJson(path.join(runDir, "meta.json"));
   const rawTask = fs.readFileSync(hostTaskFile);
   if (crypto.createHash("sha256").update(rawTask).digest("hex") !== meta.task_sha256) return fail("task", "the task file changed since the run started");
   const v = validateTask(JSON.parse(rawTask.toString("utf8")));
   if (!v.ok) return fail("task", "task invalid", v.errors);
   const task = v.task;
+  if (meta.mode !== "implement") return fail("task", "this run was an investigation, not an implementation");
+  if (task.require_investigation && !meta.investigation_sha256) return fail("task", "this task requires an investigation and the run did not use one");
   const outDir = path.join(runDir, "out");
-  const oc = checkOutDir(outDir);
-  if (!oc.ok) return fail("output", "agent output rejected", oc.problems);
-  let result; try { result = readJson(path.join(outDir, "result.json")); } catch { return fail("output", "result.json unreadable"); }
-  if (result.status !== "passed" || result.task_id !== task.id) return fail("output", `agent did not pass (status ${result.status}: ${result.reason || "no reason"})`);
+  let result, patchBuf;
+  try { result = JSON.parse(readOut(outDir, "result.json")); patchBuf = readOut(outDir, "changes.patch"); } catch (e) { return fail("output", `agent output unusable: ${e.message}`); }
+  if (result.status !== "passed" || result.task_id !== task.id) return fail("output", `agent did not pass (status ${String(result.status).slice(0, 20)})`);
+  if (env.ANTHROPIC_API_KEY && containsSecretValue(patchBuf, env.ANTHROPIC_API_KEY)) return fail("output", "the patch contains the model key");
+
+  const runRoot = path.dirname(runDir);
+  // The verification containers mount a fresh copy of the host-verified task file from inside the run directory.
+  fs.mkdirSync(path.join(runDir, "verify"), { recursive: true, mode: 0o700 });
+  const taskFile = path.join(runDir, "verify", "task.json"); fs.writeFileSync(taskFile, rawTask, { mode: 0o644 });
   const judged = judgePatch({ repoRoot, sha: meta.source_sha, patchFile: path.join(outDir, "changes.patch"), task });
   try {
     if (!judged.ok) return fail(judged.stage, judged.why, judged.detail);
-    const ver = verifyInContainer({ run, repoRoot, tree: judged.tree, taskFile: hostTaskFile, runDir });
-    if (!ver.ok) return ver;
-    let ledger = []; try { ledger = readJson(path.join(outDir, "repair-ledger.json")); } catch { /* optional */ }
-    let notes = ""; try { notes = fs.readFileSync(path.join(outDir, "pr-description.md"), "utf8"); } catch { /* optional */ }
-    const body = buildPrBody({ task, result, verify: ver.verify, files: judged.files, totals: judged.totals, ledger, agentNotes: notes, sourceSha: meta.source_sha });
-    fs.writeFileSync(path.join(runDir, "verify.json"), JSON.stringify(ver.verify, null, 2));
+    const steps = [];
+    const offline = selftestArgs({ name: `agentoffline-${crypto.randomBytes(5).toString("hex")}`, taskFile, offline: true }); assertHardened(offline, { kind: "selftest-offline", runRoot });
+    const so = run("docker", offline, { env: dockerEnv(), timeout: 120_000 });
+    steps.push({ step: "offline self-test", ok: so.code === 0, code: so.code });
+    if (so.code !== 0) return fail("verify", "the offline verification sandbox failed its self-test", steps);
+
+    let redTree = null;
+    if (task.type === "bugfix") {
+      redTree = treeWithPaths({ repoRoot, base: meta.source_sha, tree: judged.tree, paths: [task.regression_test] });
+      steps.push(verifyStep({ run, repoRoot, tree: redTree, taskFile, runRoot, step: "verify-red" }));
+      if (!steps.at(-1).ok) return fail("verify", "the regression test does not fail on the unfixed code (not a reproduction)", steps);
+      steps.push(verifyStep({ run, repoRoot, tree: judged.tree, taskFile, runRoot, step: "verify-green" }));
+      if (!steps.at(-1).ok) return fail("verify", "the regression test does not pass on the fixed tree", steps);
+    }
+    steps.push(verifyStep({ run, repoRoot, tree: judged.tree, taskFile, runRoot, step: "verify" }));
+    if (!steps.at(-1).ok) return fail("verify", "tests/build did not pass in the independent sandbox", steps);
+
+    let ledger = []; try { ledger = JSON.parse(readOut(outDir, "repair-ledger.json")); } catch { /* optional */ }
+    let notes = ""; try { notes = readOut(outDir, "pr-description.md").toString("utf8"); } catch { /* optional */ }
+    const agent = { attempts: Number(result.attempts) || 0, cycles: Math.min(3, Number(result.repair_cycles_used) || 0), stages: (Array.isArray(ledger) ? ledger : []).slice(0, 8).map((l) => (STAGES.has(l?.stage) ? l.stage : "other")) };
+    let investigation = null; try { investigation = readJson(path.join(runDir, "investigation-used.json")); } catch { /* none */ }
+    const body = buildPrBody({ task, steps, files: judged.files, totals: judged.totals, agent, agentNotes: notes, sourceSha: meta.source_sha, investigation });
     fs.writeFileSync(path.join(runDir, "pr-body.md"), body);
-    return { ok: true, task, meta, body, title: `[agent] ${task.title}`.slice(0, 120), branch: `agent/${task.id}`, tree: judged.tree, patchFile: path.join(outDir, "changes.patch"), files: judged.files, totals: judged.totals };
+    return { ok: true, task, meta, body, steps, title: `[agent] ${task.title}`.slice(0, 120), branch: `agent/${task.id}`, tree: judged.tree, files: judged.files, totals: judged.totals };
   } finally { judged.cleanup?.(); }
 }
 
-/** Push agent/<id> and open a DRAFT PR with the owner's own credential. Refuses unless every precondition holds. */
+/** Push agent/<id> and open a DRAFT PR with the owner's own credential. Publishes the verified TREE after re-judging it from git objects. */
 export function publish({ repoRoot, prepared, run }) {
   const must = (r, what) => { if (r.code !== 0) throw new Error(`${what} failed: ${text(r.stderr).trim().slice(0, 300)}`); return r; };
+  const { tree, meta, task } = prepared;
+  try { git(["cat-file", "-e", `${tree}^{tree}`], { cwd: repoRoot }); } catch { throw new Error("the verified tree no longer exists in the repository"); }
+  const again = judgeChange({ cwd: repoRoot, base: meta.source_sha, head: tree, task });
+  if (!again.ok || again.files.map((f) => f.filename).sort().join("\n") !== prepared.files.map((f) => f.filename).sort().join("\n")) throw new Error("the verified tree no longer passes the policy; refusing to publish");
+
   must(run("git", ["fetch", "origin", "main"], { cwd: repoRoot }), "git fetch");
-  const diff = run("git", ["diff", "--quiet", "origin/main", "--", "scripts/agent", "infra/agent"], { cwd: repoRoot });
-  if (diff.code !== 0) throw new Error("publisher/agent code in this checkout differs from origin/main; publish only with reviewed, merged tooling");
+  if (run("git", ["diff", "--quiet", "origin/main", "--", "scripts/agent", "infra/agent"], { cwd: repoRoot }).code !== 0) throw new Error("publisher/agent code in this checkout differs from origin/main; publish only with reviewed, merged tooling");
   if (text(run("git", ["status", "--porcelain", "--", "scripts/agent", "infra/agent"], { cwd: repoRoot }).stdout).trim()) throw new Error("uncommitted changes in publisher/agent code");
-  const remote = text(must(run("git", ["ls-remote", "--heads", "origin", prepared.branch], { cwd: repoRoot }), "git ls-remote").stdout).trim();
-  if (remote) throw new Error(`branch ${prepared.branch} already exists on origin; refusing to overwrite`);
-  const wt = fs.mkdtempSync(path.join(os.tmpdir(), "care-hub-push-"));
-  try {
-    git(["worktree", "add", "--detach", wt, prepared.meta.source_sha], { cwd: repoRoot });
-    git(["apply", "--index", "--whitespace=nowarn", prepared.patchFile], { cwd: wt });
-    git(["-c", "user.name=care-hub-agent", "-c", "user.email=agent@users.noreply.invalid", "commit", "-q", "-m", `${prepared.title}\n\nTask: ${prepared.task.id}\nBase: ${prepared.meta.source_sha}`], { cwd: wt });
-    must(run("git", ["push", "origin", "HEAD:refs/heads/" + prepared.branch], { cwd: wt }), "git push");
-  } finally { try { git(["worktree", "remove", "--force", wt], { cwd: repoRoot }); } catch { /* best effort */ } fs.rmSync(wt, { recursive: true, force: true }); }
-  const bodyFile = path.join(os.tmpdir(), `care-hub-pr-${Date.now()}.md`); fs.writeFileSync(bodyFile, prepared.body);
+  if (text(must(run("git", ["ls-remote", "--heads", "origin", prepared.branch], { cwd: repoRoot }), "git ls-remote").stdout).trim()) throw new Error(`branch ${prepared.branch} already exists on origin; refusing to overwrite`);
+
+  const commit = text(must(run("git", ["-c", "user.name=care-hub-agent", "-c", "user.email=agent@users.noreply.invalid", "-c", "core.hooksPath=/dev/null", "commit-tree", tree, "-p", meta.source_sha, "-m", `${prepared.title}\n\nTask: ${task.id}\nBase: ${meta.source_sha}`], { cwd: repoRoot }), "git commit-tree").stdout).trim();
+  must(run("git", ["push", "origin", `${commit}:refs/heads/${prepared.branch}`], { cwd: repoRoot }), "git push");
+  const bodyFile = path.join(os.tmpdir(), `care-hub-pr-${Date.now()}.md`); fs.writeFileSync(bodyFile, prepared.body, { mode: 0o600 });
   try { return text(must(run("gh", ["pr", "create", "--draft", "--base", "main", "--head", prepared.branch, "--title", prepared.title, "--body-file", bodyFile], { cwd: repoRoot }), "gh pr create").stdout).trim(); }
   finally { fs.rmSync(bodyFile, { force: true }); }
 }

@@ -70,3 +70,12 @@ export function scanSnapshot(repoRoot, sha) {
 export function archiveTar(repoRoot, sha) {
   return G(["archive", "--format=tar", sha], repoRoot);
 }
+
+/** Build the architecture index for a commit in a throw-away worktree (used by the host to re-validate investigation reports). */
+export async function indexForCommit(repoRoot, sha) {
+  const fs = await import("node:fs"), os = await import("node:os"), path = await import("node:path");
+  const { buildIndex } = await import("../../../infra/agent/lib/archIndex.mjs");
+  const wt = fs.mkdtempSync(path.join(os.tmpdir(), "care-hub-index-"));
+  try { G(["worktree", "add", "--detach", wt, sha], repoRoot); return { index: buildIndex({ root: wt }), root: wt, cleanup: () => { try { G(["worktree", "remove", "--force", wt], repoRoot); } catch { /* best effort */ } fs.rmSync(wt, { recursive: true, force: true }); } }; }
+  catch (e) { fs.rmSync(wt, { recursive: true, force: true }); throw e; }
+}

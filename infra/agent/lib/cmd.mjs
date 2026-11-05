@@ -13,6 +13,7 @@ export function commandEnv(extra = {}) {
 
 /** Run one allowlisted project command. Never throws: failures are returned as { code !== 0 }. */
 export function runCommand(command, { cwd, env, timeoutMs = 20 * 60_000 }) {
+  timeoutMs = Math.max(1000, timeoutMs);
   return new Promise((resolve) => {
     if (!isAllowedCommand(command)) return resolve({ command, code: 126, ms: 0, tail: "command not allowed by the harness" });
     const [bin, ...args] = command.split(" ");
@@ -23,7 +24,7 @@ export function runCommand(command, { cwd, env, timeoutMs = 20 * 60_000 }) {
     child.stdout.on("data", add); child.stderr.on("data", add);
     const timer = setTimeout(() => { try { process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ } add(`\n[harness] killed after ${Math.round(timeoutMs / 1000)}s\n`); }, timeoutMs);
     child.on("error", (err) => { clearTimeout(timer); resolve({ command, code: 127, ms: Date.now() - started, tail: String(err.message) }); });
-    child.on("close", (code, signal) => { clearTimeout(timer); resolve({ command, code: code ?? (signal ? 137 : 1), ms: Date.now() - started, tail: keepTail(out) }); });
+    child.on("close", (code, signal) => { clearTimeout(timer); try { process.kill(-child.pid, "SIGKILL"); } catch { /* none left */ } resolve({ command, code: code ?? (signal ? 137 : 1), ms: Date.now() - started, tail: keepTail(out) }); });
   });
 }
 

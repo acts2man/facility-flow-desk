@@ -1,0 +1,438 @@
+{
+ "schema_version": 1,
+ "note": "Curated by humans. Checked against the code by validateDomains (dead globs, missing docs, files in no domain). A file claimed by the first matching domain.",
+ "domains": [
+  {
+   "id": "transportation",
+   "description": "Resident transportation: rides, drivers, destinations, prescheduling (the Transportation tab). Ride pricing/payout code is protected.",
+   "globs": [
+    "src/components/transportation/**",
+    "src/components/residents/Transportation*.jsx",
+    "src/components/residents/TransportPayerDialog.jsx",
+    "src/components/residents/TransportRide*.jsx",
+    "src/components/residents/RideDestinationFields.jsx",
+    "src/lib/transport*.js",
+    "src/pages/Transportation*.jsx"
+   ],
+   "docs": [
+    "CLAUDE.md"
+   ],
+   "tables": [
+    "transportation_ride",
+    "transportation_request"
+   ]
+  },
+  {
+   "id": "residents",
+   "description": "Resident directory and resident detail tabs (profile, care, insurance, documents, income).",
+   "globs": [
+    "src/components/residents/**",
+    "src/components/resident/**",
+    "src/components/assignments/**",
+    "src/components/activation/**",
+    "src/pages/Resident*.jsx",
+    "src/pages/Roster*.jsx",
+    "src/lib/resident*.js",
+    "src/hooks/useResident*.js"
+   ],
+   "docs": [
+    "src/ARCHITECTURE.md"
+   ],
+   "tables": [
+    "resident",
+    "assignment",
+    "bed",
+    "room"
+   ]
+  },
+  {
+   "id": "leads-pipeline",
+   "description": "Prospect intake, pipeline stages, assessments, tentative holds.",
+   "globs": [
+    "src/components/leads/**",
+    "src/components/pipeline/**",
+    "src/components/assessment/**",
+    "src/components/placementReports/**",
+    "src/lib/lead*.js",
+    "src/lib/tentativeHold*.js",
+    "src/lib/placement*.js",
+    "src/lib/duplicateCheck.js",
+    "src/components/duplicates/**",
+    "src/pages/Pipeline*.jsx",
+    "src/pages/Lead*.jsx"
+   ],
+   "docs": [
+    "CLAUDE.md"
+   ],
+   "tables": [
+    "lead"
+   ]
+  },
+  {
+   "id": "vacancy-facilities",
+   "description": "Facilities, rooms, beds, vacancy tracker, occupancy.",
+   "globs": [
+    "src/components/vacancy/**",
+    "src/components/facility/**",
+    "src/components/carehome/**",
+    "src/components/llc/**",
+    "src/lib/facility*.js",
+    "src/lib/room*.js",
+    "src/pages/Facilit*.jsx",
+    "src/pages/Vacancy*.jsx",
+    "src/pages/Occupancy*.jsx",
+    "src/pages/LLC*.jsx"
+   ],
+   "docs": [
+    "src/ARCHITECTURE.md"
+   ],
+   "tables": [
+    "facility",
+    "room",
+    "bed",
+    "llc"
+   ]
+  },
+  {
+   "id": "billing",
+   "description": "Invoices, billing profiles, statements, hold billing. Protected: money.",
+   "globs": [
+    "src/components/billing/**",
+    "src/components/invoice/**",
+    "src/components/payer/**",
+    "src/components/hostedpay/**",
+    "src/lib/billing*.js",
+    "src/lib/invoice*.js",
+    "src/lib/statement*.js",
+    "src/lib/holdLogic.js",
+    "src/lib/pni*.js",
+    "src/pages/Billing*.jsx",
+    "src/pages/Invoice*.jsx"
+   ],
+   "protected": true,
+   "docs": [
+    "src/BILLING_ARCHITECTURE.md",
+    "src/PRIVATE_PAY_BILLING_RULES.md"
+   ],
+   "tables": [
+    "accounting_invoice",
+    "billing_profile",
+    "payer_alias"
+   ]
+  },
+  {
+   "id": "payments-payroll",
+   "description": "Payments, payouts, payroll, 1099, loans, check register. Protected: money.",
+   "globs": [
+    "src/components/payments/**",
+    "src/components/payroll/**",
+    "src/components/loans/**",
+    "src/components/timesheets/**",
+    "src/components/workforce/**",
+    "src/lib/payment*.js",
+    "src/lib/payout*.js",
+    "src/lib/payroll*.js",
+    "src/lib/vendor*.js",
+    "src/lib/loan*.js",
+    "src/lib/timecard*.js",
+    "src/pages/Payment*.jsx",
+    "src/pages/Payout*.jsx",
+    "src/pages/Payroll*.jsx",
+    "src/pages/Timesheet*.jsx"
+   ],
+   "protected": true,
+   "docs": [
+    "docs/PAYMENT_1099_ARCHITECTURE.md"
+   ],
+   "tables": [
+    "accounting_payment",
+    "contractor_payment",
+    "pay_period"
+   ]
+  },
+  {
+   "id": "finance",
+   "description": "Finance dashboards, transactions, bank, QuickBooks, vendors, budgets. Protected: money.",
+   "globs": [
+    "src/components/finance/**",
+    "src/components/transactions/**",
+    "src/components/qb/**",
+    "src/components/vendor/**",
+    "src/components/budget/**",
+    "src/lib/finance*.js",
+    "src/lib/bank*.js",
+    "src/lib/bedLease*.js",
+    "src/components/bedlease/**",
+    "src/pages/Finance*.jsx",
+    "src/pages/Bank*.jsx",
+    "src/pages/Transaction*.jsx"
+   ],
+   "protected": true,
+   "docs": [
+    "docs/reconciliation-audit.md"
+   ],
+   "tables": [
+    "transaction",
+    "bank_account"
+   ]
+  },
+  {
+   "id": "collections",
+   "description": "AR collections queue, cases, efforts, follow-ups. Protected: money.",
+   "globs": [
+    "src/components/collections/**",
+    "src/lib/collection*.js",
+    "src/pages/Collection*.jsx"
+   ],
+   "protected": true,
+   "tables": [
+    "collection_case",
+    "collection_effort"
+   ]
+  },
+  {
+   "id": "communications",
+   "description": "Inbox, threads, email/SMS, IVR call recordings. Protected: inbox access control.",
+   "globs": [
+    "src/components/communications/**",
+    "src/components/ivr/**",
+    "src/lib/thread*.js",
+    "src/lib/email*.js",
+    "src/lib/communication*.js",
+    "src/pages/Communication*.jsx",
+    "src/pages/Call*.jsx",
+    "supabase/functions/resend-inbound/**"
+   ],
+   "protected": true,
+   "docs": [
+    "src/docs/IVR_FLOW_BREAKDOWN.md"
+   ],
+   "tables": [
+    "communication_thread",
+    "communication_message"
+   ]
+  },
+  {
+   "id": "tasks-alerts",
+   "description": "Tasks, reminders, alerts and the alert center.",
+   "globs": [
+    "src/components/tasks/**",
+    "src/components/alerts/**",
+    "src/components/TasksNavBadge.jsx",
+    "src/components/AlertBadge.jsx",
+    "src/lib/task*.js",
+    "src/lib/alert*.js",
+    "src/pages/Task*.jsx",
+    "src/pages/Alert*.jsx",
+    "supabase/functions/task-reminder-sweep/**",
+    "supabase/functions/send-alert-task-emails/**"
+   ],
+   "docs": [
+    "docs/TASK_ROUTING_AND_VERIFICATION.md"
+   ],
+   "tables": [
+    "task",
+    "system_alert"
+   ]
+  },
+  {
+   "id": "scheduling",
+   "description": "Staff scheduling, shifts, caregiver mobile views.",
+   "globs": [
+    "src/components/scheduling/**",
+    "src/components/mobile/**",
+    "src/lib/schedul*.js",
+    "src/lib/shift*.js",
+    "src/pages/Schedul*.jsx"
+   ],
+   "tables": [
+    "shift"
+   ]
+  },
+  {
+   "id": "compliance-documents",
+   "description": "Compliance queue, documents, insurance verification, notes.",
+   "globs": [
+    "src/components/compliance/**",
+    "src/components/documents/**",
+    "src/components/insurance/**",
+    "src/components/insurancecheck/**",
+    "src/components/notes/**",
+    "src/lib/document*.js",
+    "src/lib/insurance*.js",
+    "src/lib/weeklyInsurance*.js",
+    "src/lib/pcp*.js",
+    "supabase/functions/sensitive-doc-access/**",
+    "supabase/functions/analyze-*/**",
+    "supabase/functions/generate-admission-document/**",
+    "supabase/functions/fill-mc-ecm-referral/**"
+   ],
+   "docs": [
+    "docs/RESIDENT_NOTES.md"
+   ],
+   "tables": [
+    "resident_document",
+    "insurance_policy"
+   ]
+  },
+  {
+   "id": "executive-sections",
+   "description": "Executive-only sections: lawsuits, permits, licensing, admin personnel. Protected: restricted access.",
+   "globs": [
+    "src/components/lawsuits/**",
+    "src/components/permits/**",
+    "src/components/licensing/**",
+    "src/components/adminPersonnel/**",
+    "src/components/admin/**",
+    "src/lib/legal*.js",
+    "src/lib/permit*.js",
+    "src/lib/licensing*.js"
+   ],
+   "protected": true,
+   "docs": [
+    "CLAUDE.md"
+   ],
+   "tables": [
+    "legal_case",
+    "permit_item",
+    "licensing_item"
+   ]
+  },
+  {
+   "id": "security-access",
+   "description": "Authentication, roles, permissions, route guards, audit. Protected.",
+   "globs": [
+    "src/components/security/**",
+    "src/components/audit/**",
+    "src/components/ProtectedRoute.jsx",
+    "src/components/PayrollAccessGuard.jsx",
+    "src/components/TimecardApprovalGuard.jsx",
+    "src/components/MfaEnrollment.jsx",
+    "src/components/ViewAsPicker.jsx",
+    "src/components/ImpersonationRouteLogger.jsx",
+    "src/components/UserNotRegisteredError.jsx",
+    "src/components/UserProfileModal.jsx",
+    "src/contexts/**",
+    "src/lib/permissions.js",
+    "src/lib/auth*.js",
+    "src/lib/Auth*.jsx",
+    "src/lib/*Access*.js",
+    "src/lib/alertVisibility.js",
+    "src/lib/kbRoles.js",
+    "src/lib/staffRoles.js",
+    "src/lib/staffRoleRows.js",
+    "src/lib/tabAccessConfig.js",
+    "src/hooks/useRoleLabelOverrides.js",
+    "src/api/**"
+   ],
+   "protected": true,
+   "docs": [
+    "CLAUDE.md"
+   ],
+   "tables": [
+    "user_profile",
+    "functional_assignment"
+   ]
+  },
+  {
+   "id": "system-support",
+   "description": "System health, support tickets, assistant, search, team hub, trello.",
+   "globs": [
+    "src/components/system/**",
+    "src/components/support/**",
+    "src/components/assistant/**",
+    "src/components/search/**",
+    "src/components/teamhub/**",
+    "src/components/trello/**",
+    "src/components/links/**",
+    "src/components/care/**",
+    "src/pages/System*.jsx",
+    "src/pages/Support*.jsx"
+   ],
+   "docs": [
+    "src/ARCHITECTURE.md"
+   ]
+  },
+  {
+   "id": "dashboard",
+   "description": "Dashboards and home pages.",
+   "globs": [
+    "src/components/dashboard/**",
+    "src/pages/Dashboard*.jsx"
+   ],
+   "docs": [
+    "src/ARCHITECTURE.md"
+   ]
+  },
+  {
+   "id": "shared-ui",
+   "description": "Design-system components and small shared widgets.",
+   "globs": [
+    "src/components/ui/**",
+    "src/components/common/**",
+    "src/components/*.jsx",
+    "src/components/layout/**"
+   ],
+   "docs": [
+    "src/ARCHITECTURE.md"
+   ]
+  },
+  {
+   "id": "app-shell",
+   "description": "Application entry, routing and layout.",
+   "globs": [
+    "src/App.jsx",
+    "src/AuthenticatedApp.jsx",
+    "src/AuthenticatedRoutes.jsx",
+    "src/PreAuthBoot.jsx",
+    "src/main.jsx"
+   ],
+   "docs": [
+    "src/ARCHITECTURE.md"
+   ]
+  },
+  {
+   "id": "edge-functions",
+   "description": "Supabase edge functions (billing, timesheet, email, webhooks). Deployed by hand except those declared in config.toml. Protected.",
+   "globs": [
+    "supabase/functions/**"
+   ],
+   "protected": true,
+   "docs": [
+    "docs/runbooks/scheduled-functions.md"
+   ]
+  },
+  {
+   "id": "hooks",
+   "description": "Shared React hooks.",
+   "globs": [
+    "src/hooks/**"
+   ],
+   "docs": [
+    "src/ARCHITECTURE.md"
+   ]
+  },
+  {
+   "id": "pages",
+   "description": "Route-level pages not claimed by a domain above.",
+   "globs": [
+    "src/pages/**"
+   ],
+   "docs": [
+    "src/ARCHITECTURE.md"
+   ]
+  },
+  {
+   "id": "lib-shared",
+   "description": "Shared library code not claimed by a domain above (dates, formatting, exporters, fetch helpers).",
+   "globs": [
+    "src/lib/**",
+    "src/utils/**"
+   ],
+   "docs": [
+    "src/ARCHITECTURE.md",
+    "CLAUDE.md"
+   ]
+  }
+ ]
+}

@@ -69,3 +69,9 @@ export function addedLinesByFile({ cwd, base, head = "HEAD", files }) {
   }
   return out;
 }
+
+/** Text of `path` at `rev` ("INDEX" = the staged version, otherwise a commit or tree). null when it does not exist or is not text. */
+export function blobText({ cwd, rev, path }) {
+  const spec = rev === "INDEX" ? `:${path}` : `${rev}:${path}`;
+  try { const b = git(["cat-file", "blob", spec], { cwd, maxBuffer: 16 * 1024 * 1024 }); return b.includes(0) ? null : b.toString("utf8"); } catch { return null; }
+}

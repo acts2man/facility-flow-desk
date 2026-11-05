@@ -1,64 +1,144 @@
-// Secure launcher core. Fails closed at every step; there is no flag that skips the sandbox, the proxy, the self-test or the
-// secret scan. `run` is injected (tests pass a fake), so the whole sequence is testable without Docker.
+// Secure launcher core. Fails closed at every step; there is no flag that skips the sandbox, the gateway, the self-test or the secret
+// scan. `run` (async) and `runSync` are injected, so the whole sequence is testable without Docker.
+//
+//   investigate : read-only analysis -> validated report (host re-validates; the container's own check is only feedback)
+//   implement   : the agent loop -> patch + ledger, ingested from ONE output frame and written by the host itself
+//
+// Every container started is registered for cleanup BEFORE it is started. Cleanup runs on success, failure, timeout and on
+// SIGINT/SIGTERM/SIGHUP, and removes containers first and the network last.
+
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { validateTask } from "../../../infra/agent/lib/task.mjs";
-import { resolveCommit, scanSnapshot, archiveTar } from "./snapshot.mjs";
-import { agentArgs, selftestArgs, proxyArgs, internalNetworkArgs, assertHardened, assertProxyHardened } from "./dockerArgs.mjs";
-import { checkOutDir } from "./outputCheck.mjs";
-import { text } from "./exec.mjs";
+import { unframe } from "../../../infra/agent/lib/frame.mjs";
+import { validateInvestigation, renderInvestigation, investigationCoversTask } from "../../../infra/agent/lib/investigation.mjs";
+import { resolveCommit, scanSnapshot, archiveTar, indexForCommit } from "./snapshot.mjs";
+import { IMAGE, agentArgs, investigateArgs, selftestArgs, gatewayArgs, internalNetworkArgs, assertHardened } from "./dockerArgs.mjs";
+import { containsSecretValue } from "./secretValue.mjs";
+import { text, dockerEnv, run as runSyncDefault, runAsync } from "./exec.mjs";
 
-export const IMAGE = "care-hub-agent:v1";
+export { IMAGE };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const INVESTIGATE_FILES = ["investigation-raw.json", "result.json", "repair-ledger.json"];
+const IMPLEMENT_FILES = ["changes.patch", "result.json", "pr-description.md", "test-log.txt", "repair-ledger.json"];
 
 export function loadTaskFile(file) {
-  let raw; try { raw = JSON.parse(fs.readFileSync(file, "utf8")); } catch (e) { throw new Error(`task file unreadable: ${e.message}`); }
-  const v = validateTask(raw);
+  let rawBuf; try { rawBuf = fs.readFileSync(file); JSON.parse(rawBuf.toString("utf8")); } catch (e) { throw new Error(`task file unreadable: ${e.message}`); }
+  const v = validateTask(JSON.parse(rawBuf.toString("utf8")));
   if (!v.ok) throw new Error(`invalid task:\n- ${v.errors.join("\n- ")}`);
-  return { raw: fs.readFileSync(file), task: v.task };
+  return { raw: rawBuf, task: v.task };
 }
 
-export async function launch({ repoRoot, taskFile, ref = "origin/main", env = process.env, run, log = console.log, runsDir = path.join(os.tmpdir(), "care-hub-agent"), waitMs = 15000 }) {
+/** Removes everything a run created. Safe to call twice. Containers first (they pin the network), network last. */
+export function makeCleanup(runSync) {
+  const items = []; let done = false;
+  return {
+    register: (kind, name) => { items.push([kind, name]); },
+    run: () => {
+      if (done) return; done = true;
+      for (const [kind, name] of [...items].reverse().filter(([k]) => k === "container")) { try { runSync("docker", ["rm", "-f", name]); } catch { /* keep going */ } }
+      for (const [kind, name] of [...items].reverse().filter(([k]) => k === "network")) { try { runSync("docker", ["network", "rm", name]); } catch { /* keep going */ } }
+    },
+    count: () => items.length,
+  };
+}
+
+export function installSignalHandlers(cleanup, { exit = process.exit, proc = process } = {}) {
+  const h = (sig) => () => { try { cleanup.run(); } finally { exit(sig === "SIGINT" ? 130 : 143); } };
+  const hs = ["SIGINT", "SIGTERM", "SIGHUP"].map((s) => [s, h(s)]);
+  for (const [s, fn] of hs) proc.once(s, fn);
+  return () => { for (const [s, fn] of hs) proc.removeListener(s, fn); };
+}
+
+export async function launch({ mode, repoRoot, taskFile, investigationFile = null, ref = "origin/main", env = process.env, run = runAsync, runSync = runSyncDefault, log = console.log, runsDir = path.join(os.tmpdir(), "care-hub-agent"), waitMs = 12000, signals = true }) {
+  if (!["investigate", "implement"].includes(mode)) throw new Error(`unknown mode ${mode}`);
   const must = (r, what) => { if (r.code !== 0) throw new Error(`${what} failed: ${text(r.stderr).trim().slice(0, 300)}`); return r; };
-  if (!env.ANTHROPIC_API_KEY) throw new Error("ANTHROPIC_API_KEY is not set (use a spend-capped key made for this agent)");
+  const key = env.ANTHROPIC_API_KEY;
+  if (!key) throw new Error("ANTHROPIC_API_KEY is not set (use a spend-capped key made for this agent)");
+  const denv = dockerEnv(env);
   const { raw, task } = loadTaskFile(taskFile);
-  must(run("docker", ["version", "--format", "{{.Server.Version}}"]), "Docker daemon check (is Docker running?)");
-  must(run("docker", ["image", "inspect", IMAGE]), `image ${IMAGE} not found (run build-image first)`);
+  must(await run("docker", ["version", "--format", "{{.Server.Version}}"], { env: denv }), "Docker daemon check (is Docker running?)");
+  must(await run("docker", ["image", "inspect", IMAGE], { env: denv }), `image ${IMAGE} not found (run build-image first)`);
 
   const sha = resolveCommit(repoRoot, ref);
   const findings = scanSnapshot(repoRoot, sha);
   if (findings.length) throw new Error(`snapshot secret scan failed (${findings.length} finding(s)): ` + findings.slice(0, 10).map((f) => `${f.path} [${f.label}]`).join(", "));
 
+  // Implementation may only start from a fresh, ready investigation of THIS commit that supports the task's limits.
+  let report = null, planText = "";
+  if (mode === "implement") {
+    if (investigationFile) { try { report = JSON.parse(fs.readFileSync(investigationFile, "utf8")); } catch { throw new Error("investigation file unreadable"); } }
+    if (task.require_investigation || report) {
+      const c = investigationCoversTask({ report, task, sourceSha: sha });
+      if (!c.ok) throw new Error(`investigation gate: ${c.why.join("; ")}`);
+      planText = renderInvestigation(report);
+    }
+  }
+
   const id = `${task.id}-${crypto.randomBytes(4).toString("hex")}`;
   const runDir = path.join(runsDir, id), outDir = path.join(runDir, "out");
-  fs.mkdirSync(outDir, { recursive: true, mode: 0o777 }); fs.chmodSync(outDir, 0o777);
+  fs.mkdirSync(outDir, { recursive: true, mode: 0o700 }); fs.chmodSync(runDir, 0o700); fs.chmodSync(outDir, 0o700);
   const taskCopy = path.join(runDir, "task.json"); fs.writeFileSync(taskCopy, raw, { mode: 0o644 });
-  fs.writeFileSync(path.join(runDir, "meta.json"), JSON.stringify({ schema_version: 1, task_id: task.id, source_sha: sha, task_sha256: crypto.createHash("sha256").update(raw).digest("hex") }, null, 2));
+  let planFile = null;
+  if (planText) { planFile = path.join(runDir, "plan.md"); fs.writeFileSync(planFile, planText, { mode: 0o644 }); }
+  if (report) fs.writeFileSync(path.join(runDir, "investigation-used.json"), JSON.stringify(report), { mode: 0o600 });
+  const meta = { schema_version: 1, mode, task_id: task.id, type: task.type, source_sha: sha, task_sha256: crypto.createHash("sha256").update(raw).digest("hex"), investigation_sha256: report ? crypto.createHash("sha256").update(JSON.stringify(report)).digest("hex") : null, require_investigation: task.require_investigation };
+  fs.writeFileSync(path.join(runDir, "meta.json"), JSON.stringify(meta, null, 2), { mode: 0o600 });
 
-  const net = `agentnet-${id}`, proxy = `agentproxy-${id}`;
-  const proxyUrl = `http://${proxy}:3128`;
-  const created = [];
+  const net = `agentnet-${id}`, gw = `agentgw-${id}`;
+  const cleanup = makeCleanup(runSync);
+  const uninstall = signals ? installSignalHandlers(cleanup) : () => {};
+  const ra = { runRoot: runsDir };
   try {
-    must(run("docker", internalNetworkArgs(net)), "internal network"); created.push(["network", net]);
-    const pa = proxyArgs({ name: proxy, image: IMAGE, network: net }); assertProxyHardened(pa);
-    must(run("docker", pa), "egress proxy"); created.push(["proxy", proxy]);
-    must(run("docker", ["network", "connect", "bridge", proxy]), "proxy outbound network");
-    await sleep(Math.min(waitMs, 1500));
+    cleanup.register("network", net);
+    must(await run("docker", internalNetworkArgs(net), { env: denv }), "internal network");
 
-    const st = selftestArgs({ name: `agentself-${id}`, image: IMAGE, network: net, proxyUrl }); assertHardened(st, { kind: "selftest" });
-    const self = run("docker", st);
+    // The gateway is the only holder of the real key, and the only start that receives it.
+    const ga = gatewayArgs({ name: gw, network: net }); assertHardened(ga, { kind: "gateway", ...ra });
+    cleanup.register("container", gw);
+    must(await run("docker", ga, { env: { ...denv, ANTHROPIC_API_KEY: key } }), "model gateway");
+    must(await run("docker", ["network", "connect", "bridge", gw], { env: denv }), "gateway outbound network");
+    let ready = false;
+    for (let t = 0; t < Math.max(1, Math.ceil(waitMs / 500)); t++) { const l = await run("docker", ["logs", gw], { env: denv }); if (/"event":"listening"/.test(text(l.stdout) + text(l.stderr))) { ready = true; break; } await sleep(Math.min(500, waitMs)); }
+    if (!ready) throw new Error("model gateway did not start");
+
+    const sName = `agentself-${id}`;
+    const st = selftestArgs({ name: sName, network: net, gateway: gw, taskFile: taskCopy }); assertHardened(st, { kind: "selftest", ...ra });
+    cleanup.register("container", sName);
+    const self = await run("docker", st, { env: denv, timeout: 120_000 });
     if (self.code !== 0) throw new Error("security self-test FAILED, refusing to run the agent:\n" + text(self.stdout).slice(0, 3000));
     log("self-test passed");
 
-    const aa = agentArgs({ name: `agent-${id}`, image: IMAGE, network: net, proxyUrl, outDir, taskFile: taskCopy }); assertHardened(aa, { kind: "agent" });
-    const tar = archiveTar(repoRoot, sha);
-    const res = run("docker", aa, { input: tar, env: { PATH: env.PATH, ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY, DOCKER_HOST: env.DOCKER_HOST, HOME: env.HOME }, timeout: (task.timeout_minutes + 5) * 60_000 });
-    log(text(res.stdout).trim().split("\n").pop() ?? "");
-    const oc = checkOutDir(outDir);
-    return { id, runDir, outDir, sha, agentExit: res.code, outputOk: oc.ok, problems: oc.problems };
+    const name = `agent-${id}`;
+    const args = mode === "investigate" ? investigateArgs({ name, network: net, gateway: gw, taskFile: taskCopy, sourceSha: sha }) : agentArgs({ name, network: net, gateway: gw, taskFile: taskCopy, planFile });
+    assertHardened(args, { kind: mode === "investigate" ? "investigate" : "agent", ...ra });
+    cleanup.register("container", name);
+    const res = await run("docker", args, { input: archiveTar(repoRoot, sha), env: denv, timeout: (task.timeout_minutes + 5) * 60_000 });
+    if (res.timedOut || res.truncated) { cleanup.run(); }
+    const fr = unframe(res.stdout, { allowed: mode === "investigate" ? INVESTIGATE_FILES : IMPLEMENT_FILES, required: ["result.json"] });
+    const problems = [...fr.problems];
+    for (const [n, buf] of Object.entries(fr.files)) if (containsSecretValue(buf, key)) { problems.push(`output ${n} contains the model key`); delete fr.files[n]; }
+    for (const [n, buf] of Object.entries(fr.files)) fs.writeFileSync(path.join(outDir, n), buf, { mode: 0o600 });
+
+    let result = null; try { result = JSON.parse(text(fr.files["result.json"] ?? "")); } catch { problems.push("result.json unreadable"); }
+    const out = { id, runDir, outDir, sha, agentExit: res.code, timedOut: !!res.timedOut, problems, outputOk: problems.length === 0 && !!result, result };
+
+    if (mode === "investigate" && result?.status === "passed" && fr.files["investigation-raw.json"]) {
+      const idx = await indexForCommit(repoRoot, sha);
+      try {
+        const v = validateInvestigation({ raw: JSON.parse(text(fr.files["investigation-raw.json"])), task, index: idx.index, root: idx.root, sourceSha: sha });
+        if (!v.ok) { out.outputOk = false; out.problems.push(...v.errors.map((e) => `investigation invalid: ${e}`)); }
+        else {
+          fs.writeFileSync(path.join(runDir, "investigation.json"), JSON.stringify(v.report, null, 2));
+          fs.writeFileSync(path.join(runDir, "investigation.md"), renderInvestigation(v.report));
+          out.report = v.report;
+        }
+      } finally { idx.cleanup(); }
+    } else if (mode === "investigate") out.outputOk = false;
+    return out;
   } finally {
-    for (const [kind, name] of created.reverse()) run("docker", kind === "network" ? ["network", "rm", name] : ["rm", "-f", name]);
+    uninstall(); cleanup.run();
   }
 }

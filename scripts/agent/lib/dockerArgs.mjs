@@ -1,104 +1,133 @@
-// `docker run` argv builders for the sandbox, plus assertHardened(): the launcher and publisher refuse to run any argv
-// that does not carry the full hardening set or that carries a forbidden flag. There is no "relaxed" mode.
+// `docker run` argv builders for the sandbox, and assertHardened(): the launcher and publisher refuse to run any argv that is not
+// EXACTLY the shape the builders produce. This is an allowlist parser, not a blocklist: every flag must be known, every value must
+// match a strict pattern, mounts must be the named task files under the run directory, and nothing else is accepted. Anything the
+// parser does not understand is refused. There is no relaxed mode.
 
+export const IMAGE = "care-hub-agent:v1";
 export const UID = "10001:10001";
-export const LIMITS = { pids: "512", memory: "4g", cpus: "2" };
-const BASE = [
-  "--rm", "--init", "--user", UID, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
-  "--pids-limit", LIMITS.pids, "--memory", LIMITS.memory, "--cpus", LIMITS.cpus,
-  "--tmpfs", `/work:rw,exec,nosuid,nodev,size=3g,uid=10001,gid=10001`,
-  "--tmpfs", `/home/agent:rw,exec,nosuid,nodev,size=512m,uid=10001,gid=10001`,
-  "--tmpfs", `/tmp:rw,exec,nosuid,nodev,size=1g,uid=10001,gid=10001`,
-];
-const mountOut = (dir) => ["--mount", `type=bind,src=${dir},dst=/out`];
-const mountTask = (file) => ["--mount", `type=bind,src=${file},dst=/task/task.json,readonly`];
+export const LIMITS = { pids: "512", memory: "6g", cpus: "2" };
+export const PLACEHOLDER_KEY = "gateway-placeholder-not-a-real-key";
+export const GATEWAY_PORT = 3128;
+export const MODES = { selftest: ["selftest"], "selftest-offline": ["selftest-offline"], investigate: ["investigate"], agent: ["agent"], verify: ["verify", "verify-red", "verify-green"], gateway: ["/opt/agent/proxy/model-gateway.mjs"] };
 
-/** Self-test container: internal network only. */
-export function selftestArgs({ name, image, network, proxyUrl }) {
-  return ["run", "--name", name, ...BASE, "--network", network, "-e", `HTTPS_PROXY=${proxyUrl}`, "-e", `HTTP_PROXY=${proxyUrl}`, image, "selftest"];
-}
-
-/** Agent container. The model key is passed by NAME (-e ANTHROPIC_API_KEY): its value never appears in argv. */
-export function agentArgs({ name, image, network, proxyUrl, outDir, taskFile }) {
-  return ["run", "-i", "--name", name, ...BASE, "--network", network, ...mountOut(outDir), ...mountTask(taskFile),
-    "-e", "ANTHROPIC_API_KEY", "-e", `HTTPS_PROXY=${proxyUrl}`, "-e", `HTTP_PROXY=${proxyUrl}`, image, "agent"];
-}
-
-/** Verification container: NO network at all, no model key. */
-export function verifyArgs({ name, image, outDir, taskFile }) {
-  return ["run", "-i", "--name", name, ...BASE, "--network", "none", ...mountOut(outDir), ...mountTask(taskFile), image, "verify"];
-}
-
-/** Egress proxy container (same image, node entrypoint). Attached to the internal network at start, the outbound network is added after. */
-export function proxyArgs({ name, image, network, allow = "api.anthropic.com:443" }) {
-  return ["run", "-d", "--name", name, "--rm", "--init", "--user", UID, "--read-only", "--cap-drop", "ALL",
-    "--security-opt", "no-new-privileges:true", "--pids-limit", "64", "--memory", "256m", "--cpus", "0.5",
-    "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m", "--network", network, "-e", `PROXY_ALLOW=${allow}`,
-    "--entrypoint", "node", image, "/opt/agent/proxy/allowlist-proxy.mjs"];
-}
+const BASE = ["--rm", "--init", "--user", UID, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+  "--pids-limit", LIMITS.pids, "--memory", LIMITS.memory, "--memory-swap", LIMITS.memory, "--cpus", LIMITS.cpus, "--stop-timeout", "5", "--ulimit", "nofile=4096:4096",
+  "--tmpfs", "/work:rw,exec,nosuid,nodev,size=3g,uid=10001,gid=10001", "--tmpfs", "/home/agent:rw,exec,nosuid,nodev,size=256m,uid=10001,gid=10001",
+  "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m,uid=10001,gid=10001", "--tmpfs", "/out:rw,noexec,nosuid,nodev,size=64m,uid=10001,gid=10001"];
+const taskMount = (file) => ["--mount", `type=bind,src=${file},dst=/task/task.json,readonly`];
+const planMount = (file) => ["--mount", `type=bind,src=${file},dst=/task/plan.md,readonly`];
+const gwUrl = (gateway) => `http://${gateway}:${GATEWAY_PORT}`;
+const model = (gateway) => ["-e", `ANTHROPIC_API_KEY=${PLACEHOLDER_KEY}`, "-e", `ANTHROPIC_BASE_URL=${gwUrl(gateway)}`];
 
 export const internalNetworkArgs = (name) => ["network", "create", "--internal", name];
 
-const FORBIDDEN_FLAGS = ["--privileged", "--pid", "--ipc", "--uts", "--userns", "--cgroupns", "--device", "--cap-add", "--env-file", "--volumes-from", "--add-host", "--dns", "--group-add", "-v", "--volume", "--publish", "-p", "-P", "--link", "--security-opt=seccomp=unconfined"];
-const NO_UNCONFINED = /(unconfined|systempaths|apparmor=)/i;
-
-/**
- * Throws unless argv (the part after `docker`) is a hardened `docker run`. Checks, in this order: required flags and
- * values present; no forbidden flag; no socket or host-path mounts other than the two allowed binds; networks sane;
- * no env value that looks like a credential.
- */
-export function assertHardened(argv, { kind }) {
-  const fail = (m) => { throw new Error(`refusing to run container (${kind}): ${m}`); };
-  if (argv[0] !== "run") fail("not a docker run");
-  const val = (flag) => { const i = argv.indexOf(flag); return i === -1 ? undefined : argv[i + 1]; };
-  if (val("--user") !== UID) fail("must run as the non-root uid 10001");
-  if (!argv.includes("--read-only")) fail("root filesystem must be read-only");
-  if (val("--cap-drop") !== "ALL") fail("must drop all capabilities");
-  if (!argv.some((a, i) => a === "--security-opt" && argv[i + 1] === "no-new-privileges:true")) fail("must set no-new-privileges");
-  for (const f of ["--pids-limit", "--memory", "--cpus"]) if (!val(f)) fail(`missing ${f}`);
-  for (const a of argv) {
-    if (FORBIDDEN_FLAGS.includes(a) || FORBIDDEN_FLAGS.some((f) => f.startsWith("--") && a.startsWith(f + "="))) fail(`forbidden flag ${a}`);
-    if (NO_UNCONFINED.test(a)) fail(`unconfined security option ${a}`);
-    if (/docker\.sock|^\/var\/run|^\/run\//.test(a)) fail("docker socket or host runtime path");
-  }
-  const network = val("--network");
-  if (!network) fail("no explicit network");
-  if (network === "host" || network.startsWith("container:")) fail(`network ${network}`);
-  if (kind === "verify" && network !== "none") fail("verification must use --network none");
-  if ((kind === "agent" || kind === "selftest") && (network === "bridge" || network === "none")) fail("agent containers must use the per-run internal network");
-  // mounts: only /out (rw bind) and /task/task.json (readonly bind)
-  argv.forEach((a, i) => {
-    if (a !== "--mount") return;
-    const spec = argv[i + 1] ?? "";
-    const dst = /(?:^|,)dst=([^,]+)/.exec(spec)?.[1];
-    if (!/^type=bind,/.test(spec)) fail(`mount must be a bind: ${spec}`);
-    if (dst === "/out" && !/readonly/.test(spec)) return;
-    if (dst === "/task/task.json" && /,readonly$/.test(spec)) return;
-    fail(`mount not allowed: ${spec}`);
-  });
-  argv.forEach((a, i) => {
-    if (a !== "-e") return;
-    const e = argv[i + 1] ?? "";
-    const [k, v] = [e.split("=")[0], e.includes("=") ? e.slice(e.indexOf("=") + 1) : undefined];
-    if (v === undefined) { if (k !== "ANTHROPIC_API_KEY" || kind === "verify" || kind === "selftest") fail(`environment pass-through ${k} not allowed`); return; }
-    if (!/^(HTTPS?_PROXY|PROXY_ALLOW|AGENT_[A-Z_]+)$/.test(k)) fail(`environment variable ${k} not allowed`);
-    if (/sk-ant|ghp_|eyJ/.test(v)) fail("credential-looking value in environment");
-  });
-  if (kind === "verify" && argv.includes("ANTHROPIC_API_KEY")) fail("verification gets no model key");
-  return true;
+export function selftestArgs({ name, network, gateway, taskFile, offline = false }) {
+  return ["run", "--name", name, ...BASE, "--network", offline ? "none" : network, ...taskMount(taskFile), ...(offline ? [] : model(gateway)), IMAGE, offline ? "selftest-offline" : "selftest"];
+}
+export function investigateArgs({ name, network, gateway, taskFile, sourceSha }) {
+  return ["run", "-i", "--name", name, ...BASE, "--network", network, ...taskMount(taskFile), ...model(gateway), "-e", `AGENT_SOURCE_SHA=${sourceSha}`, IMAGE, "investigate"];
+}
+export function agentArgs({ name, network, gateway, taskFile, planFile }) {
+  return ["run", "-i", "--name", name, ...BASE, "--network", network, ...taskMount(taskFile), ...(planFile ? planMount(planFile) : []), ...model(gateway), IMAGE, "agent"];
+}
+/** One verification step per fresh container: no network, no key, no output mount. The exit code is the only trusted result. */
+export function verifyArgs({ name, taskFile, step = "verify" }) {
+  return ["run", "-i", "--name", name, ...BASE, "--network", "none", ...taskMount(taskFile), IMAGE, step];
+}
+/** The gateway holds the real key, passed by NAME so its value is never in argv. Starts on the internal network; outbound is added after. */
+export function gatewayArgs({ name, network, maxRequests = 400 }) {
+  return ["run", "-d", "--name", name, "--rm", "--init", "--user", UID, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+    "--pids-limit", "64", "--memory", "256m", "--memory-swap", "256m", "--cpus", "0.5", "--stop-timeout", "5", "--ulimit", "nofile=4096:4096", "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m,uid=10001,gid=10001",
+    "--network", network, "-e", "ANTHROPIC_API_KEY", "-e", `GATEWAY_MAX_REQUESTS=${maxRequests}`, "--entrypoint", "node", IMAGE, "/opt/agent/proxy/model-gateway.mjs"];
 }
 
-/** Proxy container is checked separately (different entrypoint, no mounts, no key). */
-export function assertProxyHardened(argv) {
-  const fail = (m) => { throw new Error(`refusing to run proxy: ${m}`); };
-  if (argv[0] !== "run") fail("not a docker run");
-  for (const need of ["--read-only", "--init"]) if (!argv.includes(need)) fail(`missing ${need}`);
-  if (argv[argv.indexOf("--cap-drop") + 1] !== "ALL") fail("must drop all capabilities");
-  if (argv[argv.indexOf("--user") + 1] !== UID) fail("must be non-root");
-  if (!argv.includes("no-new-privileges:true")) fail("must set no-new-privileges");
-  for (const a of argv) if (FORBIDDEN_FLAGS.includes(a) || a === "--mount" || NO_UNCONFINED.test(a) || /docker\.sock/.test(a)) fail(`forbidden ${a}`);
-  if (argv.includes("ANTHROPIC_API_KEY")) fail("proxy gets no model key");
-  const net = argv[argv.indexOf("--network") + 1];
-  if (!net || ["host", "bridge", "none"].includes(net)) fail("proxy starts on the per-run internal network");
+// ---- the allowlist parser ----------------------------------------------------------------------------------------------
+const ARITY = { "--rm": 0, "--init": 0, "--read-only": 0, "-i": 0, "-d": 0, "--name": 1, "--user": 1, "--cap-drop": 1, "--security-opt": 1, "--pids-limit": 1, "--memory": 1, "--memory-swap": 1,
+  "--cpus": 1, "--stop-timeout": 1, "--ulimit": 1, "--tmpfs": 1, "--network": 1, "--mount": 1, "-e": 1, "--entrypoint": 1 };
+const NAME_RE = /^[a-z0-9][a-z0-9-]{3,100}$/;
+const TMPFS_RE = /^\/(work|home\/agent|tmp|out):rw,(exec|noexec),nosuid,nodev,size=\d{1,4}[mg](,uid=10001,gid=10001)?$/;
+const SRC_RE = /^\/[A-Za-z0-9_.\-/]+$/;
+
+export function assertHardened(argv, { kind, runRoot }) {
+  const fail = (m) => { throw new Error(`refusing to run container (${kind}): ${m}`); };
+  if (!MODES[kind]) fail("unknown container kind");
+  if (!Array.isArray(argv) || argv[0] !== "run") fail("not a docker run");
+  const seen = new Map(); const tmpfs = [], mounts = [], envs = []; let i = 1;
+  for (; i < argv.length; i++) {
+    const a = argv[i];
+    if (!a.startsWith("-")) break;
+    if (!(a in ARITY)) fail(`flag not allowed: ${a}`);
+    if (ARITY[a] === 0) { seen.set(a, true); continue; }
+    const v = argv[++i];
+    if (v === undefined || (v.startsWith("-") && a !== "-e")) fail(`${a} needs a value`);
+    if (a === "--tmpfs") tmpfs.push(v); else if (a === "--mount") mounts.push(v); else if (a === "-e") envs.push(v);
+    else { if (seen.has(a)) fail(`${a} given twice`); seen.set(a, v); }
+  }
+  const [image, ...rest] = argv.slice(i);
+  if (image !== IMAGE) fail(`image must be ${IMAGE}`);
+  if (rest.length !== 1 || !MODES[kind].includes(rest[0])) fail(`mode ${JSON.stringify(rest)} not allowed`);
+  const gw = kind === "gateway";
+
+  for (const need of ["--rm", "--init", "--read-only"]) if (!seen.has(need)) fail(`missing ${need}`);
+  if (seen.get("--user") !== UID) fail("must run as the non-root uid 10001");
+  if (seen.get("--cap-drop") !== "ALL") fail("must drop all capabilities");
+  if (seen.get("--security-opt") !== "no-new-privileges:true") fail("security option must be exactly no-new-privileges:true");
+  if (!NAME_RE.test(seen.get("--name") ?? "")) fail("bad container name");
+  const pids = Number(seen.get("--pids-limit")); if (!(pids >= 16 && pids <= 1024)) fail("pids limit out of range");
+  const mem = /^(\d{1,4})([mg])$/.exec(seen.get("--memory") ?? ""); if (!mem || Number(mem[1]) * (mem[2] === "g" ? 1024 : 1) > 8192) fail("memory limit missing or too large");
+  if (seen.get("--memory-swap") !== seen.get("--memory")) fail("swap must equal memory (no swap)");
+  const cpus = Number(seen.get("--cpus")); if (!(cpus > 0 && cpus <= 4)) fail("cpu limit out of range");
+  const st = Number(seen.get("--stop-timeout")); if (!(st >= 1 && st <= 30)) fail("stop timeout missing");
+  if (seen.get("--ulimit") !== "nofile=4096:4096") fail("ulimit must be nofile=4096:4096");
+
+  // network
+  const net = seen.get("--network");
+  if (!net) fail("no explicit network");
+  if (["host", "bridge", "default"].includes(net) || net.startsWith("container:")) fail(`network ${net}`);
+  if (kind === "verify" || kind === "selftest-offline") { if (net !== "none") fail("this container must use --network none"); }
+  else if (!/^agentnet-[a-z0-9-]+$/.test(net)) fail("must use the per-run internal network");
+
+  // tmpfs
+  for (const t of tmpfs) if (!TMPFS_RE.test(t)) fail(`tmpfs not allowed: ${t}`);
+  const mp = new Set(tmpfs.map((t) => t.split(":")[0]));
+  if (gw) { if (!mp.has("/tmp") || mp.size !== 1) fail("gateway tmpfs must be /tmp only"); }
+  else for (const need of ["/work", "/home/agent", "/tmp", "/out"]) if (!mp.has(need)) fail(`missing tmpfs ${need}`);
+
+  // mounts: only the named task files, read-only, from under the run directory
+  const wantPlan = kind === "agent";
+  if (gw && mounts.length) fail("gateway takes no mounts");
+  const dsts = new Set();
+  for (const m of mounts) {
+    const mm = /^type=bind,src=([^,]+),dst=(\/task\/(?:task\.json|plan\.md)),readonly$/.exec(m);
+    if (!mm) fail(`mount not allowed: ${m}`);
+    const [, src, dst] = mm;
+    if (!SRC_RE.test(src) || src.split("/").includes("..") || src.includes("//")) fail(`bad mount source ${src}`);
+    if (!runRoot || !src.startsWith(runRoot.replace(/\/$/, "") + "/")) fail(`mount source ${src} is outside the run directory`);
+    if (!src.endsWith(dst.endsWith("task.json") ? "/task.json" : "/plan.md")) fail(`mount source does not match ${dst}`);
+    if (dsts.has(dst)) fail(`duplicate mount ${dst}`); dsts.add(dst);
+  }
+  if (!gw && !dsts.has("/task/task.json")) fail("the task file must be mounted read-only");
+  if (dsts.has("/task/plan.md") && !wantPlan) fail("plan mount only for the agent");
+
+  // environment: exact names and value shapes per kind
+  const names = new Set();
+  for (const e of envs) {
+    const eq = e.indexOf("="); const k = eq === -1 ? e : e.slice(0, eq); const v = eq === -1 ? undefined : e.slice(eq + 1);
+    if (names.has(k)) fail(`duplicate env ${k}`); names.add(k);
+    if (gw && k === "ANTHROPIC_API_KEY" && v === undefined) continue;                      // by name: value never in argv
+    if (gw && k === "GATEWAY_MAX_REQUESTS" && /^\d{1,4}$/.test(v ?? "")) continue;
+    if (!gw && k === "ANTHROPIC_API_KEY" && v === PLACEHOLDER_KEY) continue;
+    if (!gw && k === "ANTHROPIC_BASE_URL" && /^http:\/\/agentgw-[a-z0-9-]+:3128$/.test(v ?? "")) continue;
+    if (kind === "investigate" && k === "AGENT_SOURCE_SHA" && /^[0-9a-f]{40}$/.test(v ?? "")) continue;
+    fail(`environment ${k} not allowed here`);
+  }
+  if (!gw && ["verify", "selftest-offline"].includes(kind) && envs.length) fail("this container gets no environment");
+  if (!gw && !["verify", "selftest-offline"].includes(kind) && !(names.has("ANTHROPIC_API_KEY") && names.has("ANTHROPIC_BASE_URL"))) fail("model access must go through the gateway");
+
+  // entrypoint override: only the gateway, only node
+  if (seen.has("--entrypoint") !== gw) fail("entrypoint override is for the gateway only");
+  if (gw && seen.get("--entrypoint") !== "node") fail("gateway entrypoint must be node");
+  if (gw && !seen.has("-d")) fail("gateway runs detached");
+  if (!gw && seen.has("-d")) fail("only the gateway runs detached");
   return true;
 }

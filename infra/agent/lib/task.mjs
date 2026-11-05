@@ -4,7 +4,8 @@
 // the agent container (before work starts) and the trusted publisher (which uses its OWN copy of the task file, never the
 // one inside the agent's output). Unknown keys are refused so a typo cannot silently widen a task.
 
-import { HARD_DENY_GLOBS, matchesAny } from "./policy.mjs";
+import { protectedReason, matchesGlob } from "./policy.mjs";
+import { isTestFile } from "./testPolicy.mjs";
 
 export const MAX_REPAIR_CYCLES = 3;
 export const DEFAULT_VERIFY_COMMANDS = [
@@ -23,11 +24,11 @@ const ID_RE = /^[a-z0-9][a-z0-9-]{2,48}$/;
 const KEYS = new Set([
   "schema_version", "id", "title", "goal", "proven_when", "allowed_paths", "forbidden_paths", "forbidden_added_patterns",
   "test_commands", "verify_commands", "max_files", "max_added_lines", "max_repair_cycles", "timeout_minutes",
-  "max_budget_usd", "notes",
+  "max_budget_usd", "notes", "type", "regression_test", "modifiable_tests", "require_investigation",
 ]);
+export const TASK_TYPES = ["feature", "bugfix"];
 
-/** The literal path up to the first wildcard, used to refuse allow-globs that overlap the hard-deny list. */
-const literalPrefix = (g) => g.split("/").filter((s) => !/[*?]/.test(s)).join("/");
+
 
 export function validateTask(input) {
   const errors = [];
@@ -59,10 +60,46 @@ export function validateTask(input) {
   for (const g of allowed) {
     const segs = g.split("/");
     if (segs.length < 2) e(`allowed_paths: ${g} must name a directory and a file`);
-    const firstWild = segs.findIndex((s) => s.includes("**"));
-    if (firstWild !== -1 && firstWild < 2) e(`allowed_paths: ${g} is too broad ("**" needs two literal directories before it)`);
-    if (matchesAny(HARD_DENY_GLOBS, literalPrefix(g)) || matchesAny(HARD_DENY_GLOBS, g)) e(`allowed_paths: ${g} overlaps a protected path`);
+    // Wildcards only in the last segment, or as a trailing "/**" under at least three literal directories: a pattern can never
+    // reach across to a sibling directory (billing, finance, ...) because no directory segment is ever a wildcard.
+    const dirs = segs.slice(0, -1);
+    if (dirs.some((x) => /[*?]/.test(x) && x !== "**")) e(`allowed_paths: ${g} has a wildcard inside a directory name`);
+    const star2 = dirs.indexOf("**");
+    if (star2 !== -1 && (star2 !== dirs.length - 1 || star2 < 3)) e(`allowed_paths: ${g} may only end in "/**" under at least three literal directories`);
+    if (segs[segs.length - 1] === "**" && segs.length - 1 < 3) e(`allowed_paths: ${g} is too broad ("**" needs three literal directories before it)`);
+    const literal = segs.filter((x) => !/[*?]/.test(x));
+    // the literal directories and the concretised pattern must not be protected
+    const concrete = g.replace(/\*\*/g, "zz").replace(/[*?]/g, "z");
+    for (const probe of [concrete, literal.join("/") + "/zz.js"]) {
+      const r = protectedReason(probe);
+      if (r) { e(`allowed_paths: ${g} overlaps a protected area (${r.rule}: ${r.why})`); break; }
+    }
   }
+
+  if (input.type !== undefined && !TASK_TYPES.includes(input.type)) e(`type must be one of ${TASK_TYPES.join(", ")}`);
+  const type = input.type ?? "feature";
+  const covered = (p) => allowed.some((g) => matchesGlob(g, p));
+  if (input.regression_test !== undefined) {
+    const rt = input.regression_test;
+    if (typeof rt !== "string" || !GLOB_RE.test(rt) || /[*?]/.test(rt)) e("regression_test must be one literal path");
+    else {
+      if (!isTestFile(rt)) e("regression_test must be a test file");
+      if (!covered(rt)) e("regression_test must be inside allowed_paths");
+      if (protectedReason(rt)) e("regression_test is in a protected area");
+    }
+  }
+  if (type === "bugfix" && input.regression_test === undefined) e("a bugfix task needs regression_test (the new failing-then-passing test)");
+  if (type === "feature" && input.regression_test !== undefined) e("regression_test is only for bugfix tasks");
+  if (input.modifiable_tests !== undefined) {
+    if (!Array.isArray(input.modifiable_tests) || input.modifiable_tests.length > 3) e("modifiable_tests must be a list of at most 3 existing test files");
+    else for (const t of input.modifiable_tests) {
+      if (typeof t !== "string" || !GLOB_RE.test(t) || /[*?]/.test(t)) { e(`modifiable_tests: ${JSON.stringify(t)} must be one literal path`); continue; }
+      if (!isTestFile(t)) e(`modifiable_tests: ${t} is not a test file`);
+      if (!covered(t)) e(`modifiable_tests: ${t} must be inside allowed_paths`);
+      const r = protectedReason(t); if (r) e(`modifiable_tests: ${t} is protected (${r.rule})`);
+    }
+  }
+  if (input.require_investigation !== undefined && typeof input.require_investigation !== "boolean") e("require_investigation must be true or false");
 
   if (input.forbidden_added_patterns !== undefined) {
     if (!Array.isArray(input.forbidden_added_patterns) || input.forbidden_added_patterns.length > 30) e("forbidden_added_patterns must be a list of at most 30 regular expressions");
@@ -94,6 +131,9 @@ export function validateTask(input) {
     ok: true, errors: [],
     task: {
       ...input,
+      type,
+      modifiable_tests: input.modifiable_tests ?? [],
+      require_investigation: input.require_investigation ?? true,
       forbidden_paths: input.forbidden_paths ?? [],
       forbidden_added_patterns: input.forbidden_added_patterns ?? [],
       verify_commands: input.verify_commands ?? [...DEFAULT_VERIFY_COMMANDS],
