@@ -65,7 +65,12 @@ describe("the verification tree becomes a one-commit git repository (as the unpr
   });
   it("fails closed with a clear message if git cannot do it", () => {
     expect(() => initSnapshotRepo({ dir: tmp(), spawn: () => ({ status: 128, stderr: "fatal: boom" }) })).toThrow(/could not create the snapshot repository \(git init failed: exit 128; fatal: boom\)/);
-    expect(() => initSnapshotRepo({ dir: tmp(), spawn: (c, a) => ({ status: a[0] === "add" ? 1 : 0, stderr: "no" }) })).toThrow(/git add failed/);
+    expect(() => initSnapshotRepo({ dir: tmp(), spawn: (c, a) => ({ status: a.includes("add") ? 1 : 0, stderr: "no" }) })).toThrow(/git add failed/);
+  });
+  it("git is told the directory with -C and is never given a cwd option (a capability-less root runner cannot chdir into the test user's private tmpfs before dropping privileges)", () => {
+    const calls = []; initSnapshotRepo({ dir: tmp(), spawn: (c, a, o) => { calls.push([c, a, o]); return { status: 0 }; } });
+    expect(calls).toHaveLength(3); for (const [c, a, o] of calls) { expect(c).toBe("git"); expect(a.slice(0, 1)).toEqual(["-C"]); expect(o.cwd).toBeUndefined(); }
+    const priv = []; initSnapshotRepo({ dir: "/work/repo", as: { uid: 10002, gid: 10002 }, spawn: (c, a, o) => { priv.push(o); return { status: 0 }; } }); expect(priv.every((o) => o.uid === 10002 && o.gid === 10002)).toBe(true);
   });
   it("infra/agent/main.mjs stages the verification tree this way: after extraction, before node_modules is linked, and a failure stops verification", () => {
     const s = fs.readFileSync(path.join(REPO_ROOT, "infra/agent/main.mjs"), "utf8"); const f = s.slice(s.indexOf("function stageTreeAsTestUser"), s.indexOf("function installDeps"));

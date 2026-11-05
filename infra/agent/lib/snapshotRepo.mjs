@@ -12,7 +12,9 @@ const ID = ["-c", "user.name=agent", "-c", "user.email=agent@invalid", "-c", "co
 export function initSnapshotRepo({ dir, as = {}, spawn = spawnSync, home = "/tmp" }) {
   const env = { ...gitSafeEnv(), HOME: home };
   for (const args of [["init", "-q", "-b", "base"], ["add", "-A"], [...ID, "commit", "-q", "--allow-empty", "-m", "snapshot"]]) {
-    const r = spawn("git", args, { cwd: dir, env, encoding: "utf8", ...as });
+    // `-C dir`, NOT the cwd option: the spawn option makes the (root, capability-less) runner chdir BEFORE it drops to the test user, and the
+    // tmpfs the tree lives on is private to that user, so root gets EACCES. With -C the chdir happens inside git, as the test user.
+    const r = spawn("git", ["-C", dir, ...args], { env, encoding: "utf8", ...as });
     if (r.status !== 0) throw new Error(`could not create the snapshot repository (git ${args.filter((a) => !a.startsWith("-") && !a.includes("="))[0]} failed: ${[r.error?.code ?? r.error?.message, r.signal && `signal ${r.signal}`, r.status !== null && r.status !== undefined && `exit ${r.status}`, String(r.stderr ?? "").trim().slice(0, 200)].filter(Boolean).join("; ")})`);
   }
 }
