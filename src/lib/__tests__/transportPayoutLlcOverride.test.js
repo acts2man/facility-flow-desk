@@ -9,7 +9,7 @@ import path from "node:path";
 // supabase/tests/transportation_rides/11_llc_override_rollback_test.sql.
 
 const SQL = fs.readFileSync(
-  path.join(process.cwd(), "supabase/migrations/20261105160000_transport_payout_llc_override.sql"), "utf8");
+  path.join(process.cwd(), "supabase/migrations/20261105161357_transport_payout_llc_override.sql"), "utf8");
 const code = SQL.replace(/^\s*--.*$/gm, "");
 const fn = (name) => {
   const start = code.indexOf(`create or replace function public.${name}(`);

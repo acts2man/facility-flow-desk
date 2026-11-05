@@ -126,12 +126,15 @@ function TransportationPayoutsContent() {
 
   const preview = useMemo(
     () => buildPayoutPreview(
-      payingQ.isSuccess || rides.length === 0 ? rides : [],
+      // If the lookup fails (e.g. the migration has not reached live yet),
+      // fall back to each ride's own LLC rather than hide the page;
+      // record_transport_payout still refuses a ride paid by another LLC.
+      payingQ.isSuccess || payingQ.isError || rides.length === 0 ? rides : [],
       today,
       (r) => rideDriverName(r, driversById),
       (r) => payingByRide[r.id]?.paying_llc_id || r.llc_id || null,
     ),
-    [rides, today, driversById, payingQ.isSuccess, payingByRide],
+    [rides, today, driversById, payingQ.isSuccess, payingQ.isError, payingByRide],
   );
 
   const onRecorded = (result) => {
@@ -159,7 +162,12 @@ function TransportationPayoutsContent() {
       </div>
 
       {ridesQ.error && <p className="text-sm text-destructive">Could not load rides: {ridesQ.error.message}</p>}
-      {payingQ.error && <p className="text-sm text-destructive">Could not work out which LLC pays each ride: {payingQ.error.message}</p>}
+      {payingQ.error && (
+        <p className="text-sm text-destructive">
+          Could not work out which LLC pays each ride ({payingQ.error.message}). Rides are shown under their own LLC;
+          a driver who is always paid by another LLC can't be recorded until this loads.
+        </p>
+      )}
       {loading && <p className="text-sm text-muted-foreground">Loading…</p>}
 
       {preview.payerNotSet.length > 0 && (
