@@ -21,13 +21,21 @@ const STEPS = [
   { key: "publish", label: "Draft PR", detail: "You explicitly authorize publishing for review." },
 ];
 
-const INITIAL_TASK = { title: "", description: "", kind: "feature", acceptance: "" };
+const AREAS = [
+  { value: "dashboard_ui", label: "Dashboard" },
+  { value: "resident_ui", label: "Residents" },
+  { value: "facility_ui", label: "Facilities" },
+  { value: "task_ui", label: "Tasks" },
+  { value: "reports_ui", label: "Reports" },
+];
+const INITIAL_TASK = { title: "", description: "", kind: "feature", area: "dashboard_ui", acceptance: "" };
 
 function makeBrief(task) {
   return [
     "# AI Developer assignment",
     "",
     `Type: ${task.kind === "bugfix" ? "Bug fix" : "Feature"}`,
+    `Area: ${AREAS.find((a) => a.value === task.area)?.label || "Dashboard"}`,
     `Title: ${task.title.trim()}`,
     "",
     "## Request",
@@ -80,7 +88,7 @@ export default function AIDeveloper() {
     enabled: owner,
     queryFn: async () => {
       const { data, error } = await supabase.from("ai_developer_job")
-        .select("id,kind,title,description,acceptance,status,cost_usd,draft_pr_url,error_summary,created_at")
+        .select("id,kind,area,title,description,acceptance,status,cost_usd,draft_pr_url,error_summary,plan_summary,created_at")
         .order("created_at", { ascending: false }).limit(50);
       if (error) throw error;
       return data || [];
@@ -100,10 +108,25 @@ export default function AIDeveloper() {
     },
     refetchInterval: 10000,
   });
+  const approve = useMutation({
+    mutationFn: async (jobId) => {
+      const { data, error } = await supabase.from("ai_developer_job")
+        .update({ status: "approved" })
+        .eq("id", jobId).eq("status", "plan_ready")
+        .select("id").maybeSingle();
+      if (error) throw error;
+      if (!data) throw new Error("The plan changed or you no longer have permission to approve it.");
+    },
+    onSuccess: () => {
+      setError("");
+      qc.invalidateQueries({ queryKey: ["ai-dev-jobs"] });
+    },
+    onError: (err) => setError(err.message || "Could not approve this plan."),
+  });
   const enqueue = useMutation({
     mutationFn: async (input) => {
       const { data, error } = await supabase.from("ai_developer_job")
-        .insert({ kind: input.kind, title: input.title.trim(), description: input.description.trim(), acceptance: input.acceptance.trim() })
+        .insert({ kind: input.kind, area: input.area, title: input.title.trim(), description: input.description.trim(), acceptance: input.acceptance.trim() })
         .select("id").single();
       if (error) throw error;
       return data;
@@ -203,6 +226,15 @@ export default function AIDeveloper() {
                 ))}
               </div>
               <div className="space-y-2">
+                <label htmlFor="ai-task-area" className="text-sm font-medium">Where in the CRM?</label>
+                <select id="ai-task-area" value={task.area}
+                  onChange={(e) => setTask((t) => ({ ...t, area: e.target.value }))}
+                  className="w-full h-10 rounded-md border border-input bg-background px-3 text-sm">
+                  {AREAS.map((area) => <option key={area.value} value={area.value}>{area.label}</option>)}
+                </select>
+                <p className="text-xs text-muted-foreground">Only one approved, non-sensitive CRM area can be changed per task. Protected code requires separate review.</p>
+              </div>
+              <div className="space-y-2">
                 <label htmlFor="ai-task-title" className="text-sm font-medium">What should we call it?</label>
                 <Input id="ai-task-title" maxLength={120} value={task.title} onChange={(e) => setTask((t) => ({ ...t, title: e.target.value }))}
                   placeholder="Example: Fix BCC email attachments" />
@@ -294,9 +326,27 @@ export default function AIDeveloper() {
                   </div>
                   <textarea readOnly aria-label="Prepared assignment brief" value={makeBrief(current)}
                     className="w-full min-h-[230px] rounded-md border bg-muted/20 p-3 text-xs font-mono text-foreground" />
+                  {current.plan_summary && (
+                    <section className="rounded-lg border border-[#dfe5ef] bg-[#f8fafc] p-3 space-y-2" aria-label="Investigation plan review">
+                      <p className="text-xs font-semibold uppercase tracking-wide text-[#52698a]">Investigation summary</p>
+                      <p className="text-sm whitespace-pre-wrap">{current.plan_summary}</p>
+                      {current.status === "plan_ready" && (
+                        <div className="space-y-2 pt-2">
+                          <p className="text-xs text-muted-foreground">Approving authorizes the bounded implementation stage. Review the scope and activity log first. This does not authorize merging or deployment.</p>
+                          <Button size="sm" className="bg-[#17294c] text-white"
+                            disabled={approve.isPending}
+                            onClick={() => {
+                              if (window.confirm("Approve this investigation plan for implementation? No code will be merged or deployed automatically.")) approve.mutate(current.id);
+                            }}>
+                            {approve.isPending ? "Approving..." : "Approve plan"}
+                          </Button>
+                        </div>
+                      )}
+                    </section>
+                  )}
                   <div className="flex flex-wrap gap-2 items-center text-xs text-muted-foreground">
                     <Badge variant="outline">{current.status}</Badge>
-                    <span>Spend: $${Number(current.cost_usd ?? 0).toFixed(4)}</span>
+                    <span>Spend: ${Number(current.cost_usd ?? 0).toFixed(4)} USD</span>
                     {typeof current.draft_pr_url === "string" && /^https:\/\/github\.com\/acts2man\/facility-flow-desk\/pull\/\d+$/.test(current.draft_pr_url) &&
                       <a href={current.draft_pr_url} target="_blank" rel="noopener noreferrer" className="underline">Open draft pull request</a>}
                   </div>
