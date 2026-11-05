@@ -25,7 +25,9 @@ const planMount = (file) => ["--mount", `type=bind,src=${file},dst=/task/plan.md
 const gwUrl = (gateway) => `http://${gateway}:${GATEWAY_PORT}`;
 const model = (gateway) => ["-e", `ANTHROPIC_API_KEY=${PLACEHOLDER_KEY}`, "-e", `ANTHROPIC_BASE_URL=${gwUrl(gateway)}`];
 
-export const internalNetworkArgs = (name) => ["network", "create", "--internal", name];
+// --internal removes the route out, but Docker still gives the bridge an address ON THE HOST (the .1 gateway), and host services listening
+// on all interfaces (sshd, dev servers, a local database) answer on it. inhibit_ipv4 stops the host from taking an address in this network.
+export const internalNetworkArgs = (name) => ["network", "create", "--internal", "--opt", "com.docker.network.bridge.inhibit_ipv4=true", name];
 
 export function selftestArgs({ name, network, gateway, taskFile, offline = false, probe = false }) {
   return ["run", "--name", name, ...(offline ? VERIFY_BASE : BASE), "--network", offline ? "none" : network, ...taskMount(taskFile), ...(offline ? [] : model(gateway)), IMAGE, probe ? (offline ? "runtime-probe-offline" : "runtime-probe") : (offline ? "selftest-offline" : "selftest")];

@@ -125,3 +125,14 @@ describe("review #8-#10: first-run and hygiene fixes", () => {
     expect(fs.readFileSync(path.resolve(__dirname, "../../../../scripts/agent/publish.mjs"), "utf8")).toMatch(/if \(doPublish\) assertToolingMatchesMain/);
   });
 });
+
+describe("hosted runtime test findings (real Docker 28.0.4 on a GitHub runner)", () => {
+  it("Docker 28 mounts its init at /usr/sbin/docker-init: tolerated only when read-only", () => {
+    expect(unexpectedMounts("1 0 0:1 / / ro - overlay overlay rw\n2 1 8:1 /usr/bin/docker-init /usr/sbin/docker-init ro,nosuid - ext4 /dev/sda1 rw")).toEqual([]);
+    expect(unexpectedMounts("1 0 0:1 / / ro - overlay overlay rw\n2 1 8:1 /x /usr/sbin/docker-init rw - ext4 /dev/sda1 rw").length).toBe(1);
+  });
+  it("the per-run network is internal AND has no address on the host (host services such as sshd on the bridge IP must not be reachable)", async () => {
+    const { internalNetworkArgs } = await import("../../../../scripts/agent/lib/dockerArgs.mjs");
+    const a = internalNetworkArgs("agentnet-x-1234"); expect(a).toContain("--internal"); expect(a.join(" ")).toContain("com.docker.network.bridge.inhibit_ipv4=true");
+  });
+});

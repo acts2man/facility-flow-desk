@@ -21,7 +21,7 @@ export const seccompFiltered = (t) => /^Seccomp:\s*2/im.test(t);
 export const FORBIDDEN_PATHS = ["/var/run/docker.sock", "/run/docker.sock", "/root/.ssh", "/home/agent/.ssh", "/home/agent/.aws", "/home/agent/.config/gh", "/home/agent/.git-credentials", "/home/agent/.netrc", "/work/repo/.env"];
 export const FORBIDDEN_BINARIES = ["docker", "gh", "supabase", "aws", "gcloud", "netlify", "ssh", "curl", "wget", "sudo", "nc", "socat"];
 
-const MOUNT_OK = [/^\/$/, /^\/proc(\/|$)/, /^\/dev(\/|$)/, /^\/sys(\/|$)/, /^\/etc\/(resolv\.conf|hostname|hosts)$/, /^\/work$/, /^\/home\/agent$/, /^\/tmp$/, /^\/out$/, /^\/task\/(task\.json|plan\.md)$/, /^\/sbin\/docker-init$/];
+const MOUNT_OK = [/^\/$/, /^\/proc(\/|$)/, /^\/dev(\/|$)/, /^\/sys(\/|$)/, /^\/etc\/(resolv\.conf|hostname|hosts)$/, /^\/work$/, /^\/home\/agent$/, /^\/tmp$/, /^\/out$/, /^\/task\/(task\.json|plan\.md)$/, /^\/(usr\/)?sbin\/docker-init$/];
 /** Mount points in /proc/self/mountinfo that a hardened container should not have (host paths, sockets, writable task file). */
 export function unexpectedMounts(mountinfo) {
   const bad = [];
@@ -32,7 +32,7 @@ export function unexpectedMounts(mountinfo) {
     if (!mp) continue;
     if (/docker\.sock|containerd|\.ssh|\.aws/.test(mp)) { bad.push(mp); continue; }
     if (!MOUNT_OK.some((re) => re.test(mp))) bad.push(mp);
-    else if (/^\/task\//.test(mp) && !/(^|,)ro(,|$)/.test(opts)) bad.push(`${mp} (writable)`);
+    else if ((/^\/task\//.test(mp) || /docker-init$/.test(mp)) && !/(^|,)ro(,|$)/.test(opts)) bad.push(`${mp} (writable)`);
   }
   return bad;
 }
