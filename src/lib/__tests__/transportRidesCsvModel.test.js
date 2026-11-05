@@ -72,7 +72,7 @@ describe("transportRidesCsvModel", () => {
   });
 
   it("neutralises formula triggers concealed by leading spaces and Unicode formatting", () => {
-    const prefixes = [" ", "  ", "\\t ", "\\r ", "\\n ", "\\u00a0", "\\u2003", "\\u200b", "\\u2060", "\\ufeff"];
+    const prefixes = [" ", "  ", "\t ", "\r ", "\n ", "\u00a0", "\u2003", "\u200b", "\u2060", "\ufeff"];
     for (const prefix of prefixes) {
       for (const trigger of ["=", "+", "-", "@"]) {
         const text = `${prefix}${trigger}SUM(1,1)`;
@@ -87,11 +87,11 @@ describe("transportRidesCsvModel", () => {
   });
 
   it("preserves commas, quotes and newlines for CSV serialization", () => {
-    const value = 'Clinic, "West"\\nSuite 2';
+    const value = 'Clinic, "West"\nSuite 2';
     expect(safeCsvText(value)).toBe(value);
     const { rows } = buildTransportRidesCsv([{ ...base, destination: value }]);
     expect(rows[0][3]).toBe(value);
-    expect(safeCsvText(" \\n=SUM(1,1)")).toBe("' \\n=SUM(1,1)");
+    expect(safeCsvText(" \n=SUM(1,1)")).toBe("' \n=SUM(1,1)");
   });
 
   it("safeCsvText leaves normal text and null alone", () => {
