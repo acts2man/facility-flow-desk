@@ -1829,6 +1829,9 @@ export function canDecideApproval({ task, functionalRole, userId } = {}) {
  * @param {string[]} tabAccess - tab names the user has explicit access to
  */
 export function canAccess(functionalRole, platformRole, path, additionalRoles = [], tabAccess = []) {
+  // AI Developer is a platform-administrator-only tool. Do not allow full-nav
+  // functional roles, tab_access tokens, or blanket role grants to widen it.
+  if (path === "/ai-developer") return platformRole === "admin";
   // Administrative Personnel resolves TOTALLY from the platform role — it both
   // denies and grants here, and returns before any other rule runs. Nothing
   // below can widen it (no blanket functional-role short-circuit, no tab_access
