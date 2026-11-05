@@ -31,7 +31,7 @@ const g = (a) => spawnSync(trust.bin.git, a, { cwd: repoRoot, encoding: "utf8", 
 const fetched = g(["fetch", "origin", "main"]);
 let meta = null; try { meta = JSON.parse(fs.readFileSync(path.join(runDir, "meta.json"), "utf8")); } catch { /* checked below */ }
 const pre = checkPublishPreconditions({ env: process.env, meta, isTTY: !!(process.stdin.isTTY && process.stdout.isTTY),
-  git: { branch: g(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim(), head: g(["rev-parse", "HEAD"]).stdout.trim(), originMain: g(["rev-parse", "origin/main"]).stdout.trim(), porcelain: g(["status", "--porcelain", "--untracked-files=all"]).stdout } });
+  git: { branch: g(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim(), head: g(["rev-parse", "HEAD"]).stdout.trim(), originMain: g(["rev-parse", "origin/main"]).stdout.trim(), porcelain: g(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]).stdout } });
 if (!pre.ok) die(`\n - ${pre.problems.join("\n - ")}`);
 if (fetched.status !== 0) die(`could not fetch origin/main (${String(fetched.stderr).trim().slice(0, 200)}); the HEAD == origin/main check would run on a stale value`);
 
@@ -52,7 +52,7 @@ try {
     const answer = (await rl.question(`\nTo publish this exact change as a draft PR, type exactly: ${token}\n(anything else cancels; nothing has been pushed yet)\n> `)).trim(); rl.close();
     if (answer !== token) { console.log("Not confirmed. Nothing was pushed."); code = 3; }
     else {
-      try { console.log(stripTerminal(publish({ repoRoot, prepared: p, run }))); code = 0; }
+      try { console.log(stripTerminal(publish({ repoRoot, prepared: p, run, bin: trust.bin }))); code = 0; }
       catch (e) {
         console.error(`[hosted-publish] ${stripTerminal(e.message)}`);
         console.error(`If the branch ${p.branch} was pushed but the PR step failed (Codespaces tokens may not be allowed to open PRs), open it at https://github.com/acts2man/facility-flow-desk/compare/main...${p.branch}?expand=1 (use ${path.join(runDir, "pr-body.md")} as the body) and mark it a draft.`);

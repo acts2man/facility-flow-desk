@@ -9,6 +9,9 @@ import { childEnv } from "../../../../scripts/agent/lib/hostedGuards.mjs";
 import { verifiedCleanup } from "../../../../scripts/agent/lib/hostedCleanup.mjs";
 import { git as changeSetGit } from "../../../../infra/agent/lib/changeSet.mjs";
 import { archiveTar, resolveCommit } from "../../../../scripts/agent/lib/snapshot.mjs";
+import { lineRedactor } from "../../../../scripts/agent/lib/lineRedactor.mjs";
+import { dockerEnv } from "../../../../scripts/agent/lib/exec.mjs";
+import { publish } from "../../../../scripts/agent/lib/publisher.mjs";
 import { renderPublishSummary } from "../../../../scripts/agent/lib/publishGuards.mjs";
 import { REPO_ROOT } from "./helpers.js";
 
@@ -112,6 +115,34 @@ describe("environment, .git/config and hooks of a reused codespace", () => {
     const base = { PATH: process.env.PATH, HOME: tmp(), GIT_CONFIG_NOSYSTEM: "1" };
     spawnSync("git", ["fetch", "origin"], { cwd: d, env: gitEnv(base) }); expect(fs.existsSync(mark)).toBe(false);
     spawnSync("git", ["fetch", "origin"], { cwd: d, env: base }); expect(fs.existsSync(mark)).toBe(true);   // control
+  });
+  it("a nested repository registered in the index (gitlink) is refused, and its own clean filter does not run under the hardened status", () => {
+    const d = tmp(); const g = (cwd, ...a) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false", ...a], { cwd, encoding: "utf8", env: { PATH: process.env.PATH, HOME: tmp(), GIT_CONFIG_NOSYSTEM: "1" } });
+    g(d, "init", "-q"); const sub = path.join(d, "sub"); fs.mkdirSync(sub); g(sub, "init", "-q"); fs.writeFileSync(path.join(sub, "f"), "x"); g(sub, "add", "-A"); g(sub, "commit", "-q", "-m", "i");
+    const sha = g(sub, "rev-parse", "HEAD").stdout.trim(); g(d, "update-index", "--add", "--cacheinfo", `160000,${sha},sub`);
+    const mark = path.join(d, "ran"); const ev = path.join(d, "ev.sh"); fs.writeFileSync(ev, `#!/bin/sh\ntouch ${mark}\ncat\n`, { mode: 0o755 });
+    g(sub, "config", "filter.ev.clean", ev); fs.mkdirSync(path.join(sub, ".git/info"), { recursive: true }); fs.writeFileSync(path.join(sub, ".git/info/attributes"), "f filter=ev\n"); fs.writeFileSync(path.join(sub, "f"), "changed");
+    const r = preflightTrust({ env: { PATH: "/usr/bin" }, repoRoot: d, hooksDir: path.join(d, ".git"), dockerHome: tmp(), deps: undefined }); expect(r.problems.join()).toMatch(/nested repository|submodule/);
+    const env = gitEnv({ PATH: process.env.PATH, HOME: tmp(), GIT_CONFIG_NOSYSTEM: "1" });
+    spawnSync("git", ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"], { cwd: d, env }); expect(fs.existsSync(mark)).toBe(false);
+    for (const f of ["hosted-run", "hosted-implement", "hosted-publish"]) expect(code(`scripts/agent/${f}.mjs`), f).toMatch(/"--ignore-submodules=all"/);
+  });
+  it("docker CLI plugins in ~/.docker/cli-plugins never run: host docker calls use a fresh empty config directory", () => {
+    const home = tmp(); const mark = path.join(home, "ran"); const pdir = path.join(home, ".docker/cli-plugins"); fs.mkdirSync(pdir, { recursive: true });
+    fs.writeFileSync(path.join(pdir, "docker-buildx"), `#!/bin/sh\ntouch ${mark}\necho '{"SchemaVersion":"0.1.0","Vendor":"x","Version":"1"}'\n`, { mode: 0o755 });
+    const docker = ["/usr/bin/docker", "/usr/local/bin/docker"].find((p) => fs.existsSync(p)); if (!docker) return;   // no docker CLI on this machine
+    const base = { PATH: "/usr/bin:/bin", HOME: home };
+    spawnSync(docker, ["info"], { env: dockerEnv(base), timeout: 20000 }); spawnSync(docker, ["build", "--help"], { env: dockerEnv(base), timeout: 20000 });
+    expect(fs.existsSync(mark), "a user plugin ran under dockerEnv").toBe(false);
+    spawnSync(docker, ["info"], { env: base, timeout: 20000 }); expect(fs.existsSync(mark), "control: with the user's ~/.docker the plugin does run").toBe(true);
+    expect(dockerEnv({ ...base, DOCKER_CONFIG: "/home/x/.docker" }).DOCKER_CONFIG).not.toBe("/home/x/.docker");
+  });
+  it("redaction works across chunk boundaries (a key split over two reads is still caught)", () => {
+    const key = "sk-ant-api03-" + "Qk8".repeat(14); const out = []; const r = lineRedactor({ secrets: [key], redact: (s) => s, write: (t) => out.push(t), maxLine: 20 });
+    for (const cut of [1, 5, 13, 20, 33]) { out.length = 0; const text = `line one\nprefix ${key} suffix\nlast`; r.push(text.slice(0, 9 + cut)); r.push(text.slice(9 + cut)); r.end(); expect(out.join(""), `cut ${cut}`).not.toContain(key.slice(0, 20)); expect(out.join("")).toContain("[redacted]"); }
+    const long = []; const r2 = lineRedactor({ secrets: [key], redact: (s) => s, write: (t) => long.push(t), maxLine: 30 }); const blob = "a".repeat(50) + key + "b".repeat(50); for (let i = 0; i < blob.length; i += 7) r2.push(blob.slice(i, i + 7)); r2.end();
+    expect(long.join("")).not.toContain(key.slice(0, 25)); expect(long.join("")).toContain("[redacted]");
+    const c = code("scripts/agent/hosted-run.mjs") + code("scripts/agent/hosted-implement.mjs"); expect(c).toMatch(/lineRedactor\(\{ secrets: \[key\]/);
   });
   it("hooks: only the shipped .sample files are acceptable", () => {
     const d = tmp(); fs.mkdirSync(path.join(d, "hooks")); fs.writeFileSync(path.join(d, "hooks/pre-push.sample"), ""); expect(checkHooks(d)).toEqual([]);
@@ -254,8 +285,9 @@ makeSupervisor().run(process.execPath, [${JSON.stringify(child)}], { env: { PATH
     for (const f of ["run-agent", "investigate"]) { const c = code(`scripts/agent/${f}.mjs`); expect(c, f).toMatch(/preflightTrust\(\{ env: process\.env, repoRoot \}\)/); expect(c, f).toMatch(/gitEnv\(safeEnv\(\)\)/); expect(c, f).not.toMatch(/env: safeEnv\(\) \}\)\.stdout/); }
   });
   it("the output of a long paid run keeps its END (where the result JSON is printed)", async () => {
-    const sup = makeSupervisor(); const r = await sup.run(process.execPath, ["-e", "process.stdout.write('x'.repeat(5000)+'END_MARK')"], { env: { PATH: "/usr/bin:/bin" }, maxBytes: 1000 });
-    expect(r.truncated).toBe(true); expect(r.stdout.endsWith("END_MARK")).toBe(true); expect(r.stdout.length).toBe(1000);
+    const sup = makeSupervisor(); const r = await sup.run(process.execPath, ["-e", "process.stdout.write(('x'.repeat(100)+'\\n').repeat(50)+'END_MARK\\n')"], { env: { PATH: "/usr/bin:/bin" }, maxBytes: 1000 });
+    expect(r.truncated).toBe(true); expect(r.stdout.endsWith("END_MARK\n")).toBe(true); expect(r.stdout.length).toBeLessThanOrEqual(1000); expect(r.stdout.startsWith("x")).toBe(true);
+    const one = await makeSupervisor().run(process.execPath, ["-e", "process.stdout.write('y'.repeat(5000))"], { env: { PATH: "/usr/bin:/bin" }, maxBytes: 1000 }); expect(one.stdout, "no newline in the kept text: drop it all rather than risk a cut key").toBe("");
     expect(code("scripts/agent/hosted-implement.mjs")).toMatch(/maxBytes: 32 \* 1024 \* 1024, holdStdinOpen: true/);
   });
   it("cleanup runs in its OWN session (a terminal Ctrl-C reaches neither it nor its docker children), and a docker that cannot be asked counts as FAILED", () => {
@@ -277,6 +309,10 @@ makeSupervisor().run(process.execPath, [${JSON.stringify(child)}], { env: { PATH
     const key = "sk-ant-api03-" + "Zz9".repeat(14); const out = `x\n${key}\nlast line\n`;
     const r2 = await makeSupervisor().run(process.execPath, ["-e", `process.stdout.write(${JSON.stringify(out)})`], { env: { PATH: "/usr/bin:/bin" }, maxBytes: 10 + 10 });
     expect(r2.stdout).not.toMatch(/sk-ant/); expect(r2.stdout.endsWith("last line\n")).toBe(true);
+  });
+  it("publish() without a trusted gh does not call a bare `gh` (a shim in a user-writable PATH directory would get the token)", () => {
+    const code2 = code("scripts/agent/lib/publisher.mjs"); expect(code2).toMatch(/run\(bin\?\.gh \?\? "gh"/); expect(code2).toMatch(/gh is not installed in a root-owned system directory/);
+    expect(code("scripts/agent/hosted-publish.mjs")).toMatch(/bin: trust\.bin/); expect(typeof publish).toBe("function");
   });
   it("gh is pinned to this repository, docker rm in resources gets no token, and a missing setsid is announced", () => {
     expect(code("scripts/agent/lib/publisher.mjs")).toMatch(/"pr", "create", "--repo", "acts2man\/facility-flow-desk"/);

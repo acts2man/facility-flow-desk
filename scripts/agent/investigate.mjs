@@ -38,7 +38,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
       // Inside a Codespace the user secret is in the environment of every shell on every branch: apply the same trust checks as the wrapper.
       const sh = (a) => spawnSync("git", a, { cwd: repoRoot, encoding: "utf8", env: gitEnv(safeEnv()) }).stdout.trim();
       const pre = checkHostedPreconditions({ env: { ...process.env, ANTHROPIC_API_KEY: key }, requests: maxRequests, confirmSha,
-        git: { branch: sh(["rev-parse", "--abbrev-ref", "HEAD"]), head: sh(["rev-parse", "HEAD"]), originMain: sh(["rev-parse", "origin/main"]), porcelain: sh(["status", "--porcelain", "--untracked-files=all"]) },
+        git: { branch: sh(["rev-parse", "--abbrev-ref", "HEAD"]), head: sh(["rev-parse", "HEAD"]), originMain: sh(["rev-parse", "origin/main"]), porcelain: sh(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]) },
         task: JSON.parse(fs.readFileSync(path.resolve(taskFile), "utf8")) });
       if (!pre.ok) throw new Error(`hosted preconditions failed:\n - ${pre.problems.join("\n - ")}`);
       if (process.env.AGENT_MAX_REQUESTS === undefined || process.env.AGENT_HARD_DEADLINE_MIN === undefined) throw new Error("in a Codespace the request cap and deadline must be set explicitly (use scripts/agent/hosted-run.mjs)");

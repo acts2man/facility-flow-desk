@@ -80,7 +80,7 @@ export function checkEnvironment(env) {
   return p;
 }
 
-const BAD_LOCAL_KEY = /^(core\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|gitproxy|attributesfile|worktree|alternaterefscommand|alternaterefsprefixes|excludesfile)|credential\..*|url\..*|include\..*|includeif\..*|filter\..*|alias\..*|diff\.external|diff\..*\.(command|textconv)|merge\..*\.driver|http\..*|https\..*|remote\..*\.(pushurl|proxy|receivepack|uploadpack|vcs)|gpg\.program|protocol\..*|extensions\.worktreeconfig|submodule\..*\.update)$/i;
+const BAD_LOCAL_KEY = /^(core\.(hookspath|fsmonitor|sshcommand|pager|editor|askpass|gitproxy|attributesfile|worktree|alternaterefscommand|alternaterefsprefixes|excludesfile)|credential\..*|url\..*|include\..*|includeif\..*|filter\..*|alias\..*|diff\.external|diff\..*\.(command|textconv)|merge\..*\.driver|http\..*|https\..*|remote\..*\.(pushurl|proxy|receivepack|uploadpack|vcs)|gpg\..*|commit\.gpgsign|push\.gpgsign|protocol\..*|extensions\.worktreeconfig|submodule\..*\.update)$/i;
 export const EXPECTED_ORIGIN = /^https:\/\/github\.com\/acts2man\/facility-flow-desk(\.git)?$/;   // https only: ssh would read ~/.ssh/config (ProxyCommand/LocalCommand)
 
 /** @param entries array of [key, value] pairs (or "key=value" strings, split at the FIRST "=") */
@@ -117,6 +117,8 @@ export function preflightTrust({ env = process.env, repoRoot, needs = ["docker",
   if (cfg === null) problems.push("could not read .git/config"); else problems.push(...checkLocalGitConfig(cfg));
   const gitDir = hooksDir ?? path.join(repoRoot, ".git");
   problems.push(...checkHooks(gitDir));
+  try { if (fs.existsSync(path.join(gitDir, "modules"))) problems.push(".git/modules exists (nested repositories carry their own config, filters and hooks)"); } catch { /* unreadable: ignore */ }
+  if (bin.git && !localConfig) { const r = spawnSync(bin.git, ["-C", repoRoot, "ls-files", "-s", "-z"], { encoding: "utf8", env: gitEnv(env), maxBuffer: 256 * 1024 * 1024 }); if (r.status === 0 && r.stdout.split("\0").some((e) => e.startsWith("160000 "))) problems.push("the index contains a nested repository / submodule entry (mode 160000): its own config and filters would run during `git status`"); }
   try { if (!fs.statSync(gitDir).isDirectory()) problems.push(".git is not a directory (a linked worktree or gitfile); use the normal clone"); } catch { /* checked elsewhere */ }
   try { const alt = path.join(gitDir, "objects", "info", "alternates"); if (fs.existsSync(alt) && fs.readFileSync(alt, "utf8").trim()) problems.push(".git/objects/info/alternates is not empty (an alternate object store can name a command through core.alternateRefsCommand and is outside this checkout)"); } catch { /* unreadable: ignore */ }
   try { const attr = path.join(gitDir, "info", "attributes"); if (fs.existsSync(attr) && fs.readFileSync(attr, "utf8").split("\n").some((l) => l.trim() && !l.trim().startsWith("#"))) problems.push(".git/info/attributes is not empty (attributes can select clean/smudge filters)"); } catch { /* unreadable: ignore */ }

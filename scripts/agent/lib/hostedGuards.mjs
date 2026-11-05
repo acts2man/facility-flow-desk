@@ -1,4 +1,5 @@
 import { trustedPath } from "./trust.mjs";
+import { emptyDockerConfig } from "./dockerConfig.mjs";
 // Preconditions for the hosted (GitHub Codespaces) investigation run. Pure: facts in, verdict out. The paid key is only ever used when
 // EVERY one of these holds; there is no override flag. See docs/agent/HOSTED_PILOT.md.
 export const LIMITS = { maxBudgetUsd: 1.5, maxTaskMinutes: 20, defaultRequests: 120, maxRequests: 300, hardDeadlineMin: 25, maxOutputTokens: 32000, maxTotalMb: 40, gatewayLifetimeMaxS: 1800 };
@@ -31,8 +32,9 @@ export function checkHostedPreconditions({ env, git, task, requests, confirmSha,
 
 /** The ONLY environment the paid child processes get: no GITHUB_TOKEN, no Codespaces tokens, no cloud or Supabase variables. */
 export function childEnv(env, { withKey, requests, deadlineMin }) {
-  const keep = ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "XDG_RUNTIME_DIR", "LANG", "TERM"];
+  const keep = ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "XDG_RUNTIME_DIR", "LANG", "TERM"];
   const out = Object.fromEntries(keep.filter((k) => env[k]).map((k) => [k, env[k]]));
+  out.DOCKER_CONFIG = emptyDockerConfig();   // a fresh empty docker config: ~/.docker/cli-plugins and credential helpers must not run
   out.PATH = trustedPath();   // never the inherited PATH: a shim in ~/.local/bin, node_modules/.bin or the checkout cannot stand in for docker/git/node
   if (withKey) { out.ANTHROPIC_API_KEY = env.ANTHROPIC_API_KEY; out.AGENT_MAX_REQUESTS = String(requests); out.AGENT_HARD_DEADLINE_MIN = String(deadlineMin); out.AGENT_MAX_OUTPUT_TOKENS = String(LIMITS.maxOutputTokens); out.AGENT_MAX_TOTAL_MB = String(LIMITS.maxTotalMb); }
   return out;

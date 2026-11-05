@@ -16,6 +16,7 @@ import { validateTask } from "../../infra/agent/lib/task.mjs";
 import { scanText } from "../../infra/agent/lib/secretScan.mjs";
 import { containsSecretValue } from "./lib/secretValue.mjs";
 import { preflightTrust, gitEnv, trustedPath } from "./lib/trust.mjs";
+import { lineRedactor } from "./lib/lineRedactor.mjs";
 import { verifiedCleanup } from "./lib/hostedCleanup.mjs";
 import { installInterruptHandlers } from "./lib/supervisor.mjs";
 
@@ -41,7 +42,7 @@ const taskFile = path.join(repoRoot, taskArg);
 let task = null; try { const v = validateTask(JSON.parse(fs.readFileSync(taskFile, "utf8"))); task = v.ok ? v.task : null; } catch { /* handled by the checks */ }
 
 const fetched = g(["fetch", "origin", "main"]);
-const facts = { env: { ...process.env, ANTHROPIC_API_KEY: KEY }, task, requests, confirmSha, git: { branch: g(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim(), head: g(["rev-parse", "HEAD"]).stdout.trim(), originMain: g(["rev-parse", "origin/main"]).stdout.trim(), porcelain: g(["status", "--porcelain", "--untracked-files=all"]).stdout } };
+const facts = { env: { ...process.env, ANTHROPIC_API_KEY: KEY }, task, requests, confirmSha, git: { branch: g(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim(), head: g(["rev-parse", "HEAD"]).stdout.trim(), originMain: g(["rev-parse", "origin/main"]).stdout.trim(), porcelain: g(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]).stdout } };
 const pre = checkHostedPreconditions(facts);
 if (!pre.ok) die(`${fetched.status !== 0 ? `\n(git fetch origin main FAILED: ${String(fetched.stderr).trim().slice(0, 160)} -- origin/main below may be stale)` : ""}\n - ${pre.problems.join("\n - ")}\n\nHEAD is ${facts.git.head.slice(0, 12)}. Compare it with the latest commit on main at https://github.com/acts2man/facility-flow-desk/commits/main (the merged, reviewed change), then re-run with --confirm-sha <those 12 characters>.`);
 if (fetched.status !== 0) die(`could not fetch origin/main (${String(fetched.stderr).trim().slice(0, 200)}); the HEAD == origin/main check would run on a stale value`);
@@ -76,8 +77,9 @@ try {
   const child = spawn("node", ["scripts/agent/investigate.mjs", taskArg, "--ref", "HEAD", "--confirm-sha", confirmSha, "--exit-with-parent"], { cwd: repoRoot, env: childEnv(facts.env, { withKey: true, requests, deadlineMin: LIMITS.hardDeadlineMin }), detached: true, stdio: ["pipe", "pipe", "pipe"] });
   paidChild = child;
   let out = "";
-  child.stdout.on("data", (d) => { out += d; if (out.length > 8 * 1024 * 1024) { out = out.slice(-8 * 1024 * 1024); out = out.slice(out.indexOf("\n") + 1); } });   // keep the END (the result JSON is last); cut on a line boundary so a key can never be split by the cut
-  child.stderr.on("data", (d) => process.stderr.write(stripTerminal(String(d).split(key).join("[redacted]"))));
+  child.stdout.on("data", (d) => { out += d; if (out.length > 8 * 1024 * 1024) { out = out.slice(-8 * 1024 * 1024); const nl = out.indexOf("\n"); out = nl === -1 ? "" : out.slice(nl + 1); } });   // keep the END (the result JSON is last); cut on a line boundary so a key can never be split by the cut
+  const errOut = lineRedactor({ secrets: [key], redact: stripTerminal, write: (t) => process.stderr.write(t) });
+  child.stderr.on("data", (d) => errOut.push(String(d))); child.stderr.on("end", () => errOut.end());
   const killer = setTimeout(() => killPaid(), (LIMITS.hardDeadlineMin + 2) * 60_000);
   const code = await new Promise((res) => child.on("close", (c) => res(c ?? 1))); clearTimeout(killer); killPaid();
   const safe = out.split(key).join("[redacted]"); console.log(stripTerminal(safe).split("\n").filter((l) => !/^\s*$/.test(l)).slice(0, 80).join("\n"));

@@ -16,6 +16,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { checkHostedPreconditions, childEnv, LIMITS, stripTerminal, runDirAllowed } from "./lib/hostedGuards.mjs";
+import { lineRedactor } from "./lib/lineRedactor.mjs";
 import { verifiedCleanup } from "./lib/hostedCleanup.mjs";
 import { revalidateReport } from "./lib/revalidate.mjs";
 import { preflightTrust, gitEnv, trustedPath } from "./lib/trust.mjs";
@@ -46,7 +47,7 @@ const taskFile = path.join(repoRoot, taskArg);
 let task = null; try { const v = validateTask(JSON.parse(fs.readFileSync(taskFile, "utf8"))); task = v.ok ? v.task : null; } catch { /* handled by the checks */ }
 
 const fetched = g(["fetch", "origin", "main"]);
-const facts = { env: { ...process.env, ANTHROPIC_API_KEY: KEY }, task, requests, confirmSha, stage: "implement", git: { branch: g(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim(), head: g(["rev-parse", "HEAD"]).stdout.trim(), originMain: g(["rev-parse", "origin/main"]).stdout.trim(), porcelain: g(["status", "--porcelain", "--untracked-files=all"]).stdout } };
+const facts = { env: { ...process.env, ANTHROPIC_API_KEY: KEY }, task, requests, confirmSha, stage: "implement", git: { branch: g(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.trim(), head: g(["rev-parse", "HEAD"]).stdout.trim(), originMain: g(["rev-parse", "origin/main"]).stdout.trim(), porcelain: g(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]).stdout } };
 const pre = checkHostedPreconditions(facts);
 if (!pre.ok) die(`${fetched.status !== 0 ? `\n(git fetch origin main FAILED: ${String(fetched.stderr).trim().slice(0, 160)} -- origin/main below may be stale)` : ""}\n - ${pre.problems.join("\n - ")}\n\nHEAD is ${facts.git.head.slice(0, 12)}. Compare it with the latest commit on main at https://github.com/acts2man/facility-flow-desk/commits/main (the merged, reviewed change), then re-run with --confirm-sha <those 12 characters>.`);
 if (fetched.status !== 0) die(`could not fetch origin/main (${String(fetched.stderr).trim().slice(0, 200)}); the HEAD == origin/main check would run on a stale value`);
@@ -76,8 +77,10 @@ try {
   if (rt.code !== 0 || !/# OVERALL: PASS/.test(rt.stdout)) stop("the sandbox validation did NOT pass on this machine; the key was not used.", 3);
 
   say("step 2/3: implementation (paid, capped)...");
+  const errOut = lineRedactor({ secrets: [key], redact: stripTerminal, write: (t) => process.stderr.write(t) });
   const paid = await supervisor.run(NODE, ["scripts/agent/run-agent.mjs", taskArg, "--investigation", invFile, "--ref", "HEAD", "--confirm-sha", confirmSha, "--exit-with-parent"],
-    { cwd: repoRoot, env: childEnv(facts.env, { withKey: true, requests, deadlineMin: LIMITS.hardDeadlineMin }), timeoutMs: (LIMITS.hardDeadlineMin + 2) * 60_000, maxBytes: 32 * 1024 * 1024, holdStdinOpen: true, onStderr: (d) => process.stderr.write(redact(d)) });
+    { cwd: repoRoot, env: childEnv(facts.env, { withKey: true, requests, deadlineMin: LIMITS.hardDeadlineMin }), timeoutMs: (LIMITS.hardDeadlineMin + 2) * 60_000, maxBytes: 32 * 1024 * 1024, holdStdinOpen: true, onStderr: (d) => errOut.push(d) });
+  errOut.end();
   const out = paid.stdout, code = paid.code;
   console.log(redact(out).split("\n").filter((l) => !/^\s*$/.test(l)).slice(0, 80).join("\n"));
   const m = /"run_dir":\s*"([^"]+)"/.exec(out);

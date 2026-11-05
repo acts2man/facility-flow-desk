@@ -183,7 +183,7 @@ async function prepareInner({ repoRoot, runDir, hostTaskFile, run, env = process
 }
 
 /** Push agent/<id> and open a DRAFT PR with the owner's own credential. Publishes the verified TREE after re-judging it from git objects. */
-export function publish({ repoRoot, prepared, run }) {
+export function publish({ repoRoot, prepared, run, bin = null }) {   // bin: absolute, trust-checked paths (hosted); null in tests/local use
   const must = (r, what) => { if (r.code !== 0) throw new Error(`${what} failed: ${text(r.stderr).trim().slice(0, 300)}`); return r; };
   const { tree, meta, task } = prepared;
   try { git(["cat-file", "-e", `${tree}^{tree}`], { cwd: repoRoot }); } catch { throw new Error("the verified tree no longer exists in the repository"); }
@@ -200,6 +200,7 @@ export function publish({ repoRoot, prepared, run }) {
   must(run("git", ["push", "origin", `${commit}:refs/heads/${prepared.branch}`, "--no-verify"], { cwd: repoRoot, env: genv }), "git push");
   const bodyFile = path.join(os.tmpdir(), `care-hub-pr-${Date.now()}.md`); fs.writeFileSync(bodyFile, prepared.body, { mode: 0o600 });
   const ghConfig = fs.mkdtempSync(path.join(os.tmpdir(), "care-hub-ghcfg-"));   // empty: no hosts.yml/config.yml can redirect gh (http_unix_socket, hosts, aliases)
-  try { return text(must(run("gh", ["pr", "create", "--repo", "acts2man/facility-flow-desk", "--draft", "--base", "main", "--head", prepared.branch, "--title", prepared.title, "--body-file", bodyFile], { cwd: repoRoot, env: { ...genv, GH_CONFIG_DIR: ghConfig, GH_PROMPT_DISABLED: "1" } }), "gh pr create").stdout).trim(); }
+  if (bin && !bin.gh) throw new Error("gh is not installed in a root-owned system directory, so the pull request was not opened");
+  try { return text(must(run(bin?.gh ?? "gh", ["pr", "create", "--repo", "acts2man/facility-flow-desk", "--draft", "--base", "main", "--head", prepared.branch, "--title", prepared.title, "--body-file", bodyFile], { cwd: repoRoot, env: { ...genv, GH_CONFIG_DIR: ghConfig, GH_PROMPT_DISABLED: "1" } }), "gh pr create").stdout).trim(); }
   finally { fs.rmSync(bodyFile, { force: true }); fs.rmSync(ghConfig, { recursive: true, force: true }); }
 }

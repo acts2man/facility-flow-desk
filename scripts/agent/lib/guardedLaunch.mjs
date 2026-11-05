@@ -20,7 +20,7 @@ export function resolveLimits(env) {
 export function guardKeyedRun({ env, key, git, task, limits, confirmSha, ref, stage }) {
   if (!key || env.CODESPACES !== "true") return;
   const pre = checkHostedPreconditions({ env: { ...env, ANTHROPIC_API_KEY: key }, requests: limits.maxRequests, confirmSha, stage,
-    git: { branch: git(["rev-parse", "--abbrev-ref", "HEAD"]), head: git(["rev-parse", "HEAD"]), originMain: git(["rev-parse", "origin/main"]), porcelain: git(["status", "--porcelain", "--untracked-files=all"]) }, task });
+    git: { branch: git(["rev-parse", "--abbrev-ref", "HEAD"]), head: git(["rev-parse", "HEAD"]), originMain: git(["rev-parse", "origin/main"]), porcelain: git(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=all"]) }, task });
   if (!pre.ok) throw new Error(`hosted preconditions failed:\n - ${pre.problems.join("\n - ")}`);
   if (env.AGENT_MAX_REQUESTS === undefined || env.AGENT_HARD_DEADLINE_MIN === undefined) throw new Error("in a Codespace the request cap and deadline must be set explicitly (use the hosted wrapper script)");
   if (ref !== "HEAD") throw new Error("in a Codespace the run must use --ref HEAD (verified to be origin/main)");
