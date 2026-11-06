@@ -8,6 +8,12 @@ on:
       - 'src/lib/navConfig.js'
       - 'src/lib/permissions.js'
       - 'src/lib/__tests__/aiDeveloperAccess.test.js'
+      - 'src/lib/aiDeveloper.js'
+      - 'src/lib/__tests__/aiDeveloper.test.js'
+      - 'src/lib/__tests__/agentV1/crmWorker.test.js'
+      - 'scripts/agent/crm-worker.mjs'
+      - 'scripts/agent/lib/crm*.mjs'
+      - 'scripts/agent/publish.mjs'
       - 'supabase/migrations/*ai_developer*'
       - '.github/workflows/ai-developer-dashboard-validation.yml'
   workflow_dispatch:
@@ -31,5 +37,7 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Verify administrator-only route access
         run: npx vitest run src/lib/__tests__/aiDeveloperAccess.test.js src/lib/__tests__/adminPersonnelAccess.test.js
+      - name: Verify AI Developer page, worker bridge and SQL/JS drift
+        run: npx vitest run src/lib/__tests__/aiDeveloper.test.js src/lib/__tests__/agentV1/crmWorker.test.js
       - name: Production frontend build
         run: npm run build

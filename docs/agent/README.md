@@ -45,6 +45,8 @@ No branch protection or required reviews on a private personal repo. So the agen
 
 **Hosted pilot (no local Docker):** see `docs/agent/HOSTED_PILOT.md` (GitHub Codespaces: investigation, then separate hosted implementation and confirmed publication).
 
+**From the CRM:** `docs/agent/CRM_WORKER.md`. The AI Developer page (`/ai-developer`) queues jobs; `scripts/agent/crm-worker.mjs`, started by you in a Codespace on `main`, runs this same harness on them. You approve the plan (bound to the task hash) and the verified change (bound to the git tree) in the CRM, and it opens a DRAFT PR.
+
 ## Environment and accounts needed
 
 * A machine (Linux or macOS) with **Docker Engine/Desktop running**, a few GB of RAM free (6 GB per container) and ~10 GB disk; `git`, **Node 22**, and the **GitHub CLI `gh`** logged in as the repo owner (`gh auth status`).

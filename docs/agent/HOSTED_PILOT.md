@@ -8,6 +8,8 @@ On a Free **private** repository, environments cannot be restricted to a branch 
 * A codespace is an ephemeral hosted Linux VM with Docker (docker-in-docker via `.devcontainer`), so the existing sandbox, self-tests and gateway are reused unchanged. No Docker on your PC.
 * Included in the personal Free plan (120 core-hours/month; the default spending limit is $0, so it cannot bill you).
 
+> **CRM-driven runs:** `scripts/agent/crm-worker.mjs` runs these same stages for jobs submitted on the CRM's AI Developer page, with the same preconditions, caps and Codespace rules. See `docs/agent/CRM_WORKER.md`.
+
 ## READ THIS FIRST: where the key is available
 
 A Codespaces **user secret** is injected into **every codespace of the repositories you authorised, on any branch**, as an environment variable of every shell, extension and lifecycle script in it. The code that runs is the code of the branch the codespace was created on (including its `.devcontainer`). Therefore:
