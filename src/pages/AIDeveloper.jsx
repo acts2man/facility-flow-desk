@@ -9,47 +9,32 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  Activity, ArrowRight, Bot, CheckCircle2, CircleDashed, ClipboardCopy,
-  GitPullRequest, LockKeyhole, PlayCircle, ShieldCheck, Terminal, Workflow, Clock3, FileCode2, ServerCog, AlertTriangle,
+  ArrowRight, Bot, CheckCircle2, CircleDashed, ClipboardCopy, GitPullRequest, LockKeyhole, ShieldCheck, Terminal,
+  FileCode2, ServerCog, AlertTriangle, XCircle, RotateCcw, Ban, KeyRound, DollarSign, Loader2,
 } from "lucide-react";
+import {
+  AREAS, STEPS, statusInfo, isActive, canCancel, canRetry, canApprovePlan, canApprovePublish, isTrustedPrUrl, formatUsd, shortSha,
+  workerStatus, planReview, verificationReview, generateWorkerToken, sha256Hex,
+} from "@/lib/aiDeveloper";
 
-const STEPS = [
-  { key: "investigate", label: "Investigate", detail: "Map the code and prepare a scoped implementation plan." },
-  { key: "approve", label: "Approve plan", detail: "You review scope, permissions, tests and estimated spend." },
-  { key: "implement", label: "Build & test", detail: "A credential-isolated worker writes code and runs tests." },
-  { key: "verify", label: "Verify", detail: "An independent worker checks the change and security rules." },
-  { key: "publish", label: "Draft PR", detail: "You explicitly authorize publishing for review." },
-];
-
-const AREAS = [
-  { value: "dashboard_ui", label: "Dashboard" },
-  { value: "resident_ui", label: "Residents" },
-  { value: "facility_ui", label: "Facilities" },
-  { value: "task_ui", label: "Tasks" },
-  { value: "reports_ui", label: "Reports" },
-];
 const INITIAL_TASK = { title: "", description: "", kind: "feature", area: "dashboard_ui", acceptance: "" };
+const JOB_COLUMNS = "id,kind,area,title,description,acceptance,status,cost_usd,draft_pr_url,pr_branch,error_summary,plan_summary,investigation,scoped_task,scoped_task_sha256,investigation_source_sha,verified_tree_sha,verification,created_at,updated_at";
+const TONE = {
+  neutral: "border-border bg-muted/40 text-muted-foreground",
+  active: "border-[#bfd5f5] bg-[#eef5ff] text-[#2f62a8]",
+  attention: "border-[#f1d9a6] bg-[#fff7e6] text-[#8a5a00]",
+  success: "border-[#bfe3cc] bg-[#effaf3] text-[#1f7a43]",
+  warning: "border-[#f1d9a6] bg-[#fff7e6] text-[#8a5a00]",
+  error: "border-destructive/30 bg-destructive/5 text-destructive",
+};
 
 function makeBrief(task) {
   return [
-    "# AI Developer assignment",
-    "",
+    "# AI Developer assignment", "",
     `Type: ${task.kind === "bugfix" ? "Bug fix" : "Feature"}`,
     `Area: ${AREAS.find((a) => a.value === task.area)?.label || "Dashboard"}`,
-    `Title: ${task.title.trim()}`,
-    "",
-    "## Request",
-    task.description.trim(),
-    "",
-    "## How I will know it works",
-    task.acceptance.trim() || "Investigate first, propose acceptance criteria and wait for approval.",
-    "",
-    "## Required safeguards",
-    "- Investigate the existing CRM before proposing changes.",
-    "- Do not touch production data, resident records, billing or access controls.",
-    "- Respect the approved file scope; escalate protected changes for separate review.",
-    "- Run relevant tests and independent verification.",
-    "- Prepare a draft pull request; never auto-merge or deploy.",
+    `Title: ${task.title.trim()}`, "", "## Request", task.description.trim(), "",
+    "## How I will know it works", task.acceptance.trim() || "Investigate first, propose acceptance criteria and wait for approval.",
   ].join("\n");
 }
 
@@ -68,10 +53,37 @@ function Metric({ label, value, note, icon: Icon }) {
   );
 }
 
+function StatusPill({ status }) {
+  const s = statusInfo(status);
+  return <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${TONE[s.tone]}`}>
+    {isActive(status) && <Loader2 className="h-3 w-3 animate-spin" />}{s.label}
+  </span>;
+}
+
+function Progress({ status }) {
+  const s = statusInfo(status);
+  return (
+    <ol className="flex flex-wrap gap-1.5" aria-label="Progress">
+      {STEPS.map((step, i) => {
+        const done = s.step !== null && i < s.step, current = s.step === i;
+        return <li key={step.key} className={`rounded-md border px-2 py-1 text-[11px] ${done ? TONE.success : current ? TONE[s.tone] : "border-border text-muted-foreground"}`}>
+          {done ? "✓ " : ""}{step.label}
+        </li>;
+      })}
+    </ol>
+  );
+}
+
+function Section({ title, children }) {
+  return <div className="space-y-1"><p className="text-xs font-semibold uppercase tracking-wide text-[#52698a]">{title}</p>{children}</div>;
+}
+
+const callRpc = async (name, args) => { const { error } = await supabase.rpc(name, args); if (error) throw error; };
+
 /**
- * Owner-only frontend. This page does NOT run an agent, hold secrets, call a
- * production API, or persist tasks. A future authenticated service must enforce
- * authorization on the server and own all queue/worker operations.
+ * Owner-only console for the AI Developer. The browser never holds a model key, GitHub credential or the worker token after it is shown
+ * once. Every state change is a database function that checks the caller (active platform admin, the job's requester) and binds the
+ * approval to what was shown: the task hash for a plan, the verified git tree for publishing. The worker runs in a separate Codespace.
  */
 export default function AIDeveloper() {
   const { actualUser, isImpersonating } = useAuth();
@@ -79,50 +91,45 @@ export default function AIDeveloper() {
   const [task, setTask] = useState(INITIAL_TASK);
   const qc = useQueryClient();
   const [selected, setSelected] = useState(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState("");
   const [error, setError] = useState("");
+  const [newToken, setNewToken] = useState("");
 
   const canPrepare = task.title.trim().length >= 5 && task.description.trim().length >= 15;
   const { data: jobs = [], error: queueError } = useQuery({
-    queryKey: ["ai-dev-jobs", actualUser?.id],
-    enabled: owner,
+    queryKey: ["ai-dev-jobs", actualUser?.id], enabled: owner, refetchInterval: 10000,
     queryFn: async () => {
-      const { data, error } = await supabase.from("ai_developer_job")
-        .select("id,kind,area,title,description,acceptance,status,cost_usd,draft_pr_url,error_summary,plan_summary,created_at")
-        .order("created_at", { ascending: false }).limit(50);
+      const { data, error } = await supabase.from("ai_developer_job").select(JOB_COLUMNS).order("created_at", { ascending: false }).limit(50);
       if (error) throw error;
       return data || [];
     },
-    refetchInterval: 10000,
+  });
+  const { data: worker = null, error: workerError } = useQuery({
+    queryKey: ["ai-dev-worker"], enabled: owner, refetchInterval: 15000,
+    queryFn: async () => {
+      const [state, conn] = await Promise.all([
+        supabase.from("ai_developer_worker_state").select("state,head_sha,message,last_seen_at,current_job_id").maybeSingle(),
+        supabase.rpc("ai_developer_worker_connection"),
+      ]);
+      if (state.error) throw state.error;
+      if (conn.error) throw conn.error;
+      return { state: state.data, connection: Array.isArray(conn.data) ? conn.data[0] : conn.data };
+    },
   });
   const current = jobs.find((job) => job.id === selected) || jobs[0] || null;
   const { data: events = [] } = useQuery({
-    queryKey: ["ai-dev-events", current?.id],
-    enabled: owner && Boolean(current?.id),
+    queryKey: ["ai-dev-events", current?.id], enabled: owner && Boolean(current?.id), refetchInterval: 10000,
     queryFn: async () => {
-      const { data, error } = await supabase.from("ai_developer_event")
-        .select("id,stage,status,message,created_at")
-        .eq("job_id", current.id).order("created_at").limit(200);
+      const { data, error } = await supabase.from("ai_developer_event").select("id,stage,status,message,cost_usd,created_at")
+        .eq("job_id", current.id).order("created_at", { ascending: false }).limit(200);
       if (error) throw error;
       return data || [];
     },
-    refetchInterval: 10000,
   });
-  const approve = useMutation({
-    mutationFn: async (jobId) => {
-      const { data, error } = await supabase.from("ai_developer_job")
-        .update({ status: "approved" })
-        .eq("id", jobId).eq("status", "plan_ready")
-        .select("id").maybeSingle();
-      if (error) throw error;
-      if (!data) throw new Error("The plan changed or you no longer have permission to approve it.");
-    },
-    onSuccess: () => {
-      setError("");
-      qc.invalidateQueries({ queryKey: ["ai-dev-jobs"] });
-    },
-    onError: (err) => setError(err.message || "Could not approve this plan."),
-  });
+
+  const refresh = () => { setError(""); qc.invalidateQueries({ queryKey: ["ai-dev-jobs"] }); qc.invalidateQueries({ queryKey: ["ai-dev-events"] }); qc.invalidateQueries({ queryKey: ["ai-dev-worker"] }); };
+  const fail = (fallback) => (err) => setError(err?.message || fallback);
+  const action = useMutation({ mutationFn: ({ name, args }) => callRpc(name, args), onSuccess: refresh, onError: fail("The action was refused. Reload and try again.") });
   const enqueue = useMutation({
     mutationFn: async (input) => {
       const { data, error } = await supabase.from("ai_developer_job")
@@ -131,14 +138,17 @@ export default function AIDeveloper() {
       if (error) throw error;
       return data;
     },
-    onSuccess: (job) => {
-      setSelected(job.id);
-      setTask(INITIAL_TASK);
-      setError("");
-      setCopied(false);
-      qc.invalidateQueries({ queryKey: ["ai-dev-jobs"] });
+    onSuccess: (job) => { setSelected(job.id); setTask(INITIAL_TASK); refresh(); },
+    onError: fail("Could not save the assignment. Check that the queue migration is deployed and your account is an administrator."),
+  });
+  const connect = useMutation({
+    mutationFn: async () => {
+      const token = generateWorkerToken();
+      await callRpc("ai_developer_register_worker", { p_token_sha256: await sha256Hex(token), p_label: "Codespace worker" });
+      return token;
     },
-    onError: () => setError("Could not save assignment. Check that the queue migration is deployed and your account is an administrator."),
+    onSuccess: (token) => { setNewToken(token); refresh(); },
+    onError: fail("Could not connect a worker. Check that the worker migration is deployed."),
   });
 
   if (!owner) {
@@ -151,23 +161,22 @@ export default function AIDeveloper() {
     );
   }
 
+  const ws = workerStatus(worker?.state);
+  const connected = worker?.connection?.connected === true;
+  const totalSpend = jobs.reduce((n, j) => n + (Number(j.cost_usd) || 0), 0);
+  const copy = async (text, what) => {
+    try { await navigator.clipboard.writeText(text); setCopied(what); setError(""); }
+    catch { setError("Clipboard access was blocked. Select the text and copy it manually."); }
+  };
+  const confirmRun = (message, name, args) => { if (window.confirm(message)) action.mutate({ name, args }); };
   const prepareDraft = (event) => {
     event.preventDefault();
     setError("");
-    if (!canPrepare) { setError("Add a title and describe what should change before preparing the task."); return; }
+    if (!canPrepare) { setError("Add a title and describe what should change before submitting."); return; }
     enqueue.mutate(task);
   };
-
-  const copyBrief = async () => {
-    if (!current) return;
-    try {
-      await navigator.clipboard.writeText(makeBrief(current));
-      setCopied(true);
-      setError("");
-    } catch {
-      setError("Clipboard access was blocked. Select the task brief below and copy it manually.");
-    }
-  };
+  const plan = current ? planReview(current) : null;
+  const verified = current ? verificationReview(current) : null;
 
   return (
     <div className="w-full max-w-[1440px] mx-auto py-1 space-y-6 text-[#12213a] dark:text-foreground">
@@ -179,25 +188,50 @@ export default function AIDeveloper() {
             and approve code changes before anything reaches your CRM.
           </p>
         </div>
-        <Badge variant="outline" className="gap-2 px-3 py-2 text-xs border-[#dfe5ef] bg-white dark:bg-card">
-          <CircleDashed className="h-3.5 w-3.5" /> Worker connection pending
-        </Badge>
+        <span className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium ${TONE[ws.tone]}`}>
+          {ws.online ? <CheckCircle2 className="h-3.5 w-3.5" /> : <CircleDashed className="h-3.5 w-3.5" />} Worker: {ws.label}
+        </span>
       </div>
 
-      <div className="rounded-xl border border-[#e6e9f0] bg-white dark:bg-card px-4 py-3 flex items-start gap-3">
-        <ServerCog className="w-5 h-5 shrink-0 text-[#b07f22] mt-0.5" />
-        <div>
-          <p className="font-semibold text-sm">Job queue is configured; execution service is not online</p>
-          <p className="text-sm text-muted-foreground mt-1">
-            This dashboard saves your assignments to an administrator-restricted queue after its migration is deployed. The execution worker is not connected yet. Saving a task does not run Claude or change code. Never include passwords, credentials, or resident information in assignments.
-          </p>
-        </div>
-      </div>
+      <Card className="border-[#e6e9f0] rounded-xl shadow-none">
+        <CardContent className="py-4 flex flex-wrap items-start gap-4 justify-between">
+          <div className="flex items-start gap-3 min-w-0">
+            <ServerCog className="w-5 h-5 shrink-0 text-[#3977c7] mt-0.5" />
+            <div className="min-w-0">
+              <p className="font-semibold text-sm">Isolated worker: {ws.label}</p>
+              <p className="text-sm text-muted-foreground mt-1">{workerError ? "Worker status is unavailable. Apply the reviewed worker migration first." : ws.detail}</p>
+              {worker?.state?.head_sha && <p className="text-xs text-muted-foreground mt-1">Running reviewed main commit <code>{shortSha(worker.state.head_sha)}</code>. Last report {new Date(worker.state.last_seen_at).toLocaleString("en-US", { timeZone: "America/Los_Angeles" })} PT.</p>}
+              <p className="text-xs text-muted-foreground mt-1">The worker runs in a GitHub Codespace on <code>main</code> that you start. The model key and GitHub login stay there; this page never receives them. Setup: <code>docs/agent/CRM_WORKER.md</code>.</p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" disabled={connect.isPending || Boolean(workerError)}
+              onClick={() => { if (window.confirm(connected ? "Create a new worker token? The current token stops working immediately." : "Create a worker token? It is shown once; store it as a Codespaces secret.")) connect.mutate(); }}>
+              <KeyRound className="h-4 w-4 mr-2" />{connected ? "Replace worker token" : "Connect worker"}
+            </Button>
+            {connected && <Button size="sm" variant="outline" disabled={action.isPending}
+              onClick={() => confirmRun("Disconnect the worker? Its token stops working immediately and running stages fail at the next check.", "ai_developer_revoke_worker", {})}>
+              <Ban className="h-4 w-4 mr-2" />Disconnect
+            </Button>}
+          </div>
+        </CardContent>
+        {newToken && (
+          <CardContent className="pt-0 pb-4 space-y-2" role="region" aria-label="New worker token">
+            <p className="text-sm font-semibold">Worker token (shown once)</p>
+            <div className="flex gap-2">
+              <Input readOnly value={newToken} className="font-mono text-xs" aria-label="Worker token" onFocus={(e) => e.target.select()} />
+              <Button size="sm" variant="outline" type="button" onClick={() => copy(newToken, "token")}><ClipboardCopy className="h-4 w-4 mr-2" />{copied === "token" ? "Copied" : "Copy"}</Button>
+              <Button size="sm" variant="ghost" type="button" onClick={() => setNewToken("")}>Done</Button>
+            </div>
+            <p className="text-xs text-muted-foreground">On GitHub: your profile Settings → Codespaces → Secrets → New secret named <code>AI_DEV_WORKER_TOKEN</code>, repository access only <code>acts2man/facility-flow-desk</code>. Only its fingerprint is stored here. The token can run queue steps but can never approve a plan or publishing.</p>
+          </CardContent>
+        )}
+      </Card>
 
       <div className="space-y-2"><p className="text-[11px] tracking-[0.13em] font-semibold text-[#64748b] uppercase">Engineering overview</p><div className="grid gap-3 sm:grid-cols-3">
-        <Metric label="Worker status" value="Not connected" note="Secure execution host required" icon={ServerCog} />
-        <Metric label="Assignments" value={jobs.length} note="Saved engineering requests" icon={FileCode2} />
-        <Metric label="Review control" value="Manual" note="No automatic merges or deployments" icon={ShieldCheck} />
+        <Metric label="Worker status" value={ws.label} note={connected ? "Credential connected" : "No worker credential yet"} icon={ServerCog} />
+        <Metric label="Assignments" value={jobs.length} note={`${jobs.filter((j) => ["plan_ready", "review_ready"].includes(j.status)).length} waiting for your review`} icon={FileCode2} />
+        <Metric label="Model spend" value={formatUsd(totalSpend)} note="Across these assignments; $1.50 cap per paid stage" icon={DollarSign} />
       </div></div>
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1.35fr)_minmax(300px,0.85fr)]">
@@ -214,10 +248,7 @@ export default function AIDeveloper() {
           <CardContent className="pt-5">
             <form onSubmit={prepareDraft} className="space-y-4">
               <div className="grid grid-cols-2 gap-2">
-                {[
-                  { value: "feature", label: "Build something" },
-                  { value: "bugfix", label: "Fix a problem" },
-                ].map((option) => (
+                {[{ value: "feature", label: "Build something" }, { value: "bugfix", label: "Fix a problem" }].map((option) => (
                   <button key={option.value} type="button" onClick={() => setTask((t) => ({ ...t, kind: option.value }))}
                     className={`rounded-lg border px-4 py-3 text-sm font-medium text-left transition-colors ${task.kind === option.value ? "border-primary bg-primary/5 text-foreground" : "border-border hover:bg-muted/50 text-muted-foreground"}`}>
                     <span className="block">{option.label}</span>
@@ -227,17 +258,15 @@ export default function AIDeveloper() {
               </div>
               <div className="space-y-2">
                 <label htmlFor="ai-task-area" className="text-sm font-medium">Where in the CRM?</label>
-                <select id="ai-task-area" value={task.area}
-                  onChange={(e) => setTask((t) => ({ ...t, area: e.target.value }))}
+                <select id="ai-task-area" value={task.area} onChange={(e) => setTask((t) => ({ ...t, area: e.target.value }))}
                   className="w-full h-10 rounded-md border border-input bg-background px-3 text-sm">
                   {AREAS.map((area) => <option key={area.value} value={area.value}>{area.label}</option>)}
                 </select>
-                <p className="text-xs text-muted-foreground">Only one approved, non-sensitive CRM area can be changed per task. Protected code requires separate review.</p>
+                <p className="text-xs text-muted-foreground">Only one non-sensitive CRM area can be changed per task. Billing, payroll, access control and other protected code always need a person.</p>
               </div>
               <div className="space-y-2">
                 <label htmlFor="ai-task-title" className="text-sm font-medium">What should we call it?</label>
-                <Input id="ai-task-title" maxLength={120} value={task.title} onChange={(e) => setTask((t) => ({ ...t, title: e.target.value }))}
-                  placeholder="Example: Fix BCC email attachments" />
+                <Input id="ai-task-title" maxLength={120} value={task.title} onChange={(e) => setTask((t) => ({ ...t, title: e.target.value }))} placeholder="Example: Show a due-soon badge on task cards" />
               </div>
               <div className="space-y-2">
                 <label htmlFor="ai-task-description" className="text-sm font-medium">What needs to happen?</label>
@@ -248,13 +277,14 @@ export default function AIDeveloper() {
               <div className="space-y-2">
                 <label htmlFor="ai-task-acceptance" className="text-sm font-medium">What would success look like? <span className="font-normal text-muted-foreground">(optional)</span></label>
                 <Textarea id="ai-task-acceptance" className="min-h-[75px]" maxLength={2500} value={task.acceptance}
-                  onChange={(e) => setTask((t) => ({ ...t, acceptance: e.target.value }))}
-                  placeholder="Example: BCC recipients receive the same PDF attachment as To recipients." />
+                  onChange={(e) => setTask((t) => ({ ...t, acceptance: e.target.value }))} placeholder="Example: Tasks due within 2 days show an amber 'Due soon' badge." />
               </div>
               {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <span className="text-xs text-muted-foreground">Do not include secrets or resident data.</span>
-                <Button className="bg-[#17294c] hover:bg-[#243c68] text-white" type="submit" disabled={!canPrepare || enqueue.isPending || Boolean(queueError)}>{enqueue.isPending ? "Saving..." : "Submit assignment"} <ArrowRight className="w-4 h-4 ml-2" /></Button>
+                <span className="text-xs text-muted-foreground">Do not include secrets or resident data: the request is sent to the model.</span>
+                <Button className="bg-[#17294c] hover:bg-[#243c68] text-white" type="submit" disabled={!canPrepare || enqueue.isPending || Boolean(queueError)}>
+                  {enqueue.isPending ? "Saving..." : "Submit assignment"} <ArrowRight className="w-4 h-4 ml-2" />
+                </Button>
               </div>
             </form>
           </CardContent>
@@ -283,8 +313,9 @@ export default function AIDeveloper() {
           <Card>
             <CardContent className="pt-5 space-y-3">
               <p className="text-sm font-semibold flex items-center gap-2"><LockKeyhole className="w-4 h-4" /> Safety boundaries</p>
-              <p className="text-xs text-muted-foreground">The future worker must run on a separate isolated server. The browser will never receive its Anthropic or GitHub credentials.</p>
-              <p className="text-xs text-muted-foreground">Protected code and database changes require elevated review. Publishing remains a separate owner decision.</p>
+              <p className="text-xs text-muted-foreground">Code runs only in sandboxes with no network except the model gateway, no GitHub or Supabase credentials, and a $1.50 budget and 25-minute limit per paid stage.</p>
+              <p className="text-xs text-muted-foreground">Protected code (billing, payroll, access control, migrations, the agent itself...) is never changed: such requests stop as "Needs a person".</p>
+              <p className="text-xs text-muted-foreground">You approve twice: the plan before any code is written, and the verified change before a draft pull request opens. Nothing is merged or deployed automatically.</p>
             </CardContent>
           </Card>
         </div>
@@ -294,70 +325,105 @@ export default function AIDeveloper() {
         <CardHeader className="flex flex-row flex-wrap gap-3 justify-between items-center border-b border-[#e7ebf2]">
           <div>
             <CardTitle className="text-lg">Task workspace</CardTitle>
-            <p className="text-xs text-muted-foreground mt-1">Persisted assignments and worker events. Processing remains disabled until a secure worker is deployed.</p>
+            <p className="text-xs text-muted-foreground mt-1">Live progress, spend, reviews and activity from the worker. Refreshes every 10 seconds.</p>
           </div>
-          <Badge variant="secondary">Queued jobs</Badge>
+          <Badge variant="secondary">{jobs.filter((j) => isActive(j.status)).length} running</Badge>
         </CardHeader>
         <CardContent className="pt-5">
           {queueError ? (<p role="alert" className="text-sm text-destructive">Queue is unavailable. Apply the reviewed migration before using this screen.</p>) : jobs.length === 0 ? (
             <div className="text-center py-10">
               <Terminal className="w-8 h-8 text-muted-foreground mx-auto" />
-              <p className="mt-3 font-semibold">No assignments saved</p>
-              <p className="mt-1 text-sm text-muted-foreground">Save an assignment above. It will wait for the worker to be connected.</p>
+              <p className="mt-3 font-semibold">No assignments yet</p>
+              <p className="mt-1 text-sm text-muted-foreground">Submit an assignment above. The worker picks it up when it is running.</p>
             </div>
           ) : (
             <div className="grid gap-4 md:grid-cols-[minmax(220px,0.7fr)_minmax(0,1.3fr)]">
               <div className="space-y-2">
                 {jobs.map((item) => (
-                  <button type="button" key={item.id} onClick={() => { setSelected(item.id); setCopied(false); setError(""); }}
-                    className={`w-full text-left rounded-lg p-3 border ${item.id === selected ? "border-primary bg-primary/5" : "border-border hover:bg-muted/40"}`}>
+                  <button type="button" key={item.id} onClick={() => { setSelected(item.id); setCopied(""); setError(""); }}
+                    className={`w-full text-left rounded-lg p-3 border ${item.id === current?.id ? "border-primary bg-primary/5" : "border-border hover:bg-muted/40"}`}>
                     <span className="font-medium text-sm block truncate">{item.title}</span>
-                    <span className="mt-1 block text-xs text-muted-foreground">{item.kind === "bugfix" ? "Bug fix" : "Feature"} · {item.status}</span>
+                    <span className="mt-1 block text-xs text-muted-foreground">{item.kind === "bugfix" ? "Bug fix" : "Feature"} · {statusInfo(item.status).label} · {formatUsd(item.cost_usd)}</span>
                   </button>
                 ))}
               </div>
               {current && (
-                <div className="min-w-0 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-sm font-semibold">{current.title}</p>
-                    <Button variant="outline" size="sm" type="button" onClick={copyBrief}>
-                      <ClipboardCopy className="h-4 w-4 mr-2" /> {copied ? "Copied" : "Copy brief"}
-                    </Button>
+                <div className="min-w-0 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold">{current.title}</p>
+                      <p className="text-xs text-muted-foreground mt-0.5">{current.kind === "bugfix" ? "Bug fix" : "Feature"} · {AREAS.find((a) => a.value === current.area)?.label ?? current.area} · created {new Date(current.created_at).toLocaleString("en-US", { timeZone: "America/Los_Angeles" })} PT</p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button variant="outline" size="sm" type="button" onClick={() => copy(makeBrief(current), "brief")}><ClipboardCopy className="h-4 w-4 mr-2" />{copied === "brief" ? "Copied" : "Copy brief"}</Button>
+                      {canRetry(current) && <Button variant="outline" size="sm" type="button" disabled={action.isPending}
+                        onClick={() => confirmRun("Start this assignment again with a fresh investigation on the current main?", "ai_developer_retry", { p_job_id: current.id })}><RotateCcw className="h-4 w-4 mr-2" />Retry</Button>}
+                      {canCancel(current.status) && <Button variant="outline" size="sm" type="button" disabled={action.isPending}
+                        onClick={() => confirmRun("Cancel this assignment? A running stage stops within about a minute. Spend so far is kept.", "ai_developer_cancel", { p_job_id: current.id })}><XCircle className="h-4 w-4 mr-2" />Cancel</Button>}
+                    </div>
                   </div>
-                  <textarea readOnly aria-label="Prepared assignment brief" value={makeBrief(current)}
-                    className="w-full min-h-[230px] rounded-md border bg-muted/20 p-3 text-xs font-mono text-foreground" />
-                  {current.plan_summary && (
-                    <section className="rounded-lg border border-[#dfe5ef] bg-[#f8fafc] p-3 space-y-2" aria-label="Investigation plan review">
-                      <p className="text-xs font-semibold uppercase tracking-wide text-[#52698a]">Investigation summary</p>
-                      <p className="text-sm whitespace-pre-wrap">{current.plan_summary}</p>
-                      {current.status === "plan_ready" && (
-                        <div className="space-y-2 pt-2">
-                          <p className="text-xs text-muted-foreground">Approving authorizes the bounded implementation stage. Review the scope and activity log first. This does not authorize merging or deployment.</p>
-                          <Button size="sm" className="bg-[#17294c] text-white"
-                            disabled={approve.isPending}
-                            onClick={() => {
-                              if (window.confirm("Approve this investigation plan for implementation? No code will be merged or deployed automatically.")) approve.mutate(current.id);
-                            }}>
-                            {approve.isPending ? "Approving..." : "Approve plan"}
+
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                    <StatusPill status={current.status} />
+                    <span>Spend: {formatUsd(current.cost_usd)}</span>
+                    {isTrustedPrUrl(current.draft_pr_url) &&
+                      <a href={current.draft_pr_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 underline font-medium text-foreground"><GitPullRequest className="h-3.5 w-3.5" />Open draft pull request</a>}
+                  </div>
+                  <Progress status={current.status} />
+                  {current.error_summary && <p role="alert" className="text-sm text-destructive flex gap-2"><AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />{current.error_summary}</p>}
+
+                  {plan && (plan.summary || plan.files.length > 0) && (
+                    <section className="rounded-lg border border-[#dfe5ef] bg-[#f8fafc] dark:bg-muted/20 p-3 space-y-3" aria-label="Investigation plan review">
+                      <p className="text-sm font-semibold">Investigation plan</p>
+                      {plan.summary && <p className="text-sm whitespace-pre-wrap">{plan.summary}</p>}
+                      {plan.probableCause && <Section title="Probable cause"><p className="text-sm">{plan.probableCause}</p></Section>}
+                      {plan.files.length > 0 && <Section title="Files to change"><ul className="text-xs space-y-0.5">{plan.files.map((f) => <li key={f.path}><code>{f.path}</code>{f.isNew ? " (new)" : ""} — {f.reason}</li>)}</ul></Section>}
+                      {plan.tests.length > 0 && <Section title="New tests"><ul className="text-xs space-y-0.5">{plan.tests.map((t) => <li key={t.path}><code>{t.path}</code> — {t.description}</li>)}</ul></Section>}
+                      {plan.plan.length > 0 && <Section title="Steps"><ol className="text-xs list-decimal pl-4 space-y-0.5">{plan.plan.map((p, i) => <li key={i}>{p}</li>)}</ol></Section>}
+                      {plan.risks.length > 0 && <Section title="Risks"><ul className="text-xs list-disc pl-4 space-y-0.5">{plan.risks.map((r, i) => <li key={i}>{r}</li>)}</ul></Section>}
+                      {(plan.database.length > 0 || plan.permissions.length > 0) && <Section title="Touches (read only unless listed above)"><p className="text-xs">{[...plan.database, ...plan.permissions.map((p) => `gate ${p}`)].join(" · ")}</p></Section>}
+                      {plan.protectedHits.length > 0 && <Section title="Protected files (cannot be changed here)"><p className="text-xs text-destructive">{plan.protectedHits.join(", ")}</p></Section>}
+                      {plan.allowedPaths.length > 0 && <p className="text-xs text-muted-foreground">Approved scope if you approve: {plan.allowedPaths.length} file(s); budget {formatUsd(plan.budget)}; task fingerprint <code>{plan.taskHash}</code>.</p>}
+                      {canApprovePlan(current) && (
+                        <div className="space-y-2 pt-1">
+                          <p className="text-xs text-muted-foreground">Approving lets the worker write code for exactly these files, run tests and verify. It does not publish, merge or deploy anything.</p>
+                          <Button size="sm" className="bg-[#17294c] text-white" disabled={action.isPending}
+                            onClick={() => confirmRun("Approve this plan for implementation? No code will be merged or deployed automatically.", "ai_developer_approve_plan", { p_job_id: current.id, p_task_sha256: current.scoped_task_sha256 })}>
+                            {action.isPending ? "Approving..." : "Approve plan"}
                           </Button>
                         </div>
                       )}
                     </section>
                   )}
-                  <div className="flex flex-wrap gap-2 items-center text-xs text-muted-foreground">
-                    <Badge variant="outline">{current.status}</Badge>
-                    <span>Spend: ${Number(current.cost_usd ?? 0).toFixed(4)} USD</span>
-                    {typeof current.draft_pr_url === "string" && /^https:\/\/github\.com\/acts2man\/facility-flow-desk\/pull\/\d+$/.test(current.draft_pr_url) &&
-                      <a href={current.draft_pr_url} target="_blank" rel="noopener noreferrer" className="underline">Open draft pull request</a>}
-                  </div>
-                  {current.error_summary && <p role="alert" className="text-xs text-destructive">{current.error_summary}</p>}
-                  {events.length > 0 && <div className="border rounded-md p-3 space-y-2">
+
+                  {verified && verified.files.length > 0 && (
+                    <section className="rounded-lg border border-[#dfe5ef] p-3 space-y-3" aria-label="Verified change review">
+                      <p className="text-sm font-semibold flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-[#1f7a43]" />Verified change</p>
+                      <p className="text-xs text-muted-foreground">{verified.totals.files} file(s), +{verified.totals.added} / −{verified.totals.deleted} lines on main <code>{verified.base}</code>. Verified tree <code>{verified.tree}</code>{verified.branch ? <> → branch <code>{verified.branch}</code></> : null}.</p>
+                      <ul className="text-xs space-y-0.5">{verified.files.map((f) => <li key={f.path}><code>{f.path}</code> <span className="text-muted-foreground">{f.status} +{f.added} −{f.deleted}</span></li>)}</ul>
+                      <div className="flex flex-wrap gap-1.5">{verified.checks.map((c) => <span key={c.step} className={`rounded-md border px-2 py-0.5 text-[11px] ${c.ok ? TONE.success : TONE.error}`}>{c.ok ? "✓" : "✗"} {c.step}</span>)}</div>
+                      {canApprovePublish(current) && (
+                        <div className="space-y-2 pt-1">
+                          <p className="text-xs text-muted-foreground">Approving opens a DRAFT pull request containing exactly this verified tree. Review it and its Netlify preview on GitHub; merging stays your decision.</p>
+                          <Button size="sm" className="bg-[#17294c] text-white" disabled={action.isPending}
+                            onClick={() => confirmRun(`Open a draft pull request for verified tree ${verified.tree}? Nothing will be merged or deployed.`, "ai_developer_approve_publish", { p_job_id: current.id, p_tree_sha: current.verified_tree_sha })}>
+                            <GitPullRequest className="h-4 w-4 mr-2" />{action.isPending ? "Approving..." : "Approve draft pull request"}
+                          </Button>
+                        </div>
+                      )}
+                    </section>
+                  )}
+
+                  <div className="border rounded-md p-3 space-y-2">
                     <p className="text-xs font-semibold">Agent activity</p>
-                    {events.map(event => <p key={event.id} className="text-xs text-muted-foreground">
-                      <strong>{event.stage} / {event.status}</strong>: {event.message}
-                    </p>)}
-                  </div>}
-                  <p className="text-xs text-muted-foreground">The assignment is saved, but no agent will run until the isolated worker and approval service are connected.</p>
+                    {events.length === 0 ? <p className="text-xs text-muted-foreground">{current.status === "queued" ? (ws.online ? "Waiting to be picked up." : "Waiting for the worker to come online.") : "No activity recorded yet."}</p> :
+                      events.map((event) => (
+                        <p key={event.id} className={`text-xs ${["failed", "critical", "blocked"].includes(event.status) ? "text-destructive" : "text-muted-foreground"}`}>
+                          <span className="tabular-nums">{new Date(event.created_at).toLocaleTimeString("en-US", { timeZone: "America/Los_Angeles", hour: "numeric", minute: "2-digit" })}</span>{" "}
+                          <strong>{event.stage} / {event.status}</strong>: {event.message}
+                        </p>
+                      ))}
+                  </div>
                 </div>
               )}
             </div>
@@ -365,25 +431,10 @@ export default function AIDeveloper() {
         </CardContent>
       </Card>
 
-      <Card>
-        <CardContent className="pt-5 flex flex-wrap items-center gap-4 justify-between">
-          <div className="flex gap-3 items-center">
-            <GitPullRequest className="h-5 w-5 text-muted-foreground" />
-            <div>
-              <p className="text-sm font-semibold">Engineering approvals</p>
-              <p className="text-xs text-muted-foreground">Draft pull requests are reviewed in GitHub until the approval backend is connected.</p>
-            </div>
-          </div>
-          <Button variant="outline" asChild><a href="https://github.com/acts2man/facility-flow-desk/pulls" target="_blank" rel="noopener noreferrer">
-            View GitHub PRs <ArrowRight className="w-4 h-4 ml-2" />
-          </a></Button>
-        </CardContent>
-      </Card>
-
-      <div className="text-xs text-muted-foreground flex items-center gap-2">
-        <CheckCircle2 className="h-4 w-4" /> No auto-merge, no auto-deploy, no direct browser access to the sandbox.
-        <PlayCircle className="w-4 h-4 ml-2" /> Execution disabled until backend connection.
-        <Link to="/system-health" className="ml-auto underline">System health</Link>
+      <div className="text-xs text-muted-foreground flex flex-wrap items-center gap-2">
+        <CheckCircle2 className="h-4 w-4" /> No auto-merge, no auto-deploy, no browser access to the sandbox or its credentials.
+        <a href="https://github.com/acts2man/facility-flow-desk/pulls" target="_blank" rel="noopener noreferrer" className="ml-auto underline">GitHub pull requests</a>
+        <Link to="/system-health" className="underline">System health</Link>
       </div>
     </div>
   );

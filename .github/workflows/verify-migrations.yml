@@ -136,6 +136,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/verify-duplicate-person-check-sql.sh
 
+      - name: AI Developer worker integration (token-gated worker RPCs, owner approvals bound to task hash / verified tree, lease expiry, cancel/retry, no browser status writes) proofs
+        if: ${{ !cancelled() }}
+        run: bash scripts/verify-ai-developer-worker-sql.sh
+
       - name: Reminder — blind spot
         if: always()
         run: |
