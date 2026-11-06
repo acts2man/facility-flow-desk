@@ -1,0 +1,200 @@
+// Engineering thread panel: a persistent chat between the owner and the AI Developer, linked 1:1 to a support ticket.
+// Admin-only. Rendered under the AI Triage panel in TicketDetail.
+//
+// This component does NOT itself invoke a model. It provides the UI that writes messages, questions and approvals
+// to public.ai_developer_thread/message through the ai_developer_* functions. A Claude Code session the owner runs
+// on their own account reads the thread (through the ai_dev_session_* functions, authorised by a separate scoped token
+// the owner generates in /ai-developer) and posts assistant replies.
+import React, { useMemo, useState } from "react";
+import { Card, CardContent } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Textarea } from "@/components/ui/textarea";
+import { Bot, MessageSquare, ShieldAlert, Loader2, CircleDashed, CheckCircle2, GitPullRequest, Lock } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { supabase } from "@/lib/supabaseClient";
+import { formatTimestamp } from "@/lib/dates";
+
+const STATUS_LABELS = {
+  discussing: { label: "Discussing", icon: MessageSquare, cls: "bg-blue-50 text-blue-700 border-blue-200" },
+  needs_clarification: { label: "Waiting on you", icon: CircleDashed, cls: "bg-amber-50 text-amber-800 border-amber-200" },
+  plan_proposed: { label: "Plan proposed", icon: CircleDashed, cls: "bg-indigo-50 text-indigo-800 border-indigo-200" },
+  plan_approved: { label: "Plan approved", icon: CheckCircle2, cls: "bg-emerald-50 text-emerald-800 border-emerald-200" },
+  in_progress: { label: "Implementing", icon: Loader2, cls: "bg-indigo-50 text-indigo-800 border-indigo-200" },
+  pr_open: { label: "Draft PR open", icon: GitPullRequest, cls: "bg-emerald-50 text-emerald-800 border-emerald-200" },
+  closed: { label: "Closed", icon: CheckCircle2, cls: "bg-gray-100 text-gray-700 border-gray-200" },
+};
+
+async function sha256Hex(text) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export default function EngineeringThreadPanel({ ticketId }) {
+  const qc = useQueryClient();
+  const [reply, setReply] = useState("");
+  const [error, setError] = useState("");
+  const [ack, setAck] = useState(false);
+
+  const threadQ = useQuery({
+    queryKey: ["eng-thread", ticketId], enabled: !!ticketId,
+    queryFn: async () => {
+      const { data, error: e } = await supabase.from("ai_developer_thread")
+        .select("id,title,engineering_status,module_id,protected_review,approved_plan_sha256,approved_plan_message_id,draft_pr_url,clarifying_questions,created_at,updated_at")
+        .eq("ticket_id", ticketId).maybeSingle();
+      if (e && e.code !== "PGRST116") throw e;
+      return data;
+    },
+  });
+  const thread = threadQ.data;
+  const messagesQ = useQuery({
+    queryKey: ["eng-thread-messages", thread?.id], enabled: !!thread?.id, refetchInterval: 15000,
+    queryFn: async () => {
+      const { data, error: e } = await supabase.from("ai_developer_message")
+        .select("id,author_kind,kind,body,created_at").eq("thread_id", thread.id).order("id", { ascending: true }).limit(200);
+      if (e) throw e;
+      return data || [];
+    },
+  });
+
+  const openT = useMutation({
+    mutationFn: async () => {
+      const { data, error: e } = await supabase.rpc("ai_developer_open_ticket_thread", { p_ticket_id: ticketId });
+      if (e) throw e;
+      return data;
+    },
+    onSuccess: () => { setError(""); qc.invalidateQueries({ queryKey: ["eng-thread", ticketId] }); },
+    onError: (e) => setError(e?.message || "Could not open the engineering thread. Check the migration is deployed and you are a platform administrator."),
+  });
+  const post = useMutation({
+    mutationFn: async (body) => {
+      const { error: e } = await supabase.rpc("ai_developer_post_message", { p_thread_id: thread.id, p_body: body });
+      if (e) throw e;
+    },
+    onSuccess: () => { setReply(""); setError(""); qc.invalidateQueries({ queryKey: ["eng-thread-messages", thread.id] }); qc.invalidateQueries({ queryKey: ["eng-thread", ticketId] }); },
+    onError: (e) => setError(e?.message || "Could not post the message."),
+  });
+  const approve = useMutation({
+    mutationFn: async (m) => {
+      const hash = await sha256Hex(m.body);
+      const { error: e } = await supabase.rpc("ai_developer_thread_approve_plan", {
+        p_thread_id: thread.id, p_message_id: m.id, p_plan_sha256: hash, p_protected_ack: !!ack,
+      });
+      if (e) throw e;
+    },
+    onSuccess: () => { setError(""); setAck(false); qc.invalidateQueries({ queryKey: ["eng-thread-messages", thread.id] }); qc.invalidateQueries({ queryKey: ["eng-thread", ticketId] }); },
+    onError: (e) => setError(e?.message || "Could not approve the plan."),
+  });
+
+  const latestPlan = useMemo(() => {
+    const list = messagesQ.data || [];
+    for (let i = list.length - 1; i >= 0; i--) if (list[i].kind === "plan" && list[i].author_kind === "claude_code") return list[i];
+    return null;
+  }, [messagesQ.data]);
+
+  if (!thread) {
+    return (
+      <Card className="mb-4 border-slate-200 bg-slate-50">
+        <CardContent className="py-3 flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2 text-sm text-slate-700">
+            <Bot className="w-4 h-4 text-slate-500" />
+            <span>Open an engineering thread to discuss this ticket with the AI Developer. The thread is persistent and uses authorized, redacted context.</span>
+          </div>
+          <Button size="sm" onClick={() => openT.mutate()} disabled={openT.isPending}>
+            {openT.isPending ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Opening…</> : <>Open engineering thread</>}
+          </Button>
+          {error && <p className="w-full text-xs text-rose-700">{error}</p>}
+        </CardContent>
+      </Card>
+    );
+  }
+
+  const status = STATUS_LABELS[thread.engineering_status] || { label: thread.engineering_status, icon: CircleDashed, cls: "bg-gray-100 text-gray-700 border-gray-200" };
+  const StatusIcon = status.icon;
+  const clarifying = Array.isArray(thread.clarifying_questions) ? thread.clarifying_questions.filter(Boolean) : [];
+
+  return (
+    <Card className="mb-4 border-slate-200">
+      <CardContent className="py-4 space-y-3">
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="flex items-center gap-2 text-sm font-semibold text-slate-900"><Bot className="w-4 h-4 text-indigo-600" />Engineering thread</span>
+          <Badge variant="outline" className={`text-xs ${status.cls}`}>
+            <StatusIcon className={`w-3 h-3 mr-1 ${thread.engineering_status === "in_progress" ? "animate-spin" : ""}`} />
+            {status.label}
+          </Badge>
+          {thread.protected_review && (
+            <Badge variant="outline" className="text-xs bg-rose-100 text-rose-900 border-rose-300">
+              <ShieldAlert className="w-3 h-3 mr-1" />Protected review (billing / payroll / access)
+            </Badge>
+          )}
+          {thread.draft_pr_url && (
+            <a href={thread.draft_pr_url} target="_blank" rel="noopener noreferrer" className="text-xs text-indigo-700 hover:underline inline-flex items-center gap-1">
+              <GitPullRequest className="w-3 h-3" />Draft PR
+            </a>
+          )}
+        </div>
+        {clarifying.length > 0 && thread.engineering_status === "needs_clarification" && (
+          <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+            <p className="font-semibold mb-1">Open questions</p>
+            <ul className="list-disc pl-5 space-y-0.5">{clarifying.map((q, i) => <li key={i}>{q}</li>)}</ul>
+          </div>
+        )}
+        <div className="max-h-96 overflow-y-auto space-y-2 pr-1">
+          {(messagesQ.data || []).map((m) => {
+            const mine = m.author_kind === "owner";
+            const sys = m.author_kind === "system";
+            const isPlan = m.kind === "plan";
+            const approvedHere = thread.approved_plan_message_id === m.id;
+            return (
+              <div key={m.id} className={sys ? "text-xs text-slate-500 italic" : `rounded-md p-2.5 text-sm ${mine ? "bg-indigo-50 border border-indigo-200 ml-6" : "bg-slate-50 border border-slate-200 mr-6"}`}>
+                {!sys && (
+                  <div className="flex items-center gap-2 text-[11px] text-slate-500 mb-1">
+                    <span className="font-medium">{mine ? "You" : m.author_kind === "claude_code" ? "AI Developer" : m.author_kind}</span>
+                    {isPlan && <Badge variant="outline" className="h-4 px-1 text-[10px] bg-indigo-50 text-indigo-800 border-indigo-200">Plan</Badge>}
+                    {m.kind === "question" && <Badge variant="outline" className="h-4 px-1 text-[10px] bg-amber-50 text-amber-800 border-amber-200">Question</Badge>}
+                    {approvedHere && <Badge variant="outline" className="h-4 px-1 text-[10px] bg-emerald-50 text-emerald-800 border-emerald-200"><Lock className="w-2.5 h-2.5 mr-0.5" />Approved</Badge>}
+                    <span className="ml-auto">{formatTimestamp(m.created_at)}</span>
+                  </div>
+                )}
+                <div className="whitespace-pre-wrap break-words">{m.body}</div>
+                {isPlan && !approvedHere && m === latestPlan && thread.engineering_status === "plan_proposed" && (
+                  <div className="mt-2 pt-2 border-t border-slate-200 space-y-2">
+                    {thread.protected_review && (
+                      <label className="flex items-start gap-2 text-xs text-rose-900">
+                        <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} className="mt-0.5" />
+                        <span>I understand this plan touches protected billing / payroll / access code. I have read it in full and I take responsibility for the merged pull request.</span>
+                      </label>
+                    )}
+                    <Button size="sm" onClick={() => approve.mutate(m)} disabled={approve.isPending || (thread.protected_review && !ack)}>
+                      {approve.isPending ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Approving…</> : <>Approve this plan</>}
+                    </Button>
+                    <p className="text-[11px] text-slate-500">Approving binds this exact plan (SHA-256). A revised plan always needs a fresh approval. Nothing is merged or deployed by this system.</p>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {(messagesQ.data || []).length === 0 && <p className="text-xs text-slate-500">No messages yet.</p>}
+        </div>
+        {thread.engineering_status !== "closed" && (
+          <div className="space-y-2">
+            <Textarea
+              value={reply}
+              onChange={(e) => setReply(e.target.value)}
+              placeholder="Write to the AI Developer. Give it the screen, the record and what you expected. It will ask before spending money on investigation."
+              rows={3}
+              className="resize-none text-sm"
+            />
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] text-slate-500">The AI Developer reads this thread through a scoped, revocable token you generate in /ai-developer. Health details are masked before it ever sees them.</p>
+              <Button size="sm" onClick={() => post.mutate(reply.trim())} disabled={!reply.trim() || post.isPending}>
+                {post.isPending ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Posting…</> : "Send"}
+              </Button>
+            </div>
+          </div>
+        )}
+        {error && <p className="text-xs text-rose-700">{error}</p>}
+      </CardContent>
+    </Card>
+  );
+}
