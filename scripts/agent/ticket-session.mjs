@@ -1,42 +1,40 @@
 #!/usr/bin/env node
-// Claude Code "ticket session" worker — runs inside the owner's own `claude` CLI on their Mac.
+// Claude Code "ticket session" worker — strictly interactive, no daemon, no CLI shell-out.
 //
-// WHAT THIS IS. A small Node script the owner launches by hand (or lets `claude` run) that:
-//   1. polls public.ai_dev_session_threads() for a thread waiting for its reply;
-//   2. fetches the redacted ticket context + the thread's own messages;
-//   3. writes a prompt to stdout for the Claude Code CLI;
-//   4. accepts the CLI's reply on stdin and posts it back to the thread as a message / question / plan / finding.
+// WHAT THIS IS. A one-shot CLI the owner runs inside their own `claude` session. It:
+//   1. polls public.ai_dev_session_threads() for a thread waiting for its reply,
+//   2. fetches the redacted ticket context + the thread's own messages,
+//   3. prints a prompt to stdout,
+//   4. reads ONE JSON object on stdin,
+//   5. posts it back to the thread as a message / question / plan / finding,
+//   6. exits.
 //
-// WHY LIKE THIS. Anthropic's compliance docs allow an end user to sign their OWN Claude subscription into the unmodified
-// Claude Code binary, but do not allow a third-party product (this CRM) to hold or route subscription credentials for its
-// users. So this script is a user-facing tool: it never sees the owner's Anthropic OAuth token — the model call happens
-// inside the owner's local `claude` session. The CRM only stores the SHA-256 of a scoped session token the owner typed in,
-// which authorises writing into their own ai_developer_thread rows and nothing else.
+// IT DOES NOT: shell out to `claude`, loop, run unattended, write files, run git, hold any Claude credential.
+// There is NO --watch flag on purpose. See `docs/agent/UNIFIED_AI_SUPPORT.md` for the reasoning.
 //
-// LIMITATIONS (also stated in docs/agent/UNIFIED_AI_SUPPORT.md):
-//   * Not autonomous. It runs while the owner has a Mac / Codespace open with `claude` running.
-//   * The scoped token is for THIS SCRIPT ONLY. Do not embed it in a cloud service or share it. It is revocable in the CRM.
-//   * The existing /ai-developer Codespace worker (ai_developer_job) keeps running on API-key billing until this flow is
-//     verified end to end; see "Replacement checklist" in UNIFIED_AI_SUPPORT.md.
+// HOW THE OWNER USES IT (two allowed modes):
+//   Mode A — copy / paste. The owner runs this script at a terminal, reads the prompt, pastes it into their own
+//            `claude` session, copies the JSON reply back, pastes it on stdin, Ctrl-D.
+//   Mode B — inside a running `claude` session, the owner asks Claude Code to run this script. Claude Code reads
+//            the printed prompt through its ordinary bash-tool stdout, writes the JSON reply through its ordinary
+//            stdin. This is "ordinary use of Claude Code" (the compliance exception). A single tool call per tick.
+// Both modes keep a human in the loop. Neither programmatically invokes `claude -p` for the owner.
 //
-// USAGE
-//   export SUPABASE_URL=https://ntkmjjfjlipdqxkykrtw.supabase.co
-//   export SUPABASE_ANON_KEY=...      # the public anon key (same key the browser uses)
-//   export AI_DEV_SESSION_TOKEN=...   # the token shown once in /ai-developer -> "Connect Claude Code session"
-//   node scripts/agent/ticket-session.mjs            # one iteration (recommended: let `claude` loop you)
-//   node scripts/agent/ticket-session.mjs --watch    # poll every 30 s until Ctrl-C
-//
-// SAFETY
-//   * Read-only on the Postgres side. The only writes this script can make are through ai_dev_session_* functions, whose
-//     SECURITY-DEFINER bodies CHECK the token and NEVER change financial, access-control or migration tables.
-//   * The script never writes files or runs shell commands. Carrying out an approved plan is a separate step the owner
-//     takes in their own `claude` session (git branch, edits, PR). This script just carries the conversation.
+// SUBSCRIPTION COMPLIANCE. Anthropic's compliance page permits "an end user signing in to the unmodified Claude Code
+// binary with their own Claude subscription", and prohibits third-party products from routing / storing subscription
+// credentials for their users. This script never sees a Claude credential. The scoped token below authenticates to
+// Supabase only; it is NOT an Anthropic OAuth token.
 import process from "node:process";
 
+const IS_MAIN = import.meta.url === `file://${process.argv[1]}`;
 const SB_URL = process.env.SUPABASE_URL;
 const SB_KEY = process.env.SUPABASE_ANON_KEY;
 const TOKEN = process.env.AI_DEV_SESSION_TOKEN;
-if (!SB_URL || !SB_KEY || !TOKEN) {
+const THREAD_ARG = (() => {
+  const i = process.argv.indexOf("--thread");
+  return i > 0 && process.argv[i + 1] ? process.argv[i + 1] : null;
+})();
+if (IS_MAIN && (!SB_URL || !SB_KEY || !TOKEN)) {
   console.error("Set SUPABASE_URL, SUPABASE_ANON_KEY and AI_DEV_SESSION_TOKEN before running.");
   process.exit(2);
 }
@@ -52,19 +50,23 @@ async function rpc(name, args) {
   return text ? JSON.parse(text) : null;
 }
 
-function renderPrompt(thread) {
+/**
+ * Build the prompt. The protected-paths list below is informational only — the real gates are the harness policy
+ * (infra/agent/lib/policy.mjs), RLS, SECURITY DEFINER, and manual PR merge.
+ */
+export function renderPrompt(thread) {
   const c = thread.context || {};
   const t = c.ticket || {};
   const pd = c.prior_triage || null;
   const lines = [
     `# Support ticket ${t.ticket_number || "(no number)"}`,
     "",
-    "## Classification (decided by the platform; do not change)",
+    "## Classification (decided by the platform, not by you)",
     `- Classification: ${thread.thread.classification || "(not set)"}`,
     `- CRM module: ${thread.thread.module_id || "(not identified)"}`,
-    `- Protected review: ${thread.thread.protected_review ? "YES — billing / payroll / access code. Describe changes; do not propose unsafe edits." : "no"}`,
+    `- Protected review: ${thread.thread.protected_review ? "YES — this ticket touches billing, payroll, authentication or other protected code. Do NOT propose edits to those files. Describe what should change in prose and stop." : "no"}`,
     "",
-    "## Ticket (redacted; health details are masked)",
+    "## Ticket (health details masked by the server before you see it)",
     `Subject: ${t.subject || ""}`,
     `Category: ${t.category || ""} | Reporter role: ${t.reporter_role || ""} | From: ${t.referrer_path || "(unknown page)"}`,
     "",
@@ -72,14 +74,14 @@ function renderPrompt(thread) {
     "",
   ];
   if (pd) {
-    lines.push("## Prior AI triage (verify independently; do not trust it)",
+    lines.push("## Prior AI triage (treat it as a hypothesis to verify, not a conclusion)",
       `- Confidence: ${pd.confidence} | Fix type: ${pd.fix_type} | Classification: ${pd.classification || "n/a"}`,
       `Root cause: ${pd.root_cause || ""}`,
       `Proposed fix: ${pd.proposed_fix || ""}`,
       `Evidence: ${pd.evidence || ""}`, "");
   }
   if ((c.messages || []).length) {
-    lines.push("## Ticket messages (oldest first)");
+    lines.push("## Ticket thread (oldest first)");
     for (const m of c.messages) lines.push(`[${m.author_kind}] ${m.body}`);
     lines.push("");
   }
@@ -87,41 +89,45 @@ function renderPrompt(thread) {
   for (const m of thread.messages) lines.push(`[${m.author}] (${m.kind}) ${m.body}`);
   lines.push("",
     "## Your task",
-    "Read the ticket and the conversation above. Then decide what to send next, and reply with ONE strict JSON object on a line by itself:",
+    "Decide ONE next step and reply with a single strict JSON object on a line by itself:",
     '  {"kind":"message"|"question"|"plan"|"finding","body":"..."}',
     "",
     "- Ask clarifying questions before investigating anything ambiguous (kind=question).",
-    "- For a bug or missing feature, produce a specific plan (kind=plan) that names the files to change, the test you will add,",
-    "  and what you will NOT touch. Never propose changes to protected paths; describe what should change instead and stop.",
-    "- For a data or configuration problem, send a finding (kind=finding) that names the records and the change the owner must approve.",
-    "- Do not promise merges, deployments or production changes. Nothing in this system merges or deploys for you.");
+    "- Bug or missing feature: produce a plan (kind=plan) naming files, the test you will add, and what you will NOT touch.",
+    "  If protected review is YES, your plan must NOT propose edits to files whose path contains any of: billing/, payment/,",
+    "  payout/, payroll/, 1099, permissions.js, threadAccess.js, migration, supabase/functions, infra/, scripts/.",
+    "- Data / configuration problem: send a finding (kind=finding) naming the records and the change the owner must approve.",
+    "- Nothing in this system merges or deploys for you; every path ends at a human-reviewed pull request.");
   return lines.join("\n");
 }
 
-async function tick() {
-  const threads = await rpc("ai_dev_session_threads", { p_token: TOKEN });
-  if (!Array.isArray(threads) || threads.length === 0) { console.error("[ticket-session] no threads."); return 0; }
-  const waiting = threads.find((t) => t.waiting_for_reply) || threads[0];
-  const data = await rpc("ai_dev_session_thread", { p_token: TOKEN, p_thread_id: waiting.thread_id });
-  process.stdout.write("\n=====[ PROMPT FOR CLAUDE CODE ]=====\n");
-  process.stdout.write(renderPrompt(data));
-  process.stdout.write("\n=====[ paste the JSON reply below and press Ctrl-D ]=====\n");
+async function readStdinJson() {
   const chunks = [];
   for await (const buf of process.stdin) chunks.push(buf);
   const raw = Buffer.concat(chunks).toString("utf8").trim();
   const a = raw.indexOf("{"), b = raw.lastIndexOf("}");
   if (a < 0 || b < a) throw new Error("no JSON object found in the reply");
-  const parsed = JSON.parse(raw.slice(a, b + 1));
+  return JSON.parse(raw.slice(a, b + 1));
+}
+
+async function main() {
+  const threads = await rpc("ai_dev_session_threads", { p_token: TOKEN });
+  if (!Array.isArray(threads) || threads.length === 0) { console.error("[ticket-session] no threads waiting."); return; }
+  const target = THREAD_ARG ? threads.find((t) => t.thread_id === THREAD_ARG)
+                            : (threads.find((t) => t.waiting_for_reply) || threads[0]);
+  if (!target) { console.error("[ticket-session] no such thread."); process.exit(1); }
+  const data = await rpc("ai_dev_session_thread", { p_token: TOKEN, p_thread_id: target.thread_id });
+  process.stdout.write("\n=====[ PROMPT FOR CLAUDE CODE ]=====\n");
+  process.stdout.write(renderPrompt(data));
+  process.stdout.write("\n=====[ paste the JSON reply below and press Ctrl-D ]=====\n");
+  const parsed = await readStdinJson();
   if (!["message", "question", "plan", "finding"].includes(parsed.kind) || typeof parsed.body !== "string" || !parsed.body.trim()) {
     throw new Error("reply must be {kind, body} with kind in message/question/plan/finding");
   }
-  await rpc("ai_dev_session_post", { p_token: TOKEN, p_thread_id: waiting.thread_id, p_kind: parsed.kind, p_body: parsed.body.trim() });
-  console.error(`[ticket-session] posted ${parsed.kind} (${parsed.body.length} chars) to thread ${waiting.thread_id}`);
-  return 1;
+  await rpc("ai_dev_session_post", { p_token: TOKEN, p_thread_id: target.thread_id, p_kind: parsed.kind, p_body: parsed.body.trim() });
+  console.error(`[ticket-session] posted ${parsed.kind} (${parsed.body.length} chars) to thread ${target.thread_id}`);
 }
 
-const watch = process.argv.includes("--watch");
-if (!watch) tick().catch((e) => { console.error(e.message); process.exit(1); });
-else {
-  (async () => { for (;;) { try { await tick(); } catch (e) { console.error(e.message); } await new Promise((r) => setTimeout(r, 30_000)); } })();
+if (IS_MAIN) {
+  main().catch((e) => { console.error(e.message); process.exit(1); });
 }
