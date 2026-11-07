@@ -42,7 +42,7 @@ select lower(email) as email, id from public.user_profile
                         'ninaj1984@gmail.com');
 
 insert into _r (test, expected, actual)
-select 'A0 seed templates after the migration: count | paused', '12 | 12',
+select 'A0 seed templates after the migration: count | paused', '13 | 13',
        count(*)::text || ' | ' || count(*) filter (where is_paused)::text
   from public.recurring_task_template;
 
@@ -59,7 +59,7 @@ select row_number() over (order by p.occurrence_date, p.template_title, p.recipi
   from public.preview_recurring_tasks('2026-11-02', 10, true) p;
 
 insert into _r (test, expected, actual)
-select 'A1 total rows, next 10 work days', '106', count(*)::text from _a
+select 'A1 total rows, next 10 work days', '116', count(*)::text from _a
 union all
 select 'A2 rows on a weekend or Nov 26/27, Dec 25, Jan 1 (created or due)', '0', count(*)::text from _a
  where extract(isodow from created_on) > 5 or extract(isodow from due_date) > 5
@@ -83,7 +83,21 @@ select 'A5 count: ' || x.t, x.e::text, (select count(*) from _a where template =
                ('Shred everything in the shred basket', 2),
                ('Check the placement bank account', 1),
                ('Pay out placement agents', 0),
-               ('Process all placement fees from the LLCs to Sac Senior Placement for any move-ins last week', 2)) as x(t, e)
+               ('Process all placement fees from the LLCs to Sac Senior Placement for any move-ins last week', 2),
+               ('Empty all trash cans and take the trash to the dumpster', 10)) as x(t, e)
+union all
+select 'A10 daily office cleaning no longer mentions trash | trash template is office dept', 'no trash | office',
+       (select case when instructions ilike '%trash%' then 'STILL MENTIONS TRASH' else 'no trash' end
+          from public.recurring_task_template where title = 'Daily office cleaning') || ' | ' ||
+       coalesce((select task_department from public.recurring_task_template
+                  where title = 'Empty all trash cans and take the trash to the dumpster'), '-')
+union all
+select 'A11 Esther: copies per work day in the window (daily person + daily role backups)', '6',
+       (select (count(*) / 10)::text from _a
+         where recipient = 'Esther Waqalala'
+           and template in ('Run and send time reports to the homes', 'Update holds and returns from home messages',
+                            'Daily office cleaning', 'Empty all trash cans and take the trash to the dumpster',
+                            'Send SBAs to the homes and follow up on unsigned ones', 'Check the payment box'))
 union all
 select 'A9 placement bank account: Sat Nov 14 → created and due Fri Nov 13', '2026-11-13→2026-11-13',
        string_agg(created_on::text || '→' || due_date::text, ', ') from _a where template = 'Check the placement bank account'
@@ -1189,12 +1203,12 @@ select 'G5 acceptance_criteria starting with "Done when"', '0',
        (select count(*) from public.task x where x.task_type = 'recurring_task' and x.acceptance_criteria ilike 'done when%')::text
 union all
 select 'G6b seed templates: priority / due-by / non-work-day rule (direct)',
-       'Check the payment box=normal/work_days/next; Check the placement bank account=normal/work_days/previous; Daily office cleaning=low/work_days/next; Monthly deep clean=low/work_days/next; Order office and kitchen replenishments=low/work_days/next; Pay out placement agents=normal/work_days/previous; Process all placement fees from the LLCs to Sac Senior Placement for any move-ins last week=normal/work_days/next; Run and send time reports to the homes=normal/work_days/next; Send SBAs to the homes and follow up on unsigned ones=normal/work_days/next; Shred everything in the shred basket=normal/work_days/next; Update holds and returns from home messages=normal/work_days/next; Weekly insurance check=normal/end_of_week/next',
+       'Check the payment box=normal/work_days/next; Check the placement bank account=normal/work_days/previous; Daily office cleaning=low/work_days/next; Empty all trash cans and take the trash to the dumpster=normal/work_days/next; Monthly deep clean=low/work_days/next; Order office and kitchen replenishments=low/work_days/next; Pay out placement agents=normal/work_days/previous; Process all placement fees from the LLCs to Sac Senior Placement for any move-ins last week=normal/work_days/next; Run and send time reports to the homes=normal/work_days/next; Send SBAs to the homes and follow up on unsigned ones=normal/work_days/next; Shred everything in the shred basket=normal/work_days/next; Update holds and returns from home messages=normal/work_days/next; Weekly insurance check=normal/end_of_week/next',
        (select string_agg(title || '=' || priority || '/' || due_rule || '/' || non_work_day_rule, '; ' order by title)
           from public.recurring_task_template where title not like 'ZZ %')
 union all
 select 'G6 priorities on the Nov 2 copies (low = cleaning, deep clean)',
-       'Check the payment box=normal; Daily office cleaning=low; Monthly deep clean=low; Run and send time reports to the homes=normal; Send SBAs to the homes and follow up on unsigned ones=normal; Update holds and returns from home messages=normal; Weekly insurance check=normal',
+       'Check the payment box=normal; Daily office cleaning=low; Empty all trash cans and take the trash to the dumpster=normal; Monthly deep clean=low; Run and send time reports to the homes=normal; Send SBAs to the homes and follow up on unsigned ones=normal; Update holds and returns from home messages=normal; Weekly insurance check=normal',
        (select string_agg(distinct x.title || '=' || x.priority, '; ' order by x.title || '=' || x.priority)
           from public.task x join _g1 g on g.task_id = x.id);
 

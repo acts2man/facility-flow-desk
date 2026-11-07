@@ -21,7 +21,7 @@
 --   • cron 'recurring-tasks-daily' registered INACTIVE. Turn on only with the
 --     owner's OK:
 --       select cron.alter_job((select jobid from cron.job where jobname = 'recurring-tasks-daily'), active := true);
---   • 12 seed templates, all PAUSED.
+--   • 13 seed templates, all PAUSED.
 -- No existing cron job, trigger, policy or constraint is changed.
 -- The reminder sweep (edge function task-reminder-sweep, deployed by hand) has
 -- its own change for recurring tasks; see docs/RECURRING_TASKS.md.
@@ -1627,7 +1627,7 @@ select v.title, v.instructions, 'person', e.id, 'shared', v.cadence, v.weekday, 
         'Check all Teams messages from the homes for residents leaving or returning, then mark those residents On Hold or Returned.',
         'work_day', null, 0, null, 'normal'),
     (3, 'Daily office cleaning',
-        'Clean all doors, clean the kitchen, take out all trash, straighten the conference room, prepare the lobby, and restock pads in the ladies'' restroom.',
+        'Clean all doors, clean the kitchen, straighten the conference room, prepare the lobby, and restock pads in the ladies'' restroom.',
         'work_day', null, 0, 'office', 'low'),
     (4, 'Order office and kitchen replenishments',
         'Order office and kitchen replenishments.',
@@ -1659,30 +1659,34 @@ select v.title, v.instructions, 'role', v.role, true, 'shared', v.cadence, v.wee
  where not exists (select 1 from public.recurring_task_template x where x.title = v.title)
  order by v.ord;
 
--- Seeds 9–12 (added 2026-11-05, owner request), also PAUSED. Esther =
+-- Seeds 9–13 (9–12 added 2026-11-05, 13 added 2026-11-07, owner requests), also PAUSED. Esther =
 -- tikotikocaesther@gmail.com, Nina = ninaj1984@gmail.com; a missing login
 -- inserts nothing for that template. 10 and 11 use the business day BEFORE
 -- when the date is not a work day; 9 and 12 use the default (next work day).
--- 12 is ONE combined task, not one per LLC.
+-- 12 is ONE combined task, not one per LLC. 13 (daily trash) took "take out
+-- all trash" out of template 3 (daily office cleaning).
 insert into public.recurring_task_template
   (title, instructions, recipient_kind, recipient_user_id, mode, cadence, weekday, month_day,
-   due_work_days, non_work_day_rule, priority, is_paused, created_by)
+   due_work_days, non_work_day_rule, task_department, priority, is_paused, created_by)
 select v.title, v.instructions, 'person', u.id, 'shared', v.cadence, v.weekday, v.month_day,
-       v.due, v.rule, 'normal', true, public.recurring_task_platform_owner()
+       v.due, v.rule, v.dept, 'normal', true, public.recurring_task_platform_owner()
   from (values
     (9,  'tikotikocaesther@gmail.com', 'Shred everything in the shred basket',
          'Shred everything in the shred basket.',
-         'weekly', 5, null::int, 0, 'next'),
+         'weekly', 5, null::int, 0, 'next', null::text),
     (10, 'ninaj1984@gmail.com', 'Check the placement bank account',
          'Check the placement bank account.',
-         'monthly_day', null, 14, 0, 'previous'),
+         'monthly_day', null, 14, 0, 'previous', null),
     (11, 'ninaj1984@gmail.com', 'Pay out placement agents',
          'Pay out the placement agents. They are paid by hand until the lead pipeline is fixed and this is automated.',
-         'monthly_day', null, 1, 2, 'previous'),
+         'monthly_day', null, 1, 2, 'previous', null),
     (12, 'ninaj1984@gmail.com', 'Process all placement fees from the LLCs to Sac Senior Placement for any move-ins last week',
          'Process all placement fees from the LLCs to Sac Senior Placement for any move-ins last week, as one combined task for all LLCs. Paid by hand until the lead pipeline is fixed and this is automated.',
-         'weekly', 2, null, 0, 'next')
-  ) as v(ord, email, title, instructions, cadence, weekday, month_day, due, rule)
+         'weekly', 2, null, 0, 'next', null),
+    (13, 'tikotikocaesther@gmail.com', 'Empty all trash cans and take the trash to the dumpster',
+         'Empty all trash cans from all offices, then take all the trash out to the big dumpster.',
+         'work_day', null, null, 0, 'next', 'office')
+  ) as v(ord, email, title, instructions, cadence, weekday, month_day, due, rule, dept)
   join public.user_profile u on lower(u.email) = v.email
  where not exists (select 1 from public.recurring_task_template x where x.title = v.title)
  order by v.ord;

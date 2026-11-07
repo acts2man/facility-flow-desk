@@ -451,7 +451,7 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 >   - Paused or ended templates' overdue copies are cancelled with "Template paused" / "Template ended" and are not counted. `skipped_day` and `merged_holiday` rows are logged, not counted.
 >   - Weekly and monthly copies stay open.
 > - **Non-work-day rule** per template (`non_work_day_rule`): `next` work day (default) or the business day `previous` (weekly / day-N monthly only).
-> - **Cron `recurring-tasks-daily`** (14:07 UTC Mon–Fri) is registered **inactive**. All 12 seed templates are **paused**.
+> - **Cron `recurring-tasks-daily`** (14:07 UTC Mon–Fri) is registered **inactive**. All 13 seed templates are **paused**.
 > - **`task-reminder-sweep`** has a recurring-tasks-only change (no weekend/holiday reminders; none for daily copies) that is **deployed by hand**. The repo copy was synced to live v35 first; rollback copy is `docs/archive/task-reminder-sweep.v35.ts.txt`. Until that deploy, the repo copy is ahead of live.
 
 ### Placement Reports (report picker) and Former Residents

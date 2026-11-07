@@ -165,11 +165,33 @@ The recurring-tasks proof script runs in the database. It does **not** run the e
 - **Operations check:** `_has_functional_role` matches email case-sensitively, while `can_manage_recurring_tasks()` lowercases. Nothing differs on today's data.
 - **Proof script:** E16 and G8 run as top-level statements. If the guard ever refused them, the whole run would stop with that error instead of printing FAIL.
 - **Live run dates:** the proof's pinned counts use the window starting Mon Nov 2 2026. Its `A_next_rows` lists the next 10 work days from the day it runs. Re-run that listing the morning the job is turned on, and compare the first live run with it.
-- **Seeds 9–12 (added 2026-11-05, paused):**
-  - 9 Esther, Fridays: shred basket.
-  - 10 Nina, 14th, business day before: placement bank account.
-  - 11 Nina, 1st, business day before, due +2 work days: pay out placement agents.
-  - 12 Nina, Tuesdays, one combined task: placement fees from the LLCs to Sac Senior Placement.
+- **Seed templates (all paused until the owner approves):**
+
+| # | Who | Template | When | Non-work day | Due | Priority |
+|---|---|---|---|---|---|---|
+| 1 | Esther | Run and send time reports to the homes | every work day | — | same day | normal |
+| 2 | Esther | Update holds and returns from home messages | every work day | — | same day | normal |
+| 3 | Esther | Daily office cleaning (doors, kitchen, conference room, lobby, restroom pads; **no trash** since 2026-11-07) | every work day | — | same day | low |
+| 4 | Esther | Order office and kitchen replenishments | Tuesdays | next work day | same day | low |
+| 5 | Esther | Monthly deep clean | first work day of the month | — | +5 work days | low |
+| 6 | RSC role, backups on | Send SBAs to the homes and follow up on unsigned ones | every work day | — | same day | normal |
+| 7 | RSC role, backups on | Weekly insurance check | Mondays | next work day | last work day of the week | normal |
+| 8 | Accounting role, backups on | Check the payment box | every work day | — | same day | normal |
+| 9 | Esther | Shred everything in the shred basket | Fridays | next work day | same day | normal |
+| 10 | Nina | Check the placement bank account | the 14th | business day before | same day | normal |
+| 11 | Nina | Pay out placement agents | the 1st | business day before | +2 work days | normal |
+| 12 | Nina | Process all placement fees from the LLCs to Sac Senior Placement for any move-ins last week (one combined task) | Tuesdays | next work day | same day | normal |
+| 13 | Esther (dept office) | Empty all trash cans and take the trash to the dumpster | every work day | — | same day | normal |
+
+- **Esther's load** [INFERRED from the seeds and today's roles]:
+  - **Daily copies: 6 every work day.** Templates 1, 2, 3 and 13 by name, plus 6 and 8 as a backup. The proof's A11 counts it.
+  - **Weekly:** 4 (Tue), 9 (Fri), and 7 (Mon, as a backup).
+  - **Monthly:** 5.
+- **Emails** [INFERRED from the live digest and sweep code], once the sweep change is deployed:
+  - The morning digest is **one email per person per day**, listing all of that day's new copies.
+  - Daily copies get no "Due today" email.
+  - Weekly and monthly copies keep the normal reminder emails, on work days only.
+  - **Without the sweep change,** each copy also gets its own "Due today" email: about 6 a day for Esther from the daily copies alone.
 
   The transportation payout task is **not** a template. The existing `transportation-payment-tasks-daily` job is unchanged.
 - **Every other week from a start date:** not supported. See the PR notes for what adding it would involve. Not built.
