@@ -9,6 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Loader2, Send } from "lucide-react";
 import { DEPARTMENT_EMAIL_CONFIG, getInternalDepartmentLabel } from "@/lib/departmentEmailConfig";
+import { sendCrmMessageChecked } from "@/lib/crmSendResult";
 import { useToast } from "@/components/ui/use-toast";
 import { useReadOnlyMode } from "@/lib/AuthContext";
 import { READ_ONLY_MESSAGE } from "@/components/ReadOnlyTooltip";
@@ -37,7 +38,8 @@ export default function InternalComposeModal({ onClose, currentUser }) {
       if (!subject.trim() || !body.trim()) throw new Error("Subject and message are required");
       if (!toConfig?.inbox_email) throw new Error("Invalid destination department");
 
-      await base44.functions.invoke("crmSendMessage", {
+      // crm-send-messages answers HTTP 200 even on failure; throw on { error } so onError keeps the window open.
+      await sendCrmMessageChecked((name, args) => base44.functions.invoke(name, args), {
         type: "email",
         to_email: toConfig.inbox_email,
         from_email: fromConfig.public_email,
