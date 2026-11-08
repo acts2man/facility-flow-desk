@@ -24,7 +24,6 @@ const RESIDENT_SERVICES_LINES = [
   "",
   "Resident Services",
   "(916) 538-6066 Office",
-  "(916) 494-9033 Cell",
 ];
 
 const ACCOUNTING_LINES = [
