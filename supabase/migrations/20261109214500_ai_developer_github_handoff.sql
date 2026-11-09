@@ -52,6 +52,7 @@ create table if not exists public.ai_developer_github_link (
   created_by uuid not null default auth.uid() references auth.users(id),
   created_at timestamptz not null default now(),
   sent_at timestamptz,
+  creating_at timestamptz,
   last_event_at timestamptz,
   unique (thread_id, seq)
 );
@@ -124,7 +125,7 @@ begin
   select * into t from public.ai_developer_thread where id = p_thread_id and created_by = auth.uid();
   if not found then raise exception 'unknown thread' using errcode = 'P0002'; end if;
   if t.engineering_status = 'closed' then raise exception 'this thread is closed' using errcode = 'P0001'; end if;
-  select * into prev from public.ai_developer_github_link where thread_id = p_thread_id and status <> 'failed' order by seq desc limit 1;   -- a failed send does not count: it can be retried
+  select * into prev from public.ai_developer_github_link where thread_id = p_thread_id and status not in ('failed', 'reserved') order by seq desc limit 1;   -- a failed send does not count (retry); a reserved one is handled by reserve() under the thread lock
   select coalesce(max(seq), 0) + 1 into v_seq from public.ai_developer_github_link where thread_id = p_thread_id;
   if p_kind = 'initial' and prev.id is not null then raise exception 'this thread already has a GitHub assignment: send a follow-up instead' using errcode = 'P0001'; end if;
   if p_kind <> 'initial' then
@@ -138,6 +139,7 @@ begin
     if t.engineering_status <> 'plan_approved' or t.approved_plan_message_id is null then raise exception 'approve a plan first' using errcode = 'P0001'; end if;
     select * into v_plan from public.ai_developer_message where id = t.approved_plan_message_id and thread_id = p_thread_id and kind = 'plan';
     if not found or encode(sha256(convert_to(v_plan.body, 'UTF8')), 'hex') <> t.approved_plan_sha256 then raise exception 'the approved plan changed; review it again' using errcode = 'P0001'; end if;
+    if public.ai_developer_redact(v_plan.body) is distinct from v_plan.body or length(btrim(v_plan.body)) > 7000 then raise exception 'the approved plan is too long or contains text the redactor would change; revise and approve it again' using errcode = 'P0001'; end if;
   end if;
   v_since := coalesce((select max(sent_at) from public.ai_developer_github_link where thread_id = p_thread_id and sent_at is not null), t.created_at);
   select string_agg(public.ai_developer_redact(m.body), E'\n\n' order by m.id) into v_answers
@@ -173,7 +175,8 @@ begin
     raise exception 'three assignments are already running; wait for one to finish' using errcode = 'P0001';
   end if;
   v_seq := (v_prep->>'seq')::integer;
-  select * into prev from public.ai_developer_github_link where thread_id = p_thread_id and status <> 'failed' order by seq desc limit 1;
+  -- the one-active-assignment index forces the earlier live assignment to be superseded here, before the new row exists
+  select * into prev from public.ai_developer_github_link where thread_id = p_thread_id and status not in ('failed', 'reserved') order by seq desc limit 1;
   if prev.id is not null and prev.status in ('needs_info', 'plan_proposed', 'pr_ready') then
     update public.ai_developer_github_link set status = 'superseded' where id = prev.id;
   end if;
@@ -233,6 +236,15 @@ begin
   end if;
   insert into public.ai_developer_message (thread_id, author_kind, kind, body)
   values (l.thread_id, 'system', 'status', 'Sent to GitHub as issue #' || p_issue_number || ' (assignment ' || l.seq || ', ' || l.kind || '). The Claude Code scheduled task picks it up from there; status below comes from GitHub.');
+end $$;
+
+-- Exactly one caller may create the issue for a reservation (a double click or a retry after a crash waits two minutes before taking over).
+create or replace function public.ai_dev_gh_claim_create(p_link_id uuid) returns boolean
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  update public.ai_developer_github_link set creating_at = now()
+   where id = p_link_id and status = 'reserved' and (creating_at is null or creating_at < now() - interval '2 minutes');
+  return found;
 end $$;
 
 create or replace function public.ai_dev_gh_mark_failed(p_link_id uuid, p_reason text) returns void
@@ -381,13 +393,13 @@ end $$;
 -- 5. Grants -----------------------------------------------------------------------------------------------------------------------------------
 revoke all on function public.ai_developer_github_set_config(boolean, text, text[]), public.ai_developer_github_get_config(), public.ai_developer_github_prepare(uuid, text),
   public.ai_developer_github_reserve(uuid, text, text), public.ai_developer_github_abandon(uuid), public.ai_developer_github_status(uuid),
-  public.ai_dev_gh_resident_names(), public.ai_dev_gh_link_for_send(uuid), public.ai_dev_gh_mark_sent(uuid, integer, text), public.ai_dev_gh_mark_failed(uuid, text),
+  public.ai_dev_gh_resident_names(), public.ai_dev_gh_link_for_send(uuid), public.ai_dev_gh_mark_sent(uuid, integer, text), public.ai_dev_gh_mark_failed(uuid, text), public.ai_dev_gh_claim_create(uuid),
   public.ai_dev_gh_apply_event(text, text, text, jsonb) from public, anon, authenticated;
 grant execute on function public.ai_developer_github_set_config(boolean, text, text[]), public.ai_developer_github_get_config(), public.ai_developer_github_prepare(uuid, text),
   public.ai_developer_github_reserve(uuid, text, text), public.ai_developer_github_abandon(uuid), public.ai_developer_github_status(uuid) to authenticated;
 do $$ begin
   if exists (select 1 from pg_roles where rolname = 'service_role') then
-    grant execute on function public.ai_dev_gh_resident_names(), public.ai_dev_gh_link_for_send(uuid), public.ai_dev_gh_mark_sent(uuid, integer, text), public.ai_dev_gh_mark_failed(uuid, text),
+    grant execute on function public.ai_dev_gh_resident_names(), public.ai_dev_gh_link_for_send(uuid), public.ai_dev_gh_mark_sent(uuid, integer, text), public.ai_dev_gh_mark_failed(uuid, text), public.ai_dev_gh_claim_create(uuid),
       public.ai_dev_gh_apply_event(text, text, text, jsonb) to service_role;
   end if;
 end $$;

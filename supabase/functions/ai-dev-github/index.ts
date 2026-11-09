@@ -48,6 +48,7 @@ Deno.serve(async (req) => {
           createIssue: async (t, b, l) => createIssue(fetch, await gtoken(), t, b, l),
         },
         markSent: async (id, n, u) => { await rpc(svc, "ai_dev_gh_mark_sent", { p_link_id: id, p_issue_number: n, p_issue_url: u }); },
+        claimCreate: async (id) => (await rpc(svc, "ai_dev_gh_claim_create", { p_link_id: id })) === true,
         markFailed: async (id, why) => { await rpc(svc, "ai_dev_gh_mark_failed", { p_link_id: id, p_reason: why }); },
       }, input);
       return json(r.status, r.body);

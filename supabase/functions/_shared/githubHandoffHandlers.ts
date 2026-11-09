@@ -26,6 +26,8 @@ export type SendDeps = {
   };
   markSent(linkId: string, n: number, url: string): Promise<void>;
   markFailed(linkId: string, reason: string): Promise<void>;
+  /** Atomic: true for exactly one caller per reservation (others must not call GitHub). */
+  claimCreate(linkId: string): Promise<boolean>;
 };
 
 const uuid = (s: unknown) => typeof s === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
@@ -74,18 +76,29 @@ export async function handleSend(d: SendDeps, input: any): Promise<Res> {
   let r; try { r = await d.reserve(input.thread_id, input.kind, preview.bodySha256); } catch (e) { return refusal(e); }
   const link = await d.linkForSend(r.link_id);
   if (link.status !== "reserved") return res(200, { issue_number: link.issue_number, already_sent: true });
-  // 4. create the issue exactly once: look for one this CRM already created for this reference (a crash between create and record)
+  // 4. create the issue exactly once: only the caller that wins the database claim may touch GitHub, and an issue this CRM already created
+  //    for this reference (a crash between create and record) is reused.
+  if (!(await d.claimCreate(link.id))) return res(409, { error: "this assignment is already being sent; refresh in a minute" });
+  let issue: { number: number; html_url: string } | null = null; let existing = false;
   try {
     await d.gh.ensureLabels();
-    const existing = await d.gh.findIssueByRef(link.ref);
-    const issue = existing ?? await (async () => { const final = await assemble(p, input.kind, input.report_text, link.ref); return d.gh.createIssue(final.title, final.body, final.labels); })();
-    await d.markSent(link.id, issue.number, issue.html_url);
-    return res(200, { issue_number: issue.number, issue_url: issue.html_url, reused_existing_issue: !!existing });
+    const found = await d.gh.findIssueByRef(link.ref);
+    if (found) { issue = found; existing = true; }
+    else { const final = await assemble(p, input.kind, input.report_text, link.ref); issue = await d.gh.createIssue(final.title, final.body, final.labels); }
   } catch (e) {
     const why = String((e as Error)?.message ?? e).slice(0, 250);
-    await d.markFailed(link.id, why).catch(() => {});
-    return res(502, { error: `GitHub did not accept the assignment: ${why}` });
+    // GitHub may have created it even though the call failed: if so keep the reservation (the next attempt finds the issue), never mark failed.
+    const maybe = await d.gh.findIssueByRef(link.ref).catch(() => null);
+    if (!maybe) { await d.markFailed(link.id, why).catch(() => {}); return res(502, { error: `GitHub did not accept the assignment: ${why}` }); }
+    issue = maybe; existing = true;
   }
+  // The issue exists. Recording it is retried; it is never turned into a "failed" send (that would let a retry create a second issue).
+  let lastErr: unknown = null;
+  for (let i = 0; i < 3; i++) {
+    try { await d.markSent(link.id, issue.number, issue.html_url); return res(200, { issue_number: issue.number, issue_url: issue.html_url, reused_existing_issue: existing }); }
+    catch (e) { lastErr = e; }
+  }
+  return res(502, { error: `the issue was created (#${issue.number}) but could not be recorded: ${String((lastErr as Error)?.message ?? lastErr).slice(0, 200)}. Retry sending in two minutes; it will be recorded, not duplicated.` });
 }
 
 // ---- refresh (read-only reconciliation with GitHub, same facts and same authorisation as a webhook) -------------------------------------------

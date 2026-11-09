@@ -172,3 +172,18 @@ insert into public.ai_developer_github_link (thread_id, seq, kind, body_sha256, 
 set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000a';
 select pg_temp.expect_error('select public.ai_developer_github_reserve(''' || :'t2' || ''', ''followup'', ' || quote_literal(:'sha1') || ')', 'P0001', 'at most five assignments an hour');
 reset role;
+
+-- only one caller may create the issue -------------------------------------------------------------------------------------------------------
+update public.ai_developer_github_link set status = 'closed' where thread_id = :'t2' and status in ('reserved','sent','accepted','investigating','needs_info','plan_proposed','in_progress','pr_ready');
+insert into public.ai_developer_github_link (thread_id, seq, kind, body_sha256, status, created_by)
+  values (:'t2', 15, 'followup', repeat('5', 64), 'reserved', '00000000-0000-0000-0000-00000000000a') returning id as claim_link \gset
+set role service_role;
+select public.ai_dev_gh_claim_create(:'claim_link'::uuid) as c1 \gset
+select public.ai_dev_gh_claim_create(:'claim_link'::uuid) as c2 \gset
+select pg_temp.check(:'c1' = 't' and :'c2' = 'f', 'the first caller wins the claim, the second is refused');
+reset role;
+update public.ai_developer_github_link set creating_at = now() - interval '3 minutes' where id = :'claim_link'::uuid;
+set role service_role;
+select public.ai_dev_gh_claim_create(:'claim_link'::uuid) as c3 \gset
+select pg_temp.check(:'c3' = 't', 'a claim older than two minutes can be taken over');
+reset role;

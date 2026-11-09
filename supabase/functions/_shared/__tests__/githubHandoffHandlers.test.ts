@@ -19,7 +19,7 @@ function deps(over: Partial<SendDeps> = {}, p = prepared()) {
     linkForSend: vi.fn(async () => ({ id: "l1", ref: REF, seq: 1, kind: "initial", status, issue_number: null })),
     gh: { ensureLabels: vi.fn(async () => { calls.push("labels"); }), findIssueByRef: vi.fn(async () => null),
           createIssue: vi.fn(async (title: string, body: string, labels: string[]) => { calls.push("create"); return { number: 41, html_url: `https://github.com/${REPO}/issues/41` }; }) },
-    markSent: vi.fn(async () => { calls.push("sent"); status = "sent"; }), markFailed: vi.fn(async () => { calls.push("failed"); }), ...over,
+    markSent: vi.fn(async () => { calls.push("sent"); status = "sent"; }), markFailed: vi.fn(async () => { calls.push("failed"); }), claimCreate: vi.fn(async () => true), ...over,
   };
   return { d, calls, setStatus: (s: string) => { status = s; } };
 }
@@ -91,6 +91,29 @@ describe("send", () => {
   });
   it("the response never contains the GitHub token or the app key", async () => {
     const { d } = deps(); const r = await handleSend(d, { thread_id: T, kind: "initial", approval_sha256: await approval() }); expect(JSON.stringify(r)).not.toMatch(/ghs_|PRIVATE KEY|Bearer/);
+  });
+});
+
+describe("send: concurrency and recovery", () => {
+  it("a caller that loses the database claim never calls GitHub", async () => {
+    const x = deps({ claimCreate: async () => false });
+    const r = await handleSend(x.d, { thread_id: T, kind: "initial", approval_sha256: await approval() });
+    expect(r.status).toBe(409); expect(x.d.gh.createIssue).not.toHaveBeenCalled(); expect(x.d.gh.findIssueByRef).not.toHaveBeenCalled(); expect(x.d.markFailed).not.toHaveBeenCalled();
+  });
+  it("an issue that was created but could not be recorded is retried and never marked failed", async () => {
+    let n = 0;
+    const x = deps({ markSent: vi.fn(async () => { if (++n < 3) throw new Error("db blip"); }) });
+    const r = await handleSend(x.d, { thread_id: T, kind: "initial", approval_sha256: await approval() });
+    expect(r.status).toBe(200); expect(x.d.markFailed).not.toHaveBeenCalled(); expect(x.d.gh.createIssue).toHaveBeenCalledTimes(1);
+    const y = deps({ markSent: vi.fn(async () => { throw new Error("down"); }) });
+    const r2 = await handleSend(y.d, { thread_id: T, kind: "initial", approval_sha256: await approval() });
+    expect(r2.status).toBe(502); expect(y.d.markFailed).not.toHaveBeenCalled(); expect(String(r2.body.error)).toMatch(/created/);
+  });
+  it("when the create call errors but GitHub did create the issue, the issue is adopted, not failed", async () => {
+    let looks = 0;
+    const x = deps({ gh: { ensureLabels: async () => {}, findIssueByRef: async () => (++looks > 1 ? { number: 44, html_url: `https://github.com/${REPO}/issues/44` } : null), createIssue: async () => { throw new Error("timeout"); } } as any });
+    const r = await handleSend(x.d, { thread_id: T, kind: "initial", approval_sha256: await approval() });
+    expect(r.status).toBe(200); expect(r.body.issue_number).toBe(44); expect(x.d.markFailed).not.toHaveBeenCalled();
   });
 });
 

@@ -39,7 +39,8 @@ describe("assignment issue", () => {
     await expect(buildAssignment(input({ kind: "implement", plan }))).rejects.toThrow(/never created for a protected module/);
     await expect(buildAssignment(input({ kind: "implement", protectedReview: false, moduleId: "dashboard", plan: null }))).rejects.toThrow(/needs the approved plan/);
     const ok = await buildAssignment(input({ kind: "implement", protectedReview: false, moduleId: "dashboard", plan, priorIssue: 41 }));
-    expect(ok.body).toContain(`Approved plan (sha256 \`${"a".repeat(64)}\`)`); expect(ok.body).toContain("continues #41"); expect(ok.body).toMatch(/IMPLEMENT THE APPROVED PLAN/);
+    expect(ok.body).toContain(`Approved plan (sha256 \`${await sha256Hex(plan.text.trim())}\``);
+    await expect(buildAssignment(input({ kind: "implement", protectedReview: false, moduleId: "dashboard", plan: { text: "x".repeat(7001), sha256: "a".repeat(64) } }))).rejects.toThrow(/too long/); expect(ok.body).toContain("continues #41"); expect(ok.body).toMatch(/IMPLEMENT THE APPROVED PLAN/);
   });
   it("follow-ups carry the administrator's answers; every issue states the no-data, no-production, no-merge constraints", async () => {
     const a = await buildAssignment(input({ kind: "followup", seq: 2, priorIssue: 7, clarifications: "It is the Record Deposit dialog on the PNI tab." }));
@@ -116,4 +117,16 @@ describe("GitHub App JWT", () => {
   });
   it("refuses a non-numeric app id", async () => { await expect(appJwt("12;rm", "x")).rejects.toThrow(/not a number/); });
   it("sha256Hex matches node", async () => { expect(await sha256Hex("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"); });
+});
+
+describe("scanAssignment: nothing but the footer and own reference is exempt", () => {
+  it("flags a long hex secret and a foreign record id in the report text", async () => {
+    const base = { kind: "initial" as const, ref: "123e4567-e89b-42d3-a456-426614174000", seq: 1, ticketNumber: "T", moduleId: "dashboard", classification: null, protectedReview: false, subject: "s" };
+    const hexy = await buildAssignment({ ...base, report: "key " + "ab12".repeat(16) });
+    expect(scanAssignment(hexy.body, []).map((f) => f.kind)).toContain("hex_secret");
+    const id = await buildAssignment({ ...base, report: "resident 99999999-aaaa-4bbb-8ccc-dddddddddddd" });
+    expect(scanAssignment(id.body, []).map((f) => f.kind)).toContain("record_id");
+    const clean = await buildAssignment({ ...base, report: "plain" });
+    expect(scanAssignment(clean.body, [])).toEqual([]);
+  });
 });
