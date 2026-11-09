@@ -4,7 +4,7 @@ import { DEPARTMENT_EMAIL_CONFIG } from "../departmentEmailConfig";
 
 const RESIDENT_SERVICES =
   "<div>Thank you,</div><div><br></div><div>Resident Services</div>" +
-  "<div>(916) 538-6066 Office</div><div>(916) 494-9033 Cell</div>";
+  "<div>(916) 538-6066 Office</div>";
 const ACCOUNTING =
   "<div>Thank you,</div><div><br></div><div>Accounting Department</div>" +
   "<div>(916) 538-6066 Office</div>";
