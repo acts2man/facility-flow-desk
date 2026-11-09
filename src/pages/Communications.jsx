@@ -4,7 +4,8 @@ import { useSearchParams } from "react-router-dom";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
-import { ChevronLeft } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
+import { readContactPanelOpen, writeContactPanelOpen } from "@/lib/contactPanelPref";
 import GHLInboxPanel from "@/components/communications/GHLInboxPanel";
 import GHLThreadPanel from "@/components/communications/GHLThreadPanel";
 import GHLContactPanel from "@/components/communications/GHLContactPanel";
@@ -95,7 +96,18 @@ export default function Communications() {
   const [inboxFilterTab, setInboxFilterTab] = useState("All");
   // Resident/contact panel visibility — toggle lives in the reading-pane
   // action bar so users can reclaim that ~320px when they don't need it.
-  const [contactPanelOpen, setContactPanelOpen] = useState(true);
+  // Choice is remembered per user in this browser (src/lib/contactPanelPref.js).
+  const contactPrefUserId = actualUser?.id ?? user?.id ?? null;
+  const [contactPanelOpen, setContactPanelOpenRaw] = useState(() => readContactPanelOpen(contactPrefUserId));
+  // Auth can resolve after first render: re-read when the user id first appears/changes.
+  useEffect(() => { setContactPanelOpenRaw(readContactPanelOpen(contactPrefUserId)); }, [contactPrefUserId]);
+  const setContactPanelOpen = (next) => {
+    setContactPanelOpenRaw((prev) => {
+      const value = typeof next === "function" ? next(prev) : next;
+      writeContactPanelOpen(contactPrefUserId, value);
+      return value;
+    });
+  };
 
   // Scoped comms theme (command-center dark / airy light). Lives ONLY on this
   // page's wrapper class — global :root/.dark tokens are untouched. Defaults
@@ -969,7 +981,30 @@ export default function Communications() {
             <div style={{
               flex: 1, minWidth: 0, minHeight: 0,
               display: "flex", flexDirection: "column", overflow: "hidden",
+              position: "relative",
             }}>
+              {selectedThread && !isInternal && (
+                <button
+                  type="button"
+                  onClick={() => setContactPanelOpen(v => !v)}
+                  title={contactPanelOpen ? "Collapse contact details" : "Expand contact details"}
+                  aria-label={contactPanelOpen ? "Collapse contact details" : "Expand contact details"}
+                  aria-expanded={contactPanelOpen}
+                  style={{
+                    position: "absolute", right: 0, top: "50%", transform: "translateY(-50%)",
+                    zIndex: 5, width: 16, height: 48,
+                    display: "flex", alignItems: "center", justifyContent: "center",
+                    border: "1px solid hsl(var(--border))", borderRight: "none",
+                    borderRadius: "6px 0 0 6px",
+                    background: "hsl(var(--card))", color: "hsl(var(--muted-foreground))",
+                    cursor: "pointer", padding: 0,
+                  }}
+                >
+                  {contactPanelOpen
+                    ? <ChevronRight className="w-3 h-3" />
+                    : <ChevronLeft className="w-3 h-3" />}
+                </button>
+              )}
               {selectedThread && !isInternal && (
                 <ReadingPaneActionBar
                   onReply={() => openComposeWindow("reply")}
