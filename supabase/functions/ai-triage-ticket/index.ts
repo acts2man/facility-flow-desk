@@ -39,6 +39,7 @@ import {
   CLASSIFICATIONS,
   CLASSIFICATION_LABELS,
   CRM_MODULES,
+  deterministicDiagnosis,
   identifyModule,
   normalizeTriage,
   shouldAskBeforeInvestigating,
@@ -157,6 +158,18 @@ Classification (always choose exactly one):
 A table whose columns look "missing" or "always false" usually means the form never offers the field: that is a missing_feature or bug, not a data_problem. Distinguish "the database has no rows with this value" (evidence about usage) from "the database is wrong".
 The CRM module (screen area) is decided by the platform and given to you in the ticket text; do not move the ticket to a different module on a hunch. Billing, payroll, access and communications are protected: say what should change, never how to bypass a safeguard.
 If a PRIOR DIAGNOSIS is supplied, treat it as a claim to verify with your own queries, not as a fact.`;
+
+async function investigateDeterministic(sb: SupabaseClient, ticketId: string) {
+  const { data: t } = await sb.from("support_ticket").select("id, ticket_number, subject, description, category, page_context, ai_diagnosis").eq("id", ticketId).maybeSingle();
+  if (!t || t.ai_diagnosis) return;                                  // never overwrite an existing diagnosis
+  const r = deterministicDiagnosis(t as any);
+  await sb.from("support_ticket").update({ ai_diagnosis: { ...r.diagnosis, generated_at: new Date().toISOString() }, ai_handled: true }).eq("id", ticketId);
+  await sb.from("ticket_message").insert({
+    ticket_id: ticketId, author_kind: "ai", kind: "diagnosis", is_internal: true,
+    body: `Automatic routing (no AI model used)\n\n${String(r.diagnosis.root_cause)}${r.engineering.clarifying_questions.length ? "\n\nQuestions for the reporter:\n- " + r.engineering.clarifying_questions.join("\n- ") : ""}`,
+    metadata: { confidence: "low", classification: r.engineering.classification, module: r.engineering.module_id },
+  });
+}
 
 async function investigate(sb: SupabaseClient, apiKey: string, ticketId: string) {
   const { data: t } = await sb
@@ -402,8 +415,11 @@ Deno.serve(async (req) => {
       return json({ success: false, error: "not allowed to triage this ticket" }, 403);
     }
 
-    const apiKey = Deno.env.get("ANTHROPIC_API_KEY");
-    if (!apiKey) return json({ success: false, error: "ANTHROPIC_API_KEY missing" }, 500);
+    // AI_TRIAGE_MODE=deterministic: no model call and no Anthropic key needed (module, protected flag and a clarifying question only).
+    // Unset or any other value keeps the existing paid investigation exactly as it was.
+    const deterministic = (Deno.env.get("AI_TRIAGE_MODE") ?? "").toLowerCase() === "deterministic";
+    const apiKey = deterministic ? "" : (Deno.env.get("ANTHROPIC_API_KEY") ?? "");
+    if (!deterministic && !apiKey) return json({ success: false, error: "ANTHROPIC_API_KEY missing" }, 500);
 
     // 3. Rate limits. Fail closed if the limiter table is unavailable.
     let violation: string | null;
@@ -427,7 +443,7 @@ Deno.serve(async (req) => {
     if (violation) return json({ success: false, error: "too many triage requests, try again later" }, 429);
 
     // 4. Run (unchanged).
-    const work = investigate(sb, apiKey, ticketId).catch((e) => console.error("triage failed", e));
+    const work = (deterministic ? investigateDeterministic(sb, ticketId) : investigate(sb, apiKey, ticketId)).catch((e) => console.error("triage failed", e));
     const rt = (globalThis as any).EdgeRuntime;
     if (rt?.waitUntil) {
       rt.waitUntil(work);

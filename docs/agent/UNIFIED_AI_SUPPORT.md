@@ -1,5 +1,8 @@
 # Unified AI Support and Developer System
 
+> **Update 2026-11-09 - supersedes the "no autonomous subscription path" conclusion below.** Anthropic's documented Claude Code scheduled tasks (routines) can start from a GitHub issue event on the owner's subscription. The CRM now hands approved, redacted assignments to GitHub as issues and reflects verified GitHub facts back into the thread. Setup, boundaries and **unresolved terms questions**: [`CLAUDE_CODE_SCHEDULED_TASK.md`](CLAUDE_CODE_SCHEDULED_TASK.md). API usage inventory: [`ANTHROPIC_API_AUDIT.md`](ANTHROPIC_API_AUDIT.md). The live support chat is still API-backed unless `AI_TRIAGE_MODE=deterministic` is set. The copy-paste flow below remains as a manual fallback.
+
+
 _Status (2026-11-06):_ **draft architecture + stages 1-3 built and tested; not yet verified end to end through a live Claude Code session.** The existing `/ai-developer` Codespace worker (ai_developer_job, API-key billing) is **still live and untouched**; the subscription path below runs alongside it until the full workflow has been proved. See the Replacement checklist at the end.
 
 ## Why this exists

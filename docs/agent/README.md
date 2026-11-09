@@ -130,3 +130,6 @@ Still open (documented, not fixed): the image's task validator and the host's ca
 * Kernel/Docker escape vulnerabilities are out of scope (no gVisor/microVM).
 * Source and `CLAUDE.md` (including staff names) are sent to the Anthropic API during runs. Confirm that is acceptable.
 * The base image is pinned by tag, not digest.
+
+- [CLAUDE_CODE_SCHEDULED_TASK.md](CLAUDE_CODE_SCHEDULED_TASK.md) - CRM → GitHub → Claude Code cloud scheduled task workflow (setup, prompt, terms questions).
+- [ANTHROPIC_API_AUDIT.md](ANTHROPIC_API_AUDIT.md) - every Anthropic API consumer and how to stop spend.

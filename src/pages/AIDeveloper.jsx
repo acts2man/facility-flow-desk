@@ -1,3 +1,4 @@
+import GithubHandoffSettings from "@/components/support/GithubHandoffSettings";
 import React, { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabaseClient";
@@ -266,6 +267,7 @@ export default function AIDeveloper() {
         )}
       </Card>
 
+      <GithubHandoffSettings />
       {/* Claude Code session — subscription-safe path for Help & Support engineering threads */}
       <Card className="border-[#e6e9f0] rounded-xl shadow-none">
         <CardContent className="py-4 flex flex-wrap items-start gap-4 justify-between">

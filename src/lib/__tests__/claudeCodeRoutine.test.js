@@ -1,0 +1,103 @@
+// Pins the Claude Code scheduled-task workflow: the prompt, the CI job names the CRM listens for, the protected-path check, and the
+// synthetic TKT-01061 walk-through (missing Cash Not Deposited checkbox in PNI payment entry).
+import { describe, it, expect } from "vitest";
+import fs from "node:fs";
+import { execFileSync } from "node:child_process";
+import { routinePrompt, BEGIN, END } from "../../../scripts/agent/lib/routinePrompt.mjs";
+import { checkChange } from "../../../scripts/agent/pr-policy-check.mjs";
+import { protectedReason } from "../../../infra/agent/lib/policy.mjs";
+import { CHECK_TESTS, CHECK_POLICY, ALL_LABELS, buildAssignment, summarizeEvent, scanAssignment, parseMarker, markerMatchesBody } from "../../../supabase/functions/_shared/githubHandoff.ts";
+import { identifyModule, touchesProtectedModule } from "../../../supabase/functions/_shared/triageClassification.ts";
+
+const read = (p) => fs.readFileSync(new URL(`../../../${p}`, import.meta.url), "utf8");
+const REF = "123e4567-e89b-42d3-a456-426614174000";
+
+describe("scheduled-task prompt", () => {
+  it("the document embeds exactly the generated prompt", () => {
+    const doc = read("docs/agent/CLAUDE_CODE_SCHEDULED_TASK.md");
+    const block = doc.slice(doc.indexOf(BEGIN) + BEGIN.length, doc.indexOf(END));
+    expect(block.replace(/^\s*```text\n/, "").replace(/\n```\s*$/, "")).toBe(routinePrompt());
+  });
+  it("only mentions care-hub labels the CRM knows", () => {
+    for (const l of routinePrompt().match(/care-hub:[a-z0-9-]+/g) ?? []) {
+      if (/^care-hub:(v1|plan|question)$/.test(l)) continue;
+      expect(ALL_LABELS).toContain(l);
+    }
+  });
+  it("forbids merging, deploying and protected implementation, and uses the comment markers the webhook parses", () => {
+    const p = routinePrompt();
+    expect(p).toMatch(/Never merge/);
+    expect(p).toMatch(/never deploy/);
+    expect(p).toMatch(/protected=1/);
+    const s = (body) => summarizeEvent("issue_comment", { action: "created", repository: { full_name: "acts2man/facility-flow-desk" }, sender: { login: "o" }, issue: { number: 5 }, comment: { id: 9, body } });
+    expect(s(`<!-- care-hub:plan v1 ref=${REF} -->\nPlan`).comment_kind).toBe("plan");
+    expect(s(`<!-- care-hub:question v1 ref=${REF} -->\nQ`).comment_kind).toBe("question");
+    expect(p).toContain("<!-- care-hub:plan v1 ref=UUID -->");
+    expect(p).toContain("<!-- care-hub:question v1 ref=UUID -->");
+  });
+  it("contains no credential-looking text", () => {
+    expect(scanAssignment(routinePrompt(), [])).toEqual([]);
+  });
+});
+
+describe("workflow file", () => {
+  const wf = read(".github/workflows/care-hub-pr.yml");
+  it("job names equal the constants the CRM matches", () => {
+    expect(wf).toContain(`name: ${CHECK_POLICY}`);
+    expect(wf).toContain(`name: ${CHECK_TESTS}`);
+  });
+  it("the policy job uses the base branch scripts (pull_request_target) and never runs PR code", () => {
+    expect(wf).toMatch(/pull_request_target/);
+    expect(wf).not.toMatch(/npm (ci|install)(?![^\n]*--ignore-scripts)[^\n]*\n[^\n]*policy/);
+  });
+});
+
+describe("TKT-01061 (synthetic, redacted)", () => {
+  const ticket = { category: "billing_invoicing", subject: "cash not deposited box missing for PNI", description: "Only invoice payments have the Cash Not Deposited checkbox. Please add it to PNI payment entry.", page_context: { referrerPath: "/residents" } };
+  it("is identified as billing/payment entry, not Dashboard, and is protected", () => {
+    const m = identifyModule(ticket);
+    expect(m.primary.module.id).toBe("billing_invoicing");
+    expect(m.primary.module.id).not.toBe("dashboard");
+    expect(touchesProtectedModule(ticket)).toBe(true);
+    expect(m.primary.module.files).toContain("src/components/billing/PniTransactionDialog.jsx");
+  });
+  it("produces a plan-only, scan-clean assignment and refuses implementation", async () => {
+    const base = { ref: REF, seq: 1, ticketNumber: "TKT-01061", moduleId: "billing_invoicing", classification: "missing_feature", protectedReview: true, subject: ticket.subject, report: ticket.description };
+    const a = await buildAssignment({ ...base, kind: "initial" });
+    expect(a.body).toMatch(/PROTECTED/);
+    expect(a.body).toContain("Do not change any file");
+    expect(a.body).toContain("src/components/billing/PniTransactionDialog.jsx");
+    expect(scanAssignment(a.title + "\n" + a.body, [])).toEqual([]);
+    expect(await markerMatchesBody(a.body)).toBe(true);
+    expect(parseMarker(a.body).protectedReview).toBe(true);
+    await expect(buildAssignment({ ...base, kind: "implement", plan: { text: "p", sha256: "a".repeat(64) } })).rejects.toThrow(/protected/);
+  });
+  it("any pull request touching the PNI dialog is flagged for human review", () => {
+    expect(protectedReason("src/components/billing/PniTransactionDialog.jsx")).not.toBeNull();
+    expect(protectedReason("src/lib/pniDepositState.js")).not.toBeNull();
+  });
+  it("a PR that edits protected files fails the policy check (real git repo)", () => {
+    const dir = fs.mkdtempSync(new URL("file:///tmp/").pathname + "tkt-");
+    const git = (...a) => execFileSync("git", a, { cwd: dir, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+    git("init", "-q", "-b", "main");
+    fs.mkdirSync(`${dir}/src/components/billing`, { recursive: true });
+    fs.mkdirSync(`${dir}/src/components/widgets`, { recursive: true });
+    fs.writeFileSync(`${dir}/src/components/billing/PniTransactionDialog.jsx`, "a\n");
+    fs.writeFileSync(`${dir}/src/components/widgets/Hello.jsx`, "a\n");
+    git("add", "-A"); git("commit", "-qm", "base");
+    git("checkout", "-q", "-b", "claude/x");
+    fs.writeFileSync(`${dir}/src/components/widgets/Hello.jsx`, "b\n");
+    git("commit", "-qam", "ok");
+    expect(checkChange({ cwd: dir, base: "main", head: "claude/x" }).findings).toEqual([]);
+    fs.writeFileSync(`${dir}/src/components/billing/PniTransactionDialog.jsx`, "b\n");
+    git("commit", "-qam", "protected");
+    const r = checkChange({ cwd: dir, base: "main", head: "claude/x" });
+    expect(r.findings.map((f) => f.path)).toEqual(["src/components/billing/PniTransactionDialog.jsx"]);
+  });
+  it("the pre-fix snapshot really lacks the checkbox the ticket asks for (when history is available)", () => {
+    let old = null;
+    try { old = execFileSync("git", ["show", "21da1afb^:src/components/billing/PniTransactionDialog.jsx"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { /* shallow clone */ }
+    if (old === null) return;
+    expect(old).not.toMatch(/cashNotDeposited/);
+  });
+});

@@ -62,3 +62,21 @@ describe("classification", () => {
     expect(normalizeTriage({ engineering_summary: "a\u0000b" }, TKT_01061).engineering_summary).toBe("ab");
   });
 });
+
+import { deterministicDiagnosis as __det } from "../triageClassification.ts";
+describe("deterministicDiagnosis (no model)", () => {
+  it("routes TKT-01061 wording to the protected billing module and asks nothing", () => {
+    const r = __det({ category: "billing_invoicing", subject: "cash not deposited box missing for PNI", description: "Only invoice payments have it." });
+    expect(r.engineering.module_id).toBe("billing_invoicing");
+    expect(r.engineering.protected_review).toBe(true);
+    expect(r.needsClarification).toBe(false);
+    expect(r.diagnosis.model).toBe("none (deterministic)");
+    expect(r.engineering.clarifying_questions).toEqual([]);
+  });
+  it("asks one question and makes no root-cause claim when no module is identifiable", () => {
+    const r = __det({ subject: "it is broken", description: "" });
+    expect(r.needsClarification).toBe(true);
+    expect(r.engineering.clarifying_questions.length).toBe(1);
+    expect(String(r.diagnosis.root_cause)).toMatch(/does not identify/);
+  });
+});

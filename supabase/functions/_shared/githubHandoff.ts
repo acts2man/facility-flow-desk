@@ -1,0 +1,219 @@
+// CRM -> GitHub engineering handoff: pure logic (no network, no database), shared by the two edge functions and unit-tested.
+//
+//   * buildAssignment()    the redacted, narrowly scoped GitHub issue an administrator approves (hash-bound).
+//   * sensitiveFindings()  fail-closed scan of the final text for personal / financial / credential content (counts only, never values).
+//   * verifySignature()    HMAC check of a GitHub webhook delivery.
+//   * summarizeEvent()     reduce a webhook payload to the few verified facts the database may act on (never free text it would trust).
+//
+// Nothing here holds or needs an Anthropic credential. The only credentials involved are GitHub's (App private key, webhook secret).
+
+import { CRM_MODULES, CLASSIFICATION_LABELS, type Classification } from "./triageClassification.ts";
+
+export const REPO = "acts2man/facility-flow-desk";
+
+/** Label the Claude Code scheduled task keys on. Applied once, at issue creation, by the CRM's GitHub App - never edited afterwards. */
+export const LABEL_APPROVED = "care-hub:approved";
+/** Status labels. Only the Claude Code run (the owner's GitHub identity) may set these; the webhook ignores anyone else. */
+export const STATUS_LABELS = {
+  "care-hub:accepted": "accepted",
+  "care-hub:investigating": "investigating",
+  "care-hub:needs-info": "needs_info",
+  "care-hub:plan-proposed": "plan_proposed",
+  "care-hub:protected-review": "protected_review",
+  "care-hub:in-progress": "in_progress",
+} as const;
+export const ALL_LABELS = [LABEL_APPROVED, ...Object.keys(STATUS_LABELS)];
+
+/** The names of the two GitHub Actions jobs whose conclusions the CRM reflects (see .github/workflows/care-hub-pr.yml). */
+export const CHECK_TESTS = "care-hub tests (vitest and build)";
+export const CHECK_POLICY = "care-hub protected-code review required (fails when protected files change)";
+
+export const STATUS_TEXT: Record<string, string> = {
+  reserved: "Preparing the GitHub assignment",
+  sent: "Sent to GitHub - waiting for Claude Code to pick it up",
+  accepted: "Assignment accepted",
+  investigating: "Investigating",
+  needs_info: "Waiting for clarification",
+  plan_proposed: "Plan proposed",
+  protected_review: "Requires protected-code review",
+  in_progress: "Development underway",
+  pr_ready: "Draft PR ready",
+  closed: "Closed on GitHub",
+  failed: "Could not be sent to GitHub",
+  superseded: "Replaced by a newer assignment",
+};
+
+// ---- sensitive-content scan ---------------------------------------------------------------------------------------------------------
+export type Finding = { kind: string; count: number };
+const PATTERNS: Array<[string, RegExp]> = [
+  ["email", /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g],
+  ["ssn", /\b\d{3}[- ]\d{2}[- ]\d{4}\b/g],
+  ["phone", /(?:\+?1[ .-]?)?\(?\b\d{3}\)?[ .-]\d{3}[ .-]\d{4}\b/g],
+  ["long_number", /\b\d{9,}\b/g],
+  ["date_of_birth", /\b(?:0?[1-9]|1[0-2])[/-](?:0?[1-9]|[12]\d|3[01])[/-](?:19|20)\d{2}\b/g],
+  ["medi_cal_id", /\b\d{8}[A-Z]\b/g],
+  ["credential", /\b(?:sk-ant-[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{20,}|ghs_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{12,}|xox[abp]-[A-Za-z0-9-]{10,})\b/g],
+  ["jwt", /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/g],
+  ["private_key", /-----BEGIN [A-Z ]*PRIVATE KEY-----/g],
+  ["connection_string", /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?):\/\/[^\s]+/gi],
+];
+
+/**
+ * @param residentNames full names ("first last") of residents; a hit means the text names a resident. Counts only, never the value.
+ * The SQL redactor already masks email / SSN / phone / long numbers; anything left here means the text must be changed by a person.
+ */
+export function sensitiveFindings(text: string, residentNames: string[] = []): Finding[] {
+  const out: Finding[] = [];
+  for (const [kind, re] of PATTERNS) { const m = text.match(re); if (m) out.push({ kind, count: m.length }); }
+  const low = ` ${text.toLowerCase().replace(/[^a-z0-9' -]+/g, " ").replace(/\s+/g, " ")} `;
+  let names = 0;
+  for (const n of residentNames) {
+    const c = n.toLowerCase().replace(/[^a-z0-9' -]+/g, " ").replace(/\s+/g, " ").trim();
+    if (c.length >= 5 && c.includes(" ") && low.includes(` ${c} `)) names++;
+  }
+  if (names) out.push({ kind: "resident_name", count: names });
+  return out;
+}
+
+/** Scan a finished assignment: the opaque reference, the footer and sha256 digests are generated identifiers, not content, so they are not scanned. */
+export function scanAssignment(body: string, residentNames: string[] = []): Finding[] {
+  const content = body.replace(/\n*<!-- care-hub:v1 [^>]*-->\s*$/, "").replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g, "REF").replace(/\b[0-9a-f]{64}\b/g, "SHA");
+  return sensitiveFindings(content, residentNames);
+}
+
+// ---- hashing / signatures -----------------------------------------------------------------------------------------------------------
+const hex = (buf: ArrayBuffer) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+export async function sha256Hex(text: string): Promise<string> {
+  return hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+}
+/** GitHub's X-Hub-Signature-256: "sha256=<hex hmac of the raw body>". Constant-time compare. */
+export async function verifySignature(secret: string, rawBody: string, header: string | null): Promise<boolean> {
+  if (!secret || !header || !/^sha256=[0-9a-f]{64}$/.test(header)) return false;
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = hex(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(rawBody)));
+  const a = new TextEncoder().encode(mac), b = new TextEncoder().encode(header.slice(7));
+  let diff = a.length ^ b.length; for (let i = 0; i < Math.max(a.length, b.length); i++) diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
+  return diff === 0;
+}
+
+// ---- the assignment (issue) ---------------------------------------------------------------------------------------------------------
+export type AssignmentKind = "initial" | "followup" | "implement";
+export type AssignmentInput = {
+  kind: AssignmentKind;
+  ref: string; seq: number;
+  ticketNumber: string | null;
+  moduleId: string | null; classification: string | null; protectedReview: boolean;
+  /** Redacted subject / report text; a person has approved exactly this. */
+  subject: string; report: string;
+  clarifications?: string;               // follow-up: the administrator's redacted answers
+  priorIssue?: number | null;            // follow-up / implement: the issue this continues
+  plan?: { text: string; sha256: string } | null;   // implement: the approved plan, verbatim
+};
+
+const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
+
+export const MODE_TEXT: Record<AssignmentKind, string> = {
+  initial: "INVESTIGATE AND PLAN. Do not change any file.",
+  followup: "INVESTIGATE AND PLAN (continuation). Do not change any file.",
+  implement: "IMPLEMENT THE APPROVED PLAN below and open a DRAFT pull request.",
+};
+
+export async function buildAssignment(i: AssignmentInput): Promise<{ title: string; body: string; bodySha256: string; labels: string[] }> {
+  const mod = CRM_MODULES.find((m) => m.id === i.moduleId) ?? null;
+  const cls = (i.classification && (CLASSIFICATION_LABELS as Record<string, string>)[i.classification]) || "Not classified";
+  const protectedHere = i.protectedReview || !!mod?.protectedReview;
+  if (i.kind === "implement") {
+    if (protectedHere) throw new Error("an implementation assignment is never created for a protected module: Claude Code produces a plan only");
+    if (!i.plan?.text || !/^[0-9a-f]{64}$/.test(i.plan.sha256)) throw new Error("an implementation assignment needs the approved plan and its sha256");
+  }
+  const lines: string[] = [];
+  lines.push("## Engineering assignment (generated by the CRM, approved by an administrator)", "");
+  lines.push(`- Ticket: ${i.ticketNumber ?? "n/a"} (opaque reference \`${i.ref}\`, assignment ${i.seq}${i.priorIssue ? `, continues #${i.priorIssue}` : ""})`);
+  lines.push(`- CRM module: ${mod ? `${mod.label}${protectedHere ? " - PROTECTED" : ""}` : "not identified"}`);
+  lines.push(`- Classification: ${cls}`);
+  lines.push(`- Mode: **${MODE_TEXT[i.kind]}**`);
+  if (protectedHere) lines.push("- Protected-code review: **required.** This module involves money, payroll or access control. Produce a plan and, if useful, a proposed patch as plain text in a comment. Do NOT commit to any protected path.");
+  if (mod?.files.length) lines.push(`- Starting points (hints, not limits): ${mod.files.map((f) => `\`${f}\``).join(", ")}`);
+  lines.push("", "## Report (redacted)", "", `**${oneLine(i.subject)}**`, "", clip(i.report.trim(), 4000) || "(no description)");
+  if (i.clarifications?.trim()) lines.push("", "## Administrator's answers (redacted)", "", clip(i.clarifications.trim(), 3000));
+  if (i.kind === "implement" && i.plan) lines.push("", `## Approved plan (sha256 \`${i.plan.sha256}\`)`, "", clip(i.plan.text.trim(), 7000));
+  lines.push("", "## Constraints (non-negotiable)", "",
+    "- This issue contains no resident, medical, financial-account or credential data and must not be enriched with any. If you need data, ask for it in a comment instead.",
+    "- You have no production database access and must not ask for any. Work from the repository only.",
+    "- Never merge, never deploy, never push to `main`. Work only on a `claude/` branch and open a **draft** pull request.",
+    "- Follow the repository's CLAUDE.md and the protected-path list in `docs/agent/CLAUDE_CODE_SCHEDULED_TASK.md`.",
+    `- Put \`care-hub-ref: ${i.ref}\` on its own line in any pull request body, and answer in comments that start with the markers described in that document.`);
+  const body = lines.join("\n");
+  const bodySha256 = await sha256Hex(body);
+  const footer = `\n\n<!-- care-hub:v1 ref=${i.ref} seq=${i.seq} mode=${i.kind} protected=${protectedHere ? 1 : 0} body_sha256=${bodySha256} -->`;
+  const prefix = mod ? mod.label : "Engineering";
+  return { title: clip(`[care-hub] ${prefix}: ${oneLine(i.subject)}`, 120), body: body + footer, bodySha256, labels: [LABEL_APPROVED] };
+}
+
+export type Marker = { ref: string; seq: number; mode: AssignmentKind; protectedReview: boolean; bodySha256: string };
+/** Read the footer back (the scheduled task does the same with sha256sum). Returns null when absent or malformed. */
+export function parseMarker(body: string): Marker | null {
+  const m = /<!-- care-hub:v1 ref=([0-9a-f-]{36}) seq=(\d{1,3}) mode=(initial|followup|implement) protected=([01]) body_sha256=([0-9a-f]{64}) -->\s*$/.exec(body ?? "");
+  return m ? { ref: m[1], seq: Number(m[2]), mode: m[3] as AssignmentKind, protectedReview: m[4] === "1", bodySha256: m[5] } : null;
+}
+export async function markerMatchesBody(body: string): Promise<boolean> {
+  const m = parseMarker(body); if (!m) return false;
+  const stripped = body.slice(0, body.lastIndexOf("\n\n<!-- care-hub:v1 "));
+  return (await sha256Hex(stripped)) === m.bodySha256;
+}
+
+// ---- webhook -> verified facts --------------------------------------------------------------------------------------------------------
+export type EventSummary =
+  | { kind: "issue_label"; sender: string; issue_number: number; label: string }
+  | { kind: "issue_closed" | "issue_reopened"; sender: string; issue_number: number }
+  | { kind: "issue_edited"; sender: string; issue_number: number; edited_body: boolean; edited_title: boolean }
+  | { kind: "issue_comment"; sender: string; issue_number: number; comment_id: number; comment_kind: "plan" | "question" | null; comment_text: string | null }
+  | { kind: "pr"; sender: string; pr_number: number; pr_url: string; pr_draft: boolean; pr_merged: boolean; pr_state: string; pr_head_sha: string; pr_ref: string | null }
+  | { kind: "check"; check_name: string; check_status: string; check_conclusion: string | null; check_head_sha: string; check_app: string | null };
+export type Ignored = { ignore: string };
+
+const REF_IN_BODY = /(?:^|\n)care-hub-ref: ([0-9a-f-]{36})\s*(?:\n|$)/;
+const str = (v: unknown, n = 200) => (typeof v === "string" ? v.slice(0, n) : "");
+const int = (v: unknown) => (Number.isInteger(v) && (v as number) > 0 && (v as number) < 1e9 ? (v as number) : 0);
+
+/** Only repository facts GitHub itself sent; comment text is passed through only for the two marked kinds and is length-capped. */
+export function summarizeEvent(event: string, p: any): EventSummary | Ignored {
+  if (!p || typeof p !== "object") return { ignore: "no payload" };
+  if (str(p.repository?.full_name) !== REPO) return { ignore: "other repository" };
+  const sender = str(p.sender?.login, 60);
+  const action = str(p.action, 40);
+  if (event === "issues") {
+    const n = int(p.issue?.number); if (!n) return { ignore: "no issue number" };
+    if (p.issue?.pull_request) return { ignore: "pull request" };
+    if (action === "labeled") return { kind: "issue_label", sender, issue_number: n, label: str(p.label?.name, 60) };
+    if (action === "closed") return { kind: "issue_closed", sender, issue_number: n };
+    if (action === "reopened") return { kind: "issue_reopened", sender, issue_number: n };
+    if (action === "edited") return { kind: "issue_edited", sender, issue_number: n, edited_body: !!p.changes?.body, edited_title: !!p.changes?.title };
+    return { ignore: `issues.${action}` };
+  }
+  if (event === "issue_comment" && action === "created") {
+    const n = int(p.issue?.number); const id = int(p.comment?.id); if (!n || !id) return { ignore: "no issue / comment id" };
+    if (p.issue?.pull_request) return { ignore: "comment on a pull request" };
+    const text = str(p.comment?.body, 9000);
+    const first = text.split("\n", 1)[0];
+    const kind = /^<!-- care-hub:plan v1 ref=[0-9a-f-]{36} -->$/.test(first.trim()) ? "plan" : /^<!-- care-hub:question v1 ref=[0-9a-f-]{36} -->$/.test(first.trim()) ? "question" : null;
+    return { kind: "issue_comment", sender, issue_number: n, comment_id: id, comment_kind: kind, comment_text: kind ? text : null };
+  }
+  if (event === "pull_request") {
+    if (!["opened", "reopened", "synchronize", "ready_for_review", "converted_to_draft", "closed", "edited"].includes(action)) return { ignore: `pull_request.${action}` };
+    const pr = p.pull_request; const n = int(pr?.number); if (!n) return { ignore: "no PR number" };
+    const url = str(pr.html_url, 200);
+    if (!new RegExp(`^https://github\\.com/${REPO.replace("/", "\\/")}/pull/\\d{1,7}$`).test(url)) return { ignore: "unexpected PR url" };
+    const head = str(pr.head?.sha, 40);
+    return { kind: "pr", sender, pr_number: n, pr_url: url, pr_draft: !!pr.draft, pr_merged: !!pr.merged, pr_state: str(pr.state, 10), pr_head_sha: /^[0-9a-f]{40}$/.test(head) ? head : "",
+             pr_ref: REF_IN_BODY.exec(str(pr.body, 20000))?.[1] ?? null };
+  }
+  if (event === "check_run" && action === "completed") {
+    const c = p.check_run; const name = str(c?.name, 200);
+    if (name !== CHECK_TESTS && name !== CHECK_POLICY) return { ignore: "unrelated check" };
+    const sha = str(c?.head_sha, 40);
+    return { kind: "check", check_name: name, check_status: str(c?.status, 20), check_conclusion: c?.conclusion ? str(c.conclusion, 20) : null, check_head_sha: /^[0-9a-f]{40}$/.test(sha) ? sha : "", check_app: c?.app?.slug ? str(c.app.slug, 60) : null };
+  }
+  return { ignore: `${event}.${action}` };
+}

@@ -14,6 +14,7 @@ import { Bot, MessageSquare, ShieldAlert, Loader2, CircleDashed, CheckCircle2, G
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabaseClient";
 import { formatTimestamp } from "@/lib/dates";
+import GithubHandoffPanel from "@/components/support/GithubHandoffPanel";
 
 const STATUS_LABELS = {
   discussing: { label: "Discussing", icon: MessageSquare, cls: "bg-blue-50 text-blue-700 border-blue-200" },
@@ -139,6 +140,7 @@ export default function EngineeringThreadPanel({ ticketId }) {
             <ul className="list-disc pl-5 space-y-0.5">{clarifying.map((q, i) => <li key={i}>{q}</li>)}</ul>
           </div>
         )}
+        <GithubHandoffPanel thread={thread} />
         <div className="max-h-96 overflow-y-auto space-y-2 pr-1">
           {(messagesQ.data || []).map((m) => {
             const mine = m.author_kind === "owner";

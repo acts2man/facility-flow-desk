@@ -306,3 +306,32 @@ export function shouldAskBeforeInvestigating(t: TicketLike, triage: EngineeringT
   const { primary, ambiguous } = identifyModule(t);
   return !primary || ambiguous;
 }
+
+// ── Deterministic first pass (no model, no Anthropic charge) ─────────────────
+
+/**
+ * First-pass triage computed from the ticket's own words: module, protected flag, starting files and tables. It does NOT guess a
+ * root cause and does NOT classify bug vs missing feature (that needs reading code, which is the Claude Code engineering step).
+ * A report that names no single module gets the clarifying question. Pure; used when ai-triage-ticket runs with AI_TRIAGE_MODE=deterministic.
+ */
+export function deterministicDiagnosis(t: TicketLike): { diagnosis: Record<string, unknown>; engineering: EngineeringTriage; needsClarification: boolean } {
+  const id = identifyModule(t);
+  const needsClarification = !id.primary || id.ambiguous;
+  const engineering = normalizeTriage({ classification: "needs_clarification", engineering_summary: id.primary ? `Matched ${id.primary.module.label} from the ticket wording; no code investigation has been run.` : "No CRM module could be identified from the wording." }, t);
+  if (!needsClarification) engineering.clarifying_questions = [];
+  const m = id.primary?.module;
+  const diagnosis = {
+    root_cause: needsClarification
+      ? "The report does not identify a single screen or record, so no engineering investigation is proposed yet."
+      : `Routed to ${m!.label}${m!.protectedReview ? " (protected: money, payroll or access code, plan only)" : ""}. Root cause not determined: it needs a code investigation, which an administrator can start from the AI Developer page.`,
+    confidence: "low",
+    proposed_fix_type: needsClarification ? "reply_only" : "code_change",
+    proposed_fix_description: needsClarification ? "Ask the reporter the question below." : "Send to the engineering investigation (Claude Code) if an administrator agrees.",
+    drafted_reply: needsClarification ? "Thanks for the ticket. To look into this properly I need a little more detail: " + engineering.clarifying_questions.join(" ") : "",
+    evidence: id.primary ? `Deterministic match (${id.primary.reasons.slice(0, 4).join("; ")}); starting files: ${m!.files.slice(0, 5).join(", ")}` : "Deterministic check: no module matched.",
+    engineering,
+    queries_run: [],
+    model: "none (deterministic)",
+  };
+  return { diagnosis, engineering, needsClarification };
+}

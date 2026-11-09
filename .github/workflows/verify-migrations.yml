@@ -144,6 +144,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/verify-ai-developer-threads-sql.sh
 
+      - name: AI Developer GitHub handoff (reservation idempotency, single live assignment, rate limits, service-only event intake, sender allow-list, out-of-order and duplicate delivery, marked plan import, PR / check facts, protected modules never implemented) proofs
+        if: ${{ !cancelled() }}
+        run: bash scripts/verify-ai-developer-github-sql.sh
+
       - name: Reminder — blind spot
         if: always()
         run: |
