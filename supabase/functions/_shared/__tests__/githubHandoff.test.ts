@@ -52,8 +52,8 @@ describe("assignment issue", () => {
 describe("sensitive-content scan (fail closed, counts only)", () => {
   it.each([
     ["email", "mail jane.roe@example.com"], ["ssn", "ssn 123-45-6789"], ["phone", "call (916) 555-0142"], ["long_number", "account 123456789012"],
-    ["date_of_birth", "born 03/14/1941"], ["medi_cal_id", "cin 12345678A"], ["credential", "key sk-ant-api03-abcdefghijklmnop"], ["credential", "token ghs_abcdefghijklmnopqrstuv"],
-    ["jwt", "eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZSJ9.abcde12345"], ["private_key", "-----BEGIN RSA PRIVATE KEY-----"], ["connection_string", "postgresql://u:p@db.example.com/postgres"],
+    ["date_of_birth", "born 03/14/1941"], ["medi_cal_id", "cin 12345678A"], ["credential", "key " + ["sk", "ant", "api03-abcdefghijklmnop"].join("-")], ["credential", "token ghs_abcdefghijklmnopqrstuv"],
+    ["jwt", ["eyJhbGciOiJIUzI1NiJ9", "eyJyb2xlIjoic2VydmljZSJ9", "abcde12345"].join(".")], ["private_key", "-----" + "BEGIN RSA PRIVATE KEY" + "-----"], ["connection_string", "postgresql://u:p@db.example.com/postgres"],
   ])("finds %s", (kind, text) => { expect(sensitiveFindings(text).map((f) => f.kind)).toContain(kind); });
   it("finds a resident's full name but not a bare first name, and never returns the value", () => {
     const f = sensitiveFindings("The family of Jane Roe called about Janet", ["Jane Roe", "Zed Quill"]); expect(f).toEqual([{ kind: "resident_name", count: 1 }]);
