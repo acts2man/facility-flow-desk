@@ -89,10 +89,29 @@ export function renderPayoutStatementPdf({ statement, person, model }) {
   const payer = statement.payer;
   const header = t.layout.header;
   if (header === "split") {
-    font("h", "bold", S.title - 3, accent);
-    doc.text(payer.displayName, left, y + 14, { maxWidth: width * 0.55 });
+    // Company name and statement title share one line above the rule. Neither may wrap onto the
+    // rule (a second line looks crossed out), so each is shrunk to fit; only a name too long even
+    // at the smallest size wraps, and then the rule moves down to make room.
     font("h", "bold", S.heading + 1, DARK);
-    doc.text(W.title, right, y + 14, { align: "right", maxWidth: width * 0.42 });
+    const titleWidth = doc.getTextWidth(W.title);
+    let nameSize = S.title - 3;
+    font("h", "bold", nameSize, accent);
+    const nameRoom = Math.max(width * 0.5, width - titleWidth - 16);
+    while (nameSize > 9 && doc.getTextWidth(payer.displayName) > nameRoom) {
+      nameSize -= 0.25;
+      doc.setFontSize(nameSize);
+    }
+    const nameLines = doc.splitTextToSize(payer.displayName, nameRoom);
+    doc.text(nameLines, left, y + 14);
+    const nameWidth = Math.min(Math.max(...nameLines.map((l) => doc.getTextWidth(l))), nameRoom);
+    let titleSize = S.heading + 1;
+    font("h", "bold", titleSize, DARK);
+    while (titleSize > 7 && doc.getTextWidth(W.title) > width - nameWidth - 16) {
+      titleSize -= 0.25;
+      doc.setFontSize(titleSize);
+    }
+    doc.text(W.title, right, y + 14, { align: "right" });
+    y += (nameLines.length - 1) * (nameSize + 2);
     y += 26;
     doc.setDrawColor(...accent); doc.setLineWidth(1); doc.line(left, y, right, y);
     y += 14;
@@ -141,7 +160,6 @@ export function renderPayoutStatementPdf({ statement, person, model }) {
   // ── info block (every fact, every template) ───────────────────────────────
   const payerLines = [
     payer.displayName,
-    ...(payer.dba ? [`Legal name: ${payer.legalName}`] : []),
     `EIN: ${payer.ein}`,
   ];
   const payeeLines = [person.name, W.engagement, `Services: ${person.services}`];
