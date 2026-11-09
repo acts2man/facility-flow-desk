@@ -318,7 +318,7 @@ export function buildPayoutStatements({
     const totalCents = rows.filter((r) => r.taxable).reduce((s, r) => s + cents(r.amount), 0);
     const warnings = [];
     if (!payer.ein) warnings.push(`${payer.displayName}: no EIN on file. ${NO_EIN_MESSAGE}`);
-    if (PARENT_NAME_RE.test(payer.legalName)) warnings.push(`${payer.displayName}: the paying company's legal name contains "Sacramento Senior Care". It is shown because the payer's legal name is always shown in full.`);
+    if (PARENT_NAME_RE.test(payer.displayName)) warnings.push(`${payer.displayName}: the paying company's name contains "Sacramento Senior Care". It is printed as shown.`);
     let scheduled = includeScheduled
       ? scheduledRow({ llcId, live, matched, periods, timecards, today, taxYear })
       : null;

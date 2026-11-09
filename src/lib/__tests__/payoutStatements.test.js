@@ -352,7 +352,8 @@ describe("renderPayoutStatementPdf", () => {
     for (const st of m.statements) {
       const out = texts[st.llcId];
       const t = st.template;
-      expect(out).toContain(st.payer.legalName);
+      expect(out).toContain(st.payer.displayName);
+      expect(out).not.toContain("Legal name");
       expect(out).toContain(`EIN: ${st.payer.ein}`);
       expect(out).toContain(PERSON.name);
       expect(out).toContain("Caregiving services");
@@ -389,6 +390,30 @@ describe("renderPayoutStatementPdf", () => {
       const mixed = { ...b, template, scheduled: { ...b.scheduled, pending: { days: 2, rate: null, amount: null } } };
       const mixedOut = pdfText(renderPayoutStatementPdf({ statement: mixed, person, model: m }).output());
       expect(mixedOut, template.id).not.toContain("$0.00");
+    }
+  });
+
+  it("the title stays on one line on every template (a wrapped second line lands on the rule), even beside a long company name", () => {
+    for (const name of ["Legacy Senior Care LLC", "Golden Legacy Senior Care and Assisted Living Homes"]) {
+      for (const template of STATEMENT_TEMPLATES) {
+        const statement = { ...m.statements[0], template, payer: { ...m.statements[0].payer, displayName: name } };
+        const out = renderPayoutStatementPdf({ statement, person, model: m }).output();
+        const title = template.words.title;
+        expect(out.includes(`(${title})`) || out.includes(`(${title.toUpperCase()})`), `${template.id} / ${name}`).toBe(true);
+      }
+    }
+  });
+
+  it("never prints a legal name or a 'Legal name:' line, even when the company has a trade name", () => {
+    const statement = {
+      ...m.statements[0],
+      payer: { ...m.statements[0].payer, displayName: "Golden Legacy Senior Care", dba: "Golden Legacy Senior Care", legalName: "Diana Garcia (Sole Proprietor)" },
+    };
+    for (const template of STATEMENT_TEMPLATES) {
+      const out = renderPayoutStatementPdf({ statement: { ...statement, template }, person, model: m }).output();
+      expect(out, template.id).toContain("Golden Legacy Senior Care");
+      expect(out, template.id).not.toContain("Legal name");
+      expect(out, template.id).not.toContain("Sole Proprietor");
     }
   });
 
