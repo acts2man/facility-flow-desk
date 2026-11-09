@@ -35,6 +35,17 @@ Deno.serve(async (req) => {
   const residentNames = async () => (await rpc(svc, "ai_dev_gh_resident_names", {})) as string[];
   const applyEvent = (d: string, e: string, a: string, s: Record<string, unknown>) => rpc(svc, "ai_dev_gh_apply_event", { p_delivery: d, p_event: e, p_action: a, p_summary: s });
 
+  const refreshDeps = {
+    status: (t: string) => rpc(user, "ai_developer_github_status", { p_thread_id: t }),
+    getLinkRef: async (id: string) => (await rpc(svc, "ai_dev_gh_link_for_send", { p_link_id: id })).ref as string,
+    gh: {
+      issueEvents: async (n: number) => readIssueEvents(fetch, await gtoken(), n),
+      pullsForRef: async (ref: string) => readPullsForRef(fetch, await gtoken(), ref),
+      checkRuns: async (sha: string) => readCheckRuns(fetch, await gtoken(), sha),
+    },
+    applyEvent,
+  };
+
   try {
     if (input?.action === "preview") { const r = await handlePreview({ prepare, residentNames }, input); return json(r.status, r.body); }
     if (input?.action === "send") {
@@ -48,24 +59,13 @@ Deno.serve(async (req) => {
           createIssue: async (t, b, l) => createIssue(fetch, await gtoken(), t, b, l),
         },
         markSent: async (id, n, u) => { await rpc(svc, "ai_dev_gh_mark_sent", { p_link_id: id, p_issue_number: n, p_issue_url: u }); },
+        afterSent: async (threadId: string) => { await handleRefresh(refreshDeps, { thread_id: threadId }); },   // replays anything GitHub sent before the issue number was recorded
         claimCreate: async (id) => (await rpc(svc, "ai_dev_gh_claim_create", { p_link_id: id })) === true,
         markFailed: async (id, why) => { await rpc(svc, "ai_dev_gh_mark_failed", { p_link_id: id, p_reason: why }); },
       }, input);
       return json(r.status, r.body);
     }
-    if (input?.action === "refresh") {
-      const r = await handleRefresh({
-        status: (t) => rpc(user, "ai_developer_github_status", { p_thread_id: t }),
-        getLinkRef: async (id) => (await rpc(svc, "ai_dev_gh_link_for_send", { p_link_id: id })).ref,
-        gh: {
-          issueEvents: async (n) => readIssueEvents(fetch, await gtoken(), n),
-          pullsForRef: async (ref) => readPullsForRef(fetch, await gtoken(), ref),
-          checkRuns: async (sha) => readCheckRuns(fetch, await gtoken(), sha),
-        },
-        applyEvent,
-      }, input);
-      return json(r.status, r.body);
-    }
+    if (input?.action === "refresh") { const r = await handleRefresh(refreshDeps, input); return json(r.status, r.body); }
     return json(400, { error: "action must be preview, send or refresh" });
   } catch (e) {
     console.error("ai-dev-github failed", String((e as Error)?.message ?? e).slice(0, 200));

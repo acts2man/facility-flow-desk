@@ -187,3 +187,25 @@ set role service_role;
 select public.ai_dev_gh_claim_create(:'claim_link'::uuid) as c3 \gset
 select pg_temp.check(:'c3' = 't', 'a claim older than two minutes can be taken over');
 reset role;
+
+-- webhook races and a pull request closed without merging -----------------------------------------------------------------------------------
+update public.ai_developer_github_link set status = 'closed' where thread_id = :'t2' and status not in ('closed', 'failed', 'superseded');
+insert into public.ai_developer_github_link (thread_id, seq, kind, body_sha256, status, created_by, issue_number, issue_url)
+  values (:'t2', 16, 'followup', repeat('6', 64), 'reserved', '00000000-0000-0000-0000-00000000000a', null, null) returning id as race_link, ref as race_ref \gset
+set role service_role;
+-- 1. the label arrives before the CRM has recorded the issue number: nothing is remembered, so it can be applied later
+select public.ai_dev_gh_apply_event('d-race-001', 'issues', 'labeled', '{"kind":"issue_label","sender":"acts2man","issue_number":500,"label":"care-hub:accepted"}') as race1 \gset
+select pg_temp.check(:'race1'::jsonb->>'applied' = 'false' and not exists (select 1 from public.ai_developer_github_event where delivery_id = 'd-race-001'), 'an early event is not remembered as handled');
+select public.ai_dev_gh_mark_sent(:'race_link'::uuid, 500, 'https://github.com/acts2man/facility-flow-desk/issues/500');
+select public.ai_dev_gh_apply_event('d-race-001', 'issues', 'labeled', '{"kind":"issue_label","sender":"acts2man","issue_number":500,"label":"care-hub:accepted"}') as race2 \gset
+select pg_temp.check(:'race2'::jsonb->>'applied' = 'true' and (select status = 'accepted' from public.ai_developer_github_link where id = :'race_link'::uuid), 'the same delivery applies once the issue number is recorded');
+-- 2. a check that arrives before the pull request event is replayable too
+select public.ai_dev_gh_apply_event('d-race-002', 'check_run', 'completed', jsonb_build_object('kind','check','check_name','care-hub tests (vitest and build)','check_status','completed','check_conclusion','success','check_head_sha',repeat('d',40),'check_app','github-actions')) as race3 \gset
+select pg_temp.check(:'race3'::jsonb->>'applied' = 'false' and not exists (select 1 from public.ai_developer_github_event where delivery_id = 'd-race-002'), 'an early check is not remembered');
+-- 3. PR opened, then closed without merge
+select public.ai_dev_gh_apply_event('d-race-003', 'pull_request', 'opened', jsonb_build_object('kind','pr','sender','acts2man','pr_number',88,'pr_url','https://github.com/acts2man/facility-flow-desk/pull/88','pr_draft',true,'pr_merged',false,'pr_state','open','pr_head_sha',repeat('d',40),'pr_ref',:'race_ref')) as race4 \gset
+select pg_temp.check((select status = 'pr_ready' from public.ai_developer_github_link where id = :'race_link'::uuid), 'open pull request = Draft PR ready');
+select public.ai_dev_gh_apply_event('d-race-004', 'pull_request', 'closed', jsonb_build_object('kind','pr','sender','acts2man','pr_number',88,'pr_url','https://github.com/acts2man/facility-flow-desk/pull/88','pr_draft',true,'pr_merged',false,'pr_state','closed','pr_head_sha',repeat('d',40),'pr_ref',:'race_ref')) as race5 \gset
+select pg_temp.check((select status = 'closed' and not pr_merged and status_source = 'github_pull_request' from public.ai_developer_github_link where id = :'race_link'::uuid)
+                     and exists (select 1 from public.ai_developer_message where thread_id = :'t2' and body like '%closed WITHOUT being merged%'), 'a pull request closed without merging is not shown as ready');
+reset role;

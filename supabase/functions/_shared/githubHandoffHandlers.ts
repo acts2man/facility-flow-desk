@@ -28,6 +28,8 @@ export type SendDeps = {
   markFailed(linkId: string, reason: string): Promise<void>;
   /** Atomic: true for exactly one caller per reservation (others must not call GitHub). */
   claimCreate(linkId: string): Promise<boolean>;
+  /** Best effort, after the issue is recorded: replay GitHub events that arrived before the CRM knew the issue number. Never fails the send. */
+  afterSent?(threadId: string): Promise<void>;
 };
 
 const uuid = (s: unknown) => typeof s === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
@@ -95,7 +97,7 @@ export async function handleSend(d: SendDeps, input: any): Promise<Res> {
   // The issue exists. Recording it is retried; it is never turned into a "failed" send (that would let a retry create a second issue).
   let lastErr: unknown = null;
   for (let i = 0; i < 3; i++) {
-    try { await d.markSent(link.id, issue.number, issue.html_url); return res(200, { issue_number: issue.number, issue_url: issue.html_url, reused_existing_issue: existing }); }
+    try { await d.markSent(link.id, issue.number, issue.html_url); await d.afterSent?.(input.thread_id).catch(() => {}); return res(200, { issue_number: issue.number, issue_url: issue.html_url, reused_existing_issue: existing }); }
     catch (e) { lastErr = e; }
   }
   return res(502, { error: `the issue was created (#${issue.number}) but could not be recorded: ${String((lastErr as Error)?.message ?? lastErr).slice(0, 200)}. Retry sending in two minutes; it will be recorded, not duplicated.` });

@@ -1,4 +1,8 @@
-# Checks for pull requests opened by the Claude Code scheduled task (identified by the line "care-hub-ref: <uuid>" in the PR body).
+# Checks for pull requests opened by the Claude Code scheduled task: identified by the line "care-hub-ref: <uuid>" in the PR body OR a head branch
+# starting with "claude/" (the scheduled task can only push such branches). Any other pull request SKIPS both jobs on purpose - a skipped
+# check is not a pass or a fail and the CRM ignores it.
+# NOTE: pull_request_target always runs the workflow file from the DEFAULT branch, so the protected-code job cannot run on any pull request
+# (including the one that introduces this file) until this file is on main. The tests job runs from the pull request itself.
 # Their conclusions are what the CRM shows as "Tests passed / failed" and "Requires protected-code review" (the job NAMES are an interface:
 # supabase/functions/_shared/githubHandoff.ts CHECK_TESTS / CHECK_POLICY; a test pins both).
 #
@@ -12,7 +16,7 @@ on:
   pull_request_target:
     types: [opened, reopened, synchronize, ready_for_review, edited]
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
+    types: [opened, reopened, synchronize, ready_for_review, edited]
 
 concurrency:
   group: care-hub-pr-${{ github.event.pull_request.number }}-${{ github.event_name }}
@@ -24,7 +28,7 @@ permissions:
 jobs:
   policy:
     name: care-hub protected-code review required (fails when protected files change)
-    if: github.event_name == 'pull_request_target' && contains(github.event.pull_request.body, 'care-hub-ref:')
+    if: github.event_name == 'pull_request_target' && (contains(github.event.pull_request.body, 'care-hub-ref:') || startsWith(github.event.pull_request.head.ref, 'claude/'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -45,7 +49,7 @@ jobs:
 
   tests:
     name: care-hub tests (vitest and build)
-    if: github.event_name == 'pull_request' && contains(github.event.pull_request.body, 'care-hub-ref:')
+    if: github.event_name == 'pull_request' && (contains(github.event.pull_request.body, 'care-hub-ref:') || startsWith(github.event.pull_request.head.ref, 'claude/'))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:

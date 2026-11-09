@@ -282,7 +282,9 @@ begin
   elsif k = 'check' then
     if (p_summary->>'check_head_sha') ~ '^[0-9a-f]{40}$' then select * into l from public.ai_developer_github_link where pr_head_sha = p_summary->>'check_head_sha' for update; end if;
   end if;
-  if l.id is null then update public.ai_developer_github_event set reason = 'no matching assignment' where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'no matching assignment'); end if;
+  -- Not remembered: an event can arrive before the CRM has recorded the issue number, the pull request or its head commit (a webhook race).
+  -- Forgetting the delivery lets a GitHub redelivery, or "Refresh from GitHub", apply it later; an event for something that is not ours is simply dropped again.
+  if l.id is null then delete from public.ai_developer_github_event where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'no matching assignment'); end if;
   select * into t from public.ai_developer_thread where id = l.thread_id for update;
   update public.ai_developer_github_event set link_id = l.id where delivery_id = p_delivery;
 
@@ -296,7 +298,8 @@ begin
       update public.ai_developer_thread set protected_review = true, updated_at = now() where id = l.thread_id;
       insert into public.ai_developer_message (thread_id, author_kind, kind, body) values (l.thread_id, 'system', 'status', 'GitHub: Requires protected-code review (reported by the Claude Code run). A person must review any change; Claude Code does not edit protected billing, payroll or access code.');
     else
-      if l.status in ('superseded', 'failed', 'closed', 'reserved') or public.ai_dev_gh_rank(v_new) < public.ai_dev_gh_rank(l.status) then
+      if l.status = 'reserved' then delete from public.ai_developer_github_event where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'deferred: assignment still being created'); end if;
+      if l.status in ('superseded', 'failed', 'closed') or public.ai_dev_gh_rank(v_new) < public.ai_dev_gh_rank(l.status) then
         update public.ai_developer_github_event set reason = 'out of order' where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'out of order'); end if;
       update public.ai_developer_github_link set status = v_new, status_source = 'claude_code_label', last_event_at = now() where id = l.id;
       if v_new = 'in_progress' and t.engineering_status = 'plan_approved' then update public.ai_developer_thread set engineering_status = 'in_progress', updated_at = now() where id = l.thread_id; end if;
@@ -327,7 +330,8 @@ begin
     v_text := p_summary->>'comment_text';
     if substring(split_part(v_text, E'\n', 1) from 'ref=([0-9a-f-]{36})') is distinct from l.ref::text then
       update public.ai_developer_github_event set reason = 'reference mismatch' where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'reference mismatch'); end if;
-    if l.status in ('superseded', 'failed', 'closed', 'reserved') then update public.ai_developer_github_event set reason = 'assignment not active' where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'assignment not active'); end if;
+    if l.status = 'reserved' then delete from public.ai_developer_github_event where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'deferred: assignment still being created'); end if;
+    if l.status in ('superseded', 'failed', 'closed') then update public.ai_developer_github_event set reason = 'assignment not active' where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'assignment not active'); end if;
     v_body := left(public.ai_developer_redact(btrim(substring(v_text from position(E'\n' in v_text) + 1))), 7800);
     if length(btrim(v_body)) = 0 then update public.ai_developer_github_event set reason = 'empty comment' where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'empty comment'); end if;
     insert into public.ai_developer_message (thread_id, author_kind, kind, body) values (l.thread_id, 'claude_code', v_kind, v_body);
@@ -345,7 +349,8 @@ begin
 
   elsif k = 'pr' then
     if not v_agent then update public.ai_developer_github_event set reason = 'sender not authorised' where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'sender not authorised'); end if;
-    if l.status in ('superseded', 'failed', 'reserved') then update public.ai_developer_github_event set reason = 'assignment not active' where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'assignment not active'); end if;
+    if l.status = 'reserved' then delete from public.ai_developer_github_event where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'deferred: assignment still being created'); end if;
+    if l.status in ('superseded', 'failed') then update public.ai_developer_github_event set reason = 'assignment not active' where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'assignment not active'); end if;
     if l.pr_number is not null and l.pr_number <> v_pr then update public.ai_developer_github_event set reason = 'different pull request' where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'different pull request'); end if;
     if (p_summary->>'pr_url') !~ '^https://github\.com/acts2man/facility-flow-desk/pull/[0-9]{1,7}$' then update public.ai_developer_github_event set reason = 'bad pull request url' where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'bad pull request url'); end if;
     update public.ai_developer_github_link set pr_number = v_pr, pr_url = p_summary->>'pr_url', pr_draft = coalesce((p_summary->>'pr_draft')::boolean, false),
@@ -353,15 +358,19 @@ begin
            tests_state = case when pr_head_sha is distinct from nullif(p_summary->>'pr_head_sha', '') then 'none' else tests_state end,
            policy_state = case when pr_head_sha is distinct from nullif(p_summary->>'pr_head_sha', '') then 'none' else policy_state end,
            pr_head_sha = nullif(p_summary->>'pr_head_sha', ''),
-           status = case when coalesce(p_summary->>'pr_state', '') = 'open' then 'pr_ready' else status end,
-           status_source = case when coalesce(p_summary->>'pr_state', '') = 'open' then 'github_pull_request' else status_source end, last_event_at = now()
+           status = case when coalesce(p_summary->>'pr_state', '') = 'open' then 'pr_ready'
+                         when coalesce(p_summary->>'pr_state', '') = 'closed' then 'closed' else status end,
+           status_source = case when coalesce(p_summary->>'pr_state', '') in ('open', 'closed') then 'github_pull_request' else status_source end, last_event_at = now()
      where id = l.id;
-    if l.pr_number is null then
+    if l.pr_number is null and coalesce(p_summary->>'pr_state', '') = 'open' then
       insert into public.ai_developer_message (thread_id, author_kind, kind, body) values (l.thread_id, 'system', 'status',
         'GitHub: Draft PR ready - ' || (p_summary->>'pr_url') || case when coalesce((p_summary->>'pr_draft')::boolean, false) then '' else ' (NOTE: it is not marked as a draft)' end || '. Verified by GitHub. Review it there; the CRM never merges or deploys.');
       if t.engineering_status in ('plan_approved', 'in_progress') then
         update public.ai_developer_thread set draft_pr_url = p_summary->>'pr_url', engineering_status = 'pr_open', updated_at = now() where id = l.thread_id;
       end if;
+    end if;
+    if coalesce(p_summary->>'pr_state', '') = 'closed' and not coalesce((p_summary->>'pr_merged')::boolean, false) and l.status <> 'closed' then
+      insert into public.ai_developer_message (thread_id, author_kind, kind, body) values (l.thread_id, 'system', 'status', 'GitHub: the pull request was closed WITHOUT being merged. No change from it is on main. Send a follow-up if the work should continue.');
     end if;
     if coalesce((p_summary->>'pr_merged')::boolean, false) and not l.pr_merged then
       insert into public.ai_developer_message (thread_id, author_kind, kind, body) values (l.thread_id, 'system', 'status', 'GitHub: the pull request was merged on GitHub (by a person with access). Nothing here deploys it; check Netlify and Supabase.');

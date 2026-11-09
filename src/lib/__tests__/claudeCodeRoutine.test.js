@@ -101,3 +101,47 @@ describe("TKT-01061 (synthetic, redacted)", () => {
     expect(old).not.toMatch(/cashNotDeposited/);
   });
 });
+
+describe("workflow behaviour", async () => {
+  const yaml = (await import("js-yaml")).default;
+  const wf = yaml.load(read(".github/workflows/care-hub-pr.yml"));
+  it("parses, and both jobs run for a care-hub-ref body or a claude/ branch only", () => {
+    for (const j of ["policy", "tests"]) {
+      expect(wf.jobs[j].if).toContain("care-hub-ref:");
+      expect(wf.jobs[j].if).toContain("startsWith(github.event.pull_request.head.ref, 'claude/')");
+    }
+  });
+  it("the protected-code job runs only on pull_request_target, never installs or executes pull request code, and has no secrets", () => {
+    const job = wf.jobs.policy; const text = JSON.stringify(job);
+    expect(job.if).toContain("pull_request_target");
+    expect(text).not.toMatch(/secrets\./);
+    expect(text).not.toMatch(/npm |npx |yarn|pnpm/);
+    for (const st of job.steps) if (st.uses) expect(st.with?.ref).toBeUndefined();   // checks out the default branch, not the pull request
+    expect(job.permissions).toEqual({ contents: "read" });
+  });
+  it("the tests job runs on pull_request only, read-only token, no secrets, no lifecycle scripts", () => {
+    const job = wf.jobs.tests; const text = JSON.stringify(job);
+    expect(job.if).toContain("github.event_name == 'pull_request'");
+    expect(text).not.toMatch(/secrets\./);
+    expect(text).toContain("npm ci --ignore-scripts");
+    expect(job.permissions).toEqual({ contents: "read" });
+    expect(wf.permissions).toEqual({ contents: "read" });
+  });
+});
+
+describe("pr-policy-check CLI (the exact command the workflow runs)", () => {
+  const run = (dir, ...a) => { try { return { code: 0, out: execFileSync("node", [new URL("../../../scripts/agent/pr-policy-check.mjs", import.meta.url).pathname, ...a], { cwd: dir, encoding: "utf8" }) }; } catch (e) { return { code: e.status, out: String(e.stdout) }; } };
+  it("exits 0 for an ordinary change and 1 (listing the file) for a protected one", () => {
+    const dir = fs.mkdtempSync("/tmp/cli-");
+    const git = (...a) => execFileSync("git", a, { cwd: dir, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+    git("init", "-q", "-b", "main"); fs.mkdirSync(`${dir}/src/components/widgets`, { recursive: true }); fs.writeFileSync(`${dir}/src/components/widgets/A.jsx`, "a\n");
+    git("add", "-A"); git("commit", "-qm", "base"); git("checkout", "-q", "-b", "claude/t");
+    fs.writeFileSync(`${dir}/src/components/widgets/A.jsx`, "b\n"); git("commit", "-qam", "ok");
+    expect(run(dir, "main", "claude/t").code).toBe(0);
+    fs.mkdirSync(`${dir}/.github/workflows`, { recursive: true }); fs.writeFileSync(`${dir}/.github/workflows/x.yml`, "x\n");
+    git("add", "-A"); git("commit", "-qm", "workflow");
+    const r = run(dir, "main", "claude/t");
+    expect(r.code).toBe(1); expect(r.out).toContain("PROTECTED .github/workflows/x.yml"); expect(r.out).toContain("protected-files: 1");
+    expect(run(dir, "main; rm -rf /", "claude/t").code).toBe(64);
+  });
+});

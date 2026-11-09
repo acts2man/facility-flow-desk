@@ -1,5 +1,7 @@
 # Claude Code scheduled task: CRM → GitHub → Claude Code cloud → CRM
 
+> **Start with [`OWNER_CHECKLIST.md`](OWNER_CHECKLIST.md)** (exact order, checkpoints), then [`SYNTHETIC_E2E_TEST.md`](SYNTHETIC_E2E_TEST.md). The terms position and the question to send Anthropic are in [`ANTHROPIC_TERMS_QUESTION.md`](ANTHROPIC_TERMS_QUESTION.md); **authorization is not confirmed.**
+
 This is the setup and operating guide for the subscription-backed engineering workflow. **Nothing in this repository creates the scheduled task, the GitHub App or any secret, and nothing has been deployed.** Every step marked **OWNER** below must be done by you, in your own accounts.
 
 ```
@@ -114,7 +116,11 @@ ALWAYS
 ```
 <!-- END ROUTINE PROMPT -->
 
+## Trust model, stated precisely
+The issue's `body_sha256` marker is an **integrity check, not authentication**: it has no secret, so anyone who can edit the issue can recompute it. What the task actually relies on is: the issue's **author** is the CRM's GitHub App (GitHub sets this and it cannot be forged), the label, and the marker. So the people who can influence the task are those with write/triage access to the repository (who could already open PRs). Keep that list to yourself. The task never receives secrets or data access, so a forged issue can at worst make it read the repository and draft a PR for you to review; protected paths still fail CI.
+
 ## Risks and open questions (read these)
+0. **GitHub-triggered runs have hourly caps (number unpublished) and events over the cap are dropped.** A dropped issue shows "Sent to GitHub" and never progresses; send it again as a follow-up after abandoning it.
 
 1. **Anthropic terms (UNRESOLVED).** The routines documentation describes GitHub-triggered unattended runs on your subscription, but I found no statement in the consumer terms or usage policy that either permits or forbids a *third system's* events (the CRM opening an issue) starting them. The consumer terms restrict access by "automated or non-human means" except where explicitly permitted and expect ordinary individual use. Because the trigger is a GitHub issue event, which the documentation names as supported, this design stays inside the documented feature, and it uses **no credential of yours outside Claude Code**. But you should ask Anthropic support to confirm in writing that an owner-operated routine started by a bot-created issue, at the volume you expect, is allowed on your plan. If they say no, turn the CRM switch off; nothing else in the CRM depends on it.
 2. **Usage limits.** Runs draw from your subscription allowance and the hourly GitHub-event caps of the research preview (numbers not documented). The CRM limits itself to five sends an hour.
