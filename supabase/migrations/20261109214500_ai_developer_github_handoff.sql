@@ -135,6 +135,7 @@ begin
     end if;
   end if;
   if p_kind = 'implement' then
+    if prev.id is not null and prev.status = 'pr_ready' then raise exception 'the previous pull request is still open: merge or close it first' using errcode = 'P0001'; end if;
     if t.protected_review then raise exception 'protected billing / payroll / access code is never implemented by Claude Code: it produces a plan and a human applies it' using errcode = 'P0001'; end if;
     if t.engineering_status <> 'plan_approved' or t.approved_plan_message_id is null then raise exception 'approve a plan first' using errcode = 'P0001'; end if;
     select * into v_plan from public.ai_developer_message where id = t.approved_plan_message_id and thread_id = p_thread_id and kind = 'plan';
@@ -332,7 +333,8 @@ begin
       update public.ai_developer_github_event set reason = 'reference mismatch' where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'reference mismatch'); end if;
     if l.status = 'reserved' then delete from public.ai_developer_github_event where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'deferred: assignment still being created'); end if;
     if l.status in ('superseded', 'failed', 'closed') then update public.ai_developer_github_event set reason = 'assignment not active' where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'assignment not active'); end if;
-    v_body := left(public.ai_developer_redact(btrim(substring(v_text from position(E'\n' in v_text) + 1))), 7800);
+    -- hidden HTML comments and invisible / bidi characters are removed before the text is stored or shown
+    v_body := left(public.ai_developer_redact(btrim(regexp_replace(regexp_replace(substring(v_text from position(E'\n' in v_text) + 1), '<!--.*?-->', '', 'g'), '[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]', '', 'g'))), 7800);
     if length(btrim(v_body)) = 0 then update public.ai_developer_github_event set reason = 'empty comment' where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'empty comment'); end if;
     insert into public.ai_developer_message (thread_id, author_kind, kind, body) values (l.thread_id, 'claude_code', v_kind, v_body);
     if v_kind = 'plan' then
@@ -386,7 +388,8 @@ begin
     elsif p_summary->>'check_name' = 'care-hub protected-code review required (fails when protected files change)' then
       v_new := case p_summary->>'check_conclusion' when 'success' then 'clean' when 'failure' then 'protected' else null end;
       if v_new is null then update public.ai_developer_github_event set reason = 'check inconclusive' where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'check inconclusive'); end if;
-      update public.ai_developer_github_link set policy_state = v_new, protected_review_required = protected_review_required or v_new = 'protected', last_event_at = now() where id = l.id;
+      -- sticky: once the policy check reported 'protected' for this head commit, a later 'clean' (e.g. from a look-alike job in the pull request) cannot undo it
+      update public.ai_developer_github_link set policy_state = case when policy_state = 'protected' then 'protected' else v_new end, protected_review_required = protected_review_required or v_new = 'protected', last_event_at = now() where id = l.id;
       if v_new = 'protected' then
         update public.ai_developer_thread set protected_review = true, updated_at = now() where id = l.thread_id;
         insert into public.ai_developer_message (thread_id, author_kind, kind, body) values (l.thread_id, 'system', 'status', 'GitHub: Requires protected-code review - the pull request changes protected files (GitHub Actions check, verified by GitHub). A person must review every line before any merge.');

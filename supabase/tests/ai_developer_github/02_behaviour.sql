@@ -209,3 +209,11 @@ select public.ai_dev_gh_apply_event('d-race-004', 'pull_request', 'closed', json
 select pg_temp.check((select status = 'closed' and not pr_merged and status_source = 'github_pull_request' from public.ai_developer_github_link where id = :'race_link'::uuid)
                      and exists (select 1 from public.ai_developer_message where thread_id = :'t2' and body like '%closed WITHOUT being merged%'), 'a pull request closed without merging is not shown as ready');
 reset role;
+
+-- a protected-code result cannot be turned back into "clean" for the same commit ---------------------------------------------------------------
+update public.ai_developer_github_link set status = 'pr_ready', pr_head_sha = repeat('e', 40) where id = :'race_link'::uuid;
+set role service_role;
+select public.ai_dev_gh_apply_event('d-sticky-01', 'check_run', 'completed', jsonb_build_object('kind','check','check_name','care-hub protected-code review required (fails when protected files change)','check_status','completed','check_conclusion','failure','check_head_sha',repeat('e',40),'check_app','github-actions')) as st1 \gset
+select public.ai_dev_gh_apply_event('d-sticky-02', 'check_run', 'completed', jsonb_build_object('kind','check','check_name','care-hub protected-code review required (fails when protected files change)','check_status','completed','check_conclusion','success','check_head_sha',repeat('e',40),'check_app','github-actions')) as st2 \gset
+select pg_temp.check((select policy_state = 'protected' from public.ai_developer_github_link where id = :'race_link'::uuid), 'a later "clean" cannot undo a protected result');
+reset role;

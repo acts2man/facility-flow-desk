@@ -144,7 +144,7 @@ export async function handleRefresh(d: RefreshDeps, input: any): Promise<Res> {
 export type WebhookDeps = { secret: string | undefined; applyEvent(delivery: string, event: string, action: string, summary: Record<string, unknown>): Promise<unknown> };
 export async function handleWebhook(d: WebhookDeps, rawBody: string, headers: { get(name: string): string | null }): Promise<Res> {
   if (!d.secret) return res(500, { error: "webhook secret is not configured" });                  // fail closed
-  if (rawBody.length > 1_000_000) return res(413, { error: "payload too large" });
+  if (new TextEncoder().encode(rawBody).length > 1_000_000) return res(413, { error: "payload too large" });
   if (!(await verifySignature(d.secret, rawBody, headers.get("x-hub-signature-256")))) return res(401, { error: "bad signature" });
   const event = headers.get("x-github-event") ?? ""; const delivery = headers.get("x-github-delivery") ?? "";
   if (!/^[A-Za-z0-9_]{1,40}$/.test(event) || !/^[0-9a-f-]{36}$/.test(delivery)) return res(400, { error: "bad event headers" });
@@ -152,7 +152,10 @@ export async function handleWebhook(d: WebhookDeps, rawBody: string, headers: { 
   let payload: any; try { payload = JSON.parse(rawBody); } catch { return res(400, { error: "not json" }); }
   const s = summarizeEvent(event, payload);
   if ("ignore" in s) return res(202, { ignored: s.ignore });
-  try { return res(200, { result: await d.applyEvent(delivery, event, String(payload.action ?? ""), s as any) }); }
+  // The delivery header is not covered by the signature, so it cannot be the de-duplication key: a captured (body, signature) pair could be replayed with a new id.
+  // The key is the hash of the signed body itself (a GitHub redelivery has the same body, a replay too).
+  const key = "wh:" + (await sha256Hex(rawBody)).slice(0, 40);
+  try { return res(200, { result: await d.applyEvent(key, event, String(payload.action ?? ""), s as any) }); }
   catch (e) { return res(500, { error: "could not record the event" }); }
 }
 

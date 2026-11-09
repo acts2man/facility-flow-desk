@@ -1,7 +1,7 @@
 // The edge-function handlers with every side effect faked: what is sent, what is refused, and what is never attempted.
 import { describe, it, expect, vi } from "vitest";
 import { handlePreview, handleSend, handleRefresh, handleWebhook, assemble, type SendDeps } from "../githubHandoffHandlers.ts";
-import { REPO, parseMarker, markerMatchesBody, CHECK_TESTS } from "../githubHandoff.ts";
+import { sha256Hex, REPO, parseMarker, markerMatchesBody, CHECK_TESTS } from "../githubHandoff.ts";
 
 const T = "11111111-1111-4111-8111-111111111111";
 const REF = "123e4567-e89b-42d3-a456-426614174000";
@@ -145,7 +145,13 @@ describe("webhook", () => {
   it("verifies the signature, then hands only the reduced facts to the database", async () => {
     const apply = vi.fn(async () => ({ applied: true }));
     const r = await handleWebhook({ secret: "s", applyEvent: apply }, payload, hdr({ "x-hub-signature-256": await sign("s", payload), "x-github-event": "issues", "x-github-delivery": DELIVERY }));
-    expect(r.status).toBe(200); expect(apply).toHaveBeenCalledWith(DELIVERY, "issues", "labeled", { kind: "issue_label", sender: "acts2man", issue_number: 41, label: "care-hub:accepted" });
+    expect(r.status).toBe(200); expect(apply).toHaveBeenCalledWith("wh:" + (await sha256Hex(payload)).slice(0, 40), "issues", "labeled", { kind: "issue_label", sender: "acts2man", issue_number: 41, label: "care-hub:accepted" });
+  });
+  it("a replay with a fresh delivery id has the same de-duplication key (the unsigned header is not trusted)", async () => {
+    const keys: string[] = []; const apply = vi.fn(async (k: string) => { keys.push(k); return {}; });
+    for (const id of ["6f1c2d3e-0000-4000-8000-000000000001", "6f1c2d3e-0000-4000-8000-0000000000ff"])
+      await handleWebhook({ secret: "s", applyEvent: apply as any }, payload, hdr({ "x-hub-signature-256": await sign("s", payload), "x-github-event": "issues", "x-github-delivery": id }));
+    expect(keys[0]).toBe(keys[1]);
   });
   it("401 on a forged or missing signature (nothing is applied), 500 without a configured secret, 400 on odd headers, 413 on huge bodies", async () => {
     const apply = vi.fn();
