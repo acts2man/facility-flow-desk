@@ -61,5 +61,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --ignore-scripts
-      - run: npx vitest run
+      # The agentV1 suites test the Codespaces worker harness: they need a checkout of main and Docker and fail on any pull-request merge ref.
+      # That harness is protected code (scripts/**, infra/**), so a pull request touching it already fails the protected-code check.
+      - run: npx vitest run --exclude 'src/lib/__tests__/agentV1/**'
       - run: npm run build

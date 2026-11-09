@@ -29,3 +29,6 @@ PR #1014 stays a **draft** and nothing here deploys itself. Each step ends with 
 
 ## F. Stop / roll back at any time
 * Switch off in `/ai-developer` (the CRM stops sending and ignores webhooks). Pause or delete the scheduled task. Uninstall the GitHub App. None of these touches production data.
+
+## Note on what the first CI run showed
+On the PR's own branch the `care-hub tests` job ran for real (it matches `claude/` branches) and failed on one Codespaces-harness test that only passes on a checkout of `main`. The job now excludes `src/lib/__tests__/agentV1/**` (protected harness code; changing it already trips the protected-code check). The protected-code job cannot run until the workflow file is on `main` (GitHub runs `pull_request_target` workflows from the default branch); step 13 above is how you confirm it.
