@@ -1,8 +1,10 @@
 import React from "react";
+import { Link } from "react-router-dom";
 import { AlertTriangle, CheckCircle2, Clock, CalendarX } from "lucide-react";
 import {
-  dayConfirmationTotals, payoutBlockReason, hasDayConfirmationIssues,
+  dayConfirmationTotals, payoutBlockReason, hasDayConfirmationIssues, groupUnapproved,
 } from "@/lib/payoutDayConfirmation";
+import { timecardHref } from "@/lib/payoutPrepWarnings";
 
 // A calendar date, formatted from the string Postgres sent. NEVER parsed into a
 // Date: `new Date('2026-08-24')` is UTC midnight, which renders as the 23rd in
@@ -40,7 +42,19 @@ function DayList({ items, tone, title }) {
             <span>{it.home || "home not named"}</span>
             <span>·</span>
             <span className="tabular-nums">{fmtDate(it.date)}</span>
-            {it.status === "rejected" && <span className="font-medium">· rejected, not resubmitted</span>}
+            {it.reason && <><span>·</span><span className="font-medium">{it.reason}</span></>}
+            {it.status === "rejected" && (
+              <><span>·</span><span>Rejection note: {it.rejectionNote ? `"${it.rejectionNote}"` : "none given"}</span></>
+            )}
+            {it.kind === "unapproved" && <><span>·</span><span className="tabular-nums font-medium">$0.00</span></>}
+            {it.timecardId && (
+              <Link
+                to={timecardHref({ timecardId: it.timecardId, date: it.date, worker: it.worker })}
+                className="underline underline-offset-2"
+              >
+                Open timecard
+              </Link>
+            )}
           </li>
         ))}
       </ul>
@@ -94,7 +108,7 @@ export default function DayConfirmationSummary({ rows = [], showDetail = true })
           icon={Clock}
           tone={totals.unapprovedDays > 0 ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground"}
           n={totals.unapprovedDays}
-          label="awaiting approval"
+          label="not approved"
         />
         {/* Which rule produced these amounts. Without it the same screen means
             two different things a flag-flip apart. */}
@@ -121,11 +135,23 @@ export default function DayConfirmationSummary({ rows = [], showDetail = true })
             tone="border-red-300 bg-red-50 text-red-900 dark:border-red-900 dark:bg-red-950/30 dark:text-red-200"
             title={`${totals.unconfirmedDays} scheduled day${totals.unconfirmedDays === 1 ? "" : "s"} with no time report at all`}
           />
-          <DayList
-            items={totals.unapproved}
-            tone="border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200"
-            title={`${totals.unapprovedDays} time report${totals.unapprovedDays === 1 ? "" : "s"} filed and still waiting on approval — ${totals.unapprovedDays === 1 ? "this day pays" : "these days pay"} nothing until approved`}
-          />
+          {/* Filed time reports that are not approved, in three groups — each
+              pays $0.00, for a different reason, with a different next step. */}
+          {totals.unapproved.length > 0 && (
+            <div className="space-y-1.5 rounded-md border border-amber-300 bg-amber-50 p-2 text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
+              <p className="text-xs font-semibold">
+                {totals.unapprovedDays} time report{totals.unapprovedDays === 1 ? "" : "s"} filed but not approved — {totals.unapprovedDays === 1 ? "it pays" : "they pay"} $0.00
+              </p>
+              {groupUnapproved(totals.unapproved).map((g) => (
+                <DayList
+                  key={g.key}
+                  items={g.items}
+                  tone="border-amber-200 bg-white/60 dark:border-amber-900 dark:bg-amber-950/20"
+                  title={`${g.title} (${g.items.length})`}
+                />
+              ))}
+            </div>
+          )}
         </>
       )}
     </div>

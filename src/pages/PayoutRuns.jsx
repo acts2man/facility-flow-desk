@@ -6,6 +6,7 @@ import PageHeader from "@/components/PageHeader";
 import PayPeriodHeader from "@/components/scheduling/PayPeriodHeader";
 import PayoutRunList from "@/components/payroll/PayoutRunList";
 import PayoutRunDetail from "@/components/payroll/PayoutRunDetail";
+import PayoutPrepWarnings from "@/components/payroll/PayoutPrepWarnings";
 import SendPayoutCheckListDialog from "@/components/payroll/SendPayoutCheckListDialog";
 import { getPayPeriod, getSchedulingBootstrap } from "@/lib/schedulingData";
 import { getPayoutScheduleFlags } from "@/lib/payoutCheckList";
@@ -107,6 +108,9 @@ function PayoutRunsContent() {
           Send checks-to-cut list
         </Button>
       </div>
+
+      {/* Before payout day: no pay rate, and timecards overlapping at two homes. */}
+      <PayoutPrepWarnings />
 
       <PayPeriodHeader
         payPeriod={period}

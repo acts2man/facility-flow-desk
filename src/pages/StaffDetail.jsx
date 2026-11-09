@@ -1,9 +1,9 @@
 import { filterAll } from "@/lib/paginatedFetch";
-import React, { useState, useRef } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useParams, Link, useNavigate } from "react-router-dom";
+import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "@/lib/AuthContext";
 import { canAccessPayroll, canAccess } from "@/lib/permissions";
 import { provisionVendorFromStaff } from "@/lib/provisionVendorFromStaff";
@@ -30,7 +30,7 @@ import { payoutKeys } from "@/lib/payoutQueries";
 import TimecardDetailModal from "@/components/timesheets/TimecardDetailModal";
 import { akaList } from "@/lib/staffAka";
 import { loadStaffTimecards } from "@/lib/timesheetsData";
-import { showStaffRowPay } from "@/lib/staffPayDisplay";
+import { showStaffRowPay, homeRateLabel, formatRate } from "@/lib/staffPayDisplay";
 
 // How many timecards to list inline on the profile before linking through to
 // the full, pre-filtered Timesheets page.
@@ -78,6 +78,16 @@ export default function StaffDetail() {
   const showPayroll = canAccessPayroll(functionalRole);
   const canManageVendors = canAccess(functionalRole, user?.role, "/vendors");
   const [editOpen, setEditOpen] = useState(false);
+  // ?edit=pay (the payout screens' "Set rate" button) opens the edit form.
+  const [searchParams, setSearchParams] = useSearchParams();
+  useEffect(() => {
+    if (searchParams.get("edit") === "pay") {
+      setEditOpen(true);
+      const next = new URLSearchParams(searchParams);
+      next.delete("edit");
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
   const [shiftOpen, setShiftOpen] = useState(false);
   const [timecardRow, setTimecardRow] = useState(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
@@ -394,12 +404,17 @@ export default function StaffDetail() {
                     {ra.status === "inactive" && <span className="text-xs text-muted-foreground">(inactive)</span>}
                     <span className="text-muted-foreground">@ {fac?.name || ra.facility_id}</span>
                   </div>
-                  {showPayroll && (ra.pay_rate || ra.pay_frequency) && (
-                    <span className="text-foreground whitespace-nowrap">
-                      {ra.pay_rate != null && ra.pay_rate !== "" && `$${Number(ra.pay_rate).toLocaleString()} / ${ra.pay_rate_type || "—"}`}
-                      {ra.pay_frequency && <span className="text-muted-foreground"> · {ra.pay_frequency.replace(/_/g, " ")}</span>}
-                    </span>
-                  )}
+                  {/* Every home row says its own rate, "Uses default rate" or
+                      "No pay rate" (homeRateLabel), payroll viewers only. */}
+                  {showPayroll && (() => {
+                    const lbl = homeRateLabel(ra, staff);
+                    return (
+                      <span className={`whitespace-nowrap ${lbl.kind === "override" ? "text-foreground" : lbl.kind === "missing" ? "text-red-700" : "text-muted-foreground"}`}>
+                        {lbl.text}
+                        {ra.pay_frequency && <span className="text-muted-foreground"> · {ra.pay_frequency.replace(/_/g, " ")}</span>}
+                      </span>
+                    );
+                  })()}
                 </div>
               );
             })}
@@ -407,9 +422,9 @@ export default function StaffDetail() {
         </Card>
       )}
 
-      {/* Tax ID stays at the staff level. Pay moved to per-role rows above;
-          the staff-level pay shows only when no role row carries a rate
-          (no role rows, or role rows without one). See staffPayDisplay.js. */}
+      {/* Tax ID and the DEFAULT pay rate live on the staff row. The default
+          applies at every home; a home row above shows its own rate only when
+          it differs ("Different rate here"). See staffPayDisplay.js. */}
       {showPayroll && (
         staff.tax_id_last4 ||
         (showStaffRowPay(roleAssignments) && (staff.pay_rate || staff.pay_frequency))
@@ -418,7 +433,7 @@ export default function StaffDetail() {
           <CardHeader className="pb-3"><CardTitle className="text-sm text-muted-foreground">Tax & Pay</CardTitle></CardHeader>
           <CardContent className="space-y-2">
             {staff.tax_id_last4 && <Row label="Tax ID" value={`···-··-${staff.tax_id_last4} (${staff.tax_id_type?.toUpperCase() || "—"})`} />}
-            {showStaffRowPay(roleAssignments) && staff.pay_rate && <Row label="Pay Rate" value={`$${staff.pay_rate.toLocaleString()} / ${staff.pay_rate_type || "—"}`} />}
+            {showStaffRowPay(roleAssignments) && staff.pay_rate && <Row label="Default Pay Rate (all homes)" value={formatRate(staff.pay_rate, staff.pay_rate_type)} />}
             {showStaffRowPay(roleAssignments) && staff.pay_frequency && <Row label="Frequency" value={staff.pay_frequency.replace(/_/g, " ")} />}
             {showStaffRowPay(roleAssignments) && staff.pay_cycle_start_date && <Row label="Cycle Start" value={staff.pay_cycle_start_date} />}
           </CardContent>

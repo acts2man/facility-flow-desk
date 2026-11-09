@@ -43,6 +43,12 @@ function flatten(rows, key, kind) {
         home: l?.home || '',
         date: l?.date || '',
         status: l?.status || null,
+        // Report-only fields the SQL adds to unapproved lines (2026-11-04).
+        // Absent on unconfirmed lines and on rows from before that migration.
+        timecardId: l?.timecard_id || null,
+        group: unapprovedGroup(l),
+        reason: l?.reason || null,
+        rejectionNote: l?.rejection_note || null,
       });
     }
   }
@@ -51,6 +57,32 @@ function flatten(rows, key, kind) {
       || a.worker.localeCompare(b.worker)
       || a.home.localeCompare(b.home),
   );
+}
+
+/**
+ * Which of the three yellow-box groups an unapproved line belongs to. The SQL
+ * decides it (`group`, from the same board check the timesheets screen uses);
+ * this only falls back for a line from before that field existed, so a
+ * rejected card is never described as waiting on approval.
+ */
+export const UNAPPROVED_GROUPS = [
+  { key: 'not_on_board', title: 'Not on the board, not payable' },
+  { key: 'rejected', title: 'Rejected, needs the worker or you' },
+  { key: 'waiting', title: 'Waiting on approval' },
+];
+
+export function unapprovedGroup(line) {
+  const g = line?.group;
+  if (g === 'not_on_board' || g === 'rejected' || g === 'waiting') return g;
+  if (line?.status === 'rejected') return 'rejected';
+  return 'waiting';
+}
+
+/** Unapproved items split into the three groups, in UNAPPROVED_GROUPS order. */
+export function groupUnapproved(items = []) {
+  const by = { not_on_board: [], rejected: [], waiting: [] };
+  for (const it of items) by[it.group || unapprovedGroup(it)].push(it);
+  return UNAPPROVED_GROUPS.map((g) => ({ ...g, items: by[g.key] }));
 }
 
 /**

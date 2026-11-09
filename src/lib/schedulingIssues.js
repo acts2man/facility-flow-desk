@@ -746,17 +746,22 @@ export function detectIssues({
       });
     }
     // Only run NO-PAY-RATE when the "has a rate" set was supplied. The Set holds
-    // ids of staff who have SOME rate on file — never the amount.
-    if (staffWithPayRate && !staffWithPayRate.has(staffId)) {
-      cells.forEach((ck) => addCell(ck, { type: 'no_pay_rate', severity: 'payroll', staffId, message: 'No pay rate on file — they would be paid nothing' }));
+    // '<staff>' for a default rate (every home) and '<staff>@<facility>' for a
+    // home's own rate — never the amount. A cell is rateless when neither
+    // applies at THAT home (same order as public.payout_rate_at_home()).
+    const ratelessCells = staffWithPayRate && !staffWithPayRate.has(staffId)
+      ? cells.filter((ck) => !staffWithPayRate.has(`${staffId}@${String(ck).split('|')[0]}`))
+      : [];
+    if (ratelessCells.length) {
+      ratelessCells.forEach((ck) => addCell(ck, { type: 'no_pay_rate', severity: 'payroll', staffId, message: 'No pay rate on file — they would be paid nothing' }));
       markStaff(staffId, 'no_pay_rate');
       issues.push({
         key: `no_pay_rate|${staffId}`,
         type: 'no_pay_rate',
         severity: 'payroll',
         staffId,
-        cells,
-        jumpCell: cells[0],
+        cells: ratelessCells,
+        jumpCell: ratelessCells[0],
         title: staffName(staffId),
         detail: 'No pay rate on file — they would be paid nothing',
       });

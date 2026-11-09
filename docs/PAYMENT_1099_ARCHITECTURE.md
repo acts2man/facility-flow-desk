@@ -546,8 +546,17 @@ cosmetic refactor with no functional benefit). If W-2 employees are ever added, 
     read the helper, and so does `generate_disbursement_batch` — all three payout paths
     read one definition, so a run cannot disagree with the screens that authorise it.
     See `supabase/migrations/20260919063500_payout_rate_resolution_shared_definition.sql`
-    and `20261001202130_disbursement_batch_shared_rate.sql`. `create_extra_days_payout`
-    still resolves its own and picks non-deterministically among duplicate rows.
+    and `20261001202130_disbursement_batch_shared_rate.sql`.
+    **Default rate + home override (2026-11-04, `20261104162900_default_pay_rate.sql`).**
+    `staff.pay_rate` / `pay_rate_type` is the person's DEFAULT at every home; an active
+    role row's `pay_rate` is an optional "different rate at this home", and a role row
+    with NULL `pay_rate` "uses the default" (never deleted: it also records where the
+    person works). The lookup order above is unchanged. `create_extra_days_payout`,
+    `check_orphaned_timesheet_links` and `check_ach_enrollment_gaps` now read the helper
+    too (it admits `current_user = 'postgres'`, i.e. those SECURITY DEFINER callers,
+    which check access first). The basis comes only from a role row that carries a rate.
+    Report-only payroll-tier checks: `get_missing_pay_rates()` (no resolvable rate in the
+    `payout_prep_window()`) and `get_timecard_overlaps()` (two homes, overlapping clocks).
 11. **The pay BASIS is resolved in exactly ONE place too: `public.payout_rate_type_at_home()`.**
     Same contract as the rate — one row per `(staff_id, facility_id)`, ACTIVE rows only,
     aggregated before joining, falling back to `staff.pay_rate_type` — and deliberately
