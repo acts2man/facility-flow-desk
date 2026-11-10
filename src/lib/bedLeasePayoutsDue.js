@@ -72,7 +72,7 @@ export function buildPayoutsDueRows(alerts, obligations, opts = {}) {
     // The obligation is the source of truth for month/amount/status. When it is
     // missing (not loaded, or deleted) we still show the alert using its title.
     const ob = obligationId ? obligationById.get(obligationId) : null;
-    if (ob && ob.status === "paid") continue;
+    if (ob && (ob.status === "paid" || ob.status === "cancelled")) continue;
 
     if (obligationId) seenObligations.add(obligationId);
 
@@ -94,6 +94,7 @@ export function buildPayoutsDueRows(alerts, obligations, opts = {}) {
       overdue: a.severity === "critical",
       title: a.title || "",
       hasObligation: !!ob,
+      obligation: ob || null,
     });
   }
 

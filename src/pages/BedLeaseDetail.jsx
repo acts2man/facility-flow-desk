@@ -16,6 +16,10 @@ import PlacementModal from "@/components/bedlease/PlacementModal";
 import StopPayoutModal from "@/components/bedlease/StopPayoutModal";
 import EditHomeDialog from "@/components/bedlease/EditHomeDialog";
 import SbaCoverSheetButton from "@/components/bedlease/SbaCoverSheetButton";
+import ResidentNameLabel from "@/components/bedlease/ResidentNameLabel";
+import { PayoutRowActions, PayoutNotesBody, CancelledPayoutsSection } from "@/components/bedlease/PayoutAdjustControls";
+import { useResidentNames } from "@/hooks/useResidentNames";
+import { splitCancelled, UNKNOWN_RESIDENT } from "@/lib/bedLeasePayoutActions";
 
 // Mirror the outreach_status badge colors used on the Bed Lease list page.
 const STATUS_COLORS = {
@@ -269,11 +273,17 @@ export default function BedLeaseDetail() {
 
   // Read-only per-resident monthly payout obligations for this home. Guarded on
   // residentFacilityId like the other payout queries.
-  const { data: obligations = [] } = useQuery({
+  const { data: allObligations = [] } = useQuery({
     queryKey: ["bed-lease-obligations", residentFacilityId],
     queryFn: () => base44.entities.BedLeasePayoutObligation.filter({ facility_id: residentFacilityId }),
     enabled: !!residentFacilityId,
   });
+  // Cancelled rows are kept on record but excluded from every total and ledger.
+  const { active: obligations, cancelled: cancelledObligations } = useMemo(
+    () => splitCancelled(allObligations),
+    [allObligations],
+  );
+  const [notesOpen, setNotesOpen] = useState({});
   // Group by status; rows sorted by service_month descending (nulls last); each
   // group carries its count and summed amount_owed.
   const obligationGroups = useMemo(() => {
@@ -292,8 +302,6 @@ export default function BedLeaseDetail() {
       paid: summarize(byStatus.paid),
     };
   }, [obligations]);
-  const residentNameFor = (rid) =>
-    residentsById[rid] || (rid ? `Resident ${String(rid).slice(0, 8)}` : "—");
   const [paidOpen, setPaidOpen] = useState(false);
 
   // Real bed-lease MasterCare invoices for THIS home (read-only): the LLC-0013 +
@@ -332,24 +340,15 @@ export default function BedLeaseDetail() {
   // won't name them. Load every resident referenced by this home's obligations
   // so the ledger never prints a raw id like "Resident 5a1f95e3".
   const obligationResidentIds = useMemo(
-    () => [...new Set(obligations.map(o => o.resident_id).filter(Boolean))],
-    [obligations],
+    () => [...new Set(allObligations.map(o => o.resident_id).filter(Boolean))],
+    [allObligations],
   );
-  const { data: ledgerResidents = [] } = useQuery({
-    queryKey: ["bed-lease-ledger-residents", obligationResidentIds],
-    queryFn: () => base44.entities.Resident.filter({ id: { $in: obligationResidentIds } }),
-    enabled: obligationResidentIds.length > 0,
-  });
-  const ledgerResidentsById = useMemo(() => {
-    const m = {};
-    for (const r of ledgerResidents) m[r.id] = `${r.first_name || ""} ${r.last_name || ""}`.trim();
-    return m;
-  }, [ledgerResidents]);
+  const { nameById: ledgerResidentsById } = useResidentNames(obligationResidentIds);
 
   // Resolve any obligation resident id (incl. moved-out) to a real name — used
   // by the ledger and the Record Payout modal's resident dropdown.
   const residentDisplayName = useCallback(
-    (rid) => ledgerResidentsById[rid] || residentsById[rid] || (rid ? `Resident ${String(rid).slice(0, 8)}` : "—"),
+    (rid) => ledgerResidentsById[rid] || residentsById[rid] || UNKNOWN_RESIDENT,
     [ledgerResidentsById, residentsById],
   );
 
@@ -368,7 +367,7 @@ export default function BedLeaseDetail() {
     () =>
       residents
         .filter(r => !activeRateResidentIds.has(r.id))
-        .map(r => ({ id: r.id, name: `${r.first_name || ""} ${r.last_name || ""}`.trim() || `Resident ${String(r.id).slice(0, 8)}` }))
+        .map(r => ({ id: r.id, name: `${r.first_name || ""} ${r.last_name || ""}`.trim() || UNKNOWN_RESIDENT }))
         .sort((a, b) => a.name.localeCompare(b.name)),
     [residents, activeRateResidentIds],
   );
@@ -390,7 +389,7 @@ export default function BedLeaseDetail() {
   // the honest owed − paid for a dispute — not a sum of per-row (shared) checks.
   const ledger = useMemo(() => {
     const nameFor = (rid) =>
-      ledgerResidentsById[rid] || residentsById[rid] || (rid ? `Resident ${String(rid).slice(0, 8)}` : "—");
+      ledgerResidentsById[rid] || residentsById[rid] || UNKNOWN_RESIDENT;
 
     const rows = obligations.map(o => {
       const idx = monthIndex(o.service_month);
@@ -767,10 +766,19 @@ export default function BedLeaseDetail() {
               {obligationGroups.payable.count > 0 && (
                 <div className="divide-y divide-amber-200/60 mt-2">
                   {obligationGroups.payable.rows.map(o => (
-                    <div key={o.id} className="flex items-center justify-between gap-3 py-1.5 text-sm">
-                      <span className="min-w-0 truncate">{residentNameFor(o.resident_id)}</span>
-                      <span className="text-xs text-muted-foreground shrink-0">{formatMonth(monthIndex(o.service_month))}</span>
-                      <span className="font-medium shrink-0">{usd.format(Number(o.amount_owed) || 0)}</span>
+                    <div key={o.id} className="py-1.5 text-sm">
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="min-w-0 truncate"><ResidentNameLabel id={o.resident_id} name={residentDisplayName(o.resident_id)} /></span>
+                        <span className="text-xs text-muted-foreground shrink-0">{formatMonth(monthIndex(o.service_month))}</span>
+                        <span className="font-medium shrink-0">{usd.format(Number(o.amount_owed) || 0)}</span>
+                        <PayoutRowActions
+                          obligation={o}
+                          label={`${residentDisplayName(o.resident_id)} — ${formatMonth(monthIndex(o.service_month))}`}
+                          notesOpen={!!notesOpen[o.id]}
+                          onToggleNotes={() => setNotesOpen(p => ({ ...p, [o.id]: !p[o.id] }))}
+                        />
+                      </div>
+                      {notesOpen[o.id] && <PayoutNotesBody notes={o.notes} />}
                     </div>
                   ))}
                 </div>
@@ -786,10 +794,19 @@ export default function BedLeaseDetail() {
               {obligationGroups.pending_mc.count > 0 && (
                 <div className="divide-y mt-2">
                   {obligationGroups.pending_mc.rows.map(o => (
-                    <div key={o.id} className="flex items-center justify-between gap-3 py-1.5 text-sm">
-                      <span className="min-w-0 truncate">{residentNameFor(o.resident_id)}</span>
-                      <span className="text-xs text-muted-foreground shrink-0">{formatMonth(monthIndex(o.service_month))}</span>
-                      <span className="font-medium shrink-0">{usd.format(Number(o.amount_owed) || 0)}</span>
+                    <div key={o.id} className="py-1.5 text-sm">
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="min-w-0 truncate"><ResidentNameLabel id={o.resident_id} name={residentDisplayName(o.resident_id)} /></span>
+                        <span className="text-xs text-muted-foreground shrink-0">{formatMonth(monthIndex(o.service_month))}</span>
+                        <span className="font-medium shrink-0">{usd.format(Number(o.amount_owed) || 0)}</span>
+                        <PayoutRowActions
+                          obligation={o}
+                          label={`${residentDisplayName(o.resident_id)} — ${formatMonth(monthIndex(o.service_month))}`}
+                          notesOpen={!!notesOpen[o.id]}
+                          onToggleNotes={() => setNotesOpen(p => ({ ...p, [o.id]: !p[o.id] }))}
+                        />
+                      </div>
+                      {notesOpen[o.id] && <PayoutNotesBody notes={o.notes} />}
                     </div>
                   ))}
                 </div>
@@ -811,15 +828,28 @@ export default function BedLeaseDetail() {
               {paidOpen && obligationGroups.paid.count > 0 && (
                 <div className="divide-y divide-emerald-200/60 mt-2">
                   {obligationGroups.paid.rows.map(o => (
-                    <div key={o.id} className="flex items-center justify-between gap-3 py-1.5 text-sm">
-                      <span className="min-w-0 truncate">{residentNameFor(o.resident_id)}</span>
-                      <span className="text-xs text-muted-foreground shrink-0">{formatMonth(monthIndex(o.service_month))}</span>
-                      <span className="font-medium shrink-0">{usd.format(Number(o.amount_owed) || 0)}</span>
+                    <div key={o.id} className="py-1.5 text-sm">
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="min-w-0 truncate"><ResidentNameLabel id={o.resident_id} name={residentDisplayName(o.resident_id)} /></span>
+                        <span className="text-xs text-muted-foreground shrink-0">{formatMonth(monthIndex(o.service_month))}</span>
+                        <span className="font-medium shrink-0">{usd.format(Number(o.amount_owed) || 0)}</span>
+                        <PayoutRowActions
+                          obligation={o}
+                          label={`${residentDisplayName(o.resident_id)} — ${formatMonth(monthIndex(o.service_month))}`}
+                          notesOpen={!!notesOpen[o.id]}
+                          onToggleNotes={() => setNotesOpen(p => ({ ...p, [o.id]: !p[o.id] }))}
+                        />
+                      </div>
+                      {notesOpen[o.id] && <PayoutNotesBody notes={o.notes} />}
                     </div>
                   ))}
                 </div>
               )}
             </div>
+          </div>
+
+          <div className="mt-2">
+            <CancelledPayoutsSection obligations={cancelledObligations} residentNameFor={residentDisplayName} />
           </div>
 
           {/* Payment history */}

@@ -4,6 +4,8 @@ import { base44 } from "@/api/base44Client";
 import { AlertCircle, AlertTriangle, DollarSign } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import RecordPayoutModal from "./RecordPayoutModal";
+import ResidentNameLabel from "./ResidentNameLabel";
+import { PayoutRowActions, PayoutNotesBody } from "./PayoutAdjustControls";
 import { buildPayoutsDueRows, payoutDueAlertFilter } from "@/lib/bedLeasePayoutsDue";
 
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
@@ -32,6 +34,7 @@ export default function PayoutsDuePanel({ obligations, residentNameFor, homeName
   // Obligations paid from this panel — removed before the refetch lands.
   const [paidNow, setPaidNow] = useState([]);
   const [payoutCtx, setPayoutCtx] = useState(null);
+  const [notesOpen, setNotesOpen] = useState({});
 
   const { rows, hasCritical, count } = useMemo(
     () => buildPayoutsDueRows(alerts, obligations, {
@@ -79,7 +82,8 @@ export default function PayoutsDuePanel({ obligations, residentNameFor, homeName
 
         <div className={`divide-y ${accent.divide}`}>
           {rows.map(row => (
-            <div key={row.id} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2.5">
+            <div key={row.id} className="px-4 py-2.5">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
               <span
                 className={`text-[10px] font-bold uppercase tracking-wide rounded px-1.5 py-0.5 border shrink-0 ${
                   row.overdue
@@ -92,7 +96,7 @@ export default function PayoutsDuePanel({ obligations, residentNameFor, homeName
 
               {row.hasObligation ? (
                 <span className="text-sm min-w-0 flex-1 truncate">
-                  <span className="font-medium">{row.residentName}</span>
+                  <ResidentNameLabel id={row.residentId} name={row.residentName} className="font-medium" />
                   <span className="opacity-60 mx-1.5">—</span>{row.monthLabel}
                   <span className="opacity-60 mx-1.5">—</span>
                   <span className="font-semibold">{usd.format(row.amount || 0)}</span>
@@ -112,6 +116,16 @@ export default function PayoutsDuePanel({ obligations, residentNameFor, homeName
               >
                 <DollarSign className="w-3.5 h-3.5 mr-1" /> Record Payout
               </Button>
+              {row.obligation && (
+                <PayoutRowActions
+                  obligation={row.obligation}
+                  label={`${row.residentName} — ${row.monthLabel}`}
+                  notesOpen={!!notesOpen[row.id]}
+                  onToggleNotes={() => setNotesOpen(p => ({ ...p, [row.id]: !p[row.id] }))}
+                />
+              )}
+            </div>
+            {notesOpen[row.id] && row.obligation && <PayoutNotesBody notes={row.obligation.notes} />}
             </div>
           ))}
         </div>

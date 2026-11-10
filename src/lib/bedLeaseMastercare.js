@@ -197,7 +197,7 @@ export function mcClearedKeys(invoices) {
 
 /**
  * Build the "Ready to Pay" queue: every UNPAID payout obligation
- * (status <> 'paid'), grouped home → resident → month, each month tagged with
+ * (status not paid / cancelled), grouped home → resident → month, each month tagged with
  * whether MasterCare has cleared it.
  *
  * Deliberately NOT filtered by resident status or by service month: a resident
@@ -237,7 +237,7 @@ export function buildPayoutQueue(invoices, obligations, opts = {}) {
   let unpaidTotal = 0;
 
   for (const o of obligations || []) {
-    if (!o || o.status === "paid" || o.resident_id == null) continue;
+    if (!o || o.status === "paid" || o.status === "cancelled" || o.resident_id == null) continue;
     if (o.id != null && dismissed.has(String(o.id))) continue;
 
     const idx = monthOfDate(o.service_month);
@@ -277,6 +277,8 @@ export function buildPayoutQueue(invoices, obligations, opts = {}) {
       monthIdx: idx,
       amount,
       cleared,
+      status: o.status,
+      notes: o.notes ?? null,
     });
     res.unpaidTotal += amount;
     home.unpaidTotal += amount;
