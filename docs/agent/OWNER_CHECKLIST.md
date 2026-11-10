@@ -1,34 +1,43 @@
-# Owner checklist (do these in this order)
+# Owner setup: the minimum you must do yourself, in order
 
-PR #1014 stays a **draft** and nothing here deploys itself. Each step ends with a **CHECKPOINT**; do not continue until it is true. Nothing below uses an Anthropic API key, and the Codespaces worker stays off.
+Everything else (the agent, its guard, the CRM queue, the GitHub bridge, the tests) is in the repository. These steps need *your* accounts. Each ends with a **CHECK**; stop and fix if it fails. Nothing here uses an Anthropic API key; the Codespaces worker stays off.
 
-## A. Before anything
-1. Confirm the repository `acts2man/facility-flow-desk` is **private** (GitHub → Settings → General → bottom). **CHECKPOINT:** it says "Private". If public, stop: issues would expose assignments.
-2. Send the question in [`ANTHROPIC_TERMS_QUESTION.md`](ANTHROPIC_TERMS_QUESTION.md) to Anthropic. **CHECKPOINT:** sent (answer needed before step 14, not before step 13).
-3. Confirm Codespaces secrets contain no `ANTHROPIC_API_KEY` you still want billed, and no Codespace is running the worker. **CHECKPOINT:** `/ai-developer` shows no worker online.
+## 1. Merge PR #1014 (GitHub)
+Review it, mark it ready, merge it yourself. Wait for "Deploy to production". **CHECK (Supabase SQL editor, read-only):**
+```sql
+select to_regclass('public.ai_developer_github_link'), exists (select 1 from pg_proc where proname = 'ai_developer_create_assignment');
+```
+returns a table name and `true`. Also confirm `.claude/agents/crm-engineer.md` and `.github/workflows/care-hub-pr.yml` are on `main` (the task and the protected-code check both read `main`).
 
-## B. Merge (your decision, manual review as always)
-4. Review the PR, mark it ready, merge it yourself. **CHECKPOINT:** `.github/workflows/care-hub-pr.yml` exists on `main`.
-5. Wait for "Deploy to production". **CHECKPOINT (SQL, read-only):** `select to_regclass('public.ai_developer_github_link'), to_regclass('public.ai_developer_github_event');` returns both names, and `select enabled from ai_developer_github_config;` returns `false`. Also confirm `select version from supabase_migrations.schema_migrations order by version desc limit 3;` shows `20261109214500` with no failed deploy.
+## 2. Create the CRM's GitHub App (GitHub → Settings → Developer settings → GitHub Apps → New GitHub App)
+* Name: anything (for example `care-hub-crm`). Homepage URL: your CRM URL.
+* Webhook: **Active**; URL `https://<your-project-ref>.supabase.co/functions/v1/github-engineering-webhook`; Secret: a long random string (keep it).
+* Repository permissions: **Issues: Read and write**, **Pull requests: Read-only**, **Checks: Read-only**, **Metadata: Read-only**. Nothing else.
+* Subscribe to events: **Issues, Issue comment, Pull request, Check run**.
+* Where can it be installed: **Only on this account**. Create it, then **Generate a private key** (a `.pem` downloads), then **Install App** → Only select repositories → `facility-flow-desk`.
+* **CHECK:** the install page says "Only select repositories" and lists the permissions above and no others. Note the **App ID** (App settings page) and the **Installation ID** (the number at the end of the installation page URL).
 
-## C. GitHub App (CRM → GitHub)
-6. GitHub → Settings → Developer settings → GitHub Apps → New. Permissions exactly: Issues **Read & write**, Pull requests **Read**, Checks **Read**, Metadata **Read**. Subscribe to events: Issues, Issue comment, Pull request, Check run. Webhook URL `https://<project-ref>.supabase.co/functions/v1/github-engineering-webhook`, a long random webhook secret (save it). Generate a private key. Install on **only** `acts2man/facility-flow-desk`. **CHECKPOINT:** the App's "Permissions" page lists only those four, and the installation page says "Only select repositories: facility-flow-desk".
-7. Supabase → Edge Functions → Secrets: add `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`. **CHECKPOINT:** the four names are listed (values hidden); none were pasted anywhere else.
-8. Deploy by hand: `supabase functions deploy ai-dev-github` and `supabase functions deploy github-engineering-webhook --no-verify-jwt`. **CHECKPOINT:** `curl -i -X POST https://<project-ref>.supabase.co/functions/v1/github-engineering-webhook -d '{}'` returns **401 bad signature** (not 404, not 200); in the GitHub App → Advanced → Recent deliveries, "Redeliver" the ping and see **200**.
-9. `/ai-developer` → GitHub handoff settings: issuer login = the App's bot login (`<app-slug>[bot]`), agent login = your own GitHub login, switch **OFF** for now. **CHECKPOINT:** the card shows both logins and "off".
+## 3. Supabase secrets and functions
+* Supabase → Edge Functions → Secrets → add `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY` (paste the whole `.pem` text), `GITHUB_WEBHOOK_SECRET`.
+* From a terminal in the repo: `supabase functions deploy ai-dev-github` then `supabase functions deploy github-engineering-webhook --no-verify-jwt`. (A merge does not deploy functions.)
+* **CHECK:** `curl -i -X POST https://<project-ref>.supabase.co/functions/v1/github-engineering-webhook -d '{}'` answers **401**. In GitHub → your App → Advanced → Recent deliveries, redeliver the ping: **200**.
 
-## D. Claude Code scheduled task (your claude.ai account)
-10. Install the Claude GitHub App on the repository if asked. Create the task at https://claude.ai/code/routines: repository `acts2man/facility-flow-desk`; trigger **GitHub → Issue → opened** (that one action only); paste the prompt from [`CLAUDE_CODE_SCHEDULED_TASK.md`](CLAUDE_CODE_SCHEDULED_TASK.md) and replace `<CRM-GITHUB-APP-LOGIN>[bot]` with the App's bot login; **remove every connector**; environment network **Custom** (package managers + github.com), **no environment variables**; do **not** create an API trigger/token. **CHECKPOINT:** the task page lists no connectors, no API token, one GitHub trigger.
-11. Ignore test: open a plain issue by hand titled "ignore test" (it is not from the App). **CHECKPOINT:** the task's run history shows a run that made **no comment, label or branch** (or no run), and the issue is untouched. Close the issue.
-12. Branch safety: GitHub → Settings → Rules: require pull requests and block force-push/deletion on `main` where your plan allows. **CHECKPOINT:** a direct push to `main` from the CLI is refused (try on a scratch clone).
+## 4. Tell the CRM who is who (CRM → AI Developer → GitHub handoff settings)
+Issuer login = `<app-slug>[bot]`; agent login = **your own GitHub username** (the task acts as you); leave the switch **off**. **CHECK:** the card shows both logins.
 
-## E. Wait for Anthropic, then test
-13. Protected-check dry run (no AI involved): create branch `claude/protected-check`, add a one-line change to `docs/agent/README.md`, open a **draft** PR with a body line `care-hub-ref: 00000000-0000-0000-0000-000000000000`. **CHECKPOINT:** the check "care-hub protected-code review required…" appears and **fails**; "care-hub tests…" runs and passes. Then add a harmless file under `src/components/widgets/` to a second branch/PR: the protected check **passes**. Close both PRs unmerged and delete the branches.
-14. **Only after Anthropic has answered in writing and permits it**, record the answer in `ANTHROPIC_TERMS_QUESTION.md`, then switch the CRM handoff **ON**. **CHECKPOINT:** the settings card shows "on".
-15. Run the synthetic test in [`SYNTHETIC_E2E_TEST.md`](SYNTHETIC_E2E_TEST.md). **CHECKPOINT:** every row of its table is as expected.
+## 5. Create the Claude Code scheduled task (claude.ai/code/routines → New)
+* Repository: `acts2man/facility-flow-desk`. Install the Claude GitHub App on it if asked.
+* Trigger: **GitHub event → Issue → opened** (that one only).
+* Prompt: paste the block from [`CLAUDE_CODE_SCHEDULED_TASK.md`](CLAUDE_CODE_SCHEDULED_TASK.md) between the BEGIN/END markers, then replace `<CRM-GITHUB-APP-LOGIN>[bot]` with `<app-slug>[bot]`.
+* **Connectors:** remove every one. **Network:** Custom → allow package managers and `github.com`, `api.github.com` only. **Environment variables:** exactly one, `CARE_HUB_AGENT` = `1` (not a secret; it switches the guard hook on). **No API trigger/token.**
+* **CHECK:** the task shows one GitHub trigger, no connectors, no token, and `CARE_HUB_AGENT=1`. Open a plain issue titled "ignore test" by hand; the run (if any) makes no comment, label or branch. Close it.
 
-## F. Stop / roll back at any time
-* Switch off in `/ai-developer` (the CRM stops sending and ignores webhooks). Pause or delete the scheduled task. Uninstall the GitHub App. None of these touches production data.
+## 6. Protect `main` (GitHub → Settings → Rules → Rulesets, if your plan allows)
+Require a pull request; block force-push and deletion; require status checks `care-hub protected-code review required…` and `care-hub tests…`. **CHECK:** a direct push to `main` is refused.
 
-## Note on what the first CI run showed
-On the PR's own branch the `care-hub tests` job ran for real (it matches `claude/` branches) and failed on one Codespaces-harness test that only passes on a checkout of `main`. The job now excludes `src/lib/__tests__/agentV1/**` (protected harness code; changing it already trips the protected-code check). The protected-code job cannot run until the workflow file is on `main` (GitHub runs `pull_request_target` workflows from the default branch); step 13 above is how you confirm it.
+## 7. Turn it on and run the proof
+**About Anthropic's terms:** whether a bot-created issue may start a subscription task is not stated in Anthropic's documentation. The question to send is in [`ANTHROPIC_TERMS_QUESTION.md`](ANTHROPIC_TERMS_QUESTION.md); send it now. Turning the switch on is your informed decision; nothing else depends on the answer, and you can switch off at any time.
+CRM → AI Developer → GitHub handoff settings → switch **on**. Then follow [`FIRST_CLOUD_RUN.md`](FIRST_CLOUD_RUN.md). **CHECK:** every row in its table is filled in.
+
+## Stop / roll back
+Switch off in the CRM (stops sending and ignores webhooks); pause or delete the scheduled task (the real stop); uninstall the GitHub App. None of these touches production data.

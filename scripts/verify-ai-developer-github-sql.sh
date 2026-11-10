@@ -17,7 +17,7 @@ createdb -h "$WORK/run" -p "$PORT" -U postgres t
 run -d t -q -f "$W/01_fixture.sql" >/dev/null
 run -d t -q -f "$T/01_fixture.sql" >/dev/null
 run -d t -q -f "$G/01_fixture.sql" >/dev/null
-for m in "$REPO"/supabase/migrations/*_ai_developer_queue.sql "$REPO"/supabase/migrations/*_ai_developer_worker_queue.sql "$REPO"/supabase/migrations/*_ai_developer_worker_integration.sql "$REPO"/supabase/migrations/*_ai_developer_ticket_threads.sql "$REPO"/supabase/migrations/*_ai_developer_github_handoff.sql; do
+for m in "$REPO"/supabase/migrations/*_ai_developer_queue.sql "$REPO"/supabase/migrations/*_ai_developer_worker_queue.sql "$REPO"/supabase/migrations/*_ai_developer_worker_integration.sql "$REPO"/supabase/migrations/*_ai_developer_ticket_threads.sql "$REPO"/supabase/migrations/*_ai_developer_github_handoff.sql "$REPO"/supabase/migrations/*_ai_developer_direct_assignments.sql; do
   run -d t -q -f "$m" >/dev/null
 done
 # Supabase grants the service role every public table by default; the proofs read tables as that role.

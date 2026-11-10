@@ -31,18 +31,19 @@ async function sha256Hex(text) {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export default function EngineeringThreadPanel({ ticketId }) {
+export default function EngineeringThreadPanel({ ticketId, threadId }) {
+  const key = ticketId ?? threadId;
   const qc = useQueryClient();
   const [reply, setReply] = useState("");
   const [error, setError] = useState("");
   const [ack, setAck] = useState(false);
 
   const threadQ = useQuery({
-    queryKey: ["eng-thread", ticketId], enabled: !!ticketId,
+    queryKey: ["eng-thread", key], enabled: !!key,
     queryFn: async () => {
       const { data, error: e } = await supabase.from("ai_developer_thread")
         .select("id,title,engineering_status,module_id,protected_review,approved_plan_sha256,approved_plan_message_id,draft_pr_url,clarifying_questions,created_at,updated_at")
-        .eq("ticket_id", ticketId).maybeSingle();
+        .eq(ticketId ? "ticket_id" : "id", key).maybeSingle();
       if (e && e.code !== "PGRST116") throw e;
       return data;
     },
@@ -64,7 +65,7 @@ export default function EngineeringThreadPanel({ ticketId }) {
       if (e) throw e;
       return data;
     },
-    onSuccess: () => { setError(""); qc.invalidateQueries({ queryKey: ["eng-thread", ticketId] }); },
+    onSuccess: () => { setError(""); qc.invalidateQueries({ queryKey: ["eng-thread", key] }); },
     onError: (e) => setError(e?.message || "Could not open the engineering thread. Check the migration is deployed and you are a platform administrator."),
   });
   const post = useMutation({
@@ -72,7 +73,7 @@ export default function EngineeringThreadPanel({ ticketId }) {
       const { error: e } = await supabase.rpc("ai_developer_post_message", { p_thread_id: thread.id, p_body: body });
       if (e) throw e;
     },
-    onSuccess: () => { setReply(""); setError(""); qc.invalidateQueries({ queryKey: ["eng-thread-messages", thread.id] }); qc.invalidateQueries({ queryKey: ["eng-thread", ticketId] }); },
+    onSuccess: () => { setReply(""); setError(""); qc.invalidateQueries({ queryKey: ["eng-thread-messages", thread.id] }); qc.invalidateQueries({ queryKey: ["ai-dev-overview"] }); qc.invalidateQueries({ queryKey: ["eng-thread", key] }); },
     onError: (e) => setError(e?.message || "Could not post the message."),
   });
   const approve = useMutation({
@@ -83,7 +84,7 @@ export default function EngineeringThreadPanel({ ticketId }) {
       });
       if (e) throw e;
     },
-    onSuccess: () => { setError(""); setAck(false); qc.invalidateQueries({ queryKey: ["eng-thread-messages", thread.id] }); qc.invalidateQueries({ queryKey: ["eng-thread", ticketId] }); },
+    onSuccess: () => { setError(""); setAck(false); qc.invalidateQueries({ queryKey: ["eng-thread-messages", thread.id] }); qc.invalidateQueries({ queryKey: ["eng-thread", key] }); },
     onError: (e) => setError(e?.message || "Could not approve the plan."),
   });
 
@@ -93,6 +94,7 @@ export default function EngineeringThreadPanel({ ticketId }) {
     return null;
   }, [messagesQ.data]);
 
+  if (!thread && threadId) return null;
   if (!thread) {
     return (
       <Card className="mb-4 border-slate-200 bg-slate-50">

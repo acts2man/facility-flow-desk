@@ -3,6 +3,7 @@
 //   github-engineering-webhook (GitHub, HMAC)                 status facts back into the AI Developer thread
 // The thin index.ts files only wire real clients into these.
 
+import { identifyModule, touchesProtectedModule } from "./triageClassification.ts";
 import {
   buildAssignment, scanAssignment, sha256Hex, summarizeEvent, verifySignature, type AssignmentKind, type AssignmentInput,
   STATUS_LABELS, type Finding,
@@ -41,11 +42,15 @@ const refusal = (e: any): Res => {
 /** Turn the prepared (already redacted) thread data into the assignment the administrator reviews. `reportText` lets them edit the report. */
 export async function assemble(p: any, kind: AssignmentKind, reportText: string | undefined, ref: string): Promise<ReturnType<typeof buildAssignment>> {
   const tk = p.context?.ticket ?? {};
+  const subject = String(tk.subject ?? p.thread?.title ?? "Support ticket");
+  const report = typeof reportText === "string" ? reportText : String(tk.description ?? "");
+  // Fail closed twice: the thread's stored module / flag AND the platform's own reading of the words (a direct assignment has no triage).
+  const words = { category: p.thread?.module_id ?? tk.category ?? null, subject, description: report };
+  const moduleId = p.thread?.module_id ?? identifyModule(words).primary?.module.id ?? null;
   const input: AssignmentInput = {
     kind, ref, seq: Number(p.seq), ticketNumber: tk.ticket_number ?? null,
-    moduleId: p.thread?.module_id ?? null, classification: p.thread?.classification ?? null, protectedReview: !!p.thread?.protected_review,
-    subject: String(tk.subject ?? p.thread?.title ?? "Support ticket"),
-    report: typeof reportText === "string" ? reportText : String(tk.description ?? ""),
+    moduleId, classification: p.thread?.classification ?? null, protectedReview: !!p.thread?.protected_review || touchesProtectedModule(words),
+    subject, report,
     clarifications: kind === "followup" ? String(p.answers ?? "") : kind === "implement" ? String(p.answers ?? "") : undefined,
     priorIssue: p.prior_issue ?? null,
     plan: kind === "implement" && p.plan ? { text: String(p.plan.text), sha256: String(p.plan.sha256) } : null,
@@ -60,7 +65,7 @@ export async function handlePreview(d: Pick<SendDeps, "prepare" | "residentNames
   let names: string[]; try { names = await d.residentNames(); } catch { return res(503, { error: "the resident-name check could not run, so nothing can be sent" }); }
   let a; try { a = await assemble(p, input.kind, input.report_text, ZERO_REF); } catch (e) { return res(409, { error: String((e as Error).message).slice(0, 300) }); }
   const findings = scanAssignment(a.title + "\n" + a.body, names);
-  return res(200, { title: a.title, body: a.body, approval_sha256: a.bodySha256, labels: a.labels, findings, sendable: findings.length === 0, seq: p.seq, protected_review: !!p.thread?.protected_review });
+  return res(200, { title: a.title, body: a.body, approval_sha256: a.bodySha256, labels: a.labels, findings, sendable: findings.length === 0, seq: p.seq, protected_review: a.protectedReview, module_id: a.moduleId });
 }
 
 export async function handleSend(d: SendDeps, input: any): Promise<Res> {

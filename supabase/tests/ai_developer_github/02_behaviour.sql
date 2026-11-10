@@ -217,3 +217,23 @@ select public.ai_dev_gh_apply_event('d-sticky-01', 'check_run', 'completed', jso
 select public.ai_dev_gh_apply_event('d-sticky-02', 'check_run', 'completed', jsonb_build_object('kind','check','check_name','care-hub protected-code review required (fails when protected files change)','check_status','completed','check_conclusion','success','check_head_sha',repeat('e',40),'check_app','github-actions')) as st2 \gset
 select pg_temp.check((select policy_state = 'protected' from public.ai_developer_github_link where id = :'race_link'::uuid), 'a later "clean" cannot undo a protected result');
 reset role;
+
+-- direct assignments enter the same queue ---------------------------------------------------------------------------------------------------
+set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000a';
+select public.ai_developer_github_set_config(true, 'care-hub-crm[bot]', array['acts2man']);
+select public.ai_developer_create_assignment('Add a unit test for the BAA status helper', 'Add a unit test file for the BAA status helper covering current, expiring soon, expired and the stored not-signed state.', 'documents') as da \gset
+select pg_temp.check((select source = 'direct' and ticket_id is null and engineering_status = 'discussing' and request_text like 'Add a unit test%' from public.ai_developer_thread where id = :'da'::uuid), 'a direct assignment is a thread in the same queue');
+select public.ai_developer_github_prepare(:'da', 'initial') as dprep \gset
+select pg_temp.check(:'dprep'::jsonb->'context'->'ticket'->>'subject' = 'Add a unit test for the BAA status helper'
+                     and :'dprep'::jsonb->'context'->'ticket'->>'description' like 'Add a unit test file%'
+                     and (:'dprep'::jsonb->'context'->'ticket'->'ticket_number') = 'null'::jsonb, 'the bridge reads a direct assignment through the same context shape as a ticket');
+select pg_temp.expect_error('select public.ai_developer_create_assignment(''x'', ''long enough request text'', null)', '22023', 'a too-short title is refused');
+select pg_temp.expect_error('select public.ai_developer_create_assignment(''A valid title'', ''short'', null)', '22023', 'a too-short request is refused');
+select pg_temp.expect_error('select public.ai_developer_create_assignment(''A valid title'', ''long enough request text'', ''Bad Module!'')', '22023', 'a malformed module is refused');
+select public.ai_developer_engineering_overview() as ov \gset
+select pg_temp.check((select count(*) = 1 from jsonb_array_elements(:'ov'::jsonb) e where e->>'id' = :'da' and e->>'source' = 'direct' and (e->>'unsent')::boolean)
+                     and (select count(*) >= 1 from jsonb_array_elements(:'ov'::jsonb) e where e->>'source' = 'ticket'), 'the overview lists tickets and direct assignments together');
+set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000c';
+select pg_temp.expect_error('select public.ai_developer_create_assignment(''A valid title'', ''long enough request text'', null)', '42501', 'a non-administrator cannot create an assignment');
+select pg_temp.expect_error('select public.ai_developer_engineering_overview()', '42501', 'a non-administrator cannot read the overview');
+reset role;

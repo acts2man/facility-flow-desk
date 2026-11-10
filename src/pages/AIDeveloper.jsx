@@ -1,4 +1,5 @@
 import GithubHandoffSettings from "@/components/support/GithubHandoffSettings";
+import EngineeringQueue from "@/components/support/EngineeringQueue";
 import React, { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabaseClient";
@@ -223,8 +224,8 @@ export default function AIDeveloper() {
         <div>
           <h1 className="text-[23px] font-bold tracking-tight">AI Developer</h1>
           <p className="mt-1 text-sm text-[#7183a3] dark:text-muted-foreground max-w-2xl">
-            Describe what needs fixing or building. Review the plan, watch the checks,
-            and approve code changes before anything reaches your CRM.
+            Assign engineering work (from a support ticket or directly), answer the agent's questions,
+            approve plans, and follow findings, test results and draft pull requests. Nothing is merged or deployed automatically.
           </p>
         </div>
         <span className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium ${TONE[ws.tone]}`}>
@@ -232,6 +233,12 @@ export default function AIDeveloper() {
         </span>
       </div>
 
+      <EngineeringQueue />
+      <GithubHandoffSettings />
+
+      <details className="rounded-xl border border-[#e6e9f0] bg-white dark:bg-card">
+        <summary className="cursor-pointer px-4 py-3 text-sm font-medium">Legacy Codespaces worker and copy/paste session (not used by the Claude Code workflow; shown for history)</summary>
+        <div className="space-y-6 p-4 pt-2">
       <Card className="border-[#e6e9f0] rounded-xl shadow-none">
         <CardContent className="py-4 flex flex-wrap items-start gap-4 justify-between">
           <div className="flex items-start gap-3 min-w-0">
@@ -267,7 +274,6 @@ export default function AIDeveloper() {
         )}
       </Card>
 
-      <GithubHandoffSettings />
       {/* Claude Code session — subscription-safe path for Help & Support engineering threads */}
       <Card className="border-[#e6e9f0] rounded-xl shadow-none">
         <CardContent className="py-4 flex flex-wrap items-start gap-4 justify-between">
@@ -539,6 +545,9 @@ export default function AIDeveloper() {
           )}
         </CardContent>
       </Card>
+
+        </div>
+      </details>
 
       <div className="text-xs text-muted-foreground flex flex-wrap items-center gap-2">
         <CheckCircle2 className="h-4 w-4" /> No auto-merge, no auto-deploy, no browser access to the sandbox or its credentials.

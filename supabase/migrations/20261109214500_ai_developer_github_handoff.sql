@@ -327,7 +327,7 @@ begin
   elsif k = 'issue_comment' then
     v_kind := p_summary->>'comment_kind';
     if not v_agent then update public.ai_developer_github_event set reason = 'sender not authorised' where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'sender not authorised'); end if;
-    if v_kind not in ('plan', 'question') or p_summary->>'comment_text' is null then update public.ai_developer_github_event set reason = 'comment not tracked' where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'comment not tracked'); end if;
+    if v_kind not in ('plan', 'question', 'finding') or p_summary->>'comment_text' is null then update public.ai_developer_github_event set reason = 'comment not tracked' where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'comment not tracked'); end if;
     v_text := p_summary->>'comment_text';
     if substring(split_part(v_text, E'\n', 1) from 'ref=([0-9a-f-]{36})') is distinct from l.ref::text then
       update public.ai_developer_github_event set reason = 'reference mismatch' where delivery_id = p_delivery; return jsonb_build_object('applied', false, 'reason', 'reference mismatch'); end if;
@@ -344,7 +344,7 @@ begin
         approved_plan_message_id = case when engineering_status = 'plan_approved' then null else approved_plan_message_id end,
         approved_plan_sha256 = case when engineering_status = 'plan_approved' then null else approved_plan_sha256 end,
         plan_approved_at = case when engineering_status = 'plan_approved' then null else plan_approved_at end where id = l.thread_id;
-    else
+    elsif v_kind = 'question' then
       update public.ai_developer_github_link set status = 'needs_info', status_source = 'claude_code_comment', last_event_at = now() where id = l.id and public.ai_dev_gh_rank('needs_info') >= public.ai_dev_gh_rank(status);
       update public.ai_developer_thread set updated_at = now(), engineering_status = case when engineering_status in ('discussing', 'plan_proposed') then 'needs_clarification' else engineering_status end where id = l.thread_id;
     end if;

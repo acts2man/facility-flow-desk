@@ -20,7 +20,7 @@ describe("scheduled-task prompt", () => {
   });
   it("only mentions care-hub labels the CRM knows", () => {
     for (const l of routinePrompt().match(/care-hub:[a-z0-9-]+/g) ?? []) {
-      if (/^care-hub:(v1|plan|question)$/.test(l)) continue;
+      if (/^care-hub:(v1|plan|question|finding)$/.test(l)) continue;
       expect(ALL_LABELS).toContain(l);
     }
   });
