@@ -290,3 +290,54 @@ export function groupByMonth(rows, { newestFirst = false } = {}) {
   });
   return groups;
 }
+
+// ── Date-range filter ───────────────────────────────────────────────────────
+// All dates are 'YYYY-MM-DD' strings compared as strings (no Date objects, no
+// time zones), so nothing can shift by a day. "Today" comes from todayLA().
+
+/**
+ * The filter range from the two pickers. Both blank → null (no filter). Only one
+ * filled → a single day (From = To). From after To → swapped.
+ */
+export function normalizeFilterRange(from, to) {
+  const f = String(from || '');
+  const t = String(to || '');
+  if (!f && !t) return null;
+  const a = f || t;
+  const b = t || f;
+  return a <= b ? { from: a, to: b } : { from: b, to: a };
+}
+
+/**
+ * Overlap rule: show a request when ANY of its days falls inside the range —
+ * start <= range.to AND end >= range.from. A single-date request is its own
+ * start and end. No range → everything matches.
+ */
+export function overlapsRange(row, range) {
+  if (!range) return true;
+  const start = String(row?.starts_on || '');
+  const end = lastDayOf(row);
+  if (!start) return false;
+  return start <= range.to && end >= range.from;
+}
+
+const pad2 = (n) => String(n).padStart(2, '0');
+
+function monthRange(year, monthIndex) {
+  const y = year + Math.floor(monthIndex / 12);
+  const m = ((monthIndex % 12) + 12) % 12;
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return { from: `${y}-${pad2(m + 1)}-01`, to: `${y}-${pad2(m + 1)}-${pad2(last)}` };
+}
+
+/** First–last day of the month `today` ('YYYY-MM-DD', Pacific) falls in. */
+export function thisMonthRange(today) {
+  const [y, m] = String(today).split('-').map(Number);
+  return monthRange(y, m - 1);
+}
+
+/** First–last day of the month after `today`'s. */
+export function nextMonthRange(today) {
+  const [y, m] = String(today).split('-').map(Number);
+  return monthRange(y, m);
+}

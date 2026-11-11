@@ -18,12 +18,17 @@ import {
   reasonLabel,
   isPastNotice,
   groupByMonth,
+  normalizeFilterRange,
+  overlapsRange,
+  thisMonthRange,
+  nextMonthRange,
 } from "@/lib/unavailability";
 import { notifyUnavailabilityDecision } from "@/lib/unavailabilityNotify";
 import PageHeader from "@/components/PageHeader";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import {
@@ -311,7 +316,7 @@ function NoticeCard({ row, canDecide, onAcknowledge, onFlag, overrideDates, past
   );
 }
 
-function QueueGrid({ rows, isLoading, emptyText, canDecide, onAcknowledge, onFlag, overrideDatesByNotice, past = false }) {
+function QueueGrid({ rows, isLoading, emptyText, canDecide, onAcknowledge, onFlag, overrideDatesByNotice, past = false, filterActive = false, onClearFilter }) {
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-48">
@@ -323,7 +328,14 @@ function QueueGrid({ rows, isLoading, emptyText, canDecide, onAcknowledge, onFla
     return (
       <div className="flex flex-col items-center justify-center h-48 text-muted-foreground">
         <Calendar className="w-10 h-10 mb-2 opacity-40" />
-        <p>{emptyText}</p>
+        {filterActive ? (
+          <>
+            <p>No requests include any of those days.</p>
+            <Button variant="outline" size="sm" className="mt-3" onClick={onClearFilter}>Clear</Button>
+          </>
+        ) : (
+          <p>{emptyText}</p>
+        )}
       </div>
     );
   }
@@ -331,10 +343,13 @@ function QueueGrid({ rows, isLoading, emptyText, canDecide, onAcknowledge, onFla
   // nearest → furthest; Past runs newest first.
   const groups = groupByMonth(rows, { newestFirst: past });
   return (
-    <div className="space-y-6">
+    <div>
       {groups.map((g) => (
-        <section key={g.key}>
-          <h3 className="text-xs font-bold tracking-wider text-muted-foreground mb-2">{g.label}</h3>
+        <section key={g.key} className="mt-8 first:mt-0">
+          <div className="flex items-center justify-between gap-3 rounded-md bg-indigo-600 text-white dark:bg-indigo-900 dark:text-indigo-100 px-4 py-2.5 mb-4">
+            <h3 className="text-lg font-bold uppercase tracking-wider">{g.label}</h3>
+            <span className="text-sm font-medium opacity-90">{g.rows.length} request{g.rows.length === 1 ? "" : "s"}</span>
+          </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {g.rows.map((row) => (
               <NoticeCard
@@ -359,6 +374,8 @@ export default function Unavailability() {
   const qc = useQueryClient();
   const [tab, setTab] = useState("submitted");
   const [decision, setDecision] = useState(null); // { row, mode }
+  const [filterFrom, setFilterFrom] = useState("");
+  const [filterTo, setFilterTo] = useState("");
 
   const isReviewer = canReviewUnavailability(functionalRole, user?.role);
   const seeAllHomes = canReviewAllHomesUnavailability(functionalRole, user?.role);
@@ -414,14 +431,19 @@ export default function Unavailability() {
   // Past tab, whatever their status; the other three tabs are upcoming only.
   // Ordering and month grouping happen in QueueGrid.
   const today = todayLA();
+  // Date-range filter (any-day overlap). Blank = no filter; one date = a single day.
+  const filterRange = useMemo(() => normalizeFilterRange(filterFrom, filterTo), [filterFrom, filterTo]);
+  const clearFilter = () => { setFilterFrom(""); setFilterTo(""); };
+  const setRange = (r) => { setFilterFrom(r.from); setFilterTo(r.to); };
   const allScoped = useMemo(
     () => [
       ...scope(submittedQ.data || []),
       ...scope(acknowledgedQ.data || []),
       ...scope(conflictQ.data || []),
-    ],
-    [submittedQ.data, acknowledgedQ.data, conflictQ.data, scope],
+    ].filter((r) => overlapsRange(r, filterRange)),
+    [submittedQ.data, acknowledgedQ.data, conflictQ.data, scope, filterRange],
   );
+
   const { submittedRows, acknowledgedRows, conflictRows, pastRows } = useMemo(() => {
     const out = { submittedRows: [], acknowledgedRows: [], conflictRows: [], pastRows: [] };
     allScoped.forEach((r) => {
@@ -432,6 +454,7 @@ export default function Unavailability() {
     });
     return out;
   }, [allScoped, today]);
+  const currentCount = { submitted: submittedRows, acknowledged: acknowledgedRows, conflict: conflictRows, past: pastRows }[tab]?.length ?? 0;
   // The banner counts upcoming requests only.
   const shortNoticeCount = submittedRows.filter((r) => r.shortNotice).length;
 
@@ -533,25 +556,50 @@ export default function Unavailability() {
           </TabsTrigger>
         </TabsList>
 
+        <div className="mt-4 rounded-md border bg-muted/30 p-3">
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="text-xs font-medium text-muted-foreground">
+              From
+              <Input type="date" className="mt-1 w-40" value={filterFrom} onChange={(e) => setFilterFrom(e.target.value)} />
+            </label>
+            <label className="text-xs font-medium text-muted-foreground">
+              To
+              <Input type="date" className="mt-1 w-40" value={filterTo} onChange={(e) => setFilterTo(e.target.value)} />
+            </label>
+            <div className="flex gap-2">
+              <Button type="button" size="sm" variant="outline" onClick={() => setRange(thisMonthRange(today))}>This month</Button>
+              <Button type="button" size="sm" variant="outline" onClick={() => setRange(nextMonthRange(today))}>Next month</Button>
+              <Button type="button" size="sm" variant="ghost" onClick={clearFilter} disabled={!filterRange}>Clear</Button>
+            </div>
+          </div>
+          {filterRange && (
+            <p className="text-xs text-muted-foreground mt-2">
+              Showing {currentCount} request{currentCount === 1 ? "" : "s"} that include any day from {fmtDate(filterRange.from)} to {fmtDate(filterRange.to)}
+            </p>
+          )}
+        </div>
+
         <TabsContent value="submitted" className="mt-4">
           <QueueGrid
             rows={submittedRows}
             isLoading={submittedQ.isLoading || homeScopePending}
             emptyText="Nothing new — no caregiver has told us about upcoming days."
             canDecide={canDecide}
+            filterActive={!!filterRange}
+            onClearFilter={clearFilter}
             onAcknowledge={(row) => setDecision({ row, mode: "acknowledge" })}
             onFlag={(row) => setDecision({ row, mode: "conflict" })}
             overrideDatesByNotice={overrideDatesByNotice}
           />
         </TabsContent>
         <TabsContent value="acknowledged" className="mt-4">
-          <QueueGrid rows={acknowledgedRows} isLoading={acknowledgedQ.isLoading || homeScopePending} emptyText="Nothing upcoming has been acknowledged." canDecide={false} overrideDatesByNotice={overrideDatesByNotice} />
+          <QueueGrid rows={acknowledgedRows} isLoading={acknowledgedQ.isLoading || homeScopePending} emptyText="Nothing upcoming has been acknowledged." canDecide={false} filterActive={!!filterRange} onClearFilter={clearFilter} overrideDatesByNotice={overrideDatesByNotice} />
         </TabsContent>
         <TabsContent value="conflict" className="mt-4">
-          <QueueGrid rows={conflictRows} isLoading={conflictQ.isLoading || homeScopePending} emptyText="No upcoming coverage conflicts." canDecide={false} overrideDatesByNotice={overrideDatesByNotice} />
+          <QueueGrid rows={conflictRows} isLoading={conflictQ.isLoading || homeScopePending} emptyText="No upcoming coverage conflicts." canDecide={false} filterActive={!!filterRange} onClearFilter={clearFilter} overrideDatesByNotice={overrideDatesByNotice} />
         </TabsContent>
         <TabsContent value="past" className="mt-4">
-          <QueueGrid rows={pastRows} past isLoading={(submittedQ.isLoading || acknowledgedQ.isLoading || conflictQ.isLoading) || homeScopePending} emptyText="No past requests." canDecide={false} overrideDatesByNotice={overrideDatesByNotice} />
+          <QueueGrid rows={pastRows} past isLoading={(submittedQ.isLoading || acknowledgedQ.isLoading || conflictQ.isLoading) || homeScopePending} emptyText="No past requests." canDecide={false} filterActive={!!filterRange} onClearFilter={clearFilter} overrideDatesByNotice={overrideDatesByNotice} />
         </TabsContent>
       </Tabs>
 
