@@ -22,6 +22,8 @@ import {
   overlapsRange,
   thisMonthRange,
   nextMonthRange,
+  resolveWhosOffView,
+  buildWhosOff,
 } from "@/lib/unavailability";
 import { notifyUnavailabilityDecision } from "@/lib/unavailabilityNotify";
 import PageHeader from "@/components/PageHeader";
@@ -316,6 +318,79 @@ function NoticeCard({ row, canDecide, onAcknowledge, onFlag, overrideDates, past
   );
 }
 
+// Compact day-by-day list of who is off. Not cards: one small banner per day,
+// one line per person. Everything printed sits inside #whos-off-print.
+function WhosOffList({ data, isLoading, showEmptyDays, onPrint }) {
+  if (isLoading) {
+    return (
+      <div className="flex items-center justify-center h-48">
+        <Loader2 className="w-8 h-8 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+  const renderDay = (day) => (
+    <div key={day.date} className="mt-3 first:mt-0">
+      <div className="wo-day rounded bg-indigo-100 text-indigo-900 dark:bg-indigo-950 dark:text-indigo-200 px-3 py-1 text-xs font-bold uppercase tracking-wider">
+        {day.label}
+      </div>
+      {day.rows.length === 0 ? (
+        <p className="px-3 py-1.5 text-sm text-muted-foreground/70">Nobody off</p>
+      ) : (
+        <ul className="divide-y divide-border/60">
+          {day.rows.map((r) => (
+            <li key={r.id} className="px-3 py-1.5 text-sm flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="font-medium text-foreground">
+                {r.staffName || <span className="italic text-muted-foreground">Unlinked staff</span>}
+              </span>
+              {r.homeName && (
+                <span className="text-muted-foreground flex items-center gap-1"><Home className="w-3 h-3" />{r.homeName}</span>
+              )}
+              {r.reason && <Badge variant="outline" className="text-xs">{reasonLabel(r.reason)}</Badge>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+  return (
+    <div>
+      <style>{`@media print {
+        body * { visibility: hidden !important; }
+        #whos-off-print, #whos-off-print * { visibility: visible !important; }
+        #whos-off-print { position: absolute; left: 0; top: 0; width: 100%; }
+        #whos-off-print, #whos-off-print * { color: #000 !important; background: transparent !important; }
+        #whos-off-print .no-print { display: none !important; }
+        #whos-off-print .wo-day, #whos-off-print .wo-month { background: #fff !important; color: #000 !important; border-bottom: 1.5px solid #000; border-radius: 0; }
+        #whos-off-print li, #whos-off-print .wo-day { break-inside: avoid; }
+      }`}</style>
+      <div id="whos-off-print">
+        <div className="flex items-center justify-between gap-3 mb-3">
+          <p className="text-sm font-medium text-foreground">{data.label}</p>
+          <Button type="button" size="sm" variant="outline" className="no-print" onClick={onPrint}>Print</Button>
+        </div>
+        {data.days.length === 0 ? (
+          <div className="flex flex-col items-center justify-center h-40 text-muted-foreground">
+            <Calendar className="w-10 h-10 mb-2 opacity-40" />
+            <p>Nobody is off in this view.</p>
+          </div>
+        ) : showEmptyDays ? (
+          data.days.map(renderDay)
+        ) : (
+          data.months.map((g) => (
+            <section key={g.key} className="mt-8 first:mt-0">
+              <div className="wo-month flex items-center justify-between gap-3 rounded-md bg-indigo-600 text-white dark:bg-indigo-900 dark:text-indigo-100 px-4 py-2.5 mb-3">
+                <h3 className="text-lg font-bold uppercase tracking-wider">{g.label}</h3>
+                <span className="text-sm font-medium opacity-90">{g.requestCount} request{g.requestCount === 1 ? "" : "s"}</span>
+              </div>
+              {g.days.map(renderDay)}
+            </section>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
 function QueueGrid({ rows, isLoading, emptyText, canDecide, onAcknowledge, onFlag, overrideDatesByNotice, past = false, filterActive = false, onClearFilter }) {
   if (isLoading) {
     return (
@@ -376,6 +451,11 @@ export default function Unavailability() {
   const [decision, setDecision] = useState(null); // { row, mode }
   const [filterFrom, setFilterFrom] = useState("");
   const [filterTo, setFilterTo] = useState("");
+  // Who's Off keeps its OWN view so the other tabs' filter is unaffected.
+  // offMode: "next14" (default) | "all"; picked dates (offFrom/offTo) override it.
+  const [offMode, setOffMode] = useState("next14");
+  const [offFrom, setOffFrom] = useState("");
+  const [offTo, setOffTo] = useState("");
 
   const isReviewer = canReviewUnavailability(functionalRole, user?.role);
   const seeAllHomes = canReviewAllHomesUnavailability(functionalRole, user?.role);
@@ -454,6 +534,18 @@ export default function Unavailability() {
     });
     return out;
   }, [allScoped, today]);
+  // Who's Off: acknowledged only, any date (the view decides what is in range).
+  const whosOff = useMemo(
+    () => buildWhosOff(
+      scope(acknowledgedQ.data || []),
+      resolveWhosOffView({ mode: offMode, from: offFrom, to: offTo }, today),
+      today,
+    ),
+    [acknowledgedQ.data, scope, offMode, offFrom, offTo, today],
+  );
+  const offPicked = !!(offFrom || offTo);
+  const resetOff = () => { setOffMode("next14"); setOffFrom(""); setOffTo(""); };
+  const setOffRange = (r) => { setOffFrom(r.from); setOffTo(r.to); };
   const currentCount = { submitted: submittedRows, acknowledged: acknowledgedRows, conflict: conflictRows, past: pastRows }[tab]?.length ?? 0;
   // The banner counts upcoming requests only.
   const shortNoticeCount = submittedRows.filter((r) => r.shortNotice).length;
@@ -548,6 +640,12 @@ export default function Unavailability() {
               <span className="ml-1 rounded-full bg-red-600 text-white text-[10px] font-bold px-1.5 py-0.5 leading-none">{conflictRows.length}</span>
             )}
           </TabsTrigger>
+          <TabsTrigger value="whosoff" className="gap-1.5">
+            Who's Off
+            {whosOff.count > 0 && (
+              <span className="ml-1 rounded-full bg-indigo-600 text-white text-[10px] font-bold px-1.5 py-0.5 leading-none">{whosOff.count}</span>
+            )}
+          </TabsTrigger>
           <TabsTrigger value="past" className="gap-1.5">
             Past
             {pastRows.length > 0 && (
@@ -556,6 +654,27 @@ export default function Unavailability() {
           </TabsTrigger>
         </TabsList>
 
+        {tab === "whosoff" ? (
+          <div className="mt-4 rounded-md border bg-muted/30 p-3">
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="text-xs font-medium text-muted-foreground">
+                From
+                <Input type="date" className="mt-1 w-40" value={offFrom} onChange={(e) => setOffFrom(e.target.value)} />
+              </label>
+              <label className="text-xs font-medium text-muted-foreground">
+                To
+                <Input type="date" className="mt-1 w-40" value={offTo} onChange={(e) => setOffTo(e.target.value)} />
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" size="sm" variant={!offPicked && offMode === "next14" ? "default" : "outline"} onClick={resetOff}>Next 14 Days</Button>
+                <Button type="button" size="sm" variant={!offPicked && offMode === "all" ? "default" : "outline"} onClick={() => { setOffFrom(""); setOffTo(""); setOffMode("all"); }}>Show all upcoming</Button>
+                <Button type="button" size="sm" variant="outline" onClick={() => setOffRange(thisMonthRange(today))}>This month</Button>
+                <Button type="button" size="sm" variant="outline" onClick={() => setOffRange(nextMonthRange(today))}>Next month</Button>
+                <Button type="button" size="sm" variant="ghost" onClick={resetOff}>Clear</Button>
+              </div>
+            </div>
+          </div>
+        ) : (
         <div className="mt-4 rounded-md border bg-muted/30 p-3">
           <div className="flex flex-wrap items-end gap-3">
             <label className="text-xs font-medium text-muted-foreground">
@@ -578,6 +697,7 @@ export default function Unavailability() {
             </p>
           )}
         </div>
+        )}
 
         <TabsContent value="submitted" className="mt-4">
           <QueueGrid
@@ -597,6 +717,14 @@ export default function Unavailability() {
         </TabsContent>
         <TabsContent value="conflict" className="mt-4">
           <QueueGrid rows={conflictRows} isLoading={conflictQ.isLoading || homeScopePending} emptyText="No upcoming coverage conflicts." canDecide={false} filterActive={!!filterRange} onClearFilter={clearFilter} overrideDatesByNotice={overrideDatesByNotice} />
+        </TabsContent>
+        <TabsContent value="whosoff" className="mt-4">
+          <WhosOffList
+            data={whosOff}
+            isLoading={acknowledgedQ.isLoading || homeScopePending}
+            showEmptyDays={!offPicked && offMode === "next14"}
+            onPrint={() => window.print()}
+          />
         </TabsContent>
         <TabsContent value="past" className="mt-4">
           <QueueGrid rows={pastRows} past isLoading={(submittedQ.isLoading || acknowledgedQ.isLoading || conflictQ.isLoading) || homeScopePending} emptyText="No past requests." canDecide={false} filterActive={!!filterRange} onClearFilter={clearFilter} overrideDatesByNotice={overrideDatesByNotice} />

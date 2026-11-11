@@ -341,3 +341,133 @@ export function nextMonthRange(today) {
   const [y, m] = String(today).split('-').map(Number);
   return monthRange(y, m);
 }
+
+// ── "Who's Off" tab ─────────────────────────────────────────────────────────
+// A day-by-day view of ACKNOWLEDGED requests. Pure functions over 'YYYY-MM-DD'
+// strings (same text-only date handling as the Past check and the date filter);
+// `today` always comes from todayLA(). Nothing here reads or writes saved data.
+
+export const WHOS_OFF_DAYS = 14;
+const OPEN_END = '9999-12-31';
+const MAX_DAYS_PER_REQUEST = 731; // safety cap against a bad/huge date range
+
+/** 'YYYY-MM-DD' plus n days (n may be negative), as 'YYYY-MM-DD'. */
+export function addDaysISO(iso, n) {
+  const [y, m, d] = String(iso).split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + n));
+  return `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
+}
+
+const SHORT_FMT = { month: 'short', day: 'numeric', timeZone: 'UTC' };
+const SHORT_YEAR_FMT = { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' };
+const utcDate = (iso) => {
+  const [y, m, d] = String(iso).split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d));
+};
+/** "Nov 11" (or "Nov 11, 2027" with withYear). '' for an invalid date. */
+export function formatShortDate(iso, withYear = false) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso || ''))) return '';
+  return utcDate(iso).toLocaleDateString('en-US', withYear ? SHORT_YEAR_FMT : SHORT_FMT);
+}
+
+/** "Wed Nov 11" */
+function weekdayMonthDay(iso) {
+  const wd = utcDate(iso).toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' });
+  return `${wd} ${formatShortDate(iso)}`;
+}
+
+/** "TODAY · Wed Nov 11" for today, "THU · Nov 14" for any other day. */
+export function dayHeaderLabel(iso, today) {
+  if (iso === today) return `TODAY · ${weekdayMonthDay(iso)}`;
+  const wd = utcDate(iso).toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' }).toUpperCase();
+  return `${wd} · ${formatShortDate(iso)}`;
+}
+
+/**
+ * Resolve the tab's current view.
+ *   picked dates (From and/or To) → exactly that range ('range'; one date = one day)
+ *   else mode 'all'                → today forward, no end date
+ *   else                           → 'next14': today through today + 13
+ * Returns { kind, range: {from,to}, label }. For 'all', range.to is an open end.
+ */
+export function resolveWhosOffView({ mode, from, to }, today) {
+  const picked = normalizeFilterRange(from, to);
+  if (picked) {
+    const sameYear = picked.from.slice(0, 4) === picked.to.slice(0, 4);
+    const label = picked.from === picked.to
+      ? `Showing ${formatShortDate(picked.from, true)}`
+      : `Showing ${formatShortDate(picked.from, !sameYear)} - ${formatShortDate(picked.to, !sameYear)}`;
+    return { kind: 'range', range: picked, label };
+  }
+  if (mode === 'all') {
+    return { kind: 'all', range: { from: today, to: OPEN_END }, label: 'Showing all upcoming' };
+  }
+  const end = addDaysISO(today, WHOS_OFF_DAYS - 1);
+  return {
+    kind: 'next14',
+    range: { from: today, to: end },
+    label: `Showing the next ${WHOS_OFF_DAYS} days: ${formatShortDate(today)} - ${formatShortDate(end)}`,
+  };
+}
+
+/**
+ * Build the Who's Off list.
+ *   rows  — any requests; only STATUS.ACKNOWLEDGED ones are used
+ *   view  — from resolveWhosOffView
+ * Returns { label, count, days: [{ date, label, rows }], months: [{ key, label,
+ * days, requestCount }] }.
+ *   `count` = acknowledged requests with any day inside the view.
+ *   next14 lists all 14 days (rows may be empty → "Nobody off"); every other
+ *   view lists only days where someone is off, and `months` groups them.
+ */
+export function buildWhosOff(rows, view, today) {
+  const { range, kind } = view;
+  const inView = (rows || []).filter(
+    (r) => r.status === STATUS.ACKNOWLEDGED && overlapsRange(r, range),
+  );
+
+  const byDay = new Map();
+  inView.forEach((r) => {
+    const start = String(r.starts_on);
+    const end = lastDayOf(r);
+    let d = start > range.from ? start : range.from;
+    const stop = end < range.to ? end : range.to;
+    for (let i = 0; d <= stop && i < MAX_DAYS_PER_REQUEST; i += 1) {
+      if (!byDay.has(d)) byDay.set(d, []);
+      byDay.get(d).push(r);
+      d = addDaysISO(d, 1);
+    }
+  });
+  const byName = (a, b) => String(a.staffName || '').localeCompare(String(b.staffName || ''));
+
+  let dates;
+  if (kind === 'next14') {
+    dates = Array.from({ length: WHOS_OFF_DAYS }, (_, i) => addDaysISO(range.from, i));
+  } else {
+    dates = [...byDay.keys()].sort();
+  }
+  const days = dates.map((date) => ({
+    date,
+    label: dayHeaderLabel(date, today),
+    rows: (byDay.get(date) || []).slice().sort(byName),
+  }));
+
+  const months = [];
+  if (kind !== 'next14') {
+    const byKey = new Map();
+    days.forEach((day) => {
+      const key = day.date.slice(0, 7);
+      let g = byKey.get(key);
+      if (!g) {
+        g = { key, label: monthHeader(day.date), days: [], ids: new Set() };
+        byKey.set(key, g);
+        months.push(g);
+      }
+      g.days.push(day);
+      day.rows.forEach((r) => g.ids.add(r.id));
+    });
+    months.forEach((g) => { g.requestCount = g.ids.size; delete g.ids; });
+  }
+
+  return { label: view.label, count: inView.length, days, months };
+}
