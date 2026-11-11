@@ -472,7 +472,7 @@ export function buildWhosOff(rows, view, today) {
   return { label: view.label, count: inView.length, days, months };
 }
 
-// ── Who's Off: "By person" view, overlap warning, saved view choice ─────────
+// ── Who's Off: "List" view, overlap warning, saved view choice ──────────────
 
 /** Whole days from isoA to isoB (isoB - isoA). Text dates only, no time zones. */
 export function daysBetween(isoA, isoB) {
@@ -551,7 +551,7 @@ export function backLabel(row, today) {
  * count as buildWhosOff). Sorted by start date, then end date, then name.
  * next14 → flat list (months = []); any other view → grouped by START month.
  */
-export function buildWhosOffByPerson(rows, view, today) {
+export function buildWhosOffList(rows, view, today) {
   const inView = sortByStart(
     (rows || []).filter((r) => r.status === STATUS.ACKNOWLEDGED && overlapsRange(r, view.range)),
   );
@@ -577,11 +577,12 @@ export function buildWhosOffByPerson(rows, view, today) {
   return { label: view.label, count: items.length, items, months };
 }
 
-// The person's last "By day" / "By person" choice, kept in the browser. Storage
-// can be blocked or throw (private windows, cleared site data), so every access
-// is wrapped and anything unexpected means "By day".
+// The person's last "Timeline" / "List" / "By day" choice, kept in the browser.
+// Storage can be blocked or throw (private windows, cleared site data), so every
+// access is wrapped and anything unexpected means "Timeline" (the default).
 export const WHOS_OFF_VIEW_KEY = 'unavailability.whosOff.view';
-export const WHOS_OFF_VIEWS = ['day', 'person'];
+export const WHOS_OFF_VIEWS = ['timeline', 'list', 'day'];
+export const WHOS_OFF_DEFAULT_VIEW = 'timeline';
 
 function defaultStorage() {
   try { return globalThis.localStorage || null; } catch { return null; }
@@ -590,13 +591,93 @@ function defaultStorage() {
 export function readWhosOffViewPref(storage = defaultStorage()) {
   try {
     const v = storage?.getItem(WHOS_OFF_VIEW_KEY);
-    return WHOS_OFF_VIEWS.includes(v) ? v : 'day';
+    return WHOS_OFF_VIEWS.includes(v) ? v : WHOS_OFF_DEFAULT_VIEW;
   } catch {
-    return 'day';
+    return WHOS_OFF_DEFAULT_VIEW;
   }
 }
 
 export function writeWhosOffViewPref(value, storage = defaultStorage()) {
   if (!WHOS_OFF_VIEWS.includes(value)) return;
   try { storage?.setItem(WHOS_OFF_VIEW_KEY, value); } catch { /* blocked: keep working */ }
+}
+
+// ── Who's Off: "Timeline" view ──────────────────────────────────────────────
+// Same acknowledged-only rows, range, overlap rule and Los Angeles "today" as
+// the other two views; only the drawing differs. Used only for ranges of 31
+// days or less — longer ranges fall back to the List (see whosOffEffectiveView).
+
+export const TIMELINE_MAX_DAYS = 31;
+
+/** Number of days in the view's range (inclusive). Open-ended ("all") = Infinity. */
+export function viewDayCount(view) {
+  if (!view?.range || view.range.to === OPEN_END) return Infinity;
+  return daysBetween(view.range.from, view.range.to) + 1;
+}
+
+/**
+ * Which view to DRAW. The saved choice is never changed here: a "timeline"
+ * choice over a range longer than 31 days is drawn as the List, with
+ * `fellBack: true` so the page can say so.
+ */
+export function whosOffEffectiveView(choice, view) {
+  const picked = WHOS_OFF_VIEWS.includes(choice) ? choice : WHOS_OFF_DEFAULT_VIEW;
+  if (picked === 'timeline' && viewDayCount(view) > TIMELINE_MAX_DAYS) {
+    return { view: 'list', fellBack: true };
+  }
+  return { view: picked, fellBack: false };
+}
+
+const WEEKDAY_LETTERS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+
+/**
+ * One row per acknowledged request in the view (same requests, count, label and
+ * sort as buildWhosOffList), plus one column per day of the range.
+ *   days[]  { date, weekday: 'M', dayNum: 11, month: 'Nov'|'' (set on the first
+ *           column and wherever the month changes), isWeekend, isToday }
+ *   items[] { row, datesLabel, startCol, endCol (0-based, clipped to the range),
+ *           continuesBefore, continuesAfter }
+ * Only call for ranges of 31 days or less.
+ */
+export function buildWhosOffTimeline(rows, view, today) {
+  const list = buildWhosOffList(rows, view, today);
+  const { from } = view.range;
+  const n = Math.min(viewDayCount(view), TIMELINE_MAX_DAYS);
+  const last = addDaysISO(from, n - 1);
+
+  const days = [];
+  let prevMonth = '';
+  for (let i = 0; i < n; i += 1) {
+    const date = addDaysISO(from, i);
+    const dow = utcDate(date).getUTCDay();
+    const monthKey = date.slice(0, 7);
+    days.push({
+      date,
+      weekday: WEEKDAY_LETTERS[dow],
+      dayNum: Number(date.slice(8, 10)),
+      month: monthKey !== prevMonth
+        ? utcDate(date).toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' })
+        : '',
+      isWeekend: dow === 0 || dow === 6,
+      isToday: date === today,
+    });
+    prevMonth = monthKey;
+  }
+
+  const items = list.items.map((it) => {
+    const start = String(it.row.starts_on);
+    const end = lastDayOf(it.row);
+    const clippedStart = start < from ? from : start;
+    const clippedEnd = end > last ? last : end;
+    return {
+      row: it.row,
+      datesLabel: it.datesLabel,
+      startCol: daysBetween(from, clippedStart),
+      endCol: daysBetween(from, clippedEnd),
+      continuesBefore: start < from,
+      continuesAfter: end > last,
+    };
+  });
+
+  return { label: view.label, count: list.count, days, items };
 }
