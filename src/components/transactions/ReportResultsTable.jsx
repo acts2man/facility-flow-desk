@@ -240,6 +240,10 @@ export default function ReportResultsTable({ rows, isLoading, hasRun, resetToken
       if (res.data?.success) {
         toast({ title: "Invoice sent" });
         qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
+      } else if (res.data?.code === "already_sent") {
+        // The server's repeat-send guard refused a duplicate. Plain, non-
+        // destructive message; this screen never overrides (no confirm_resend).
+        toast({ title: "Not sent", description: res.data?.error || "Already emailed — not sent again." });
       } else {
         const friendly = friendlyDeliveryError(res.data?.error);
         // eslint-disable-next-line no-console

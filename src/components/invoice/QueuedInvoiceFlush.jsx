@@ -35,7 +35,14 @@ export default function QueuedInvoiceFlush() {
   const sendOne = async (invoice_id) => {
     setRowStatus(prev => ({ ...prev, [invoice_id]: "sending" }));
     try {
-      await base44.functions.invoke("resendInvoice", { invoice_id, sendNow: true });
+      const res = await base44.functions.invoke("resendInvoice", { invoice_id, sendNow: true });
+      if (res?.data?.code === "already_sent") {
+        // Repeat-send guard refused a duplicate (no confirm_resend here). Leave
+        // the row alone and say so plainly rather than marking it freshly sent.
+        setRowStatus(prev => ({ ...prev, [invoice_id]: "already" }));
+        toast({ title: "Not sent", description: res.data?.error || "Already emailed — not sent again." });
+        return;
+      }
       setRowStatus(prev => ({ ...prev, [invoice_id]: "sent" }));
     } catch (err) {
       setRowStatus(prev => ({ ...prev, [invoice_id]: "failed" }));
@@ -52,9 +59,13 @@ export default function QueuedInvoiceFlush() {
       if (rowStatus[inv.id] === "sent") continue;
       setRowStatus(prev => ({ ...prev, [inv.id]: "sending" }));
       try {
-        await base44.functions.invoke("resendInvoice", { invoice_id: inv.id, sendNow: true });
-        setRowStatus(prev => ({ ...prev, [inv.id]: "sent" }));
-        sent++;
+        const res = await base44.functions.invoke("resendInvoice", { invoice_id: inv.id, sendNow: true });
+        if (res?.data?.code === "already_sent") {
+          setRowStatus(prev => ({ ...prev, [inv.id]: "already" }));
+        } else {
+          setRowStatus(prev => ({ ...prev, [inv.id]: "sent" }));
+          sent++;
+        }
       } catch {
         setRowStatus(prev => ({ ...prev, [inv.id]: "failed" }));
         failed++;
