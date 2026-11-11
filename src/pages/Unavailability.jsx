@@ -24,6 +24,10 @@ import {
   nextMonthRange,
   resolveWhosOffView,
   buildWhosOff,
+  buildWhosOffByPerson,
+  findOverlappingRequestIds,
+  readWhosOffViewPref,
+  writeWhosOffViewPref,
 } from "@/lib/unavailability";
 import { notifyUnavailabilityDecision } from "@/lib/unavailabilityNotify";
 import PageHeader from "@/components/PageHeader";
@@ -320,7 +324,7 @@ function NoticeCard({ row, canDecide, onAcknowledge, onFlag, overrideDates, past
 
 // Compact day-by-day list of who is off. Not cards: one small banner per day,
 // one line per person. Everything printed sits inside #whos-off-print.
-function WhosOffList({ data, isLoading, showEmptyDays, onPrint }) {
+function WhosOffList({ data, personData, view, onViewChange, overlapIds, isLoading, showEmptyDays, onPrint }) {
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-48">
@@ -328,6 +332,31 @@ function WhosOffList({ data, isLoading, showEmptyDays, onPrint }) {
       </div>
     );
   }
+  const overlapTag = (id) => (overlapIds?.has(id) ? (
+    <Badge variant="outline" className="text-xs bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800">
+      Overlaps another request
+    </Badge>
+  ) : null);
+  const monthBanner = (label, count) => (
+    <div className="wo-month flex items-center justify-between gap-3 rounded-md bg-indigo-600 text-white dark:bg-indigo-900 dark:text-indigo-100 px-4 py-2.5 mb-3">
+      <h3 className="text-lg font-bold uppercase tracking-wider">{label}</h3>
+      <span className="text-sm font-medium opacity-90">{count} request{count === 1 ? "" : "s"}</span>
+    </div>
+  );
+  const renderPerson = (it) => (
+    <li key={it.row.id} className="px-3 py-1.5 text-sm flex flex-wrap items-center gap-x-3 gap-y-1">
+      <span className="font-medium text-foreground">
+        {it.row.staffName || <span className="italic text-muted-foreground">Unlinked staff</span>}
+      </span>
+      {it.row.homeName && (
+        <span className="text-muted-foreground flex items-center gap-1"><Home className="w-3 h-3" />{it.row.homeName}</span>
+      )}
+      {it.row.reason && <Badge variant="outline" className="text-xs">{reasonLabel(it.row.reason)}</Badge>}
+      <span className="flex items-center gap-1"><Calendar className="w-3 h-3 text-muted-foreground" />{it.datesLabel}</span>
+      <span className="text-muted-foreground">{it.backLabel}</span>
+      {overlapTag(it.row.id)}
+    </li>
+  );
   const renderDay = (day) => (
     <div key={day.date} className="mt-3 first:mt-0">
       <div className="wo-day rounded bg-indigo-100 text-indigo-900 dark:bg-indigo-950 dark:text-indigo-200 px-3 py-1 text-xs font-bold uppercase tracking-wider">
@@ -346,6 +375,7 @@ function WhosOffList({ data, isLoading, showEmptyDays, onPrint }) {
                 <span className="text-muted-foreground flex items-center gap-1"><Home className="w-3 h-3" />{r.homeName}</span>
               )}
               {r.reason && <Badge variant="outline" className="text-xs">{reasonLabel(r.reason)}</Badge>}
+              {overlapTag(r.id)}
             </li>
           ))}
         </ul>
@@ -366,9 +396,31 @@ function WhosOffList({ data, isLoading, showEmptyDays, onPrint }) {
       <div id="whos-off-print">
         <div className="flex items-center justify-between gap-3 mb-3">
           <p className="text-sm font-medium text-foreground">{data.label}</p>
-          <Button type="button" size="sm" variant="outline" className="no-print" onClick={onPrint}>Print</Button>
+          <div className="flex items-center gap-2 no-print">
+            <div className="inline-flex rounded-md border overflow-hidden" role="group" aria-label="Who's Off view">
+              <Button type="button" size="sm" variant={view === "day" ? "default" : "ghost"} className="rounded-none" aria-pressed={view === "day"} onClick={() => onViewChange("day")}>By day</Button>
+              <Button type="button" size="sm" variant={view === "person" ? "default" : "ghost"} className="rounded-none" aria-pressed={view === "person"} onClick={() => onViewChange("person")}>By person</Button>
+            </div>
+            <Button type="button" size="sm" variant="outline" onClick={onPrint}>Print</Button>
+          </div>
         </div>
-        {data.days.length === 0 ? (
+        {view === "person" ? (
+          personData.items.length === 0 ? (
+            <div className="flex flex-col items-center justify-center h-40 text-muted-foreground">
+              <Calendar className="w-10 h-10 mb-2 opacity-40" />
+              <p>Nobody is off in this view.</p>
+            </div>
+          ) : showEmptyDays ? (
+            <ul className="divide-y divide-border/60">{personData.items.map(renderPerson)}</ul>
+          ) : (
+            personData.months.map((g) => (
+              <section key={g.key} className="mt-8 first:mt-0">
+                {monthBanner(g.label, g.items.length)}
+                <ul className="divide-y divide-border/60">{g.items.map(renderPerson)}</ul>
+              </section>
+            ))
+          )
+        ) : data.days.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-40 text-muted-foreground">
             <Calendar className="w-10 h-10 mb-2 opacity-40" />
             <p>Nobody is off in this view.</p>
@@ -378,10 +430,7 @@ function WhosOffList({ data, isLoading, showEmptyDays, onPrint }) {
         ) : (
           data.months.map((g) => (
             <section key={g.key} className="mt-8 first:mt-0">
-              <div className="wo-month flex items-center justify-between gap-3 rounded-md bg-indigo-600 text-white dark:bg-indigo-900 dark:text-indigo-100 px-4 py-2.5 mb-3">
-                <h3 className="text-lg font-bold uppercase tracking-wider">{g.label}</h3>
-                <span className="text-sm font-medium opacity-90">{g.requestCount} request{g.requestCount === 1 ? "" : "s"}</span>
-              </div>
+              {monthBanner(g.label, g.requestCount)}
               {g.days.map(renderDay)}
             </section>
           ))
@@ -544,6 +593,24 @@ export default function Unavailability() {
     [acknowledgedQ.data, scope, offMode, offFrom, offTo, today],
   );
   const offPicked = !!(offFrom || offTo);
+  // "By day" (default) or "By person"; remembered in the browser, "By day" if
+  // storage is blocked or empty.
+  const [offView, setOffView] = useState(() => readWhosOffViewPref());
+  const changeOffView = (v) => { setOffView(v); writeWhosOffViewPref(v); };
+  const offOverlapIds = useMemo(
+    () => findOverlappingRequestIds(scope(acknowledgedQ.data || [])),
+    [acknowledgedQ.data, scope],
+  );
+  const whosOffPeople = useMemo(
+    () => (offView === "person"
+      ? buildWhosOffByPerson(
+        scope(acknowledgedQ.data || []),
+        resolveWhosOffView({ mode: offMode, from: offFrom, to: offTo }, today),
+        today,
+      )
+      : null),
+    [offView, acknowledgedQ.data, scope, offMode, offFrom, offTo, today],
+  );
   const resetOff = () => { setOffMode("next14"); setOffFrom(""); setOffTo(""); };
   const setOffRange = (r) => { setOffFrom(r.from); setOffTo(r.to); };
   const currentCount = { submitted: submittedRows, acknowledged: acknowledgedRows, conflict: conflictRows, past: pastRows }[tab]?.length ?? 0;
@@ -721,6 +788,10 @@ export default function Unavailability() {
         <TabsContent value="whosoff" className="mt-4">
           <WhosOffList
             data={whosOff}
+            personData={whosOffPeople}
+            view={offView}
+            onViewChange={changeOffView}
+            overlapIds={offOverlapIds}
             isLoading={acknowledgedQ.isLoading || homeScopePending}
             showEmptyDays={!offPicked && offMode === "next14"}
             onPrint={() => window.print()}
