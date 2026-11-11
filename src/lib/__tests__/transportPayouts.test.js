@@ -31,12 +31,12 @@ const ride = (id, date, extra = {}) => ({
 
 describe("buildPayoutPreview", () => {
   const name = () => "Gina Walker";
-  it("groups open periods by LLC and driver with totals; later periods go to upcoming", () => {
+  it("groups periods by LLC and driver with totals; rides dated after today go to upcoming", () => {
     const rides = [
       ride("a", "2026-10-02"),
       ride("b", "2026-10-14", { who_pays: "resident_rp", resident_pay_method: "backbill", ride_total: 150 }),
       ride("c", "2026-10-05", { llc_id: "LLC-0001" }),
-      ride("d", "2026-10-20"), // period Oct 16-31 opens Nov 1 → upcoming on Oct 16
+      ride("d", "2026-10-20"), // dated after today (Oct 16) → upcoming
     ];
     const p = buildPayoutPreview(rides, "2026-10-16", name);
     expect(p.periods).toHaveLength(1);
@@ -45,10 +45,23 @@ describe("buildPayoutPreview", () => {
     expect(p.periods[0].llcs[1].drivers[0].unpaid.map(r => r.id)).toEqual(["a", "b"]);
     expect(p.upcoming).toEqual([expect.objectContaining({ period_start: "2026-10-16", count: 1, total: 100, available_on: "2026-11-01" })]);
   });
-  it("the 1st-15th preview is not open on the 15th", () => {
+  it("a ride dated before the period opens shows right away, with the period's pay_on", () => {
     const p = buildPayoutPreview([ride("a", "2026-10-02")], "2026-10-15", name);
+    expect(p.upcoming).toHaveLength(0);
+    expect(p.periods).toHaveLength(1);
+    expect(p.periods[0]).toMatchObject({ period_start: "2026-10-01", available_on: "2026-10-16", pay_on: "2026-10-20", unpaid_total: 100 });
+  });
+  it("a ride dated today in a not-yet-open period appears in periods", () => {
+    const p = buildPayoutPreview([ride("n", "2026-11-11", { ride_total: 140 })], "2026-11-11", name);
+    expect(p.upcoming).toHaveLength(0);
+    expect(p.periods).toHaveLength(1);
+    expect(p.periods[0]).toMatchObject({ period_start: "2026-11-01", available_on: "2026-11-16", pay_on: "2026-11-20", unpaid_total: 140 });
+    expect(p.periods[0].llcs[0].drivers[0].unpaid.map(r => r.id)).toEqual(["n"]);
+  });
+  it("a ride dated tomorrow goes to upcoming, not periods", () => {
+    const p = buildPayoutPreview([ride("t", "2026-11-12", { ride_total: 90 })], "2026-11-11", name);
     expect(p.periods).toHaveLength(0);
-    expect(p.upcoming[0]).toMatchObject({ available_on: "2026-10-16", count: 1 });
+    expect(p.upcoming).toEqual([expect.objectContaining({ period_start: "2026-11-01", count: 1, total: 90 })]);
   });
   it("excluded and no-payer rides never reach the payout list; no-payer rides are reported apart", () => {
     const rides = [

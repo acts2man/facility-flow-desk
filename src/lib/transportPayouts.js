@@ -6,8 +6,14 @@
 // the page can group rides without a round trip. transportPayouts.test.js runs
 // the same cases as supabase/tests/transportation_rides/04_phase4_payouts.sql.
 //
-//   rides on the 1st–15th  → preview opens the 16th, paid the 20th
-//   rides on the 16th–end  → preview opens the 1st of next month, paid the 5th
+//   rides on the 1st–15th  → paid the 20th   (period "opens" the 16th)
+//   rides on the 16th–end  → paid the 5th of next month (period "opens" the 1st)
+//
+// A ride shows on the page as soon as its appointment date is today or earlier,
+// even while its period's available_on is still in the future, so it can be
+// paid right away. Rides dated after today wait in `upcoming` (the database
+// refuses to pay a ride that has not happened yet). available_on is kept as
+// returned by transportPayoutPeriod(); it no longer hides rides.
 //
 // Payout dates follow the APPOINTMENT date only. Only LLC-paid and
 // Resident/RP-backbill rides are payable (payout_status 'unpaid' / 'paid');
@@ -52,9 +58,9 @@ const money = (n) => Math.round(Number(n || 0) * 100) / 100;
  *   upcoming: Array<{ key, period_start, period_end, available_on, pay_on, count, total }>,
  *   payerNotSet: object[],
  * }}
- * `periods` holds only periods whose preview is open (available_on <= today)
- * and that still have something to pay or were paid; `upcoming` summarises
- * unpaid rides in periods not open yet. Rides with no payer are listed apart:
+ * `periods` holds rides dated today or earlier (appointment_date <= today),
+ * whether or not the period's available_on has passed; `upcoming` summarises
+ * unpaid rides dated after today. Rides with no payer are listed apart:
  * they cannot be paid until the payer is chosen.
  */
 export function buildPayoutPreview(rides = [], today, driverName = () => "") {
@@ -72,7 +78,7 @@ export function buildPayoutPreview(rides = [], today, driverName = () => "") {
     if (!p) continue;
     const key = p.period_start;
 
-    if (p.available_on > today) {
+    if (r.appointment_date > today) {
       if (r.payout_status !== "unpaid") continue;
       const u = upcoming.get(key) || { key, ...p, count: 0, total: 0 };
       u.count += 1; u.total = money(u.total + Number(r.ride_total || 0));

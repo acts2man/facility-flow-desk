@@ -20,10 +20,11 @@ const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" 
 const fmtDay = (d) => (d ? new Date(`${d}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "");
 
 // ── Transportation payouts ───────────────────────────────────────────────────
-// The preview is built when the page opens — no scheduler. Rides on the
-// 1st–15th open on the 16th and are paid the 20th; rides on the 16th–end open
-// on the 1st and are paid the 5th (src/lib/transportPayouts.js, mirrored by
-// public.transport_payout_period). Payout dates follow the APPOINTMENT date.
+// The preview is built when the page opens — no scheduler. A ride shows as soon
+// as its appointment date is today or earlier. Rides on the 1st–15th are paid
+// the 20th; rides on the 16th–end are paid the 5th (src/lib/transportPayouts.js,
+// mirrored by public.transport_payout_period). Payout dates follow the
+// APPOINTMENT date.
 // Only LLC-paid and Resident/RP-backbilled rides appear; MotiveCare and
 // "pays the company directly" rides are logged on the resident but never paid
 // here. One preview per LLC, each driver with their rides and totals, and a
@@ -126,8 +127,8 @@ function TransportationPayoutsContent() {
       <div>
         <h1 className="text-xl font-semibold flex items-center gap-2"><Ambulance className="w-5 h-5 text-sky-700" />Transportation Payouts</h1>
         <p className="text-sm text-muted-foreground">
-          Rides on the 1st–15th are paid on the 20th (preview from the 16th). Rides on the 16th–end are paid on the
-          5th (preview from the 1st). Only rides the LLC pays the driver for are listed.
+          Rides appear here as soon as they happen. Rides on the 1st–15th are paid on the 20th; rides on the
+          16th–end are paid on the 5th. Only rides the LLC pays the driver for are listed.
         </p>
       </div>
 
@@ -149,8 +150,7 @@ function TransportationPayoutsContent() {
       {preview.upcoming.map((u) => (
         <div key={u.key} className="rounded-lg border bg-muted/30 px-4 py-2 text-xs text-muted-foreground flex items-center gap-2">
           <CalendarClock className="w-4 h-4 shrink-0" />
-          {u.count} ride{u.count === 1 ? "" : "s"} ({USD.format(u.total)}) from {fmtDay(u.period_start)}–{fmtDay(u.period_end)}:
-          preview opens {fmtDay(u.available_on)}, paid {fmtDay(u.pay_on)}.
+          {u.count} ride{u.count === 1 ? "" : "s"} ({USD.format(u.total)}) dated later, they appear here the day they happen.
         </div>
       ))}
 
