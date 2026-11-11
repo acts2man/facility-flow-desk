@@ -83,3 +83,20 @@ describe("staff upload PIN rule (edge function)", () => {
     expect(fn).toContain("checkPin(body.pin, action, null, doc.id)");
   });
 });
+
+describe("staff locked list shows the uploader's name", () => {
+  const sql = read("supabase/migrations/20261111161500_staff_sensitive_docs_list_uploader_name.sql");
+  const ui = read("src/components/workforce/StaffLockedDocs.jsx");
+
+  it("returns a name from the profile, still no file name or path", () => {
+    expect(sql).toContain("'uploaded_by_name'");
+    expect(sql).toContain("left join user_profile p on p.id = d.uploaded_by");
+    expect(sql).not.toContain("'original_file_name'");
+    expect(sql).not.toContain("'storage_path'");
+    expect(sql).toContain("if not _can_access_sensitive_docs() then");
+  });
+
+  it("the page shows the name and falls back to the email", () => {
+    expect(ui).toContain("d.uploaded_by_name || d.uploaded_by_email");
+  });
+});

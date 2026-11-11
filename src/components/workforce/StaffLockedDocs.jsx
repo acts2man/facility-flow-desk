@@ -165,7 +165,7 @@ export function StaffLockedList({ docs, status, label, onChanged }) {
           <span className="text-xs text-foreground flex-1 min-w-0 truncate">
             Locked file
             <span className="text-muted-foreground">
-              {" "}· added {fmtDate(d.created_at)}{d.uploaded_by_email ? ` by ${d.uploaded_by_email}` : ""}
+              {" "}· added {fmtDate(d.created_at)}{(d.uploaded_by_name || d.uploaded_by_email) ? ` by ${d.uploaded_by_name || d.uploaded_by_email}` : ""}
             </span>
           </span>
           <PinLockedDocActions
