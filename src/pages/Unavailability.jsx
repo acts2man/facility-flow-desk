@@ -16,7 +16,8 @@ import {
   formatNoticeDate,
   formatNoticeDates,
   reasonLabel,
-  sortSubmitted,
+  isPastNotice,
+  groupByMonth,
 } from "@/lib/unavailability";
 import { notifyUnavailabilityDecision } from "@/lib/unavailabilityNotify";
 import PageHeader from "@/components/PageHeader";
@@ -33,6 +34,7 @@ import {
   Calendar, CalendarOff, Home, Clock, CheckCircle2, AlertTriangle, AlertCircle, ShieldAlert, Loader2, User,
   MailWarning,
 } from "lucide-react";
+import { todayLA } from "@/lib/dateLA";
 import { getOverrideDatesByNotice } from "@/lib/scheduleOverridesData";
 
 // ── Date/time formatting (UTC-safe for DATE columns; Pacific for timestamps) ─
@@ -197,11 +199,15 @@ function DecisionDialog({ row, mode, onClose, onDecided }) {
 // One row of the queue: who, which home, which dates, why, when and how they
 // told us — plus the notice they gave, on EVERY row, so a pattern is visible
 // over time without anyone building a report.
-function NoticeCard({ row, canDecide, onAcknowledge, onFlag, overrideDates }) {
+function NoticeCard({ row, canDecide, onAcknowledge, onFlag, overrideDates, past }) {
   const meta = STATUS_META[row.status] || STATUS_META[STATUS.SUBMITTED];
+  // A past request that was never handled reads "Never acknowledged".
+  const neverAcked = past && row.status === STATUS.SUBMITTED;
+  const badgeCls = neverAcked ? "bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-900 dark:text-slate-300" : meta.cls;
+  const badgeLabel = neverAcked ? "Never acknowledged" : (STATUS_LABEL[row.status] || row.status);
   const short = row.shortNotice;
   return (
-    <Card className={short && row.status === STATUS.SUBMITTED ? "border-amber-400 dark:border-amber-700" : undefined}>
+    <Card className={short && !past && row.status === STATUS.SUBMITTED ? "border-amber-400 dark:border-amber-700" : undefined}>
       <CardContent className="pt-5">
         <div className="flex items-start justify-between gap-3 mb-3">
           <div className="min-w-0">
@@ -215,8 +221,8 @@ function NoticeCard({ row, canDecide, onAcknowledge, onFlag, overrideDates }) {
               </div>
             )}
           </div>
-          <Badge variant="outline" className={`${meta.cls} text-xs flex items-center gap-1 shrink-0`}>
-            <meta.Icon className="w-3 h-3" />{STATUS_LABEL[row.status] || row.status}
+          <Badge variant="outline" className={`${badgeCls} text-xs flex items-center gap-1 shrink-0`}>
+            <meta.Icon className="w-3 h-3" />{badgeLabel}
           </Badge>
         </div>
 
@@ -290,7 +296,7 @@ function NoticeCard({ row, canDecide, onAcknowledge, onFlag, overrideDates }) {
           )}
         </div>
 
-        {row.status === STATUS.SUBMITTED && canDecide && (
+        {row.status === STATUS.SUBMITTED && canDecide && !past && (
           <div className="flex gap-2">
             <Button size="sm" className="bg-green-600 hover:bg-green-700 text-white" onClick={() => onAcknowledge(row)}>
               <CheckCircle2 className="w-4 h-4 mr-1" />Acknowledge
@@ -305,7 +311,7 @@ function NoticeCard({ row, canDecide, onAcknowledge, onFlag, overrideDates }) {
   );
 }
 
-function QueueGrid({ rows, isLoading, emptyText, canDecide, onAcknowledge, onFlag, overrideDatesByNotice }) {
+function QueueGrid({ rows, isLoading, emptyText, canDecide, onAcknowledge, onFlag, overrideDatesByNotice, past = false }) {
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-48">
@@ -321,17 +327,28 @@ function QueueGrid({ rows, isLoading, emptyText, canDecide, onAcknowledge, onFla
       </div>
     );
   }
+  // Month headers ("NOV 2026"), grouped by START date. Upcoming tabs run
+  // nearest → furthest; Past runs newest first.
+  const groups = groupByMonth(rows, { newestFirst: past });
   return (
-    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-      {rows.map((row) => (
-        <NoticeCard
-          key={row.id}
-          row={row}
-          canDecide={canDecide}
-          onAcknowledge={onAcknowledge}
-          onFlag={onFlag}
-          overrideDates={overrideDatesByNotice?.[row.id]}
-        />
+    <div className="space-y-6">
+      {groups.map((g) => (
+        <section key={g.key}>
+          <h3 className="text-xs font-bold tracking-wider text-muted-foreground mb-2">{g.label}</h3>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {g.rows.map((row) => (
+              <NoticeCard
+                key={row.id}
+                row={row}
+                canDecide={canDecide}
+                onAcknowledge={onAcknowledge}
+                onFlag={onFlag}
+                overrideDates={overrideDatesByNotice?.[row.id]}
+                past={past}
+              />
+            ))}
+          </div>
+        </section>
       ))}
     </div>
   );
@@ -393,11 +410,29 @@ export default function Unavailability() {
     return (rows) => rows.filter((r) => r.homeId && set.has(r.homeId));
   }, [seeAllHomes, allowedHomeIds]);
 
-  // Submitted is sorted SHORT NOTICE first — nothing is hidden or dropped, the
-  // riskiest coverage just surfaces before the rest.
-  const submittedRows = useMemo(() => sortSubmitted(scope(submittedQ.data || [])), [submittedQ.data, scope]);
-  const acknowledgedRows = useMemo(() => scope(acknowledgedQ.data || []), [acknowledgedQ.data, scope]);
-  const conflictRows = useMemo(() => scope(conflictQ.data || []), [conflictQ.data, scope]);
+  // Past = last day before today (Pacific). Past requests show ONLY in the
+  // Past tab, whatever their status; the other three tabs are upcoming only.
+  // Ordering and month grouping happen in QueueGrid.
+  const today = todayLA();
+  const allScoped = useMemo(
+    () => [
+      ...scope(submittedQ.data || []),
+      ...scope(acknowledgedQ.data || []),
+      ...scope(conflictQ.data || []),
+    ],
+    [submittedQ.data, acknowledgedQ.data, conflictQ.data, scope],
+  );
+  const { submittedRows, acknowledgedRows, conflictRows, pastRows } = useMemo(() => {
+    const out = { submittedRows: [], acknowledgedRows: [], conflictRows: [], pastRows: [] };
+    allScoped.forEach((r) => {
+      if (isPastNotice(r, today)) out.pastRows.push(r);
+      else if (r.status === STATUS.SUBMITTED) out.submittedRows.push(r);
+      else if (r.status === STATUS.ACKNOWLEDGED) out.acknowledgedRows.push(r);
+      else if (r.status === STATUS.CONFLICT) out.conflictRows.push(r);
+    });
+    return out;
+  }, [allScoped, today]);
+  // The banner counts upcoming requests only.
   const shortNoticeCount = submittedRows.filter((r) => r.shortNotice).length;
 
   // Which of the notices on screen were overridden on the scheduling board, and
@@ -407,8 +442,8 @@ export default function Unavailability() {
   // override — and that history is exactly what a reviewer looking at the
   // Conflict tab needs to see.
   const visibleNoticeIds = useMemo(
-    () => [...new Set([...submittedRows, ...acknowledgedRows, ...conflictRows].map((r) => r.id).filter(Boolean))].sort(),
-    [submittedRows, acknowledgedRows, conflictRows],
+    () => [...new Set([...submittedRows, ...acknowledgedRows, ...conflictRows, ...pastRows].map((r) => r.id).filter(Boolean))].sort(),
+    [submittedRows, acknowledgedRows, conflictRows, pastRows],
   );
   const overridesQ = useQuery({
     queryKey: ["unavailability-overrides", visibleNoticeIds],
@@ -466,7 +501,7 @@ export default function Unavailability() {
       {shortNoticeCount > 0 && (
         <div className="rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 p-2 text-xs text-amber-800 dark:text-amber-300 mb-4 flex items-center gap-1.5">
           <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-          {shortNoticeCount} notice{shortNoticeCount === 1 ? "" : "s"} came in under {EXPECTED_NOTICE_DAYS} days — sorted to the top so you can staff them first.
+          {shortNoticeCount} notice{shortNoticeCount === 1 ? "" : "s"} came in under {EXPECTED_NOTICE_DAYS} days — look for the SHORT NOTICE tag so you can staff them first.
         </div>
       )}
 
@@ -478,8 +513,24 @@ export default function Unavailability() {
               <span className="ml-1 rounded-full bg-blue-600 text-white text-[10px] font-bold px-1.5 py-0.5 leading-none">{submittedRows.length}</span>
             )}
           </TabsTrigger>
-          <TabsTrigger value="acknowledged">Acknowledged</TabsTrigger>
-          <TabsTrigger value="conflict">Conflict</TabsTrigger>
+          <TabsTrigger value="acknowledged" className="gap-1.5">
+            Acknowledged
+            {acknowledgedRows.length > 0 && (
+              <span className="ml-1 rounded-full bg-green-600 text-white text-[10px] font-bold px-1.5 py-0.5 leading-none">{acknowledgedRows.length}</span>
+            )}
+          </TabsTrigger>
+          <TabsTrigger value="conflict" className="gap-1.5">
+            Conflict
+            {conflictRows.length > 0 && (
+              <span className="ml-1 rounded-full bg-red-600 text-white text-[10px] font-bold px-1.5 py-0.5 leading-none">{conflictRows.length}</span>
+            )}
+          </TabsTrigger>
+          <TabsTrigger value="past" className="gap-1.5">
+            Past
+            {pastRows.length > 0 && (
+              <span className="ml-1 rounded-full bg-slate-500 text-white text-[10px] font-bold px-1.5 py-0.5 leading-none">{pastRows.length}</span>
+            )}
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="submitted" className="mt-4">
@@ -494,10 +545,13 @@ export default function Unavailability() {
           />
         </TabsContent>
         <TabsContent value="acknowledged" className="mt-4">
-          <QueueGrid rows={acknowledgedRows} isLoading={acknowledgedQ.isLoading || homeScopePending} emptyText="Nothing acknowledged yet." canDecide={false} overrideDatesByNotice={overrideDatesByNotice} />
+          <QueueGrid rows={acknowledgedRows} isLoading={acknowledgedQ.isLoading || homeScopePending} emptyText="Nothing upcoming has been acknowledged." canDecide={false} overrideDatesByNotice={overrideDatesByNotice} />
         </TabsContent>
         <TabsContent value="conflict" className="mt-4">
-          <QueueGrid rows={conflictRows} isLoading={conflictQ.isLoading || homeScopePending} emptyText="No coverage conflicts flagged." canDecide={false} overrideDatesByNotice={overrideDatesByNotice} />
+          <QueueGrid rows={conflictRows} isLoading={conflictQ.isLoading || homeScopePending} emptyText="No upcoming coverage conflicts." canDecide={false} overrideDatesByNotice={overrideDatesByNotice} />
+        </TabsContent>
+        <TabsContent value="past" className="mt-4">
+          <QueueGrid rows={pastRows} past isLoading={(submittedQ.isLoading || acknowledgedQ.isLoading || conflictQ.isLoading) || homeScopePending} emptyText="No past requests." canDecide={false} overrideDatesByNotice={overrideDatesByNotice} />
         </TabsContent>
       </Tabs>
 
