@@ -125,10 +125,13 @@ describe("ITEM 2: Idempotency-Key rules", () => {
     expect(h.resendKeys[2]).not.toBe(h.resendKeys[0]);
   });
 
-  it("two sends a person asks for get different keys, so a deliberate resend is never blocked", async () => {
+  // Round 5 changed the explicit-send key contract: a FIRST explicit send (no
+  // confirm_resend) now gets a STABLE key so a client retry cannot duplicate it,
+  // and only a DELIBERATE resend (confirm_resend) gets a fresh per-request key.
+  it("two DELIBERATE resends (confirm_resend) get different keys, so a chosen resend is never blocked", async () => {
     Object.assign(inv(), neverSent);
-    await explicitSend();
-    await explicitSend();
+    await h.callSendInvoices({ invoice_ids: ["inv-1"], confirm_resend: true });
+    await h.callSendInvoices({ invoice_ids: ["inv-1"], confirm_resend: true });
     expect(h.resendKeys[1]).not.toBe(h.resendKeys[0]);
     expect(h.delivered).toHaveLength(2);
   });

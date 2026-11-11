@@ -34,6 +34,12 @@ export interface Harness {
   renderReply: (n: number) => Response | "throw-timeout" | null;
   // Payloads of each render-invoice-pdf call, in order.
   renderCalls: any[];
+  // Control the Stripe calls (price + payment_link). null = a canned success;
+  // a Response to return; "throw-timeout" to simulate AbortSignal.timeout.
+  // Only fires when resolveStripeKey resolves (env has a key for the llc) AND
+  // the invoice needs a link (no stripe_payment_url or a changed amount).
+  stripeReply: (url: string, n: number) => Response | "throw-timeout" | null;
+  stripeCalls: string[];
   // Emails the emulated Resend actually accepted as NEW sends (replays of a
   // stored key are not counted). This is what reached a payer.
   delivered: any[];
@@ -125,6 +131,8 @@ export async function makeHarness(
     resendKeys: [],
     renderReply: () => null,
     renderCalls: [],
+    stripeReply: () => null,
+    stripeCalls: [],
     delivered: [],
     resendIdempotency: true,
     sendInvoicesOverride: null,
@@ -157,6 +165,15 @@ export async function makeHarness(
       if (h.sendInvoicesOverride) return h.sendInvoicesOverride(body);
       return h.sendInvoices(new Request("http://edge/send-invoices", { method: "POST", headers: init.headers, body: init.body }));
     }
+    if (u.includes("api.stripe.com")) {
+      h.stripeCalls.push(u);
+      const r = h.stripeReply(u, h.stripeCalls.length);
+      if (r === "throw-timeout") throw new DOMException("The signal has been aborted", "TimeoutError");
+      if (r) return r;
+      if (u.includes("/v1/prices")) return new Response(JSON.stringify({ id: "price_test" }));
+      if (u.includes("/v1/payment_links")) return new Response(JSON.stringify({ id: "pl_test", url: "https://pay.example/link" }));
+      return new Response(JSON.stringify({}));
+    }
     if (u.includes("api.resend.com")) {
       const payload = JSON.parse(init.body);
       h.resendCalls.push(payload);
@@ -187,7 +204,7 @@ export async function makeHarness(
   });
 
   (globalThis as any).Deno = {
-    env: { get: (k: string) => ({ SUPABASE_URL: "http://edge", SUPABASE_SERVICE_ROLE_KEY: SVC, RESEND_API_KEY: "re_key", INVOICE_SWEEP_CRON_TOKEN: CRON } as Row)[k] },
+    env: { get: (k: string) => ({ SUPABASE_URL: "http://edge", SUPABASE_SERVICE_ROLE_KEY: SVC, RESEND_API_KEY: "re_key", INVOICE_SWEEP_CRON_TOKEN: CRON, STRIPE_SECRET_KEY_LLC_0005: "sk_test_LLC0005" } as Row)[k] },
     serve: () => {},
   };
   vi.resetModules();

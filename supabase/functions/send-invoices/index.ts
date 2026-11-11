@@ -201,8 +201,12 @@ Deno.serve(async (req) => {
     const sandbox = (cfg?.value ?? "on") !== "off";
 
     const forceReal = (body as any).force_real === true;
+    const confirmResend = (body as any).confirm_resend === true;
     const singleId = (body as any).invoice_id ?? null;
     const idList = Array.isArray((body as any).invoice_ids) ? (body as any).invoice_ids : null;
+    // Same for every invoice in the request: a sandbox send goes to bookkeeping,
+    // not the payer, so the duplicate-send guard below does not apply to it.
+    const effectiveSandbox = sandbox && !forceReal;
 
     if (forceReal && !singleId && !idList) {
       return json({ ok: false, error: "force_real requires invoice_id or invoice_ids — refusing to real-send a blanket sweep" }, 400);
@@ -241,6 +245,43 @@ Deno.serve(async (req) => {
       const target = invs[0];
       if (!Boolean(target?.resend_id || target?.delivered_at)) {
         return json({ ok: false, error: `Invoice ${target?.number ?? singleId} has never been sent, so there is nothing to resend. Use Send Now to deliver it for the first time, or upload it to the payer's portal.` }, 422);
+      }
+    }
+
+    // REPEAT-SEND GUARD (explicit, single-invoice, non-reminder, REAL send).
+    // The one gap in "an invoice cannot reach a payer twice without a person
+    // deliberately choosing to": the per-invoice claim blocks a second click
+    // while the first is in flight, but after the first finishes a second click
+    // claims it again and re-emails. Here, BEFORE any claim, refuse with 409 if
+    // the invoice already shows a real send, unless the caller passed
+    // confirm_resend. Exemptions:
+    //   - reminders (reminder:true, collections) — a distinct message;
+    //   - past-due notices (pending_past_due_notice) — a NEW notice after a late
+    //     fee, which the sweep already treats as re-sendable (SWEEP_MAY_RETRY).
+    //     This keeps the 24 queued/delivered past-due invoices sendable; flagged
+    //     for Leadership in the PR as the notice-path exemption;
+    //   - sandbox sends (go to bookkeeping, not the payer) — unchanged.
+    // Only the single-invoice path is guarded: every human send-again button
+    // sends one invoice_id; the only invoice_ids caller is the reminder ladder.
+    if (singleId && isExplicit && !isReminder && !effectiveSandbox && !confirmResend) {
+      const t = invs[0];
+      const isPastDueNotice = t?.pending_past_due_notice === true;
+      if (!isPastDueNotice) {
+        let sentAt: string | null = t?.delivered_at ?? null;
+        let blocked = Boolean(t?.resend_id) || Boolean(t?.delivered_at)
+          || ["sent", "manual_delivered", "portal_uploaded"].includes(String(t?.delivery_status));
+        if (!blocked) {
+          // A real (non-sandbox) accepted send recorded in the log also counts,
+          // even if the row's own fields were never updated.
+          const { data: logRows } = await supa.from("invoice_delivery_log")
+            .select("sent_at,resend_id,error,sandbox").eq("invoice_id", t.id).limit(50);
+          const real = (logRows ?? []).find((r: any) => r.resend_id && !r.error && r.sandbox !== true);
+          if (real) { blocked = true; sentAt = sentAt ?? real.sent_at; }
+        }
+        if (blocked) {
+          return json({ ok: false, error: "already sent", code: "already_sent",
+            sent_at: sentAt ?? t?.last_delivery_attempted_at ?? null }, 409);
+        }
       }
     }
 
@@ -315,7 +356,14 @@ Deno.serve(async (req) => {
         isReminder
           ? { sandbox: effectiveSandbox, mode: "reminder", invoiceId: inv.id, kind: isPastDueSend ? "pastdue" : "reminder", rung: daysUntilDue, pacificDate: pacificDate(new Date()) }
           : isExplicit
-          ? { sandbox: effectiveSandbox, mode: "person", invoiceId: inv.id, kind: isPastDueSend ? "pastdue" : "invoice", requestId }
+          // A FIRST explicit send (no confirm_resend) gets a STABLE key, the
+          // same invoice + scheduled_send_at pattern the automatic mode uses,
+          // so a client retry of that first send cannot duplicate the email. A
+          // deliberate confirm_resend gets a fresh per-request key, so a chosen
+          // resend is never blocked by its own earlier key.
+          ? (confirmResend
+             ? { sandbox: effectiveSandbox, mode: "person", invoiceId: inv.id, kind: isPastDueSend ? "pastdue" : "invoice", requestId }
+             : { sandbox: effectiveSandbox, mode: "automatic", invoiceId: inv.id, kind: isPastDueSend ? "pastdue" : "invoice", generation: inv.scheduled_send_at ?? null })
           : { sandbox: effectiveSandbox, mode: "automatic", invoiceId: inv.id, kind: isPastDueSend ? "pastdue" : "invoice", generation: inv.scheduled_send_at ?? null });
 
     // invoice_delivery_log is the sweep's proof that an email was accepted.
@@ -501,7 +549,6 @@ Deno.serve(async (req) => {
           : (pa?.canonical === "sutter" ? ["S3vendorinvoices@sutterhealth.org"]
              : [prof?.billing_contact_email ?? prof?.payer_email ?? pa?.invoice_email ?? res?.responsible_party_email].filter(Boolean) as string[]);
 
-        const effectiveSandbox = sandbox && !forceReal;
         const noRecipient = realTo.length === 0;
 
         if (!effectiveSandbox && noRecipient) {

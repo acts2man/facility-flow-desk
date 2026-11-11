@@ -18,6 +18,14 @@ export interface BillingAlertInput {
   title: string;
   description: string;
   triggeredByAction: string;
+  // "open" (default): raise unless an OPEN alert with this context_key exists —
+  //   the live partial unique index backstops the insert. Use for alerts that
+  //   SHOULD come back after a person resolves them (an incident recurred).
+  // "any": treat an alert with this context_key as already raised whether it is
+  //   open OR resolved, so a resolved alert never re-raises. The live index only
+  //   covers open rows, so this relies on the pre-check select; use for a
+  //   one-incident alert keyed to a stable id (e.g. a stuck claim row).
+  dedupeScope?: "open" | "any";
   invoice: {
     id: string;
     resident_id?: string | null;
@@ -26,16 +34,33 @@ export interface BillingAlertInput {
   };
 }
 
+// True if an alert with this context_key already exists. scope "open" counts
+// only unresolved rows; "any" counts resolved ones too. Best-effort: a lookup
+// error returns false (never throws), so the caller can still try to raise.
+export async function billingAlertExists(
+  supa: any,
+  contextKey: string,
+  scope: "open" | "any" = "open",
+): Promise<boolean> {
+  try {
+    let q = supa.from("system_alert").select("id").eq("context_key", contextKey);
+    if (scope === "open") q = q.is("resolved_at", null);
+    const { data, error } = await q.limit(1);
+    if (error) { console.error(`[billingAlerts] exists lookup failed for ${contextKey}: ${error.message}`); return false; }
+    return Array.isArray(data) && data.length > 0;
+  } catch (err) {
+    console.error(`[billingAlerts] exists lookup threw for ${contextKey}: ${String(err)}`);
+    return false;
+  }
+}
+
 // Returns "raised" | "already_open" | "error" (never throws).
 export async function raiseOpenBillingAlert(
   supa: any,
   a: BillingAlertInput,
 ): Promise<"raised" | "already_open" | "error"> {
   try {
-    const { data: open, error: openErr } = await supa.from("system_alert")
-      .select("id").eq("context_key", a.contextKey).is("resolved_at", null).limit(1);
-    if (openErr) console.error(`[billingAlerts] open-alert lookup failed for ${a.contextKey}: ${openErr.message}`);
-    if (Array.isArray(open) && open.length > 0) return "already_open";
+    if (await billingAlertExists(supa, a.contextKey, a.dedupeScope ?? "open")) return "already_open";
 
     const { error: insErr } = await supa.from("system_alert").insert({
       alert_type: a.alertType,
