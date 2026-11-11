@@ -73,6 +73,7 @@ const DOC_TYPE_LABELS = {
   conservatorship_packet:        "Conservatorship Packet",
   payee_application:             "Payee Application",
   medication_list:               "Medication List",
+  after_visit_summary:           "After Visit Summary",
   pcs_form:                      "PCS Form",
   move_out_form:                 "Move-Out Form (Self-Discharge)",
   other:                         "Other",
@@ -142,6 +143,7 @@ const DOC_TYPE_GROUPS = [
       "drivers_license",
       "tb_test",
       "medication_list",
+      "after_visit_summary",
       "conservatorship_packet",
       "pcs_form",
       "move_out_form",
@@ -205,6 +207,7 @@ const DOC_TYPE_COLORS = {
   move_out_form:                 "bg-orange-100 text-orange-700",
   payee_application:             "bg-emerald-100 text-emerald-700",
   medication_list:               "bg-sky-100 text-sky-700",
+  after_visit_summary:           "bg-emerald-100 text-emerald-700",
   other:                         "bg-gray-100 text-gray-600",
 };
 
