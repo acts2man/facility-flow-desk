@@ -230,3 +230,63 @@ export function sortSubmitted(rows) {
     );
   });
 }
+
+// ── Past / upcoming split, date order and month groups ──────────────────────
+// A request is "past" when its LAST day (ends_on, or starts_on for a single
+// day) is before `today` — the Pacific calendar date (pass todayLA()). A request
+// that ends today is NOT past yet. Plain string compare is safe: both are
+// 'YYYY-MM-DD'. Display only — nothing is written back.
+export function lastDayOf(row) {
+  return String(row?.ends_on || row?.starts_on || '');
+}
+
+export function isPastNotice(row, today) {
+  const last = lastDayOf(row);
+  return !!last && !!today && last < today;
+}
+
+/**
+ * Soonest start first; same start → earlier end first; then by name.
+ * `newestFirst` reverses the date part (Past tab) and keeps name A–Z.
+ * Returns a NEW array.
+ */
+export function sortByStart(rows, { newestFirst = false } = {}) {
+  const dir = newestFirst ? -1 : 1;
+  return [...(rows || [])].sort((a, b) => {
+    const s = String(a.starts_on || '').localeCompare(String(b.starts_on || ''));
+    if (s) return dir * s;
+    const e = lastDayOf(a).localeCompare(lastDayOf(b));
+    if (e) return dir * e;
+    return String(a.staffName || '').localeCompare(String(b.staffName || ''));
+  });
+}
+
+const MONTH_ABBR = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+
+/** 'YYYY-MM-DD' → "NOV 2026" ('' when missing/invalid). */
+export function monthHeader(iso) {
+  const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(String(iso || ''));
+  if (!m) return '';
+  return `${MONTH_ABBR[Number(m[2]) - 1] || ''} ${m[1]}`;
+}
+
+/**
+ * Sort then group by the month of the START date. Months follow the row order,
+ * so nearest-first (default) or newest-first (Past) both read top to bottom.
+ * Returns [{ key: '2026-11', label: 'NOV 2026', rows: [...] }].
+ */
+export function groupByMonth(rows, { newestFirst = false } = {}) {
+  const groups = [];
+  const byKey = new Map();
+  sortByStart(rows, { newestFirst }).forEach((row) => {
+    const key = String(row.starts_on || '').slice(0, 7) || 'unknown';
+    let g = byKey.get(key);
+    if (!g) {
+      g = { key, label: monthHeader(row.starts_on) || 'NO DATE', rows: [] };
+      byKey.set(key, g);
+      groups.push(g);
+    }
+    g.rows.push(row);
+  });
+  return groups;
+}
