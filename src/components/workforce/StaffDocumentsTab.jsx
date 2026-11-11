@@ -17,12 +17,23 @@ const DOC_CATEGORIES = [
   "Health Screening (LIC503)",
   "LIC501",
   "LIC508D",
+  "LIC308",
+  "LIC9163",
+  "Fingerprints",
+  "SOC341",
+  "Association",
+  "Admin Cert",
   "Background Check",
   "ID / Passport",
   "Training Certificate",
   "Corrective Action",
   "Other",
 ];
+
+// Display names where the tab label differs from the stored value. Files are
+// tagged with the stored name (card_title_or_source_group), so LIC508D must
+// stay as-is or existing files would vanish from the tab.
+const TAB_LABELS = { LIC508D: "LIC508 / 508D" };
 
 // Tabs that show the "Renewal Date" box (care_home_file.expiration_date). Only
 // CPR/First Aid today; the column is generic, so another tab can be added here.
@@ -280,7 +291,7 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
                     : "border-transparent text-muted-foreground hover:text-foreground hover:border-border"}
                 `}
               >
-                {cat}
+                {TAB_LABELS[cat] || cat}
                 {count > 0 && (
                   <span className={`
                     inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-semibold min-w-[18px]
