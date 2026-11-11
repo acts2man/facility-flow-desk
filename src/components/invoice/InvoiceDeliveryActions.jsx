@@ -55,9 +55,13 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
         toast({ title: "Invoice sent" });
         qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
         onActionComplete?.();
+      } else if (res.data?.code === "possibly_sent") {
+        // A parked / unknown-outcome invoice (e.g. manual_delivery_required): a
+        // previous send MAY have gone out. Ask before sending again — same
+        // confirm path as Resend, but this one re-tries as Send Now.
+        setResendPrompt({ kind: "sendnow", sent_at: res.data?.sent_at ?? null, message: res.data?.error });
       } else if (res.data?.code === "already_sent") {
-        // The guard refused a duplicate. Plain, non-destructive message; Send Now
-        // never asks to override (that is the Resend button's job).
+        // A definite prior send. Send Now never overrides that (Resend's job).
         toast({ title: "Not sent", description: res.data?.error || "Already emailed — not sent again." });
       } else {
         const friendly = friendlyDeliveryError(res.data?.error);
@@ -200,8 +204,8 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
         invoice_id: invoice.id,
         resend: true,
       });
-      if (res.data?.code === "already_sent") {
-        setResendPrompt({ sent_at: res.data?.sent_at ?? invoice?.delivered_at ?? null });
+      if (res.data?.code === "already_sent" || res.data?.code === "possibly_sent") {
+        setResendPrompt({ kind: "resend", sent_at: res.data?.sent_at ?? invoice?.delivered_at ?? null, message: res.data?.error });
       } else {
         reportResend(res);
       }
@@ -212,16 +216,18 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
     setIsProcessing(false);
   };
 
-  // The user confirmed the "already emailed — send again?" prompt.
+  // The user confirmed the "send it again?" prompt. Re-tries as Send Now or
+  // Resend depending on which button opened the prompt; confirmResend is the
+  // ONLY place the front end sets it.
   const handleConfirmResend = async () => {
+    const kind = resendPrompt?.kind;
     setResendPrompt(null);
     setIsProcessing(true);
     try {
-      const res = await base44.functions.invoke("resendInvoice", {
-        invoice_id: invoice.id,
-        resend: true,
-        confirmResend: true,
-      });
+      const res = await base44.functions.invoke("resendInvoice",
+        kind === "sendnow"
+          ? { invoice_id: invoice.id, sendNow: true, confirmResend: true }
+          : { invoice_id: invoice.id, resend: true, confirmResend: true });
       reportResend(res);
     } catch (err) {
       const friendly = reportDeliveryFailure(err, "invoice resend");
@@ -303,7 +309,9 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
         <AlertDialogHeader>
           <AlertDialogTitle>Send this invoice again?</AlertDialogTitle>
           <AlertDialogDescription>
-            This invoice was already emailed{resendPromptWhen}. Send it again?
+            {resendPrompt?.message
+              ? `${resendPrompt.message}.`
+              : `This invoice was already emailed${resendPromptWhen}. Send it again?`}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

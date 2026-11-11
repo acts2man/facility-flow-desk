@@ -60,6 +60,18 @@ describe("resendInvoice confirm_resend wiring", () => {
     expect(String(res.data.error)).toMatch(/already emailed/i);
   });
 
+  it("a 409 possibly_sent is surfaced with the server's message and code", async () => {
+    invokeSpy.mockResolvedValue({
+      data: null,
+      error: { context: { json: async () => ({ ok: false, code: "possibly_sent", sent_at: "2026-11-10T00:00:00.000Z", error: "A previous send may have gone out. Check Resend, then confirm to send again" }) } },
+    });
+    const res = await base44.functions.invoke("resendInvoice", { invoice_id: "i1", sendNow: true });
+    expect(res.data.success).toBe(false);
+    expect(res.data.code).toBe("possibly_sent");
+    expect(res.data.alreadySent).toBe(false);
+    expect(String(res.data.error)).toMatch(/previous send may have gone out/i);
+  });
+
   it("tolerates an OLD function with no guard (plain success, no 409)", async () => {
     invokeSpy.mockResolvedValue({ data: { ok: true, sent: 1, results: [{ status: "sent", resend_id: "re_old" }] }, error: null });
     const res = await base44.functions.invoke("resendInvoice", { invoice_id: "i1", sendNow: true });

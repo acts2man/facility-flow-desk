@@ -918,8 +918,18 @@ const FUNCTION_ROUTES = {
           // show a plain "already emailed" toast rather than a scary error. The
           // body (on error.context) can be read only once.
           const body = await readFunctionErrorBody(error);
-          if (body && body.code === 'already_sent') {
-            return { success: false, alreadySent: true, code: 'already_sent', sent_at: body.sent_at ?? null, error: alreadyEmailedMessage(body.sent_at) };
+          if (body && (body.code === 'already_sent' || body.code === 'possibly_sent')) {
+            // 'already_sent' = a definite prior send (formatted date message).
+            // 'possibly_sent' = an unknown outcome / parked invoice; surface the
+            // server's own plain message. Both are non-destructive results the
+            // caller resolves through the "send it again?" confirm path.
+            return {
+              success: false,
+              alreadySent: body.code === 'already_sent',
+              code: body.code,
+              sent_at: body.sent_at ?? null,
+              error: body.code === 'already_sent' ? alreadyEmailedMessage(body.sent_at) : (body.error || 'A previous send may have gone out — not sent again.'),
+            };
           }
           // A non-2xx (e.g. the 422 "no prior send" guard) surfaces as a
           // FunctionsHttpError whose JSON body is only reachable via error.context.

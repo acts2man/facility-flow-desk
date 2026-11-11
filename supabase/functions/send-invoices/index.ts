@@ -267,20 +267,36 @@ Deno.serve(async (req) => {
       const t = invs[0];
       const isPastDueNotice = t?.pending_past_due_notice === true;
       if (!isPastDueNotice) {
-        let sentAt: string | null = t?.delivered_at ?? null;
-        let blocked = Boolean(t?.resend_id) || Boolean(t?.delivered_at)
+        // DEFINITE prior send: the row shows it, or a real accepted log row does.
+        const rowSent = Boolean(t?.resend_id) || Boolean(t?.delivered_at)
           || ["sent", "manual_delivered", "portal_uploaded"].includes(String(t?.delivery_status));
-        if (!blocked) {
-          // A real (non-sandbox) accepted send recorded in the log also counts,
-          // even if the row's own fields were never updated.
-          const { data: logRows } = await supa.from("invoice_delivery_log")
-            .select("sent_at,resend_id,error,sandbox").eq("invoice_id", t.id).limit(50);
-          const real = (logRows ?? []).find((r: any) => r.resend_id && !r.error && r.sandbox !== true);
-          if (real) { blocked = true; sentAt = sentAt ?? real.sent_at; }
+        // Read the real (non-sandbox) delivery log once and classify it.
+        const { data: logRows } = await supa.from("invoice_delivery_log")
+          .select("sent_at,resend_id,error,sandbox").eq("invoice_id", t.id).limit(50);
+        const realRows = (logRows ?? []).filter((r: any) => r.sandbox !== true);
+        const acceptedLog = realRows.find((r: any) => r.resend_id && !r.error);
+        // The latest real log row (by sent_at). An "outcome unknown" row is one
+        // send-invoices wrote with no resend_id and error starting with
+        // "outcome unknown:" (see writeDeliveryLog) — Resend may or may not have
+        // accepted it, so a further send might be a duplicate.
+        const latestReal = realRows.slice()
+          .sort((a: any, b: any) => String(b.sent_at ?? "").localeCompare(String(a.sent_at ?? "")))[0] ?? null;
+        const latestIsUnknown = Boolean(latestReal) && !latestReal.resend_id
+          && typeof latestReal.error === "string" && latestReal.error.startsWith("outcome unknown:");
+
+        if (rowSent || acceptedLog) {
+          const sentAt = t?.delivered_at ?? acceptedLog?.sent_at ?? t?.last_delivery_attempted_at ?? null;
+          return json({ ok: false, error: "already sent", code: "already_sent", sent_at: sentAt }, 409);
         }
-        if (blocked) {
-          return json({ ok: false, error: "already sent", code: "already_sent",
-            sent_at: sentAt ?? t?.last_delivery_attempted_at ?? null }, 409);
+        // POSSIBLY sent: an unknown-outcome parks the invoice as
+        // manual_delivery_required with no resend_id, and a never-delivered
+        // 'failed' reminder also lands there (decided). The row never shows a
+        // delivered send, so the old guard let Send Now through — after the
+        // 24h idempotency key expires that could be a real duplicate. Ask first.
+        if (String(t?.delivery_status) === "manual_delivery_required" || latestIsUnknown) {
+          const sentAt = latestReal?.sent_at ?? t?.last_delivery_attempted_at ?? null;
+          return json({ ok: false, code: "possibly_sent", sent_at: sentAt,
+            error: "A previous send may have gone out. Check Resend, then confirm to send again" }, 409);
         }
       }
     }
