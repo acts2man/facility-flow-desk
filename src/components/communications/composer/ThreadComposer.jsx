@@ -24,6 +24,7 @@ import RecipientAutocomplete from "../RecipientAutocomplete";
 import SaveAsContactOptions from "../SaveAsContactOptions";
 import { useSaveAsContact } from "@/hooks/useSaveAsContact";
 import { cleanAddressList, describeSaveResult } from "@/lib/emailRecipients";
+import { sanitizeOutgoingEmailHtml } from "@/lib/emailHtmlColors";
 
 // ── Shared composer chrome helpers ─────────────────────────────────────────
 // These were lifted verbatim from GHLThreadPanel so the pop-out composer
@@ -607,7 +608,7 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
           conversation_id: targetThreadId,
           thread_id: targetThreadId,
           text: emailPlainText.trim(),
-          body_html: bodyHtml,
+          body_html: sanitizeOutgoingEmailHtml(bodyHtml),
           subject: subject.trim() || `Re: ${thread.subject || "(No subject)"}`,
           cc: ccList || undefined,
           bcc: bccList || undefined,
