@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -6,16 +6,22 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/components/ui/use-toast";
-import { Send, SendHorizonal, CheckCircle2, XCircle, Loader2, Clock } from "lucide-react";
+import { SendHorizonal, CheckCircle2, XCircle, Loader2, Clock } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { formatCurrency } from "@/lib/financeUtils";
 import { reportDeliveryFailure } from "@/lib/invoiceDeliveryErrors";
+import { classifyFlushResult } from "@/lib/queuedFlushResult";
 
+// Stuck queued invoices. ONE invoice at a time, per row — there is deliberately
+// no bulk-send button: resendInvoice returns { success:false } (it does not
+// throw) for a 409 guard, a 422, a parked invoice or a server error, so a blind
+// loop used to mark every one of those a green "Sent". Each row now shows its
+// own real result (Sent / Already emailed / Failed with the reason).
 export default function QueuedInvoiceFlush() {
   const qc = useQueryClient();
   const { toast } = useToast();
-  const [rowStatus, setRowStatus] = useState({}); // { [invoice_id]: 'sending' | 'sent' | 'failed' }
-  const [sendingAll, setSendingAll] = useState(false);
+  // { [invoice_id]: { state: 'sending'|'sent'|'already'|'failed', msg?: string } }
+  const [rowStatus, setRowStatus] = useState({});
 
   const { data: invoices = [], isLoading, refetch } = useQuery({
     queryKey: ["accounting-invoices", "queued"],
@@ -32,54 +38,22 @@ export default function QueuedInvoiceFlush() {
     [residents]
   );
 
+  const setRow = (id, state, msg) => setRowStatus(prev => ({ ...prev, [id]: { state, msg } }));
+
   const sendOne = async (invoice_id) => {
-    setRowStatus(prev => ({ ...prev, [invoice_id]: "sending" }));
+    setRow(invoice_id, "sending");
     try {
       const res = await base44.functions.invoke("resendInvoice", { invoice_id, sendNow: true });
-      if (res?.data?.code === "already_sent") {
-        // Repeat-send guard refused a duplicate (no confirm_resend here). Leave
-        // the row alone and say so plainly rather than marking it freshly sent.
-        setRowStatus(prev => ({ ...prev, [invoice_id]: "already" }));
-        toast({ title: "Not sent", description: res.data?.error || "Already emailed — not sent again." });
-        return;
-      }
-      setRowStatus(prev => ({ ...prev, [invoice_id]: "sent" }));
+      const { state, msg } = classifyFlushResult(res?.data);
+      setRow(invoice_id, state, msg);
+      if (state === "sent") refetch();
+      else if (state === "failed") toast({ title: "Send failed", description: msg, variant: "destructive" });
     } catch (err) {
-      setRowStatus(prev => ({ ...prev, [invoice_id]: "failed" }));
       const friendly = reportDeliveryFailure(err, "invoice flush");
+      setRow(invoice_id, "failed", friendly);
       toast({ title: "Send failed", description: friendly, variant: "destructive" });
     }
   };
-
-  const sendAll = async () => {
-    setSendingAll(true);
-    let sent = 0;
-    let failed = 0;
-    for (const inv of invoices) {
-      if (rowStatus[inv.id] === "sent") continue;
-      setRowStatus(prev => ({ ...prev, [inv.id]: "sending" }));
-      try {
-        const res = await base44.functions.invoke("resendInvoice", { invoice_id: inv.id, sendNow: true });
-        if (res?.data?.code === "already_sent") {
-          setRowStatus(prev => ({ ...prev, [inv.id]: "already" }));
-        } else {
-          setRowStatus(prev => ({ ...prev, [inv.id]: "sent" }));
-          sent++;
-        }
-      } catch {
-        setRowStatus(prev => ({ ...prev, [inv.id]: "failed" }));
-        failed++;
-      }
-    }
-    setSendingAll(false);
-    toast({
-      title: `Flush complete — ${sent} sent${failed > 0 ? `, ${failed} failed` : ""}`,
-    });
-    qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
-    refetch();
-  };
-
-  const pendingCount = invoices.filter(inv => rowStatus[inv.id] !== "sent").length;
 
   if (isLoading) return null;
   if (invoices.length === 0) return null;
@@ -87,27 +61,14 @@ export default function QueuedInvoiceFlush() {
   return (
     <Card className="border-orange-200">
       <CardHeader className="pb-3">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Clock className="w-4 h-4 text-orange-600" />
-            <CardTitle className="text-sm font-medium">Stuck Queued Invoices</CardTitle>
-            <Badge className="bg-orange-100 text-orange-800 border-0">{invoices.length}</Badge>
-          </div>
-          <Button
-            size="sm"
-            disabled={sendingAll || pendingCount === 0}
-            onClick={sendAll}
-            className="h-7 text-xs gap-1.5"
-          >
-            {sendingAll ? (
-              <><Loader2 className="w-3 h-3 animate-spin" />Sending...</>
-            ) : (
-              <><Send className="w-3 h-3" />Send All ({pendingCount})</>
-            )}
-          </Button>
+        <div className="flex items-center gap-2">
+          <Clock className="w-4 h-4 text-orange-600" />
+          <CardTitle className="text-sm font-medium">Stuck Queued Invoices</CardTitle>
+          <Badge className="bg-orange-100 text-orange-800 border-0">{invoices.length}</Badge>
         </div>
         <p className="text-xs text-muted-foreground mt-1">
-          These invoices are stuck in <code className="bg-muted px-1 rounded">queued</code> state — the scheduler is disabled. Use "Send Now" per row or "Send All" to flush them.
+          These invoices are stuck in <code className="bg-muted px-1 rounded">queued</code> state — the scheduler is disabled.
+          Send invoices one at a time from each invoice so each result can be checked.
         </p>
       </CardHeader>
       <CardContent className="p-0 pb-2">
@@ -125,7 +86,8 @@ export default function QueuedInvoiceFlush() {
           <TableBody>
             {invoices.map(inv => {
               const resident = residentMap[inv.resident_id];
-              const status = rowStatus[inv.id];
+              const row = rowStatus[inv.id] || {};
+              const status = row.state;
               return (
                 <TableRow key={inv.id} className={status === "sent" ? "opacity-50" : ""}>
                   <TableCell className="font-mono text-xs">{inv.number || "—"}</TableCell>
@@ -147,8 +109,13 @@ export default function QueuedInvoiceFlush() {
                         <CheckCircle2 className="w-3.5 h-3.5" />Sent
                       </span>
                     )}
+                    {status === "already" && (
+                      <span className="flex items-center gap-1 text-xs text-amber-600 font-medium" title={row.msg}>
+                        <XCircle className="w-3.5 h-3.5" />{row.msg || "Already emailed"}
+                      </span>
+                    )}
                     {status === "failed" && (
-                      <span className="flex items-center gap-1 text-xs text-red-600 font-medium">
+                      <span className="flex items-center gap-1 text-xs text-red-600 font-medium" title={row.msg}>
                         <XCircle className="w-3.5 h-3.5" />Failed
                       </span>
                     )}
@@ -162,7 +129,6 @@ export default function QueuedInvoiceFlush() {
                         size="sm"
                         variant="outline"
                         className="h-7 text-xs gap-1"
-                        disabled={sendingAll}
                         onClick={() => sendOne(inv.id)}
                       >
                         <SendHorizonal className="w-3 h-3" />Send Now
