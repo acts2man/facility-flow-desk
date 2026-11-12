@@ -46,7 +46,7 @@ Read and write are identical. Explicit whitelist — **no admin/ED fallthrough**
 | Role | care | billing_general | billing_collections | administrative | internal |
 |------|:--:|:--:|:--:|:--:|:--:|
 | caregiver | ✓ | ✗ | ✗ | ✗ | ✗ |
-| placement_agent (tab hidden) | ✗ | ✗ | ✗ | ✗ | ✗ |
+| placement_agent (changed 2026-11-12, owner decision) | ✓ | ✓ | ✓ | ✓ | ✓ |
 | accounting_manager | ✓ | ✓ | ✓ | ✓ | ✓ |
 | home_admin | ✓ | ✓ | ✓ | ✓ | ✓ |
 | home_director | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -131,8 +131,8 @@ The accounting manager override was added in PR #296 and is intended.
 
 ## UI
 
-- **Tab**: `ResidentDetail` renames "Care Notes" → **"Notes"**; tab hidden entirely
-  for `placement_agent`. Deep link `/residents/:id?tab=notes&note=<id>` highlights
+- **Tab**: `ResidentDetail` renames "Care Notes" → **"Notes"**; shown to every role
+  with any note access, including `placement_agent` since 2026-11-12. Deep link `/residents/:id?tab=notes&note=<id>` highlights
   and scrolls to a note. An unreadable `?note` falls through silently (the feed
   only contains readable notes — nothing to highlight, no error).
 - **Composer**: write-gated type chips, body, collapsible follow-up (date default
