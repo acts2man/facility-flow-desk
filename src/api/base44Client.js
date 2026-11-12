@@ -181,6 +181,29 @@ async function readFunctionError(error, fallback) {
   return error?.message || fallback;
 }
 
+// Read the FULL structured JSON body of a non-2xx edge response (the Response
+// on error.context can be read only ONCE, so callers that need the body use
+// this instead of readFunctionError). Returns the parsed object or null.
+async function readFunctionErrorBody(error) {
+  const ctx = error?.context;
+  try {
+    if (ctx && typeof ctx.json === 'function') return await ctx.json();
+    if (ctx && typeof ctx === 'object') return ctx;
+  } catch (_) { /* not JSON */ }
+  return null;
+}
+
+// Plain-language "already emailed" message for the send-invoices 409 guard.
+function alreadyEmailedMessage(sentAt) {
+  let when = '';
+  if (sentAt) {
+    try {
+      when = ` on ${new Date(sentAt).toLocaleDateString('en-US', { timeZone: 'America/Los_Angeles', month: 'short', day: 'numeric', year: 'numeric' })}`;
+    } catch { when = ''; }
+  }
+  return `Already emailed${when} — not sent again.`;
+}
+
 // ---------------------------------------------------------------------------
 // Backend-function routing. Each Base44 function name maps to a Supabase RPC
 // plus an `args(payload)` mapper that translates the EXISTING call-site payload
@@ -881,14 +904,36 @@ const FUNCTION_ROUTES = {
             invoice_id: p.invoice_id,
             ...(p.sendNow ? { force_real: true } : {}),
             ...(p.resend ? { require_prior_send: true } : {}),
+            // confirm_resend bypasses the server's repeat-send guard. It is sent
+            // ONLY when the caller explicitly confirmed a resend (p.confirmResend,
+            // set by InvoiceDeliveryActions' Resend button after its "already
+            // emailed on <date>, send again?" dialog). Send Now and every other
+            // caller leave it off, so the guard can 409 a duplicate.
+            ...(p.confirmResend ? { confirm_resend: true } : {}),
           },
         });
         if (error) {
+          // The repeat-send guard answers 409 { code:"already_sent", sent_at }.
+          // Surface it as a structured, non-destructive result so the caller can
+          // show a plain "already emailed" toast rather than a scary error. The
+          // body (on error.context) can be read only once.
+          const body = await readFunctionErrorBody(error);
+          if (body && (body.code === 'already_sent' || body.code === 'possibly_sent')) {
+            // 'already_sent' = a definite prior send (formatted date message).
+            // 'possibly_sent' = an unknown outcome / parked invoice; surface the
+            // server's own plain message. Both are non-destructive results the
+            // caller resolves through the "send it again?" confirm path.
+            return {
+              success: false,
+              alreadySent: body.code === 'already_sent',
+              code: body.code,
+              sent_at: body.sent_at ?? null,
+              error: body.code === 'already_sent' ? alreadyEmailedMessage(body.sent_at) : (body.error || 'A previous send may have gone out — not sent again.'),
+            };
+          }
           // A non-2xx (e.g. the 422 "no prior send" guard) surfaces as a
           // FunctionsHttpError whose JSON body is only reachable via error.context.
-          // Read it so the structured { error } reaches the toast instead of the
-          // generic "Failed to send a request to the Edge Function".
-          const msg = await readFunctionError(error, 'send failed');
+          const msg = (body && body.error) || await readFunctionError(error, 'send failed');
           return { success: false, error: msg };
         }
         const result = Array.isArray(data?.results) ? data.results[0] : null;
