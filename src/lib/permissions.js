@@ -2077,7 +2077,7 @@ export const NOTE_TYPES = [
 const ALL_NOTE_TYPES = Object.freeze([...NOTE_TYPES]);
 export const NOTE_TYPE_MATRIX = Object.freeze({
   caregiver: ["care"],
-  placement_agent: [], // tab hidden entirely
+  placement_agent: ALL_NOTE_TYPES, // owner decision 2026-11-12: full resident-tab access (PIN-locked items stay locked via canAccessSSN)
   accounting_manager: ALL_NOTE_TYPES,
   home_admin: ALL_NOTE_TYPES,
   home_director: ALL_NOTE_TYPES,

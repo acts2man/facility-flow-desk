@@ -369,7 +369,7 @@ export default function ResidentNotesTab({ residentId, focusNoteId }) {
     setCompletionState({ note, followUp });
   };
 
-  // ── No-access guard (defensive; tab is hidden upstream for placement_agent) ──
+  // ── No-access guard (defensive; only roles with no note access, e.g. compliance_manager) ──
   if (visibleTypes.length === 0) {
     return (
       <div className="text-center py-10 text-muted-foreground text-sm border border-dashed rounded-lg">
