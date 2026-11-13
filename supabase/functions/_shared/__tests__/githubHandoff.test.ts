@@ -139,3 +139,32 @@ describe("cleanText: what the administrator sees is what the agent reads", () =>
     expect(a.body).toContain("visible  text end");
   });
 });
+
+// Modelled on the first live investigation (issue #1035): GitHub comment ids are now larger than 1e9, the owner's own login posts the comments,
+// and the first line is the marker. These were silently ignored before (the id check capped at 1e9), so the CRM never imported them.
+describe("issue comments modelled on the first live run", () => {
+  const REF = "06247d66-81ab-449f-85a1-143adb007977";
+  const payload = (kind: string, id: number, over: any = {}) => ({
+    action: "created", repository: { full_name: REPO }, sender: { login: "acts2man" }, issue: { number: 1035, user: { login: "care-hub-crm[bot]" } },
+    comment: { id, body: `<!-- care-hub:${kind} v1 ref=${REF} -->\n**${kind}**\n\nsynthetic text`, user: { login: "acts2man" } }, ...over,
+  });
+  it("accepts comment ids above one billion (finding, plan, question)", () => {
+    for (const [kind, id] of [["finding", 6862477288], ["plan", 6862478971], ["question", 6862478972]] as const) {
+      const s: any = summarizeEvent("issue_comment", payload(kind, id));
+      expect(s.ignore).toBeUndefined(); expect(s).toMatchObject({ kind: "issue_comment", issue_number: 1035, comment_id: id, comment_kind: kind, sender: "acts2man" });
+      expect(s.comment_text).toContain(`care-hub:${kind} v1 ref=${REF}`);
+    }
+  });
+  it("still refuses nonsense ids, other repositories, edits, pull requests and unmarked comments", () => {
+    expect((summarizeEvent("issue_comment", payload("plan", 0)) as any).ignore).toBeTruthy();
+    expect((summarizeEvent("issue_comment", payload("plan", 1e17)) as any).ignore).toBeTruthy();
+    expect((summarizeEvent("issue_comment", payload("plan", -5)) as any).ignore).toBeTruthy();
+    expect((summarizeEvent("issue_comment", payload("plan", 6862478971, { repository: { full_name: "evil/other" } })) as any).ignore).toBe("other repository");
+    expect((summarizeEvent("issue_comment", payload("plan", 6862478971, { action: "edited" })) as any).ignore).toBeTruthy();
+    expect((summarizeEvent("issue_comment", payload("plan", 6862478971, { issue: { number: 1035, pull_request: {} } })) as any).ignore).toBe("comment on a pull request");
+    const plain: any = summarizeEvent("issue_comment", payload("plan", 6862478971, { comment: { id: 6862478971, body: "looks good, thanks" } }));
+    expect(plain.comment_kind).toBeNull(); expect(plain.comment_text).toBeNull();
+    const forged: any = summarizeEvent("issue_comment", payload("plan", 6862478971, { comment: { id: 6862478971, body: "text first\n<!-- care-hub:plan v1 ref=" + REF + " -->" } }));
+    expect(forged.comment_kind).toBeNull();
+  });
+});

@@ -24,5 +24,7 @@ Deno.serve(async (req) => {
       return data;
     },
   }, raw, req.headers);
+  // An ignored delivery is answered 202 and is otherwise invisible: log the (non-sensitive) reason so a silent drop can be diagnosed.
+  if (r.status === 202) console.log("webhook ignored:", String((r.body as any)?.ignored ?? "").slice(0, 80));
   return new Response(JSON.stringify(r.body), { status: r.status, headers: { "Content-Type": "application/json" } });
 });

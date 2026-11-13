@@ -41,3 +41,11 @@ Create the direct assignment (or use the real ticket): `Cash Not Deposited check
 
 ## If something does not match
 Switch the CRM handoff off, pause the task, and send me the run log and the issue number. Typical causes: the task did not load `.claude/` (the prompt still carries every rule), the guard variable is missing, or the trigger did not fire (check the hourly event cap).
+
+## Resuming a run whose plan did not reach the CRM (issue #1035)
+The first live run posted its finding and plan comments, but the CRM never imported them: GitHub comment ids are now larger than 1e9 and the webhook reducer rejected them (answered `202 ignored`). Fixed in `fix: import finding/question/plan comments` (comment ids, "Refresh from GitHub" now replays comments, one message per GitHub comment id). To resume **without re-running the investigation**:
+1. Merge the PR (it carries migration `20261113210000_ai_developer_github_comment_sync.sql`; check the ledger shows it).
+2. Redeploy both functions by hand: `supabase functions deploy ai-dev-github` and `supabase functions deploy github-engineering-webhook --no-verify-jwt`.
+3. CRM → AI Developer → open the thread → GitHub handoff → **Refresh from GitHub**. The finding and plan appear in the conversation, the thread shows "Plan proposed", and **Approve this plan** is offered. Nothing is sent to GitHub by refresh.
+4. Read the plan, approve it, then continue as in section A step 5.
+Future comments arrive through the webhook as before; the comment id makes a refresh and the webhook agree on one message.

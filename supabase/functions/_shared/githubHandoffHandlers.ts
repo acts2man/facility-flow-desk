@@ -5,6 +5,7 @@
 
 import { identifyModule, touchesProtectedModule } from "./triageClassification.ts";
 import {
+  REPO,
   buildAssignment, scanAssignment, sha256Hex, summarizeEvent, verifySignature, type AssignmentKind, type AssignmentInput,
   STATUS_LABELS, type Finding,
 } from "./githubHandoff.ts";
@@ -114,6 +115,7 @@ export type RefreshDeps = {
   getLinkRef(linkId: string): Promise<string>;
   gh: {
     issueEvents(n: number): Promise<Array<{ id: number; event: string; actor: string; label: string | null }>>;
+    issueComments(n: number): Promise<Array<{ id: number; author: string; body: string }>>;
     pullsForRef(ref: string): Promise<Array<{ number: number; html_url: string; draft: boolean; merged: boolean; state: string; head_sha: string; author: string }>>;
     checkRuns(sha: string): Promise<Array<{ name: string; status: string; conclusion: string | null; app: string | null }>>;
   };
@@ -124,13 +126,23 @@ export async function handleRefresh(d: RefreshDeps, input: any): Promise<Res> {
   if (!uuid(input?.thread_id)) return res(400, { error: "thread_id is required" });
   let links: any[]; try { links = await d.status(input.thread_id); } catch (e) { return refusal(e); }
   const live = links.filter((l) => l.issue_number && !["superseded", "failed"].includes(l.status)).slice(0, 3);
-  let applied = 0;
+  let applied = 0; const nonce = Date.now().toString(36);
   try {
     for (const l of live) {
       const ref = await d.getLinkRef(l.id);
       for (const ev of await d.gh.issueEvents(l.issue_number)) {
         const kind = ev.event === "labeled" ? "issue_label" : ev.event === "closed" ? "issue_closed" : "issue_reopened";
         await d.applyEvent(`sync:i${l.issue_number}:e${ev.id}`, "issues", ev.event, { kind, sender: ev.actor, issue_number: l.issue_number, ...(ev.label ? { label: ev.label } : {}) }); applied++;
+      }
+      // The agent's finding / question / plan comments go through the SAME reducer and the SAME database rules as a webhook delivery: the sender must be an
+      // allow-listed login, the marker's ref must be this assignment's, and the comment id makes the import idempotent (a comment is never imported twice,
+      // whichever path delivers it first). The delivery id carries a per-refresh nonce so a comment rejected earlier (for instance before the agent login was
+      // configured) is judged again; applied comments are de-duplicated by comment id, not by delivery id.
+      for (const c of await d.gh.issueComments(l.issue_number)) {
+        const s = summarizeEvent("issue_comment", { action: "created", repository: { full_name: REPO }, sender: { login: c.author }, issue: { number: l.issue_number }, comment: { id: c.id, body: c.body } });
+        if ("ignore" in s || !(s as any).comment_kind) continue;
+        const r = await d.applyEvent(`sync:i${l.issue_number}:c${c.id}:${nonce}`, "issue_comment", "created", s as any) as any;
+        if (r?.applied) applied++;
       }
       for (const pr of await d.gh.pullsForRef(ref)) {
         await d.applyEvent(`sync:p${pr.number}:${pr.head_sha.slice(0, 12)}:${pr.state}${pr.merged ? "m" : ""}`, "pull_request", "synchronize",
