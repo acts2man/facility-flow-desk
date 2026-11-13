@@ -12,6 +12,27 @@ const BOOKKEEPING_EMAIL = "bookkeeping.department02@gmail.com";
 const USD = (n) =>
   `$${(Number(n) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+// A voided or soft-deleted entry is removed from the account entirely — it never
+// counts toward any balance/owed total. Shared by PniTab (screen) and the ledger
+// PDF so the two can never disagree.
+export const isPniRemoved = (t) => !!t?.voided_at || !!t?.deleted_at;
+
+/**
+ * Account totals from a raw pni_transaction list — the single implementation
+ * used by the PNI tab and the ledger PDF. Voided/soft-deleted rows and
+ * written-off (reimbursable === false) purchases never count.
+ */
+export function computePniTotals(transactions = []) {
+  let totalDeposited = 0, totalSpent = 0;
+  for (const t of transactions) {
+    if (isPniRemoved(t)) continue;
+    const amt = Number(t.amount) || 0;
+    if (t.txn_type === "deposit") totalDeposited += amt;
+    else if (t.txn_type === "purchase" && t.reimbursable !== false) totalSpent += amt;
+  }
+  return { totalDeposited, totalSpent, balance: totalDeposited - totalSpent };
+}
+
 function txnTime(t) {
   const d = t.transaction_date || t.created_date || t.created_at;
   return d ? new Date(d).getTime() : 0;
@@ -31,7 +52,7 @@ export function computeOwedCycle(transactions = []) {
   // Voided or soft-deleted entries are removed from the account entirely — they
   // never affect the owed cycle, the reset points, or which transactions land on
   // a statement.
-  const active = transactions.filter((t) => !t.voided_at && !t.deleted_at);
+  const active = transactions.filter((t) => !isPniRemoved(t));
   const sorted = [...active].sort((a, b) => {
     const ta = txnTime(a), tb = txnTime(b);
     if (ta !== tb) return ta - tb;
@@ -392,20 +413,26 @@ export async function buildPniLedgerPdf({
   );
   y += 8;
 
-  // Running balance, oldest-first. Written-off (non-reimbursable) purchases stay
-  // visible but do not move the balance and carry no per-row balance ("—") —
-  // matching the on-screen PNI ledger in PniTab.
-  const oldestFirst = [...transactions].sort((a, b) => txnTime(a) - txnTime(b));
-  let run = 0, totalDeposited = 0, totalSpent = 0;
+  // Running balance, oldest-first. Same rules as the on-screen PNI ledger in
+  // PniTab: soft-deleted rows are hidden entirely; voided and written-off rows
+  // stay visible but do not move the balance and carry no per-row balance ("—").
+  // Totals come from computePniTotals (the same function the screen uses).
+  const visibleTxns = transactions.filter((t) => !t.deleted_at);
+  const oldestFirst = [...visibleTxns].sort((a, b) => txnTime(a) - txnTime(b));
+  let run = 0;
   const ledgerRows = oldestFirst.map((t) => {
     const amt = Number(t.amount) || 0;
     const isDeposit = t.txn_type === "deposit";
+    const voided = !!t.voided_at;
     const writtenOff = t.txn_type === "purchase" && t.reimbursable === false;
-    if (isDeposit) { run += amt; totalDeposited += amt; }
-    else if (t.txn_type === "purchase" && t.reimbursable !== false) { run -= amt; totalSpent += amt; }
-    return { t, amt, isDeposit, writtenOff, running: writtenOff ? null : run };
+    const inactive = voided || writtenOff;
+    if (!inactive) {
+      if (isDeposit) run += amt;
+      else if (t.txn_type === "purchase") run -= amt;
+    }
+    return { t, amt, isDeposit, voided, writtenOff, running: inactive ? null : run };
   });
-  const currentBalance = totalDeposited - totalSpent;
+  const { totalDeposited, totalSpent, balance: currentBalance } = computePniTotals(transactions);
 
   // Column anchors (two right-aligned numeric columns at the right edge).
   const colDate = margin + 2;
@@ -440,7 +467,8 @@ export async function buildPniLedgerPdf({
     if (y > pageHeight - margin - 24) { doc.addPage(); y = margin; drawHeader(); doc.setFontSize(8); }
     const t = r.t;
     const d = t.transaction_date ? format(parseISO(t.transaction_date), "MM/dd/yyyy") : "—";
-    const typeLabel = r.isDeposit ? "Deposit" : (r.writtenOff ? "Purchase (WO)" : "Purchase");
+    const baseType = r.isDeposit ? "Deposit" : (r.writtenOff ? "Purchase (WO)" : "Purchase");
+    const typeLabel = r.voided ? `${baseType} (Void)` : baseType;
     const desc = doc.splitTextToSize(t.description || "—", colSrc - colDesc - 2)[0] || "—";
     const srcRaw = r.isDeposit
       ? ([t.source_name, t.reference_number ? `#${t.reference_number}` : null].filter(Boolean).join(" · ") || "—")
@@ -453,7 +481,7 @@ export async function buildPniLedgerPdf({
     doc.text(src, colSrc, y);
 
     // Amount — color-coded (deposit green, purchase red, written-off grey).
-    if (r.writtenOff) doc.setTextColor(120, 120, 120);
+    if (r.writtenOff || r.voided) doc.setTextColor(120, 120, 120);
     else if (r.isDeposit) doc.setTextColor(5, 150, 105);
     else doc.setTextColor(225, 29, 72);
     doc.text(`${r.isDeposit ? "+" : "−"}${USD(r.amt)}`, colAmtR, y, { align: "right" });
@@ -489,7 +517,7 @@ export async function buildPniLedgerPdf({
 
   doc.setFont(undefined, "normal");
   doc.setFontSize(8);
-  doc.text(`Questions: ${facilityEmail} · ${BOOKKEEPING_EMAIL}`, margin, y);
+  doc.text("Questions: contact billing@sacseniorcarecrm.com", margin, y);
 
   return { doc, blob: doc.output("blob") };
 }
