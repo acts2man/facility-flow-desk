@@ -190,6 +190,8 @@ export type Ignored = { ignore: string };
 const REF_IN_BODY = /(?:^|\n)care-hub-ref: ([0-9a-f-]{36})\s*(?:\n|$)/;
 const str = (v: unknown, n = 200) => (typeof v === "string" ? v.slice(0, n) : "");
 const int = (v: unknown) => (Number.isInteger(v) && (v as number) > 0 && (v as number) < 1e9 ? (v as number) : 0);
+/** GitHub comment / event ids are 64-bit and have passed 6 billion (the first live comment ids were ~6.86e9): accept any positive safe integer, never a lossy one. */
+const bigId = (v: unknown) => (Number.isSafeInteger(v) && (v as number) > 0 ? (v as number) : 0);
 
 /** Only repository facts GitHub itself sent; comment text is passed through only for the two marked kinds and is length-capped. */
 export function summarizeEvent(event: string, p: any): EventSummary | Ignored {
@@ -207,7 +209,7 @@ export function summarizeEvent(event: string, p: any): EventSummary | Ignored {
     return { ignore: `issues.${action}` };
   }
   if (event === "issue_comment" && action === "created") {
-    const n = int(p.issue?.number); const id = int(p.comment?.id); if (!n || !id) return { ignore: "no issue / comment id" };
+    const n = int(p.issue?.number); const id = bigId(p.comment?.id); if (!n || !id) return { ignore: "no issue / comment id" };
     if (p.issue?.pull_request) return { ignore: "comment on a pull request" };
     const text = str(p.comment?.body, 9000);
     const first = text.split("\n", 1)[0];

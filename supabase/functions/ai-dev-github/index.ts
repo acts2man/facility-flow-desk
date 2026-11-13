@@ -11,7 +11,7 @@
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { handlePreview, handleSend, handleRefresh } from "../_shared/githubHandoffHandlers.ts";
-import { installationToken, ensureLabels, findIssueByRef, createIssue, readIssueEvents, readPullsForRef, readCheckRuns } from "../_shared/githubApp.ts";
+import { installationToken, ensureLabels, findIssueByRef, createIssue, readIssueEvents, readIssueComments, readPullsForRef, readCheckRuns } from "../_shared/githubApp.ts";
 
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
@@ -40,6 +40,7 @@ Deno.serve(async (req) => {
     getLinkRef: async (id: string) => (await rpc(svc, "ai_dev_gh_link_for_send", { p_link_id: id })).ref as string,
     gh: {
       issueEvents: async (n: number) => readIssueEvents(fetch, await gtoken(), n),
+      issueComments: async (n: number) => readIssueComments(fetch, await gtoken(), n),
       pullsForRef: async (ref: string) => readPullsForRef(fetch, await gtoken(), ref),
       checkRuns: async (sha: string) => readCheckRuns(fetch, await gtoken(), sha),
     },

@@ -35,7 +35,7 @@ export default function GithubHandoffPanel({ thread }) {
   });
   const links = linksQ.data || [];
   const kinds = availableKinds({ thread, links });
-  const refresh = () => { qc.invalidateQueries({ queryKey: ["gh-handoff-links", thread.id] }); qc.invalidateQueries({ queryKey: ["eng-thread-messages", thread.id] }); qc.invalidateQueries({ queryKey: ["eng-thread"] }); };
+  const refresh = () => { qc.invalidateQueries({ queryKey: ["gh-handoff-links", thread.id] }); qc.invalidateQueries({ queryKey: ["eng-thread-messages", thread.id] }); qc.invalidateQueries({ queryKey: ["eng-thread"] }); qc.invalidateQueries({ queryKey: ["ai-dev-overview"] }); qc.invalidateQueries({ queryKey: ["ai-dev-threads"] }); };
 
   const preview = useMutation({
     mutationFn: ({ kind, report }) => call({ action: "preview", thread_id: thread.id, kind, ...(report !== undefined && report !== null ? { report_text: report } : {}) }),
@@ -49,7 +49,7 @@ export default function GithubHandoffPanel({ thread }) {
   });
   const sync = useMutation({
     mutationFn: () => call({ action: "refresh", thread_id: thread.id }),
-    onSuccess: (r) => { setMsg(`Checked GitHub (read-only): ${r.synced} fact(s) replayed.`); refresh(); },
+    onSuccess: (r) => { setMsg(`Checked GitHub (read-only): ${r.synced} fact(s) replayed (labels, comments, pull requests, checks).`); refresh(); },
     onError: (e) => setMsg(e.message),
   });
   const abandon = useMutation({

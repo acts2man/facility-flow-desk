@@ -121,7 +121,7 @@ describe("refresh (read-only)", () => {
   it("replays who did what on the issue and the pull request through the same authorisation as a webhook", async () => {
     const applied: any[] = [];
     const d = { status: async () => [{ id: "l1", issue_number: 41, status: "investigating" }], getLinkRef: async () => REF,
-      gh: { issueEvents: async () => [{ id: 7, event: "labeled", actor: "acts2man", label: "care-hub:accepted" }, { id: 8, event: "closed", actor: "mallory", label: null }],
+      gh: { issueComments: async () => [], issueEvents: async () => [{ id: 7, event: "labeled", actor: "acts2man", label: "care-hub:accepted" }, { id: 8, event: "closed", actor: "mallory", label: null }],
             pullsForRef: async () => [{ number: 77, html_url: `https://github.com/${REPO}/pull/77`, draft: true, merged: false, state: "open", head_sha: "a".repeat(40), author: "acts2man" }],
             checkRuns: async () => [{ name: CHECK_TESTS, status: "completed", conclusion: "success", app: "github-actions" }, { name: "build", status: "completed", conclusion: "success", app: "github-actions" }] },
       applyEvent: async (delivery: string, event: string, action: string, summary: any) => { applied.push({ delivery, event, summary }); return {}; } };
@@ -129,6 +129,21 @@ describe("refresh (read-only)", () => {
     expect(applied.map((a) => a.delivery)).toEqual(["sync:i41:e7", "sync:i41:e8", `sync:p77:${"a".repeat(12)}:open`, `sync:c77:${"a".repeat(12)}:carehubtes`]);
     expect(applied[0].summary).toEqual({ kind: "issue_label", sender: "acts2man", issue_number: 41, label: "care-hub:accepted" });
     expect(applied[2].summary).toMatchObject({ kind: "pr", sender: "acts2man", pr_ref: REF }); expect(applied[3].summary).toMatchObject({ kind: "check", check_conclusion: "success", check_app: "github-actions" });
+  });
+  it("replays the agent's finding / question / plan comments (ids above 1e9) with the AUTHOR as sender, and skips everything else", async () => {
+    const applied: any[] = [];
+    const mk = (kind: string) => `<!-- care-hub:${kind} v1 ref=${REF} -->\nbody of ${kind}`;
+    const comments = [{ id: 6862477288, author: "acts2man", body: mk("finding") }, { id: 6862478971, author: "acts2man", body: mk("plan") },
+      { id: 6862478972, author: "mallory", body: mk("plan") }, { id: 6862478973, author: "acts2man", body: "thanks, looks fine" }, { id: 6862478974, author: "acts2man", body: "intro\n" + mk("plan") }];
+    const d = { status: async () => [{ id: "l1", issue_number: 1035, status: "plan_proposed" }], getLinkRef: async () => REF,
+      gh: { issueEvents: async () => [], issueComments: async () => comments, pullsForRef: async () => [], checkRuns: async () => [] },
+      applyEvent: async (delivery: string, event: string, action: string, summary: any) => { applied.push({ delivery, event, action, summary }); return { applied: true }; } };
+    const r = await handleRefresh(d as any, { thread_id: T }); expect(r.status).toBe(200);
+    expect(applied.map((a) => a.summary.comment_id)).toEqual([6862477288, 6862478971, 6862478972]);       // the plain comment and the marker-not-on-line-one comment are never sent
+    expect(applied.map((a) => a.summary.comment_kind)).toEqual(["finding", "plan", "plan"]);
+    expect(applied.map((a) => a.summary.sender)).toEqual(["acts2man", "acts2man", "mallory"]);             // the database, not this code, rejects mallory
+    expect(applied.every((a) => a.event === "issue_comment" && a.action === "created" && /^sync:i1035:c\d+:[a-z0-9]+$/.test(a.delivery))).toBe(true);
+    expect((r.body as any).synced).toBe(3);
   });
   it("a GitHub read failure is a 502, a wrong thread is a 404, and nothing is written to GitHub", async () => {
     const bad = { status: async () => [{ id: "l1", issue_number: 41, status: "sent" }], getLinkRef: async () => REF, gh: { issueEvents: async () => { throw new Error("boom"); } }, applyEvent: vi.fn() };
@@ -152,6 +167,14 @@ describe("webhook", () => {
     for (const id of ["6f1c2d3e-0000-4000-8000-000000000001", "6f1c2d3e-0000-4000-8000-0000000000ff"])
       await handleWebhook({ secret: "s", applyEvent: apply as any }, payload, hdr({ "x-hub-signature-256": await sign("s", payload), "x-github-event": "issues", "x-github-delivery": id }));
     expect(keys[0]).toBe(keys[1]);
+  });
+  it("a signed issue_comment delivery with a 10-digit comment id reaches the database (regression: it used to be answered 202 and dropped)", async () => {
+    const REF2 = "06247d66-81ab-449f-85a1-143adb007977";
+    const body = JSON.stringify({ action: "created", repository: { full_name: REPO }, sender: { login: "acts2man" }, issue: { number: 1035 }, comment: { id: 6862478971, body: `<!-- care-hub:plan v1 ref=${REF2} -->\n**Plan**\nsynthetic` } });
+    const apply = vi.fn(async () => ({ applied: true }));
+    const r = await handleWebhook({ secret: "s", applyEvent: apply }, body, hdr({ "x-hub-signature-256": await sign("s", body), "x-github-event": "issue_comment", "x-github-delivery": DELIVERY }));
+    expect(r.status).toBe(200);
+    expect(apply).toHaveBeenCalledWith(expect.stringMatching(/^wh:[0-9a-f]{40}$/), "issue_comment", "created", expect.objectContaining({ kind: "issue_comment", comment_id: 6862478971, comment_kind: "plan", sender: "acts2man", issue_number: 1035 }));
   });
   it("401 on a forged or missing signature (nothing is applied), 500 without a configured secret, 400 on odd headers, 413 on huge bodies", async () => {
     const apply = vi.fn();

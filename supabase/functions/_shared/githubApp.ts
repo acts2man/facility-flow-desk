@@ -101,6 +101,18 @@ export async function readIssueEvents(f: F, token: string, n: number): Promise<A
   return (r.json as any[]).filter((e) => ["labeled", "closed", "reopened"].includes(e.event) && Number.isInteger(e.id))
     .map((e) => ({ id: e.id, event: String(e.event), actor: String(e.actor?.login ?? ""), label: e.label?.name ? String(e.label.name) : null }));
 }
+/** Comments on an issue (read-only), oldest first, for the replay behind "Refresh from GitHub". Up to 3 pages of 100; ids are 64-bit numbers. */
+export async function readIssueComments(f: F, token: string, n: number): Promise<Array<{ id: number; author: string; body: string }>> {
+  const out: Array<{ id: number; author: string; body: string }> = [];
+  for (let page = 1; page <= 3; page++) {
+    const r = await gh(f, token, "GET", `/repos/${REPO}/issues/${n}/comments?per_page=100&page=${page}`);
+    if (!r.ok) throw new Error(`could not read comments of issue ${n} (${r.status})`);
+    const list = (r.json as any[]) ?? [];
+    for (const c of list) if (Number.isSafeInteger(c.id) && typeof c.body === "string") out.push({ id: c.id, author: String(c.user?.login ?? ""), body: c.body });
+    if (list.length < 100) break;
+  }
+  return out;
+}
 /** Pull requests of this repository that carry a given reference line in their body (read-only). */
 export async function readPullsForRef(f: F, token: string, ref: string): Promise<Array<{ number: number; html_url: string; draft: boolean; merged: boolean; state: string; head_sha: string; author: string }>> {
   const r = await gh(f, token, "GET", `/repos/${REPO}/pulls?state=all&per_page=50&sort=created&direction=desc`);
