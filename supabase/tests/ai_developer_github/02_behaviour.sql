@@ -1,0 +1,239 @@
+\set ON_ERROR_STOP 1
+create or replace function pg_temp.expect_error(p_sql text, p_like text, p_label text) returns void language plpgsql as $$
+begin
+  begin execute p_sql; exception when others then
+    if sqlerrm ilike p_like or sqlstate ilike p_like then raise notice 'PASS %', p_label; return; end if;
+    raise exception 'FAIL %: wrong error % / %', p_label, sqlstate, sqlerrm;
+  end;
+  raise exception 'FAIL %: statement was allowed', p_label;
+end $$;
+grant execute on function pg_temp.expect_error(text, text, text) to anon, authenticated, service_role;
+create or replace function pg_temp.check(p_ok boolean, p_label text) returns void language plpgsql as $$
+begin if p_ok then raise notice 'PASS %', p_label; else raise exception 'FAIL %', p_label; end if; end $$;
+grant execute on function pg_temp.check(boolean, text) to anon, authenticated, service_role;
+\set tkt1 11111111-1111-1111-1111-111111111111
+\set tkt2 22222222-2222-2222-2222-222222222222
+\set sha1 1111111111111111111111111111111111111111111111111111111111111111
+\set sha2 2222222222222222222222222222222222222222222222222222222222222222
+\set sha3 3333333333333333333333333333333333333333333333333333333333333333
+
+-- thread for the PNI ticket (protected: billing)
+set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000a';
+select public.ai_developer_open_ticket_thread(:'tkt1') as t1 \gset
+
+-- config ---------------------------------------------------------------------------------------------------------------------------------
+select pg_temp.expect_error('select public.ai_developer_github_prepare(''' || :'t1' || ''', ''initial'')', 'P0001', 'the handoff is OFF by default');
+select pg_temp.expect_error('select public.ai_developer_github_set_config(true, null, array[''acts2man''])', '22023', 'cannot enable without the CRM app login');
+select pg_temp.expect_error('select public.ai_developer_github_set_config(true, ''care-hub-crm[bot]'', ''{}'')', '22023', 'cannot enable without a Claude Code login');
+select pg_temp.expect_error('select public.ai_developer_github_set_config(true, ''acts2man'', array[''acts2man''])', '22023', 'the CRM app cannot also be the Claude Code login');
+select pg_temp.expect_error('select public.ai_developer_github_set_config(false, ''bad login!'', ''{}'')', '22023', 'a malformed login is refused');
+set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000c';
+select pg_temp.expect_error('select public.ai_developer_github_set_config(false, null, ''{}'')', '42501', 'staff cannot change the config');
+select pg_temp.expect_error('select public.ai_developer_github_get_config()', '42501', 'staff cannot read the config');
+set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000d';
+select pg_temp.expect_error('select public.ai_developer_github_set_config(false, null, ''{}'')', '42501', 'inactive admin cannot change the config');
+select pg_temp.expect_error('select * from public.ai_developer_github_config', '%permission denied%', 'config table is not readable by browsers');
+set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000a';
+select public.ai_developer_github_set_config(true, 'care-hub-crm[bot]', array['acts2man']);
+select pg_temp.check((public.ai_developer_github_get_config()->>'enabled')::boolean and public.ai_developer_github_get_config()->'agent_logins' ? 'acts2man', 'config saved');
+
+-- who may prepare / reserve ----------------------------------------------------------------------------------------------------------------
+set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000b';
+select pg_temp.expect_error('select public.ai_developer_github_prepare(''' || :'t1' || ''', ''initial'')', 'P0002', 'another admin cannot prepare the owner thread');
+select pg_temp.expect_error('select public.ai_developer_github_reserve(''' || :'t1' || ''', ''initial'', ' || quote_literal(:'sha1') || ')', 'P0002', 'another admin cannot reserve');
+set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000c';
+select pg_temp.expect_error('select public.ai_developer_github_prepare(''' || :'t1' || ''', ''initial'')', '42501', 'staff cannot prepare');
+set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000a';
+select pg_temp.expect_error('select public.ai_developer_github_prepare(''' || :'t1' || ''', ''banana'')', '22023', 'unknown kind refused');
+select pg_temp.expect_error('select public.ai_developer_github_prepare(''' || :'t1' || ''', ''followup'')', 'P0001', 'a follow-up needs a first assignment');
+select pg_temp.expect_error('select public.ai_developer_github_prepare(''' || :'t1' || ''', ''implement'')', 'P0001', 'a protected thread is NEVER implemented by Claude Code');
+select public.ai_developer_github_prepare(:'t1', 'initial') as prep \gset
+select pg_temp.check((:'prep'::jsonb->>'seq') = '1' and :'prep'::jsonb->'thread'->>'module_id' = 'billing_invoicing' and (:'prep'::jsonb->'thread'->>'protected_review')::boolean, 'prepare returns the module and the protected flag');
+select pg_temp.check(:'prep'::jsonb->'context'->'ticket'->>'description' !~ '123-45-6789|916-555-0142|jane@example.com|123456789012', 'prepared context is redacted (no SSN, phone, email, account number)');
+select pg_temp.expect_error('select public.ai_developer_github_reserve(''' || :'t1' || ''', ''initial'', ''nothex'')', '22023', 'a bad body hash is refused');
+select pg_temp.expect_error('select * from public.ai_dev_gh_resident_names()', '%permission denied%', 'resident names are service-only');
+
+-- reserve: idempotent, one live assignment ------------------------------------------------------------------------------------------------
+select public.ai_developer_github_reserve(:'t1', 'initial', :'sha1') as r1 \gset
+select pg_temp.check(:'r1'::jsonb->>'reused' = 'false' and :'r1'::jsonb->>'seq' = '1', 'first reservation created');
+select pg_temp.check(public.ai_developer_github_reserve(:'t1', 'initial', :'sha1')->>'link_id' = :'r1'::jsonb->>'link_id', 'double click / retry returns the SAME reservation (no duplicate issue)');
+select pg_temp.expect_error('select public.ai_developer_github_reserve(''' || :'t1' || ''', ''initial'', ' || quote_literal(:'sha2') || ')', 'P0001', 'a different body while one is being created is refused');
+select pg_temp.check((select count(*) from public.ai_developer_github_link where thread_id = :'t1') = 1, 'exactly one link row');
+select pg_temp.expect_error('update public.ai_developer_github_link set status = ''accepted''', '%permission denied%', 'browser cannot write links');
+select pg_temp.expect_error('select public.ai_dev_gh_mark_sent(''' || (:'r1'::jsonb->>'link_id') || ''', 41, ''https://github.com/acts2man/facility-flow-desk/issues/41'')', '%permission denied%', 'authenticated cannot call the service-only mark_sent');
+select pg_temp.expect_error('select public.ai_dev_gh_apply_event(''deadbeef-0001'', ''issues'', ''labeled'', ''{}'')', '%permission denied%', 'authenticated cannot inject an event');
+reset role; set role anon;
+select pg_temp.expect_error('select public.ai_developer_github_status(''' || :'t1' || ''')', '%permission denied%', 'anon cannot read status');
+select pg_temp.expect_error('select public.ai_dev_gh_apply_event(''deadbeef-0002'', ''issues'', ''labeled'', ''{}'')', '%permission denied%', 'anon cannot inject an event');
+reset role;
+
+-- the edge function (service role) records the created issue -------------------------------------------------------------------------------
+set role service_role;
+select pg_temp.expect_error('select public.ai_dev_gh_mark_sent(''' || (:'r1'::jsonb->>'link_id') || ''', 41, ''https://evil.example/issues/41'')', '23514', 'only a github.com/acts2man issue url is accepted');
+select public.ai_dev_gh_mark_sent((:'r1'::jsonb->>'link_id')::uuid, 41, 'https://github.com/acts2man/facility-flow-desk/issues/41');
+select public.ai_dev_gh_mark_sent((:'r1'::jsonb->>'link_id')::uuid, 41, 'https://github.com/acts2man/facility-flow-desk/issues/41');   -- retry is a no-op
+select pg_temp.check((select status = 'sent' and issue_number = 41 from public.ai_developer_github_link where id = (:'r1'::jsonb->>'link_id')::uuid), 'link is sent');
+select pg_temp.check(array_length(public.ai_dev_gh_resident_names(), 1) = 2, 'resident names: 3 rows, the 2-letter-name stand-in is skipped');
+reset role; set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000a';
+select pg_temp.expect_error('select public.ai_developer_github_prepare(''' || :'t1' || ''', ''initial'')', 'P0001', 'no second first-assignment');
+select pg_temp.expect_error('select public.ai_developer_github_prepare(''' || :'t1' || ''', ''followup'')', 'P0001', 'no follow-up while the first is running');
+reset role;
+
+-- webhook facts ----------------------------------------------------------------------------------------------------------------------------
+set role service_role;
+select pg_temp.check((public.ai_dev_gh_apply_event('d-0000001', 'issues', 'labeled', '{"kind":"issue_label","sender":"mallory","issue_number":41,"label":"care-hub:accepted"}')->>'reason') = 'sender not authorised', 'a stranger cannot move the status');
+select pg_temp.check((public.ai_dev_gh_apply_event('d-0000002', 'issues', 'labeled', '{"kind":"issue_label","sender":"care-hub-crm[bot]","issue_number":41,"label":"care-hub:accepted"}')->>'reason') = 'sender not authorised', 'the CRM app itself cannot report Claude Code progress');
+select pg_temp.check((public.ai_dev_gh_apply_event('d-0000003', 'issues', 'labeled', '{"kind":"issue_label","sender":"ACTS2MAN","issue_number":41,"label":"care-hub:accepted"}')->>'applied')::boolean, 'the Claude Code login moves it to accepted (case-insensitive login)');
+select pg_temp.check((public.ai_dev_gh_apply_event('d-0000003', 'issues', 'labeled', '{"kind":"issue_label","sender":"acts2man","issue_number":41,"label":"care-hub:accepted"}')->>'reason') = 'duplicate', 'a redelivered event is a no-op');
+select pg_temp.check((public.ai_dev_gh_apply_event('d-0000004', 'issues', 'labeled', '{"kind":"issue_label","sender":"acts2man","issue_number":41,"label":"care-hub:investigating"}')->>'applied')::boolean, 'investigating');
+select pg_temp.check((public.ai_dev_gh_apply_event('d-0000005', 'issues', 'labeled', '{"kind":"issue_label","sender":"acts2man","issue_number":41,"label":"care-hub:accepted"}')->>'reason') = 'out of order', 'status never moves backwards');
+select pg_temp.check((public.ai_dev_gh_apply_event('d-0000006', 'issues', 'labeled', '{"kind":"issue_label","sender":"acts2man","issue_number":41,"label":"made-up-label"}')->>'reason') = 'label not tracked', 'unknown labels do nothing');
+select pg_temp.check((public.ai_dev_gh_apply_event('d-0000007', 'issues', 'labeled', '{"kind":"issue_label","sender":"acts2man","issue_number":999,"label":"care-hub:accepted"}')->>'reason') = 'no matching assignment', 'an issue we did not create is ignored');
+select public.ai_dev_gh_apply_event('d-0000008', 'issues', 'edited', '{"kind":"issue_edited","sender":"mallory","issue_number":41,"edited_body":true,"edited_title":false}') as ev1 \gset
+select pg_temp.check(:'ev1'::jsonb->>'applied' = 'true'
+                     and (select issue_modified from public.ai_developer_github_link where issue_number = 41), 'an edit of the issue text by anyone but the CRM app is flagged');
+select pg_temp.check((public.ai_dev_gh_apply_event('d-0000009', 'issues', 'edited', '{"kind":"issue_edited","sender":"care-hub-crm[bot]","issue_number":41,"edited_body":true,"edited_title":false}')->>'reason') = 'edit ignored', 'the CRM app editing its own issue is not a warning');
+select public.ai_dev_gh_apply_event('d-0000010', 'issues', 'labeled', '{"kind":"issue_label","sender":"acts2man","issue_number":41,"label":"care-hub:protected-review"}') as ev2 \gset
+select pg_temp.check(:'ev2'::jsonb->>'applied' = 'true'
+                     and (select protected_review_required from public.ai_developer_github_link where issue_number = 41), 'protected-review label sets the flag');
+
+-- the plan arrives as a marked comment; the marker must carry THIS assignment's reference
+select ref::text as ref41 from public.ai_developer_github_link where issue_number = 41 \gset
+select pg_temp.check((public.ai_dev_gh_apply_event('d-0000011', 'issue_comment', 'created', jsonb_build_object('kind','issue_comment','sender','mallory','issue_number',41,'comment_id',1,'comment_kind','plan','comment_text','<!-- care-hub:plan v1 ref='||:'ref41'||' -->'||E'\n'||'1. do evil'))->>'reason') = 'sender not authorised', 'a stranger cannot inject a plan');
+select pg_temp.check((public.ai_dev_gh_apply_event('d-0000012', 'issue_comment', 'created', jsonb_build_object('kind','issue_comment','sender','acts2man','issue_number',41,'comment_id',2,'comment_kind','plan','comment_text','<!-- care-hub:plan v1 ref=00000000-0000-4000-8000-000000000000 -->'||E'\n'||'1. do x'))->>'reason') = 'reference mismatch', 'a plan carrying another assignment''s reference is refused');
+select pg_temp.check((public.ai_dev_gh_apply_event('d-0000013', 'issue_comment', 'created', jsonb_build_object('kind','issue_comment','sender','acts2man','issue_number',41,'comment_id',3,'comment_kind','plan','comment_text','<!-- care-hub:plan v1 ref='||:'ref41'||' -->'||E'\n'||'Add the checkbox to PniTransactionDialog. Contact jane@example.com 916-555-0142'))->>'applied')::boolean, 'a marked plan from the Claude Code login is imported');
+select pg_temp.check((select kind = 'plan' and author_kind = 'claude_code' and body !~ 'jane@example.com|916-555-0142' and body like '%[email]%' from public.ai_developer_message where thread_id = :'t1' and kind = 'plan' order by id desc limit 1), 'the imported plan is redacted again on the way in');
+select pg_temp.check((select engineering_status = 'plan_proposed' from public.ai_developer_thread where id = :'t1') and (select status = 'plan_proposed' from public.ai_developer_github_link where issue_number = 41), 'thread and link are at plan proposed');
+select pg_temp.check((public.ai_dev_gh_apply_event('d-0000014', 'issue_comment', 'created', jsonb_build_object('kind','issue_comment','sender','acts2man','issue_number',41,'comment_id',4,'comment_kind',null,'comment_text',null))->>'reason') = 'comment not tracked', 'unmarked comments are not copied into the CRM');
+
+-- pull request + checks (verified by GitHub)
+select pg_temp.check((public.ai_dev_gh_apply_event('d-0000015', 'pull_request', 'opened', jsonb_build_object('kind','pr','sender','mallory','pr_number',77,'pr_url','https://github.com/acts2man/facility-flow-desk/pull/77','pr_draft',true,'pr_merged',false,'pr_state','open','pr_head_sha',repeat('a',40),'pr_ref',:'ref41'))->>'reason') = 'sender not authorised', 'a stranger cannot attach a pull request');
+select pg_temp.check((public.ai_dev_gh_apply_event('d-0000016', 'pull_request', 'opened', jsonb_build_object('kind','pr','sender','acts2man','pr_number',77,'pr_url','https://evil.example/pull/77','pr_draft',true,'pr_merged',false,'pr_state','open','pr_head_sha',repeat('a',40),'pr_ref',:'ref41'))->>'reason') = 'bad pull request url', 'only a pull request in this repository is recorded');
+select pg_temp.check((public.ai_dev_gh_apply_event('d-0000017', 'pull_request', 'opened', jsonb_build_object('kind','pr','sender','acts2man','pr_number',77,'pr_url','https://github.com/acts2man/facility-flow-desk/pull/77','pr_draft',true,'pr_merged',false,'pr_state','open','pr_head_sha',repeat('a',40),'pr_ref',:'ref41'))->>'applied')::boolean, 'the Claude Code pull request is linked by its reference line');
+select pg_temp.check((select status = 'pr_ready' and pr_draft and pr_number = 77 and status_source = 'github_pull_request' from public.ai_developer_github_link where issue_number = 41), 'Draft PR ready comes from a pull_request event');
+select pg_temp.check((public.ai_dev_gh_apply_event('d-0000018', 'check_run', 'completed', jsonb_build_object('kind','check','check_name','care-hub tests (vitest and build)','check_status','completed','check_conclusion','success','check_head_sha',repeat('a',40),'check_app','some-other-app'))->>'reason') = 'check not from GitHub Actions', 'a check from another app is ignored');
+select public.ai_dev_gh_apply_event('d-0000019', 'check_run', 'completed', jsonb_build_object('kind','check','check_name','care-hub tests (vitest and build)','check_status','completed','check_conclusion','success','check_head_sha',repeat('a',40),'check_app','github-actions')) as ev3 \gset
+select pg_temp.check(:'ev3'::jsonb->>'applied' = 'true'
+                     and (select tests_state = 'passed' from public.ai_developer_github_link where issue_number = 41), 'tests passed comes from a GitHub Actions conclusion');
+select pg_temp.check((public.ai_dev_gh_apply_event('d-0000020', 'check_run', 'completed', jsonb_build_object('kind','check','check_name','care-hub tests (vitest and build)','check_status','completed','check_conclusion','neutral','check_head_sha',repeat('a',40),'check_app','github-actions'))->>'reason') = 'check inconclusive', 'a neutral / skipped check claims nothing');
+select public.ai_dev_gh_apply_event('d-0000021', 'check_run', 'completed', jsonb_build_object('kind','check','check_name','care-hub protected-code review required (fails when protected files change)','check_status','completed','check_conclusion','failure','check_head_sha',repeat('a',40),'check_app','github-actions')) as ev4 \gset
+select pg_temp.check(:'ev4'::jsonb->>'applied' = 'true'
+                     and (select policy_state = 'protected' and protected_review_required from public.ai_developer_github_link where issue_number = 41), 'protected-path check failure = requires protected review');
+select public.ai_dev_gh_apply_event('d-0000022', 'pull_request', 'synchronize', jsonb_build_object('kind','pr','sender','acts2man','pr_number',77,'pr_url','https://github.com/acts2man/facility-flow-desk/pull/77','pr_draft',true,'pr_merged',false,'pr_state','open','pr_head_sha',repeat('b',40),'pr_ref',:'ref41')) as ev5 \gset
+select pg_temp.check(:'ev5'::jsonb->>'applied' = 'true'
+                     and (select tests_state = 'none' and policy_state = 'none' and pr_head_sha = repeat('b',40) from public.ai_developer_github_link where issue_number = 41), 'a new commit invalidates the earlier test / policy results');
+select pg_temp.check((public.ai_dev_gh_apply_event('d-0000023', 'pull_request', 'opened', jsonb_build_object('kind','pr','sender','acts2man','pr_number',78,'pr_url','https://github.com/acts2man/facility-flow-desk/pull/78','pr_draft',true,'pr_merged',false,'pr_state','open','pr_head_sha',repeat('c',40),'pr_ref',:'ref41'))->>'reason') = 'different pull request', 'a second pull request cannot replace the recorded one');
+select pg_temp.check((select count(*) from public.ai_developer_message where thread_id = :'t1' and author_kind = 'system' and body like 'GitHub:%') >= 6, 'the thread timeline holds fixed, system-written status lines only');
+select pg_temp.check((select count(*) from public.ai_developer_message where thread_id = :'t1' and author_kind = 'system' and (body ~* 'sk-ant|cost|\$[0-9]')) = 0, 'no invented cost or credential text in status lines');
+select pg_temp.check((select count(*) from public.ai_developer_github_event) >= 22 and (select count(*) from public.ai_developer_github_event where applied) >= 9, 'every delivery is recorded; only the applied ones changed anything');
+reset role;
+
+-- follow-up after the plan: supersedes the plan_proposed link, keeps one live assignment ---------------------------------------------------------
+set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000a';
+select public.ai_developer_post_message(:'t1', 'It is the Record Deposit dialog.');
+select public.ai_developer_github_prepare(:'t1', 'followup') as prep2 \gset
+select pg_temp.check(:'prep2'::jsonb->>'seq' = '2' and :'prep2'::jsonb->>'prior_issue' = '41' and :'prep2'::jsonb->>'answers' like '%Record Deposit dialog%', 'follow-up carries the administrator answers and the prior issue');
+select public.ai_developer_github_reserve(:'t1', 'followup', :'sha2') as r2 \gset
+select pg_temp.check((select status = 'superseded' from public.ai_developer_github_link where issue_number = 41) and (select count(*) = 1 from public.ai_developer_github_link where thread_id = :'t1' and status = 'reserved'), 'the earlier assignment is superseded; one live assignment');
+reset role; set role service_role;
+select public.ai_dev_gh_mark_failed((:'r2'::jsonb->>'link_id')::uuid, 'GitHub said 502');
+reset role; set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000a';
+select pg_temp.check((select status = 'failed' and failure = 'GitHub said 502' from public.ai_developer_github_link where id = (:'r2'::jsonb->>'link_id')::uuid), 'a failed send is recorded with its reason');
+select pg_temp.check(public.ai_developer_github_prepare(:'t1', 'followup')->>'seq' = '3', 'a failed send can be retried (new sequence number)');
+select pg_temp.check(jsonb_array_length(public.ai_developer_github_status(:'t1')) = 2, 'status lists the assignments, newest first');
+reset role;
+
+-- the unprotected ticket: investigate -> plan -> approve -> implement -----------------------------------------------------------------------------
+set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000a';
+select public.ai_developer_open_ticket_thread(:'tkt2') as t2 \gset
+select pg_temp.expect_error('select public.ai_developer_github_prepare(''' || :'t2' || ''', ''implement'')', 'P0001', 'implementation needs an approved plan');
+select public.ai_developer_github_reserve(:'t2', 'initial', :'sha3') as r3 \gset
+reset role; set role service_role;
+select public.ai_dev_gh_mark_sent((:'r3'::jsonb->>'link_id')::uuid, 52, 'https://github.com/acts2man/facility-flow-desk/issues/52');
+select ref::text as ref52 from public.ai_developer_github_link where issue_number = 52 \gset
+select public.ai_dev_gh_apply_event('e-0000001', 'issues', 'labeled', '{"kind":"issue_label","sender":"acts2man","issue_number":52,"label":"care-hub:accepted"}');
+select public.ai_dev_gh_apply_event('e-0000002', 'issue_comment', 'created', jsonb_build_object('kind','issue_comment','sender','acts2man','issue_number',52,'comment_id',9,'comment_kind','plan','comment_text','<!-- care-hub:plan v1 ref='||:'ref52'||' -->'||E'\n'||'1. Sort the Occupancy tile first.'));
+reset role; set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000a';
+select (select id from public.ai_developer_message where thread_id = :'t2' and kind = 'plan' order by id desc limit 1) as pid \gset
+select encode(sha256(convert_to((select body from public.ai_developer_message where id = :pid), 'UTF8')), 'hex') as psha \gset
+select public.ai_developer_thread_approve_plan(:'t2', :pid, :'psha', false);
+select public.ai_developer_github_prepare(:'t2', 'implement') as prep3 \gset
+select pg_temp.check(:'prep3'::jsonb->'plan'->>'sha256' = :'psha' and :'prep3'::jsonb->'plan'->>'text' like '%Occupancy tile%', 'implementation prepared with the approved plan, bound to its sha256');
+reset role; set role service_role;
+select public.ai_dev_gh_apply_event('e-0000003', 'issue_comment', 'created', jsonb_build_object('kind','issue_comment','sender','acts2man','issue_number',52,'comment_id',10,'comment_kind','plan','comment_text','<!-- care-hub:plan v1 ref='||:'ref52'||' -->'||E'\n'||'1. Sort the tile LAST instead.'));
+reset role; set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000a';
+select pg_temp.check((select engineering_status = 'plan_proposed' and approved_plan_sha256 is null from public.ai_developer_thread where id = :'t2'), 'a revised plan withdraws the approval');
+select pg_temp.expect_error('select public.ai_developer_github_prepare(''' || :'t2' || ''', ''implement'')', 'P0001', 'the approval is gone, so implementation is refused again');
+reset role;
+
+-- limits ------------------------------------------------------------------------------------------------------------------------------------
+insert into public.ai_developer_github_link (thread_id, seq, kind, body_sha256, status, created_by)
+  select :'t2', s, 'followup', repeat('4', 64), 'closed', '00000000-0000-0000-0000-00000000000a' from generate_series(10, 14) s;
+set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000a';
+select pg_temp.expect_error('select public.ai_developer_github_reserve(''' || :'t2' || ''', ''followup'', ' || quote_literal(:'sha1') || ')', 'P0001', 'at most five assignments an hour');
+reset role;
+
+-- only one caller may create the issue -------------------------------------------------------------------------------------------------------
+update public.ai_developer_github_link set status = 'closed' where thread_id = :'t2' and status in ('reserved','sent','accepted','investigating','needs_info','plan_proposed','in_progress','pr_ready');
+insert into public.ai_developer_github_link (thread_id, seq, kind, body_sha256, status, created_by)
+  values (:'t2', 15, 'followup', repeat('5', 64), 'reserved', '00000000-0000-0000-0000-00000000000a') returning id as claim_link \gset
+set role service_role;
+select public.ai_dev_gh_claim_create(:'claim_link'::uuid) as c1 \gset
+select public.ai_dev_gh_claim_create(:'claim_link'::uuid) as c2 \gset
+select pg_temp.check(:'c1' = 't' and :'c2' = 'f', 'the first caller wins the claim, the second is refused');
+reset role;
+update public.ai_developer_github_link set creating_at = now() - interval '3 minutes' where id = :'claim_link'::uuid;
+set role service_role;
+select public.ai_dev_gh_claim_create(:'claim_link'::uuid) as c3 \gset
+select pg_temp.check(:'c3' = 't', 'a claim older than two minutes can be taken over');
+reset role;
+
+-- webhook races and a pull request closed without merging -----------------------------------------------------------------------------------
+update public.ai_developer_github_link set status = 'closed' where thread_id = :'t2' and status not in ('closed', 'failed', 'superseded');
+insert into public.ai_developer_github_link (thread_id, seq, kind, body_sha256, status, created_by, issue_number, issue_url)
+  values (:'t2', 16, 'followup', repeat('6', 64), 'reserved', '00000000-0000-0000-0000-00000000000a', null, null) returning id as race_link, ref as race_ref \gset
+set role service_role;
+-- 1. the label arrives before the CRM has recorded the issue number: nothing is remembered, so it can be applied later
+select public.ai_dev_gh_apply_event('d-race-001', 'issues', 'labeled', '{"kind":"issue_label","sender":"acts2man","issue_number":500,"label":"care-hub:accepted"}') as race1 \gset
+select pg_temp.check(:'race1'::jsonb->>'applied' = 'false' and not exists (select 1 from public.ai_developer_github_event where delivery_id = 'd-race-001'), 'an early event is not remembered as handled');
+select public.ai_dev_gh_mark_sent(:'race_link'::uuid, 500, 'https://github.com/acts2man/facility-flow-desk/issues/500');
+select public.ai_dev_gh_apply_event('d-race-001', 'issues', 'labeled', '{"kind":"issue_label","sender":"acts2man","issue_number":500,"label":"care-hub:accepted"}') as race2 \gset
+select pg_temp.check(:'race2'::jsonb->>'applied' = 'true' and (select status = 'accepted' from public.ai_developer_github_link where id = :'race_link'::uuid), 'the same delivery applies once the issue number is recorded');
+-- 2. a check that arrives before the pull request event is replayable too
+select public.ai_dev_gh_apply_event('d-race-002', 'check_run', 'completed', jsonb_build_object('kind','check','check_name','care-hub tests (vitest and build)','check_status','completed','check_conclusion','success','check_head_sha',repeat('d',40),'check_app','github-actions')) as race3 \gset
+select pg_temp.check(:'race3'::jsonb->>'applied' = 'false' and not exists (select 1 from public.ai_developer_github_event where delivery_id = 'd-race-002'), 'an early check is not remembered');
+-- 3. PR opened, then closed without merge
+select public.ai_dev_gh_apply_event('d-race-003', 'pull_request', 'opened', jsonb_build_object('kind','pr','sender','acts2man','pr_number',88,'pr_url','https://github.com/acts2man/facility-flow-desk/pull/88','pr_draft',true,'pr_merged',false,'pr_state','open','pr_head_sha',repeat('d',40),'pr_ref',:'race_ref')) as race4 \gset
+select pg_temp.check((select status = 'pr_ready' from public.ai_developer_github_link where id = :'race_link'::uuid), 'open pull request = Draft PR ready');
+select public.ai_dev_gh_apply_event('d-race-004', 'pull_request', 'closed', jsonb_build_object('kind','pr','sender','acts2man','pr_number',88,'pr_url','https://github.com/acts2man/facility-flow-desk/pull/88','pr_draft',true,'pr_merged',false,'pr_state','closed','pr_head_sha',repeat('d',40),'pr_ref',:'race_ref')) as race5 \gset
+select pg_temp.check((select status = 'closed' and not pr_merged and status_source = 'github_pull_request' from public.ai_developer_github_link where id = :'race_link'::uuid)
+                     and exists (select 1 from public.ai_developer_message where thread_id = :'t2' and body like '%closed WITHOUT being merged%'), 'a pull request closed without merging is not shown as ready');
+reset role;
+
+-- a protected-code result cannot be turned back into "clean" for the same commit ---------------------------------------------------------------
+update public.ai_developer_github_link set status = 'pr_ready', pr_head_sha = repeat('e', 40) where id = :'race_link'::uuid;
+set role service_role;
+select public.ai_dev_gh_apply_event('d-sticky-01', 'check_run', 'completed', jsonb_build_object('kind','check','check_name','care-hub protected-code review required (fails when protected files change)','check_status','completed','check_conclusion','failure','check_head_sha',repeat('e',40),'check_app','github-actions')) as st1 \gset
+select public.ai_dev_gh_apply_event('d-sticky-02', 'check_run', 'completed', jsonb_build_object('kind','check','check_name','care-hub protected-code review required (fails when protected files change)','check_status','completed','check_conclusion','success','check_head_sha',repeat('e',40),'check_app','github-actions')) as st2 \gset
+select pg_temp.check((select policy_state = 'protected' from public.ai_developer_github_link where id = :'race_link'::uuid), 'a later "clean" cannot undo a protected result');
+reset role;
+
+-- direct assignments enter the same queue ---------------------------------------------------------------------------------------------------
+set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000a';
+select public.ai_developer_github_set_config(true, 'care-hub-crm[bot]', array['acts2man']);
+select public.ai_developer_create_assignment('Add a unit test for the BAA status helper', 'Add a unit test file for the BAA status helper covering current, expiring soon, expired and the stored not-signed state.', 'documents') as da \gset
+select pg_temp.check((select source = 'direct' and ticket_id is null and engineering_status = 'discussing' and request_text like 'Add a unit test%' from public.ai_developer_thread where id = :'da'::uuid), 'a direct assignment is a thread in the same queue');
+select public.ai_developer_github_prepare(:'da', 'initial') as dprep \gset
+select pg_temp.check(:'dprep'::jsonb->'context'->'ticket'->>'subject' = 'Add a unit test for the BAA status helper'
+                     and :'dprep'::jsonb->'context'->'ticket'->>'description' like 'Add a unit test file%'
+                     and (:'dprep'::jsonb->'context'->'ticket'->'ticket_number') = 'null'::jsonb, 'the bridge reads a direct assignment through the same context shape as a ticket');
+select pg_temp.expect_error('select public.ai_developer_create_assignment(''x'', ''long enough request text'', null)', '22023', 'a too-short title is refused');
+select pg_temp.expect_error('select public.ai_developer_create_assignment(''A valid title'', ''short'', null)', '22023', 'a too-short request is refused');
+select pg_temp.expect_error('select public.ai_developer_create_assignment(''A valid title'', ''long enough request text'', ''Bad Module!'')', '22023', 'a malformed module is refused');
+select public.ai_developer_engineering_overview() as ov \gset
+select pg_temp.check((select count(*) = 1 from jsonb_array_elements(:'ov'::jsonb) e where e->>'id' = :'da' and e->>'source' = 'direct' and (e->>'unsent')::boolean)
+                     and (select count(*) >= 1 from jsonb_array_elements(:'ov'::jsonb) e where e->>'source' = 'ticket'), 'the overview lists tickets and direct assignments together');
+set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000c';
+select pg_temp.expect_error('select public.ai_developer_create_assignment(''A valid title'', ''long enough request text'', null)', '42501', 'a non-administrator cannot create an assignment');
+select pg_temp.expect_error('select public.ai_developer_engineering_overview()', '42501', 'a non-administrator cannot read the overview');
+reset role;

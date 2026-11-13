@@ -1,3 +1,5 @@
+import GithubHandoffSettings from "@/components/support/GithubHandoffSettings";
+import EngineeringQueue from "@/components/support/EngineeringQueue";
 import React, { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabaseClient";
@@ -151,6 +153,44 @@ export default function AIDeveloper() {
     onError: fail("Could not connect a worker. Check that the worker migration is deployed."),
   });
 
+  // ── Claude Code session (separate from the Codespace worker) ─────────────
+  // The Codespace worker above runs on API-key billing. The session below is the owner's own `claude` CLI on their own
+  // machine, reading Help & Support ticket threads through the scoped token generated here. It is the subscription-safe
+  // route: the CRM never sees an Anthropic credential. See docs/agent/UNIFIED_AI_SUPPORT.md.
+  const [newSessionToken, setNewSessionToken] = useState("");
+  const { data: session = null, error: sessionError } = useQuery({
+    queryKey: ["ai-dev-session"], enabled: owner, refetchInterval: 30000,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("ai_developer_session_connection");
+      if (error) throw error;
+      return Array.isArray(data) ? data[0] : data;
+    },
+  });
+  const { data: threads = [] } = useQuery({
+    queryKey: ["ai-dev-threads"], enabled: owner, refetchInterval: 15000,
+    queryFn: async () => {
+      const { data, error } = await supabase.from("ai_developer_thread")
+        .select("id,title,engineering_status,module_id,protected_review,draft_pr_url,updated_at,ticket_id")
+        .order("updated_at", { ascending: false }).limit(20);
+      if (error) throw error;
+      return data || [];
+    },
+  });
+  const connectSession = useMutation({
+    mutationFn: async () => {
+      const token = generateWorkerToken();
+      await callRpc("ai_developer_register_session", { p_token_sha256: await sha256Hex(token), p_label: "Claude Code session" });
+      return token;
+    },
+    onSuccess: (token) => { setNewSessionToken(token); refresh(); qc.invalidateQueries({ queryKey: ["ai-dev-session"] }); },
+    onError: fail("Could not connect a session. Check that the ticket-thread migration is deployed."),
+  });
+  const revokeSession = useMutation({
+    mutationFn: () => callRpc("ai_developer_revoke_session", {}),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["ai-dev-session"] }); },
+    onError: fail("Could not disconnect the session."),
+  });
+
   if (!owner) {
     return (
       <div className="max-w-xl mx-auto py-20 text-center space-y-3">
@@ -184,8 +224,8 @@ export default function AIDeveloper() {
         <div>
           <h1 className="text-[23px] font-bold tracking-tight">AI Developer</h1>
           <p className="mt-1 text-sm text-[#7183a3] dark:text-muted-foreground max-w-2xl">
-            Describe what needs fixing or building. Review the plan, watch the checks,
-            and approve code changes before anything reaches your CRM.
+            Assign engineering work (from a support ticket or directly), answer the agent's questions,
+            approve plans, and follow findings, test results and draft pull requests. Nothing is merged or deployed automatically.
           </p>
         </div>
         <span className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium ${TONE[ws.tone]}`}>
@@ -193,6 +233,12 @@ export default function AIDeveloper() {
         </span>
       </div>
 
+      <EngineeringQueue />
+      <GithubHandoffSettings />
+
+      <details className="rounded-xl border border-[#e6e9f0] bg-white dark:bg-card">
+        <summary className="cursor-pointer px-4 py-3 text-sm font-medium">Legacy Codespaces worker and copy/paste session (not used by the Claude Code workflow; shown for history)</summary>
+        <div className="space-y-6 p-4 pt-2">
       <Card className="border-[#e6e9f0] rounded-xl shadow-none">
         <CardContent className="py-4 flex flex-wrap items-start gap-4 justify-between">
           <div className="flex items-start gap-3 min-w-0">
@@ -224,6 +270,75 @@ export default function AIDeveloper() {
               <Button size="sm" variant="ghost" type="button" onClick={() => setNewToken("")}>Done</Button>
             </div>
             <p className="text-xs text-muted-foreground">On GitHub: your profile Settings → Codespaces → Secrets → New secret named <code>AI_DEV_WORKER_TOKEN</code>, repository access only <code>acts2man/facility-flow-desk</code>. Only its fingerprint is stored here. The token can run queue steps but can never approve a plan or publishing.</p>
+          </CardContent>
+        )}
+      </Card>
+
+      {/* Claude Code session — subscription-safe path for Help & Support engineering threads */}
+      <Card className="border-[#e6e9f0] rounded-xl shadow-none">
+        <CardContent className="py-4 flex flex-wrap items-start gap-4 justify-between">
+          <div className="flex items-start gap-3 min-w-0">
+            <Terminal className="w-5 h-5 shrink-0 text-[#3977c7] mt-0.5" />
+            <div className="min-w-0">
+              <p className="font-semibold text-sm">Claude Code session: {session?.connected ? "Connected" : "Not connected"}</p>
+              <p className="text-sm text-muted-foreground mt-1">
+                {sessionError
+                  ? "Session status is unavailable. Apply the ticket-thread migration first."
+                  : session?.connected
+                    ? "Your Claude Code session can read Help & Support engineering threads and post replies. The CRM never sees a Claude credential."
+                    : "Generate a scoped token for your own `claude` CLI to read Help & Support engineering threads and post replies. Subscription-safe: this token authenticates to Supabase only, not to Anthropic."}
+              </p>
+              {session?.last_used_at && <p className="text-xs text-muted-foreground mt-1">Last used {new Date(session.last_used_at).toLocaleString("en-US", { timeZone: "America/Los_Angeles" })} PT.</p>}
+              <p className="text-xs text-muted-foreground mt-1">Worker script: <code>scripts/agent/ticket-session.mjs</code>. See <code>docs/agent/UNIFIED_AI_SUPPORT.md</code>.</p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" disabled={connectSession.isPending || Boolean(sessionError)}
+              onClick={() => { if (window.confirm(session?.connected ? "Create a new session token? The current token stops working immediately." : "Create a session token? It is shown once; store it in your own shell as $AI_DEV_SESSION_TOKEN.")) connectSession.mutate(); }}>
+              <KeyRound className="h-4 w-4 mr-2" />{session?.connected ? "Replace session token" : "Connect Claude Code session"}
+            </Button>
+            {session?.connected && <Button size="sm" variant="outline" disabled={revokeSession.isPending}
+              onClick={() => { if (window.confirm("Disconnect this session? The token stops working immediately.")) revokeSession.mutate(); }}>
+              <Ban className="h-4 w-4 mr-2" />Disconnect
+            </Button>}
+          </div>
+        </CardContent>
+        {newSessionToken && (
+          <CardContent className="pt-0 pb-4 space-y-2" role="region" aria-label="New session token">
+            <p className="text-sm font-semibold">Claude Code session token (shown once)</p>
+            <div className="flex gap-2">
+              <Input readOnly value={newSessionToken} className="font-mono text-xs" aria-label="Session token" onFocus={(e) => e.target.select()} />
+              <Button size="sm" variant="outline" type="button" onClick={() => copy(newSessionToken, "session-token")}><ClipboardCopy className="h-4 w-4 mr-2" />{copied === "session-token" ? "Copied" : "Copy"}</Button>
+              <Button size="sm" variant="ghost" type="button" onClick={() => setNewSessionToken("")}>Done</Button>
+            </div>
+            <p className="text-xs text-muted-foreground">Use in your own shell: <code>export AI_DEV_SESSION_TOKEN=…</code> alongside <code>SUPABASE_URL</code> and <code>SUPABASE_ANON_KEY</code>. Only a SHA-256 fingerprint is stored here. The token can read engineering threads you own and post replies — nothing else. It is not an Anthropic credential.</p>
+          </CardContent>
+        )}
+        {threads.length > 0 && (
+          <CardContent className="pt-0 pb-4">
+            <p className="text-xs font-semibold text-[#52698a] uppercase tracking-wide mb-2">Engineering threads</p>
+            <div className="space-y-1">
+              {threads.map((t) => {
+                const statusTone = t.engineering_status === "needs_clarification" ? "attention"
+                  : t.engineering_status === "plan_proposed" ? "attention"
+                  : t.engineering_status === "in_progress" ? "active"
+                  : t.engineering_status === "pr_open" ? "success"
+                  : t.engineering_status === "closed" ? "neutral" : "neutral";
+                return (
+                  <div key={t.id} className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs ${TONE[statusTone]}`}>
+                    <div className="min-w-0 flex-1">
+                      <p className="font-medium truncate">{t.title}</p>
+                      <p className="text-[11px] opacity-80 mt-0.5">
+                        {t.engineering_status.replace(/_/g, " ")} · {t.module_id || "no module"}
+                        {t.protected_review ? " · PROTECTED REVIEW" : ""}
+                      </p>
+                    </div>
+                    {t.ticket_id && <Link to="/support" className="text-[11px] underline opacity-90 hover:opacity-100">Ticket →</Link>}
+                    {t.draft_pr_url && <a href={t.draft_pr_url} target="_blank" rel="noopener noreferrer" className="text-[11px] underline opacity-90 hover:opacity-100"><GitPullRequest className="w-3 h-3 inline mr-0.5" />PR</a>}
+                  </div>
+                );
+              })}
+            </div>
           </CardContent>
         )}
       </Card>
@@ -430,6 +545,9 @@ export default function AIDeveloper() {
           )}
         </CardContent>
       </Card>
+
+        </div>
+      </details>
 
       <div className="text-xs text-muted-foreground flex flex-wrap items-center gap-2">
         <CheckCircle2 className="h-4 w-4" /> No auto-merge, no auto-deploy, no browser access to the sandbox or its credentials.

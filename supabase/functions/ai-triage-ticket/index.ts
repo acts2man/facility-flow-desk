@@ -35,6 +35,15 @@ import {
   looksLikeUserSessionJwt,
   rateLimitViolation,
 } from "../_shared/triageAccess.ts";
+import {
+  CLASSIFICATIONS,
+  CLASSIFICATION_LABELS,
+  CRM_MODULES,
+  deterministicDiagnosis,
+  identifyModule,
+  normalizeTriage,
+  shouldAskBeforeInvestigating,
+} from "../_shared/triageClassification.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -93,9 +102,17 @@ const TOOLS = [
         confidence: { type: "string", enum: ["high", "medium", "low"] },
         proposed_fix_type: {
           type: "string",
-          enum: ["reply_only", "data_change"],
+          enum: ["reply_only", "data_change", "code_change"],
           description:
-            "reply_only = the user can resolve it themselves; data_change = the resolution requires changing data in the database",
+            "reply_only = the user can resolve it themselves; data_change = the resolution requires changing data in the database; code_change = the application itself must change (a bug or a missing feature)",
+        },
+        classification: { type: "string", enum: [...CLASSIFICATIONS] },
+        clarifying_questions: { type: "array", items: { type: "string" }, description: "Up to 4 short questions for the reporter. Required when classification is needs_clarification." },
+        engineering_summary: { type: "string", description: "For bug / missing_feature: what an engineer must build or fix, naming the screen and the expected behaviour. Otherwise empty." },
+        independent_check: {
+          type: "object",
+          properties: { agrees_with_prior_diagnosis: { type: "boolean" }, notes: { type: "string" } },
+          description: "If a PRIOR DIAGNOSIS is supplied, say whether your own evidence supports it. Do not assume it is right.",
         },
         proposed_fix_description: {
           type: "string",
@@ -129,12 +146,35 @@ Rules:
 - Ground every claim in query results. Never invent ids, numbers, names, or dates.
 - Be efficient: a handful of targeted queries, not dozens.
 - Be decisive. If within a few queries you cannot pin a data root cause - or the ticket is a feature request, a configuration/how-to question, or otherwise not resolvable by inspecting resident/billing/scheduling data - stop querying and conclude with proposed_fix_type reply_only and an honest confidence (usually low or medium).
-- If the ticket is too vague to diagnose, say so honestly, set confidence low, propose reply_only asking for the specific details you need.`;
+- If the ticket is too vague to diagnose, say so honestly, set confidence low, classify it needs_clarification and ask the specific questions you need.
+
+Classification (always choose exactly one):
+- bug: the app does something other than designed. proposed_fix_type = code_change.
+- missing_feature: the app works as built but lacks something the reporter needs (for example a checkbox that exists on one form and not on a sibling form). proposed_fix_type = code_change. NEVER label this reply_only: replying does not give the reporter the feature.
+- data_problem: the code is fine and specific records are wrong. proposed_fix_type = data_change. Name the exact records.
+- configuration_problem: a setting, role, permission or mapping is wrong.
+- user_question: a how-to the reporter can resolve with instructions. proposed_fix_type = reply_only.
+- needs_clarification: you cannot tell which screen, record or behaviour is meant. Ask first. Do not guess.
+A table whose columns look "missing" or "always false" usually means the form never offers the field: that is a missing_feature or bug, not a data_problem. Distinguish "the database has no rows with this value" (evidence about usage) from "the database is wrong".
+The CRM module (screen area) is decided by the platform and given to you in the ticket text; do not move the ticket to a different module on a hunch. Billing, payroll, access and communications are protected: say what should change, never how to bypass a safeguard.
+If a PRIOR DIAGNOSIS is supplied, treat it as a claim to verify with your own queries, not as a fact.`;
+
+async function investigateDeterministic(sb: SupabaseClient, ticketId: string) {
+  const { data: t } = await sb.from("support_ticket").select("id, ticket_number, subject, description, category, page_context, ai_diagnosis").eq("id", ticketId).maybeSingle();
+  if (!t || t.ai_diagnosis) return;                                  // never overwrite an existing diagnosis
+  const r = deterministicDiagnosis(t as any);
+  await sb.from("support_ticket").update({ ai_diagnosis: { ...r.diagnosis, generated_at: new Date().toISOString() }, ai_handled: true }).eq("id", ticketId);
+  await sb.from("ticket_message").insert({
+    ticket_id: ticketId, author_kind: "ai", kind: "diagnosis", is_internal: true,
+    body: `Automatic routing (no AI model used)\n\n${String(r.diagnosis.root_cause)}${r.engineering.clarifying_questions.length ? "\n\nQuestions for the reporter:\n- " + r.engineering.clarifying_questions.join("\n- ") : ""}`,
+    metadata: { confidence: "low", classification: r.engineering.classification, module: r.engineering.module_id },
+  });
+}
 
 async function investigate(sb: SupabaseClient, apiKey: string, ticketId: string) {
   const { data: t } = await sb
     .from("support_ticket")
-    .select("id, ticket_number, subject, description, category, page_context, environment, reporter_name, reporter_email, resident_id, entity_type, entity_id, status")
+    .select("id, ticket_number, subject, description, category, page_context, environment, reporter_name, reporter_email, resident_id, entity_type, entity_id, status, ai_diagnosis")
     .eq("id", ticketId)
     .maybeSingle();
   if (!t) return;
@@ -147,15 +187,67 @@ async function investigate(sb: SupabaseClient, apiKey: string, ticketId: string)
   const domain = (knowledge ?? []).map((k: any) => `### ${k.title}` + NL + k.content).join(NL + NL);
   const system = SYSTEM_PROMPT + NL + NL + "DOMAIN KNOWLEDGE:" + NL + domain;
 
+  // Deterministic module identification (no model, no cost). The reporter's own category and wording decide the module.
+  const modId = identifyModule(t as any);
+  const moduleText = modId.primary
+    ? `CRM module (decided by the platform): ${modId.primary.module.label}${modId.primary.module.protectedReview ? " - PROTECTED (money / payroll / access code; plan only)" : ""}; starting files: ${modId.primary.module.files.slice(0, 5).join(", ")}; key tables: ${modId.primary.module.tables.join(", ") || "none"}.${modId.ambiguous ? " Other plausible modules: " + modId.secondary.map((m) => m.module.label).join(", ") + "." : ""}`
+    : "CRM module: not identifiable from the wording.";
+  const { data: thread } = await sb
+    .from("ticket_message")
+    .select("author_kind, kind, is_internal, body")
+    .eq("ticket_id", ticketId)
+    .in("kind", ["message", "internal_note"])
+    .order("created_at", { ascending: true })
+    .limit(30);
+  const humanReplies = (thread ?? []).filter((m: any) => m.author_kind !== "ai");
+
+  // Cost control: a report that names no module (or several equally plausible ones) and has no follow-up conversation is
+  // not worth a paid investigation. Ask the reporter first, at zero model cost.
+  const preflight = normalizeTriage({ classification: modId.primary && !modId.ambiguous ? undefined : "needs_clarification" }, t as any);
+  if (!t.ai_diagnosis && humanReplies.length === 0 && shouldAskBeforeInvestigating(t as any, preflight) && preflight.classification === "needs_clarification") {
+    const questions = preflight.clarifying_questions.length ? preflight.clarifying_questions : ["Which screen were you on, and what did you expect to be able to do there?"];
+    const dxAsk = {
+      root_cause: "The report does not say which screen or record it is about, so no investigation was run.",
+      confidence: "low",
+      proposed_fix_type: "reply_only",
+      proposed_fix_description: "Ask the reporter the questions below before any investigation is paid for.",
+      drafted_reply: "Thanks for the ticket. To look into this properly I need a little more detail: " + questions.join(" "),
+      evidence: "Pre-flight check (no model call): " + (modId.primary ? `the wording matches ${modId.primary.module.label} and ${modId.secondary.map((m) => m.module.label).join(", ")} about equally` : "no CRM module could be identified from the category, wording or page"),
+      engineering: preflight,
+      queries_run: [],
+      generated_at: new Date().toISOString(),
+      model: "none (pre-flight)",
+    };
+    await sb.from("support_ticket").update({ ai_diagnosis: dxAsk, ai_handled: true }).eq("id", ticketId);
+    await sb.from("ticket_message").insert({
+      ticket_id: ticketId, author_kind: "ai", kind: "diagnosis", is_internal: true,
+      body: `AI triage - NEEDS CLARIFICATION (no investigation run)\n\nQuestions for the reporter:\n- ${questions.join("\n- ")}`,
+      metadata: { confidence: "low", proposed_fix_type: "reply_only", classification: "needs_clarification" },
+    });
+    return;
+  }
+
+  const prior = t.ai_diagnosis as any;
+  const priorText = prior
+    ? [NL, "PRIOR DIAGNOSIS (verify it independently - do not assume it is correct):",
+       `root_cause: ${String(prior.root_cause ?? "").slice(0, 1200)}`,
+       `proposed_fix: ${String(prior.proposed_fix_description ?? "").slice(0, 800)}`,
+       `evidence: ${String(prior.evidence ?? "").slice(0, 1200)}`].join(NL)
+    : "";
+  const threadText = humanReplies.length
+    ? NL + "CONVERSATION SO FAR (oldest first):" + NL + humanReplies.map((m: any) => `[${m.author_kind}${m.is_internal ? "/internal" : ""}] ${String(m.body ?? "").slice(0, 1000)}`).join(NL + "---" + NL)
+    : "";
+
   const ticketText = [
     `Ticket ${t.ticket_number}`,
+    moduleText,
     `Category: ${t.category}`,
     `Subject: ${t.subject}`,
     `Description: ${t.description ?? ""}`,
     `Reporter: ${t.reporter_name ?? ""}`,
     `Page context: ${JSON.stringify(t.page_context ?? {})}`,
     `Linked: resident_id=${t.resident_id ?? "none"} entity=${(t.entity_type ?? "") + ":" + (t.entity_id ?? "")}`,
-  ].join(NL);
+  ].join(NL) + threadText + priorText;
 
   const messages: any[] = [{
     role: "user",
@@ -197,7 +289,7 @@ async function investigate(sb: SupabaseClient, apiKey: string, ticketId: string)
   messages.push({
     role: "user",
     content:
-      'Based only on your investigation above, output your triage as a single JSON object with EXACTLY these keys and nothing else: root_cause (string), confidence ("high"|"medium"|"low"), proposed_fix_type ("reply_only"|"data_change"), proposed_fix_description (string), drafted_reply (string - a friendly reply to the reporter), evidence (string). Output ONLY the JSON object, no markdown, no other text.',
+      'Based only on your investigation above, output your triage as a single JSON object with EXACTLY these keys and nothing else: root_cause (string), confidence ("high"|"medium"|"low"), proposed_fix_type ("reply_only"|"data_change"|"code_change"), proposed_fix_description (string), drafted_reply (string - a friendly reply to the reporter), evidence (string), classification (' + CLASSIFICATIONS.map((c) => '"' + c + '"').join("|") + '), clarifying_questions (array of up to 4 strings, empty unless needs_clarification), engineering_summary (string, empty unless bug or missing_feature), independent_check ({agrees_with_prior_diagnosis: boolean, notes: string}; use agrees_with_prior_diagnosis true/false only when a PRIOR DIAGNOSIS was supplied). Output ONLY the JSON object, no markdown, no other text.',
   });
   try {
     const res = await fetch("https://api.anthropic.com/v1/messages", {
@@ -219,6 +311,8 @@ async function investigate(sb: SupabaseClient, apiKey: string, ticketId: string)
   }
   if (!dx) {
     dx = {
+      classification: "needs_clarification",
+      clarifying_questions: ["Which screen were you on, and what did you expect to be able to do there?"],
       root_cause:
         "Automated investigation could not produce a structured conclusion. This ticket may be a feature request, a configuration or how-to question, or need information not stored in the database.",
       confidence: "low",
@@ -230,15 +324,20 @@ async function investigate(sb: SupabaseClient, apiKey: string, ticketId: string)
     };
   }
 
-  const diagnosis = { ...dx, queries_run: queriesRun, generated_at: new Date().toISOString(), model: MODEL };
+  // Re-derive the engineering verdict from the ticket text (module + protected flag are never taken from the model).
+  const engineering = normalizeTriage(dx, t as any);
+  if (engineering.resolution === "code_change") dx.proposed_fix_type = "code_change";
+  else if (engineering.resolution === "data_change") dx.proposed_fix_type = "data_change";
+  else if (dx.proposed_fix_type === "code_change") dx.proposed_fix_type = "reply_only";
+  const diagnosis = { ...dx, engineering, queries_run: queriesRun, generated_at: new Date().toISOString(), model: MODEL };
   await sb.from("support_ticket").update({ ai_diagnosis: diagnosis, ai_handled: true }).eq("id", ticketId);
 
   const note = [
-    `AI triage - ${String(dx.confidence).toUpperCase()} confidence`,
+    `AI triage - ${String(dx.confidence).toUpperCase()} confidence - ${CLASSIFICATION_LABELS[engineering.classification]}${engineering.module_label ? " - " + engineering.module_label : ""}${engineering.protected_review ? " (protected review)" : ""}`,
     "",
     `Root cause: ${dx.root_cause}`,
     "",
-    `Proposed ${dx.proposed_fix_type === "data_change" ? "data change" : "resolution"}: ${dx.proposed_fix_description}`,
+    `Proposed ${dx.proposed_fix_type === "data_change" ? "data change" : dx.proposed_fix_type === "code_change" ? "application change" : "resolution"}: ${dx.proposed_fix_description}`,
     "",
     "Drafted reply to reporter:",
     dx.drafted_reply,
@@ -249,7 +348,7 @@ async function investigate(sb: SupabaseClient, apiKey: string, ticketId: string)
     kind: "diagnosis",
     is_internal: true,
     body: note,
-    metadata: { confidence: dx.confidence, proposed_fix_type: dx.proposed_fix_type },
+    metadata: { confidence: dx.confidence, proposed_fix_type: dx.proposed_fix_type, classification: engineering.classification, module_id: engineering.module_id },
   });
 }
 
@@ -316,8 +415,11 @@ Deno.serve(async (req) => {
       return json({ success: false, error: "not allowed to triage this ticket" }, 403);
     }
 
-    const apiKey = Deno.env.get("ANTHROPIC_API_KEY");
-    if (!apiKey) return json({ success: false, error: "ANTHROPIC_API_KEY missing" }, 500);
+    // AI_TRIAGE_MODE=deterministic: no model call and no Anthropic key needed (module, protected flag and a clarifying question only).
+    // Unset or any other value keeps the existing paid investigation exactly as it was.
+    const deterministic = (Deno.env.get("AI_TRIAGE_MODE") ?? "").toLowerCase() === "deterministic";
+    const apiKey = deterministic ? "" : (Deno.env.get("ANTHROPIC_API_KEY") ?? "");
+    if (!deterministic && !apiKey) return json({ success: false, error: "ANTHROPIC_API_KEY missing" }, 500);
 
     // 3. Rate limits. Fail closed if the limiter table is unavailable.
     let violation: string | null;
@@ -341,7 +443,7 @@ Deno.serve(async (req) => {
     if (violation) return json({ success: false, error: "too many triage requests, try again later" }, 429);
 
     // 4. Run (unchanged).
-    const work = investigate(sb, apiKey, ticketId).catch((e) => console.error("triage failed", e));
+    const work = (deterministic ? investigateDeterministic(sb, ticketId) : investigate(sb, apiKey, ticketId)).catch((e) => console.error("triage failed", e));
     const rt = (globalThis as any).EdgeRuntime;
     if (rt?.waitUntil) {
       rt.waitUntil(work);
