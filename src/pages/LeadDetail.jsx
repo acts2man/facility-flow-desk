@@ -30,7 +30,7 @@ import LeadTimeline from "@/components/leads/LeadTimeline";
 import { STAGE_MAP } from "@/lib/assessmentPipeline";
 import { canSkipToPlaced, canConvertToResident } from "@/lib/permissions";
 import { useAuth } from "@/lib/AuthContext";
-import { sourceLabel, transitionLabel, agentUseLabel, facilityLabel, AGENT_PAYOUT_HELPER } from "@/lib/leadCardFields";
+import { sourceLabel, transitionLabel, agentUseLabel, facilityLabel, AGENT_PAYOUT_HELPER, leadMissingSource, leadMissingPayer } from "@/lib/leadCardFields";
 import TentativeHoldSummary from "@/components/leads/TentativeHoldSummary";
 import TentativeHoldDialog from "@/components/leads/TentativeHoldDialog";
 
@@ -285,7 +285,7 @@ export default function LeadDetail() {
             <SlaChip lead={lead} />
           </div>
           {lead.assigned_agent && (
-            <p className="text-sm text-muted-foreground mt-1">Agent: {lead.assigned_agent}</p>
+            <p className="text-sm text-muted-foreground mt-1">Senior Advisor: {lead.assigned_agent}</p>
           )}
         </div>
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
@@ -385,8 +385,15 @@ export default function LeadDetail() {
             <Row label="Stage">
               {stage && <Badge className={`text-xs ${stage.color} border-0`}>{stage.label}</Badge>}
             </Row>
-            <Row label="Source" value={sourceLabel(lead)} />
-            <Row label="Assigned Agent" value={lead.assigned_agent} />
+            {/* Older leads may have no source yet: never guessed, set it here. */}
+            <Row label="Source" value={sourceLabel(lead)}>
+              {leadMissingSource(lead) && (
+                <Button variant="outline" size="sm" className="h-7 text-amber-700 border-amber-300" onClick={() => setEditOpen(true)}>
+                  Set source
+                </Button>
+              )}
+            </Row>
+            <Row label="Senior Advisor" value={lead.assigned_agent} />
             <Row label="Created" value={lead.created_date ? format(new Date(lead.created_date), "MMM d, yyyy") : null} />
             {lead.stage_entered_at && (
               <Row label="Stage Since" value={format(new Date(lead.stage_entered_at), "MMM d, yyyy h:mm a")} />
@@ -402,7 +409,13 @@ export default function LeadDetail() {
             <Row label="Target Home" value={facilityLabel(facilities.find(f => f.id === lead.target_facility_id)) || null} />
             <TentativeHoldSummary lead={lead} facilities={facilities} rooms={rooms} beds={beds} onEdit={() => setHoldOpen(true)} />
             <Row label="Transition" value={transitionLabel(lead) || "No"} />
-            <Row label="Primary Payer" value={payerAliases.find(a => a.id === lead.payer_alias_id)?.alias} />
+            <Row label="Primary Payer" value={lead.payer_not_known ? "Not known yet" : payerAliases.find(a => a.id === lead.payer_alias_id)?.alias}>
+              {leadMissingPayer(lead) && (
+                <Button variant="outline" size="sm" className="h-7 text-amber-700 border-amber-300" onClick={() => setEditOpen(true)}>
+                  Set payer
+                </Button>
+              )}
+            </Row>
             <Row label="Secondary Payer" value={payerAliases.find(a => a.id === lead.secondary_payer_alias_id)?.alias} />
             {lead.payer_notes && (
               <div>
