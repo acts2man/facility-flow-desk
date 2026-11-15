@@ -1,6 +1,7 @@
 import { jsPDF } from "jspdf";
 import { format, parseISO } from "date-fns";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
+import { todayLA, laDateOf } from "@/lib/dateLA";
 
 // PNI reimbursement statement generator. Reuses the letterhead/format style of
 // src/lib/statementPdfGenerator.js (clean facility name, address, bookkeeping
@@ -363,7 +364,6 @@ export async function buildPniLedgerPdf({
 
   const facilityName = (facility?.name || "Care Facility").replace(/^#\d+\s*/, "").trim();
   const facilityAddress = facility?.address || "Mailing Address";
-  const facilityEmail = facility?.email || "contact@facility.com";
 
   // FACILITY HEADER (letterhead) — mirrors buildPniStatementPdf
   doc.setFontSize(11);
@@ -374,9 +374,7 @@ export async function buildPniLedgerPdf({
   doc.setFont(undefined, "normal");
   doc.text(facilityAddress, margin, y);
   y += 4;
-  doc.text(facilityEmail, margin, y);
-  y += 3;
-  doc.text(BOOKKEEPING_EMAIL, margin, y);
+  doc.text("Questions: contact billing@sacseniorcarecrm.com", margin, y);
   y += 9;
 
   // TITLE — account ledger, NOT a reimbursement statement/bill.
@@ -392,9 +390,13 @@ export async function buildPniLedgerPdf({
   doc.text(residentName, margin, y);
   doc.setFont(undefined, "normal");
   doc.setFontSize(9);
-  const dateStr = statementDate
-    ? format(new Date(statementDate), "MM/dd/yyyy")
-    : format(new Date(), "MM/dd/yyyy");
+  // A date-only string ("2026-11-13") must NOT go through new Date(): that reads
+  // it as midnight UTC, which formats as the PREVIOUS day in Pacific. Parse it as
+  // a calendar date instead; with no date given, use today in Pacific time.
+  const ymd = /^\d{4}-\d{2}-\d{2}/.test(String(statementDate || ""))
+    ? String(statementDate).slice(0, 10)
+    : (statementDate ? laDateOf(statementDate) : null) || todayLA();
+  const dateStr = format(parseISO(ymd), "MM/dd/yyyy");
   doc.text(`Statement Date: ${dateStr}`, pageWidth - margin, y, { align: "right" });
   y += 6;
 
@@ -514,10 +516,6 @@ export async function buildPniLedgerPdf({
   doc.text("Current Balance", colSrc, y);
   doc.text(USD(currentBalance), colBalR, y, { align: "right" });
   y += 10;
-
-  doc.setFont(undefined, "normal");
-  doc.setFontSize(8);
-  doc.text("Questions: contact billing@sacseniorcarecrm.com", margin, y);
 
   return { doc, blob: doc.output("blob") };
 }
