@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,6 +9,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/components/ui/use-toast";
+import { SourceReadOnly, PayerReadOnly, OutsideCompanyReadOnly } from "@/components/assessment/LeadFactsReadOnly";
+import { PRE_ASSESSMENT_PARKED_KEYS, omitKeys, leadPayerIsPrivatePay } from "@/lib/assessmentLeadFacts";
 
 const SECTIONS = ["Referral", "Current Location", "Medical", "Flags", "Financial", "Preferences", "Responsible Party", "Notes"];
 
@@ -28,7 +30,7 @@ const FLAG_LABELS = {
 };
 
 const emptyForm = {
-  referral_source: "", referral_contact_name: "", referral_contact_phone: "", referral_contact_email: "", referral_date: "",
+  referral_contact_name: "", referral_contact_phone: "", referral_contact_email: "", referral_date: "",
   current_location_type: "", current_location_name: "",
   primary_diagnosis: "", secondary_diagnoses: "", current_medications: "", allergies: "",
   attending_physician_name: "", attending_physician_phone: "",
@@ -36,7 +38,9 @@ const emptyForm = {
   flag_aggressive: false, flag_medication_mgmt: false, flag_oxygen: false, flag_catheter: false,
   flag_hospice: false, flag_dialysis: false, flag_two_person_transfer: false, flag_fall_risk: false,
   flag_wandering: false, flag_sundowning: false, flag_insulin_dependent: false, flag_tube_feeding: false,
-  payer_type: "", insurance_number: "", cin_number: "", monthly_budget: "", placement_fee_expected: false,
+  insurance_number: "", cin_number: "", monthly_budget: "",
+  // referral_source, payer_type and placement_fee_expected are deliberately NOT here:
+  // see PRE_ASSESSMENT_PARKED_KEYS (the lead card owns them).
   gender_preference: "", preferred_area: "", preferred_move_in_date: "", private_room_required: false,
   dietary_needs: "", language_spoken: "", cultural_preferences: "",
   rp_name: "", rp_relationship: "", rp_phone_primary: "", rp_phone_secondary: "", rp_email: "",
@@ -56,14 +60,36 @@ export default function PreAssessmentForm({ open, onOpenChange, leadId, existing
     setSection(0);
   }, [existing, open]);
 
+  // The lead card owns source, payer and the outside-company fee; this form only
+  // reads them. Same query keys as the lead page, so they come from its cache.
+  const { data: lead } = useQuery({
+    queryKey: ["lead", leadId],
+    queryFn: () => base44.entities.Lead.filter({ id: leadId }).then(r => r[0]),
+    enabled: open && !!leadId,
+  });
+  const { data: payerAliases = [] } = useQuery({
+    queryKey: ["payer-aliases"],
+    queryFn: () => base44.entities.PayerAlias.list(),
+    enabled: open,
+  });
+  const closeForm = () => onOpenChange(false);
+
+  // Monthly budget is a private-pay detail. Show it when the lead's payer is
+  // private pay, or when this record already has a payer type of PrivatePay or a
+  // saved budget (so a saved budget is never hidden or lost).
+  const showBudget = leadPayerIsPrivatePay(lead, payerAliases)
+    || form.payer_type === "PrivatePay"
+    || (form.monthly_budget !== "" && form.monthly_budget != null);
+
   const f = (field) => (e) => setForm(p => ({ ...p, [field]: e.target.value }));
   const fs = (field) => (v) => setForm(p => ({ ...p, [field]: v }));
   const fb = (field) => (checked) => setForm(p => ({ ...p, [field]: checked }));
 
   const mutation = useMutation({
     mutationFn: (data) => {
-      const payload = { ...data };
-      if (payload.payer_type !== "PrivatePay") payload.monthly_budget = null;
+      // The parked columns are never sent, so saved values are left exactly as
+      // they are (not blanked, not rewritten).
+      const payload = omitKeys(data, PRE_ASSESSMENT_PARKED_KEYS);
       if (payload.monthly_budget === "") payload.monthly_budget = null;
       return existing
         ? base44.entities.PreAssessment.update(existing.id, payload)
@@ -98,12 +124,7 @@ export default function PreAssessmentForm({ open, onOpenChange, leadId, existing
             <>
               <Row2>
                 <Field label="Referral Source">
-                  <Select value={form.referral_source} onValueChange={fs("referral_source")}>
-                    <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
-                    <SelectContent>
-                      {["APFM","Caring.com","Caseworker","Family","Self","Other"].map(v => <SelectItem key={v} value={v}>{v}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
+                  <SourceReadOnly lead={lead} leadId={leadId} onNavigate={closeForm} />
                 </Field>
                 <Field label="Referral Date"><Input type="date" value={form.referral_date} onChange={f("referral_date")} /></Field>
               </Row2>
@@ -158,15 +179,10 @@ export default function PreAssessmentForm({ open, onOpenChange, leadId, existing
           {section === 4 && (
             <>
               <Row2>
-                <Field label="Payer Type">
-                  <Select value={form.payer_type} onValueChange={fs("payer_type")}>
-                    <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
-                    <SelectContent>
-                      {["MasterCare_NFT","MasterCare_Recup","MediCal","Kaiser","CalAIM","CalPERS","ILS","SSI","SSA","PrivatePay","Other"].map(v => <SelectItem key={v} value={v}>{v}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
+                <Field label="Primary Payer">
+                  <PayerReadOnly lead={lead} payerAliases={payerAliases} leadId={leadId} onNavigate={closeForm} />
                 </Field>
-                {form.payer_type === "PrivatePay" && (
+                {showBudget && (
                   <Field label="Monthly Budget ($)"><Input type="number" value={form.monthly_budget} onChange={f("monthly_budget")} /></Field>
                 )}
               </Row2>
@@ -174,10 +190,11 @@ export default function PreAssessmentForm({ open, onOpenChange, leadId, existing
                 <Field label="Insurance Number"><Input value={form.insurance_number} onChange={f("insurance_number")} /></Field>
                 <Field label="CIN Number"><Input value={form.cin_number} onChange={f("cin_number")} /></Field>
               </Row2>
-              <div className="flex items-center gap-2">
-                <Checkbox id="placement_fee" checked={!!form.placement_fee_expected} onCheckedChange={fb("placement_fee_expected")} />
-                <label htmlFor="placement_fee" className="text-sm cursor-pointer">Placement fee expected</label>
-              </div>
+              {lead?.using_agent && (
+                <div className="space-y-0.5">
+                  <OutsideCompanyReadOnly lead={lead} />
+                </div>
+              )}
             </>
           )}
 
