@@ -1,0 +1,812 @@
+do $dryrun$
+declare
+  v_mig text := $mig$
+-- Collections ⇄ Payment integration
+-- =====================================================================
+-- PROPOSAL — NOT YET APPROVED. Do not merge/apply without Troy's sign-off.
+-- v2 (2026-11-15) = v1 (commit 210802d4) plus three changes, marked "v2" below:
+--   v2-A  apply_collection_effort_followup: a PARTIAL payment (case still open
+--         after the resync) now continues through the normal cadence path
+--         instead of returning early; it never wipes next_follow_up_date.
+--   v2-B  collections_resync_case: a recently auto-closed case is REOPENED
+--         (closed_at cleared, status reset to 'active') when its overdue
+--         balance comes back (payment voided/edited).
+--   v2-C  collections_resync_case skips "stuck" cases (status <> 'closed' AND
+--         closed_at IS NOT NULL) so the 14 existing ones are left exactly as
+--         they are until a separate, approved clean-up.
+--
+-- Owner decisions encoded here (2026-11):
+--   * "Paid in full" = the OVERDUE balance for the case's payer
+--     (resident_id + payer_alias_id) is zero. Upcoming, not-yet-due invoices
+--     do NOT keep a case open and do NOT count toward closing.
+--   * Full payment closes the case; partial payment keeps it open.
+--   * Closing is BALANCE-driven, never effort-driven: logging a
+--     "payment received" contact never closes a case by itself.
+--   * One canonical writer for collection_case balance/close, so the daily
+--     sweep, the payment path and the effort path can no longer disagree.
+--
+-- Findings this addresses (see the accompanying plan doc):
+--   #3a log_collection_effort overwrote collection_case.status with a stale
+--       pre-trigger snapshot — undoing a close the follow-up trigger had just
+--       made. Fixed: the status write re-reads the current row and never
+--       reopens a closed case.
+--   #3b apply_collection_effort_followup closed a case unconditionally on any
+--       closes_case outcome (payment_received) regardless of remaining
+--       balance. Fixed: it now calls the canonical resync, which closes only
+--       when the overdue balance is zero (so a partial stays open).
+--   #3c Three case-balance writers disagreed (daily sweep = overdue-only;
+--       payment trigger & client sync = all-open). Fixed: one function,
+--       collections_resync_case(), is the authority. balance_due now always
+--       means "overdue (collectible now)"; upcoming is reported separately in
+--       not_yet_due_amount / not_yet_due_date.
+--   #3d The payment trigger read invoice balances BEFORE the client reduced
+--       them (the payment row is written first, invoice.balance patched in a
+--       second save). Fixed: the sync now fires from an accounting_invoice
+--       trigger on balance change — i.e. AFTER the reduction — guarded by
+--       app.suppress_collections_sync for imports/backfills. The payment
+--       trigger is reduced to the overpayment cascade only.
+--
+-- Nothing in here touches run_collections_automation's case-CREATION pass,
+-- the append-only effort guards, cadence rules, or RLS.
+
+
+-- ── 1. Upcoming (not-yet-due) reporting columns on the case ────────────────
+alter table public.collection_case
+  add column if not exists not_yet_due_amount numeric not null default 0,
+  add column if not exists not_yet_due_date date;
+
+comment on column public.collection_case.not_yet_due_amount is
+  'Open balance for this payer that is NOT yet past due+grace. Reporting only — never counted toward closing (owner rule 2026-11).';
+comment on column public.collection_case.not_yet_due_date is
+  'Earliest upcoming due date among the not-yet-due invoices, for the "Upcoming: $X due <date>" line.';
+
+-- ── 2. Canonical case writer — the single source of balance + close ────────
+create or replace function public.collections_resync_case(
+  p_resident_id uuid,
+  p_payer_alias_id uuid
+) returns jsonb
+  language plpgsql
+  security definer
+  set search_path to 'public'
+as $fn$
+declare
+  v_today    date := (now() at time zone 'America/Los_Angeles')::date;
+  v_overdue  numeric := 0;
+  v_upcoming numeric := 0;
+  v_next_due date;
+  v_oldest   date;
+  v_case     record;
+  v_closed   boolean := false;
+  v_reopened boolean := false;
+  v_touched  int := 0;
+  v_stuck    int := 0;
+  v_window   int;
+  v_reopen_id uuid;
+begin
+  -- Import / backfill hatch (same convention as app.suppress_discharge_task).
+  if coalesce(current_setting('app.suppress_collections_sync', true),'') in ('on','1','true','yes') then
+    return jsonb_build_object('ok', true, 'skipped', 'suppressed');
+  end if;
+  if p_resident_id is null then
+    return jsonb_build_object('ok', true, 'skipped', 'no resident');
+  end if;
+
+  -- Overdue vs upcoming split — date-based, mirrors run_collections_automation.
+  select
+    coalesce(sum(x.balance) filter (where x.due_plus_grace <  v_today), 0),
+    coalesce(sum(x.balance) filter (where x.due_plus_grace >= v_today), 0),
+    min(x.due_plus_grace) filter (where x.due_plus_grace >= v_today),
+    min(x.due_plus_grace) filter (where x.due_plus_grace <  v_today)
+  into v_overdue, v_upcoming, v_next_due, v_oldest
+  from (
+    select
+      coalesce(ai.balance, 0) as balance,
+      (coalesce(ai.due_date::date, ai.date::date + (case
+         when ai.terms ilike 'net_15' then 15
+         when ai.terms ilike 'net_30' then 30
+         when ai.terms ilike 'net_45' then 45
+         else case
+                when pa.canonical ilike '%recuperative%' then 45
+                when pa.payment_terms_days is not null then pa.payment_terms_days
+                else 30
+              end
+       end)) + coalesce(pa.grace_period_days, 5)) as due_plus_grace
+    from accounting_invoice ai
+    left join payer_alias pa on pa.id = ai.payer_alias_id
+    where ai.resident_id = p_resident_id
+      and ai.payer_alias_id is not distinct from p_payer_alias_id
+      and ai.date is not null
+      and (ai.status is null or ai.status not in ('paid','void','voided'))
+      and ai.invoice_type is distinct from 'credit_memo'
+      and coalesce(ai.balance, 0) > 0
+      and coalesce(ai.is_soft_deleted, false) = false
+      and ai.voided_at is null
+  ) x;
+
+  -- v2-C: "stuck" cases (open status but closed_at set) are left alone.
+  select count(*) into v_stuck
+    from collection_case
+   where resident_id = p_resident_id
+     and payer_alias_id is not distinct from p_payer_alias_id
+     and status <> 'closed' and closed_at is not null;
+
+  for v_case in
+    select id from collection_case
+     where resident_id = p_resident_id
+       and payer_alias_id is not distinct from p_payer_alias_id
+       and status <> 'closed'
+       and closed_at is null
+  loop
+    v_touched := v_touched + 1;
+    if v_overdue <= 0 then
+      -- PAID IN FULL (overdue-only). Upcoming invoices never keep it open.
+      update collection_case set
+        status             = 'closed',
+        closed_at          = now(),
+        balance_due        = 0,
+        not_yet_due_amount = greatest(v_upcoming, 0),
+        not_yet_due_date   = v_next_due,
+        last_activity_at   = now(),
+        notes = coalesce(notes || ' | ', '')
+                || 'Closed ' || to_char(v_today, 'Mon DD YYYY')
+                || ' — overdue balance paid in full.'
+       where id = v_case.id;
+      update collection_payment_plan set status = 'completed', updated_at = now()
+       where collection_case_id = v_case.id and status = 'active';
+      update collections_worklist_item set status = 'done', completed_at = now()
+       where collection_case_id = v_case.id and status = 'open';
+      v_closed := true;
+    else
+      update collection_case set
+        balance_due        = v_overdue,
+        not_yet_due_amount = greatest(v_upcoming, 0),
+        not_yet_due_date   = v_next_due,
+        oldest_due_date    = coalesce(v_oldest, oldest_due_date),
+        last_activity_at   = now()
+       where id = v_case.id;
+    end if;
+  end loop;
+
+  -- v2-B: REOPEN. No open case for this resident+payer, overdue money is back,
+  -- and the most recent closed case was closed by the system (balance paid in
+  -- full / closed on a logged payment) within collections_reopen_window_days
+  -- (app_config, default 14). Manually closed cases are never reopened.
+  if v_touched = 0 and v_stuck = 0 and v_overdue > 0 then
+    select coalesce(nullif(value,'')::int, 14) into v_window
+      from app_config where key = 'collections_reopen_window_days';
+    v_window := coalesce(v_window, 14);
+    select id into v_reopen_id
+      from collection_case
+     where resident_id = p_resident_id
+       and payer_alias_id is not distinct from p_payer_alias_id
+       and status = 'closed'
+       and closed_at is not null
+       and closed_at >= now() - make_interval(days => v_window)
+       and (notes ilike '%balance paid in full.%' or notes ilike '%Closed on a logged payment%')
+     order by closed_at desc
+     limit 1;
+    if v_reopen_id is not null then
+      update collection_case set
+        status             = 'active',
+        closed_at          = null,
+        balance_due        = v_overdue,
+        not_yet_due_amount = greatest(v_upcoming, 0),
+        not_yet_due_date   = v_next_due,
+        oldest_due_date    = coalesce(v_oldest, oldest_due_date),
+        last_activity_at   = now(),
+        notes = coalesce(notes || ' | ', '')
+                || 'Reopened ' || to_char(v_today, 'Mon DD YYYY')
+                || ' — overdue balance returned.'
+       where id = v_reopen_id;
+      v_reopened := true;
+      v_touched  := v_touched + 1;
+    end if;
+  end if;
+
+  return jsonb_build_object(
+    'ok', true, 'resident_id', p_resident_id, 'payer_alias_id', p_payer_alias_id,
+    'overdue', v_overdue, 'upcoming', v_upcoming, 'next_due', v_next_due,
+    'cases_touched', v_touched, 'closed', v_closed, 'reopened', v_reopened,
+    'stuck_skipped', v_stuck);
+end $fn$;
+
+comment on function public.collections_resync_case(uuid, uuid) is
+  'Single authority for collection_case.balance_due (= overdue only), the upcoming columns, and close/keep-open. Closes only when the payer''s overdue balance is zero; reopens a recently auto-closed case when overdue money returns; skips stuck cases (open status with closed_at set). Honors app.suppress_collections_sync.';
+
+-- ── 3. Fire the resync when an invoice balance actually moves ──────────────
+create or replace function public.tg_invoice_collections_sync()
+  returns trigger
+  language plpgsql
+  security definer
+  set search_path to 'public'
+as $fn$
+begin
+  if coalesce(current_setting('app.suppress_collections_sync', true),'') in ('on','1','true','yes') then
+    return null;
+  end if;
+  if new.resident_id is not null then
+    perform collections_resync_case(new.resident_id, new.payer_alias_id);
+  end if;
+  -- A re-pointed invoice must also refresh the payer it left.
+  if tg_op = 'UPDATE'
+     and old.resident_id is not null
+     and (old.resident_id is distinct from new.resident_id
+          or old.payer_alias_id is distinct from new.payer_alias_id) then
+    perform collections_resync_case(old.resident_id, old.payer_alias_id);
+  end if;
+  return null;
+end $fn$;
+
+create or replace trigger trg_invoice_collections_sync
+  after insert or update of balance, status, is_soft_deleted, voided_at, payer_alias_id
+  on public.accounting_invoice
+  for each row execute function public.tg_invoice_collections_sync();
+
+-- ── 4. Payment trigger → cascade ONLY (the case math now comes from the ────
+--      invoice-balance trigger, which fires AFTER balances are reduced). ────
+create or replace function public.payment_clears_collections_queue()
+  returns trigger
+  language plpgsql
+  security definer
+  set search_path to 'public'
+as $fn$
+begin
+  if coalesce(new.is_soft_deleted, false) then return new; end if;
+  -- Distribute any overpayment to the oldest open invoices. Each reduced
+  -- invoice then fires trg_invoice_collections_sync, so the case is resynced
+  -- against balances that have already moved — never the stale pre-payment
+  -- numbers this function used to sum.
+  if new.cascaded_from_payment_id is null then
+    perform cascade_payment_to_oldest(new.id, false);
+  end if;
+  return new;
+end $fn$;
+
+-- ── 5. log_collection_effort — stop clobbering status with a stale value ───
+--      (only the final status write changes; everything else is verbatim).
+create or replace function public.log_collection_effort(
+  p_collection_case_id uuid,
+  p_contact_method text DEFAULT NULL::text,
+  p_outcome text DEFAULT NULL::text,
+  p_amount_collected numeric DEFAULT 0,
+  p_promised_amount numeric DEFAULT NULL::numeric,
+  p_follow_up_date date DEFAULT NULL::date,
+  p_contact_name text DEFAULT NULL::text,
+  p_performed_by text DEFAULT NULL::text,
+  p_invoice_id uuid DEFAULT NULL::uuid,
+  p_notes text DEFAULT NULL::text,
+  p_contact_date date DEFAULT NULL::date,
+  p_dry_run boolean DEFAULT true
+) returns jsonb
+  language plpgsql
+as $fn$
+declare
+  cc collection_case%rowtype;
+  v_date date := coalesce(p_contact_date, (now() at time zone 'America/Los_Angeles')::date);
+  v_new_status text;
+  v_effort_id uuid;
+  v_method text;
+  v_outcome text;
+  v_payer uuid;
+  v_payer_count int;
+  n text;
+begin
+  select * into cc from collection_case where id = p_collection_case_id;
+  if not found then return jsonb_build_object('ok',false,'error','collection_case not found'); end if;
+
+  n := nullif(replace(replace(lower(btrim(coalesce(p_contact_method,''))),' ','_'),'-','_'),'');
+  v_method := case
+    when n is null then null
+    when n in ('phone','text','email','in_person','mail','other','system') then n
+    when n in ('call','called','phone_call','phonecall','voicemail','vm','left_voicemail') then 'phone'
+    when n in ('sms','text_message','texted') then 'text'
+    when n in ('e_mail','emailed') then 'email'
+    when n in ('inperson','face_to_face','visit') then 'in_person'
+    when n in ('letter','sent_letter','postal','postal_mail','usps','mailed') then 'mail'
+    when n in ('system_generated','automated') then 'system'
+    else 'other'
+  end;
+
+  n := nullif(replace(replace(lower(btrim(coalesce(p_outcome,''))),' ','_'),'-','_'),'');
+  v_outcome := case
+    when n is null then null
+    when n in ('no_answer','left_voicemail','spoke_to_rp','payment_promised','payment_received','disputed','refused','escalated','bad_contact','other') then n
+    when n in ('no_commitment','spoke','contacted','reached') then 'spoke_to_rp'
+    when n in ('ptp','promise_to_pay','promised','ptp_received') then 'payment_promised'
+    when n in ('partial_payment','partial','paid_partial','payment','paid','collected') then 'payment_received'
+    when n in ('referred','referral') then 'escalated'
+    when n in ('voicemail','vm') then 'left_voicemail'
+    when n in ('bad_number','wrong_number','disconnected') then 'bad_contact'
+    else 'other'
+  end;
+
+  -- payer attribution: only record it when it is actually known
+  if p_invoice_id is not null then
+    select ai.payer_alias_id into v_payer
+    from accounting_invoice ai where ai.id = p_invoice_id;
+  else
+    select count(distinct x.payer_alias_id) into v_payer_count
+    from (
+      select ai.payer_alias_id
+      from accounting_invoice ai
+      left join payer_alias pa on pa.id = ai.payer_alias_id
+      where ai.resident_id = cc.resident_id
+        and ai.date is not null
+        and (ai.status is null or ai.status not in ('paid','void','voided'))
+        and ai.invoice_type is distinct from 'credit_memo'
+        and coalesce(ai.balance,0) > 0
+        and coalesce(ai.is_soft_deleted,false) = false
+        and (ai.date::date + (
+              case
+                when ai.terms ilike 'net_15' then 15
+                when ai.terms ilike 'net_30' then 30
+                when ai.terms ilike 'net_45' then 45
+                else case
+                       when pa.canonical ilike '%recuperative%' then 45
+                       when pa.payment_terms_days is not null then pa.payment_terms_days
+                       else 30
+                     end
+              end + coalesce(pa.grace_period_days,5))) < v_date
+    ) x;
+    v_payer := case when v_payer_count = 1 then cc.payer_alias_id else null end;
+  end if;
+
+  v_new_status := case
+    when v_outcome = 'payment_promised' then 'promise_to_pay'
+    when v_outcome = 'escalated'        then 'sent_to_collections'
+    else cc.status end;
+
+  if p_dry_run then
+    return jsonb_build_object('ok',true,'dry_run',true,'case_id',p_collection_case_id,
+      'payer_attributed', v_payer,
+      'would_log', jsonb_build_object('contact_date',v_date,'method',v_method,'outcome',v_outcome,
+        'amount_collected',p_amount_collected,'promised_amount',p_promised_amount,'follow_up_date',p_follow_up_date),
+      'case_after', jsonb_build_object('attempt_count',cc.attempt_count+1,'last_attempt_date',v_date,
+        'last_attempt_method',v_method,'next_follow_up_date',coalesce(p_follow_up_date,cc.next_follow_up_date),
+        'status',v_new_status));
+  end if;
+
+  insert into collection_effort (collection_case_id, resident_id, llc_id, payer_alias_id, invoice_id,
+    contact_date, contact_method, outcome, amount_collected, promised_amount, follow_up_date,
+    contact_name, performed_by, notes)
+  values (p_collection_case_id, cc.resident_id, cc.llc_id, v_payer, p_invoice_id,
+    v_date, v_method, v_outcome, coalesce(p_amount_collected,0), p_promised_amount, p_follow_up_date,
+    p_contact_name, p_performed_by, p_notes)
+  returning id into v_effort_id;
+
+  -- STATUS WRITE — re-read the CURRENT row (the AFTER INSERT follow-up trigger
+  -- has already run and may have resynced/closed the case). Never reopen a
+  -- closed case, and only move status for the two outcomes that imply a
+  -- transition; every other outcome leaves status exactly as it stands.
+  update collection_case set
+    attempt_count       = attempt_count + 1,
+    last_attempt_date   = v_date,
+    last_attempt_method = case when v_method in ('phone','text','email','in_person','mail','other')
+                               then v_method else last_attempt_method end,
+    last_activity_at    = now(),
+    next_follow_up_date = coalesce(p_follow_up_date, next_follow_up_date),
+    status              = case
+                            when status = 'closed'              then 'closed'
+                            when v_outcome = 'payment_promised' then 'promise_to_pay'
+                            when v_outcome = 'escalated'        then 'sent_to_collections'
+                            else status
+                          end
+  where id = p_collection_case_id;
+
+  return jsonb_build_object('ok',true,'dry_run',false,'effort_id',v_effort_id,
+    'case_id',p_collection_case_id,'new_status',v_new_status,
+    'payer_attributed',v_payer,'attempt_count',cc.attempt_count+1);
+end $fn$;
+
+-- ── 6. apply_collection_effort_followup — closes_case now DEFERS to balance ─
+--      (the whole function is reproduced; only the closes_case branch and the
+--      final next_follow_up_date write change — both marked v2-A)
+create or replace function public.apply_collection_effort_followup()
+  returns trigger
+  language plpgsql
+  security definer
+  set search_path to 'public'
+as $fn$
+declare
+  v_kind text; r record; v_next date; v_attempts int; v_reached int;
+  v_case record; v_who text; v_batch_lane boolean;
+  v_partial boolean := false;
+begin
+  select * into v_case from collection_case where id = new.collection_case_id;
+  if not found then return new; end if;
+
+  select nullif(btrim(coalesce(r2.first_name,'')||' '||coalesce(r2.last_name,'')),'')
+    into v_who from resident r2 where r2.id = v_case.resident_id;
+  v_who := coalesce(v_who, v_case.payer_name, 'a case');
+
+  select (cad.weekly_report_dow is not null) into v_batch_lane
+  from payer_alias pa join collections_cadence cad on cad.track = pa.collections_track
+  where pa.id = v_case.payer_alias_id;
+
+  v_kind := collections_payer_kind(new.collection_case_id);
+
+  select * into r from collections_followup_rule fr
+   where fr.outcome = coalesce(new.outcome,'other')
+     and (fr.contact_method is null or fr.contact_method = new.contact_method)
+     and (fr.payer_kind = 'any' or fr.payer_kind = v_kind)
+   order by (fr.contact_method is not null) desc, (fr.payer_kind <> 'any') desc
+   limit 1;
+  if not found then
+    select * into r from collections_followup_rule
+     where outcome='other' and contact_method is null and payer_kind='any';
+  end if;
+
+  update collection_case set last_attempt_date = new.contact_date
+   where id = new.collection_case_id;
+
+  -- closes_case (payment_received) no longer closes outright. Closing is
+  -- balance-driven: resync against live invoices and let the overdue-zero rule
+  -- decide. A real posted payment has already reduced the invoice (and resynced
+  -- via the invoice trigger), so this is idempotent; a "payment received"
+  -- contact with no posted payment leaves an unpaid case OPEN — which is the
+  -- point (owner rule 2026-11).
+  -- v2-A: return early ONLY if the case actually closed. A partial payment
+  -- (overdue still > 0) leaves the case open and falls through to the normal
+  -- cadence path below (three-attempts check, worklist items, follow-up date).
+  if coalesce(r.closes_case,false) then
+    perform collections_resync_case(v_case.resident_id, v_case.payer_alias_id);
+    select * into v_case from collection_case where id = new.collection_case_id;
+    if v_case.status = 'closed' then
+      return new;
+    end if;
+    v_partial := true;
+  end if;
+
+  if coalesce(r.also_day_after_promise,false) then
+    select min(promise_date) into v_next from promise_to_pay
+     where collection_case_id = new.collection_case_id and status='pending';
+    if v_next is not null then v_next := v_next - 1; end if;
+  elsif r.days_until_next is not null then
+    v_next := new.contact_date + r.days_until_next;
+  end if;
+
+  if not coalesce(v_batch_lane,false) and coalesce(new.outcome,'') <> 'statement_sent' then
+    select coalesce(attempt_count,0),
+           (select count(*) from collection_effort e2
+             where e2.collection_case_id = new.collection_case_id
+               and e2.outcome in ('spoke_to_rp','payment_promised','payment_received'))
+      into v_attempts, v_reached
+      from collection_case where id = new.collection_case_id;
+
+    if v_attempts >= 3 and v_reached = 0 then
+      insert into system_alert (alert_type, alert_domain, severity, notify_roles, context_key,
+        title, description, action_url, triggered_at, source_entity_type, escalation_status)
+      values ('collections_no_contact','finance','high', array['executive_director','accounting_manager'],
+        'no_contact:'||new.collection_case_id::text,
+        'Three attempts, nobody reached - '||v_who,
+        v_attempts||' attempts logged and no one has ever answered. $'
+          ||to_char(coalesce(v_case.balance_due,0),'FM999,999,990.00')||' outstanding. '
+          ||'Another voicemail will not fix this - it needs a different number, a different person, or a visit. '
+          ||'Bring it to the collections meeting.',
+        '/finance-collections', now(), 'collection_case','none')
+      on conflict do nothing;
+      v_next := new.contact_date + 7;
+    end if;
+  end if;
+
+  if coalesce(r.escalates,false) then
+    insert into system_alert (alert_type, alert_domain, severity, notify_roles, context_key,
+      title, description, action_url, triggered_at, source_entity_type, escalation_status)
+    values ('collections_escalation','finance','high', array['executive_director','accounting_manager'],
+      'collections_escalation:'||new.id::text,
+      coalesce(r.label,'Escalation')||' - '||v_who,
+      coalesce(nullif(btrim(new.notes),''),'No note was left.')||' $'
+        ||to_char(coalesce(v_case.balance_due,0),'FM999,999,990.00')||' outstanding.',
+      '/finance-collections', now(), 'collection_effort','none')
+    on conflict do nothing;
+  end if;
+
+  -- v2-A: the payment_received rule has no days_until_next, so v_next is NULL
+  -- here. On a partial payment keep the follow-up date already scheduled.
+  update collection_case set
+    next_follow_up_date = case when v_partial then coalesce(v_next, next_follow_up_date) else v_next end
+   where id = new.collection_case_id;
+
+  update collections_worklist_item set status='done', completed_at=now()
+   where collection_case_id = new.collection_case_id and status='open'
+     and work_date <= (now() at time zone 'America/Los_Angeles')::date;
+
+  return new;
+end $fn$;
+
+-- ── 7. Billing-side credit resolver — who worked this case lately ──────────
+--      Used by the Post Payment flow when a payment is posted from the BILLING
+--      side (not the collections queue): credit goes to whoever last logged a
+--      real contact within the attribution window; NULL when nobody has, so the
+--      caller leaves the effort unattributed — never "system".
+create or replace function public.collections_payment_performer(
+  p_resident_id uuid,
+  p_payer_alias_id uuid,
+  p_as_of date default null
+) returns text
+  language sql
+  stable
+  security definer
+  set search_path to 'public'
+as $fn$
+  with w as (
+    select coalesce(nullif(value,'')::int, 21) as days
+    from app_config where key = 'collections_attribution_days'
+  )
+  select nullif(btrim(e.performed_by), '')
+  from collection_effort e
+  join collection_case cc on cc.id = e.collection_case_id
+  where cc.resident_id = p_resident_id
+    and cc.payer_alias_id is not distinct from p_payer_alias_id
+    and coalesce(e.outcome,'') <> 'statement_sent'
+    and coalesce(btrim(e.performed_by),'') <> ''
+    and lower(btrim(e.performed_by)) <> 'unattributed'
+    and e.contact_date <= coalesce(p_as_of, (now() at time zone 'America/Los_Angeles')::date)
+    and e.contact_date >= coalesce(p_as_of, (now() at time zone 'America/Los_Angeles')::date)
+                          - (select days from w)
+  order by e.contact_date desc, e.created_at desc nulls last
+  limit 1;
+$fn$;
+
+comment on function public.collections_payment_performer(uuid, uuid, date) is
+  'Returns the display name that should be credited for a billing-side payment: the last real contact logged on the payer''s case within collections_attribution_days. NULL = leave unattributed (never "system").';
+
+revoke all on function public.collections_resync_case(uuid, uuid) from public, anon;
+revoke all on function public.collections_payment_performer(uuid, uuid, date) from public, anon;
+$mig$;
+  rep   jsonb := '{}'::jsonb;
+  tm    jsonb := '{}'::jsonb;
+  v_today date := (now() at time zone 'America/Los_Angeles')::date;
+  c_full uuid; c_part uuid; c_base uuid; c_ba uuid; c_bb uuid;
+  i_full uuid; i_part uuid; i_base uuid; i_ba uuid; i_bb uuid;
+  b_full numeric; b_part numeric; b_base numeric; b_ba numeric; b_bb numeric;
+  res_id uuid; pay_id uuid; pay_full uuid; pay_part uuid;
+  v_perf text; v_uid uuid; v_uname text; x jsonb; v_t0 timestamptz; n int; ms numeric;
+  set1 uuid[]; set2 uuid[]; r record; before_row jsonb; after_row jsonb; one_inv uuid;
+  out text := ''; k text;
+begin
+  rep := rep || jsonb_build_object('migration_text_md5', md5(v_mig), 'migration_text_chars', length(v_mig),
+           'ledger_max_version', (select max(version) from supabase_migrations.schema_migrations),
+           'objects_before', jsonb_build_object('resync_fn', to_regprocedure('public.collections_resync_case(uuid,uuid)') is not null,
+              'invoice_trigger', exists(select 1 from pg_trigger where tgname='trg_invoice_collections_sync'),
+              'not_yet_due_col', exists(select 1 from information_schema.columns where table_name='collection_case' and column_name='not_yet_due_amount')));
+
+  -- ---------------- helpers (pg_temp, rolled back with everything else) ----------------
+  execute $h$ create temp view dr_inv as
+    select ai.id as inv_id, ai.resident_id, ai.payer_alias_id, coalesce(ai.balance,0) as bal, ai.status,
+      (coalesce(ai.due_date::date, ai.date::date + (case
+         when ai.terms ilike 'net_15' then 15 when ai.terms ilike 'net_30' then 30 when ai.terms ilike 'net_45' then 45
+         else case when pa.canonical ilike '%recuperative%' then 45 when pa.payment_terms_days is not null then pa.payment_terms_days else 30 end end))
+       + coalesce(pa.grace_period_days,5)) as dpg
+    from accounting_invoice ai left join payer_alias pa on pa.id = ai.payer_alias_id
+    where ai.date is not null and (ai.status is null or ai.status not in ('paid','void','voided'))
+      and ai.invoice_type is distinct from 'credit_memo' and coalesce(ai.balance,0) > 0
+      and coalesce(ai.is_soft_deleted,false) = false and ai.voided_at is null $h$;
+
+  execute $h$ create function pg_temp.post_pay(p_inv uuid, p_amt numeric) returns uuid language plpgsql as $b$
+    declare v accounting_invoice%rowtype; v_pid uuid;
+    begin
+      select * into v from accounting_invoice where id = p_inv;
+      insert into accounting_payment (llc_id, facility_id, invoice_id, resident_id, payer_alias_id, amount, payment_date, method, status, reference_number, posted_by_email, notes)
+      values (v.llc_id, v.facility_id, p_inv, v.resident_id, v.payer_alias_id, p_amt, (now() at time zone 'America/Los_Angeles')::date,
+              'check', 'completed', 'DRYRUN-' || left(p_inv::text, 8), 'dryrun@rollback.invalid', 'DRY RUN - rolled back')
+      returning id into v_pid;
+      update accounting_invoice set amount_paid = coalesce(amount_paid,0) + p_amt,
+             balance = greatest(coalesce(balance,0) - p_amt, 0),
+             status = case when coalesce(balance,0) - p_amt <= 0 then 'paid' else status end
+       where id = p_inv;
+      return v_pid;
+    end $b$ $h$;
+
+  execute $h$ create function pg_temp.void_pay(p_pay uuid) returns void language plpgsql as $b$
+    declare p accounting_payment%rowtype;
+    begin
+      select * into p from accounting_payment where id = p_pay;
+      update accounting_payment set is_soft_deleted = true, soft_deleted_at = now(), soft_deleted_reason = 'DRY RUN void', status = 'reversed' where id = p_pay;
+      update accounting_invoice set amount_paid = greatest(coalesce(amount_paid,0) - p.amount, 0),
+             balance = coalesce(balance,0) + p.amount, status = case when status = 'paid' then 'open' else status end
+       where id = p.invoice_id;
+    end $b$ $h$;
+
+  execute $h$ create function pg_temp.snap(p_case uuid) returns jsonb language sql as $b$
+    select jsonb_build_object(
+      'case', (select jsonb_build_object('id', left(cc.id::text,8), 'status', cc.status, 'balance_due', cc.balance_due,
+                 'upcoming', to_jsonb(cc.*)->>'not_yet_due_amount', 'closed_at_set', cc.closed_at is not null, 'next_follow_up', cc.next_follow_up_date,
+                 'last_attempt', cc.last_attempt_date, 'attempts', cc.attempt_count, 'notes_tail', right(coalesce(cc.notes,''), 75))
+               from collection_case cc where cc.id = p_case),
+      'invoices', (select coalesce(jsonb_agg(jsonb_build_object('inv', left(ai.id::text,8), 'total', ai.total, 'paid', ai.amount_paid,
+                 'balance', ai.balance, 'status', ai.status) order by ai.date), '[]'::jsonb)
+               from accounting_invoice ai join collection_case cc on cc.id = p_case and cc.resident_id = ai.resident_id and ai.payer_alias_id is not distinct from cc.payer_alias_id
+               where coalesce(ai.is_soft_deleted,false) = false and ai.voided_at is null and (coalesce(ai.balance,0) > 0 or ai.updated_at >= now())),
+      'invoice_balance_total', (select coalesce(sum(ai.balance),0)
+               from accounting_invoice ai join collection_case cc on cc.id = p_case and cc.resident_id = ai.resident_id and ai.payer_alias_id is not distinct from cc.payer_alias_id
+               where coalesce(ai.is_soft_deleted,false) = false and ai.voided_at is null and ai.invoice_type is distinct from 'credit_memo' and (ai.status is null or ai.status not in ('paid','void','voided'))),
+      'payments_this_run', (select coalesce(jsonb_agg(jsonb_build_object('pay', left(ap.id::text,8), 'inv', left(ap.invoice_id::text,8), 'amount', ap.amount,
+                 'status', ap.status, 'voided', coalesce(ap.is_soft_deleted,false)) order by ap.created_at), '[]'::jsonb)
+               from accounting_payment ap join collection_case cc on cc.id = p_case and cc.resident_id = ap.resident_id and ap.payer_alias_id is not distinct from cc.payer_alias_id
+               where ap.created_at >= now()),
+      'efforts_this_run', (select coalesce(jsonb_agg(jsonb_build_object('outcome', e.outcome, 'method', e.contact_method, 'amount', e.amount_collected,
+                 'performed_by', e.performed_by, 'inv', left(e.invoice_id::text,8)) order by e.created_at), '[]'::jsonb)
+               from collection_effort e where e.collection_case_id = p_case and e.created_at >= now()),
+      'worklist', (select coalesce(jsonb_agg(jsonb_build_object('item', left(w.id::text,8), 'work_date', w.work_date, 'status', w.status,
+                 'completed', w.completed_at is not null, 'detail', w.reason_detail) order by w.created_at), '[]'::jsonb)
+               from collections_worklist_item w where w.collection_case_id = p_case and (w.status = 'open' or w.completed_at >= now() or w.created_at >= now()))
+    ) $b$ $h$;
+
+  execute $h$ create function pg_temp.fmt(j jsonb, withnote boolean) returns text language sql as $b$
+    select case when j ? 'case' then
+      'case '||(j->'case'->>'id')||' st='||(j->'case'->>'status')||' bal='||(j->'case'->>'balance_due')||' up='||coalesce(j->'case'->>'upcoming','-')
+      ||' closed_at_set='||(j->'case'->>'closed_at_set')||' next_fu='||coalesce(j->'case'->>'next_follow_up','-')||' last='||coalesce(j->'case'->>'last_attempt','-')||' att='||(j->'case'->>'attempts')
+      ||' | invbal_total='||(j->>'invoice_balance_total')
+      ||' | inv['||coalesce((select string_agg((e->>'inv')||':'||(e->>'total')||'/'||(e->>'paid')||'/'||(e->>'balance')||'/'||(e->>'status'), ', ') from (select e from jsonb_array_elements(j->'invoices') e limit 2) s),'')||']'
+      ||' | pay['||coalesce((select string_agg((e->>'pay')||':'||(e->>'amount')||'/'||(e->>'status')||'/void='||(e->>'voided'), ', ') from jsonb_array_elements(j->'payments_this_run') e),'')||']'
+      ||' | eff['||coalesce((select string_agg((e->>'outcome')||':'||(e->>'amount')||':'||coalesce(e->>'performed_by','-'), ', ') from jsonb_array_elements(j->'efforts_this_run') e),'')||']'
+      ||' | wl['||coalesce((select string_agg((e->>'item')||':'||(e->>'status'), ', ') from jsonb_array_elements(j->'worklist') e),'')||']'
+      ||case when withnote then ' | note=...'||right(coalesce(j->'case'->>'notes_tail',''),60) else '' end
+    else (j - 'case_id' - 'effort_id' - 'dry_run' - 'ok')::text end $b$ $h$;
+
+  -- ---------------- candidate selection (all Private Pay: no MasterCare bed-lease triggers) ----------------
+  select cc.id, p.inv_id, p.bal into c_full, i_full, b_full
+    from collection_case cc join payer_alias pa on pa.id = cc.payer_alias_id
+    join lateral (select count(*) n, count(*) filter (where dpg < v_today) n_over, (array_agg(inv_id))[1] inv_id, sum(bal) bal
+                    from dr_inv i where i.resident_id = cc.resident_id and i.payer_alias_id is not distinct from cc.payer_alias_id) p on true
+   where cc.status <> 'closed' and cc.closed_at is null and pa.canonical ilike 'private%' and p.n = 1 and p.n_over = 1 and p.bal >= 300
+     and not exists (select 1 from collection_payment_plan pl where pl.collection_case_id = cc.id and pl.status = 'active')
+   order by cc.id limit 1;
+  select cc.id, p.inv_id, p.bal into c_part, i_part, b_part
+    from collection_case cc join payer_alias pa on pa.id = cc.payer_alias_id
+    join lateral (select count(*) n, count(*) filter (where dpg < v_today) n_over, (array_agg(inv_id))[1] inv_id, sum(bal) bal
+                    from dr_inv i where i.resident_id = cc.resident_id and i.payer_alias_id is not distinct from cc.payer_alias_id) p on true
+   where cc.status <> 'closed' and cc.closed_at is null and pa.canonical ilike 'private%' and p.n = 1 and p.n_over = 1 and p.bal >= 300
+     and not exists (select 1 from collection_payment_plan pl where pl.collection_case_id = cc.id and pl.status = 'active')
+     and cc.id <> c_full
+   order by cc.id desc limit 1;
+  select cc.id, p.inv_id, p.bal into c_base, i_base, b_base
+    from collection_case cc join payer_alias pa on pa.id = cc.payer_alias_id
+    join lateral (select count(*) n, count(*) filter (where dpg < v_today) n_over, (array_agg(inv_id))[1] inv_id, sum(bal) bal
+                    from dr_inv i where i.resident_id = cc.resident_id and i.payer_alias_id is not distinct from cc.payer_alias_id) p on true
+   where cc.status <> 'closed' and cc.closed_at is null and pa.canonical ilike 'private%' and p.n = 1 and p.n_over = 1 and p.bal >= 300
+     and not exists (select 1 from collection_payment_plan pl where pl.collection_case_id = cc.id and pl.status = 'active')
+     and cc.id not in (c_full, c_part)
+   order by cc.id offset 3 limit 1;
+  select cc.id into c_ba from collection_case cc join payer_alias pa on pa.id = cc.payer_alias_id
+   where cc.status <> 'closed' and cc.closed_at is null and pa.canonical ilike 'private%'
+     and exists (select 1 from dr_inv i where i.resident_id = cc.resident_id and i.payer_alias_id is not distinct from cc.payer_alias_id and i.dpg < v_today)
+     and exists (select 1 from collection_effort e where e.collection_case_id = cc.id and e.contact_date >= v_today - 21 and coalesce(e.outcome,'') <> 'statement_sent'
+                   and coalesce(btrim(e.performed_by),'') <> '' and lower(btrim(e.performed_by)) <> 'unattributed')
+     and cc.id not in (c_full, c_part, c_base)
+   order by cc.id limit 1;
+  select cc.id into c_bb from collection_case cc join payer_alias pa on pa.id = cc.payer_alias_id
+   where cc.status <> 'closed' and cc.closed_at is null and pa.canonical ilike 'private%'
+     and exists (select 1 from dr_inv i where i.resident_id = cc.resident_id and i.payer_alias_id is not distinct from cc.payer_alias_id and i.dpg < v_today)
+     and not exists (select 1 from collection_effort e where e.collection_case_id = cc.id and e.contact_date >= v_today - 21 and coalesce(e.outcome,'') <> 'statement_sent'
+                   and coalesce(btrim(e.performed_by),'') <> '' and lower(btrim(e.performed_by)) <> 'unattributed')
+     and cc.id not in (c_full, c_part, c_base, coalesce(c_ba, cc.id))
+   order by cc.id limit 1;
+  select i.inv_id, i.bal into i_ba, b_ba from dr_inv i join collection_case cc on cc.id = c_ba and i.resident_id = cc.resident_id and i.payer_alias_id is not distinct from cc.payer_alias_id where i.dpg < v_today order by i.dpg limit 1;
+  select i.inv_id, i.bal into i_bb, b_bb from dr_inv i join collection_case cc on cc.id = c_bb and i.resident_id = cc.resident_id and i.payer_alias_id is not distinct from cc.payer_alias_id where i.dpg < v_today order by i.dpg limit 1;
+  rep := rep || jsonb_build_object('candidates', jsonb_build_object('full', left(c_full::text,8), 'partial', left(c_part::text,8), 'baseline', left(c_base::text,8),
+           'billing_recent_contact', left(c_ba::text,8), 'billing_no_contact', left(c_bb::text,8)));
+
+  select up.id, coalesce(nullif(trim(up.display_name),''), nullif(trim(coalesce(up.first_name,'')||' '||coalesce(up.last_name,'')),'')) into v_uid, v_uname
+    from user_profile up where up.is_active order by (coalesce(nullif(trim(up.display_name),''), trim(coalesce(up.first_name,'')||' '||coalesce(up.last_name,''))) = 'Desiree Morales') desc, up.id limit 1;
+  rep := rep || jsonb_build_object('simulated_login_display_name', v_uname);
+
+  -- ---------------- B0: BASELINE on today's LIVE functions (before the migration) ----------------
+  rep := rep || jsonb_build_object('B0_before', pg_temp.snap(c_base));
+  perform pg_temp.post_pay(i_base, round(b_base * 0.4, 2));
+  rep := rep || jsonb_build_object('B0_after_payment_live', pg_temp.snap(c_base));
+  x := log_collection_effort(c_base, 'other', 'payment_received', round(b_base * 0.4, 2), null, null, null, 'Dry Run User', i_base, 'dry run', null, false);
+  rep := rep || jsonb_build_object('B0_effort_return', x, 'B0_after_effort_live', pg_temp.snap(c_base));
+
+  -- ---------------- timing sets + BASELINE timing (live triggers only) ----------------
+  select array_agg(id) into set1 from (select ai.id from accounting_invoice ai join collection_case cc on cc.resident_id = ai.resident_id and cc.payer_alias_id is not distinct from ai.payer_alias_id and cc.status <> 'closed' and cc.closed_at is null
+      where coalesce(ai.is_soft_deleted,false) = false and ai.voided_at is null and ai.balance > 0 and ai.id <> all(array[i_full,i_part,i_base,coalesce(i_ba,i_full),coalesce(i_bb,i_full)]) order by ai.id limit 250) s;
+  select array_agg(id) into set2 from (select ai.id from accounting_invoice ai
+      where coalesce(ai.is_soft_deleted,false) = false and ai.voided_at is null and ai.balance > 0
+        and not exists (select 1 from collection_case cc where cc.resident_id = ai.resident_id and cc.payer_alias_id is not distinct from ai.payer_alias_id and cc.status <> 'closed') order by ai.id limit 250) s;
+  tm := tm || jsonb_build_object('set1_invoices', cardinality(set1), 'set2_invoices', cardinality(set2));
+  for k in 1..2 loop
+    v_t0 := clock_timestamp(); update accounting_invoice set balance = balance where id = any(set1); get diagnostics n = row_count;
+    ms := round(extract(epoch from clock_timestamp() - v_t0) * 1000, 1);
+    tm := tm || jsonb_build_object('BEFORE_migration_open_case_invoices_run' || k, jsonb_build_object('rows', n, 'ms', ms));
+    v_t0 := clock_timestamp(); update accounting_invoice set balance = balance where id = any(set2); get diagnostics n = row_count;
+    ms := round(extract(epoch from clock_timestamp() - v_t0) * 1000, 1);
+    tm := tm || jsonb_build_object('BEFORE_migration_no_case_invoices_run' || k, jsonb_build_object('rows', n, 'ms', ms));
+  end loop;
+
+  -- ---------------- APPLY v2 MIGRATION (inside this transaction only) ----------------
+  execute v_mig;
+  rep := rep || jsonb_build_object('objects_after', jsonb_build_object('resync_fn', to_regprocedure('public.collections_resync_case(uuid,uuid)') is not null,
+              'performer_fn', to_regprocedure('public.collections_payment_performer(uuid,uuid,date)') is not null,
+              'invoice_trigger', exists(select 1 from pg_trigger where tgname='trg_invoice_collections_sync'),
+              'not_yet_due_col', exists(select 1 from information_schema.columns where table_name='collection_case' and column_name='not_yet_due_amount')));
+
+  -- ---------------- S1: FULL payment, then the queue's "payment received" effort ----------------
+  rep := rep || jsonb_build_object('S1_before', pg_temp.snap(c_full));
+  pay_full := pg_temp.post_pay(i_full, b_full);
+  rep := rep || jsonb_build_object('S1_after_payment', pg_temp.snap(c_full));
+  x := log_collection_effort(c_full, 'other', 'payment_received', b_full, null, null, null, 'Dry Run User', i_full, 'dry run', null, false);
+  rep := rep || jsonb_build_object('S1_effort_return', x, 'S1_after_effort', pg_temp.snap(c_full));
+
+  -- ---------------- S2: PARTIAL payment: follow-up date + worklist item ----------------
+  update collection_case set next_follow_up_date = v_today + 5 where id = c_part;
+  insert into collections_worklist_item (work_date, collection_case_id, invoice_id, track, reason, section, status, amount, reason_detail)
+    values (v_today, c_part, i_part, 'private_pay', 'repeat', 'overdue', 'open', b_part, 'DRY RUN item');
+  rep := rep || jsonb_build_object('S2_before', pg_temp.snap(c_part));
+  pay_part := pg_temp.post_pay(i_part, round(b_part * 0.4, 2));
+  rep := rep || jsonb_build_object('S2_after_payment', pg_temp.snap(c_part));
+  x := log_collection_effort(c_part, 'other', 'payment_received', round(b_part * 0.4, 2), null, null, null, 'Dry Run User', i_part, 'dry run', null, false);
+  rep := rep || jsonb_build_object('S2_effort_return', x, 'S2_after_effort', pg_temp.snap(c_part));
+  x := log_collection_effort(c_part, 'phone', 'no_answer', 0, null, null, null, 'Dry Run User', null, 'dry run control: normal cadence still sets the date', null, false);
+  rep := rep || jsonb_build_object('S2_control_no_answer_return', x, 'S2_after_control_no_answer', pg_temp.snap(c_part));
+
+  -- ---------------- S3: BILLING-SIDE posts (no queue click); credit via collections_payment_performer / logged-in user ----------------
+  if c_ba is not null then
+    rep := rep || jsonb_build_object('S3a_before', pg_temp.snap(c_ba));
+    select resident_id into res_id from collection_case where id = c_ba;
+    perform pg_temp.post_pay(i_ba, round(b_ba * 0.25, 2));
+    v_perf := collections_payment_performer(res_id, (select payer_alias_id from collection_case where id = c_ba), v_today);
+    x := log_collection_effort(c_ba, 'other', 'payment_received', round(b_ba * 0.25, 2), null, null, null, v_perf, i_ba, 'dry run billing-side', null, false);
+    rep := rep || jsonb_build_object('S3a_resolver_returned', v_perf, 'S3a_effort_return', x, 'S3a_after', pg_temp.snap(c_ba));
+  end if;
+  if c_bb is not null then
+    rep := rep || jsonb_build_object('S3b_before', pg_temp.snap(c_bb));
+    select resident_id into res_id from collection_case where id = c_bb;
+    perform pg_temp.post_pay(i_bb, round(b_bb * 0.25, 2));
+    v_perf := collections_payment_performer(res_id, (select payer_alias_id from collection_case where id = c_bb), v_today);
+    perform set_config('request.jwt.claims', jsonb_build_object('sub', v_uid, 'role', 'authenticated')::text, true);
+    x := log_collection_effort(c_bb, 'other', 'payment_received', round(b_bb * 0.25, 2), null, null, null, v_perf, i_bb, 'dry run billing-side, signed in', null, false);
+    perform set_config('request.jwt.claims', '', true);
+    rep := rep || jsonb_build_object('S3b_resolver_returned', v_perf, 'S3b_effort_with_login_return', x);
+    x := log_collection_effort(c_bb, 'other', 'payment_received', 0, null, null, null, v_perf, i_bb, 'dry run billing-side, no login (service)', null, false);
+    rep := rep || jsonb_build_object('S3b_effort_no_login_return', x, 'S3b_after', pg_temp.snap(c_bb));
+  end if;
+
+  -- ---------------- S4: REOPEN (void the S1 payment) ----------------
+  perform pg_temp.void_pay(pay_full);
+  rep := rep || jsonb_build_object('S4_after_void_of_S1_payment', pg_temp.snap(c_full));
+
+  -- ---------------- S5: the stuck cases must stay exactly as they are ----------------
+  for r in select id, resident_id, payer_alias_id from collection_case where id::text like '67812670%' or id::text like '0a641ba3%' order by id loop
+    before_row := (select to_jsonb(cc.*) from collection_case cc where cc.id = r.id);
+    x := collections_resync_case(r.resident_id, r.payer_alias_id);
+    after_row := (select to_jsonb(cc.*) from collection_case cc where cc.id = r.id);
+    select id into one_inv from accounting_invoice where resident_id = r.resident_id and payer_alias_id is not distinct from r.payer_alias_id and balance > 0 limit 1;
+    if one_inv is not null then update accounting_invoice set balance = balance where id = one_inv; end if;
+    rep := rep || jsonb_build_object('S5_stuck_' || left(r.id::text,8), jsonb_build_object('resync_return', x,
+       'row_unchanged_after_direct_resync', before_row = after_row,
+       'row_unchanged_after_invoice_touch', before_row = (select to_jsonb(cc.*) from collection_case cc where cc.id = r.id),
+       'status', before_row->>'status', 'closed_at_set', (before_row->>'closed_at') is not null));
+  end loop;
+
+  -- ---------------- TIMING AFTER the migration ----------------
+  for k in 1..2 loop
+    v_t0 := clock_timestamp(); update accounting_invoice set balance = balance where id = any(set1); get diagnostics n = row_count;
+    ms := round(extract(epoch from clock_timestamp() - v_t0) * 1000, 1);
+    tm := tm || jsonb_build_object('AFTER_migration_open_case_invoices_run' || k, jsonb_build_object('rows', n, 'ms', ms));
+    v_t0 := clock_timestamp(); update accounting_invoice set balance = balance where id = any(set2); get diagnostics n = row_count;
+    ms := round(extract(epoch from clock_timestamp() - v_t0) * 1000, 1);
+    tm := tm || jsonb_build_object('AFTER_migration_no_case_invoices_run' || k, jsonb_build_object('rows', n, 'ms', ms));
+  end loop;
+  perform set_config('app.suppress_collections_sync', 'on', true);
+  v_t0 := clock_timestamp(); update accounting_invoice set balance = balance where id = any(set1); get diagnostics n = row_count;
+  ms := round(extract(epoch from clock_timestamp() - v_t0) * 1000, 1);
+  tm := tm || jsonb_build_object('AFTER_migration_open_case_invoices_SUPPRESSED', jsonb_build_object('rows', n, 'ms', ms));
+  perform set_config('app.suppress_collections_sync', '', true);
+
+  foreach k in array array['migration_text_md5','ledger_max_version','objects_before','objects_after','candidates','simulated_login_display_name',
+      'B0_before','B0_after_payment_live','B0_effort_return','B0_after_effort_live',
+      'S1_before','S1_after_payment','S1_effort_return','S1_after_effort',
+      'S2_before','S2_after_payment','S2_effort_return','S2_after_effort','S2_control_no_answer_return','S2_after_control_no_answer',
+      'S3a_before','S3a_resolver_returned','S3a_effort_return','S3a_after','S3b_before','S3b_resolver_returned','S3b_after',
+      'S4_after_void_of_S1_payment','S5_stuck_0a641ba3','S5_stuck_67812670'] loop
+    if rep ? k then
+      out := out || E'\n' || k || ' => ' || case when jsonb_typeof(rep->k) = 'object' then pg_temp.fmt(rep->k, k in ('B0_after_effort_live','S1_after_payment','S4_after_void_of_S1_payment'))
+                                                else coalesce(rep->>k, 'NULL') end;
+    end if;
+  end loop;
+  out := out || E'\nTIMING ms(rows) [250 open-case invoices / 153 no-case invoices; set balance = balance]: '
+         || (select string_agg(key || '=' || (value->>'ms') || '(' || (value->>'rows') || ')', '; ' order by key) from jsonb_each(tm) where jsonb_typeof(value) = 'object');
+  raise exception 'DRYRUN_REPORT_BEGIN%DRYRUN_REPORT_END', out;
+end $dryrun$;

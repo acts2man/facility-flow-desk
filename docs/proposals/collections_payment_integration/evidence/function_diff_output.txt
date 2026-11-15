@@ -1,0 +1,614 @@
+== integrity: md5(pg_get_functiondef text as received) vs md5 computed inside Postgres ==
+  apply_collection_effort_followup     postgres=149ff8baac4226dcb73c2ece4b599027 local=149ff8baac4226dcb73c2ece4b599027 MATCH
+  log_collection_effort                postgres=006e0f3a9cf029e54b75185a05929e20 local=006e0f3a9cf029e54b75185a05929e20 MATCH
+  payment_clears_collections_queue     postgres=2561f0150933124771308c63898f3106 local=2561f0150933124771308c63898f3106 MATCH
+
+====================================================================================================
+log_collection_effort
+====================================================================================================
+
+#### log_collection_effort: LIVE  -->  v1 (210802d4 migration)
+   attributes: IDENTICAL (security invoker, language plpgsql, search_path -, returns jsonb)
+   body: DIFFERS (+10 / -1 lines)
+   --- LIVE
+   +++ v1 (210802d4 migration)
+   @@ -93,4 +93,8 @@
+      returning id into v_effort_id;
+    
+   +  -- STATUS WRITE — re-read the CURRENT row (the AFTER INSERT follow-up trigger
+   +  -- has already run and may have resynced/closed the case). Never reopen a
+   +  -- closed case, and only move status for the two outcomes that imply a
+   +  -- transition; every other outcome leaves status exactly as it stands.
+      update collection_case set
+        attempt_count       = attempt_count + 1,
+   @@ -100,5 +104,10 @@
+        last_activity_at    = now(),
+        next_follow_up_date = coalesce(p_follow_up_date, next_follow_up_date),
+   -    status              = v_new_status
+   +    status              = case
+   +                            when status = 'closed'              then 'closed'
+   +                            when v_outcome = 'payment_promised' then 'promise_to_pay'
+   +                            when v_outcome = 'escalated'        then 'sent_to_collections'
+   +                            else status
+   +                          end
+      where id = p_collection_case_id;
+    
+
+#### log_collection_effort: LIVE  -->  PR #994 (581583ff)
+   attributes: IDENTICAL (security invoker, language plpgsql, search_path -, returns jsonb)
+   body: DIFFERS (+34 / -2 lines)
+   --- LIVE
+   +++ PR #994 (581583ff)
+   @@ -9,4 +9,5 @@
+      v_payer_count int;
+      n text;
+   +  v_system boolean;   -- [CHANGED] system-generated effort on a non-MasterCare case
+    begin
+      select * into cc from collection_case where id = p_collection_case_id;
+   @@ -29,5 +30,6 @@
+      v_outcome := case
+        when n is null then null
+   -    when n in ('no_answer','left_voicemail','spoke_to_rp','payment_promised','payment_received','disputed','refused','escalated','bad_contact','other') then n
+   +    -- [CHANGED] 'reminder_resent' accepted (was rewritten to 'other').
+   +    when n in ('no_answer','left_voicemail','spoke_to_rp','payment_promised','payment_received','disputed','refused','escalated','bad_contact','reminder_resent','other') then n
+        when n in ('no_commitment','spoke','contacted','reached') then 'spoke_to_rp'
+        when n in ('ptp','promise_to_pay','promised','ptp_received') then 'payment_promised'
+   @@ -36,4 +38,5 @@
+        when n in ('voicemail','vm') then 'left_voicemail'
+        when n in ('bad_number','wrong_number','disconnected') then 'bad_contact'
+   +    when n in ('resend','invoice_resent') then 'reminder_resent'
+        else 'other'
+      end;
+   @@ -76,9 +79,17 @@
+    
+      if p_dry_run then
+   +    -- [CHANGED] the preview reflects a system effort leaving the counters alone.
+   +    -- (The preview has no row yet, so it reads the explicit markers only; the
+   +    -- commit path below also applies the legacy delivery-log rule.)
+   +    v_system := not collections_case_is_mastercare(p_collection_case_id)
+   +                and (coalesce(v_outcome,'') = 'reminder_resent' or coalesce(v_method,'') = 'system');
+        return jsonb_build_object('ok',true,'dry_run',true,'case_id',p_collection_case_id,
+          'payer_attributed', v_payer,
+   +      'system_generated', v_system,
+          'would_log', jsonb_build_object('contact_date',v_date,'method',v_method,'outcome',v_outcome,
+            'amount_collected',p_amount_collected,'promised_amount',p_promised_amount,'follow_up_date',p_follow_up_date),
+   -      'case_after', jsonb_build_object('attempt_count',cc.attempt_count+1,'last_attempt_date',v_date,
+   +      'case_after', jsonb_build_object(
+   +        'attempt_count',     case when v_system then cc.attempt_count else cc.attempt_count+1 end,
+   +        'last_attempt_date', case when v_system then cc.last_attempt_date else v_date end,
+            'last_attempt_method',v_method,'next_follow_up_date',coalesce(p_follow_up_date,cc.next_follow_up_date),
+            'status',v_new_status));
+   @@ -92,4 +103,25 @@
+        p_contact_name, p_performed_by, p_notes)
+      returning id into v_effort_id;
+   +
+   +  -- [CHANGED] A system-generated effort on a non-MasterCare case is recorded
+   +  -- (above) but is not an attempt: attempt_count, last_attempt_date and
+   +  -- last_attempt_method stay as they were. A follow-up date the person typed
+   +  -- into the dialog is still honoured. MasterCare: the else branch, unchanged.
+   +  select not collections_case_is_mastercare(p_collection_case_id)
+   +         and collection_effort_is_system(e)
+   +    into v_system
+   +    from collection_effort e where e.id = v_effort_id;
+   +
+   +  if coalesce(v_system,false) then
+   +    update collection_case set
+   +      last_activity_at    = now(),
+   +      next_follow_up_date = coalesce(p_follow_up_date, next_follow_up_date),
+   +      status              = v_new_status
+   +    where id = p_collection_case_id;
+   +
+   +    return jsonb_build_object('ok',true,'dry_run',false,'effort_id',v_effort_id,
+   +      'case_id',p_collection_case_id,'new_status',v_new_status,
+   +      'payer_attributed',v_payer,'attempt_count',cc.attempt_count,'system_generated',true);
+   +  end if;
+    
+      update collection_case set
+
+#### log_collection_effort: v1 (210802d4 migration)  -->  PR #994 (581583ff)
+   attributes: IDENTICAL (security invoker, language plpgsql, search_path -, returns jsonb)
+   body: DIFFERS (+35 / -12 lines)
+   --- v1 (210802d4 migration)
+   +++ PR #994 (581583ff)
+   @@ -9,4 +9,5 @@
+      v_payer_count int;
+      n text;
+   +  v_system boolean;   -- [CHANGED] system-generated effort on a non-MasterCare case
+    begin
+      select * into cc from collection_case where id = p_collection_case_id;
+   @@ -29,5 +30,6 @@
+      v_outcome := case
+        when n is null then null
+   -    when n in ('no_answer','left_voicemail','spoke_to_rp','payment_promised','payment_received','disputed','refused','escalated','bad_contact','other') then n
+   +    -- [CHANGED] 'reminder_resent' accepted (was rewritten to 'other').
+   +    when n in ('no_answer','left_voicemail','spoke_to_rp','payment_promised','payment_received','disputed','refused','escalated','bad_contact','reminder_resent','other') then n
+        when n in ('no_commitment','spoke','contacted','reached') then 'spoke_to_rp'
+        when n in ('ptp','promise_to_pay','promised','ptp_received') then 'payment_promised'
+   @@ -36,4 +38,5 @@
+        when n in ('voicemail','vm') then 'left_voicemail'
+        when n in ('bad_number','wrong_number','disconnected') then 'bad_contact'
+   +    when n in ('resend','invoice_resent') then 'reminder_resent'
+        else 'other'
+      end;
+   @@ -76,9 +79,17 @@
+    
+      if p_dry_run then
+   +    -- [CHANGED] the preview reflects a system effort leaving the counters alone.
+   +    -- (The preview has no row yet, so it reads the explicit markers only; the
+   +    -- commit path below also applies the legacy delivery-log rule.)
+   +    v_system := not collections_case_is_mastercare(p_collection_case_id)
+   +                and (coalesce(v_outcome,'') = 'reminder_resent' or coalesce(v_method,'') = 'system');
+        return jsonb_build_object('ok',true,'dry_run',true,'case_id',p_collection_case_id,
+          'payer_attributed', v_payer,
+   +      'system_generated', v_system,
+          'would_log', jsonb_build_object('contact_date',v_date,'method',v_method,'outcome',v_outcome,
+            'amount_collected',p_amount_collected,'promised_amount',p_promised_amount,'follow_up_date',p_follow_up_date),
+   -      'case_after', jsonb_build_object('attempt_count',cc.attempt_count+1,'last_attempt_date',v_date,
+   +      'case_after', jsonb_build_object(
+   +        'attempt_count',     case when v_system then cc.attempt_count else cc.attempt_count+1 end,
+   +        'last_attempt_date', case when v_system then cc.last_attempt_date else v_date end,
+            'last_attempt_method',v_method,'next_follow_up_date',coalesce(p_follow_up_date,cc.next_follow_up_date),
+            'status',v_new_status));
+   @@ -93,8 +104,25 @@
+      returning id into v_effort_id;
+    
+   -  -- STATUS WRITE — re-read the CURRENT row (the AFTER INSERT follow-up trigger
+   -  -- has already run and may have resynced/closed the case). Never reopen a
+   -  -- closed case, and only move status for the two outcomes that imply a
+   -  -- transition; every other outcome leaves status exactly as it stands.
+   +  -- [CHANGED] A system-generated effort on a non-MasterCare case is recorded
+   +  -- (above) but is not an attempt: attempt_count, last_attempt_date and
+   +  -- last_attempt_method stay as they were. A follow-up date the person typed
+   +  -- into the dialog is still honoured. MasterCare: the else branch, unchanged.
+   +  select not collections_case_is_mastercare(p_collection_case_id)
+   +         and collection_effort_is_system(e)
+   +    into v_system
+   +    from collection_effort e where e.id = v_effort_id;
+   +
+   +  if coalesce(v_system,false) then
+   +    update collection_case set
+   +      last_activity_at    = now(),
+   +      next_follow_up_date = coalesce(p_follow_up_date, next_follow_up_date),
+   +      status              = v_new_status
+   +    where id = p_collection_case_id;
+   +
+   +    return jsonb_build_object('ok',true,'dry_run',false,'effort_id',v_effort_id,
+   +      'case_id',p_collection_case_id,'new_status',v_new_status,
+   +      'payer_attributed',v_payer,'attempt_count',cc.attempt_count,'system_generated',true);
+   +  end if;
+   +
+      update collection_case set
+        attempt_count       = attempt_count + 1,
+   @@ -104,10 +132,5 @@
+        last_activity_at    = now(),
+        next_follow_up_date = coalesce(p_follow_up_date, next_follow_up_date),
+   -    status              = case
+   -                            when status = 'closed'              then 'closed'
+   -                            when v_outcome = 'payment_promised' then 'promise_to_pay'
+   -                            when v_outcome = 'escalated'        then 'sent_to_collections'
+   -                            else status
+   -                          end
+   +    status              = v_new_status
+      where id = p_collection_case_id;
+    
+
+#### log_collection_effort: v1 (210802d4 migration)  -->  v2 (this proposal)
+   attributes: IDENTICAL (security invoker, language plpgsql, search_path -, returns jsonb)
+   body: IDENTICAL (0 differing lines)
+
+====================================================================================================
+apply_collection_effort_followup
+====================================================================================================
+
+#### apply_collection_effort_followup: LIVE  -->  v1 (210802d4 migration)
+   attributes: IDENTICAL (security definer, language plpgsql, search_path public, returns trigger)
+   body: DIFFERS (+7 / -11 lines)
+   --- LIVE
+   +++ v1 (210802d4 migration)
+   @@ -10,5 +10,4 @@
+      v_who := coalesce(v_who, v_case.payer_name, 'a case');
+    
+   -  -- Is this payer worked as a weekly batch rather than by phone?
+      select (cad.weekly_report_dow is not null) into v_batch_lane
+      from payer_alias pa join collections_cadence cad on cad.track = pa.collections_track
+   @@ -31,10 +30,12 @@
+       where id = new.collection_case_id;
+    
+   +  -- closes_case (payment_received) no longer closes outright. Closing is
+   +  -- balance-driven: resync against live invoices and let the overdue-zero rule
+   +  -- decide. A real posted payment has already reduced the invoice (and resynced
+   +  -- via the invoice trigger), so this is idempotent; a "payment received"
+   +  -- contact with no posted payment leaves an unpaid case OPEN — which is the
+   +  -- point (owner rule 2026-11).
+      if coalesce(r.closes_case,false) then
+   -    update collection_case set status='closed', closed_at=now(),
+   -      notes = coalesce(notes||' | ','')||'Closed on a logged payment, '||to_char(new.contact_date,'Mon DD YYYY')||'.'
+   -     where id = new.collection_case_id;
+   -    update collections_worklist_item set status='done', completed_at=now()
+   -     where collection_case_id = new.collection_case_id and status='open';
+   +    perform collections_resync_case(v_case.resident_id, v_case.payer_alias_id);
+        return new;
+      end if;
+   @@ -48,9 +49,4 @@
+      end if;
+    
+   -  -- THE THREE-ATTEMPTS ESCALATION IS ABOUT NOBODY ANSWERING.
+   -  -- It does not apply to a lane worked as a weekly batch: MasterCare is never
+   -  -- going to "answer" a statement, and counting each report as a failed attempt
+   -  -- would escalate every case on the third Friday. Nor does a statement itself
+   -  -- count as an attempt anywhere — it is a document, not a call.
+      if not coalesce(v_batch_lane,false) and coalesce(new.outcome,'') <> 'statement_sent' then
+        select coalesce(attempt_count,0),
+
+#### apply_collection_effort_followup: LIVE  -->  PR #994 (581583ff)
+   attributes: IDENTICAL (security definer, language plpgsql, search_path public, returns trigger)
+   body: DIFFERS (+40 / -9 lines)
+   --- LIVE
+   +++ PR #994 (581583ff)
+   @@ -2,7 +2,19 @@
+      v_kind text; r record; v_next date; v_attempts int; v_reached int;
+      v_case record; v_who text; v_batch_lane boolean;
+   +  v_mastercare boolean;  -- [CHANGED]
+    begin
+      select * into v_case from collection_case where id = new.collection_case_id;
+      if not found then return new; end if;
+   +
+   +  -- [CHANGED] A SYSTEM-GENERATED EFFORT IS NOT A CONTACT (non-MasterCare).
+   +  -- A resend, a statement or a contact_method 'system' row on a non-MasterCare
+   +  -- case is kept in the timeline but does nothing here: no last_attempt_date,
+   +  -- no next_follow_up_date, no worklist item closed, no alert. MasterCare runs
+   +  -- the original code below untouched, so its weekly report keeps acting as
+   +  -- the contact for that lane.
+   +  v_mastercare := collections_case_is_mastercare(new.collection_case_id);
+   +  if not v_mastercare and collection_effort_is_system(new) then
+   +    return new;
+   +  end if;
+    
+      select nullif(btrim(coalesce(r2.first_name,'')||' '||coalesce(r2.last_name,'')),'')
+   @@ -17,6 +29,10 @@
+      v_kind := collections_payer_kind(new.collection_case_id);
+    
+   +  -- [CHANGED] 'reminder_resent' looks up the rules as 'other', which is what the
+   +  -- dialogs wrote before it existed. Only a MasterCare case gets here with one
+   +  -- (non-MasterCare returned above), so its follow-up date is unchanged.
+      select * into r from collections_followup_rule fr
+   -   where fr.outcome = coalesce(new.outcome,'other')
+   +   where fr.outcome = case when coalesce(new.outcome,'other') = 'reminder_resent' then 'other'
+   +                           else coalesce(new.outcome,'other') end
+         and (fr.contact_method is null or fr.contact_method = new.contact_method)
+         and (fr.payer_kind = 'any' or fr.payer_kind = v_kind)
+   @@ -35,5 +51,6 @@
+          notes = coalesce(notes||' | ','')||'Closed on a logged payment, '||to_char(new.contact_date,'Mon DD YYYY')||'.'
+         where id = new.collection_case_id;
+   -    update collections_worklist_item set status='done', completed_at=now()
+   +    update collections_worklist_item set status='done', completed_at=now(),
+   +           closed_reason='effort_trigger'                       -- [CHANGED]
+         where collection_case_id = new.collection_case_id and status='open';
+        return new;
+   @@ -54,10 +71,23 @@
+      -- count as an attempt anywhere — it is a document, not a call.
+      if not coalesce(v_batch_lane,false) and coalesce(new.outcome,'') <> 'statement_sent' then
+   -    select coalesce(attempt_count,0),
+   -           (select count(*) from collection_effort e2
+   -             where e2.collection_case_id = new.collection_case_id
+   -               and e2.outcome in ('spoke_to_rp','payment_promised','payment_received'))
+   -      into v_attempts, v_reached
+   -      from collection_case where id = new.collection_case_id;
+   +    if v_mastercare then
+   +      -- MasterCare: original source (attempt_count before this effort).
+   +      select coalesce(attempt_count,0) into v_attempts
+   +        from collection_case where id = new.collection_case_id;
+   +    else
+   +      -- [CHANGED] Non-MasterCare: the attempts a PERSON made before this one.
+   +      -- attempt_count still carries every historical resend, so it is not read
+   +      -- here; the effort rows are, with system-generated ones left out.
+   +      select count(*) into v_attempts
+   +        from collection_effort e2
+   +       where e2.collection_case_id = new.collection_case_id
+   +         and e2.id <> new.id
+   +         and coalesce(e2.outcome,'') <> 'statement_sent'
+   +         and not collection_effort_is_system(e2);
+   +    end if;
+   +    select count(*) into v_reached
+   +      from collection_effort e2
+   +     where e2.collection_case_id = new.collection_case_id
+   +       and e2.outcome in ('spoke_to_rp','payment_promised','payment_received');
+    
+        if v_attempts >= 3 and v_reached = 0 then
+   @@ -91,5 +121,6 @@
+      update collection_case set next_follow_up_date = v_next where id = new.collection_case_id;
+    
+   -  update collections_worklist_item set status='done', completed_at=now()
+   +  update collections_worklist_item set status='done', completed_at=now(),
+   +         closed_reason='effort_trigger'                         -- [CHANGED]
+       where collection_case_id = new.collection_case_id and status='open'
+         and work_date <= (now() at time zone 'America/Los_Angeles')::date;
+
+#### apply_collection_effort_followup: v1 (210802d4 migration)  -->  PR #994 (581583ff)
+   attributes: IDENTICAL (security definer, language plpgsql, search_path public, returns trigger)
+   body: DIFFERS (+50 / -15 lines)
+   --- v1 (210802d4 migration)
+   +++ PR #994 (581583ff)
+   @@ -2,7 +2,19 @@
+      v_kind text; r record; v_next date; v_attempts int; v_reached int;
+      v_case record; v_who text; v_batch_lane boolean;
+   +  v_mastercare boolean;  -- [CHANGED]
+    begin
+      select * into v_case from collection_case where id = new.collection_case_id;
+      if not found then return new; end if;
+   +
+   +  -- [CHANGED] A SYSTEM-GENERATED EFFORT IS NOT A CONTACT (non-MasterCare).
+   +  -- A resend, a statement or a contact_method 'system' row on a non-MasterCare
+   +  -- case is kept in the timeline but does nothing here: no last_attempt_date,
+   +  -- no next_follow_up_date, no worklist item closed, no alert. MasterCare runs
+   +  -- the original code below untouched, so its weekly report keeps acting as
+   +  -- the contact for that lane.
+   +  v_mastercare := collections_case_is_mastercare(new.collection_case_id);
+   +  if not v_mastercare and collection_effort_is_system(new) then
+   +    return new;
+   +  end if;
+    
+      select nullif(btrim(coalesce(r2.first_name,'')||' '||coalesce(r2.last_name,'')),'')
+   @@ -10,4 +22,5 @@
+      v_who := coalesce(v_who, v_case.payer_name, 'a case');
+    
+   +  -- Is this payer worked as a weekly batch rather than by phone?
+      select (cad.weekly_report_dow is not null) into v_batch_lane
+      from payer_alias pa join collections_cadence cad on cad.track = pa.collections_track
+   @@ -16,6 +29,10 @@
+      v_kind := collections_payer_kind(new.collection_case_id);
+    
+   +  -- [CHANGED] 'reminder_resent' looks up the rules as 'other', which is what the
+   +  -- dialogs wrote before it existed. Only a MasterCare case gets here with one
+   +  -- (non-MasterCare returned above), so its follow-up date is unchanged.
+      select * into r from collections_followup_rule fr
+   -   where fr.outcome = coalesce(new.outcome,'other')
+   +   where fr.outcome = case when coalesce(new.outcome,'other') = 'reminder_resent' then 'other'
+   +                           else coalesce(new.outcome,'other') end
+         and (fr.contact_method is null or fr.contact_method = new.contact_method)
+         and (fr.payer_kind = 'any' or fr.payer_kind = v_kind)
+   @@ -30,12 +47,11 @@
+       where id = new.collection_case_id;
+    
+   -  -- closes_case (payment_received) no longer closes outright. Closing is
+   -  -- balance-driven: resync against live invoices and let the overdue-zero rule
+   -  -- decide. A real posted payment has already reduced the invoice (and resynced
+   -  -- via the invoice trigger), so this is idempotent; a "payment received"
+   -  -- contact with no posted payment leaves an unpaid case OPEN — which is the
+   -  -- point (owner rule 2026-11).
+      if coalesce(r.closes_case,false) then
+   -    perform collections_resync_case(v_case.resident_id, v_case.payer_alias_id);
+   +    update collection_case set status='closed', closed_at=now(),
+   +      notes = coalesce(notes||' | ','')||'Closed on a logged payment, '||to_char(new.contact_date,'Mon DD YYYY')||'.'
+   +     where id = new.collection_case_id;
+   +    update collections_worklist_item set status='done', completed_at=now(),
+   +           closed_reason='effort_trigger'                       -- [CHANGED]
+   +     where collection_case_id = new.collection_case_id and status='open';
+        return new;
+      end if;
+   @@ -49,11 +65,29 @@
+      end if;
+    
+   +  -- THE THREE-ATTEMPTS ESCALATION IS ABOUT NOBODY ANSWERING.
+   +  -- It does not apply to a lane worked as a weekly batch: MasterCare is never
+   +  -- going to "answer" a statement, and counting each report as a failed attempt
+   +  -- would escalate every case on the third Friday. Nor does a statement itself
+   +  -- count as an attempt anywhere — it is a document, not a call.
+      if not coalesce(v_batch_lane,false) and coalesce(new.outcome,'') <> 'statement_sent' then
+   -    select coalesce(attempt_count,0),
+   -           (select count(*) from collection_effort e2
+   -             where e2.collection_case_id = new.collection_case_id
+   -               and e2.outcome in ('spoke_to_rp','payment_promised','payment_received'))
+   -      into v_attempts, v_reached
+   -      from collection_case where id = new.collection_case_id;
+   +    if v_mastercare then
+   +      -- MasterCare: original source (attempt_count before this effort).
+   +      select coalesce(attempt_count,0) into v_attempts
+   +        from collection_case where id = new.collection_case_id;
+   +    else
+   +      -- [CHANGED] Non-MasterCare: the attempts a PERSON made before this one.
+   +      -- attempt_count still carries every historical resend, so it is not read
+   +      -- here; the effort rows are, with system-generated ones left out.
+   +      select count(*) into v_attempts
+   +        from collection_effort e2
+   +       where e2.collection_case_id = new.collection_case_id
+   +         and e2.id <> new.id
+   +         and coalesce(e2.outcome,'') <> 'statement_sent'
+   +         and not collection_effort_is_system(e2);
+   +    end if;
+   +    select count(*) into v_reached
+   +      from collection_effort e2
+   +     where e2.collection_case_id = new.collection_case_id
+   +       and e2.outcome in ('spoke_to_rp','payment_promised','payment_received');
+    
+        if v_attempts >= 3 and v_reached = 0 then
+   @@ -87,5 +121,6 @@
+      update collection_case set next_follow_up_date = v_next where id = new.collection_case_id;
+    
+   -  update collections_worklist_item set status='done', completed_at=now()
+   +  update collections_worklist_item set status='done', completed_at=now(),
+   +         closed_reason='effort_trigger'                         -- [CHANGED]
+       where collection_case_id = new.collection_case_id and status='open'
+         and work_date <= (now() at time zone 'America/Los_Angeles')::date;
+
+#### apply_collection_effort_followup: v1 (210802d4 migration)  -->  v2 (this proposal)
+   attributes: IDENTICAL (security definer, language plpgsql, search_path public, returns trigger)
+   body: DIFFERS (+14 / -2 lines)
+   --- v1 (210802d4 migration)
+   +++ v2 (this proposal)
+   @@ -2,4 +2,5 @@
+      v_kind text; r record; v_next date; v_attempts int; v_reached int;
+      v_case record; v_who text; v_batch_lane boolean;
+   +  v_partial boolean := false;
+    begin
+      select * into v_case from collection_case where id = new.collection_case_id;
+   @@ -36,7 +37,14 @@
+      -- contact with no posted payment leaves an unpaid case OPEN — which is the
+      -- point (owner rule 2026-11).
+   +  -- v2-A: return early ONLY if the case actually closed. A partial payment
+   +  -- (overdue still > 0) leaves the case open and falls through to the normal
+   +  -- cadence path below (three-attempts check, worklist items, follow-up date).
+      if coalesce(r.closes_case,false) then
+        perform collections_resync_case(v_case.resident_id, v_case.payer_alias_id);
+   -    return new;
+   +    select * into v_case from collection_case where id = new.collection_case_id;
+   +    if v_case.status = 'closed' then
+   +      return new;
+   +    end if;
+   +    v_partial := true;
+      end if;
+    
+   @@ -85,5 +93,9 @@
+      end if;
+    
+   -  update collection_case set next_follow_up_date = v_next where id = new.collection_case_id;
+   +  -- v2-A: the payment_received rule has no days_until_next, so v_next is NULL
+   +  -- here. On a partial payment keep the follow-up date already scheduled.
+   +  update collection_case set
+   +    next_follow_up_date = case when v_partial then coalesce(v_next, next_follow_up_date) else v_next end
+   +   where id = new.collection_case_id;
+    
+      update collections_worklist_item set status='done', completed_at=now()
+
+====================================================================================================
+payment_clears_collections_queue
+====================================================================================================
+
+#### payment_clears_collections_queue: LIVE  -->  v1 (210802d4 migration)
+   attributes: IDENTICAL (security definer, language plpgsql, search_path public, returns trigger)
+   body: DIFFERS (+5 / -39 lines)
+   --- LIVE
+   +++ v1 (210802d4 migration)
+   @@ -1,45 +1,11 @@
+   -declare v_case record; v_open numeric;
+    begin
+   -  if coalesce(new.is_soft_deleted,false) then return new; end if;
+   -
+   -  -- Cascade FIRST, so the balances the queue reads are already correct.
+   -  -- Skipped for rows that are themselves a cascade, or the split would recurse.
+   +  if coalesce(new.is_soft_deleted, false) then return new; end if;
+   +  -- Distribute any overpayment to the oldest open invoices. Each reduced
+   +  -- invoice then fires trg_invoice_collections_sync, so the case is resynced
+   +  -- against balances that have already moved — never the stale pre-payment
+   +  -- numbers this function used to sum.
+      if new.cascaded_from_payment_id is null then
+        perform cascade_payment_to_oldest(new.id, false);
+      end if;
+   -
+   -  for v_case in
+   -    select cc.id, cc.resident_id, cc.payer_alias_id
+   -    from collection_case cc
+   -    join accounting_invoice ai on ai.id = new.invoice_id
+   -    where cc.resident_id = ai.resident_id and cc.payer_alias_id = ai.payer_alias_id
+   -      and cc.status <> 'closed'
+   -  loop
+   -    select coalesce(sum(ai.balance),0) into v_open
+   -    from accounting_invoice ai
+   -    where ai.resident_id = v_case.resident_id and ai.payer_alias_id = v_case.payer_alias_id
+   -      and ai.status not in ('paid','void')
+   -      and coalesce(ai.is_soft_deleted,false)=false and ai.voided_at is null;
+   -
+   -    update collection_case set balance_due = greatest(v_open,0), last_activity_at = now()
+   -     where id = v_case.id;
+   -
+   -    if v_open <= 0 then
+   -      update collection_case set status='closed', closed_at=now(), balance_due=0,
+   -        notes = coalesce(notes||' | ','')||'Closed automatically on '
+   -             ||to_char(new.payment_date,'Mon DD YYYY')||' - balance paid in full.'
+   -       where id = v_case.id;
+   -      update collection_payment_plan set status='completed', updated_at=now()
+   -       where collection_case_id = v_case.id and status='active';
+   -      update collections_worklist_item set status='done', completed_at=now()
+   -       where collection_case_id = v_case.id and status='open';
+   -    elsif exists (select 1 from collection_payment_plan
+   -                   where collection_case_id = v_case.id and status='active')
+   -          and collections_case_stood_down(v_case.id) then
+   -      update collections_worklist_item set status='deferred'
+   -       where collection_case_id = v_case.id and status='open';
+   -    end if;
+   -  end loop;
+   -
+      return new;
+    end
+
+#### payment_clears_collections_queue: LIVE  -->  PR #994 (581583ff)
+   attributes: IDENTICAL (security definer, language plpgsql, search_path public, returns trigger)
+   body: DIFFERS (+3 / -2 lines)
+   --- LIVE
+   +++ PR #994 (581583ff)
+   @@ -32,10 +32,11 @@
+          update collection_payment_plan set status='completed', updated_at=now()
+           where collection_case_id = v_case.id and status='active';
+   -      update collections_worklist_item set status='done', completed_at=now()
+   +      update collections_worklist_item set status='done', completed_at=now(),
+   +             closed_reason='payment'
+           where collection_case_id = v_case.id and status='open';
+        elsif exists (select 1 from collection_payment_plan
+                       where collection_case_id = v_case.id and status='active')
+              and collections_case_stood_down(v_case.id) then
+   -      update collections_worklist_item set status='deferred'
+   +      update collections_worklist_item set status='deferred', closed_reason='plan_deferred'
+           where collection_case_id = v_case.id and status='open';
+        end if;
+
+#### payment_clears_collections_queue: v1 (210802d4 migration)  -->  PR #994 (581583ff)
+   attributes: IDENTICAL (security definer, language plpgsql, search_path public, returns trigger)
+   body: DIFFERS (+40 / -5 lines)
+   --- v1 (210802d4 migration)
+   +++ PR #994 (581583ff)
+   @@ -1,11 +1,46 @@
+   +declare v_case record; v_open numeric;
+    begin
+   -  if coalesce(new.is_soft_deleted, false) then return new; end if;
+   -  -- Distribute any overpayment to the oldest open invoices. Each reduced
+   -  -- invoice then fires trg_invoice_collections_sync, so the case is resynced
+   -  -- against balances that have already moved — never the stale pre-payment
+   -  -- numbers this function used to sum.
+   +  if coalesce(new.is_soft_deleted,false) then return new; end if;
+   +
+   +  -- Cascade FIRST, so the balances the queue reads are already correct.
+   +  -- Skipped for rows that are themselves a cascade, or the split would recurse.
+      if new.cascaded_from_payment_id is null then
+        perform cascade_payment_to_oldest(new.id, false);
+      end if;
+   +
+   +  for v_case in
+   +    select cc.id, cc.resident_id, cc.payer_alias_id
+   +    from collection_case cc
+   +    join accounting_invoice ai on ai.id = new.invoice_id
+   +    where cc.resident_id = ai.resident_id and cc.payer_alias_id = ai.payer_alias_id
+   +      and cc.status <> 'closed'
+   +  loop
+   +    select coalesce(sum(ai.balance),0) into v_open
+   +    from accounting_invoice ai
+   +    where ai.resident_id = v_case.resident_id and ai.payer_alias_id = v_case.payer_alias_id
+   +      and ai.status not in ('paid','void')
+   +      and coalesce(ai.is_soft_deleted,false)=false and ai.voided_at is null;
+   +
+   +    update collection_case set balance_due = greatest(v_open,0), last_activity_at = now()
+   +     where id = v_case.id;
+   +
+   +    if v_open <= 0 then
+   +      update collection_case set status='closed', closed_at=now(), balance_due=0,
+   +        notes = coalesce(notes||' | ','')||'Closed automatically on '
+   +             ||to_char(new.payment_date,'Mon DD YYYY')||' - balance paid in full.'
+   +       where id = v_case.id;
+   +      update collection_payment_plan set status='completed', updated_at=now()
+   +       where collection_case_id = v_case.id and status='active';
+   +      update collections_worklist_item set status='done', completed_at=now(),
+   +             closed_reason='payment'
+   +       where collection_case_id = v_case.id and status='open';
+   +    elsif exists (select 1 from collection_payment_plan
+   +                   where collection_case_id = v_case.id and status='active')
+   +          and collections_case_stood_down(v_case.id) then
+   +      update collections_worklist_item set status='deferred', closed_reason='plan_deferred'
+   +       where collection_case_id = v_case.id and status='open';
+   +    end if;
+   +  end loop;
+   +
+      return new;
+    end
+
+#### payment_clears_collections_queue: v1 (210802d4 migration)  -->  v2 (this proposal)
+   attributes: IDENTICAL (security definer, language plpgsql, search_path public, returns trigger)
+   body: IDENTICAL (0 differing lines)

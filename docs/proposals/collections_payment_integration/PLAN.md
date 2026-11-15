@@ -31,3 +31,23 @@ Required behavior:
 2. Decide/merge #994, then rebase the integration on it, re-version, run the rolled-back dry run, get approval.
 3. Queue "Payment received" UI (frontend only; can ship after or with 2).
 4. One-off, separately approved cleanup of the stuck cases.
+
+## Update 2026-11-15 (second pass) — v2, scripted diffs, rolled-back dry run
+Files: `collections_payment_integration_v2.sql.txt` (v1 + three changes), `evidence/function_diff_output.txt` (+ `diff_functions.py`),
+`evidence/dryrun_rolled_back.sql.txt` + `evidence/dryrun_output.txt`, `evidence/oct6_fix_ensure_collection_case.sql.txt`.
+Still a PROPOSAL: not approved, not applied, not a migration file.
+
+v2 changes
+- v2-A: `apply_collection_effort_followup` returns early only if the case actually closed; a partial payment continues through the normal cadence path
+  and keeps the existing `next_follow_up_date` (the `payment_received` rule has `days_until_next` NULL). Other outcomes still write their own date.
+- v2-B: `collections_resync_case` reopens the most recent system-closed case (note "balance paid in full." / "Closed on a logged payment") when overdue money returns,
+  only if closed within `app_config 'collections_reopen_window_days'` (default 14, NOT yet seeded). Clears `closed_at`, sets status `active`, appends a note. Manual closes are never reopened.
+- v2-C: `collections_resync_case` skips stuck cases (`status <> 'closed' AND closed_at IS NOT NULL`), so the 14 existing ones stay exactly as they are until a separate approved clean-up.
+
+Findings from the diffs (see `evidence/function_diff_output.txt`)
+- v1/v2 REMOVE one live behavior of `payment_clears_collections_queue`: on a partial payment, if the case has an ACTIVE payment plan and is stood down, its open worklist items are set to `deferred`.
+  v1/v2 do not do this. 8 open cases currently have an active plan. Needs a decision (restore it in the resync, or accept).
+- v1/v2 drop two comment blocks from `apply_collection_effort_followup` (no code effect). v1's header said only the closes_case branch changed; that was not exactly true.
+- #994 (581583ff) still has the stale `status = v_new_status` write in `log_collection_effort` and the unconditional close in `apply_collection_effort_followup`.
+  If #994 merges after this proposal it silently restores both bugs; if this merges after #994 it removes #994's `reminder_resent`/system-effort logic. They must be merged into one version of each function before either ships.
+- Dry run: trigger overhead on `UPDATE ... SET balance = balance` was about +2.5 ms per row (250 rows: ~133 ms -> ~750 ms; 153 rows with no case: ~75 ms -> ~417 ms); with `app.suppress_collections_sync = on` it was back to ~134 ms. INSERT path not timed.

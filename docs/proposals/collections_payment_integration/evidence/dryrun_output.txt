@@ -1,0 +1,58 @@
+DRY RUN OUTPUT (rolled back) — 2026-11-15, Supabase project ntkmjjfjlipdqxkykrtw
+Statement: evidence/dryrun_rolled_back.sql.txt (one DO block, ends in RAISE EXCEPTION so everything rolls back).
+Contains: v2 migration text (md5 of the executed text below = md5 of v2 file with the begin;/commit; lines removed).
+Case ids are the first 8 characters only. Money is from live rows, changed only inside the rolled-back transaction.
+Run 2 of 2 (run 1 executed the same flow; its report was cut in the middle by the tool, its timing section is quoted at the bottom).
+
+migration_text_md5 => 43c1211a45243f8c8350d5ae73741e1c
+ledger_max_version => 20261115230000
+objects_before => {"resync_fn": false, "invoice_trigger": false, "not_yet_due_col": false}
+objects_after => {"resync_fn": true, "performer_fn": true, "invoice_trigger": true, "not_yet_due_col": true}
+candidates => {"full": "01b9cd7c", "partial": "f2d7f8ee", "baseline": "4f7e135d", "billing_no_contact": "00b4d35c", "billing_recent_contact": "00fe659b"}
+simulated_login_display_name => Desiree Morales
+
+--- B0: BASELINE on today's LIVE functions (before the migration is applied in the transaction) ---
+B0_before => case 4f7e135d st=active bal=568.02 up=- closed_at_set=false next_fu=2026-11-06 last=2026-11-03 att=2 | invbal_total=568.02 | inv[56d9b978:568.02/0.00/568.02/open] | pay[] | eff[] | wl[]
+B0_after_payment_live => case 4f7e135d st=active bal=568.02 up=- closed_at_set=false next_fu=2026-11-06 last=2026-11-03 att=2 | invbal_total=340.81 | inv[56d9b978:568.02/227.21/340.81/open] | pay[ae6b7c76:227.21/completed/void=false] | eff[] | wl[]
+B0_effort_return => {"new_status": "active", "attempt_count": 3, "payer_attributed": "8b9b9573-03e5-488f-80c8-a750ce08d6f2"}
+B0_after_effort_live => case 4f7e135d st=active bal=568.02 up=- closed_at_set=true next_fu=2026-11-06 last=2026-11-15 att=3 | invbal_total=340.81 | inv[56d9b978:568.02/227.21/340.81/open] | pay[ae6b7c76:227.21/completed/void=false] | eff[payment_received:227.21:Dry Run User] | wl[] | note=...ion on 2026-10-16 | Closed on a logged payment, Nov 15 2026.
+
+--- S1: FULL payment, then the queue's "payment received" effort (v2 applied) ---
+S1_before => case 01b9cd7c st=active bal=1000.00 up=0 closed_at_set=false next_fu=2026-11-14 last=2026-11-11 att=1 | invbal_total=1000.00 | inv[37392865:1000.00/0.00/1000.00/open] | pay[] | eff[] | wl[]
+S1_after_payment => case 01b9cd7c st=closed bal=0 up=0 closed_at_set=true next_fu=2026-11-14 last=2026-11-11 att=1 | invbal_total=0 | inv[37392865:1000.00/1000.00/0.00/paid] | pay[75412459:1000.00/completed/void=false] | eff[] | wl[] | note=...6-11-10 | Closed Nov 15 2026 — overdue balance paid in full.
+S1_effort_return => {"new_status": "closed", "attempt_count": 2, "payer_attributed": "8b9b9573-03e5-488f-80c8-a750ce08d6f2"}
+S1_after_effort => case 01b9cd7c st=closed bal=0 up=0 closed_at_set=true next_fu=2026-11-14 last=2026-11-15 att=2 | invbal_total=0 | inv[37392865:1000.00/1000.00/0.00/paid] | pay[75412459:1000.00/completed/void=false] | eff[payment_received:1000.00:Dry Run User] | wl[]
+
+--- S2: PARTIAL payment: follow-up date and worklist item (v2 applied) ---
+S2_before => case f2d7f8ee st=active bal=1045.00 up=0 closed_at_set=false next_fu=2026-11-20 last=2026-10-27 att=8 | invbal_total=1045.00 | inv[a0b8f315:1045.00/0.00/1045.00/open] | pay[] | eff[] | wl[86cd406d:open]
+S2_after_payment => case f2d7f8ee st=active bal=627.00 up=0 closed_at_set=false next_fu=2026-11-20 last=2026-10-27 att=8 | invbal_total=627.00 | inv[a0b8f315:1045.00/418.00/627.00/open] | pay[931a6d8f:418.00/completed/void=false] | eff[] | wl[86cd406d:open]
+S2_effort_return => {"new_status": "active", "attempt_count": 9, "payer_attributed": "8b9b9573-03e5-488f-80c8-a750ce08d6f2"}
+S2_after_effort => case f2d7f8ee st=active bal=627.00 up=0 closed_at_set=false next_fu=2026-11-20 last=2026-11-15 att=9 | invbal_total=627.00 | inv[a0b8f315:1045.00/418.00/627.00/open] | pay[931a6d8f:418.00/completed/void=false] | eff[payment_received:418.00:Dry Run User] | wl[86cd406d:done]
+S2_control_no_answer_return => {"new_status": "active", "attempt_count": 10, "payer_attributed": "8b9b9573-03e5-488f-80c8-a750ce08d6f2"}
+S2_after_control_no_answer => case f2d7f8ee st=active bal=627.00 up=0 closed_at_set=false next_fu=2026-11-18 last=2026-11-15 att=10 | invbal_total=627.00 | inv[a0b8f315:1045.00/418.00/627.00/open] | pay[931a6d8f:418.00/completed/void=false] | eff[payment_received:418.00:Dry Run User, no_answer:0:Dry Run User] | wl[86cd406d:done]
+
+--- S3: BILLING-SIDE posts (v2 applied) ---
+S3a_before => case 00fe659b st=active bal=2027.40 up=0 closed_at_set=false next_fu=2026-11-18 last=2026-11-11 att=6 | invbal_total=2027.40 | inv[d2c40a89:450.00/0.00/450.00/open, 26e68bf8:450.00/0.00/450.00/open] | pay[] | eff[] | wl[]
+S3a_resolver_returned => Desiree Morales
+S3a_effort_return => {"new_status": "active", "attempt_count": 7, "payer_attributed": "8b9b9573-03e5-488f-80c8-a750ce08d6f2"}
+S3a_after => case 00fe659b st=active bal=1914.90 up=0 closed_at_set=false next_fu=2026-11-18 last=2026-11-15 att=7 | invbal_total=1914.90 | inv[d2c40a89:450.00/112.50/337.50/open, 26e68bf8:450.00/0.00/450.00/open] | pay[ee68fc93:112.50/completed/void=false] | eff[payment_received:112.50:Desiree Morales] | wl[]
+S3b_before => case 00b4d35c st=payment_plan bal=6818.40 up=0 closed_at_set=false next_fu=2026-10-22 last=2026-10-19 att=8 | invbal_total=6818.40 | inv[0632f024:1436.40/500.00/936.40/open, d99b3206:1436.40/500.00/936.40/open] | pay[] | eff[] | wl[]
+S3b_resolver_returned => NULL
+S3b_after => case 00b4d35c st=payment_plan bal=6584.30 up=0 closed_at_set=false next_fu=2026-10-22 last=2026-11-15 att=10 | invbal_total=6584.30 | inv[0632f024:1436.40/734.10/702.30/open, d99b3206:1436.40/500.00/936.40/open] | pay[97ba609a:234.10/completed/void=false] | eff[payment_received:234.10:Desiree Morales, payment_received:0:Unattributed] | wl[]
+  (S3b: first effort logged with a simulated signed-in session (request.jwt.claims sub = the login above) and a NULL performer -> stamped with that login's name.
+   Second effort logged with no session (service context) and a NULL performer -> stamped "Unattributed". The second is a $0 test row only.)
+
+--- S4: REOPEN (void the S1 payment: payment reversed, invoice balance +1000 as the Void button does) ---
+S4_after_void_of_S1_payment => case 01b9cd7c st=active bal=1000.00 up=0 closed_at_set=false next_fu=2026-11-14 last=2026-11-15 att=2 | invbal_total=1000.00 | inv[37392865:1000.00/0.00/1000.00/open] | pay[75412459:1000.00/reversed/void=true] | eff[payment_received:1000.00:Dry Run User] | wl[] | note=... in full. | Reopened Nov 15 2026 — overdue balance returned.
+
+--- S5: the two "stuck" cases whose payer overdue is 0 (would have closed without the quarantine) ---
+S5_stuck_0a641ba3 => {"status": "active", "closed_at_set": true, "resync_return": {"ok": true, "closed": false, "overdue": 0, "next_due": null, "reopened": false, "upcoming": 0, "cases_touched": 0, "stuck_skipped": 1}, "row_unchanged_after_direct_resync": true, "row_unchanged_after_invoice_touch": true}
+S5_stuck_67812670 => {"status": "active", "closed_at_set": true, "resync_return": {"ok": true, "closed": false, "overdue": 0, "next_due": "2026-12-20", "reopened": false, "upcoming": 5463.88, "cases_touched": 0, "stuck_skipped": 1}, "row_unchanged_after_direct_resync": true, "row_unchanged_after_invoice_touch": true}
+
+--- TIMING (UPDATE accounting_invoice SET balance = balance; fires the new AFTER UPDATE OF balance row trigger) ---
+TIMING ms(rows): AFTER_migration_no_case_invoices_run1=412.1(153); AFTER_migration_no_case_invoices_run2=421.8(153); AFTER_migration_open_case_invoices_run1=744.3(250); AFTER_migration_open_case_invoices_run2=756.8(250); AFTER_migration_open_case_invoices_SUPPRESSED=134.2(250); BEFORE_migration_no_case_invoices_run1=71.5(153); BEFORE_migration_no_case_invoices_run2=78.6(153); BEFORE_migration_open_case_invoices_run1=136.8(250); BEFORE_migration_open_case_invoices_run2=130.8(250)
+Run 1 timing (same flow, earlier): BEFORE open-case 560.9 / 260.8 ms (250), BEFORE no-case 184.4 / 110.1 ms (153), AFTER open-case 786.7 / 889.6 ms (250), AFTER no-case 444.2 / 469.2 ms (153), AFTER suppressed 155.2 ms (250).
+
+--- After the run: read-only check of live ---
+new functions/trigger/columns present: none. Dry-run rows (payments, efforts, worklist) present: 0. Stuck cases: 14 (unchanged).
+md5 of the 3 live functions unchanged (149ff8ba…, 006e0f3a…, 2561f015…). Migration ledger: no row added by this run (max 20261115230000, created_by null).
