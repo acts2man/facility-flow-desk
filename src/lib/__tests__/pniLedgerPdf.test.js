@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { buildPniLedgerPdf, computePniTotals } from "@/lib/pniStatement";
 
 // Walter Tweedie's live rows (read 2026-11-13). The $250.16 deposit (ref 1430940)
@@ -24,16 +24,51 @@ describe("PNI ledger PDF", () => {
     expect(t.balance.toFixed(2)).toBe("187.26");
   });
 
-  it("PDF shows the same totals, omits the deleted deposit, and uses the new footer", async () => {
-    const { doc } = await buildPniLedgerPdf({ resident: { first_name: "Walter", last_name: "Tweedie" }, facility: { name: "#12 Test Home", address: "1 Main St", email: "home@example.com" }, transactions: WALTER, statementDate: "2026-11-13" });
-    const raw = doc.output();
+  const build = (extra = {}) =>
+    buildPniLedgerPdf({
+      resident: { first_name: "Walter", last_name: "Tweedie" },
+      facility: { name: "#12 Test Home", address: "1 Main St", email: "home@example.com" },
+      transactions: WALTER,
+      ...extra,
+    });
+
+  afterEach(() => vi.useRealTimers());
+
+  it("PDF shows the same totals and omits the deleted deposit", async () => {
+    const raw = (await build({ statementDate: "2026-11-13" })).doc.output();
     expect(raw).toContain("$224.38");
     expect(raw).toContain("$37.12");
     expect(raw).toContain("$187.26");
     expect(raw).not.toContain("1430940");
     expect(raw).not.toContain("437.42");
+  });
+
+  it("header keeps name + address, has one Questions line, and the billing email appears exactly once", async () => {
+    const raw = (await build({ statementDate: "2026-11-13" })).doc.output();
+    expect(raw).toContain("Test Home");
+    expect(raw).toContain("1 Main St");
+    expect(raw.split("billing@sacseniorcarecrm.com")).toHaveLength(2); // exactly one occurrence
+    expect(raw.split("Questions:")).toHaveLength(2);
     expect(raw).toContain("Questions: contact billing@sacseniorcarecrm.com");
-    expect(raw).not.toContain("bookkeeping.department02@gmail.com Questions");
-    expect(raw).toContain("home@example.com"); // header untouched
+    expect(raw).not.toContain("home@example.com");
+    expect(raw).not.toContain("contact@facility.com");
+    expect(raw).not.toContain("bookkeeping.department02@gmail.com");
+    // The Questions line is in the header (above the title), not the footer.
+    expect(raw.indexOf("Questions:")).toBeLessThan(raw.indexOf("PNI Account Ledger"));
+  });
+
+  it("Statement Date is the passed calendar date, not shifted a day (TZ-independent parse)", async () => {
+    const raw = (await build({ statementDate: "2026-11-13" })).doc.output();
+    expect(raw).toContain("Statement Date: 11/13/2026");
+  });
+
+  it("with no date given, Statement Date is today in Pacific time", async () => {
+    // 12:13 PM Pacific on 2026-11-13 (20:13 UTC) -> 11/13/2026
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-13T20:13:00Z"));
+    expect((await build()).doc.output()).toContain("Statement Date: 11/13/2026");
+    // 7:30 PM Pacific on 11/13 is already 11/14 in UTC -> must still be 11/13
+    vi.setSystemTime(new Date("2026-11-14T03:30:00Z"));
+    expect((await build()).doc.output()).toContain("Statement Date: 11/13/2026");
   });
 });
