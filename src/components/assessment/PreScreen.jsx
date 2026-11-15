@@ -12,12 +12,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useToast } from "@/components/ui/use-toast";
 import { AlertTriangle, ShieldAlert } from "lucide-react";
 import { useActor } from "@/hooks/useActor";
+import { Link } from "react-router-dom";
 import { normalizeStatus } from "@/lib/assessmentPipeline";
-
-const SOURCE_OPTIONS = [
-  "referral", "website", "agency", "walk_in",
-  "APFM", "Caring.com", "Caseworker", "Family", "Self", "other",
-];
+import { sourceLabel } from "@/lib/leadCardFields";
 
 // Default recheck horizon (months) for a prohibited condition with no
 // recheck_months value of its own.
@@ -37,7 +34,7 @@ export default function PreScreen({ open, onOpenChange, lead }) {
   const { actorUserId, actorRole } = useActor();
 
   const [identity, setIdentity] = useState({
-    first_name: "", last_name: "", date_of_birth: "", gender: "", source: "",
+    first_name: "", last_name: "", date_of_birth: "", gender: "",
     insurance_provider: "", insurance_id: "", medi_cal_cin: "", medi_cal_case_number: "",
     income_monthly: "", income_source: "",
   });
@@ -77,7 +74,6 @@ export default function PreScreen({ open, onOpenChange, lead }) {
       last_name: lead.last_name || "",
       date_of_birth: lead.date_of_birth || "",
       gender: lead.gender || "",
-      source: lead.source || "",
       insurance_provider: lead.insurance_provider || "",
       insurance_id: lead.insurance_id || "",
       medi_cal_cin: lead.medi_cal_cin || "",
@@ -153,7 +149,6 @@ export default function PreScreen({ open, onOpenChange, lead }) {
         last_name: orNull(identity.last_name),
         date_of_birth: orNull(identity.date_of_birth),
         gender: orNull(identity.gender),
-        source: orNull(identity.source),
         insurance_provider: orNull(identity.insurance_provider),
         insurance_id: orNull(identity.insurance_id),
         medi_cal_cin: orNull(identity.medi_cal_cin),
@@ -308,13 +303,20 @@ export default function PreScreen({ open, onOpenChange, lead }) {
                 </SelectContent>
               </Select>
             </Field>
+            {/* The lead card is the ONLY place the source is edited. This screen
+                shows it read-only and never writes lead.source, source_other,
+                using_agent or any agent-fee field. */}
             <Field label="Source of Referral">
-              <Select value={identity.source} onValueChange={setIdV("source")}>
-                <SelectTrigger className="h-12 text-base"><SelectValue placeholder="Select" /></SelectTrigger>
-                <SelectContent>
-                  {SOURCE_OPTIONS.map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
-                </SelectContent>
-              </Select>
+              <div className="rounded-md border border-border bg-muted/40 px-3 py-3 text-base">
+                {sourceLabel(lead) || <span className="text-amber-700">Not set - set it on the lead card</span>}
+              </div>
+              <Link
+                to={`/leads/${lead.id}`}
+                onClick={() => onOpenChange(false)}
+                className="mt-1 inline-block text-sm text-primary underline"
+              >
+                Change on lead card
+              </Link>
             </Field>
           </section>
 
