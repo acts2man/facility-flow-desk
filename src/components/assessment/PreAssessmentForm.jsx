@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/components/ui/use-toast";
 import { SourceReadOnly, PayerReadOnly, OutsideCompanyReadOnly } from "@/components/assessment/LeadFactsReadOnly";
-import { PRE_ASSESSMENT_PARKED_KEYS, omitKeys, leadPayerIsPrivatePay } from "@/lib/assessmentLeadFacts";
+import { PRE_ASSESSMENT_PARKED_KEYS, omitKeys, leadPayerIsPrivatePay, formIsDirty, mayLeaveForLeadCard } from "@/lib/assessmentLeadFacts";
 
 const SECTIONS = ["Referral", "Current Location", "Medical", "Flags", "Financial", "Preferences", "Responsible Party", "Notes"];
 
@@ -51,12 +51,15 @@ const emptyForm = {
 export default function PreAssessmentForm({ open, onOpenChange, leadId, existing, onSaved }) {
   const [section, setSection] = useState(0);
   const [form, setForm] = useState(emptyForm);
+  // What the form held when it was last loaded; differs from `form` = unsaved changes.
+  const [baseline, setBaseline] = useState(emptyForm);
   const qc = useQueryClient();
   const { toast } = useToast();
 
   useEffect(() => {
-    if (existing) setForm({ ...emptyForm, ...existing });
-    else setForm(emptyForm);
+    const initial = existing ? { ...emptyForm, ...existing } : emptyForm;
+    setForm(initial);
+    setBaseline(initial);
     setSection(0);
   }, [existing, open]);
 
@@ -72,7 +75,12 @@ export default function PreAssessmentForm({ open, onOpenChange, leadId, existing
     queryFn: () => base44.entities.PayerAlias.list(),
     enabled: open,
   });
-  const closeForm = () => onOpenChange(false);
+  // "Change on lead card": ask first when something was typed; false = stay.
+  const leaveForLeadCard = () => {
+    if (!mayLeaveForLeadCard(formIsDirty(form, baseline), (msg) => window.confirm(msg))) return false;
+    onOpenChange(false);
+    return true;
+  };
 
   // Monthly budget is a private-pay detail. Show it when the lead's payer is
   // private pay, or when this record already has a payer type of PrivatePay or a
@@ -124,7 +132,7 @@ export default function PreAssessmentForm({ open, onOpenChange, leadId, existing
             <>
               <Row2>
                 <Field label="Referral Source">
-                  <SourceReadOnly lead={lead} leadId={leadId} onNavigate={closeForm} />
+                  <SourceReadOnly lead={lead} leadId={leadId} onNavigate={leaveForLeadCard} />
                 </Field>
                 <Field label="Referral Date"><Input type="date" value={form.referral_date} onChange={f("referral_date")} /></Field>
               </Row2>
@@ -180,7 +188,7 @@ export default function PreAssessmentForm({ open, onOpenChange, leadId, existing
             <>
               <Row2>
                 <Field label="Primary Payer">
-                  <PayerReadOnly lead={lead} payerAliases={payerAliases} leadId={leadId} onNavigate={closeForm} />
+                  <PayerReadOnly lead={lead} payerAliases={payerAliases} leadId={leadId} onNavigate={leaveForLeadCard} />
                 </Field>
                 {showBudget && (
                   <Field label="Monthly Budget ($)"><Input type="number" value={form.monthly_budget} onChange={f("monthly_budget")} /></Field>

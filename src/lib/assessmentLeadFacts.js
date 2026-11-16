@@ -13,13 +13,13 @@ import { AGENT_PAYMENT_TYPES, sourceLabel } from "@/lib/leadCardFields";
 // in_person_assessment columns the Full Assessment no longer writes.
 //   internal_placement_member / outside_placement_agent / outside_placement_agent_phone
 //     -> the lead card owns advisor, source and the outside company.
-//   placement_rate_agreed -> parked; the owner has not yet decided what it means.
 //     A saved value is still shown, as "Previously entered".
+// placement_rate_agreed is NOT parked: it is the resident's agreed monthly rate
+// ("Agreed monthly rate ($)") and the activation wizard prefills rate_amount from it.
 export const IN_PERSON_PARKED_KEYS = [
   "internal_placement_member",
   "outside_placement_agent",
   "outside_placement_agent_phone",
-  "placement_rate_agreed",
 ];
 
 // pre_assessment columns the Pre-Assessment no longer writes.
@@ -71,12 +71,51 @@ export function outsideCompanyInfo(lead) {
   return { company: sourceLabel(lead) || null, fee };
 }
 
-// "Previously entered" text for a parked numeric value; null when blank.
-export function previouslyEnteredDollars(value) {
-  if (value == null || String(value).trim() === "") return null;
-  const n = Number(value);
-  const shown = Number.isFinite(n)
-    ? n.toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 2 })
-    : String(value);
-  return `Previously entered: $${shown}`;
+// "Previously entered: <value>" for a parked column; null when blank.
+export function previouslyEntered(value, label) {
+  if (value == null) return null;
+  const text = String(value).trim();
+  if (text === "") return null;
+  return label ? `Previously entered: ${label} - ${text}` : `Previously entered: ${text}`;
+}
+
+// ── Unsaved changes ─────────────────────────────────────────────────────────
+export const UNSAVED_LEAVE_PROMPT = "You have unsaved changes. Leave without saving?";
+
+// True when `form` differs from the `baseline` it started from (shallow; every
+// value on these forms is a primitive).
+export function formIsDirty(form, baseline) {
+  const keys = new Set([...Object.keys(form || {}), ...Object.keys(baseline || {})]);
+  for (const k of keys) {
+    const a = form?.[k] ?? "";
+    const b = baseline?.[k] ?? "";
+    if (a !== b) return true;
+  }
+  return false;
+}
+
+// May the user leave for the lead card? Nothing changed: yes, no question.
+// Changed: only if they confirm. `confirmFn` is window.confirm in the app.
+export function mayLeaveForLeadCard(dirty, confirmFn) {
+  if (!dirty) return true;
+  return !!confirmFn(UNSAVED_LEAVE_PROMPT);
+}
+
+// ── Full Assessment save / load (used by InPersonAssessmentForm) ────────────
+// What the form sends: the whole form minus the parked columns, with
+// fall_history turned into the boolean its column holds. placement_rate_agreed
+// IS sent (it is the resident's agreed monthly rate).
+export function buildInPersonPayload(data) {
+  const payload = omitKeys(data, IN_PERSON_PARKED_KEYS);
+  payload.fall_history = data.fall_history === "Yes" ? true : data.fall_history === "No" ? false : null;
+  return payload;
+}
+
+// What the form shows when it opens: the defaults overlaid with the saved row
+// (fall_history rendered as Yes/No).
+export function inPersonFormFromRow(existing, defaults) {
+  if (!existing) return defaults;
+  const merged = { ...defaults, ...existing };
+  if (typeof existing.fall_history === "boolean") merged.fall_history = existing.fall_history ? "Yes" : "No";
+  return merged;
 }

@@ -13,7 +13,8 @@ import {
 } from "@/components/assessment/LeadFactsReadOnly";
 import {
   IN_PERSON_PARKED_KEYS, PRE_ASSESSMENT_PARKED_KEYS, omitKeys,
-  leadPayerText, leadPayerIsPrivatePay, outsideCompanyInfo, previouslyEnteredDollars,
+  leadPayerText, leadPayerIsPrivatePay, outsideCompanyInfo, previouslyEntered,
+  buildInPersonPayload, inPersonFormFromRow, formIsDirty, mayLeaveForLeadCard, UNSAVED_LEAVE_PROMPT,
 } from "@/lib/assessmentLeadFacts";
 
 const read = (p) => readFileSync(join(process.cwd(), p), "utf8");
@@ -38,44 +39,81 @@ const LEAD = {
 };
 const html = (node) => renderToStaticMarkup(<StaticRouter location="/">{node}</StaticRouter>);
 
-describe("full assessment: removed / hidden keys never reach the save payload", () => {
-  it("the payload is built from the form with every parked key removed", () => {
-    expect(IN_CODE).toMatch(/const payload = omitKeys\(data, IN_PERSON_PARKED_KEYS\)/);
-    // Nothing else spreads the whole form into a write.
+describe("full assessment: parked keys never reach the save payload; the agreed rate does", () => {
+  it("the payload is built by buildInPersonPayload(data), never by spreading the form", () => {
+    expect(IN_CODE).toMatch(/const payload = buildInPersonPayload\(data\)/);
     expect(IN_CODE).not.toMatch(/const payload = \{\s*\.\.\.data\s*\}/);
   });
 
-  it("the parked key list is exactly the four columns", () => {
+  it("the parked key list is exactly the three placement-person columns (the rate is NOT parked)", () => {
     expect([...IN_PERSON_PARKED_KEYS].sort()).toEqual([
-      "internal_placement_member", "outside_placement_agent",
-      "outside_placement_agent_phone", "placement_rate_agreed",
+      "internal_placement_member", "outside_placement_agent", "outside_placement_agent_phone",
     ]);
+    expect(IN_PERSON_PARKED_KEYS).not.toContain("placement_rate_agreed");
   });
 
-  it("an existing row with old values keeps its other data and sends none of the parked keys", () => {
+  it("an existing row with old values: the three parked keys are omitted, the rate and everything else are sent", () => {
     const existing = {
-      id: "ipa-1", recommendation: "Yes", payer_type_confirmed: "PrivatePay",
+      id: "ipa-1", recommendation: "Yes", payer_type_confirmed: "PrivatePay", fall_history: "No",
       internal_placement_member: "Old Person", outside_placement_agent: "Old Agent",
       outside_placement_agent_phone: "555-0100", placement_rate_agreed: "4999",
     };
-    const payload = omitKeys({ ...existing }, IN_PERSON_PARKED_KEYS);
+    const payload = buildInPersonPayload({ ...existing });
     for (const k of IN_PERSON_PARKED_KEYS) expect(Object.keys(payload)).not.toContain(k);
+    expect(payload.placement_rate_agreed).toBe("4999");
     expect(payload.recommendation).toBe("Yes");
     expect(payload.payer_type_confirmed).toBe("PrivatePay");
-    expect(existing.placement_rate_agreed).toBe("4999"); // input not mutated
+    expect(payload.fall_history).toBe(false);
+    expect(existing.internal_placement_member).toBe("Old Person"); // input not mutated
   });
 
-  it("no input, form default, tab field list or N/A binding mentions a parked key", () => {
-    // The only place the keys may appear is the import of IN_PERSON_PARKED_KEYS
-    // (its name is not a key) and the read of the saved rate for display.
+  it("a rate typed in the field is saved, and reloads into the field", () => {
+    // The form's defaults, as the real emptyForm declares them (checked below).
+    const defaults = { recommendation: "", fall_history: "", payer_type_confirmed: "", placement_rate_agreed: "" };
+    // 1. open a new assessment, type a rate
+    const typed = { ...inPersonFormFromRow(undefined, defaults), placement_rate_agreed: "5200" };
+    // 2. Save: the payload carries it
+    const payload = buildInPersonPayload(typed);
+    expect(payload.placement_rate_agreed).toBe("5200");
+    // 3. the database row after the save (an update merges the payload over the row)
+    const row = { id: "ipa-2", resident_id: "lead-1", ...payload };
+    // 4. reopen: the field shows the saved rate
+    expect(inPersonFormFromRow(row, defaults).placement_rate_agreed).toBe("5200");
+    // 5. edit it and save again: the new value is what is sent
+    const edited = { ...inPersonFormFromRow(row, defaults), placement_rate_agreed: "5400" };
+    expect(buildInPersonPayload(edited).placement_rate_agreed).toBe("5400");
+    // 6. saving without touching it re-sends the saved value unchanged
+    expect(buildInPersonPayload(inPersonFormFromRow(row, defaults)).placement_rate_agreed).toBe("5200");
+  });
+
+  it("the rate is a real editable number input in Authorization & payer, labelled 'Agreed monthly rate ($)'", () => {
+    expect(IN_CODE).toMatch(/Plain\(\{\s*label:\s*"Agreed monthly rate \(\$\)",\s*field:\s*"placement_rate_agreed",\s*type:\s*"number"\s*\}\)/);
+    expect(IN_CODE).not.toContain("Agreed placement rate");
+    expect(IN_CODE).not.toMatch(/Previously entered: \$/);
+    // in the form defaults and the Sign-off tab field list (tab check + progress %)
+    expect(IN_CODE).toMatch(/placement_rate_agreed: "",/);
+    const signoff = IN_CODE.match(/\["recommendation",[^\]]*\]/)[0];
+    expect(signoff).toContain('"placement_rate_agreed"');
+  });
+
+  it("no input, form default or tab field list mentions the three parked keys", () => {
     for (const k of ["internal_placement_member", "outside_placement_agent", "outside_placement_agent_phone"]) {
-      expect(IN_CODE).not.toContain(k);
+      const inForm = IN_CODE.match(new RegExp(`\\b${k}\\b`, "g")) || [];
+      // only the read of the saved row for "Previously entered" (existing?.<key>)
+      expect(inForm.length).toBe(1);
+      expect(IN_CODE).toContain(`existing?.${k}`);
+      expect(IN_CODE).not.toMatch(new RegExp(`field:\\s*"${k}"`));
+      expect(IN_CODE).not.toMatch(new RegExp(`${k}:\\s*""`));
+      expect(IN_CODE).not.toMatch(new RegExp(`"${k}"`));
     }
-    const uses = [...IN_CODE.matchAll(/placement_rate_agreed/g)];
-    expect(uses.length).toBe(2); // existing?.placement_rate_agreed ... existing.placement_rate_agreed (display only)
-    expect(IN_CODE).toMatch(/previouslyEnteredDollars\(existing\?\.placement_rate_agreed\)/);
-    expect(IN_CODE).not.toMatch(/field:\s*"placement_rate_agreed"/);
-    expect(IN_CODE).not.toMatch(/form\.placement_rate_agreed/);
+  });
+
+  it("saved values of the three parked keys show read-only as 'Previously entered'", () => {
+    expect(previouslyEntered("Jane Doe", "Internal placement member")).toBe("Previously entered: Internal placement member - Jane Doe");
+    expect(previouslyEntered("", "Outside placement agent")).toBeNull();
+    expect(previouslyEntered(null, "Outside placement agent")).toBeNull();
+    expect(previouslyEntered("  ", "Outside placement agent phone")).toBeNull();
+    expect(IN_CODE).toMatch(/previouslyEntered\(value, label\)/);
   });
 
   it("'Payer type confirmed' is still the one editable payer field", () => {
@@ -213,10 +251,47 @@ describe("helpers", () => {
     expect(outsideCompanyInfo(LEAD)).toEqual({ company: "All About Seniors", fee: "Specific amount · $1,500.00" });
   });
 
-  it("a saved agreed rate is shown as 'Previously entered', blank is not", () => {
-    expect(previouslyEnteredDollars("4999")).toBe("Previously entered: $4,999");
-    expect(previouslyEnteredDollars("")).toBeNull();
-    expect(previouslyEnteredDollars(null)).toBeNull();
-    expect(previouslyEnteredDollars("n/a")).toBe("Previously entered: $n/a");
+  it("previouslyEntered without a label", () => {
+    expect(previouslyEntered("4999")).toBe("Previously entered: 4999");
+  });
+});
+
+describe("'Change on lead card' asks before discarding unsaved changes", () => {
+  it("formIsDirty: same = clean, any typed change = dirty, null vs blank = clean", () => {
+    const base = { a: "", b: false, c: "x", d: null };
+    expect(formIsDirty({ ...base }, base)).toBe(false);
+    expect(formIsDirty({ ...base, d: "" }, base)).toBe(false);
+    expect(formIsDirty({ ...base, a: "5200" }, base)).toBe(true);
+    expect(formIsDirty({ ...base, b: true }, base)).toBe(true);
+    expect(formIsDirty({ ...base, extra: "new" }, base)).toBe(true);
+  });
+
+  it("nothing changed: leaves without asking", () => {
+    let asked = 0;
+    expect(mayLeaveForLeadCard(false, () => { asked += 1; return false; })).toBe(true);
+    expect(asked).toBe(0);
+  });
+
+  it("changed: asks the exact question; Leave = go, Cancel = stay", () => {
+    const seen = [];
+    expect(mayLeaveForLeadCard(true, (m) => { seen.push(m); return true; })).toBe(true);
+    expect(mayLeaveForLeadCard(true, (m) => { seen.push(m); return false; })).toBe(false);
+    expect(seen).toEqual([UNSAVED_LEAVE_PROMPT, UNSAVED_LEAVE_PROMPT]);
+    expect(UNSAVED_LEAVE_PROMPT).toBe("You have unsaved changes. Leave without saving?");
+  });
+
+  it("both forms route every 'Change on lead card' link through the guard, and compare against a loaded baseline", () => {
+    for (const code of [IN_CODE, PRE_CODE]) {
+      expect(code).toMatch(/mayLeaveForLeadCard\(formIsDirty\(form, baseline\), \(msg\) => window\.confirm\(msg\)\)/);
+      expect(code).toMatch(/setBaseline\(initial\)/);
+      expect(code).not.toMatch(/onNavigate=\{\(\) => onOpenChange\(false\)\}/);
+      expect(code).not.toMatch(/onNavigate=\{closeForm\}/);
+      expect((code.match(/onNavigate=\{leaveForLeadCard\}/g) || []).length).toBeGreaterThan(0);
+    }
+  });
+
+  it("the link cancels navigation when the handler returns false", () => {
+    const src = stripComments(read("src/components/assessment/LeadFactsReadOnly.jsx"));
+    expect(src).toMatch(/onNavigate\(e\) === false\) e\.preventDefault\(\)/);
   });
 });

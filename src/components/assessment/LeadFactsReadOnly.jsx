@@ -7,11 +7,13 @@ import { leadPayerText, outsideCompanyInfo } from "@/lib/assessmentLeadFacts";
 // is edited ONLY on the lead card; these never write anything. Same box and link
 // style as PreScreen's Source of Referral.
 
+// onNavigate runs on click. Returning false cancels the navigation (the user
+// chose to stay); anything else lets the link go and the form close.
 export function ChangeOnLeadCardLink({ leadId, onNavigate }) {
   return (
     <Link
       to={`/leads/${leadId}`}
-      onClick={onNavigate}
+      onClick={(e) => { if (onNavigate && onNavigate(e) === false) e.preventDefault(); }}
       className="mt-1 inline-block text-sm text-primary underline"
     >
       Change on lead card
