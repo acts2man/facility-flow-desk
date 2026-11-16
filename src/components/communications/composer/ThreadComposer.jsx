@@ -798,7 +798,9 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
             flex: 1, minHeight: "120px", overflowY: "auto",
             padding: "0.875rem 1rem",
             fontSize: "0.9375rem", lineHeight: "1.6",
-            color: "hsl(var(--foreground))", outline: "none",
+            // No inline color: Chrome copies it into a <span> when lines are
+            // joined with Backspace/Delete. Color comes from .composer-editor-light.
+            outline: "none",
           }}
         />
       ) : (
