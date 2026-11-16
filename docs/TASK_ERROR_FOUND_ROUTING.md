@@ -131,3 +131,35 @@ open a link) under a fresh UUID folder, then stored in `task.attachments` in
 the same `{ name, url, uploaded_at, uploaded_by }` shape the card **Attach**
 button writes. `uploaded_by` is the uploader's email. The comment box in the
 task detail dialog also accepts a pasted screenshot.
+
+## Confirm / Not an error (Part B, database side)
+
+Migration `20261116235043_possible_correction_confirm_flow.sql`. The screens
+that call it ship separately; until then nothing uses it.
+
+- **`confirm_possible_correction(report, title, description, done_when, fixer, due, priority, attachments)`**
+  is one transaction: it refuses unless `can_close_error_found()`, locks the
+  report (open `error_found`, no correction task yet; a second click or a
+  second Operations seat is refused), creates an ordinary `task` for the fixer
+  (`assigned_by` = `reviewer_id` = the caller, resident and home copied,
+  nothing else), and closes the report as `confirmed_error`.
+- **`decide_not_an_error(report)`**: same gate and lock; closes the report as
+  `not_an_error`; creates nothing.
+- **The link lives on the report only:** `task.error_correction_task_id`. The
+  fixer's task has `source_entity_type = 'error_found_report'` and
+  `source_entity_id = NULL` (CHECK `task_correction_no_report_pointer_check`),
+  so nothing on the fixer's row leads back to the report or the reporter. The
+  link requires a confirmed outcome (`task_error_correction_link_check`).
+- **Attachments** given to the fixer must already be copies in their own
+  folder under neutral names (`Attachment N.ext`); the report's own files are
+  refused, and every entry is rebuilt with `uploaded_by` = NULL.
+- **Same closing line for both outcomes:** the report's `approved` event reads
+  `error closed` either way; the outcome line starts with `review outcome`,
+  which the timeline hides from anyone who cannot close reports.
+- `can_close_error_found()` is the SQL twin of `canCloseErrorFound()`
+  (`operations` or `app_manager`, primary or additional role);
+  `correctionFlowSql.test.js` pins the list.
+- Unchanged on purpose: `can_see_task`, every RLS policy, `system_alert` /
+  `communication_*` access, routing, alerts and emails.
+- Proof: `scripts/verify-task-sql.sh` (`07_correction_fixture.sql`,
+  `08_correction_behaviour.sql`, plus a two-connection race).
