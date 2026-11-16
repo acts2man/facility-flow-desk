@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Loader2, Send, X, Paperclip, Image as ImageIcon, Sparkles } from "lucide-react";
+import { Loader2, Send, X, Paperclip, Image as ImageIcon, Sparkles, Maximize2, Minimize2 } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth, useReadOnlyMode } from "@/lib/AuthContext";
 import { READ_ONLY_MESSAGE } from "@/components/ReadOnlyTooltip";
@@ -9,6 +9,7 @@ import { getDepartmentEmailConfig, DEPARTMENT_EMAIL_CONFIG } from "@/lib/departm
 import { resolveLlcSenderIdentity, buildLlcSignatureHtml, WORKFORCE_DEPARTMENT_KEY } from "@/lib/llcSenders";
 import { mailboxSignatureHtml, signatureBlockHtml, findSignatureElement, swapSignature } from "@/lib/mailboxSignatures";
 import { useDraftAutoSave } from "@/lib/useDraftAutoSave";
+import { readComposeExpanded, writeComposeExpanded } from "@/lib/composeWindowSize";
 import { assertCrmSendOk } from "@/lib/crmSendResult";
 import { uploadCommunicationAttachment } from "@/lib/supabaseStorageClient";
 import RecipientAutocomplete from "./RecipientAutocomplete";
@@ -168,6 +169,15 @@ export default function ComposeEmailModal({
   const saveAsContact = useSaveAsContact();
   const [bodyHtml, setBodyHtml] = useState("");
   const [attachments, setAttachments] = useState([]); // [{ name, url, uploading }]
+  // Expanded (~1100px x 85vh) window; remembered per user in browser storage.
+  // The toggle is hidden below 768px (CSS), so phones are unchanged.
+  const [expanded, setExpanded] = useState(() => readComposeExpanded(actualUser?.id));
+  function toggleExpanded() {
+    setExpanded(prev => {
+      writeComposeExpanded(actualUser?.id, !prev);
+      return !prev;
+    });
+  }
 
   const fromName = fromOptions.find(o => o.email === fromEmail)?.name || userDisplayName;
 
@@ -514,9 +524,12 @@ export default function ComposeEmailModal({
         background: "rgba(0,0,0,0.55)",
         display: "flex", alignItems: "center", justifyContent: "center",
       }}
-      onClick={(e) => { if (e.target === e.currentTarget) handleClose(); }}
+      // No backdrop-click close: a drag-select that ends outside the card
+      // fires `click` on this element (the common ancestor) and used to close
+      // the window. It closes only from the X or Cancel.
     >
       <div
+        className={`compose-modal-card${expanded ? " is-expanded" : ""}`}
         style={{
           background: "hsl(var(--card))",
           borderRadius: "0.75rem",
@@ -527,7 +540,6 @@ export default function ComposeEmailModal({
           display: "flex", flexDirection: "column",
           overflow: "hidden",
         }}
-        onClick={e => e.stopPropagation()}
       >
         {/* Ambient sheen — faint luminous edge along the top of the window */}
         <div aria-hidden style={{ height: "1px", flexShrink: 0, background: "var(--comms-ambient)" }} />
@@ -541,17 +553,38 @@ export default function ComposeEmailModal({
           <h2 style={{ fontSize: "1rem", fontWeight: "700", color: "hsl(var(--foreground))", margin: 0 }}>
             New Email
           </h2>
-          <button
-            onClick={handleClose}
-            style={{
-              padding: "0.375rem", borderRadius: "0.375rem", border: "none",
-              background: "transparent", cursor: "pointer",
-              color: "hsl(var(--muted-foreground))",
-              display: "flex", alignItems: "center",
-            }}
-          >
-            <X style={{ width: "1rem", height: "1rem" }} />
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.25rem" }}>
+            <button
+              type="button"
+              className="compose-expand-btn"
+              onClick={toggleExpanded}
+              title={expanded ? "Restore size" : "Expand"}
+              aria-label={expanded ? "Restore window size" : "Expand window"}
+              aria-pressed={expanded}
+              style={{
+                padding: "0.375rem", borderRadius: "0.375rem", border: "none",
+                background: "transparent", cursor: "pointer",
+                color: "hsl(var(--muted-foreground))",
+                alignItems: "center",
+              }}
+            >
+              {expanded
+                ? <Minimize2 style={{ width: "1rem", height: "1rem" }} />
+                : <Maximize2 style={{ width: "1rem", height: "1rem" }} />}
+            </button>
+            <button
+              onClick={handleClose}
+              aria-label="Close"
+              style={{
+                padding: "0.375rem", borderRadius: "0.375rem", border: "none",
+                background: "transparent", cursor: "pointer",
+                color: "hsl(var(--muted-foreground))",
+                display: "flex", alignItems: "center",
+              }}
+            >
+              <X style={{ width: "1rem", height: "1rem" }} />
+            </button>
+          </div>
         </div>
 
         {/* Fields */}
@@ -669,11 +702,19 @@ export default function ComposeEmailModal({
             overflowY: "auto",
             padding: "0.875rem 1rem",
             fontSize: "0.875rem", lineHeight: "1.6",
-            color: "hsl(var(--foreground))",
+            // No inline color here on purpose: Chrome copies the editor's own
+            // inline color into a <span> when two lines are joined with
+            // Backspace/Delete. The color comes from .composer-editor-light.
             outline: "none",
           }}
         />
         <style>{`
+          .compose-expand-btn { display: none; }
+          @media (min-width: 768px) {
+            .compose-expand-btn { display: flex; }
+            .compose-modal-card.is-expanded { width: 1100px !important; height: 85vh; max-height: 85vh !important; }
+            .compose-modal-card.is-expanded .composer-editor-light { max-height: none !important; }
+          }
           [data-placeholder]:empty:before {
             content: attr(data-placeholder);
             color: hsl(var(--muted-foreground));
