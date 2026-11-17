@@ -12,8 +12,17 @@ The scheduled task's prompt contains the gate (is this issue really for me?) and
 * `mode=initial|followup` with `protected=1`: plan only (money, payroll, access control). `mode=implement`: implement an approved plan exactly.
 * You interrupt the administrator only for: essential missing information, protected or sensitive work, a genuine blocker, or the finished draft PR (which a person reviews). Ordinary engineering choices (which file, which helper, test structure, naming) are yours.
 
+## 0a. `mode=assess` (the CRM dispatched this by itself)
+An assessment is a READ: change no file, create no branch, open no pull request. The issue says what to answer and the exact block to post. What matters:
+* **Judge the request by what the system does, not by how the reporter wrote it.** A ticket that reads like "how do I ..." is a `training_request` ONLY if you found the working path and can name it. If a guard, a permission, a missing field or a contradiction blocks it, it is a `workflow_conflict` or a `missing_feature` - say which, and point at the code.
+* **Check the database, not just the client.** `node scripts/agent/knowledge.mjs query --text "<terms>"` first, then `ARCH_ROOT="$PWD" ARCH_DB_INDEX=/tmp/db.json node infra/agent/tools/arch.mjs db <table> | fn <name> | users <table>`. Most tables have no CREATE TABLE in the repository and 112 policies are open to any authenticated caller, so never infer a column, a constraint or an access rule from client code.
+* **Requirements and acceptance criteria must be usable by a later run** that will not have read the ticket: name files, tables and the observable outcome.
+* Mark `protected_area: true` if the work would touch billing, payroll, payments, access control, resident data, the database, CI or agent configuration. The assessment still gets posted - a person decides what happens next.
+* Post exactly one comment, first line `<!-- care-hub:assessment v1 ref=UUID -->`, with the `json care-hub-assessment` block. The CRM reads only that block and refuses anything it cannot parse (a `code_change` needs at least one acceptance criterion; `needs_info` needs at least one question).
+* Add what you verified to the knowledge store (section 4a) before you finish: an assessment is exactly the moment a run has read code nobody has indexed yet.
+
 ## 1. Read the assignment
-Mode, protected flag and reference are in the issue's last line: `<!-- care-hub:v1 ref=UUID seq=N mode=... protected=... body_sha256=... -->`. "Starting points" are hints, not limits. A follow-up issue contains the administrator's answers and the prior issue number: read that issue's comments first.
+Mode, protected flag and reference are in the issue's last line: `<!-- care-hub:v1 ref=UUID seq=N mode=... protected=... body_sha256=... -->` (`mode=assess` is section 0a). "Starting points" are hints, not limits. A follow-up issue contains the administrator's answers and the prior issue number: read that issue's comments first.
 
 ## 2. Investigate (every mode)
 1. Restate the goal in one sentence.

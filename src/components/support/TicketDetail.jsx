@@ -22,6 +22,8 @@ import { useSupportAdmin } from "./supportAdmin";
 import AdminControlBar from "./AdminControlBar";
 import AiTriagePanel from "./AiTriagePanel";
 import EngineeringThreadPanel from "./EngineeringThreadPanel";
+import AssessmentCard from "./AssessmentCard";
+import { useTicketAssessment } from "@/hooks/useTicketAssessment";
 import AttachmentPicker from "./AttachmentPicker";
 import AttachmentList from "./AttachmentList";
 import ComposeToolbar from "./ComposeToolbar";
@@ -122,6 +124,7 @@ export default function TicketDetail() {
   const { toast } = useToast();
   const { user } = useAuth();
   const isAdmin = useSupportAdmin();
+  const assessment = useTicketAssessment(ticketId, { enabled: isAdmin });
   const { markSeen, setActiveTicket } = useSupportNotifications();
   const { markSeen: markAdminSeen, setActiveTicket: setAdminActiveTicket } = useSupportAdminNotifications();
 
@@ -434,10 +437,14 @@ export default function TicketDetail() {
         </div>
       )}
 
+      {/* The AI Developer's assessment is the engineering evidence for this ticket when one exists; the triage below it is then
+          labelled as history (it was produced from the wording alone, before any code was read). Admin only. */}
+      {isAdmin && <AssessmentCard assessment={assessment} />}
+
       {/* AI triage review — admin only. Renders the diagnosis when present, or a
           diagnosing placeholder / manual run fallback when not. */}
       {isAdmin && (
-        <AiTriagePanel ticket={ticket} onRefetch={refresh} onUseReply={handleUseDraftedReply} />
+        <AiTriagePanel ticket={ticket} assessment={assessment} onRefetch={refresh} onUseReply={handleUseDraftedReply} />
       )}
 
       {/* Engineering thread — persistent chat with the AI Developer, linked 1:1 to this ticket. Admin only. */}

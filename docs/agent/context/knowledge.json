@@ -27,14 +27,15 @@
    "evidence": [
     {
      "path": "docs/agent/context/db-baseline.json",
-     "sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+     "sha": "c9dd6b47cd73d651a602f766f92f43e3cc0a5934"
     }
    ],
    "added_at": "2026-11-17",
    "added_by": "stage-a-seed",
    "how_to_verify": "node scripts/agent/arch-index.mjs --db-drift, which compares the folded migrations with docs/agent/context/db-baseline.json",
    "verified_at": "2026-11-17",
-   "max_age_days": 180
+   "max_age_days": 180,
+   "repinned_at": "2026-11-17"
   },
   {
    "id": "assignment-is-the-placement-truth",
@@ -141,11 +142,12 @@
    "evidence": [
     {
      "path": "infra/agent/lib/dbIndex.mjs",
-     "sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+     "sha": "a88277c0999ffa54a1a9e831a16bb12838d628ef"
     }
    ],
    "added_at": "2026-11-17",
-   "added_by": "stage-a-seed"
+   "added_by": "stage-a-seed",
+   "repinned_at": "2026-11-17"
   },
   {
    "id": "facility-credential-reveal-gate-is-inconsistent",
@@ -342,14 +344,15 @@
    "evidence": [
     {
      "path": "docs/agent/context/db-baseline.json",
-     "sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+     "sha": "c9dd6b47cd73d651a602f766f92f43e3cc0a5934"
     }
    ],
    "added_at": "2026-11-17",
    "added_by": "stage-a-seed",
    "how_to_verify": "docs/agent/context/db-baseline.json counts.functions_security_definer, or: select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.prosecdef",
    "verified_at": "2026-11-17",
-   "max_age_days": 120
+   "max_age_days": 120,
+   "repinned_at": "2026-11-17"
   },
   {
    "id": "netlify-deploy-signal-on-main-is-unobserved",
@@ -385,12 +388,12 @@
    "evidence": [
     {
      "path": "CLAUDE.md",
-     "heading": "10. USER ROLES AND ACCESS",
-     "sha": "897b2c63e36c80596e954d5222e4f37ba8feb09e"
+     "sha": "d8187f9a3c1b7d940c4cf1f5178fc36512ade989"
     }
    ],
    "added_at": "2026-11-17",
-   "added_by": "stage-a-seed"
+   "added_by": "stage-a-seed",
+   "repinned_at": "2026-11-17"
   },
   {
    "id": "one-payment-row-per-invoice",
@@ -453,14 +456,15 @@
    "evidence": [
     {
      "path": "docs/agent/context/db-baseline.json",
-     "sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+     "sha": "c9dd6b47cd73d651a602f766f92f43e3cc0a5934"
     }
    ],
    "added_at": "2026-11-17",
    "added_by": "stage-a-seed",
    "how_to_verify": "docs/agent/context/db-baseline.json counts.policies_open_to_any_authenticated_user, or: select count(*) from pg_policies where schemaname='public' and permissive='PERMISSIVE' and cmd='ALL' and qual='true'",
    "verified_at": "2026-11-17",
-   "max_age_days": 120
+   "max_age_days": 120,
+   "repinned_at": "2026-11-17"
   },
   {
    "id": "schema-reaches-production-only-by-merge",
@@ -515,12 +519,41 @@
    "evidence": [
     {
      "path": "docs/agent/context/db-baseline.json",
-     "sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+     "sha": "c9dd6b47cd73d651a602f766f92f43e3cc0a5934"
     }
    ],
    "added_at": "2026-11-17",
    "added_by": "stage-a-seed",
-   "what_would_answer_it": "select to_regclass('public.med_import_batch'), and look for versions 20260703000000 and 20260710195612 in supabase_migrations.schema_migrations; if they are applied but the tables are gone they were dropped outside a file."
+   "what_would_answer_it": "select to_regclass('public.med_import_batch'), and look for versions 20260703000000 and 20260710195612 in supabase_migrations.schema_migrations; if they are applied but the tables are gone they were dropped outside a file.",
+   "repinned_at": "2026-11-17"
+  },
+  {
+   "id": "ticket-assessment-replaces-legacy-triage",
+   "topic": "support",
+   "statement": "An eligible support ticket is dispatched to GitHub as an assessment assignment (mode=assess) with no administrator translating it, and the structured assessment recorded in ai_developer_assessment - not support_ticket.ai_diagnosis - is the engineering evidence for that ticket. An assessment changes no file; ai_dev_assess_problem() refuses a block it cannot read, a code_change with no acceptance criterion, or a classification outside the eight allowed values. assess_enabled is off by default and the cron job ai-dev-assess-tickets is registered inactive.",
+   "provenance": "verified_code",
+   "domains": [
+    "system-support"
+   ],
+   "tables": [
+    "support_ticket"
+   ],
+   "evidence": [
+    {
+     "path": "supabase/migrations/20261118030000_ai_developer_ticket_assessment.sql",
+     "sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+    },
+    {
+     "path": "src/lib/aiDeveloperAssessment.js",
+     "sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+    },
+    {
+     "path": "docs/agent/TICKET_ASSESSMENT.md",
+     "sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+    }
+   ],
+   "added_at": "2026-11-17",
+   "added_by": "stage-b"
   },
   {
    "id": "writes-go-through-paginated-fetch",

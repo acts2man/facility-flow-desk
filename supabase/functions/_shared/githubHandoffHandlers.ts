@@ -158,6 +158,91 @@ export async function handleRefresh(d: RefreshDeps, input: any): Promise<Res> {
   return res(200, { synced: applied, links: await d.status(input.thread_id) });
 }
 
+// ---- autonomous ticket assessment (Stage B) ------------------------------------------------------------------------------
+export type AssessDeps = {
+  /** Service-role reads/writes. The dispatcher has no session: the database decides eligibility, the cap and the dedupe. */
+  candidates(limit: number): Promise<{ candidates: any[]; reason?: string; limit_left?: number }>;
+  prepare(ticketId: string): Promise<any>;
+  reserve(threadId: string, bodySha256: string): Promise<{ reused: boolean; link_id: string; ref: string; seq: number; status?: string; issue_number?: number | null }>;
+  block(threadId: string, reason: string): Promise<void>;
+  residentNames(): Promise<string[]>;
+  linkForSend(linkId: string): Promise<{ id: string; ref: string; seq: number; kind: string; status: string; issue_number: number | null }>;
+  claimCreate(linkId: string): Promise<boolean>;
+  markSent(linkId: string, n: number, url: string): Promise<void>;
+  markFailed(linkId: string, reason: string): Promise<void>;
+  gh: {
+    ensureLabels(): Promise<void>;
+    findIssueByRef(ref: string): Promise<{ number: number; html_url: string } | null>;
+    createIssue(title: string, body: string, labels: string[]): Promise<{ number: number; html_url: string }>;
+  };
+};
+
+/**
+ * One dispatcher pass: turn eligible support tickets into assessment assignments on GitHub, with no administrator in the loop.
+ *
+ * WHAT MAKES THIS SAFE WITHOUT AN APPROVAL CLICK. The administrator's hash-bound approval exists so that no text leaves the CRM
+ * that a person has not read. Here the text is the ticket's OWN words, already redacted by the database, and it is scanned
+ * fail-closed before anything is created: a ticket that still looks like it carries personal or financial detail is recorded as
+ * blocked (counts only, never the values) and never sent. Nothing else is added to the issue, and an assessment changes no file.
+ */
+export async function handleAssess(d: AssessDeps, input: any): Promise<Res> {
+  const limit = Math.max(1, Math.min(5, Number(input?.limit) || 2));
+  let list: Awaited<ReturnType<AssessDeps["candidates"]>>;
+  try { list = await d.candidates(limit); } catch (e) { return refusal(e); }
+  const candidates = Array.isArray(list?.candidates) ? list.candidates.slice(0, limit) : [];
+  if (!candidates.length) return res(200, { dispatched: 0, considered: 0, reason: list?.reason ?? "no eligible ticket" });
+
+  let names: string[];
+  try { names = await d.residentNames(); } catch { return res(503, { error: "the resident-name check could not run, so nothing was dispatched" }); }
+
+  const results: Array<Record<string, unknown>> = [];
+  for (const c of candidates) {
+    const ticket = { id: String(c?.ticket_id ?? ""), number: String(c?.ticket_number ?? "") };
+    if (!uuid(ticket.id)) { results.push({ ticket: ticket.number, outcome: "skipped", reason: "bad ticket id" }); continue; }
+    let p: any;
+    try { p = await d.prepare(ticket.id); } catch (e) { results.push({ ticket: ticket.number, outcome: "skipped", reason: String((e as Error)?.message ?? e).slice(0, 200) }); continue; }
+    const threadId = String(p?.thread_id ?? p?.thread?.id ?? "");
+    let preview;
+    try { preview = await assemble(p, "assess", undefined, ZERO_REF); }
+    catch (e) { results.push({ ticket: ticket.number, outcome: "skipped", reason: String((e as Error)?.message ?? e).slice(0, 200) }); continue; }
+
+    // Fail closed on the ticket's own text. Counts only - the finding kinds, never the values.
+    const findings: Finding[] = scanAssignment(preview.title + "\n" + preview.body, names);
+    if (findings.length) {
+      const reason = `the ticket text still contains ${findings.reduce((n, f) => n + f.count, 0)} item(s) that look personal or financial after redaction (${findings.map((f) => f.kind).join(", ")})`;
+      try { await d.block(threadId, reason); } catch { /* recorded best effort; nothing was sent either way */ }
+      results.push({ ticket: ticket.number, outcome: "blocked", reason });
+      continue;
+    }
+
+    let r: Awaited<ReturnType<AssessDeps["reserve"]>>;
+    try { r = await d.reserve(threadId, preview.bodySha256); } catch (e) { results.push({ ticket: ticket.number, outcome: "skipped", reason: String((e as Error)?.message ?? e).slice(0, 200) }); continue; }
+    const link = await d.linkForSend(r.link_id);
+    if (link.status !== "reserved") { results.push({ ticket: ticket.number, outcome: "already", issue_number: link.issue_number }); continue; }
+    if (!(await d.claimCreate(link.id))) { results.push({ ticket: ticket.number, outcome: "already", reason: "another dispatcher is creating this issue" }); continue; }
+
+    let issue: { number: number; html_url: string } | null = null; let existing = false;
+    try {
+      await d.gh.ensureLabels();
+      const found = await d.gh.findIssueByRef(link.ref);
+      if (found) { issue = found; existing = true; }
+      else { const final = await assemble(p, "assess", undefined, link.ref); issue = await d.gh.createIssue(final.title, final.body, final.labels); }
+    } catch (e) {
+      const why = String((e as Error)?.message ?? e).slice(0, 250);
+      const maybe = await d.gh.findIssueByRef(link.ref).catch(() => null);
+      if (!maybe) { await d.markFailed(link.id, why).catch(() => {}); results.push({ ticket: ticket.number, outcome: "failed", reason: why }); continue; }
+      issue = maybe; existing = true;
+    }
+    let recorded = false, lastErr: unknown = null;
+    for (let i = 0; i < 3 && !recorded; i++) {
+      try { await d.markSent(link.id, issue.number, issue.html_url); recorded = true; } catch (e) { lastErr = e; }
+    }
+    results.push({ ticket: ticket.number, outcome: recorded ? "dispatched" : "created_not_recorded", issue_number: issue.number, reused_existing_issue: existing,
+                   ...(recorded ? {} : { reason: String((lastErr as Error)?.message ?? lastErr).slice(0, 200) }) });
+  }
+  return res(200, { dispatched: results.filter((r) => r.outcome === "dispatched").length, considered: candidates.length, limit_left: list?.limit_left ?? null, results });
+}
+
 // ---- webhook --------------------------------------------------------------------------------------------------------------------------------
 export type WebhookDeps = { secret: string | undefined; applyEvent(delivery: string, event: string, action: string, summary: Record<string, unknown>): Promise<unknown> };
 export async function handleWebhook(d: WebhookDeps, rawBody: string, headers: { get(name: string): string | null }): Promise<Res> {

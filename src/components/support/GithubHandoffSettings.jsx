@@ -6,6 +6,47 @@ import { Input } from "@/components/ui/input";
 import { Loader2, Github } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabaseClient";
+import { fetchAssessConfig, setAssessConfig } from "@/lib/aiDeveloperAssessmentApi";
+
+function AssessmentControls() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["ai-dev-assess-config"], queryFn: fetchAssessConfig });
+  const [limit, setLimit] = useState("");
+  useEffect(() => { if (q.data && limit === "") setLimit(String(q.data.assess_max_per_day ?? 6)); }, [q.data, limit]);
+  const save = useMutation({
+    mutationFn: (enabled) => setAssessConfig({ enabled, maxPerDay: Number(limit) >= 0 ? Number(limit) : null }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["ai-dev-assess-config"] }),
+  });
+  if (q.isError || !q.data) return null;
+  const c = q.data;
+  return (
+    <div className="rounded border border-slate-200 p-3 space-y-2">
+      <p className="text-sm font-medium">Assess new support tickets automatically</p>
+      <p className="text-xs text-muted-foreground">
+        When on, an eligible ticket becomes an assessment assignment on GitHub without you translating it: the run reads the ticket, investigates the code and the schema,
+        and posts what the reporter is trying to achieve, what kind of request it is, the regression risks, and the requirements with acceptance criteria. An assessment
+        changes no file - you decide what, if anything, is built. A ticket whose own text still looks personal after redaction is never sent; it is recorded instead.
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" variant={c.assess_enabled ? "default" : "outline"} disabled={save.isPending || !c.handoff_enabled}
+          onClick={() => save.mutate(!c.assess_enabled)}>
+          {c.assess_enabled ? "Automatic assessment is ON - switch off" : "Automatic assessment is OFF - switch on"}
+        </Button>
+        <label className="text-xs text-slate-700 flex items-center gap-1">
+          At most
+          <Input className="h-7 w-16" value={limit} inputMode="numeric" onChange={(e) => setLimit(e.target.value.replace(/[^0-9]/g, ""))} />
+          per day
+        </label>
+        <span className="text-xs text-slate-600">{c.used_today} used today, {c.waiting} ticket(s) with no assessment yet.</span>
+      </div>
+      {!c.handoff_enabled && <p className="text-xs text-amber-700">Switch the GitHub handoff on first.</p>}
+      {save.isError && <p className="text-xs text-rose-700">{save.error?.message || "Could not save."}</p>}
+      <p className="text-[11px] text-slate-500">
+        The dispatcher runs from the pg_cron job <code>ai-dev-assess-tickets</code>, which is registered inactive: it does nothing until it is activated, whatever this switch says.
+      </p>
+    </div>
+  );
+}
 
 function ReleaseControls() {
   const qc = useQueryClient();
@@ -60,6 +101,7 @@ export default function GithubHandoffSettings() {
       </div>
       {problem && <p className="text-xs text-rose-700">{problem}</p>}
       <ReleaseControls />
+      <AssessmentControls />
       <div className="flex items-center gap-3">
         <Button size="sm" onClick={() => { setMsg(""); save.mutate(); }} disabled={save.isPending || Boolean(problem)}>{save.isPending ? <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : null}Save</Button>
         {msg && <span className="text-xs text-slate-700">{msg}</span>}

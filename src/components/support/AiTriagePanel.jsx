@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { diagnosisIsSuperseded } from "@/lib/aiDeveloperAssessment";
 import {
   Sparkles, Loader2, RefreshCw, ChevronRight, ChevronDown,
   Database, MessageSquareReply, Wand2, Quote,
@@ -79,7 +80,7 @@ function Section({ label, children }) {
  * onRefetch  — refetches the ticket + thread (TicketDetail's refresh).
  * onUseReply — populates the admin reply composer with the drafted reply text.
  */
-export default function AiTriagePanel({ ticket, onRefetch, onUseReply }) {
+export default function AiTriagePanel({ assessment, ticket, onRefetch, onUseReply }) {
   const dx = ticket?.ai_diagnosis || null;
   const [running, setRunning] = useState(false);
   const [showQueries, setShowQueries] = useState(false);
@@ -118,7 +119,7 @@ export default function AiTriagePanel({ ticket, onRefetch, onUseReply }) {
   // ── No diagnosis yet ──────────────────────────────────────────────────────
   if (!dx) {
     return (
-      <Card className="mb-4 border-indigo-200 bg-indigo-50/30">
+      <Card className={superseded ? "mb-4 border-slate-200 bg-slate-50/60" : "mb-4 border-indigo-200 bg-indigo-50/30"}>
         <CardContent className="py-4">
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div className="flex items-center gap-2 text-sm font-semibold text-indigo-900">
@@ -162,9 +163,12 @@ export default function AiTriagePanel({ ticket, onRefetch, onUseReply }) {
   const clarifying = Array.isArray(eng?.clarifying_questions) ? eng.clarifying_questions.filter(Boolean) : [];
   const indep = eng?.independent_check && typeof eng.independent_check === "object" ? eng.independent_check : null;
   const draftedReply = dx.drafted_reply || "";
+  // Once the AI Developer has assessed the ticket, this panel is history: it was produced from the wording alone, without
+  // reading the code. It is kept (never deleted) so the trail stays, but it must not read as the engineering verdict.
+  const superseded = diagnosisIsSuperseded(assessment);
 
   return (
-    <Card className="mb-4 border-indigo-200 bg-indigo-50/30">
+    <Card className={superseded ? "mb-4 border-slate-200 bg-slate-50/60" : "mb-4 border-indigo-200 bg-indigo-50/30"}>
       <CardContent className="py-4 space-y-3">
         {/* Header */}
         <div className="flex items-start justify-between gap-3 flex-wrap">
@@ -173,6 +177,9 @@ export default function AiTriagePanel({ ticket, onRefetch, onUseReply }) {
               <Sparkles className="w-4 h-4 text-indigo-600" />
               AI Triage
             </span>
+            {superseded && (
+              <Badge variant="outline" className="text-xs bg-slate-100 text-slate-700 border-slate-300">History - superseded by the assessment</Badge>
+            )}
             <Badge variant="outline" className={`text-xs ${conf.cls}`}>{conf.label}</Badge>
             {classStyle && (
               <Badge variant="outline" className={`text-xs ${classStyle.cls}`}>{classStyle.label}</Badge>
@@ -209,6 +216,11 @@ export default function AiTriagePanel({ ticket, onRefetch, onUseReply }) {
               {clarifying.map((q, i) => <li key={i}>{q}</li>)}
             </ul>
           </div>
+        )}
+        {superseded && (
+          <p className="text-xs text-slate-600">
+            This triage was produced from the ticket's wording alone, before any code was read. The AI Developer assessment below is the engineering evidence; this is kept as history.
+          </p>
         )}
         <Section label="Root cause">{dx.root_cause}</Section>
         <Section label="Proposed fix">{dx.proposed_fix_description}</Section>
