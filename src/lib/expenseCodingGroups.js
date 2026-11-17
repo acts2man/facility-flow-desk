@@ -16,6 +16,11 @@
  * and a census split are never used for them, and no home picker is shown.
  * This is the ONLY case where a blank facility_id is written.
  *
+ * MANUAL-ONLY BANK ACCOUNTS (bank_account.exclude_from_auto_coding, see
+ * src/lib/manualOnlyAccounts.js): their rows are always "needs review" (Section C),
+ * never "ready", and the Accept-all coders below refuse them. Manual coding is
+ * unaffected.
+ *
  * HARD RULE: for every other company a vendor rule or a check_register row
  * supplies a CATEGORY, not a facility, and no allocation is ever written with
  * a null/blank facility_id. A row only counts as "ready" when a facility is
@@ -45,6 +50,7 @@ import { clearCheck } from "@/lib/checkClearingMatch";
 import { splitTransactionByCensus } from "@/lib/censusSplit";
 
 const NOT_COMPANY_LEVEL = () => false;
+const NOT_MANUAL_ONLY = () => false;
 const trim = (v) => (v == null ? "" : String(v).trim());
 const toUuidOrNull = (v) => (v == null || String(v).trim() === "" ? null : v);
 
@@ -131,7 +137,10 @@ export function resolveCheckAllocations(checkMatch, t, facilities, llcKeyForRow,
  * `llcKeyForRow` mirrors ExpenseCoding.jsx's own resolver (row llc_id,
  * falling back to its bank account's llc_id).
  */
-export function classifyPendingRow(t, { vendorRules, checkRegisterIndex, llcKeyForRow, facilities, isCompanyLevel = NOT_COMPANY_LEVEL }) {
+export function classifyPendingRow(t, { vendorRules, checkRegisterIndex, llcKeyForRow, facilities, isCompanyLevel = NOT_COMPANY_LEVEL, isManualOnly = NOT_MANUAL_ONLY }) {
+  // Manual-only bank account: never ready, whatever rule or check would match.
+  if (isManualOnly(t)) return { section: "C", manualOnly: true };
+
   const ruleMatch = matchVendorRuleForTransaction(vendorRules, t);
   if (ruleMatch) {
     const { ready, facilityId, splitByCensus } = resolveRuleFacility(ruleMatch, t, facilities, llcKeyForRow, isCompanyLevel);
@@ -161,9 +170,10 @@ export function classifyPendingRow(t, { vendorRules, checkRegisterIndex, llcKeyF
  * auto-route AND no rule facility_id AND not split_by_census), this returns a
  * skip reason — it NEVER writes an allocation with a null facility_id.
  */
-export async function codeTransactionFromVendorRule(t, ruleMatch, { vendors, staff, facilities, llcKeyForRow, categories, isCompanyLevel = NOT_COMPANY_LEVEL }, overrideFacilityId = null) {
+export async function codeTransactionFromVendorRule(t, ruleMatch, { vendors, staff, facilities, llcKeyForRow, categories, isCompanyLevel = NOT_COMPANY_LEVEL, isManualOnly = NOT_MANUAL_ONLY }, overrideFacilityId = null) {
   try {
     if (t.reconciled) return { reason: "reconciled — cannot modify" };
+    if (isManualOnly(t)) return { reason: "manual-only bank account — code by hand" };
     if (!ruleMatch?.category_id) return { reason: "rule has no category" };
     if (isGiftCard1099CategoryId(categories, ruleMatch.category_id)) {
       return { reason: "1099 gift-card category — code individually to assign the worker" };
@@ -237,9 +247,10 @@ export async function codeTransactionFromVendorRule(t, ruleMatch, { vendors, sta
  * resolveCheckAllocations. HARD RULE: any allocation still missing a
  * facility_id after that is a skip, never a null write.
  */
-export async function codeTransactionFromCheckRegister(t, checkMatch, { facilities, llcKeyForRow, vendorById, isCompanyLevel = NOT_COMPANY_LEVEL }, overrideFacilityId = null) {
+export async function codeTransactionFromCheckRegister(t, checkMatch, { facilities, llcKeyForRow, vendorById, isCompanyLevel = NOT_COMPANY_LEVEL, isManualOnly = NOT_MANUAL_ONLY }, overrideFacilityId = null) {
   try {
     if (t.reconciled) return { reason: "reconciled — cannot modify" };
+    if (isManualOnly(t)) return { reason: "manual-only bank account — code by hand" };
 
     let { allocations, companyLevel } = resolveCheckAllocations(checkMatch, t, facilities, llcKeyForRow, isCompanyLevel);
     if (overrideFacilityId && !companyLevel) {

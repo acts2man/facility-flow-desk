@@ -26,6 +26,7 @@ import VendorCombobox, { vendorLabel } from "@/components/finance/VendorCombobox
 import { findRegisterMatchesForTransaction, clearCheck } from "@/lib/checkClearingMatch";
 import { byResidentName, byStaffName, byFacilityOrder, facilityOptionsForTransaction, matchVendorRuleForTransaction, resolveRuleVendorLink } from "@/lib/codingSort";
 import { PENDING_CODING_STATUS } from "@/lib/codingQueue";
+import { buildManualOnlyChecker } from "@/lib/manualOnlyAccounts";
 import { llcShortName } from "@/lib/llcLabel";
 import { buildCompanyLevelChecker, COMPANY_LEVEL_VALUE, facilityIdFromPick } from "@/lib/companyLevelCoding";
 import { ALL_ACCOUNTS, bankAccountLabel, activeAccountsForLlc, shouldShowBankAccountFilter, countRowsByAccount, applyBankAccountFilter } from "@/lib/bankAccountFilter";
@@ -2514,6 +2515,8 @@ export default function ExpenseCoding() {
   // Company-level companies (flagged, or zero homes): rows are always "ready" and
   // coded with a blank home. See src/lib/companyLevelCoding.js.
   const companyLevelInfo = useMemo(() => buildCompanyLevelChecker(llcs, facilities), [llcs, facilities]);
+  // Manual-only bank accounts (e.g. Chase 1053 Bed Lease): rows never reach a "ready" group.
+  const isManualOnlyRow = useMemo(() => buildManualOnlyChecker(bankAccounts), [bankAccounts]);
 
   const groupedQueue = useMemo(() => {
     const A1 = [];
@@ -2526,7 +2529,7 @@ export default function ExpenseCoding() {
         C.push({ t });
         continue;
       }
-      const classified = classifyPendingRow(t, { vendorRules, checkRegisterIndex, llcKeyForRow, facilities, isCompanyLevel: companyLevelInfo.isCompanyLevel });
+      const classified = classifyPendingRow(t, { vendorRules, checkRegisterIndex, llcKeyForRow, facilities, isCompanyLevel: companyLevelInfo.isCompanyLevel, isManualOnly: isManualOnlyRow });
       if (classified.section === "A1") A1.push({ t, ...classified });
       else if (classified.section === "A2") A2.push({ t, ...classified });
       else if (classified.section === "B1") B1.push({ t, ...classified });
@@ -2534,7 +2537,7 @@ export default function ExpenseCoding() {
       else C.push({ t });
     }
     return { A1, A2, B1, B2, C };
-  }, [filtered, vendorRules, checkRegisterIndex, facilities, llcKeyForRow, companyLevelInfo]);
+  }, [filtered, vendorRules, checkRegisterIndex, facilities, llcKeyForRow, companyLevelInfo, isManualOnlyRow]);
 
   const acceptAllMutation = useMutation({
     mutationFn: async ({ section, items, homes }) => {
@@ -2547,8 +2550,8 @@ export default function ExpenseCoding() {
         }
         const overrideFacilityId = homes ? homes[item.t.id] : null;
         const outcome = section === "A1" || section === "A2"
-          ? await codeTransactionFromVendorRule(item.t, item.ruleMatch, { vendors, staff, facilities, llcKeyForRow, categories, isCompanyLevel: companyLevelInfo.isCompanyLevel }, overrideFacilityId)
-          : await codeTransactionFromCheckRegister(item.t, item.checkMatch, { facilities, llcKeyForRow, vendorById, isCompanyLevel: companyLevelInfo.isCompanyLevel }, overrideFacilityId);
+          ? await codeTransactionFromVendorRule(item.t, item.ruleMatch, { vendors, staff, facilities, llcKeyForRow, categories, isCompanyLevel: companyLevelInfo.isCompanyLevel, isManualOnly: isManualOnlyRow }, overrideFacilityId)
+          : await codeTransactionFromCheckRegister(item.t, item.checkMatch, { facilities, llcKeyForRow, vendorById, isCompanyLevel: companyLevelInfo.isCompanyLevel, isManualOnly: isManualOnlyRow }, overrideFacilityId);
         if (outcome.coded) coded.push(item.t);
         else skipped.push({ tx: item.t, reason: outcome.reason });
       }
