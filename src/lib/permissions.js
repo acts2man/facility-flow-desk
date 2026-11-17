@@ -457,6 +457,10 @@ const PAYROLL_PATHS = new Set([
   // register + 1099 ledger). Same pay-rate tier; record_transport_payout()
   // re-checks can_run_payout() in Postgres.
   "/transportation-payouts",
+  // Placement payouts (Phase A): what is owed per placement (Mike Her / Jose
+  // Aranda, outside companies, placement fees). Records NO payment. Same
+  // pay-rate tier; every placement_* function re-checks can_run_payout().
+  "/placement-payouts",
   // 1099 payout statements: per-person, per-company statement PDFs from the
   // 1099 ledger. Same pay-rate tier, no wider.
   "/payout-statements",

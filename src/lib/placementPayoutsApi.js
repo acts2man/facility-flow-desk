@@ -1,0 +1,45 @@
+// Every call the Placement Payouts page makes. ALL of them are RPCs: there is no
+// direct table read or write (the tables have RLS on, no policy and no grant),
+// and each function re-checks can_run_payout() in Postgres (42501 otherwise).
+// Nothing here touches a payment table; Phase A records no payment.
+import { supabase } from "@/lib/supabaseClient";
+
+/** True when the error means "that database function does not exist (yet)". */
+export function isMissingFunctionError(error) {
+  const text = `${error?.code || ""} ${error?.message || ""}`;
+  return /PGRST202|42883|Could not find the function|does not exist/i.test(text);
+}
+
+async function call(fn, args) {
+  const { data, error } = await supabase.rpc(fn, args);
+  if (error) {
+    const e = new Error(error.message || `${fn} failed`);
+    e.code = error.code;
+    e.missing = isMissingFunctionError(error);
+    throw e;
+  }
+  return data;
+}
+
+/** Opening the page: the database syncs (creates what the triggers missed, flags, stamps fees), then returns everything. */
+export const fetchPlacementOverview = () => call("placement_payout_overview");
+
+export const confirmPlacementCancelled = (id, note) =>
+  call("placement_payout_confirm_cancelled", { p_id: id, p_note: note || null });
+export const restorePlacementPayout = (id, note) =>
+  call("placement_payout_restore", { p_id: id, p_note: note || null });
+export const recheckPlacementPayout = (id) => call("placement_payout_recheck", { p_id: id });
+
+export const setCompanyItemState = (id, state, amount, note) =>
+  call("placement_company_item_set_state", {
+    p_id: id, p_state: state, p_amount: amount === "" || amount == null ? null : Number(amount), p_note: note || null,
+  });
+export const saveCompanyTerms = (t) =>
+  call("placement_company_terms_save", {
+    p_company: t.company, p_amount_basis: t.amount_basis || null,
+    p_default_amount: t.default_amount === "" || t.default_amount == null ? null : Number(t.default_amount),
+    p_terms_note: t.terms_note || null, p_due_note: t.due_note || null, p_contact: t.contact || null,
+  });
+
+export const markFeePaid = (id, note) => call("placement_fee_mark_paid", { p_id: id, p_note: note || null });
+export const unmarkFeePaid = (id, note) => call("placement_fee_unmark_paid", { p_id: id, p_note: note || null });
