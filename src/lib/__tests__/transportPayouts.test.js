@@ -227,9 +227,12 @@ describe("payout history migration contract (the Paid tab)", () => {
   const names = fs.readdirSync(dir).sort();
   const file = names.find((f) => f.endsWith("_transport_payout_history.sql"));
   const sql = file ? fs.readFileSync(path.join(dir, file), "utf8") : "";
-  it("exists and sorts after every other migration (so it is never refused as older than the ledger)", () => {
+  it("exists and sorts after the transportation migrations it builds on (it need not be the repository's last migration)", () => {
     expect(file).toBeTruthy();
-    expect(names[names.length - 1]).toBe(file);
+    const predecessors = names.filter((f) => /_transport/.test(f) && f !== file);
+    expect(predecessors.length).toBeGreaterThan(0);
+    for (const prev of predecessors) expect(names.indexOf(file), `${file} must sort after ${prev}`).toBeGreaterThan(names.indexOf(prev));
+    expect(names.indexOf(file)).toBeGreaterThan(names.indexOf(names.find((f) => f.endsWith("_transport_payout_paying_llc_override.sql"))));
   });
   it("is a SECURITY DEFINER read gated like transport_driver_pay_info (payout tier OR finance, 42501, no anon)", () => {
     expect(sql).toMatch(/create or replace function public\.transport_payout_history\(p_limit int default 300\)[\s\S]*?language plpgsql stable security definer/);

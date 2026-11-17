@@ -1,0 +1,27 @@
+{
+  "_comment": "Trusted policy for the automatic release gate (scripts/agent/release-gate.mjs). This file is a protected path: the agent cannot edit it, and any pull request that touches it is never auto-merged. Add a frontend allowlist entry only after reading docs/agent/AUTO_RELEASE.md.",
+  "branchPrefix": "claude/",
+  "baseBranch": "main",
+  "mergeMethod": "squash",
+  "maxBehindBy": 30,
+  "requiredChecks": [
+    "care-hub tests (vitest and build)",
+    "care-hub protected-code review required (fails when protected files change)"
+  ],
+  "requiredCheckApp": "github-actions",
+  "nonRequiredAcceptable": ["success", "neutral", "skipped"],
+  "testOnly": { "maxFiles": 5, "maxChangedLines": 400 },
+  "frontend": { "allowlist": [], "maxFrontendFiles": 3, "maxTotalFiles": 6, "maxFrontendChangedLines": 40 },
+  "deploy": {
+    "requireSignal": true,
+    "signalPatterns": ["netlify", "sacramentocrm"],
+    "timeoutMinutes": 20,
+    "pollSeconds": 20
+  },
+  "health": {
+    "siteUrl": "https://sacseniorcarecrm.com",
+    "timeoutMinutes": 6,
+    "pollSeconds": 15,
+    "minBundleBytes": 100000
+  }
+}

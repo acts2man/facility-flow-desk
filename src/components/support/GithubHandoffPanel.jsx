@@ -32,12 +32,12 @@ export default function GithubHandoffPanel({ thread }) {
   const refresh = () => { qc.invalidateQueries({ queryKey: ["gh-handoff-links", thread.id] }); qc.invalidateQueries({ queryKey: ["eng-thread-messages", thread.id] }); qc.invalidateQueries({ queryKey: ["eng-thread"] }); qc.invalidateQueries({ queryKey: ["ai-dev-overview"] }); qc.invalidateQueries({ queryKey: ["ai-dev-threads"] }); };
 
   const preview = useMutation({
-    mutationFn: ({ kind, report }) => call({ action: "preview", thread_id: thread.id, kind, ...(report !== undefined && report !== null ? { report_text: report } : {}) }),
+    mutationFn: ({ kind, report, release }) => call({ action: "preview", thread_id: thread.id, kind, ...(release ? { release_auto: true } : {}), ...(report !== undefined && report !== null ? { report_text: report } : {}) }),
     onSuccess: (p, v) => setDlg((d) => ({ ...(d || {}), kind: v.kind, preview: p, error: "" })),
     onError: (e, v) => setDlg((d) => ({ ...(d || {}), kind: v.kind, preview: null, error: e.message })),
   });
   const send = useMutation({
-    mutationFn: ({ kind, report, sha }) => call({ action: "send", thread_id: thread.id, kind, approval_sha256: sha, ...(report ? { report_text: report } : {}) }),
+    mutationFn: ({ kind, report, sha, release }) => call({ action: "send", thread_id: thread.id, kind, approval_sha256: sha, ...(release ? { release_auto: true } : {}), ...(report ? { report_text: report } : {}) }),
     onSuccess: (r) => { setDlg(null); setMsg(r.already_sent ? `Already sent as issue #${r.issue_number}.` : `Sent to GitHub as issue #${r.issue_number}.`); refresh(); },
     onError: (e) => setDlg((d) => ({ ...(d || {}), error: e.message, findings: e.detail?.findings })),
   });
@@ -104,10 +104,17 @@ export default function GithubHandoffPanel({ thread }) {
               ) : dlg.preview.protected_review ? (
                 <p className="rounded border border-rose-200 bg-rose-50 p-2 text-xs text-rose-900"><b>Protected area: plan only.</b> Claude Code investigates and proposes a plan; it never changes this code.</p>
               ) : null}
+              {dlg.preview.mode === "autonomous" && !dlg.preview.protected_review && (
+                <label className="flex items-start gap-2 rounded border border-slate-200 p-2 text-xs text-slate-800">
+                  <input type="checkbox" className="mt-0.5" checked={!!dlg.release} disabled={preview.isPending}
+                    onChange={(e) => { const release = e.target.checked; setDlg((d) => ({ ...d, release })); preview.mutate({ kind: dlg.kind, report: dlg.report, release }); }} />
+                  <span><b>Allow automatic release if eligible.</b> Only a test-only or owner-allow-listed small fix may merge without you, after an independent gate re-checks the exact commit, and only while the release switch in settings is on. Everything else stays for your review. Changing this re-creates the preview.</span>
+                </label>
+              )}
               <label className="text-xs font-medium text-slate-700">Report text (edit to remove anything sensitive, then preview again)</label>
               <Textarea rows={5} className="text-sm" value={dlg.report ?? (dlg.preview.body.match(/\n\*\*[^\n]*\*\*\n\n([\s\S]*?)(?:\n\n## |\n\n<!--)/)?.[1] ?? "")}
                 onChange={(e) => setDlg((d) => ({ ...d, report: e.target.value }))} />
-              <Button size="sm" variant="outline" onClick={() => preview.mutate({ kind: dlg.kind, report: dlg.report })} disabled={preview.isPending}>Preview again</Button>
+              <Button size="sm" variant="outline" onClick={() => preview.mutate({ kind: dlg.kind, report: dlg.report, release: dlg.release })} disabled={preview.isPending}>Preview again</Button>
               {(dlg.preview.findings?.length > 0 || dlg.findings?.length > 0) && (
                 <div className="rounded border border-rose-300 bg-rose-50 p-2 text-sm text-rose-900">
                   <p className="font-semibold">Cannot send: sensitive content detected (counts only)</p>
@@ -118,7 +125,7 @@ export default function GithubHandoffPanel({ thread }) {
               <p className="text-[11px] text-slate-500">Approval is bound to this text (SHA-256 {dlg.preview.approval_sha256.slice(0, 12)}…). If anything changes, you must review it again. Sending creates one issue; nothing is merged or deployed.</p>
               <div className="flex justify-end gap-2">
                 <Button variant="ghost" size="sm" onClick={() => setDlg(null)} disabled={send.isPending}>Cancel</Button>
-                <Button size="sm" disabled={!dlg.preview.sendable || send.isPending} onClick={() => send.mutate({ kind: dlg.kind, report: dlg.report, sha: dlg.preview.approval_sha256 })}>
+                <Button size="sm" disabled={!dlg.preview.sendable || send.isPending} onClick={() => send.mutate({ kind: dlg.kind, report: dlg.report, sha: dlg.preview.approval_sha256, release: dlg.release })}>
                   {send.isPending ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Sending…</> : "I reviewed this - send to GitHub"}
                 </Button>
               </div>

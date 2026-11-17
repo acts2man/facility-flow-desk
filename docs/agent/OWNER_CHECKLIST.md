@@ -47,3 +47,7 @@ CRM → AI Developer → GitHub handoff settings → switch **on**. Then follow 
 
 ## Stop / roll back
 Switch off in the CRM (stops sending and ignores webhooks); pause or delete the scheduled task (the real stop); uninstall the GitHub App. None of these touches production data.
+
+
+## Safe automatic release (added 2026-11-17)
+Implemented, verified locally, NOT proven live. Activation and the controlled live test: [`AUTO_RELEASE.md`](AUTO_RELEASE.md).

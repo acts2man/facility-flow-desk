@@ -18,7 +18,7 @@ const KINDS = ["initial", "followup", "implement"];
 export type SendDeps = {
   /** Calls the user-scoped RPC (so the database proves the caller is the owning administrator). Throws {code,message} on refusal. */
   prepare(threadId: string, kind: string): Promise<any>;
-  reserve(threadId: string, kind: string, approvalSha256: string): Promise<{ link_id: string; ref: string; seq: number; reused: boolean }>;
+  reserve(threadId: string, kind: string, approvalSha256: string, releaseAuto?: boolean): Promise<{ link_id: string; ref: string; seq: number; reused: boolean }>;
   residentNames(): Promise<string[]>;
   linkForSend(linkId: string): Promise<{ id: string; ref: string; seq: number; kind: string; status: string; issue_number: number | null }>;
   gh: {
@@ -41,7 +41,7 @@ const refusal = (e: any): Res => {
 };
 
 /** Turn the prepared (already redacted) thread data into the assignment the administrator reviews. `reportText` lets them edit the report. */
-export async function assemble(p: any, kind: AssignmentKind, reportText: string | undefined, ref: string): Promise<ReturnType<typeof buildAssignment>> {
+export async function assemble(p: any, kind: AssignmentKind, reportText: string | undefined, ref: string, releaseAuto = false): Promise<ReturnType<typeof buildAssignment>> {
   const tk = p.context?.ticket ?? {};
   const subject = String(tk.subject ?? p.thread?.title ?? "Support ticket");
   const report = typeof reportText === "string" ? reportText : String(tk.description ?? "");
@@ -55,6 +55,7 @@ export async function assemble(p: any, kind: AssignmentKind, reportText: string 
     clarifications: kind === "followup" ? String(p.answers ?? "") : kind === "implement" ? String(p.answers ?? "") : undefined,
     priorIssue: p.prior_issue ?? null,
     plan: kind === "implement" && p.plan ? { text: String(p.plan.text), sha256: String(p.plan.sha256) } : null,
+    releaseAuto,
   };
   return buildAssignment(input);
 }
@@ -64,9 +65,9 @@ export async function handlePreview(d: Pick<SendDeps, "prepare" | "residentNames
   if (input.report_text !== undefined && (typeof input.report_text !== "string" || input.report_text.length > 4000)) return res(400, { error: "report_text must be at most 4000 characters" });
   let p: any; try { p = await d.prepare(input.thread_id, input.kind); } catch (e) { return refusal(e); }
   let names: string[]; try { names = await d.residentNames(); } catch { return res(503, { error: "the resident-name check could not run, so nothing can be sent" }); }
-  let a; try { a = await assemble(p, input.kind, input.report_text, ZERO_REF); } catch (e) { return res(409, { error: String((e as Error).message).slice(0, 300) }); }
+  let a; try { a = await assemble(p, input.kind, input.report_text, ZERO_REF, input.release_auto === true); } catch (e) { return res(409, { error: String((e as Error).message).slice(0, 300) }); }
   const findings = scanAssignment(a.title + "\n" + a.body, names);
-  return res(200, { title: a.title, body: a.body, approval_sha256: a.bodySha256, labels: a.labels, findings, sendable: findings.length === 0, seq: p.seq, protected_review: a.protectedReview, module_id: a.moduleId, mode: a.mode });
+  return res(200, { title: a.title, body: a.body, approval_sha256: a.bodySha256, labels: a.labels, findings, sendable: findings.length === 0, seq: p.seq, protected_review: a.protectedReview, module_id: a.moduleId, mode: a.mode, release_auto: a.releaseAuto });
 }
 
 export async function handleSend(d: SendDeps, input: any): Promise<Res> {
@@ -74,14 +75,14 @@ export async function handleSend(d: SendDeps, input: any): Promise<Res> {
   if (input.report_text !== undefined && (typeof input.report_text !== "string" || input.report_text.length > 4000)) return res(400, { error: "report_text must be at most 4000 characters" });
   let p: any; try { p = await d.prepare(input.thread_id, input.kind); } catch (e) { return refusal(e); }
   // 1. what the administrator approved is exactly what we would send now (same content, reference placeholder)
-  let preview; try { preview = await assemble(p, input.kind, input.report_text, ZERO_REF); } catch (e) { return res(409, { error: String((e as Error).message).slice(0, 300) }); }
+  let preview; try { preview = await assemble(p, input.kind, input.report_text, ZERO_REF, input.release_auto === true); } catch (e) { return res(409, { error: String((e as Error).message).slice(0, 300) }); }
   if (preview.bodySha256 !== input.approval_sha256) return res(409, { error: "the assignment changed after you reviewed it: preview it again" });
   // 2. fail-closed content scan, including the resident-name check
   let names: string[]; try { names = await d.residentNames(); } catch { return res(503, { error: "the resident-name check could not run, so nothing was sent" }); }
   const findings: Finding[] = scanAssignment(preview.title + "\n" + preview.body, names);
   if (findings.length) return res(422, { error: "the assignment still contains sensitive content; edit the report text", findings });
   // 3. the database serialises, rate-limits and refuses a second live assignment
-  let r; try { r = await d.reserve(input.thread_id, input.kind, preview.bodySha256); } catch (e) { return refusal(e); }
+  let r; try { r = await d.reserve(input.thread_id, input.kind, preview.bodySha256, preview.releaseAuto); } catch (e) { return refusal(e); }
   const link = await d.linkForSend(r.link_id);
   if (link.status !== "reserved") return res(200, { issue_number: link.issue_number, already_sent: true });
   // 4. create the issue exactly once: only the caller that wins the database claim may touch GitHub, and an issue this CRM already created
@@ -92,7 +93,7 @@ export async function handleSend(d: SendDeps, input: any): Promise<Res> {
     await d.gh.ensureLabels();
     const found = await d.gh.findIssueByRef(link.ref);
     if (found) { issue = found; existing = true; }
-    else { const final = await assemble(p, input.kind, input.report_text, link.ref); issue = await d.gh.createIssue(final.title, final.body, final.labels); }
+    else { const final = await assemble(p, input.kind, input.report_text, link.ref, preview.releaseAuto); issue = await d.gh.createIssue(final.title, final.body, final.labels); }
   } catch (e) {
     const why = String((e as Error)?.message ?? e).slice(0, 250);
     // GitHub may have created it even though the call failed: if so keep the reservation (the next attempt finds the issue), never mark failed.
