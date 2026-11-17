@@ -39,7 +39,11 @@ const OVERVIEW = {
       source: null, using_agent: false, outside_company: null, lines: [] },
     { id: "p-cancel", lead_id: "l-cancel", resident_id: "r-cancel", resident_name: "Left Early", status: "cancel_review", phase: "held",
       move_in_date: "2026-11-11", ready_date: "2026-11-19", amount_rule: "no_outside_fee", total_amount: 500,
-      flag_reason: "left_before_day_8", flag_leave_date: "2026-11-15", leave_date_missing: true,
+      flag_reason: "left_before_day_8", flag_leave_date: "2026-11-15", leave_date_missing: false,
+      source: "Self", lines: pair(250) },
+    { id: "p-nodate", lead_id: "l-nodate", resident_id: "r-nodate", resident_name: "No Date Typed", status: "cancel_review", phase: "ready",
+      move_in_date: "2026-11-05", ready_date: "2026-11-13", amount_rule: "no_outside_fee", total_amount: 500,
+      flag_reason: "left_date_missing", flag_leave_date: null, leave_date_missing: true, resident_status: "discharged",
       source: "Self", lines: pair(250) },
   ],
   company_items: [
@@ -47,6 +51,8 @@ const OVERVIEW = {
       lead_fee_type: "per_contract", lead_fee_amount: null, days_in_state: 4, payout_status: "active" },
     { id: "c2", payout_id: "x", resident_name: "Other Person", company_name: "Acme Referrals", state: "ready_to_pay", amount: 450,
       lead_fee_type: "other", lead_fee_amount: 450, days_in_state: 1, payout_status: "active" },
+    { id: "c4", payout_id: "z", resident_name: "Conflict Person", company_name: "Pearl's Placements", state: "needs_terms", amount: 1200,
+      lead_fee_type: "other", lead_fee_amount: 1200, terms_basis: "fixed", terms_amount: 475, terms_conflict: true, days_in_state: 0, payout_status: "active" },
     { id: "c3", payout_id: "y", resident_name: "Third Person", company_name: "APFM", state: "paid", amount: 300, paid_on: "2026-11-16",
       lead_fee_type: "other", lead_fee_amount: 300, days_in_state: 0, payout_status: "active" },
   ],
@@ -58,7 +64,14 @@ const OVERVIEW = {
     { id: "f2", payout_id: "p-ready", resident_name: "Ready Person", facility_name: "#90 Bed Lease Home", home_number: "90", facility_type: "bed_lease",
       payer_llc_id: null, payee_llc_id: null, state: "needs_terms", rate_total: null, fee_amount: null, days_in_state: 6 },
     { id: "f3", payout_id: "p-review", resident_name: "Nelcha Cross", facility_name: "#30 Main Home", home_number: "30", facility_type: "main",
-      payer_llc_id: "LLC-0009", payee_llc_id: "LLC-0014", state: "waiting_for_rate", rate_total: null, fee_amount: null, days_in_state: 8 },
+      payer_llc_id: "LLC-0009", payee_llc_id: "LLC-0014", state: "waiting_for_rate", state_reason: "no_active_profile", rate_total: null, fee_amount: null, days_in_state: 8 },
+    { id: "f6", payout_id: "p-setup", resident_name: "Setup Pending Person", facility_name: "#30 Main Home", home_number: "30", facility_type: "main",
+      payer_llc_id: "LLC-0009", payee_llc_id: "LLC-0014", state: "waiting_for_rate", state_reason: "profile_setup_incomplete", rate_total: null, fee_amount: null, days_in_state: 1 },
+    { id: "f4", payout_id: "p-dup", resident_name: "Same Payer Twice", facility_name: "#30 Main Home", home_number: "30", facility_type: "main",
+      payer_llc_id: "LLC-0009", payee_llc_id: "LLC-0014", state: "needs_review", state_reason: "duplicate_payer_type", rate_total: null, fee_amount: null, days_in_state: 1,
+      breakdown: [{ profile_id: "d1", payer_name: "ASC", rate_type: "monthly", rate_amount: 6500 }, { profile_id: "d2", payer_name: "ASC (dup)", rate_type: "monthly", rate_amount: 6500 }] },
+    { id: "f5", payout_id: "p-paid", resident_name: "Paid Fee Person", facility_name: "#30 Main Home", home_number: "30", facility_type: "main",
+      payer_llc_id: "LLC-0009", payee_llc_id: "LLC-0014", state: "paid", rate_total: 5000, fee_amount: 2500, paid_on: "2026-11-16", days_in_state: 1 },
   ],
   fee_waiting_for_home: [{ payout_id: "p-nohome", resident_name: "No Home Yet", move_in_date: "2026-11-16" }],
   company_terms: [{ company_name: "Pearl's Placements", amount_basis: "fixed", default_amount: 475, terms_note: "flat per placement", due_note: "net 15", contact: null }],
@@ -126,14 +139,41 @@ describe("Placement Payouts page", () => {
     expect(bt).not.toMatch(/\$\d/);
   });
 
-  it("Cancelled section: reason, leave date, 'date missing' note, Confirm cancelled and Restore", () => {
+  it("Cancelled section: real early leave, missing discharge date, Confirm cancelled and Restore", () => {
     const block = html.slice(html.indexOf('data-testid="section-cancelled"'), html.indexOf('data-testid="section-companies"'));
     const bt = text(block);
     expect(bt).toContain("Left Early");
     expect(bt).toContain("Left before the ready date");
-    expect(bt).toContain("date missing");
+    expect(bt).toContain("left Nov 15, ready date was Nov 19");
+    expect(bt).toContain("No Date Typed");
+    expect(bt).toContain("Left, but no discharge date is entered");
+    expect(bt).toContain("no discharge date is entered, so it cannot be paid yet");
+    expect(bt).toContain("Enter the discharge date on the resident");
     expect(bt).toContain("Confirm cancelled");
     expect(bt).toContain("Restore");
+    expect(bt).not.toContain("date missing: today is used");
+  });
+
+  it("outside company: a lead amount that differs from saved terms shows the conflict note and keeps the lead amount", () => {
+    const block = html.slice(html.indexOf('data-testid="section-companies"'), html.indexOf('data-testid="section-fees"'));
+    expect((block.match(/data-testid="terms-conflict"/g) || []).length).toBe(1);
+    const bt = text(block);
+    expect(bt).toContain("Lead says $1,200.00, saved terms say $475.00");
+    expect(bt).toContain("Neither was changed; set the amount yourself.");
+  });
+
+  it("fee reasons, and Re-price only on Owed fees", () => {
+    const block = html.slice(html.indexOf('data-testid="section-fees"'));
+    const rows = block.split('data-testid="fee-row"').slice(1);
+    const rowFor = (name) => rows.find((r) => r.includes(name)) || "";
+    expect(text(rowFor("Setup Pending Person"))).toContain("a counted billing profile is not set up yet (billing setup not complete)");
+    expect(text(rowFor("Same Payer Twice"))).toContain("two counted billing profiles share the same payer type. No amount is guessed.");
+    expect(text(rowFor("Same Payer Twice"))).toContain("Profile breakdown (2)");
+    expect(rowFor("Held Person")).toContain("Re-price from active profiles");
+    expect(rowFor("Paid Fee Person")).not.toContain("Re-price from active profiles");
+    expect(rowFor("Setup Pending Person")).not.toContain("Re-price from active profiles");
+    expect(rowFor("Same Payer Twice")).not.toContain("Re-price from active profiles");
+    expect((block.match(/Re-price from active profiles/g) || []).length).toBe(1);
   });
 
   it("outside companies: states, aging, the ask prompt only for 'as per agreement', saved terms, manual-paid wording", () => {
@@ -160,7 +200,7 @@ describe("Placement Payouts page", () => {
     expect(bt).toContain("Profile breakdown (1)");
     expect(bt).toContain("Owed");
     expect(bt).toContain("Waiting for rate");
-    expect(bt).toContain("Waiting for active billing profiles.");
+    expect(bt).toContain("Waiting for an active billing profile.");
     expect(bt).toContain("terms still to be worked out. No amount, and no direction (who owes whom), is assumed.");
     expect(bt).toContain("No Home Yet · waiting for a home assignment");
     const rows = block.split('data-testid="fee-row"').slice(1);

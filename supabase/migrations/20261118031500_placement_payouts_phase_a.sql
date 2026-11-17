@@ -22,9 +22,14 @@
 --     company prefill new rows.
 --   * Placement fee queue (the home pays Sacramento Senior Placement LLC,
 --     LLC-0014): facility_type 'main' = 50% of the resident's combined monthly
---     rate, STAMPED ONCE when active profiles first exist (with the profile
---     breakdown); bed_lease / room_and_board = needs_terms, no amount, no
---     direction assumed.
+--     rate, STAMPED ONCE when the counted profiles are all setup-complete and
+--     unambiguous (with the profile breakdown); an owed fee can be re-priced by
+--     hand (placement_fee_reprice). bed_lease / room_and_board = needs_terms, no
+--     amount, no direction assumed.
+--   * A discharged / deceased resident with NO discharge date is ALWAYS flagged
+--     (left_date_missing), whatever today is.
+--   * A specific fixed amount on the lead prefills the outside-company row; saved
+--     company terms prefill only for "as per agreement" / no amount.
 --
 -- WHAT THIS DOES NOT DO
 --   * Writes NO payment table: no contractor_payment, check_register, vendor,
@@ -129,7 +134,7 @@ create table if not exists public.placement_payout (
   constraint placement_payout_status_check check (status in ('active', 'needs_review', 'cancel_review', 'cancelled')),
   constraint placement_payout_rule_check check (amount_rule in ('no_outside_fee', 'outside_fee', 'needs_review')),
   constraint placement_payout_flag_reason_check check (
-    flag_reason is null or flag_reason in ('left_before_day_8', 'move_in_before_cutoff', 'move_in_removed')),
+    flag_reason is null or flag_reason in ('left_before_day_8', 'left_date_missing', 'move_in_before_cutoff', 'move_in_removed')),
   -- needs_review <=> no amount; an amount is only ever 500 or 300.
   constraint placement_payout_amount_matches_rule_check check (
     (amount_rule = 'needs_review' and total_amount is null)
@@ -210,6 +215,10 @@ create table if not exists public.placement_fee_item (
   breakdown        jsonb,
   stamped_at       timestamptz,
   stamped_by       uuid,
+  -- Why a fee is waiting / needs review (NULL for owed, paid, needs_terms).
+  state_reason     text,
+  repriced_at      timestamptz,
+  repriced_by      uuid,
   state_changed_at timestamptz not null default now(),
   paid_on          date,
   paid_by          uuid,
@@ -219,6 +228,8 @@ create table if not exists public.placement_fee_item (
   constraint placement_fee_item_payout_uniq unique (payout_id),
   constraint placement_fee_item_state_check check (
     state in ('waiting_for_rate', 'owed', 'paid', 'needs_terms', 'needs_review')),
+  constraint placement_fee_item_reason_check check (
+    state_reason is null or state_reason in ('no_active_profile', 'profile_setup_incomplete', 'non_monthly', 'zero_total', 'duplicate_payer_type')),
   -- An amount exists only once stamped, and only for in-house homes.
   constraint placement_fee_item_amount_check check (
     (state in ('owed', 'paid') and fee_amount is not null and stamped_at is not null and facility_type = 'main')
@@ -279,14 +290,19 @@ declare
   p public.placement_payout%rowtype;
   t public.placement_company_terms%rowtype;
   v_amount numeric(10,2);
+  v_terms_found boolean;
 begin
   select * into p from public.placement_payout where id = p_payout_id;
   if not found or p.outside_company_name is null then return; end if;
   select * into t from public.placement_company_terms where company_key = lower(btrim(p.outside_company_name));
-  if found and t.amount_basis = 'fixed' and t.default_amount is not null then
-    v_amount := t.default_amount;
-  elsif p.agent_payment_type_snapshot = 'other' and p.agent_payment_amount_snapshot is not null then
+  v_terms_found := found;
+  -- Prefill precedence: a specific fixed amount ON THE LEAD wins. Saved company
+  -- terms prefill only when the lead says "as per agreement" or has no amount.
+  -- When both exist and differ nothing is overwritten; the page shows both.
+  if p.agent_payment_type_snapshot = 'other' and p.agent_payment_amount_snapshot is not null then
     v_amount := p.agent_payment_amount_snapshot;
+  elsif v_terms_found and t.amount_basis = 'fixed' and t.default_amount is not null then
+    v_amount := t.default_amount;
   end if;
   insert into public.placement_company_item (payout_id, resident_id, company_name, state, amount, lead_fee_type, lead_fee_amount)
   values (p.id, p.resident_id, p.outside_company_name, 'needs_terms', v_amount,
@@ -294,9 +310,46 @@ begin
   on conflict (payout_id) do nothing;
 end $fn$;
 
+-- The counted billing profiles for a resident's placement fee. ONE definition,
+-- used by the first stamp (placement_fee_ensure) and by placement_fee_reprice:
+--   status 'active', billing_active true, not soft-deleted, end_date null or on/after move-in.
+--   incomplete = a counted profile whose billing_setup_complete is not true
+--   dup        = two counted profiles share the same (non-null) payer_type
+--   bad        = a counted profile is not a monthly rate (or has no rate)
+create or replace function public.placement_fee_profile_scan(p_resident_id uuid, p_move_in date)
+returns jsonb language sql stable security definer set search_path = public as $fn$
+  with c as (
+    select bp.* from public.billing_profile bp
+     where bp.resident_id = p_resident_id
+       and bp.status = 'active'
+       and bp.billing_active is true
+       and not coalesce(bp.is_soft_deleted, false)
+       and (bp.end_date is null or bp.end_date >= p_move_in)
+  )
+  select jsonb_build_object(
+    'count',      (select count(*) from c),
+    'total',      (select coalesce(sum(rate_amount), 0) from c),
+    'bad',        (select coalesce(bool_or(rate_type is distinct from 'monthly' or rate_amount is null), false) from c),
+    'incomplete', (select coalesce(bool_or(billing_setup_complete is not true), false) from c),
+    'dup',        exists (select 1 from c where payer_type is not null group by payer_type having count(*) > 1),
+    'breakdown',  (select coalesce(jsonb_agg(jsonb_build_object(
+                      'profile_id', id, 'payer_name', payer_name, 'payer_type', payer_type,
+                      'rate_type', rate_type, 'rate_amount', rate_amount,
+                      'start_date', start_date, 'end_date', end_date, 'is_primary', is_primary,
+                      'setup_complete', billing_setup_complete)
+                      order by is_primary desc nulls last, start_date, id), '[]'::jsonb) from c)
+  )
+$fn$;
+
 -- The placement-fee row: created once the resident's home is known
--- (Assignment -> Bed -> Room -> Facility), stamped ONCE when active profiles
--- first exist. Later rate changes never change a stamped fee.
+-- (Assignment -> Bed -> Room -> Facility), stamped ONCE when the counted profiles
+-- are all set up and unambiguous. Later rate changes never change a stamped fee
+-- (only an explicit placement_fee_reprice() does).
+--   no counted profile                    -> waiting_for_rate / no_active_profile
+--   a counted profile not setup-complete  -> waiting_for_rate / profile_setup_incomplete
+--   non-monthly or no rate                -> needs_review / non_monthly
+--   combined rate <= 0                    -> needs_review / zero_total
+--   two share a payer_type                -> needs_review / duplicate_payer_type
 create or replace function public.placement_fee_ensure(p_payout_id uuid)
 returns void language plpgsql security definer set search_path = public as $fn$
 declare
@@ -304,7 +357,7 @@ declare
   fi public.placement_fee_item%rowtype;
   f  record;
   v_state text;
-  v_count int; v_total numeric; v_bad boolean; v_breakdown jsonb;
+  v_scan jsonb; v_count int; v_total numeric; v_new_state text; v_reason text; v_breakdown jsonb;
   v_actor uuid := public.effective_actor_uuid();
 begin
   select * into p from public.placement_payout where id = p_payout_id;
@@ -323,56 +376,53 @@ begin
     if not found then return; end if;   -- no home yet: the page shows "waiting for a home"
     v_state := case when f.facility_type = 'main' then 'waiting_for_rate' else 'needs_terms' end;
     insert into public.placement_fee_item (payout_id, resident_id, facility_id, facility_name, home_number,
-                                           facility_type, payer_llc_id, payee_llc_id, state)
+                                           facility_type, payer_llc_id, payee_llc_id, state, state_reason)
     values (p.id, p.resident_id, f.id, f.name, f.home_number, f.facility_type,
             case when f.facility_type = 'main' then f.llc_id end,
             case when f.facility_type = 'main' then 'LLC-0014' end,
-            v_state)
+            v_state, case when f.facility_type = 'main' then 'no_active_profile' end)
     returning * into fi;
   end if;
 
-  -- Only an in-house home, not yet stamped, is ever priced.
   if fi.facility_type is distinct from 'main' or fi.stamped_at is not null or p.move_in_date is null then
     return;
   end if;
 
-  select count(*),
-         coalesce(sum(bp.rate_amount), 0),
-         coalesce(bool_or(bp.rate_type is distinct from 'monthly' or bp.rate_amount is null), false),
-         jsonb_agg(jsonb_build_object(
-           'profile_id', bp.id, 'payer_name', bp.payer_name, 'payer_type', bp.payer_type,
-           'rate_type', bp.rate_type, 'rate_amount', bp.rate_amount,
-           'start_date', bp.start_date, 'end_date', bp.end_date, 'is_primary', bp.is_primary)
-           order by bp.is_primary desc nulls last, bp.start_date, bp.id)
-    into v_count, v_total, v_bad, v_breakdown
-    from public.billing_profile bp
-   where bp.resident_id = p.resident_id
-     and bp.status = 'active'
-     and bp.billing_active is true
-     and not coalesce(bp.is_soft_deleted, false)
-     and (bp.end_date is null or bp.end_date >= p.move_in_date);
+  v_scan  := public.placement_fee_profile_scan(p.resident_id, p.move_in_date);
+  v_count := (v_scan ->> 'count')::int;
+  v_total := (v_scan ->> 'total')::numeric;
+  v_breakdown := case when v_count = 0 then null else v_scan -> 'breakdown' end;
 
   if v_count = 0 then
-    if fi.state <> 'waiting_for_rate' then
-      update public.placement_fee_item set state = 'waiting_for_rate', state_changed_at = now(), updated_at = now() where id = fi.id;
-    end if;
-  elsif v_bad or v_total <= 0 then
-    -- A non-monthly rate (or a $0 combined rate): do not guess an amount.
-    if fi.state <> 'needs_review' then
-      update public.placement_fee_item set state = 'needs_review', state_changed_at = now(), updated_at = now() where id = fi.id;
+    v_new_state := 'waiting_for_rate'; v_reason := 'no_active_profile';
+  elsif (v_scan ->> 'incomplete')::boolean then
+    v_new_state := 'waiting_for_rate'; v_reason := 'profile_setup_incomplete';
+  elsif (v_scan ->> 'bad')::boolean then
+    v_new_state := 'needs_review'; v_reason := 'non_monthly';
+  elsif v_total <= 0 then
+    v_new_state := 'needs_review'; v_reason := 'zero_total';
+  elsif (v_scan ->> 'dup')::boolean then
+    v_new_state := 'needs_review'; v_reason := 'duplicate_payer_type';
+  end if;
+
+  if v_new_state is not null then
+    -- Only write when something changed (every page open re-checks).
+    if (fi.state, fi.state_reason, fi.breakdown) is distinct from (v_new_state, v_reason, v_breakdown) then
+      update public.placement_fee_item
+         set state = v_new_state, state_reason = v_reason, breakdown = v_breakdown,
+             state_changed_at = case when state is distinct from v_new_state then now() else state_changed_at end,
+             updated_at = now()
+       where id = fi.id;
     end if;
   else
     update public.placement_fee_item
-       set state = 'owed', rate_total = round(v_total, 2), fee_amount = round(v_total * 0.5, 2),
-           breakdown = v_breakdown, stamped_at = now(), stamped_by = v_actor,
+       set state = 'owed', state_reason = null, rate_total = round(v_total, 2), fee_amount = round(v_total * 0.5, 2),
+           breakdown = v_scan -> 'breakdown', stamped_at = now(), stamped_by = v_actor,
            state_changed_at = now(), updated_at = now()
      where id = fi.id;
   end if;
 end $fn$;
 
--- Re-check an EXISTING record's facts: follow the resident's move-in date, and
--- flag it when the resident left before the ready date. Never un-flags by
--- itself, never touches a confirmed-cancelled record.
 create or replace function public.placement_payout_evaluate(p_payout_id uuid, p_today date default null)
 returns jsonb language plpgsql security definer set search_path = public as $fn$
 declare
@@ -398,12 +448,19 @@ begin
     elsif r.move_in_date < public.placement_payout_cutoff() then
       v_reason := 'move_in_before_cutoff'; v_key := 'move_in_before_cutoff:' || r.move_in_date;
     elsif r.status in ('discharged', 'deceased') then
-      v_ready := r.move_in_date + public.placement_payout_hold_days();
-      v_leave := coalesce(r.discharge_date, v_today);
-      v_missing := r.discharge_date is null;
-      if v_leave < v_ready then
-        v_reason := 'left_before_day_8';
-        v_key := 'left:' || coalesce(r.discharge_date::text, 'missing') || ':' || r.move_in_date;
+      if r.discharge_date is null then
+        -- Left, but nobody typed the date: ALWAYS flagged, whatever today is. A
+        -- resident who left early with no date must never sit in Ready.
+        v_reason := 'left_date_missing';
+        v_key := 'left_date_missing:' || r.move_in_date;
+        v_missing := true;
+      else
+        v_ready := r.move_in_date + public.placement_payout_hold_days();
+        v_leave := r.discharge_date;
+        if v_leave < v_ready then
+          v_reason := 'left_before_day_8';
+          v_key := 'left:' || r.discharge_date || ':' || r.move_in_date;
+        end if;
       end if;
     end if;
 
@@ -608,11 +665,17 @@ begin
            'state_changed_at', i.state_changed_at,
            'days_in_state', greatest(0, v_today - (i.state_changed_at at time zone 'America/Los_Angeles')::date),
            'paid_on', i.paid_on, 'note', i.note,
+           'terms_basis', t.amount_basis,
+           'terms_amount', case when t.amount_basis = 'fixed' then t.default_amount end,
+           'terms_conflict', (i.lead_fee_type = 'other' and i.lead_fee_amount is not null
+                              and t.amount_basis = 'fixed' and t.default_amount is not null
+                              and t.default_amount <> i.lead_fee_amount),
            'payout_status', p.status, 'flag_reason', p.flag_reason, 'move_in_date', p.move_in_date)
          order by i.state_changed_at), '[]'::jsonb) into v_company
     from public.placement_company_item i
     join public.placement_payout p on p.id = i.payout_id
     left join public.resident r on r.id = i.resident_id
+    left join public.placement_company_terms t on t.company_key = lower(btrim(i.company_name))
    where p.status <> 'cancelled';
 
   select coalesce(jsonb_agg(jsonb_build_object(
@@ -622,8 +685,8 @@ begin
            'payer_llc_id', fi.payer_llc_id, 'payee_llc_id', fi.payee_llc_id,
            'payer_llc_name', (select name from public.llc where llc_id = fi.payer_llc_id),
            'payee_llc_name', (select name from public.llc where llc_id = fi.payee_llc_id),
-           'state', fi.state, 'rate_total', fi.rate_total, 'fee_amount', fi.fee_amount,
-           'breakdown', fi.breakdown, 'stamped_at', fi.stamped_at,
+           'state', fi.state, 'state_reason', fi.state_reason, 'rate_total', fi.rate_total, 'fee_amount', fi.fee_amount,
+           'breakdown', fi.breakdown, 'stamped_at', fi.stamped_at, 'repriced_at', fi.repriced_at,
            'state_changed_at', fi.state_changed_at,
            'days_in_state', greatest(0, v_today - (fi.state_changed_at at time zone 'America/Los_Angeles')::date),
            'paid_on', fi.paid_on, 'note', fi.note,
@@ -886,6 +949,54 @@ begin
   return jsonb_build_object('id', fi.id, 'state', 'owed');
 end $fn$;
 
+-- Re-price an OWED fee from the active profiles (same counting rules as the first
+-- stamp). Never a Paid fee. Refuses, with a plain reason, when the profiles are not
+-- all set up, share a payer type, are not monthly, or there are none. The audit
+-- trigger records the old and new fee_amount / rate_total / breakdown.
+create or replace function public.placement_fee_reprice(p_id uuid, p_note text default null)
+returns jsonb language plpgsql security definer set search_path = public as $fn$
+declare
+  fi public.placement_fee_item%rowtype;
+  p  public.placement_payout%rowtype;
+  v_scan jsonb; v_total numeric; v_new numeric;
+begin
+  if not public.can_run_payout() then
+    raise exception 'placement_fee_reprice: payout access required' using errcode = '42501';
+  end if;
+  select * into fi from public.placement_fee_item where id = p_id for update;
+  if not found then raise exception 'placement_fee_reprice: row not found' using errcode = '22023'; end if;
+  if fi.state <> 'owed' then
+    raise exception 'placement_fee_reprice: only an Owed fee can be re-priced (this one is %)', fi.state using errcode = '22023';
+  end if;
+  select * into p from public.placement_payout where id = fi.payout_id;
+  if not found or p.move_in_date is null or p.status = 'cancelled' then
+    raise exception 'placement_fee_reprice: this placement has no live move-in date' using errcode = '22023';
+  end if;
+
+  v_scan  := public.placement_fee_profile_scan(p.resident_id, p.move_in_date);
+  v_total := (v_scan ->> 'total')::numeric;
+  if (v_scan ->> 'count')::int = 0 then
+    raise exception 'placement_fee_reprice: no active billing profile to price from' using errcode = '22023';
+  elsif (v_scan ->> 'incomplete')::boolean then
+    raise exception 'placement_fee_reprice: a counted billing profile is not set up yet (billing setup not complete)' using errcode = '22023';
+  elsif (v_scan ->> 'bad')::boolean then
+    raise exception 'placement_fee_reprice: a counted billing profile is not a monthly rate' using errcode = '22023';
+  elsif v_total <= 0 then
+    raise exception 'placement_fee_reprice: the combined monthly rate is $0' using errcode = '22023';
+  elsif (v_scan ->> 'dup')::boolean then
+    raise exception 'placement_fee_reprice: two counted billing profiles share the same payer type' using errcode = '22023';
+  end if;
+
+  v_new := round(v_total * 0.5, 2);
+  update public.placement_fee_item
+     set rate_total = round(v_total, 2), fee_amount = v_new, breakdown = v_scan -> 'breakdown',
+         repriced_at = now(), repriced_by = public.effective_actor_uuid(),
+         note = coalesce(nullif(btrim(coalesce(p_note, '')), ''), note), updated_at = now()
+   where id = fi.id;
+  return jsonb_build_object('id', fi.id, 'old_fee', fi.fee_amount, 'new_fee', v_new,
+                            'old_rate_total', fi.rate_total, 'new_rate_total', round(v_total, 2));
+end $fn$;
+
 -- Backfill: DEFAULT IS A DRY RUN. A real run needs explicit lead ids (the
 -- owner's approved list), never "everything".
 create or replace function public.placement_payout_backfill(p_lead_ids uuid[] default null, p_dry_run boolean default true)
@@ -918,6 +1029,7 @@ end $fn$;
 -- ---------------------------------------------------------------------------
 revoke all on function public.placement_payout_make_lines(uuid)                       from public, anon, authenticated;
 revoke all on function public.placement_company_item_make(uuid)                       from public, anon, authenticated;
+revoke all on function public.placement_fee_profile_scan(uuid, date)                  from public, anon, authenticated;
 revoke all on function public.placement_fee_ensure(uuid)                              from public, anon, authenticated;
 revoke all on function public.placement_payout_evaluate(uuid, date)                   from public, anon, authenticated;
 revoke all on function public.placement_payout_ensure(uuid, boolean, boolean, date)   from public, anon, authenticated;
@@ -934,6 +1046,7 @@ revoke all on function public.placement_company_item_set_state(uuid, text, numer
 revoke all on function public.placement_company_terms_save(text, text, numeric, text, text, text) from public, anon;
 revoke all on function public.placement_fee_mark_paid(uuid, text)                     from public, anon;
 revoke all on function public.placement_fee_unmark_paid(uuid, text)                   from public, anon;
+revoke all on function public.placement_fee_reprice(uuid, text)                       from public, anon;
 revoke all on function public.placement_payout_backfill(uuid[], boolean)              from public, anon;
 
 grant execute on function public.placement_payout_overview()                          to authenticated;
@@ -944,6 +1057,7 @@ grant execute on function public.placement_company_item_set_state(uuid, text, nu
 grant execute on function public.placement_company_terms_save(text, text, numeric, text, text, text) to authenticated;
 grant execute on function public.placement_fee_mark_paid(uuid, text)                  to authenticated;
 grant execute on function public.placement_fee_unmark_paid(uuid, text)                to authenticated;
+grant execute on function public.placement_fee_reprice(uuid, text)                    to authenticated;
 grant execute on function public.placement_payout_backfill(uuid[], boolean)           to authenticated;
 
 notify pgrst, 'reload schema';

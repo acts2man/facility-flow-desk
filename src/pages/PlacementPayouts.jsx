@@ -13,11 +13,11 @@ import { AlertTriangle, CheckCircle2, HeartHandshake, Info } from "lucide-react"
 import PayrollAccessGuard from "@/components/PayrollAccessGuard";
 import {
   fetchPlacementOverview, confirmPlacementCancelled, restorePlacementPayout, recheckPlacementPayout,
-  setCompanyItemState, saveCompanyTerms, markFeePaid, unmarkFeePaid,
+  setCompanyItemState, saveCompanyTerms, markFeePaid, unmarkFeePaid, repriceFee,
 } from "@/lib/placementPayoutsApi";
 import {
   COMPANY_STATES_NEEDING_AMOUNT, COMPANY_TERMS_PROMPT, PAID_OUTSIDE_NOTE, agingLabel, companyStateLabel,
-  daysLabel, feeStateLabel, flagReasonLabel, groupPayouts, needsReviewReason, needsTermsPrompt,
+  daysLabel, feeReasonText, feeStateLabel, flagReasonLabel, groupPayouts, needsReviewReason, needsTermsPrompt, termsConflictText,
   nextCompanyState, previousCompanyState, ruleLabel, snapshotSourceLabel, summarizePayouts,
 } from "@/lib/placementPayouts";
 
@@ -69,6 +69,17 @@ function PlacementPayoutsContent() {
     refresh();
   }, onError });
   const feePaidM = useMutation({ mutationFn: ({ id, note }) => markFeePaid(id, note), onSuccess: done("Marked paid (outside the CRM)"), onError });
+  const repriceM = useMutation({
+    mutationFn: ({ id, note }) => repriceFee(id, note),
+    onSuccess: (r) => {
+      toast({
+        title: "Re-priced from the active profiles",
+        description: `Fee ${r?.old_fee != null ? USD.format(Number(r.old_fee)) : "?"} -> ${r?.new_fee != null ? USD.format(Number(r.new_fee)) : "?"}. Old and new are in the audit log.`,
+      });
+      refresh();
+    },
+    onError,
+  });
   const feeUnpaidM = useMutation({ mutationFn: ({ id, note }) => unmarkFeePaid(id, note), onSuccess: done("Reopened"), onError });
   const decideM = useMutation({
     mutationFn: ({ kind, id, note }) => (kind === "confirm" ? confirmPlacementCancelled(id, note) : restorePlacementPayout(id, note)),
@@ -184,9 +195,12 @@ function PlacementPayoutsContent() {
                   <div className="text-xs text-red-800">
                     {flagReasonLabel(p.flag_reason)}
                     {p.flag_reason === "left_before_day_8" && (
+                      <> — left {fmtDay(p.flag_leave_date)}, ready date was {fmtDay(p.ready_date)}</>
+                    )}
+                    {p.flag_reason === "left_date_missing" && (
                       <>
-                        {" "}— left {fmtDay(p.flag_leave_date)}, ready date was {fmtDay(p.ready_date)}
-                        {p.leave_date_missing && <b> (date missing: today is used until someone enters the discharge date)</b>}
+                        {" "}— the resident is {p.resident_status || "discharged"} but no discharge date is entered, so it cannot be paid yet.
+                        <b> Enter the discharge date on the resident</b>, then confirm or restore here. Ready date was {fmtDay(p.ready_date)}.
                       </>
                     )}
                   </div>
@@ -231,6 +245,9 @@ function PlacementPayoutsContent() {
                 )}
                 {it.state === "needs_terms" && it.lead_fee_type === "other" && it.lead_fee_amount != null && (
                   <div className="text-xs text-muted-foreground">Lead card says a specific amount: {USD.format(Number(it.lead_fee_amount))}.</div>
+                )}
+                {termsConflictText(it) && (
+                  <div className="text-xs font-medium text-amber-800" data-testid="terms-conflict">{termsConflictText(it)}. Neither was changed; set the amount yourself.</div>
                 )}
                 {saved && (
                   <div className="text-xs text-muted-foreground">
@@ -278,9 +295,9 @@ function PlacementPayoutsContent() {
               {f.facility_type === "main" ? (
                 <div className="text-xs text-muted-foreground">
                   {f.payer_llc_name || f.payer_llc_id} owes {f.payee_llc_name || f.payee_llc_id}.
-                  {f.state === "waiting_for_rate" && " Waiting for active billing profiles."}
-                  {f.state === "needs_review" && " A counted billing profile is not a monthly rate, or the combined rate is $0: no amount is guessed."}
+                  {feeReasonText(f) && <span data-testid="fee-reason"> {feeReasonText(f)}</span>}
                   {f.rate_total != null && ` Combined monthly rate ${USD.format(Number(f.rate_total))} × 50%.`}
+                  {f.repriced_at && ` Re-priced ${fmtDay(f.repriced_at)}.`}
                 </div>
               ) : (
                 <div className="text-xs text-amber-800">
@@ -298,7 +315,10 @@ function PlacementPayoutsContent() {
                 </details>
               )}
               {f.state === "owed" && (
-                <div><Button size="sm" onClick={() => setNoteDialog({ kind: "feepaid", row: f })}>Mark paid outside the CRM</Button></div>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" onClick={() => setNoteDialog({ kind: "feepaid", row: f })}>Mark paid outside the CRM</Button>
+                  <Button size="sm" variant="outline" onClick={() => setNoteDialog({ kind: "reprice", row: f })}>Re-price from active profiles</Button>
+                </div>
               )}
               {f.state === "paid" && (
                 <div className="flex items-center gap-2 text-xs text-emerald-700">
@@ -324,6 +344,7 @@ function PlacementPayoutsContent() {
           if (kind === "confirm" || kind === "restore") decideM.mutate({ kind, id: row.id, note });
           else if (kind === "feepaid") feePaidM.mutate({ id: row.id, note });
           else if (kind === "unpay") feeUnpaidM.mutate({ id: row.id, note });
+          else if (kind === "reprice") repriceM.mutate({ id: row.id, note });
           setNoteDialog(null);
         }}
       />
@@ -397,6 +418,7 @@ const NOTE_COPY = {
   restore: { title: "Restore this payout", button: "Restore", help: "The payout goes back to Held / Ready. The same facts will not flag it again. Logged with your name and the time." },
   feepaid: { title: "Mark paid outside the CRM", button: "Mark paid", help: `This only marks the row — ${PAID_OUTSIDE_NOTE}.` },
   unpay: { title: "Reopen this fee", button: "Reopen", help: "Puts the fee back to Owed." },
+  reprice: { title: "Re-price from active profiles", button: "Re-price", help: "Reads the active billing profiles again with the same counting rules. Refused if a counted profile is not set up, if two share a payer type, or if the fee is already Paid. The old and new amounts are logged." },
 };
 
 function NoteDialog({ state, onClose, onSubmit }) {

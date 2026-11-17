@@ -75,13 +75,15 @@ begin
 end $$;
 
 create or replace function pg_temp.profile(p_res uuid, p_name text, p_status text, p_active boolean, p_type text,
-                                           p_amount numeric, p_start date, p_end date default null, p_deleted boolean default false)
+                                           p_amount numeric, p_start date, p_end date default null, p_deleted boolean default false,
+                                           p_setup boolean default true, p_payer_type text default null)
 returns uuid language plpgsql as $$
 declare v uuid := gen_random_uuid();
 begin
   insert into public.billing_profile (id, resident_id, payer_name, payer_type, status, billing_active, is_soft_deleted,
-                                      rate_type, rate_amount, start_date, end_date, is_primary)
-  values (v, p_res, p_name, 'zz', p_status, p_active, p_deleted, p_type, p_amount, p_start, p_end, p_status = 'active' and p_active);
+                                      rate_type, rate_amount, start_date, end_date, is_primary, billing_setup_complete)
+  values (v, p_res, p_name, coalesce(p_payer_type, 'pt_' || p_name), p_status, p_active, p_deleted, p_type, p_amount, p_start, p_end,
+          p_status = 'active' and p_active, p_setup);
   return v;
 end $$;
 
@@ -140,6 +142,8 @@ declare
   l_three uuid; r_three uuid; l_daily uuid; r_daily uuid; l_wait uuid; r_wait uuid; l_ended uuid; r_ended uuid;
   l_conf uuid; r_conf uuid; l_pearl2 uuid; r_pearl2 uuid; l_fail uuid; r_fail uuid; l_b uuid; r_b uuid;
   p record; i record; fi record; ln record; v jsonb; x jsonb; n int; s numeric; txt text; sq text;
+  l_miss uuid; r_miss uuid; l_dayb uuid; r_dayb uuid; l_setup uuid; r_setup uuid; l_mix uuid; r_mix uuid; l_dup uuid; r_dup uuid; l_nulls uuid; r_nulls uuid;
+  l_l1200 uuid; r_l1200 uuid; l_leq uuid; r_leq uuid; prof2 uuid; prof3 uuid;
   p_id uuid; prof uuid; arr jsonb; blocked_n int := 0; blocked_ok int := 0; fail_lines text;
 begin
   perform set_config('app.suppress_duplicate_check', 'on', true);
@@ -324,8 +328,38 @@ begin
   r_conf := pg_temp.convert(l_conf, d0 - 1, 'main');
   update public.resident set status = 'deceased' where id = r_conf;                                   -- no discharge_date
   select * into p from public.placement_payout where lead_id = l_conf;
-  out := out || pg_temp.chk('deceased with NO discharge date -> flagged with "date missing", leave date = today', p.status = 'cancel_review' and p.leave_date_missing and p.flag_leave_date = d0,
-                            p.status || ' / missing=' || p.leave_date_missing || ' / leave ' || coalesce(p.flag_leave_date::text, '-'));
+  out := out || pg_temp.chk('deceased with NO discharge date, today BEFORE the ready date -> flagged left_date_missing',
+                            p.status = 'cancel_review' and p.flag_reason = 'left_date_missing' and p.leave_date_missing and p.flag_leave_date is null,
+                            p.status || ' / ' || coalesce(p.flag_reason, '-') || ' / missing=' || p.leave_date_missing || ' / leave ' || coalesce(p.flag_leave_date::text, '-'));
+  l_miss := pg_temp.mk_lead('MissingDateAfterReady', 'Self', null, false, null, null, 'placed');
+  r_miss := pg_temp.convert(l_miss, d0 - 12, 'main');                                                  -- ready date = d0-4
+  select * into p from public.placement_payout where lead_id = l_miss;
+  out := out || pg_temp.chk('(setup) a record that is Ready today (move-in today-12)', p.status = 'active' and d0 >= p.move_in_date + 8, p.status);
+  update public.resident set status = 'discharged' where id = r_miss;                                  -- left, no discharge_date
+  select * into p from public.placement_payout where lead_id = l_miss;
+  out := out || pg_temp.chk('discharged with NO discharge date, today AFTER the ready date -> STILL flagged left_date_missing (never sits in Ready)',
+                            p.status = 'cancel_review' and p.flag_reason = 'left_date_missing' and p.leave_date_missing and p.flag_leave_date is null,
+                            p.status || ' / ' || coalesce(p.flag_reason, '-') || ' / ready ' || (p.move_in_date + 8));
+  l_dayb := pg_temp.mk_lead('LeavesDayBeforeReady', 'Self', null, false, null, null, 'placed');
+  r_dayb := pg_temp.convert(l_dayb, d0 - 10, 'main');                                                  -- ready date = d0-2
+  update public.resident set status = 'discharged', discharge_date = d0 - 3 where id = r_dayb;        -- the day BEFORE
+  select * into p from public.placement_payout where lead_id = l_dayb;
+  out := out || pg_temp.chk('real discharge the day BEFORE the ready date -> flagged', p.status = 'cancel_review' and p.flag_reason = 'left_before_day_8' and not p.leave_date_missing,
+                            p.status || ' / ' || coalesce(p.flag_reason, '-') || ' / leave ' || coalesce(p.flag_leave_date::text, '-'));
+  txt := pg_temp.as_user(v_exec, 'authenticated', format('select public.placement_payout_restore(%L, %L)', (select id from public.placement_payout where lead_id = l_miss), 'date will be entered'));
+  select * into p from public.placement_payout where lead_id = l_miss;
+  out := out || pg_temp.chk('Restore on a missing-date record -> Active', txt = 'ok' and p.status = 'active' and p.flag_reason is null, p.status);
+  perform public.placement_payout_evaluate(p.id, d0 + 30);
+  update public.resident set status = 'discharged' where id = r_miss;                                  -- touch a watched column
+  perform public.placement_payout_overview_at(d0);
+  select * into p from public.placement_payout where lead_id = l_miss;
+  out := out || pg_temp.chk('Restore then re-evaluate (direct call, resident touch, page-open sync) -> stays restored', p.status = 'active', p.status);
+  update public.resident set discharge_date = d0 - 3 where id = r_miss;                                -- real date, after the ready date (d0-4)
+  select * into p from public.placement_payout where lead_id = l_miss;
+  out := out || pg_temp.chk('the real date is then typed in, on/after the ready date -> not flagged', p.status = 'active', p.status);
+  update public.resident set discharge_date = d0 - 6 where id = r_miss;                                -- before the ready date
+  select * into p from public.placement_payout where lead_id = l_miss;
+  out := out || pg_temp.chk('...typed in BEFORE the ready date -> flagged again, as left_before_day_8', p.status = 'cancel_review' and p.flag_reason = 'left_before_day_8', p.status || ' / ' || coalesce(p.flag_reason, '-'));
   l_b := pg_temp.mk_lead('LeavesAfterDay9', 'Self', null, false, null, null, 'placed');
   r_b := pg_temp.convert(l_b, d0 - 12, 'main');
   update public.resident set status = 'discharged', discharge_date = d0 - 1 where id = r_b;           -- day 11
@@ -409,12 +443,41 @@ begin
   perform public.placement_payout_overview_at(d0 + 30);
   select * into fi from public.placement_fee_item where resident_id = r_nofee;
   out := out || pg_temp.chk('stamped ONCE: later rate change / new profile do not change it', fi.fee_amount = 3250 and fi.rate_total = 6500, fi.fee_amount::text);
+  -- Re-price from the active profiles (Owed only), with old / new in the audit.
+  select * into fi from public.placement_fee_item where resident_id = r_nofee;
+  txt := pg_temp.as_user(v_exec, 'authenticated', format('select public.placement_fee_reprice(%L, %L)', fi.id, 'profile rate changed'));
+  select * into fi from public.placement_fee_item where resident_id = r_nofee;
+  out := out || pg_temp.chk('Re-price (Owed) picks up the new profiles: ($9,000 + $1,000) x 50% = $5,000, breakdown 2 rows',
+                            txt = 'ok' and fi.fee_amount = 5000 and fi.rate_total = 10000 and jsonb_array_length(fi.breakdown) = 2 and fi.repriced_at is not null and fi.state = 'owed',
+                            txt || ' / ' || fi.state || ' fee ' || fi.fee_amount || ' rate ' || fi.rate_total);
+  out := out || pg_temp.chk('...and the audit log holds the old and the new amount (3250 -> 5000) and the breakdown change',
+                            exists (select 1 from public.audit_log a where a.entity_type = 'placement_fee_item' and a.entity_id = fi.id::text and a.action = 'update'
+                                     and (a.field_changes -> 'fee_amount' ->> 'old')::numeric = 3250 and (a.field_changes -> 'fee_amount' ->> 'new')::numeric = 5000
+                                     and a.field_changes ? 'breakdown'));
+  prof2 := (select id from public.billing_profile where resident_id = r_nofee and payer_name = 'New second payer');
+  update public.billing_profile set billing_setup_complete = false where id = prof2;
+  txt := pg_temp.as_user(v_exec, 'authenticated', format('select public.placement_fee_reprice(%L)', fi.id));
+  out := out || pg_temp.chk('Re-price REFUSED while a counted profile is not setup-complete', txt = '22023', 'sqlstate ' || txt);
+  update public.billing_profile set billing_setup_complete = true, payer_type = (select payer_type from public.billing_profile where id = prof) where id = prof2;
+  txt := pg_temp.as_user(v_exec, 'authenticated', format('select public.placement_fee_reprice(%L)', fi.id));
+  out := out || pg_temp.chk('Re-price REFUSED while two counted profiles share a payer type', txt = '22023', 'sqlstate ' || txt);
+  update public.billing_profile set payer_type = 'pt_New second payer' where id = prof2;
+  select * into fi from public.placement_fee_item where resident_id = r_nofee;
+  out := out || pg_temp.chk('...a refused re-price left the fee untouched', fi.fee_amount = 5000 and fi.state = 'owed');
+  select * into fi from public.placement_fee_item where resident_id = r_mc;
+  txt := pg_temp.as_user(v_exec, 'authenticated', format('select public.placement_fee_reprice(%L)', fi.id));
+  out := out || pg_temp.chk('Re-price REFUSED on a fee that is not Owed (Needs terms)', txt = '22023', 'sqlstate ' || txt);
+  select * into fi from public.placement_fee_item where resident_id = r_nofee;
   txt := pg_temp.as_user(v_exec, 'authenticated', format('select public.placement_fee_mark_paid(%L, %L)', fi.id, 'paid outside the CRM'));
   select * into fi from public.placement_fee_item where resident_id = r_nofee;
   out := out || pg_temp.chk('Mark paid (Owed only) -> Paid, who/when stored', txt = 'ok' and fi.state = 'paid' and fi.paid_on = d0 and fi.paid_by is not null, fi.state || ' on ' || coalesce(fi.paid_on::text, '-'));
   txt := pg_temp.as_user(v_exec, 'authenticated', format('select public.placement_fee_unmark_paid(%L, %L)', fi.id, 'oops'));
   select * into fi from public.placement_fee_item where resident_id = r_nofee;
   out := out || pg_temp.chk('Reopen a Paid fee -> Owed', fi.state = 'owed');
+  txt := pg_temp.as_user(v_exec, 'authenticated', format('select public.placement_fee_mark_paid(%L)', fi.id));
+  txt := pg_temp.as_user(v_exec, 'authenticated', format('select public.placement_fee_reprice(%L)', fi.id));
+  out := out || pg_temp.chk('Re-price REFUSED on a Paid fee', txt = '22023', 'sqlstate ' || txt);
+  txt := pg_temp.as_user(v_exec, 'authenticated', format('select public.placement_fee_unmark_paid(%L)', fi.id));
 
   -- bed_lease / room_and_board: Needs terms, no amount, no direction
   select * into fi from public.placement_fee_item where resident_id = r_mc;
@@ -457,6 +520,58 @@ begin
   select * into fi from public.placement_fee_item where resident_id = r_ended;
   out := out || pg_temp.chk('profile whose end_date is before move-in is not counted: Waiting for rate', fi.state = 'waiting_for_rate');
 
+  -- billing setup must be complete before a fee is priced
+  l_setup := pg_temp.mk_lead('SetupNotComplete', 'Self', null, false, null, null, 'placed');
+  r_setup := pg_temp.convert(l_setup, d0 - 2, 'main');
+  prof2 := pg_temp.profile(r_setup, 'Private Pay', 'active', true, 'monthly', 5000, d0 - 2, null, false, false);
+  perform public.placement_payout_overview_at(d0);
+  perform public.placement_payout_overview_at(d0 + 3);
+  select * into fi from public.placement_fee_item where resident_id = r_setup;
+  out := out || pg_temp.chk('a counted profile with billing_setup_complete NOT true -> Waiting for rate, no amount (page opened twice)',
+                            fi.state = 'waiting_for_rate' and fi.state_reason = 'profile_setup_incomplete' and fi.fee_amount is null and fi.stamped_at is null and jsonb_array_length(fi.breakdown) = 1,
+                            fi.state || ' / ' || coalesce(fi.state_reason, '-'));
+  update public.billing_profile set billing_setup_complete = true where id = prof2;
+  perform public.placement_payout_overview_at(d0);
+  select * into fi from public.placement_fee_item where resident_id = r_setup;
+  out := out || pg_temp.chk('...once setup is complete the page-open sync prices it ($2,500)', fi.state = 'owed' and fi.fee_amount = 2500 and fi.state_reason is null, fi.state || ' ' || coalesce(fi.fee_amount::text, '-'));
+  l_mix := pg_temp.mk_lead('OneOfTwoSetUp', 'Self', null, false, null, null, 'placed');
+  r_mix := pg_temp.convert(l_mix, d0 - 2, 'main');
+  perform pg_temp.profile(r_mix, 'MasterCare Long-Term', 'active', true, 'monthly', 3000, d0 - 2, null, false, true);
+  prof3 := pg_temp.profile(r_mix, 'Private Pay (Resident''s Portion)', 'active', true, 'monthly', 2000, d0 - 2, null, false, false);
+  perform public.placement_payout_overview_at(d0);
+  select * into fi from public.placement_fee_item where resident_id = r_mix;
+  out := out || pg_temp.chk('two counted profiles, ONE not setup-complete -> still Waiting for rate', fi.state = 'waiting_for_rate' and fi.state_reason = 'profile_setup_incomplete' and fi.fee_amount is null, fi.state || ' / ' || coalesce(fi.state_reason, '-'));
+  update public.billing_profile set billing_setup_complete = true where id = prof3;
+  perform public.placement_payout_overview_at(d0);
+  select * into fi from public.placement_fee_item where resident_id = r_mix;
+  out := out || pg_temp.chk('...both set up: ($3,000 + $2,000) x 50% = $2,500', fi.state = 'owed' and fi.fee_amount = 2500 and jsonb_array_length(fi.breakdown) = 2, fi.state || ' ' || coalesce(fi.fee_amount::text, '-'));
+
+  -- two counted profiles with the same payer type -> Needs review, no amount
+  l_dup := pg_temp.mk_lead('SamePayerTypeTwice', 'Self', null, false, null, null, 'placed');
+  r_dup := pg_temp.convert(l_dup, d0 - 2, 'main');
+  perform pg_temp.profile(r_dup, 'ASC', 'active', true, 'monthly', 6500, d0 - 2, null, false, true, 'asc');
+  prof3 := pg_temp.profile(r_dup, 'ASC (duplicate)', 'active', true, 'monthly', 6500, d0 - 2, null, false, true, 'asc');
+  perform public.placement_payout_overview_at(d0);
+  select * into fi from public.placement_fee_item where resident_id = r_dup;
+  out := out || pg_temp.chk('two counted profiles share a payer type -> Needs review, NO amount, breakdown kept (2 rows)',
+                            fi.state = 'needs_review' and fi.state_reason = 'duplicate_payer_type' and fi.fee_amount is null and fi.rate_total is null and jsonb_array_length(fi.breakdown) = 2,
+                            fi.state || ' / ' || coalesce(fi.state_reason, '-'));
+  update public.billing_profile set payer_type = 'private_pay' where id = prof3;
+  perform public.placement_payout_overview_at(d0);
+  select * into fi from public.placement_fee_item where resident_id = r_dup;
+  out := out || pg_temp.chk('...with distinct payer types the sync prices it ($13,000 x 50% = $6,500)', fi.state = 'owed' and fi.fee_amount = 6500, fi.state || ' ' || coalesce(fi.fee_amount::text, '-'));
+
+  -- two counted profiles whose payer type is BLANK are not "the same payer type" -> priced
+  l_nulls := pg_temp.mk_lead('BlankPayerTypes', 'Self', null, false, null, null, 'placed');
+  r_nulls := pg_temp.convert(l_nulls, d0 - 2, 'main');
+  perform pg_temp.profile(r_nulls, 'Blank type one', 'active', true, 'monthly', 4000, d0 - 2);
+  perform pg_temp.profile(r_nulls, 'Blank type two', 'active', true, 'monthly', 1000, d0 - 2);
+  update public.billing_profile set payer_type = null where resident_id = r_nulls;
+  perform public.placement_payout_overview_at(d0);
+  select * into fi from public.placement_fee_item where resident_id = r_nulls;
+  out := out || pg_temp.chk('two counted profiles with a BLANK payer type are not duplicates: ($4,000 + $1,000) x 50% = $2,500',
+                            fi.state = 'owed' and fi.fee_amount = 2500 and fi.state_reason is null, fi.state || ' / ' || coalesce(fi.state_reason, '-'));
+
   -- ---- outside-company queue ------------------------------------------------------------
   out := out || E'\n=== 9. Outside-company queue ===\n';
   select ci.* into i from public.placement_company_item ci join public.placement_payout pp on pp.id = ci.payout_id where pp.lead_id = l_pearl;
@@ -482,7 +597,26 @@ begin
   l_pearl2 := pg_temp.mk_lead('OutsidePearls2', 'Pearl''s Placements', null, true, 'per_contract', null, 'placed');
   r_pearl2 := pg_temp.convert(l_pearl2, d0 - 1, 'main');
   select ci.* into i from public.placement_company_item ci join public.placement_payout pp on pp.id = ci.payout_id where pp.lead_id = l_pearl2;
-  out := out || pg_temp.chk('a NEW Pearl''s placement prefills the saved amount ($475), still Needs terms', i.state = 'needs_terms' and i.amount = 475, i.state || ' ' || coalesce(i.amount::text, '-'));
+  out := out || pg_temp.chk('a NEW Pearl''s placement ("as per agreement") prefills the saved amount ($475), still Needs terms', i.state = 'needs_terms' and i.amount = 475, i.state || ' ' || coalesce(i.amount::text, '-'));
+  x := public.placement_payout_overview_at(d0);
+  select * into ln from jsonb_to_recordset(x -> 'company_items') as t(id uuid, terms_conflict boolean) where id = i.id;
+  out := out || pg_temp.chk('...an "as per agreement" row shows no conflict note', not coalesce(ln.terms_conflict, false));
+  -- the lead names a SPECIFIC amount ($1,200) while saved terms say $475: lead wins, both stay, the conflict is shown
+  l_l1200 := pg_temp.mk_lead('LeadSaysTwelveHundred', 'Pearl''s Placements', null, true, 'other', 1200, 'placed');
+  r_l1200 := pg_temp.convert(l_l1200, d0 - 1, 'main');
+  select ci.* into i from public.placement_company_item ci join public.placement_payout pp on pp.id = ci.payout_id where pp.lead_id = l_l1200;
+  out := out || pg_temp.chk('lead has a specific amount ($1,200), saved terms say $475 -> the row is prefilled with the LEAD amount', i.amount = 1200 and i.lead_fee_amount = 1200, coalesce(i.amount::text, '-'));
+  x := public.placement_payout_overview_at(d0);
+  select * into ln from jsonb_to_recordset(x -> 'company_items') as t(id uuid, amount numeric, terms_amount numeric, lead_fee_amount numeric, terms_conflict boolean) where id = i.id;
+  out := out || pg_temp.chk('...the page data carries "Lead says $1,200, saved terms say $475" (conflict flag + both amounts)', ln.terms_conflict and ln.lead_fee_amount = 1200 and ln.terms_amount = 475,
+                            'conflict=' || ln.terms_conflict || ' lead ' || ln.lead_fee_amount || ' terms ' || ln.terms_amount);
+  out := out || pg_temp.chk('...and neither side was overwritten (saved terms still $475, row still $1,200)', (select default_amount from public.placement_company_terms where company_key = 'pearl''s placements') = 475 and ln.amount = 1200);
+  l_leq := pg_temp.mk_lead('LeadSaysSameAsTerms', 'Pearl''s Placements', null, true, 'other', 475, 'placed');
+  r_leq := pg_temp.convert(l_leq, d0 - 1, 'main');
+  select ci.* into i from public.placement_company_item ci join public.placement_payout pp on pp.id = ci.payout_id where pp.lead_id = l_leq;
+  x := public.placement_payout_overview_at(d0);
+  select * into ln from jsonb_to_recordset(x -> 'company_items') as t(id uuid, amount numeric, terms_conflict boolean) where id = i.id;
+  out := out || pg_temp.chk('lead amount equal to the saved terms -> no conflict note', i.amount = 475 and not ln.terms_conflict, coalesce(i.amount::text, '-'));
 
   -- ---- pre-go-live resident / backfill dry run ---------------------------------------------
   out := out || E'\n=== 10. Existing placements are NOT picked up; backfill is a dry run ===\n';
@@ -523,6 +657,7 @@ begin
         'select public.placement_company_terms_save($q$x$q$)',
         format('select public.placement_fee_mark_paid(%L)', gen_random_uuid()),
         format('select public.placement_fee_unmark_paid(%L)', gen_random_uuid()),
+        format('select public.placement_fee_reprice(%L)', gen_random_uuid()),
         'select public.placement_payout_backfill(null, true)',
         'select * from public.placement_payout',
         'select * from public.placement_payout_line',
@@ -538,7 +673,7 @@ begin
       if txt = '42501' then blocked_ok := blocked_ok + 1;
       else out := out || pg_temp.chk(i.role_name || ' blocked: ' || left(sq, 70), false, 'sqlstate ' || txt); end if;
     end loop;
-    out := out || pg_temp.chk(i.role_name || ': all ' || blocked_n || ' calls / reads refused with 42501 (9 functions, 5 tables read, 1 insert, 1 update, sync, ensure)', blocked_ok = blocked_n, blocked_ok || ' of ' || blocked_n);
+    out := out || pg_temp.chk(i.role_name || ': all ' || blocked_n || ' calls / reads refused with 42501 (10 functions, 5 tables read, 1 insert, 1 update, sync, ensure)', blocked_ok = blocked_n, blocked_ok || ' of ' || blocked_n);
     blocked_n := 0; blocked_ok := 0;
   end loop;
   for sq in select unnest(array['select public.placement_payout_overview()', 'select * from public.placement_payout',
@@ -561,10 +696,10 @@ begin
   select count(*) into n from pg_policy pol join pg_class pc on pc.oid = pol.polrelid where pc.relname in ('placement_payout', 'placement_payout_line', 'placement_company_terms', 'placement_company_item', 'placement_fee_item');
   out := out || pg_temp.chk('no RLS policy exists (the only door is the gated functions)', n = 0, n || ' policies');
   select count(*) into n from information_schema.routine_privileges
-   where routine_schema = 'public' and routine_name in ('placement_payout_make_lines','placement_company_item_make','placement_fee_ensure','placement_payout_evaluate','placement_payout_ensure','placement_payout_trg_resident','placement_payout_trg_lead','placement_payout_sync','placement_payout_overview_at') and upper(grantee) in ('ANON', 'AUTHENTICATED', 'PUBLIC');
+   where routine_schema = 'public' and routine_name in ('placement_payout_make_lines','placement_company_item_make','placement_fee_profile_scan','placement_fee_ensure','placement_payout_evaluate','placement_payout_ensure','placement_payout_trg_resident','placement_payout_trg_lead','placement_payout_sync','placement_payout_overview_at') and upper(grantee) in ('ANON', 'AUTHENTICATED', 'PUBLIC');
   out := out || pg_temp.chk('internal functions have no EXECUTE for anon / authenticated / public', n = 0, n || ' grants');
   select count(*) into n from information_schema.routine_privileges
-   where routine_schema = 'public' and routine_name in ('placement_payout_overview','placement_payout_confirm_cancelled','placement_payout_restore','placement_payout_recheck','placement_company_item_set_state','placement_company_terms_save','placement_fee_mark_paid','placement_fee_unmark_paid','placement_payout_backfill') and upper(grantee) in ('ANON', 'PUBLIC');
+   where routine_schema = 'public' and routine_name in ('placement_payout_overview','placement_payout_confirm_cancelled','placement_payout_restore','placement_payout_recheck','placement_company_item_set_state','placement_company_terms_save','placement_fee_mark_paid','placement_fee_unmark_paid','placement_fee_reprice','placement_payout_backfill') and upper(grantee) in ('ANON', 'PUBLIC');
   out := out || pg_temp.chk('client entry points have no EXECUTE for anon / public', n = 0, n || ' grants');
 
   -- ---- the count line ---------------------------------------------------------------------------

@@ -44,7 +44,7 @@ create table public.assignment (id uuid primary key default gen_random_uuid(), r
 create table public.billing_profile (
   id uuid primary key default gen_random_uuid(), resident_id uuid not null, payer_name text not null, payer_type text,
   status text, billing_active boolean, is_soft_deleted boolean default false, rate_type text, rate_amount numeric,
-  start_date date, end_date date, is_primary boolean default false);
+  start_date date, end_date date, is_primary boolean default false, billing_setup_complete boolean);
 
 create table public.user_profile (id uuid primary key, email text);
 create table public.functional_assignment (user_email text, assigned_role text, additional_roles jsonb default '[]'::jsonb);
@@ -63,10 +63,16 @@ $$;
 create table public.audit_log (id uuid primary key default gen_random_uuid(), occurred_at timestamptz not null default now(),
   actor_id uuid, source text, event_category text, action text, entity_type text, entity_id text, resident_id text, field_changes jsonb);
 create or replace function public.record_audit_event() returns trigger language plpgsql security definer set search_path to 'public' as $$
+declare v_changes jsonb;
 begin
-  insert into public.audit_log (actor_id, source, event_category, action, entity_type, entity_id, resident_id)
+  if tg_op = 'UPDATE' then
+    select jsonb_object_agg(k, jsonb_build_object('old', to_jsonb(old) -> k, 'new', to_jsonb(new) -> k))
+      into v_changes from jsonb_object_keys(to_jsonb(new)) k
+     where (to_jsonb(old) -> k) is distinct from (to_jsonb(new) -> k) and k <> 'updated_at';
+  end if;
+  insert into public.audit_log (actor_id, source, event_category, action, entity_type, entity_id, resident_id, field_changes)
   values (auth.uid(), 'user', 'mutation', lower(tg_op), tg_table_name,
-          coalesce(to_jsonb(new) ->> 'id', to_jsonb(old) ->> 'id'), coalesce(to_jsonb(new) ->> 'resident_id', to_jsonb(old) ->> 'resident_id'));
+          coalesce(to_jsonb(new) ->> 'id', to_jsonb(old) ->> 'id'), coalesce(to_jsonb(new) ->> 'resident_id', to_jsonb(old) ->> 'resident_id'), v_changes);
   return null;
 end $$;
 

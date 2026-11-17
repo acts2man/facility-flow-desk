@@ -11,7 +11,7 @@ import {
   PLACEMENT_PAYEES, PLACEMENT_CUTOFF, PLACEMENT_HOLD_DAYS, PLACEMENT_TOTAL_NO_OUTSIDE_FEE, PLACEMENT_TOTAL_OUTSIDE_FEE,
   LLC_PLACEMENT_PAYEE, COMPANY_STATES, companyStateLabel, nextCompanyState, previousCompanyState, needsTermsPrompt,
   summarizePayouts, groupPayouts, flagReasonLabel, feeStateLabel, ruleLabel, needsReviewReason, snapshotSourceLabel,
-  daysLabel, agingLabel, PAID_OUTSIDE_NOTE, COMPANY_TERMS_PROMPT,
+  daysLabel, agingLabel, PAID_OUTSIDE_NOTE, COMPANY_TERMS_PROMPT, FLAG_REASONS, feeReasonText, termsConflictText,
 } from "@/lib/placementPayouts";
 import { canAccess, canViewPayRates } from "@/lib/permissions";
 import { buildNavGroups, ALL_NAV_ITEMS } from "@/lib/navConfig";
@@ -102,7 +102,7 @@ describe("the migration writes no payment table and opens no door", () => {
   it("every client entry point checks can_run_payout() FIRST and is granted to authenticated only", () => {
     const client = ["placement_payout_overview", "placement_payout_confirm_cancelled", "placement_payout_restore",
       "placement_payout_recheck", "placement_company_item_set_state", "placement_company_terms_save",
-      "placement_fee_mark_paid", "placement_fee_unmark_paid", "placement_payout_backfill"];
+      "placement_fee_mark_paid", "placement_fee_unmark_paid", "placement_fee_reprice", "placement_payout_backfill"];
     for (const f of client) {
       const body = sqlBody(f);
       expect(body, f).toMatch(/security definer/);
@@ -112,7 +112,7 @@ describe("the migration writes no payment table and opens no door", () => {
     }
   });
   it("internal functions are revoked from public, anon and authenticated", () => {
-    for (const f of ["placement_payout_make_lines", "placement_company_item_make", "placement_fee_ensure", "placement_payout_evaluate",
+    for (const f of ["placement_payout_make_lines", "placement_company_item_make", "placement_fee_profile_scan", "placement_fee_ensure", "placement_payout_evaluate",
       "placement_payout_ensure", "placement_payout_trg_resident", "placement_payout_trg_lead", "placement_payout_sync", "placement_payout_overview_at"]) {
       expect(SQL, f).toMatch(new RegExp(`revoke all on function public\\.${f}\\([^)]*\\)\\s+from public, anon, authenticated;`));
       expect(SQL, f).not.toMatch(new RegExp(`grant execute on function public\\.${f}\\(`));
@@ -142,6 +142,77 @@ describe("the migration writes no payment table and opens no door", () => {
     const names = readdirSync(join(root, "supabase", "migrations")).filter((n) => n.endsWith(".sql") && n !== MIG_NAME).sort();
     expect(names[names.length - 1].slice(0, 14) < MIG_NAME.slice(0, 14)).toBe(true);
     expect(/^\d{14}_/.test(MIG_NAME)).toBe(true);
+  });
+});
+
+describe("review fixes: missing discharge date, fee timing, outside-company amount", () => {
+  const evaluate = sqlBody("placement_payout_evaluate");
+  const ensure = sqlBody("placement_fee_ensure");
+  const scan = sqlBody("placement_fee_profile_scan");
+  const reprice = sqlBody("placement_fee_reprice");
+  const make = sqlBody("placement_company_item_make");
+
+  it("a discharged / deceased resident with NO discharge date is flagged left_date_missing regardless of today", () => {
+    expect(evaluate).toMatch(/if r\.discharge_date is null then\s+v_reason := 'left_date_missing';\s+v_key := 'left_date_missing:' \|\| r\.move_in_date;\s+v_missing := true;/);
+    // the missing-date branch has no date comparison in front of it
+    const before = evaluate.slice(0, evaluate.indexOf("if r.discharge_date is null then"));
+    expect(before.slice(-120)).not.toMatch(/v_today|v_ready/);
+    expect(SQL).toMatch(/flag_reason in \('left_before_day_8', 'left_date_missing', 'move_in_before_cutoff', 'move_in_removed'\)/);
+    expect(FLAG_REASONS.left_date_missing).toMatch(/no discharge date/i);
+  });
+  it("a real discharge date still flags only EARLIER than the ready date", () => {
+    expect(evaluate).toMatch(/v_leave := r\.discharge_date;\s+if v_leave < v_ready then\s+v_reason := 'left_before_day_8';/);
+  });
+
+  it("the fee scan counts only active + billing_active + not deleted + not ended-before-move-in profiles", () => {
+    expect(scan).toMatch(/bp\.status = 'active'\s+and bp\.billing_active is true\s+and not coalesce\(bp\.is_soft_deleted, false\)\s+and \(bp\.end_date is null or bp\.end_date >= p_move_in\)/);
+    expect(scan).toMatch(/'incomplete', \(select coalesce\(bool_or\(billing_setup_complete is not true\), false\) from c\)/);
+    expect(scan).toMatch(/'dup', +exists \(select 1 from c where payer_type is not null group by payer_type having count\(\*\) > 1\)/);
+  });
+  it("the fee is not priced while a counted profile is not setup-complete (stays Waiting for rate), and duplicates go to Needs review", () => {
+    const iSetup = ensure.indexOf("(v_scan ->> 'incomplete')::boolean");
+    const iBad = ensure.indexOf("(v_scan ->> 'bad')::boolean");
+    const iDup = ensure.indexOf("(v_scan ->> 'dup')::boolean");
+    const iStamp = ensure.indexOf("state = 'owed'");
+    expect(iSetup).toBeGreaterThan(-1);
+    expect(iSetup).toBeLessThan(iBad);
+    expect(iBad).toBeLessThan(iDup);
+    expect(iDup).toBeLessThan(iStamp);
+    expect(ensure).toMatch(/elsif \(v_scan ->> 'incomplete'\)::boolean then\s+v_new_state := 'waiting_for_rate'; v_reason := 'profile_setup_incomplete';/);
+    expect(ensure).toMatch(/elsif \(v_scan ->> 'dup'\)::boolean then\s+v_new_state := 'needs_review'; v_reason := 'duplicate_payer_type';/);
+    // the breakdown is stored on the review row so the reason can be seen
+    expect(ensure).toMatch(/breakdown = v_breakdown/);
+  });
+  it("placement_fee_reprice: payout gate first, Owed only, same counting rules, refuses the same cases, logged", () => {
+    expect(reprice).toMatch(/if not public\.can_run_payout\(\) then\s+raise exception '[^']+' using errcode = '42501'/);
+    expect(reprice).toMatch(/if fi\.state <> 'owed' then\s+raise exception 'placement_fee_reprice: only an Owed fee can be re-priced/);
+    expect(reprice).toContain("placement_fee_profile_scan(p.resident_id, p.move_in_date)");
+    for (const msg of ["no active billing profile", "not set up yet (billing setup not complete)", "not a monthly rate", "the combined monthly rate is $0", "share the same payer type"]) {
+      expect(reprice).toContain(msg);
+    }
+    expect(reprice).toMatch(/repriced_at = now\(\), repriced_by = public\.effective_actor_uuid\(\)/);
+    // it never touches paid / payment state
+    expect(reprice).not.toMatch(/state = 'paid'|paid_on|contractor_payment/);
+  });
+  it("the outside-company prefill: a specific lead amount wins; saved terms only for 'as per agreement' / no amount", () => {
+    const iLead = make.indexOf("if p.agent_payment_type_snapshot = 'other' and p.agent_payment_amount_snapshot is not null then");
+    const iTerms = make.indexOf("elsif v_terms_found and t.amount_basis = 'fixed' and t.default_amount is not null then");
+    expect(iLead).toBeGreaterThan(-1);
+    expect(iLead).toBeLessThan(iTerms);
+    expect(SQL).toMatch(/'terms_conflict', \(i\.lead_fee_type = 'other' and i\.lead_fee_amount is not null\s+and t\.amount_basis = 'fixed' and t\.default_amount is not null\s+and t\.default_amount <> i\.lead_fee_amount\)/);
+  });
+  it("helpers: conflict wording and fee reasons", () => {
+    expect(termsConflictText({ terms_conflict: true, lead_fee_amount: 1200, terms_amount: 475 })).toBe("Lead says $1,200.00, saved terms say $475.00");
+    expect(termsConflictText({ terms_conflict: false, lead_fee_amount: 1200, terms_amount: 1200 })).toBeNull();
+    expect(feeReasonText({ state_reason: "profile_setup_incomplete" })).toMatch(/not set up yet/);
+    expect(feeReasonText({ state_reason: "duplicate_payer_type" })).toMatch(/share the same payer type/);
+    expect(feeReasonText({ state_reason: null })).toBeNull();
+  });
+  it("the page offers Re-price only on an Owed fee, and the API calls the gated function", () => {
+    const page = read("src/pages/PlacementPayouts.jsx");
+    expect(page).toMatch(/f\.state === "owed" && \(\s*<div className="flex flex-wrap gap-2">[\s\S]*?Re-price from active profiles/);
+    expect(page.match(/>Re-price from active profiles<\/Button>/g).length).toBe(1);
+    expect(read("src/lib/placementPayoutsApi.js")).toMatch(/repriceFee = \(id, note\) => call\("placement_fee_reprice"/);
   });
 });
 
@@ -182,7 +253,7 @@ describe("the page and its API only ever call the gated functions", () => {
     expect(api).not.toMatch(/contractor_payment|check_register|vendor|record_payment|record_contractor/i);
     const names = [...api.matchAll(/call\("([a-z_]+)"/g)].map((m) => m[1]).sort();
     expect(names).toEqual(["placement_company_item_set_state", "placement_company_terms_save", "placement_fee_mark_paid",
-      "placement_fee_unmark_paid", "placement_payout_confirm_cancelled", "placement_payout_overview",
+      "placement_fee_reprice", "placement_fee_unmark_paid", "placement_payout_confirm_cancelled", "placement_payout_overview",
       "placement_payout_recheck", "placement_payout_restore"].sort());
     for (const n of names) expect(SQL).toContain(`function public.${n}(`);
   });

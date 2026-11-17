@@ -43,3 +43,4 @@ export const saveCompanyTerms = (t) =>
 
 export const markFeePaid = (id, note) => call("placement_fee_mark_paid", { p_id: id, p_note: note || null });
 export const unmarkFeePaid = (id, note) => call("placement_fee_unmark_paid", { p_id: id, p_note: note || null });
+export const repriceFee = (id, note) => call("placement_fee_reprice", { p_id: id, p_note: note || null });

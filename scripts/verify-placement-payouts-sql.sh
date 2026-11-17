@@ -45,6 +45,6 @@ echo "→ rolled-back proof"
 # The proof ends in RAISE EXCEPTION on purpose; its text is the report.
 OUT="$(run -q -f "${TEST_FILE:-$T/01_rollback_test.sql}" 2>&1 || true)"
 echo "$OUT" | sed -e 's/^psql:[^ ]* ERROR:  //' -e 's/^ERROR:  //'
-if echo "$OUT" | grep -qE "^FAIL|FATAL:"; then echo "placement payouts: FAILED"; exit 1; fi
+if echo "$OUT" | grep -qE "^FAIL |FATAL:"; then echo "placement payouts: FAILED"; exit 1; fi
 if ! echo "$OUT" | grep -q "RESULT: [0-9]* PASS, 0 FAIL"; then echo "placement payouts: no result line"; exit 1; fi
 echo "placement payouts: all checks passed"

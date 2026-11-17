@@ -57,9 +57,27 @@ export const FEE_STATES = {
 };
 export const feeStateLabel = (v) => FEE_STATES[v] || v || "";
 
+// Why a fee is waiting / needs review (placement_fee_item.state_reason).
+export const FEE_STATE_REASONS = {
+  no_active_profile: "Waiting for an active billing profile.",
+  profile_setup_incomplete: "Waiting: a counted billing profile is not set up yet (billing setup not complete).",
+  non_monthly: "Needs review: a counted billing profile is not a monthly rate. No amount is guessed.",
+  zero_total: "Needs review: the combined monthly rate is $0. No amount is guessed.",
+  duplicate_payer_type: "Needs review: two counted billing profiles share the same payer type. No amount is guessed.",
+};
+export const feeReasonText = (f) => FEE_STATE_REASONS[f?.state_reason] || null;
+
+// Shown when the lead names a specific amount AND saved company terms name a different one.
+export function termsConflictText(item) {
+  if (!item?.terms_conflict) return null;
+  const usd = (n) => `$${Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return `Lead says ${usd(item.lead_fee_amount)}, saved terms say ${usd(item.terms_amount)}`;
+}
+
 // ── Payout records ──────────────────────────────────────────────────────────
 export const FLAG_REASONS = {
   left_before_day_8: "Left before the ready date",
+  left_date_missing: "Left, but no discharge date is entered",
   move_in_before_cutoff: "Move-in date changed to before Nov 1",
   move_in_removed: "Move-in date was removed",
 };
