@@ -11,7 +11,12 @@
 --   1. bank_account.exclude_from_auto_coding boolean not null default false.
 --   2. Set true for Chase 1053 of LLC-0013 ONLY.
 --   3. apply_vendor_rules: rows of a flagged account are skipped (no vendor fill,
---      no coding) and a pending one is counted in needs_facility.
+--      no coding). A pending one is counted in the new result key
+--      manual_only_skipped (NOT in needs_facility), so the toast can say
+--      "skipped: Bed Lease account is manual only" instead of "need a home".
+--   4. auto_code_transactions (the older, second auto-coder; callable by anon and
+--      authenticated, no caller in src/ or cron): a pending row of a flagged
+--      account is skipped and counted in left_for_manual. Nothing else changed.
 --
 -- No coded row is touched. No other company or account changes.
 
@@ -39,6 +44,7 @@ DECLARE
   v_vendor_set  integer := 0;
   v_full_coded  integer := 0;
   v_partial     integer := 0;
+  v_manual      integer := 0;
   v_facility    uuid;
   r             record;
 BEGIN
@@ -65,10 +71,10 @@ BEGIN
 
     -- Manual-only bank account (bank_account.exclude_from_auto_coding): never
     -- touched here. No vendor fill, no coding, no allocation. A row that is
-    -- still waiting to be coded counts as needing attention.
+    -- still waiting to be coded is counted separately (manual_only_skipped).
     IF r.manual_only THEN
       IF r.status = 'pending_coding' THEN
-        v_partial := v_partial + 1;
+        v_manual := v_manual + 1;
       END IF;
       CONTINUE;
     END IF;
@@ -184,8 +190,88 @@ BEGIN
     'vendor_filled',  v_vendor_set,
     'fully_coded',    v_full_coded,
     'needs_facility', v_partial,
+    'manual_only_skipped', v_manual,
     'ran_at',         now()
   );
 END $function$;
+
+-- ── auto_code_transactions ──────────────────────────────────────────────────
+-- Live definition (pg_get_functiondef, 2026-11-17) with ONE added block: a row of
+-- a manual-only bank account is skipped and counted in v_skipped (left_for_manual).
+CREATE OR REPLACE FUNCTION public.auto_code_transactions(p_import_batch_id text DEFAULT NULL::text, p_dry_run boolean DEFAULT true)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+AS $function$
+declare
+  t bank_transaction%rowtype;
+  r vendor_rule%rowtype;
+  v_cat uuid; v_fac uuid; v_vendor_name text;
+  v_coded int := 0; v_skipped int := 0;
+  v_results jsonb := '[]'::jsonb;
+begin
+  for t in
+    select * from bank_transaction bt
+    where bt.direction = 'debit' and bt.status = 'pending_coding'
+      and (p_import_batch_id is null or bt.import_batch_id = p_import_batch_id)
+  loop
+    -- Manual-only bank account (bank_account.exclude_from_auto_coding): never
+    -- auto-coded; left for a person.
+    if exists (select 1 from bank_account ba where ba.id = t.bank_account_id and ba.exclude_from_auto_coding) then
+      v_skipped := v_skipped + 1; continue;
+    end if;
+
+    select vr.* into r
+    from vendor_rule vr
+    where vr.active
+      and (vr.llc_id is null or vr.llc_id = t.llc_id)
+      and t.description ilike
+          case vr.match_type when 'contains' then '%'||vr.match_pattern||'%' else vr.match_pattern end
+    order by vr.priority asc, vr.created_at asc
+    limit 1;
+
+    if not found then v_skipped := v_skipped + 1; continue; end if;
+
+    v_cat := r.category_id;
+    if v_cat is null and r.vendor_id is not null then
+      select default_expense_category_id into v_cat from vendor where id = r.vendor_id;
+    end if;
+    if v_cat is null then v_skipped := v_skipped + 1; continue; end if;
+
+    if r.vendor_id is not null then select name into v_vendor_name from vendor where id = r.vendor_id;
+    else v_vendor_name := null; end if;
+
+    if r.split_by_census then
+      if not p_dry_run then
+        perform public.split_transaction_by_census(t.id, v_cat, NULL);
+      end if;
+
+      v_coded := v_coded + 1;
+      v_results := v_results || jsonb_build_object(
+        'bank_transaction_id', t.id, 'description', t.description,
+        'rule_id', r.id, 'vendor', v_vendor_name, 'category_id', v_cat,
+        'split_by_census', true);
+    else
+      v_fac := coalesce(r.facility_id, (select default_facility_id from vendor where id = r.vendor_id), t.facility_id);
+
+      if not p_dry_run then
+        update bank_transaction set
+          payee_vendor_id = coalesce(r.vendor_id, payee_vendor_id),
+          vendor_name     = coalesce(v_vendor_name, vendor_name),
+          category_id     = v_cat,
+          facility_id     = v_fac,
+          status          = 'coded'
+        where id = t.id;
+      end if;
+
+      v_coded := v_coded + 1;
+      v_results := v_results || jsonb_build_object(
+        'bank_transaction_id', t.id, 'description', t.description,
+        'rule_id', r.id, 'vendor', v_vendor_name, 'category_id', v_cat);
+    end if;
+  end loop;
+
+  return jsonb_build_object('ok',true,'dry_run',p_dry_run,
+    'coded', v_coded, 'left_for_manual', v_skipped, 'results', v_results);
+end; $function$;
 
 NOTIFY pgrst, 'reload schema';

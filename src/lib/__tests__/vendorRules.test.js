@@ -112,6 +112,18 @@ describe("normalizeApplyResult", () => {
 });
 
 describe("describeApplyResult", () => {
+  it("says skipped (not 'need a home') for manual-only bank account rows", () => {
+    const msg = describeApplyResult({ examined: 3, vendorFilled: 0, fullyCoded: 1, needsFacility: 0, manualOnlySkipped: 2 });
+    expect(msg).toBe("0 vendors matched, 1 fully coded, 0 need a home, 2 skipped: Bed Lease account is manual only");
+    expect(msg).not.toMatch(/2 need a home/);
+  });
+  it("is unchanged when nothing was skipped", () => {
+    expect(describeApplyResult({ examined: 1, vendorFilled: 1, fullyCoded: 0, needsFacility: 1, manualOnlySkipped: 0 })).not.toMatch(/skipped/);
+  });
+  it("normalizes manual_only_skipped (missing key = 0)", () => {
+    expect(normalizeApplyResult({ manual_only_skipped: 4 }).manualOnlySkipped).toBe(4);
+    expect(normalizeApplyResult({ examined: 1 }).manualOnlySkipped).toBe(0);
+  });
   it("renders the summary line used in the import toast", () => {
     expect(
       describeApplyResult({ examined: 174, vendorFilled: 87, fullyCoded: 12, needsFacility: 75 }),

@@ -40,6 +40,7 @@ import {
   DUPLICATE_RULE_MESSAGE,
   applyVendorRules,
   describeApplyResult,
+  MANUAL_ONLY_SKIP_REASON,
   findRuleForPattern,
   isDuplicateRuleError,
   normalizeRulePattern,
@@ -1954,6 +1955,8 @@ function ApplyVendorRulesButton() {
   // single home to pick. Offering an "Apply" button for a guaranteed no-op just
   // teaches people the feature is broken.
   const nothingToDo = !!preview && preview.vendorFilled === 0 && preview.fullyCoded === 0;
+  // Every matching row was skipped because its bank account is manual-only.
+  const onlyManualOnly = !!preview && preview.manualOnlySkipped > 0 && preview.needsFacility === 0;
 
   return (
     <>
@@ -1977,6 +1980,8 @@ function ApplyVendorRulesButton() {
             <DialogDescription>
               {preview?.examined === 0
                 ? "No pending transaction matches an active vendor rule. Nothing to apply."
+                : nothingToDo && onlyManualOnly
+                  ? `${preview?.examined} pending transaction${preview?.examined === 1 ? "" : "s"} match an active rule, but ${preview?.manualOnlySkipped === 1 ? "it is" : "all are"} skipped: ${MANUAL_ONLY_SKIP_REASON}.`
                 : nothingToDo
                   ? `${preview?.examined} pending transaction${preview?.examined === 1 ? "" : "s"} match an active rule, but there is nothing left to write — their vendor is already set and their LLC has more than one active facility, so a person has to pick the home.`
                   : `Dry run examined ${preview?.examined} transaction${preview?.examined === 1 ? "" : "s"} that match an active rule.`}
@@ -1997,6 +2002,12 @@ function ApplyVendorRulesButton() {
                 <span>Still need a home</span>
                 <span className="font-semibold">{preview.needsFacility}</span>
               </div>
+              {preview.manualOnlySkipped > 0 && (
+                <div className="flex items-center justify-between p-2 rounded-md bg-muted/40">
+                  <span>Skipped: {MANUAL_ONLY_SKIP_REASON}</span>
+                  <span className="font-semibold">{preview.manualOnlySkipped}</span>
+                </div>
+              )}
               <p className="text-xs text-muted-foreground">
                 "Need a home" rows stay in this queue — their LLC has more than one active
                 facility, so a person has to pick. Nothing has been written yet.

@@ -16,7 +16,7 @@
 -- Rows used: the two Chase 1053 checks 214 (4ec64105-44bf-4039-881a-cd1cf1dae9f8) and
 -- 223 (3e02c831-dca5-4f8e-b949-a491b01a9f99); the Comcast row d46cec8b-70dc-48e1-a56a-75d6b0520e4e
 -- (Chase 3809) as the unflagged control; control companies LLC-0012 (single account),
--- LLC-0014 and LLC-0015.
+-- LLC-0014 and LLC-0015. Also auto_code_transactions (the second, older auto-coder).
 
 -- ───────────────────────────── PART 1 (before the migration) ─────────────────
 do $b$
@@ -48,6 +48,18 @@ begin
   end loop;
   select public.apply_vendor_rules(null, true) into v_res;
   insert into zz_before values ('avr_dry_ALL', (v_res - 'ran_at')::text);
+
+  -- auto_code_transactions (the second auto-coder): live text fingerprint + what a DRY RUN over
+  -- every pending debit would code, per bank account, before.
+  insert into zz_before select 'acf_md5', md5(pg_get_functiondef('public.auto_code_transactions(text,boolean)'::regprocedure));
+  select public.auto_code_transactions(null, true) into v_res;
+  insert into zz_before values ('act_dry_ALL', jsonb_build_object('coded', v_res->'coded', 'left_for_manual', v_res->'left_for_manual')::text);
+  create temp table zz_act_before as
+    select ba.llc_id llc, ba.last_four acct, count(*) n
+      from jsonb_array_elements(v_res->'results') e
+      join bank_transaction t on t.id = (e->>'bank_transaction_id')::uuid
+      join bank_account ba on ba.id = t.bank_account_id
+     group by 1, 2;
 
   -- Per-row group (SQL emulation of the client grouping; APPROXIMATE): pending debits.
   create temp table zz_rows_before as
@@ -184,11 +196,33 @@ begin
     select public.apply_vendor_rules(coalesce(array_agg(t.id), array[]::uuid[]), true) into v_res
       from bank_transaction t where t.llc_id = c and t.status = 'pending_coding';
     select v into v_before from zz_before where k = 'avr_dry_' || c;
-    out := out || format(E'\n  %s\n    before: %s\n    after : %s\n    same: %s', c, v_before, (v_res - 'ran_at')::text, v_before = (v_res - 'ran_at')::text);
+    out := out || format(E'\n  %s\n    before: %s\n    after : %s (new key manual_only_skipped=%s)\n    same (ignoring the new key): %s', c, v_before, (v_res - 'ran_at')::text, v_res->>'manual_only_skipped', v_before = (v_res - 'ran_at' - 'manual_only_skipped')::text);
   end loop;
   select public.apply_vendor_rules(null, true) into v_res;
   select v into v_before from zz_before where k = 'avr_dry_ALL';
-  out := out || format(E'\n  ALL pending\n    before: %s\n    after : %s\n    same: %s', v_before, (v_res - 'ran_at')::text, v_before = (v_res - 'ran_at')::text);
+  out := out || format(E'\n  ALL pending\n    before: %s\n    after : %s\n    same (ignoring the new key): %s', v_before, (v_res - 'ran_at')::text, v_before = (v_res - 'ran_at' - 'manual_only_skipped')::text);
+
+  -- 4B. auto_code_transactions: function text + a DRY RUN over every pending debit ---
+  out := out || E'\n== 4B. auto_code_transactions (the second auto-coder) ==';
+  select md5(replace(pg_get_functiondef('public.auto_code_transactions(text,boolean)'::regprocedure),
+    E'    -- Manual-only bank account (bank_account.exclude_from_auto_coding): never\n    -- auto-coded; left for a person.\n    if exists (select 1 from bank_account ba where ba.id = t.bank_account_id and ba.exclude_from_auto_coding) then\n      v_skipped := v_skipped + 1; continue;\n    end if;\n\n', '')) into v_after;
+  select v into v_before from zz_before where k = 'acf_md5';
+  out := out || format(E'\n  new function text with the added block removed equals the live text before: %s', v_after = v_before);
+  select public.auto_code_transactions(null, true) into v_res;
+  create temp table zz_act_after as
+    select ba.llc_id llc, ba.last_four acct, count(*) n
+      from jsonb_array_elements(v_res->'results') e
+      join bank_transaction t on t.id = (e->>'bank_transaction_id')::uuid
+      join bank_account ba on ba.id = t.bank_account_id
+     group by 1, 2;
+  select v into v_before from zz_before where k = 'act_dry_ALL';
+  out := out || format(E'\n  dry run over every pending debit\n    before: %s\n    after : %s', v_before, jsonb_build_object('coded', v_res->'coded', 'left_for_manual', v_res->'left_for_manual')::text);
+  for r in select coalesce(b.llc, a.llc) llc, coalesce(b.acct, a.acct) acct, coalesce(b.n, 0) bn, coalesce(a.n, 0) an
+             from zz_act_before b full join zz_act_after a on a.llc = b.llc and a.acct = b.acct order by 1, 2 loop
+    out := out || format(E'\n    rows it would code: %s acct %s  before=%s  after=%s%s', r.llc, r.acct, r.bn, r.an, case when r.bn <> r.an then '   <-- changed' else '' end);
+  end loop;
+  out := out || format(E'\n    (1053 rows it would code: before=%s after=%s)',
+    coalesce((select n from zz_act_before where acct = '1053'), 0), coalesce((select n from zz_act_after where acct = '1053'), 0));
 
   -- 5. A 1053 row that DOES match a rule: the flag decides ---------------------
   -- No 1053 row matches a rule today, so the test row's text is changed (inside
@@ -219,6 +253,30 @@ begin
   insert into transaction_allocation(bank_transaction_id, facility_id, expense_category_id, amount)
     select v_1053, null, 'e166ceb9-f6a5-4a78-9793-790297dc548a', abs(amount) from bank_transaction where id = v_1053;
   out := out || format(E'\n  code_transaction on the 1053 row (company-level, blank home): %s', public.code_transaction(v_1053, null, null, null, true));
+
+  -- 7. auto_code_transactions on a forced 1053 row: flag OFF codes it, flag ON leaves it ---
+  out := out || E'\n== 7. auto_code_transactions ON A FORCED 1053 ROW (rolled back) ==';
+  delete from transaction_allocation where bank_transaction_id in (v_1053, v_comcast);
+  update bank_transaction set status = 'pending_coding', category_id = null, facility_id = null, import_batch_id = 'ZZ_PROOF_BATCH'
+   where id in (v_1053, v_comcast);
+  update bank_account set exclude_from_auto_coding = false where llc_id = 'LLC-0013' and last_four = '1053';
+  v_res := public.auto_code_transactions('ZZ_PROOF_BATCH', false);
+  out := out || format(E'\n  7a flag OFF real run on the 2-row proof batch [1053 row, 3809 Comcast]: coded=%s left_for_manual=%s', v_res->>'coded', v_res->>'left_for_manual');
+  for r in select ba.last_four acct, left(t.id::text, 8) id, t.status, (t.category_id is not null) cat_set, (t.payee_vendor_id is not null) payee_set,
+                  (select count(*) from transaction_allocation a where a.bank_transaction_id = t.id) allocs
+             from bank_transaction t join bank_account ba on ba.id = t.bank_account_id where t.id in (v_1053, v_comcast) order by ba.last_four loop
+    out := out || format(E'\n    acct %s %s: status=%s category_set=%s payee_set=%s allocations=%s', r.acct, r.id, r.status, r.cat_set, r.payee_set, r.allocs);
+  end loop;
+  update bank_transaction set status = 'pending_coding', category_id = null, facility_id = null where id in (v_1053, v_comcast);
+  update bank_transaction set payee_vendor_id = null where id = v_1053;
+  update bank_account set exclude_from_auto_coding = true where llc_id = 'LLC-0013' and last_four = '1053';
+  v_res := public.auto_code_transactions('ZZ_PROOF_BATCH', false);
+  out := out || format(E'\n  7b flag ON  real run on the 2-row proof batch: coded=%s left_for_manual=%s', v_res->>'coded', v_res->>'left_for_manual');
+  for r in select ba.last_four acct, left(t.id::text, 8) id, t.status, (t.category_id is not null) cat_set, (t.payee_vendor_id is not null) payee_set,
+                  (select count(*) from transaction_allocation a where a.bank_transaction_id = t.id) allocs
+             from bank_transaction t join bank_account ba on ba.id = t.bank_account_id where t.id in (v_1053, v_comcast) order by ba.last_four loop
+    out := out || format(E'\n    acct %s %s: status=%s category_set=%s payee_set=%s allocations=%s', r.acct, r.id, r.status, r.cat_set, r.payee_set, r.allocs);
+  end loop;
 
   raise exception 'MANUAL-ONLY BANK ACCOUNT PROOF (rolled back):%', out;
 end
