@@ -39,3 +39,36 @@ export async function fetchDriverPayInfo(vendorIds) {
     overrides: rows.filter((r) => r.staff_id && r.payout_llc_override).map((r) => ({ id: r.staff_id, payout_llc_override: r.payout_llc_override })),
   };
 }
+
+/**
+ * The "Paid" tab's history: every transportation payout, newest first, from
+ * public.transport_payout_history() (migration 20261117190500). READ ONLY.
+ * It is a SECURITY DEFINER function because contractor_payment and vendor are
+ * finance-only while this page is open to app manager / executive director /
+ * office manager.
+ *
+ * @returns {Promise<{ live: boolean, payouts: Array<{
+ *   payout_id: string, pay_date: string, status: 'recorded'|'voided', payee_name: string,
+ *   paying_llc_id: string, paying_llc_name: string, method: string, reference: string|null,
+ *   net_amount: number, ride_list_recorded: boolean, ride_count: number,
+ *   rides: Array<{ ride_id, appointment_date, resident_name, cost_llc_id, cost_llc_name, amount }> }> }>}
+ *   `live` is false only when the function does not exist yet (migration not live).
+ * @throws on any other failure, so the tab can say so out loud
+ */
+export async function fetchTransportPayoutHistory(limit = 300) {
+  const { data, error } = await supabase.rpc("transport_payout_history", { p_limit: limit });
+  if (error) {
+    if (isMissingFunctionError(error)) return { live: false, payouts: [] };
+    throw new Error(error.message || "The paid transportation payouts could not be loaded.");
+  }
+  return {
+    live: true,
+    payouts: (data || []).map((r) => ({
+      ...r,
+      net_amount: Number(r.net_amount || 0),
+      ride_count: Number(r.ride_count || 0),
+      ride_list_recorded: r.ride_list_recorded === true,
+      rides: Array.isArray(r.rides) ? r.rides.map((x) => ({ ...x, amount: Number(x.amount || 0) })) : [],
+    })),
+  };
+}

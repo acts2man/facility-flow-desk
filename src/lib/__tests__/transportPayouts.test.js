@@ -62,7 +62,7 @@ describe("buildPayoutPreview (plain due-now list)", () => {
     expect(p.unpaid_total).toBe(0);
     expect(p.upcoming).toEqual({ count: 1, total: 90 });
   });
-  it("a paid ride dated after today is ignored; paid rides stay next to their driver", () => {
+  it("paid rides never appear on the due list: only unpaid rides are listed, in any company or driver", () => {
     const p = buildPayoutPreview([
       ride("p1", "2026-10-03", { payout_status: "paid" }),
       ride("p2", "2026-10-20", { payout_status: "paid" }),
@@ -70,10 +70,40 @@ describe("buildPayoutPreview (plain due-now list)", () => {
     ], "2026-10-10", name);
     expect(p.upcoming).toEqual({ count: 0, total: 0 });
     const drv = p.llcs[0].drivers[0];
-    expect(drv.paid.map(r => r.id)).toEqual(["p1"]);
     expect(drv.unpaid.map(r => r.id)).toEqual(["u1"]);
-    expect(p.llcs[0]).toMatchObject({ unpaid_total: 100, paid_total: 100 });
+    expect(drv).not.toHaveProperty("paid");
+    expect(drv).not.toHaveProperty("paid_total");
+    expect(p.llcs[0]).toMatchObject({ unpaid_total: 100 });
+    expect(p.llcs[0]).not.toHaveProperty("paid_total");
     expect(p.unpaid_total).toBe(100);
+  });
+  it("a company or driver with nothing unpaid is hidden completely (no '$200 paid' card with nothing left to pay)", () => {
+    const rides = [
+      // LLC-0001: only paid rides -> no company card at all
+      ride("a", "2026-10-02", { llc_id: "LLC-0001", payout_status: "paid", ride_total: 200 }),
+      // LLC-0002: one driver paid, another owed -> only the owed driver shows
+      ride("b", "2026-10-03", { driver_id: "d-paid-up", vendor_id: "v-paid-up", payout_status: "paid" }),
+      ride("c", "2026-10-04", { driver_id: "d-owed", vendor_id: "v-owed" }),
+    ];
+    const p = buildPayoutPreview(rides, "2026-10-20", (r) => r.driver_id);
+    expect(p.llcs.map((l) => l.llc_id)).toEqual(["LLC-0002"]);
+    expect(p.llcs[0].drivers.map((d) => d.driver_id)).toEqual(["d-owed"]);
+    expect(p.unpaid_total).toBe(100);
+  });
+  it("when everything is paid the list is empty (nothing to pay), not a card of paid rides", () => {
+    const p = buildPayoutPreview([ride("a", "2026-10-02", { payout_status: "paid" }), ride("b", "2026-10-03", { payout_status: "paid" })], "2026-10-20", name);
+    expect(p.llcs).toEqual([]);
+    expect(p.unpaid_total).toBe(0);
+  });
+  it("unpaid rides of ANY age still show; rides dated later still go to the gray 'upcoming' line", () => {
+    const p = buildPayoutPreview([
+      ride("old", "2025-01-15"),                // a very old unpaid ride
+      ride("now", "2026-10-20"),
+      ride("later", "2026-10-25", { ride_total: 40 }),
+    ], "2026-10-20", name);
+    expect(p.llcs[0].drivers[0].unpaid.map((r) => r.id)).toEqual(["old", "now"]);
+    expect(p.unpaid_total).toBe(200);
+    expect(p.upcoming).toEqual({ count: 1, total: 40 });
   });
   it("excluded and no-payer rides never reach the payout list; no-payer rides are reported apart", () => {
     const rides = [
@@ -83,9 +113,7 @@ describe("buildPayoutPreview (plain due-now list)", () => {
     ];
     const p = buildPayoutPreview(rides, "2026-10-20", name);
     expect(p.payerNotSet.map(r => r.id)).toEqual(["y"]);
-    const drv = p.llcs[0].drivers[0];
-    expect(drv.unpaid).toHaveLength(0);
-    expect(drv.paid.map(r => r.id)).toEqual(["z"]);
+    expect(p.llcs).toEqual([]);
     expect(p.unpaid_total).toBe(0);
   });
   it("splits 240 (LLC absorbs) from 960 (backbilled)", () => {
@@ -190,6 +218,29 @@ describe("paying-company migration contract", () => {
   it("does not rewrite rows, loosen the paid-state snapshot or apply itself", () => {
     expect(sql).not.toMatch(/\bupdate\s+public\.(resident_transportation|contractor_payment|check_register)\s+set\s+llc_id/i);
     expect(sql).not.toMatch(/create or replace function public\.transport_ride_paid_state/);
+    expect(sql).not.toMatch(/apply_migration/);
+  });
+});
+
+describe("payout history migration contract (the Paid tab)", () => {
+  const dir = path.resolve(__dirname, "../../../supabase/migrations");
+  const names = fs.readdirSync(dir).sort();
+  const file = names.find((f) => f.endsWith("_transport_payout_history.sql"));
+  const sql = file ? fs.readFileSync(path.join(dir, file), "utf8") : "";
+  it("exists and sorts after every other migration (so it is never refused as older than the ledger)", () => {
+    expect(file).toBeTruthy();
+    expect(names[names.length - 1]).toBe(file);
+  });
+  it("is a SECURITY DEFINER read gated like transport_driver_pay_info (payout tier OR finance, 42501, no anon)", () => {
+    expect(sql).toMatch(/create or replace function public\.transport_payout_history\(p_limit int default 300\)[\s\S]*?language plpgsql stable security definer/);
+    expect(sql).toMatch(/not \(public\.can_run_payout\(\) or public\.has_finance_access\(\)\)[\s\S]*?errcode = '42501'/);
+    expect(sql).toMatch(/revoke all on function public\.transport_payout_history\(int\) from public, anon/);
+    expect(sql).toMatch(/grant execute on function public\.transport_payout_history\(int\) to authenticated/);
+  });
+  it("reads the payout's own saved snapshot and the vendor name, and writes nothing", () => {
+    expect(sql).toMatch(/jsonb_each\(cp\.transport_ride_snapshot\)/);
+    expect(sql).toMatch(/nullif\(btrim\(v\.display_name\), ''\)/);
+    expect(sql).not.toMatch(/\b(insert\s+into|update\s+public\.|delete\s+from|create\s+trigger|alter\s+table|drop\s+)/i);
     expect(sql).not.toMatch(/apply_migration/);
   });
 });

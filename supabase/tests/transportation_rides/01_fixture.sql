@@ -86,7 +86,8 @@ create table public.contractor_payment (id uuid primary key default gen_random_u
   llc_id text, facility_id uuid, period_start date, period_end date, pay_date date, method text, reference text,
   bank_account_id uuid, gross numeric, adjustments_total numeric default 0, loan_deduction numeric default 0,
   net_amount numeric, payment_type text default 'contractor_payout', taxable_1099 boolean default true,
-  check_register_id uuid, status text default 'recorded', source text default 'manual', notes text, entered_by text);
+  check_register_id uuid, status text default 'recorded', source text default 'manual', notes text, entered_by text,
+  created_at timestamptz not null default now());  -- live column; the Paid tab orders by it
 -- Payout gate + helpers as live (2026-10-16). The gate reads a session flag here.
 create or replace function public.can_run_payout() returns boolean language sql stable as $$
   select coalesce(current_setting('test.can_run_payout', true), 'off') = 'on' $$;
