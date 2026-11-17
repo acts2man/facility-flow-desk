@@ -120,3 +120,28 @@ export async function claimReassignmentDecision(supabase, { requestId, patch }) 
   const row = Array.isArray(data) ? data[0] : null;
   return { claimed: !!row, request: row || null };
 }
+
+// ── RECURRING COPIES: move the task FIRST, then resolve the request ──────────
+// For an ordinary task Reassign claims the request first (first decision wins)
+// and then moves the task. For a recurring copy (task_type 'recurring_task')
+// the database can refuse the move: one copy per person per occurrence
+// (task_recurring_task_unique) and the guard task_recurring_task_guard. Claiming
+// first would leave the request saying "reassigned" on a task that never moved.
+// So for a recurring copy:
+//   1. moveTask()   — if it throws, nothing else runs and the request stays pending;
+//   2. claim()      — resolve the request (compare-and-set on status = 'pending');
+//   3. lost claim   — someone else decided the request first: revertTask() puts
+//                     the task back with its original assignee, and the result
+//                     is { claimed: false } ("Already actioned by someone else").
+// With no pending request, only moveTask() runs.
+// The three steps are passed in so this stays pure and testable.
+export async function reassignRecurringCopy({ hasRequest, moveTask, claim, revertTask }) {
+  await moveTask();
+  if (!hasRequest) return { claimed: true };
+  const { claimed } = await claim();
+  if (!claimed) {
+    await revertTask();
+    return { claimed: false };
+  }
+  return { claimed: true };
+}
