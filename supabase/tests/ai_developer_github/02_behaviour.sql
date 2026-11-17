@@ -534,7 +534,7 @@ select public.ai_dev_gh_apply_event('assess:good:2', 'issue_comment', 'created',
   'kind', 'issue_comment', 'sender', 'acts2man', 'issue_number', 4100, 'comment_id', 9011, 'comment_kind', 'assessment',
   'comment_text', '<!-- care-hub:assessment v1 ref=' || :'ref3' || ' -->' || E'\n' || 'Revised.' || E'\n' || '```json care-hub-assessment' || E'\n'
     || '{"intent":"Enter a former resident as a lead, and keep billing history intact","classification":"workflow_conflict","recommendation":"code_change",'
-    || '"protected_area":true,"confidence":"low","acceptance_criteria":["Billing history is not reopened by the new lead"],"tables":["lead"]}' || E'\n' || '```'));
+    || '"protected_area":true,"confidence":"low","acceptance_criteria":["Billing history is not reopened by the new lead"],"tables":["lead"],"evidence":["src/lib/duplicateCheck.js"]}' || E'\n' || '```'));
 select pg_temp.check((select revision = 2 and protected_area and confidence = 'low' from public.ai_developer_assessment where thread_id = :'th3'::uuid), 'a revised assessment replaces the record and counts the revision');
 select pg_temp.check((select protected_review from public.ai_developer_thread where id = :'th3'::uuid), 'a protected finding sets protected review on the thread');
 select pg_temp.check((select count(*) from public.ai_developer_assessment where thread_id = :'th3'::uuid) = 1, 'there is exactly one assessment per thread');
@@ -578,4 +578,131 @@ select public.ai_developer_assess_unblock(:'th5'::uuid);
 reset role; set role service_role;
 select pg_temp.check(exists (select 1 from jsonb_array_elements(public.ai_dev_assess_candidates(10)->'candidates') c where c->>'ticket_number' = 'TKT-01100'),
   'once an administrator clears the block the ticket is a candidate again');
+reset role;
+
+-- ===========================================================================================================================
+-- Stage C: an actionable, unprotected assessment becomes an engineering assignment by itself, and the ticket hears about it.
+-- ===========================================================================================================================
+-- A code change with no evidence is refused: evidence is the one mechanical sign that something was actually read.
+set role service_role;
+select public.ai_dev_gh_apply_event('assess:bad:6', 'issue_comment', 'created', jsonb_build_object(
+  'kind', 'issue_comment', 'sender', 'acts2man', 'issue_number', 4100, 'comment_id', 9020, 'comment_kind', 'assessment',
+  'comment_text', '<!-- care-hub:assessment v1 ref=' || :'ref3' || ' -->' || E'\n' || 'x' || E'\n' || '```json care-hub-assessment' || E'\n'
+    || '{"intent":"An intent that is long enough to be valid","classification":"bug","recommendation":"code_change","acceptance_criteria":["a"],"evidence":[]}' || E'\n' || '```'));
+select pg_temp.check(exists (select 1 from public.ai_developer_message where thread_id = :'th3'::uuid and kind = 'status' and body like '%needs at least one evidence path%'),
+  'a code change with no evidence is refused');
+
+-- a fresh ticket, assessed as actionable and unprotected
+\set tkt6 66666666-6666-6666-6666-666666666666
+insert into public.support_ticket (id, ticket_number, subject, description, category, status, page_context, ai_diagnosis, created_at) values
+ (:'tkt6', 'TKT-01200', 'The dashboard tile count is wrong after a discharge', 'It still counts the resident', 'dashboard', 'open', '{}', '{}', now() - interval '2 days');
+select public.ai_dev_assess_prepare(:'tkt6') as p6 \gset
+select (:'p6'::jsonb->>'thread_id') as th6 \gset
+select public.ai_dev_assess_reserve(:'th6', repeat('a', 64)) as r6 \gset
+select public.ai_dev_gh_claim_create((:'r6'::jsonb->>'link_id')::uuid);
+select public.ai_dev_gh_mark_sent((:'r6'::jsonb->>'link_id')::uuid, 4200, 'https://github.com/acts2man/facility-flow-desk/issues/4200');
+select ref::text as ref6 from public.ai_developer_github_link where id = (:'r6'::jsonb->>'link_id')::uuid \gset
+select public.ai_dev_gh_apply_event('assess:good:6', 'issue_comment', 'created', jsonb_build_object(
+  'kind', 'issue_comment', 'sender', 'acts2man', 'issue_number', 4200, 'comment_id', 9030, 'comment_kind', 'assessment',
+  'comment_text', '<!-- care-hub:assessment v1 ref=' || :'ref6' || ' -->' || E'\n' || 'The tile counts discharged residents.' || E'\n' || '```json care-hub-assessment' || E'\n'
+    || '{"intent":"See a tile count that matches the roster after a discharge","classification":"bug","recommendation":"code_change",'
+    || '"protected_area":false,"confidence":"high","modules":["dashboard"],"tables":["resident","assignment"],'
+    || '"requirements":["Count only residents with an active assignment"],"acceptance_criteria":["A discharged resident is not counted","The count matches the roster page"],'
+    || '"cross_module_risks":["The roster page uses the same helper"],"regression_tests":["occupancy counts"],"questions":[],'
+    || '"evidence":["src/pages/Dashboard.jsx:120","src/lib/census.js:18"],"summary":"A real bug in the tile query."}' || E'\n' || '```'));
+select pg_temp.check((select recommendation = 'code_change' and not protected_area and confidence = 'high' from public.ai_developer_assessment where thread_id = :'th6'::uuid), 'the actionable assessment is recorded');
+
+-- it is NOT dispatched while the switch is off
+select pg_temp.check((public.ai_dev_implement_candidates(5)->>'reason') like '%switched off%', 'automatic implementation is OFF by default');
+select pg_temp.expect_error('select public.ai_dev_implement_prepare(''' || :'th6' || ''')', 'P0001', 'prepare refuses while the switch is off');
+reset role;
+set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000c';
+select pg_temp.expect_error('select public.ai_developer_implement_set_config(true, 2, false, false)', '42501', 'a non-administrator cannot switch automatic implementation on');
+set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000a';
+select public.ai_developer_implement_set_config(true, 2, false, false) as icfg \gset
+select pg_temp.check((:'icfg'::jsonb->>'implement_enabled')::boolean and not (:'icfg'::jsonb->>'implement_release_auto')::boolean, 'an administrator switches it on; the release tick stays off');
+reset role;
+
+-- now it is a candidate, and the assignment carries the assessment verbatim
+set role service_role;
+select pg_temp.check(exists (select 1 from jsonb_array_elements(public.ai_dev_implement_candidates(5)->'candidates') c where c->>'thread_id' = :'th6'), 'the actionable assessment is a candidate');
+select public.ai_dev_implement_prepare(:'th6') as ip6 \gset
+select pg_temp.check((:'ip6'::jsonb->'assessment'->'acceptance_criteria'->>0) = 'A discharged resident is not counted'
+  and jsonb_array_length(:'ip6'::jsonb->'assessment'->'requirements') = 1
+  and (:'ip6'::jsonb->>'prior_issue')::int = 4200, 'the implementation context carries the assessment and the assessment issue');
+select public.ai_dev_implement_reserve(:'th6', repeat('b', 64)) as ir6 \gset
+select pg_temp.check(not (:'ir6'::jsonb->>'reused')::boolean and not (:'ir6'::jsonb->>'release_auto')::boolean
+  and (select kind = 'implement' and status = 'reserved' and not release_auto from public.ai_developer_github_link where id = (:'ir6'::jsonb->>'link_id')::uuid),
+  'the implementation assignment is reserved with no release tick');
+select pg_temp.check((select engineering_status from public.ai_developer_thread where id = :'th6'::uuid) = 'in_progress', 'the thread moves to in progress');
+select pg_temp.check(exists (select 1 from public.ai_developer_message where thread_id = :'th6'::uuid and kind = 'status'
+    and body like '%the CRM sent the implementation assignment itself%2 acceptance criteria%' and body like '%A person reviews the pull request.%'),
+  'the thread records that the CRM dispatched it, and that a person reviews the pull request');
+select pg_temp.check(not exists (select 1 from jsonb_array_elements(public.ai_dev_implement_candidates(5)->'candidates') c where c->>'thread_id' = :'th6'), 'it is never dispatched twice');
+select pg_temp.expect_error('select public.ai_dev_implement_reserve(''' || :'th6' || ''', ''' || repeat('c', 64) || ''')', 'P0001', 'a second implementation assignment is refused');
+
+-- the release tick needs BOTH switches
+reset role;
+set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000a';
+select public.ai_developer_implement_set_config(true, 5, true, false);
+select public.ai_developer_github_release_set(true);
+reset role; set role service_role;
+\set tkt7 77777777-7777-7777-7777-777777777777
+insert into public.support_ticket (id, ticket_number, subject, description, category, status, page_context, ai_diagnosis, created_at) values
+ (:'tkt7', 'TKT-01201', 'A second unprotected bug', 'x', 'dashboard', 'open', '{}', '{}', now() - interval '2 days');
+select public.ai_dev_assess_prepare(:'tkt7') as p7 \gset
+select (:'p7'::jsonb->>'thread_id') as th7 \gset
+select public.ai_dev_assess_reserve(:'th7', repeat('d', 64)) as r7 \gset
+select public.ai_dev_gh_claim_create((:'r7'::jsonb->>'link_id')::uuid);
+select public.ai_dev_gh_mark_sent((:'r7'::jsonb->>'link_id')::uuid, 4300, 'https://github.com/acts2man/facility-flow-desk/issues/4300');
+select ref::text as ref7 from public.ai_developer_github_link where id = (:'r7'::jsonb->>'link_id')::uuid \gset
+select public.ai_dev_gh_apply_event('assess:good:7', 'issue_comment', 'created', jsonb_build_object(
+  'kind', 'issue_comment', 'sender', 'acts2man', 'issue_number', 4300, 'comment_id', 9040, 'comment_kind', 'assessment',
+  'comment_text', '<!-- care-hub:assessment v1 ref=' || :'ref7' || ' -->' || E'\n' || 'y' || E'\n' || '```json care-hub-assessment' || E'\n'
+    || '{"intent":"Another intent that is long enough","classification":"bug","recommendation":"code_change","protected_area":false,"confidence":"medium",'
+    || '"acceptance_criteria":["x"],"evidence":["src/pages/Dashboard.jsx:1"]}' || E'\n' || '```'));
+select public.ai_dev_implement_reserve(:'th7', repeat('e', 64)) as ir7 \gset
+select pg_temp.check((:'ir7'::jsonb->>'release_auto')::boolean and (select release_auto from public.ai_developer_github_link where id = (:'ir7'::jsonb->>'link_id')::uuid),
+  'with both switches on, the assignment carries the release tick - and the gate still decides for itself');
+select pg_temp.check(exists (select 1 from public.ai_developer_message where thread_id = :'th7'::uuid and kind = 'status' and body like '%may be released automatically if the independent gate%'), 'the thread says the gate decides');
+
+-- PROTECTED: investigation is allowed, implementation is not
+select pg_temp.check((select protected_area from public.ai_developer_assessment where thread_id = :'th3'::uuid), 'the protected assessment is on record (investigation happened)');
+select pg_temp.check(not exists (select 1 from jsonb_array_elements(public.ai_dev_implement_candidates(20)->'candidates') c where c->>'thread_id' = :'th3'), 'a protected assessment is never a candidate for automatic implementation');
+select pg_temp.expect_error('select public.ai_dev_implement_prepare(''' || :'th3' || ''')', 'P0001', 'prepare refuses protected work');
+select pg_temp.expect_error('select public.ai_dev_implement_reserve(''' || :'th3' || ''', ''' || repeat('f', 64) || ''')', 'P0001', 'reserve refuses protected work');
+
+-- the daily limit and low confidence also stop it
+reset role;
+set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000a';
+select public.ai_developer_implement_set_config(true, 0, false, false);
+reset role; set role service_role;
+select pg_temp.check((public.ai_dev_implement_candidates(5)->>'reason') like '%daily implementation limit%', 'the daily implementation limit stops the dispatcher');
+reset role;
+set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000a';
+select public.ai_developer_implement_set_config(true, 5, false, false);
+reset role; set role service_role;
+
+-- the ticket heard all of it, as internal notes, and the reporter heard nothing
+select pg_temp.check((select count(*) from public.ticket_message where ticket_id = :'tkt6'::uuid and is_internal and author_kind = 'ai' and body like 'AI Developer:%') >= 3,
+  'every thread line is mirrored into the ticket as an internal note');
+select pg_temp.check(exists (select 1 from public.ticket_message where ticket_id = :'tkt6'::uuid and is_internal and body like '%implementation assignment itself%'),
+  'the ticket records that the CRM dispatched the implementation itself');
+select pg_temp.check(not exists (select 1 from public.ticket_message where ticket_id = :'tkt6'::uuid and not is_internal),
+  'the reporter sees nothing while report_to_reporter is off');
+select pg_temp.check((select first_response_at is null from public.support_ticket where id = :'tkt6'::uuid), 'an internal note does not count as the first response to the reporter');
+
+-- with report_to_reporter on, exactly one public reply once the work is merged
+reset role;
+set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000a';
+select public.ai_developer_implement_set_config(true, 5, false, true);
+reset role; set role service_role;
+update public.ai_developer_github_link set pr_merged = true where id = (:'ir6'::jsonb->>'link_id')::uuid;
+insert into public.ai_developer_message (thread_id, author_kind, kind, body) values (:'th6'::uuid, 'system', 'status', 'GitHub: the pull request was merged.');
+insert into public.ai_developer_message (thread_id, author_kind, kind, body) values (:'th6'::uuid, 'system', 'status', 'GitHub: deployment verified.');
+select pg_temp.check((select count(*) from public.ticket_message where ticket_id = :'tkt6'::uuid and not is_internal and metadata ? 'ai_developer_outcome') = 1,
+  'exactly one public reply reaches the reporter, however many status lines follow');
+select pg_temp.check((select body like '%the change has been made%reply here%' from public.ticket_message where ticket_id = :'tkt6'::uuid and not is_internal and metadata ? 'ai_developer_outcome'),
+  'the public reply is fixed, plain wording - never the raw status text');
+select pg_temp.check((select first_response_at is not null from public.support_ticket where id = :'tkt6'::uuid), 'a reply the reporter can see does count as the first response');
 reset role;

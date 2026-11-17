@@ -124,6 +124,16 @@ export type AssignmentInput = {
   clarifications?: string;               // follow-up: the administrator's redacted answers
   priorIssue?: number | null;            // follow-up / implement: the issue this continues
   plan?: { text: string; sha256: string } | null;   // implement: the approved plan, verbatim
+  /**
+   * implement: the ASSESSMENT this work comes from, verbatim, when the CRM dispatched the assignment itself (Stage C).
+   * It travels instead of an administrator's approved plan: the requirements and acceptance criteria are the ones the
+   * assessment recorded, so nobody re-types or re-interprets them between the ticket and the branch.
+   */
+  assessment?: {
+    intent?: string; classification?: string; confidence?: string; summary?: string;
+    requirements?: string[]; acceptance_criteria?: string[]; cross_module_risks?: string[];
+    regression_tests?: string[]; modules?: string[]; tables?: string[]; evidence?: string[];
+  } | null;
   /** The administrator ticked "allow automatic release if eligible" (only ever honoured for autonomous, unprotected work). Part of the approved text, so part of the hash. */
   releaseAuto?: boolean;
 };
@@ -149,8 +159,11 @@ export async function buildAssignment(i: AssignmentInput): Promise<{ title: stri
   const protectedHere = i.protectedReview || !!mod?.protectedReview;
   if (i.kind === "implement") {
     if (protectedHere) throw new Error("an implementation assignment is never created for a protected module: Claude Code produces a plan only");
-    if (!i.plan?.text || !/^[0-9a-f]{64}$/.test(i.plan.sha256)) throw new Error("an implementation assignment needs the approved plan and its sha256");
-    if (i.plan.text.trim().length > 7000) throw new Error("the approved plan is too long to send whole; shorten it and approve it again");
+    const hasAssessment = !!(i.assessment && (i.assessment.acceptance_criteria?.length));
+    if (!hasAssessment) {
+      if (!i.plan?.text || !/^[0-9a-f]{64}$/.test(i.plan.sha256)) throw new Error("an implementation assignment needs the approved plan and its sha256, or an assessment with acceptance criteria");
+      if (i.plan.text.trim().length > 7000) throw new Error("the approved plan is too long to send whole; shorten it and approve it again");
+    }
   }
   // An assessment is a read, so it is the same in a protected area - what it may lead to is not. Otherwise: protected work stays
   // plan-only, and unprotected investigation / follow-up assignments run the whole cycle autonomously ("implement" keeps its meaning).
@@ -170,6 +183,22 @@ export async function buildAssignment(i: AssignmentInput): Promise<{ title: stri
   lines.push("", "## Report (redacted)", "", `**${oneLine(i.subject)}**`, "", clip(i.report.trim(), 4000) || "(no description)");
   if (i.clarifications?.trim()) lines.push("", "## Administrator's answers (redacted)", "", clip(i.clarifications.trim(), 3000));
   if (i.kind === "implement" && i.plan) lines.push("", `## Approved plan (sha256 \`${await sha256Hex(i.plan.text.trim())}\` of the trimmed text below)`, "", i.plan.text.trim());
+  if (i.kind === "implement" && i.assessment?.acceptance_criteria?.length) {
+    const a = i.assessment;
+    const bullets = (label: string, xs?: string[]) => (xs?.length ? ["", `**${label}**`, ...xs.map((x) => `- ${cleanText(x)}`)] : []);
+    lines.push("", "## The assessment this comes from (recorded by the earlier assessment run - implement THIS, do not re-scope it)", "",
+      `- Intent: ${oneLine(cleanText(a.intent ?? ""))}`,
+      `- Kind: ${a.classification ?? "not stated"} (confidence ${a.confidence ?? "unknown"})`,
+      ...(a.summary ? [`- Summary: ${oneLine(cleanText(a.summary))}`] : []),
+      ...bullets("Requirements", a.requirements),
+      ...bullets("Acceptance criteria - each one needs a test or a stated reason it cannot have one", a.acceptance_criteria),
+      ...bullets("Cross-module risks the assessment found", a.cross_module_risks),
+      ...bullets("Existing tests that must still pass", a.regression_tests),
+      ...bullets("What the assessment read", a.evidence),
+      "",
+      "If the work turns out to need anything protected (billing, payroll, payments, access control, resident data, the database, CI, agent configuration), or the acceptance criteria turn out to be wrong, STOP: post a plan comment, add `care-hub:protected-review`, and change nothing.",
+      "Check the knowledge system before you code and record what you verified afterwards (`node scripts/agent/knowledge.mjs query --text \"...\"`, `arch.mjs db <table>`, then `knowledge.mjs add` / `repin`). A pull request that changes a file the knowledge store cites must re-pin that record, and CI fails if it does not.");
+  }
   if (mode === "assess") {
     lines.push("", "## What the assessment must answer", "",
       "1. **Intent** - what the reporter is trying to achieve, in their terms. Not a restatement of the subject.",

@@ -55,6 +55,7 @@ export async function assemble(p: any, kind: AssignmentKind, reportText: string 
     clarifications: kind === "followup" ? String(p.answers ?? "") : kind === "implement" ? String(p.answers ?? "") : undefined,
     priorIssue: p.prior_issue ?? null,
     plan: kind === "implement" && p.plan ? { text: String(p.plan.text), sha256: String(p.plan.sha256) } : null,
+    assessment: kind === "implement" && p.assessment && typeof p.assessment === "object" ? p.assessment : null,
     releaseAuto,
   };
   return buildAssignment(input);
@@ -158,6 +159,12 @@ export async function handleRefresh(d: RefreshDeps, input: any): Promise<Res> {
   return res(200, { synced: applied, links: await d.status(input.thread_id) });
 }
 
+export type ImplementDeps = Omit<AssessDeps, "candidates" | "prepare" | "reserve"> & {
+  candidates(limit: number): Promise<{ candidates: any[]; reason?: string; limit_left?: number }>;
+  prepare(threadId: string): Promise<any>;
+  reserve(threadId: string, bodySha256: string): Promise<{ reused: boolean; link_id: string; ref: string; seq: number; status?: string; issue_number?: number | null; release_auto?: boolean }>;
+};
+
 // ---- autonomous ticket assessment (Stage B) ------------------------------------------------------------------------------
 export type AssessDeps = {
   /** Service-role reads/writes. The dispatcher has no session: the database decides eligibility, the cap and the dedupe. */
@@ -239,6 +246,69 @@ export async function handleAssess(d: AssessDeps, input: any): Promise<Res> {
     }
     results.push({ ticket: ticket.number, outcome: recorded ? "dispatched" : "created_not_recorded", issue_number: issue.number, reused_existing_issue: existing,
                    ...(recorded ? {} : { reason: String((lastErr as Error)?.message ?? lastErr).slice(0, 200) }) });
+  }
+  return res(200, { dispatched: results.filter((r) => r.outcome === "dispatched").length, considered: candidates.length, limit_left: list?.limit_left ?? null, results });
+}
+
+/**
+ * One dispatcher pass for IMPLEMENTATION: an assessment that recommends a code change, in no protected area, with acceptance
+ * criteria and evidence, becomes an engineering assignment without an administrator re-typing it.
+ *
+ * The eligibility rules are the database's (ai_dev_implement_candidates / _prepare / _reserve) - this only carries the text.
+ * The assignment is a normal `implement` assignment, so every later safeguard still applies: the protected-path policy and
+ * the guard hook inside the run, the protected-code check on the pull request, human review, and the independent release gate
+ * (which re-decides eligibility, the checks and the exact commit for itself even when the release tick is set).
+ */
+export async function handleImplementDispatch(d: ImplementDeps, input: any): Promise<Res> {
+  const limit = Math.max(1, Math.min(3, Number(input?.limit) || 1));
+  let list: Awaited<ReturnType<ImplementDeps["candidates"]>>;
+  try { list = await d.candidates(limit); } catch (e) { return refusal(e); }
+  const candidates = Array.isArray(list?.candidates) ? list.candidates.slice(0, limit) : [];
+  if (!candidates.length) return res(200, { dispatched: 0, considered: 0, reason: list?.reason ?? "no eligible assessment" });
+
+  let names: string[];
+  try { names = await d.residentNames(); } catch { return res(503, { error: "the resident-name check could not run, so nothing was dispatched" }); }
+
+  const results: Array<Record<string, unknown>> = [];
+  for (const c of candidates) {
+    const threadId = String(c?.thread_id ?? "");
+    const label = String(c?.ticket_number ?? threadId.slice(0, 8));
+    if (!uuid(threadId)) { results.push({ thread: label, outcome: "skipped", reason: "bad thread id" }); continue; }
+    let p: any;
+    try { p = await d.prepare(threadId); } catch (e) { results.push({ thread: label, outcome: "skipped", reason: String((e as Error)?.message ?? e).slice(0, 200) }); continue; }
+    let preview;
+    try { preview = await assemble(p, "implement", undefined, ZERO_REF); }
+    catch (e) { results.push({ thread: label, outcome: "skipped", reason: String((e as Error)?.message ?? e).slice(0, 200) }); continue; }
+    const findings: Finding[] = scanAssignment(preview.title + "\n" + preview.body, names);
+    if (findings.length) {
+      const reason = `the assignment text contains ${findings.reduce((n, f) => n + f.count, 0)} item(s) that look personal or financial (${findings.map((f) => f.kind).join(", ")})`;
+      try { await d.block(threadId, reason); } catch { /* recorded best effort */ }
+      results.push({ thread: label, outcome: "blocked", reason });
+      continue;
+    }
+    let r: Awaited<ReturnType<ImplementDeps["reserve"]>>;
+    try { r = await d.reserve(threadId, preview.bodySha256); } catch (e) { results.push({ thread: label, outcome: "skipped", reason: String((e as Error)?.message ?? e).slice(0, 200) }); continue; }
+    const link = await d.linkForSend(r.link_id);
+    if (link.status !== "reserved") { results.push({ thread: label, outcome: "already", issue_number: link.issue_number }); continue; }
+    if (!(await d.claimCreate(link.id))) { results.push({ thread: label, outcome: "already", reason: "another dispatcher is creating this issue" }); continue; }
+    let issue: { number: number; html_url: string } | null = null; let existing = false;
+    try {
+      await d.gh.ensureLabels();
+      const found = await d.gh.findIssueByRef(link.ref);
+      if (found) { issue = found; existing = true; }
+      else { const final = await assemble(p, "implement", undefined, link.ref); issue = await d.gh.createIssue(final.title, final.body, final.labels); }
+    } catch (e) {
+      const why = String((e as Error)?.message ?? e).slice(0, 250);
+      const maybe = await d.gh.findIssueByRef(link.ref).catch(() => null);
+      if (!maybe) { await d.markFailed(link.id, why).catch(() => {}); results.push({ thread: label, outcome: "failed", reason: why }); continue; }
+      issue = maybe; existing = true;
+    }
+    let recorded = false, lastErr: unknown = null;
+    for (let i = 0; i < 3 && !recorded; i++) {
+      try { await d.markSent(link.id, issue.number, issue.html_url); recorded = true; } catch (e) { lastErr = e; }
+    }
+    results.push({ thread: label, outcome: recorded ? "dispatched" : "created_not_recorded", issue_number: issue.number, release_auto: r.release_auto ?? false,
+                   reused_existing_issue: existing, ...(recorded ? {} : { reason: String((lastErr as Error)?.message ?? lastErr).slice(0, 200) }) });
   }
   return res(200, { dispatched: results.filter((r) => r.outcome === "dispatched").length, considered: candidates.length, limit_left: list?.limit_left ?? null, results });
 }

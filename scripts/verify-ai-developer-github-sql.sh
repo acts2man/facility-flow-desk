@@ -17,12 +17,12 @@ createdb -h "$WORK/run" -p "$PORT" -U postgres t
 run -d t -q -f "$W/01_fixture.sql" >/dev/null
 run -d t -q -f "$T/01_fixture.sql" >/dev/null
 run -d t -q -f "$G/01_fixture.sql" >/dev/null
-for m in "$REPO"/supabase/migrations/*_ai_developer_queue.sql "$REPO"/supabase/migrations/*_ai_developer_worker_queue.sql "$REPO"/supabase/migrations/*_ai_developer_worker_integration.sql "$REPO"/supabase/migrations/*_ai_developer_ticket_threads.sql "$REPO"/supabase/migrations/*_ai_developer_github_handoff.sql "$REPO"/supabase/migrations/*_ai_developer_direct_assignments.sql "$REPO"/supabase/migrations/*_ai_developer_github_comment_sync.sql "$REPO"/supabase/migrations/*_ai_developer_autonomous_cycle.sql "$REPO"/supabase/migrations/*_ai_developer_safe_release.sql "$REPO"/supabase/migrations/*_ai_developer_ticket_assessment.sql; do
+for m in "$REPO"/supabase/migrations/*_ai_developer_queue.sql "$REPO"/supabase/migrations/*_ai_developer_worker_queue.sql "$REPO"/supabase/migrations/*_ai_developer_worker_integration.sql "$REPO"/supabase/migrations/*_ai_developer_ticket_threads.sql "$REPO"/supabase/migrations/*_ai_developer_github_handoff.sql "$REPO"/supabase/migrations/*_ai_developer_direct_assignments.sql "$REPO"/supabase/migrations/*_ai_developer_github_comment_sync.sql "$REPO"/supabase/migrations/*_ai_developer_autonomous_cycle.sql "$REPO"/supabase/migrations/*_ai_developer_safe_release.sql "$REPO"/supabase/migrations/*_ai_developer_ticket_assessment.sql "$REPO"/supabase/migrations/*_ai_developer_auto_implement.sql; do
   run -d t -q -f "$m" >/dev/null
 done
 # Supabase grants the service role every public table by default; the proofs read tables as that role.
 run -d t -q -c "grant usage on schema public to service_role; grant all on all tables in schema public to service_role" >/dev/null
 run -d t -f "$G/02_behaviour.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee "$WORK/out.txt"
 ! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
-[ "$(grep -c PASS "$WORK/out.txt")" -ge 85 ] || { echo "FAIL: fewer than 85 PASS lines"; exit 1; }
+[ "$(grep -c PASS "$WORK/out.txt")" -ge 110 ] || { echo "FAIL: fewer than 110 PASS lines"; exit 1; }
 echo "ALL PROOFS PASSED"

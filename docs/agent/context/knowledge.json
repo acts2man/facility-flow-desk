@@ -388,7 +388,8 @@
    "evidence": [
     {
      "path": "CLAUDE.md",
-     "sha": "d8187f9a3c1b7d940c4cf1f5178fc36512ade989"
+     "heading": "10. USER ROLES AND ACCESS",
+     "sha": "e6f6f18cfba01d5696e3879644a5b1123d9871a5"
     }
    ],
    "added_at": "2026-11-17",
@@ -541,19 +542,20 @@
    "evidence": [
     {
      "path": "supabase/migrations/20261118030000_ai_developer_ticket_assessment.sql",
-     "sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+     "sha": "610414219b01de82e2c6cfa109d1f9f43a95cbbc"
     },
     {
      "path": "src/lib/aiDeveloperAssessment.js",
-     "sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+     "sha": "2b57c2843fbefc2514982c99480ab0e0df60c05f"
     },
     {
      "path": "docs/agent/TICKET_ASSESSMENT.md",
-     "sha": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+     "sha": "86e39e8dd57aa4f5a720934e1697909e30d7f005"
     }
    ],
    "added_at": "2026-11-17",
-   "added_by": "stage-b"
+   "added_by": "stage-b",
+   "repinned_at": "2026-11-17"
   },
   {
    "id": "writes-go-through-paginated-fetch",

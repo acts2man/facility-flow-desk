@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { splitStatements, splitTopLevel, firstParenBody } from "../../../infra/agent/lib/sqlStatements.mjs";
 import { foldSql, foldStatement, prepareInner, buildDbIndex, describeTable, describeFunction, tableUsers, searchDb, compareWithBaseline, migrationFiles } from "../../../infra/agent/lib/dbIndex.mjs";
-import { loadKnowledge, loadBaseline, validateKnowledge, checkFreshness, queryKnowledge, makeEntry, isAuthoritative, sectionText, evidenceSha, LEVELS, AUTHORITATIVE_LEVELS } from "../../../infra/agent/lib/knowledge.mjs";
+import { loadKnowledge, loadBaseline, validateKnowledge, checkFreshness, queryKnowledge, makeEntry, isAuthoritative, recordsNeedingRepin, sectionText, evidenceSha, LEVELS, AUTHORITATIVE_LEVELS } from "../../../infra/agent/lib/knowledge.mjs";
 import { buildIndex } from "../../../infra/agent/lib/archIndex.mjs";
 
 const ROOT = path.resolve(__dirname, "../../..");
@@ -290,5 +290,71 @@ describe("the knowledge store keeps facts, beliefs and holes apart", () => {
     const e = makeEntry({ root: ROOT, id: "made-by-hand", topic: "x", statement: "A statement long enough to be valid.", provenance: "verified_code", evidence: ["src/lib/dateLA.js", "does/not/exist.js"], addedBy: "t" });
     expect(e.evidence[0].sha).toMatch(/^[0-9a-f]{40}$/);
     expect(e.evidence[1].sha).toBeNull();
+  });
+});
+
+// The re-pin gate is the only mechanical reason an engineering run has to OPEN the knowledge store rather than only write to
+// it: change a file the store cites and CI makes you re-read the record. These tests are about who the gate blames.
+describe("the re-pin gate blames the change that staled a record, nobody else", () => {
+  const knowledge = {
+    entries: [
+      { id: "a", provenance: "verified_code", evidence: [{ path: "src/a.js", sha: "old" }] },
+      { id: "b", provenance: "documented", evidence: [{ path: "CLAUDE.md", heading: "H", sha: "old" }] },
+      { id: "fresh", provenance: "verified_code", evidence: [{ path: "src/a.js", sha: "current" }] },
+    ],
+  };
+  const freshness = { stale: [
+    { id: "a", reasons: ["evidence changed since it was recorded: src/a.js"] },
+    { id: "b", reasons: ["evidence changed since it was recorded: CLAUDE.md (\"H\")"] },
+  ] };
+
+  it("lists a stale record whose evidence THIS change touched", () => {
+    const r = recordsNeedingRepin({ knowledge, freshness, changedFiles: ["src/a.js", "src/unrelated.js"] });
+    expect(r.map((x) => x.id)).toEqual(["a"]);
+    expect(r[0].changed_evidence).toEqual(["src/a.js"]);
+    expect(r[0].reasons[0]).toMatch(/changed since it was recorded/);
+  });
+
+  it("does NOT list a record that was already stale before this change - that is somebody else's re-read", () => {
+    expect(recordsNeedingRepin({ knowledge, freshness, changedFiles: ["src/elsewhere.js"] })).toEqual([]);
+    expect(recordsNeedingRepin({ knowledge, freshness, changedFiles: [] })).toEqual([]);
+  });
+
+  it("does NOT list a record that is still fresh, even when the change touched the file it cites", () => {
+    // "fresh" cites src/a.js too but is not in the stale list, so touching that file is not by itself a failure.
+    const r = recordsNeedingRepin({ knowledge, freshness, changedFiles: ["src/a.js", "CLAUDE.md"] });
+    expect(r.map((x) => x.id)).toEqual(["a", "b"]);
+    expect(r.map((x) => x.id)).not.toContain("fresh");
+  });
+
+  it("takes a Set as readily as an array, because the caller builds one from git output", () => {
+    expect(recordsNeedingRepin({ knowledge, freshness, changedFiles: new Set(["CLAUDE.md"]) }).map((x) => x.id)).toEqual(["b"]);
+  });
+
+  it("the committed store is clean against itself: nothing cited is stale right now", () => {
+    const k = loadKnowledge(ROOT);
+    const f = checkFreshness({ knowledge: k, root: ROOT });
+    const every = new Set(k.entries.flatMap((e) => (e.evidence ?? []).map((x) => x.path)));
+    // Pretend this change touched EVERY cited file: with a clean store nothing is owed, which is what main must look like.
+    expect(recordsNeedingRepin({ knowledge: k, freshness: f, changedFiles: every })).toEqual([]);
+  });
+
+  it("the CI job actually runs the gate against the pull request's base", () => {
+    const wf = fs.readFileSync(path.join(ROOT, ".github/workflows/care-hub-pr.yml"), "utf8");
+    expect(wf).toMatch(/knowledge\.mjs check --changed-since/);
+    expect(wf).toMatch(/fetch-depth: 0/);                                   // the diff needs the base commit
+  });
+
+  it("repin keeps a section pin a section pin", () => {
+    // Re-pinning a record that cites one SECTION must not widen it to the whole document: that would make the record go stale
+    // on every unrelated edit, which is exactly what section pinning exists to prevent.
+    const heading = "3. ABSOLUTE ARCHITECTURE RULES";
+    const e = makeEntry({ root: ROOT, id: "x", topic: "t", statement: "A statement long enough to be valid.", provenance: "documented",
+                          evidence: [{ path: "CLAUDE.md", heading }], addedBy: "t" });
+    expect(e.evidence[0].heading).toBe(heading);
+    expect(e.evidence[0].sha).toBe(evidenceSha(ROOT, { path: "CLAUDE.md", heading }));
+    expect(e.evidence[0].sha).not.toBe(evidenceSha(ROOT, { path: "CLAUDE.md" }));
+    const cli = fs.readFileSync(path.join(ROOT, "scripts/agent/knowledge.mjs"), "utf8");
+    expect(cli).toMatch(/x\.heading \? \{ path: x\.path, heading: x\.heading \} : x\.path/);
   });
 });

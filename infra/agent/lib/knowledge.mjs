@@ -158,6 +158,25 @@ export function checkFreshness({ knowledge, root, today = new Date().toISOString
   return { entries: out, stale: out.filter((x) => x.stale), fresh_count: out.filter((x) => !x.stale).length };
 }
 
+/**
+ * Which records does THIS change have to re-pin? A record is listed when it is stale AND one of the files it cites is in
+ * `changedFiles`. That second condition is the whole point: a record staled by an earlier change belongs to whoever made that
+ * change, and failing a build over it would turn every documentation edit into a red build for the next person along.
+ *
+ * `freshness` is passed in rather than recomputed so the caller pays for the git read once.
+ */
+export function recordsNeedingRepin({ knowledge, freshness, changedFiles }) {
+  const changed = changedFiles instanceof Set ? changedFiles : new Set(changedFiles ?? []);
+  const stale = new Map((freshness?.stale ?? []).map((s) => [s.id, s]));
+  const out = [];
+  for (const e of knowledge.entries ?? []) {
+    if (!stale.has(e.id)) continue;
+    const hits = (e.evidence ?? []).map((x) => x.path).filter((pth) => changed.has(pth));
+    if (hits.length) out.push({ id: e.id, provenance: e.provenance, changed_evidence: hits, reasons: stale.get(e.id).reasons });
+  }
+  return out;
+}
+
 /** True only for a record an agent may state as fact. */
 export function isAuthoritative(entry, freshness = null) {
   if (!AUTHORITATIVE_LEVELS.includes(entry?.provenance)) return false;
