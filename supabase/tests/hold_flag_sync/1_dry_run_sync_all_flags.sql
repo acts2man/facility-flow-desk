@@ -1,5 +1,5 @@
 -- Dry run: every derived billing flag the NEW sync_resident_billing_flags(NULL)
--- (migration 20261117180100) would ADD or DELETE if it ran for ALL residents.
+-- (migration 20261117181500) would ADD or DELETE if it ran for ALL residents.
 --
 -- READ-ONLY. One transaction, ends in ROLLBACK. No DDL, no writes: the new
 -- function does not exist on live yet, so this reproduces its logic as a single

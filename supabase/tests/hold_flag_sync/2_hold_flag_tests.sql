@@ -1,4 +1,4 @@
--- Tests for migration 20261117180100_audit_and_sync_hold_billing_flags.sql.
+-- Tests for migration 20261117181500_audit_and_sync_hold_billing_flags.sql.
 -- Everything runs in ONE transaction that ends in ROLLBACK.
 --
 -- !! This file CREATES OR REPLACES functions and triggers (it loads the migration
@@ -52,7 +52,7 @@ delete from collection_payment_plan where resident_id='aaaaaaaa-0000-0000-0000-0
 -- ---------------------------------------------------------------------------
 -- Load the migration under test (inside this transaction).
 -- ---------------------------------------------------------------------------
-\ir ../../migrations/20261117180100_audit_and_sync_hold_billing_flags.sql
+\ir ../../migrations/20261117181500_audit_and_sync_hold_billing_flags.sql
 
 -- (a) a hold insert creates the Out of Facility flag
 insert into resident_hold_event (id, resident_id, status)
