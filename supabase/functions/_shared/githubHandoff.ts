@@ -118,6 +118,8 @@ export type AssignmentInput = {
   clarifications?: string;               // follow-up: the administrator's redacted answers
   priorIssue?: number | null;            // follow-up / implement: the issue this continues
   plan?: { text: string; sha256: string } | null;   // implement: the approved plan, verbatim
+  /** The administrator ticked "allow automatic release if eligible" (only ever honoured for autonomous, unprotected work). Part of the approved text, so part of the hash. */
+  releaseAuto?: boolean;
 };
 
 /** Hidden HTML comments, zero-width / bidi / control characters and footer-look-alike lines would let the issue say one thing to the administrator and another to the agent. */
@@ -134,7 +136,7 @@ export const MODE_TEXT: Record<IssueMode, string> = {
   implement: "IMPLEMENT THE APPROVED PLAN below and open a DRAFT pull request.",
 };
 
-export async function buildAssignment(i: AssignmentInput): Promise<{ title: string; body: string; bodySha256: string; labels: string[]; protectedReview: boolean; moduleId: string | null; mode: IssueMode }> {
+export async function buildAssignment(i: AssignmentInput): Promise<{ title: string; body: string; bodySha256: string; labels: string[]; protectedReview: boolean; moduleId: string | null; mode: IssueMode; releaseAuto: boolean }> {
   const mod = CRM_MODULES.find((m) => m.id === i.moduleId) ?? null;
   const cls = (i.classification && (CLASSIFICATION_LABELS as Record<string, string>)[i.classification]) || "Not classified";
   const protectedHere = i.protectedReview || !!mod?.protectedReview;
@@ -152,6 +154,8 @@ export async function buildAssignment(i: AssignmentInput): Promise<{ title: stri
   lines.push(`- CRM module: ${mod ? `${mod.label}${protectedHere ? " - PROTECTED" : ""}` : "not identified"}`);
   lines.push(`- Classification: ${cls}`);
   lines.push(`- Mode: **${MODE_TEXT[mode]}**`);
+  const releaseAuto = mode === "autonomous" && i.releaseAuto === true;
+  if (releaseAuto) lines.push("- Release: **automatic merge allowed** only if an independent release gate finds the change eligible (tests only, or an allow-listed UI fix) and every required check passed. You never merge; otherwise a person reviews the draft pull request.");
   if (protectedHere) lines.push("- Protected-code review: **required.** This module involves money, payroll or access control. Produce a plan and, if useful, a proposed patch as plain text in a comment. Do NOT commit to any protected path.");
   if (mod?.files.length) lines.push(`- Starting points (hints, not limits): ${mod.files.map((f) => `\`${f}\``).join(", ")}`);
   lines.push("", "## Report (redacted)", "", `**${oneLine(i.subject)}**`, "", clip(i.report.trim(), 4000) || "(no description)");
@@ -168,7 +172,7 @@ export async function buildAssignment(i: AssignmentInput): Promise<{ title: stri
   const bodySha256 = await sha256Hex(body);
   const footer = `\n\n<!-- care-hub:v1 ref=${i.ref} seq=${i.seq} mode=${mode} protected=${protectedHere ? 1 : 0} body_sha256=${bodySha256} -->`;
   const prefix = mod ? mod.label : "Engineering";
-  return { title: clip(`[care-hub] ${prefix}: ${oneLine(i.subject)}`, 120), body: body + footer, bodySha256, labels: [LABEL_APPROVED], protectedReview: protectedHere, moduleId: mod?.id ?? null, mode };
+  return { title: clip(`[care-hub] ${prefix}: ${oneLine(i.subject)}`, 120), body: body + footer, bodySha256, labels: [LABEL_APPROVED], protectedReview: protectedHere, moduleId: mod?.id ?? null, mode, releaseAuto };
 }
 
 export type Marker = { ref: string; seq: number; mode: IssueMode; protectedReview: boolean; bodySha256: string };
