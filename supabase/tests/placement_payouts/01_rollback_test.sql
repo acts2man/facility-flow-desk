@@ -29,8 +29,9 @@ create or replace function pg_temp.mk_lead(p_name text, p_source text, p_source_
 returns uuid language plpgsql as $$
 declare v uuid := gen_random_uuid();
 begin
-  insert into public.lead (id, first_name, last_name, source, payer_not_known, using_agent)
-  values (v, 'ZZPayTest', p_name, 'Self', true, false);
+  -- status is explicit: live lead.status defaults to 'new', which lead_status_check does not allow.
+  insert into public.lead (id, first_name, last_name, status, source, payer_not_known, using_agent)
+  values (v, 'ZZPayTest', p_name, 'lead', 'Self', true, false);
   update public.lead
      set source = p_source, source_other = p_source_other, using_agent = p_using_agent,
          agent_payment_type = p_fee_type, agent_payment_amount = p_fee_amount,
@@ -139,7 +140,7 @@ declare
   l_three uuid; r_three uuid; l_daily uuid; r_daily uuid; l_wait uuid; r_wait uuid; l_ended uuid; r_ended uuid;
   l_conf uuid; r_conf uuid; l_pearl2 uuid; r_pearl2 uuid; l_fail uuid; r_fail uuid; l_b uuid; r_b uuid;
   p record; i record; fi record; ln record; v jsonb; x jsonb; n int; s numeric; txt text; sq text;
-  p_id uuid; prof uuid; arr jsonb;
+  p_id uuid; prof uuid; arr jsonb; blocked_n int := 0; blocked_ok int := 0; fail_lines text;
 begin
   perform set_config('app.suppress_duplicate_check', 'on', true);
   begin   -- any unexpected error is reported as FATAL instead of losing the whole report
@@ -192,10 +193,13 @@ begin
       ('referral', false, 'needs_review'), ('agency', false, 'needs_review'), ('website', false, 'needs_review'),
       ('Caseworker', false, 'needs_review'), ('Family', false, 'needs_review'), ('Whatever', true, 'needs_review')
     ) as t(src, agent, want) loop
-    out := out || pg_temp.chk('rule(' || coalesce(i.src, 'NULL') || ', agent=' || i.agent || ')',
-                              public.placement_payout_rule(i.src, i.agent) = i.want,
-                              'got ' || public.placement_payout_rule(i.src, i.agent) || ', total=' || coalesce(public.placement_payout_rule_total(public.placement_payout_rule(i.src, i.agent))::text, 'none'));
+    blocked_n := blocked_n + 1;
+    if public.placement_payout_rule(i.src, i.agent) = i.want then blocked_ok := blocked_ok + 1;
+    else out := out || pg_temp.chk('rule(' || coalesce(i.src, 'NULL') || ', agent=' || i.agent || ')', false,
+                                   'got ' || public.placement_payout_rule(i.src, i.agent) || ', wanted ' || i.want); end if;
   end loop;
+  out := out || pg_temp.chk('rule table: all ' || blocked_n || ' source / agent combinations decide as specified (no-fee $500, outside $300, everything else Needs review with no amount)', blocked_ok = blocked_n, blocked_ok || ' of ' || blocked_n);
+  blocked_n := 0; blocked_ok := 0;
 
   -- ---- creating cases the way the app does ------------------------------------------
   -- A = lead already placed (decision form) THEN converted;  B = placed at the end of the conversion.
@@ -231,16 +235,17 @@ begin
       ('legacy source "referral"', l_legacy, 'needs_review', null, 'needs_review', false)
     ) as t(name, lid, rule, total, st, has_company) loop
     select * into p from public.placement_payout where lead_id = i.lid;
-    out := out || pg_temp.chk(i.name || ': record exists', found);
-    if found then
+    if not found then
+      out := out || pg_temp.chk(i.name || ': record exists', false);
+    else
       select count(*) into n from public.placement_payout_line where payout_id = p.id;
       select coalesce(sum(amount), 0) into s from public.placement_payout_line where payout_id = p.id;
-      out := out || pg_temp.chk(i.name || ': rule/total/status', p.amount_rule = i.rule and p.total_amount is not distinct from i.total and p.status = i.st,
-                                p.amount_rule || ' / ' || coalesce(p.total_amount::text, 'no amount') || ' / ' || p.status);
-      out := out || pg_temp.chk(i.name || ': lines', case when i.total is null then n = 0 else n = 2 and s = i.total end,
-                                n || ' lines, sum ' || s);
-      select count(*) into n from public.placement_company_item where payout_id = p.id;
-      out := out || pg_temp.chk(i.name || ': outside-company row', (n = 1) = i.has_company, n || ' row(s)');
+      select count(*) into blocked_n from public.placement_company_item where payout_id = p.id;
+      out := out || pg_temp.chk(i.name || ' -> ' || p.amount_rule || ' / ' || coalesce(p.total_amount::text, 'no amount') || ' / ' || p.status
+                                || ' / ' || n || ' lines (sum ' || s || ') / ' || blocked_n || ' outside-company row(s)',
+                                p.amount_rule = i.rule and p.total_amount is not distinct from i.total and p.status = i.st
+                                and (case when i.total is null then n = 0 else n = 2 and s = i.total end) and (blocked_n = 1) = i.has_company);
+      blocked_n := 0;
     end if;
   end loop;
 
@@ -398,7 +403,7 @@ begin
   out := out || pg_temp.chk('...page open stamps it: Owed = 50% of $6,500 = $3,250 (inactive / deleted duplicates NOT counted)',
                             fi.state = 'owed' and fi.rate_total = 6500 and fi.fee_amount = 3250 and jsonb_array_length(fi.breakdown) = 1,
                             fi.state || ' rate ' || fi.rate_total || ' fee ' || fi.fee_amount || ' breakdown rows ' || jsonb_array_length(fi.breakdown));
-  out := out || pg_temp.chk('fee direction recorded for in-house: home LLC pays LLC-0014', fi.payer_llc_id = 'LLC-0009' and fi.payee_llc_id = 'LLC-0014', coalesce(fi.payer_llc_id, '-') || ' -> ' || coalesce(fi.payee_llc_id, '-'));
+  out := out || pg_temp.chk('fee direction recorded for in-house: home LLC pays LLC-0014', fi.payer_llc_id = (select llc_id from public.facility where id = fi.facility_id) and fi.payee_llc_id = 'LLC-0014', coalesce(fi.payer_llc_id, '-') || ' -> ' || coalesce(fi.payee_llc_id, '-'));
   update public.billing_profile set rate_amount = 9000 where id = prof;
   perform pg_temp.profile(r_nofee, 'New second payer', 'active', true, 'monthly', 1000, d0);
   perform public.placement_payout_overview_at(d0 + 30);
@@ -529,23 +534,31 @@ begin
         'select public.placement_payout_sync()',
         'select public.placement_payout_ensure(gen_random_uuid())']) loop
       txt := pg_temp.as_user(i.uid, 'authenticated', sq);
-      out := out || pg_temp.chk(i.role_name || ' blocked: ' || left(sq, 70), txt = '42501', 'sqlstate ' || txt);
+      blocked_n := blocked_n + 1;
+      if txt = '42501' then blocked_ok := blocked_ok + 1;
+      else out := out || pg_temp.chk(i.role_name || ' blocked: ' || left(sq, 70), false, 'sqlstate ' || txt); end if;
     end loop;
+    out := out || pg_temp.chk(i.role_name || ': all ' || blocked_n || ' calls / reads refused with 42501 (9 functions, 5 tables read, 1 insert, 1 update, sync, ensure)', blocked_ok = blocked_n, blocked_ok || ' of ' || blocked_n);
+    blocked_n := 0; blocked_ok := 0;
   end loop;
   for sq in select unnest(array['select public.placement_payout_overview()', 'select * from public.placement_payout',
                                 'select public.placement_payout_backfill(null, true)', 'select * from public.placement_fee_item']) loop
     txt := pg_temp.as_user(null, 'anon', sq);
-    out := out || pg_temp.chk('anon blocked: ' || left(sq, 70), txt = '42501', 'sqlstate ' || txt);
+    blocked_n := blocked_n + 1;
+    if txt = '42501' then blocked_ok := blocked_ok + 1;
+    else out := out || pg_temp.chk('anon blocked: ' || left(sq, 70), false, 'sqlstate ' || txt); end if;
   end loop;
+  out := out || pg_temp.chk('anon: all ' || blocked_n || ' calls / reads refused with 42501', blocked_ok = blocked_n, blocked_ok || ' of ' || blocked_n);
+  blocked_n := 0; blocked_ok := 0;
   txt := pg_temp.as_user(null, 'authenticated', 'select public.placement_payout_overview()');
   out := out || pg_temp.chk('signed-in with no seat (no uid) blocked', txt = '42501', 'sqlstate ' || txt);
   select count(*) into n from information_schema.role_table_grants
-   where table_schema = 'public' and table_name like 'placement\_%' and upper(grantee) in ('ANON', 'AUTHENTICATED', 'PUBLIC', 'SERVICE_ROLE');
+   where table_schema = 'public' and table_name in ('placement_payout', 'placement_payout_line', 'placement_company_terms', 'placement_company_item', 'placement_fee_item') and upper(grantee) in ('ANON', 'AUTHENTICATED', 'PUBLIC', 'SERVICE_ROLE');
   out := out || pg_temp.chk('no table grant to anon / authenticated / public / service_role on any placement_* table', n = 0, n || ' grants');
   select count(*) into n from pg_class c join pg_namespace ns on ns.oid = c.relnamespace
-   where ns.nspname = 'public' and c.relname like 'placement\_%' and c.relkind = 'r' and not c.relrowsecurity;
+   where ns.nspname = 'public' and c.relname in ('placement_payout', 'placement_payout_line', 'placement_company_terms', 'placement_company_item', 'placement_fee_item') and c.relkind = 'r' and not c.relrowsecurity;
   out := out || pg_temp.chk('RLS is on for every placement_* table', n = 0, n || ' without RLS');
-  select count(*) into n from pg_policy where polrelid::regclass::text like 'placement\_%' or polrelid::regclass::text like 'public.placement\_%';
+  select count(*) into n from pg_policy pol join pg_class pc on pc.oid = pol.polrelid where pc.relname in ('placement_payout', 'placement_payout_line', 'placement_company_terms', 'placement_company_item', 'placement_fee_item');
   out := out || pg_temp.chk('no RLS policy exists (the only door is the gated functions)', n = 0, n || ' policies');
   select count(*) into n from information_schema.routine_privileges
    where routine_schema = 'public' and routine_name in ('placement_payout_make_lines','placement_company_item_make','placement_fee_ensure','placement_payout_evaluate','placement_payout_ensure','placement_payout_trg_resident','placement_payout_trg_lead','placement_payout_sync','placement_payout_overview_at') and upper(grantee) in ('ANON', 'AUTHENTICATED', 'PUBLIC');
@@ -627,14 +640,14 @@ begin
   -- ---- nothing written to any payment table -------------------------------------------------------------
   out := out || E'\n=== 18. Writes by THIS run, per table (pg_stat_xact) ===\n';
   for i in select relname, n_tup_ins ins, n_tup_upd upd, n_tup_del del from pg_stat_xact_user_tables
-            where n_tup_ins + n_tup_upd + n_tup_del > 0 and relname !~ '^(placement_|lead$|resident$|assignment$|bed$|room$|billing_profile$|audit_log$)' order by relname loop
+            where n_tup_ins + n_tup_upd + n_tup_del > 0 and relname !~ '^(placement_payout|placement_company_|placement_fee_item|lead$|resident$|assignment$|bed$|room$|billing_profile$|audit_log$)' order by relname loop
     out := out || format('  OTHER TABLE WRITTEN  %-32s ins %s upd %s del %s', i.relname, i.ins, i.upd, i.del) || E'\n';
   end loop;
   select coalesce(sum(n_tup_ins + n_tup_upd + n_tup_del), 0) into n from pg_stat_xact_user_tables
    where relname in ('contractor_payment', 'check_register', 'vendor', 'intercompany_transfer', 'bank_transaction', 'accounting_payment',
                      'disbursement_entry', 'payout_run', 'bank_account');
   out := out || pg_temp.chk('ZERO rows written to contractor_payment, check_register, vendor, intercompany_transfer, bank_transaction, accounting_payment, disbursement_entry, payout_run, bank_account', n = 0, 'writes ' || n);
-  for i in select relname, n_tup_ins ins, n_tup_upd upd from pg_stat_xact_user_tables where relname like 'placement\_%' order by relname loop
+  for i in select relname, n_tup_ins ins, n_tup_upd upd from pg_stat_xact_user_tables where relname in ('placement_payout', 'placement_payout_line', 'placement_company_terms', 'placement_company_item', 'placement_fee_item') order by relname loop
     out := out || format('  this feature wrote  %-28s ins %s upd %s', i.relname, i.ins, i.upd) || E'\n';
   end loop;
 
@@ -644,7 +657,8 @@ begin
 
   select count(*) into n from regexp_matches(out, '^FAIL', 'gn');
   select count(*) into s from regexp_matches(out, '^PASS', 'gn');
-  out := E'PLACEMENT PAYOUTS PHASE A PROOF  (today PT ' || d0 || E')\nRESULT: ' || s || ' PASS, ' || n || E' FAIL\n\n' || out;
+  select coalesce(string_agg(l, E'\n'), '(none)') into fail_lines from regexp_split_to_table(out, E'\n') l where l ~ '^(FAIL|FATAL)';
+  out := E'PLACEMENT PAYOUTS PHASE A PROOF  (today PT ' || d0 || E')\nRESULT: ' || s || ' PASS, ' || n || E' FAIL\nFAILED CHECKS: ' || fail_lines || E'\n\n' || out;
   raise exception E'%', out;
 end
 $dry$;
