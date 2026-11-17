@@ -19,7 +19,8 @@ create table public.vendor (
   w9_received_at date, staff_id uuid, tax_id_last4 text, notes text, created_by_user_id uuid, created_at timestamptz default now(),
   payee_type text, tax_id_type text);
 -- Shapes the 1099 report (20261002194233, loaded by the script) and Phase 5 read.
-create table public.staff (id uuid primary key default gen_random_uuid(), first_name text, last_name text);
+create table public.staff (id uuid primary key default gen_random_uuid(), first_name text, last_name text,
+  payout_llc_override text);  -- the paying-company override (live column); read by transport_ride_paying_llc()
 create table public.audit_log (id uuid primary key default gen_random_uuid(), occurred_at timestamptz not null default now(),
   actor_id uuid, actor_email text, actor_name text, source text not null, event_category text not null, action text not null,
   entity_type text, entity_id text, resident_id text, field_changes jsonb, ip_address text, user_agent text, notes text);
