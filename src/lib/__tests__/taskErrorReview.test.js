@@ -195,11 +195,13 @@ describe("Tasks page wiring (source guards)", () => {
   });
 
   it("renders the review panel in the detail dialog only for closers, once the columns exist", () => {
-    expect(src).toMatch(/errorReport && mayCloseErrors && errorReviewReady && \(\s*<ErrorReviewControls/);
+    // Open report: the decisions show even before the Part A columns exist (the
+    // database functions are what decide); closed report: the Part A panel.
+    expect(src).toMatch(/errorReport && mayCloseErrors && \(errorReviewReady \|\| task\.status === "pending"\) && \(\s*<ErrorReviewControls/);
   });
 
   it("shows the outcome on the detail facts only for closers, once the columns exist", () => {
-    expect(src).toContain("<ErrorFacts task={task} nameFor={nameFor} showOutcome={mayCloseErrors && errorReviewReady} />");
+    expect(src).toMatch(/<ErrorFacts\s+task=\{task\}\s+nameFor=\{nameFor\}\s+showOutcome=\{mayCloseErrors && errorReviewReady\}/);
   });
 
   // The frontend (and every deploy preview) can run before the migration that
@@ -229,7 +231,9 @@ describe("Tasks page wiring (source guards)", () => {
 
     it("the Type dropdown and the Errors-tab review panel are hidden until then", () => {
       expect(src).toMatch(/\{showErrorType && \(\s*<div>\s*<Label>Type/);
-      expect(src).toMatch(/\{reviewReady && \(\s*<div className="mt-3">\s*<ErrorReviewControls/);
+      // The decisions are always there on an open report; only the Type picker
+      // waits for the columns.
+      expect(src).toContain("onSetErrorType={reviewReady ? onSetErrorType : undefined}");
     });
   });
 });

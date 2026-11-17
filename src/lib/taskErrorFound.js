@@ -215,24 +215,102 @@ export function errorFoundMonth(task) {
 }
 
 /**
- * Per-month Error Found counts for reporting, newest month first. Cancelled
- * reports are excluded (a cancelled report was mis-filed, not an error).
+ * How a report counts, for the Operations-only tables (month + by person).
  *
- * Each row: { month: 'YYYY-MM', reported, corrected, closed }.
+ *   outcome   'confirmed' | 'not_an_error' | 'needs_review'
+ *   stage     only for a confirmed report, exactly one of:
+ *     'fixed'              its correction task is approved
+ *     'before_tracking'    closed with no correction task (confirmed in Part A,
+ *                          closed before correction tracking existed)
+ *     'in_progress'        everything else that is confirmed
+ *
+ * So Fixed + Fix in progress + Confirmed-closed-before-tracking always equals
+ * Confirmed. `correctionStatusOf(id)` returns the correction task's status.
+ */
+export const ERROR_STAGE_LABELS = {
+  fixed: "Fixed",
+  in_progress: "Fix in progress",
+  before_tracking: "Confirmed (closed before correction tracking)",
+};
+
+export function errorFoundClass(task, correctionStatusOf = () => null) {
+  const decided = task?.error_review_outcome;
+  if (decided === "not_an_error") return { outcome: "not_an_error", stage: null };
+  if (decided !== "confirmed_error") return { outcome: "needs_review", stage: null };
+  const linkId = task.error_correction_task_id || null;
+  if (linkId && correctionStatusOf(linkId) === "approved") return { outcome: "confirmed", stage: "fixed" };
+  if (!linkId && task.status === "approved") return { outcome: "confirmed", stage: "before_tracking" };
+  return { outcome: "confirmed", stage: "in_progress" };
+}
+
+/**
+ * Per-month Error Found counts for reporting (Operations only), newest month
+ * first. Cancelled reports are excluded (a cancelled report was mis-filed, not
+ * an error).
+ *
+ * Each row: { month, reported, confirmed, fixed, inProgress, beforeTracking,
+ * notAnError, needsReview }. `tasks` may include the correction tasks; their
+ * status is how "Fixed" is known.
  */
 export function errorFoundByMonth(tasks) {
+  const statusById = new Map((tasks || []).map((t) => [t.id, t.status]));
+  const statusOf = (id) => statusById.get(id) ?? null;
   const by = new Map();
   for (const t of tasks || []) {
     if (!isErrorFound(t) || t.status === "cancelled") continue;
     const month = errorFoundMonth(t);
     if (!month) continue;
-    const row = by.get(month) || { month, reported: 0, corrected: 0, closed: 0 };
+    const row = by.get(month) || {
+      month, reported: 0, confirmed: 0, fixed: 0, inProgress: 0, beforeTracking: 0, notAnError: 0, needsReview: 0,
+    };
     row.reported += 1;
-    if (t.error_corrected) row.corrected += 1;
-    if (t.status === "approved") row.closed += 1;
+    const c = errorFoundClass(t, statusOf);
+    if (c.outcome === "confirmed") {
+      row.confirmed += 1;
+      if (c.stage === "fixed") row.fixed += 1;
+      else if (c.stage === "before_tracking") row.beforeTracking += 1;
+      else row.inProgress += 1;
+    } else if (c.outcome === "not_an_error") row.notAnError += 1;
+    else row.needsReview += 1;
     by.set(month, row);
   }
   return [...by.values()].sort((a, b) => b.month.localeCompare(a.month));
+}
+
+/**
+ * "Corrections by person" (Operations only): CONFIRMED errors only, grouped by
+ * the person who made the error (`error_made_by`; NULL = not specified) and by
+ * type (`error_type`; NULL = not set). Not-an-error and still-to-review reports
+ * never count. A confirmed report closed before correction tracking counts as
+ * Confirmed and is also tallied in `beforeTracking`.
+ *
+ * @returns {{ people: Array<{personId: string|null, confirmed: number, beforeTracking: number, byType: Record<string, number>}>,
+ *             byType: Record<string, number>, confirmed: number }}
+ */
+export function errorFoundByPerson(tasks) {
+  const statusById = new Map((tasks || []).map((t) => [t.id, t.status]));
+  const statusOf = (id) => statusById.get(id) ?? null;
+  const people = new Map();
+  const byType = {};
+  let confirmed = 0;
+  for (const t of tasks || []) {
+    if (!isErrorFound(t) || t.status === "cancelled") continue;
+    const c = errorFoundClass(t, statusOf);
+    if (c.outcome !== "confirmed") continue;
+    const personId = t.error_made_by || null;
+    const type = t.error_type || "not_set";
+    const row = people.get(personId) || { personId, confirmed: 0, beforeTracking: 0, byType: {} };
+    row.confirmed += 1;
+    if (c.stage === "before_tracking") row.beforeTracking += 1;
+    row.byType[type] = (row.byType[type] || 0) + 1;
+    byType[type] = (byType[type] || 0) + 1;
+    people.set(personId, row);
+    confirmed += 1;
+  }
+  const rows = [...people.values()].sort(
+    (a, b) => b.confirmed - a.confirmed || String(a.personId || "~").localeCompare(String(b.personId || "~")),
+  );
+  return { people: rows, byType, confirmed };
 }
 
 /** 'YYYY-MM' → 'Sep 2026'. Unparseable input is returned as-is. */
