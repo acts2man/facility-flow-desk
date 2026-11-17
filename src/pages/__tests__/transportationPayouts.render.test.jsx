@@ -56,15 +56,15 @@ const LLCS = [
   { llc_id: "LLC-0007", name: "Legacy Senior Care LLC", dba_name: null },
   { llc_id: "LLC-0012", name: "Vita Bella Elderly Care LLC", dba_name: null },
 ];
-const PAID_SINCE = "2026-07-01"; // today 2026-11-17 minus four months, first of the month (the page's own rule)
 
-function renderWith(payInfo) {
+function renderWith(payInfo, rides = RIDES) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
-  client.setQueryData(["transport-payout-rides", PAID_SINCE], RIDES);
+  client.setQueryData(["transport-payout-rides"], rides);
   client.setQueryData(["transport-drivers"], [{ id: "d-timoci", display_name: "Timoci Nakalevu (Jim)", is_write_in: false }]);
   client.setQueryData(["payments-llcs"], LLCS);
   client.setQueryData(["transport-payee-names", TIMOCI_VENDOR], { [TIMOCI_VENDOR]: "Timoci Nakalevu" });
-  const key = ["transport-driver-pay-info", TIMOCI_VENDOR];
+  // The page asks for the lookup keyed by the drivers on screen, so key it the same way.
+  const key = ["transport-driver-pay-info", [...new Set(rides.map((r) => r.vendor_id).filter(Boolean))].sort().join(",")];
   if (payInfo instanceof Error) {
     client.getQueryCache().build(client, { queryKey: key }).setState({ status: "error", error: payInfo, fetchStatus: "idle", data: undefined });
   } else {
@@ -117,5 +117,109 @@ describe("Transportation Payouts: the paying-company lookup result", () => {
     expect(html).not.toContain("is always paid by");
     expect(html).not.toContain('role="alert" data-testid="pay-info-error"');
     for (const attrs of recordButtons(html)) expect(isDisabled(attrs)).toBe(false);
+  });
+});
+
+describe("Transportation Payouts: the Due now / Paid tabs", () => {
+  const PAID = { live: true, payouts: [
+    { payout_id: "p1", pay_date: "2026-11-11", status: "recorded", payee_name: "Lux Mobility Inc", paying_llc_id: "LLC-0003", paying_llc_name: "Golden Heritage Senior Care LLC",
+      method: "ach", reference: "R1", net_amount: 200, ride_list_recorded: true, ride_count: 2, rides: [] },
+  ] };
+  const withPaid = (search) => {
+    const prev = globalThis.window.location.search;
+    globalThis.window.location.search = search;
+    try {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
+      client.setQueryData(["transport-payout-rides"], RIDES);
+      client.setQueryData(["transport-drivers"], [{ id: "d-timoci", display_name: "Timoci Nakalevu (Jim)", is_write_in: false }]);
+      client.setQueryData(["payments-llcs"], LLCS);
+      client.setQueryData(["transport-paid-payouts"], PAID);
+      client.setQueryData(["transport-driver-pay-info", TIMOCI_VENDOR], { live: true, staffByVendor: {}, overrides: [] });
+      return renderToString(React.createElement(QueryClientProvider, { client }, React.createElement(Page))).replace(/<!-- -->/g, "");
+    } finally { globalThis.window.location.search = prev; }
+  };
+
+  it("has a 'Due now' tab and a 'Paid' tab, opens on Due now, and does not load the Paid list until it is opened", () => {
+    const html = withPaid("");
+    expect(html).toMatch(/role="tab"[^>]*>Due now</);
+    expect(html).toMatch(/role="tab"[^>]*>Paid</);
+    expect(html).toMatch(/aria-selected="true"[^>]*data-state="active"[^>]*>Due now</);
+    expect(html).toContain("Record Payment");
+    expect(html).not.toContain('data-testid="paid-list"');
+  });
+
+  it("?tab=paid opens the Paid tab: the history shows and the due list does not", () => {
+    const html = withPaid("?tab=paid");
+    expect(html).toMatch(/aria-selected="true"[^>]*data-state="active"[^>]*>Paid</);
+    expect(html).toContain('data-testid="paid-list"');
+    expect(html.replace(/<[^>]+>/g, " ")).toContain("Lux Mobility Inc");
+    expect(html).not.toContain("Record Payment");
+  });
+});
+
+describe("Transportation Payouts: Due now shows ONLY rides still owed", () => {
+  const OK = { live: true, staffByVendor: { [TIMOCI_VENDOR]: TIMOCI_STAFF }, overrides: [{ id: TIMOCI_STAFF, payout_llc_override: "LLC-0004" }] };
+  const GINA = "v-gina";
+  const ride = (id, date, extra = {}) => ({
+    id, appointment_date: date, llc_id: "LLC-0003", resident_id: "r9", driver_id: "d-gina", vendor_id: GINA,
+    who_pays: "llc", payout_status: "unpaid", ride_total: 100, appointment_category: "medical", status: "scheduled", ...extra,
+  });
+  const plain = (html) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+
+  it("a paid ride is not shown, and a company with only paid rides has no card (no '$200.00 paid' with nothing left to pay)", () => {
+    const html = renderWith(OK, [
+      ...RIDES,
+      ride("paid-1", "2026-10-05", { payout_status: "paid", ride_total: 200 }),                       // Golden Heritage: only paid rides
+      { ...RIDES[0], id: "paid-2", payout_status: "paid", ride_total: 65, appointment_date: "2026-10-06" }, // a paid Timoci ride
+    ]);
+    const t = plain(html);
+    expect(t).not.toMatch(/\$[\d,.]+ paid/);
+    expect(t).not.toContain("Golden Heritage Senior Care LLC unpaid");
+    expect(html).not.toContain("Paid</span>");
+    // the owed rides are all still there, as one group: $455.00, 7 rows, one button
+    expect([...html.matchAll(/<b>\$([\d,.]+) unpaid<\/b>/g)].map((m) => m[1])).toEqual(["455.00"]);
+    expect([...html.matchAll(/>Unpaid<\/div>|>Unpaid<\//g)].length).toBe(7);
+    expect(recordButtons(html)).toHaveLength(1);
+    // the header total is unchanged
+    expect(t).toContain("$455.00 to pay");
+  });
+
+  it("a driver with nothing owed is hidden even when another driver in the same company is owed", () => {
+    const html = renderWith(OK, [
+      ride("g1", "2026-11-10", { payout_status: "paid" }),
+      ride("g2", "2026-11-11", { payout_status: "paid" }),
+      ...RIDES,
+    ]);
+    const t = plain(html);
+    expect(t).not.toContain("Gina Walker");
+    expect(t).toContain("Timoci Nakalevu (Jim)");
+  });
+
+  it("everything paid: no cards at all, just 'No transportation payouts are due right now.'", () => {
+    const html = renderWith(OK, RIDES.map((r) => ({ ...r, payout_status: "paid" })));
+    const t = plain(html);
+    expect(t).toContain("No transportation payouts are due right now.");
+    expect(t).not.toContain("to pay");
+    expect(t).not.toMatch(/\$[\d,.]+ (paid|unpaid)/);
+    expect(recordButtons(html)).toHaveLength(0);
+  });
+
+  it("an owed ride of any age still shows, and a ride dated later stays in its gray 'dated later' line", () => {
+    const html = renderWith(OK, [
+      { ...RIDES[0], id: "ancient", appointment_date: "2025-03-04", ride_total: 65 },
+      ...RIDES,
+      { ...RIDES[0], id: "tomorrow", appointment_date: "2026-11-18", ride_total: 65 },
+    ]);
+    const t = plain(html);
+    expect(t).toContain("Mar 4");                  // the 2025 ride is listed
+    expect(t).toContain("$520.00 to pay");          // 8 owed rides x $65
+    expect(t).toMatch(/1 ride \(\$65\.00\) is dated later and appear here the day they happen/);
+    expect(recordButtons(html)).toHaveLength(1);
+  });
+
+  it("the paying-company override note still shows with only owed rides loaded", () => {
+    const t = plain(renderWith(OK));
+    expect(t).toContain("is always paid by");
+    expect(t).toContain("Diana Garcia (Sole Proprietor)");
   });
 });
