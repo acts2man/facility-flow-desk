@@ -282,7 +282,7 @@ create table if not exists public.recurring_task_template (
     end
   ),
   constraint recurring_task_template_end_check check (end_date is null or end_date >= start_date),
-  constraint recurring_task_template_due_rule_check check (due_rule = 'work_days' or due_work_days = 0),
+  constraint recurring_task_template_due_days_check check (due_rule = 'work_days' or due_work_days = 0),
   constraint recurring_task_template_cadence_due_rule_check check (cadence <> 'work_day' or due_rule = 'work_days')
 );
 
