@@ -115,6 +115,7 @@ export const SEARCHABLE_PAGES = [
   { label: "Payout Runs", path: "/payout-runs", section: "Payroll", keywords: ["payout run", "payout runs", "mark paid", "pay caregivers", "check register", "ach", "zelle", "cash", "reissue", "void payment", "disbursement", "approve payout", "close period"] },
   { label: "Advances", path: "/loans", section: "Payroll", keywords: ["advance", "advances", "loan", "loans", "worker advance", "cash advance", "repayment", "installment", "payroll deduction", "owes", "balance remaining", "write off", "pause advance", "pause loan"] },
   { label: "Year-End Payout Summary", path: "/payout-summary", section: "Payroll", keywords: ["payout summary", "year end", "1099", "owner draw", "payouts", "class a", "class b", "recipient", "annual"] },
+  { label: "1099 Payout Statements", path: "/payout-statements", section: "Payroll", keywords: ["1099", "payout statement", "contractor statement", "earnings statement", "pay stub", "ytd", "year to date", "pdf"] },
   { label: "1099 Report", path: "/form-1099-report", section: "Payroll", keywords: ["1099", "1099-nec", "1099-misc", "nec", "misc", "rent", "landlord", "contractor", "year end", "w-9", "w9", "threshold", "irs"] },
   { label: "Custom Rates", path: "/custom-rates", section: "Reports", keywords: ["custom rate", "custom rates", "rate exception", "approved discount", "negotiated rate", "off standard rate", "sba rate"] },
   { label: "Budget & Spending", path: "/finance-dashboard", section: "Reports", keywords: ["budget", "spending", "finance dashboard", "dashboard"] },
@@ -130,7 +131,7 @@ export const SEARCHABLE_PAGES = [
   { label: "PCP Override Report", path: "/pcp-override-report", section: "Reports", keywords: ["pcp override"] },
 
   // ── Communications ─────────────────────────────────────────────────────────
-  { label: "Conversations", path: "/communications?tab=conversations", section: "Communications", keywords: ["conversations", "inbox", "messages", "email"] },
+  { label: "Emails", path: "/communications?tab=conversations", section: "Communications", keywords: ["conversations", "inbox", "messages", "email"] },
   { label: "Contacts", path: "/communications?tab=contacts", section: "Communications", keywords: ["contacts"] },
   { label: "IVR System", path: "/ivr-system", section: "Communications", keywords: ["ivr", "phone tree"] },
   { label: "Call Recordings", path: "/call-recordings", section: "Communications", keywords: ["calls", "recordings", "voicemail"] },

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Loader2, Send, X, Paperclip, Image as ImageIcon, Sparkles } from "lucide-react";
+import { Loader2, Send, X, Paperclip, Image as ImageIcon, Sparkles, Maximize2, Minimize2 } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth, useReadOnlyMode } from "@/lib/AuthContext";
 import { READ_ONLY_MESSAGE } from "@/components/ReadOnlyTooltip";
@@ -9,8 +9,13 @@ import { getDepartmentEmailConfig, DEPARTMENT_EMAIL_CONFIG } from "@/lib/departm
 import { resolveLlcSenderIdentity, buildLlcSignatureHtml, WORKFORCE_DEPARTMENT_KEY } from "@/lib/llcSenders";
 import { mailboxSignatureHtml, signatureBlockHtml, findSignatureElement, swapSignature } from "@/lib/mailboxSignatures";
 import { useDraftAutoSave } from "@/lib/useDraftAutoSave";
+import { readComposeExpanded, writeComposeExpanded } from "@/lib/composeWindowSize";
+import { assertCrmSendOk } from "@/lib/crmSendResult";
 import { uploadCommunicationAttachment } from "@/lib/supabaseStorageClient";
 import RecipientAutocomplete from "./RecipientAutocomplete";
+import SaveAsContactOptions from "./SaveAsContactOptions";
+import { useSaveAsContact } from "@/hooks/useSaveAsContact";
+import { cleanAddressList, normalizeEmail, describeSaveResult } from "@/lib/emailRecipients";
 import RichTextToolbar from "./composer/RichTextToolbar";
 import AttachmentPreviewList from "./composer/AttachmentPreviewList";
 
@@ -160,8 +165,19 @@ export default function ComposeEmailModal({
   const [bcc, setBcc] = useState("");
   const [showCc, setShowCc] = useState(false);
   const [showBcc, setShowBcc] = useState(false);
+  // "Save as contact" boxes; ticked addresses are saved after a successful send.
+  const saveAsContact = useSaveAsContact();
   const [bodyHtml, setBodyHtml] = useState("");
   const [attachments, setAttachments] = useState([]); // [{ name, url, uploading }]
+  // Expanded (~1100px x 85vh) window; remembered per user in browser storage.
+  // The toggle is hidden below 768px (CSS), so phones are unchanged.
+  const [expanded, setExpanded] = useState(() => readComposeExpanded(actualUser?.id));
+  function toggleExpanded() {
+    setExpanded(prev => {
+      writeComposeExpanded(actualUser?.id, !prev);
+      return !prev;
+    });
+  }
 
   const fromName = fromOptions.find(o => o.email === fromEmail)?.name || userDisplayName;
 
@@ -173,6 +189,7 @@ export default function ComposeEmailModal({
 
   useEffect(() => {
     if (open) {
+      saveAsContact.reset();
       setFromEmail(fromOptions[0].email);
       if (initialDraft) {
         setToEmail(initialDraft.to_email || "");
@@ -326,7 +343,10 @@ export default function ComposeEmailModal({
 
   const sendMutation = useMutation({
     mutationFn: async () => {
-      if (!toEmail.trim()) throw new Error("Recipient email is required");
+      const toList = cleanAddressList(toEmail);
+      const ccList = cleanAddressList(cc);
+      const bccList = cleanAddressList(bcc);
+      if (!toList) throw new Error("Recipient email is required");
       if (!subject.trim()) throw new Error("Subject is required");
       const plainText = getPlainText();
       if (!plainText.trim()) throw new Error("Message body is required");
@@ -371,6 +391,12 @@ export default function ComposeEmailModal({
         "assigned_to:", threadAssignedTo,
       );
 
+      // The picked suggestion describes the recipient only when it is the
+      // one and only address in To.
+      const pickedOnly = matchedRecipient && normalizeEmail(toList) === normalizeEmail(matchedRecipient.email)
+        ? matchedRecipient
+        : null;
+
       const thread = await base44.entities.CommunicationThread.create({
         inbox_type: threadInboxType,
         department_key: threadDepartmentKey,
@@ -383,9 +409,9 @@ export default function ComposeEmailModal({
         last_message_at: new Date().toISOString(),
         // Recipient identity so the inbox name-resolver can match this thread
         // to a known contact by email (and link the contact panel directly).
-        to_email: toEmail.trim(),
-        contact_email: toEmail.trim(),
-        contact_id: matchedRecipient?.source === "communication_contact" ? matchedRecipient.id : undefined,
+        to_email: toList,
+        contact_email: toList,
+        contact_id: pickedOnly?.source === "communication_contact" ? pickedOnly.id : undefined,
       });
 
       // Diagnostic: confirm the rich-text HTML actually leaves the client
@@ -394,29 +420,47 @@ export default function ComposeEmailModal({
       console.log("[Compose] sending bodyText:", plainText);
       console.log("[Compose] matched recipient:", matchedRecipient);
 
-      await base44.functions.invoke("crmSendMessage", {
+      // crm-send-messages ALWAYS answers HTTP 200 — a Resend failure comes back
+      // as { error } in the body, not as a thrown error — so the resolved
+      // invoke is NOT proof the email left. Inspect the result and throw on any
+      // failure (or a missing provider id), which routes to onError: the draft
+      // is kept, the window stays open, and the real reason is shown. Without
+      // this the compose showed "Email sent", deleted the draft, and lost the
+      // message on a send that never happened (2026-11-02 incident).
+      const sendResult = await base44.functions.invoke("crmSendMessage", {
         type: "email",
-        to_email: toEmail.trim(),
+        to_email: toList,
         from_email: isLlcInbox ? llcIdentity.fromEmail : fromEmail,
         from_display_name: isLlcInbox ? llcIdentity.fromName : fromName,
         reply_to_email: isLlcInbox ? llcIdentity.replyTo : (deptConfig?.reply_to_email || fromEmail),
         // contact_name feeds the backend's upsertContactForEmail so a fresh
         // CommunicationContact gets a real name instead of just an email.
-        contact_name: matchedRecipient?.name || undefined,
+        contact_name: pickedOnly?.name || undefined,
         conversation_id: thread.id,
         thread_id: thread.id,
         text: plainText.trim(),
         body_html: html,
         subject: subject.trim(),
-        cc: cc.trim() || undefined,
-        bcc: bcc.trim() || undefined,
+        cc: ccList || undefined,
+        bcc: bccList || undefined,
         attachment_urls: attachmentUrls.length ? attachmentUrls : undefined,
       });
+      assertCrmSendOk(sendResult);
 
-      return thread;
+      // Sent. Now save any ticked "Save as contact" addresses (never throws).
+      const saveResult = await saveAsContact.saveTicked([toList, ccList, bccList]);
+      return { thread, saveResult };
     },
-    onSuccess: async (thread) => {
+    onSuccess: async ({ thread, saveResult }) => {
       toast({ title: "Email sent" });
+      const saved = describeSaveResult(saveResult);
+      if (saved) {
+        toast({
+          title: saved.failed ? "Email sent, contact not saved" : "Contact saved",
+          description: saved.description,
+          variant: saved.failed ? "destructive" : undefined,
+        });
+      }
       // Standalone draft is now redundant — delete it before the parent
       // reacts to onClose so the Drafts folder doesn't briefly show a
       // stale entry.
@@ -480,9 +524,12 @@ export default function ComposeEmailModal({
         background: "rgba(0,0,0,0.55)",
         display: "flex", alignItems: "center", justifyContent: "center",
       }}
-      onClick={(e) => { if (e.target === e.currentTarget) handleClose(); }}
+      // No backdrop-click close: a drag-select that ends outside the card
+      // fires `click` on this element (the common ancestor) and used to close
+      // the window. It closes only from the X or Cancel.
     >
       <div
+        className={`compose-modal-card${expanded ? " is-expanded" : ""}`}
         style={{
           background: "hsl(var(--card))",
           borderRadius: "0.75rem",
@@ -493,7 +540,6 @@ export default function ComposeEmailModal({
           display: "flex", flexDirection: "column",
           overflow: "hidden",
         }}
-        onClick={e => e.stopPropagation()}
       >
         {/* Ambient sheen — faint luminous edge along the top of the window */}
         <div aria-hidden style={{ height: "1px", flexShrink: 0, background: "var(--comms-ambient)" }} />
@@ -507,17 +553,38 @@ export default function ComposeEmailModal({
           <h2 style={{ fontSize: "1rem", fontWeight: "700", color: "hsl(var(--foreground))", margin: 0 }}>
             New Email
           </h2>
-          <button
-            onClick={handleClose}
-            style={{
-              padding: "0.375rem", borderRadius: "0.375rem", border: "none",
-              background: "transparent", cursor: "pointer",
-              color: "hsl(var(--muted-foreground))",
-              display: "flex", alignItems: "center",
-            }}
-          >
-            <X style={{ width: "1rem", height: "1rem" }} />
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.25rem" }}>
+            <button
+              type="button"
+              className="compose-expand-btn"
+              onClick={toggleExpanded}
+              title={expanded ? "Restore size" : "Expand"}
+              aria-label={expanded ? "Restore window size" : "Expand window"}
+              aria-pressed={expanded}
+              style={{
+                padding: "0.375rem", borderRadius: "0.375rem", border: "none",
+                background: "transparent", cursor: "pointer",
+                color: "hsl(var(--muted-foreground))",
+                alignItems: "center",
+              }}
+            >
+              {expanded
+                ? <Minimize2 style={{ width: "1rem", height: "1rem" }} />
+                : <Maximize2 style={{ width: "1rem", height: "1rem" }} />}
+            </button>
+            <button
+              onClick={handleClose}
+              aria-label="Close"
+              style={{
+                padding: "0.375rem", borderRadius: "0.375rem", border: "none",
+                background: "transparent", cursor: "pointer",
+                color: "hsl(var(--muted-foreground))",
+                display: "flex", alignItems: "center",
+              }}
+            >
+              <X style={{ width: "1rem", height: "1rem" }} />
+            </button>
+          </div>
         </div>
 
         {/* Fields */}
@@ -559,8 +626,10 @@ export default function ComposeEmailModal({
             <span style={labelStyle}>To:</span>
             <RecipientAutocomplete
               autoFocus
+              multiple
               value={toEmail}
               onChange={(v, matched) => { setToEmail(v); setMatchedRecipient(matched); }}
+              onPick={saveAsContact.rememberName}
               inputStyle={inputStyle}
             />
             <button onClick={() => setShowCc(s => !s)} style={toggleBtnStyle(showCc)}>CC</button>
@@ -570,18 +639,36 @@ export default function ComposeEmailModal({
           {showCc && (
             <div style={fieldStyle}>
               <span style={labelStyle}>CC:</span>
-              <input type="text" value={cc} onChange={e => setCc(e.target.value)}
-                placeholder="cc@example.com" style={inputStyle} />
+              <RecipientAutocomplete
+                multiple
+                value={cc}
+                onChange={v => setCc(v)}
+                onPick={saveAsContact.rememberName}
+                placeholder="cc@example.com"
+                inputStyle={inputStyle}
+              />
             </div>
           )}
 
           {showBcc && (
             <div style={fieldStyle}>
               <span style={labelStyle}>BCC:</span>
-              <input type="text" value={bcc} onChange={e => setBcc(e.target.value)}
-                placeholder="bcc@example.com" style={inputStyle} />
+              <RecipientAutocomplete
+                multiple
+                value={bcc}
+                onChange={v => setBcc(v)}
+                onPick={saveAsContact.rememberName}
+                placeholder="bcc@example.com"
+                inputStyle={inputStyle}
+              />
             </div>
           )}
+
+          <SaveAsContactOptions
+            fields={[toEmail, cc, bcc]}
+            ticked={saveAsContact.ticked}
+            onToggle={saveAsContact.toggle}
+          />
 
           <div style={fieldStyle}>
             <span style={labelStyle}>Subject:</span>
@@ -596,11 +683,18 @@ export default function ComposeEmailModal({
             matching the inline reply composer redesign. */}
         <RichTextToolbar onExec={execCmd} />
 
-        {/* Editable body */}
+        {/* Editable body.
+            The `composer-editor-light` class turns the writing area into a
+            fixed white / dark-text "light island" via a scoped <style>
+            block below — the same approach GHLThreadPanel uses for
+            rendering incoming email bodies. Done in CSS, NOT via inline
+            color on the editor, so saved/sent innerHTML stays byte-
+            identical. */}
         <div
           ref={editorRef}
           contentEditable
           suppressContentEditableWarning
+          className="composer-editor-light"
           onInput={() => setBodyHtml(editorRef.current?.innerHTML || "")}
           data-placeholder="Write your message..."
           style={{
@@ -608,16 +702,45 @@ export default function ComposeEmailModal({
             overflowY: "auto",
             padding: "0.875rem 1rem",
             fontSize: "0.875rem", lineHeight: "1.6",
-            color: "hsl(var(--foreground))",
+            // No inline color here on purpose: Chrome copies the editor's own
+            // inline color into a <span> when two lines are joined with
+            // Backspace/Delete. The color comes from .composer-editor-light.
             outline: "none",
           }}
         />
         <style>{`
+          .compose-expand-btn { display: none; }
+          @media (min-width: 768px) {
+            .compose-expand-btn { display: flex; }
+            .compose-modal-card.is-expanded { width: 1100px !important; height: 85vh; max-height: 85vh !important; }
+            .compose-modal-card.is-expanded .composer-editor-light { max-height: none !important; }
+          }
           [data-placeholder]:empty:before {
             content: attr(data-placeholder);
             color: hsl(var(--muted-foreground));
             pointer-events: none;
           }
+          /* Light "email canvas" for the composer writing area.
+             Mirrors GHLThreadPanel's reading-pane approach so the quoted
+             text (#555/#666) and the sender's black-on-white blocks that
+             appear in replies/forwards stay readable in both the dark and
+             light comms themes. Fixed hex values, NOT theme variables —
+             !important is needed to defeat the pre-existing inline
+             color: hsl(var(--foreground)) on the editor container. This
+             is container styling only; nothing here lands in innerHTML. */
+          .composer-editor-light { background: #ffffff !important; color: #1a1a1a !important; }
+          .composer-editor-light[data-placeholder]:empty:before { color: #6b7280 !important; }
+          .composer-editor-light p { margin: 0.5rem 0; }
+          .composer-editor-light a { text-decoration: underline; color: #0b57d0; }
+          .composer-editor-light img { max-width: 100%; height: auto; border-radius: 0.25rem; }
+          .composer-editor-light blockquote { border-left: 4px solid #dadce0; padding-left: 0.75rem; color: #5f6368; }
+          .composer-editor-light table { max-width: 100%; }
+          .composer-editor-light th,
+          .composer-editor-light td,
+          .composer-editor-light h1,
+          .composer-editor-light h2,
+          .composer-editor-light h3,
+          .composer-editor-light li { color: #1a1a1a; }
         `}</style>
 
         {/* Zone 3 — Attachment previews (conditional). Image attachments

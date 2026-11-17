@@ -663,8 +663,8 @@ export default function PayoutPreviewPanel({ period, llcLabelFor = (x) => x }) {
                         )}
                         {!supp && Number(r.unapproved_days) > 0 && (
                           <div className="text-xs font-medium text-amber-700 dark:text-amber-400">
-                            {r.unapproved_days} time report{Number(r.unapproved_days) === 1 ? "" : "s"} awaiting
-                            approval — paying nothing
+                            {r.unapproved_days} time report{Number(r.unapproved_days) === 1 ? "" : "s"} not
+                            approved — paying nothing
                           </div>
                         )}
                       </td>

@@ -23,6 +23,7 @@ import {
 } from "@/lib/payerCanonical";
 import { isMCWrapPacketResident } from "@/lib/wrapPacket";
 import { getIncomeState } from "@/lib/incomeState";
+import { PCP_STATUS_MEDICARE, PCP_STATUS_LABELS as PCP_LABELS } from "@/lib/pcpStatus";
 
 // Display name for an insurance policy row (mirrors InsuranceTab's rule:
 // "Other" + custom name renders the custom name).
@@ -45,6 +46,7 @@ const PCP_STATUS_LABELS = {
   cheema: "Dr. Cheema (in-house PCP)",
   existing: "Existing PCP retained",
   override: "PCP override",
+  [PCP_STATUS_MEDICARE]: PCP_LABELS[PCP_STATUS_MEDICARE],
 };
 
 // Roll an item array into { items, doneCount, applicableCount } where counts
@@ -94,7 +96,8 @@ export function computeIntakeChecklist({ resident, profiles, aliases, insuranceP
   }
 
   // pcp — always applicable; "done" once a real PCP disposition is set
-  const pcpDone = ["cheema", "existing", "override"].includes(res.pcp_status);
+  // medicare_no_pcp is done whether or not a chosen doctor is entered.
+  const pcpDone = ["cheema", "existing", "override", PCP_STATUS_MEDICARE].includes(res.pcp_status);
   let pcpStatus = PCP_STATUS_LABELS[res.pcp_status] || humanizeStatus(res.pcp_status) || "Not set";
   if (res.pcp_status === "override" && res.pcp_override_reason) {
     pcpStatus = `${pcpStatus} — ${res.pcp_override_reason}`;

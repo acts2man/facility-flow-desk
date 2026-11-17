@@ -10,9 +10,15 @@
  * "Accept all" never reimplements the coding/validation logic — it only
  * orchestrates those same calls per row.
  *
- * HARD RULE: a vendor rule or a check_register row supplies a CATEGORY, not a
- * facility. No allocation is ever written with a null/blank facility_id
- * anywhere in this module. A row only counts as "ready" when a facility is
+ * COMPANY-LEVEL COMPANIES (flagged `company_level_coding_only`, or zero homes —
+ * see src/lib/companyLevelCoding.js): their rows are always "ready" and are
+ * written with a BLANK facility_id (the company itself). A rule's fixed home
+ * and a census split are never used for them, and no home picker is shown.
+ * This is the ONLY case where a blank facility_id is written.
+ *
+ * HARD RULE: for every other company a vendor rule or a check_register row
+ * supplies a CATEGORY, not a facility, and no allocation is ever written with
+ * a null/blank facility_id. A row only counts as "ready" when a facility is
  * ACTUALLY resolvable without asking a human:
  *   - the transaction's LLC has exactly one active facility (auto-route), OR
  *   - (Section A only) the matched vendor_rule has a fixed facility_id, OR
@@ -38,6 +44,7 @@ import { isGiftCard1099CategoryId } from "@/lib/contractorWelfare";
 import { clearCheck } from "@/lib/checkClearingMatch";
 import { splitTransactionByCensus } from "@/lib/censusSplit";
 
+const NOT_COMPANY_LEVEL = () => false;
 const trim = (v) => (v == null ? "" : String(v).trim());
 const toUuidOrNull = (v) => (v == null || String(v).trim() === "" ? null : v);
 
@@ -62,7 +69,11 @@ export function buildCheckRegisterIndex(checkRegisterRows) {
  * `splitByCensus` rows are always "ready" — census-split never needs (or
  * writes) a single facility_id, it resolves every home itself.
  */
-export function resolveRuleFacility(ruleMatch, t, facilities, llcKeyForRow) {
+export function resolveRuleFacility(ruleMatch, t, facilities, llcKeyForRow, isCompanyLevel = NOT_COMPANY_LEVEL) {
+  // Company level: blank home, never the rule's fixed home, never a census split.
+  if (isCompanyLevel(llcKeyForRow(t))) {
+    return { ready: true, facilityId: null, splitByCensus: false, companyLevel: true };
+  }
   const splitByCensus = !!ruleMatch?.split_by_census;
   if (splitByCensus) return { ready: true, facilityId: null, splitByCensus: true };
 
@@ -80,15 +91,17 @@ export function resolveRuleFacility(ruleMatch, t, facilities, llcKeyForRow) {
  * "known" facility on a check can only come from its stored per-line
  * allocations or the auto-route fallback.
  */
-export function resolveCheckAllocations(checkMatch, t, facilities, llcKeyForRow) {
+export function resolveCheckAllocations(checkMatch, t, facilities, llcKeyForRow, isCompanyLevel = NOT_COMPANY_LEVEL) {
+  const companyLevel = isCompanyLevel(llcKeyForRow(t));
   const resolvedTx = { ...t, llc_id: llcKeyForRow(t) };
   const { autoFacilityId } = facilityOptionsForTransaction(facilities, resolvedTx);
-  const defaultFacilityId = autoFacilityId || t.facility_id || "";
+  const defaultFacilityId = companyLevel ? "" : (autoFacilityId || t.facility_id || "");
   const txAmount = Math.abs(t.amount || 0);
 
   const allocations = Array.isArray(checkMatch.allocations) && checkMatch.allocations.length > 0
     ? checkMatch.allocations.map((a) => ({
-        facility_id: a.facility_id || defaultFacilityId || "",
+        // Company level: always blank, even if the check's stored line names a home.
+        facility_id: companyLevel ? "" : (a.facility_id || defaultFacilityId || ""),
         expense_category_id: a.expense_category_id || "",
         resident_id: a.resident_id || null,
         staff_id: null,
@@ -104,8 +117,8 @@ export function resolveCheckAllocations(checkMatch, t, facilities, llcKeyForRow)
         notes: checkMatch.memo || "",
       }];
 
-  const ready = allocations.every((a) => !!a.facility_id) && allocations.every((a) => !!a.expense_category_id);
-  return { allocations, ready };
+  const ready = (companyLevel || allocations.every((a) => !!a.facility_id)) && allocations.every((a) => !!a.expense_category_id);
+  return { allocations, ready, companyLevel };
 }
 
 /**
@@ -118,10 +131,10 @@ export function resolveCheckAllocations(checkMatch, t, facilities, llcKeyForRow)
  * `llcKeyForRow` mirrors ExpenseCoding.jsx's own resolver (row llc_id,
  * falling back to its bank account's llc_id).
  */
-export function classifyPendingRow(t, { vendorRules, checkRegisterIndex, llcKeyForRow, facilities }) {
+export function classifyPendingRow(t, { vendorRules, checkRegisterIndex, llcKeyForRow, facilities, isCompanyLevel = NOT_COMPANY_LEVEL }) {
   const ruleMatch = matchVendorRuleForTransaction(vendorRules, t);
   if (ruleMatch) {
-    const { ready, facilityId, splitByCensus } = resolveRuleFacility(ruleMatch, t, facilities, llcKeyForRow);
+    const { ready, facilityId, splitByCensus } = resolveRuleFacility(ruleMatch, t, facilities, llcKeyForRow, isCompanyLevel);
     return { section: ready ? "A1" : "A2", ruleMatch, ready, facilityId, splitByCensus };
   }
 
@@ -130,7 +143,7 @@ export function classifyPendingRow(t, { vendorRules, checkRegisterIndex, llcKeyF
     const llcKey = llcKeyForRow(t);
     const checkMatch = llcKey ? checkRegisterIndex.get(`${llcKey}|${checkNumber}`) : null;
     if (checkMatch) {
-      const { allocations, ready } = resolveCheckAllocations(checkMatch, t, facilities, llcKeyForRow);
+      const { allocations, ready } = resolveCheckAllocations(checkMatch, t, facilities, llcKeyForRow, isCompanyLevel);
       return { section: ready ? "B1" : "B2", checkMatch, ready, allocations };
     }
   }
@@ -148,7 +161,7 @@ export function classifyPendingRow(t, { vendorRules, checkRegisterIndex, llcKeyF
  * auto-route AND no rule facility_id AND not split_by_census), this returns a
  * skip reason — it NEVER writes an allocation with a null facility_id.
  */
-export async function codeTransactionFromVendorRule(t, ruleMatch, { vendors, staff, facilities, llcKeyForRow, categories }, overrideFacilityId = null) {
+export async function codeTransactionFromVendorRule(t, ruleMatch, { vendors, staff, facilities, llcKeyForRow, categories, isCompanyLevel = NOT_COMPANY_LEVEL }, overrideFacilityId = null) {
   try {
     if (t.reconciled) return { reason: "reconciled — cannot modify" };
     if (!ruleMatch?.category_id) return { reason: "rule has no category" };
@@ -164,7 +177,10 @@ export async function codeTransactionFromVendorRule(t, ruleMatch, { vendors, sta
       });
     }
 
-    if (ruleMatch.split_by_census) {
+    // Company level: never a census split, never a home (see header).
+    const companyLevel = isCompanyLevel(llcKeyForRow(t));
+
+    if (ruleMatch.split_by_census && !companyLevel) {
       try {
         await splitTransactionByCensus({ bankTransactionId: t.id, expenseCategoryId: ruleMatch.category_id });
         return { coded: true };
@@ -173,10 +189,11 @@ export async function codeTransactionFromVendorRule(t, ruleMatch, { vendors, sta
       }
     }
 
-    const { ready, facilityId: resolvedFacilityId } = resolveRuleFacility(ruleMatch, t, facilities, llcKeyForRow);
-    const facilityId = overrideFacilityId || resolvedFacilityId;
-    // HARD RULE: never write a null/blank facility_id — skip instead.
-    if (!facilityId) {
+    const { ready, facilityId: resolvedFacilityId } = resolveRuleFacility(ruleMatch, t, facilities, llcKeyForRow, isCompanyLevel);
+    // Company level ignores any picked home and writes a blank one.
+    const facilityId = companyLevel ? null : (overrideFacilityId || resolvedFacilityId);
+    // HARD RULE: outside company-level companies, never write a null/blank facility_id — skip instead.
+    if (!facilityId && !companyLevel) {
       return { reason: ready ? "unexpected: facility resolved then lost" : "needs manual facility (LLC has multiple facilities)" };
     }
 
@@ -220,17 +237,17 @@ export async function codeTransactionFromVendorRule(t, ruleMatch, { vendors, sta
  * resolveCheckAllocations. HARD RULE: any allocation still missing a
  * facility_id after that is a skip, never a null write.
  */
-export async function codeTransactionFromCheckRegister(t, checkMatch, { facilities, llcKeyForRow, vendorById }, overrideFacilityId = null) {
+export async function codeTransactionFromCheckRegister(t, checkMatch, { facilities, llcKeyForRow, vendorById, isCompanyLevel = NOT_COMPANY_LEVEL }, overrideFacilityId = null) {
   try {
     if (t.reconciled) return { reason: "reconciled — cannot modify" };
 
-    let { allocations } = resolveCheckAllocations(checkMatch, t, facilities, llcKeyForRow);
-    if (overrideFacilityId) {
+    let { allocations, companyLevel } = resolveCheckAllocations(checkMatch, t, facilities, llcKeyForRow, isCompanyLevel);
+    if (overrideFacilityId && !companyLevel) {
       allocations = allocations.map((a) => (a.facility_id ? a : { ...a, facility_id: overrideFacilityId }));
     }
 
     // HARD RULE: never write a null/blank facility_id — skip instead.
-    if (allocations.some((a) => !a.facility_id)) {
+    if (!companyLevel && allocations.some((a) => !a.facility_id)) {
       return { reason: "needs manual facility (LLC has multiple facilities)" };
     }
     if (allocations.some((a) => !a.expense_category_id)) {

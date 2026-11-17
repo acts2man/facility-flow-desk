@@ -46,7 +46,7 @@ Read and write are identical. Explicit whitelist — **no admin/ED fallthrough**
 | Role | care | billing_general | billing_collections | administrative | internal |
 |------|:--:|:--:|:--:|:--:|:--:|
 | caregiver | ✓ | ✗ | ✗ | ✗ | ✗ |
-| placement_agent (tab hidden) | ✗ | ✗ | ✗ | ✗ | ✗ |
+| placement_agent (changed 2026-11-12, owner decision) | ✓ | ✓ | ✓ | ✓ | ✓ |
 | accounting_manager | ✓ | ✓ | ✓ | ✓ | ✓ |
 | home_admin | ✓ | ✓ | ✓ | ✓ | ✓ |
 | home_director | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -95,8 +95,31 @@ back to executive_director.
 | `resolveSnoozeApproval` | Manager grant/deny; on grant set `manager_approval_granted`; notify requester (alert) |
 | `syncFollowUpAlerts` | **Scheduled daily (PT)** — raise `ResidentAlert` on due date only; idempotent |
 | `migrateCareNotesToResidentNotes` | One-time, idempotent (`source_care_note_id`) |
-| `softDeleteNote` | 1h author window / app_manager+ED override; cancel open follow-ups |
+| `softDeleteNote` | 1h author window / app_manager, executive_director, admin, accounting_manager override; cancel open follow-ups |
 | `listAssignableNoteUsers` | Active users + functional role for the assignee dropdown |
+
+### Delete / edit / restore rules (owner-confirmed 2026-11-01)
+
+Screen gates live in `src/lib/notesAccess.js`; the database re-checks in the
+`note_soft_delete` / `note_edit` / `note_restore` functions.
+
+| Action | Author | Override roles (any note, any time) |
+|---|---|---|
+| Delete (soft) | within 1 hour of creation | app_manager, executive_director, admin, accounting_manager |
+| Edit body | within 24 hours of creation (never a deleted note) | same four |
+| Restore | any time | same four |
+
+The accounting manager override was added in PR #296 and is intended.
+`src/lib/__tests__/notesAccess.test.js` pins the delete rule.
+
+**Known gaps (open, not fixed):**
+- The database functions compare these role names to `user_profile.role`,
+  which holds only `admin` / `user`. So on the server only platform admins get
+  the override. An accounting manager who is not a platform admin sees the
+  Delete button on any note, but the database refuses the delete.
+- `resident_note` and `note_follow_up` have one open policy for every
+  signed-in user (`authenticated_all`). A direct table write skips all of the
+  rules above.
 
 ### Notification policy
 - 3→4 author escalation: **SystemAlert + email**
@@ -108,8 +131,8 @@ back to executive_director.
 
 ## UI
 
-- **Tab**: `ResidentDetail` renames "Care Notes" → **"Notes"**; tab hidden entirely
-  for `placement_agent`. Deep link `/residents/:id?tab=notes&note=<id>` highlights
+- **Tab**: `ResidentDetail` renames "Care Notes" → **"Notes"**; shown to every role
+  with any note access, including `placement_agent` since 2026-11-12. Deep link `/residents/:id?tab=notes&note=<id>` highlights
   and scrolls to a note. An unreadable `?note` falls through silently (the feed
   only contains readable notes — nothing to highlight, no error).
 - **Composer**: write-gated type chips, body, collapsible follow-up (date default

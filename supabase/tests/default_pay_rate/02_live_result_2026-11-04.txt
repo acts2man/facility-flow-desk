@@ -1,0 +1,136 @@
+Live dry run of 20261104162900_default_pay_rate.sql on project ntkmjjfjlipdqxkykrtw,
+2026-11-04 ~16:16 UTC, signed in as Troy (app_manager). Sent as ONE execute_sql call
+(live_dry_run.sql: 00_before + the six function edits applied to the live definitions
+with md5 checks against the migration's bodies + the migration's section 4/5 text +
+01_rollback_test). It ended in RAISE EXCEPTION, so everything rolled back.
+Checked afterwards: the 3 new functions do not exist, 0 ZZDRYRUN staff, live
+payout_rate_at_home / get_period_payout_preview md5 = the pre-migration values,
+Hope Brown's default still blank with 5 rated home rows, ledger max 20261103140457.
+
+The run before this one stopped deliberately after the data step: the data step's own
+STOP checks (conflicting rates; any resolved rate that changes) did not fire.
+
+Verbatim report:
+
+MD5 new fns: get_missing_pay_rates=ccb7ad78cefcac693d73f5fb4b827f8a get_timecard_overlaps=d9430ed297fd3f2492b5951623af3c95 payout_prep_window=48864622e5b079ac26b25daabb64c829
+(a) PREVIEW ROWS before/after: 71 / 71
+(a) per-period totals (rows | days | gross | net | rate_missing rows) before -> after:
+  2026-10-03..2026-10-16  4->4 | 3->3 | 480->480 | 427.05->427.05 | 0->0
+  2026-10-17..2026-10-30  10->10 | 53->53 | 8620->8620 | 8567.05->8567.05 | 0->0
+  2026-10-31..2026-11-13  57->57 | 345->345 | 59450.0->59930.0 | 59717.05->60197.05 | 2->0
+(a) rows whose days/rate/gross/net/loan/adjustments/rate_missing changed:
+  2026-10-31 Aliti Tove [LLC-0008] days 2->2 rate ->160 gross ->320 net ->320 missing t->f
+  2026-10-31 Aliti Tove [LLC-0012] days 1->1 rate ->160 gross ->160 net ->160 missing t->f
+  changed rows: 2
+
+RESOLVER pairs old/new: 8304 / 8304
+  pairs that HAD a rate and changed rate or basis (daily=blank): 0
+  pairs that had a basis change blank -> daily only: 47
+  pairs with NO rate before that gain one (every home, worked or not): 131
+  ...of those, homes the person has a timecard or board day at, 2026-10-03..2026-11-27:
+    Aliti Tove @ #2 Love and Serenity II -> 160/daily
+    Aliti Tove @ #23 Vita Bella Elderly Care III -> 160/daily
+
+STAFF DEFAULTS CHANGED:
+  Alifereti Dokonivalu (a04a0e18-aae8-4638-b7e1-9a5be6f9bafb): 160/blank -> 160/daily
+  Aliti Tove (8afd0654-9209-43ff-bc49-9f058ef9187b): blank/blank -> 160/daily
+  Emali Vakawale (d8640c3b-aa61-4ac4-a2af-d5e1b7f1699e): blank/blank -> 160/daily
+  Hope Brown (182f6a37-d093-4426-9232-abc7b7eea856): blank/blank -> 160/daily
+HOME ROWS -> "uses default": 53 (non-caregiver rows changed: 0)
+  Alifereti Dokonivalu (1): #25 Sacramento Senior Living 160/daily
+  Aliti Tove (4): #26 Legacy Senior Care 160/daily; #27 Legacy Senior Care II 160/daily; #6 Legacy Senior Care III 160/daily; #7 Sacramento Senior Living III 160/daily
+  Cory Gilbert (1): #7 Sacramento Senior Living III 160/daily
+  Donovan Williams Jr (1): #12 Golden Heritage Senior Care III 170/daily
+  Eliesa Qiolele (1): #12 Golden Heritage Senior Care III 180/daily
+  Emali Vakawale (4): #17 Golden Heritage Senior Care II 160/daily; #26 Legacy Senior Care 160/daily; #27 Legacy Senior Care II 160/daily; #6 Legacy Senior Care III 160/daily
+  Esita Nawani (1): #5 Abounding Peace III Elderly Care 160/daily
+  Filipe Naikaso (1): #31 Abundant Peace 200/daily
+  Gloria Daley (1): #4 Golden Legacy Elderly Care III 180/daily
+  Hope Brown (5): #11 Loving Legacy Senior Care II 160/daily; #14 Vita Bella Elderly Care 160/daily; #20 Abounding Peace Elderly Care II 160/daily; #4 Golden Legacy Elderly Care III 160/daily; #9 Golden Heritage Senior Care IV 160/daily
+  Josaia Sigavata (1): #7 Sacramento Senior Living III 170/daily
+  Josevata Turaga (1): #5 Abounding Peace III Elderly Care 160/daily
+  Karalaini Rokobui (1): #9 Golden Heritage Senior Care IV 180/daily
+  Kinisimere Bolouga (1): #30 Loving Legacy Senior Care 160/daily
+  Luisa Biu (1): #2 Love and Serenity II 160/daily
+  Luisa Mafi (1): #26 Legacy Senior Care 160/daily
+  Maika Wilikilagi (1): #23 Vita Bella Elderly Care III 160/daily
+  Manoa Namusudroko (1): #10 Golden Residence Senior Care II 170/daily
+  Merewalesi Qalikalsi (1): #28 Legacy Lane Senior Living 190/daily
+  Misivono Qadroka (1): #14 Vita Bella Elderly Care 190/daily
+  Moria Gaunavou (1): #29 Legacy Lane Senior Living II 170/daily
+  Mosese Delai (1): #9 Golden Heritage Senior Care IV 160/daily
+  Mysty Rios (1): #25 Sacramento Senior Living 160/daily
+  Netani Tuivu (1): #24 Sacramento Senior Living II 180/daily
+  Nodia Mills (1): #5 Abounding Peace III Elderly Care 160/daily
+  Omar Slypher (1): #16 Legacy Lane Senior Living III 190/daily
+  Ordrie Hines Forrester (1): #9 Golden Heritage Senior Care IV 160/daily
+  Peni Vuidreketi (2): #15 Abounding Peace Elderly Care 160/daily; #7 Sacramento Senior Living III 160/daily
+  Rupeni Nakauciri (1): #7 Sacramento Senior Living III 160/daily
+  Savenaca Bolawaqatabu (1): #23 Vita Bella Elderly Care III 160/daily
+  Serupepeli Tuidekei (1): #20 Abounding Peace Elderly Care II 200/daily
+  Shanice Bryan (1): #20 Abounding Peace Elderly Care II 160/daily
+  Shanice Downer (1): #29 Legacy Lane Senior Living II 190/daily
+  Sitiveni Sorokacika (1): #14 Vita Bella Elderly Care 160/daily
+  Solomoni Ratukalou (1): #23 Vita Bella Elderly Care III 160/daily
+  Timoci Nakalevu (1): #23 Vita Bella Elderly Care III 190/daily
+  Torika Cowa (1): #21 Golden Legacy Elderly Care 160/daily
+  Veresa Taqasa (1): #14 Vita Bella Elderly Care 180/daily
+  Viliame Vuiyanuca (1): #23 Vita Bella Elderly Care III 160/daily
+  Wahidi Mujghan (1): #21 Golden Legacy Elderly Care 160/daily
+  Wainikiti Ravuoco (1): #5 Abounding Peace III Elderly Care 160/daily
+  Walesi Vakararawa (1): #16 Legacy Lane Senior Living III 190/daily
+HOME ROWS KEPT AS OVERRIDES (active caregiver, active staff, rate <> default):
+  [report heading is wrong: these four EQUAL the default. They are kept because another
+   active role row at the same home (stationed_administrator / licensee / care_home_director)
+   carries a rate, and nulling the caregiver row could change max() at that home.]
+  Marie Ann Taylor @ #18 Vita Bella Elderly Care II: 200 (default 200)
+  Sera Nakalevu @ #20 Abounding Peace Elderly Care II: 200 (default 200)
+  Tevita Kaloulasulasu @ #8 Golden Residence Senior Care: 200 (default 200)
+  Veniana Banuve @ #11 Loving Legacy Senior Care II: 210 (default 210)
+
+Hope Brown default: 160/daily, home rows with a rate left: 0
+Aliti Tove @ #2 Love and Serenity II: 160
+Aliti Tove @ #23 Vita Bella Elderly Care III: 160
+
+FIXTURE homes: #2 Love and Serenity II / #23 Vita Bella Elderly Care III (LLC LLC-0008 / LLC-0012)
+(b) default 175, no row at #23 Vita Bella Elderly Care III: helper rate there = 175
+    preview row [LLC-0012]: days 1 rate 175 gross 175 rate_missing f
+(c) no default, no row: helper rate at #23 Vita Bella Elderly Care III = NULL
+    preview row [LLC-0012]: days 1 rate  gross  rate_missing t
+    warning: "ZZDRYRUN NoRate has no pay rate at #23 Vita Bella Elderly Care III" (1 day(s), 2026-11-02..2026-11-02)
+(d) default 160, override 200 at #2 Love and Serenity II: helper #2 Love and Serenity II = 200, #23 Vita Bella Elderly Care III = 160
+    preview row [LLC-0008] #2 Love and Serenity II: days 1 rate 200 gross 200 rate_missing f
+    preview row [LLC-0012] #23 Vita Bella Elderly Care III: days 1 rate 160 gross 160 rate_missing f
+(d') default raised to 170: #2 Love and Serenity II = 200, #23 Vita Bella Elderly Care III = 170
+
+C. get_missing_pay_rates() window 2026-10-17..2026-11-27:
+  [none besides the fixture, because the data step had just given Aliti Tove her default]
+
+E. get_timecard_overlaps() default window:
+  [b1239712-be07-41e8-867f-96766d65b2c3 2026-10-17 / 5b4683ad-3f3d-4a29-95c0-95dba9e295d7 2026-10-17, 1049 min] Donnovan Williams Sr has overlapping timecards at two homes: #4 Golden Legacy Elderly Care III (approved, 10/17 7:00 AM to 10/18 6:59 AM) and #30 Loving Legacy Senior Care (paid, 10/17 1:30 PM to 10/18 6:59 AM).
+E test: Donnovan 10/17 #4 + #30 pair listed: 1
+E test: pairs involving Donnovan 10/16 #4 card: 0
+E test: all Donnovan pairs 10/14..10/20: 1
+
+D. unapproved lines:
+  [not_on_board] Torika Cowa 2026-10-19 #21 Golden Legacy Elderly Care rejected · Not on the board, cannot be approved · note: torika was on her day off · tc c0f16510-9c7e-49ab-9f66-89b2e7009231
+  [not_on_board] Wahidi Mujghan 2026-10-22 #21 Golden Legacy Elderly Care rejected · Not on the board, cannot be approved · note: was sick called in · tc eccf3088-19ec-4538-ae6c-194486d3c38b
+  [rejected] Donnovan Williams Sr 2026-10-18 #4 Golden Legacy Elderly Care III rejected · Rejected, needs the worker to resubmit or you to fix it · note: wrong time card · tc 282d5af7-c85c-49b4-9d75-5b938f0fe08a
+  [waiting] Eparama Uqeuqe Saukalou Musuvanua 2026-10-26 #5 Abounding Peace III Elderly Care pending · Waiting on approval · tc 6a09bd0a-3e35-42df-a802-9e027fa3a6a0
+  [waiting] Hope Brown 2026-10-28 #20 Abounding Peace Elderly Care II pending · Waiting on approval · tc baa81fbb-43bc-490e-99ae-7505b84badb5
+  [waiting] Savenaca Bolawaqatabu 2026-11-03 #27 Legacy Senior Care II pending · Waiting on approval · tc 6faa4207-d10c-4093-8a19-184a4448828d
+  [waiting] Sera Nakalevu 2026-11-03 #23 Vita Bella Elderly Care III pending · Waiting on approval · tc bb41e808-4753-4b05-8fec-191061c7db75
+  [waiting] Tevita Kaloulasulasu 2026-11-03 #8 Golden Residence Senior Care pending · Waiting on approval · tc a6178f6c-39da-4756-92cb-df43ee7bc3e5
+  [waiting] Timoci Nakalevu 2026-11-03 #23 Vita Bella Elderly Care III pending · Waiting on approval · tc e1e055a1-383a-4b47-a64e-9d42c3cc74ec
+  [waiting] Veniana Banuve 2026-11-03 #11 Loving Legacy Senior Care II pending · Waiting on approval · tc 28b8a7d9-3c58-4868-b31a-0aff6a329834
+  [waiting] Luisa Biu 2026-11-03 #2 Love and Serenity II pending · Waiting on approval · tc d6b34fad-b8fb-4052-bf16-52cf521065c1
+  [waiting] Merewalesi Qalikalsi 2026-11-03 #14 Vita Bella Elderly Care pending · Waiting on approval · tc a90bd526-fc34-43d9-8d72-d7b320b400a3
+  [waiting] Pene Rokovada 2026-11-03 #14 Vita Bella Elderly Care pending · Waiting on approval · tc 2f4123af-db62-4f03-a0dd-e26381ef3b1c
+  [waiting] Sakeasi Busele 2026-11-03 #23 Vita Bella Elderly Care III pending · Waiting on approval · tc c104f9cb-4cf4-4d3a-ba6d-3ca73a026bc5
+unapproved_days total 10/17 period before/after: 5 / 5
+
+NON-CAREGIVER active rows (active staff), untouched:
+  administrator_overseer: 6 rows, 6 blank, 0 differ from the default
+  care_home_director: 1 rows, 0 blank, 1 differ from the default
+  licensee: 8 rows, 3 blank, 3 differ from the default
+  stationed_administrator: 11 rows, 4 blank, 0 differ from the default

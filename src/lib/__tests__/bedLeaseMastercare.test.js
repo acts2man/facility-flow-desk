@@ -220,7 +220,7 @@ describe("buildPayoutQueue — unpaid obligations grouped home → resident → 
     const res = q.homes[0].residents[0];
     expect(res).toMatchObject({ resident_id: "r1", name: "Ann Reyes", discharged: false, readyTotal: 4200, readyCount: 1 });
     expect(res.months).toEqual([
-      { obligation_id: "o1", service_month: "2026-03-01", monthIdx: monthIndex("2026-03-01"), amount: 4200, cleared: true },
+      { obligation_id: "o1", service_month: "2026-03-01", monthIdx: monthIndex("2026-03-01"), amount: 4200, cleared: true, status: "pending_mc", notes: null },
     ]);
   });
 

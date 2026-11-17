@@ -11,6 +11,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
 import { canEditPCP } from "@/lib/permissions";
+import { PCP_STATUS_MEDICARE, PCP_STATUS_LABELS, MEDICARE_PCP_NOTE, medicareChosenDoctor } from "@/lib/pcpStatus";
+import { saveDialogPcp } from "@/lib/pcpSave";
 
 /**
  * PCPSection — Primary Care Physician display + Edit PCP dialog.
@@ -51,65 +53,7 @@ export default function PCPSection({ resident, onUpdated }) {
 
   const handleSavePCP = async () => {
     setSavingPCP(true);
-    const updates = { pcp_status: pcpForm.pcp_status };
-    // pcp_address ships in migration 20261013193728. Only write it once the
-    // column exists (select * returns the key), so a save never fails before
-    // the migration is live.
-    const hasAddressColumn = Object.prototype.hasOwnProperty.call(resident, "pcp_address");
-    if (pcpForm.pcp_status === "cheema") {
-      updates.cheema_pcp = true;
-      updates.cheema_appt_date = pcpForm.cheema_appt_date || null;
-      updates.cheema_appt_time = pcpForm.cheema_appt_time || null;
-      if (hasAddressColumn) updates.pcp_address = pcpForm.pcp_address?.trim() || null;
-    } else if (pcpForm.pcp_status === "existing") {
-      updates.cheema_pcp = false;
-      updates.current_pcp_name = pcpForm.current_pcp_name || null;
-      updates.current_pcp_phone = pcpForm.current_pcp_phone || null;
-      if (hasAddressColumn) updates.pcp_address = pcpForm.pcp_address?.trim() || null;
-      updates.pcp_appointment_date = pcpForm.pcp_appointment_date || null;
-      updates.pcp_appointment_time = pcpForm.pcp_appointment_time || null;
-    } else if (pcpForm.pcp_status === "override") {
-      updates.cheema_pcp = false;
-      updates.pcp_override_reason = pcpForm.pcp_override_reason || null;
-      updates.pcp_override_reason_category = pcpForm.pcp_override_reason_category || null;
-      updates.pcp_override_expires_at = pcpForm.pcp_override_expires_at || null;
-      // Audit attribution — previously missing from this code path.
-      let userEmail = "staff";
-      try {
-        const u = await base44.auth.me();
-        userEmail = u?.email || u?.full_name || "staff";
-      } catch { /* ignore */ }
-      updates.pcp_override_by = userEmail;
-      updates.pcp_override_date = new Date().toISOString();
-      updates.pcp_override_resolved_at = null;
-    }
-    await base44.entities.Resident.update(resident.id, updates);
-
-    // If the resident is moving OFF "unknown" (i.e. status now set to anything
-    // other than null/unknown), resolve any open pcp_unknown_at_import alert
-    // for them. Wrapped per-record so a resolve failure cannot block the save.
-    try {
-      if (pcpForm.pcp_status && pcpForm.pcp_status !== "unknown") {
-        const ck = `pcp_unknown_${resident.id}`;
-        const openRows = await base44.entities.SystemAlert
-          .filter({ context_key: ck, resolved_at: null })
-          .catch(() => []);
-        for (const a of openRows || []) {
-          try {
-            await base44.entities.SystemAlert.update(a.id, {
-              resolved_at: new Date().toISOString(),
-              resolved_by: 'pcp_status_set',
-              resolved_notes: 'PCP status determined via Edit PCP dialog',
-            });
-          } catch (e) {
-            console.warn("[PCPSection] resolve pcp_unknown_at_import failed:", e?.message);
-          }
-        }
-      }
-    } catch (err) {
-      console.warn("[PCPSection] pcp_unknown_at_import resolve pass failed (non-blocking):", err);
-    }
-
+    await saveDialogPcp(base44, resident, pcpForm);
     qc.invalidateQueries({ queryKey: ["residents"] });
     onUpdated?.();
     setSavingPCP(false);
@@ -213,6 +157,25 @@ export default function PCPSection({ resident, onUpdated }) {
           </div>
         )}
 
+        {/* MEDICARE — no PCP required; chosen doctor optional */}
+        {resident.pcp_status === PCP_STATUS_MEDICARE && (() => {
+          const doctor = medicareChosenDoctor(resident);
+          return (
+            <div className="space-y-1.5">
+              <div><span className="text-xs text-muted-foreground block">PCP Status</span>
+                <span className="text-sm font-semibold text-sky-700">{PCP_STATUS_LABELS[PCP_STATUS_MEDICARE]}</span></div>
+              {doctor && (
+                <div>
+                  <span className="text-xs text-muted-foreground block">Chosen doctor</span>
+                  {doctor.name && <span className="text-sm font-medium text-foreground block">{doctor.name}</span>}
+                  {doctor.phone && <span className="text-sm text-foreground block">{doctor.phone}</span>}
+                  {doctor.address && <span className="text-sm text-foreground block">{doctor.address}</span>}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
         {/* OVERRIDE */}
         {(resident.pcp_status === "override" || (!resident.pcp_status && resident.pcp_override_reason)) && (
           <div className="space-y-2">
@@ -261,108 +224,7 @@ export default function PCPSection({ resident, onUpdated }) {
       <Dialog open={editPCPOpen} onOpenChange={setEditPCPOpen}>
         <DialogContent className="max-w-sm max-h-[90vh] overflow-y-auto">
           <DialogHeader><DialogTitle>Edit Primary Care Physician</DialogTitle></DialogHeader>
-          <div className="space-y-3">
-            <div>
-              <Label>PCP Status</Label>
-              <div className="flex flex-col gap-2 mt-2">
-                {[
-                  { value: "cheema", label: "Cheema PCP" },
-                  { value: "existing", label: "Existing PCP" },
-                  { value: "override", label: "Bypass (no appointment)" },
-                  { value: "unknown", label: "Unknown — to investigate" },
-                ].map(opt => (
-                  <div key={opt.value} className="flex items-center gap-2">
-                    <input type="radio" id={`pcp_edit_${opt.value}`} checked={pcpForm.pcp_status === opt.value}
-                      onChange={() => setPcpForm(f => ({ ...f, pcp_status: opt.value }))} className="cursor-pointer" />
-                    <Label htmlFor={`pcp_edit_${opt.value}`} className="text-sm cursor-pointer">{opt.label}</Label>
-                  </div>
-                ))}
-              </div>
-            </div>
-            {pcpForm.pcp_status === "cheema" && (
-              <>
-                <div>
-                  <Label>Appointment Date</Label>
-                  <Input type="date" value={pcpForm.cheema_appt_date} onChange={e => setPcpForm(f => ({ ...f, cheema_appt_date: e.target.value }))} className="mt-1" />
-                </div>
-                <div>
-                  <Label>Appointment Time</Label>
-                  <Input type="time" value={pcpForm.cheema_appt_time} onChange={e => setPcpForm(f => ({ ...f, cheema_appt_time: e.target.value }))} className="mt-1" />
-                </div>
-                <div>
-                  <Label>PCP Address</Label>
-                  <Input placeholder="123 Main St, Sacramento, CA 95814" value={pcpForm.pcp_address} onChange={e => setPcpForm(f => ({ ...f, pcp_address: e.target.value }))} className="mt-1" />
-                </div>
-              </>
-            )}
-            {pcpForm.pcp_status === "existing" && (
-              <>
-                <div>
-                  <Label>PCP Name</Label>
-                  <Input placeholder="Dr. Jane Smith" value={pcpForm.current_pcp_name} onChange={e => setPcpForm(f => ({ ...f, current_pcp_name: e.target.value }))} className="mt-1" />
-                </div>
-                <div>
-                  <Label>PCP Phone</Label>
-                  <Input placeholder="(916) 555-1234" value={pcpForm.current_pcp_phone} onChange={e => setPcpForm(f => ({ ...f, current_pcp_phone: e.target.value }))} className="mt-1" />
-                </div>
-                <div>
-                  <Label>PCP Address</Label>
-                  <Input placeholder="123 Main St, Sacramento, CA 95814" value={pcpForm.pcp_address} onChange={e => setPcpForm(f => ({ ...f, pcp_address: e.target.value }))} className="mt-1" />
-                </div>
-                <div>
-                  <Label>Appointment Date</Label>
-                  <Input type="date" value={pcpForm.pcp_appointment_date} onChange={e => setPcpForm(f => ({ ...f, pcp_appointment_date: e.target.value }))} className="mt-1" />
-                </div>
-                <div>
-                  <Label>Appointment Time</Label>
-                  <Input type="time" value={pcpForm.pcp_appointment_time} onChange={e => setPcpForm(f => ({ ...f, pcp_appointment_time: e.target.value }))} className="mt-1" />
-                </div>
-              </>
-            )}
-            {pcpForm.pcp_status === "override" && (
-              <>
-                <div>
-                  <Label>Bypass Reason Category <span className="text-destructive">*</span></Label>
-                  <select
-                    value={pcpForm.pcp_override_reason_category || ""}
-                    onChange={e => setPcpForm(f => ({ ...f, pcp_override_reason_category: e.target.value }))}
-                    className="mt-1 w-full border rounded-md h-9 px-2 text-sm bg-white"
-                  >
-                    <option value="">— Select a category —</option>
-                    <option value="hospice">Hospice</option>
-                    <option value="external_doctor">External doctor</option>
-                    <option value="family_declined">Family declined</option>
-                    <option value="resident_refused">Resident refused</option>
-                    <option value="other">Other</option>
-                  </select>
-                </div>
-                <div>
-                  <Label>Notes (optional)</Label>
-                  <Textarea
-                    placeholder="Additional context for the bypass…"
-                    value={pcpForm.pcp_override_reason}
-                    onChange={e => setPcpForm(f => ({ ...f, pcp_override_reason: e.target.value }))}
-                    className="mt-1 min-h-[72px]"
-                  />
-                </div>
-                <div>
-                  <Label>Bypass Expires (optional)</Label>
-                  <Input
-                    type="date"
-                    value={pcpForm.pcp_override_expires_at || ""}
-                    onChange={e => setPcpForm(f => ({ ...f, pcp_override_expires_at: e.target.value }))}
-                    className="mt-1"
-                  />
-                  <p className="text-xs text-muted-foreground mt-1">Leave blank for permanent. If set, the system auto-resolves and re-evaluates after this date.</p>
-                </div>
-              </>
-            )}
-            {pcpForm.pcp_status === "unknown" && (
-              <p className="text-xs text-slate-700 bg-slate-50 border border-slate-300 rounded-md p-3">
-                PCP status will be marked as unknown. An alert will remain open until a status is recorded.
-              </p>
-            )}
-          </div>
+          <PCPEditForm pcpForm={pcpForm} setPcpForm={setPcpForm} />
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditPCPOpen(false)}>Cancel</Button>
             <Button onClick={handleSavePCP} disabled={savingPCP}>{savingPCP ? "Saving..." : "Save"}</Button>
@@ -370,5 +232,135 @@ export default function PCPSection({ resident, onUpdated }) {
         </DialogContent>
       </Dialog>
     </>
+  );
+}
+
+/**
+ * The Edit Primary Care Physician dialog's fields (status radios + the
+ * per-status inputs). Exported so the form can be rendered by tests.
+ */
+export function PCPEditForm({ pcpForm, setPcpForm }) {
+  return (
+    <div className="space-y-3">
+      <div>
+        <Label>PCP Status</Label>
+        <div className="flex flex-col gap-2 mt-2">
+          {[
+            { value: "cheema", label: "Cheema PCP" },
+            { value: "existing", label: "Existing PCP" },
+            { value: "override", label: "Bypass (no appointment)" },
+            { value: "unknown", label: "Unknown — to investigate" },
+            { value: PCP_STATUS_MEDICARE, label: PCP_STATUS_LABELS[PCP_STATUS_MEDICARE] },
+          ].map(opt => (
+            <div key={opt.value} className="flex items-center gap-2">
+              <input type="radio" id={`pcp_edit_${opt.value}`} checked={pcpForm.pcp_status === opt.value}
+                onChange={() => setPcpForm(f => ({ ...f, pcp_status: opt.value }))} className="cursor-pointer" />
+              <Label htmlFor={`pcp_edit_${opt.value}`} className="text-sm cursor-pointer">{opt.label}</Label>
+            </div>
+          ))}
+        </div>
+      </div>
+      {pcpForm.pcp_status === "cheema" && (
+        <>
+          <div>
+            <Label>Appointment Date</Label>
+            <Input type="date" value={pcpForm.cheema_appt_date} onChange={e => setPcpForm(f => ({ ...f, cheema_appt_date: e.target.value }))} className="mt-1" />
+          </div>
+          <div>
+            <Label>Appointment Time</Label>
+            <Input type="time" value={pcpForm.cheema_appt_time} onChange={e => setPcpForm(f => ({ ...f, cheema_appt_time: e.target.value }))} className="mt-1" />
+          </div>
+          <div>
+            <Label>PCP Address</Label>
+            <Input placeholder="123 Main St, Sacramento, CA 95814" value={pcpForm.pcp_address} onChange={e => setPcpForm(f => ({ ...f, pcp_address: e.target.value }))} className="mt-1" />
+          </div>
+        </>
+      )}
+      {pcpForm.pcp_status === "existing" && (
+        <>
+          <div>
+            <Label>PCP Name</Label>
+            <Input placeholder="Dr. Jane Smith" value={pcpForm.current_pcp_name} onChange={e => setPcpForm(f => ({ ...f, current_pcp_name: e.target.value }))} className="mt-1" />
+          </div>
+          <div>
+            <Label>PCP Phone</Label>
+            <Input placeholder="(916) 555-1234" value={pcpForm.current_pcp_phone} onChange={e => setPcpForm(f => ({ ...f, current_pcp_phone: e.target.value }))} className="mt-1" />
+          </div>
+          <div>
+            <Label>PCP Address</Label>
+            <Input placeholder="123 Main St, Sacramento, CA 95814" value={pcpForm.pcp_address} onChange={e => setPcpForm(f => ({ ...f, pcp_address: e.target.value }))} className="mt-1" />
+          </div>
+          <div>
+            <Label>Appointment Date</Label>
+            <Input type="date" value={pcpForm.pcp_appointment_date} onChange={e => setPcpForm(f => ({ ...f, pcp_appointment_date: e.target.value }))} className="mt-1" />
+          </div>
+          <div>
+            <Label>Appointment Time</Label>
+            <Input type="time" value={pcpForm.pcp_appointment_time} onChange={e => setPcpForm(f => ({ ...f, pcp_appointment_time: e.target.value }))} className="mt-1" />
+          </div>
+        </>
+      )}
+      {pcpForm.pcp_status === "override" && (
+        <>
+          <div>
+            <Label>Bypass Reason Category <span className="text-destructive">*</span></Label>
+            <select
+              value={pcpForm.pcp_override_reason_category || ""}
+              onChange={e => setPcpForm(f => ({ ...f, pcp_override_reason_category: e.target.value }))}
+              className="mt-1 w-full border rounded-md h-9 px-2 text-sm bg-white"
+            >
+              <option value="">— Select a category —</option>
+              <option value="hospice">Hospice</option>
+              <option value="external_doctor">External doctor</option>
+              <option value="family_declined">Family declined</option>
+              <option value="resident_refused">Resident refused</option>
+              <option value="other">Other</option>
+            </select>
+          </div>
+          <div>
+            <Label>Notes (optional)</Label>
+            <Textarea
+              placeholder="Additional context for the bypass…"
+              value={pcpForm.pcp_override_reason}
+              onChange={e => setPcpForm(f => ({ ...f, pcp_override_reason: e.target.value }))}
+              className="mt-1 min-h-[72px]"
+            />
+          </div>
+          <div>
+            <Label>Bypass Expires (optional)</Label>
+            <Input
+              type="date"
+              value={pcpForm.pcp_override_expires_at || ""}
+              onChange={e => setPcpForm(f => ({ ...f, pcp_override_expires_at: e.target.value }))}
+              className="mt-1"
+            />
+            <p className="text-xs text-muted-foreground mt-1">Leave blank for permanent. If set, the system auto-resolves and re-evaluates after this date.</p>
+          </div>
+        </>
+      )}
+      {pcpForm.pcp_status === PCP_STATUS_MEDICARE && (
+        <>
+          <p className="text-xs text-sky-800 bg-sky-50 border border-sky-200 rounded-md p-3">{MEDICARE_PCP_NOTE}</p>
+          <p className="text-sm font-medium">Chosen doctor (optional)</p>
+          <div>
+            <Label>Doctor Name</Label>
+            <Input placeholder="Dr. Jane Smith" value={pcpForm.current_pcp_name} onChange={e => setPcpForm(f => ({ ...f, current_pcp_name: e.target.value }))} className="mt-1" />
+          </div>
+          <div>
+            <Label>Doctor Phone</Label>
+            <Input placeholder="(916) 555-1234" value={pcpForm.current_pcp_phone} onChange={e => setPcpForm(f => ({ ...f, current_pcp_phone: e.target.value }))} className="mt-1" />
+          </div>
+          <div>
+            <Label>Doctor Address</Label>
+            <Input placeholder="123 Main St, Sacramento, CA 95814" value={pcpForm.pcp_address} onChange={e => setPcpForm(f => ({ ...f, pcp_address: e.target.value }))} className="mt-1" />
+          </div>
+        </>
+      )}
+      {pcpForm.pcp_status === "unknown" && (
+        <p className="text-xs text-slate-700 bg-slate-50 border border-slate-300 rounded-md p-3">
+          PCP status will be marked as unknown. An alert will remain open until a status is recorded.
+        </p>
+      )}
+    </div>
   );
 }

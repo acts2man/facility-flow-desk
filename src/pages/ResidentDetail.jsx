@@ -84,17 +84,8 @@ export default function ResidentDetail() {
   const [searchParams] = useSearchParams();
   const { actualFunctionalRole, actualUser } = useAuth();
   const canReactivate = canReactivateResident(actualFunctionalRole, actualUser?.role, actualUser);
-  // Notes tab is hidden entirely for placement_agent.
-  const notesHidden = actualFunctionalRole === "placement_agent";
   const focusNoteId = searchParams.get("note") || null;
-  const [activeTab, setActiveTab] = useState(() => {
-    const requested = searchParams.get("tab");
-    if (requested) {
-      if (requested === "notes" && notesHidden) return "documents";
-      return requested;
-    }
-    return notesHidden ? "documents" : "notes";
-  });
+  const [activeTab, setActiveTab] = useState(() => searchParams.get("tab") || "notes");
   // Keep the visible outer tab in sync with ?tab so deep-links / assistant
   // co-navigation select the right tab even when this page is ALREADY mounted
   // (the useState initializer above only runs on first mount). Display-only:
@@ -103,12 +94,8 @@ export default function ResidentDetail() {
   const tabParam = searchParams.get("tab");
   useEffect(() => {
     if (!tabParam) return;
-    if (tabParam === "notes" && notesHidden) {
-      setActiveTab("documents");
-      return;
-    }
     setActiveTab(tabParam);
-  }, [tabParam, notesHidden]);
+  }, [tabParam]);
   const [uploading, setUploading] = useState(false);
   // Drives the Billing tab's inner sub-tab focus. Carries a nonce so repeated
   // "View hold history" clicks re-fire the effect in ResidentBillingTab even
@@ -485,7 +472,7 @@ export default function ResidentDetail() {
       {/* Tabbed sections */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="mb-4">
         <TabsList className="mb-4">
-          {!notesHidden && <TabsTrigger value="notes">Notes</TabsTrigger>}
+          <TabsTrigger value="notes">Notes</TabsTrigger>
           <TabsTrigger value="mar">MAR</TabsTrigger>
           <TabsTrigger value="assessments">Assessments</TabsTrigger>
           <TabsTrigger value="compliance">Compliance</TabsTrigger>
@@ -501,11 +488,9 @@ export default function ResidentDetail() {
           <TabsTrigger value="history">Assignment History</TabsTrigger>
         </TabsList>
 
-        {!notesHidden && (
-          <TabsContent value="notes">
-            <ResidentNotesTab residentId={id} focusNoteId={focusNoteId} />
-          </TabsContent>
-        )}
+        <TabsContent value="notes">
+          <ResidentNotesTab residentId={id} focusNoteId={focusNoteId} />
+        </TabsContent>
 
         <TabsContent value="mar">
           <MARTab residentId={id} />

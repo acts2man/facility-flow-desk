@@ -28,6 +28,10 @@ import SSNField from "@/components/security/SSNField";
 import PinPromptDialog from "@/components/security/PinPromptDialog";
 import { PIN_LENGTH, PIN_RE, PIN_NOT_SET_MESSAGE, PIN_WRONG_LENGTH_MESSAGE } from "@/lib/pinPolicy";
 import W9StatusCard from "@/components/vendor/W9StatusCard";
+import { fetchVendor1099Ytd, yearOf } from "@/lib/vendor1099";
+import { todayLA } from "@/lib/dateLA";
+
+const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 import { normalizeForMatch } from "@/lib/payeeMatch";
 import { TAX_ID_DIGITS, taxIdErrorMessage } from "@/lib/taxIdErrors";
 
@@ -55,7 +59,7 @@ const FORM_1099_TYPES = [
 ];
 const FORM_1099_TYPE_LABEL = { nec: "NEC", misc_rent: "MISC (rent)", none: "No 1099" };
 // Payee types that are 1099-reportable by nature; a NEW vendor of one of these
-// types starts with the "1099 reportable" box checked. Edits never touch it.
+// types starts with the "1099 required" box checked. Edits never touch it.
 const DEFAULT_1099_PAYEE_TYPES = new Set(["1099_contractor", "landlord", "attorney"]);
 
 function emptyForm() {
@@ -72,6 +76,7 @@ function emptyForm() {
     w9_url: "",
     w9_received_at: "",
     w9_expires_at: "",
+    w9_on_file: false,
     ach_account_last4: [],
     payment_aliases: [],
     address_street: "",
@@ -95,7 +100,7 @@ function diffForAudit(before, after) {
     { type: "address", fields: ["address_street", "address_city", "address_state", "address_zip"] },
     { type: "is_active", fields: ["is_active"] },
     { type: "w9", fields: ["w9_url", "w9_received_at", "w9_expires_at"] },
-    { type: "other", fields: ["legal_name", "dba_name", "llc_id", "notes", "staff_id", "ach_account_last4", "payment_aliases", "is_1099", "form_1099_type"] },
+    { type: "other", fields: ["legal_name", "dba_name", "llc_id", "notes", "staff_id", "ach_account_last4", "payment_aliases", "is_1099", "form_1099_type", "w9_on_file"] },
   ];
   for (const b of buckets) {
     const changedFields = b.fields.filter(f => (before?.[f] ?? "") !== (after?.[f] ?? ""));
@@ -147,10 +152,22 @@ export default function Vendors() {
     enabled: allowed,
   });
 
+  // Phase 5: each vendor's recorded payments this calendar year, computed live
+  // (get_vendor_1099_ytd — same math as the 1099 report). Nothing is stored.
+  const ytdYear = yearOf(todayLA());
+  const { data: ytdByVendor = {}, isSuccess: ytdLoaded } = useQuery({
+    queryKey: ["vendor-1099-ytd", ytdYear, "all"],
+    queryFn: () => fetchVendor1099Ytd(ytdYear),
+    enabled: allowed,
+  });
+  const [w9NeededOnly, setW9NeededOnly] = useState(false);
+  const w9NeededCount = useMemo(() => Object.values(ytdByVendor).filter(r => r.w9_flag).length, [ytdByVendor]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = vendors.filter(v => {
       if (!showInactive && v.is_active === false) return false;
+      if (w9NeededOnly && !ytdByVendor[v.id]?.w9_flag) return false;
       if (payeeTypeFilter !== "all" && v.payee_type !== payeeTypeFilter) return false;
       if (q) {
         const hay = `${v.display_name || ""} ${v.legal_name || ""} ${v.dba_name || ""}`.toLowerCase();
@@ -164,7 +181,7 @@ export default function Vendors() {
       if (typeCompare !== 0) return typeCompare;
       return (a.display_name || "").localeCompare(b.display_name || "");
     });
-  }, [vendors, search, payeeTypeFilter, showInactive]);
+  }, [vendors, search, payeeTypeFilter, showInactive, w9NeededOnly, ytdByVendor]);
 
   if (!allowed) {
     return (
@@ -226,6 +243,12 @@ export default function Vendors() {
               <Checkbox checked={showInactive} onCheckedChange={(v) => setShowInactive(!!v)} />
               Show inactive
             </label>
+            {ytdLoaded && (
+              <label className="flex items-center gap-2 text-sm" title={`Paid at least the 1099 threshold in ${ytdYear} and no W-9 on file`}>
+                <Checkbox checked={w9NeededOnly} onCheckedChange={(v) => setW9NeededOnly(!!v)} />
+                W-9 needed only ({w9NeededCount})
+              </label>
+            )}
             <span className="ml-auto text-xs text-muted-foreground">
               {isLoading ? "Loading…" : `${filtered.length} of ${vendors.length}`}
             </span>
@@ -248,6 +271,7 @@ export default function Vendors() {
                   <TableHead>Payee Type</TableHead>
                   <TableHead>Tax ID</TableHead>
                   <TableHead>LLC (hint)</TableHead>
+                  {ytdLoaded && <TableHead className="text-right">{ytdYear} paid</TableHead>}
                   <TableHead>Status</TableHead>
                   <TableHead className="w-20" />
                 </TableRow>
@@ -269,7 +293,7 @@ export default function Vendors() {
                         <Badge
                           variant="outline"
                           className={`ml-1 text-[10px] ${v.form_1099_type ? "bg-indigo-50 text-indigo-700 border-indigo-200" : "text-amber-700 border-amber-200"}`}
-                          title={v.form_1099_type ? "1099 form type" : "1099 reportable — form type not set yet"}
+                          title={v.form_1099_type ? "1099 form type" : "1099 required — form type not set yet"}
                         >
                           {FORM_1099_TYPE_LABEL[v.form_1099_type] || "1099 type?"}
                         </Badge>
@@ -279,6 +303,17 @@ export default function Vendors() {
                       {v.tax_id_last4 ? `${(v.tax_id_type || "").toUpperCase()} •••-••-${v.tax_id_last4}` : "—"}
                     </TableCell>
                     <TableCell className="font-mono text-xs">{v.llc_id || "—"}</TableCell>
+                    {ytdLoaded && (
+                      <TableCell className="text-right text-xs whitespace-nowrap">
+                        {ytdByVendor[v.id] ? USD.format(Number(ytdByVendor[v.id].ytd_total)) : <span className="text-muted-foreground">—</span>}
+                        {ytdByVendor[v.id]?.w9_flag && (
+                          <Badge variant="outline" className="ml-1 text-[10px] bg-red-50 text-red-700 border-red-200"
+                            title="Paid at least the 1099 threshold this year and no W-9 on file">
+                            W-9 needed
+                          </Badge>
+                        )}
+                      </TableCell>
+                    )}
                     <TableCell>
                       <Badge variant="outline" className={v.is_active === false ? "" : "bg-emerald-50 text-emerald-700 border-emerald-200"}>
                         {v.is_active === false ? "Inactive" : "Active"}
@@ -312,6 +347,7 @@ export default function Vendors() {
           onOpenChange={(v) => { if (!v) setEditingVendor(null); }}
           vendor={editingVendor}
           llcs={llcs}
+          ytd={ytdLoaded ? (ytdByVendor[editingVendor.id] || { ytd_total: 0, by_llc: [], tax_year: ytdYear }) : null}
           onSuccess={() => qc.invalidateQueries({ queryKey: ["vendors-all"] })}
         />
       )}
@@ -319,7 +355,7 @@ export default function Vendors() {
   );
 }
 
-function VendorFormDialog({ open, onOpenChange, vendor, llcs, onSuccess }) {
+function VendorFormDialog({ open, onOpenChange, vendor, llcs, onSuccess, ytd = null }) {
   const { toast } = useToast();
   const { functionalRole } = useAuth();
   // The Staff back-link is workforce-adjacent — only exec/OM/payroll roles see it.
@@ -552,6 +588,7 @@ function VendorFormDialog({ open, onOpenChange, vendor, llcs, onSuccess }) {
       // The column is NOT NULL in Postgres; an undefined from an older row shape
       // must not be sent as a null.
       payload.is_1099 = payload.is_1099 === true;
+      payload.w9_on_file = payload.w9_on_file === true;
 
       const me = await base44.auth.me().catch(() => null);
       const changedBy = displayActor(me);
@@ -759,7 +796,7 @@ function VendorFormDialog({ open, onOpenChange, vendor, llcs, onSuccess }) {
               <div className="flex items-end pb-2">
                 <label className="flex items-center gap-2 text-sm font-medium">
                   <Checkbox checked={form.is_1099 === true} onCheckedChange={(v) => set("is_1099", !!v)} />
-                  1099 reportable
+                  1099 required
                 </label>
               </div>
               {form.is_1099 === true && (
@@ -782,6 +819,34 @@ function VendorFormDialog({ open, onOpenChange, vendor, llcs, onSuccess }) {
                 </div>
               )}
             </div>
+
+            <div>
+              <label className="flex items-center gap-2 text-sm font-medium">
+                <Checkbox checked={form.w9_on_file === true} onCheckedChange={(v) => set("w9_on_file", !!v)} />
+                W-9 on file
+              </label>
+              <p className="text-xs text-muted-foreground mt-1">
+                Tick when a signed W-9 is in hand. An uploaded W-9 below also counts. "1099 required" is set
+                automatically once this payee is paid {USD.format(ytd?.threshold != null ? Number(ytd.threshold) : 2000)} in a calendar year.
+              </p>
+            </div>
+
+            {isEdit && ytd && (
+              <div className={`rounded border px-3 py-2 text-xs ${ytd.w9_flag && form.w9_on_file !== true ? "border-red-200 bg-red-50 text-red-800" : "bg-muted/30"}`}>
+                <div className="font-medium">
+                  Paid in {ytd.tax_year}: {USD.format(Number(ytd.ytd_total || 0))}
+                  {ytd.threshold != null && <span className="font-normal text-muted-foreground"> (1099 threshold {USD.format(Number(ytd.threshold))})</span>}
+                </div>
+                {(ytd.by_llc || []).length > 0 && (
+                  <div className="mt-1 text-muted-foreground">
+                    {ytd.by_llc.map(l => `${l.llc_name || l.llc_id}: ${USD.format(Number(l.total))}`).join(" · ")}
+                  </div>
+                )}
+                {ytd.w9_flag && form.w9_on_file !== true && (
+                  <div className="mt-1 font-medium">Over the 1099 threshold and no W-9 on file. Get a W-9 before year-end.</div>
+                )}
+              </div>
+            )}
 
             <Card className="bg-muted/30">
               <CardHeader className="pb-2">

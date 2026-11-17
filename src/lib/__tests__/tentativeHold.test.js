@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import {
   HOLD_HIDDEN_STATUSES, TENTATIVE_STYLE, TENTATIVE_STATUSES, TENTATIVE_STATUS_OTHER, HOLD_FIELDS,
-  shortDate, isHoldShown, isHoldOverdue, indexTentativeHolds, countTentativeCards, cardPlaceText,
+  shortDate, isHoldShown, isHoldOverdue, indexTentativeHolds, countTentativeCards, cardPlaceText, cardPlaceTitle,
   tentativeStatusLabel, tentativeHoldError, otherHolders, applyTentativeHoldRules, holdPlaceText, holdDateText,
 } from "@/lib/tentativeHold";
 import { getBedStatus, getBedStatusColor, BED_STATUS_META } from "@/lib/bedStatusColor";
@@ -142,7 +142,7 @@ describe("Vacancy Tracker: each hold is its own card in the room", () => {
 
   it("rendered card: TENTATIVE pill, dashed sky border, initials, name, status pill, move-in line", () => {
     const [h] = indexTentativeHolds([lead({ tentative_status: "pending_mastercare_approval" })], TODAY).byRoom.get(ROOM);
-    const html = render(React.createElement(TentativeCard, { hold: h, placeText: "Rm 1 · Bed A" }));
+    const html = render(React.createElement(TentativeCard, { hold: h, placeText: "Rm 1", placeTitle: "Prefers Bed A" }));
     expect(html).toContain("TENTATIVE");
     expect(html).toContain("border-dashed");
     expect(html).toContain("background:#e0f2fe");
@@ -151,13 +151,14 @@ describe("Vacancy Tracker: each hold is its own card in the room", () => {
     expect(html).toContain("Jane Doe");
     expect(html).toContain("Pending MasterCare Approval");
     expect(html).toContain("Move-in: Nov 3");
-    expect(html).toContain("Rm 1 · Bed A");
+    expect(html).toContain(">Rm 1<");
+    expect(html).not.toContain("Rm 1 · Bed");
     expect(html).toContain('href="/leads/lead-1"');
   });
 
   it("rendered card without a date still renders", () => {
     const [h] = indexTentativeHolds([lead({ expected_move_in_date: null })], TODAY).byRoom.get(ROOM);
-    expect(render(React.createElement(TentativeCard, { hold: h, placeText: "Rm 1 · room hold" }))).toContain("Move-in date: not set");
+    expect(render(React.createElement(TentativeCard, { hold: h, placeText: "Rm 1" }))).toContain("Move-in date: not set");
   });
 
   it("two leads on the same bed: two cards, each says '2 leads holding this bed'", () => {
@@ -186,11 +187,13 @@ describe("Vacancy Tracker: each hold is its own card in the room", () => {
     }
   });
 
-  it("place pill text", () => {
+  it("place pill text is the room only; the bed is a tooltip", () => {
     const [h] = indexTentativeHolds([lead()], TODAY).byRoom.get(ROOM);
-    expect(cardPlaceText(h, "4", [{ id: BED_A, bed_label: "B" }])).toBe("Rm 4 · Bed B");
+    expect(cardPlaceText(h, "4")).toBe("Rm 4");
+    expect(cardPlaceTitle(h, [{ id: BED_A, bed_label: "B" }])).toBe("Prefers Bed B");
     const [r] = indexTentativeHolds([lead({ target_bed_id: null })], TODAY).byRoom.get(ROOM);
-    expect(cardPlaceText(r, "4", [])).toBe("Rm 4 · room hold");
+    expect(cardPlaceText(r, "4")).toBe("Rm 4");
+    expect(cardPlaceTitle(r, [])).toBeNull();
   });
 
   it("bed colors are computed without the hold: vacant stays red, occupied stays its color", () => {

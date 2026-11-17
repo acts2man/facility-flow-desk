@@ -6,17 +6,22 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useToast } from "@/components/ui/use-toast";
 import {
-  LEAD_SOURCE_OPTIONS, SOURCE_OTHER, isLegacySource,
+  LEAD_SOURCE_OPTIONS, SOURCE_OTHER, SOURCE_GROUP_NO_FEE, SOURCE_GROUP_OUTSIDE, SOURCE_GROUP_LABELS,
+  isLegacySource, sourceFeePatch, sourceIsOutsideCompany,
+  SENIOR_ADVISORS, ADVISOR_OTHER, isListedAdvisor, PAYER_UNKNOWN,
   TRANSITION_FROM_OPTIONS, transitionToOptions,
   AGENT_PAYMENT_TYPES, AGENT_PAYOUT_HELPER,
-  facilityLabel, buildLeadPayload, leadCardError,
+  facilityLabel, buildLeadPayload, leadCardError, leadIntakeError, withPayerNotKnownIfSupported,
 } from "@/lib/leadCardFields";
 import { applyTentativeHoldRules, tentativeHoldError } from "@/lib/tentativeHold";
 import TentativeHoldFields from "@/components/leads/TentativeHoldFields";
+import DuplicatePersonStop, { DuplicateReactivateHost } from "@/components/duplicates/DuplicatePersonStop";
+import { useDuplicatePersonCheck } from "@/hooks/useDuplicatePersonCheck";
+import { isDuplicateError } from "@/lib/duplicateCheck";
 
 // Radix Select cannot hold "" as an item value; this sentinel clears a field.
 const NONE = "__none__";
@@ -33,7 +38,7 @@ const empty = {
   target_room_id: "", target_bed_id: "", expected_move_in_date: "",
   tentative_status: "", tentative_status_other: "",
   is_transition: false, transition_from: "", transition_to: "",
-  payer_alias_id: "", secondary_payer_alias_id: "", payer_notes: "",
+  payer_alias_id: "", payer_not_known: false, secondary_payer_alias_id: "", payer_notes: "",
   using_agent: false, agent_payment_type: "", agent_payment_amount: "",
 };
 
@@ -43,11 +48,11 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const isNew = !lead;
-
-  const { data: agents = [] } = useQuery({
-    queryKey: ["agents"],
-    queryFn: () => base44.entities.Agent.filter({ active: true }),
-    enabled: open,
+  // Duplicate person check — new leads only (the database guards INSERT).
+  const dup = useDuplicatePersonCheck({
+    firstName: form.first_name, lastName: form.last_name, dob: form.date_of_birth,
+    enabled: open && isNew,
+    onCloseForm: () => onOpenChange(false),
   });
 
   // Full lists, narrowed to active rows below (plus whatever this lead
@@ -92,6 +97,7 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
         transition_from: lead.transition_from || "",
         transition_to: lead.transition_to || "",
         payer_alias_id: lead.payer_alias_id || "",
+        payer_not_known: !!lead.payer_not_known,
         secondary_payer_alias_id: lead.secondary_payer_alias_id || "",
         payer_notes: lead.payer_notes || "",
         using_agent: !!lead.using_agent,
@@ -119,6 +125,8 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
     // a swallowed rejection here is exactly what hid the bad-payload bug.
     onError: (err) => {
       console.error("Lead save failed:", err);
+      // The database refused a strong duplicate: show the panel.
+      if (isDuplicateError(err)) dup.checkNow();
       toast({
         title: "Couldn't save lead",
         description: err?.message || String(err),
@@ -131,22 +139,27 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
   const fs = (field) => (v) => setForm(p => ({ ...p, [field]: v }));
   // Select that can be cleared back to "" via the NONE item.
   const fsNone = (field) => (v) => setForm(p => ({ ...p, [field]: v === NONE ? "" : v }));
-  const formError = leadCardError(form) || tentativeHoldError(form);
+  const formError = leadCardError(form) || leadIntakeError(form, isNew) || tentativeHoldError(form);
   // The lead's SAVED legacy source (referral, agency, website, ...) stays in
   // the list for the whole edit, so switching away and back is possible.
   const legacySource = isLegacySource(lead?.source) ? lead.source : null;
 
-  // Resolve the agent value to save: if "other" selected, use the typed name
-  const handleSave = () => {
+  // The Senior Advisor: a listed name, a write-in ("Other"), or the value the
+  // lead already has saved (shown read-only, never rewritten by this form).
+  const handleSave = async () => {
+    if (isNew) {
+      const { blocked } = await dup.checkNow();
+      if (blocked) return;
+    }
     // Resolve the free-text agent BEFORE cleaning so a blank "other" becomes null.
     const raw = { ...form };
-    if (form.assigned_agent === "__other__") {
+    if (form.assigned_agent === ADVISOR_OTHER) {
       raw.assigned_agent = agentOther.trim();
     }
     // Blank strings -> null, then the lead-card rules (transition / agent /
     // source-other clearing) so the save never trips a database CHECK.
     // Tentative hold: no home -> no room, no room -> no bed (matches the CHECKs).
-    const data = applyTentativeHoldRules(buildLeadPayload(raw));
+    const data = withPayerNotKnownIfSupported(applyTentativeHoldRules(buildLeadPayload(raw)), lead);
     // New leads always start in the "Lead" column with their activity/stage
     // clocks initialized so the board's touch-to-extend SLA works immediately.
     // Timestamps MUST be real ISO values (timestamptz columns) — never "now()".
@@ -155,26 +168,36 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
       data.status = "lead";
       data.last_activity_at = now;
       data.stage_entered_at = now;
+      Object.assign(data, dup.overrideFields());
     }
     mutation.mutate(data);
   };
 
-  // Determine the select value for agent field (handles existing free-text values)
-  const agentNames = agents.map(a => a.name);
-  const agentSelectValue = !form.assigned_agent
-    ? ""
-    : agentNames.includes(form.assigned_agent)
-      ? form.assigned_agent
-      : "__other__";
+  // Select value for the Senior Advisor field. A saved value that is not on
+  // the list (Mike, Sonia, ...) is its own read-only item so it stays selected.
+  const savedAdvisor = lead?.assigned_agent && !isListedAdvisor(lead.assigned_agent) ? lead.assigned_agent : null;
+  const advisorValue = form.assigned_agent || "";
 
-  // Pre-fill "other" box if editing a lead with a non-standard agent
-  useEffect(() => {
-    if (lead && form.assigned_agent && !agentNames.includes(form.assigned_agent)) {
-      setAgentOther(form.assigned_agent);
-    }
-  }, [agents]);
+  // Source change: derive the fee state from it. Going back to the lead's own
+  // saved source restores the lead's saved fee fields (nothing is rewritten).
+  const onSourceChange = (v) => setForm(p => {
+    if (v === p.source) return p;
+    const restore = lead && v === lead.source
+      ? {
+          using_agent: !!lead.using_agent,
+          agent_payment_type: lead.agent_payment_type || "",
+          agent_payment_amount: lead.agent_payment_amount ?? "",
+          source_other: lead.source_other || "",
+        }
+      : { ...sourceFeePatch(v), ...(v === SOURCE_OTHER ? {} : { source_other: "" }) };
+    return { ...p, source: v, ...restore };
+  });
+  // Fee choice is shown for an outside-company source, and for any lead that
+  // already carries an outside-company fee (so saved data stays visible).
+  const showFeeChoice = sourceIsOutsideCompany(form.source) || form.using_agent;
 
   return (
+    <>
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
@@ -214,30 +237,68 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
               </Select>
             </div>
             <div>
-              <Label>Source</Label>
-              <Select value={form.source} onValueChange={fs("source")}>
+              <Label>Source{isNew ? " *" : ""}</Label>
+              <Select value={form.source} onValueChange={onSourceChange}>
                 <SelectTrigger><SelectValue placeholder="Select" /></SelectTrigger>
                 <SelectContent>
                   {/* A saved value the form no longer offers stays selectable
-                      and saves back unchanged; it is never rewritten. */}
+                      and saves back unchanged; it is never rewritten. A new
+                      lead cannot choose one. */}
                   {legacySource && (
                     <SelectItem value={legacySource}>(legacy) {legacySource}</SelectItem>
                   )}
-                  {LEAD_SOURCE_OPTIONS.map(o => (
-                    <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                  {[SOURCE_GROUP_NO_FEE, SOURCE_GROUP_OUTSIDE].map(group => (
+                    <SelectGroup key={group}>
+                      <SelectLabel>{SOURCE_GROUP_LABELS[group]}</SelectLabel>
+                      {LEAD_SOURCE_OPTIONS.filter(o => o.group === group).map(o => (
+                        <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                      ))}
+                    </SelectGroup>
                   ))}
                 </SelectContent>
               </Select>
               {form.source === SOURCE_OTHER && (
                 <Input
                   className="mt-2"
-                  placeholder="Type the source name"
+                  placeholder="Type the source name *"
                   value={form.source_other}
                   onChange={f("source_other")}
                 />
               )}
             </div>
           </div>
+          {showFeeChoice && (
+            <div className="space-y-2 rounded-md border border-border p-3">
+              <Label>Outside company fee</Label>
+              <Select
+                value={form.agent_payment_type}
+                onValueChange={v => setForm(p => ({
+                  ...p,
+                  agent_payment_type: v,
+                  // Choosing a fee on an outside-company source means using one.
+                  using_agent: true,
+                  ...(v === "other" ? {} : { agent_payment_amount: "" }),
+                }))}
+              >
+                <SelectTrigger><SelectValue placeholder="How is the outside company paid?" /></SelectTrigger>
+                <SelectContent>
+                  {AGENT_PAYMENT_TYPES.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              {form.agent_payment_type === "other" && (
+                <Input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  placeholder="Amount *"
+                  value={form.agent_payment_amount}
+                  onChange={f("agent_payment_amount")}
+                />
+              )}
+              {/* Groundwork only: a later build connects this to payouts. */}
+              <p className="text-xs text-muted-foreground">{AGENT_PAYOUT_HELPER}</p>
+            </div>
+          )}
           <div>
             <Label>Target Home</Label>
             <Select
@@ -316,11 +377,19 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <Label>Primary Payer</Label>
-              <Select value={form.payer_alias_id} onValueChange={fsNone("payer_alias_id")}>
+              <Label>Primary Payer{isNew ? " *" : ""}</Label>
+              {/* "Not known yet" records payer_not_known; it is never a guess. */}
+              <Select
+                value={form.payer_not_known ? PAYER_UNKNOWN : form.payer_alias_id}
+                onValueChange={v => setForm(p => ({
+                  ...p,
+                  payer_alias_id: v === PAYER_UNKNOWN ? "" : v,
+                  payer_not_known: v === PAYER_UNKNOWN,
+                }))}
+              >
                 <SelectTrigger className="mt-1"><SelectValue placeholder="Select payer..." /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value={NONE}>None</SelectItem>
+                  <SelectItem value={PAYER_UNKNOWN}>Not known yet</SelectItem>
                   {payerOptions.map(a => (
                     <SelectItem key={a.id} value={a.id}>{a.alias}{a.active ? "" : " (inactive)"}</SelectItem>
                   ))}
@@ -345,88 +414,49 @@ export default function LeadFormDialog({ open, onOpenChange, lead = null }) {
             <Textarea value={form.payer_notes} onChange={f("payer_notes")} rows={2} placeholder="Anything about the payer..." />
           </div>
           <div>
-            <Label>Assigned Agent</Label>
+            <Label>Senior Advisor</Label>
             <Select
-              value={agentSelectValue}
+              value={advisorValue}
               onValueChange={v => {
-                fs("assigned_agent")(v);
-                if (v !== "__other__") setAgentOther("");
+                setForm(p => ({ ...p, assigned_agent: v === NONE ? "" : v }));
+                if (v !== ADVISOR_OTHER) setAgentOther("");
               }}
             >
-              <SelectTrigger className="mt-1"><SelectValue placeholder="Select agent..." /></SelectTrigger>
+              <SelectTrigger className="mt-1"><SelectValue placeholder="Select Senior Advisor..." /></SelectTrigger>
               <SelectContent>
-                {agents.map(a => (
-                  <SelectItem key={a.id} value={a.name}>{a.name}</SelectItem>
-                ))}
-                <SelectItem value="__other__">Other (type name)</SelectItem>
+                <SelectItem value={NONE}>None</SelectItem>
+                {/* Already saved, not on the list: shown read-only, kept as is. */}
+                {savedAdvisor && <SelectItem value={savedAdvisor}>{savedAdvisor} (saved value)</SelectItem>}
+                {SENIOR_ADVISORS.map(name => <SelectItem key={name} value={name}>{name}</SelectItem>)}
+                <SelectItem value={ADVISOR_OTHER}>Other (type name)</SelectItem>
               </SelectContent>
             </Select>
-            {agentSelectValue === "__other__" && (
+            {advisorValue === ADVISOR_OTHER && (
               <Input
                 className="mt-2"
-                placeholder="Enter agent name"
+                placeholder="Enter Senior Advisor name"
                 value={agentOther}
                 onChange={e => setAgentOther(e.target.value)}
               />
             )}
           </div>
-          <div className="space-y-2">
-            <label className="flex items-center gap-2 text-sm">
-              <Checkbox
-                checked={form.using_agent}
-                onCheckedChange={v => setForm(p => ({
-                  ...p,
-                  using_agent: v === true,
-                  // Unchecking clears the payment fields.
-                  ...(v === true ? {} : { agent_payment_type: "", agent_payment_amount: "" }),
-                }))}
-              />
-              Using an agent
-            </label>
-            {form.using_agent && (
-              <div className="space-y-2">
-                <Select
-                  value={form.agent_payment_type}
-                  onValueChange={v => setForm(p => ({
-                    ...p,
-                    agent_payment_type: v,
-                    ...(v === "other" ? {} : { agent_payment_amount: "" }),
-                  }))}
-                >
-                  <SelectTrigger><SelectValue placeholder="How is the agent paid?" /></SelectTrigger>
-                  <SelectContent>
-                    {AGENT_PAYMENT_TYPES.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
-                  </SelectContent>
-                </Select>
-                {form.agent_payment_type === "other" && (
-                  <Input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    placeholder="Amount"
-                    value={form.agent_payment_amount}
-                    onChange={f("agent_payment_amount")}
-                  />
-                )}
-              </div>
-            )}
-            {/* Groundwork only: a later build connects this to agent payouts. */}
-            <p className="text-xs text-muted-foreground">{AGENT_PAYOUT_HELPER}</p>
-          </div>
           <div><Label>Notes</Label><Textarea value={form.notes} onChange={f("notes")} rows={3} placeholder="Any relevant notes..." /></div>
         </div>
+        {isNew && <DuplicatePersonStop check={dup} />}
         {formError && <p className="text-xs text-destructive">{formError}</p>}
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button
             onClick={handleSave}
-            disabled={!form.first_name || !form.last_name || !!formError || mutation.isPending}
+            disabled={!form.first_name || !form.last_name || !!formError || mutation.isPending || (isNew && dup.saveBlocked)}
           >
             {mutation.isPending ? "Saving..." : "Save"}
           </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    <DuplicateReactivateHost check={dup} />
+    </>
   );
 }
 

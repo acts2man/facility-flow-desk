@@ -9,7 +9,7 @@ import { useFacilityMatching } from "@/hooks/useFacilityMatching";
 import { scoreBadge } from "@/lib/matchingEngine";
 import { PIPELINE_STAGES } from "@/lib/assessmentPipeline";
 import MobileEmptyState from "@/components/mobile/MobileEmptyState";
-import { sourceLabel, transitionLabel, agentUseLabel, facilityLabel, AGENT_PAYOUT_HELPER } from "@/lib/leadCardFields";
+import { sourceLabel, transitionLabel, agentUseLabel, facilityLabel, AGENT_PAYOUT_HELPER, leadMissingPayer } from "@/lib/leadCardFields";
 import { listAll } from "@/lib/paginatedFetch";
 import TentativeHoldSummary from "@/components/leads/TentativeHoldSummary";
 import TentativeHoldDialog from "@/components/leads/TentativeHoldDialog";
@@ -191,7 +191,7 @@ export default function MobileLeadDetail() {
 
         {/* Source */}
         <Section icon={Building2} title="Source">
-          <Row label="Source" value={sourceLabel(lead) || preAssessment?.referral_source} />
+          <Row label="Source" value={sourceLabel(lead) || <span className="text-amber-700 font-medium">Set source</span>} />
           <Row label="Referred by" value={lead.referred_by || preAssessment?.referred_by} />
           <Row
             label="Created"
@@ -207,7 +207,13 @@ export default function MobileLeadDetail() {
             <TentativeHoldSummary lead={lead} facilities={facilities} rooms={rooms} beds={beds} onEdit={() => setHoldOpen(true)} />
           </div>
           <Row label="Transition" value={transitionLabel(lead) || "No"} />
-          <Row label="Primary payer" value={payerAliases.find(a => a.id === lead.payer_alias_id)?.alias} />
+          <Row
+            label="Primary payer"
+            value={lead.payer_not_known
+              ? "Not known yet"
+              : (payerAliases.find(a => a.id === lead.payer_alias_id)?.alias
+                || (leadMissingPayer(lead) ? <span className="text-amber-700 font-medium">Set payer</span> : null))}
+          />
           <Row label="Secondary" value={payerAliases.find(a => a.id === lead.secondary_payer_alias_id)?.alias} />
           {lead.payer_notes ? <Row label="Payer notes" value={<span className="whitespace-pre-wrap">{lead.payer_notes}</span>} /> : null}
           <Row label="Agent" value={agentUseLabel(lead)} />

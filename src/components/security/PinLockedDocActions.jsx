@@ -5,18 +5,24 @@ import { Input } from "@/components/ui/input";
 import { useToast } from "@/components/ui/use-toast";
 import { Lock, Trash2 } from "lucide-react";
 import { PIN_LENGTH } from "@/lib/pinPolicy";
-import { viewPinLockedDoc, deletePinLockedDoc, describePinError } from "@/lib/pinLockedDocsApi";
+import {
+  viewPinLockedDoc, deletePinLockedDoc,
+  viewStaffSensitiveDoc, deleteStaffSensitiveDoc,
+  describePinError,
+} from "@/lib/pinLockedDocsApi";
 
 /**
  * View / delete buttons for a PIN-locked resident document (ach_cc_form).
  * The row has no file_url; the file opens only after the edge function checks
  * the PIN and returns a signed link that works for 60 seconds.
  *
+ *   kind         "resident" (default) or "staff" (W-9 / ACH Info tabs)
  *   showDelete   also render a delete button (PIN required)
  *   onDeleted    called after a successful delete
  */
 export default function PinLockedDocActions({
   documentId,
+  kind = "resident",
   showDelete = false,
   onDeleted,
   viewClassName,
@@ -41,9 +47,9 @@ export default function PinLockedDocActions({
     setBusy(true);
     setPinError("");
     try {
-      const res = mode === "view"
-        ? await viewPinLockedDoc(documentId, pin)
-        : await deletePinLockedDoc(documentId, pin);
+      const view = kind === "staff" ? viewStaffSensitiveDoc : viewPinLockedDoc;
+      const del = kind === "staff" ? deleteStaffSensitiveDoc : deletePinLockedDoc;
+      const res = mode === "view" ? await view(documentId, pin) : await del(documentId, pin);
       if (!res?.success) {
         tab?.close();
         setPinError(describePinError(res));

@@ -16,6 +16,11 @@ import { Checkbox } from "@/components/ui/checkbox";
  * @param {string} [allLabel]         trigger text when nothing is selected
  * @param {string} [placeholder]      falls back to allLabel
  * @param {string} [className]        width/utility classes for the trigger
+ * @param {boolean} [showSelectAll]   adds a "Select all" action (onChange receives every option value)
+ * @param {string} [allSelectedLabel] trigger text when EVERY option is selected
+ *
+ * An option may carry `count` (number); it is shown beside the label. All three
+ * extras are optional: callers that pass none render exactly as before.
  */
 export function MultiSelect({
   options = [],
@@ -24,6 +29,8 @@ export function MultiSelect({
   allLabel = "All",
   placeholder,
   className = "",
+  showSelectAll = false,
+  allSelectedLabel,
 }) {
   const selected = new Set(value);
   const toggle = (v) => {
@@ -32,8 +39,11 @@ export function MultiSelect({
     onChange(Array.from(next));
   };
 
+  const allSelected = options.length > 0 && options.every((o) => selected.has(o.value));
   const triggerLabel =
-    value.length === 0
+    allSelectedLabel && allSelected
+      ? allSelectedLabel
+      : value.length === 0
       ? (placeholder || allLabel)
       : value.length === 1
         ? (options.find((o) => o.value === value[0])?.label ?? value[0])
@@ -56,15 +66,26 @@ export function MultiSelect({
           <span className="text-xs font-medium text-muted-foreground">
             {value.length ? `${value.length} selected` : allLabel}
           </span>
-          {value.length > 0 && (
-            <button
-              type="button"
-              className="text-xs font-medium text-primary hover:underline"
-              onClick={() => onChange([])}
-            >
-              Clear
-            </button>
-          )}
+          <span className="flex items-center gap-3">
+            {showSelectAll && !allSelected && options.length > 0 && (
+              <button
+                type="button"
+                className="text-xs font-medium text-primary hover:underline"
+                onClick={() => onChange(options.map((o) => o.value))}
+              >
+                Select all
+              </button>
+            )}
+            {value.length > 0 && (
+              <button
+                type="button"
+                className="text-xs font-medium text-primary hover:underline"
+                onClick={() => onChange([])}
+              >
+                Clear
+              </button>
+            )}
+          </span>
         </div>
         <div className="max-h-72 overflow-y-auto">
           {options.length === 0 && (
@@ -81,6 +102,9 @@ export function MultiSelect({
               >
                 <Checkbox checked={on} tabIndex={-1} aria-hidden="true" className="pointer-events-none" />
                 <span className="flex-1 truncate">{o.label}</span>
+                {typeof o.count === "number" && (
+                  <span className="text-xs tabular-nums text-muted-foreground">{o.count}</span>
+                )}
                 {on && <Check className="h-4 w-4 opacity-70" />}
               </button>
             );

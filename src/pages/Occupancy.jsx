@@ -10,34 +10,37 @@ import PageHeader from "@/components/PageHeader";
 import OccupancyBar from "@/components/facility/OccupancyBar";
 import { getFlagColorClass } from "@/lib/healthFlags";
 import { isASC, isILS, isKaiser, isMCRecup } from "@/lib/payerCanonical";
-import { getBedStatusColor, OCCUPIED_STATUSES } from "@/lib/bedStatusColor";
+import { getBedStatusColor, OCCUPIED_STATUSES, BED_STATUS_META, isNotInUseBed } from "@/lib/bedStatusColor";
+import { buildBillingReviewMap } from "@/lib/billingReview";
 import { countBookableOpenings } from "@/lib/bookableOpenings";
-import { listAll } from "@/lib/paginatedFetch";
 import { roomTypeLabel, roomMismatches } from "@/lib/roomType";
 import { canChangeRoomType } from "@/lib/permissions";
 import { useAuth } from "@/lib/AuthContext";
 import ChangeRoomTypeDialog from "@/components/vacancy/ChangeRoomTypeDialog";
 import { todayLA } from "@/lib/dateLA";
-import { indexTentativeHolds, countTentativeCards, cardPlaceText, TENTATIVE_STYLE } from "@/lib/tentativeHold";
+import { indexTentativeHolds, countTentativeCards, cardPlaceText, cardPlaceTitle, TENTATIVE_STYLE } from "@/lib/tentativeHold";
 import TentativeCard from "@/components/vacancy/TentativeCard";
 import { fetchHoldLeads, HOLD_LEADS_QUERY_KEY } from "@/lib/tentativeHoldData";
-
-// Paginated fetch-all: a bare base44.entities.X.list() returns only the first
-// page (~100 rows), so a single call silently under-counts once active
-// assignments exceed one page — beds for the overflow rows render as vacant.
-// Loop until a page returns fewer than pageSize rows. Mirrors the helper at
-// base44/functions/importResidents/entry.ts:21-32.
-async function fetchAllAssignments(pageSize = 100) {
-  const results = [];
-  let skip = 0;
-  while (true) {
-    const page = await base44.entities.Assignment.list(undefined, pageSize, skip);
-    results.push(...page);
-    if (page.length < pageSize) break;
-    skip += pageSize;
-  }
-  return results;
-}
+import {
+  TRACKER_QUERY_KEYS,
+  fetchTrackerAssignments,
+  fetchTrackerBeds,
+  fetchTrackerBillingProfiles,
+  fetchTrackerResidents,
+  fetchTrackerRooms,
+} from "@/lib/vacancyTrackerData";
+import {
+  VACANCY_FILTER_ALL,
+  VACANCY_FILTER_HAS_VACANCY,
+  VACANCY_FILTER_VACANCIES_ONLY,
+  TENTATIVE_TILE,
+  nextTile,
+  isCardFilterOn,
+  bedCardMatches,
+  tentativeCardMatches,
+  buildBedStatusMap,
+  facilityHasMatchingCard,
+} from "@/lib/vacancyTrackerFilters";
 
 // Room-type pill colors, keyed by roomTypeLabel(...).tone.
 const ROOM_TYPE_TONE_CLASS = {
@@ -102,15 +105,19 @@ function ResidentAvatar({ resident, size = "lg" }) {
   );
 }
 
-function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, isOnHold, payerColor, payerLabel, residentAlerts, healthFlags }) {
+export function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, isOnHold, payerColor, payerLabel, residentAlerts, healthFlags, billingReview = null }) {
   // Color + status come from the shared helper so desktop and mobile can never
   // diverge, and every bed maps to one of the 8 legend states (no bg-card white
   // fall-through). cardStyle keeps the gradient look for occupied substates
   // (incl. the PR #363 blue/forest payer colors) and a flat fill for vacant
   // (red), reserved (cyan), and not-available (gray).
   const { status, cardStyle, textColor, label } = getBedStatusColor({
-    bed, assignment, resident, isOnHold, isRecuperative, payerColor,
+    bed, assignment, resident, isOnHold, isRecuperative, payerColor, billingReview,
   });
+  // Grey "needs billing review" card: light background, so dark text. Its
+  // status line reads the reason (Recup Ended / No Billing Profile) and keeps
+  // the On Hold pill when that applies too.
+  const review = status === "billing_review";
 
   // Show the full resident card only for an occupied substate WITH a resident
   // record. Non-assignment states (vacant/reserved/not-available) and the
@@ -142,21 +149,26 @@ function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, isOnHol
           <>
             <ResidentAvatar resident={resident} size="lg" />
             <div className="text-center">
-              <p className="text-white font-semibold text-sm leading-tight">
+              <p className={`${review ? "text-gray-900" : "text-white"} font-semibold text-sm leading-tight`}>
                 {resident.first_name} {resident.last_name}
               </p>
               {resident.primary_diagnosis && (
-                <p className="text-white/70 text-[11px] mt-0.5 leading-tight line-clamp-1">
+                <p className={`${review ? "text-gray-700" : "text-white/70"} text-[11px] mt-0.5 leading-tight line-clamp-1`}>
                   {resident.primary_diagnosis}
                 </p>
               )}
             </div>
             <div className="flex items-center gap-1 mt-0.5">
-              <div className="w-1.5 h-1.5 rounded-full bg-white/80 animate-pulse" />
-              <span className="text-white/80 text-[10px] font-medium uppercase tracking-wide">
-                {isOnHold ? "On Hold" : isRecuperative ? "Recuperative" : "Occupied"}
+              <div className={`w-1.5 h-1.5 rounded-full ${review ? "bg-gray-700" : "bg-white/80"} animate-pulse`} />
+              <span className={`${review ? "text-gray-800 font-bold" : "text-white/80 font-medium"} text-[10px] uppercase tracking-wide`}>
+                {review ? label : isOnHold ? "On Hold" : isRecuperative ? "Recuperative" : "Occupied"}
               </span>
             </div>
+            {review && isOnHold && (
+              <span className="text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded-full bg-orange-500 text-white">
+                On Hold
+              </span>
+            )}
             {healthFlags && healthFlags.length > 0 && (
               <div className="w-full mt-1 bg-black/30 rounded-md px-1.5 py-1 flex flex-wrap gap-1">
                 {healthFlags.map((flag, i) => {
@@ -203,7 +215,7 @@ function BedCard({ bed, assignment, resident, roomLabel, isRecuperative, isOnHol
   );
 }
 
-function FacilityPanel({ facility, rooms, beds, activeAssignments, facilityIdByBedId, residentMap, recuperativeResidentIds, onHoldResidentIds, residentPayerColorMap = {}, residentPayerLabelMap, residentAlertsMap = {}, residentHealthFlagsMap = {}, canChangeType = false, holdIndex = null }) {
+function FacilityPanel({ facility, rooms, beds, activeAssignments, facilityIdByBedId, residentMap, recuperativeResidentIds, onHoldResidentIds, residentPayerColorMap = {}, residentPayerLabelMap, residentAlertsMap = {}, residentHealthFlagsMap = {}, canChangeType = false, holdIndex = null, billingReviewMap = null, statusByBedId = null, cardFilters = null }) {
   const [expanded, setExpanded] = useState(true);
   const [typeRoom, setTypeRoom] = useState(null);
 
@@ -265,6 +277,21 @@ function FacilityPanel({ facility, rooms, beds, activeAssignments, facilityIdByB
     for (const [roomId, cards] of cardsByRoom) map.set(roomId, cards.map(c => c.resident).filter(Boolean));
     return map;
   }, [cardsByRoom]);
+
+  // Colour tile / "Vacancies Only": only matching cards show, and a room with
+  // none loses its header too. The numbers above still count every bed.
+  const cardFilterOn = !!cardFilters && isCardFilterOn(cardFilters);
+  const visibleRooms = useMemo(() => sortedRooms.map(room => {
+    const cards = cardsByRoom.get(room.id) || [];
+    const holds = holdIndex?.byRoom.get(room.id) || [];
+    if (!cardFilterOn) return { room, cards, holds };
+    return {
+      room,
+      cards: cards.filter(c => bedCardMatches(statusByBedId?.get(c.bed.id), room, cardFilters)),
+      holds: tentativeCardMatches(cardFilters) ? holds : [],
+    };
+  }).filter(v => !cardFilterOn || v.cards.length > 0 || v.holds.length > 0),
+  [sortedRooms, cardsByRoom, holdIndex, cardFilterOn, statusByBedId, cardFilters]);
 
   const statusColor =
     pct >= 95 ? "bg-red-100 text-red-700 border-red-300" :
@@ -347,7 +374,7 @@ function FacilityPanel({ facility, rooms, beds, activeAssignments, facilityIdByB
             <p className="text-sm text-muted-foreground text-center py-6">No beds configured for this facility.</p>
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
-              {sortedRooms.map(room => (
+              {visibleRooms.map(({ room, cards, holds }) => (
                 <React.Fragment key={room.id}>
                   <RoomHeader
                     room={room}
@@ -355,7 +382,7 @@ function FacilityPanel({ facility, rooms, beds, activeAssignments, facilityIdByB
                     canChange={canChangeType}
                     onChangeType={setTypeRoom}
                   />
-                  {(cardsByRoom.get(room.id) || []).map(({ bed, assignment, resident, payerLabel }) => (
+                  {cards.map(({ bed, assignment, resident, payerLabel }) => (
                   <BedCard
                     key={bed.id}
                     bed={bed}
@@ -368,13 +395,15 @@ function FacilityPanel({ facility, rooms, beds, activeAssignments, facilityIdByB
                     payerLabel={payerLabel}
                     residentAlerts={resident ? (residentAlertsMap[resident.id] || []) : []}
                     healthFlags={resident ? (residentHealthFlagsMap[resident.id] || []) : []}
+                    billingReview={resident ? (billingReviewMap?.get(resident.id) || null) : null}
                   />
                   ))}
-                  {(holdIndex?.byRoom.get(room.id) || []).map(hold => (
+                  {holds.map(hold => (
                     <TentativeCard
                       key={`tentative-${hold.leadId}`}
                       hold={hold}
-                      placeText={cardPlaceText(hold, room.room_number, facilityBeds)}
+                      placeText={cardPlaceText(hold, room.room_number)}
+                      placeTitle={cardPlaceTitle(hold, facilityBeds)}
                     />
                   ))}
                 </React.Fragment>
@@ -396,15 +425,44 @@ function FacilityPanel({ facility, rooms, beds, activeAssignments, facilityIdByB
   );
 }
 
-export default function Occupancy() {
+// The colour legend, as filter tiles: click one to show only its cards, click
+// it again to clear. The selected tile is ringed and the others dimmed.
+export function LegendTiles({ items, selected = null, onSelect }) {
+  return (
+    <div className="flex flex-wrap gap-2 mb-4">
+      {items.map(({ key, label, color, text, dashed }) => {
+        const isSelected = selected === key;
+        return (
+          <button
+            key={key}
+            type="button"
+            aria-pressed={isSelected}
+            data-tile={key}
+            title={isSelected ? "Click again to show every card" : `Show only ${label} cards`}
+            onClick={() => onSelect(nextTile(selected, key))}
+            className={`flex-1 min-w-[120px] flex items-center justify-center py-2 px-3 rounded font-bold text-xs tracking-widest uppercase cursor-pointer transition-opacity ${
+              isSelected ? "ring-2 ring-offset-2 ring-foreground" : selected ? "opacity-40 hover:opacity-70" : ""
+            }`}
+            style={{ backgroundColor: color, color: text, ...(dashed ? { border: `2px dashed ${dashed}` } : {}) }}
+          >
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+// `initialFilters` only seeds the filter state (tests); the page passes none.
+export default function Occupancy({ initialFilters = {} } = {}) {
   const { functionalRole } = useAuth();
   const canChangeType = canChangeRoomType(functionalRole);
   const { data: facilities = [],  isLoading: loadingF } = useQuery({ queryKey: ["facilities"],  queryFn: () => base44.entities.Facility.list() });
-  const { data: rooms = [],       isLoading: loadingR } = useQuery({ queryKey: ["all-rooms"],   queryFn: () => listAll("Room") });
-  const { data: beds = [],        isLoading: loadingB } = useQuery({ queryKey: ["all-beds"],    queryFn: () => base44.entities.Bed.list() });
-  const { data: assignments = [], isLoading: loadingA } = useQuery({ queryKey: ["assignments"], queryFn: () => fetchAllAssignments() });
-  const { data: residents = [] }        = useQuery({ queryKey: ["residents", "all"],        queryFn: () => listAll("Resident") });
-  const { data: billingProfiles = [] }  = useQuery({ queryKey: ["all-billing-profiles"], queryFn: () => base44.entities.BillingProfile.list() });
+  const { data: rooms = [],       isLoading: loadingR } = useQuery({ queryKey: TRACKER_QUERY_KEYS.rooms,       queryFn: fetchTrackerRooms });
+  const { data: beds = [],        isLoading: loadingB } = useQuery({ queryKey: TRACKER_QUERY_KEYS.beds,        queryFn: fetchTrackerBeds });
+  const { data: assignments = [], isLoading: loadingA } = useQuery({ queryKey: TRACKER_QUERY_KEYS.assignments, queryFn: fetchTrackerAssignments });
+  const { data: residents = [] }        = useQuery({ queryKey: TRACKER_QUERY_KEYS.residents,       queryFn: fetchTrackerResidents });
+  const { data: billingProfiles = [] }  = useQuery({ queryKey: TRACKER_QUERY_KEYS.billingProfiles, queryFn: fetchTrackerBillingProfiles });
   const { data: activeHoldEvents = [] } = useQuery({ queryKey: ["all-active-holds"],  queryFn: () => base44.entities.ResidentHoldEvent.filter({ status: "active" }) });
   const { data: allResidentAlerts = [] } = useQuery({ queryKey: ["all-resident-alerts"], queryFn: () => base44.entities.ResidentAlert.filter({ is_active: true }) });
   const { data: allHealthFlags = [] } = useQuery({ queryKey: ["all-resident-health-flags"], queryFn: () => base44.entities.ResidentHealthFlag.list() });
@@ -530,6 +588,16 @@ export default function Occupancy() {
     [activeAssignments, facilityIdByBedId, mainFacilityIds],
   );
   const totalBeds    = mainBeds.length;
+  // Grey "needs billing review" (src/lib/billingReview.js) for residents placed
+  // in MAIN homes. Colour/label only: it never touches the counts above/below.
+  const billingReviewMap = useMemo(() => {
+    const placedIds = activeAssignments
+      .filter(a => mainFacilityIds.has(facilityIdByBedId.get(a.bed_id)))
+      .map(a => a.resident_id);
+    return buildBillingReviewMap(placedIds, billingProfiles, aliasMap);
+  }, [activeAssignments, facilityIdByBedId, mainFacilityIds, billingProfiles, aliasMap]);
+  // The slate "Not in use" legend chip shows only when a bed has that status.
+  const hasNotInUseBed = useMemo(() => mainBeds.some(isNotInUseBed), [mainBeds]);
   // Summary "Vacant" = bookable openings only (vacant bed + active room +
   // resident-type room_type). Excludes empty caregiver/office beds so the total
   // matches the per-facility breakdown, which uses the same predicate.
@@ -554,8 +622,15 @@ export default function Occupancy() {
   }, [mainFacilities]);
 
   // Filter state
-  const [filterFacility, setFilterFacility] = useState("all");
-  const [filterVacancy, setFilterVacancy]   = useState("all");
+  const [filterFacility, setFilterFacility] = useState(initialFilters.facility ?? "all");
+  const [filterVacancy, setFilterVacancy]   = useState(initialFilters.vacancy ?? VACANCY_FILTER_ALL);
+  const [filterTile, setFilterTile]         = useState(initialFilters.tile ?? null);
+  const cardFilters = useMemo(() => ({ vacancy: filterVacancy, tile: filterTile }), [filterVacancy, filterTile]);
+
+  // Each bed's colour key (same inputs as its BedCard) for the card filters.
+  const statusByBedId = useMemo(() => buildBedStatusMap(mainBeds, activeAssignments, residentMap, {
+    onHoldResidentIds, recuperativeResidentIds, residentPayerColorMap, billingReviewMap,
+  }), [mainBeds, activeAssignments, residentMap, onHoldResidentIds, recuperativeResidentIds, residentPayerColorMap, billingReviewMap]);
 
   // Build per-facility vacancy map for filtering
   const facilityVacancyMap = useMemo(() => {
@@ -577,10 +652,14 @@ export default function Occupancy() {
   const filteredFacilities = useMemo(() => {
     return sortedFacilities.filter(f => {
       if (filterFacility !== "all" && f.id !== filterFacility) return false;
-      if (filterVacancy === "has_vacancy" && (facilityVacancyMap[f.id]?.vacant || 0) === 0) return false;
+      if (filterVacancy === VACANCY_FILTER_HAS_VACANCY && (facilityVacancyMap[f.id]?.vacant || 0) === 0) return false;
+      // Tile / Vacancies Only: a home shows only if at least one card matches.
+      if (isCardFilterOn(cardFilters) && !facilityHasMatchingCard({
+        rooms: roomsByFacility[f.id] || [], beds: mainBeds, statusByBedId, holdIndex,
+      }, cardFilters)) return false;
       return true;
     });
-  }, [sortedFacilities, filterFacility, filterVacancy, facilityVacancyMap]);
+  }, [sortedFacilities, filterFacility, filterVacancy, facilityVacancyMap, cardFilters, roomsByFacility, mainBeds, statusByBedId, holdIndex]);
 
   return (
     <div>
@@ -648,12 +727,13 @@ export default function Occupancy() {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Homes</SelectItem>
-            <SelectItem value="has_vacancy">Homes with Vacancies Only</SelectItem>
+            <SelectItem value={VACANCY_FILTER_HAS_VACANCY}>Homes with Vacancies Only</SelectItem>
+            <SelectItem value={VACANCY_FILTER_VACANCIES_ONLY}>Vacancies Only</SelectItem>
           </SelectContent>
         </Select>
-        {(filterFacility !== "all" || filterVacancy !== "all") && (
+        {(filterFacility !== "all" || filterVacancy !== VACANCY_FILTER_ALL || filterTile) && (
           <button
-            onClick={() => { setFilterFacility("all"); setFilterVacancy("all"); }}
+            onClick={() => { setFilterFacility("all"); setFilterVacancy(VACANCY_FILTER_ALL); setFilterTile(null); }}
             className="text-xs text-muted-foreground hover:text-foreground underline"
           >
             Clear filters
@@ -661,29 +741,24 @@ export default function Occupancy() {
         )}
       </div>
 
-      {/* Color Legend */}
-      <div className="flex flex-wrap gap-2 mb-4">
-        {[
-          { label: "FILLED",                color: "#00ff00", text: "#000" },
-          { label: "VACANT",                color: "#ff0000", text: "#fff" },
-          { label: "RESERVED",              color: "#00ffff", text: "#000" },
-          { label: "ON HOLD",               color: "#f97316", text: "#fff" },
-          { label: "RECUPERATIVE",          color: "#ff00ff", text: "#000" },
-          { label: "ILS / KAISER",          color: "#3b82f6", text: "#fff" },
-          { label: "ASC",                   color: "#228B22", text: "#fff" },
-          { label: "NOT AVAILABLE / NOT IN USE", color: "#d1d5db", text: "#374151" },
+      {/* Color Legend (each tile filters to its own colour; key = bed status) */}
+      <LegendTiles
+        selected={filterTile}
+        onSelect={setFilterTile}
+        items={[
+          { label: "FILLED", key: "filled",                        color: "#00ff00", text: "#000" },
+          { label: "VACANT", key: "vacant",                        color: "#ff0000", text: "#fff" },
+          { label: "RESERVED", key: "reserved",                    color: "#00ffff", text: "#000" },
+          { label: "ON HOLD", key: "on_hold",                      color: "#f97316", text: "#fff" },
+          { label: "RECUPERATIVE", key: "recuperative",            color: "#ff00ff", text: "#000" },
+          { label: "ILS / KAISER", key: "ils_kaiser",              color: "#3b82f6", text: "#fff" },
+          { label: "ASC", key: "asc",                              color: "#228B22", text: "#fff" },
+          { label: "NEEDS BILLING REVIEW", key: "billing_review",  color: BED_STATUS_META.billing_review.color, text: BED_STATUS_META.billing_review.fg },
+          ...(hasNotInUseBed ? [{ label: "NOT IN USE", key: "not_available", color: BED_STATUS_META.not_available.color, text: BED_STATUS_META.not_available.fg }] : []),
           // Not a bed status: a lead's hold, drawn as its own dashed card.
-          { label: "Tentative (not moved in, own card)", color: TENTATIVE_STYLE.background, text: TENTATIVE_STYLE.text, dashed: TENTATIVE_STYLE.border },
-        ].map(({ label, color, text, dashed }) => (
-          <div
-            key={label}
-            className="flex-1 min-w-[120px] flex items-center justify-center py-2 px-3 rounded font-bold text-xs tracking-widest uppercase"
-            style={{ backgroundColor: color, color: text, ...(dashed ? { border: `2px dashed ${dashed}` } : {}) }}
-          >
-            {label}
-          </div>
-        ))}
-      </div>
+          { label: "Tentative (not moved in, own card)", key: TENTATIVE_TILE, color: TENTATIVE_STYLE.background, text: TENTATIVE_STYLE.text, dashed: TENTATIVE_STYLE.border },
+        ]}
+      />
 
       {isLoading ? (
         <div className="flex justify-center py-16">
@@ -711,6 +786,9 @@ export default function Occupancy() {
               residentHealthFlagsMap={residentHealthFlagsMap}
               canChangeType={canChangeType}
               holdIndex={holdIndex}
+              billingReviewMap={billingReviewMap}
+              statusByBedId={statusByBedId}
+              cardFilters={cardFilters}
             />
           ))}
         </div>

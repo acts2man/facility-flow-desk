@@ -1,5 +1,7 @@
-import { listAll, filterAll } from "@/lib/paginatedFetch";
-import React, { useMemo, useState, useEffect, useRef } from "react";
+import { listAll, filterAll, monthDateRange } from "@/lib/paginatedFetch";
+import React, { useMemo, useState, useEffect, useRef, useCallback } from "react";
+import { todayLA } from "@/lib/dateLA";
+import { pendingCountsByLlc, buildLlcCountRows } from "@/lib/pendingCountsByLlc";
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
 import { BUCKETS } from "@/lib/supabaseStorageClient";
@@ -25,6 +27,7 @@ import { findRegisterMatchesForTransaction, clearCheck } from "@/lib/checkCleari
 import { byResidentName, byStaffName, byFacilityOrder, facilityOptionsForTransaction, matchVendorRuleForTransaction, resolveRuleVendorLink } from "@/lib/codingSort";
 import { PENDING_CODING_STATUS } from "@/lib/codingQueue";
 import { llcShortName } from "@/lib/llcLabel";
+import { buildCompanyLevelChecker, COMPANY_LEVEL_VALUE, facilityIdFromPick } from "@/lib/companyLevelCoding";
 import { isDepositTransaction } from "@/lib/financeUtils";
 import { isGiftCard1099Category, isGiftCard1099CategoryId, giftCardRowMissingWorker, allocationsHaveGiftCardWorkerGap } from "@/lib/contractorWelfare";
 import { allocationIsPniEligible, findPniMatchesForAllocation } from "@/lib/pniMatching";
@@ -58,9 +61,31 @@ const EMPTY_QUEUE = { transactions: [], loadedPending: 0, pendingTotal: 0 };
 
 // Read EVERY row matching `query` from bank_transaction via the ONE shared
 // pagination helper (src/lib/paginatedFetch.js) — never a local offset-loop.
+// The query is always SCOPED (an LLC and/or a month, applied in the database),
+// see the queue query in ExpenseCoding below.
 async function fetchAllPending(query) {
   return filterAll("BankTransaction", query, "-transaction_date");
 }
+
+// The last 24 calendar months, newest first, as yyyy-MM, anchored on today in
+// Pacific time (todayLA) so the list never jumps a month early in the evening.
+function recentMonthOptions(count = 24) {
+  const [y, m] = todayLA().split("-").map(Number);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const d = new Date(Date.UTC(y, m - 1 - i, 1));
+    const value = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+    out.push({ value, label: format(new Date(d.getUTCFullYear(), d.getUTCMonth(), 1), "MMM yyyy") });
+  }
+  return out;
+}
+
+// How many rows each queue section draws before a "Show more" row. Rows past
+// this are still loaded, searched, counted and covered by select-all / bulk
+// code; they just aren't turned into DOM until asked for. Drawing every row of
+// a 5,000-row queue at once (each with a checkbox, badges and a button) is
+// what froze the tab.
+const SECTION_RENDER_STEP = 100;
 
 // Optional UUID columns (facility_id, expense_category_id, resident_id,
 // staff_id) reject "" — Postgres raises "invalid input syntax for type uuid".
@@ -168,7 +193,9 @@ function NotesDialog({ isOpen, notes, onClose, onSave }) {
   );
 }
 
-export function AllocationRow({ alloc, categories, facilities, residents, staff, onChange, onRemove }) {
+// companyLevelLabel: flagged company — first dropdown option is the company itself (blank home).
+// hideFacility: zero-home company — no home dropdown at all (blank home).
+export function AllocationRow({ alloc, categories, facilities, residents, staff, onChange, onRemove, companyLevelLabel = null, hideFacility = false }) {
   const [notesDialogOpen, setNotesDialogOpen] = useState(false);
   const selectedFacility = facilities.find(f => f.id === alloc.facility_id);
   // Gift-card / cash (1099-reportable) allocations MUST name the worker the
@@ -196,19 +223,25 @@ export function AllocationRow({ alloc, categories, facilities, residents, staff,
     <>
       <div className="space-y-3 p-4 border border-border rounded-md bg-muted/20">
         <div className="grid grid-cols-2 gap-4">
+          {!hideFacility && (
           <div>
             <Label className="text-xs mb-2 block font-semibold">Facility</Label>
-            <Select value={alloc.facility_id || ""} onValueChange={v => onChange({ ...alloc, facility_id: v })}>
+            <Select
+              value={companyLevelLabel ? (alloc.facility_id || COMPANY_LEVEL_VALUE) : (alloc.facility_id || "")}
+              onValueChange={v => onChange({ ...alloc, facility_id: facilityIdFromPick(v) || "" })}
+            >
               <SelectTrigger className="h-9 text-sm">
                 <SelectValue placeholder="Select facility">
-                  {selectedFacility ? selectedFacility.name : "Select facility"}
+                  {selectedFacility ? selectedFacility.name : (companyLevelLabel || "Select facility")}
                 </SelectValue>
               </SelectTrigger>
               <SelectContent>
+                {companyLevelLabel && <SelectItem value={COMPANY_LEVEL_VALUE}>{companyLevelLabel}</SelectItem>}
                 {sortedFacilities.map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>
+          )}
           <div>
             <Label className="text-xs mb-2 block font-semibold">Category</Label>
             <Select value={alloc.expense_category_id || ""} onValueChange={v => onChange({ ...alloc, expense_category_id: v })}>
@@ -423,7 +456,7 @@ function CreateRuleDialog({ vendorName, vendorId, categoryId, categories, isOpen
   );
 }
 
-function CodingModal({ transaction, categories, facilities, residents, staff, llcId, onClose, onSaved }) {
+function CodingModal({ transaction, categories, facilities, residents, staff, llcId, companyLevelInfo, onClose, onSaved }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const fileRef = useRef(null);
@@ -444,7 +477,13 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
 
   // Pre-select facility: the single LLC facility when there is one, else the
   // transaction's own facility_id (auto-assigned from BankAccount) if present.
-  const defaultFacilityId = autoFacilityId || transaction.facility_id || "";
+  // Company-level companies (flagged, or zero homes): blank home, never a rule's
+  // home, never a census split. Flagged companies keep the home dropdown with the
+  // company itself as the first option; zero-home companies show no dropdown.
+  const companyLevelRow = !!companyLevelInfo?.isCompanyLevel(llcId);
+  const companyFlagged = !!companyLevelInfo?.isFlagged(llcId);
+  const companyLevelLabel = companyLevelRow && companyFlagged ? companyLevelInfo.label(llcId) : null;
+  const defaultFacilityId = companyLevelRow ? "" : (autoFacilityId || transaction.facility_id || "");
 
   const [allocations, setAllocations] = useState([
     { 
@@ -467,7 +506,7 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
   // has more than one facility (a single-home company just assigns directly).
   const [censusSplitMode, setCensusSplitMode] = useState(false);
   const [censusCategoryId, setCensusCategoryId] = useState("");
-  const llcHasMultipleFacilities = facilityOptions.length > 1;
+  const llcHasMultipleFacilities = facilityOptions.length > 1 && !companyLevelRow;
   const txAmountForCensus = Math.abs(transaction.amount || 0);
   // Same cache key as CensusSplitPreview below — this is a read of the same
   // query, used only to gate the Save button on "census data exists".
@@ -643,7 +682,7 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
     if (!ruleApplied.current) {
       ruleApplied.current = true;
       setAllocations([{
-        facility_id: match.facility_id || defaultFacilityId,
+        facility_id: companyLevelRow ? "" : (match.facility_id || defaultFacilityId),
         expense_category_id: match.category_id,
         resident_id: null,
         staff_id: staffId,
@@ -689,7 +728,7 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
       const v = vendorById[check.vendor_id];
       if (v) setVendorName(vendorLabel(v));
     }
-    setAllocations(allocationsFromCheck(check, defaultFacilityId, txAmount));
+    setAllocations(allocationsFromCheck(check, defaultFacilityId, txAmount).map(a => (companyLevelRow ? { ...a, facility_id: "" } : a)));
   };
 
   // Exactly one candidate → auto-prefill (still requires the coder to Save).
@@ -749,7 +788,7 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
       prev.length === 1
         ? [{
             ...prev[0],
-            facility_id: engineSuggestion.suggested_facility_id || prev[0].facility_id,
+            facility_id: companyLevelRow ? "" : (engineSuggestion.suggested_facility_id || prev[0].facility_id),
             expense_category_id: engineSuggestion.suggested_category_id || prev[0].expense_category_id,
           }]
         : prev
@@ -1204,6 +1243,8 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
                      alloc={a}
                      categories={categories}
                      facilities={facilityOptions}
+                     companyLevelLabel={companyLevelLabel}
+                     hideFacility={companyLevelRow && !companyFlagged}
                      residents={residents}
                      staff={staff}
                      onChange={updated => setAllocations(prev => prev.map((x, j) => j === i ? updated : x))}
@@ -1335,7 +1376,7 @@ function BulkResultDialog({ result, onClose }) {
 // TransactionAllocation.create + validateAndCodeTransaction path used by single
 // coding — never bypassing validation. Facility for each transaction is
 // resolved from its own LLC via the single-facility auto-select rule.
-function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules, staff, llcKeyForRow, onDone }) {
+function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules, staff, llcKeyForRow, companyLevelInfo, onDone }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [categoryId, setCategoryId] = useState("");
@@ -1382,6 +1423,11 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
   // LLC-scoped facility options for one row, via the SAME helper the
   // single-coding modal and rule-suggested bulk path use (facilityOptionsForTransaction,
   // src/lib/codingSort.js — CLAUDE.md §3 rule 3: Facility.llc_id is the scope key).
+  // Company-level rows (flagged company, or zero homes) are coded with a blank
+  // home — never a census split, never a rule's home.
+  const isCompanyLevelRow = (t) => !!companyLevelInfo?.isCompanyLevel(llcKeyForRow(t));
+  const isFlaggedRow = (t) => !!companyLevelInfo?.isFlagged(llcKeyForRow(t));
+
   const facilityOptionsForRow = (t) =>
     facilityOptionsForTransaction(facilities, { ...t, llc_id: llcKeyForRow(t) });
 
@@ -1402,7 +1448,8 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
   const allPickerOptions = singleLlcKey
     ? facilityOptionsForTransaction(facilities, { llc_id: singleLlcKey })
     : { options: [], autoFacilityId: "" };
-  const showAllHomePicker = useAssignHome && !isMultiLlc && allPickerOptions.options.length > 1;
+  const singleLlcIsCompanyLevel = !!singleLlcKey && !!companyLevelInfo?.isCompanyLevel(singleLlcKey);
+  const showAllHomePicker = useAssignHome && !isMultiLlc && !singleLlcIsCompanyLevel && allPickerOptions.options.length > 1;
 
   // Resolved facility for one row: an explicit per-row override always wins;
   // otherwise a single-LLC selection follows the "all" picker (falling back to
@@ -1414,6 +1461,8 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
     if (Object.prototype.hasOwnProperty.call(rowFacilityOverrides, t.id)) {
       return rowFacilityOverrides[t.id];
     }
+    // Company-level row: the company itself unless a person picked a home.
+    if (isCompanyLevelRow(t)) return COMPANY_LEVEL_VALUE;
     const { autoFacilityId } = facilityOptionsForRow(t);
     if (singleLlcKey) return allHomeFacilityId || allPickerOptions.autoFacilityId || autoFacilityId || "";
     return autoFacilityId || "";
@@ -1456,6 +1505,7 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
       // fixed-category mode), then the whole allocation write + status flip
       // is delegated to split_transaction_by_census.
       if (useCensusSplit) {
+        if (isCompanyLevelRow(t)) return { reason: "company-level company — never split by census" };
         if (!categoryId) return { reason: "no category" };
         if (isGiftCard1099CategoryId(categories, categoryId)) {
           return { reason: "1099 gift-card category — code individually to assign the worker" };
@@ -1483,8 +1533,11 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
         if (isGiftCard1099CategoryId(categories, categoryId)) {
           return { reason: "1099 gift-card category — code individually to assign the worker" };
         }
-        const facilityId = effectiveFacilityIdForRow(t);
-        if (!facilityId) return { reason: "no home selected for this row" };
+        const picked = effectiveFacilityIdForRow(t);
+        if (!picked) return { reason: "no home selected for this row" };
+        // Company-level pick (or a company-level company's default) -> blank home.
+        const facilityId = facilityIdFromPick(picked);
+        if (!facilityId && !isCompanyLevelRow(t)) return { reason: "no home selected for this row" };
 
         if (payeeVendorId || vendorName) {
           await base44.entities.BankTransaction.update(t.id, {
@@ -1525,7 +1578,10 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
       // fallback applies). Multi-facility / unresolvable → manual.
       const resolvedTx = { ...t, llc_id: llcKeyForRow(t) };
       const { autoFacilityId } = facilityOptionsForTransaction(facilities, resolvedTx);
-      if (!autoFacilityId) return { reason: "needs manual facility (LLC has multiple facilities)" };
+      const companyLevelRow = isCompanyLevelRow(t);
+      if (!autoFacilityId && !companyLevelRow) return { reason: "needs manual facility (LLC has multiple facilities)" };
+      // Company level writes a blank home; never a rule's home.
+      const rowFacilityId = companyLevelRow ? null : autoFacilityId;
 
       // Category: fixed, or each transaction's own rule-suggested category.
       //
@@ -1579,7 +1635,7 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
       // non-contractor vendors) — no worker picker exists in bulk.
       await base44.entities.TransactionAllocation.create({
         bank_transaction_id: t.id,
-        facility_id: toUuidOrNull(autoFacilityId),
+        facility_id: toUuidOrNull(rowFacilityId),
         expense_category_id: toUuidOrNull(cat),
         resident_id: null,
         staff_id: toUuidOrNull(rowStaffId),
@@ -1785,7 +1841,10 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
             <div className="max-h-56 overflow-y-auto space-y-1 pt-1">
               {selectedTransactions.map(t => {
                 const { options } = facilityOptionsForRow(t);
-                if (options.length <= 1) return null;
+                // Zero-home company: no dropdown. Flagged company: dropdown stays,
+                // company itself first, then its homes (resident money in/out).
+                if (isCompanyLevelRow(t) && !isFlaggedRow(t)) return null;
+                if (!isCompanyLevelRow(t) && options.length <= 1) return null;
                 const isOverridden = Object.prototype.hasOwnProperty.call(rowFacilityOverrides, t.id);
                 const value = effectiveFacilityIdForRow(t);
                 return (
@@ -1796,6 +1855,9 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
                     <Select value={value} onValueChange={(v) => setRowOverride(t.id, v)}>
                       <SelectTrigger className="h-7 text-xs w-48"><SelectValue placeholder="Select home" /></SelectTrigger>
                       <SelectContent>
+                        {isCompanyLevelRow(t) && (
+                          <SelectItem value={COMPANY_LEVEL_VALUE}>{companyLevelInfo.label(llcKeyForRow(t))}</SelectItem>
+                        )}
                         {[...options].sort(byFacilityOrder).map(f => (
                           <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>
                         ))}
@@ -1963,6 +2025,10 @@ function ApplyVendorRulesButton() {
 // same "shows a count, confirm to proceed" pattern as BulkCodeBar's dialog.
 function QueueSection({ id, title, subtitle, accent, rows, open, onToggle, onAcceptAll, acceptLabel, acceptPending, acceptDisabled, renderRow, colSpan }) {
   const [confirmOpen, setConfirmOpen] = useState(false);
+  // Rows drawn so far (see SECTION_RENDER_STEP). Accept-all, select-all and the
+  // count badge still use the FULL `rows`; only the DOM is windowed.
+  const [shown, setShown] = useState(SECTION_RENDER_STEP);
+  const hidden = Math.max(0, rows.length - shown);
   const accentClasses = {
     green: "bg-emerald-50 border-emerald-200 text-emerald-800",
     amber: "bg-amber-50 border-amber-200 text-amber-800",
@@ -1999,7 +2065,21 @@ function QueueSection({ id, title, subtitle, accent, rows, open, onToggle, onAcc
           </div>
         </TableCell>
       </TableRow>
-      {open && rows.map(renderRow)}
+      {open && rows.slice(0, shown).map(renderRow)}
+      {open && hidden > 0 && (
+        <TableRow className="hover:bg-transparent">
+          <TableCell colSpan={colSpan} className="py-2 text-center">
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 text-xs"
+              onClick={() => setShown((n) => n + SECTION_RENDER_STEP)}
+            >
+              Show {Math.min(SECTION_RENDER_STEP, hidden).toLocaleString()} more ({hidden.toLocaleString()} not shown)
+            </Button>
+          </TableCell>
+        </TableRow>
+      )}
 
       {onAcceptAll && (
         <Dialog open={confirmOpen} onOpenChange={setConfirmOpen}>
@@ -2028,6 +2108,69 @@ function QueueSection({ id, title, subtitle, accent, rows, open, onToggle, onAcc
 // vendor rule or check_register row supplies a CATEGORY, never a facility —
 // so these rows are NEVER one-click; a human picks the home for each one
 // before "Accept all" is even enabled (see acceptDisabled above).
+// The pending queue's own filter (debits/transfers still to code). Shared by the
+// header total and the per-LLC landing counts so the two always agree.
+const PENDING_QUEUE_BASE = Object.freeze({ status: PENDING_CODING_STATUS, direction: { $ne: "credit" } });
+
+// Landing list shown when no LLC and no month are chosen: every LLC with
+// pending rows, its count, and a button that opens that LLC (all months).
+function PendingByLlcList({ llcs, llcCounts, loading, total, onOpen }) {
+  if (loading) {
+    return <div className="flex justify-center py-12"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>;
+  }
+  const { rows, sum, remainder } = buildLlcCountRows(llcs, llcCounts?.counts || new Map(), total);
+  if (rows.length === 0 && remainder === 0) {
+    return <EmptyState icon={Code2} title="Queue empty" description="No transactions pending coding." />;
+  }
+  return (
+    <div>
+      <div className="px-4 pt-4 pb-2">
+        <p className="text-sm font-medium">Pending coding by LLC</p>
+        <p className="text-xs text-muted-foreground">
+          Open an LLC to code its pending transactions (all months), or choose a month above.
+        </p>
+      </div>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>LLC</TableHead>
+            <TableHead className="text-right">Pending</TableHead>
+            <TableHead className="w-28" />
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map(({ llc, code, count }) => (
+            <TableRow key={code}>
+              <TableCell className="text-sm">
+                <span className="font-medium">{llcShortName(llc)}</span>
+                <span className="ml-2 text-xs text-muted-foreground">{code}</span>
+              </TableCell>
+              <TableCell className="text-right font-semibold tabular-nums">{count.toLocaleString()}</TableCell>
+              <TableCell className="text-right">
+                <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => onOpen(code)}>
+                  Open
+                </Button>
+              </TableCell>
+            </TableRow>
+          ))}
+          {remainder > 0 && (
+            <TableRow>
+              <TableCell className="text-sm text-muted-foreground italic">Not linked to an LLC</TableCell>
+              <TableCell className="text-right font-semibold tabular-nums">{remainder.toLocaleString()}</TableCell>
+              <TableCell />
+            </TableRow>
+          )}
+          <TableRow className="bg-muted/30 hover:bg-muted/30">
+            <TableCell className="text-sm font-medium">Total</TableCell>
+            <TableCell className="text-right font-bold tabular-nums">{(sum + remainder).toLocaleString()}</TableCell>
+            <TableCell />
+          </TableRow>
+        </TableBody>
+      </Table>
+    </div>
+  );
+}
+
 function HomePickerRow({ t, facilities, llcKeyForRow, value, onChange, colSpan }) {
   const { options } = facilityOptionsForTransaction(facilities, { ...t, llc_id: llcKeyForRow(t) });
   return (
@@ -2054,13 +2197,49 @@ function HomePickerRow({ t, facilities, llcKeyForRow, value, onChange, colSpan }
 export default function ExpenseCoding() {
   const qc = useQueryClient();
   const [llcFilter, setLlcFilter] = useState("all");
+  // Statement month, filtered in the database on transaction_date (statement_month
+  // is blank on every row imported since 2026-09-11, so it can't be the key).
+  // Defaults to the current month so the page opens on a bounded set.
+  const [monthFilter, setMonthFilter] = useState(() => todayLA().slice(0, 7));
+  const monthOptions = useMemo(() => recentMonthOptions(), []);
   const [vendorSearch, setVendorSearch] = useState("");
   const [missingReceiptOnly, setMissingReceiptOnly] = useState(false);
   const [coding, setCoding] = useState(null);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
 
-  const { data: queue = EMPTY_QUEUE, isLoading } = useQuery({
-    queryKey: ["bank-transactions", "coding-queue"],
+  // LLC list is needed BEFORE the queue query: the LLC filter is applied in the
+  // database, and older rows may hold the LLC's entity id instead of its
+  // canonical llc_id, so the server filter matches either form.
+  const { data: llcs = [] } = useQuery({ queryKey: ["llcs"], queryFn: () => base44.entities.LLC.list() });
+  const llcFilterKeys = useMemo(() => {
+    if (llcFilter === "all") return null;
+    const match = llcs.find(l => l.llc_id === llcFilter || l.id === llcFilter);
+    return Array.from(new Set([llcFilter, match?.llc_id, match?.id].filter(Boolean)));
+  }, [llcFilter, llcs]);
+  const monthRange = monthFilter === "all" ? null : monthDateRange(monthFilter);
+  // Never load the whole pending set (5,000+ debits since the October import):
+  // the queue only loads once it is narrowed to an LLC or a month (or both).
+  const isScoped = !!llcFilterKeys || !!monthRange;
+
+  // Total pending debits across every LLC and month, for the header. A
+  // head-only count: no rows cross the wire.
+  const { data: pendingAllTotal = null } = useQuery({
+    queryKey: ["bank-transactions", "coding-queue-total"],
+    queryFn: () => base44.entities.BankTransaction.count(PENDING_QUEUE_BASE),
+  });
+
+  // Landing list (All LLCs + All months): pending count per LLC, counts only.
+  // Same filter as the header total, so the list adds up to it.
+  const llcCodesKey = useMemo(() => llcs.map((l) => l.llc_id).filter(Boolean).sort().join(","), [llcs]);
+  const { data: llcCounts = null, isLoading: llcCountsLoading } = useQuery({
+    queryKey: ["bank-transactions", "coding-queue-llc-counts", llcCodesKey],
+    enabled: !isScoped && llcs.length > 0,
+    queryFn: () => pendingCountsByLlc(llcCodesKey.split(","), PENDING_QUEUE_BASE),
+  });
+
+  const { data: queue = EMPTY_QUEUE, isLoading: queueLoading } = useQuery({
+    queryKey: ["bank-transactions", "coding-queue", llcFilterKeys, monthRange?.start || "all"],
+    enabled: isScoped,
     // Expense coding handles DEBITS (money out) only. Incoming deposits (credits)
     // are matched to AR invoices on the Deposit Matching page, not coded here, so
     // exclude them from this queue. Sign-of-amount is the authoritative signal
@@ -2087,7 +2266,12 @@ export default function ExpenseCoding() {
       // (bt.status = 'pending_coding' in run_payee_auto_match /
       // find_payee_matches) — one flag, both queues, so coding a transaction
       // here also removes it from Payee Matching's scan and vice versa.
-      const pending = { status: PENDING_CODING_STATUS, direction: { $ne: "credit" } };
+      const pending = {
+        ...PENDING_QUEUE_BASE,
+        // Scope, applied in the database (undefined = no constraint).
+        llc_id: llcFilterKeys ? { $in: llcFilterKeys } : undefined,
+        transaction_date: monthRange ? { $gte: monthRange.start, $lte: monthRange.end } : undefined,
+      };
       const [rows, pendingTotal] = await Promise.all([
         fetchAllPending(pending),
         // Counted with the SAME filter as the fetch, so loadedPending and
@@ -2102,14 +2286,16 @@ export default function ExpenseCoding() {
       };
     },
   });
-  const transactions = queue.transactions;
+  // A disabled query reports isLoading=false in v5 but has no data; only show
+  // the spinner while a scoped load is actually running.
+  const isLoading = isScoped && queueLoading;
+  const transactions = isScoped ? queue.transactions : EMPTY_QUEUE.transactions;
   const { data: facilities = [] } = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list() });
   const { data: categories = [] } = useQuery({ queryKey: ["expense-categories"], queryFn: () => filterAll("ExpenseCategory", { active: true }, "code") });
   const { data: residents = [] } = useQuery({ queryKey: ["residents", "all"], queryFn: () => base44.entities.Resident.list() });
   const { data: staff = [] } = useQuery({ queryKey: ["staff"], queryFn: () => base44.entities.Staff.list() });
   const { data: cardholders = [] } = useQuery({ queryKey: ["cardholders"], queryFn: () => base44.entities.CardHolder.list() });
   const { data: cardholderContacts = [] } = useQuery({ queryKey: ["cardholder-contacts"], queryFn: () => base44.entities.CardHolderContact.list() });
-  const { data: llcs = [] } = useQuery({ queryKey: ["llcs"], queryFn: () => base44.entities.LLC.list() });
   const { data: bankAccounts = [] } = useQuery({ queryKey: ["bank-accounts", "all"], queryFn: () => base44.entities.BankAccount.list() });
   const { data: vendorRules = [] } = useQuery({ queryKey: ["vendor-rules"], queryFn: () => base44.entities.VendorRule.list() });
   // Shares VendorCombobox/CodingModal's cache key — a cache read, not an
@@ -2175,13 +2361,24 @@ export default function ExpenseCoding() {
   // the canonical custom llc_id (e.g. "LLC-0001"). Some legacy records may
   // still hold the entity id; match either form defensively (same pattern as
   // PR #37 / #43 / #59).
-  const llcKeyForRow = (t) => {
+  // Stable across renders (useCallback) — it is a dependency of the grouping
+  // memo below, and a fresh function every render made that memo re-classify
+  // every row on every keystroke and every checkbox click.
+  const llcKeyForRow = useCallback((t) => {
     if (!t.llc_id) {
       const acct = bankAccountById[t.bank_account_id];
       return acct?.llc_id || null;
     }
     return t.llc_id;
-  };
+  }, [bankAccountById]);
+  const llcByKey = useMemo(() => {
+    const m = new Map();
+    for (const l of llcs) {
+      if (l.id) m.set(l.id, l);
+      if (l.llc_id) m.set(l.llc_id, l);
+    }
+    return m;
+  }, [llcs]);
   // Returns { label, code } for the LLC cell. `label` is what shows in the
   // cell — the LLC.name when available (e.g. "Abounding Peace LLC") because
   // that's the form bookkeepers think in. `code` is the canonical custom
@@ -2189,7 +2386,7 @@ export default function ExpenseCoding() {
   // without widening the column.
   const llcDisplay = (key) => {
     if (!key) return { label: "—", code: null };
-    const match = llcs.find(l => l.llc_id === key || l.id === key);
+    const match = llcByKey.get(key);
     return {
       // Operating (DBA) name when the LLC has one, else the legal name.
       label: llcShortName(match || key),
@@ -2203,8 +2400,8 @@ export default function ExpenseCoding() {
       const rowKey = llcKeyForRow(t);
       if (rowKey !== llcFilter) {
         // Also allow match if the filter value is the entity id and the row stores the canonical (or vice versa).
-        const filterLlc = llcs.find(l => l.llc_id === llcFilter || l.id === llcFilter);
-        const rowLlc = llcs.find(l => l.llc_id === rowKey || l.id === rowKey);
+        const filterLlc = llcByKey.get(llcFilter);
+        const rowLlc = llcByKey.get(rowKey);
         if (!filterLlc || !rowLlc || filterLlc.id !== rowLlc.id) return false;
       }
     }
@@ -2217,7 +2414,7 @@ export default function ExpenseCoding() {
       return (t.vendor_name || "").toLowerCase().includes(q) || (t.description || "").toLowerCase().includes(q);
     }
     return true;
-  }), [transactions, llcFilter, vendorSearch, missingReceiptOnly, llcs, bankAccountById]);
+  }), [transactions, llcFilter, vendorSearch, missingReceiptOnly, llcByKey, llcKeyForRow]);
 
   // Only non-reconciled rows are selectable (reconciled rows can't be recoded).
   // `filtered` spans the ENTIRE pending set (see fetchAllPending), so this — and
@@ -2228,7 +2425,7 @@ export default function ExpenseCoding() {
   // Truncation guard. The paginated fetch stops only once a page comes back
   // empty, so these should always agree; if they ever diverge, the page says so
   // out loud instead of quietly hiding rows the way the old capped fetch did.
-  const isTruncated = !isLoading && queue.loadedPending < queue.pendingTotal;
+  const isTruncated = isScoped && !isLoading && queue.loadedPending < queue.pendingTotal;
 
   // Prune selection to what's still in the filtered/visible set. Keeps the count
   // honest when filters change or coded rows drop off after a bulk run.
@@ -2294,6 +2491,10 @@ export default function ExpenseCoding() {
   // allocation with a null/blank facility_id. Reconciled rows are excluded
   // from every "Accept all" candidate list (they can't be recoded) but still
   // display under whichever section they'd otherwise classify into.
+  // Company-level companies (flagged, or zero homes): rows are always "ready" and
+  // coded with a blank home. See src/lib/companyLevelCoding.js.
+  const companyLevelInfo = useMemo(() => buildCompanyLevelChecker(llcs, facilities), [llcs, facilities]);
+
   const groupedQueue = useMemo(() => {
     const A1 = [];
     const A2 = [];
@@ -2305,7 +2506,7 @@ export default function ExpenseCoding() {
         C.push({ t });
         continue;
       }
-      const classified = classifyPendingRow(t, { vendorRules, checkRegisterIndex, llcKeyForRow, facilities });
+      const classified = classifyPendingRow(t, { vendorRules, checkRegisterIndex, llcKeyForRow, facilities, isCompanyLevel: companyLevelInfo.isCompanyLevel });
       if (classified.section === "A1") A1.push({ t, ...classified });
       else if (classified.section === "A2") A2.push({ t, ...classified });
       else if (classified.section === "B1") B1.push({ t, ...classified });
@@ -2313,7 +2514,7 @@ export default function ExpenseCoding() {
       else C.push({ t });
     }
     return { A1, A2, B1, B2, C };
-  }, [filtered, vendorRules, checkRegisterIndex, facilities, llcKeyForRow]);
+  }, [filtered, vendorRules, checkRegisterIndex, facilities, llcKeyForRow, companyLevelInfo]);
 
   const acceptAllMutation = useMutation({
     mutationFn: async ({ section, items, homes }) => {
@@ -2326,8 +2527,8 @@ export default function ExpenseCoding() {
         }
         const overrideFacilityId = homes ? homes[item.t.id] : null;
         const outcome = section === "A1" || section === "A2"
-          ? await codeTransactionFromVendorRule(item.t, item.ruleMatch, { vendors, staff, facilities, llcKeyForRow, categories }, overrideFacilityId)
-          : await codeTransactionFromCheckRegister(item.t, item.checkMatch, { facilities, llcKeyForRow, vendorById }, overrideFacilityId);
+          ? await codeTransactionFromVendorRule(item.t, item.ruleMatch, { vendors, staff, facilities, llcKeyForRow, categories, isCompanyLevel: companyLevelInfo.isCompanyLevel }, overrideFacilityId)
+          : await codeTransactionFromCheckRegister(item.t, item.checkMatch, { facilities, llcKeyForRow, vendorById, isCompanyLevel: companyLevelInfo.isCompanyLevel }, overrideFacilityId);
         if (outcome.coded) coded.push(item.t);
         else skipped.push({ tx: item.t, reason: outcome.reason });
       }
@@ -2359,7 +2560,9 @@ export default function ExpenseCoding() {
         description={
           isLoading
             ? "Loading pending transactions…"
-            : `${transactions.length.toLocaleString()} transactions pending categorization`
+            : pendingAllTotal == null
+              ? "Transactions pending categorization"
+              : `${pendingAllTotal.toLocaleString()} transactions pending categorization across all LLCs`
         }
       />
 
@@ -2386,6 +2589,15 @@ export default function ExpenseCoding() {
             ))}
           </SelectContent>
         </Select>
+        <Select value={monthFilter} onValueChange={setMonthFilter}>
+          <SelectTrigger className="w-40 h-8 text-xs" aria-label="Statement month"><SelectValue placeholder="Month" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All months</SelectItem>
+            {monthOptions.map(m => (
+              <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <div className="relative flex-1 min-w-48">
           <Search className="absolute left-2.5 top-2.5 w-3.5 h-3.5 text-muted-foreground" />
           <Input placeholder="Search vendor or description..." value={vendorSearch} onChange={e => setVendorSearch(e.target.value)} className="pl-8 h-8 text-xs" />
@@ -2406,8 +2618,8 @@ export default function ExpenseCoding() {
       {!isLoading && transactions.length > 0 && (
         <div className="mb-3 text-xs text-muted-foreground">
           {isNarrowed
-            ? `Showing ${filtered.length.toLocaleString()} of ${transactions.length.toLocaleString()} pending transactions`
-            : `Showing all ${transactions.length.toLocaleString()} pending transactions`}
+            ? `Showing ${filtered.length.toLocaleString()} of ${transactions.length.toLocaleString()} pending transactions in this LLC / month`
+            : `Showing all ${transactions.length.toLocaleString()} pending transactions in this LLC / month`}
           {/* Only claim full coverage when the load is actually complete — while
               truncated, select-all is disabled and covers nothing. */}
           {selectableFiltered.length > 0 && (
@@ -2429,6 +2641,7 @@ export default function ExpenseCoding() {
           vendorRules={vendorRules}
           staff={staff}
           llcKeyForRow={llcKeyForRow}
+          companyLevelInfo={companyLevelInfo}
           onDone={(codedIds) => setSelectedIds(prev => {
             const next = new Set(prev);
             codedIds.forEach(id => next.delete(id));
@@ -2439,10 +2652,19 @@ export default function ExpenseCoding() {
 
       <Card>
         <CardContent className="p-0">
-          {isLoading ? (
+          {!isScoped ? (
+            <PendingByLlcList
+              llcs={llcs}
+              llcCounts={llcCounts}
+              loading={llcCountsLoading || (llcs.length > 0 && !llcCounts)}
+              total={pendingAllTotal}
+              // Month stays on "All months": the LLC's whole pending queue opens.
+              onOpen={(code) => setLlcFilter(code)}
+            />
+          ) : isLoading ? (
             <div className="flex justify-center py-12"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" /></div>
           ) : filtered.length === 0 ? (
-            <EmptyState icon={Code2} title="Queue empty" description="No transactions pending coding." />
+            <EmptyState icon={Code2} title="Queue empty" description="No transactions pending coding for this LLC and month." />
           ) : (
             <Table>
               <TableHeader>
@@ -2709,6 +2931,7 @@ export default function ExpenseCoding() {
           residents={residents}
           staff={staff}
           llcId={llcKeyForRow(coding)}
+          companyLevelInfo={companyLevelInfo}
           onClose={() => setCoding(null)}
           onSaved={() => setCoding(null)}
         />

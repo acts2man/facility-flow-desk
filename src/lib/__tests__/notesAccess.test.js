@@ -9,9 +9,9 @@ describe("visible / writable note types", () => {
     expect(visibleNoteTypes("caregiver")).toEqual(["care"]);
     expect(writableNoteTypes("caregiver")).toEqual(["care"]);
   });
-  it("placement_agent has none", () => {
-    expect(visibleNoteTypes("placement_agent")).toEqual([]);
-    expect(hasAnyNoteAccess("placement_agent")).toBe(false);
+  it("placement_agent has all five (owner decision 2026-11-12)", () => {
+    expect(visibleNoteTypes("placement_agent")).toHaveLength(5);
+    expect(hasAnyNoteAccess("placement_agent")).toBe(true);
   });
   it("accounting_manager has all five", () => {
     expect(visibleNoteTypes("accounting_manager")).toHaveLength(5);
@@ -31,23 +31,23 @@ describe("usersWithReadAccess — assignee dropdown filtering", () => {
     { id: "u5", functional_role: "home_director" },
   ];
 
-  it("care: caregiver + full-access roles, never placement/compliance", () => {
+  it("care: caregiver + full-access roles + placement, never compliance", () => {
     const ids = usersWithReadAccess(users, "care").map(u => u.id);
     expect(ids).toContain("u1");
     expect(ids).toContain("u2");
     expect(ids).toContain("u5");
-    expect(ids).not.toContain("u3");
+    expect(ids).toContain("u3");
     expect(ids).not.toContain("u4");
   });
 
   it("billing_general: excludes caregiver", () => {
     const ids = usersWithReadAccess(users, "billing_general").map(u => u.id);
-    expect(ids).toEqual(["u2", "u5"]);
+    expect(ids).toEqual(["u2", "u3", "u5"]);
   });
 
-  it("billing_collections: only full-access roles", () => {
+  it("billing_collections: full-access roles + placement", () => {
     const ids = usersWithReadAccess(users, "billing_collections").map(u => u.id);
-    expect(ids).toEqual(["u2", "u5"]);
+    expect(ids).toEqual(["u2", "u3", "u5"]);
   });
 
   it("handles non-array input", () => {
@@ -65,18 +65,23 @@ describe("canSoftDeleteNote — deletion policy", () => {
     expect(canSoftDeleteNote("accounting_manager", freshNote, "author1", now)).toBe(true);
   });
 
+  // accounting_manager is an override role (owner-confirmed 2026-11-01; added in
+  // PR #296), so the "ordinary user" cases below use roles with no override.
   it("author cannot delete own note after 1 hour", () => {
     expect(canSoftDeleteNote("caregiver", oldNote, "author1", now)).toBe(false);
-    expect(canSoftDeleteNote("accounting_manager", oldNote, "author1", now)).toBe(false);
+    expect(canSoftDeleteNote("home_director", oldNote, "author1", now)).toBe(false);
   });
 
   it("non-author within window cannot delete", () => {
-    expect(canSoftDeleteNote("accounting_manager", freshNote, "someone_else", now)).toBe(false);
+    expect(canSoftDeleteNote("home_director", freshNote, "someone_else", now)).toBe(false);
+    expect(canSoftDeleteNote("caregiver", freshNote, "someone_else", now)).toBe(false);
   });
 
-  it("app_manager and executive_director can delete any note any time", () => {
+  it("app_manager, executive_director, admin and accounting_manager can delete any note any time", () => {
     expect(canSoftDeleteNote("app_manager", oldNote, "someone_else", now)).toBe(true);
     expect(canSoftDeleteNote("executive_director", oldNote, "someone_else", now)).toBe(true);
+    expect(canSoftDeleteNote("admin", oldNote, "someone_else", now)).toBe(true);
+    expect(canSoftDeleteNote("accounting_manager", oldNote, "someone_else", now)).toBe(true);
   });
 
   it("returns false for missing note", () => {

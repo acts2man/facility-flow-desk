@@ -45,7 +45,7 @@ describe("task type vocabulary", () => {
     expect(TASK_TYPE_OPTIONS.map((o) => o.label)).toEqual([
       "Task",
       "Approval request",
-      "Error Found",
+      "Possible correction",
     ]);
   });
 
@@ -68,7 +68,7 @@ describe("task type vocabulary", () => {
   });
 
   it("labels by bucket", () => {
-    expect(taskTypeLabel({ task_type: "error_found" })).toBe("Error Found");
+    expect(taskTypeLabel({ task_type: "error_found" })).toBe("Possible correction");
     expect(taskTypeLabel({ task_type: "ach_enrollment_gap" })).toBe("Task");
   });
 
@@ -269,18 +269,19 @@ describe("monthly reporting", () => {
     expect(errorFoundMonth({})).toBeNull();
   });
 
-  it("counts reported / corrected / closed per month, newest first, skipping cancelled and non-error rows", () => {
+  it("counts the outcome buckets per month, newest first, skipping cancelled and non-error rows", () => {
     const rows = errorFoundByMonth([
-      { task_type: "error_found", status: "pending",   error_corrected: false, created_at: "2026-09-02T18:00:00Z" },
-      { task_type: "error_found", status: "approved",  error_corrected: true,  created_at: "2026-09-05T18:00:00Z" },
-      { task_type: "error_found", status: "cancelled", error_corrected: true,  created_at: "2026-09-06T18:00:00Z" },
-      { task_type: "error_found", status: "approved",  error_corrected: false, created_at: "2026-08-20T18:00:00Z" },
-      { task_type: "task",        status: "approved",  error_corrected: false, created_at: "2026-09-07T18:00:00Z" },
-      { task_type: "approval_request", status: "pending", created_at: "2026-09-07T18:00:00Z" },
+      { id: "r1", task_type: "error_found", status: "pending",   created_at: "2026-09-02T18:00:00Z" },
+      { id: "r2", task_type: "error_found", status: "approved",  error_review_outcome: "confirmed_error", error_correction_task_id: "c2", created_at: "2026-09-05T18:00:00Z" },
+      { id: "c2", task_type: "task",        status: "approved",  created_at: "2026-09-05T19:00:00Z" },
+      { id: "r3", task_type: "error_found", status: "cancelled", error_review_outcome: "confirmed_error", created_at: "2026-09-06T18:00:00Z" },
+      { id: "r4", task_type: "error_found", status: "approved",  error_review_outcome: "confirmed_error", created_at: "2026-08-20T18:00:00Z" },
+      { id: "t1", task_type: "task",        status: "approved",  created_at: "2026-09-07T18:00:00Z" },
+      { id: "a1", task_type: "approval_request", status: "pending", created_at: "2026-09-07T18:00:00Z" },
     ]);
     expect(rows).toEqual([
-      { month: "2026-09", reported: 2, corrected: 1, closed: 1 },
-      { month: "2026-08", reported: 1, corrected: 0, closed: 1 },
+      { month: "2026-09", reported: 2, confirmed: 1, fixed: 1, inProgress: 0, beforeTracking: 0, notAnError: 0, needsReview: 1 },
+      { month: "2026-08", reported: 1, confirmed: 1, fixed: 0, inProgress: 0, beforeTracking: 1, notAnError: 0, needsReview: 0 },
     ]);
   });
 

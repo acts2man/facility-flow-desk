@@ -31,7 +31,7 @@ export const TASK_TYPE_INSURANCE_VERIFICATION = "insurance_verification";
 export const TASK_TYPE_OPTIONS = [
   { value: TASK_TYPE_TASK, label: "Task" },
   { value: TASK_TYPE_APPROVAL, label: "Approval request" },
-  { value: TASK_TYPE_ERROR_FOUND, label: "Error Found" },
+  { value: TASK_TYPE_ERROR_FOUND, label: "Possible correction" },
 ];
 
 /**

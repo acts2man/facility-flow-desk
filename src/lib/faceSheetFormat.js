@@ -1,3 +1,5 @@
+import { contactTypeLabel } from "@/lib/residentContactTypes";
+
 // Pure formatting helpers for the Resident Face Sheet (src/pages/ResidentFaceSheet.jsx).
 //
 // TIMEZONE RULE — the fields these format (date_of_birth, move_in_date,
@@ -65,4 +67,28 @@ export function policyDisplayName(policy) {
   const name = (policy?.policy_name || "").trim();
   if (!name || name === "Other") return (policy?.policy_name_custom || "").trim() || null;
   return name;
+}
+
+/**
+ * Rows for the face sheet's Additional Contacts table (resident_contact).
+ * Copies only the five printed fields, so a contact's notes can never reach
+ * the printed sheet. Oldest contact first.
+ *
+ * @param {Array<object>|null|undefined} contacts
+ * @returns {Array<{id, name, relationship, type, phone, email}>}
+ */
+export function faceSheetContactRows(contacts) {
+  if (!Array.isArray(contacts)) return [];
+  return contacts
+    .filter(Boolean)
+    .slice()
+    .sort((a, b) => String(a.created_at || "").localeCompare(String(b.created_at || "")))
+    .map(c => ({
+      id: c.id,
+      name: c.name || null,
+      relationship: c.relationship || null,
+      type: contactTypeLabel(c.type) || null,
+      phone: c.phone || null,
+      email: c.email || null,
+    }));
 }

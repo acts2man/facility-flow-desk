@@ -15,8 +15,11 @@ import {
   CAREGIVER_NAV,
   CARE_HOME_ROLES,
   buildNavGroups,
+  hideNavPath,
   isItemActive,
 } from "@/lib/navConfig";
+import { WEEKLY_INSURANCE_CHECK_PATH } from "@/lib/permissions";
+import { useWeeklyInsuranceCheckVisibility } from "@/hooks/useWeeklyInsuranceCheckVisibility";
 import { displayRoleFor } from "@/lib/permissions";
 import { useFacility } from "@/lib/FacilityContext";
 import {
@@ -70,10 +73,12 @@ export default function MobileDrawer() {
 
   const isCaregiver = CARE_HOME_ROLES.has(functionalRole);
   const { myFacilities } = useFacility();
-  const baseNavGroups = useMemo(
-    () => buildNavGroups(functionalRole, authUser?.role, additionalRoles, tabAccess),
-    [functionalRole, authUser?.role, additionalRoles, tabAccess],
-  );
+  // Weekly Insurance Check launch switch (UI only) — same rule as the desktop sidebar.
+  const { visible: weeklyInsuranceVisible } = useWeeklyInsuranceCheckVisibility();
+  const baseNavGroups = useMemo(() => {
+    const groups = buildNavGroups(functionalRole, authUser?.role, additionalRoles, tabAccess);
+    return weeklyInsuranceVisible ? groups : hideNavPath(groups, WEEKLY_INSURANCE_CHECK_PATH);
+  }, [functionalRole, authUser?.role, additionalRoles, tabAccess, weeklyInsuranceVisible]);
   // Inject the data-driven "My Homes" group under Facilities — gated to
   // home_admin / home_director, then scope-driven. Mirrors the desktop sidebar.
   const showMyHomes = canSeeMyHomes(functionalRole) && myFacilities.length > 0;

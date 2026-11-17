@@ -66,7 +66,7 @@ export default function RecordPayoutModal({
   const residentOptions = useMemo(() => {
     const byId = new Map();
     for (const o of obligations || []) {
-      if (o.status === "paid" || !o.resident_id) continue;
+      if (o.status === "paid" || o.status === "cancelled" || !o.resident_id) continue;
       const cur = byId.get(o.resident_id) || { id: o.resident_id, count: 0 };
       cur.count += 1;
       byId.set(o.resident_id, cur);
@@ -80,7 +80,7 @@ export default function RecordPayoutModal({
   const monthOptions = useMemo(() => {
     if (!residentId) return [];
     return (obligations || [])
-      .filter(o => o.resident_id === residentId && o.status !== "paid")
+      .filter(o => o.resident_id === residentId && o.status !== "paid" && o.status !== "cancelled")
       .map(o => {
         const idx = monthIndex(o.service_month);
         return { id: o.id, idx, amount: Number(o.amount_owed) || 0, isFuture: idx != null && idx > currentMonthIdx };

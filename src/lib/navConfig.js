@@ -22,7 +22,7 @@ import {
   Stethoscope, CreditCard, Scale, Award, CheckCircle, Upload, MessageSquare, Bell, Mic,
   Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen, LayoutGrid,
   GraduationCap, History, PauseCircle, LifeBuoy, Wallet, BadgeDollarSign,
-  Landmark, Tag, CalendarClock, Banknote, HandCoins, Cake,
+  Landmark, Tag, CalendarClock, Banknote, HandCoins, Ambulance, Cake,
 } from "lucide-react";
 import {
   canAccess, canAccessSecurity, hasFullNavAccess, hasExplicitRouteAccess,
@@ -32,6 +32,7 @@ import {
   canViewPermitsProjects, PERMITS_PROJECTS_PATH,
   canViewLicensing, LICENSING_PATH,
   canViewBirthdayReport, BIRTHDAY_REPORT_PATH,
+  canRecordWeeklyInsuranceCheck, WEEKLY_INSURANCE_CHECK_PATH,
 } from "@/lib/permissions";
 import { childToken, findChildKeyForPath, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { isRestrictedAlertRole, RESTRICTED_HIDDEN_CATEGORIES } from "@/lib/alertVisibility";
@@ -131,6 +132,12 @@ export const ALL_NAV_ITEMS = [
   // the reporting threshold and W-9 status. Reads the 1099 ledger plus
   // contractor checks, never a stored total.
   { group: "Payroll", label: "1099 Report",          path: "/form-1099-report",               icon: FileText },
+  // Resident transportation drivers (Gina, Jim, Compass, write-ins): twice-
+  // monthly preview by LLC and driver, and Record Payment, which writes the
+  // check register + 1099 ledger rows. Same tier as the rest of the group.
+  { group: "Payroll", label: "Transportation Payouts", path: "/transportation-payouts",       icon: Ambulance },
+  // Per-person payout statement PDFs, one per paying company. PAYROLL_PATHS.
+  { group: "Payroll", label: "1099 Payout Statements", path: "/payout-statements",            icon: FileText },
   // Grouped with Payroll because that is where the operator already is when pay
   // is on their mind, but gated HARDER than the rest of the group: exec-only,
   // decided by the platform role in buildNavGroups below and in canAccess. The
@@ -156,10 +163,15 @@ export const ALL_NAV_ITEMS = [
   // Lawsuits), the client twin of the database's is_exec_projects_access().
   { group: "Executive", label: "Permits & Projects", path: PERMITS_PROJECTS_PATH, icon: ClipboardList },
 
+  { group: "System", label: "AI Developer", path: "/ai-developer", icon: Wrench },
   { group: "System", label: "System Health", path: "/system-health", icon: ShieldCheck },
   { group: "System", label: "Impersonation Audit", path: "/admin/impersonation-audit", icon: Shield },
 
   { group: "Compliance", label: "Compliance Queue", path: "/intake-queue/compliance", icon: ClipboardCheck },
+  // Weekly Insurance Check — canRecordWeeklyInsuranceCheck (primary role), the
+  // client twin of public.can_record_weekly_insurance_check(). Layout also hides
+  // it behind the launch switch (useWeeklyInsuranceCheckVisibility).
+  { group: "Compliance", label: "Weekly Insurance Check", path: WEEKLY_INSURANCE_CHECK_PATH, icon: ShieldCheck },
 
   // ── Billing (Money In) ──────────────────────────────────────────────────────
   // Portal Queue + Manual Delivery Queue intentionally kept as separate pages,
@@ -244,7 +256,7 @@ export const ALL_NAV_ITEMS = [
   // Collector Performance merged into Collections as a "Performance" tab
   // (/finance-collections?tab=performance); route /collector-performance kept alive.
 
-  { group: "Communications", label: "Conversations",  path: "/communications?tab=conversations", icon: MessageSquare },
+  { group: "Communications", label: "Emails",         path: "/communications?tab=conversations", icon: MessageSquare },
   { group: "Communications", label: "Contacts",       path: "/communications?tab=contacts",      icon: Users },
   { group: "Communications", label: "IVR System",     path: "/ivr-system",                       icon: Zap },
   { group: "Communications", label: "Call Recordings", path: "/call-recordings",                  icon: Mic },
@@ -309,7 +321,7 @@ export const SECURITY_NAV_ITEMS = [
 ];
 
 export const IT_COMMUNICATIONS_NAV_ITEMS = [
-  { group: "Communications", label: "Conversations",   path: "/communications?tab=conversations", icon: MessageSquare },
+  { group: "Communications", label: "Emails",          path: "/communications?tab=conversations", icon: MessageSquare },
   { group: "Communications", label: "Contacts",        path: "/communications?tab=contacts",      icon: Users },
   { group: "Communications", label: "IVR System",      path: "/ivr-system",                       icon: Zap },
   { group: "Communications", label: "Call Recordings", path: "/call-recordings",                  icon: Mic },
@@ -446,6 +458,8 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
   // Links) are never group-gated — they resolve exactly as before.
   const fullNav = hasFullNavAccess(functionalRole, platformRole);
   const visible = ALL_NAV_ITEMS.filter(item => {
+    // Match the hard route restriction, regardless of group or tab grants.
+    if (item.path === "/ai-developer") return platformRole === "admin";
     // Administrative Personnel is decided ENTIRELY by the platform role, exactly
     // as the route gate decides it. Returning early in both directions matters:
     // it stops a tab_access token from lighting an item whose records hold SSN,
@@ -473,6 +487,9 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
     // grant), so Team Lead's tab_access-only sidebar stays default-deny
     // (navGroupGating.test.js). Team Leads open the report from their task.
     if (item.path === BIRTHDAY_REPORT_PATH && !canViewBirthdayReport(functionalRole)) return false;
+    // Weekly Insurance Check — same hard, both-directions filter, decided by the
+    // primary functional role alone (the launch switch is applied in Layout).
+    if (item.path === WEEKLY_INSURANCE_CHECK_PATH) return canRecordWeeklyInsuranceCheck(functionalRole);
     // Home Director / Team Lead (compliance_manager) never see the billing /
     // finance / placement Alert nav entries (or their badges, which live inside
     // the entry). Removes the entry outright, regardless of any tab_access /
@@ -522,6 +539,17 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
   }
 
   return groups;
+}
+
+/**
+ * Remove every item with `path` from built nav groups, dropping a group left
+ * empty. Used for launch switches that depend on async data (the Weekly
+ * Insurance Check's app_config switch), which buildNavGroups can't read.
+ */
+export function hideNavPath(groups, path) {
+  return (groups || [])
+    .map(g => ({ ...g, items: (g.items || []).filter(i => i.path !== path) }))
+    .filter(g => g.items.length > 0);
 }
 
 export function isItemActive(item, location) {

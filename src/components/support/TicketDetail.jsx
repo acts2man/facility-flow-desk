@@ -21,6 +21,7 @@ import { fetchTicket, fetchTicketMessages, postReply, postStaffMessage, notifySu
 import { useSupportAdmin } from "./supportAdmin";
 import AdminControlBar from "./AdminControlBar";
 import AiTriagePanel from "./AiTriagePanel";
+import EngineeringThreadPanel from "./EngineeringThreadPanel";
 import AttachmentPicker from "./AttachmentPicker";
 import AttachmentList from "./AttachmentList";
 import ComposeToolbar from "./ComposeToolbar";
@@ -438,6 +439,9 @@ export default function TicketDetail() {
       {isAdmin && (
         <AiTriagePanel ticket={ticket} onRefetch={refresh} onUseReply={handleUseDraftedReply} />
       )}
+
+      {/* Engineering thread — persistent chat with the AI Developer, linked 1:1 to this ticket. Admin only. */}
+      {isAdmin && <EngineeringThreadPanel ticketId={ticketId} />}
 
       {/* Thread */}
       <Card>

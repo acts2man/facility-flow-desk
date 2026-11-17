@@ -20,6 +20,19 @@ const CONFIDENCE = {
 const FIX_TYPE = {
   reply_only: { label: "Self-serve reply", cls: "bg-blue-50 text-blue-700 border-blue-200", icon: MessageSquareReply },
   data_change: { label: "Data change proposed", cls: "bg-purple-50 text-purple-700 border-purple-200", icon: Database },
+  code_change: { label: "Application change proposed", cls: "bg-amber-50 text-amber-800 border-amber-200", icon: Wand2 },
+};
+
+// Engineering classification (added 2026-11-06, unified AI support/developer system). The verdict is re-derived from the
+// ticket text on the server (triageClassification.ts), not trusted from the model: so a mismatched classification here
+// is a server bug, not reporter steering.
+const CLASSIFICATION_STYLES = {
+  bug: { label: "Application bug", cls: "bg-rose-50 text-rose-800 border-rose-200" },
+  missing_feature: { label: "Missing feature", cls: "bg-amber-50 text-amber-800 border-amber-200" },
+  data_problem: { label: "Data problem", cls: "bg-purple-50 text-purple-700 border-purple-200" },
+  configuration_problem: { label: "Configuration problem", cls: "bg-sky-50 text-sky-800 border-sky-200" },
+  user_question: { label: "User question", cls: "bg-blue-50 text-blue-700 border-blue-200" },
+  needs_clarification: { label: "Needs clarification", cls: "bg-gray-100 text-gray-700 border-gray-200" },
 };
 
 // A ticket is "very recently created" (triage likely still running, ~15-40s) for
@@ -144,6 +157,10 @@ export default function AiTriagePanel({ ticket, onRefetch, onUseReply }) {
   const fix = FIX_TYPE[dx.proposed_fix_type] || null;
   const FixIcon = fix?.icon;
   const queries = Array.isArray(dx.queries_run) ? dx.queries_run : [];
+  const eng = dx.engineering && typeof dx.engineering === "object" ? dx.engineering : null;
+  const classStyle = eng?.classification ? CLASSIFICATION_STYLES[eng.classification] : null;
+  const clarifying = Array.isArray(eng?.clarifying_questions) ? eng.clarifying_questions.filter(Boolean) : [];
+  const indep = eng?.independent_check && typeof eng.independent_check === "object" ? eng.independent_check : null;
   const draftedReply = dx.drafted_reply || "";
 
   return (
@@ -157,6 +174,15 @@ export default function AiTriagePanel({ ticket, onRefetch, onUseReply }) {
               AI Triage
             </span>
             <Badge variant="outline" className={`text-xs ${conf.cls}`}>{conf.label}</Badge>
+            {classStyle && (
+              <Badge variant="outline" className={`text-xs ${classStyle.cls}`}>{classStyle.label}</Badge>
+            )}
+            {eng?.module_label && (
+              <Badge variant="outline" className="text-xs bg-white text-indigo-900 border-indigo-200">{eng.module_label}</Badge>
+            )}
+            {eng?.protected_review && (
+              <Badge variant="outline" className="text-xs bg-rose-100 text-rose-900 border-rose-300">Protected review</Badge>
+            )}
             {fix && (
               <Badge variant="outline" className={`text-xs ${fix.cls}`}>
                 {FixIcon && <FixIcon className="w-3 h-3 mr-1" />}{fix.label}
@@ -176,9 +202,25 @@ export default function AiTriagePanel({ ticket, onRefetch, onUseReply }) {
           </Button>
         </div>
 
+        {clarifying.length > 0 && (
+          <div className="rounded-md border border-amber-200 bg-amber-50 p-3">
+            <p className="text-xs font-semibold text-amber-900 uppercase tracking-wide mb-1">Questions for the reporter</p>
+            <ul className="text-sm text-amber-900 list-disc pl-5 space-y-0.5">
+              {clarifying.map((q, i) => <li key={i}>{q}</li>)}
+            </ul>
+          </div>
+        )}
         <Section label="Root cause">{dx.root_cause}</Section>
         <Section label="Proposed fix">{dx.proposed_fix_description}</Section>
+        {eng?.engineering_summary && <Section label="For engineering">{eng.engineering_summary}</Section>}
         <Section label="Evidence">{dx.evidence}</Section>
+        {indep && typeof indep.agrees_with_prior_diagnosis === "boolean" && (
+          <div className={`rounded-md border p-2 text-xs ${indep.agrees_with_prior_diagnosis ? "border-emerald-200 bg-emerald-50 text-emerald-900" : "border-rose-200 bg-rose-50 text-rose-900"}`}>
+            <span className="font-semibold">Independent check: </span>
+            {indep.agrees_with_prior_diagnosis ? "agrees with the earlier diagnosis" : "disagrees with the earlier diagnosis"}
+            {indep.notes ? <span className="block mt-0.5 whitespace-pre-wrap">{indep.notes}</span> : null}
+          </div>
+        )}
 
         {/* Collapsible queries */}
         {queries.length > 0 && (

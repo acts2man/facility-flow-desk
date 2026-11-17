@@ -38,6 +38,28 @@ export function uploadPinLockedDoc(residentId, file, pin) {
   return edge(form);
 }
 
+// ── Staff documents (W-9 / ACH Info tabs) ───────────────────────────────────
+// Same PIN, same edge function. Upload needs no PIN for the FIRST file on a tab;
+// the server decides that, so the PIN is only sent when the page has one.
+export const listStaffSensitiveDocs = (staffId) =>
+  rpc("staff_sensitive_docs_list", { p_staff_id: staffId });
+
+export function uploadStaffSensitiveDoc(staffId, docType, file, pin) {
+  const form = new FormData();
+  form.append("action", "upload");
+  form.append("staff_id", staffId);
+  form.append("doc_type", docType);
+  if (pin) form.append("pin", pin);
+  form.append("file", file);
+  return edge(form);
+}
+
+export const viewStaffSensitiveDoc = (documentId, pin) =>
+  edge({ action: "view", target: "staff", document_id: documentId, pin });
+
+export const deleteStaffSensitiveDoc = (documentId, pin) =>
+  edge({ action: "delete", target: "staff", document_id: documentId, pin });
+
 // One wording for every PIN error, used by every dialog.
 export function describePinError(res) {
   switch (res?.error) {
@@ -47,6 +69,8 @@ export function describePinError(res) {
       return res.locked_until
         ? `Locked after too many wrong PINs. Try again at ${new Date(res.locked_until).toLocaleTimeString()}.`
         : "Locked after too many wrong PINs. Try again in 15 minutes.";
+    case "PIN_REQUIRED":
+      return "A file is already saved here. Enter your PIN to add another.";
     case "PIN_NOT_SET":
       return PIN_NOT_SET_MESSAGE;
     case "PIN_TOO_SIMPLE":

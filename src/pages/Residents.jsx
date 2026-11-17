@@ -24,6 +24,9 @@ import { canReactivateResident } from "@/lib/permissions";
 import { format } from "date-fns";
 import { isLiveResidentStatus, getResidentStatus } from "@/lib/residentStatus";
 import { isDischargeStatus } from "@/lib/dischargeTypes";
+import DuplicatePersonStop, { DuplicateReactivateHost } from "@/components/duplicates/DuplicatePersonStop";
+import { useDuplicatePersonCheck } from "@/hooks/useDuplicatePersonCheck";
+import { isDuplicateError } from "@/lib/duplicateCheck";
 
 const emptyResident = { first_name: "", last_name: "", date_of_birth: "", gender: "male", status: "pending" };
 
@@ -38,6 +41,12 @@ export default function Residents() {
   const [deleteId, setDeleteId] = useState(null);
   // Resident whose reactivation wizard is open (null = closed).
   const [reactivateResident, setReactivateResident] = useState(null);
+  // Duplicate person check for the quick-add (create only).
+  const dup = useDuplicatePersonCheck({
+    firstName: form.first_name, lastName: form.last_name, dob: form.date_of_birth,
+    enabled: dialogOpen && !editing,
+    onCloseForm: () => { setDialogOpen(false); setEditing(null); setForm(emptyResident); },
+  });
   const [sortColumn, setSortColumn] = useState(null);
   const [sortDirection, setSortDirection] = useState("asc");
   // Category filter: "all" | "main" (care homes) | "bed_lease". Default "all".
@@ -205,16 +214,10 @@ export default function Residents() {
       if (editing && data.status !== editing.status && isDischargeStatus(data.status)) {
         throw new Error("Discharge can't be done from this quick edit. Open the resident and use Discharge — it records the discharge date and type and releases the bed.");
       }
-      // Duplicate check: same first_name + last_name + date_of_birth
+      // Duplicate check: the shared duplicate person check (residents + open
+      // leads, fuzzy) runs on the Save click; the database guards the insert.
       if (!editing) {
-        const existing = await base44.entities.Resident.filter({
-          first_name: data.first_name,
-          last_name: data.last_name,
-          date_of_birth: data.date_of_birth,
-        });
-        if (existing.length > 0) {
-          throw new Error("A resident with the same name and date of birth already exists.");
-        }
+        Object.assign(data, dup.overrideFields());
         // Generate resident_match_key for new residents
         data.resident_match_key = `${data.first_name.toLowerCase().trim()}|${data.last_name.toLowerCase().trim()}|${data.date_of_birth}`;
       }
@@ -223,7 +226,10 @@ export default function Residents() {
         : base44.entities.Resident.create(data);
     },
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["residents", "all"] }); closeDialog(); },
-    onError: (err) => { toast({ title: "Error", description: err.message, variant: "destructive" }); },
+    onError: (err) => {
+      if (isDuplicateError(err)) dup.checkNow();
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    },
   });
 
   const deleteMutation = useMutation({
@@ -275,6 +281,13 @@ export default function Residents() {
   const openNew = () => { setEditing(null); setForm(emptyResident); setDialogOpen(true); };
   const openEdit = (r) => { setEditing(r); setForm({ first_name: r.first_name, last_name: r.last_name, date_of_birth: formatDateForInput(r.date_of_birth), gender: r.gender || "", status: r.status || "pending" }); setDialogOpen(true); };
   const closeDialog = () => { setDialogOpen(false); setEditing(null); setForm(emptyResident); };
+  const saveQuickAdd = async () => {
+    if (!editing) {
+      const { blocked } = await dup.checkNow();
+      if (blocked) return;
+    }
+    saveMutation.mutate({ ...form });
+  };
 
   return (
     <div>
@@ -453,14 +466,17 @@ export default function Residents() {
               </div>
             </div>
           </div>
+          {!editing && <DuplicatePersonStop check={dup} />}
           <DialogFooter>
             <Button variant="outline" onClick={closeDialog}>Cancel</Button>
-            <Button onClick={() => saveMutation.mutate(form)} disabled={!form.first_name || !form.last_name || !form.date_of_birth || saveMutation.isPending}>
+            <Button onClick={saveQuickAdd} disabled={!form.first_name || !form.last_name || !form.date_of_birth || saveMutation.isPending || (!editing && dup.saveBlocked)}>
               {saveMutation.isPending ? "Saving..." : "Save"}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <DuplicateReactivateHost check={dup} />
 
       {reactivateResident && (
         <ReactivateResidentDialog

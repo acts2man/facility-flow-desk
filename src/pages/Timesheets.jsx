@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/lib/AuthContext';
@@ -893,12 +893,20 @@ export default function Timesheets() {
   // so the dropdown can never SILENTLY clip the From/To window again.
   const CUSTOM = '__custom__';
   const [periodId, setPeriodId] = useState(null);
+  // Deep link from the payout screens: ?timecard=<id>&date=<YYYY-MM-DD> lands
+  // on the pay period holding that date and opens that card's preview.
+  const [linkParams] = useSearchParams();
+  const linkTimecardId = linkParams.get('timecard') || null;
+  const linkDate = linkParams.get('date') || null;
   useEffect(() => {
     if (!periodId && periods.length) {
-      const def = api.pickDefaultPeriod(periods, todayISO);
+      const linked = linkDate
+        ? periods.find(p => p.period_start <= linkDate && linkDate <= p.period_end)
+        : null;
+      const def = linked || api.pickDefaultPeriod(periods, todayISO);
       if (def) setPeriodId(def.id);
     }
-  }, [periods, periodId, todayISO]);
+  }, [periods, periodId, todayISO, linkDate]);
   const period = useMemo(() => periods.find(p => p.id === periodId) || null, [periods, periodId]);
   const isCustom = periodId === CUSTOM;
 
@@ -976,6 +984,13 @@ export default function Timesheets() {
   const [enterRow, setEnterRow] = useState(null);
   const [editRow, setEditRow] = useState(null);
   const [previewRow, setPreviewRow] = useState(null); // read-only preview drawer
+  // Open the deep-linked card once, the first time it appears in the loaded rows.
+  const openedLinkRef = useRef(false);
+  useEffect(() => {
+    if (!linkTimecardId || openedLinkRef.current) return;
+    const hit = rows.find(r => r?.tc?.id === linkTimecardId);
+    if (hit) { openedLinkRef.current = true; setPreviewRow(hit); }
+  }, [rows, linkTimecardId]);
   const [dsRow, setDsRow] = useState(null); // timecard row whose double-shift is being set
   const [adjRow, setAdjRow] = useState(null);   // payroll adjustment dialog
   const [showRecap, setShowRecap] = useState(false);

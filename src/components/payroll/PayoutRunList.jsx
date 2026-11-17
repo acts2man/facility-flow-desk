@@ -105,7 +105,7 @@ export default function PayoutRunList({ period, llcLabelFor = (x) => x, onOpen }
         {totals.unapproved > 0 && (
           <span className="flex items-center gap-1.5 text-amber-800 dark:text-amber-300">
             <Clock className="h-4 w-4" />
-            {totals.unapproved} time report{totals.unapproved === 1 ? "" : "s"} still waiting on approval
+            {totals.unapproved} time report{totals.unapproved === 1 ? "" : "s"} not approved (pending or rejected)
           </span>
         )}
         {totals.unassigned > 0 && (

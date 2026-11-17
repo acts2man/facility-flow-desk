@@ -12,7 +12,7 @@ import NewDirectMessageModal from "@/components/communications/NewDirectMessageM
 import ComposeEmailModal from "@/components/communications/ComposeEmailModal";
 import SignatureEditorModal from "@/components/communications/SignatureEditorModal";
 import ContactsTab from "@/components/communications/ContactsTab";
-import { isSupervisorAccess, filterThreadsByAccess, isInternalParticipant, getUserDepartments, getWorkforceInboxScope, canSeeWorkforceInboxes } from "@/lib/threadAccess";
+import { isSupervisorAccess, filterThreadsByAccess, isInternalParticipant, getAccessibleDepartments, getWorkforceInboxScope, canSeeWorkforceInboxes } from "@/lib/threadAccess";
 import FolderRail from "@/components/communications/workspace/FolderRail";
 import ReadingPaneActionBar from "@/components/communications/workspace/ReadingPaneActionBar";
 import ResizeHandle from "@/components/communications/workspace/ResizeHandle";
@@ -22,6 +22,7 @@ import ThreadComposer from "@/components/communications/composer/ThreadComposer"
 import { findThreadDraft, listUserDrafts } from "@/lib/communicationDrafts";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
 import { useLlcSenders, findLlcSender, WORKFORCE_DEPARTMENT_KEY } from "@/lib/llcSenders";
+import { buildSentScopes, fetchSentThreads, mergeThreadsById } from "@/lib/sentThreads";
 
 // Default column widths (px) for the three-column workspace. Persisted to
 // localStorage by useResizableColumns — see comms_layout_widths_v1.
@@ -50,7 +51,14 @@ export default function Communications() {
   const qc = useQueryClient();
   const { isThreadUnread, markThreadRead } = useThreadReadState();
   const isSupervisor = isSupervisorAccess(functionalRole, user?.role);
-  const userDepartments = getUserDepartments(user);
+  // Team inboxes this user may see = their own departments + any role-based
+  // grants (accounting_manager / resident_services_coordinator → the four
+  // non-admin inboxes; office_manager → all five incl. Admin), with Admin gated
+  // to supervisors + office_manager. Drives the sidebar list, the per-inbox
+  // fetch, the Sent scopes and the multi-dept vs regular variant — all from the
+  // one helper in threadAccess.js. Supervisors fetch everything separately, so
+  // their value here is only informational.
+  const userDepartments = getAccessibleDepartments(user, functionalRole);
   // Multi-department view sits between regular and supervisor — same sidebar
   // shape as supervisor but limited to the user's own assigned departments
   // and with no individual-inboxes section.
@@ -316,17 +324,18 @@ export default function Communications() {
   // the all-threads query) or already has "workforce" in their departments
   // (covered by teamThreads) — dedup below handles any overlap regardless.
   // filterThreadsByAccess re-applies the same rule as the safety net.
+  const fetchWorkforceThreads =
+    !!user &&
+    !isSupervisor &&
+    getWorkforceInboxScope(functionalRole) !== null &&
+    !userDepartments.includes(WORKFORCE_DEPARTMENT_KEY);
   const { data: workforceThreads = [], isLoading: loadingWorkforce } = useQuery({
     queryKey: ["comm-threads-workforce"],
     queryFn: () => base44.entities.CommunicationThread.filter(
       { inbox_type: "team", department_key: WORKFORCE_DEPARTMENT_KEY },
       "-last_message_at", 300
     ),
-    enabled:
-      !!user &&
-      !isSupervisor &&
-      getWorkforceInboxScope(functionalRole) !== null &&
-      !userDepartments.includes(WORKFORCE_DEPARTMENT_KEY),
+    enabled: fetchWorkforceThreads,
     refetchInterval: 20000,
   });
 
@@ -360,6 +369,39 @@ export default function Communications() {
   // can never leak threads from another department to a non-supervisor user.
   const allThreads = filterThreadsByAccess(allThreadsRaw, user, functionalRole);
   const isLoading = isSupervisor ? loadingSupervisor : (loadingPersonal || loadingTeam || loadingWorkforce || loadingInternal);
+
+  // ── Sent tab: every sent thread in this user's scopes, however old ──
+  // The queries above stop at the newest 500 / 300 threads. While Sent is open
+  // we also fetch, per scope above (same filters, no cap), the threads holding
+  // an outbound message (src/lib/sentThreads.js). They are merged into the
+  // pool the view filter reads from AFTER the same internal-participant and
+  // filterThreadsByAccess checks, so nothing outside today's access appears.
+  // allThreads itself (sidebar counts, deep links) is left unchanged.
+  const sentTabOpen = inboxFilterTab === "Sent";
+  const sentScopes = useMemo(
+    () => buildSentScopes({ isSupervisor, user, userDepartments, includeWorkforce: fetchWorkforceThreads }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [isSupervisor, user?.id, user?.email, teamDeptKey, fetchWorkforceThreads]
+  );
+  const loadedThreadIdsRef = useRef([]);
+  loadedThreadIdsRef.current = allThreads.map(t => t.id);
+  const { data: sentResult, isLoading: loadingSent } = useQuery({
+    queryKey: ["comm-threads-sent", sentScopes],
+    queryFn: () => fetchSentThreads(sentScopes, () => loadedThreadIdsRef.current),
+    enabled: !!user && sentTabOpen && sentScopes.length > 0,
+    refetchInterval: 20000,
+  });
+  const sentThreadPool = useMemo(() => {
+    if (!sentResult) return [];
+    const { byScope } = sentResult;
+    const internalOk = (byScope.internal || []).filter(t => isInternalParticipant(t, user));
+    const raw = mergeThreadsById(byScope.all, byScope.personal, byScope.team, byScope.workforce, internalOk);
+    return filterThreadsByAccess(raw, user, functionalRole);
+  }, [sentResult, user, functionalRole]);
+  const threadSource = useMemo(
+    () => (sentTabOpen && sentThreadPool.length ? mergeThreadsById(allThreads, sentThreadPool) : allThreads),
+    [sentTabOpen, sentThreadPool, allThreads]
+  );
 
   // Derive threads for the center panel based on selected view / inbox mode.
   // Trash/Junk are cross-folder views; every normal folder hides both
@@ -438,7 +480,7 @@ export default function Communications() {
     if (isSupervisor || isMultiDept) {
       const { type, key, userId, userEmail } = selectedView;
       if (type === "my") {
-        return allThreads.filter(
+        return threadSource.filter(
           t => t.inbox_type === "personal" &&
             (t.assigned_to === user?.id || t.assigned_to === user?.email)
         );
@@ -447,53 +489,53 @@ export default function Communications() {
         // Multi-dept users can only access their own departments — defense in
         // depth on top of filterThreadsByAccess.
         if (isMultiDept && !userDepartments.includes(key)) return [];
-        return allThreads.filter(t => t.department_key === key && t.inbox_type === "team");
+        return threadSource.filter(t => t.department_key === key && t.inbox_type === "team");
       }
       if (type === "user") {
         // Individual-inbox view is supervisor-only.
         if (!isSupervisor) return [];
-        return allThreads.filter(
+        return threadSource.filter(
           t => t.assigned_to === userId || t.assigned_to === userEmail
         );
       }
       if (type === "internal") {
-        return allThreads.filter(
+        return threadSource.filter(
           t => t.source_channel === "internal" || t.department_key === "internal"
         );
       }
       if (type === "llc") {
         // Threads are written with department_key='workforce' and
         // department_inbox_id=<llc_id> by the resend-inbound edge function.
-        return allThreads.filter(
+        return threadSource.filter(
           t => t.department_key === WORKFORCE_DEPARTMENT_KEY && t.department_inbox_id === key
         );
       }
       // Trash (and any other type) falls through to the full access-gated set;
       // the is_deleted gate below narrows it to trashed-only.
-      return allThreads;
+      return threadSource;
     } else {
       // Regular user filtering
       if (inboxMode === "my") {
-        return allThreads.filter(
+        return threadSource.filter(
           t => t.inbox_type === "personal" &&
             (t.assigned_to === user?.id || t.assigned_to === user?.email)
         );
       }
       if (inboxMode === "team") {
         if (!user?.department) return []; // no department = no team threads
-        return allThreads.filter(t => t.inbox_type === "team" && t.department_key === user.department);
+        return threadSource.filter(t => t.inbox_type === "team" && t.department_key === user.department);
       }
       if (inboxMode === "internal") {
-        return allThreads.filter(
+        return threadSource.filter(
           t => t.source_channel === "internal" || t.department_key === "internal"
         );
       }
       if (inboxMode === "llc") {
-        return allThreads.filter(
+        return threadSource.filter(
           t => t.department_key === WORKFORCE_DEPARTMENT_KEY && t.department_inbox_id === selectedLlcId
         );
       }
-      return allThreads;
+      return threadSource;
     }
     })();
     // View precedence: Trash (deleted) → Junk (junk, not deleted) → custom
@@ -503,7 +545,7 @@ export default function Communications() {
     if (isJunkView) return base.filter(t => t.is_junk && !t.is_deleted);
     if (isFolderView) return base.filter(t => folderMap[t.id] === activeFolderId && !t.is_deleted && !t.is_junk);
     return base.filter(t => !folderMap[t.id] && !t.is_deleted && !t.is_junk);
-  }, [allThreads, isSupervisor, isMultiDept, selectedView, inboxMode, selectedLlcId, user, userDepartments, isTrashView, isJunkView, isFolderView, activeFolderId, folderMap]);
+  }, [threadSource, isSupervisor, isMultiDept, selectedView, inboxMode, selectedLlcId, user, userDepartments, isTrashView, isJunkView, isFolderView, activeFolderId, folderMap]);
 
   // Deep-link: consume `?thread={id}` once `allThreads` is loaded. We switch
   // the active inbox to whatever inbox the thread lives in (so the thread
@@ -574,7 +616,7 @@ export default function Communications() {
     setSelectedThreadId(null);
   }, [selectedView, inboxMode, selectedLlcId]);
 
-  const selectedThread = allThreads.find(t => t.id === selectedThreadId) || null;
+  const selectedThread = threadSource.find(t => t.id === selectedThreadId) || null;
 
   // Mark the open thread read for the current real user (per-user read-state).
   useEffect(() => {
@@ -744,6 +786,8 @@ export default function Communications() {
         setContactPanelOpen={setContactPanelOpen}
         inboxFilterTab={inboxFilterTab}
         setInboxFilterTab={setInboxFilterTab}
+        sentThreadIds={sentResult?.ids}
+        sentLoading={sentTabOpen && loadingSent}
         onCompose={() => setComposeOpen(true)}
         onNewDirectMessage={() => setNewDMOpen(true)}
         onThreadUpdated={() => qc.invalidateQueries({ queryKey: ["comm-threads-main"] })}
@@ -901,6 +945,8 @@ export default function Communications() {
                 onCompose={() => setComposeOpen(true)}
                 controlledFilterTab={inboxFilterTab}
                 onFilterTabChange={setInboxFilterTab}
+                sentThreadIds={sentResult?.ids}
+                sentLoading={sentTabOpen && loadingSent}
                 draftsCount={userDrafts.length}
                 actualUserId={actualUser?.id}
                 onOpenDraft={handleOpenDraft}
@@ -999,7 +1045,7 @@ function NarrowLayout({
   getThreadInboxLabel, activeViewLabel, isContactsView,
   mobileView, setMobileView, selectedThread, isInternal,
   contactPanelOpen, setContactPanelOpen,
-  inboxFilterTab, setInboxFilterTab,
+  inboxFilterTab, setInboxFilterTab, sentThreadIds, sentLoading,
   onCompose, onNewDirectMessage, onThreadUpdated,
   newDMOpen, composeOpen, onCloseDM, onDMCreated, onComposeClose,
   supervisorComposeProps, selectedViewKey, extraDepartmentKeys,
@@ -1145,6 +1191,8 @@ function NarrowLayout({
               onCompose={onCompose}
               controlledFilterTab={inboxFilterTab}
               onFilterTabChange={setInboxFilterTab}
+              sentThreadIds={sentThreadIds}
+              sentLoading={sentLoading}
               draftsCount={userDrafts?.length || 0}
               actualUserId={actualUserId}
               onOpenDraft={onOpenDraft}

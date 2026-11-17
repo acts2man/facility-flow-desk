@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 
 import { getDepartmentEmailConfig } from "@/lib/departmentEmailConfig";
 import { uploadCommunicationAttachment } from "@/lib/supabaseStorageClient";
+import { sendCrmMessageChecked } from "@/lib/crmSendResult";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
 
@@ -232,7 +233,8 @@ export default function ThreadView({ thread, onThreadUpdated }) {
   const sendMutation = useMutation({
     mutationFn: async () => {
       if (!replyBody.trim() || !replyToEmail) throw new Error("Missing reply body or recipient");
-      await base44.functions.invoke("crmSendMessage", {
+      // crm-send-messages answers HTTP 200 even on failure; throw on { error } so onError keeps the reply.
+      await sendCrmMessageChecked((name, args) => base44.functions.invoke(name, args), {
         type: "email",
         to_email: replyToEmail,
         from_email: fromEmail,

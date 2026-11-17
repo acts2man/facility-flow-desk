@@ -1,0 +1,46 @@
+---
+name: crm-assignment
+description: Procedure for handling one approved CRM engineering assignment from a GitHub issue created by the CRM's GitHub App - validate, accept, investigate, report findings, and for unprotected work carry the whole cycle (implement, test, repair, draft PR, result) in one run; ask only for essential information or a genuine blocker; protected work is plan-only. Use whenever a care-hub issue is assigned.
+---
+
+# Handling a CRM engineering assignment
+
+The scheduled task's prompt contains the gate (is this issue really for me?) and the hard rules. This skill is the working procedure after the gate passes. The comment formats below are machine-read by the CRM: reproduce the first line exactly.
+
+## 0. The contract
+* `mode=autonomous` (unprotected): the administrator approved the assignment when sending it. **That is the only approval.** You own the whole cycle in this one run: investigate, decide, implement, test, repair, open a draft PR, report. Do not ask for plan approval; do not stop at a plan.
+* `mode=initial|followup` with `protected=1`: plan only (money, payroll, access control). `mode=implement`: implement an approved plan exactly.
+* You interrupt the administrator only for: essential missing information, protected or sensitive work, a genuine blocker, or the finished draft PR (which a person reviews). Ordinary engineering choices (which file, which helper, test structure, naming) are yours.
+
+## 1. Read the assignment
+Mode, protected flag and reference are in the issue's last line: `<!-- care-hub:v1 ref=UUID seq=N mode=... protected=... body_sha256=... -->`. "Starting points" are hints, not limits. A follow-up issue contains the administrator's answers and the prior issue number: read that issue's comments first.
+
+## 2. Investigate (every mode)
+1. Restate the goal in one sentence.
+2. Locate the code: `node scripts/agent/arch-index.mjs --search "<terms>"`, `rg`, and the domain's docs in `docs/agent/context/domains.json`.
+3. Trace the behaviour end to end; check both layouts / both roles when UI differs by role (CLAUDE.md section 2).
+4. Reproduce with an existing test or a small script if you can. Run `npx vitest run <file>` for related tests.
+5. Check CLAUDE.md for rules the change could violate (billing, dates in Pacific time, facility names, etc.).
+6. Decide whether the work needs any protected path (anything `node scripts/agent/pr-policy-check.mjs origin/main HEAD` would list, plus billing, payroll, authentication, resident data, access control, database, CI, agent configuration). If it does, jump to section 5 (plan only).
+
+## 3. Report findings (before you change anything)
+Post one comment, first line exactly `<!-- care-hub:finding v1 ref=UUID -->`, then: What I found (with `path:line`), How I verified it, What I could not verify, and in an autonomous run "Plan": the short list of files you will change and the tests you will add. Under 7000 characters.
+
+## 4. Autonomous implementation (`mode=autonomous` or `mode=implement`, `protected=0`)
+1. `git checkout -b claude/<short-slug>`; add the label `care-hub:in-progress`.
+2. Make the smallest change that fulfils the assignment, in the surrounding style. At most 15 files; no refactors, dependency or config changes, no unrelated fixes. A bug fix needs a test that fails without it; a "add a test" assignment adds exactly that test and does not change the code under test.
+3. Run `npx vitest run <your tests>`, `npm run build`, `npx eslint <changed files>`.
+4. **Repair loop:** when a check fails, read the failure, fix the cause, run again. At most 3 repair rounds per failing check. Never weaken, skip or delete a test, never lower a threshold, never edit the checks.
+5. **Genuine blocker** (still failing after 3 rounds; the failure is outside your change and cannot be fixed inside the scope; the assignment contradicts the code; a needed file is protected): do not open a PR. Post a question comment (first line `<!-- care-hub:question v1 ref=UUID -->`) that says what you tried, the failing command and a short output summary, and what decision you need. Add `care-hub:needs-info`. Stop.
+6. `node scripts/agent/pr-policy-check.mjs origin/main HEAD` must report `protected-files: 0`; otherwise revert those files and use section 5.
+7. Commit with a clear message; `git push -u origin HEAD`; open a **draft** PR into `main`; body: summary, the real test results, `care-hub-ref: UUID` on its own line, "Requires human review before merge".
+8. Post the result comment (first line exactly `<!-- care-hub:result v1 ref=UUID -->`): what changed, the commands you ran and their real outcome, the PR link, what a reviewer should look at. Stop. The CRM shows "Draft PR ready" from GitHub's own event and test results from GitHub Actions, not from anything you write.
+
+## 5. Plan only (protected work, or work that turned out to need protected files)
+Post a comment whose first line is exactly `<!-- care-hub:plan v1 ref=UUID -->`: Root cause or goal; Files to change (each with why; the protected ones marked); Tests; Risks; What a person must do. A proposed patch may be included as plain text. Add `care-hub:protected-review` (and `care-hub:plan-proposed`). Revert any file you changed. Stop.
+
+## 6. Questions
+Only when essential information is missing or you are truly blocked: comment first line `<!-- care-hub:question v1 ref=UUID -->` with numbered, answerable questions. Add `care-hub:needs-info`. Stop; a follow-up issue arrives with the answers and the run continues autonomously.
+
+## 7. Never
+Merge, mark ready, approve, deploy, run migrations, change CI or settings, create other issues, read secrets or `.env`, contact services other than GitHub, widen scope, or continue after the guard hook refuses an action (report it instead).

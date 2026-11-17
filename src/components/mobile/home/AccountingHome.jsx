@@ -1,4 +1,4 @@
-import { listAll } from "@/lib/paginatedFetch";
+import { listAll, filterAllColumns } from "@/lib/paginatedFetch";
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ShieldCheck, Receipt, DollarSign, CreditCard } from "lucide-react";
@@ -20,19 +20,22 @@ const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD",
 
 export default function AccountingHome() {
   // BankTransactions — drives Approvals + Missing Receipts cards.
-  const { data: bankTransactions = [], isLoading: btLoading } = useQuery({
-    queryKey: ["bank-transactions"],
-    queryFn: () => listAll("BankTransaction", ""),
+  // Both cards show a number only, so nothing reads whole rows any more (this
+  // used to download all 12,000+ bank rows on a phone). Pending = a head-only
+  // count; missing receipts reads just the amount column of coded rows with no
+  // receipt (receipt_url IS NULL — no row stores ""), then applies the $25 floor.
+  const { data: pendingCodingCount = 0, isLoading: pcLoading } = useQuery({
+    queryKey: ["bank-transactions", "mobile-home-pending-count"],
+    queryFn: () => base44.entities.BankTransaction.count({ status: "pending_coding" }),
   });
-  const pendingCoding = useMemo(
-    () => bankTransactions.filter(t => t.status === "pending_coding"),
-    [bankTransactions],
-  );
+  const { data: missingReceiptAmounts = [], isLoading: mrLoading } = useQuery({
+    queryKey: ["bank-transactions", "mobile-home-missing-receipt-amounts"],
+    queryFn: () => filterAllColumns("BankTransaction", "id,amount", { status: "coded", receipt_url: null }),
+  });
+  const btLoading = pcLoading || mrLoading;
   const missingReceipts = useMemo(
-    () => bankTransactions.filter(t =>
-      t.status === "coded" && !t.receipt_url && Math.abs(Number(t.amount) || 0) >= 25,
-    ),
-    [bankTransactions],
+    () => missingReceiptAmounts.filter(t => Math.abs(Number(t.amount) || 0) >= 25),
+    [missingReceiptAmounts],
   );
 
   // Invoices — drives A/R snapshot.
@@ -85,12 +88,12 @@ export default function AccountingHome() {
         title="Pending Approvals"
         subtitle="Uncoded charges"
         icon={ShieldCheck}
-        tone={pendingCoding.length > 0 ? "warning" : "default"}
+        tone={pendingCodingCount > 0 ? "warning" : "default"}
         to="/expense-coding"
         loading={btLoading}
       >
-        {pendingCoding.length > 0 ? (
-          <p className="text-2xl font-bold text-foreground">{pendingCoding.length}</p>
+        {pendingCodingCount > 0 ? (
+          <p className="text-2xl font-bold text-foreground">{pendingCodingCount}</p>
         ) : (
           <MobileEmptyState title="No pending coding" />
         )}

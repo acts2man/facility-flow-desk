@@ -88,7 +88,11 @@ update resident_transportation set resident_pay_method = 'backbill' where id = '
 select pg_temp.check('RP backbill → unpaid', (select payout_status from resident_transportation where id = '00000000-0000-0000-0000-0000000009b1') = 'unpaid');
 insert into contractor_payment (id, vendor_id, llc_id, net_amount) values
   ('00000000-0000-0000-0000-0000000007c1', '00000000-0000-0000-0000-00000000a001', 'LLC-0001', 99);
+-- Linking a payment is reserved to the payout functions (Phase 4 guard);
+-- open its flag the way they do.
+select set_config('app.transport_payout_link', 'on', false);
 update resident_transportation set contractor_payment_id = '00000000-0000-0000-0000-0000000007c1' where id = '00000000-0000-0000-0000-0000000009b1';
+select set_config('app.transport_payout_link', 'off', false);
 select pg_temp.check('linked payment → paid', (select payout_status from resident_transportation where id = '00000000-0000-0000-0000-0000000009b1') = 'paid');
 
 select pg_temp.expect_refused('resident_rp without the second answer',
