@@ -187,36 +187,36 @@ select 'C1 recipients: ' || x.t, x.e,
 -- ── D. Cadence cases (direct) ─────────────────────────────────────────────
 insert into _r (test, expected, actual)
 select 'D1 monthly day 31 (Nov 2026 – Mar 2027; capped / moved past weekends)',
-       '2026-11-30,2026-12-31,2027-02-01,2027-03-01,2027-03-31',
-       string_agg(d::text, ',' order by d)
+       '2026-11-02,2026-11-30,2026-12-31,2027-02-01,2027-03-01,2027-03-31',
+       string_agg(d::date::text, ',' order by d)
   from generate_series('2026-11-01'::date, '2027-03-31'::date, '1 day') g(d)
  where public.recurring_task_occurs_on('monthly_day', null, 31, d::date)
 union all
 select 'D2 weekly Thursday across Thanksgiving (Nov 26+27 → Mon Nov 30)',
        '2026-11-05,2026-11-12,2026-11-19,2026-11-30,2026-12-03',
-       string_agg(d::text, ',' order by d)
+       string_agg(d::date::text, ',' order by d)
   from generate_series('2026-11-01'::date, '2026-12-06'::date, '1 day') g(d)
  where public.recurring_task_occurs_on('weekly', 4, null, d::date)
 union all
 select 'D3 weekly Friday across Christmas (Dec 25 → Mon Dec 28)',
        '2026-12-04,2026-12-11,2026-12-18,2026-12-28',
-       string_agg(d::text, ',' order by d)
+       string_agg(d::date::text, ',' order by d)
   from generate_series('2026-12-01'::date, '2026-12-31'::date, '1 day') g(d)
  where public.recurring_task_occurs_on('weekly', 5, null, d::date)
 union all
 select 'D4 first work day of Jan 2027 (Jan 1 holiday)', '2027-01-04',
-       string_agg(d::text, ',' order by d)
+       string_agg(d::date::text, ',' order by d)
   from generate_series('2027-01-01'::date, '2027-01-31'::date, '1 day') g(d)
  where public.recurring_task_occurs_on('monthly_first_work_day', null, null, d::date)
 union all
 select 'D6 monthly 14th, business day BEFORE (Nov 14 Sat → Fri Nov 13)', '2026-11-13,2026-12-14,2027-01-14',
-       string_agg(d::text, ',' order by d)
+       string_agg(d::date::text, ',' order by d)
   from generate_series('2026-11-01'::date, '2027-01-31'::date, '1 day') g(d)
  where public.recurring_task_occurs_on('monthly_day', null, 14, d::date, 'previous')
 union all
 select 'D7 monthly 1st, business day BEFORE (Nov 1 Sun → Fri Oct 30; Jan 1 holiday → Thu Dec 31)',
        '2026-10-30,2026-12-01,2026-12-31',
-       string_agg(d::text, ',' order by d)
+       string_agg(d::date::text, ',' order by d)
   from generate_series('2026-10-26'::date, '2027-01-31'::date, '1 day') g(d)
  where public.recurring_task_occurs_on('monthly_day', null, 1, d::date, 'previous')
 union all
@@ -224,8 +224,8 @@ select 'D8 due 2 work days after Dec 1 | after Dec 31 (Jan 1 holiday, weekend)',
        public.recurring_task_due_date('work_days', 2, '2026-12-01')::text || ' | ' ||
        public.recurring_task_due_date('work_days', 2, '2026-12-31')::text
 union all
-select 'D9 weekly Friday, business day BEFORE (Dec 25 → Thu Dec 24)', '2026-12-04,2026-12-11,2026-12-18,2026-12-24',
-       string_agg(d::text, ',' order by d)
+select 'D9 weekly Friday, business day BEFORE (Dec 25 → Thu Dec 24)', '2026-12-04,2026-12-11,2026-12-18,2026-12-24,2026-12-31',
+       string_agg(d::date::text, ',' order by d)
   from generate_series('2026-12-01'::date, '2026-12-31'::date, '1 day') g(d)
  where public.recurring_task_occurs_on('weekly', 5, null, d::date, 'previous');
 
