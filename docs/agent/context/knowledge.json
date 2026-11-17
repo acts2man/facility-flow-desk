@@ -189,12 +189,13 @@
    "evidence": [
     {
      "path": "CLAUDE.md",
-     "heading": "6. BILLING SYSTEM - CRITICAL KNOWLEDGE",
-     "sha": "4b4628d985b7da5546e1d84b259430593c015ee2"
+     "heading": "Hold Rules (MasterCare ONLY",
+     "sha": "f5ee2a86ad30cbf5374e1af80938ac8a8b7707c5"
     }
    ],
    "added_at": "2026-11-17",
-   "added_by": "stage-a-seed"
+   "added_by": "stage-a-seed",
+   "repinned_at": "2026-11-17"
   },
   {
    "id": "inbox-access-is-an-application-rule",
@@ -212,12 +213,13 @@
    "evidence": [
     {
      "path": "CLAUDE.md",
-     "heading": "8. COMMUNICATIONS SYSTEM",
-     "sha": "5a9861529c7c453339534158cd8c5b9afd0340a6"
+     "heading": "Inbox Access Control",
+     "sha": "34f5a878987a6c34cd9491fa7b63cca2e3274997"
     }
    ],
    "added_at": "2026-11-17",
-   "added_by": "stage-a-seed"
+   "added_by": "stage-a-seed",
+   "repinned_at": "2026-11-17"
   },
   {
    "id": "invoice-balance-is-the-ar-number",
@@ -235,12 +237,13 @@
    "evidence": [
     {
      "path": "CLAUDE.md",
-     "heading": "6. BILLING SYSTEM - CRITICAL KNOWLEDGE",
-     "sha": "4b4628d985b7da5546e1d84b259430593c015ee2"
+     "heading": "Outstanding A/R Calculation",
+     "sha": "172f41de0cc600c5315f6d30cec8d4414c1c0701"
     }
    ],
    "added_at": "2026-11-17",
-   "added_by": "stage-a-seed"
+   "added_by": "stage-a-seed",
+   "repinned_at": "2026-11-17"
   },
   {
    "id": "invoice-numbers-come-from-claim",
@@ -257,12 +260,13 @@
    "evidence": [
     {
      "path": "CLAUDE.md",
-     "heading": "6. BILLING SYSTEM - CRITICAL KNOWLEDGE",
-     "sha": "4b4628d985b7da5546e1d84b259430593c015ee2"
+     "heading": "Invoice Number Format",
+     "sha": "d785967ee29ce106a446a2ea8e66ba602813f64e"
     }
    ],
    "added_at": "2026-11-17",
-   "added_by": "stage-a-seed"
+   "added_by": "stage-a-seed",
+   "repinned_at": "2026-11-17"
   },
   {
    "id": "lead-and-resident-inserts-are-duplicate-guarded",
@@ -326,11 +330,12 @@
     {
      "path": "CLAUDE.md",
      "heading": "11. DEPLOYMENT (Netlify)",
-     "sha": "d7e5ddc5348afb522ca38ef087fae98a0afcfaf3"
+     "sha": "172564e424d62fe5e2d462061ba557892a7269a1"
     }
    ],
    "added_at": "2026-11-17",
-   "added_by": "stage-a-seed"
+   "added_by": "stage-a-seed",
+   "repinned_at": "2026-11-17"
   },
   {
    "id": "most-business-logic-is-security-definer-sql",
@@ -389,7 +394,7 @@
     {
      "path": "CLAUDE.md",
      "heading": "10. USER ROLES AND ACCESS",
-     "sha": "e6f6f18cfba01d5696e3879644a5b1123d9871a5"
+     "sha": "a1f510372987d869692cadaf5f277647523f623c"
     }
    ],
    "added_at": "2026-11-17",

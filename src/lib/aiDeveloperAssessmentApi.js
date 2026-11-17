@@ -12,3 +12,9 @@ export const fetchAssessConfig = () => call("ai_developer_assess_get_config");
 export const setAssessConfig = ({ enabled, maxPerDay = null, minAgeMinutes = null }) =>
   call("ai_developer_assess_set_config", { p_enabled: enabled, p_max_per_day: maxPerDay, p_min_age_minutes: minAgeMinutes });
 export const clearAssessBlock = (threadId) => call("ai_developer_assess_unblock", { p_thread_id: threadId });
+
+// Automatic implementation (Stage C). Two separate switches on purpose: dispatching the work is one decision, letting the
+// release gate merge it without a click is another, and reporting back to the person who filed the ticket is a third.
+export const fetchImplementConfig = () => call("ai_developer_implement_get_config");
+export const setImplementConfig = ({ enabled, maxPerDay = null, releaseAuto = null, reportToReporter = null }) =>
+  call("ai_developer_implement_set_config", { p_enabled: enabled, p_max_per_day: maxPerDay, p_release_auto: releaseAuto, p_report_to_reporter: reportToReporter });

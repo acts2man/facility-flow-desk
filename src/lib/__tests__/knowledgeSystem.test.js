@@ -345,6 +345,23 @@ describe("the re-pin gate blames the change that staled a record, nobody else", 
     expect(wf).toMatch(/fetch-depth: 0/);                                   // the diff needs the base commit
   });
 
+  it("a section pin covers the heading's own body and NOT its subsections", () => {
+    // A `##` section of CLAUDE.md runs to the next `##`, which is tens of thousands of characters and dozens of unrelated
+    // `###` subsections. Pinning that is barely narrower than pinning the file, so every record would stale on every edit.
+    const own = sectionText(ROOT, "CLAUDE.md", "10. USER ROLES AND ACCESS");
+    expect(own).toMatch(/FULL_ACCESS_ROLES/);                                 // the claim it is cited for
+    expect(own).not.toMatch(/Bed Lease access/);                              // a sibling subsection beneath it
+    expect(own.length).toBeLessThan(4000);
+    // and a heading with no subsections is unaffected
+    expect(sectionText(ROOT, "CLAUDE.md", "3. ABSOLUTE ARCHITECTURE RULES")).toMatch(/Assignment is the source of truth/i);
+    // every committed record that cites a heading must find its claim in that heading's OWN body, not a subsection
+    for (const e of loadKnowledge(ROOT).entries) for (const x of e.evidence ?? []) {
+      if (!x.heading) continue;
+      const sec = sectionText(ROOT, x.path, x.heading);
+      expect(sec, `${e.id} -> ${x.heading}`).not.toBeNull();
+      expect(sec.length, `${e.id} -> ${x.heading} is too wide to be a useful pin`).toBeLessThan(10000);
+    }
+  });
   it("repin keeps a section pin a section pin", () => {
     // Re-pinning a record that cites one SECTION must not widen it to the whole document: that would make the record go stale
     // on every unrelated edit, which is exactly what section pinning exists to prevent.

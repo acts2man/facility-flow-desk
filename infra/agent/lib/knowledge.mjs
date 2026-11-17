@@ -50,29 +50,31 @@ const daysBetween = (a, b) => Math.floor((Date.parse(b) - Date.parse(a)) / 86_40
 const headingKey = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
 /**
- * The text of ONE section of a markdown document: from the heading that matches `heading` to the next heading of the same or a
- * higher level. Returns null when no heading matches.
+ * The text of ONE section of a markdown document: the matched heading and its OWN body, stopping at the next heading of any
+ * level. Subsections are therefore NOT included. Returns null when no heading matches.
  *
  * WHY: a `documented` record cites a section, not a file. Pinning CLAUDE.md's whole blob sha would mark every record stale the
  * next time anyone adds an unrelated section to it - which is noise, and noise is how a staleness signal gets ignored.
+ *
+ * WHY THE SPAN EXCLUDES SUBSECTIONS: a `##` section of this document runs to the next `##`, which in CLAUDE.md means tens of
+ * thousands of characters and dozens of `###` subsections that have nothing to do with the record. Pinning that is barely
+ * narrower than pinning the file: measured on "## 10. USER ROLES AND ACCESS", 57798 characters against 1482 for its own body.
+ * A record whose claim lives in a subsection must cite THAT subsection's heading, which is the tighter and truer pin anyway.
  */
 export function sectionText(root, filePath, heading) {
   let text = "";
   try { text = fs.readFileSync(path.join(root, filePath), "utf8"); } catch { return null; }
   const lines = text.split("\n");
   const want = headingKey(heading);
-  let start = -1, level = 0;
+  let start = -1;
   for (let i = 0; i < lines.length; i++) {
     const m = /^(#{1,6})\s+(.*)$/.exec(lines[i]);
     if (!m) continue;
-    if (headingKey(m[2]) === want || headingKey(m[2]).startsWith(want)) { start = i; level = m[1].length; break; }
+    if (headingKey(m[2]) === want || headingKey(m[2]).startsWith(want)) { start = i; break; }
   }
   if (start === -1) return null;
   let end = lines.length;
-  for (let i = start + 1; i < lines.length; i++) {
-    const m = /^(#{1,6})\s+/.exec(lines[i]);
-    if (m && m[1].length <= level) { end = i; break; }
-  }
+  for (let i = start + 1; i < lines.length; i++) if (/^#{1,6}\s+/.test(lines[i])) { end = i; break; }
   return lines.slice(start, end).join("\n");
 }
 

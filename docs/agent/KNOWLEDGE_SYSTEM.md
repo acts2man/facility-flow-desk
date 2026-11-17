@@ -9,6 +9,7 @@ the code moves. Three layers, all machine-readable, all checked in CI by `node s
 | Database model | `infra/agent/lib/dbIndex.mjs` (folds the committed migrations) + `docs/agent/context/db-baseline.json` (read once from live) | What a table's columns, constraints, indexes, policies and triggers are; which function is SECURITY DEFINER; what a cron job runs; **and which of those facts the repository cannot explain at all.** |
 | Knowledge store | `docs/agent/context/knowledge.json` via `infra/agent/lib/knowledge.mjs` | The rules that make a change safe or unsafe - and, for each one, whether it is verified, merely documented, an assumption, or an open question. |
 
+
 ## Why the database half exists
 
 The architecture index knows that `src/pages/Tasks.jsx` names the table `task`. It does not know that `task`'s policies branch on
@@ -27,7 +28,7 @@ Every knowledge record carries one, and the bottom two are **never** served as f
 
 - **`verified_code`** - computed from or quoted out of committed source. Evidence paths are pinned by git blob sha.
 - **`verified_live`** - read from the live database by read-only introspection. Carries `verified_at` and goes stale after `max_age_days` (default 120).
-- **`documented`** - a person wrote it in a repository document. Pinned by sha too, but by the sha of **the cited section**, not the whole file: adding an unrelated section to CLAUDE.md must not stale fifteen records, while editing the section they cite must.
+- **`documented`** - a person wrote it in a repository document. Pinned by sha too, but by the sha of **the cited section**, not the whole file: adding an unrelated section to CLAUDE.md must not stale fifteen records, while editing the section they cite must. A section is the heading and its **own body**, stopping at the next heading of any level - subsections are not included, because a `##` section of CLAUDE.md spans tens of thousands of characters (57798 for `## 10. USER ROLES AND ACCESS` against 1482 for its own body), which is barely narrower than pinning the file. **Cite the narrowest heading that contains the claim**, which is usually a `###`.
 - **`assumption`** - a working belief. Must carry `how_to_verify`.
 - **`open_question`** - a known hole. Must carry `what_would_answer_it`.
 
@@ -138,6 +139,27 @@ A policy predicate is reduced to a shape on purpose: **`OPEN` means the predicat
 caller passes, so that table's real gate is application code or a SECURITY DEFINER function. 112 of the 246 live policies were
 `OPEN` when this was written, including on `resident`, `accounting_invoice`, `accounting_payment`, `lead`, `staff`, `timecard`
 and `user_profile`. A plan must never be justified with "RLS will stop it".
+
+## The re-pin gate: why the agent has to open the store, not only write to it
+
+A knowledge store nobody maintains is worse than none, because it keeps reading as verified while the code has moved. So:
+
+```
+node scripts/agent/knowledge.mjs check --changed-since <base-ref>
+```
+
+fails when a file this change touches is cited as evidence by a record whose sha no longer matches - that record has to be
+re-read and re-pinned (`node scripts/agent/knowledge.mjs repin --id <id>`). It runs in the `care-hub tests` job against the
+pull request's base commit.
+
+It blames only the change that staled a record. A record staled by somebody else's earlier change is **not** listed: failing
+on those would turn every documentation edit into a red build for whoever opened the next pull request, and a signal that
+cries wolf gets switched off. Those records simply stop being served as fact (`queryKnowledge` returns them under
+`unverified`) until someone re-reads them.
+
+Re-pinning is not a rubber stamp: it records that a person or a run **re-read the evidence and the claim still holds**. If the
+claim no longer holds, edit the statement, or change the provenance to `open_question`, instead of re-pinning it.
+
 
 ## What this layer does NOT do
 
