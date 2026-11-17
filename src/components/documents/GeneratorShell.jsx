@@ -36,10 +36,12 @@ export function GeneratorHeader({ gradient, icon: Icon, iconBg, title, onBack, o
               <Printer className="w-4 h-4" />
               Print
             </Button>
-            <Button size="sm" onClick={onSave} className="bg-white/20 hover:bg-white/30 text-white border border-white/30 gap-2">
-              <Save className="w-4 h-4" />
-              Save Document
-            </Button>
+            {onSave && (
+              <Button size="sm" onClick={onSave} className="bg-white/20 hover:bg-white/30 text-white border border-white/30 gap-2">
+                <Save className="w-4 h-4" />
+                Save Document
+              </Button>
+            )}
           </div>
         </div>
         {copyMessage && (
