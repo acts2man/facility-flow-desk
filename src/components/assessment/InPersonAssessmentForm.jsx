@@ -15,6 +15,8 @@ import {
   Stethoscope, HeartPulse, ClipboardCheck, Scale, Smile, Car, HeartHandshake, CheckCircle2,
 } from "lucide-react";
 import { useActor } from "@/hooks/useActor";
+import { PlacementReadOnly, PayerReadOnly } from "@/components/assessment/LeadFactsReadOnly";
+import { buildInPersonPayload, inPersonFormFromRow, previouslyEntered, formIsDirty, mayLeaveForLeadCard } from "@/lib/assessmentLeadFacts";
 
 // Tabs follow the placement intake document flow.
 const SECTIONS = [
@@ -43,7 +45,7 @@ const TAB_FIELDS = [
   ["likes", "dislikes", "triggers", "what_helps", "preferred_activities", "social_history", "environmental_preference"],
   ["known_complainer", "owns_cell_phone", "cell_phone_number", "visitation_restrictions", "visitation_restricted_who", "can_leave_unassisted", "form_602a_marked_correctly", "transportation_form", "has_vehicle", "valid_drivers_license", "valid_vehicle_registration", "active_vehicle_insurance", "routine_appointments_outings"],
   ["home_health_hospice_name", "home_health_hospice_phone", "hospice_enrolled", "hospice_agency", "dme", "dme_received", "incontinent_supplies", "incontinent_supplies_responsible", "incontinent_supplies_phone", "oxygen_flow_rate", "oxygen_self_managed", "oxygen_company", "oxygen_company_phone", "long_term_transition_plan"],
-  ["recommendation", "conditions_required", "not_recommended_reason", "assessment_notes", "assessment_date", "assessment_location", "assessor_name", "internal_placement_member", "outside_placement_agent", "outside_placement_agent_phone", "payer_type_confirmed", "insurance_id", "auth_number", "auth_start_date", "auth_end_date", "placement_rate_agreed"],
+  ["recommendation", "conditions_required", "not_recommended_reason", "assessment_notes", "assessment_date", "assessment_location", "assessor_name", "payer_type_confirmed", "insurance_id", "auth_number", "auth_start_date", "auth_end_date", "placement_rate_agreed"],
 ];
 
 // Completed-years age from a date string (date column 'YYYY-MM-DD' or ISO).
@@ -161,15 +163,18 @@ const emptyForm = {
   // Recommendation & sign-off
   recommendation: "", conditions_required: "", not_recommended_reason: "", assessment_notes: "",
   assessment_date: "", assessment_location: "", assessor_name: "",
-  internal_placement_member: "", outside_placement_agent: "", outside_placement_agent_phone: "",
   // Authorization & payer (existing columns preserved)
   payer_type_confirmed: "", insurance_id: "", auth_number: "", auth_start_date: "", auth_end_date: "",
   placement_rate_agreed: "",
+  // internal_placement_member, outside_placement_agent and outside_placement_agent_phone
+  // are deliberately NOT here: see IN_PERSON_PARKED_KEYS.
 };
 
 export default function InPersonAssessmentForm({ open, onOpenChange, leadId, existing, onSaved, lead, onLaunchSupplemental }) {
   const [section, setSection] = useState(0);
   const [form, setForm] = useState(emptyForm);
+  // What the form held when it was last loaded; differs from `form` = unsaved changes.
+  const [baseline, setBaseline] = useState(emptyForm);
   const qc = useQueryClient();
   const { toast } = useToast();
   const { actorUserId, actorRole } = useActor();
@@ -182,15 +187,18 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
   });
   const preAssessment = preAssessments[0];
 
+  // Payer names for the read-only primary payer (same query key as the lead page).
+  const { data: payerAliases = [] } = useQuery({
+    queryKey: ["payer-aliases"],
+    queryFn: () => base44.entities.PayerAlias.list(),
+    enabled: open,
+  });
+
   useEffect(() => {
-    if (existing) {
-      const merged = { ...emptyForm, ...existing };
-      // fall_history is a boolean column rendered as a Yes/No control.
-      if (typeof existing.fall_history === "boolean") merged.fall_history = existing.fall_history ? "Yes" : "No";
-      setForm(merged);
-    } else {
-      setForm(emptyForm);
-    }
+    // fall_history is a boolean column rendered as a Yes/No control.
+    const initial = inPersonFormFromRow(existing, emptyForm);
+    setForm(initial);
+    setBaseline(initial);
     setSection(0);
   }, [existing, open]);
 
@@ -256,9 +264,10 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
   const mutation = useMutation({
     mutationFn: async (data) => {
       const now = new Date().toISOString();
-      const payload = { ...data };
+      // The three parked columns are never sent: `data` may carry them from
+      // `existing`, and an update must leave the saved values exactly as they are.
       // fall_history -> real boolean for its boolean column.
-      payload.fall_history = data.fall_history === "Yes" ? true : data.fall_history === "No" ? false : null;
+      const payload = buildInPersonPayload(data);
 
       const record = existing
         ? await base44.entities.InPersonAssessment.update(existing.id, payload)
@@ -359,6 +368,13 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
       <span className="font-medium text-foreground text-right">{value || value === 0 ? value : "—"}</span>
     </div>
   );
+
+  // "Change on lead card": ask first when something was typed; false = stay.
+  const leaveForLeadCard = () => {
+    if (!mayLeaveForLeadCard(formIsDirty(form, baseline), (msg) => window.confirm(msg))) return false;
+    onOpenChange(false);
+    return true;
+  };
 
   const residentName = [lead?.first_name, lead?.last_name].filter(Boolean).join(" ") || "Resident";
 
@@ -694,17 +710,27 @@ export default function InPersonAssessmentForm({ open, onOpenChange, leadId, exi
                 {Plain({ label: "Assessment date", field: "assessment_date", type: "date" })}
                 {T({ label: "Assessment location", field: "assessment_location" })}
                 {T({ label: "Assessor name", field: "assessor_name" })}
-                {T({ label: "Internal placement member", field: "internal_placement_member" })}
-                {T({ label: "Outside placement agent", field: "outside_placement_agent" })}
-                {Plain({ label: "Outside placement agent phone", field: "outside_placement_agent_phone" })}
+              </SectionCard>
+              <SectionCard icon={HeartHandshake} title="Placement">
+                <PlacementReadOnly lead={lead} leadId={leadId} onNavigate={leaveForLeadCard} />
+                {[
+                  ["Internal placement member", existing?.internal_placement_member],
+                  ["Outside placement agent", existing?.outside_placement_agent],
+                  ["Outside placement agent phone", existing?.outside_placement_agent_phone],
+                ].map(([label, value]) => previouslyEntered(value, label) && (
+                  <p key={label} className="text-sm text-muted-foreground">{previouslyEntered(value, label)}</p>
+                ))}
               </SectionCard>
               <SectionCard icon={Scale} title="Authorization & payer">
+                <Field label="Primary payer (from lead card)">
+                  <PayerReadOnly lead={lead} payerAliases={payerAliases} leadId={leadId} onNavigate={leaveForLeadCard} />
+                </Field>
                 {Chips({ label: "Payer type confirmed", field: "payer_type_confirmed", options: PAYER_OPTIONS })}
                 {T({ label: "Insurance ID", field: "insurance_id" })}
                 {T({ label: "Auth number", field: "auth_number" })}
                 {Plain({ label: "Auth start", field: "auth_start_date", type: "date" })}
                 {Plain({ label: "Auth end", field: "auth_end_date", type: "date" })}
-                {Plain({ label: "Agreed placement rate ($)", field: "placement_rate_agreed", type: "number" })}
+                {Plain({ label: "Agreed monthly rate ($)", field: "placement_rate_agreed", type: "number" })}
               </SectionCard>
             </>
           )}
