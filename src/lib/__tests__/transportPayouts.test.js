@@ -193,3 +193,26 @@ describe("paying-company migration contract", () => {
     expect(sql).not.toMatch(/apply_migration/);
   });
 });
+
+describe("payout history migration contract (the Paid tab)", () => {
+  const dir = path.resolve(__dirname, "../../../supabase/migrations");
+  const names = fs.readdirSync(dir).sort();
+  const file = names.find((f) => f.endsWith("_transport_payout_history.sql"));
+  const sql = file ? fs.readFileSync(path.join(dir, file), "utf8") : "";
+  it("exists and sorts after every other migration (so it is never refused as older than the ledger)", () => {
+    expect(file).toBeTruthy();
+    expect(names[names.length - 1]).toBe(file);
+  });
+  it("is a SECURITY DEFINER read gated like transport_driver_pay_info (payout tier OR finance, 42501, no anon)", () => {
+    expect(sql).toMatch(/create or replace function public\.transport_payout_history\(p_limit int default 300\)[\s\S]*?language plpgsql stable security definer/);
+    expect(sql).toMatch(/not \(public\.can_run_payout\(\) or public\.has_finance_access\(\)\)[\s\S]*?errcode = '42501'/);
+    expect(sql).toMatch(/revoke all on function public\.transport_payout_history\(int\) from public, anon/);
+    expect(sql).toMatch(/grant execute on function public\.transport_payout_history\(int\) to authenticated/);
+  });
+  it("reads the payout's own saved snapshot and the vendor name, and writes nothing", () => {
+    expect(sql).toMatch(/jsonb_each\(cp\.transport_ride_snapshot\)/);
+    expect(sql).toMatch(/nullif\(btrim\(v\.display_name\), ''\)/);
+    expect(sql).not.toMatch(/\b(insert\s+into|update\s+public\.|delete\s+from|create\s+trigger|alter\s+table|drop\s+)/i);
+    expect(sql).not.toMatch(/apply_migration/);
+  });
+});

@@ -119,3 +119,40 @@ describe("Transportation Payouts: the paying-company lookup result", () => {
     for (const attrs of recordButtons(html)) expect(isDisabled(attrs)).toBe(false);
   });
 });
+
+describe("Transportation Payouts: the Due now / Paid tabs", () => {
+  const PAID = { live: true, payouts: [
+    { payout_id: "p1", pay_date: "2026-11-11", status: "recorded", payee_name: "Lux Mobility Inc", paying_llc_id: "LLC-0003", paying_llc_name: "Golden Heritage Senior Care LLC",
+      method: "ach", reference: "R1", net_amount: 200, ride_list_recorded: true, ride_count: 2, rides: [] },
+  ] };
+  const withPaid = (search) => {
+    const prev = globalThis.window.location.search;
+    globalThis.window.location.search = search;
+    try {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
+      client.setQueryData(["transport-payout-rides", PAID_SINCE], RIDES);
+      client.setQueryData(["transport-drivers"], [{ id: "d-timoci", display_name: "Timoci Nakalevu (Jim)", is_write_in: false }]);
+      client.setQueryData(["payments-llcs"], LLCS);
+      client.setQueryData(["transport-paid-payouts"], PAID);
+      client.setQueryData(["transport-driver-pay-info", TIMOCI_VENDOR], { live: true, staffByVendor: {}, overrides: [] });
+      return renderToString(React.createElement(QueryClientProvider, { client }, React.createElement(Page))).replace(/<!-- -->/g, "");
+    } finally { globalThis.window.location.search = prev; }
+  };
+
+  it("has a 'Due now' tab and a 'Paid' tab, opens on Due now, and does not load the Paid list until it is opened", () => {
+    const html = withPaid("");
+    expect(html).toMatch(/role="tab"[^>]*>Due now</);
+    expect(html).toMatch(/role="tab"[^>]*>Paid</);
+    expect(html).toMatch(/aria-selected="true"[^>]*data-state="active"[^>]*>Due now</);
+    expect(html).toContain("Record Payment");
+    expect(html).not.toContain('data-testid="paid-list"');
+  });
+
+  it("?tab=paid opens the Paid tab: the history shows and the due list does not", () => {
+    const html = withPaid("?tab=paid");
+    expect(html).toMatch(/aria-selected="true"[^>]*data-state="active"[^>]*>Paid</);
+    expect(html).toContain('data-testid="paid-list"');
+    expect(html.replace(/<[^>]+>/g, " ")).toContain("Lux Mobility Inc");
+    expect(html).not.toContain("Record Payment");
+  });
+});
