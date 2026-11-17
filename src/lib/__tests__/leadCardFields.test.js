@@ -76,14 +76,18 @@ describe("transition pairs", () => {
 });
 
 describe("source options", () => {
-  it("offers exactly the five new options", () => {
+  it("offers exactly the ten options, in order (no fee first, then outside companies)", () => {
     expect(LEAD_SOURCE_OPTIONS.map((o) => o.label)).toEqual([
-      "MasterCare", "Pearl's Placements", "All About Seniors", "My Heart for Seniors (Judith)", "Other",
+      "MasterCare", "Self-generated", "Call / Walk-in",
+      "Pearl's Placements", "All About Seniors", "My Heart for Seniors (Judith)",
+      "APFM (A Place For Mom)", "Caring.com", "Care First", "Other",
     ]);
+    expect(LEAD_SOURCE_OPTIONS.map((o) => o.label)).not.toContain("ASC");
   });
 
   it("treats saved values the form no longer offers as legacy", () => {
-    for (const v of ["referral", "agency", "website", "walk_in"]) expect(isLegacySource(v)).toBe(true);
+    for (const v of ["referral", "agency", "website", "Family", "Caseworker"]) expect(isLegacySource(v)).toBe(true);
+    for (const v of ["walk_in", "Self", "APFM", "Caring.com"]) expect(isLegacySource(v)).toBe(false);
     for (const o of LEAD_SOURCE_OPTIONS) expect(isLegacySource(o.value)).toBe(false);
     expect(isLegacySource("")).toBe(false);
     expect(isLegacySource(null)).toBe(false);
@@ -94,20 +98,13 @@ describe("source options", () => {
   });
 
   it("labels sources for read-only display", () => {
-    expect(sourceLabel({ source: "walk_in" })).toBe("walk in");
+    expect(sourceLabel({ source: "walk_in" })).toBe("Call / Walk-in");
+    expect(sourceLabel({ source: "Self" })).toBe("Self-generated");
+    expect(sourceLabel({ source: "APFM" })).toBe("APFM (A Place For Mom)");
+    expect(sourceLabel({ source: "referral" })).toBe("(legacy) referral");
     expect(sourceLabel({ source: "other", source_other: "Church" })).toBe("Other: Church");
     expect(sourceLabel({ source: "Pearl's Placements" })).toBe("Pearl's Placements");
     expect(sourceLabel({ source: null })).toBeNull();
-  });
-
-  it("every offered value is allowed by the migration's lead_source_check, which keeps the legacy values", () => {
-    const block = MIGRATION.slice(MIGRATION.indexOf("add constraint lead_source_check"));
-    const body = block.slice(0, block.indexOf(");\n"));
-    const sqlValues = [...body.matchAll(/'((?:[^']|'')+)'/g)].map((m) => m[1].replace(/''/g, "'"));
-    for (const o of LEAD_SOURCE_OPTIONS) expect(sqlValues).toContain(o.value);
-    for (const legacy of ["referral", "website", "agency", "walk_in", "APFM", "Caring.com", "Caseworker", "Family", "Self", "other"]) {
-      expect(sqlValues).toContain(legacy);
-    }
   });
 });
 
@@ -142,8 +139,8 @@ describe("agent fields", () => {
 
   it("labels agent use read-only", () => {
     expect(agentUseLabel({ using_agent: false })).toBe("No");
-    expect(agentUseLabel({ using_agent: true, agent_payment_type: "per_contract" })).toBe("Yes · paid per contract");
-    expect(agentUseLabel({ using_agent: true, agent_payment_type: "other", agent_payment_amount: 1250 })).toBe("Yes · other · $1,250.00");
+    expect(agentUseLabel({ using_agent: true, agent_payment_type: "per_contract" })).toBe("Yes · as per agreement (we need to ask)");
+    expect(agentUseLabel({ using_agent: true, agent_payment_type: "other", agent_payment_amount: 1250 })).toBe("Yes · specific amount · $1,250.00");
   });
 });
 

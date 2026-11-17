@@ -778,12 +778,18 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
         </div>
       )}
 
-      {/* Body — fills remaining space in the popout */}
+      {/* Body — fills remaining space in the popout.
+          The `composer-editor-light` class turns the writing area into a
+          fixed white / dark-text "light island" via a scoped <style> block
+          below — the same approach GHLThreadPanel uses for rendering
+          incoming email bodies. Done in CSS, NOT via inline color on the
+          editor, so saved/sent innerHTML stays byte-identical. */}
       {channel === "email" ? (
         <div
           ref={editorRef}
           contentEditable
           suppressContentEditableWarning
+          className="composer-editor-light"
           onInput={e => setBodyHtml(e.currentTarget.innerHTML)}
           onFocus={() => setComposerFocused(true)}
           onBlur={() => setComposerFocused(false)}
@@ -792,7 +798,9 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
             flex: 1, minHeight: "120px", overflowY: "auto",
             padding: "0.875rem 1rem",
             fontSize: "0.9375rem", lineHeight: "1.6",
-            color: "hsl(var(--foreground))", outline: "none",
+            // No inline color: Chrome copies it into a <span> when lines are
+            // joined with Backspace/Delete. Color comes from .composer-editor-light.
+            outline: "none",
           }}
         />
       ) : (
@@ -817,7 +825,30 @@ const ThreadComposer = React.forwardRef(function ThreadComposer({
           }}
         />
       )}
-      <style>{`[data-placeholder]:empty:before { content: attr(data-placeholder); color: hsl(var(--muted-foreground)); pointer-events: none; }`}</style>
+      <style>{`
+        [data-placeholder]:empty:before { content: attr(data-placeholder); color: hsl(var(--muted-foreground)); pointer-events: none; }
+        /* Light "email canvas" for the composer writing area.
+           Mirrors GHLThreadPanel's reading-pane approach so the quoted
+           text (#555/#666) and the sender's black-on-white blocks that
+           appear in replies/forwards stay readable in both the dark and
+           light comms themes. Fixed hex values, NOT theme variables —
+           !important is needed to defeat the pre-existing inline
+           color: hsl(var(--foreground)) on the editor container. This is
+           container styling only; nothing here lands in innerHTML. */
+        .composer-editor-light { background: #ffffff !important; color: #1a1a1a !important; }
+        .composer-editor-light[data-placeholder]:empty:before { color: #6b7280 !important; }
+        .composer-editor-light p { margin: 0.5rem 0; }
+        .composer-editor-light a { text-decoration: underline; color: #0b57d0; }
+        .composer-editor-light img { max-width: 100%; height: auto; border-radius: 0.25rem; }
+        .composer-editor-light blockquote { border-left: 4px solid #dadce0; padding-left: 0.75rem; color: #5f6368; }
+        .composer-editor-light table { max-width: 100%; }
+        .composer-editor-light th,
+        .composer-editor-light td,
+        .composer-editor-light h1,
+        .composer-editor-light h2,
+        .composer-editor-light h3,
+        .composer-editor-light li { color: #1a1a1a; }
+      `}</style>
 
       {channel === "email" && (
         <div style={{ flexShrink: 0 }}>

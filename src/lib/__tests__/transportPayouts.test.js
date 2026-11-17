@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { transportPayoutPeriod, buildPayoutPreview, payoutCategorySplit } from "../transportPayouts";
+import fs from "node:fs";
+import path from "node:path";
+import { transportPayoutPeriod, buildPayoutPreview, payoutCategorySplit, ridePayingLlc } from "../transportPayouts";
+import { overrideMap, overrideExplanation, llcNamer } from "../paymentDecisions";
 
 // Same cases as supabase/tests/transportation_rides/04_phase4_payouts.sql, so
 // the page and public.transport_payout_period() agree.
@@ -29,26 +32,48 @@ const ride = (id, date, extra = {}) => ({
   who_pays: "llc", payout_status: "unpaid", ride_total: 100, status: "scheduled", ...extra,
 });
 
-describe("buildPayoutPreview", () => {
+describe("buildPayoutPreview (plain due-now list)", () => {
   const name = () => "Gina Walker";
-  it("groups open periods by LLC and driver with totals; later periods go to upcoming", () => {
+  it("groups every ride dated today or earlier by LLC and driver, whatever its pay period; later rides go to upcoming", () => {
     const rides = [
       ride("a", "2026-10-02"),
       ride("b", "2026-10-14", { who_pays: "resident_rp", resident_pay_method: "backbill", ride_total: 150 }),
       ride("c", "2026-10-05", { llc_id: "LLC-0001" }),
-      ride("d", "2026-10-20"), // period Oct 16-31 opens Nov 1 → upcoming on Oct 16
+      ride("d", "2026-10-16"), // a different pay period, still due today
+      ride("e", "2026-10-20", { ride_total: 40 }), // dated after today -> upcoming
     ];
     const p = buildPayoutPreview(rides, "2026-10-16", name);
-    expect(p.periods).toHaveLength(1);
-    expect(p.periods[0]).toMatchObject({ period_start: "2026-10-01", pay_on: "2026-10-20", unpaid_total: 350 });
-    expect(p.periods[0].llcs.map(l => [l.llc_id, l.unpaid_total])).toEqual([["LLC-0001", 100], ["LLC-0002", 250]]);
-    expect(p.periods[0].llcs[1].drivers[0].unpaid.map(r => r.id)).toEqual(["a", "b"]);
-    expect(p.upcoming).toEqual([expect.objectContaining({ period_start: "2026-10-16", count: 1, total: 100, available_on: "2026-11-01" })]);
+    expect(p).not.toHaveProperty("periods");
+    expect(p.unpaid_total).toBe(450);
+    expect(p.llcs.map(l => [l.llc_id, l.unpaid_total])).toEqual([["LLC-0001", 100], ["LLC-0002", 350]]);
+    expect(p.llcs[1].drivers).toHaveLength(1);
+    expect(p.llcs[1].drivers[0].unpaid.map(r => r.id)).toEqual(["a", "b", "d"]);
+    expect(p.upcoming).toEqual({ count: 1, total: 40 });
   });
-  it("the 1st-15th preview is not open on the 15th", () => {
-    const p = buildPayoutPreview([ride("a", "2026-10-02")], "2026-10-15", name);
-    expect(p.periods).toHaveLength(0);
-    expect(p.upcoming[0]).toMatchObject({ available_on: "2026-10-16", count: 1 });
+  it("a ride dated today shows right away, even before its pay period would open", () => {
+    const p = buildPayoutPreview([ride("n", "2026-11-11", { ride_total: 140 })], "2026-11-11", name);
+    expect(p.upcoming).toEqual({ count: 0, total: 0 });
+    expect(p.unpaid_total).toBe(140);
+    expect(p.llcs[0].drivers[0].unpaid.map(r => r.id)).toEqual(["n"]);
+  });
+  it("a ride dated tomorrow goes to upcoming only", () => {
+    const p = buildPayoutPreview([ride("t", "2026-11-12", { ride_total: 90 })], "2026-11-11", name);
+    expect(p.llcs).toHaveLength(0);
+    expect(p.unpaid_total).toBe(0);
+    expect(p.upcoming).toEqual({ count: 1, total: 90 });
+  });
+  it("a paid ride dated after today is ignored; paid rides stay next to their driver", () => {
+    const p = buildPayoutPreview([
+      ride("p1", "2026-10-03", { payout_status: "paid" }),
+      ride("p2", "2026-10-20", { payout_status: "paid" }),
+      ride("u1", "2026-10-04"),
+    ], "2026-10-10", name);
+    expect(p.upcoming).toEqual({ count: 0, total: 0 });
+    const drv = p.llcs[0].drivers[0];
+    expect(drv.paid.map(r => r.id)).toEqual(["p1"]);
+    expect(drv.unpaid.map(r => r.id)).toEqual(["u1"]);
+    expect(p.llcs[0]).toMatchObject({ unpaid_total: 100, paid_total: 100 });
+    expect(p.unpaid_total).toBe(100);
   });
   it("excluded and no-payer rides never reach the payout list; no-payer rides are reported apart", () => {
     const rides = [
@@ -58,13 +83,113 @@ describe("buildPayoutPreview", () => {
     ];
     const p = buildPayoutPreview(rides, "2026-10-20", name);
     expect(p.payerNotSet.map(r => r.id)).toEqual(["y"]);
-    const drv = p.periods[0].llcs[0].drivers[0];
+    const drv = p.llcs[0].drivers[0];
     expect(drv.unpaid).toHaveLength(0);
     expect(drv.paid.map(r => r.id)).toEqual(["z"]);
-    expect(p.periods[0].unpaid_total).toBe(0);
+    expect(p.unpaid_total).toBe(0);
   });
   it("splits 240 (LLC absorbs) from 960 (backbilled)", () => {
     expect(payoutCategorySplit([ride("a", "2026-10-02"), ride("b", "2026-10-02", { who_pays: "resident_rp", ride_total: 75.5 })]))
       .toEqual({ llc: 100, backbill: 75.5 });
+  });
+});
+
+// ── Paying-company override (migration 20261117002022) ───────────────────────
+// Timoci Nakalevu (Jim): staff.payout_llc_override = LLC-0004. His rides are PAID
+// from LLC-0004 whichever home the resident lives in; each ride's llc_id stays
+// the resident's company (the cost company), exactly like his payroll.
+describe("paying company (staff.payout_llc_override)", () => {
+  const overrides = overrideMap([{ id: "staff-jim", payout_llc_override: "LLC-0004" }, { id: "staff-x", payout_llc_override: null }]);
+  const staffByVendor = { "v-jim": "staff-jim", "v-x": "staff-x" };
+  const jim = (id, date, llc, extra = {}) => ride(id, date, { driver_id: "d-jim", vendor_id: "v-jim", llc_id: llc, ...extra });
+
+  it("ridePayingLlc: override wins; no staff link / no override / no maps keep the ride company", () => {
+    expect(ridePayingLlc({ vendor_id: "v-jim", llc_id: "LLC-0012" }, overrides, staffByVendor)).toBe("LLC-0004");
+    expect(ridePayingLlc({ vendor_id: "v-jim", llc_id: null }, overrides, staffByVendor)).toBe("LLC-0004");
+    expect(ridePayingLlc({ vendor_id: "v-gina", llc_id: "LLC-0002" }, overrides, staffByVendor)).toBe("LLC-0002");
+    expect(ridePayingLlc({ vendor_id: "v-x", llc_id: "LLC-0002" }, overrides, staffByVendor)).toBe("LLC-0002");
+    expect(ridePayingLlc({ vendor_id: "v-jim", llc_id: "LLC-0012" }, new Map(), staffByVendor)).toBe("LLC-0012");
+    expect(ridePayingLlc({ vendor_id: "v-jim", llc_id: "LLC-0012" }, null, null)).toBe("LLC-0012");
+    expect(ridePayingLlc({ vendor_id: "v-jim", llc_id: "LLC-0012" }, overrideMap([{ id: "staff-jim", payout_llc_override: "  " }]), staffByVendor)).toBe("LLC-0012");
+  });
+
+  it("groups an override driver's rides under the PAYING company, one group across homes; rides keep their own llc_id", () => {
+    const rides = [
+      jim("a", "2026-10-02", "LLC-0012"),
+      jim("b", "2026-10-03", "LLC-0003", { who_pays: "resident_rp", resident_pay_method: "backbill" }),
+      ride("c", "2026-10-04", { llc_id: "LLC-0002" }), // Gina, no override
+    ];
+    const p = buildPayoutPreview(rides, "2026-10-20", () => "Timoci", (r) => ridePayingLlc(r, overrides, staffByVendor));
+    const llcs = p.llcs;
+    expect(llcs.map((l) => [l.llc_id, l.unpaid_total])).toEqual([["LLC-0002", 100], ["LLC-0004", 200]]);
+    const jimGroup = llcs.find((l) => l.llc_id === "LLC-0004").drivers[0];
+    expect(jimGroup.unpaid.map((r) => [r.id, r.llc_id])).toEqual([["a", "LLC-0012"], ["b", "LLC-0003"]]);
+  });
+
+  it("TIMOCI: his 7 real unpaid rides ($455, 3 companies, Oct 19 - Nov 2) are ONE group under LLC-0004 and ONE payment", () => {
+    const rides = [
+      ["a", "2026-10-19", "LLC-0012"], ["b", "2026-10-19", "LLC-0003"], ["c", "2026-10-23", "LLC-0012"],
+      ["d", "2026-10-27", "LLC-0012"], ["e", "2026-10-27", "LLC-0007"], ["f", "2026-10-28", "LLC-0007"],
+      ["g", "2026-11-02", "LLC-0012"],
+    ].map(([id, date, llc]) => jim(id, date, llc, { ride_total: 65 }));
+    const p = buildPayoutPreview(rides, "2026-11-17", () => "Timoci", (r) => ridePayingLlc(r, overrides, staffByVendor));
+    expect(p.llcs).toHaveLength(1);
+    expect(p.llcs[0]).toMatchObject({ llc_id: "LLC-0004", unpaid_total: 455 });
+    expect(p.llcs[0].drivers).toHaveLength(1);
+    expect(p.llcs[0].drivers[0].unpaid).toHaveLength(7);
+    expect(p.llcs[0].drivers[0].unpaid_total).toBe(455);
+    expect(p.unpaid_total).toBe(455);
+    expect(p.upcoming).toEqual({ count: 0, total: 0 });
+  });
+
+  it("without a payingLlcOf function the grouping is the old one (ride company)", () => {
+    const p = buildPayoutPreview([jim("a", "2026-10-02", "LLC-0012")], "2026-10-20", () => "Timoci");
+    expect(p.llcs.map((l) => l.llc_id)).toEqual(["LLC-0012"]);
+  });
+
+  it("the sentence under the driver is overrideExplanation()", () => {
+    const names = llcNamer([{ llc_id: "LLC-0004", name: "Diana Garcia (Sole Proprietor)", dba_name: "Golden Legacy" }]);
+    const text = overrideExplanation({ workerName: "Timoci Nakalevu", overrideLlcId: "LLC-0004", llcLabelFor: names });
+    expect(text).toMatch(/^Timoci Nakalevu is always paid by .*, whichever home the work was at\.$/);
+    expect(overrideExplanation({ workerName: "Gina", overrideLlcId: null })).toBeNull();
+  });
+});
+
+describe("paying-company migration contract", () => {
+  const dir = path.resolve(__dirname, "../../../supabase/migrations");
+  const file = fs.readdirSync(dir).find((f) => f.endsWith("_transport_payout_paying_llc_override.sql"));
+  const sql = file ? fs.readFileSync(path.join(dir, file), "utf8") : "";
+  it("exists, with a version later than the previous latest migration", () => {
+    expect(file).toBeTruthy();
+    expect(file.slice(0, 14) > "20261116235043").toBe(true);
+  });
+  it("defines transport_ride_paying_llc as STABLE and uses it in the payout, allocations and restore paths", () => {
+    expect(sql).toMatch(/create or replace function public\.transport_ride_paying_llc\(p_vendor_id uuid, p_ride_llc text\)[\s\S]*?language sql stable/);
+    expect(sql.match(/transport_ride_paying_llc\(/g).length).toBeGreaterThanOrEqual(6);
+    expect(sql).toMatch(/transport_ride_paying_llc\(r\.vendor_id, r\.llc_id\) is distinct from p_llc_id/);
+    expect(sql).toMatch(/transport_ride_paying_llc\(r\.vendor_id, r\.llc_id\) = new\.llc_id/);
+  });
+  it("the page's lookup is a SECURITY DEFINER function gated like transport_payee_names, not a table read", () => {
+    expect(sql).toMatch(/create or replace function public\.transport_driver_pay_info\(p_vendor_ids uuid\[\]\)[\s\S]*?security definer/);
+    expect(sql).toMatch(/can_run_payout\(\) or public\.has_finance_access\(\)[\s\S]*?errcode = '42501'/);
+    expect(sql).toMatch(/revoke all on function public\.transport_driver_pay_info\(uuid\[\]\) from public, anon/);
+    expect(sql).toMatch(/grant execute on function public\.transport_driver_pay_info\(uuid\[\]\) to authenticated/);
+  });
+  it("the page no longer reads the vendor or staff tables directly", () => {
+    const api = fs.readFileSync(path.resolve(__dirname, "../transportPayoutsApi.js"), "utf8");
+    const page = fs.readFileSync(path.resolve(__dirname, "../../pages/TransportationPayouts.jsx"), "utf8");
+    expect(api).not.toMatch(/\.from\(["'](vendor|staff)["']\)/);
+    expect(page).not.toMatch(/getStaffOverrides|\.from\(["'](vendor|staff)["']\)/);
+  });
+  it("cost lines use the ride's own company, the bank stays the paying company's", () => {
+    expect(sql).toMatch(/transport_ride_facility\(r\.resident_id, r\.appointment_date, r\.llc_id\)/);
+    expect(sql).not.toMatch(/transport_ride_facility\([^)]*p_llc_id\)/);
+    expect(sql).toMatch(/bank_account where id = v_bank_id and llc_id = p_llc_id/);
+    expect(sql).toMatch(/v_header_cat, v_total, p_pay_date/);
+  });
+  it("does not rewrite rows, loosen the paid-state snapshot or apply itself", () => {
+    expect(sql).not.toMatch(/\bupdate\s+public\.(resident_transportation|contractor_payment|check_register)\s+set\s+llc_id/i);
+    expect(sql).not.toMatch(/create or replace function public\.transport_ride_paid_state/);
+    expect(sql).not.toMatch(/apply_migration/);
   });
 });

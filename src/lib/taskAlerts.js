@@ -180,9 +180,9 @@ function copyFor(alertType, task) {
     case TASK_ALERT_TYPES.ERROR_CLOSED:
       return {
         title: `Possible correction closed: ${title}`,
-        description: task.error_corrected
-          ? "Operations closed your possible correction as corrected."
-          : "Operations closed your possible correction.",
+        // Retired for new closes (the reporter is not told the outcome). Kept
+        // only so an old row's copy still builds; it never says "corrected".
+        description: "Operations closed your possible correction.",
       };
     // The reassignment fields ride in on transient properties the caller
     // spreads onto the task (reassign_reason / reassign_decline_reason /
@@ -238,7 +238,7 @@ function copyFor(alertType, task) {
  */
 export async function createTaskAlert(
   base44,
-  { task, alertType, severity, assignedToUserId, actorName, commentBody, contextKeySuffix },
+  { task, alertType, severity, assignedToUserId, actorName, commentBody, contextKeySuffix, awaitEmail = false },
 ) {
   if (!task?.id || !assignedToUserId) return null;
 
@@ -272,13 +272,21 @@ export async function createTaskAlert(
   // Fresh alert → send the matching email (best-effort, non-blocking). We do NOT
   // await this so a slow/failed send never delays the task mutation; the email
   // module swallows its own errors.
-  sendTaskAlertEmail(base44, {
+  const emailPromise = sendTaskAlertEmail(base44, {
     task,
     alertType,
     recipientUserId: assignedToUserId,
     actorName,
     commentBody,
   });
+
+  // Opt-in: a caller that must TELL the user when the email did not go out
+  // (the possible-correction fixer notice) waits for the send and gets
+  // `email_sent` back. Every other caller keeps the fire-and-forget behaviour.
+  if (awaitEmail) {
+    const sent = await emailPromise;
+    return { ...created, email_sent: sent === true };
+  }
 
   return created;
 }

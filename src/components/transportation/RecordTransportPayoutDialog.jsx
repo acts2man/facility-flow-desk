@@ -9,17 +9,19 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { AlertTriangle } from "lucide-react";
 import { BankAccountField } from "@/components/payments/BankAccountField";
-import { getBankAccounts } from "@/lib/paymentsData";
-import { defaultBankAccount } from "@/lib/paymentDecisions";
+import { getBankAccounts, getAchEnrollment } from "@/lib/paymentsData";
+import { defaultBankAccount, payeeNotice } from "@/lib/paymentDecisions";
+import { PayeeNoticeBox } from "@/components/payments/PaymentContextNotes";
 import { PAYOUT_METHODS, payoutCategorySplit } from "@/lib/transportPayouts";
 import { rideCategoryLabel, payerLabel } from "@/lib/transportRides";
 import { fetchVendor1099Ytd, projectVendor1099, yearOf } from "@/lib/vendor1099";
+import { todayLA } from "@/lib/dateLA";
 
 const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const money = (n) => Math.round(Number(n || 0) * 100) / 100;
 
 /**
- * Record Payment for ONE driver at ONE LLC for one pay period.
+ * Record Payment for ONE driver at ONE LLC for the rides that are due now.
  *
  * Calls record_transport_payout() — one transaction that writes the check
  * register row (one allocation line per home: 240 for LLC-paid rides, 960 for
@@ -28,8 +30,15 @@ const money = (n) => Math.round(Number(n || 0) * 100) / 100;
  * total; the database refuses anything else. Gated in Postgres by
  * can_run_payout() — the same seats as Payout Runs.
  *
- * Props: open, onOpenChange, group ({ llc_id, llc_name, driver_name, vendor_id,
- * unpaid[], period_start, period_end, pay_on }), residentName(id), onRecorded(result)
+ * group.llc_id / llc_name is the PAYING company (the driver's paying-company
+ * override, else the ride company): the bank list, the ACH payee notice, the
+ * check and the 1099 all use it. Each ride's own llc_id is the COST company;
+ * the cost lines land on the resident's home in that company.
+ *
+ * Props: open, onOpenChange, group ({ llc_id, llc_name, cost_llc_names, staff_id,
+ * driver_name, vendor_id, unpaid[], period_start, period_end }),
+ * residentName(id), onRecorded(result). period_start / period_end are the earliest /
+ * latest ride dates in the group; the payment date defaults to today (Pacific).
  */
 export default function RecordTransportPayoutDialog({ open, onOpenChange, group, residentName, onRecorded }) {
   const rides = useMemo(() => group?.unpaid || [], [group]);
@@ -50,10 +59,19 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
     enabled: open && !!group?.llc_id,
   });
 
+  // The driver's bank payee AT THE PAYING COMPANY (per person per company).
+  // Only drivers linked to a staff member have one; a failed read shows nothing.
+  const enrolQ = useQuery({
+    queryKey: ["payments-ach-enrolment", group?.staff_id, group?.llc_id],
+    queryFn: () => getAchEnrollment(group.staff_id, group.llc_id),
+    enabled: open && !!group?.staff_id && !!group?.llc_id,
+    retry: false,
+  });
+
   useEffect(() => {
     if (!open || !group) return;
     setSelected(new Set(rides.map((r) => r.id)));
-    setPayDate(group.pay_on || "");
+    setPayDate(todayLA());
     setAmountTouched(false);
     setMethod("ach");
     setReference("");
@@ -76,6 +94,10 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
     queryFn: () => fetchVendor1099Ytd(payYear, [group.vendor_id]),
     enabled: open && !!group?.vendor_id && !!payYear,
   });
+
+  const payee = method === "ach" && group?.staff_id && enrolQ.isSuccess
+    ? payeeNotice({ enrolment: enrolQ.data || null, workerName: group.payee_name || group.driver_name, companyName: group.llc_name })
+    : null;
 
   const chosen = rides.filter((r) => selected.has(r.id));
   const total = money(chosen.reduce((s, r) => s + Number(r.ride_total || 0), 0));
@@ -133,7 +155,7 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
           <DialogTitle>Record payment — {group.driver_name}</DialogTitle>
         </DialogHeader>
         <p className="text-xs text-muted-foreground">
-          {group.llc_name} · rides {group.period_start} to {group.period_end}
+          Paid from {group.llc_name} · rides {group.period_start} to {group.period_end}
         </p>
         {group.payee_name && (
           <p className="text-sm">
@@ -154,7 +176,10 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
         </div>
 
         <div className="text-xs text-muted-foreground space-y-0.5">
-          <div>Booked to each resident's home in {group.llc_name}:</div>
+          <div>
+            Booked to each resident's home in {(group.cost_llc_names?.length ? group.cost_llc_names : [group.llc_name]).join(", ")}
+            {group.cost_llc_names?.some((n) => n !== group.llc_name) ? ` (paid from ${group.llc_name})` : ""}:
+          </div>
           {split.llc > 0 && <div>• {USD.format(split.llc)} to <b>240 Transportation</b> (LLC pays)</div>}
           {split.backbill > 0 && <div>• {USD.format(split.backbill)} to <b>960 Reimbursable – Resident</b> (backbilled; the resident repays through PNI)</div>}
         </div>
@@ -206,8 +231,10 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
           </div>
         </div>
 
+        {payee && <PayeeNoticeBox notice={payee} />}
+
         <BankAccountField accounts={bankQ.data || []} value={bankAccountId} onChange={setBankAccountId}
-          loading={bankQ.isLoading} emptyText="This LLC has no active bank account on file." />
+          loading={bankQ.isLoading} emptyText={`${group.llc_name || "This company"} has no active bank account on file.`} />
 
         <div>
           <Label>Note (optional)</Label>

@@ -8,11 +8,18 @@ import { Send, X, Upload, RotateCw, HandCoins, Download } from "lucide-react";
 import { reportDeliveryFailure, friendlyDeliveryError } from "@/lib/invoiceDeliveryErrors";
 import { getDeliveryCapability } from "@/lib/deliveryCapability";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 
 export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [isProcessing, setIsProcessing] = useState(false);
+  // When the server's repeat-send guard answers 409 on a Resend, ask the user
+  // before sending the already-emailed invoice again. { sent_at } or null.
+  const [resendPrompt, setResendPrompt] = useState(null);
 
   const deliveryStatus = invoice?.delivery_status || "not_sent";
 
@@ -48,6 +55,14 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
         toast({ title: "Invoice sent" });
         qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
         onActionComplete?.();
+      } else if (res.data?.code === "possibly_sent") {
+        // A parked / unknown-outcome invoice (e.g. manual_delivery_required): a
+        // previous send MAY have gone out. Ask before sending again — same
+        // confirm path as Resend, but this one re-tries as Send Now.
+        setResendPrompt({ kind: "sendnow", sent_at: res.data?.sent_at ?? null, message: res.data?.error });
+      } else if (res.data?.code === "already_sent") {
+        // A definite prior send. Send Now never overrides that (Resend's job).
+        toast({ title: "Not sent", description: res.data?.error || "Already emailed — not sent again." });
       } else {
         const friendly = friendlyDeliveryError(res.data?.error);
         // eslint-disable-next-line no-console
@@ -157,6 +172,31 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
   // respects app_config.email_sandbox exactly like every other send path. While
   // the sandbox is on, the resend is redirected to bookkeeping rather than the
   // payer — the same contract the scheduled sweep and every other sender honour.
+  // Report a resend result the same way whether it came from the first attempt
+  // or the confirmed one.
+  const reportResend = (res) => {
+    if (res.data?.success) {
+      toast({
+        title: "Invoice resent",
+        description: res.data.sandbox
+          ? "Email sandbox is on — sent to bookkeeping, not the payer."
+          : undefined,
+      });
+      qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
+      onActionComplete?.();
+      return;
+    }
+    const serverMsg = res.data?.error;
+    const description = serverMsg ? String(serverMsg) : friendlyDeliveryError(serverMsg);
+    // eslint-disable-next-line no-console
+    console.error("[invoice resend] failed:", res.data?.error);
+    toast({ title: "Resend failed", description, variant: "destructive" });
+  };
+
+  // Resend. First attempt carries NO confirm_resend, so the server's repeat-send
+  // guard answers 409 { code:"already_sent", sent_at } for an invoice already
+  // emailed — then we ask before sending it again. An OLD function with no guard
+  // simply sends (no 409), which is the pre-existing behaviour.
   const handleResend = async () => {
     setIsProcessing(true);
     try {
@@ -164,26 +204,10 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
         invoice_id: invoice.id,
         resend: true,
       });
-      if (res.data?.success) {
-        // Be explicit when the email sandbox redirected the resend to
-        // bookkeeping — the payer did NOT receive it.
-        toast({
-          title: "Invoice resent",
-          description: res.data.sandbox
-            ? "Email sandbox is on — sent to bookkeeping, not the payer."
-            : undefined,
-        });
-        qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
-        onActionComplete?.();
+      if (res.data?.code === "already_sent" || res.data?.code === "possibly_sent") {
+        setResendPrompt({ kind: "resend", sent_at: res.data?.sent_at ?? invoice?.delivered_at ?? null, message: res.data?.error });
       } else {
-        // Map the RETURNED message to the toast verbatim when present (e.g. the
-        // 422 "no prior send" guard), so the user sees WHY. Only fall back to the
-        // friendly categoriser when the backend gave us nothing to show.
-        const serverMsg = res.data?.error;
-        const description = serverMsg ? String(serverMsg) : friendlyDeliveryError(serverMsg);
-        // eslint-disable-next-line no-console
-        console.error("[invoice resend] failed:", res.data?.error);
-        toast({ title: "Resend failed", description, variant: "destructive" });
+        reportResend(res);
       }
     } catch (err) {
       const friendly = reportDeliveryFailure(err, "invoice resend");
@@ -191,6 +215,34 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
     }
     setIsProcessing(false);
   };
+
+  // The user confirmed the "send it again?" prompt. Re-tries as Send Now or
+  // Resend depending on which button opened the prompt; confirmResend is the
+  // ONLY place the front end sets it.
+  const handleConfirmResend = async () => {
+    const kind = resendPrompt?.kind;
+    setResendPrompt(null);
+    setIsProcessing(true);
+    try {
+      const res = await base44.functions.invoke("resendInvoice",
+        kind === "sendnow"
+          ? { invoice_id: invoice.id, sendNow: true, confirmResend: true }
+          : { invoice_id: invoice.id, resend: true, confirmResend: true });
+      reportResend(res);
+    } catch (err) {
+      const friendly = reportDeliveryFailure(err, "invoice resend");
+      toast({ title: "Resend failed", description: friendly, variant: "destructive" });
+    }
+    setIsProcessing(false);
+  };
+
+  const resendPromptWhen = (() => {
+    const v = resendPrompt?.sent_at;
+    if (!v) return "";
+    try {
+      return ` on ${new Date(v).toLocaleDateString("en-US", { timeZone: "America/Los_Angeles", month: "short", day: "numeric", year: "numeric" })}`;
+    } catch { return ""; }
+  })();
 
   // Retry a FAILED send — requeue for the delivery sweep (~15 min). A failed
   // invoice may never have sent successfully, so this must NOT carry the
@@ -251,6 +303,23 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
   };
 
   return (
+    <>
+    <AlertDialog open={!!resendPrompt} onOpenChange={(o) => { if (!o) setResendPrompt(null); }}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Send this invoice again?</AlertDialogTitle>
+          <AlertDialogDescription>
+            {resendPrompt?.message
+              ? `${resendPrompt.message}.`
+              : `This invoice was already emailed${resendPromptWhen}. Send it again?`}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction onClick={handleConfirmResend}>Send again</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
     <div className="flex flex-wrap items-center gap-2">
       {(deliveryStatus === "not_sent" || deliveryStatus === "queued") && (
         <>
@@ -348,5 +417,6 @@ export default function InvoiceDeliveryActions({ invoice, onActionComplete }) {
         )
       )}
     </div>
+    </>
   );
 }

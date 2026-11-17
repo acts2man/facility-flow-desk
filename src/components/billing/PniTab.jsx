@@ -18,10 +18,11 @@ import BillingFlagsSection from "./BillingFlagsSection";
 import PniTransactionDialog from "./PniTransactionDialog";
 import PniRemoveEntryDialog from "./PniRemoveEntryDialog";
 import { pniDepositBankState } from "@/lib/pniDepositState";
+import { isPniRemoved, computePniTotals } from "@/lib/pniStatement";
 
 // A voided or soft-deleted entry is removed from the account entirely — it never
 // counts toward any balance/owed total or lands on a statement.
-const isRemoved = (t) => !!t?.voided_at || !!t?.deleted_at;
+const isRemoved = isPniRemoved;
 
 const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 
@@ -160,18 +161,10 @@ export default function PniTab({ residentId, resident }) {
     staleTime: 30000,
   });
 
-  const { totalDeposited, totalSpent, balance } = useMemo(() => {
-    let dep = 0, spent = 0;
-    for (const t of transactions) {
-      if (isRemoved(t)) continue; // voided/soft-deleted never count toward totals
-      const amt = Number(t.amount) || 0;
-      if (t.txn_type === "deposit") dep += amt;
-      // Written-off (non-reimbursable) purchases don't count toward spent/owed.
-      // `reimbursable !== false` keeps legacy/null rows reimbursable.
-      else if (t.txn_type === "purchase" && t.reimbursable !== false) spent += amt;
-    }
-    return { totalDeposited: dep, totalSpent: spent, balance: dep - spent };
-  }, [transactions]);
+  const { totalDeposited, totalSpent, balance } = useMemo(
+    () => computePniTotals(transactions),
+    [transactions],
+  );
 
   // Authoritative amount owed = how far the account is negative.
   const owed = Math.max(0, totalSpent - totalDeposited);

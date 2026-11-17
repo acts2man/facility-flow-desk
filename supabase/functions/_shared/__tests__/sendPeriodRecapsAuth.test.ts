@@ -14,15 +14,9 @@ import { readFileSync } from "node:fs";
 
 const SERVICE = "service-role-key-xxxxxxxxxxxxxxxxxxxxxxxx";
 const ANON = "anon-key-yyyyyyyyyyyyyyyyyyyyyyyyyyyy";
-// The cron token is not written into this file. index.ts compares the request
-// against its own hard-coded constant, so the accepted value is read from that
-// source at run time; FAKE_CRON is the wrong-token case.
-const CRON = (() => {
-  const src = readFileSync(new URL("../../send-period-recaps/index.ts", import.meta.url), "utf8");
-  const m = src.match(/const CRON_TOKEN = "([^"]+)";/);
-  if (!m) throw new Error("CRON_TOKEN constant not found in send-period-recaps/index.ts");
-  return m[1];
-})();
+// index.ts reads the cron token from the CRON_TOKEN function secret. The test
+// sets its own made-up value there; FAKE_CRON is the wrong-token case.
+const CRON = "tsk_test_cron_token_for_this_suite_only_0";
 const FAKE_CRON = "tsk_fake_not_the_real_token_000000000000";
 
 type Login = { id: string; profile: Record<string, unknown>; fa: { assigned_role: string }[]; profileError?: boolean };
@@ -119,8 +113,8 @@ vi.mock("npm:@supabase/supabase-js@2", () => ({ createClient: (_u: string, key: 
 
 let handler: (req: Request) => Promise<Response>;
 const realFetch = globalThis.fetch;
+const env: Record<string, string> = { SUPABASE_URL: "https://x.supabase.co", SUPABASE_SERVICE_ROLE_KEY: SERVICE, SUPABASE_ANON_KEY: ANON, RESEND_API_KEY: "re_test", CRON_TOKEN: CRON };
 beforeAll(async () => {
-  const env: Record<string, string> = { SUPABASE_URL: "https://x.supabase.co", SUPABASE_SERVICE_ROLE_KEY: SERVICE, SUPABASE_ANON_KEY: ANON, RESEND_API_KEY: "re_test" };
   (globalThis as any).Deno = { env: { get: (k: string) => env[k] }, serve: (h: any) => { handler = h; } };
   await import("../../send-period-recaps/index.ts");
 });
@@ -251,6 +245,26 @@ describe("send-period-recaps: drain is unchanged (cron token, no login)", () => 
       expect(await res.json()).toEqual({ ok: false, error: "unauthorized" });
     }
     expect(log.reads).toEqual([]);
+  });
+
+  it("no CRON_TOKEN secret → drain refused with 500, nothing read; a token in the body never matches", async () => {
+    delete env.CRON_TOKEN;
+    try {
+      for (const body of [{ action: "drain" }, { action: "drain", cron_token: "" }, { action: "drain", cron_token: CRON }]) {
+        const res = await call(body);
+        expect(res.status).toBe(500);
+        expect(await res.json()).toEqual({ ok: false, error: "server_misconfigured_no_cron_token" });
+      }
+      expect(log.reads).toEqual([]);
+    } finally {
+      env.CRON_TOKEN = CRON;
+    }
+  });
+
+  it("the token is not written into index.ts", () => {
+    const src = readFileSync(new URL("../../send-period-recaps/index.ts", import.meta.url), "utf8");
+    expect(src).toContain('Deno.env.get("CRON_TOKEN")');
+    expect(src).not.toMatch(/tsk_[0-9a-f]{8,}/);
   });
 
   it("cron drain sends a queued recap and marks it sent", async () => {

@@ -11,6 +11,9 @@ import { mcInvoiceFilter, liveMcInvoices, sumMc, matchedMargin, buildPayoutQueue
 import { isInactiveResident } from "@/lib/residentStatus";
 import ReadyToPayQueue from "@/components/bedlease/ReadyToPayQueue";
 import PayoutsDuePanel from "@/components/bedlease/PayoutsDuePanel";
+import { CancelledPayoutsSection } from "@/components/bedlease/PayoutAdjustControls";
+import { useResidentNames } from "@/hooks/useResidentNames";
+import { splitCancelled } from "@/lib/bedLeasePayoutActions";
 
 // USD formatter shared with BedLease / BedLeaseDetail.
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
@@ -61,10 +64,16 @@ export default function BedLeasePayoutDashboard() {
   const navigate = useNavigate();
 
   // Every per-resident monthly payout obligation across all bed-lease homes.
-  const { data: obligations = [], isLoading: loadingObligations } = useQuery({
+  const { data: allObligations = [], isLoading: loadingObligations } = useQuery({
     queryKey: ["bl-payout-dash-obligations"],
     queryFn: () => base44.entities.BedLeasePayoutObligation.list(),
   });
+  // Cancelled payouts are kept on record but never count as owed: everything
+  // below works off `obligations` (active); the Cancelled section reads the rest.
+  const { active: obligations, cancelled: cancelledObligations } = useMemo(
+    () => splitCancelled(allObligations),
+    [allObligations],
+  );
 
   // The bed-lease homes themselves (names + the facility_id that links them to
   // the Facility rows the obligations reference). Same source as BedLease.jsx.
@@ -146,28 +155,12 @@ export default function BedLeasePayoutDashboard() {
   // Resolve every obligation resident id (incl. moved-out) to a real name — for
   // the queue rows and the Record Payout modal's dropdown. Never show a raw id.
   const obligationResidentIds = useMemo(
-    () => [...new Set(obligations.map(o => o.resident_id).filter(Boolean))],
-    [obligations],
+    () => [...new Set(allObligations.map(o => o.resident_id).filter(Boolean))],
+    [allObligations],
   );
-  const { data: obligationResidents = [] } = useQuery({
-    queryKey: ["bl-payout-dash-obligation-residents", obligationResidentIds],
-    queryFn: () => base44.entities.Resident.filter({ id: { $in: obligationResidentIds } }),
-    enabled: obligationResidentIds.length > 0,
-  });
-  const residentNameById = useMemo(() => {
-    const m = {};
-    for (const r of obligationResidents) m[r.id] = `${r.first_name || ""} ${r.last_name || ""}`.trim();
-    return m;
-  }, [obligationResidents]);
-  const residentStatusById = useMemo(() => {
-    const m = {};
-    for (const r of obligationResidents) m[r.id] = r.status;
-    return m;
-  }, [obligationResidents]);
-  const residentNameFor = useCallback(
-    (rid) => residentNameById[rid] || (rid ? `Resident ${String(rid).slice(0, 8)}` : "—"),
-    [residentNameById],
-  );
+  // Name for every resident (any status). Falls back to "Unknown resident" —
+  // never a uuid.
+  const { nameFor: residentNameFor, statusById: residentStatusById } = useResidentNames(obligationResidentIds);
 
   // A resident who has moved out (discharged/deceased/evicted/archived) can still
   // carry unpaid months — those are exactly the ones that get forgotten. They stay
@@ -308,6 +301,13 @@ export default function BedLeasePayoutDashboard() {
         obligations={liveObligations}
         residentNameFor={residentNameFor}
         onRecorded={onRecorded}
+      />
+
+      {/* Cancelled payouts: kept on record, out of every total above. */}
+      <CancelledPayoutsSection
+        obligations={cancelledObligations}
+        residentNameFor={residentNameFor}
+        homeNameFor={homeNameFor}
       />
 
       {/* Per-home × per-month payout grid. */}

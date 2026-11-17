@@ -163,6 +163,7 @@ export const ALL_NAV_ITEMS = [
   // Lawsuits), the client twin of the database's is_exec_projects_access().
   { group: "Executive", label: "Permits & Projects", path: PERMITS_PROJECTS_PATH, icon: ClipboardList },
 
+  { group: "System", label: "AI Developer", path: "/ai-developer", icon: Wrench },
   { group: "System", label: "System Health", path: "/system-health", icon: ShieldCheck },
   { group: "System", label: "Impersonation Audit", path: "/admin/impersonation-audit", icon: Shield },
 
@@ -457,6 +458,8 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
   // Links) are never group-gated — they resolve exactly as before.
   const fullNav = hasFullNavAccess(functionalRole, platformRole);
   const visible = ALL_NAV_ITEMS.filter(item => {
+    // Match the hard route restriction, regardless of group or tab grants.
+    if (item.path === "/ai-developer") return platformRole === "admin";
     // Administrative Personnel is decided ENTIRELY by the platform role, exactly
     // as the route gate decides it. Returning early in both directions matters:
     // it stops a tab_access token from lighting an item whose records hold SSN,

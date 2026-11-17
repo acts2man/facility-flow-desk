@@ -9,7 +9,6 @@ import {
   todayPT,
 } from "../_shared/timesheetLinkGuards.ts";
 
-const CRON_TOKEN = "tsk_9f3c1a7e42b84d6ea05c8bd371fe2946";
 const LEAD_HOURS = 15;
 // The BASELINE grace this function REQUESTS on the insert: how long a link stays
 // valid after the shift ends. Caregivers routinely submit their hours after a
@@ -114,7 +113,11 @@ Deno.serve(async (req) => {
   //   3. a signed-in CRM user re-issuing a correction link for an ALREADY-REJECTED
   //      timecard. Different guards from 2, and it sends no email — see REJECTION
   //      RE-ISSUE MODE below.
-  const isCron = opts?.cron_token === CRON_TOKEN;
+  // The cron token comes from the CRON_TOKEN function secret, never this file
+  // (same as task-reminder-sweep). Unset secret = no cron path; signed-in
+  // callers are unaffected.
+  const CRON_TOKEN = Deno.env.get("CRON_TOKEN") ?? "";
+  const isCron = CRON_TOKEN !== "" && opts?.cron_token === CRON_TOKEN;
   let actorEmail: string | null = null;
 
   // TARGETED SEND (one assignment, named by id). This is what the scheduling board's

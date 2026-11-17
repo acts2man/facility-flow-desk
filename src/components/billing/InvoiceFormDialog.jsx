@@ -874,6 +874,12 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
         invoice_id: editingInvoice.id,
         sendNow: true,
       });
+      // The invoice was saved. If the repeat-send guard refused the resend of an
+      // already-emailed invoice (409, no confirm_resend from here), that is not a
+      // save error — report it plainly and stop, without throwing.
+      if (resendRes.data?.code === 'already_sent') {
+        return { savedOnly: true, message: resendRes.data?.error || 'Already emailed — not sent again.' };
+      }
       if (!resendRes.data?.success && resendRes.data?.error) {
         throw new Error(resendRes.data.error);
       }
@@ -886,9 +892,13 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
         performed_by: displayActor(user),
       });
     },
-    onSuccess: () => {
+    onSuccess: (result) => {
       qc.invalidateQueries({ queryKey: ["accounting-invoices"] });
-      toast({ title: 'Invoice saved and resent' });
+      if (result?.savedOnly) {
+        toast({ title: 'Invoice saved', description: result.message });
+      } else {
+        toast({ title: 'Invoice saved and resent' });
+      }
       onOpenChange(false);
     },
     onError: (err) => {

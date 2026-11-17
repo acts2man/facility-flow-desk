@@ -300,6 +300,26 @@ export default function PopoutCompose({
           {children}
         </div>
       </div>
+      {/* Light "email canvas" rules for any composer editor rendered inside
+          the popout. Mirror of the block in ThreadComposer / ComposeEmailModal
+          so the shell itself carries the rule — any future composer dropped
+          in here that opts in with `className="composer-editor-light"` picks
+          it up. Container styling only; nothing here lands in innerHTML. */}
+      <style>{`
+        .composer-editor-light { background: #ffffff !important; color: #1a1a1a !important; }
+        .composer-editor-light[data-placeholder]:empty:before { color: #6b7280 !important; }
+        .composer-editor-light p { margin: 0.5rem 0; }
+        .composer-editor-light a { text-decoration: underline; color: #0b57d0; }
+        .composer-editor-light img { max-width: 100%; height: auto; border-radius: 0.25rem; }
+        .composer-editor-light blockquote { border-left: 4px solid #dadce0; padding-left: 0.75rem; color: #5f6368; }
+        .composer-editor-light table { max-width: 100%; }
+        .composer-editor-light th,
+        .composer-editor-light td,
+        .composer-editor-light h1,
+        .composer-editor-light h2,
+        .composer-editor-light h3,
+        .composer-editor-light li { color: #1a1a1a; }
+      `}</style>
     </>
   );
 }

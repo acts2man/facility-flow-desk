@@ -16,13 +16,28 @@ import {
   formatNoticeDate,
   formatNoticeDates,
   reasonLabel,
-  sortSubmitted,
+  isPastNotice,
+  groupByMonth,
+  normalizeFilterRange,
+  overlapsRange,
+  thisMonthRange,
+  nextMonthRange,
+  resolveWhosOffView,
+  buildWhosOff,
+  buildWhosOffList,
+  buildWhosOffTimeline,
+  whosOffEffectiveView,
+  TIMELINE_MAX_DAYS,
+  findOverlappingRequestIds,
+  readWhosOffViewPref,
+  writeWhosOffViewPref,
 } from "@/lib/unavailability";
 import { notifyUnavailabilityDecision } from "@/lib/unavailabilityNotify";
 import PageHeader from "@/components/PageHeader";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import {
@@ -33,6 +48,7 @@ import {
   Calendar, CalendarOff, Home, Clock, CheckCircle2, AlertTriangle, AlertCircle, ShieldAlert, Loader2, User,
   MailWarning,
 } from "lucide-react";
+import { todayLA } from "@/lib/dateLA";
 import { getOverrideDatesByNotice } from "@/lib/scheduleOverridesData";
 
 // ── Date/time formatting (UTC-safe for DATE columns; Pacific for timestamps) ─
@@ -197,11 +213,15 @@ function DecisionDialog({ row, mode, onClose, onDecided }) {
 // One row of the queue: who, which home, which dates, why, when and how they
 // told us — plus the notice they gave, on EVERY row, so a pattern is visible
 // over time without anyone building a report.
-function NoticeCard({ row, canDecide, onAcknowledge, onFlag, overrideDates }) {
+function NoticeCard({ row, canDecide, onAcknowledge, onFlag, overrideDates, past }) {
   const meta = STATUS_META[row.status] || STATUS_META[STATUS.SUBMITTED];
+  // A past request that was never handled reads "Never acknowledged".
+  const neverAcked = past && row.status === STATUS.SUBMITTED;
+  const badgeCls = neverAcked ? "bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-900 dark:text-slate-300" : meta.cls;
+  const badgeLabel = neverAcked ? "Never acknowledged" : (STATUS_LABEL[row.status] || row.status);
   const short = row.shortNotice;
   return (
-    <Card className={short && row.status === STATUS.SUBMITTED ? "border-amber-400 dark:border-amber-700" : undefined}>
+    <Card className={short && !past && row.status === STATUS.SUBMITTED ? "border-amber-400 dark:border-amber-700" : undefined}>
       <CardContent className="pt-5">
         <div className="flex items-start justify-between gap-3 mb-3">
           <div className="min-w-0">
@@ -215,8 +235,8 @@ function NoticeCard({ row, canDecide, onAcknowledge, onFlag, overrideDates }) {
               </div>
             )}
           </div>
-          <Badge variant="outline" className={`${meta.cls} text-xs flex items-center gap-1 shrink-0`}>
-            <meta.Icon className="w-3 h-3" />{STATUS_LABEL[row.status] || row.status}
+          <Badge variant="outline" className={`${badgeCls} text-xs flex items-center gap-1 shrink-0`}>
+            <meta.Icon className="w-3 h-3" />{badgeLabel}
           </Badge>
         </div>
 
@@ -290,7 +310,7 @@ function NoticeCard({ row, canDecide, onAcknowledge, onFlag, overrideDates }) {
           )}
         </div>
 
-        {row.status === STATUS.SUBMITTED && canDecide && (
+        {row.status === STATUS.SUBMITTED && canDecide && !past && (
           <div className="flex gap-2">
             <Button size="sm" className="bg-green-600 hover:bg-green-700 text-white" onClick={() => onAcknowledge(row)}>
               <CheckCircle2 className="w-4 h-4 mr-1" />Acknowledge
@@ -305,7 +325,205 @@ function NoticeCard({ row, canDecide, onAcknowledge, onFlag, overrideDates }) {
   );
 }
 
-function QueueGrid({ rows, isLoading, emptyText, canDecide, onAcknowledge, onFlag, overrideDatesByNotice }) {
+// Who's Off, drawn three ways from the same data: Timeline (default), List, By day.
+// Not cards. Everything printed sits inside #whos-off-print.
+function WhosOffList({ data, extra, choice, effective, onViewChange, overlapIds, isLoading, showEmptyDays, onPrint }) {
+  const view = effective.view; // what is drawn; `choice` is what the person picked
+  if (isLoading) {
+    return (
+      <div className="flex items-center justify-center h-48">
+        <Loader2 className="w-8 h-8 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+  const overlapTag = (id) => (overlapIds?.has(id) ? (
+    <Badge variant="outline" className="text-xs bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800">
+      Overlaps another request
+    </Badge>
+  ) : null);
+  const monthBanner = (label, count) => (
+    <div className="wo-month flex items-center justify-between gap-3 rounded-md bg-indigo-600 text-white dark:bg-indigo-900 dark:text-indigo-100 px-4 py-2.5 mb-3">
+      <h3 className="text-lg font-bold uppercase tracking-wider">{label}</h3>
+      <span className="text-sm font-medium opacity-90">{count} request{count === 1 ? "" : "s"}</span>
+    </div>
+  );
+  const renderPerson = (it) => (
+    <li key={it.row.id} className="px-3 py-1.5 text-sm flex flex-wrap items-center gap-x-3 gap-y-1">
+      <span className="font-medium text-foreground">
+        {it.row.staffName || <span className="italic text-muted-foreground">Unlinked staff</span>}
+      </span>
+      {it.row.homeName && (
+        <span className="text-muted-foreground flex items-center gap-1"><Home className="w-3 h-3" />{it.row.homeName}</span>
+      )}
+      {it.row.reason && <Badge variant="outline" className="text-xs">{reasonLabel(it.row.reason)}</Badge>}
+      <span className="flex items-center gap-1"><Calendar className="w-3 h-3 text-muted-foreground" />{it.datesLabel}</span>
+      <span className="text-muted-foreground">{it.backLabel}</span>
+      {overlapTag(it.row.id)}
+    </li>
+  );
+  const timelineCols = (n) => `260px repeat(${n}, minmax(28px, 1fr))`;
+  const renderTimeline = (t) => (
+    <div className="wo-scroll overflow-x-auto pb-24 -mx-1 px-1">
+      <div className="wo-grid grid text-xs min-w-max" style={{ gridTemplateColumns: timelineCols(t.days.length) }}>
+        {/* Header row: pinned corner + one cell per day */}
+        <div className="sticky left-0 z-20 bg-background border-b px-2 py-1 font-semibold text-muted-foreground">Who</div>
+        {t.days.map((d) => (
+          <div
+            key={d.date}
+            className={`text-center border-b border-l border-border/40 py-1 leading-tight ${d.isToday ? "wo-today bg-amber-200 dark:bg-amber-900/60 font-bold" : d.isWeekend ? "wo-weekend bg-muted/60" : ""}`}
+          >
+            <div className="text-[10px] h-3 text-muted-foreground">{d.month}</div>
+            <div className="text-[10px] text-muted-foreground">{d.weekday}</div>
+            <div className="font-medium">{d.dayNum}</div>
+          </div>
+        ))}
+        {t.items.map((it, i) => (
+          <React.Fragment key={it.row.id}>
+            <div
+              className="sticky left-0 z-10 bg-background border-b px-2 py-1.5 text-sm"
+              style={{ gridColumn: 1, gridRow: i + 2 }}
+            >
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="font-medium text-foreground">
+                  {it.row.staffName || <span className="italic text-muted-foreground">Unlinked staff</span>}
+                </span>
+                {it.row.reason && <Badge variant="outline" className="text-[10px] px-1.5 py-0">{reasonLabel(it.row.reason)}</Badge>}
+                {overlapTag(it.row.id)}
+              </div>
+              {it.row.homeName && <div className="text-xs text-muted-foreground truncate">{it.row.homeName}</div>}
+              <div className="text-xs">{it.datesLabel}</div>
+            </div>
+            {t.days.map((d, c) => (
+              <div
+                key={d.date}
+                className={`border-b border-l border-border/40 ${d.isToday ? "wo-today bg-amber-100/70 dark:bg-amber-900/30" : d.isWeekend ? "wo-weekend bg-muted/60" : ""}`}
+                style={{ gridColumn: c + 2, gridRow: i + 2 }}
+              />
+            ))}
+            <button
+              type="button"
+              className="wo-bar group relative self-center my-2 mx-0.5 h-6 rounded bg-indigo-500 text-white dark:bg-indigo-400 dark:text-indigo-950 text-[11px] font-semibold flex items-center justify-between px-1 focus:outline-none focus:ring-2 focus:ring-ring z-[5]"
+              style={{ gridColumn: `${it.startCol + 2} / ${it.endCol + 3}`, gridRow: i + 2 }}
+              aria-label={`${it.row.staffName || "Unlinked staff"}, ${it.datesLabel}`}
+            >
+              <span>{it.continuesBefore ? "←" : ""}</span>
+              <span>{it.continuesAfter ? "→" : ""}</span>
+              <span className="no-print hidden group-hover:block group-focus:block absolute left-0 top-full mt-1 z-30 w-56 rounded-md border bg-popover text-popover-foreground shadow-md p-2 text-left font-normal text-xs whitespace-normal">
+                <span className="block font-semibold">{it.row.staffName || "Unlinked staff"}</span>
+                {it.row.homeName && <span className="block">{it.row.homeName}</span>}
+                {it.row.reason && <span className="block">{reasonLabel(it.row.reason)}</span>}
+                <span className="block">{it.datesLabel}</span>
+              </span>
+            </button>
+          </React.Fragment>
+        ))}
+      </div>
+    </div>
+  );
+  const renderDay = (day) => (
+    <div key={day.date} className="mt-3 first:mt-0">
+      <div className="wo-day rounded bg-indigo-100 text-indigo-900 dark:bg-indigo-950 dark:text-indigo-200 px-3 py-1 text-xs font-bold uppercase tracking-wider">
+        {day.label}
+      </div>
+      {day.rows.length === 0 ? (
+        <p className="px-3 py-1.5 text-sm text-muted-foreground/70">Nobody off</p>
+      ) : (
+        <ul className="divide-y divide-border/60">
+          {day.rows.map((r) => (
+            <li key={r.id} className="px-3 py-1.5 text-sm flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="font-medium text-foreground">
+                {r.staffName || <span className="italic text-muted-foreground">Unlinked staff</span>}
+              </span>
+              {r.homeName && (
+                <span className="text-muted-foreground flex items-center gap-1"><Home className="w-3 h-3" />{r.homeName}</span>
+              )}
+              {r.reason && <Badge variant="outline" className="text-xs">{reasonLabel(r.reason)}</Badge>}
+              {overlapTag(r.id)}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+  return (
+    <div>
+      <style>{`${view === "timeline" ? "@page { size: landscape; }" : ""}
+      @media print {
+        body * { visibility: hidden !important; }
+        #whos-off-print, #whos-off-print * { visibility: visible !important; }
+        #whos-off-print { position: absolute; left: 0; top: 0; width: 100%; }
+        #whos-off-print :where(*) { color: #000 !important; background: transparent !important; }
+        #whos-off-print .wo-weekend { background: #eee !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+        #whos-off-print .wo-today { background: #fde68a !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+        #whos-off-print .wo-bar { background: #4f46e5 !important; color: #fff !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+        #whos-off-print .wo-scroll { overflow: visible !important; padding-bottom: 0 !important; }
+        #whos-off-print .wo-grid { grid-template-columns: 180px repeat(var(--wo-n, 14), minmax(0, 1fr)) !important; min-width: 0 !important; font-size: 10px; }
+        #whos-off-print .wo-grid > div, #whos-off-print .wo-grid > button { position: static !important; }
+        #whos-off-print .no-print { display: none !important; }
+        #whos-off-print .wo-day, #whos-off-print .wo-month { background: #fff !important; color: #000 !important; border-bottom: 1.5px solid #000; border-radius: 0; }
+        #whos-off-print li, #whos-off-print .wo-day { break-inside: avoid; }
+      }`}</style>
+      <div id="whos-off-print">
+        <div className="flex items-center justify-between gap-3 mb-3">
+          <p className="text-sm font-medium text-foreground">{data.label}</p>
+          <div className="flex items-center gap-2 no-print">
+            <div className="inline-flex rounded-md border overflow-hidden" role="group" aria-label="Who's Off view">
+              {[["timeline", "Timeline"], ["list", "List"], ["day", "By day"]].map(([v, label]) => (
+                <Button key={v} type="button" size="sm" variant={choice === v ? "default" : "ghost"} className="rounded-none" aria-pressed={choice === v} onClick={() => onViewChange(v)}>{label}</Button>
+              ))}
+            </div>
+            <Button type="button" size="sm" variant="outline" onClick={onPrint}>Print</Button>
+          </div>
+        </div>
+        {effective.fellBack && (
+          <p className="no-print text-xs text-muted-foreground mb-3">Timeline works for up to {TIMELINE_MAX_DAYS} days, showing List</p>
+        )}
+        {view === "timeline" ? (
+          extra.items.length === 0 ? (
+            <div className="flex flex-col items-center justify-center h-40 text-muted-foreground">
+              <Calendar className="w-10 h-10 mb-2 opacity-40" />
+              <p>Nobody is off in this view.</p>
+            </div>
+          ) : (
+            <div style={{ "--wo-n": extra.days.length }}>{renderTimeline(extra)}</div>
+          )
+        ) : view === "list" ? (
+          extra.items.length === 0 ? (
+            <div className="flex flex-col items-center justify-center h-40 text-muted-foreground">
+              <Calendar className="w-10 h-10 mb-2 opacity-40" />
+              <p>Nobody is off in this view.</p>
+            </div>
+          ) : showEmptyDays ? (
+            <ul className="divide-y divide-border/60">{extra.items.map(renderPerson)}</ul>
+          ) : (
+            extra.months.map((g) => (
+              <section key={g.key} className="mt-8 first:mt-0">
+                {monthBanner(g.label, g.items.length)}
+                <ul className="divide-y divide-border/60">{g.items.map(renderPerson)}</ul>
+              </section>
+            ))
+          )
+        ) : data.days.length === 0 ? (
+          <div className="flex flex-col items-center justify-center h-40 text-muted-foreground">
+            <Calendar className="w-10 h-10 mb-2 opacity-40" />
+            <p>Nobody is off in this view.</p>
+          </div>
+        ) : showEmptyDays ? (
+          data.days.map(renderDay)
+        ) : (
+          data.months.map((g) => (
+            <section key={g.key} className="mt-8 first:mt-0">
+              {monthBanner(g.label, g.requestCount)}
+              {g.days.map(renderDay)}
+            </section>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+function QueueGrid({ rows, isLoading, emptyText, canDecide, onAcknowledge, onFlag, overrideDatesByNotice, past = false, filterActive = false, onClearFilter }) {
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-48">
@@ -317,21 +535,42 @@ function QueueGrid({ rows, isLoading, emptyText, canDecide, onAcknowledge, onFla
     return (
       <div className="flex flex-col items-center justify-center h-48 text-muted-foreground">
         <Calendar className="w-10 h-10 mb-2 opacity-40" />
-        <p>{emptyText}</p>
+        {filterActive ? (
+          <>
+            <p>No requests include any of those days.</p>
+            <Button variant="outline" size="sm" className="mt-3" onClick={onClearFilter}>Clear</Button>
+          </>
+        ) : (
+          <p>{emptyText}</p>
+        )}
       </div>
     );
   }
+  // Month headers ("NOV 2026"), grouped by START date. Upcoming tabs run
+  // nearest → furthest; Past runs newest first.
+  const groups = groupByMonth(rows, { newestFirst: past });
   return (
-    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-      {rows.map((row) => (
-        <NoticeCard
-          key={row.id}
-          row={row}
-          canDecide={canDecide}
-          onAcknowledge={onAcknowledge}
-          onFlag={onFlag}
-          overrideDates={overrideDatesByNotice?.[row.id]}
-        />
+    <div>
+      {groups.map((g) => (
+        <section key={g.key} className="mt-8 first:mt-0">
+          <div className="flex items-center justify-between gap-3 rounded-md bg-indigo-600 text-white dark:bg-indigo-900 dark:text-indigo-100 px-4 py-2.5 mb-4">
+            <h3 className="text-lg font-bold uppercase tracking-wider">{g.label}</h3>
+            <span className="text-sm font-medium opacity-90">{g.rows.length} request{g.rows.length === 1 ? "" : "s"}</span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {g.rows.map((row) => (
+              <NoticeCard
+                key={row.id}
+                row={row}
+                canDecide={canDecide}
+                onAcknowledge={onAcknowledge}
+                onFlag={onFlag}
+                overrideDates={overrideDatesByNotice?.[row.id]}
+                past={past}
+              />
+            ))}
+          </div>
+        </section>
       ))}
     </div>
   );
@@ -342,6 +581,13 @@ export default function Unavailability() {
   const qc = useQueryClient();
   const [tab, setTab] = useState("submitted");
   const [decision, setDecision] = useState(null); // { row, mode }
+  const [filterFrom, setFilterFrom] = useState("");
+  const [filterTo, setFilterTo] = useState("");
+  // Who's Off keeps its OWN view so the other tabs' filter is unaffected.
+  // offMode: "next14" (default) | "all"; picked dates (offFrom/offTo) override it.
+  const [offMode, setOffMode] = useState("next14");
+  const [offFrom, setOffFrom] = useState("");
+  const [offTo, setOffTo] = useState("");
 
   const isReviewer = canReviewUnavailability(functionalRole, user?.role);
   const seeAllHomes = canReviewAllHomesUnavailability(functionalRole, user?.role);
@@ -393,11 +639,67 @@ export default function Unavailability() {
     return (rows) => rows.filter((r) => r.homeId && set.has(r.homeId));
   }, [seeAllHomes, allowedHomeIds]);
 
-  // Submitted is sorted SHORT NOTICE first — nothing is hidden or dropped, the
-  // riskiest coverage just surfaces before the rest.
-  const submittedRows = useMemo(() => sortSubmitted(scope(submittedQ.data || [])), [submittedQ.data, scope]);
-  const acknowledgedRows = useMemo(() => scope(acknowledgedQ.data || []), [acknowledgedQ.data, scope]);
-  const conflictRows = useMemo(() => scope(conflictQ.data || []), [conflictQ.data, scope]);
+  // Past = last day before today (Pacific). Past requests show ONLY in the
+  // Past tab, whatever their status; the other three tabs are upcoming only.
+  // Ordering and month grouping happen in QueueGrid.
+  const today = todayLA();
+  // Date-range filter (any-day overlap). Blank = no filter; one date = a single day.
+  const filterRange = useMemo(() => normalizeFilterRange(filterFrom, filterTo), [filterFrom, filterTo]);
+  const clearFilter = () => { setFilterFrom(""); setFilterTo(""); };
+  const setRange = (r) => { setFilterFrom(r.from); setFilterTo(r.to); };
+  const allScoped = useMemo(
+    () => [
+      ...scope(submittedQ.data || []),
+      ...scope(acknowledgedQ.data || []),
+      ...scope(conflictQ.data || []),
+    ].filter((r) => overlapsRange(r, filterRange)),
+    [submittedQ.data, acknowledgedQ.data, conflictQ.data, scope, filterRange],
+  );
+
+  const { submittedRows, acknowledgedRows, conflictRows, pastRows } = useMemo(() => {
+    const out = { submittedRows: [], acknowledgedRows: [], conflictRows: [], pastRows: [] };
+    allScoped.forEach((r) => {
+      if (isPastNotice(r, today)) out.pastRows.push(r);
+      else if (r.status === STATUS.SUBMITTED) out.submittedRows.push(r);
+      else if (r.status === STATUS.ACKNOWLEDGED) out.acknowledgedRows.push(r);
+      else if (r.status === STATUS.CONFLICT) out.conflictRows.push(r);
+    });
+    return out;
+  }, [allScoped, today]);
+  // Who's Off: acknowledged only, any date (the view decides what is in range).
+  const whosOff = useMemo(
+    () => buildWhosOff(
+      scope(acknowledgedQ.data || []),
+      resolveWhosOffView({ mode: offMode, from: offFrom, to: offTo }, today),
+      today,
+    ),
+    [acknowledgedQ.data, scope, offMode, offFrom, offTo, today],
+  );
+  const offPicked = !!(offFrom || offTo);
+  // "Timeline" (default), "List" or "By day"; remembered in the browser,
+  // "Timeline" if storage is blocked or empty.
+  const [offView, setOffView] = useState(() => readWhosOffViewPref());
+  const changeOffView = (v) => { setOffView(v); writeWhosOffViewPref(v); };
+  const offViewRange = useMemo(
+    () => resolveWhosOffView({ mode: offMode, from: offFrom, to: offTo }, today),
+    [offMode, offFrom, offTo, today],
+  );
+  // A Timeline over more than 31 days is DRAWN as the List; the saved choice stays.
+  const offEffective = whosOffEffectiveView(offView, offViewRange);
+  const offOverlapIds = useMemo(
+    () => findOverlappingRequestIds(scope(acknowledgedQ.data || [])),
+    [acknowledgedQ.data, scope],
+  );
+  const whosOffExtra = useMemo(() => {
+    const rows = scope(acknowledgedQ.data || []);
+    if (offEffective.view === "timeline") return buildWhosOffTimeline(rows, offViewRange, today);
+    if (offEffective.view === "list") return buildWhosOffList(rows, offViewRange, today);
+    return null;
+  }, [offEffective.view, acknowledgedQ.data, scope, offViewRange, today]);
+  const resetOff = () => { setOffMode("next14"); setOffFrom(""); setOffTo(""); };
+  const setOffRange = (r) => { setOffFrom(r.from); setOffTo(r.to); };
+  const currentCount = { submitted: submittedRows, acknowledged: acknowledgedRows, conflict: conflictRows, past: pastRows }[tab]?.length ?? 0;
+  // The banner counts upcoming requests only.
   const shortNoticeCount = submittedRows.filter((r) => r.shortNotice).length;
 
   // Which of the notices on screen were overridden on the scheduling board, and
@@ -407,8 +709,8 @@ export default function Unavailability() {
   // override — and that history is exactly what a reviewer looking at the
   // Conflict tab needs to see.
   const visibleNoticeIds = useMemo(
-    () => [...new Set([...submittedRows, ...acknowledgedRows, ...conflictRows].map((r) => r.id).filter(Boolean))].sort(),
-    [submittedRows, acknowledgedRows, conflictRows],
+    () => [...new Set([...submittedRows, ...acknowledgedRows, ...conflictRows, ...pastRows].map((r) => r.id).filter(Boolean))].sort(),
+    [submittedRows, acknowledgedRows, conflictRows, pastRows],
   );
   const overridesQ = useQuery({
     queryKey: ["unavailability-overrides", visibleNoticeIds],
@@ -466,7 +768,7 @@ export default function Unavailability() {
       {shortNoticeCount > 0 && (
         <div className="rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 p-2 text-xs text-amber-800 dark:text-amber-300 mb-4 flex items-center gap-1.5">
           <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-          {shortNoticeCount} notice{shortNoticeCount === 1 ? "" : "s"} came in under {EXPECTED_NOTICE_DAYS} days — sorted to the top so you can staff them first.
+          {shortNoticeCount} notice{shortNoticeCount === 1 ? "" : "s"} came in under {EXPECTED_NOTICE_DAYS} days — look for the SHORT NOTICE tag so you can staff them first.
         </div>
       )}
 
@@ -478,9 +780,76 @@ export default function Unavailability() {
               <span className="ml-1 rounded-full bg-blue-600 text-white text-[10px] font-bold px-1.5 py-0.5 leading-none">{submittedRows.length}</span>
             )}
           </TabsTrigger>
-          <TabsTrigger value="acknowledged">Acknowledged</TabsTrigger>
-          <TabsTrigger value="conflict">Conflict</TabsTrigger>
+          <TabsTrigger value="acknowledged" className="gap-1.5">
+            Acknowledged
+            {acknowledgedRows.length > 0 && (
+              <span className="ml-1 rounded-full bg-green-600 text-white text-[10px] font-bold px-1.5 py-0.5 leading-none">{acknowledgedRows.length}</span>
+            )}
+          </TabsTrigger>
+          <TabsTrigger value="conflict" className="gap-1.5">
+            Conflict
+            {conflictRows.length > 0 && (
+              <span className="ml-1 rounded-full bg-red-600 text-white text-[10px] font-bold px-1.5 py-0.5 leading-none">{conflictRows.length}</span>
+            )}
+          </TabsTrigger>
+          <TabsTrigger value="whosoff" className="gap-1.5">
+            Who's Off
+            {whosOff.count > 0 && (
+              <span className="ml-1 rounded-full bg-indigo-600 text-white text-[10px] font-bold px-1.5 py-0.5 leading-none">{whosOff.count}</span>
+            )}
+          </TabsTrigger>
+          <TabsTrigger value="past" className="gap-1.5">
+            Past
+            {pastRows.length > 0 && (
+              <span className="ml-1 rounded-full bg-slate-500 text-white text-[10px] font-bold px-1.5 py-0.5 leading-none">{pastRows.length}</span>
+            )}
+          </TabsTrigger>
         </TabsList>
+
+        {tab === "whosoff" ? (
+          <div className="mt-4 rounded-md border bg-muted/30 p-3">
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="text-xs font-medium text-muted-foreground">
+                From
+                <Input type="date" className="mt-1 w-40" value={offFrom} onChange={(e) => setOffFrom(e.target.value)} />
+              </label>
+              <label className="text-xs font-medium text-muted-foreground">
+                To
+                <Input type="date" className="mt-1 w-40" value={offTo} onChange={(e) => setOffTo(e.target.value)} />
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" size="sm" variant={!offPicked && offMode === "next14" ? "default" : "outline"} onClick={resetOff}>Next 14 Days</Button>
+                <Button type="button" size="sm" variant={!offPicked && offMode === "all" ? "default" : "outline"} onClick={() => { setOffFrom(""); setOffTo(""); setOffMode("all"); }}>Show all upcoming</Button>
+                <Button type="button" size="sm" variant="outline" onClick={() => setOffRange(thisMonthRange(today))}>This month</Button>
+                <Button type="button" size="sm" variant="outline" onClick={() => setOffRange(nextMonthRange(today))}>Next month</Button>
+                <Button type="button" size="sm" variant="ghost" onClick={resetOff}>Clear</Button>
+              </div>
+            </div>
+          </div>
+        ) : (
+        <div className="mt-4 rounded-md border bg-muted/30 p-3">
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="text-xs font-medium text-muted-foreground">
+              From
+              <Input type="date" className="mt-1 w-40" value={filterFrom} onChange={(e) => setFilterFrom(e.target.value)} />
+            </label>
+            <label className="text-xs font-medium text-muted-foreground">
+              To
+              <Input type="date" className="mt-1 w-40" value={filterTo} onChange={(e) => setFilterTo(e.target.value)} />
+            </label>
+            <div className="flex gap-2">
+              <Button type="button" size="sm" variant="outline" onClick={() => setRange(thisMonthRange(today))}>This month</Button>
+              <Button type="button" size="sm" variant="outline" onClick={() => setRange(nextMonthRange(today))}>Next month</Button>
+              <Button type="button" size="sm" variant="ghost" onClick={clearFilter} disabled={!filterRange}>Clear</Button>
+            </div>
+          </div>
+          {filterRange && (
+            <p className="text-xs text-muted-foreground mt-2">
+              Showing {currentCount} request{currentCount === 1 ? "" : "s"} that include any day from {fmtDate(filterRange.from)} to {fmtDate(filterRange.to)}
+            </p>
+          )}
+        </div>
+        )}
 
         <TabsContent value="submitted" className="mt-4">
           <QueueGrid
@@ -488,16 +857,34 @@ export default function Unavailability() {
             isLoading={submittedQ.isLoading || homeScopePending}
             emptyText="Nothing new — no caregiver has told us about upcoming days."
             canDecide={canDecide}
+            filterActive={!!filterRange}
+            onClearFilter={clearFilter}
             onAcknowledge={(row) => setDecision({ row, mode: "acknowledge" })}
             onFlag={(row) => setDecision({ row, mode: "conflict" })}
             overrideDatesByNotice={overrideDatesByNotice}
           />
         </TabsContent>
         <TabsContent value="acknowledged" className="mt-4">
-          <QueueGrid rows={acknowledgedRows} isLoading={acknowledgedQ.isLoading || homeScopePending} emptyText="Nothing acknowledged yet." canDecide={false} overrideDatesByNotice={overrideDatesByNotice} />
+          <QueueGrid rows={acknowledgedRows} isLoading={acknowledgedQ.isLoading || homeScopePending} emptyText="Nothing upcoming has been acknowledged." canDecide={false} filterActive={!!filterRange} onClearFilter={clearFilter} overrideDatesByNotice={overrideDatesByNotice} />
         </TabsContent>
         <TabsContent value="conflict" className="mt-4">
-          <QueueGrid rows={conflictRows} isLoading={conflictQ.isLoading || homeScopePending} emptyText="No coverage conflicts flagged." canDecide={false} overrideDatesByNotice={overrideDatesByNotice} />
+          <QueueGrid rows={conflictRows} isLoading={conflictQ.isLoading || homeScopePending} emptyText="No upcoming coverage conflicts." canDecide={false} filterActive={!!filterRange} onClearFilter={clearFilter} overrideDatesByNotice={overrideDatesByNotice} />
+        </TabsContent>
+        <TabsContent value="whosoff" className="mt-4">
+          <WhosOffList
+            data={whosOff}
+            extra={whosOffExtra}
+            choice={offView}
+            effective={offEffective}
+            onViewChange={changeOffView}
+            overlapIds={offOverlapIds}
+            isLoading={acknowledgedQ.isLoading || homeScopePending}
+            showEmptyDays={!offPicked && offMode === "next14"}
+            onPrint={() => window.print()}
+          />
+        </TabsContent>
+        <TabsContent value="past" className="mt-4">
+          <QueueGrid rows={pastRows} past isLoading={(submittedQ.isLoading || acknowledgedQ.isLoading || conflictQ.isLoading) || homeScopePending} emptyText="No past requests." canDecide={false} filterActive={!!filterRange} onClearFilter={clearFilter} overrideDatesByNotice={overrideDatesByNotice} />
         </TabsContent>
       </Tabs>
 

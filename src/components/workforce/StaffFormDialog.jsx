@@ -66,6 +66,10 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
   // facilities; on save each group expands to one StaffRoleAssignment row per
   // facility. `loadedRows` holds the rows fetched for this staff so we can diff.
   const [roleGroups, setRoleGroups] = useState([]);
+  // The person's DEFAULT pay rate (staff.pay_rate / pay_rate_type): applies at
+  // every home. Each role group's `home_rates` holds only the homes that pay a
+  // DIFFERENT rate; a blank there means "uses the default".
+  const [defaultPay, setDefaultPay] = useState({ pay_rate: "", pay_rate_type: "" });
   const [loadedRows, setLoadedRows] = useState([]);
   // Deposit into another person's account (payroll roles only). Seeded from
   // the staff row on open; only CHANGED fields are ever written.
@@ -117,7 +121,10 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
 
   // Existing per-facility role rows for this staff (HR dimension).
   const { data: existingRoleRows = [] } = useQuery({
-    queryKey: ["staff-role-assignments", staff?.id],
+    // Keyed on pay visibility like StaffDetail: rows cached without the pay
+    // columns must never seed a payroll viewer's form (a save would blank
+    // every home override).
+    queryKey: ["staff-role-assignments", staff?.id, { payRates: showPayroll }],
     queryFn: () => base44.entities.StaffRoleAssignment.filter({ staff_id: staff.id }),
     enabled: !!staff?.id && open,
   });
@@ -162,8 +169,9 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
   // form shows their real role instead of blank.
   useEffect(() => {
     if (!open) return;
+    setDefaultPay({ pay_rate: staff?.pay_rate ?? "", pay_rate_type: staff?.pay_rate_type ?? "" });
     if (!staff) {
-      setRoleGroups([{ key: newGroupKey(), staff_role: "caregiver", facility_ids: [], is_primary: true, ...EMPTY_PAY }]);
+      setRoleGroups([{ key: newGroupKey(), staff_role: "caregiver", facility_ids: [], is_primary: true, ...EMPTY_PAY, home_rates: {} }]);
       setLoadedRows([]);
       return;
     }
@@ -188,6 +196,12 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
           pay_frequency: src?.pay_frequency ?? "",
           pay_cycle_start_date: src?.pay_cycle_start_date ?? "",
           pay_one_time_date: src?.pay_one_time_date ?? "",
+          // Homes whose row carries its OWN rate. Rows with no rate use the default.
+          home_rates: Object.fromEntries(
+            rows
+              .filter(x => x.pay_rate != null && x.pay_rate !== "")
+              .map(x => [x.facility_id, { pay_rate: x.pay_rate, pay_rate_type: x.pay_rate_type ?? "" }]),
+          ),
         };
       });
       if (!groups.some(g => g.is_primary) && groups[0]) groups[0].is_primary = true;
@@ -205,6 +219,9 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
         pay_frequency: staff.pay_frequency ?? "",
         pay_cycle_start_date: staff.pay_cycle_start_date ?? "",
         pay_one_time_date: "",
+        // Pre-backfill: the legacy staff-level pay IS the default now, so no
+        // home needs its own rate.
+        home_rates: {},
       }]);
       setLoadedRows([]);
     }
@@ -223,6 +240,13 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
   const setGroupPay = (key, field, value) =>
     setRoleGroups(gs => gs.map(g => (g.key === key ? { ...g, [field]: value } : g)));
 
+  const setHomeRate = (key, facilityId, field, value) =>
+    setRoleGroups(gs => gs.map(g => {
+      if (g.key !== key) return g;
+      const cur = (g.home_rates || {})[facilityId] || { pay_rate: "", pay_rate_type: "" };
+      return { ...g, home_rates: { ...(g.home_rates || {}), [facilityId]: { ...cur, [field]: value } } };
+    }));
+
   const toggleGroupFacility = (key, facilityId) =>
     setRoleGroups(gs => gs.map(g => {
       if (g.key !== key) return g;
@@ -236,7 +260,7 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
   const addGroup = () => {
     const used = new Set(roleGroups.map(g => g.staff_role));
     const nextRole = (STAFF_ROLE_OPTIONS.find(o => !used.has(o.value)) || STAFF_ROLE_OPTIONS[0]).value;
-    setRoleGroups(gs => [...gs, { key: newGroupKey(), staff_role: nextRole, facility_ids: [], is_primary: gs.length === 0, ...EMPTY_PAY }]);
+    setRoleGroups(gs => [...gs, { key: newGroupKey(), staff_role: nextRole, facility_ids: [], is_primary: gs.length === 0, ...EMPTY_PAY, home_rates: {} }]);
   };
 
   const removeGroup = (key) =>
@@ -305,9 +329,11 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
       // never spread the form (which carries phantom keys like address_* /
       // assigned_facility_ids / tax_id_encrypted). We also OMIT every field the
       // dialog does not manage — payout_llc_override, notes, payment_method,
-      // pay_*, needs_facility_assignment — so a save can never blank live
-      // production data. `aka_names` IS managed here (parsed from akaText, below).
-      // Pay is written to staff_role_assignment (below), never mirrored here.
+      // pay_frequency / pay_cycle_*, needs_facility_assignment — so a save can
+      // never blank live production data. `aka_names` IS managed here (parsed
+      // from akaText, below). The DEFAULT pay_rate / pay_rate_type are added
+      // below for payroll viewers only, and only when changed; a home that pays
+      // differently carries its own rate on staff_role_assignment (below).
       //
       // aka_names: comma-separated aliases -> deduped TEXT[]. Seeded from the
       // existing value on open, so a normal save preserves them; an empty array
@@ -339,6 +365,13 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
         const depErr = depositFormError(deposit, staff?.id || null);
         if (depErr) throw new Error(depErr);
         Object.assign(staffPayload, depositFieldsPatch(staff, deposit));
+        // The DEFAULT pay rate (applies at every home). Payroll viewers only —
+        // everyone else never received staff.pay_rate (stripped at fetch), so
+        // naming it for them would blank it. Only sent when it changed.
+        const nextRate = defaultPay.pay_rate === "" || defaultPay.pay_rate == null ? null : Number(defaultPay.pay_rate);
+        const nextType = nextRate == null ? (defaultPay.pay_rate_type || null) : (defaultPay.pay_rate_type || "daily");
+        if (nextRate !== (staff?.pay_rate ?? null)) staffPayload.pay_rate = nextRate;
+        if (nextType !== (staff?.pay_rate_type ?? null)) staffPayload.pay_rate_type = nextType;
       }
 
       // The tax id is NOT written here. staff has no tax_id_encrypted column, and
@@ -424,6 +457,7 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
       // pay is left as it is. See lib/staffRoleRows.js.
       const { upserts: desired, deletes } = planRoleAssignmentSave({
         roleGroups, staffId, primaryGroup, primaryFacilityId, loadedRows, includePay: showPayroll,
+        defaultPay,
       });
       const roleErrors = [];
 
@@ -595,6 +629,47 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
             )}
           </div>
 
+          {/* Default pay rate — one rate for this person at every home
+              (staff.pay_rate / pay_rate_type), payroll-restricted. A home only
+              needs its own rate when it pays differently (below, per role). */}
+          {showPayroll && (
+            <div className="border rounded-lg p-3 space-y-2">
+              <Label className="text-sm font-semibold">Default pay rate</Label>
+              <p className="text-xs text-muted-foreground -mt-1">Applies at all homes unless a home below has a different rate.</p>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <Label className="text-xs">Rate Amount</Label>
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground text-sm">$</span>
+                    <Input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      className="pl-6"
+                      aria-label="Default pay rate amount"
+                      value={defaultPay.pay_rate ?? ""}
+                      onChange={e => setDefaultPay(d => ({ ...d, pay_rate: e.target.value ? parseFloat(e.target.value) : "" }))}
+                      placeholder="0.00"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <Label className="text-xs">Rate Type</Label>
+                  <Select value={defaultPay.pay_rate_type || ""} onValueChange={v => setDefaultPay(d => ({ ...d, pay_rate_type: v }))}>
+                    <SelectTrigger aria-label="Default pay rate type"><SelectValue placeholder="Select..." /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="daily">Daily</SelectItem>
+                      <SelectItem value="monthly">Monthly</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              {(defaultPay.pay_rate === "" || defaultPay.pay_rate == null) && (
+                <p className="text-xs text-amber-700">No default rate: this person is paid only at homes that have their own rate below.</p>
+              )}
+            </div>
+          )}
+
           {/* Roles & Facilities — group by role, each role spans 1+ facilities */}
           <div className="space-y-3">
             <div className="flex items-center justify-between">
@@ -669,34 +744,50 @@ export default function StaffFormDialog({ open, onOpenChange, staff }) {
                   {/* Pay Rate & Schedule — per role, payroll-restricted */}
                   {showPayroll && (
                     <div className="border-t pt-3 space-y-3">
-                      <p className="text-xs font-semibold text-muted-foreground">Pay Rate &amp; Schedule</p>
-                      <div className="grid grid-cols-2 gap-3">
-                        <div>
-                          <Label className="text-xs">Rate Amount</Label>
-                          <div className="relative">
-                            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground text-sm">$</span>
-                            <Input
-                              type="number"
-                              min="0"
-                              step="0.01"
-                              className="pl-6"
-                              value={g.pay_rate ?? ""}
-                              onChange={e => setGroupPay(g.key, "pay_rate", e.target.value ? parseFloat(e.target.value) : "")}
-                              placeholder="0.00"
-                            />
-                          </div>
+                      <p className="text-xs font-semibold text-muted-foreground">Different rate at a specific home (optional)</p>
+                      {g.facility_ids.length === 0 ? (
+                        <p className="text-xs text-muted-foreground">Pick a facility above to set a different rate there.</p>
+                      ) : (
+                        <div className="space-y-1.5">
+                          <p className="text-xs text-muted-foreground">
+                            Leave blank to use the default pay rate. Only fill this in when this home pays a different rate.
+                          </p>
+                          {g.facility_ids.map(fid => {
+                            const fac = facilities.find(x => x.id === fid);
+                            const o = g.home_rates?.[fid] || {};
+                            const hasOverride = o.pay_rate !== "" && o.pay_rate != null;
+                            return (
+                              <div key={fid} className="grid grid-cols-[1fr_7rem_7rem] items-center gap-2">
+                                <span className="text-sm truncate" title={fac?.name || fid}>{fac?.name || fid}</span>
+                                <div className="relative">
+                                  <span className="absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground text-sm">$</span>
+                                  <Input
+                                    type="number"
+                                    min="0"
+                                    step="0.01"
+                                    className="pl-5 h-8"
+                                    aria-label={`Different rate at ${fac?.name || "this home"}`}
+                                    value={o.pay_rate ?? ""}
+                                    onChange={e => setHomeRate(g.key, fid, "pay_rate", e.target.value ? parseFloat(e.target.value) : "")}
+                                    placeholder="Default"
+                                  />
+                                </div>
+                                <Select
+                                  value={o.pay_rate_type || ""}
+                                  onValueChange={v => setHomeRate(g.key, fid, "pay_rate_type", v)}
+                                  disabled={!hasOverride}
+                                >
+                                  <SelectTrigger className="h-8"><SelectValue placeholder={hasOverride ? "Type..." : "—"} /></SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="daily">Daily</SelectItem>
+                                    <SelectItem value="monthly">Monthly</SelectItem>
+                                  </SelectContent>
+                                </Select>
+                              </div>
+                            );
+                          })}
                         </div>
-                        <div>
-                          <Label className="text-xs">Rate Type</Label>
-                          <Select value={g.pay_rate_type || ""} onValueChange={v => setGroupPay(g.key, "pay_rate_type", v)}>
-                            <SelectTrigger><SelectValue placeholder="Select..." /></SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="daily">Daily</SelectItem>
-                              <SelectItem value="monthly">Monthly</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </div>
-                      </div>
+                      )}
                       <div>
                         <Label className="text-xs">Pay Frequency</Label>
                         <Select

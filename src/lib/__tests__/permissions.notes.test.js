@@ -26,8 +26,8 @@ describe("canAccessNoteType — full role × type × action matrix", () => {
     }
   });
 
-  it("placement_agent: nothing", () => {
-    for (const t of NOTE_TYPES) expect(canAccessNoteType("placement_agent", t)).toBe(false);
+  it("placement_agent: all five types (owner decision 2026-11-12)", () => {
+    for (const t of NOTE_TYPES) expect(canAccessNoteType("placement_agent", t)).toBe(true);
   });
 
   it("compliance_manager: explicitly excluded from everything", () => {

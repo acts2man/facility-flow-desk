@@ -27,6 +27,7 @@ import { findRegisterMatchesForTransaction, clearCheck } from "@/lib/checkCleari
 import { byResidentName, byStaffName, byFacilityOrder, facilityOptionsForTransaction, matchVendorRuleForTransaction, resolveRuleVendorLink } from "@/lib/codingSort";
 import { PENDING_CODING_STATUS } from "@/lib/codingQueue";
 import { llcShortName } from "@/lib/llcLabel";
+import { buildCompanyLevelChecker, COMPANY_LEVEL_VALUE, facilityIdFromPick } from "@/lib/companyLevelCoding";
 import { isDepositTransaction } from "@/lib/financeUtils";
 import { isGiftCard1099Category, isGiftCard1099CategoryId, giftCardRowMissingWorker, allocationsHaveGiftCardWorkerGap } from "@/lib/contractorWelfare";
 import { allocationIsPniEligible, findPniMatchesForAllocation } from "@/lib/pniMatching";
@@ -192,7 +193,9 @@ function NotesDialog({ isOpen, notes, onClose, onSave }) {
   );
 }
 
-export function AllocationRow({ alloc, categories, facilities, residents, staff, onChange, onRemove }) {
+// companyLevelLabel: flagged company — first dropdown option is the company itself (blank home).
+// hideFacility: zero-home company — no home dropdown at all (blank home).
+export function AllocationRow({ alloc, categories, facilities, residents, staff, onChange, onRemove, companyLevelLabel = null, hideFacility = false }) {
   const [notesDialogOpen, setNotesDialogOpen] = useState(false);
   const selectedFacility = facilities.find(f => f.id === alloc.facility_id);
   // Gift-card / cash (1099-reportable) allocations MUST name the worker the
@@ -220,19 +223,25 @@ export function AllocationRow({ alloc, categories, facilities, residents, staff,
     <>
       <div className="space-y-3 p-4 border border-border rounded-md bg-muted/20">
         <div className="grid grid-cols-2 gap-4">
+          {!hideFacility && (
           <div>
             <Label className="text-xs mb-2 block font-semibold">Facility</Label>
-            <Select value={alloc.facility_id || ""} onValueChange={v => onChange({ ...alloc, facility_id: v })}>
+            <Select
+              value={companyLevelLabel ? (alloc.facility_id || COMPANY_LEVEL_VALUE) : (alloc.facility_id || "")}
+              onValueChange={v => onChange({ ...alloc, facility_id: facilityIdFromPick(v) || "" })}
+            >
               <SelectTrigger className="h-9 text-sm">
                 <SelectValue placeholder="Select facility">
-                  {selectedFacility ? selectedFacility.name : "Select facility"}
+                  {selectedFacility ? selectedFacility.name : (companyLevelLabel || "Select facility")}
                 </SelectValue>
               </SelectTrigger>
               <SelectContent>
+                {companyLevelLabel && <SelectItem value={COMPANY_LEVEL_VALUE}>{companyLevelLabel}</SelectItem>}
                 {sortedFacilities.map(f => <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>
+          )}
           <div>
             <Label className="text-xs mb-2 block font-semibold">Category</Label>
             <Select value={alloc.expense_category_id || ""} onValueChange={v => onChange({ ...alloc, expense_category_id: v })}>
@@ -447,7 +456,7 @@ function CreateRuleDialog({ vendorName, vendorId, categoryId, categories, isOpen
   );
 }
 
-function CodingModal({ transaction, categories, facilities, residents, staff, llcId, onClose, onSaved }) {
+function CodingModal({ transaction, categories, facilities, residents, staff, llcId, companyLevelInfo, onClose, onSaved }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const fileRef = useRef(null);
@@ -468,7 +477,13 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
 
   // Pre-select facility: the single LLC facility when there is one, else the
   // transaction's own facility_id (auto-assigned from BankAccount) if present.
-  const defaultFacilityId = autoFacilityId || transaction.facility_id || "";
+  // Company-level companies (flagged, or zero homes): blank home, never a rule's
+  // home, never a census split. Flagged companies keep the home dropdown with the
+  // company itself as the first option; zero-home companies show no dropdown.
+  const companyLevelRow = !!companyLevelInfo?.isCompanyLevel(llcId);
+  const companyFlagged = !!companyLevelInfo?.isFlagged(llcId);
+  const companyLevelLabel = companyLevelRow && companyFlagged ? companyLevelInfo.label(llcId) : null;
+  const defaultFacilityId = companyLevelRow ? "" : (autoFacilityId || transaction.facility_id || "");
 
   const [allocations, setAllocations] = useState([
     { 
@@ -491,7 +506,7 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
   // has more than one facility (a single-home company just assigns directly).
   const [censusSplitMode, setCensusSplitMode] = useState(false);
   const [censusCategoryId, setCensusCategoryId] = useState("");
-  const llcHasMultipleFacilities = facilityOptions.length > 1;
+  const llcHasMultipleFacilities = facilityOptions.length > 1 && !companyLevelRow;
   const txAmountForCensus = Math.abs(transaction.amount || 0);
   // Same cache key as CensusSplitPreview below — this is a read of the same
   // query, used only to gate the Save button on "census data exists".
@@ -667,7 +682,7 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
     if (!ruleApplied.current) {
       ruleApplied.current = true;
       setAllocations([{
-        facility_id: match.facility_id || defaultFacilityId,
+        facility_id: companyLevelRow ? "" : (match.facility_id || defaultFacilityId),
         expense_category_id: match.category_id,
         resident_id: null,
         staff_id: staffId,
@@ -713,7 +728,7 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
       const v = vendorById[check.vendor_id];
       if (v) setVendorName(vendorLabel(v));
     }
-    setAllocations(allocationsFromCheck(check, defaultFacilityId, txAmount));
+    setAllocations(allocationsFromCheck(check, defaultFacilityId, txAmount).map(a => (companyLevelRow ? { ...a, facility_id: "" } : a)));
   };
 
   // Exactly one candidate → auto-prefill (still requires the coder to Save).
@@ -773,7 +788,7 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
       prev.length === 1
         ? [{
             ...prev[0],
-            facility_id: engineSuggestion.suggested_facility_id || prev[0].facility_id,
+            facility_id: companyLevelRow ? "" : (engineSuggestion.suggested_facility_id || prev[0].facility_id),
             expense_category_id: engineSuggestion.suggested_category_id || prev[0].expense_category_id,
           }]
         : prev
@@ -1228,6 +1243,8 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
                      alloc={a}
                      categories={categories}
                      facilities={facilityOptions}
+                     companyLevelLabel={companyLevelLabel}
+                     hideFacility={companyLevelRow && !companyFlagged}
                      residents={residents}
                      staff={staff}
                      onChange={updated => setAllocations(prev => prev.map((x, j) => j === i ? updated : x))}
@@ -1359,7 +1376,7 @@ function BulkResultDialog({ result, onClose }) {
 // TransactionAllocation.create + validateAndCodeTransaction path used by single
 // coding — never bypassing validation. Facility for each transaction is
 // resolved from its own LLC via the single-facility auto-select rule.
-function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules, staff, llcKeyForRow, onDone }) {
+function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules, staff, llcKeyForRow, companyLevelInfo, onDone }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [categoryId, setCategoryId] = useState("");
@@ -1406,6 +1423,11 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
   // LLC-scoped facility options for one row, via the SAME helper the
   // single-coding modal and rule-suggested bulk path use (facilityOptionsForTransaction,
   // src/lib/codingSort.js — CLAUDE.md §3 rule 3: Facility.llc_id is the scope key).
+  // Company-level rows (flagged company, or zero homes) are coded with a blank
+  // home — never a census split, never a rule's home.
+  const isCompanyLevelRow = (t) => !!companyLevelInfo?.isCompanyLevel(llcKeyForRow(t));
+  const isFlaggedRow = (t) => !!companyLevelInfo?.isFlagged(llcKeyForRow(t));
+
   const facilityOptionsForRow = (t) =>
     facilityOptionsForTransaction(facilities, { ...t, llc_id: llcKeyForRow(t) });
 
@@ -1426,7 +1448,8 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
   const allPickerOptions = singleLlcKey
     ? facilityOptionsForTransaction(facilities, { llc_id: singleLlcKey })
     : { options: [], autoFacilityId: "" };
-  const showAllHomePicker = useAssignHome && !isMultiLlc && allPickerOptions.options.length > 1;
+  const singleLlcIsCompanyLevel = !!singleLlcKey && !!companyLevelInfo?.isCompanyLevel(singleLlcKey);
+  const showAllHomePicker = useAssignHome && !isMultiLlc && !singleLlcIsCompanyLevel && allPickerOptions.options.length > 1;
 
   // Resolved facility for one row: an explicit per-row override always wins;
   // otherwise a single-LLC selection follows the "all" picker (falling back to
@@ -1438,6 +1461,8 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
     if (Object.prototype.hasOwnProperty.call(rowFacilityOverrides, t.id)) {
       return rowFacilityOverrides[t.id];
     }
+    // Company-level row: the company itself unless a person picked a home.
+    if (isCompanyLevelRow(t)) return COMPANY_LEVEL_VALUE;
     const { autoFacilityId } = facilityOptionsForRow(t);
     if (singleLlcKey) return allHomeFacilityId || allPickerOptions.autoFacilityId || autoFacilityId || "";
     return autoFacilityId || "";
@@ -1480,6 +1505,7 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
       // fixed-category mode), then the whole allocation write + status flip
       // is delegated to split_transaction_by_census.
       if (useCensusSplit) {
+        if (isCompanyLevelRow(t)) return { reason: "company-level company — never split by census" };
         if (!categoryId) return { reason: "no category" };
         if (isGiftCard1099CategoryId(categories, categoryId)) {
           return { reason: "1099 gift-card category — code individually to assign the worker" };
@@ -1507,8 +1533,11 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
         if (isGiftCard1099CategoryId(categories, categoryId)) {
           return { reason: "1099 gift-card category — code individually to assign the worker" };
         }
-        const facilityId = effectiveFacilityIdForRow(t);
-        if (!facilityId) return { reason: "no home selected for this row" };
+        const picked = effectiveFacilityIdForRow(t);
+        if (!picked) return { reason: "no home selected for this row" };
+        // Company-level pick (or a company-level company's default) -> blank home.
+        const facilityId = facilityIdFromPick(picked);
+        if (!facilityId && !isCompanyLevelRow(t)) return { reason: "no home selected for this row" };
 
         if (payeeVendorId || vendorName) {
           await base44.entities.BankTransaction.update(t.id, {
@@ -1549,7 +1578,10 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
       // fallback applies). Multi-facility / unresolvable → manual.
       const resolvedTx = { ...t, llc_id: llcKeyForRow(t) };
       const { autoFacilityId } = facilityOptionsForTransaction(facilities, resolvedTx);
-      if (!autoFacilityId) return { reason: "needs manual facility (LLC has multiple facilities)" };
+      const companyLevelRow = isCompanyLevelRow(t);
+      if (!autoFacilityId && !companyLevelRow) return { reason: "needs manual facility (LLC has multiple facilities)" };
+      // Company level writes a blank home; never a rule's home.
+      const rowFacilityId = companyLevelRow ? null : autoFacilityId;
 
       // Category: fixed, or each transaction's own rule-suggested category.
       //
@@ -1603,7 +1635,7 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
       // non-contractor vendors) — no worker picker exists in bulk.
       await base44.entities.TransactionAllocation.create({
         bank_transaction_id: t.id,
-        facility_id: toUuidOrNull(autoFacilityId),
+        facility_id: toUuidOrNull(rowFacilityId),
         expense_category_id: toUuidOrNull(cat),
         resident_id: null,
         staff_id: toUuidOrNull(rowStaffId),
@@ -1809,7 +1841,10 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
             <div className="max-h-56 overflow-y-auto space-y-1 pt-1">
               {selectedTransactions.map(t => {
                 const { options } = facilityOptionsForRow(t);
-                if (options.length <= 1) return null;
+                // Zero-home company: no dropdown. Flagged company: dropdown stays,
+                // company itself first, then its homes (resident money in/out).
+                if (isCompanyLevelRow(t) && !isFlaggedRow(t)) return null;
+                if (!isCompanyLevelRow(t) && options.length <= 1) return null;
                 const isOverridden = Object.prototype.hasOwnProperty.call(rowFacilityOverrides, t.id);
                 const value = effectiveFacilityIdForRow(t);
                 return (
@@ -1820,6 +1855,9 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
                     <Select value={value} onValueChange={(v) => setRowOverride(t.id, v)}>
                       <SelectTrigger className="h-7 text-xs w-48"><SelectValue placeholder="Select home" /></SelectTrigger>
                       <SelectContent>
+                        {isCompanyLevelRow(t) && (
+                          <SelectItem value={COMPANY_LEVEL_VALUE}>{companyLevelInfo.label(llcKeyForRow(t))}</SelectItem>
+                        )}
                         {[...options].sort(byFacilityOrder).map(f => (
                           <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>
                         ))}
@@ -2453,6 +2491,10 @@ export default function ExpenseCoding() {
   // allocation with a null/blank facility_id. Reconciled rows are excluded
   // from every "Accept all" candidate list (they can't be recoded) but still
   // display under whichever section they'd otherwise classify into.
+  // Company-level companies (flagged, or zero homes): rows are always "ready" and
+  // coded with a blank home. See src/lib/companyLevelCoding.js.
+  const companyLevelInfo = useMemo(() => buildCompanyLevelChecker(llcs, facilities), [llcs, facilities]);
+
   const groupedQueue = useMemo(() => {
     const A1 = [];
     const A2 = [];
@@ -2464,7 +2506,7 @@ export default function ExpenseCoding() {
         C.push({ t });
         continue;
       }
-      const classified = classifyPendingRow(t, { vendorRules, checkRegisterIndex, llcKeyForRow, facilities });
+      const classified = classifyPendingRow(t, { vendorRules, checkRegisterIndex, llcKeyForRow, facilities, isCompanyLevel: companyLevelInfo.isCompanyLevel });
       if (classified.section === "A1") A1.push({ t, ...classified });
       else if (classified.section === "A2") A2.push({ t, ...classified });
       else if (classified.section === "B1") B1.push({ t, ...classified });
@@ -2472,7 +2514,7 @@ export default function ExpenseCoding() {
       else C.push({ t });
     }
     return { A1, A2, B1, B2, C };
-  }, [filtered, vendorRules, checkRegisterIndex, facilities, llcKeyForRow]);
+  }, [filtered, vendorRules, checkRegisterIndex, facilities, llcKeyForRow, companyLevelInfo]);
 
   const acceptAllMutation = useMutation({
     mutationFn: async ({ section, items, homes }) => {
@@ -2485,8 +2527,8 @@ export default function ExpenseCoding() {
         }
         const overrideFacilityId = homes ? homes[item.t.id] : null;
         const outcome = section === "A1" || section === "A2"
-          ? await codeTransactionFromVendorRule(item.t, item.ruleMatch, { vendors, staff, facilities, llcKeyForRow, categories }, overrideFacilityId)
-          : await codeTransactionFromCheckRegister(item.t, item.checkMatch, { facilities, llcKeyForRow, vendorById }, overrideFacilityId);
+          ? await codeTransactionFromVendorRule(item.t, item.ruleMatch, { vendors, staff, facilities, llcKeyForRow, categories, isCompanyLevel: companyLevelInfo.isCompanyLevel }, overrideFacilityId)
+          : await codeTransactionFromCheckRegister(item.t, item.checkMatch, { facilities, llcKeyForRow, vendorById, isCompanyLevel: companyLevelInfo.isCompanyLevel }, overrideFacilityId);
         if (outcome.coded) coded.push(item.t);
         else skipped.push({ tx: item.t, reason: outcome.reason });
       }
@@ -2599,6 +2641,7 @@ export default function ExpenseCoding() {
           vendorRules={vendorRules}
           staff={staff}
           llcKeyForRow={llcKeyForRow}
+          companyLevelInfo={companyLevelInfo}
           onDone={(codedIds) => setSelectedIds(prev => {
             const next = new Set(prev);
             codedIds.forEach(id => next.delete(id));
@@ -2888,6 +2931,7 @@ export default function ExpenseCoding() {
           residents={residents}
           staff={staff}
           llcId={llcKeyForRow(coding)}
+          companyLevelInfo={companyLevelInfo}
           onClose={() => setCoding(null)}
           onSaved={() => setCoding(null)}
         />

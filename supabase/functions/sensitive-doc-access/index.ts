@@ -16,6 +16,12 @@
  *   delete JSON { action, document_id, pin }
  *          -> { success }
  *
+ * Staff documents (W-9 / ACH Info tabs on the staff profile) use the same PIN,
+ * role check and lockout, a separate private bucket and table, and these shapes:
+ *   upload multipart form: action=upload, staff_id, doc_type (w9|ach), file, pin?
+ *          The FIRST file on a tab needs no PIN; once one exists, a PIN is required.
+ *   view / delete  JSON { action, target: "staff", document_id, pin }
+ *
  * Business failures (wrong PIN, locked, not allowed, bad input) come back as
  * HTTP 200 { success: false, error, attempts_remaining?, locked_until? } so the
  * UI gets the specific message. Only a missing/invalid login is a 401.
@@ -47,6 +53,11 @@ const ALLOWED_MIME: Record<string, string> = {
 const PIN_LOCKED_TYPES = new Set(["ach_cc_form"]);
 const UPLOAD_TYPE = "ach_cc_form";
 const UPLOAD_LABEL = "ACH / Credit Card Form";
+
+// Staff documents. SYNCED with src/lib/staffSensitiveDocTypes.js and the
+// doc_type CHECK in supabase/migrations/20261111143000_staff_sensitive_documents.sql.
+const STAFF_BUCKET = "staff-sensitive-documents";
+const STAFF_DOC_TYPES = new Set(["w9", "ach"]);
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -119,6 +130,101 @@ Deno.serve(async (req) => {
     return { doc, storage_path: sf?.storage_path ?? null };
   };
 
+  // ── staff documents (W-9 / ACH Info) ────────────────────────────────────────
+  const staffAudit = (action: string, staff_id: string, document_id: string | null,
+                      doc_type: string | null, first_save = false) =>
+    admin.from("staff_sensitive_doc_access_log").insert({
+      user_id: user.id, user_email: user.email ?? null, action,
+      staff_id, document_id, doc_type, first_save, success: true,
+    });
+
+  // Same role list as every locked document, asked of Postgres as the caller.
+  const canUnlock = async () => {
+    const { data } = await userDb.rpc("sensitive_doc_pin_status");
+    return data?.can_access === true;
+  };
+
+  const staffUpload = async (form: FormData) => {
+    const staff_id = String(form.get("staff_id") ?? "");
+    const doc_type = String(form.get("doc_type") ?? "");
+    const file = form.get("file");
+    if (!UUID_RE.test(staff_id)) return fail("invalid_staff_id");
+    if (!STAFF_DOC_TYPES.has(doc_type)) return fail("invalid_doc_type");
+    if (!(file instanceof File)) return fail("file_required");
+    const ext = ALLOWED_MIME[file.type];
+    if (!ext) return fail("file_type_not_allowed (PDF, PNG or JPEG only)");
+    if (file.size <= 0 || file.size > MAX_BYTES) return fail("file_too_large (max 10 MB)");
+
+    if (!(await canUnlock())) return fail("not_authorized");
+
+    const { data: staff } = await admin.from("staff").select("id").eq("id", staff_id).maybeSingle();
+    if (!staff) return fail("staff_not_found");
+
+    // First file on this tab: no PIN. Any file already there: PIN required.
+    const { count, error: cntErr } = await admin.from("staff_sensitive_document")
+      .select("id", { count: "exact", head: true })
+      .eq("staff_id", staff_id).eq("doc_type", doc_type);
+    if (cntErr) return fail(`save_failed: ${cntErr.message}`);
+    const firstSave = (count ?? 0) === 0;
+    if (!firstSave) {
+      // No PIN sent (the page thought the tab was empty): say so, don't burn a try.
+      const sent = form.get("pin");
+      if (typeof sent !== "string" || sent === "") return fail("PIN_REQUIRED");
+      const pin = await checkPin(sent, "upload", null, null);
+      if (!pin.ok) return pin.res!;
+    }
+
+    // The path carries no part of the original file name.
+    const storage_path = `${staff_id}/${doc_type}/${crypto.randomUUID()}.${ext}`;
+    const up = await admin.storage.from(STAFF_BUCKET).upload(storage_path, file, { contentType: file.type, upsert: false });
+    if (up.error) return fail(`upload_failed: ${up.error.message}`);
+
+    const { data: row, error: rowErr } = await admin.from("staff_sensitive_document").insert({
+      staff_id,
+      doc_type,
+      storage_path,
+      original_file_name: file.name || null,
+      content_type: file.type,
+      size_bytes: file.size,
+      uploaded_by: user.id,
+      uploaded_by_email: user.email ?? null,
+    }).select("id").single();
+    if (rowErr || !row) {
+      await admin.storage.from(STAFF_BUCKET).remove([storage_path]);
+      return fail(`save_failed: ${rowErr?.message ?? "no row"}`);
+    }
+
+    await staffAudit("upload", staff_id, row.id, doc_type, firstSave);
+    return json({ success: true, document_id: row.id, first_save: firstSave });
+  };
+
+  const staffViewOrDelete = async (action: "view" | "delete", body: Record<string, unknown>) => {
+    const document_id = body.document_id;
+    if (typeof document_id !== "string" || !UUID_RE.test(document_id)) return fail("invalid_document_id");
+    const { data: doc } = await admin.from("staff_sensitive_document")
+      .select("id, staff_id, doc_type, storage_path").eq("id", document_id).maybeSingle();
+    if (!doc) return fail("document_not_found");
+
+    const pin = await checkPin(body.pin, action, null, doc.id);
+    if (!pin.ok) return pin.res!;
+
+    if (action === "view") {
+      const { data: signed, error } = await admin.storage.from(STAFF_BUCKET)
+        .createSignedUrl(doc.storage_path, SIGNED_URL_SECONDS);
+      if (error || !signed?.signedUrl) return fail(`sign_failed: ${error?.message ?? "no url"}`);
+      await staffAudit("view", doc.staff_id, doc.id, doc.doc_type);
+      return json({ success: true, signed_url: signed.signedUrl, expires_in: SIGNED_URL_SECONDS });
+    }
+
+    // delete: file first, then the row.
+    const rm = await admin.storage.from(STAFF_BUCKET).remove([doc.storage_path]);
+    if (rm.error) return fail(`delete_failed: ${rm.error.message}`);
+    const { error: delErr } = await admin.from("staff_sensitive_document").delete().eq("id", doc.id);
+    if (delErr) return fail(`delete_failed: ${delErr.message}`);
+    await staffAudit("delete", doc.staff_id, doc.id, doc.doc_type);
+    return json({ success: true });
+  };
+
   const contentType = req.headers.get("content-type") ?? "";
 
   // ── upload (multipart) ──────────────────────────────────────────────────────
@@ -126,6 +232,7 @@ Deno.serve(async (req) => {
     let form: FormData;
     try { form = await req.formData(); } catch { return fail("invalid_form"); }
     if (form.get("action") !== "upload") return fail("invalid_action");
+    if (form.get("staff_id") !== null) return await staffUpload(form);
     const resident_id = String(form.get("resident_id") ?? "");
     const file = form.get("file");
     if (!UUID_RE.test(resident_id)) return fail("invalid_resident_id");
@@ -181,6 +288,7 @@ Deno.serve(async (req) => {
   try { body = await req.json(); } catch { return fail("invalid_json"); }
   const action = body.action;
   if (action !== "view" && action !== "delete") return fail("invalid_action");
+  if (body.target === "staff") return await staffViewOrDelete(action, body);
 
   const loaded = await loadLockedDoc(body.document_id);
   if ("error" in loaded) return fail(loaded.error!);

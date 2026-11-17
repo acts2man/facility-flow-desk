@@ -1,6 +1,8 @@
 import { listAll } from "@/lib/paginatedFetch";
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
+import { sendCrmMessageChecked } from "@/lib/crmSendResult";
+import { useToast } from "@/components/ui/use-toast";
 import ContactSidebar from "./ContactSidebar";
 import NewConversationDialog from "./NewConversationDialog";
 import {
@@ -184,6 +186,7 @@ export default function CRMInbox() {
   const [mentionQuery, setMentionQuery] = useState(null); // null or string being typed
   const [mentionIndex, setMentionIndex] = useState(0);
   const noteRef = useRef(null);
+  const { toast } = useToast();
 
   const TEAM_MEMBERS = ["Sarah M.", "James R.", "Linda K.", "Maria T.", "David S."];
 
@@ -387,6 +390,7 @@ export default function CRMInbox() {
     }
 
     let payload = null;
+    let clearDraft = () => {};
     if (composeTab === "sms" && smsDraft.trim()) {
       payload = {
         type: "sms",
@@ -395,7 +399,7 @@ export default function CRMInbox() {
         conversation_id: convId,
         text: smsDraft.trim(),
       };
-      setSmsDraft("");
+      clearDraft = () => setSmsDraft("");
     } else if (composeTab === "email" && emailBody.trim()) {
       payload = {
         type: "email",
@@ -405,14 +409,22 @@ export default function CRMInbox() {
         text: emailBody.trim(),
         subject: emailSubject.trim() || "(no subject)",
       };
-      setEmailSubject("");
-      setEmailBody("");
+      clearDraft = () => { setEmailSubject(""); setEmailBody(""); };
     }
     if (!payload) return;
 
+    // crm-send-messages answers HTTP 200 even on failure. Clear the draft only
+    // after a confirmed send; on failure keep it and say why. `finally` so a
+    // failure can never leave the send button stuck disabled.
     setSending(true);
-    await base44.functions.invoke("crmSendMessage", payload);
-    setSending(false);
+    try {
+      await sendCrmMessageChecked((name, args) => base44.functions.invoke(name, args), payload);
+      clearDraft();
+    } catch (err) {
+      toast({ title: "Failed to send", description: err.message, variant: "destructive" });
+    } finally {
+      setSending(false);
+    }
   }
 
   function handleKeyDown(e) {

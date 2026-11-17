@@ -9,9 +9,9 @@ describe("visible / writable note types", () => {
     expect(visibleNoteTypes("caregiver")).toEqual(["care"]);
     expect(writableNoteTypes("caregiver")).toEqual(["care"]);
   });
-  it("placement_agent has none", () => {
-    expect(visibleNoteTypes("placement_agent")).toEqual([]);
-    expect(hasAnyNoteAccess("placement_agent")).toBe(false);
+  it("placement_agent has all five (owner decision 2026-11-12)", () => {
+    expect(visibleNoteTypes("placement_agent")).toHaveLength(5);
+    expect(hasAnyNoteAccess("placement_agent")).toBe(true);
   });
   it("accounting_manager has all five", () => {
     expect(visibleNoteTypes("accounting_manager")).toHaveLength(5);
@@ -31,23 +31,23 @@ describe("usersWithReadAccess — assignee dropdown filtering", () => {
     { id: "u5", functional_role: "home_director" },
   ];
 
-  it("care: caregiver + full-access roles, never placement/compliance", () => {
+  it("care: caregiver + full-access roles + placement, never compliance", () => {
     const ids = usersWithReadAccess(users, "care").map(u => u.id);
     expect(ids).toContain("u1");
     expect(ids).toContain("u2");
     expect(ids).toContain("u5");
-    expect(ids).not.toContain("u3");
+    expect(ids).toContain("u3");
     expect(ids).not.toContain("u4");
   });
 
   it("billing_general: excludes caregiver", () => {
     const ids = usersWithReadAccess(users, "billing_general").map(u => u.id);
-    expect(ids).toEqual(["u2", "u5"]);
+    expect(ids).toEqual(["u2", "u3", "u5"]);
   });
 
-  it("billing_collections: only full-access roles", () => {
+  it("billing_collections: full-access roles + placement", () => {
     const ids = usersWithReadAccess(users, "billing_collections").map(u => u.id);
-    expect(ids).toEqual(["u2", "u5"]);
+    expect(ids).toEqual(["u2", "u3", "u5"]);
   });
 
   it("handles non-array input", () => {

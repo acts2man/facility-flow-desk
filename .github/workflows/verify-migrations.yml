@@ -136,6 +136,22 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/verify-duplicate-person-check-sql.sh
 
+      - name: lead intake required (Source + Primary Payer on INSERT, Care First, outside-company fee rules, payer_not_known, one audit row per save, existing rows untouched) proofs
+        if: ${{ !cancelled() }}
+        run: bash scripts/verify-lead-intake-required-sql.sh
+
+      - name: AI Developer worker integration (token-gated worker RPCs, owner approvals bound to task hash / verified tree, lease expiry, cancel/retry, no browser status writes) proofs
+        if: ${{ !cancelled() }}
+        run: bash scripts/verify-ai-developer-worker-sql.sh
+
+      - name: AI Developer ticket threads (admin-only persistent chat, hash-bound plan approval, sticky protected review, redacted read-only session context, scoped session token) proofs
+        if: ${{ !cancelled() }}
+        run: bash scripts/verify-ai-developer-threads-sql.sh
+
+      - name: AI Developer GitHub handoff (reservation idempotency, single live assignment, rate limits, service-only event intake, sender allow-list, out-of-order and duplicate delivery, marked plan import, PR / check facts, protected modules never implemented) proofs
+        if: ${{ !cancelled() }}
+        run: bash scripts/verify-ai-developer-github-sql.sh
+
       - name: Reminder — blind spot
         if: always()
         run: |

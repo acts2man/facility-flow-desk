@@ -1,15 +1,18 @@
 import React, { useState, useRef, useEffect } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { supabase } from "@/lib/supabaseClient";
-import { FileText, Image, ExternalLink, Upload, Trash2, Loader2, AlertCircle, CheckCircle2, Clock } from "lucide-react";
+import { FileText, Image, ExternalLink, Upload, Trash2, Loader2, AlertCircle, CheckCircle2, Clock, Lock } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import EmptyState from "@/components/EmptyState";
 import { format, parseISO } from "date-fns";
+import { listStaffSensitiveDocs } from "@/lib/pinLockedDocsApi";
+import { staffLockedDocType } from "@/lib/staffSensitiveDocTypes";
+import { StaffLockedUpload, StaffLockedList } from "@/components/workforce/StaffLockedDocs";
 
 const DOC_CATEGORIES = [
   "Time Cards",
@@ -17,12 +20,25 @@ const DOC_CATEGORIES = [
   "Health Screening (LIC503)",
   "LIC501",
   "LIC508D",
+  "LIC308",
+  "LIC9163",
+  "Fingerprints",
+  "SOC341",
+  "Association",
+  "Admin Cert",
   "Background Check",
   "ID / Passport",
   "Training Certificate",
   "Corrective Action",
+  "W-9",
+  "ACH Info",
   "Other",
 ];
+
+// Display names where the tab label differs from the stored value. Files are
+// tagged with the stored name (card_title_or_source_group), so LIC508D must
+// stay as-is or existing files would vanish from the tab.
+const TAB_LABELS = { LIC508D: "LIC508 / 508D" };
 
 // Tabs that show the "Renewal Date" box (care_home_file.expiration_date). Only
 // CPR/First Aid today; the column is generic, so another tab can be added here.
@@ -125,6 +141,22 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
   ];
   const isLoading = loadingUploaded || loadingMigrated;
 
+  // W-9 / ACH Info tabs: PIN-locked files in a private bucket (staffSensitiveDocTypes.js).
+  // The list carries no file names or links. A failed call (schema or function not
+  // live yet) shows "Not available yet" on those two tabs and nothing else changes.
+  const { data: lockedRes, error: lockedErr, refetch: refetchLocked } = useQuery({
+    queryKey: ["staff-sensitive-docs", staffId],
+    queryFn: () => listStaffSensitiveDocs(staffId),
+    enabled: !!staffId,
+    retry: false,
+  });
+  const lockedStatus = lockedErr ? "unavailable"
+    : lockedRes?.error === "not_authorized" ? "no_access"
+    : lockedRes?.success ? "ok" : "unavailable";
+  const lockedDocs = lockedStatus === "ok" ? (lockedRes.docs || []) : [];
+  const lockedType = staffLockedDocType(activeTab);
+  const lockedForTab = lockedDocs.filter(d => d.doc_type === lockedType);
+
   const [deletingIds, setDeletingIds] = useState(new Set());
 
   async function refreshFiles() {
@@ -213,12 +245,21 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
         <div className="flex items-center justify-between gap-3 mb-3">
           <CardTitle className="text-sm flex items-center gap-2">
             <FileText className="w-4 h-4 text-primary" />
-            Documents ({files.length})
+            Documents ({files.length + lockedDocs.length})
           </CardTitle>
 
           <div className="flex items-center gap-2">
+            {lockedType && (
+              <StaffLockedUpload
+                staffId={staffId}
+                docType={lockedType}
+                existingCount={lockedForTab.length}
+                onDone={refetchLocked}
+                disabled={lockedStatus !== "ok"}
+              />
+            )}
             {/* Date picker — only shown on Time Cards tab */}
-            {activeTab === "Time Cards" && (
+            {!lockedType && activeTab === "Time Cards" && (
               <div className="flex items-center gap-1.5">
                 <Clock className="w-3 h-3 text-muted-foreground shrink-0" />
                 <Input
@@ -244,6 +285,7 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
                 />
               </div>
             )}
+            {!lockedType && (
             <Button
               size="sm"
               variant="outline"
@@ -254,6 +296,7 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
               {uploading ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
               {uploading ? "Uploading..." : "Upload"}
             </Button>
+            )}
           </div>
           <input
             ref={fileInputRef}
@@ -267,7 +310,10 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
         {/* Category Tabs */}
         <div className="flex gap-0 overflow-x-auto border-b border-border -mx-4 px-4">
           {DOC_CATEGORIES.map(cat => {
-            const count = countByCategory[cat] || 0;
+            const catLocked = staffLockedDocType(cat);
+            const count = catLocked
+              ? lockedDocs.filter(d => d.doc_type === catLocked).length
+              : (countByCategory[cat] || 0);
             const isActive = activeTab === cat;
             return (
               <button
@@ -280,7 +326,8 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
                     : "border-transparent text-muted-foreground hover:text-foreground hover:border-border"}
                 `}
               >
-                {cat}
+                {catLocked && <Lock className="w-3 h-3" />}
+                {TAB_LABELS[cat] || cat}
                 {count > 0 && (
                   <span className={`
                     inline-flex items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-semibold min-w-[18px]
@@ -296,7 +343,14 @@ export default function StaffDocumentsTab({ staffId, staffName, careHomeSlug }) 
       </CardHeader>
 
       <CardContent className="px-4 pb-4 pt-3">
-        {isLoading ? (
+        {lockedType ? (
+          <StaffLockedList
+            docs={lockedForTab}
+            status={lockedStatus}
+            label={activeTab}
+            onChanged={refetchLocked}
+          />
+        ) : isLoading ? (
           <div className="flex justify-center py-6">
             <div className="w-5 h-5 border-2 border-primary border-t-transparent rounded-full animate-spin" />
           </div>

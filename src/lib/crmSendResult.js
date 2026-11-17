@@ -70,3 +70,14 @@ export function assertCrmSendOk(res) {
   const reason = crmSendFailureReason(res);
   if (reason) throw new Error(reason);
 }
+
+// Invoke crmSendMessage and THROW unless the send is confirmed. `invoke` is
+// base44.functions.invoke (injected so this is testable without the client).
+// A rejected invoke (transport error) propagates as-is; a resolved invoke whose
+// body carries { error } or no provider id throws the readable reason. Callers
+// keep the draft and the window until this resolves.
+export async function sendCrmMessageChecked(invoke, payload) {
+  const res = await invoke("crmSendMessage", payload);
+  assertCrmSendOk(res);
+  return res;
+}

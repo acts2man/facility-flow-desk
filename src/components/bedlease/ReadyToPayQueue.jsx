@@ -6,6 +6,8 @@ import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { formatServiceMonth } from "@/lib/bedLeasePayoutsDue";
 import RecordPayoutModal from "./RecordPayoutModal";
+import ResidentNameLabel from "./ResidentNameLabel";
+import { PayoutRowActions, PayoutNotesBody } from "./PayoutAdjustControls";
 
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 
@@ -39,6 +41,7 @@ export default function ReadyToPayQueue({ queue, obligations, residentNameFor, o
   // flip) never clobbers a deliberate check.
   const [checkOverrides, setCheckOverrides] = useState({});
   const [payoutCtx, setPayoutCtx] = useState(null);
+  const [notesOpen, setNotesOpen] = useState({});
 
   const earlyMode = mode === "early";
   const isChecked = (m) => checkOverrides[m.obligation_id] ?? m.cleared;
@@ -161,7 +164,7 @@ export default function ReadyToPayQueue({ queue, obligations, residentNameFor, o
                             <div key={res.resident_id} className="rounded-md border">
                               {/* Resident header */}
                               <div className="flex flex-wrap items-center gap-2 px-3 py-2 bg-muted/40 border-b">
-                                <span className="text-sm font-medium min-w-0 truncate">{res.name}</span>
+                                <ResidentNameLabel id={res.resident_id} name={res.name} className="text-sm font-medium min-w-0 truncate" />
                                 {res.discharged && (
                                   <Badge
                                     variant="outline"
@@ -193,8 +196,8 @@ export default function ReadyToPayQueue({ queue, obligations, residentNameFor, o
                               {/* Months — chronological, checkbox each */}
                               <div className="divide-y">
                                 {res.months.map((m) => (
+                                  <div key={m.obligation_id}>
                                   <label
-                                    key={m.obligation_id}
                                     className={`flex items-center gap-3 px-3 py-1.5 cursor-pointer hover:bg-accent/40 ${
                                       m.cleared ? "" : "opacity-60"
                                     }`}
@@ -224,7 +227,17 @@ export default function ReadyToPayQueue({ queue, obligations, residentNameFor, o
                                     <span className="text-sm font-medium shrink-0">
                                       {usd.format(m.amount)}
                                     </span>
+                                    <PayoutRowActions
+                                      obligation={{ id: m.obligation_id, status: m.status, amount_owed: m.amount, notes: m.notes }}
+                                      label={`${res.name} — ${formatServiceMonth(m.monthIdx)}`}
+                                      notesOpen={!!notesOpen[m.obligation_id]}
+                                      onToggleNotes={() => setNotesOpen((p) => ({ ...p, [m.obligation_id]: !p[m.obligation_id] }))}
+                                    />
                                   </label>
+                                  {notesOpen[m.obligation_id] && (
+                                    <div className="px-3 pb-1.5"><PayoutNotesBody notes={m.notes} /></div>
+                                  )}
+                                  </div>
                                 ))}
                               </div>
                             </div>

@@ -185,8 +185,10 @@ import {
   operationsRoutingHealth,
   operationsRoutingMessage,
   canCloseErrorFound,
-  claimErrorFoundClose,
   errorFoundByMonth,
+  errorFoundByPerson,
+  errorFoundClass,
+  ERROR_STAGE_LABELS,
   monthLabel,
   errorMadeByValue,
   errorMadeByDisplay,
@@ -209,6 +211,18 @@ import {
   taskAttachmentEntry,
 } from "@/lib/taskErrorReview";
 import AttachmentPicker from "@/components/support/AttachmentPicker";
+import ConfirmCorrectionDialog from "@/components/tasks/ConfirmCorrectionDialog";
+import {
+  CORRECTION_NEEDED_LABEL,
+  ALREADY_DECIDED_MESSAGE,
+  SUBMIT_THANKS_TITLE,
+  isCorrectionNeededTask,
+  routingReasonMessage,
+  copyAttachmentsForCorrection,
+  confirmCorrection,
+  decideNotAnError,
+  notifyFixerOfCorrection,
+} from "@/lib/possibleCorrection";
 
 const todayStr = () => format(new Date(), "yyyy-MM-dd");
 const isOverdue = (t) =>
@@ -817,7 +831,6 @@ export default function Tasks() {
                 // store NULL, never "", so the columns stay clean.
                 error_what_wrong: form.error_what_wrong?.trim() || null,
                 error_what_affected: form.error_what_affected?.trim() || null,
-                error_corrected: !!form.error_corrected,
                 // Optional "Who made the error?" — the reporter's guess, never
                 // confirmed at creation (confirmation is Operations' stamp).
                 // Record-keeping only: it routes and alerts nobody.
@@ -882,7 +895,7 @@ export default function Tasks() {
             detail: `${recipients.length} users hold the ${OPERATIONS_ROLE} role — all were notified, but ownership of error reports is ambiguous`,
           });
         }
-        return { created, isError, recipientCount: recipients.length, fallback, multiple };
+        return { created, isError, recipientCount: recipients.length, fallback, multiple, reason };
       }
 
       if (isApproval) {
@@ -984,29 +997,11 @@ export default function Tasks() {
           });
         }
       } else if (res?.isError) {
-        if (res.recipientCount === 0) {
-          toast({
-            title: "Possible correction saved — nobody notified",
-            description: `No active user holds the ${OPERATIONS_ROLE} role and there is no platform owner to fall back to. The report is still on your list and on the All Tasks tab.`,
-            variant: "destructive",
-          });
-        } else if (res.fallback) {
-          toast({
-            title: "Possible correction sent to the platform owner",
-            description: `No active user holds the ${OPERATIONS_ROLE} role, so it went to the platform owner instead. Assign the role on Admin Users to fix routing.`,
-            variant: "destructive",
-          });
-        } else if (res.multiple) {
-          toast({
-            title: `Possible correction sent to ${res.recipientCount} Operations holders`,
-            description: `More than one person holds the ${OPERATIONS_ROLE} role, so all of them were notified. An admin should narrow it to one on Admin Users.`,
-          });
-        } else {
-          toast({
-            title: "Possible correction sent to Operations",
-            description: "Operations will review and close it. It stays on your list until then.",
-          });
-        }
+        // Reporter-neutral: the same thank-you whatever routing or Operations
+        // later decide. The only extra line is when the reporter is the sole
+        // Operations holder (routingReasonMessage). Routing problems are shown
+        // to admins / Operations by the banner and System Health, not here.
+        toast({ title: SUBMIT_THANKS_TITLE, description: routingReasonMessage(res.reason) || undefined });
       } else if (!res?.isApproval) {
         toast({ title: "Task created" });
       } else if (res.execCount === 0) {
@@ -1587,80 +1582,71 @@ export default function Tasks() {
     onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
 
-  // ── Error Found close (compare-and-set) ─────────────────────────────────
-  // The ONLY way an Error Found report reaches 'approved'. Same first-wins
-  // shape as the approval decisions: conditional on status='pending' AND
-  // task_type='error_found', so two Operations seats closing at once cannot
-  // overwrite each other's error_closed_by. The patch carries error_closed_by,
-  // which the database trigger requires before it lets the row be approved.
-  const closeErrorMutation = useMutation({
-    mutationFn: async ({ task, corrected }) => {
-      if (!mayCloseErrors) {
-        throw new Error("Only Operations can close a possible correction.");
-      }
-      const nowIso = new Date().toISOString();
-      const { claimed } = await claimErrorFoundClose(supabase, {
-        taskId: task.id,
-        patch: {
-          status: "approved",
-          error_closed_by: user?.id || null,
-          error_corrected: !!corrected,
-          closed_at: nowIso,
-          reviewed_at: nowIso,
-          last_activity_at: nowIso,
-          ...CLEAR_SNOOZE,
-        },
-      });
-      if (!claimed) return { claimed: false };
+  // ── Possible correction: Confirmed error / Not an error ────────────────
+  // The ONLY way an open report is closed (migration 20261116235043). Both
+  // run in one database transaction and are first-wins: a second click or a
+  // second Operations seat is told the report was already decided. The
+  // reporter is never alerted or emailed about the outcome.
+  const [correctionReport, setCorrectionReport] = useState(null);
 
-      await writeTaskEvent(base44, {
-        taskId: task.id,
-        event: "approved",
-        fromStatus: "pending",
-        toStatus: "approved",
-        actorId: user?.id,
-        detail: `error closed by ${displayName(user)} · ${corrected ? "corrected" : "not corrected"}`,
+  const confirmCorrectionMutation = useMutation({
+    mutationFn: async ({ report, title, description, doneWhen, fixerId, dueDate, priority, selected }) => {
+      if (!mayCloseErrors) throw new Error("Only Operations can confirm a possible correction.");
+      // Copy ticked files to a NEW folder under neutral names BEFORE the call;
+      // only the copies are passed (never the report's own URLs, never uploaded_by).
+      const copies = await copyAttachmentsForCorrection({
+        selected,
+        fetchBlob: async (url) => {
+          const r = await fetch(url);
+          if (!r.ok) throw new Error("An attachment could not be read.");
+          return r.blob();
+        },
+        upload: (file, params) => uploadFileToSupabase(file, "uploadStaffDocument", params),
+        newFolderId: () => crypto.randomUUID(),
       });
-      await resolveTaskAlerts(base44, task.id, { resolvedBy: user?.email });
-      await createTaskAlert(base44, {
-        task: { ...task, status: "approved", error_corrected: !!corrected },
-        alertType: TASK_ALERT_TYPES.ERROR_CLOSED,
-        severity: "info",
-        assignedToUserId: task.assigned_to,
-        actorName: displayName(user),
+      const res = await confirmCorrection(supabase, {
+        reportId: report.id, title, description, doneWhen, fixerId, dueDate, priority, attachments: copies,
       });
-      return { claimed: true };
+      if (!res.ok) return { alreadyDecided: true };
+      // Clear Operations' "possible correction" alerts for the report. Best effort.
+      try { await resolveTaskAlerts(base44, report.id, { resolvedBy: user?.email }); } catch { /* non-blocking */ }
+      // Tell the fixer. The alert and email point ONLY at the new task.
+      const notice = await notifyFixerOfCorrection(base44, {
+        correctionTaskId: res.id, title, doneWhen, dueDate, fixerId, actorName: displayName(user),
+      });
+      return { created: res.id, notified: notice.ok };
     },
     onSuccess: (res) => {
       invalidateAll();
-      if (res?.claimed) toast({ title: "Possible correction closed", description: "The reporter has been notified." });
-      else toast({ title: "Already closed by someone else", variant: "destructive" });
+      setCorrectionReport(null);
+      if (res?.alreadyDecided) {
+        toast({ title: ALREADY_DECIDED_MESSAGE, variant: "destructive" });
+        return;
+      }
+      toast({ title: "Correction task created" });
+      if (res && !res.notified) {
+        toast({
+          title: "Notification did not go out",
+          description: "The task was created, but the fixer was not alerted or emailed. Let them know.",
+          variant: "destructive",
+        });
+      }
     },
     onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
 
-  // "Corrected?" can be flipped on an open report without closing it — by the
-  // reporter (it is their own row) or by anyone who may close it.
-  const setCorrectedMutation = useMutation({
-    mutationFn: async ({ task, corrected }) => {
-      if (!(mayCloseErrors || task.assigned_to === user?.id)) {
-        throw new Error("Only the reporter or Operations can change this.");
-      }
-      await base44.entities.Task.update(task.id, {
-        error_corrected: !!corrected,
-        last_activity_at: new Date().toISOString(),
-      });
-      await writeTaskEvent(base44, {
-        taskId: task.id,
-        event: "edited",
-        actorId: user?.id,
-        detail: `corrected ${task.error_corrected ? "yes" : "no"} → ${corrected ? "yes" : "no"}`,
-      });
+  const notAnErrorMutation = useMutation({
+    mutationFn: async ({ report }) => {
+      if (!mayCloseErrors) throw new Error("Only Operations can decide a possible correction.");
+      const res = await decideNotAnError(supabase, { reportId: report.id });
+      if (!res.ok) return { alreadyDecided: true };
+      try { await resolveTaskAlerts(base44, report.id, { resolvedBy: user?.email }); } catch { /* non-blocking */ }
+      return { done: true };
     },
-    onSuccess: (_d, { task }) => {
+    onSuccess: (res) => {
       invalidateAll();
-      qc.invalidateQueries({ queryKey: ["task-thread", task.id] });
-      toast({ title: "Updated" });
+      if (res?.alreadyDecided) toast({ title: ALREADY_DECIDED_MESSAGE, variant: "destructive" });
+      else toast({ title: "Marked as not an error" });
     },
     onError: (e) => toast({ title: "Error", description: e.message, variant: "destructive" }),
   });
@@ -2262,11 +2248,6 @@ export default function Tasks() {
         if (nextAffected !== (task.error_what_affected || null)) {
           patch.error_what_affected = nextAffected;
           parts.push("what it affected updated");
-        }
-        const nextCorrected = !!form.error_corrected;
-        if (nextCorrected !== !!task.error_corrected) {
-          patch.error_corrected = nextCorrected;
-          parts.push(`corrected ${task.error_corrected ? "yes" : "no"} → ${nextCorrected ? "yes" : "no"}`);
         }
         // "Who made the error?" — record-keeping only. An Operations editor's
         // change stamps the confirmation; the reporter's change is a fresh
@@ -2909,8 +2890,8 @@ export default function Tasks() {
               nameFor={nameFor}
               focusTaskId={focusTaskId}
               onOpen={(id) => setDetailTaskId(id)}
-              onClose={(t, corrected) => closeErrorMutation.mutate({ task: t, corrected })}
-              onSetCorrected={(t, corrected) => setCorrectedMutation.mutate({ task: t, corrected })}
+              onConfirmError={(t) => setCorrectionReport(t)}
+              onNotAnError={(t) => notAnErrorMutation.mutate({ report: t })}
               madeByUsers={visibleUsers}
               userMap={userMap}
               onConfirmMadeBy={(t, madeBy) => confirmMadeByMutation.mutate({ task: t, madeBy })}
@@ -2918,7 +2899,7 @@ export default function Tasks() {
               onSetErrorType={(t, errorType) => setErrorTypeMutation.mutate({ task: t, errorType })}
               reviewReady={errorReviewReady}
               busy={
-                closeErrorMutation.isPending || setCorrectedMutation.isPending || confirmMadeByMutation.isPending
+                confirmCorrectionMutation.isPending || notAnErrorMutation.isPending || confirmMadeByMutation.isPending
                 || setOutcomeMutation.isPending || setErrorTypeMutation.isPending
               }
             />
@@ -2961,6 +2942,7 @@ export default function Tasks() {
             onOpen={(id) => setDetailTaskId(id)}
             showSnoozed={showSnoozed}
             onShowSnoozedChange={setShowSnoozed}
+            mayCloseErrors={mayCloseErrors}
           />
         </TabsContent>
 
@@ -3109,12 +3091,9 @@ export default function Tasks() {
         onReopenTask={() => reopenMutation.mutate(tasks.find((t) => t.id === detailTaskId))}
         mayCloseErrors={mayCloseErrors}
         errorReviewReady={errorReviewReady}
-        onCloseError={(corrected) =>
-          closeErrorMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), corrected })
-        }
-        onSetCorrected={(corrected) =>
-          setCorrectedMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), corrected })
-        }
+        onConfirmError={() => setCorrectionReport(tasks.find((t) => t.id === detailTaskId) || null)}
+        onNotAnError={() => notAnErrorMutation.mutate({ report: tasks.find((t) => t.id === detailTaskId) })}
+        correctionStatusOf={(id) => tasks.find((t) => t.id === id)?.status ?? null}
         errorMadeByUsers={visibleUsers}
         onConfirmMadeBy={(madeBy) =>
           confirmMadeByMutation.mutate({ task: tasks.find((t) => t.id === detailTaskId), madeBy })
@@ -3154,8 +3133,8 @@ export default function Tasks() {
           editMutation.isPending ||
           cancelMutation.isPending ||
           deleteMutation.isPending ||
-          closeErrorMutation.isPending ||
-          setCorrectedMutation.isPending ||
+          confirmCorrectionMutation.isPending ||
+          notAnErrorMutation.isPending ||
           confirmMadeByMutation.isPending ||
           acknowledgeMutation.isPending ||
           requestReassignMutation.isPending ||
@@ -3167,6 +3146,23 @@ export default function Tasks() {
           askApprovalQuestionMutation.isPending
         }
       />
+      {/* "Confirmed error" dialog — Operations only. The header shows who
+          reported it and who made the error; neither is copied into the task. */}
+      {mayCloseErrors && correctionReport && (
+        <ConfirmCorrectionDialog
+          open
+          onOpenChange={(v) => { if (!v) setCorrectionReport(null); }}
+          report={correctionReport}
+          users={assignableUsers}
+          nameFor={nameFor}
+          userLabel={displayName}
+          rolesFor={rolesForRouting}
+          reporterName={nameFor(correctionReport.assigned_to)}
+          madeByName={errorMadeByDisplay(correctionReport, nameFor)?.name}
+          busy={confirmCorrectionMutation.isPending}
+          onConfirm={(payload) => confirmCorrectionMutation.mutate(payload)}
+        />
+      )}
     </div>
     </TaskLinkNames.Provider>
   );
@@ -3224,8 +3220,7 @@ function ApprovalBadge({ task }) {
   );
 }
 
-// The distinct marker for an Error Found report: the type, and whether the
-// error has been corrected. Renders nothing on any other task.
+// The distinct marker for an Error Found report. Renders nothing on any other task.
 function ErrorFoundBadge({ task }) {
   if (!isErrorFound(task)) return null;
   return (
@@ -3233,12 +3228,21 @@ function ErrorFoundBadge({ task }) {
       <Badge className="border-0 bg-red-100 text-red-700 gap-1 inline-flex items-center">
         <Bug className="w-3 h-3" /> Possible correction
       </Badge>
-      <Badge
-        className={`border-0 ${task.error_corrected ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}
-      >
-        {task.error_corrected ? "Corrected" : "Not corrected"}
-      </Badge>
+      {/* No Corrected / Not corrected badge: the reporter is never told the
+          outcome, and Operations reads "Fixed" off the correction task. */}
     </>
+  );
+}
+
+// "Correction needed" — the label on the fixer's card. The task is otherwise an
+// ordinary task; the chip is plain text and links nowhere (it must never fetch
+// or open the source report).
+function CorrectionNeededChip({ task }) {
+  if (!isCorrectionNeededTask(task)) return null;
+  return (
+    <Badge className="border-0 bg-red-100 text-red-700 gap-1 inline-flex items-center">
+      <Bug className="w-3 h-3" /> {CORRECTION_NEEDED_LABEL}
+    </Badge>
   );
 }
 
@@ -3541,7 +3545,7 @@ function LinkChip({ to, tone, hoverTone, title, children }) {
 // detail dialog (where `nameFor` is passed), as "Not specified" when blank.
 // The type renders when set. The review outcome renders ONLY with
 // `showOutcome` (Operations) — the reporter never sees it on screen.
-function ErrorFacts({ task, nameFor, showOutcome = false }) {
+function ErrorFacts({ task, nameFor, showOutcome = false, correction = null }) {
   if (!isErrorFound(task)) return null;
   // "Made by" always renders (as "Not specified" when blank) wherever a name
   // resolver is supplied, so Operations can see at a glance whether it is set.
@@ -3560,6 +3564,9 @@ function ErrorFacts({ task, nameFor, showOutcome = false }) {
           )}
         </p>
       )}
+      {showOutcome && correction && (
+        <p><span className="font-medium">Correction:</span> {correction}</p>
+      )}
       {typeLabel && (
         <p><span className="font-medium">Type:</span> {typeLabel}</p>
       )}
@@ -3574,7 +3581,8 @@ function ErrorFacts({ task, nameFor, showOutcome = false }) {
           <span className="font-medium">Made by:</span>{" "}
           <span className={madeBy.specified ? "" : "text-muted-foreground"}>{madeBy.name}</span>
           <span className="text-muted-foreground">
-            {madeBy.confirmed ? ` · confirmed by ${madeBy.confirmedBy}` : madeBy.specified ? " · reporter's guess" : ""}
+            {/* "confirmed by X" is Operations' record; the reporter never sees it. */}
+            {showOutcome && madeBy.confirmed ? ` · confirmed by ${madeBy.confirmedBy}` : madeBy.specified && !madeBy.confirmed ? " · reporter's guess" : ""}
           </span>
         </p>
       )}
@@ -3582,46 +3590,73 @@ function ErrorFacts({ task, nameFor, showOutcome = false }) {
   );
 }
 
-// Operations' review panel on a possible correction, open or closed: the
-// outcome (Confirmed error / Not an error, or back to Needs review) and the
-// type. Rendered ONLY for canCloseErrorFound — the caller gates it. Neither
-// control closes the report or creates anything; see src/lib/taskErrorReview.js.
-function ErrorReviewControls({ task, onSetOutcome, onSetErrorType, busy }) {
+// Operations' review panel on a possible correction.
+//
+// OPEN report: the two decisions. "Confirmed error" opens the correction
+// dialog (it closes the report and creates the fixer's task); "Not an error"
+// closes it and creates nothing. Both are first-wins in the database.
+// CLOSED report (closed before correction tracking): the Part A record-keeping
+// buttons, unchanged — they close nothing and create nothing.
+// Rendered ONLY for canCloseErrorFound — the caller gates it.
+function ErrorReviewControls({ task, onSetOutcome, onSetErrorType, busy, open = false, onConfirmError, onNotAnError }) {
   const outcome = errorReviewOutcome(task);
   const decided = outcome !== ERROR_REVIEW_NEEDS_REVIEW;
   return (
     <div className="space-y-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-medium">Review:</span>
-        <Button
-          size="sm"
-          variant={outcome === ERROR_REVIEW_CONFIRMED ? "default" : "outline"}
-          disabled={busy || outcome === ERROR_REVIEW_CONFIRMED}
-          onClick={() => onSetOutcome?.(ERROR_REVIEW_CONFIRMED)}
-          title="Record that this was a real error. This does not close the report."
-        >
-          Confirmed error
-        </Button>
-        <Button
-          size="sm"
-          variant={outcome === ERROR_REVIEW_NOT_AN_ERROR ? "default" : "outline"}
-          disabled={busy || outcome === ERROR_REVIEW_NOT_AN_ERROR}
-          onClick={() => onSetOutcome?.(ERROR_REVIEW_NOT_AN_ERROR)}
-          title="Record that this was not an error. This does not close the report."
-        >
-          Not an error
-        </Button>
-        {decided && (
-          <button
-            type="button"
+      {open ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium">Review:</span>
+          <Button
+            size="sm"
             disabled={busy}
-            onClick={() => onSetOutcome?.(ERROR_REVIEW_NEEDS_REVIEW)}
-            className="text-xs text-muted-foreground hover:text-foreground underline"
+            onClick={() => onConfirmError?.()}
+            title="A real error. Opens a form to create the correction task and close this report."
           >
-            Back to needs review
-          </button>
-        )}
-      </div>
+            Confirmed error
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() => onNotAnError?.()}
+            title="Not an error. Closes this report and creates nothing."
+          >
+            Not an error
+          </Button>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium">Review:</span>
+          <Button
+            size="sm"
+            variant={outcome === ERROR_REVIEW_CONFIRMED ? "default" : "outline"}
+            disabled={busy || outcome === ERROR_REVIEW_CONFIRMED}
+            onClick={() => onSetOutcome?.(ERROR_REVIEW_CONFIRMED)}
+            title="Record that this was a real error. This does not close the report."
+          >
+            Confirmed error
+          </Button>
+          <Button
+            size="sm"
+            variant={outcome === ERROR_REVIEW_NOT_AN_ERROR ? "default" : "outline"}
+            disabled={busy || outcome === ERROR_REVIEW_NOT_AN_ERROR}
+            onClick={() => onSetOutcome?.(ERROR_REVIEW_NOT_AN_ERROR)}
+            title="Record that this was not an error. This does not close the report."
+          >
+            Not an error
+          </Button>
+          {decided && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onSetOutcome?.(ERROR_REVIEW_NEEDS_REVIEW)}
+              className="text-xs text-muted-foreground hover:text-foreground underline"
+            >
+              Back to needs review
+            </button>
+          )}
+        </div>
+      )}
       {onSetErrorType && (
         <div className="flex items-center gap-2">
           <span className="text-xs font-medium">Type:</span>
@@ -3644,78 +3679,43 @@ function ErrorReviewControls({ task, onSetOutcome, onSetErrorType, busy }) {
   );
 }
 
-// Close controls for an open Error Found report. `canClose` is the Operations
-// gate (mayCloseErrors); without it only the "corrected" switch renders, which
-// the reporter may flip on their own report.
-//
-// With `canClose`, Operations also gets the "Who made the error?" picker: Save
-// confirms (or changes) the person via onConfirmMadeBy, and does NOT close the
-// report. Closing without touching the picker works exactly as before.
-function ErrorCloseControls({
-  task, canClose, busy, onClose, onSetCorrected,
-  madeByUsers = [], onConfirmMadeBy,
-}) {
-  const [corrected, setCorrected] = useState(!!task.error_corrected);
-  React.useEffect(() => setCorrected(!!task.error_corrected), [task.id, task.error_corrected]);
+// "Who made the error?" picker on an open report, for Operations. Save confirms
+// (or changes) the person via onConfirmMadeBy and does NOT close the report.
+// There is no "Corrected?" switch and no Close button any more: an open report
+// is decided with Confirmed error / Not an error (ErrorReviewControls).
+function ErrorCloseControls({ task, canClose, busy, madeByUsers = [], onConfirmMadeBy }) {
   const [madeBy, setMadeBy] = useState(task.error_made_by || "");
   React.useEffect(() => setMadeBy(task.error_made_by || ""), [task.id, task.error_made_by]);
   const madeByDirty = madeBy !== (task.error_made_by || "");
   const madeByConfirmed = !!(task.error_made_by_confirmed_by && task.error_made_by_confirmed_at);
+  if (!canClose || !onConfirmMadeBy) return null;
   return (
     <div className="space-y-2 rounded-md border border-red-200 bg-red-50 px-3 py-2">
-      {canClose && onConfirmMadeBy && (
-        <div>
-          <Label className="text-xs">Who made the error? <span className="text-muted-foreground">(optional)</span></Label>
-          <div className="flex items-center gap-2 mt-1">
-            <div className="flex-1 min-w-0">
-              <StaffCombobox users={madeByUsers} value={madeBy} onChange={setMadeBy} disabled={busy} />
-            </div>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy || (!madeByDirty && madeByConfirmed)}
-              onClick={() => onConfirmMadeBy(madeBy)}
-              title="Record who made the error. This does not close the report."
-            >
-              {madeByDirty ? "Save" : "Confirm"}
-            </Button>
+      <div>
+        <Label className="text-xs">Who made the error? <span className="text-muted-foreground">(optional)</span></Label>
+        <div className="flex items-center gap-2 mt-1">
+          <div className="flex-1 min-w-0">
+            <StaffCombobox users={madeByUsers} value={madeBy} onChange={setMadeBy} disabled={busy} />
           </div>
-        </div>
-      )}
-      <div className="flex flex-wrap items-center gap-3">
-        <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
-          <input
-            type="checkbox"
-            className="w-4 h-4"
-            checked={corrected}
-            disabled={busy}
-            onChange={(e) => {
-              setCorrected(e.target.checked);
-              onSetCorrected?.(e.target.checked);
-            }}
-          />
-          Corrected?
-        </label>
-        <div className="flex-1" />
-        {canClose && (
           <Button
             size="sm"
-            disabled={busy}
-            onClick={() => onClose?.(corrected)}
-            className="gap-1.5 bg-emerald-600 hover:bg-emerald-700"
-            title="Close this possible correction. The reporter is notified."
+            variant="outline"
+            disabled={busy || (!madeByDirty && madeByConfirmed)}
+            onClick={() => onConfirmMadeBy(madeBy)}
+            title="Record who made the error. This does not close the report."
           >
-            <CheckCircle2 className="w-4 h-4" /> Close
+            {madeByDirty ? "Save" : "Confirm"}
           </Button>
-        )}
+        </div>
       </div>
     </div>
   );
 }
 
-// Error Found reports per month, for reporting. Computed from the rows already
-// on the page (created_at reduced to the Pacific month — see
-// errorFoundByMonth). Renders nothing until the first report exists.
+// Error Found reports per month, for reporting. OPERATIONS ONLY — the caller
+// renders it only for canCloseErrorFound. Computed from the rows already on the
+// page. Fixed comes from the correction task's status. Fixed + Fix in progress
+// + Confirmed (closed before correction tracking) always equals Confirmed.
 function ErrorsByMonth({ tasks }) {
   const rows = useMemo(() => errorFoundByMonth(tasks), [tasks]);
   if (rows.length === 0) return null;
@@ -3731,8 +3731,12 @@ function ErrorsByMonth({ tasks }) {
               <TableRow>
                 <TableHead>Month</TableHead>
                 <TableHead className="text-right">Reported</TableHead>
-                <TableHead className="text-right">Corrected</TableHead>
-                <TableHead className="text-right">Closed</TableHead>
+                <TableHead className="text-right">Confirmed</TableHead>
+                <TableHead className="text-right">Fixed</TableHead>
+                <TableHead className="text-right">Fix in progress</TableHead>
+                <TableHead className="text-right">{ERROR_STAGE_LABELS.before_tracking}</TableHead>
+                <TableHead className="text-right">Not an error</TableHead>
+                <TableHead className="text-right">Needs review</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -3740,13 +3744,69 @@ function ErrorsByMonth({ tasks }) {
                 <TableRow key={r.month}>
                   <TableCell className="text-sm">{monthLabel(r.month)}</TableCell>
                   <TableCell className="text-sm text-right">{r.reported}</TableCell>
-                  <TableCell className="text-sm text-right">{r.corrected}</TableCell>
-                  <TableCell className="text-sm text-right">{r.closed}</TableCell>
+                  <TableCell className="text-sm text-right">{r.confirmed}</TableCell>
+                  <TableCell className="text-sm text-right">{r.fixed}</TableCell>
+                  <TableCell className="text-sm text-right">{r.inProgress}</TableCell>
+                  <TableCell className="text-sm text-right">{r.beforeTracking}</TableCell>
+                  <TableCell className="text-sm text-right">{r.notAnError}</TableCell>
+                  <TableCell className="text-sm text-right">{r.needsReview}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
         </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// "Corrections by person" — OPERATIONS ONLY (the caller gates it). Counts
+// CONFIRMED errors only, by the person who made the error and by type.
+function CorrectionsByPerson({ tasks, nameFor }) {
+  const data = useMemo(() => errorFoundByPerson(tasks), [tasks]);
+  if (data.confirmed === 0) return null;
+  const typeName = (t) => (t === "not_set" ? "Type not set" : errorTypeLabel(t) || t);
+  return (
+    <Card className="mb-4" data-testid="corrections-by-person">
+      <CardContent className="pt-5">
+        <p className="text-xs font-semibold text-muted-foreground mb-2 inline-flex items-center gap-1.5">
+          <Bug className="w-3.5 h-3.5" /> Corrections by person
+        </p>
+        <p className="text-xs text-muted-foreground mb-2">
+          Confirmed errors only, by the person who made the error.
+        </p>
+        <div className="overflow-x-auto">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Person</TableHead>
+                <TableHead className="text-right">Confirmed</TableHead>
+                <TableHead>By type</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {data.people.map((r) => (
+                <TableRow key={r.personId || "none"}>
+                  <TableCell className="text-sm">
+                    {r.personId ? nameFor(r.personId) : "Not specified"}
+                    {r.beforeTracking > 0 && (
+                      <div className="text-xs text-muted-foreground">
+                        {r.beforeTracking} {ERROR_STAGE_LABELS.before_tracking.toLowerCase()}
+                      </div>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-sm text-right">{r.confirmed}</TableCell>
+                  <TableCell className="text-xs">
+                    {Object.entries(r.byType).map(([t, n]) => `${typeName(t)}: ${n}`).join(" · ")}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+        <p className="text-xs text-muted-foreground mt-2">
+          By type: {Object.entries(data.byType).map(([t, n]) => `${typeName(t)} ${n}`).join(" · ")}
+        </p>
       </CardContent>
     </Card>
   );
@@ -4051,6 +4111,7 @@ function StandardQueueCard({
               <StatusBadge task={task} />
               <ApprovalBadge task={task} />
               <ErrorFoundBadge task={task} />
+              <CorrectionNeededChip task={task} />
               <VerificationBadge task={task} />
               <DepartmentChip task={task} />
               <SourceChip task={task} />
@@ -4397,9 +4458,10 @@ function PerPersonRollup({ metrics, nameFor }) {
 // conditional update in claimApprovalDecision is what makes that safe — see the
 // mutations above), and `canDecide` decides per row whether the controls render.
 // The Errors tab — every open Error Found report, oldest first, for the
-// Operations seat. Closing one is first-wins (closeErrorMutation).
+// Operations seat. Deciding one (Confirmed error / Not an error) is first-wins
+// in the database.
 function ErrorsQueue({
-  reports, nameFor, focusTaskId, onOpen, onClose, onSetCorrected, busy,
+  reports, nameFor, focusTaskId, onOpen, onConfirmError, onNotAnError, busy,
   madeByUsers = [], userMap, onConfirmMadeBy, onSetOutcome, onSetErrorType, reviewReady = false,
 }) {
   if (reports.length === 0) {
@@ -4408,8 +4470,8 @@ function ErrorsQueue({
   return (
     <div className="space-y-3">
       <p className="text-xs text-muted-foreground">
-        Possible corrections submitted by the team, waiting for Operations to review and close. Tick
-        &ldquo;Corrected?&rdquo; when the fix is in, then close the report — the reporter is told.
+        Possible corrections submitted by the team, waiting for Operations to review. Choose
+        &ldquo;Confirmed error&rdquo; to create the correction task, or &ldquo;Not an error&rdquo; to close it.
       </p>
       {reports.map((t) => (
         <ErrorReportCard
@@ -4418,8 +4480,8 @@ function ErrorsQueue({
           reporterName={nameFor(t.assigned_to)}
           focused={t.id === focusTaskId}
           onOpen={() => onOpen?.(t.id)}
-          onClose={(corrected) => onClose(t, corrected)}
-          onSetCorrected={(corrected) => onSetCorrected(t, corrected)}
+          onConfirmError={() => onConfirmError?.(t)}
+          onNotAnError={() => onNotAnError?.(t)}
           nameFor={nameFor}
           madeByUsers={withCurrentUser(madeByUsers, userMap, t.error_made_by)}
           onConfirmMadeBy={(madeBy) => onConfirmMadeBy?.(t, madeBy)}
@@ -4434,7 +4496,7 @@ function ErrorsQueue({
 }
 
 function ErrorReportCard({
-  task, reporterName, focused, onOpen, onClose, onSetCorrected, busy,
+  task, reporterName, focused, onOpen, onConfirmError, onNotAnError, busy,
   nameFor, madeByUsers = [], onConfirmMadeBy, onSetOutcome, onSetErrorType, reviewReady = false,
 }) {
   const age = approvalAgeDays(task);
@@ -4464,23 +4526,22 @@ function ErrorReportCard({
               <span className="font-medium text-foreground">Done when:</span> {task.acceptance_criteria}
             </p>
             <AttachmentsRow task={task} />
-            {reviewReady && (
-              <div className="mt-3">
-                <ErrorReviewControls
-                  task={task}
-                  onSetOutcome={onSetOutcome}
-                  onSetErrorType={onSetErrorType}
-                  busy={busy}
-                />
-              </div>
-            )}
+            <div className="mt-3">
+              <ErrorReviewControls
+                task={task}
+                open
+                onConfirmError={onConfirmError}
+                onNotAnError={onNotAnError}
+                onSetOutcome={onSetOutcome}
+                onSetErrorType={reviewReady ? onSetErrorType : undefined}
+                busy={busy}
+              />
+            </div>
             <div className="mt-2">
               <ErrorCloseControls
                 task={task}
                 canClose
                 busy={busy}
-                onClose={onClose}
-                onSetCorrected={onSetCorrected}
                 madeByUsers={madeByUsers}
                 onConfirmMadeBy={onConfirmMadeBy}
               />
@@ -5157,7 +5218,7 @@ function ApprovalDecisionControls({ onApprove, onDecline, onAskQuestion, busy })
   );
 }
 
-function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics = [], focusTaskId, daysSinceActivityByTask = {}, reassignRequests = [], onOpen, showSnoozed, onShowSnoozedChange }) {
+function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics = [], focusTaskId, daysSinceActivityByTask = {}, reassignRequests = [], onOpen, showSnoozed, onShowSnoozedChange, mayCloseErrors = false }) {
   // Same rule as the chips: the Resident cell is a link only for a viewer whose
   // role can actually open /residents/:id.
   const { canOpenResident } = React.useContext(TaskLinkNames);
@@ -5223,7 +5284,9 @@ function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics =
   return (
     <div>
       <PerPersonRollup metrics={metrics} nameFor={nameFor} />
-      <ErrorsByMonth tasks={tasks} />
+      {/* Operations only: counts of confirmed errors and who made them. */}
+      {mayCloseErrors && <ErrorsByMonth tasks={tasks} />}
+      {mayCloseErrors && <CorrectionsByPerson tasks={tasks} nameFor={nameFor} />}
 
       <div className="flex flex-wrap gap-3 items-center mb-4">
         <div className="flex items-center gap-2">
@@ -5331,10 +5394,11 @@ function AllTasksTable({ tasks, activeUsers, nameFor, residentNameFor, metrics =
                       {t.title}
                     </button>
                     <div className="text-xs text-muted-foreground line-clamp-1">{t.acceptance_criteria}</div>
-                    {(isApprovalRequest(t) || isErrorFound(t) || isInsuranceVerification(t) || t.department || isSnoozed(t) || pendingRequestFor(reassignRequests, t.id)) && (
+                    {(isApprovalRequest(t) || isErrorFound(t) || isCorrectionNeededTask(t) || isInsuranceVerification(t) || t.department || isSnoozed(t) || pendingRequestFor(reassignRequests, t.id)) && (
                       <div className="flex items-center gap-1.5 flex-wrap mt-1">
                         <ApprovalBadge task={t} />
                         <ErrorFoundBadge task={t} />
+                        <CorrectionNeededChip task={t} />
                         <VerificationBadge task={t} />
                         <DepartmentChip task={t} />
                         <ReassignPendingBadge request={pendingRequestFor(reassignRequests, t.id)} />
@@ -5411,7 +5475,6 @@ const EMPTY_TASK_FORM = {
   // Error Found only. All optional; "" / false are stored as NULL / false.
   error_what_wrong: "",
   error_what_affected: "",
-  error_corrected: false,
   // "" = not specified / not a person — stored as NULL. Record-keeping only.
   error_made_by: "",
   // "" = no type picked — stored as NULL. One of ERROR_TYPE_OPTIONS otherwise.
@@ -5886,15 +5949,6 @@ function TaskFormFields({
               rows={2}
             />
           </div>
-          <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
-            <input
-              type="checkbox"
-              className="w-4 h-4"
-              checked={!!form.error_corrected}
-              onChange={(e) => set("error_corrected", e.target.checked)}
-            />
-            Corrected?
-          </label>
           <div>
             <Label>Who made the error? <span className="text-muted-foreground text-xs">(optional)</span></Label>
             <StaffCombobox
@@ -6191,7 +6245,6 @@ function EditTaskDialog({
       requested_approver_id: task.requested_approver_id || "",
       error_what_wrong: task.error_what_wrong || "",
       error_what_affected: task.error_what_affected || "",
-      error_corrected: !!task.error_corrected,
       error_made_by: task.error_made_by || "",
       error_type: task.error_type || "",
       attachment_files: [],
@@ -6465,7 +6518,7 @@ function fmtApprovalWhen(iso) {
 }
 
 // Human line for a task_event row. actor_id null = the scheduled sweep (System).
-function eventLine(ev, nameOf) {
+function eventLine(ev, nameOf, { showCorrected = false } = {}) {
   const who = ev.actor_id ? nameOf(ev.actor_id) : "System";
   const selfClosed = (ev.detail || "").includes("self-closed");
   // An action taken under a coverage window still names the ACTOR first — the
@@ -6508,7 +6561,13 @@ function eventLine(ev, nameOf) {
       // A PCP follow-up closed as the home's gap (close_pcp_followup_home_gap).
       if ((detail || "").startsWith("Home did not provide PCP")) return `${who} closed this — ${detail}${cov}`;
       if ((detail || "").startsWith("error closed")) {
-        return `${who} closed this possible correction${cov}${detail.includes("not corrected") ? " — not corrected" : " — corrected"}`;
+        // Reads the same for both outcomes. A report closed before correction
+        // tracking carries the old "· corrected / not corrected" suffix in its
+        // detail; only Operations is shown it.
+        const old = showCorrected && /· (not )?corrected/.test(detail)
+          ? (detail.includes("not corrected") ? " — not corrected" : " — corrected")
+          : "";
+        return `${who} closed this possible correction${cov}${old}`;
       }
       return detail === "approval granted"
         ? `${who} approved this request${cov}`
@@ -6546,7 +6605,7 @@ function TaskDetailDialog({
   daysSinceActivity, coveredIds, onPostUpdate, onEditComment, onSubmit, onApprove, onSendBack,
   onAskQuestion, onRequestChange, onReopenTask, onEscalate, onSnooze,
   onAttachToTask, onEditTask, onCancelTask, onDeleteTask, busy,
-  mayCloseErrors = false, onCloseError, onSetCorrected,
+  mayCloseErrors = false, onConfirmError, onNotAnError, correctionStatusOf = () => null,
   errorMadeByUsers = [], onConfirmMadeBy, onSetErrorOutcome, onSetErrorType,
   // False until the review-outcome / type columns exist (the page's probe).
   errorReviewReady = false,
@@ -6623,7 +6682,7 @@ function TaskDetailDialog({
       // A review-outcome line is for Operations only: the reporter's view
       // must read the same whether the report was confirmed or not.
       if (!mayCloseErrors && e.event === "edited" && isErrorReviewEventDetail(e.detail)) continue;
-      const line = eventLine(e, nameFor);
+      const line = eventLine(e, nameFor, { showCorrected: mayCloseErrors });
       if (line) items.push({ kind: "event", id: `e_${e.id}`, at: e.created_at, line });
     }
     items.sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")));
@@ -6723,6 +6782,7 @@ function TaskDetailDialog({
             <ApprovalBadge task={task} />
             <QuestionPendingBadge task={task} />
             <ErrorFoundBadge task={task} />
+            <CorrectionNeededChip task={task} />
             <VerificationBadge task={task} />
             <DepartmentChip task={task} />
             <SourceChip task={task} />
@@ -6862,14 +6922,31 @@ function TaskDetailDialog({
               assignee. Only Operations or an Executive can redirect it.
             </p>
           )}
-          {errorReport && <ErrorFacts task={task} nameFor={nameFor} showOutcome={mayCloseErrors && errorReviewReady} />}
-          {/* Operations' review panel — outcome and type — on an open OR
-              closed report. Never rendered for the reporter. */}
-          {errorReport && mayCloseErrors && errorReviewReady && (
+          {errorReport && (
+            <ErrorFacts
+              task={task}
+              nameFor={nameFor}
+              showOutcome={mayCloseErrors && errorReviewReady}
+              correction={
+                mayCloseErrors
+                  ? (() => {
+                      const c = errorFoundClass(task, correctionStatusOf);
+                      return c.stage ? ERROR_STAGE_LABELS[c.stage] : null;
+                    })()
+                  : null
+              }
+            />
+          )}
+          {/* Operations' review panel — decisions on an open report, outcome
+              and type on a closed one. Never rendered for the reporter. */}
+          {errorReport && mayCloseErrors && (errorReviewReady || task.status === "pending") && (
             <ErrorReviewControls
               task={task}
+              open={task.status === "pending"}
+              onConfirmError={onConfirmError}
+              onNotAnError={onNotAnError}
               onSetOutcome={onSetErrorOutcome}
-              onSetErrorType={onSetErrorType}
+              onSetErrorType={errorReviewReady ? onSetErrorType : undefined}
               busy={busy}
             />
           )}
@@ -6945,17 +7022,13 @@ function TaskDetailDialog({
           </p>
         )}
 
-        {/* Error Found: Operations' close controls, and the reporter's own
-            "corrected" switch on a report still open. The close is a
-            compare-and-set (closeErrorMutation), so two seats cannot
-            overwrite each other. */}
-        {errorReport && task.status === "pending" && (mayCloseErrors || isAssignee) && (
+        {/* Error Found: Operations' "Who made the error?" picker on an open
+            report. The decision itself is in the review panel above. */}
+        {errorReport && task.status === "pending" && mayCloseErrors && (
           <ErrorCloseControls
             task={task}
             canClose={mayCloseErrors}
             busy={busy}
-            onClose={onCloseError}
-            onSetCorrected={onSetCorrected}
             madeByUsers={withCurrentUser(errorMadeByUsers, userMap, task.error_made_by)}
             onConfirmMadeBy={mayCloseErrors ? onConfirmMadeBy : undefined}
           />

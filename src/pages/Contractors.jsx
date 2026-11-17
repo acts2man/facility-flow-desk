@@ -62,8 +62,9 @@ function ContractorsContent() {
     [staffList],
   );
 
-  // Best pay rate per staff_id: the primary role assignment's rate wins, else the
-  // first assignment with a rate, else the legacy staff-level pay_rate.
+  // The rate shown per person: the DEFAULT (staff.pay_rate, applies at every
+  // home) wins; with no default, the primary home's own rate, else the first
+  // home row with a rate. Display only — paying reads payout_rate_at_home().
   const payByStaff = useMemo(() => {
     const byStaff = {};
     for (const ra of roleAssignments) {
@@ -83,9 +84,9 @@ function ContractorsContent() {
         const staffName = staff
           ? `${staff.first_name || ""} ${staff.last_name || ""}`.trim()
           : "";
-        const pay = payByStaff[v.staff_id] || (staff && staff.pay_rate != null
+        const pay = (staff && staff.pay_rate != null && staff.pay_rate !== ""
           ? { pay_rate: staff.pay_rate, pay_rate_type: staff.pay_rate_type }
-          : null);
+          : null) || payByStaff[v.staff_id] || null;
         return {
           vendor: v,
           staff,
