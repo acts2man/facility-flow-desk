@@ -281,3 +281,31 @@ select pg_temp.expect_error('select public.ai_developer_thread_approve_plan(''' 
 select public.ai_developer_thread_approve_plan(:'tsync', :'plan_msg'::bigint, :'plan_sha', false);
 select pg_temp.check((select engineering_status = 'plan_approved' and approved_plan_message_id = :'plan_msg'::bigint and approved_plan_sha256 = :'plan_sha' from public.ai_developer_thread where id = :'tsync'), 'approval binds the exact imported plan text and its SHA-256');
 reset role;
+
+-- autonomous cycle: no plan approval anywhere; the thread follows verified GitHub facts all the way to a draft PR ----------------------------------
+set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000a';
+select public.ai_developer_create_assignment('Synthetic autonomous cycle', 'Synthetic assignment: add a unit test for an unprotected helper; the agent runs the whole cycle after the first approval.', null) as tauto \gset
+reset role;
+insert into public.ai_developer_github_link (thread_id, seq, kind, body_sha256, status, created_by, issue_number, issue_url)
+  values (:'tauto', 1, 'initial', repeat('8', 64), 'sent', '00000000-0000-0000-0000-00000000000a', 2001, 'https://github.com/acts2man/facility-flow-desk/issues/2001') returning ref as aref \gset
+set role service_role;
+select public.ai_dev_gh_apply_event('d-auto-001', 'issues', 'labeled', '{"kind":"issue_label","sender":"acts2man","issue_number":2001,"label":"care-hub:accepted"}');
+select public.ai_dev_gh_apply_event('d-auto-002', 'issues', 'labeled', '{"kind":"issue_label","sender":"acts2man","issue_number":2001,"label":"care-hub:investigating"}');
+select public.ai_dev_gh_apply_event('d-auto-003', 'issue_comment', 'created', jsonb_build_object('kind','issue_comment','sender','acts2man','issue_number',2001,'comment_id',6900000001,'comment_kind','finding',
+  'comment_text', E'<!-- care-hub:finding v1 ref=' || :'aref' || E' -->\nThe helper has no test. Plan: add one test file.'));
+select public.ai_dev_gh_apply_event('d-auto-004', 'issues', 'labeled', '{"kind":"issue_label","sender":"acts2man","issue_number":2001,"label":"care-hub:in-progress"}');
+select pg_temp.check((select engineering_status = 'in_progress' from public.ai_developer_thread where id = :'tauto'), 'a thread that never had an approved plan moves to in_progress when the agent starts implementing');
+select public.ai_dev_gh_apply_event('d-auto-005', 'pull_request', 'opened', jsonb_build_object('kind','pr','sender','acts2man','pr_number',901,'pr_url','https://github.com/acts2man/facility-flow-desk/pull/901','pr_draft',true,'pr_merged',false,'pr_state','open','pr_head_sha',repeat('a',40),'pr_ref',:'aref'));
+select pg_temp.check((select engineering_status = 'pr_open' and draft_pr_url = 'https://github.com/acts2man/facility-flow-desk/pull/901' from public.ai_developer_thread where id = :'tauto')
+  and (select status = 'pr_ready' and pr_draft from public.ai_developer_github_link where thread_id = :'tauto'), 'the draft pull request reaches the thread without any plan approval');
+select public.ai_dev_gh_apply_event('d-auto-006', 'check_run', 'completed', jsonb_build_object('kind','check','check_name','care-hub tests (vitest and build)','check_status','completed','check_conclusion','success','check_head_sha',repeat('a',40),'check_app','github-actions'));
+select public.ai_dev_gh_apply_event('d-auto-007', 'check_run', 'completed', jsonb_build_object('kind','check','check_name','care-hub protected-code review required (fails when protected files change)','check_status','completed','check_conclusion','success','check_head_sha',repeat('a',40),'check_app','github-actions'));
+select public.ai_dev_gh_apply_event('d-auto-008', 'issue_comment', 'created', jsonb_build_object('kind','issue_comment','sender','acts2man','issue_number',2001,'comment_id',6900000002,'comment_kind','result',
+  'comment_text', E'<!-- care-hub:result v1 ref=' || :'aref' || E' -->\nDone: draft PR 901, 3 tests pass.'));
+select pg_temp.check((select tests_state = 'passed' and policy_state = 'clean' from public.ai_developer_github_link where thread_id = :'tauto')
+  and (select count(*) = 1 from public.ai_developer_message where thread_id = :'tauto' and kind = 'result' and author_kind = 'claude_code' and body like 'Done:%')
+  and (select count(*) = 1 from public.ai_developer_message where thread_id = :'tauto' and kind = 'finding')
+  and (select count(*) = 0 from public.ai_developer_message where thread_id = :'tauto' and kind = 'plan'), 'tests, policy result, finding and final result are all recorded; no plan message was needed');
+select pg_temp.check((public.ai_dev_gh_apply_event('d-auto-009', 'issue_comment', 'created', jsonb_build_object('kind','issue_comment','sender','mallory','issue_number',2001,'comment_id',6900000003,'comment_kind','result',
+  'comment_text', E'<!-- care-hub:result v1 ref=' || :'aref' || E' -->\nforged result'))->>'reason') = 'sender not authorised', 'a forged result comment is rejected');
+reset role;

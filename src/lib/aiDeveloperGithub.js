@@ -52,7 +52,7 @@ export function availableKinds({ thread, links }) {
 }
 
 export const KIND_TEXT = {
-  initial: { label: "Send to Claude Code for investigation", help: "Claude Code investigates and proposes a plan. It changes no file." },
-  followup: { label: "Send my answers / ask for a new plan", help: "A new assignment that continues the previous one with what you wrote in the thread." },
+  initial: { label: "Send to Claude Code", help: "One approval. For ordinary work Claude Code investigates, implements, tests and opens a DRAFT pull request by itself; protected areas (billing, payroll, access control) are plan-only." },
+  followup: { label: "Send my answers (continue)", help: "A new assignment that continues the previous one with what you wrote in the thread; ordinary work continues autonomously." },
   implement: { label: "Send the approved plan for implementation", help: "Claude Code implements the approved plan on a claude/ branch and opens a DRAFT pull request. Never available for protected modules." },
 };
