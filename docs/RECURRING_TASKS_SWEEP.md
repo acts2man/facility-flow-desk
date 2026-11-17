@@ -11,9 +11,9 @@ Full feature description: `docs/RECURRING_TASKS.md` (in #1049).
 ## Rules (deployed by hand)
 
 `task-reminder-sweep` is **not** declared in `supabase/config.toml`, so merging does **not** deploy it (CLAUDE.md §11).
-- The repo copy was first synced to live **version 35**.
+- `index.ts` starts from live **version 35**.
 - `docs/archive/task-reminder-sweep.v35.ts.txt` is that source byte for byte, including its three `—` escapes and no trailing newline.
-- The next commit is the only behaviour change.
+- The diff between that file and `index.ts` is the only behaviour change.
 
 **New rules, for `task_type = 'recurring_task'` only:**
 - No reminder and no escalation on a weekend or on a day in `public.holidays`.
