@@ -105,6 +105,12 @@ declare
   v_ctl uuid;
   v_credit uuid;
 begin
+  -- census_by_facility() refuses an unauthenticated session; the app always calls it as a
+  -- signed-in finance user. Act as the oldest active executive_director login (by role).
+  perform set_config('request.jwt.claims', json_build_object('sub', (
+    select up.id from user_profile up join functional_assignment fa on lower(fa.user_email) = lower(up.email)
+     where up.is_active and normalize_role(fa.assigned_role) = 'executive_director' order by up.email limit 1), 'role', 'authenticated')::text, true);
+
   -- 1. Flag and predicate ----------------------------------------------------
   out := out || E'\n== 1. FLAG / PREDICATE ==';
   for r in select llc_id, company_level_coding_only f, (select count(*) from facility x where x.llc_id = l.llc_id) homes,
@@ -136,14 +142,14 @@ begin
       from bank_transaction t left join bank_account ba on ba.id = t.bank_account_id
      where t.status = 'pending_coding' and coalesce(t.llc_id, ba.llc_id) in ('LLC-0012','LLC-0013','LLC-0014','LLC-0015')
   ), m as (
-    select tx.*, r.id rule_id, r.facility_id rfac, coalesce(r.split_by_census,false) census
+    select tx.*, vr.id rule_id, vr.facility_id rfac, coalesce(vr.split_by_census,false) census
       from tx left join lateral (
-        select * from vendor_rule r where r.active and r.match_pattern is not null and
-          case r.match_type when 'exact' then tx.txt = lower(r.match_pattern)
-            when 'contains' then position(lower(r.match_pattern) in tx.txt) > 0
-            when 'regex' then tx.txt ~* r.match_pattern
-            else tx.txt ~ ('\y' || regexp_replace(lower(r.match_pattern), '([.*+?^${}()|\[\]\\])', '\\\1', 'g') || '\y') end
-         order by r.priority, length(r.match_pattern) desc limit 1) r on true
+        select * from vendor_rule vr where vr.active and vr.match_pattern is not null and
+          case vr.match_type when 'exact' then tx.txt = lower(vr.match_pattern)
+            when 'contains' then position(lower(vr.match_pattern) in tx.txt) > 0
+            when 'regex' then tx.txt ~* vr.match_pattern
+            else tx.txt ~ ('\y' || regexp_replace(lower(vr.match_pattern), '([.*+?^${}()|\[\]\\])', '\\\1', 'g') || '\y') end
+         order by vr.priority, length(vr.match_pattern) desc limit 1) vr on true
   ), c2 as (
     select m.*, cr.id cr_id from m
       left join check_register cr on cr.llc_id = m.llc and cr.check_number = m.chk and cr.status <> 'voided' and m.rule_id is null
