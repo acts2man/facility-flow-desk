@@ -52,7 +52,7 @@ Deno.serve(async (req) => {
     if (input?.action === "send") {
       const r = await handleSend({
         prepare, residentNames,
-        reserve: (t, k, sha) => rpc(user, "ai_developer_github_reserve", { p_thread_id: t, p_kind: k, p_body_sha256: sha }),
+        reserve: (t, k, sha, rel) => rpc(user, "ai_developer_github_reserve", { p_thread_id: t, p_kind: k, p_body_sha256: sha, p_release_auto: rel === true }),
         linkForSend: (id) => rpc(svc, "ai_dev_gh_link_for_send", { p_link_id: id }),
         gh: {
           ensureLabels: async () => ensureLabels(fetch, await gtoken()),
