@@ -42,11 +42,31 @@ export function transportPayoutPeriod(dateStr) {
 const money = (n) => Math.round(Number(n || 0) * 100) / 100;
 
 /**
+ * The company that PAYS a ride: the driver's paying-company override
+ * (staff.payout_llc_override, reached through vendor.staff_id), else the ride's
+ * own company. Mirrors public.transport_ride_paying_llc(). The ride's llc_id
+ * stays the COST company (the resident's home company) — it is never changed.
+ *
+ * @param {object} ride
+ * @param {Map<string,string>|null} overrides   staff_id → override LLC (overrideMap())
+ * @param {Record<string,string>|null} staffByVendor   vendor_id → staff_id
+ */
+export function ridePayingLlc(ride, overrides, staffByVendor) {
+  const staffId = staffByVendor?.[ride?.vendor_id];
+  const override = staffId ? overrides?.get?.(staffId) : null;
+  return String(override || "").trim() || ride?.llc_id || null;
+}
+
+/**
  * Build the "due now" list from ride rows. There are no pay periods here: every
  * unpaid ride dated today or earlier is owed now.
  *
  * @param {Array<object>} rides  resident_transportation rows with a driver
  * @param {string} today         'YYYY-MM-DD' (Pacific — pass todayLA())
+ * @param {(ride) => string|null} driverName
+ * @param {(ride) => string|null} [payingLlcOf]  the PAYING company of a ride (ridePayingLlc);
+ *                                default: the ride's own llc_id. Groups are keyed by it; each
+ *                                ride keeps its own llc_id (the cost company).
  * @returns {{
  *   llcs: Array<{ llc_id, drivers: Array<{ key, vendor_id, driver_id, driver_name,
  *                 unpaid: object[], paid: object[], unpaid_total, paid_total }>,
@@ -61,7 +81,7 @@ const money = (n) => Math.round(Number(n || 0) * 100) / 100;
  * not happened). Rides with no payer are listed apart: they cannot be paid
  * until the payer is chosen.
  */
-export function buildPayoutPreview(rides = [], today, driverName = () => "") {
+export function buildPayoutPreview(rides = [], today, driverName = () => "", payingLlcOf = (r) => r?.llc_id) {
   const llcs = new Map();
   const upcoming = { count: 0, total: 0 };
   const payerNotSet = [];
@@ -82,8 +102,9 @@ export function buildPayoutPreview(rides = [], today, driverName = () => "") {
       continue;
     }
 
-    const llcKey = r.llc_id || "—";
-    const llc = llcs.get(llcKey) || { llc_id: r.llc_id || null, drivers: new Map(), unpaid_total: 0, paid_total: 0 };
+    const payingLlc = payingLlcOf(r) || null;
+    const llcKey = payingLlc || "—";
+    const llc = llcs.get(llcKey) || { llc_id: payingLlc, drivers: new Map(), unpaid_total: 0, paid_total: 0 };
     const dKey = `${r.vendor_id || "novendor"}|${r.driver_id}`;
     const drv = llc.drivers.get(dKey) || {
       key: dKey, vendor_id: r.vendor_id || null, driver_id: r.driver_id,

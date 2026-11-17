@@ -5,14 +5,16 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/use-toast";
-import { Ambulance, AlertTriangle, CalendarClock, CheckCircle2 } from "lucide-react";
+import { Ambulance, AlertTriangle, CalendarClock, CheckCircle2, Info } from "lucide-react";
 import PayrollAccessGuard from "@/components/PayrollAccessGuard";
 import RecordTransportPayoutDialog from "@/components/transportation/RecordTransportPayoutDialog";
 import { filterAll } from "@/lib/paginatedFetch";
 import { getLlcs } from "@/lib/paymentsData";
-import { llcNamer } from "@/lib/paymentDecisions";
+import { llcNamer, overrideMap, overrideExplanation } from "@/lib/paymentDecisions";
+import { OverrideNote } from "@/components/payments/PaymentContextNotes";
 import { todayLA } from "@/lib/dateLA";
-import { buildPayoutPreview } from "@/lib/transportPayouts";
+import { buildPayoutPreview, ridePayingLlc } from "@/lib/transportPayouts";
+import { fetchDriverPayInfo } from "@/lib/transportPayoutsApi";
 import { rideCategoryLabel, rideDriverName, payerLabel } from "@/lib/transportRides";
 import { fetchVendor1099Ytd, fetchPayeeNames, yearOf } from "@/lib/vendor1099";
 
@@ -25,8 +27,19 @@ const fmtDay = (d) => (d ? new Date(`${d}T12:00:00`).toLocaleDateString("en-US",
 // there are no pay periods or pay-on dates on this page.
 // Only LLC-paid and Resident/RP-backbilled rides appear; MotiveCare and
 // "pays the company directly" rides are logged on the resident but never paid
-// here. One preview per LLC, each driver with their rides and totals, and a
-// Record Payment per LLC per driver (record_transport_payout()).
+// here. One preview per PAYING company, each driver with their rides and totals,
+// and a Record Payment per paying company per driver (record_transport_payout()).
+//
+// Paying company = the driver's paying-company override (staff.payout_llc_override
+// through vendor.staff_id, the same override payroll honors), else the ride's own
+// company. The ride's llc_id stays the COST company: a ride booked to another
+// company says "booked to <company>" and its cost lands on the resident's home.
+// The override and staff link come from public.transport_driver_pay_info() (a
+// SECURITY DEFINER lookup), never from the finance-only vendor table. If that
+// lookup FAILS the page says so in red, keeps Record Payment off, and offers a
+// Retry; it never quietly falls back to the old grouping. Only when the function
+// does not exist yet (migration 20261117002022 not live) does it group by the
+// ride's own company, with a plain note, exactly as before.
 //
 // Doubly gated like the rest of the Payroll group: PAYROLL_PATHS + this guard,
 // and can_run_payout() re-checks inside the RPC.
@@ -94,6 +107,20 @@ function TransportationPayoutsContent() {
     enabled: rideVendorIds.length > 0,
   });
   const payeeNames = payeeQ.data || {};
+  // Each driver's staff link and paying-company override. Not quiet: see payInfoBlocked.
+  const payInfoQ = useQuery({
+    queryKey: ["transport-driver-pay-info", rideVendorIds.join(",")],
+    queryFn: () => fetchDriverPayInfo(rideVendorIds),
+    enabled: rideVendorIds.length > 0,
+    retry: 1,
+    staleTime: 60 * 1000,
+  });
+  const payInfoLive = payInfoQ.data?.live !== false;
+  const overrides = useMemo(() => overrideMap(payInfoQ.data?.overrides || []), [payInfoQ.data]);
+  const staffByVendor = useMemo(() => payInfoQ.data?.staffByVendor || {}, [payInfoQ.data]);
+  // While the lookup is loading or has failed the grouping could be wrong, so no
+  // payment can be started from this screen (the database would refuse a wrong one).
+  const payInfoBlocked = payInfoQ.isLoading || payInfoQ.isError;
 
   const driversById = useMemo(() => Object.fromEntries((driversQ.data || []).map((d) => [d.id, d])), [driversQ.data]);
   const residentName = useMemo(() => {
@@ -103,8 +130,8 @@ function TransportationPayoutsContent() {
   const llcName = useMemo(() => llcNamer(llcsQ.data || []), [llcsQ.data]);
 
   const preview = useMemo(
-    () => buildPayoutPreview(rides, today, (r) => rideDriverName(r, driversById)),
-    [rides, today, driversById],
+    () => buildPayoutPreview(rides, today, (r) => rideDriverName(r, driversById), (r) => ridePayingLlc(r, overrides, staffByVendor)),
+    [rides, today, driversById, overrides, staffByVendor],
   );
 
   const onRecorded = (result) => {
@@ -131,6 +158,28 @@ function TransportationPayoutsContent() {
 
       {ridesQ.error && <p className="text-sm text-destructive">Could not load rides: {ridesQ.error.message}</p>}
       {loading && <p className="text-sm text-muted-foreground">Loading…</p>}
+
+      {payInfoQ.isError && (
+        <div className="rounded-lg border border-red-300 bg-red-50 px-4 py-2 flex items-start gap-2" role="alert" data-testid="pay-info-error">
+          <AlertTriangle className="w-4 h-4 text-red-700 mt-0.5 shrink-0" />
+          <div className="text-xs text-red-800 flex-1">
+            <span className="font-semibold">Could not load the drivers' paying-company settings.</span>{" "}
+            Rides may be listed under the wrong company (a driver such as Timoci Nakalevu is always paid by
+            one company, whichever home the ride was at). Record Payment is turned off until this loads.
+            {payInfoQ.error?.message ? ` (${payInfoQ.error.message})` : ""}
+          </div>
+          <Button size="sm" variant="outline" onClick={() => payInfoQ.refetch()} disabled={payInfoQ.isFetching}>
+            {payInfoQ.isFetching ? "Retrying…" : "Retry"}
+          </Button>
+        </div>
+      )}
+      {!payInfoQ.isError && !payInfoLive && (
+        <div className="rounded-lg border bg-muted/30 px-4 py-2 text-xs text-muted-foreground flex items-start gap-2" data-testid="pay-info-not-live">
+          <Info className="w-4 h-4 mt-0.5 shrink-0" />
+          Paying-company settings are not turned on in the database yet, so rides are listed under the company
+          that owns the resident's home, as before.
+        </div>
+      )}
 
       {preview.payerNotSet.length > 0 && (
         <div className="rounded-lg border border-red-300 bg-red-50 px-4 py-2 flex items-start gap-2" role="alert">
@@ -195,10 +244,14 @@ function TransportationPayoutsContent() {
                       <div className="flex items-center gap-2">
                         {d.unpaid_total > 0 && <span className="text-sm font-semibold">{USD.format(d.unpaid_total)}</span>}
                         {d.unpaid.length > 0 && (
-                          <Button size="sm" disabled={!d.vendor_id || !llc.llc_id}
-                            title={!d.vendor_id ? "This driver has no vendor record" : undefined}
+                          <Button size="sm" disabled={!d.vendor_id || !llc.llc_id || payInfoBlocked}
+                            title={!d.vendor_id ? "This driver has no vendor record"
+                              : payInfoBlocked ? "Waiting for the drivers' paying-company settings to load" : undefined}
                             onClick={() => setRecording({
                               ...d, llc_id: llc.llc_id, llc_name: llcName(llc.llc_id), payee_name: payeeNames[d.vendor_id] || null,
+                              staff_id: staffByVendor[d.vendor_id] || null,
+                              // llc_id above is the PAYING company; each ride's own llc_id is the cost company.
+                              cost_llc_names: [...new Set(d.unpaid.map((r) => r.llc_id).filter(Boolean))].map(llcName),
                               period_start: d.unpaid[0].appointment_date,
                               period_end: d.unpaid[d.unpaid.length - 1].appointment_date,
                             })}>
@@ -207,11 +260,25 @@ function TransportationPayoutsContent() {
                         )}
                       </div>
                     </div>
+                    {(() => {
+                      const staffId = staffByVendor[d.vendor_id];
+                      const text = overrideExplanation({
+                        workerName: payeeNames[d.vendor_id] || d.driver_name,
+                        overrideLlcId: staffId ? overrides.get(staffId) : null,
+                        llcLabelFor: llcName,
+                      });
+                      return text ? <div className="px-3 py-1.5 border-b"><OverrideNote compact text={text} /></div> : null;
+                    })()}
                     <div className="divide-y text-sm">
                       {[...d.unpaid, ...d.paid].map((r) => (
                         <div key={r.id} className="flex items-center gap-3 px-3 py-1.5">
                           <span className="w-14 shrink-0 text-muted-foreground">{fmtDay(r.appointment_date)}</span>
-                          <span className="flex-1 truncate">{residentName(r.resident_id)} · {rideCategoryLabel(r)}</span>
+                          <span className="flex-1 truncate">
+                            {residentName(r.resident_id)} · {rideCategoryLabel(r)}
+                            {r.llc_id && llc.llc_id && r.llc_id !== llc.llc_id && (
+                              <span className="ml-2 text-[11px] text-muted-foreground">booked to {llcName(r.llc_id)}</span>
+                            )}
+                          </span>
                           <span className="text-xs text-muted-foreground shrink-0">{payerLabel(r)}</span>
                           {r.payout_status === "paid"
                             ? <Badge className="bg-emerald-100 text-emerald-700 text-xs"><CheckCircle2 className="w-3 h-3 mr-1" />Paid</Badge>

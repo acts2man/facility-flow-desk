@@ -27,6 +27,7 @@ PHASE3="$REPO/supabase/migrations/20261013194221_transportation_rides_phase3_pni
 PRICELOCK="$REPO/supabase/migrations/20261021035123_transport_paid_ride_price_lock.sql"
 PHASE4="$REPO/supabase/migrations/20261021035125_transportation_payouts_phase4.sql"
 PHASE5="$REPO/supabase/migrations/20261021035127_transportation_phase5_1099_tracking.sql"
+PAYINGLLC="$REPO/supabase/migrations/20261117002022_transport_payout_paying_llc_override.sql"
 REPORT1099="$REPO/supabase/migrations/20261002194233_vendor_form_1099_type_and_report.sql"
 WORK="$(mktemp -d)"
 PORT="${PGPORT:-55443}"
@@ -62,6 +63,9 @@ PGOPTIONS="-c client_min_messages=warning" run -q -f "$PHASE4" >/dev/null
 echo "→ $(basename "$PHASE5") (applied twice)"
 PGOPTIONS="-c client_min_messages=warning" run -q -f "$PHASE5" >/dev/null
 PGOPTIONS="-c client_min_messages=warning" run -q -f "$PHASE5" >/dev/null
+echo "→ $(basename "$PAYINGLLC") (applied twice)"
+PGOPTIONS="-c client_min_messages=warning" run -q -f "$PAYINGLLC" >/dev/null
+PGOPTIONS="-c client_min_messages=warning" run -q -f "$PAYINGLLC" >/dev/null
 echo "→ behaviour"
 run -q -f "$T/02_behaviour.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /passed/p; /ERROR/p'
 run -q -f "$T/03_phase3_pni_sync.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /passed/p; /ERROR/p'
@@ -73,3 +77,4 @@ run -q -f "$T/07_review3_charge_link_restore_future.sql" 2>&1 | sed -n 's/^psql:
 run -q -f "$T/08_review4_voided_charge_undated.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /PASS\|FAIL/p; /passed/p; /ERROR/p'
 run -q -f "$T/09_review5_no_rebill_undated_check.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /PASS\|FAIL/p; /passed/p; /ERROR/p'
 run -q -f "$T/10_review6_no_hard_delete_cleared_void_locked_fields.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /PASS\|FAIL/p; /passed/p; /ERROR/p'
+run -q -f "$T/11_paying_llc_override.sql" 2>&1 | sed -n 's/^psql:.*NOTICE:  //p; /PASS\|FAIL/p; /passed/p; /ERROR/p'
