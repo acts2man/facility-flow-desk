@@ -121,7 +121,7 @@ begin
   if not public.ai_developer_is_admin() then raise exception 'only an active platform administrator' using errcode = '42501'; end if;
   select * into c from public.ai_developer_github_config where id;
   return jsonb_build_object('release_enabled', c.release_enabled, 'paused', c.release_paused_at is not null, 'paused_at', c.release_paused_at,
-                            'paused_reason', c.release_paused_reason, 'inflight_pr', case when c.release_inflight_until > now() then c.release_inflight_pr end);
+                            'paused_reason', c.release_paused_reason, 'inflight_pr', c.release_inflight_pr);
 end $$;
 
 create or replace function public.ai_developer_github_release_set(p_enabled boolean) returns jsonb
@@ -161,10 +161,13 @@ declare c public.ai_developer_github_config%rowtype; l public.ai_developer_githu
   if l.created_at < now() - interval '7 days' then return jsonb_build_object('authorized', false, 'reason', 'the assignment is older than 7 days'); end if;
   if l.pr_number is not null and l.pr_number <> p_pr then return jsonb_build_object('authorized', false, 'reason', 'the pull request is not the one recorded for this assignment'); end if;
   if p_lease then
-    if c.release_inflight_pr is not null and c.release_inflight_until > now() and c.release_inflight_pr <> p_pr then
-      return jsonb_build_object('authorized', false, 'reason', 'another release is underway (pull request #' || c.release_inflight_pr || ')');
+    -- The lease does NOT expire by itself: it is released only by a recorded outcome ('blocked' before a merge, 'deployed' after a verified one) or turned into
+    -- a pause (failed deployment / health check), or by an administrator's resume. A gate that crashes, loses the CRM, or runs past 45 minutes after a merge
+    -- therefore leaves every other release blocked (fail closed) instead of letting a second one start on an unverified main.
+    if c.release_inflight_pr is not null and c.release_inflight_pr <> p_pr then
+      return jsonb_build_object('authorized', false, 'reason', 'another release is underway or unsettled (pull request #' || c.release_inflight_pr || ')');
     end if;
-    update public.ai_developer_github_config set release_inflight_pr = p_pr, release_inflight_until = now() + interval '45 minutes' where id;
+    update public.ai_developer_github_config set release_inflight_pr = p_pr, release_inflight_until = null where id;
     update public.ai_developer_github_link set release_state = 'verifying', release_head_sha = p_head_sha where id = l.id;
   end if;
   return jsonb_build_object('authorized', true, 'link_id', l.id, 'thread_id', l.thread_id, 'issue_number', l.issue_number, 'seq', l.seq);

@@ -86,24 +86,64 @@ export async function attemptRelease({ github, crm, policy, number, dryRun = fal
   if (!lease?.authorized) return { outcome: "held", number, decision: { action: "hold", blockers: [{ code: "NOT_AUTHORIZED", detail: lease?.reason ?? "refused" }] } };
   const second = await evaluatePull({ github, crm: { check: async () => lease, authorize: async () => lease }, policy, number });
   if (second.decision?.action !== "merge" || second.pr.head_sha !== sha) return hold(second.decision?.blockers?.map((b) => b.code) ?? ["HEAD_CHANGED"], "the facts changed while the release was being verified");
+  // ---- PRE-merge: any failure here means nothing was merged, so "held" is truthful. -----------------------------------------------------------------
+  let mergeSha = null;
   try {
     const fresh = await github.getPull(number);
     if (fresh.head_sha !== sha) return hold(["HEAD_CHANGED"], "the branch changed just before the merge");
     if (fresh.draft) await github.markReady(fresh.node_id);
-    const mergeSha = await github.merge(number, sha, policy.mergeMethod, `${pr.title} (#${number})`, `Merged automatically by the care-hub release gate after independent verification.\n\ncare-hub-ref: ${ref}`);
-    log(`merged ${mergeSha}`);
-    await crm.record(ref, "merged", sha, mergeSha, { pr: number, category: decision.category, files: decision.totals.files, checks: decision.checks });
-    // ---- the merge is irreversible from here: verify the deployment and the application; on failure pause every later release -------------------------------
-    let dep;
-    try { dep = await verifyDeployment({ github, mergeSha, policy, sleep, now }); } catch (e) { dep = { ok: false, reason: `deployment check failed (${String(e?.message ?? e).slice(0, 80)})` }; }
-    if (!dep.ok) { await crm.record(ref, "deploy_failed", sha, mergeSha, { pr: number, reason: dep.reason }); return { outcome: "merged_deploy_failed", number, mergeSha, reason: dep.reason }; }
-    const health = await checkHealth({ fetchImpl, policy, sleep, now });
-    if (!health.ok) { await crm.record(ref, "health_failed", sha, mergeSha, { pr: number, reason: health.reason }); return { outcome: "merged_health_failed", number, mergeSha, reason: health.reason }; }
-    await crm.record(ref, "deployed", sha, mergeSha, { pr: number, reason: `${dep.reason}; ${health.reason}` });
-    return { outcome: "released", number, mergeSha };
+    mergeSha = await github.merge(number, sha, policy.mergeMethod, `${pr.title} (#${number})`, `Merged automatically by the care-hub release gate after independent verification.\n\ncare-hub-ref: ${ref}`);
   } catch (e) {
     const msg = String(e?.message ?? e).slice(0, 160);
     if (e?.status) return hold(["MERGE_REFUSED"], msg);              // GitHub refused: nothing merged
-    return hold(["GATE_ERROR"], msg);
+    // No HTTP answer (timeout, dropped connection): the merge may or may not have happened. Ask GitHub; never guess "nothing merged".
+    let after = null; try { after = await github.getPull(number); } catch { /* cannot tell */ }
+    if (after?.merged && /^[0-9a-f]{40}$/.test(after.merge_commit_sha ?? "")) mergeSha = after.merge_commit_sha;
+    else if (!after) return unknownMerge(ref, number, sha, msg, crm, log);
+    else return hold(["GATE_ERROR"], msg);
+  }
+  // ---- POST-merge: the change is on main. From here NOTHING may be reported as "held" or "nothing merged", whatever fails. ---------------------------------
+  return postMerge({ github, crm, policy, number, ref, sha, mergeSha, decision, fetchImpl, sleep, now, log });
+}
+
+/** Report to the CRM with one retry. Returns true when the CRM took it (or already had it). Never throws. */
+async function reportReliably(crm, sleep, args) {
+  for (let i = 0; i < 2; i++) {
+    try { await crm.record(...args); return true; } catch { if (i === 0) { try { await sleep(5000); } catch { /* ignore */ } } }
+  }
+  return false;
+}
+
+async function unknownMerge(ref, number, sha, msg, crm, log) {
+  // GitHub could not be asked either. The CRM lease (which no longer expires on its own) stays, so no other release can start; an administrator resolves it.
+  log(`PR #${number}: merge outcome UNKNOWN (${msg}); the release lease is kept and no further release will start`);
+  return { outcome: "merge_state_unknown", number, reason: `could not confirm whether the pull request merged (${msg})` };
+}
+
+async function postMerge({ github, crm, policy, number, ref, sha, mergeSha, decision, fetchImpl, sleep, now, log }) {
+  log(`merged ${mergeSha}`);
+  let reportFailed = false; const notes = [];
+  const report = async (phase, detail) => { const ok = await reportReliably(crm, sleep, [ref, phase, sha, mergeSha, { pr: number, ...detail }]); if (!ok) { reportFailed = true; notes.push(`the CRM did not accept "${phase}"`); } return ok; };
+  try {
+    await report("merged", { category: decision.category, files: decision.totals?.files, checks: decision.checks });
+    let dep;
+    try { dep = await verifyDeployment({ github, mergeSha, policy, sleep, now }); } catch (e) { dep = { ok: false, reason: `deployment check failed (${String(e?.message ?? e).slice(0, 80)})` }; }
+    if (!dep.ok) {
+      const ok = await report("deploy_failed", { reason: dep.reason });
+      return { outcome: ok && !reportFailed ? "merged_deploy_failed" : "merged_report_failed", number, mergeSha, reason: [dep.reason, ...notes].join("; ") };
+    }
+    let health;
+    try { health = await checkHealth({ fetchImpl, policy, sleep, now }); } catch (e) { health = { ok: false, reason: `health check failed (${String(e?.message ?? e).slice(0, 80)})` }; }
+    if (!health.ok) {
+      const ok = await report("health_failed", { reason: health.reason });
+      return { outcome: ok && !reportFailed ? "merged_health_failed" : "merged_report_failed", number, mergeSha, reason: [health.reason, ...notes].join("; ") };
+    }
+    const ok = await report("deployed", { reason: `${dep.reason}; ${health.reason}` });
+    // 'deployed' is what settles the lease. If the CRM never took it, the lease stays and blocks every other release (fail closed).
+    return ok && !reportFailed ? { outcome: "released", number, mergeSha } : { outcome: "merged_report_failed", number, mergeSha, reason: notes.join("; ") };
+  } catch (e) {
+    // Unexpected failure after the merge: the change is on main and unverified. Keep the lease; try to pause; never say "held".
+    await reportReliably(crm, sleep, [ref, "deploy_failed", sha, mergeSha, { pr: number, reason: `the gate failed after the merge (${String(e?.message ?? e).slice(0, 80)})` }]);
+    return { outcome: "merged_report_failed", number, mergeSha, reason: `the gate failed after the merge: ${String(e?.message ?? e).slice(0, 120)}` };
   }
 }

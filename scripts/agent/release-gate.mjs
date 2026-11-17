@@ -34,7 +34,7 @@ for (const number of numbers) {
   try {
     const r = await attemptRelease({ github, crm, policy, number, dryRun, assumeAuthorized: assume, fetchImpl: fetch, sleep, now: () => Date.now(), log });
     results.push(r);
-    if (["merged_deploy_failed", "merged_health_failed"].includes(r.outcome)) { failed = true; break; }
+    if (["merged_deploy_failed", "merged_health_failed", "merged_report_failed", "merge_state_unknown"].includes(r.outcome)) { failed = true; break; }
     if (r.outcome === "released") break;           // one release per run: the next one starts from a clean, verified main
   } catch (e) { results.push({ outcome: "error", number, reason: String(e?.message ?? e).slice(0, 200) }); failed = true; break; }
 }

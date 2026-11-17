@@ -347,6 +347,10 @@ select public.ai_dev_gh_release_authorize(:'ra', 901, repeat('1', 40), true) as 
 select pg_temp.check((:'lz'::jsonb->>'authorized')::boolean and (select release_state = 'verifying' and release_head_sha = repeat('1', 40) from public.ai_developer_github_link where ref = :'ra'), 'taking the lease marks the assignment as verifying the exact commit');
 select pg_temp.check((public.ai_dev_gh_release_authorize(:'rb', 902, repeat('2', 40), true)->>'reason') like 'another release is underway%', 'a second release cannot start while one is underway');
 select pg_temp.check((public.ai_dev_gh_release_authorize(:'ra', 901, repeat('3', 40), true)->>'authorized')::boolean, 'the same pull request may re-verify after new commits');
+-- the lease survives a crashed gate and a long delay: it has no expiry of its own
+update public.ai_developer_github_config set release_inflight_until = now() - interval '3 days' where id;
+select pg_temp.check((public.ai_dev_gh_release_authorize(:'rb', 902, repeat('2', 40), true)->>'reason') like 'another release is underway or unsettled%', 'an old lease (crashed gate, expired timer) still blocks every other release');
+select pg_temp.check((public.ai_dev_gh_release_authorize(:'rb', 902, repeat('2', 40), false)->>'authorized')::boolean, 'a non-leasing check is unaffected (dry runs keep working)');
 reset role;
 update public.ai_developer_github_link set pr_number = 5 where ref = :'rb';
 set role service_role;
@@ -361,6 +365,9 @@ select public.ai_dev_gh_release_record(:'ra', 'merged', repeat('3', 40), repeat(
 select pg_temp.check((select status = 'closed' and pr_merged and release_state = 'merged' and merge_sha = repeat('4', 40) and release_category = 'test_only' from public.ai_developer_github_link where ref = :'ra')
   and (select engineering_status = 'closed' from public.ai_developer_thread where id = :'rta')
   and exists (select 1 from public.ai_developer_message where thread_id = :'rta' and body like 'GitHub: pull request #901 was merged automatically%care-hub tests (vitest and build): success%Waiting for the deployment.'), 'the merge is reported with the verified checks and closes the thread');
+-- merged but not yet settled (the gate crashed, or the CRM could not be told the rest): every other release stays blocked, with no timer to wait out
+update public.ai_developer_github_config set release_inflight_until = null where id;
+select pg_temp.check((public.ai_dev_gh_release_authorize(:'rb', 5, repeat('2', 40), true)->>'reason') like 'another release is underway or unsettled%', 'after a merge, no other release starts until the deployment is verified');
 select public.ai_dev_gh_release_record(:'ra', 'deployed', repeat('3', 40), repeat('4', 40), jsonb_build_object('pr', 901, 'reason', 'netlify deployment succeeded'));
 select pg_temp.check((select release_state = 'deployed' from public.ai_developer_github_link where ref = :'ra') and exists (select 1 from public.ai_developer_message where thread_id = :'rta' and body like 'GitHub: deployment of commit 44444444 verified%Release complete.')
   and (public.ai_dev_gh_release_authorize(:'ra', 901, repeat('3', 40), false)->>'reason') = 'this assignment was already released', 'a verified deployment completes the release and a released assignment cannot be released again');

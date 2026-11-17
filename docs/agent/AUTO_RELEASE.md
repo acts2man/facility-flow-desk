@@ -9,7 +9,8 @@ An assignment you send with "Allow automatic release if eligible" ticked can be 
 - The Claude Code agent holds no merge credential. The only write credential is the gate workflow's own `GITHUB_TOKEN`, in a workflow that runs from the default branch, checks out only `scripts/agent` + `infra/agent`, and never runs pull-request code.
 - The CRM database decides authorization (`ai_dev_gh_release_authorize`): the pull request must belong to a CRM assignment that is autonomous, unprotected, ticked for release (hash-bound in the issue body), with the global switch ON and not paused. The gate asks over an HMAC-signed call (`ai-dev-release`).
 - Fail closed: any missing fact, unreachable CRM, pending/missing/skipped/failed check, moved branch, or unknown path means "hold". It does not depend on GitHub branch protection.
-- Single flight: one release at a time (lease in the CRM). The merge call pins the verified head SHA, so a branch that moves after verification is refused by GitHub.
+- Single flight: one release at a time. The CRM lease has **no timer**: it is released only by a recorded outcome (`blocked` before a merge, `deployed` after a verified one), converted into a pause (failed deployment/health), or cleared by an administrator's Resume. A gate that crashes, loses the CRM, or runs long after a merge therefore blocks every other release (fail closed).
+- Pre-merge and post-merge errors are separate: once GitHub has merged, the gate never reports "held"; outcomes are `released`, `merged_deploy_failed`, `merged_health_failed`, `merged_report_failed` (CRM could not be told) or `merge_state_unknown`, and the run fails. The merge call pins the verified head SHA, so a branch that moves after verification is refused by GitHub.
 
 ## What is eligible (`scripts/agent/release-policy.json`, a protected path)
 1. **test_only**: new or grown `src/**/__tests__/*.test.js(x)` files only (no deletes/renames, no weakening, no skips, no network/process/file/data access, no secrets, size limits).
@@ -34,5 +35,7 @@ The gate verifies the Netlify deployment (commit statuses / check runs / Deploym
 Dry run any PR without merging: `GITHUB_TOKEN=... node scripts/agent/release-gate.mjs --pr <n> --dry-run [--assume-authorized]`. Against PR #1052 this reports `would_merge` (test_only, both required checks green) with `--assume-authorized`, and `would_hold NOT_AUTHORIZED` without it.
 
 ## Known unknowns
+- A crash or CRM outage after the lease but before any outcome is recorded leaves releases blocked until an administrator presses Resume (deliberate; no automatic reconcile).
+- If the CRM is down after a merge, the CRM cannot be told the deployment result; the lease holds and the failed workflow run is the only signal until it is back.
 - What Netlify posts on production commits has not been observed; adjust `deploy` in the policy if the signal names differ.
 - GitHub Free cannot stop the agent's own identity from merging by other means; the guard hook only blocks `gh pr merge`.

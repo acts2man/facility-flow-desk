@@ -17,7 +17,7 @@ export function createGithubClient({ token, repo, fetchImpl = fetch }) {
     async getPull(n) {
       let j = await get(`/repos/${repo}/pulls/${n}`);
       for (let i = 0; i < 4 && j.mergeable === null && j.state === "open"; i++) { await new Promise((r) => setTimeout(r, 2000)); j = await get(`/repos/${repo}/pulls/${n}`); }
-      return { number: j.number, node_id: j.node_id, title: j.title, state: j.state, merged: !!j.merged, draft: !!j.draft, base_ref: j.base?.ref, base_repo: j.base?.repo?.full_name, head_repo: j.head?.repo?.full_name ?? null, head_ref: j.head?.ref, head_sha: j.head?.sha, body: j.body ?? "", mergeable: j.mergeable, changed_files: j.changed_files, user: j.user?.login };
+      return { number: j.number, node_id: j.node_id, title: j.title, state: j.state, merged: !!j.merged, merge_commit_sha: j.merge_commit_sha ?? null, draft: !!j.draft, base_ref: j.base?.ref, base_repo: j.base?.repo?.full_name, head_repo: j.head?.repo?.full_name ?? null, head_ref: j.head?.ref, head_sha: j.head?.sha, body: j.body ?? "", mergeable: j.mergeable, changed_files: j.changed_files, user: j.user?.login };
     },
     async listFiles(n) { return paged(`/repos/${repo}/pulls/${n}/files`, (j) => j.map((f) => ({ filename: f.filename, status: f.status, additions: f.additions, deletions: f.deletions, patch: f.patch, previous_filename: f.previous_filename })), 3); },
     async listCheckRuns(sha) { return paged(`/repos/${repo}/commits/${sha}/check-runs`, (j) => (j.check_runs ?? []).map((c) => ({ id: c.id, name: c.name, status: c.status, conclusion: c.conclusion, app_slug: c.app?.slug ?? null, head_sha: c.head_sha })), 5); },

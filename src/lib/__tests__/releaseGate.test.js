@@ -174,18 +174,20 @@ function fakeWorld(over = {}) {
     files: [testFile()], checks: goodChecks(), behind: 0, authz: { authorized: true }, deploy: [{ source: "deployment", name: "Production", state: "success" }], mergeError: null, headAfterVerify: null, ...over,
   };
   const github = {
-    getPull: async () => { const n = calls.filter((c) => c === "getPull").length; calls.push("getPull"); return { ...world.pr, head_sha: world.headAfterVerify && n >= 3 ? world.headAfterVerify : world.pr.head_sha }; },
+    getPull: async () => { const n = calls.filter((c) => c === "getPull").length; calls.push("getPull"); if (world.mergeAttempted && world.pullFailsAfterMerge) throw new Error("GitHub unreachable");
+      return { ...world.pr, head_sha: world.headAfterVerify && n >= 3 ? world.headAfterVerify : world.pr.head_sha, ...(world.mergeAttempted && world.mergedAnyway ? { merged: true, state: "closed", merge_commit_sha: MERGED } : {}) }; },
     listFiles: async () => world.files, listCheckRuns: async () => world.checks, compareBase: async () => ({ behind_by: world.behind, baseChangedPaths: [] }),
-    markReady: async (id) => { calls.push(`markReady:${id}`); }, merge: async (n, sha, method, title) => { calls.push(`merge:${n}:${sha}:${method}`); if (world.mergeError) throw Object.assign(new Error("GitHub refused the merge (409)"), { status: 409 }); return MERGED; },
-    deploymentSignals: async () => { calls.push("deploySignals"); return world.deploy; },
+    markReady: async (id) => { calls.push(`markReady:${id}`); }, merge: async (n, sha, method, title) => { calls.push(`merge:${n}:${sha}:${method}`); world.mergeAttempted = true; if (world.networkError) throw new Error("socket hang up"); if (world.mergeError) throw Object.assign(new Error("GitHub refused the merge (409)"), { status: 409 }); return MERGED; },
+    deploymentSignals: async () => { calls.push("deploySignals"); if (world.deployThrows) throw new Error("GitHub API down"); return world.deploy; },
   };
   const rec = [];
   const crm = {
     check: async (...a) => { calls.push("crm.check"); if (world.crmDown) throw new Error("down"); return world.authz; },
     authorize: async (...a) => { calls.push("crm.authorize"); if (world.crmDown) throw new Error("down"); return world.authz; },
-    record: async (ref, phase, head, merge, detail) => { calls.push(`record:${phase}`); rec.push({ ref, phase, head, merge, detail }); return { recorded: true }; },
+    record: async (ref, phase, head, merge, detail) => { calls.push(`record:${phase}`); if (world.recordFails === true || world.recordFails?.includes?.(phase)) throw new Error("CRM unreachable"); rec.push({ ref, phase, head, merge, detail }); return { recorded: true }; },
   };
   const okFetch = async (url) => { const u = String(url); const html = '<html><div id="root"></div><script src="/assets/index-abc.js"></script><link href="/assets/index-abc.css" rel="stylesheet"></html>';
+    if (world.healthThrows) throw new Error("network down");
     if (world.healthFail) return { status: 503, text: async () => "down", arrayBuffer: async () => new ArrayBuffer(0), headers: { get: () => "text/html" } };
     if (u.endsWith("/")) return { status: 200, text: async () => html, headers: { get: () => "text/html" } };
     if (u.endsWith(".js")) return { status: 200, arrayBuffer: async () => new ArrayBuffer(200000), headers: { get: () => "application/javascript" } };
@@ -337,5 +339,60 @@ describe("workflow file and CLI", () => {
     const a = spawnSync("node", [new URL("scripts/agent/release-gate.mjs", root).pathname, "--pr", "1", "--assume-authorized"], { env: base, encoding: "utf8" }); expect(a.status).toBe(2);
     const b = spawnSync("node", [new URL("scripts/agent/release-gate.mjs", root).pathname, "--pr", "1"], { env: base, encoding: "utf8" }); expect(b.status).toBe(2); expect(b.stderr).toMatch(/fail closed/);
     const c = spawnSync("node", [new URL("scripts/agent/release-gate.mjs", root).pathname, "--pr", "1", "--dry-run"], { env: { ...base, GITHUB_REPOSITORY: "evil/repo" }, encoding: "utf8" }); expect(c.status).toBe(2);
+  });
+});
+
+describe("after a successful merge nothing is ever reported as 'held'", () => {
+  const MERGED_OUTCOMES = ["released", "merged_deploy_failed", "merged_health_failed", "merged_report_failed"];
+  const afterMerge = (w) => w.world.calls.some((c) => c.startsWith("merge:"));
+  it("CRM down for every report after the merge -> merged_report_failed (never held), the gate still verifies, and it exits as a failure", async () => {
+    const w = fakeWorld({ recordFails: true }); const r = await attemptRelease(w.args());
+    expect(r.outcome).toBe("merged_report_failed"); expect(r.mergeSha).toBe(MERGED); expect(afterMerge(w)).toBe(true); expect(r.reason).toMatch(/did not accept/);
+    expect(w.world.calls).toContain("deploySignals");
+    expect(w.world.calls.filter((c) => c === "record:merged").length).toBe(2);   // one retry
+  });
+  it("the 'merged' report fails but the rest is fine -> still not released (the CRM lease stays) and never held", async () => {
+    const w = fakeWorld({ recordFails: ["merged"] }); const r = await attemptRelease(w.args()); expect(r.outcome).toBe("merged_report_failed"); expect(r.outcome).not.toBe("held");
+  });
+  it("only the final 'deployed' report fails -> merged_report_failed (settlement never reached the CRM, so releases stay blocked)", async () => {
+    const w = fakeWorld({ recordFails: ["deployed"] }); const r = await attemptRelease(w.args()); expect(r.outcome).toBe("merged_report_failed"); expect(r.mergeSha).toBe(MERGED);
+  });
+  it("deployment reporting fails after a failed deployment -> merged_report_failed, not merged_deploy_failed, so the run fails and nothing says 'held'", async () => {
+    const w = fakeWorld({ deploy: [{ source: "deployment", name: "Production", state: "failure" }], recordFails: ["deploy_failed"] }); const r = await attemptRelease(w.args());
+    expect(r.outcome).toBe("merged_report_failed"); expect(r.reason).toMatch(/deployment reported a failure/);
+  });
+  it("health reporting fails -> merged_report_failed", async () => {
+    const w = fakeWorld({ healthFail: true, recordFails: ["health_failed"] }); expect((await attemptRelease(w.args())).outcome).toBe("merged_report_failed");
+  });
+  it("a deployment lookup that throws is a failed deployment (reported), a health check that throws is a failed health check (reported)", async () => {
+    const d = fakeWorld({ deployThrows: true }); const rd = await attemptRelease(d.args()); expect(rd.outcome).toBe("merged_deploy_failed"); expect(d.rec.at(-1).phase).toBe("deploy_failed");
+    const h = fakeWorld({ healthThrows: true }); const rh = await attemptRelease(h.args()); expect(rh.outcome).toBe("merged_health_failed"); expect(h.rec.at(-1).phase).toBe("health_failed");
+  });
+  it("an unexpected exception after the merge pauses releases and is never 'held'", async () => {
+    const w = fakeWorld(); const orig = w.github.deploymentSignals; w.github.deploymentSignals = async () => { throw new Error("boom"); };
+    const args = w.args(); args.sleep = async () => { throw new Error("sleep exploded"); };
+    const r = await attemptRelease({ ...args, fetchImpl: undefined, github: w.github }); expect(MERGED_OUTCOMES).toContain(r.outcome); expect(r.mergeSha).toBe(MERGED); void orig;
+  });
+  it("the merge call loses its connection but GitHub says it merged -> post-merge path (never 'held')", async () => {
+    const w = fakeWorld({ networkError: true, mergedAnyway: true }); const r = await attemptRelease(w.args());
+    expect(r.outcome).toBe("released"); expect(r.mergeSha).toBe(MERGED); expect(w.rec.map((x) => x.phase)).toEqual(["merged", "deployed"]);
+  });
+  it("the merge call loses its connection and GitHub confirms it did NOT merge -> held truthfully", async () => {
+    const w = fakeWorld({ networkError: true }); const r = await attemptRelease(w.args()); expect(r.outcome).toBe("held"); expect(w.rec.at(-1).detail.codes).toContain("GATE_ERROR");
+  });
+  it("the merge outcome cannot be determined at all -> merge_state_unknown (not held, not released; the CRM lease is left in place)", async () => {
+    const w = fakeWorld({ networkError: true, pullFailsAfterMerge: true }); const r = await attemptRelease(w.args());
+    expect(r.outcome).toBe("merge_state_unknown"); expect(w.rec.map((x) => x.phase)).not.toContain("blocked");
+  });
+  it("a refusal BEFORE the merge still releases the lease (blocked) and reports held", async () => {
+    const w = fakeWorld({ mergeError: true }); expect((await attemptRelease(w.args())).outcome).toBe("held"); expect(w.rec.map((x) => x.phase)).toEqual(["blocked"]);
+  });
+  it("the CLI treats every unsettled post-merge outcome as a failed run (stops after it, non-zero exit)", () => {
+    const src = fs.readFileSync(new URL("scripts/agent/release-gate.mjs", root), "utf8");
+    for (const o of ["merged_deploy_failed", "merged_health_failed", "merged_report_failed", "merge_state_unknown"]) expect(src).toContain(`"${o}"`);
+  });
+  it("the CRM lease has no expiry of its own: settled only by a recorded outcome or an administrator (migration pins it)", () => {
+    const sql = fs.readFileSync(new URL("supabase/migrations/20261118020000_ai_developer_safe_release.sql", root), "utf8");
+    expect(sql).toMatch(/release_inflight_pr is not null and c\.release_inflight_pr <> p_pr/); expect(sql).not.toMatch(/release_inflight_until > now\(\)/); expect(sql).not.toMatch(/interval '45 minutes'/);
   });
 });
