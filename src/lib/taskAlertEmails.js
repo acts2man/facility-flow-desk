@@ -301,7 +301,6 @@ function buildEmail(alertType, { task, recipient, actorName, commentBody }) {
           `Item: ${title}`,
           `What was wrong: ${task.error_what_wrong?.trim() || "(not given)"}`,
           `What it affected: ${task.error_what_affected?.trim() || "(not given)"}`,
-          `Corrected: ${task.error_corrected ? "yes" : "not yet"}`,
           `Done when: ${doneWhen}`,
           `Review and close it here: ${link}`,
         ],
@@ -311,7 +310,7 @@ function buildEmail(alertType, { task, recipient, actorName, commentBody }) {
         subject: `Possible correction closed: ${title}`,
         lines: [
           `Hi ${first},`,
-          `${actor} closed your possible correction${task.error_corrected ? " as corrected" : ""}.`,
+          `${actor} closed your possible correction.`,
           `Item: ${title}`,
           `View it here: ${link}`,
         ],
@@ -429,7 +428,7 @@ async function getOrCreateTaskThread(base44, task) {
  */
 export async function sendTaskAlertEmail(base44, { task, alertType, recipientUserId, actorName, commentBody }) {
   try {
-    if (!task?.id || !recipientUserId) return;
+    if (!task?.id || !recipientUserId) return false;
 
     // Resolve the recipient's profile → email + first name.
     let recipient = null;
@@ -440,10 +439,10 @@ export async function sendTaskAlertEmail(base44, { task, alertType, recipientUse
       console.warn("[taskAlertEmails] recipient lookup failed", e);
     }
     const to = recipient?.email?.trim();
-    if (!to) return; // no email on file → skip silently (in-app alert still stands)
+    if (!to) return false; // no email on file → skip silently (in-app alert still stands)
 
     const built = buildEmail(alertType, { task, recipient, actorName, commentBody });
-    if (!built) return;
+    if (!built) return false;
 
     // Attach to the hidden per-task thread so the send is logged like other mail.
     let threadId = null;
@@ -474,8 +473,10 @@ export async function sendTaskAlertEmail(base44, { task, alertType, recipientUse
       text,
       body_html,
     });
+    return true;
   } catch (e) {
     // Never let an email problem surface to the task flow.
     console.warn("[taskAlertEmails] send failed (non-blocking)", e);
+    return false;
   }
 }
