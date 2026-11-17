@@ -1,0 +1,199 @@
+# Recurring Tasks
+
+Migration: `supabase/migrations/20261117180100_recurring_tasks.sql`
+Proof (run on live inside `BEGIN … ROLLBACK`): `supabase/tests/recurring_tasks/01_dry_run_rollback_test.sql`
+Reminder sweep change: **not in this PR.** Planned for its own PR and deployed by hand (see below).
+
+## What it does
+
+- **Templates** (`recurring_task_template`):
+  - Fields: title, instructions, recipient, mode, cadence, due-by, start/end date, optional reviewer, priority, pause switch, last-created date.
+  - Only an executive director or app manager (primary functional role) can read or write them: `can_manage_recurring_tasks()`.
+- **Recipient**: one person, or a role.
+  - A role includes people who hold it in `additional_roles` ("backup") when **include backups** is on, which is the default.
+  - It uses the same rule as `_has_functional_role`. `user_profile.department` is not used.
+  - Nobody → the platform owner, with a `routing_warning` event.
+- **Mode**:
+  - `shared`: each recipient gets a copy, and the first to finish closes the others (`trg_task_close_recurring_task_siblings`).
+  - `each`: everyone finishes their own copy.
+- **Cadence**: every work day; weekly on a weekday; the first work day of the month; or on day N of the month.
+  - A holiday moves weekly and monthly dates to the next work day.
+  - Day 31 is capped at the month's last day.
+- **Work days**: Monday–Friday, excluding `public.holidays`. Managers edit the holidays list on the management screen. A holiday on a weekend changes nothing.
+- **When the cadence date isn't a work day** (`non_work_day_rule`, weekly and day-N monthly only):
+  - `next` (default): create it on the next work day.
+  - `previous`: create it on the business day **before**. For example, the 14th on a Saturday → Fri 13th; Jan 1 2027 (holiday) → Thu Dec 31.
+- **Due-by**: same day, N work days later, or **the last work day of that week**. For example, Thanksgiving week → Wed Nov 25; Christmas week → Thu Dec 24; New Year week → Thu Dec 31.
+  - "Last work day of the week" is not allowed on daily templates (CHECK `recurring_task_template_cadence_due_rule_check`).
+- **Generator**: `generate_recurring_tasks(p_dry_run default true, p_date, p_include_paused)`.
+  - Cron `recurring-tasks-daily` runs at 14:07 UTC Mon–Fri (07:07 PDT / 06:07 PST). It is **registered inactive**.
+  - Tasks get `task_type 'recurring_task'`, `source 'auto'`, `acceptance_criteria` = the instructions, and one `task_assigned` alert, which the morning digest emails.
+- **No duplicates**: one occurrence per template per creation day and per due date; one copy per occurrence per assignee.
+
+## Guard on recurring copies (`task_recurring_task_guard`)
+
+Fires only on `task` rows whose old or new `task_type` is `recurring_task`.
+
+The schedule's own functions set the transaction flag `app.recurring_task_rpc = 'on'` around their task writes, so their writes pass. They then **restore the previous value**, not plain "off", so a nested first-to-finish close can't switch it off under an outer one.
+
+A function-level `SET` clause would have been simpler, but the deploy role isn't a superuser and gets 42501 (fifth review, verified on live).
+
+Everyone else:
+- **cannot** insert or delete a recurring copy. Cancel it instead of deleting it.
+- **cannot** re-type a copy, re-type another task into a recurring one, or re-link a copy to a different occurrence.
+
+Unless they're an executive director or app manager, they also:
+- **cannot** change a copy's due date;
+- **cannot** change its assignee. The exception is the **active** Operations token holder (CLAUDE.md's rule for `task.assigned_to`).
+- **cannot** change its reviewer;
+- **cannot** cancel it, because a cancelled copy is never superseded and its miss would disappear;
+- **can submit it** only when it already has a reviewer that isn't being changed;
+- **can approve it** only:
+  - as its assignee (before the change), when it has no reviewer or the reviewer is the assignee ("Mark done"), or
+  - as its reviewer, once it has been submitted.
+  - A `submitted` that would self-approve (reviewer = assignee, Rule 1 of `task_sync_completed_flag`) counts as approving.
+- **cannot** reopen a cancelled or approved copy. A superseded (missed) copy can't be turned into "done".
+
+Everything else follows the normal task rules: send back, question, snooze, acknowledge, title and priority edits, and the reminder sweep's own reminder and escalation fields. The role checks run only when one of the fields above changes.
+
+## resolve_alert_tasks() skips recurring copies
+
+Live `resolve_alert_tasks()` runs from the 15:45 UTC `promote-alerts-to-tasks` job and from an ACH-enrollment trigger. It cancels any open task whose `task_id`-linked alert has been resolved.
+
+The generator's `task_assigned` alert carries `task_id`, because the morning digest needs it. The Tasks page resolves that alert when a copy is reassigned, submitted for review, or (refused) deleted. So the job would silently cancel the copy, with no event and no miss.
+
+The migration replaces the function with its live text plus **one** condition:
+
+```diff
+    where a.task_id = t.id
+      and a.resolved_at is not null
+-     and t.status not in ('approved', 'cancelled');
++     and t.status not in ('approved', 'cancelled')
++     and t.task_type is distinct from 'recurring_task';
+```
+
+Every other task type is handled exactly as before, including tasks with no `task_type`. Owner, grants and signature are unchanged. Proof lines R0–R5 cover it, with an ordinary control task that must still be cancelled.
+
+## Daily copies and misses
+
+When a daily template runs, each still-open copy of it whose **due date has passed** is cancelled:
+
+| Holder | Note | Event | Counted |
+|---|---|---|---|
+| current recipient | Not completed — replaced by today's task | `superseded` | yes, for the holder |
+| hand-moved by a manager away from the person the schedule gave it to, who is still a recipient | Not completed — replaced by today's task | `superseded` | yes, for the **original** person |
+| anyone else (the template's recipient changed) | Not completed — recipient changed | `cancelled` | no |
+
+- A **paused** or **ended** daily template's overdue copies are cancelled on the next work day, with the note "Template paused" or "Template ended". They are not counted.
+- **Counting**: one `recurring_task_miss` row per template per day, `kind 'not_completed'`, listing who it was assigned to. A copy cancelled in a later run than its siblings is merged into the same row.
+- **Logged, not counted:**
+  - `skipped_day`: a daily template's due-by was shortened, so another day's task is already due today.
+  - `merged_holiday`: a holiday pushed a weekly or monthly task into the slot of the next one ("Merged with the holiday-moved task created …").
+- `recurring_task_copy` records who the schedule (the generator or Reassign) gave each copy to. That's how a hand-move is told apart from a Reassign.
+- `recurring_task_miss` and `recurring_task_copy` have **no write grant to `anon`, `authenticated` or `service_role`**. Only the migration's SECURITY DEFINER functions (owner `postgres`) write them.
+- Read misses through the view `recurring_task_missed`; only executives see rows. Count `kind = 'not_completed'` only.
+- Weekly and monthly copies are never superseded.
+
+## Reassign
+
+`recurring_task_reassign_open(template_id)` brings each occurrence that still has an open copy in line with the template's current recipients.
+
+- For a daily template, it touches today's occurrence only.
+- **Move**: the open copy goes to the new recipient, and the schedule assignee is updated, so a later miss counts for the new person. Its alert row is re-pointed, and the acknowledge, reminder, escalation, snooze and question fields are reset.
+- **Cancel**: a leftover copy held by someone no longer a recipient is cancelled.
+- **Add**: a recipient with no copy gets one.
+- It takes the generator's lock. A Reassign move never counts as a miss.
+
+## Reminder sweep — recurring tasks only (planned; separate PR, deployed by hand)
+
+**Not in the migration PR.** `main`'s copy of `supabase/functions/task-reminder-sweep/index.ts` is unchanged by it. The code change is kept in the work branch's history (commits `c7c351f`, `96f4045`, `f8f0695`; last state at `c31533b`) for its own PR. Until that change is deployed, the live sweep treats recurring copies like any other task.
+
+`task-reminder-sweep` is **not** declared in `supabase/config.toml`, so merging does **not** deploy it (CLAUDE.md §11).
+- That PR first syncs the repo copy to live **version 35**.
+- It keeps that source byte for byte as `docs/archive/task-reminder-sweep.v35.ts.txt`, including its three `—` escapes and no trailing newline, as the rollback copy.
+- Its next commit is the only behaviour change.
+
+**New rules, for `task_type = 'recurring_task'` only:**
+- No reminder and no escalation on a weekend or on a day in `public.holidays`.
+- Copies of a **daily** template get no sweep reminder or escalation at all. The morning digest is their only email.
+- Weekly and monthly copies keep the normal rules, on work days only.
+  - Overdue is still counted in calendar days.
+  - A **reminder** that would land on a weekend or holiday is **skipped, not moved**. For example, a normal-priority copy due Friday is reminded Friday (day 0); day 2 falls on Sunday and is skipped; the next reminder is Tuesday (day 4).
+  - An **escalation** fires on the first work day on or after its threshold, because the check is "at least N days overdue".
+- If the recurring lookups fail, recurring copies are skipped for that run and `recurring_error` is returned. Other tasks are unaffected.
+
+**Unchanged for every other task type:**
+- The extra columns in the select (`task_type`, `source_entity_id`) are read only by the new branch.
+- The new branch is entered only when `t.task_type === "recurring_task"`.
+- The response gains two fields, `recurring_skipped` and `recurring_error`.
+
+### Test plan (nothing is deployed until the owner approves each step)
+
+Every call goes through `net.http_post` with the same URL and headers as the `task-reminder-sweep-daily` cron job, and a body of `{"cron_token": <CRON_TOKEN>, "dry_run": true}`. `net.http_post` returns only a request id: **read the result from `net._http_response`** (`select status_code, content from net._http_response where id = <request id>`).
+
+1. **(a) Temporary function.** Deploy the changed code under a temporary slug, `task-reminder-sweep-next`, with `verify_jwt = false`. The real `task-reminder-sweep` is not touched.
+2. **(b) Same results for every other task.** Dry-run the live sweep and the temporary one back to back, then compare `results` as **sets** of `(task_id, kind, stage)`, not as ordered lists.
+   - **Pass:** the sets are equal, and `considered`, `reminders`, `escalations` and `skipped` are equal.
+   - The only extra fields are `recurring_skipped` and `recurring_error` (null).
+3. **(c) Recurring rules.** After the migration is live, create one **test** daily template and one **test** weekly template, assigned to Troy only. Let the generator create one copy of each, or create them with the generator for a chosen date. Then dry-run both versions:
+   - **On a work day.** Pass when the daily copy gets nothing and appears in `recurring_skipped`, and the weekly copy is reminded exactly as the live version reminds it.
+   - **On a Saturday or a holiday.** Pass when both copies are skipped (`recurring_skipped` = 2) and get no reminder or escalation.
+   - **Afterwards:** cancel the test copies and pause the test templates.
+4. **(d) Real deploy, only after (b) and (c) pass and the owner approves.**
+   - Deploy the same code to `task-reminder-sweep`, keeping `verify_jwt = false`.
+   - Read it back with `get_edge_function`, and check that its source equals `supabase/functions/task-reminder-sweep/index.ts` byte for byte.
+   - Delete the temporary function.
+5. **Rollback:** redeploy `docs/archive/task-reminder-sweep.v35.ts.txt` as `index.ts`.
+
+The recurring-tasks proof script runs in the database. It does **not** run the edge function and does **not** test this sweep change.
+
+## Turning it on
+
+1. Merge the migration (see CLAUDE.md §0A), then confirm the objects exist in live.
+2. Run the sweep test plan above. Deploy the sweep only with the owner's OK.
+3. Unpause the approved templates on the management screen.
+4. `select cron.alter_job((select jobid from cron.job where jobname = 'recurring-tasks-daily'), active := true);`
+5. After the first run, compare the live rows with the dry run from a separate query.
+
+## Notes (not built — listed for later decisions)
+
+- **Same hand-move cancel on two existing task types (NOTE ONLY, not built).** `discharge_billing_review` tasks and the weekly insurance check's PCP tasks (`pcp_crm_correction` / `pcp_followup`, raised by `weekly_insurance_raise_task`) also put `task_id` on their alert. [INFERRED from the function source and the fourth review's count of alerts with `task_id`] If someone reassigns or submits one on the Tasks page, `resolve_alert_tasks()` appears to cancel it the same way. This feature only excludes `recurring_task`. Narrowing the job further (for example to tasks the alert raised, `source_entity_type = 'system_alert'`) needs its own decision and review.
+- **Part 1 (Tasks page), to build with Part 1:**
+  - Hide Delete for recurring copies, as is done for lawsuit tasks. Today Delete resolves the alerts before deleting.
+  - For recurring copies, the reassignment-request approval must update the task **before** marking the request "reassigned". Otherwise the one-copy-per-person index can fail the move while the request still shows "reassigned".
+- **Coverage:** a colleague covering for an absent assignee (`user_coverage`) cannot Mark done or cancel a recurring copy under the guard's approve rule. Only the assignee, the reviewer after submit, or an executive director / app manager can. Decide whether coverage should count as the assignee.
+- **Operations exception:** it can't be exercised on live data, because the only token holder is also an executive director.
+- **`resolve_alert_tasks()` grants:** it is executable by `anon` and `authenticated` today. The repo migrations say service_role only, so live has drifted. This is existing and unchanged here.
+- **Operations check:** `_has_functional_role` matches email case-sensitively, while `can_manage_recurring_tasks()` lowercases. Nothing differs on today's data.
+- **Proof script:** E16 and G8 run as top-level statements. If the guard ever refused them, the whole run would stop with that error instead of printing FAIL.
+- **Live run dates:** the proof's pinned counts use the window starting Mon Nov 2 2026. Its `A_next_rows` lists the next 10 work days from the day it runs. Re-run that listing the morning the job is turned on, and compare the first live run with it.
+- **Seed templates (all paused until the owner approves):**
+
+| # | Who | Template | When | Non-work day | Due | Priority |
+|---|---|---|---|---|---|---|
+| 1 | Esther | Run and send time reports to the homes | every work day | — | same day | normal |
+| 2 | Esther | Update holds and returns from home messages | every work day | — | same day | normal |
+| 3 | Esther | Daily office cleaning (doors, kitchen, conference room, lobby, restroom pads; **no trash** since 2026-11-07) | every work day | — | same day | low |
+| 4 | Esther | Order office and kitchen replenishments | Tuesdays | next work day | same day | low |
+| 5 | Esther | Monthly deep clean | first work day of the month | — | +5 work days | low |
+| 6 | RSC role, backups on | Send SBAs to the homes and follow up on unsigned ones | every work day | — | same day | normal |
+| 7 | RSC role, backups on | Weekly insurance check | Mondays | next work day | last work day of the week | normal |
+| 8 | Accounting role, backups on | Check the payment box | every work day | — | same day | normal |
+| 9 | Esther | Shred everything in the shred basket | Fridays | next work day | same day | normal |
+| 10 | Nina | Check the placement bank account | the 14th | business day before | same day | normal |
+| 11 | Nina | Pay out placement agents | the 1st | business day before | +2 work days | normal |
+| 12 | Nina | Process all placement fees from the LLCs to Sac Senior Placement for any move-ins last week (one combined task) | Tuesdays | next work day | same day | normal |
+| 13 | Esther (dept office) | Empty all trash cans and take the trash to the dumpster | every work day | — | same day | normal |
+
+- **Esther's load** [INFERRED from the seeds and today's roles]:
+  - **Daily copies: 6 every work day.** Templates 1, 2, 3 and 13 by name, plus 6 and 8 as a backup. The proof's A11 counts it.
+  - **Weekly:** 4 (Tue), 9 (Fri), and 7 (Mon, as a backup).
+  - **Monthly:** 5.
+- **Emails** [INFERRED from the live digest and sweep code], once the sweep change is deployed:
+  - The morning digest is **one email per person per day**, listing all of that day's new copies.
+  - Daily copies get no "Due today" email.
+  - Weekly and monthly copies keep the normal reminder emails, on work days only.
+  - **Without the sweep change,** each copy also gets its own "Due today" email: about 6 a day for Esther from the daily copies alone.
+
+  The transportation payout task is **not** a template. The existing `transportation-payment-tasks-daily` job is unchanged.
+- **Every other week from a start date:** not supported. See the PR notes for what adding it would involve. Not built.
