@@ -9,6 +9,7 @@
 //  • Printing emits the sheet and nothing else (#timesheet-root visibility rule,
 //    same technique as LetterheadGenerator). Not saved to the Documents list.
 
+import { filterAll } from "@/lib/paginatedFetch";
 import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -176,8 +177,8 @@ export default function BiWeeklyTimeSheetGenerator({ onBack }) {
     queryKey: ["timesheet", "home-staff", formData.facility_id],
     enabled: !!formData.facility_id,
     queryFn: async () => {
-      const rows = await base44.entities.StaffRoleAssignment.filter(
-        { facility_id: formData.facility_id, status: "active" }, null, 1000,
+      const rows = await filterAll(
+        "StaffRoleAssignment", { facility_id: formData.facility_id, status: "active" }, null,
       );
       const ids = [...new Set(rows.map(r => r.staff_id).filter(Boolean))];
       if (!ids.length) return [];
