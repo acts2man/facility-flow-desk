@@ -10,7 +10,9 @@
 -- pre-state.) Keep this file in step with the function if either changes.
 --
 -- Output, one result set:
---   action    ADD | DELETE | OLD_LIVE_FN_WOULD_ALSO_DELETE (the current live
+--   action    ADD | DELETE | DISMISSED_* (every dismissed row; none may ever be in
+--             DELETE, a row labelled DISMISSED_ROW_IN_DELETE_LIST is a bug) |
+--             OLD_LIVE_FN_WOULD_ALSO_DELETE (the current live
 --             function's extra deletes the new one does NOT do: derived rows
 --             whose rule key it does not compute, i.e. 'payment_plan')
 --   flag_name, rule_key, resident (name), resident_id, source/dismissed info.
@@ -64,6 +66,7 @@ to_delete as (
     from resident_billing_flag rbf
     join billing_flag bf on bf.id = rbf.billing_flag_id
    where rbf.source = 'derived'
+     and rbf.dismissed_at is null          -- dismissed rows are history: never deleted
      and bf.derived_rule_key in (select k from keys)
      and not exists (select 1 from want w
                       where w.resident_id = rbf.resident_id and w.rule_key = bf.derived_rule_key)
@@ -74,6 +77,13 @@ to_add as (
     join billing_flag bf on bf.derived_rule_key = w.rule_key and bf.is_active
    where not exists (select 1 from resident_billing_flag x
                       where x.resident_id = w.resident_id and x.billing_flag_id = bf.id)
+),
+dismissed_report as (   -- every dismissed row, and whether its condition is still true
+  select rbf.id, rbf.resident_id, bf.name flag_name, bf.derived_rule_key rule_key, rbf.dismissed_at,
+         exists (select 1 from want w where w.resident_id = rbf.resident_id and w.rule_key = bf.derived_rule_key) still_wanted,
+         exists (select 1 from to_delete d where d.id = rbf.id) in_delete_list
+    from resident_billing_flag rbf join billing_flag bf on bf.id = rbf.billing_flag_id
+   where rbf.dismissed_at is not null
 ),
 old_extra as (   -- what the CURRENT live function deletes that the new one will not
   select rbf.id, rbf.resident_id, bf.name flag_name, bf.derived_rule_key rule_key, rbf.dismissed_at
@@ -90,6 +100,11 @@ out as (
   select 'DELETE', d.flag_name, d.rule_key, d.resident_id, d.dismissed_at from to_delete d
   union all
   select 'OLD_LIVE_FN_WOULD_ALSO_DELETE', o.flag_name, o.rule_key, o.resident_id, o.dismissed_at from old_extra o
+  union all   -- one row per dismissed row: KEPT (still wanted) / KEPT (condition ended, old logic would have deleted it)
+  select case when r.in_delete_list then 'DISMISSED_ROW_IN_DELETE_LIST (BUG)'
+              when r.still_wanted then 'DISMISSED_KEPT_condition_still_true'
+              else 'DISMISSED_KEPT_condition_ended' end,
+         r.flag_name, r.rule_key, r.resident_id, r.dismissed_at from dismissed_report r
 )
 select o.action, o.flag_name, o.rule_key,
        trim(coalesce(r.first_name,'') || ' ' || coalesce(r.last_name,'')) as resident,

@@ -32,6 +32,8 @@ create table resident_billing_flag (
   billing_profile_id uuid, note text, created_by text,
   created_at timestamptz default now(), updated_at timestamptz default now(),
   dismissed_at timestamptz, dismissed_by text, dismissed_reason text);
+-- live: unique index resident_billing_flag_uq (one row per resident + flag, dismissed or not)
+create unique index resident_billing_flag_uq on resident_billing_flag (resident_id, billing_flag_id);
 create table resident_hold_event (
   id uuid primary key default gen_random_uuid(),
   resident_id uuid not null references resident(id) on delete cascade,
