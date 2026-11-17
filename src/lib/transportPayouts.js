@@ -69,14 +69,16 @@ export function ridePayingLlc(ride, overrides, staffByVendor) {
  *                                ride keeps its own llc_id (the cost company).
  * @returns {{
  *   llcs: Array<{ llc_id, drivers: Array<{ key, vendor_id, driver_id, driver_name,
- *                 unpaid: object[], paid: object[], unpaid_total, paid_total }>,
- *                 unpaid_total, paid_total }>,
+ *                 unpaid: object[], unpaid_total }>,
+ *                 unpaid_total }>,
  *   unpaid_total: number,
  *   upcoming: { count: number, total: number },
  *   payerNotSet: object[],
  * }}
- * `llcs` holds rides dated today or earlier (appointment_date <= today), grouped
- * LLC -> driver; paid rides stay next to their driver. `upcoming` summarises
+ * `llcs` holds ONLY rides that are still owed (unpaid) and dated today or earlier
+ * (appointment_date <= today), grouped paying LLC -> driver. A paid ride never
+ * appears here, and a company or driver with nothing unpaid does not appear at all
+ * (the "Paid" tab on the page is where paid rides live). `upcoming` summarises
  * unpaid rides dated after today (the database refuses to pay a ride that has
  * not happened). Rides with no payer are listed apart: they cannot be paid
  * until the payer is chosen.
@@ -92,31 +94,27 @@ export function buildPayoutPreview(rides = [], today, driverName = () => "", pay
     // unless already paid, so no separate status check is needed here.
     if (r?.payout_status === "payer_not_set") { payerNotSet.push(r); continue; }
     if (!r?.driver_id) continue;
-    if (r.payout_status !== "unpaid" && r.payout_status !== "paid") continue;
+    // Only rides still owed. Paid (and any other status) never reach the due list, so a
+    // company or driver with nothing unpaid is never created.
+    if (r.payout_status !== "unpaid") continue;
     if (!r.appointment_date) continue;
     const amt = Number(r.ride_total || 0);
 
     if (r.appointment_date > today) {
-      if (r.payout_status !== "unpaid") continue;
       upcoming.count += 1; upcoming.total = money(upcoming.total + amt);
       continue;
     }
 
     const payingLlc = payingLlcOf(r) || null;
     const llcKey = payingLlc || "—";
-    const llc = llcs.get(llcKey) || { llc_id: payingLlc, drivers: new Map(), unpaid_total: 0, paid_total: 0 };
+    const llc = llcs.get(llcKey) || { llc_id: payingLlc, drivers: new Map(), unpaid_total: 0 };
     const dKey = `${r.vendor_id || "novendor"}|${r.driver_id}`;
     const drv = llc.drivers.get(dKey) || {
       key: dKey, vendor_id: r.vendor_id || null, driver_id: r.driver_id,
-      driver_name: driverName(r) || "Driver", unpaid: [], paid: [], unpaid_total: 0, paid_total: 0,
+      driver_name: driverName(r) || "Driver", unpaid: [], unpaid_total: 0,
     };
-    if (r.payout_status === "unpaid") {
-      drv.unpaid.push(r); drv.unpaid_total = money(drv.unpaid_total + amt);
-      llc.unpaid_total = money(llc.unpaid_total + amt); unpaidTotal = money(unpaidTotal + amt);
-    } else {
-      drv.paid.push(r); drv.paid_total = money(drv.paid_total + amt);
-      llc.paid_total = money(llc.paid_total + amt);
-    }
+    drv.unpaid.push(r); drv.unpaid_total = money(drv.unpaid_total + amt);
+    llc.unpaid_total = money(llc.unpaid_total + amt); unpaidTotal = money(unpaidTotal + amt);
     llc.drivers.set(dKey, drv);
     llcs.set(llcKey, llc);
   }
@@ -128,7 +126,7 @@ export function buildPayoutPreview(rides = [], today, driverName = () => "", pay
       .map((l) => ({
         ...l,
         drivers: [...l.drivers.values()]
-          .map((d) => ({ ...d, unpaid: d.unpaid.sort(byDate), paid: d.paid.sort(byDate) }))
+          .map((d) => ({ ...d, unpaid: d.unpaid.sort(byDate) }))
           .sort((a, b) => a.driver_name.localeCompare(b.driver_name)),
       })),
     unpaid_total: unpaidTotal,

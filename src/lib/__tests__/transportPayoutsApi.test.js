@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const rpc = vi.fn();
 vi.mock("@/lib/supabaseClient", () => ({ supabase: { rpc: (...a) => rpc(...a) } }));
-const { fetchDriverPayInfo, isMissingFunctionError } = await import("../transportPayoutsApi");
+const { fetchDriverPayInfo, fetchTransportPayoutHistory, isMissingFunctionError } = await import("../transportPayoutsApi");
 
 beforeEach(() => rpc.mockReset());
 
@@ -41,5 +41,29 @@ describe("fetchDriverPayInfo", () => {
   it("isMissingFunctionError is narrow: a permission error is not 'missing'", () => {
     expect(isMissingFunctionError({ code: "42501", message: "Not authorized" })).toBe(false);
     expect(isMissingFunctionError({ code: "PGRST202", message: "x" })).toBe(true);
+  });
+});
+
+describe("fetchTransportPayoutHistory (the Paid tab)", () => {
+  it("calls the read-only history function and shapes the rows (numbers, rides, recorded flag)", async () => {
+    rpc.mockResolvedValue({ data: [
+      { payout_id: "p1", pay_date: "2026-11-11", status: "voided", payee_name: "Lux Mobility Inc", paying_llc_id: "LLC-0003", net_amount: "200.00", ride_count: 2, ride_list_recorded: true,
+        rides: [{ ride_id: "r1", amount: 140 }, { ride_id: "r2", amount: "60.00" }] },
+      { payout_id: "p2", pay_date: "2026-08-31", status: "recorded", payee_name: "Gina Walker", net_amount: 100, ride_count: 0, ride_list_recorded: null, rides: null },
+    ], error: null });
+    const r = await fetchTransportPayoutHistory();
+    expect(rpc).toHaveBeenCalledWith("transport_payout_history", { p_limit: 300 });
+    expect(r.live).toBe(true);
+    expect(r.payouts[0]).toMatchObject({ net_amount: 200, ride_count: 2, ride_list_recorded: true });
+    expect(r.payouts[0].rides.map((x) => x.amount)).toEqual([140, 60]);
+    expect(r.payouts[1]).toMatchObject({ ride_list_recorded: false, rides: [] });
+  });
+  it("function not in the database yet: { live: false }, not an error", async () => {
+    rpc.mockResolvedValue({ data: null, error: { code: "PGRST202", message: "Could not find the function public.transport_payout_history(p_limit) in the schema cache" } });
+    expect(await fetchTransportPayoutHistory()).toEqual({ live: false, payouts: [] });
+  });
+  it("any other failure THROWS, so the tab shows its warning instead of an empty list", async () => {
+    rpc.mockResolvedValue({ data: null, error: { code: "42501", message: "Not authorized" } });
+    await expect(fetchTransportPayoutHistory()).rejects.toThrow("Not authorized");
   });
 });

@@ -28,6 +28,7 @@ import { byResidentName, byStaffName, byFacilityOrder, facilityOptionsForTransac
 import { PENDING_CODING_STATUS } from "@/lib/codingQueue";
 import { llcShortName } from "@/lib/llcLabel";
 import { buildCompanyLevelChecker, COMPANY_LEVEL_VALUE, facilityIdFromPick } from "@/lib/companyLevelCoding";
+import { ALL_ACCOUNTS, bankAccountLabel, activeAccountsForLlc, shouldShowBankAccountFilter, countRowsByAccount, applyBankAccountFilter } from "@/lib/bankAccountFilter";
 import { isDepositTransaction } from "@/lib/financeUtils";
 import { isGiftCard1099Category, isGiftCard1099CategoryId, giftCardRowMissingWorker, allocationsHaveGiftCardWorkerGap } from "@/lib/contractorWelfare";
 import { allocationIsPniEligible, findPniMatchesForAllocation } from "@/lib/pniMatching";
@@ -2196,7 +2197,11 @@ function HomePickerRow({ t, facilities, llcKeyForRow, value, onChange, colSpan }
 
 export default function ExpenseCoding() {
   const qc = useQueryClient();
-  const [llcFilter, setLlcFilter] = useState("all");
+  const [llcFilter, setLlcFilterRaw] = useState("all");
+  // Bank account filter: only offered when the selected LLC has more than one
+  // active account. Reset to "All accounts" whenever the LLC changes.
+  const [bankAccountFilter, setBankAccountFilter] = useState(ALL_ACCOUNTS);
+  const setLlcFilter = (value) => { setLlcFilterRaw(value); setBankAccountFilter(ALL_ACCOUNTS); };
   // Statement month, filtered in the database on transaction_date (statement_month
   // is blank on every row imported since 2026-09-11, so it can't be the key).
   // Defaults to the current month so the page opens on a bounded set.
@@ -2394,7 +2399,10 @@ export default function ExpenseCoding() {
     };
   };
 
-  const filtered = useMemo(() => transactions.filter(t => {
+  // Rows after the LLC / search / receipt filters, BEFORE the bank-account
+  // filter. The account dropdown's per-account counts come from this set so each
+  // count equals what choosing that account would show.
+  const filteredBeforeAccount = useMemo(() => transactions.filter(t => {
     if (llcFilter !== "all") {
       // Match against both formats (canonical or entity id) on the row's effective LLC key.
       const rowKey = llcKeyForRow(t);
@@ -2415,6 +2423,17 @@ export default function ExpenseCoding() {
     }
     return true;
   }), [transactions, llcFilter, vendorSearch, missingReceiptOnly, llcByKey, llcKeyForRow]);
+
+  // Active bank accounts of the selected LLC; the dropdown appears only when there is more than one.
+  const llcAccounts = useMemo(() => activeAccountsForLlc(bankAccounts, llcFilterKeys), [bankAccounts, llcFilterKeys]);
+  const showBankAccountFilter = shouldShowBankAccountFilter(llcAccounts);
+  const accountCounts = useMemo(() => countRowsByAccount(filteredBeforeAccount), [filteredBeforeAccount]);
+  // Everything downstream (grouping, group counts, select-all, every Accept all)
+  // reads `filtered`, so the account filter applies to all of it at once.
+  const filtered = useMemo(
+    () => applyBankAccountFilter(filteredBeforeAccount, bankAccountFilter, llcAccounts),
+    [filteredBeforeAccount, bankAccountFilter, llcAccounts]
+  );
 
   // Only non-reconciled rows are selectable (reconciled rows can't be recoded).
   // `filtered` spans the ENTIRE pending set (see fetchAllPending), so this — and
@@ -2468,6 +2487,7 @@ export default function ExpenseCoding() {
   };
 
   const isNarrowed = filtered.length !== transactions.length;
+  const accountScoped = showBankAccountFilter && bankAccountFilter !== ALL_ACCOUNTS && llcAccounts.some((a) => a.id === bankAccountFilter);
 
   // ── Queue grouping (Sections A1/A2/B1/B2/C) ─────────────────────────────────
   // Classifies every row currently shown (`filtered`, respecting the existing
@@ -2598,6 +2618,19 @@ export default function ExpenseCoding() {
             ))}
           </SelectContent>
         </Select>
+        {showBankAccountFilter && (
+          <Select value={accountScoped ? bankAccountFilter : ALL_ACCOUNTS} onValueChange={setBankAccountFilter}>
+            <SelectTrigger className="w-72 h-8 text-xs" aria-label="Bank account"><SelectValue placeholder="All accounts" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_ACCOUNTS}>All accounts ({filteredBeforeAccount.length.toLocaleString()})</SelectItem>
+              {llcAccounts.map((a) => (
+                <SelectItem key={a.id} value={a.id}>
+                  {bankAccountLabel(a, llcShortName(llcByKey.get(a.llc_id) || a.llc_id))} ({(accountCounts.get(a.id) || 0).toLocaleString()})
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
         <div className="relative flex-1 min-w-48">
           <Search className="absolute left-2.5 top-2.5 w-3.5 h-3.5 text-muted-foreground" />
           <Input placeholder="Search vendor or description..." value={vendorSearch} onChange={e => setVendorSearch(e.target.value)} className="pl-8 h-8 text-xs" />
@@ -2618,7 +2651,7 @@ export default function ExpenseCoding() {
       {!isLoading && transactions.length > 0 && (
         <div className="mb-3 text-xs text-muted-foreground">
           {isNarrowed
-            ? `Showing ${filtered.length.toLocaleString()} of ${transactions.length.toLocaleString()} pending transactions in this LLC / month`
+            ? `Showing ${filtered.length.toLocaleString()} of ${transactions.length.toLocaleString()} pending transactions in this LLC / month${accountScoped ? " / bank account" : ""}`
             : `Showing all ${transactions.length.toLocaleString()} pending transactions in this LLC / month`}
           {/* Only claim full coverage when the load is actually complete — while
               truncated, select-all is disabled and covers nothing. */}
