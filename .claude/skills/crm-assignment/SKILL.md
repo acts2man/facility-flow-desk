@@ -18,6 +18,11 @@ Mode, protected flag and reference are in the issue's last line: `<!-- care-hub:
 ## 2. Investigate (every mode)
 1. Restate the goal in one sentence.
 2. Locate the code: `node scripts/agent/arch-index.mjs --search "<terms>"`, `rg`, and the domain's docs in `docs/agent/context/domains.json`.
+2a. Ask the knowledge system before you reason about the database or about a rule (`docs/agent/KNOWLEDGE_SYSTEM.md`):
+    * `node scripts/agent/knowledge.mjs query --text "<terms>"` - what this repository KNOWS. It answers in three lists: `facts` you may state, `unverified` you must re-check and label as unverified, `questions` you must not answer by guessing.
+    * `node infra/agent/tools/arch.mjs db <table>` (set `ARCH_ROOT="$PWD" ARCH_DB_INDEX=/tmp/db.json`) - real columns, constraints, RLS, **policies and triggers**, and the migration each fact came from. Most of the schema has no CREATE TABLE in the repository, so never infer columns from code.
+    * `... arch.mjs fn <name>` for a database function (is it SECURITY DEFINER? what does it read? does it raise 42501?), `... arch.mjs users <table>` for what else writes that table, `... arch.mjs drift` for what the repository cannot explain.
+    * `OPEN` on a policy means its predicate is literally `true`: every authenticated caller passes. Never justify a change with "RLS will stop it".
 3. Trace the behaviour end to end; check both layouts / both roles when UI differs by role (CLAUDE.md section 2).
 4. Reproduce with an existing test or a small script if you can. Run `npx vitest run <file>` for related tests.
 5. Check CLAUDE.md for rules the change could violate (billing, dates in Pacific time, facility names, etc.).
@@ -35,6 +40,11 @@ Post one comment, first line exactly `<!-- care-hub:finding v1 ref=UUID -->`, th
 6. `node scripts/agent/pr-policy-check.mjs origin/main HEAD` must report `protected-files: 0`; otherwise revert those files and use section 5.
 7. Commit with a clear message; `git push -u origin HEAD`; open a **draft** PR into `main`; body: summary, the real test results, `care-hub-ref: UUID` on its own line, "Requires human review before merge".
 8. Post the result comment (first line exactly `<!-- care-hub:result v1 ref=UUID -->`): what changed, the commands you ran and their real outcome, the PR link, what a reviewer should look at. Stop. The CRM shows "Draft PR ready" from GitHub's own event and test results from GitHub Actions, not from anything you write.
+
+## 4a. Leave the knowledge behind (autonomous and implement runs)
+Before the draft PR, record what you verified that was not already in the store, one record per finding, so the next run does not have to re-derive it:
+`node scripts/agent/knowledge.mjs add --id <kebab-id> --topic <topic> --provenance verified_code --evidence <files you actually read> --tables <tables> --domains <domain ids> --by "issue #<N>" --statement "<one or two sentences>"`.
+Use `--provenance assumption --how-to-verify "..."` when you believe it but did not prove it, and `--provenance open_question --what-would-answer-it "..."` for a hole you hit. If a record you relied on came back `unverified` because its evidence had changed, re-read it and `node scripts/agent/knowledge.mjs repin --id <id>`. Then `node scripts/agent/knowledge.mjs check` must pass. Commit the store with your change.
 
 ## 5. Plan only (protected work, or work that turned out to need protected files)
 Post a comment whose first line is exactly `<!-- care-hub:plan v1 ref=UUID -->`: Root cause or goal; Files to change (each with why; the protected ones marked); Tests; Risks; What a person must do. A proposed patch may be included as plain text. Add `care-hub:protected-review` (and `care-hub:plan-proposed`). Revert any file you changed. Stop.

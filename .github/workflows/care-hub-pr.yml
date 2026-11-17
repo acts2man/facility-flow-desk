@@ -65,3 +65,7 @@ jobs:
       # That harness is protected code (scripts/**, infra/**), so a pull request touching it already fails the protected-code check.
       - run: npx vitest run --exclude 'src/lib/__tests__/agentV1/**'
       - run: npm run build
+      # The knowledge system must still match the code: curated domain map, the live schema baseline (every live table described
+      # either by captured columns or by a CREATE TABLE), and the knowledge store's shape. A record whose evidence merely CHANGED
+      # does not fail here - it stops being served as fact until someone re-pins it (docs/agent/KNOWLEDGE_SYSTEM.md).
+      - run: node scripts/agent/arch-index.mjs --check
