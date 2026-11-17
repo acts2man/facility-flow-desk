@@ -13,10 +13,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { Bot, MessageSquare, ShieldAlert, Loader2, CircleDashed, CheckCircle2, GitPullRequest, Lock } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabaseClient";
+import { clearAssessBlock } from "@/lib/aiDeveloperAssessmentApi";
 import { formatTimestamp } from "@/lib/dates";
 import GithubHandoffPanel from "@/components/support/GithubHandoffPanel";
 
 const STATUS_LABELS = {
+  assessed: { label: "Assessed", icon: Bot, cls: "bg-indigo-100 text-indigo-900 border-indigo-300" },
   discussing: { label: "Discussing", icon: MessageSquare, cls: "bg-blue-50 text-blue-700 border-blue-200" },
   needs_clarification: { label: "Waiting on you", icon: CircleDashed, cls: "bg-amber-50 text-amber-800 border-amber-200" },
   plan_proposed: { label: "Plan proposed", icon: CircleDashed, cls: "bg-indigo-50 text-indigo-800 border-indigo-200" },
@@ -42,7 +44,7 @@ export default function EngineeringThreadPanel({ ticketId, threadId }) {
     queryKey: ["eng-thread", key], enabled: !!key,
     queryFn: async () => {
       const { data, error: e } = await supabase.from("ai_developer_thread")
-        .select("id,title,engineering_status,module_id,protected_review,approved_plan_sha256,approved_plan_message_id,draft_pr_url,clarifying_questions,created_at,updated_at")
+        .select("id,title,engineering_status,module_id,protected_review,approved_plan_sha256,approved_plan_message_id,draft_pr_url,clarifying_questions,assess_blocked_at,assess_blocked_reason,source,created_at,updated_at")
         .eq(ticketId ? "ticket_id" : "id", key).maybeSingle();
       if (e && e.code !== "PGRST116") throw e;
       return data;
@@ -57,6 +59,12 @@ export default function EngineeringThreadPanel({ ticketId, threadId }) {
       if (e) throw e;
       return data || [];
     },
+  });
+
+  const unblock = useMutation({
+    mutationFn: () => clearAssessBlock(thread.id),
+    onSuccess: () => { setError(""); qc.invalidateQueries({ queryKey: ["eng-thread", key] }); qc.invalidateQueries({ queryKey: ["eng-thread-messages", thread?.id] }); },
+    onError: (e) => setError(e?.message || "Could not clear the block."),
   });
 
   const openT = useMutation({
@@ -136,6 +144,21 @@ export default function EngineeringThreadPanel({ ticketId, threadId }) {
             </a>
           )}
         </div>
+        {thread.assess_blocked_at && (
+          <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 space-y-2">
+            <p>
+              <span className="font-semibold">The automatic assessment was not sent.</span>{" "}
+              {thread.assess_blocked_reason || "The ticket's own text did not pass the content scan."}{" "}
+              Nothing left the CRM. Edit the ticket text if it holds personal detail, then clear this.
+            </p>
+            <Button size="sm" variant="outline" className="h-7 text-xs" disabled={unblock.isPending} onClick={() => unblock.mutate()}>
+              {unblock.isPending ? <><Loader2 className="w-3 h-3 mr-1 animate-spin" />Clearing…</> : "Clear the block"}
+            </Button>
+          </div>
+        )}
+        {thread.source === "ticket_auto" && !thread.assess_blocked_at && (
+          <p className="text-xs text-slate-600">Opened automatically from the ticket: no one had to translate it into an assignment.</p>
+        )}
         {clarifying.length > 0 && thread.engineering_status === "needs_clarification" && (
           <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
             <p className="font-semibold mb-1">Open questions</p>

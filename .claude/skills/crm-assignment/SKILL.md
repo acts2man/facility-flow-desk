@@ -12,12 +12,26 @@ The scheduled task's prompt contains the gate (is this issue really for me?) and
 * `mode=initial|followup` with `protected=1`: plan only (money, payroll, access control). `mode=implement`: implement an approved plan exactly.
 * You interrupt the administrator only for: essential missing information, protected or sensitive work, a genuine blocker, or the finished draft PR (which a person reviews). Ordinary engineering choices (which file, which helper, test structure, naming) are yours.
 
+## 0a. `mode=assess` (the CRM dispatched this by itself)
+An assessment is a READ: change no file, create no branch, open no pull request. The issue says what to answer and the exact block to post. What matters:
+* **Judge the request by what the system does, not by how the reporter wrote it.** A ticket that reads like "how do I ..." is a `training_request` ONLY if you found the working path and can name it. If a guard, a permission, a missing field or a contradiction blocks it, it is a `workflow_conflict` or a `missing_feature` - say which, and point at the code.
+* **Check the database, not just the client.** `node scripts/agent/knowledge.mjs query --text "<terms>"` first, then `ARCH_ROOT="$PWD" ARCH_DB_INDEX=/tmp/db.json node infra/agent/tools/arch.mjs db <table> | fn <name> | users <table>`. Most tables have no CREATE TABLE in the repository and 112 policies are open to any authenticated caller, so never infer a column, a constraint or an access rule from client code.
+* **Requirements and acceptance criteria must be usable by a later run** that will not have read the ticket: name files, tables and the observable outcome.
+* Mark `protected_area: true` if the work would touch billing, payroll, payments, access control, resident data, the database, CI or agent configuration. The assessment still gets posted - a person decides what happens next.
+* Post exactly one comment, first line `<!-- care-hub:assessment v1 ref=UUID -->`, with the `json care-hub-assessment` block. The CRM reads only that block and refuses anything it cannot parse (a `code_change` needs at least one acceptance criterion; `needs_info` needs at least one question).
+* Add what you verified to the knowledge store (section 4a) before you finish: an assessment is exactly the moment a run has read code nobody has indexed yet.
+
 ## 1. Read the assignment
-Mode, protected flag and reference are in the issue's last line: `<!-- care-hub:v1 ref=UUID seq=N mode=... protected=... body_sha256=... -->`. "Starting points" are hints, not limits. A follow-up issue contains the administrator's answers and the prior issue number: read that issue's comments first.
+Mode, protected flag and reference are in the issue's last line: `<!-- care-hub:v1 ref=UUID seq=N mode=... protected=... body_sha256=... -->` (`mode=assess` is section 0a). "Starting points" are hints, not limits. A follow-up issue contains the administrator's answers and the prior issue number: read that issue's comments first.
 
 ## 2. Investigate (every mode)
 1. Restate the goal in one sentence.
 2. Locate the code: `node scripts/agent/arch-index.mjs --search "<terms>"`, `rg`, and the domain's docs in `docs/agent/context/domains.json`.
+2a. Ask the knowledge system before you reason about the database or about a rule (`docs/agent/KNOWLEDGE_SYSTEM.md`):
+    * `node scripts/agent/knowledge.mjs query --text "<terms>"` - what this repository KNOWS. It answers in three lists: `facts` you may state, `unverified` you must re-check and label as unverified, `questions` you must not answer by guessing.
+    * `node infra/agent/tools/arch.mjs db <table>` (set `ARCH_ROOT="$PWD" ARCH_DB_INDEX=/tmp/db.json`) - real columns, constraints, RLS, **policies and triggers**, and the migration each fact came from. Most of the schema has no CREATE TABLE in the repository, so never infer columns from code.
+    * `... arch.mjs fn <name>` for a database function (is it SECURITY DEFINER? what does it read? does it raise 42501?), `... arch.mjs users <table>` for what else writes that table, `... arch.mjs drift` for what the repository cannot explain.
+    * `OPEN` on a policy means its predicate is literally `true`: every authenticated caller passes. Never justify a change with "RLS will stop it".
 3. Trace the behaviour end to end; check both layouts / both roles when UI differs by role (CLAUDE.md section 2).
 4. Reproduce with an existing test or a small script if you can. Run `npx vitest run <file>` for related tests.
 5. Check CLAUDE.md for rules the change could violate (billing, dates in Pacific time, facility names, etc.).
@@ -35,6 +49,11 @@ Post one comment, first line exactly `<!-- care-hub:finding v1 ref=UUID -->`, th
 6. `node scripts/agent/pr-policy-check.mjs origin/main HEAD` must report `protected-files: 0`; otherwise revert those files and use section 5.
 7. Commit with a clear message; `git push -u origin HEAD`; open a **draft** PR into `main`; body: summary, the real test results, `care-hub-ref: UUID` on its own line, "Requires human review before merge".
 8. Post the result comment (first line exactly `<!-- care-hub:result v1 ref=UUID -->`): what changed, the commands you ran and their real outcome, the PR link, what a reviewer should look at. Stop. The CRM shows "Draft PR ready" from GitHub's own event and test results from GitHub Actions, not from anything you write.
+
+## 4a. Leave the knowledge behind (autonomous and implement runs)
+Before the draft PR, record what you verified that was not already in the store, one record per finding, so the next run does not have to re-derive it:
+`node scripts/agent/knowledge.mjs add --id <kebab-id> --topic <topic> --provenance verified_code --evidence <files you actually read> --tables <tables> --domains <domain ids> --by "issue #<N>" --statement "<one or two sentences>"`.
+Use `--provenance assumption --how-to-verify "..."` when you believe it but did not prove it, and `--provenance open_question --what-would-answer-it "..."` for a hole you hit. If a record you relied on came back `unverified` because its evidence had changed, re-read it and `node scripts/agent/knowledge.mjs repin --id <id>`. **Before you open the draft pull request, run `node scripts/agent/knowledge.mjs check --changed-since origin/main`: if you changed a file a record cites, that record must be re-read and re-pinned or CI fails the pull request.** Re-pinning means the claim still holds - if it does not, edit the statement or set `--provenance open_question` instead. Then `node scripts/agent/knowledge.mjs check` must pass. Commit the store with your change.
 
 ## 5. Plan only (protected work, or work that turned out to need protected files)
 Post a comment whose first line is exactly `<!-- care-hub:plan v1 ref=UUID -->`: Root cause or goal; Files to change (each with why; the protected ones marked); Tests; Risks; What a person must do. A proposed patch may be included as plain text. Add `care-hub:protected-review` (and `care-hub:plan-proposed`). Revert any file you changed. Stop.

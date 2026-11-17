@@ -66,3 +66,48 @@ export function matchLink(m) {
 export function isDuplicateError(err) {
   return err?.hint === "duplicate_person" || /possible duplicate person/i.test(err?.message || "");
 }
+
+// ── Which override is the user claiming? ─────────────────────────────────────
+// The database asks only for A REASON: guard_duplicate_person() refuses the
+// insert when duplicate_override_reason is blank and otherwise stamps the
+// matches, who/when and the Administrative note. It does NOT require the
+// reason to say the person is different.
+//
+// The form used to offer one acknowledgement, "This is a different person", so
+// an employee adding a FORMER RESIDENT who is coming back had a choice between
+// a false statement and no path at all (TKT-01067). Reactivating the resident
+// record is the other option, and it is gated on resident services, so a
+// placement agent could not take it either. Hence a second, truthful
+// acknowledgement. Both still require a reason, and the reason that reaches the
+// database says which case it was, so the note on the record is honest.
+export const OVERRIDE_DIFFERENT = "different_person";
+export const OVERRIDE_RETURNING = "returning_person";
+
+export const OVERRIDE_KINDS = [
+  {
+    kind: OVERRIDE_DIFFERENT,
+    label: "This is a different person",
+    prefix: "Different person",
+    placeholder: "How do you know this is a different person?",
+  },
+  {
+    kind: OVERRIDE_RETURNING,
+    label: "This is the same person returning to our care",
+    prefix: "Same person returning to our care",
+    placeholder: "What is the new enquiry? (for example: family called about a new placement)",
+  },
+];
+
+/** The "returning" acknowledgement only makes sense against an existing RESIDENT record. */
+export function returningOverrideApplies(strong) {
+  return (strong || []).some((m) => m?.kind === "resident");
+}
+
+/** The exact text stored in duplicate_override_reason. Null when there is nothing to store. */
+export function composeOverrideReason(kind, text) {
+  const body = String(text || "").trim();
+  if (!body) return null;
+  const spec = OVERRIDE_KINDS.find((k) => k.kind === kind);
+  if (!spec) return null;
+  return `${spec.prefix} - ${body}`;
+}
