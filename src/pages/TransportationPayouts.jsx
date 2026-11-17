@@ -5,7 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/use-toast";
-import { Ambulance, AlertTriangle, CalendarClock, CheckCircle2, Info } from "lucide-react";
+import { Ambulance, AlertTriangle, CalendarClock, Info } from "lucide-react";
 import PayrollAccessGuard from "@/components/PayrollAccessGuard";
 import RecordTransportPayoutDialog from "@/components/transportation/RecordTransportPayoutDialog";
 import TransportPaidPayouts, { PAID_PAYOUTS_QUERY_KEY } from "@/components/transportation/TransportPaidPayouts";
@@ -27,6 +27,8 @@ const fmtDay = (d) => (d ? new Date(`${d}T12:00:00`).toLocaleDateString("en-US",
 // A plain "due now" list, built when the page opens — no scheduler. A ride shows
 // as soon as its appointment date is today or earlier (src/lib/transportPayouts.js);
 // there are no pay periods or pay-on dates on this page.
+// This Due now tab shows ONLY rides still owed: a paid ride never appears here, and a
+// company or driver with nothing unpaid is hidden (paid rides are on the Paid tab).
 // Only LLC-paid and Resident/RP-backbilled rides appear; MotiveCare and
 // "pays the company directly" rides are logged on the resident but never paid
 // here. One preview per PAYING company, each driver with their rides and totals,
@@ -64,23 +66,11 @@ function TransportationPayoutsContent() {
     try { return new URLSearchParams(window.location.search).get("tab") === "paid" ? "paid" : "due"; } catch { return "due"; }
   });
 
-  // Unpaid / no-payer rides of every age, plus paid rides of the last ~4
-  // months so "already paid" lines still show next to their driver.
-  const paidSince = useMemo(() => {
-    const d = new Date(`${today}T12:00:00`);
-    d.setMonth(d.getMonth() - 4);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`;
-  }, [today]);
-
+  // The Due now list loads ONLY what is still owed: unpaid and no-payer rides of every
+  // age. Paid rides are not loaded here at all; they live on the Paid tab.
   const ridesQ = useQuery({
-    queryKey: ["transport-payout-rides", paidSince],
-    queryFn: async () => {
-      const [open, paid] = await Promise.all([
-        filterAll("ResidentTransportation", { payout_status: { $in: ["unpaid", "payer_not_set"] } }, "appointment_date"),
-        filterAll("ResidentTransportation", { payout_status: "paid", appointment_date: { $gte: paidSince } }, "appointment_date"),
-      ]);
-      return [...open, ...paid];
-    },
+    queryKey: ["transport-payout-rides"],
+    queryFn: () => filterAll("ResidentTransportation", { payout_status: { $in: ["unpaid", "payer_not_set"] } }, "appointment_date"),
   });
   const driversQ = useQuery({ queryKey: ["transport-drivers"], queryFn: () => base44.entities.TransportDriver.list("sort_order") });
   const llcsQ = useQuery({ queryKey: ["payments-llcs"], queryFn: getLlcs });
@@ -223,7 +213,7 @@ function TransportationPayoutsContent() {
           <div className="space-y-3">
             <div className="flex items-baseline justify-end pt-2">
               <span className="text-sm text-muted-foreground">
-                {preview.unpaid_total > 0 ? `${USD.format(preview.unpaid_total)} to pay` : "All paid"}
+                {`${USD.format(preview.unpaid_total)} to pay`}
               </span>
             </div>
 
@@ -232,8 +222,7 @@ function TransportationPayoutsContent() {
                 <CardHeader className="pb-2 flex flex-row items-center justify-between">
                   <CardTitle className="text-sm">{llcName(llc.llc_id) || "No LLC"}</CardTitle>
                   <span className="text-sm">
-                    {llc.unpaid_total > 0 && <b>{USD.format(llc.unpaid_total)} unpaid</b>}
-                    {llc.paid_total > 0 && <span className="text-muted-foreground ml-2">{USD.format(llc.paid_total)} paid</span>}
+                    <b>{USD.format(llc.unpaid_total)} unpaid</b>
                   </span>
                 </CardHeader>
                 <CardContent className="space-y-4">
@@ -285,7 +274,7 @@ function TransportationPayoutsContent() {
                         return text ? <div className="px-3 py-1.5 border-b"><OverrideNote compact text={text} /></div> : null;
                       })()}
                       <div className="divide-y text-sm">
-                        {[...d.unpaid, ...d.paid].map((r) => (
+                        {d.unpaid.map((r) => (
                           <div key={r.id} className="flex items-center gap-3 px-3 py-1.5">
                             <span className="w-14 shrink-0 text-muted-foreground">{fmtDay(r.appointment_date)}</span>
                             <span className="flex-1 truncate">
@@ -295,9 +284,7 @@ function TransportationPayoutsContent() {
                               )}
                             </span>
                             <span className="text-xs text-muted-foreground shrink-0">{payerLabel(r)}</span>
-                            {r.payout_status === "paid"
-                              ? <Badge className="bg-emerald-100 text-emerald-700 text-xs"><CheckCircle2 className="w-3 h-3 mr-1" />Paid</Badge>
-                              : <Badge className="bg-amber-100 text-amber-800 text-xs">Unpaid</Badge>}
+                            <Badge className="bg-amber-100 text-amber-800 text-xs">Unpaid</Badge>
                             <span className="w-20 text-right shrink-0">{USD.format(Number(r.ride_total || 0))}</span>
                           </div>
                         ))}
