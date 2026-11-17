@@ -18,14 +18,17 @@
 --
 --    c. Dismissed rows are history and are NEVER deleted (owner decision
 --       2026-11-17). The DELETE skips every row with dismissed_at not null, so
---       ending a hold removes only the ACTIVE flag. A dismissed row also blocks
---       re-adding: resident_billing_flag_uq is UNIQUE (resident_id,
---       billing_flag_id), so there can only ever be one row per resident and
---       flag, and the INSERT's NOT EXISTS leaves that row as it is. Result: after
---       a flag is dismissed, a later hold for the same resident shows no new
---       flag. Changing that needs a different unique index (e.g. partial,
---       WHERE dismissed_at IS NULL); not done here, awaiting the owner's OK.
---
+--       ending a hold removes only the ACTIVE flag.
+--    d. What a dismissal suppresses (owner decision 2026-11-17, option 2):
+--       - Every flag except Out of Facility: permanent. A dismissed row blocks
+--         the flag for good (income, charity, CEPS, autopay, ...), as before.
+--       - "Resident Out of Facility": a dismissal covers only the hold it was
+--         made for. It blocks the flag only if it was made on or after the start
+--         of the resident's current active hold (the latest hold_start among
+--         active holds). A hold that started after the dismissal gets a fresh
+--         active row; the old dismissed row stays untouched next to it. This
+--         needs the partial unique index from migration ...192000.
+
 -- 3. A trigger on resident_hold_event (insert, update of status/resident_id,
 --    delete) runs the sync for the affected resident(s) only. Each call is
 --    wrapped in its own exception block that raises a WARNING, so a sync
@@ -127,15 +130,21 @@ BEGIN
      AND NOT EXISTS (SELECT 1 FROM _want w
                       WHERE w.resident_id = rbf.resident_id AND w.rule_key = bf.derived_rule_key);
 
-  -- A dismissed row is never deleted above, and it counts as "a row exists" in the
-  -- NOT EXISTS below, so it is not re-added or replaced (one row per resident and
-  -- flag, enforced by resident_billing_flag_uq). Dismissal is per resident, per flag.
+  -- A dismissed row is never deleted above. An ACTIVE row always blocks a new one
+  -- (one active row per resident and flag, resident_billing_flag_active_uq). A
+  -- DISMISSED row blocks too, except a dismissed Out of Facility row made BEFORE the
+  -- start of the current active hold: that dismissal belonged to an earlier hold.
   INSERT INTO resident_billing_flag (resident_id, billing_flag_id, billing_flag_name, group_key, source, created_by)
   SELECT DISTINCT w.resident_id, bf.id, bf.name, bf.group_key, 'derived', 'system'
     FROM _want w
     JOIN billing_flag bf ON bf.derived_rule_key = w.rule_key AND bf.is_active
    WHERE NOT EXISTS (SELECT 1 FROM resident_billing_flag x
-                      WHERE x.resident_id = w.resident_id AND x.billing_flag_id = bf.id);
+                      WHERE x.resident_id = w.resident_id AND x.billing_flag_id = bf.id
+                        AND (x.dismissed_at IS NULL
+                             OR w.rule_key <> 'out_of_facility'
+                             OR x.dismissed_at >= (SELECT max(h.hold_start) FROM resident_hold_event h
+                                                    WHERE h.resident_id = w.resident_id
+                                                      AND h.status = 'active')));
 
   GET DIAGNOSTICS v_count = ROW_COUNT;
   RETURN v_count;

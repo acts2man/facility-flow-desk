@@ -1,4 +1,4 @@
--- Tests for migration 20261117181500_audit_and_sync_hold_billing_flags.sql.
+-- Tests for migration 20261117192500_audit_and_sync_hold_billing_flags.sql.
 -- Everything runs in ONE transaction that ends in ROLLBACK.
 --
 -- !! This file CREATES OR REPLACES functions and triggers (it loads the migration
@@ -6,7 +6,9 @@
 -- !! local cluster:  bash scripts/verify-hold-flag-sync-sql.sh
 -- !! Do not run it on live. The live-safe check is 1_dry_run_sync_all_flags.sql.
 --
--- Needs 0_fixture.sql first (table shapes + the live pre-migration functions).
+-- Needs 0_fixture.sql first (table shapes, the live pre-migration functions and the
+-- live FULL unique index). The two migrations are then loaded in deploy order: the
+-- partial-index migration (...192000), then the sync (...192500).
 \set ON_ERROR_STOP on
 begin;
 
@@ -20,11 +22,14 @@ end $$;
 insert into resident (id, first_name, last_name) values
  ('aaaaaaaa-0000-0000-0000-000000000001','Test','A'),
  ('aaaaaaaa-0000-0000-0000-000000000002','Test','B'),
- ('aaaaaaaa-0000-0000-0000-000000000003','Test','P');
+ ('aaaaaaaa-0000-0000-0000-000000000003','Test','P'),
+ ('aaaaaaaa-0000-0000-0000-000000000005','Test','E');                   -- Undo scenario
 insert into resident (id, first_name, last_name, income_setup_status) values
+ ('aaaaaaaa-0000-0000-0000-000000000006','Test','F','not_started'),       -- income_none + charity, both dismissed
  ('aaaaaaaa-0000-0000-0000-000000000004','Test','D','established');   -- income flags scenario
 insert into billing_profile (resident_id, payer_name) values
- ('aaaaaaaa-0000-0000-0000-000000000004','Charity (Subsidy)');
+ ('aaaaaaaa-0000-0000-0000-000000000004','Charity (Subsidy)'),
+ ('aaaaaaaa-0000-0000-0000-000000000006','Charity (Subsidy)');
 
 -- ---------------------------------------------------------------------------
 -- Control: the pre-migration (live) function really has both bugs. This makes
@@ -56,7 +61,12 @@ delete from collection_payment_plan where resident_id='aaaaaaaa-0000-0000-0000-0
 -- ---------------------------------------------------------------------------
 -- Load the migration under test (inside this transaction).
 -- ---------------------------------------------------------------------------
-\ir ../../migrations/20261117181500_audit_and_sync_hold_billing_flags.sql
+\ir ../../migrations/20261117192000_resident_billing_flag_active_unique.sql
+\ir ../../migrations/20261117192500_audit_and_sync_hold_billing_flags.sql
+
+select pg_temp.ok((select count(*) from pg_indexes where tablename='resident_billing_flag' and indexname='resident_billing_flag_uq') = 0
+              and (select indexdef from pg_indexes where indexname='resident_billing_flag_active_uq') like '%WHERE (dismissed_at IS NULL)%',
+                  '(idx) the full unique index is gone; the partial one (WHERE dismissed_at IS NULL) replaced it');
 
 -- (a) a hold insert creates the Out of Facility flag
 insert into resident_hold_event (id, resident_id, status)
@@ -80,9 +90,16 @@ select pg_temp.ok((select count(*) from resident_billing_flag x join billing_fla
                       and f.name='Resident Out of Facility') = 0,
                   '(b2) deleting an active hold removes the flag');
 
--- (c) DISMISSED ROWS ARE HISTORY: never deleted, never changed, never duplicated.
-insert into resident_hold_event (id, resident_id, status)
-values ('bbbbbbbb-0000-0000-0000-000000000003','aaaaaaaa-0000-0000-0000-000000000001','active');
+-- Helpers for the dismissal scenarios.
+create function pg_temp.n_rows(p_res uuid, p_key text, p_dismissed boolean) returns int language sql as $f$
+  select count(*)::int from resident_billing_flag x join billing_flag f on f.id = x.billing_flag_id
+   where x.resident_id = p_res and f.derived_rule_key = p_key and (x.dismissed_at is not null) = p_dismissed
+$f$;
+
+-- (c) "Resident Out of Facility": a dismissal covers ONLY the hold it was made for.
+-- A = 'aaaa…01'.  hold C1 started 2026-10-01, flag dismissed 2026-10-08 (during C1).
+insert into resident_hold_event (id, resident_id, status, hold_start)
+values ('cccccccc-0000-0000-0000-000000000001','aaaaaaaa-0000-0000-0000-000000000001','active','2026-10-01 08:00-07');
 update resident_billing_flag set dismissed_at = '2026-10-08 10:19:53-07', dismissed_by = 'test', dismissed_reason = 'He is back in home'
  where resident_id='aaaaaaaa-0000-0000-0000-000000000001'
    and billing_flag_id = (select id from billing_flag where derived_rule_key='out_of_facility');
@@ -90,33 +107,45 @@ create temp table _dis as
   select * from resident_billing_flag
    where resident_id='aaaaaaaa-0000-0000-0000-000000000001'
      and billing_flag_id = (select id from billing_flag where derived_rule_key='out_of_facility');
-select pg_temp.ok((select count(*) from _dis where dismissed_at is not null) = 1, '(c) setup: A has one dismissed Out of Facility row');
+select pg_temp.ok((select count(*) from _dis where dismissed_at is not null) = 1, '(c) setup: A has one dismissed Out of Facility row for hold C1');
 create function pg_temp.dis_intact() returns boolean language sql as $f$
-  select (select count(*) from resident_billing_flag where resident_id='aaaaaaaa-0000-0000-0000-000000000001'
-            and billing_flag_id=(select billing_flag_id from _dis)) = 1
-     and exists (select 1 from resident_billing_flag x join _dis d on d.id = x.id
+  select exists (select 1 from resident_billing_flag x join _dis d on d.id = x.id
                   where x.dismissed_at is not distinct from d.dismissed_at
                     and x.dismissed_by is not distinct from d.dismissed_by
                     and x.dismissed_reason is not distinct from d.dismissed_reason
-                    and x.source = d.source and x.billing_flag_id = d.billing_flag_id)
+                    and x.source = d.source and x.billing_flag_id = d.billing_flag_id
+                    and x.resident_id = d.resident_id and x.created_at = d.created_at)
+     and pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000001','out_of_facility',true) = 1
 $f$;
 
--- c1: survives a sync for the resident and a full sync while the hold is still active
+-- c1: while the SAME hold is still active, the dismissal suppresses the flag (no fresh row)
 select public.sync_resident_billing_flags('aaaaaaaa-0000-0000-0000-000000000001');
 select public.sync_resident_billing_flags();
-select pg_temp.ok(pg_temp.dis_intact(), '(c1) dismissed row survives sync(A) and sync(all) during the hold, unchanged');
+select pg_temp.ok(pg_temp.dis_intact() and pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000001','out_of_facility',false) = 0,
+                  '(c1) dismissed row survives sync(A) and sync(all) and still suppresses the flag for the SAME hold');
 
--- c2: survives the hold ENDING (update path) and the hold being DELETED, and a full sync after
-update resident_hold_event set status='ended' where id='bbbbbbbb-0000-0000-0000-000000000003';
+-- c2: ending the hold, a full sync, and deleting the hold never touch the dismissed row
+update resident_hold_event set status='ended' where id='cccccccc-0000-0000-0000-000000000001';
 select pg_temp.ok(pg_temp.dis_intact(), '(c2) dismissed row survives the hold ending (trigger), unchanged');
 select public.sync_resident_billing_flags();
 select pg_temp.ok(pg_temp.dis_intact(), '(c2b) dismissed row survives a full sync with no active hold, unchanged');
-delete from resident_hold_event where id='bbbbbbbb-0000-0000-0000-000000000003';
+delete from resident_hold_event where id='cccccccc-0000-0000-0000-000000000001';
 select pg_temp.ok(pg_temp.dis_intact(), '(c2c) dismissed row survives the hold being deleted, unchanged');
 
--- c3: a NEW hold after a dismissed one. live has UNIQUE (resident_id, billing_flag_id), so a
--- second (fresh, active) row for the same resident + flag cannot exist. The sync leaves the
--- dismissed row alone and adds nothing; no error.
+-- c3: a NEW hold (C2, started 2026-11-10, after the dismissal) gets a FRESH active flag
+-- next to the dismissed one.
+insert into resident_hold_event (id, resident_id, status, hold_start)
+values ('cccccccc-0000-0000-0000-000000000002','aaaaaaaa-0000-0000-0000-000000000001','active','2026-11-10 08:00-08');
+select pg_temp.ok(pg_temp.dis_intact()
+              and pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000001','out_of_facility',false) = 1
+              and (select source = 'derived' and created_by = 'system' and id <> (select id from _dis)
+                     from resident_billing_flag where resident_id='aaaaaaaa-0000-0000-0000-000000000001'
+                      and billing_flag_id = (select billing_flag_id from _dis) and dismissed_at is null),
+                  '(c3) a NEW hold after a dismissal creates a fresh active flag; the old dismissed row stays, unchanged');
+select public.sync_resident_billing_flags('aaaaaaaa-0000-0000-0000-000000000001');
+select public.sync_resident_billing_flags();
+select pg_temp.ok(pg_temp.dis_intact() and pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000001','out_of_facility',false) = 1,
+                  '(c3b) repeated syncs add no duplicate: still exactly 1 dismissed + 1 active');
 do $$
 declare v_state text;
 begin
@@ -125,16 +154,35 @@ begin
     select 'aaaaaaaa-0000-0000-0000-000000000001', billing_flag_id, billing_flag_name, group_key, 'derived' from _dis;
     v_state := 'inserted';
   exception when unique_violation then v_state := 'unique_violation'; end;
-  perform pg_temp.ok(v_state = 'unique_violation',
-    '(c3a) a second row for the same resident + flag is refused by resident_billing_flag_uq (this is why a new hold cannot get a fresh flag)');
+  perform pg_temp.ok(v_state = 'unique_violation', '(c3c) a second ACTIVE row for the same resident + flag is still refused by the partial index');
 end $$;
-insert into resident_hold_event (id, resident_id, status)
-values ('bbbbbbbb-0000-0000-0000-000000000004','aaaaaaaa-0000-0000-0000-000000000001','active');
-select pg_temp.ok(pg_temp.dis_intact(), '(c3b) a NEW hold after a dismissed one: dismissed row untouched, no second row, no error');
-delete from resident_hold_event where resident_id='aaaaaaaa-0000-0000-0000-000000000001';
 
--- c4: dismissed INCOME / profile rows whose condition no longer holds also survive, while an
--- ordinary (not dismissed) row in the same position is still removed (the guard is narrow).
+-- c3d: ending the new hold removes ONLY the active row
+update resident_hold_event set status='ended' where id='cccccccc-0000-0000-0000-000000000002';
+select pg_temp.ok(pg_temp.dis_intact() and pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000001','out_of_facility',false) = 0,
+                  '(c3d) ending the new hold removes only the active flag; the dismissed row is untouched');
+
+-- c4: every OTHER flag keeps PERMANENT suppression, hold events included.
+-- F wants charity + income_none; both rows were dismissed in October and must not come back.
+-- earlier full syncs already added F's two derived rows; the user dismisses them (an UPDATE, like the UI)
+update resident_billing_flag set dismissed_at = '2026-10-14 09:25:11-07', dismissed_reason = 'Has income and a PP now'
+ where resident_id='aaaaaaaa-0000-0000-0000-000000000006'
+   and billing_flag_id in (select id from billing_flag where derived_rule_key in ('charity','income_none'));
+select public.sync_resident_billing_flags('aaaaaaaa-0000-0000-0000-000000000006');
+select public.sync_resident_billing_flags();
+insert into resident_hold_event (resident_id, status, hold_start)           -- a NEW hold after the dismissals
+values ('aaaaaaaa-0000-0000-0000-000000000006','active', '2026-11-12 08:00-08');
+select pg_temp.ok(pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000006','charity',true) = 1
+              and pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000006','charity',false) = 0
+              and pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000006','income_none',true) = 1
+              and pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000006','income_none',false) = 0,
+                  '(c4) dismissed charity + income_none (conditions still true) stay suppressed after syncs AND after a new hold: not re-added');
+-- the scoping is narrow: a new hold for F did get its own Out of Facility flag
+select pg_temp.ok(pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000006','out_of_facility',false) = 1,
+                  '(c4b) the same new hold still creates F''s (never dismissed) Out of Facility flag');
+delete from resident_hold_event where resident_id='aaaaaaaa-0000-0000-0000-000000000006';
+
+-- c5: dismissed rows whose condition ended survive; an ordinary unwanted row is still removed.
 -- D: income 'established' + a Charity profile => wanted: income_established, charity.
 insert into resident_billing_flag (resident_id, billing_flag_id, billing_flag_name, group_key, source, dismissed_at, dismissed_reason)
 select 'aaaaaaaa-0000-0000-0000-000000000004', id, name, group_key, 'derived', now(), 'Income established'
@@ -142,23 +190,52 @@ select 'aaaaaaaa-0000-0000-0000-000000000004', id, name, group_key, 'derived', n
 insert into resident_billing_flag (resident_id, billing_flag_id, billing_flag_name, group_key, source)
 select 'aaaaaaaa-0000-0000-0000-000000000004', id, name, group_key, 'derived'
   from billing_flag where derived_rule_key = 'income_in_process';             -- active, NOT wanted
--- the wanted charity row already exists (earlier full syncs added it): dismiss it
 update resident_billing_flag set dismissed_at = now(), dismissed_reason = 'Has income'
  where resident_id='aaaaaaaa-0000-0000-0000-000000000004'
    and billing_flag_id = (select id from billing_flag where derived_rule_key='charity');   -- dismissed, still wanted
 select public.sync_resident_billing_flags();
-select pg_temp.ok((select count(*) from resident_billing_flag x join billing_flag f on f.id=x.billing_flag_id
-                    where x.resident_id='aaaaaaaa-0000-0000-0000-000000000004' and x.dismissed_at is not null
-                      and f.derived_rule_key in ('income_none','charity')) = 2,
-                  '(c4) dismissed income_none (not wanted) and dismissed charity (wanted) both survive a full sync');
-select pg_temp.ok((select count(*) from resident_billing_flag x join billing_flag f on f.id=x.billing_flag_id
-                    where x.resident_id='aaaaaaaa-0000-0000-0000-000000000004'
-                      and f.derived_rule_key = 'income_in_process') = 0,
-                  '(c4b) an ordinary (not dismissed) unwanted derived row is still removed');
-select pg_temp.ok((select count(*) from resident_billing_flag x join billing_flag f on f.id=x.billing_flag_id
-                    where x.resident_id='aaaaaaaa-0000-0000-0000-000000000004' and x.dismissed_at is null
-                      and f.derived_rule_key = 'income_established') = 1,
-                  '(c4c) the wanted income_established flag was added as a live row');
+select pg_temp.ok(pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000004','income_none',true) = 1
+              and pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000004','charity',true) = 1
+              and pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000004','charity',false) = 0,
+                  '(c5) dismissed income_none (not wanted) and dismissed charity (wanted) both survive a full sync, charity not re-added');
+select pg_temp.ok(pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000004','income_in_process',false) = 0,
+                  '(c5b) an ordinary (not dismissed) unwanted derived row is still removed');
+select pg_temp.ok(pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000004','income_established',false) = 1,
+                  '(c5c) the wanted income_established flag was added as a live row');
+
+-- c6: UNDO of an old dismissed Out of Facility row (E). C3 started 2026-10-01, dismissed
+-- 2026-10-08, ended; C4 started 2026-11-12 so E has a fresh active row.
+insert into resident_hold_event (id, resident_id, status, hold_start)
+values ('cccccccc-0000-0000-0000-000000000003','aaaaaaaa-0000-0000-0000-000000000005','active','2026-10-01 08:00-07');
+update resident_billing_flag set dismissed_at='2026-10-08 10:00-07', dismissed_by='test', dismissed_reason='back in home'
+ where resident_id='aaaaaaaa-0000-0000-0000-000000000005';
+update resident_hold_event set status='ended' where id='cccccccc-0000-0000-0000-000000000003';
+insert into resident_hold_event (id, resident_id, status, hold_start)
+values ('cccccccc-0000-0000-0000-000000000004','aaaaaaaa-0000-0000-0000-000000000005','active','2026-11-12 08:00-08');
+select pg_temp.ok(pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000005','out_of_facility',true) = 1
+              and pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000005','out_of_facility',false) = 1,
+                  '(c6) setup: E has an old dismissed row and a newer active row');
+do $$
+declare v_state text; v_msg text;
+begin
+  begin
+    -- exactly what the UI's Undo button sends
+    update resident_billing_flag set dismissed_at=null, dismissed_by=null, dismissed_reason=null
+     where resident_id='aaaaaaaa-0000-0000-0000-000000000005' and dismissed_at is not null;
+    v_state := 'restored';
+  exception when unique_violation then v_state := 'unique_violation'; v_msg := sqlerrm; end;
+  perform pg_temp.ok(v_state = 'unique_violation',
+     '(c6a) Undo of the old dismissed row while a newer active one exists is REFUSED: ' || coalesce(v_msg,'no error'));
+end $$;
+select pg_temp.ok(pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000005','out_of_facility',true) = 1
+              and pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000005','out_of_facility',false) = 1,
+                  '(c6b) after the refused Undo nothing changed: still 1 dismissed + 1 active');
+update resident_hold_event set status='ended' where id='cccccccc-0000-0000-0000-000000000004';   -- active row goes away
+update resident_billing_flag set dismissed_at=null, dismissed_by=null, dismissed_reason=null
+ where resident_id='aaaaaaaa-0000-0000-0000-000000000005' and dismissed_at is not null;
+select pg_temp.ok(pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000005','out_of_facility',false) = 1
+              and pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000005','out_of_facility',true) = 0,
+                  '(c6c) with no newer active row, Undo works (the row becomes active again)');
 
 -- (d) repeated syncs in one transaction do not error; one UPDATE touching two residents fires the trigger twice
 do $$
@@ -174,18 +251,17 @@ insert into resident_hold_event (id, resident_id, status) values
  ('bbbbbbbb-0000-0000-0000-000000000006','aaaaaaaa-0000-0000-0000-000000000002','ended');
 update resident_hold_event set status='active' where id in
  ('bbbbbbbb-0000-0000-0000-000000000005','bbbbbbbb-0000-0000-0000-000000000006');
--- A still has its dismissed row (one row, unchanged, no live flag added: see c3). B gets its first live flag.
+-- A: a hold that started (now) after the October dismissal gets a fresh active row beside the dismissed one. B gets its first.
 select pg_temp.ok(pg_temp.dis_intact()
-              and (select count(*) from resident_billing_flag x join billing_flag f on f.id=x.billing_flag_id
-                    where f.derived_rule_key='out_of_facility' and x.resident_id='aaaaaaaa-0000-0000-0000-000000000002'
-                      and x.dismissed_at is null) = 1,
-                  '(d2) one UPDATE touching two residents: trigger ran twice, no error; A keeps its dismissed row, B gets a live flag');
+              and pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000001','out_of_facility',false) = 1
+              and pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000002','out_of_facility',false) = 1,
+                  '(d2) one UPDATE touching two residents: trigger ran twice, no error; A keeps its dismissed row and gets a fresh one, B gets a live flag');
 delete from resident_hold_event where resident_id in
  ('aaaaaaaa-0000-0000-0000-000000000001','aaaaaaaa-0000-0000-0000-000000000002');
 select pg_temp.ok(pg_temp.dis_intact()
-              and (select count(*) from resident_billing_flag x join billing_flag f on f.id=x.billing_flag_id
-                    where f.derived_rule_key='out_of_facility' and x.resident_id='aaaaaaaa-0000-0000-0000-000000000002') = 0,
-                  '(d3) ending B''s hold removes B''s live flag; A''s dismissed row still intact');
+              and pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000001','out_of_facility',false) = 0
+              and pg_temp.n_rows('aaaaaaaa-0000-0000-0000-000000000002','out_of_facility',false) = 0,
+                  '(d3) ending the holds removes only the active flags; A''s dismissed row still intact');
 
 -- (e) the sync leaves a resident's Payment Plan flag untouched
 insert into collection_payment_plan (resident_id) values ('aaaaaaaa-0000-0000-0000-000000000003');
@@ -225,7 +301,7 @@ select pg_temp.ok((select count(*) from audit_log where entity_type='resident_ho
 
 -- Global guard: no dismissed row was removed at any point in this file.
 select pg_temp.ok(pg_temp.dis_intact()
-              and (select count(*) from resident_billing_flag where dismissed_at is not null) = 3,
-                  '(z) at the end: all 3 dismissed rows (A out_of_facility; D income_none, charity) are still present');
+              and (select count(*) from resident_billing_flag where dismissed_at is not null) = 5,
+                  '(z) at the end: all 5 dismissed rows still present (A out_of_facility; D income_none, charity; F income_none, charity)');
 
 rollback;
