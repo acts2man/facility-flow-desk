@@ -1,7 +1,7 @@
 // The AI Developer queue: one list for escalated Help & Support tickets and direct assignments, grouped by what needs the administrator
 // (questions, plan approvals), what is new, what is running, and results (findings, tests, draft PRs). Opening a row shows the persistent
 // conversation with the agent (EngineeringThreadPanel) including the GitHub handoff. Read-only except creating an assignment.
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -14,6 +14,8 @@ import { supabase } from "@/lib/supabaseClient";
 import { SECTIONS, groupQueue, testsText, policyText, sourceText, validateAssignment } from "@/lib/aiDeveloperQueue";
 import { STATUS_TEXT } from "@/lib/aiDeveloperGithub";
 import EngineeringThreadPanel from "@/components/support/EngineeringThreadPanel";
+import { callHandoff } from "@/lib/aiDeveloperGithubApi";
+import { syncOnce, SYNC_INTERVAL_MS } from "@/lib/aiDeveloperAutoSync";
 
 const rpc = async (fn, args) => { const { data, error } = await supabase.rpc(fn, args); if (error) throw error; return data; };
 
@@ -63,6 +65,18 @@ export default function EngineeringQueue() {
   const submit = (e) => { e.preventDefault(); const v = validateAssignment(form); if (v) { setError(v); return; } setError(""); create.mutate(); };
 
   const rows = Array.isArray(overview.data) ? overview.data : [];
+
+  // The thread follows GitHub on its own: the webhook is the primary path; this quietly reconciles live threads while the page is open (no Refresh button needed).
+  const rowsRef = useRef(rows); rowsRef.current = rows;
+  useEffect(() => {
+    let stop = false;
+    const run = async () => {
+      const r = await syncOnce(rowsRef.current, (id) => callHandoff({ action: "refresh", thread_id: id }), { visible: () => typeof document === "undefined" || document.visibilityState === "visible" });
+      if (!stop && r.attempted) { qc.invalidateQueries({ queryKey: ["ai-dev-overview"] }); qc.invalidateQueries({ queryKey: ["eng-thread-messages"] }); qc.invalidateQueries({ queryKey: ["eng-thread"] }); qc.invalidateQueries({ queryKey: ["gh-handoff-links"] }); }
+    };
+    const first = setTimeout(run, 4000); const t = setInterval(run, SYNC_INTERVAL_MS);
+    return () => { stop = true; clearTimeout(first); clearInterval(t); };
+  }, [qc]);
   const groups = groupQueue(rows);
 
   return (

@@ -66,7 +66,7 @@ export async function handlePreview(d: Pick<SendDeps, "prepare" | "residentNames
   let names: string[]; try { names = await d.residentNames(); } catch { return res(503, { error: "the resident-name check could not run, so nothing can be sent" }); }
   let a; try { a = await assemble(p, input.kind, input.report_text, ZERO_REF); } catch (e) { return res(409, { error: String((e as Error).message).slice(0, 300) }); }
   const findings = scanAssignment(a.title + "\n" + a.body, names);
-  return res(200, { title: a.title, body: a.body, approval_sha256: a.bodySha256, labels: a.labels, findings, sendable: findings.length === 0, seq: p.seq, protected_review: a.protectedReview, module_id: a.moduleId });
+  return res(200, { title: a.title, body: a.body, approval_sha256: a.bodySha256, labels: a.labels, findings, sendable: findings.length === 0, seq: p.seq, protected_review: a.protectedReview, module_id: a.moduleId, mode: a.mode });
 }
 
 export async function handleSend(d: SendDeps, input: any): Promise<Res> {

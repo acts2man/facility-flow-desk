@@ -8,6 +8,7 @@
 // Rules (any violation exits 2 with a reason, which Claude Code feeds back to the agent):
 //   * file writes: only inside the project (or the temp dir), never in .git, never a path infra/agent/lib/policy.mjs protects,
 //     and never before the agent is on a claude/ branch (an investigation never changes files)
+//   * scope: a push is refused when the branch differs from main by more than 15 files
 //   * git: push only `origin HEAD|claude/...` from a claude/ branch, no force / delete / refspec tricks, no --no-verify, no merge / rebase / config / remote;
 //     commit and push are refused while any changed file is protected
 //   * gh: issue comment / label edit / issue view / pr create --draft / pr view / pr list only; never merge, ready, review, close, api writes, secrets, workflows
@@ -39,6 +40,8 @@ export function decideWrite({ filePath, projectDir, branch }) {
   return ok;
 }
 
+/** Scope guard for an autonomous run: a pull request touching more files than this is not "the smallest change that does the job". */
+export const MAX_FILES = 15;
 const PUSH_OK = /^git\s+push(?:\s+(?:-u|--set-upstream))?\s+origin\s+(?:HEAD|claude\/[A-Za-z0-9._\/-]+)\s*$/;
 const GH_OK = /^gh\s+(?:issue\s+(?:view|comment|edit|list)|pr\s+(?:view|list|diff|checks|create|comment)|run\s+(?:list|view)|repo\s+view)\b/;
 
@@ -61,6 +64,7 @@ export function decideBash({ command, branch, changedFiles = [], pushedFiles = [
       if (!/^claude\//.test(branch || "")) return deny("you are not on a claude/ branch");
       const bad = pushedFiles.find((f) => protectedReason(f) || unusualPathReason(f));
       if (bad) return deny(`the branch changes protected file ${bad}; a person must make that change`);
+      if (new Set(pushedFiles).size > MAX_FILES) return deny(`the branch changes more than ${MAX_FILES} files: that is beyond the assignment's scope; report it as a blocker instead`);
     }
     if (/^git\s+commit\b/.test(words)) {
       if (!/^claude\//.test(branch || "")) return deny("commit only on a claude/ branch");

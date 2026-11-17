@@ -1,5 +1,11 @@
 # Owner setup: the minimum you must do yourself, in order
 
+## Upgrading to the autonomous cycle (once, after merging the PR that introduced it)
+1. The migration `20261117180000_ai_developer_autonomous_cycle.sql` applies on merge. **CHECK:** `select pg_get_constraintdef(oid) from pg_constraint where conname = 'ai_developer_message_kind_check';` and see `'result'` in the list.
+2. Redeploy both functions: `supabase functions deploy ai-dev-github` and `supabase functions deploy github-engineering-webhook --no-verify-jwt` (without it, "result" comments and the new mode are not understood).
+3. claude.ai/code/routines → your task → **replace the prompt** with the block from [`CLAUDE_CODE_SCHEDULED_TASK.md`](CLAUDE_CODE_SCHEDULED_TASK.md) (the old prompt does not know `mode=autonomous`; re-insert the App's bot login). Everything else (trigger, no connectors, `CARE_HUB_AGENT=1`) stays.
+4. Run section A of [`FIRST_CLOUD_RUN.md`](FIRST_CLOUD_RUN.md). That is the proof.
+
 Everything else (the agent, its guard, the CRM queue, the GitHub bridge, the tests) is in the repository. These steps need *your* accounts. Each ends with a **CHECK**; stop and fix if it fails. Nothing here uses an Anthropic API key; the Codespaces worker stays off.
 
 ## 1. Merge PR #1014 (GitHub)

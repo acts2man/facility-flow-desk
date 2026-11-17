@@ -20,7 +20,7 @@ describe("scheduled-task prompt", () => {
   });
   it("only mentions care-hub labels the CRM knows", () => {
     for (const l of routinePrompt().match(/care-hub:[a-z0-9-]+/g) ?? []) {
-      if (/^care-hub:(v1|plan|question|finding)$/.test(l)) continue;
+      if (/^care-hub:(v1|plan|question|finding|result)$/.test(l)) continue;
       expect(ALL_LABELS).toContain(l);
     }
   });
@@ -34,6 +34,14 @@ describe("scheduled-task prompt", () => {
     expect(s(`<!-- care-hub:question v1 ref=${REF} -->\nQ`).comment_kind).toBe("question");
     expect(p).toContain("<!-- care-hub:plan v1 ref=UUID -->");
     expect(p).toContain("<!-- care-hub:question v1 ref=UUID -->");
+  });
+  it("defines the autonomous cycle: one approval, bounded repair, blockers, scope, result comment, and keeps every hard rule", () => {
+    const p = routinePrompt();
+    expect(p).toContain("mode=autonomous|initial|followup|implement");
+    expect(p).toMatch(/with no further approval/); expect(p).toMatch(/At most 3 repair rounds/); expect(p).toMatch(/at most 15 files/);
+    expect(p).toContain("<!-- care-hub:result v1 ref=UUID -->"); expect(p).toMatch(/genuine blocker/); expect(p).toMatch(/never weaken, skip or delete a test/i);
+    expect(p).toMatch(/Never talk yourself into a protected change/); expect(p).toMatch(/Never merge, never mark a pull request ready/);
+    expect(p).toMatch(/must NOT|no branch, no pull request/);
   });
   it("contains no credential-looking text", () => {
     expect(scanAssignment(routinePrompt(), [])).toEqual([]);

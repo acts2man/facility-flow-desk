@@ -9,19 +9,13 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Loader2, Github, RefreshCw, ShieldAlert, ExternalLink } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabaseClient";
+import { callHandoff } from "@/lib/aiDeveloperGithubApi";
 import { describeLink, availableKinds, KIND_TEXT } from "@/lib/aiDeveloperGithub";
 import { formatTimestamp } from "@/lib/dates";
 
 const TONE = { rose: "bg-rose-100 text-rose-900 border-rose-300", emerald: "bg-emerald-50 text-emerald-800 border-emerald-200", amber: "bg-amber-50 text-amber-800 border-amber-200", slate: "bg-slate-100 text-slate-700 border-slate-200" };
 
-async function call(body) {
-  const { data, error } = await supabase.functions.invoke("ai-dev-github", { body });
-  if (error) {
-    let detail = null; try { detail = await error.context?.json?.(); } catch { /* not json */ }
-    const e = new Error(detail?.error || error.message || "Request failed"); e.detail = detail; throw e;
-  }
-  return data;
-}
+const call = callHandoff;
 
 export default function GithubHandoffPanel({ thread }) {
   const qc = useQueryClient();
@@ -105,6 +99,11 @@ export default function GithubHandoffPanel({ thread }) {
           {dlg?.preview && (
             <div className="space-y-3">
               <p className="text-xs text-slate-600">Title: <span className="font-medium">{dlg.preview.title}</span></p>
+              {dlg.preview.mode === "autonomous" ? (
+                <p className="rounded border border-emerald-200 bg-emerald-50 p-2 text-xs text-emerald-900"><b>Autonomous run.</b> Your approval of this text is the only approval: Claude Code investigates, implements, runs the tests, repairs failures and opens a <b>draft</b> pull request, and the results appear here automatically. You are asked only if essential information is missing or it is genuinely blocked. Nothing is merged or deployed.</p>
+              ) : dlg.preview.protected_review ? (
+                <p className="rounded border border-rose-200 bg-rose-50 p-2 text-xs text-rose-900"><b>Protected area: plan only.</b> Claude Code investigates and proposes a plan; it never changes this code.</p>
+              ) : null}
               <label className="text-xs font-medium text-slate-700">Report text (edit to remove anything sensitive, then preview again)</label>
               <Textarea rows={5} className="text-sm" value={dlg.report ?? (dlg.preview.body.match(/\n\*\*[^\n]*\*\*\n\n([\s\S]*?)(?:\n\n## |\n\n<!--)/)?.[1] ?? "")}
                 onChange={(e) => setDlg((d) => ({ ...d, report: e.target.value }))} />
