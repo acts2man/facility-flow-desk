@@ -354,6 +354,14 @@ describe("after a successful merge nothing is ever reported as 'held'", () => {
   it("the 'merged' report fails but the rest is fine -> still not released (the CRM lease stays) and never held", async () => {
     const w = fakeWorld({ recordFails: ["merged"] }); const r = await attemptRelease(w.args()); expect(r.outcome).toBe("merged_report_failed"); expect(r.outcome).not.toBe("held");
   });
+  it("'merged' cannot be recorded -> 'deployed' is never sent, so the CRM lease is not settled", async () => {
+    const w = fakeWorld({ recordFails: ["merged"] }); const r = await attemptRelease(w.args());
+    expect(r.outcome).toBe("merged_report_failed"); expect(w.world.calls).not.toContain("record:deployed"); expect(r.reason).toMatch(/could not be recorded/);
+  });
+  it("the CRM refusing 'deployed' (merge not on record) also ends as merged_report_failed", async () => {
+    const w = fakeWorld(); const rec = w.crm.record; w.crm.record = async (ref, phase, ...rest) => (phase === "deployed" ? { recorded: false, reason: "the merge was not recorded first" } : rec(ref, phase, ...rest));
+    expect((await attemptRelease(w.args())).outcome).toBe("merged_report_failed");
+  });
   it("only the final 'deployed' report fails -> merged_report_failed (settlement never reached the CRM, so releases stay blocked)", async () => {
     const w = fakeWorld({ recordFails: ["deployed"] }); const r = await attemptRelease(w.args()); expect(r.outcome).toBe("merged_report_failed"); expect(r.mergeSha).toBe(MERGED);
   });
@@ -393,6 +401,7 @@ describe("after a successful merge nothing is ever reported as 'held'", () => {
   });
   it("the CRM lease has no expiry of its own: settled only by a recorded outcome or an administrator (migration pins it)", () => {
     const sql = fs.readFileSync(new URL("supabase/migrations/20261118020000_ai_developer_safe_release.sql", root), "utf8");
+    expect(sql).toMatch(/p_phase = 'deployed' and l\.release_state is distinct from 'merged'/);
     expect(sql).toMatch(/release_inflight_pr is not null and c\.release_inflight_pr <> p_pr/); expect(sql).not.toMatch(/release_inflight_until > now\(\)/); expect(sql).not.toMatch(/interval '45 minutes'/);
   });
 });

@@ -368,6 +368,11 @@ select pg_temp.check((select status = 'closed' and pr_merged and release_state =
 -- merged but not yet settled (the gate crashed, or the CRM could not be told the rest): every other release stays blocked, with no timer to wait out
 update public.ai_developer_github_config set release_inflight_until = null where id;
 select pg_temp.check((public.ai_dev_gh_release_authorize(:'rb', 5, repeat('2', 40), true)->>'reason') like 'another release is underway or unsettled%', 'after a merge, no other release starts until the deployment is verified');
+-- 'deployed' without a recorded merge is refused and does not settle the lease
+update public.ai_developer_github_link set release_state = 'verifying' where ref = :'ra';
+select pg_temp.check(not (public.ai_dev_gh_release_record(:'ra', 'deployed', repeat('3', 40), repeat('4', 40), jsonb_build_object('pr', 901))->>'recorded')::boolean
+  and (public.ai_dev_gh_release_authorize(:'rb', 5, repeat('2', 40), true)->>'reason') like 'another release is underway or unsettled%', 'a deployment report without a recorded merge is refused and the lease stays');
+update public.ai_developer_github_link set release_state = 'merged' where ref = :'ra';
 select public.ai_dev_gh_release_record(:'ra', 'deployed', repeat('3', 40), repeat('4', 40), jsonb_build_object('pr', 901, 'reason', 'netlify deployment succeeded'));
 select pg_temp.check((select release_state = 'deployed' from public.ai_developer_github_link where ref = :'ra') and exists (select 1 from public.ai_developer_message where thread_id = :'rta' and body like 'GitHub: deployment of commit 44444444 verified%Release complete.')
   and (public.ai_dev_gh_release_authorize(:'ra', 901, repeat('3', 40), false)->>'reason') = 'this assignment was already released', 'a verified deployment completes the release and a released assignment cannot be released again');

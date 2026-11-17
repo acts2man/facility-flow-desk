@@ -184,6 +184,11 @@ begin
   if p_phase in ('merged', 'deployed', 'deploy_failed', 'health_failed') and p_merge_sha is null then raise exception 'merge commit required' using errcode = '22023'; end if;
   select * into l from public.ai_developer_github_link where ref = p_ref for update;
   if not found then return jsonb_build_object('recorded', false, 'reason', 'unknown assignment'); end if;
+  -- A deployment can settle the lease only after the merge itself was recorded. If the 'merged' report never arrived, 'deployed' is refused and the lease stays,
+  -- so an unresolved reporting failure keeps every other release blocked until the merge is recorded or an administrator resumes.
+  if p_phase = 'deployed' and l.release_state is distinct from 'merged' then
+    return jsonb_build_object('recorded', false, 'reason', 'the merge was not recorded first');
+  end if;
   insert into public.ai_developer_release_event (link_id, phase, head_sha, merge_sha, detail)
   values (l.id, p_phase, p_head_sha, p_merge_sha, jsonb_build_object('pr', v_detail->'pr', 'category', v_detail->'category')) on conflict do nothing;
   get diagnostics v_rows = row_count;

@@ -109,7 +109,7 @@ export async function attemptRelease({ github, crm, policy, number, dryRun = fal
 /** Report to the CRM with one retry. Returns true when the CRM took it (or already had it). Never throws. */
 async function reportReliably(crm, sleep, args) {
   for (let i = 0; i < 2; i++) {
-    try { await crm.record(...args); return true; } catch { if (i === 0) { try { await sleep(5000); } catch { /* ignore */ } } }
+    try { const r = await crm.record(...args); if (r?.recorded === false && r.reason !== "already recorded") return false; return true; } catch { if (i === 0) { try { await sleep(5000); } catch { /* ignore */ } } }
   }
   return false;
 }
@@ -125,7 +125,7 @@ async function postMerge({ github, crm, policy, number, ref, sha, mergeSha, deci
   let reportFailed = false; const notes = [];
   const report = async (phase, detail) => { const ok = await reportReliably(crm, sleep, [ref, phase, sha, mergeSha, { pr: number, ...detail }]); if (!ok) { reportFailed = true; notes.push(`the CRM did not accept "${phase}"`); } return ok; };
   try {
-    await report("merged", { category: decision.category, files: decision.totals?.files, checks: decision.checks });
+    const mergedOk = await report("merged", { category: decision.category, files: decision.totals?.files, checks: decision.checks });
     let dep;
     try { dep = await verifyDeployment({ github, mergeSha, policy, sleep, now }); } catch (e) { dep = { ok: false, reason: `deployment check failed (${String(e?.message ?? e).slice(0, 80)})` }; }
     if (!dep.ok) {
@@ -138,6 +138,8 @@ async function postMerge({ github, crm, policy, number, ref, sha, mergeSha, deci
       const ok = await report("health_failed", { reason: health.reason });
       return { outcome: ok && !reportFailed ? "merged_health_failed" : "merged_report_failed", number, mergeSha, reason: [health.reason, ...notes].join("; ") };
     }
+    // 'deployed' settles the CRM lease, so it is only sent once the merge itself is on record; otherwise the lease stays and blocks later releases.
+    if (!mergedOk) return { outcome: "merged_report_failed", number, mergeSha, reason: [`deployment and health verified, but the merge could not be recorded in the CRM, so releases stay blocked until an administrator resumes`, ...notes].join("; ") };
     const ok = await report("deployed", { reason: `${dep.reason}; ${health.reason}` });
     // 'deployed' is what settles the lease. If the CRM never took it, the lease stays and blocks every other release (fail closed).
     return ok && !reportFailed ? { outcome: "released", number, mergeSha } : { outcome: "merged_report_failed", number, mergeSha, reason: notes.join("; ") };
