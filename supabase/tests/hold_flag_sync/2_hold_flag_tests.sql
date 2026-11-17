@@ -1,4 +1,4 @@
--- Tests for migration 20261117192500_audit_and_sync_hold_billing_flags.sql.
+-- Tests for migration 20261118021500_audit_and_sync_hold_billing_flags.sql.
 -- Everything runs in ONE transaction that ends in ROLLBACK.
 --
 -- !! This file CREATES OR REPLACES functions and triggers (it loads the migration
@@ -61,8 +61,8 @@ delete from collection_payment_plan where resident_id='aaaaaaaa-0000-0000-0000-0
 -- ---------------------------------------------------------------------------
 -- Load the migration under test (inside this transaction).
 -- ---------------------------------------------------------------------------
-\ir ../../migrations/20261117192000_resident_billing_flag_active_unique.sql
-\ir ../../migrations/20261117192500_audit_and_sync_hold_billing_flags.sql
+\ir ../../migrations/20261118021000_resident_billing_flag_active_unique.sql
+\ir ../../migrations/20261118021500_audit_and_sync_hold_billing_flags.sql
 
 select pg_temp.ok((select count(*) from pg_indexes where tablename='resident_billing_flag' and indexname='resident_billing_flag_uq') = 0
               and (select indexdef from pg_indexes where indexname='resident_billing_flag_active_uq') like '%WHERE (dismissed_at IS NULL)%',
