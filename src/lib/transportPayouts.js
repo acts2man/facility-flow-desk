@@ -1,4 +1,4 @@
-// Transportation driver payouts (Phase 4): pay periods and the preview.
+// Transportation driver payouts (Phase 4): the "due now" list.
 //
 // The pay-period rule lives in ONE place in the database —
 // public.transport_payout_period(date), migration
@@ -6,8 +6,11 @@
 // the page can group rides without a round trip. transportPayouts.test.js runs
 // the same cases as supabase/tests/transportation_rides/04_phase4_payouts.sql.
 //
-//   rides on the 1st–15th  → preview opens the 16th, paid the 20th
-//   rides on the 16th–end  → preview opens the 1st of next month, paid the 5th
+// The page is a plain "due now" list: every unpaid ride dated today or earlier
+// is owed and can be paid. It shows no pay periods or pay-on dates, and the
+// period's available_on never hides a ride. transportPayoutPeriod() stays only
+// because the database function mirrors it. Rides dated after today wait in
+// `upcoming` (the database refuses to pay a ride that has not happened yet).
 //
 // Payout dates follow the APPOINTMENT date only. Only LLC-paid and
 // Resident/RP-backbill rides are payable (payout_status 'unpaid' / 'paid');
@@ -39,28 +42,30 @@ export function transportPayoutPeriod(dateStr) {
 const money = (n) => Math.round(Number(n || 0) * 100) / 100;
 
 /**
- * Build the preview from ride rows.
+ * Build the "due now" list from ride rows. There are no pay periods here: every
+ * unpaid ride dated today or earlier is owed now.
  *
  * @param {Array<object>} rides  resident_transportation rows with a driver
  * @param {string} today         'YYYY-MM-DD' (Pacific — pass todayLA())
  * @returns {{
- *   periods: Array<{ key, period_start, period_end, available_on, pay_on,
- *                    llcs: Array<{ llc_id, drivers: Array<{ key, vendor_id, driver_id, driver_name,
- *                                  unpaid: object[], paid: object[], unpaid_total, paid_total }>,
- *                              unpaid_total, paid_total }>,
- *                    unpaid_total }>,
- *   upcoming: Array<{ key, period_start, period_end, available_on, pay_on, count, total }>,
+ *   llcs: Array<{ llc_id, drivers: Array<{ key, vendor_id, driver_id, driver_name,
+ *                 unpaid: object[], paid: object[], unpaid_total, paid_total }>,
+ *                 unpaid_total, paid_total }>,
+ *   unpaid_total: number,
+ *   upcoming: { count: number, total: number },
  *   payerNotSet: object[],
  * }}
- * `periods` holds only periods whose preview is open (available_on <= today)
- * and that still have something to pay or were paid; `upcoming` summarises
- * unpaid rides in periods not open yet. Rides with no payer are listed apart:
- * they cannot be paid until the payer is chosen.
+ * `llcs` holds rides dated today or earlier (appointment_date <= today), grouped
+ * LLC -> driver; paid rides stay next to their driver. `upcoming` summarises
+ * unpaid rides dated after today (the database refuses to pay a ride that has
+ * not happened). Rides with no payer are listed apart: they cannot be paid
+ * until the payer is chosen.
  */
 export function buildPayoutPreview(rides = [], today, driverName = () => "") {
-  const periods = new Map();
-  const upcoming = new Map();
+  const llcs = new Map();
+  const upcoming = { count: 0, total: 0 };
   const payerNotSet = [];
+  let unpaidTotal = 0;
 
   for (const r of rides) {
     // payout_status is computed in Postgres: cancelled rides read 'excluded'
@@ -68,57 +73,45 @@ export function buildPayoutPreview(rides = [], today, driverName = () => "") {
     if (r?.payout_status === "payer_not_set") { payerNotSet.push(r); continue; }
     if (!r?.driver_id) continue;
     if (r.payout_status !== "unpaid" && r.payout_status !== "paid") continue;
-    const p = transportPayoutPeriod(r.appointment_date);
-    if (!p) continue;
-    const key = p.period_start;
+    if (!r.appointment_date) continue;
+    const amt = Number(r.ride_total || 0);
 
-    if (p.available_on > today) {
+    if (r.appointment_date > today) {
       if (r.payout_status !== "unpaid") continue;
-      const u = upcoming.get(key) || { key, ...p, count: 0, total: 0 };
-      u.count += 1; u.total = money(u.total + Number(r.ride_total || 0));
-      upcoming.set(key, u);
+      upcoming.count += 1; upcoming.total = money(upcoming.total + amt);
       continue;
     }
 
-    const per = periods.get(key) || { key, ...p, llcs: new Map(), unpaid_total: 0 };
     const llcKey = r.llc_id || "—";
-    const llc = per.llcs.get(llcKey) || { llc_id: r.llc_id || null, drivers: new Map(), unpaid_total: 0, paid_total: 0 };
+    const llc = llcs.get(llcKey) || { llc_id: r.llc_id || null, drivers: new Map(), unpaid_total: 0, paid_total: 0 };
     const dKey = `${r.vendor_id || "novendor"}|${r.driver_id}`;
     const drv = llc.drivers.get(dKey) || {
       key: dKey, vendor_id: r.vendor_id || null, driver_id: r.driver_id,
       driver_name: driverName(r) || "Driver", unpaid: [], paid: [], unpaid_total: 0, paid_total: 0,
     };
-    const amt = Number(r.ride_total || 0);
     if (r.payout_status === "unpaid") {
       drv.unpaid.push(r); drv.unpaid_total = money(drv.unpaid_total + amt);
-      llc.unpaid_total = money(llc.unpaid_total + amt); per.unpaid_total = money(per.unpaid_total + amt);
+      llc.unpaid_total = money(llc.unpaid_total + amt); unpaidTotal = money(unpaidTotal + amt);
     } else {
       drv.paid.push(r); drv.paid_total = money(drv.paid_total + amt);
       llc.paid_total = money(llc.paid_total + amt);
     }
     llc.drivers.set(dKey, drv);
-    per.llcs.set(llcKey, llc);
-    periods.set(key, per);
+    llcs.set(llcKey, llc);
   }
 
   const byDate = (a, b) => (a.appointment_date || "").localeCompare(b.appointment_date || "");
-  const out = [...periods.values()]
-    .sort((a, b) => b.period_start.localeCompare(a.period_start))
-    .map((per) => ({
-      ...per,
-      llcs: [...per.llcs.values()]
-        .sort((a, b) => String(a.llc_id).localeCompare(String(b.llc_id)))
-        .map((l) => ({
-          ...l,
-          drivers: [...l.drivers.values()]
-            .map((d) => ({ ...d, unpaid: d.unpaid.sort(byDate), paid: d.paid.sort(byDate) }))
-            .sort((a, b) => a.driver_name.localeCompare(b.driver_name)),
-        })),
-    }));
-
   return {
-    periods: out,
-    upcoming: [...upcoming.values()].sort((a, b) => a.period_start.localeCompare(b.period_start)),
+    llcs: [...llcs.values()]
+      .sort((a, b) => String(a.llc_id).localeCompare(String(b.llc_id)))
+      .map((l) => ({
+        ...l,
+        drivers: [...l.drivers.values()]
+          .map((d) => ({ ...d, unpaid: d.unpaid.sort(byDate), paid: d.paid.sort(byDate) }))
+          .sort((a, b) => a.driver_name.localeCompare(b.driver_name)),
+      })),
+    unpaid_total: unpaidTotal,
+    upcoming,
     payerNotSet: payerNotSet.sort(byDate),
   };
 }

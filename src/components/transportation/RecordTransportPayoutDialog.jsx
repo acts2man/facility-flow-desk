@@ -14,12 +14,13 @@ import { defaultBankAccount } from "@/lib/paymentDecisions";
 import { PAYOUT_METHODS, payoutCategorySplit } from "@/lib/transportPayouts";
 import { rideCategoryLabel, payerLabel } from "@/lib/transportRides";
 import { fetchVendor1099Ytd, projectVendor1099, yearOf } from "@/lib/vendor1099";
+import { todayLA } from "@/lib/dateLA";
 
 const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const money = (n) => Math.round(Number(n || 0) * 100) / 100;
 
 /**
- * Record Payment for ONE driver at ONE LLC for one pay period.
+ * Record Payment for ONE driver at ONE LLC for the rides that are due now.
  *
  * Calls record_transport_payout() — one transaction that writes the check
  * register row (one allocation line per home: 240 for LLC-paid rides, 960 for
@@ -29,7 +30,9 @@ const money = (n) => Math.round(Number(n || 0) * 100) / 100;
  * can_run_payout() — the same seats as Payout Runs.
  *
  * Props: open, onOpenChange, group ({ llc_id, llc_name, driver_name, vendor_id,
- * unpaid[], period_start, period_end, pay_on }), residentName(id), onRecorded(result)
+ * unpaid[], period_start, period_end }), residentName(id), onRecorded(result).
+ * period_start / period_end are the earliest / latest ride dates in the group;
+ * the payment date defaults to today (Pacific).
  */
 export default function RecordTransportPayoutDialog({ open, onOpenChange, group, residentName, onRecorded }) {
   const rides = useMemo(() => group?.unpaid || [], [group]);
@@ -53,7 +56,7 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
   useEffect(() => {
     if (!open || !group) return;
     setSelected(new Set(rides.map((r) => r.id)));
-    setPayDate(group.pay_on || "");
+    setPayDate(todayLA());
     setAmountTouched(false);
     setMethod("ach");
     setReference("");
