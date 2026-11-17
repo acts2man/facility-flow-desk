@@ -20,10 +20,9 @@ const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" 
 const fmtDay = (d) => (d ? new Date(`${d}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "");
 
 // ── Transportation payouts ───────────────────────────────────────────────────
-// The preview is built when the page opens — no scheduler. Rides on the
-// 1st–15th open on the 16th and are paid the 20th; rides on the 16th–end open
-// on the 1st and are paid the 5th (src/lib/transportPayouts.js, mirrored by
-// public.transport_payout_period). Payout dates follow the APPOINTMENT date.
+// A plain "due now" list, built when the page opens — no scheduler. A ride shows
+// as soon as its appointment date is today or earlier (src/lib/transportPayouts.js);
+// there are no pay periods or pay-on dates on this page.
 // Only LLC-paid and Resident/RP-backbilled rides appear; MotiveCare and
 // "pays the company directly" rides are logged on the resident but never paid
 // here. One preview per LLC, each driver with their rides and totals, and a
@@ -46,7 +45,7 @@ function TransportationPayoutsContent() {
   const [recording, setRecording] = useState(null);
 
   // Unpaid / no-payer rides of every age, plus paid rides of the last ~4
-  // months so a period's "already paid" lines still show next to it.
+  // months so "already paid" lines still show next to their driver.
   const paidSince = useMemo(() => {
     const d = new Date(`${today}T12:00:00`);
     d.setMonth(d.getMonth() - 4);
@@ -126,8 +125,7 @@ function TransportationPayoutsContent() {
       <div>
         <h1 className="text-xl font-semibold flex items-center gap-2"><Ambulance className="w-5 h-5 text-sky-700" />Transportation Payouts</h1>
         <p className="text-sm text-muted-foreground">
-          Rides on the 1st–15th are paid on the 20th (preview from the 16th). Rides on the 16th–end are paid on the
-          5th (preview from the 1st). Only rides the LLC pays the driver for are listed.
+          Everything owed for completed rides, listed as soon as the ride happens.
         </p>
       </div>
 
@@ -146,30 +144,26 @@ function TransportationPayoutsContent() {
         </div>
       )}
 
-      {preview.upcoming.map((u) => (
-        <div key={u.key} className="rounded-lg border bg-muted/30 px-4 py-2 text-xs text-muted-foreground flex items-center gap-2">
+      {preview.upcoming.count > 0 && (
+        <div className="rounded-lg border bg-muted/30 px-4 py-2 text-xs text-muted-foreground flex items-center gap-2">
           <CalendarClock className="w-4 h-4 shrink-0" />
-          {u.count} ride{u.count === 1 ? "" : "s"} ({USD.format(u.total)}) from {fmtDay(u.period_start)}–{fmtDay(u.period_end)}:
-          preview opens {fmtDay(u.available_on)}, paid {fmtDay(u.pay_on)}.
+          {preview.upcoming.count} ride{preview.upcoming.count === 1 ? "" : "s"} ({USD.format(preview.upcoming.total)}) {preview.upcoming.count === 1 ? "is" : "are"} dated later and appear here the day they happen.
         </div>
-      ))}
+      )}
 
-      {!loading && preview.periods.length === 0 && (
+      {!loading && preview.llcs.length === 0 && (
         <p className="text-sm text-muted-foreground border rounded-lg p-6 text-center">No transportation payouts are due right now.</p>
       )}
 
-      {preview.periods.map((per) => (
-        <div key={per.key} className="space-y-3">
-          <div className="flex items-baseline justify-between flex-wrap gap-2 pt-2">
-            <h2 className="text-base font-semibold">
-              Rides {fmtDay(per.period_start)}–{fmtDay(per.period_end)} · pay on {fmtDay(per.pay_on)}
-            </h2>
+      {preview.llcs.length > 0 && (
+        <div className="space-y-3">
+          <div className="flex items-baseline justify-end pt-2">
             <span className="text-sm text-muted-foreground">
-              {per.unpaid_total > 0 ? `${USD.format(per.unpaid_total)} to pay` : "All paid"}
+              {preview.unpaid_total > 0 ? `${USD.format(preview.unpaid_total)} to pay` : "All paid"}
             </span>
           </div>
 
-          {per.llcs.map((llc) => (
+          {preview.llcs.map((llc) => (
             <Card key={llc.llc_id || "none"}>
               <CardHeader className="pb-2 flex flex-row items-center justify-between">
                 <CardTitle className="text-sm">{llcName(llc.llc_id) || "No LLC"}</CardTitle>
@@ -205,7 +199,8 @@ function TransportationPayoutsContent() {
                             title={!d.vendor_id ? "This driver has no vendor record" : undefined}
                             onClick={() => setRecording({
                               ...d, llc_id: llc.llc_id, llc_name: llcName(llc.llc_id), payee_name: payeeNames[d.vendor_id] || null,
-                              period_start: per.period_start, period_end: per.period_end, pay_on: per.pay_on,
+                              period_start: d.unpaid[0].appointment_date,
+                              period_end: d.unpaid[d.unpaid.length - 1].appointment_date,
                             })}>
                             Record Payment
                           </Button>
@@ -231,7 +226,7 @@ function TransportationPayoutsContent() {
             </Card>
           ))}
         </div>
-      ))}
+      )}
 
       <RecordTransportPayoutDialog
         open={!!recording}
