@@ -2,7 +2,7 @@
 
 Migration: `supabase/migrations/20261117180100_recurring_tasks.sql`
 Proof (run on live inside `BEGIN … ROLLBACK`): `supabase/tests/recurring_tasks/01_dry_run_rollback_test.sql`
-Reminder sweep change: `supabase/functions/task-reminder-sweep/index.ts` (deployed **by hand**, see below)
+Reminder sweep change: **not in this PR.** Planned for its own PR and deployed by hand (see below).
 
 ## What it does
 
@@ -104,12 +104,14 @@ When a daily template runs, each still-open copy of it whose **due date has pass
 - **Add**: a recipient with no copy gets one.
 - It takes the generator's lock. A Reassign move never counts as a miss.
 
-## Reminder sweep — recurring tasks only (deployed by hand)
+## Reminder sweep — recurring tasks only (planned; separate PR, deployed by hand)
+
+**Not in the migration PR.** `main`'s copy of `supabase/functions/task-reminder-sweep/index.ts` is unchanged by it. The code change is kept in the work branch's history (commits `c7c351f`, `96f4045`, `f8f0695`; last state at `c31533b`) for its own PR. Until that change is deployed, the live sweep treats recurring copies like any other task.
 
 `task-reminder-sweep` is **not** declared in `supabase/config.toml`, so merging does **not** deploy it (CLAUDE.md §11).
-- The repo copy was first synced to live **version 35**.
-- `docs/archive/task-reminder-sweep.v35.ts.txt` is that source byte for byte, including its three `—` escapes and no trailing newline.
-- The next commit is the only behaviour change.
+- That PR first syncs the repo copy to live **version 35**.
+- It keeps that source byte for byte as `docs/archive/task-reminder-sweep.v35.ts.txt`, including its three `—` escapes and no trailing newline, as the rollback copy.
+- Its next commit is the only behaviour change.
 
 **New rules, for `task_type = 'recurring_task'` only:**
 - No reminder and no escalation on a weekend or on a day in `public.holidays`.

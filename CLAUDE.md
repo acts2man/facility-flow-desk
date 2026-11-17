@@ -452,7 +452,7 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 >   - Weekly and monthly copies stay open.
 > - **Non-work-day rule** per template (`non_work_day_rule`): `next` work day (default) or the business day `previous` (weekly / day-N monthly only).
 > - **Cron `recurring-tasks-daily`** (14:07 UTC Mon–Fri) is registered **inactive**. All 13 seed templates are **paused**.
-> - **`task-reminder-sweep`** has a recurring-tasks-only change (no weekend/holiday reminders; none for daily copies) that is **deployed by hand**. The repo copy was synced to live v35 first; rollback copy is `docs/archive/task-reminder-sweep.v35.ts.txt`. Until that deploy, the repo copy is ahead of live.
+> - **`task-reminder-sweep`:** a recurring-tasks-only change (no weekend/holiday reminders; none for daily copies) is **planned for its own PR** and is deployed by hand. It is not in the migration PR, and `main`'s copy of the function is unchanged. Until it is deployed, recurring copies get the sweep's normal reminders and "Due today" emails.
 
 ### Placement Reports (report picker) and Former Residents
 
