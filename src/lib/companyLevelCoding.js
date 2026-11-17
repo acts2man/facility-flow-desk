@@ -2,7 +2,8 @@
  * Company-level expense coding.
  *
  * Some companies never have an expense coded to a home:
- *   - a company with ZERO homes (e.g. Sacramento Senior Placement LLC), and
+ *   - an ACTIVE company with ZERO homes (e.g. Sacramento Senior Placement LLC;
+ *     an inactive company with no homes is NOT company-level), and
  *   - a company flagged `llc.company_level_coding_only` (Sacramento Senior Care
  *     LLC: it owns bed-lease / room-and-board homes, but expenses are never
  *     coded to them — those homes are for resident money in and out only).
@@ -53,7 +54,7 @@ export function buildCompanyLevelChecker(llcs, facilities) {
     const llc = llcKey ? byKey.get(llcKey) : null;
     if (!llc) return false;
     if (llc.company_level_coding_only === true) return true;
-    return facilitiesLoaded && !(homeCountByLlcCode.get(llc.llc_id) > 0);
+    return facilitiesLoaded && llc.status === "active" && !(homeCountByLlcCode.get(llc.llc_id) > 0);
   };
   // First dropdown option for a flagged company, e.g. "Sacramento Senior Care".
   const label = (llcKey) => {

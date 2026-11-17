@@ -1,7 +1,8 @@
 -- Company-level expense coding.
 --
 -- Some companies never have an expense coded to a home:
---   * a company with ZERO homes (e.g. Sacramento Senior Placement LLC, LLC-0014), and
+--   * an ACTIVE company with ZERO homes (e.g. Sacramento Senior Placement LLC, LLC-0014;
+--     inactive companies with no homes, such as LLC-0016 to LLC-0020, are NOT included), and
 --   * a company flagged llc.company_level_coding_only (Sacramento Senior Care LLC,
 --     LLC-0013: it owns bed-lease / room-and-board homes, but expenses are never
 --     coded to them; those homes are for resident money in and out only).
@@ -11,7 +12,7 @@
 -- Changes (everything else is byte-for-byte the live definition, checked against
 -- pg_get_functiondef on 2026-11-17):
 --   1. llc.company_level_coding_only boolean not null default false; true for LLC-0013 only.
---   2. public.is_company_level_coding(text): flag OR (company exists AND has zero facility rows).
+--   2. public.is_company_level_coding(text): flag OR (company status = 'active' AND has zero facility rows).
 --   3. code_transaction: a null-home allocation is accepted ONLY for such a company.
 --      Every other company keeps the existing "No facility selected" rejection exactly.
 --   4. apply_vendor_rules: company-level rows are coded with a blank home (no rule home,
@@ -24,7 +25,7 @@ ALTER TABLE public.llc
   ADD COLUMN IF NOT EXISTS company_level_coding_only boolean NOT NULL DEFAULT false;
 
 COMMENT ON COLUMN public.llc.company_level_coding_only IS
-  'true = expenses for this company are coded at company level (blank home), never to a home and never split by census. A company with zero facility rows is company-level automatically (see is_company_level_coding).';
+  'true = expenses for this company are coded at company level (blank home), never to a home and never split by census. An ACTIVE company with zero facility rows is company-level automatically (see is_company_level_coding).';
 
 UPDATE public.llc
    SET company_level_coding_only = true
@@ -44,7 +45,10 @@ AS $function$
             WHERE l.llc_id = p_llc_id
               AND (
                 l.company_level_coding_only
-                OR NOT EXISTS (SELECT 1 FROM facility f WHERE f.llc_id = l.llc_id)
+                OR (
+                  l.status = 'active'
+                  AND NOT EXISTS (SELECT 1 FROM facility f WHERE f.llc_id = l.llc_id)
+                )
               )
          );
 $function$;

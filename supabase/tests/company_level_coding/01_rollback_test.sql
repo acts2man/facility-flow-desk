@@ -113,10 +113,10 @@ begin
 
   -- 1. Flag and predicate ----------------------------------------------------
   out := out || E'\n== 1. FLAG / PREDICATE ==';
-  for r in select llc_id, company_level_coding_only f, (select count(*) from facility x where x.llc_id = l.llc_id) homes,
+  for r in select llc_id, status st, company_level_coding_only f, (select count(*) from facility x where x.llc_id = l.llc_id) homes,
                   public.is_company_level_coding(l.llc_id) cl
-             from llc l where company_level_coding_only or llc_id in ('LLC-0001','LLC-0012','LLC-0013','LLC-0014','LLC-0015') order by 1 loop
-    out := out || format(E'\n  %s flag=%s homes=%s is_company_level=%s', r.llc_id, r.f, r.homes, r.cl);
+             from llc l where company_level_coding_only or llc_id in ('LLC-0001','LLC-0012','LLC-0013','LLC-0014','LLC-0015','LLC-0016','LLC-0017','LLC-0018','LLC-0019','LLC-0020') order by 1 loop
+    out := out || format(E'\n  %s status=%s flag=%s homes=%s is_company_level=%s', r.llc_id, r.st, r.f, r.homes, r.cl);
   end loop;
   out := out || format(E'\n  flagged companies: %s   |   unknown LLC-9999 -> %s   |   NULL -> %s',
     (select string_agg(llc_id, ',') from llc where company_level_coding_only), public.is_company_level_coding('LLC-9999'), public.is_company_level_coding(null));

@@ -28,10 +28,11 @@ import {
 } from "@/lib/expenseCodingGroups";
 import { buildCompanyLevelChecker, COMPANY_LEVEL_VALUE, facilityIdFromPick } from "@/lib/companyLevelCoding";
 
-const SENIOR_CARE = { id: "e13", llc_id: "LLC-0013", name: "Sacramento Senior Care LLC", company_level_coding_only: true };
-const PLACEMENT = { id: "e14", llc_id: "LLC-0014", name: "Sacramento Senior Placement LLC", company_level_coding_only: false };
-const MULTI = { id: "e01", llc_id: "LLC-0001", name: "Normal Homes LLC", company_level_coding_only: false };
-const llcs = [SENIOR_CARE, PLACEMENT, MULTI];
+const SENIOR_CARE = { id: "e13", llc_id: "LLC-0013", name: "Sacramento Senior Care LLC", status: "active", company_level_coding_only: true };
+const PLACEMENT = { id: "e14", llc_id: "LLC-0014", name: "Sacramento Senior Placement LLC", status: "active", company_level_coding_only: false };
+const DORMANT = { id: "e16", llc_id: "LLC-0016", name: "Dormant LLC", status: "inactive", company_level_coding_only: false }; // zero homes but inactive
+const MULTI = { id: "e01", llc_id: "LLC-0001", name: "Normal Homes LLC", status: "active", company_level_coding_only: false };
+const llcs = [SENIOR_CARE, PLACEMENT, MULTI, DORMANT];
 const facilities = [
   { id: "bl1", llc_id: "LLC-0013", name: "7117 Main LLC" },
   { id: "bl2", llc_id: "LLC-0013", name: "7121 Main LLC" },
@@ -61,6 +62,11 @@ describe("buildCompanyLevelChecker", () => {
     expect(checker.isCompanyLevel("e14")).toBe(true); // entity id form
     expect(checker.isCompanyLevel(null)).toBe(false);
     expect(checker.isCompanyLevel("LLC-9999")).toBe(false); // unknown company
+  });
+  it("an INACTIVE company with zero homes is NOT company-level (unless flagged)", () => {
+    expect(checker.isCompanyLevel("LLC-0016")).toBe(false);
+    const flaggedDormant = buildCompanyLevelChecker([{ ...DORMANT, company_level_coding_only: true }], facilities);
+    expect(flaggedDormant.isCompanyLevel("LLC-0016")).toBe(true);
   });
   it("only the flagged company is 'flagged' (keeps the dropdown); zero-home has no dropdown", () => {
     expect(checker.isFlagged("LLC-0013")).toBe(true);
