@@ -1,6 +1,6 @@
 # Recurring Tasks
 
-Migration: `supabase/migrations/20261104002226_recurring_tasks.sql`
+Migration: `supabase/migrations/20261117180100_recurring_tasks.sql`
 Proof (run on live inside `BEGIN … ROLLBACK`): `supabase/tests/recurring_tasks/01_dry_run_rollback_test.sql`
 Reminder sweep change: `supabase/functions/task-reminder-sweep/index.ts` (deployed **by hand**, see below)
 

@@ -440,7 +440,7 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 
 ### Recurring Tasks
 
-> **Added 2026-10-31 (pending owner approval; not live until merged and turned on).** Migration `20261104002226_recurring_tasks.sql`, full description in [`docs/RECURRING_TASKS.md`](docs/RECURRING_TASKS.md), proof `supabase/tests/recurring_tasks/01_dry_run_rollback_test.sql` (BEGIN … ROLLBACK).
+> **Added 2026-10-31 (pending owner approval; not live until merged and turned on).** Migration `20261117180100_recurring_tasks.sql`, full description in [`docs/RECURRING_TASKS.md`](docs/RECURRING_TASKS.md), proof `supabase/tests/recurring_tasks/01_dry_run_rollback_test.sql` (BEGIN … ROLLBACK).
 >
 > - **Templates and holidays:** only primary role `executive_director` / `app_manager` (`public.can_manage_recurring_tasks()`). Work day = Mon–Fri not in `public.holidays`.
 > - **Recipients by role:** same rule as `_has_functional_role` (`assigned_role` or `additional_roles` as "backup"; `include_backups` per template). `user_profile.department` is never used. Resolves to nobody → platform owner + `routing_warning`.
