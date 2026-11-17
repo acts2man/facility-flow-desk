@@ -1,9 +1,9 @@
--- Live dry run for 20261117180200_bank_account_manual_only.sql. NOTHING PERSISTS.
+-- Live dry run for 20261118020100_bank_account_manual_only.sql. NOTHING PERSISTS.
 --
 -- HOW TO RUN: ONE execute_sql call (one implicit transaction), in this order:
 --   begin;
 --   1. PART 1 (the first DO block below)
---   2. the full text of supabase/migrations/20261117180200_bank_account_manual_only.sql
+--   2. the full text of supabase/migrations/20261118020100_bank_account_manual_only.sql
 --   3. PART 2 (the second DO block below)
 -- PART 2 always ends in RAISE EXCEPTION, so the migration and every row the
 -- simulated coding writes are rolled back; the results come back as the error
