@@ -23,6 +23,8 @@ done
 # Supabase grants the service role every public table by default; the proofs read tables as that role.
 run -d t -q -c "grant usage on schema public to service_role; grant all on all tables in schema public to service_role" >/dev/null
 run -d t -f "$G/02_behaviour.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee "$WORK/out.txt"
+# Stage D acceptance proofs. The assessment being validated is the committed file, passed in so the two cannot drift apart.
+run -d t -v tkt="$(cat "$REPO/docs/agent/acceptance/tkt-01067-assessment.json")" -f "$G/03_acceptance.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/out.txt"
 ! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
-[ "$(grep -c PASS "$WORK/out.txt")" -ge 110 ] || { echo "FAIL: fewer than 110 PASS lines"; exit 1; }
+[ "$(grep -c PASS "$WORK/out.txt")" -ge 125 ] || { echo "FAIL: fewer than 125 PASS lines"; exit 1; }
 echo "ALL PROOFS PASSED"

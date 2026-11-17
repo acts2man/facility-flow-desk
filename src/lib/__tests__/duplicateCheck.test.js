@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   isCheckReady, splitMatches, matchStatusLine, matchLink, formatDob, isDuplicateError,
+  OVERRIDE_DIFFERENT, OVERRIDE_RETURNING, OVERRIDE_KINDS, composeOverrideReason, returningOverrideApplies,
 } from "@/lib/duplicateCheck";
 import { PIPELINE_STAGES } from "@/lib/assessmentPipeline";
 
@@ -80,5 +81,66 @@ describe("duplicate person check — drift guards", () => {
     }
     expect(read("src/pages/Residents.jsx")).not.toContain("A resident with the same name and date of birth already exists.");
     expect(read("src/components/leads/ConvertToResidentDialog.jsx")).toContain("source_lead_id: lead.id");
+  });
+});
+
+// ── TKT-01067: a former resident coming back ─────────────────────────────────
+// The reported problem was filed as a how-to question ("How to add new lead when they was once a resident"). It is not one.
+// guard_duplicate_person() refuses the insert for a returning resident unless duplicate_override_reason is set, and the form
+// offered exactly one way to set it: "This is a different person". For someone who IS the same person that is a false
+// statement, and it lands in the Administrative note the trigger writes. The other route, reactivating the resident record,
+// is gated on resident services, so a placement agent could take neither.
+describe("duplicate override - the returning-resident case (TKT-01067)", () => {
+  const discharged = { ...george, id: "r2", status: "discharged", discharge_date: "2026-03-04" };
+  const openLead = { kind: "lead", id: "l9", display_name: "George Chavez", status: "new", strong: true };
+
+  it("offers the returning acknowledgement against a resident record, and not against a lead alone", () => {
+    expect(returningOverrideApplies([discharged])).toBe(true);
+    expect(returningOverrideApplies([george])).toBe(true);            // an ACTIVE resident too: that is a real situation
+    expect(returningOverrideApplies([openLead])).toBe(false);         // two leads for one person is just a duplicate lead
+    expect(returningOverrideApplies([])).toBe(false);
+    expect(returningOverrideApplies(null)).toBe(false);
+  });
+
+  it("stores a reason that says which case it was, so the note on the record is true", () => {
+    expect(composeOverrideReason(OVERRIDE_RETURNING, "Daughter called, looking at #12 again"))
+      .toBe("Same person returning to our care - Daughter called, looking at #12 again");
+    expect(composeOverrideReason(OVERRIDE_DIFFERENT, "Different DOB on the ID"))
+      .toBe("Different person - Different DOB on the ID");
+  });
+
+  it("still requires a reason, and refuses an unknown acknowledgement", () => {
+    expect(composeOverrideReason(OVERRIDE_RETURNING, "   ")).toBeNull();
+    expect(composeOverrideReason(OVERRIDE_RETURNING, null)).toBeNull();
+    expect(composeOverrideReason(null, "a reason")).toBeNull();
+    expect(composeOverrideReason("made_up_kind", "a reason")).toBeNull();
+  });
+
+  it("the two acknowledgements are distinct, and neither claims the other's meaning", () => {
+    const kinds = OVERRIDE_KINDS.map((k) => k.kind);
+    expect(new Set(kinds).size).toBe(kinds.length);
+    expect(OVERRIDE_KINDS.map((k) => k.prefix)).toEqual(["Different person", "Same person returning to our care"]);
+    const returning = OVERRIDE_KINDS.find((k) => k.kind === OVERRIDE_RETURNING);
+    expect(returning.label).not.toMatch(/different/i);
+  });
+
+  it("the panel renders both acknowledgements and no longer hard-codes the single checkbox", () => {
+    const src = read("src/components/duplicates/DuplicatePersonStop.jsx");
+    expect(src).toContain("setOverrideKind");
+    expect(src).toMatch(/choices\.map/);
+    expect(src).not.toMatch(/onCheckedChange=\{\(v\) => check\.setConfirmedDifferent/);
+    // the returning case must say what it does NOT do, so nobody reads it as a readmission
+    expect(src).toMatch(/does not reopen their resident record/i);
+  });
+
+  it("the composed reason is what reaches the insert - the database is still the thing that enforces this", () => {
+    // The guard raises check_violation with hint duplicate_person when the reason is blank, whatever the client shows.
+    const sql = read(MIGRATION);
+    expect(sql).toMatch(/hint\s*=\s*'duplicate_person'/);
+    expect(sql).toMatch(/v_reason\s+is\s+null/);
+    // and it does not inspect the WORDING of the reason, which is why a second acknowledgement needs no migration
+    expect(sql).not.toMatch(/different person'/i);
+    const hook = read("src/hooks/useDuplicatePersonCheck.js");
+    expect(hook).toMatch(/duplicate_override_reason: composed/);
   });
 });
