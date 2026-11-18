@@ -10,7 +10,11 @@
 //   • no reminder and no escalation on a weekend or a day in public.holidays;
 //   • copies of a DAILY template (cadence 'work_day') get no sweep reminder or
 //     escalation at all — the morning digest is their only email, and the
-//     generator replaces an unfinished copy the next work day.
+//     generator replaces an unfinished copy the next work day;
+//   • only the cadences in REMINDED_CADENCES are reminded (weekly,
+//     every_other_week, monthly_first_work_day, monthly_day). A copy whose
+//     cadence is missing or not on that list is skipped, so a new cadence gets
+//     no reminders until it is added here on purpose.
 // If the recurring lookups fail, recurring tasks are skipped for the run (never
 // reminded by mistake) and the error is returned; other tasks are unaffected.
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -19,6 +23,9 @@ const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
 
 const FROM_EMAIL = "support@sacseniorcarecrm.com";
+// Recurring-task cadences the sweep reminds (on work days). 'work_day' is not
+// here on purpose: daily copies get no sweep reminders.
+const REMINDED_CADENCES = new Set(["weekly", "every_other_week", "monthly_first_work_day", "monthly_day"]);
 const FROM_NAME = "Sacramento Senior Care \u2014 Tasks";
 const REPLY_TO = "support@inbox.sacseniorcarecrm.com";
 const APP = "https://sacseniorcarecrm.com";
@@ -134,7 +141,7 @@ Deno.serve(async (req) => {
   for (const t of (tasks ?? []) as any[]) {
     if (t.task_type === "recurring_task") {
       const cadence = cadenceByOcc.get(String(t.source_entity_id)) ?? "";
-      if (recurringError || !todayIsWorkDay || !cadence || cadence === "work_day") { recurringSkipped++; continue; }
+      if (recurringError || !todayIsWorkDay || !REMINDED_CADENCES.has(cadence)) { recurringSkipped++; continue; }
     }
     if (!t.due_date) { skipped++; continue; }
     const d = dayDiff(today, t.due_date);

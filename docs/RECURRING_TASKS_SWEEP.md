@@ -18,6 +18,7 @@ Full feature description: `docs/RECURRING_TASKS.md` (in #1049).
 **New rules, for `task_type = 'recurring_task'` only:**
 - No reminder and no escalation on a weekend or on a day in `public.holidays`.
 - Copies of a **daily** template get no sweep reminder or escalation at all. The morning digest is their only email.
+- Only these cadences are reminded: `weekly`, `every_other_week` (added for the payout templates, migration `20261118044356`), `monthly_first_work_day`, `monthly_day` (`REMINDED_CADENCES`). A copy with any other or a missing cadence is skipped and counted in `recurring_skipped`.
 - Weekly and monthly copies keep the normal rules, on work days only.
   - Overdue is still counted in calendar days.
   - A **reminder** that would land on a weekend or holiday is **skipped, not moved**. For example, a normal-priority copy due Friday is reminded Friday (day 0); day 2 falls on Sunday and is skipped; the next reminder is Tuesday (day 4).
