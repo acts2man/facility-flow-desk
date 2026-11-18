@@ -166,7 +166,10 @@ import {
   reassignmentRecipients,
   newRequestRow,
   claimReassignmentDecision,
+  reassignRecurringCopy,
 } from "@/lib/taskReassignment";
+import { isRecurringTask, RECURRING_DELETE_REFUSED } from "@/lib/recurringTasks";
+import { taskCloseHint, reviewerLine } from "@/lib/taskCloseHint";
 import {
   VERIFICATION_OUTCOMES,
   VERIFICATION_OUTCOME_ACTIVE,
@@ -1871,8 +1874,8 @@ export default function Tasks() {
       }
       const nowIso = new Date().toISOString();
       const pending = request || pendingRequestFor(reassignRequests, task.id);
-      if (pending) {
-        const { claimed } = await claimReassignmentDecision(supabase, {
+      const claimPending = () =>
+        claimReassignmentDecision(supabase, {
           requestId: pending.id,
           patch: {
             status: REASSIGN_STATUS_REASSIGNED,
@@ -1881,16 +1884,41 @@ export default function Tasks() {
             new_assignee_id: newAssigneeId,
           },
         });
+      const moveTask = () =>
+        base44.entities.Task.update(task.id, {
+          assigned_to: newAssigneeId,
+          // A new person has not seen it yet — the receipt starts over.
+          acknowledged_at: null,
+          acknowledged_by: null,
+          last_activity_at: nowIso,
+          ...CLEAR_SNOOZE,
+        });
+      if (isRecurringTask(task)) {
+        // Recurring copy: the database may refuse the move (one copy per
+        // person per occurrence), so move FIRST and resolve the request only
+        // once the task has really moved (src/lib/taskReassignment.js).
+        const { claimed } = await reassignRecurringCopy({
+          hasRequest: !!pending,
+          moveTask,
+          claim: claimPending,
+          revertTask: () =>
+            base44.entities.Task.update(task.id, {
+              assigned_to: task.assigned_to,
+              acknowledged_at: task.acknowledged_at ?? null,
+              acknowledged_by: task.acknowledged_by ?? null,
+              last_activity_at: nowIso,
+            }),
+        });
         if (!claimed) return { claimed: false };
+      } else {
+        // Every other task: unchanged order — claim the request first (first
+        // decision wins), then move the task.
+        if (pending) {
+          const { claimed } = await claimPending();
+          if (!claimed) return { claimed: false };
+        }
+        await moveTask();
       }
-      await base44.entities.Task.update(task.id, {
-        assigned_to: newAssigneeId,
-        // A new person has not seen it yet — the receipt starts over.
-        acknowledged_at: null,
-        acknowledged_by: null,
-        last_activity_at: nowIso,
-        ...CLEAR_SNOOZE,
-      });
       await writeTaskEvent(base44, {
         taskId: task.id,
         event: "reassigned",
@@ -2413,6 +2441,9 @@ export default function Tasks() {
   // task_id, so the thread cleans itself up — never delete those by hand.
   const deleteMutation = useMutation({
     mutationFn: async (task) => {
+      // Checked BEFORE the alerts are resolved, so a refused delete leaves the
+      // copy and its alerts exactly as they were.
+      if (isRecurringTask(task)) throw new Error(RECURRING_DELETE_REFUSED);
       await resolveTaskAlerts(base44, task.id, { resolvedBy: user?.email });
       await base44.entities.Task.delete(task.id);
     },
@@ -4143,21 +4174,11 @@ function StandardQueueCard({
                 {task.review_note}
               </p>
             )}
-            {/* Every task now carries a reviewer (enforced at create/edit — see
-                taskFormValid), so the hint no longer branches. The Submit button
-                below still branches, because a LEGACY row created before that
-                rule can genuinely have no reviewer and self-closes. */}
+            {/* The reviewer is optional, so the hint says how THIS task closes:
+                no reviewer → Mark done closes it (src/lib/taskCloseHint.js). */}
             <p className="text-xs text-muted-foreground mt-1">
               Due {task.due_date || "—"}
-              {approval
-                ? " · awaiting an executive decision"
-                : errorReport
-                  ? " · awaiting Operations"
-                  : verification
-                    ? " · closes when you record the outcome (open the task)"
-                    : selfCloses
-                      ? " · you are the reviewer — Mark done closes it"
-                      : " · needs review to close"}
+              {taskCloseHint(task, { approval, errorReport, verification, selfCloses })}
             </p>
             {pendingReassignment && (
               <p className="text-xs text-amber-700 mt-1">
@@ -5490,9 +5511,11 @@ const EMPTY_TASK_FORM = {
 // ONE predicate shared by create and edit so the two can never drift.
 //
 // The remaining requirements depend on the type:
-//   • task              → an assignee AND a REVIEWER. The reviewer gate is the
-//                         accountability half of the acceptance-criteria idea:
-//                         no task closes on the word of the person who did it.
+//   • task              → an assignee. The REVIEWER is optional (owner decision,
+//                         recurring tasks Part 1): with one, the task closes on
+//                         the reviewer's approval; with none, the assignee's
+//                         Mark done closes it (submitMutation's no-reviewer
+//                         branch).
 //   • approval_request  → a category AND an amount, and NEITHER an assignee nor
 //                         a reviewer. It is not handed to one person, and its
 //                         reviewer is the exec tier as a group — naming one
@@ -5501,11 +5524,14 @@ const EMPTY_TASK_FORM = {
 //                         descriptive fields are optional by design, and like an
 //                         approval request it has neither an assignee nor a
 //                         reviewer — it is routed to Operations, who close it.
+// Sentinel for the Reviewer select's "No reviewer" choice (stored as "").
+const NO_REVIEWER = "__no_reviewer__";
+
 const taskFormValid = (form) => {
   if (!(form.title.trim() && form.due_date && form.acceptance_criteria.trim())) return false;
   if (form.task_type === TASK_TYPE_APPROVAL) return approvalFormValid(form);
   if (form.task_type === TASK_TYPE_ERROR_FOUND) return true;
-  return !!(form.assigned_to && form.reviewer_id);
+  return !!form.assigned_to;
 };
 
 // Searchable resident picker (shadcn Popover + Command). Optional by design —
@@ -5992,10 +6018,10 @@ function TaskFormFields({
         )}
       </div>
 
-      {/* Reviewer (required) — self-close is no longer an option on a NEW or
-          EDITED task: every task closes through a second pair of eyes. The
-          "no reviewer" self-close branch in submitMutation is kept alive only
-          for LEGACY rows that already carry reviewer_id = null.
+      {/* Reviewer (optional). With a reviewer the task closes on their
+          approval; with "No reviewer" the assignee's Mark done closes it (the
+          no-reviewer branch in submitMutation). Radix Select can't hold an
+          empty value, so "No reviewer" is the NO_REVIEWER sentinel, stored as "".
 
           HIDDEN for an approval request: its reviewer is the exec tier as a
           GROUP, so naming one person would be wrong. That is not a hole in the
@@ -6006,20 +6032,19 @@ function TaskFormFields({
           its reviewer, as a group, and it never self-closes either. */}
       {!isApproval && !isError && (
         <div>
-          <Label>Reviewer <span className="text-red-500">*</span></Label>
-          <Select value={form.reviewer_id} onValueChange={(v) => set("reviewer_id", v)}>
-            <SelectTrigger><SelectValue placeholder="Choose a reviewer" /></SelectTrigger>
+          <Label>Reviewer (optional)</Label>
+          <Select
+            value={form.reviewer_id || NO_REVIEWER}
+            onValueChange={(v) => set("reviewer_id", v === NO_REVIEWER ? "" : v)}
+          >
+            <SelectTrigger><SelectValue placeholder="No reviewer" /></SelectTrigger>
             <SelectContent>
+              <SelectItem value={NO_REVIEWER}>No reviewer: Mark done closes it</SelectItem>
               {activeUsers.map((u) => (
                 <SelectItem key={u.id} value={u.id}>{displayName(u)}</SelectItem>
               ))}
             </SelectContent>
           </Select>
-          {!form.reviewer_id && (
-            <p className="text-xs text-red-500 mt-1">
-              Required — a task can't close on the assignee's word alone.
-            </p>
-          )}
         </div>
       )}
 
@@ -6725,7 +6750,9 @@ function TaskDetailDialog({
   const terminal = task.status === "approved" || task.status === "cancelled";
   const mayEdit = !legal && !terminal && canEditTask(task, currentUser, functionalRole);
   const mayCancel = !legal && !terminal && canCancelTask(task, currentUser, functionalRole);
-  const mayDelete = !legal && canDeleteTask(functionalRole);
+  // A recurring copy is never deleted (the database guard refuses it for
+  // everyone); it is cancelled instead. Same as a lawsuit task: no Delete.
+  const mayDelete = !legal && !isRecurringTask(task) && canDeleteTask(functionalRole);
 
   // Reopen is a SEPARATE gate from mayEdit (which is gated on !terminal — a
   // reopen is by definition an action ON a terminal task). Same narrow tier as
@@ -6897,11 +6924,7 @@ function TaskDetailDialog({
               ? " · Decided by: the executive tier (first decision wins)"
               : errorReport
                 ? " · Closed by: Operations"
-                : ` · Reviewer: ${
-                    task.reviewer_id
-                      ? `${nameFor(task.reviewer_id)}${selfClosesOnSubmit(task) ? " (self — closes on Mark done)" : ""}`
-                      : "— (self-close)"
-                  }`}
+                : ` · Reviewer: ${reviewerLine(task, { nameFor, selfCloses: selfClosesOnSubmit(task) })}`}
             {" · "}Due {task.due_date || "—"}
           </p>}
           {legal && <p className="text-xs text-muted-foreground">Next review {task.due_date || "—"}</p>}

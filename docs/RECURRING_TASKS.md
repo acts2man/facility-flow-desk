@@ -158,9 +158,12 @@ The recurring-tasks proof script runs in the database. It does **not** run the e
 ## Notes (not built — listed for later decisions)
 
 - **Same hand-move cancel on two existing task types (NOTE ONLY, not built).** `discharge_billing_review` tasks and the weekly insurance check's PCP tasks (`pcp_crm_correction` / `pcp_followup`, raised by `weekly_insurance_raise_task`) also put `task_id` on their alert. [INFERRED from the function source and the fourth review's count of alerts with `task_id`] If someone reassigns or submits one on the Tasks page, `resolve_alert_tasks()` appears to cancel it the same way. This feature only excludes `recurring_task`. Narrowing the job further (for example to tasks the alert raised, `source_entity_type = 'system_alert'`) needs its own decision and review.
-- **Part 1 (Tasks page), to build with Part 1:**
-  - Hide Delete for recurring copies, as is done for lawsuit tasks. Today Delete resolves the alerts before deleting.
-  - For recurring copies, the reassignment-request approval must update the task **before** marking the request "reassigned". Otherwise the one-copy-per-person index can fail the move while the request still shows "reassigned".
+- **Part 1 (Tasks page): built.**
+  - The reviewer is optional on an ordinary task (New and Edit forms: "Reviewer (optional)", first choice "No reviewer: Mark done closes it"). With no reviewer, Mark done closes the task as approved. Approval requests and Error Found reports are unchanged.
+  - The card hint says how each task closes (`src/lib/taskCloseHint.js`): "no reviewer — Mark done closes it", "you are the reviewer — Mark done closes it" or "needs review to close".
+  - Delete is never offered on a recurring copy, as for lawsuit tasks, and the delete action refuses one before resolving its alerts.
+  - Reassign on a recurring copy moves the task first, then marks the request "reassigned" (`reassignRecurringCopy`). A refused move leaves the request pending; a lost race puts the task back. Every other task type keeps the old order.
+  - Tests: `src/lib/__tests__/recurringTasksPart1.test.js`.
 - **Coverage:** a colleague covering for an absent assignee (`user_coverage`) cannot Mark done or cancel a recurring copy under the guard's approve rule. Only the assignee, the reviewer after submit, or an executive director / app manager can. Decide whether coverage should count as the assignee.
 - **Operations exception:** it can't be exercised on live data, because the only token holder is also an executive director.
 - **`resolve_alert_tasks()` grants:** it is executable by `anon` and `authenticated` today. The repo migrations say service_role only, so live has drifted. This is existing and unchanged here.
