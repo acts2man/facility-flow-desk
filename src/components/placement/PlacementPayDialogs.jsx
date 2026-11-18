@@ -10,7 +10,7 @@ import { todayLA } from "@/lib/dateLA";
 import {
   createCompanyVendor, fetchPayOptions, recordPlacementPayout, searchPlacementVendors, setCompanyVendor,
 } from "@/lib/placementPayoutsApi";
-import { mechanismLabel, methodNeedsReference, payMethodLabel, payMethodsFor } from "@/lib/placementPayouts";
+import { defaultBankId, homeLine, mechanismLabel, methodNeedsReference, payMethodLabel, payMethodsFor, payerMismatch, suggestedPayerLlc } from "@/lib/placementPayouts";
 
 const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const selectCls = "h-10 w-full rounded-md border border-input bg-background px-2 text-sm";
@@ -21,7 +21,10 @@ const selectCls = "h-10 w-full rounded-md border border-input bg-background px-2
  * The amount is never typed here: the database takes it from the row. Any change
  * to an input clears the preview, so Confirm always matches what was shown.
  *
- * target: { kind: 'line' | 'company_item', id, payee, amount, mechanism }
+ * target: { kind: 'line' | 'company_item', id, payee, amount, mechanism, home }
+ * home (company rows): { facility_id, label, llc_id, llc_name } - the home the resident
+ * moved into; its company is pre-selected as the payer (a different choice only warns).
+ * A bank account is pre-selected only when the chosen company has exactly one active one.
  */
 export function PayDialog({ target, onClose, onPaid }) {
   const open = !!target;
@@ -30,7 +33,7 @@ export function PayDialog({ target, onClose, onPaid }) {
   const isLine = target?.kind === "line";
   const methods = payMethodsFor(target);
 
-  const [llc, setLlc] = useState("");
+  const [llc, setLlc] = useState(() => suggestedPayerLlc(target));
   const [bank, setBank] = useState("");
   const [method, setMethod] = useState("ach");
   const [payDate, setPayDate] = useState("");
@@ -42,13 +45,14 @@ export function PayDialog({ target, onClose, onPaid }) {
 
   useEffect(() => {
     if (!target) return;
-    setLlc(opts?.pay_llc || "LLC-0014"); setBank(""); setMethod("ach"); setPayDate(todayLA());
+    setLlc(suggestedPayerLlc(target, opts?.pay_llc || "LLC-0014")); setBank(""); setMethod("ach"); setPayDate(todayLA());
     setReference(""); setNotes(""); setPreview(null); setPreviewKey(""); setError(null);
   }, [target?.kind, target?.id, opts?.pay_llc]);
 
   const banks = useMemo(() => (opts?.banks || []).filter((b) => b.llc_id === llc), [opts, llc]);
   useEffect(() => {
-    if (banks.length === 1) setBank(banks[0].id);
+    const only = defaultBankId(banks);
+    if (only) setBank(only);
     else if (!banks.some((b) => b.id === bank)) setBank("");
   }, [banks, bank]);
 
@@ -88,8 +92,9 @@ export function PayDialog({ target, onClose, onPaid }) {
           <div className="space-y-1">
             <Label className="text-xs">Paid from</Label>
             <select className={selectCls} value={llc} disabled={isLine} onChange={(e) => setLlc(e.target.value)} data-testid="pay-llc">
+              {!llc && <option value="">Choose the paying company…</option>}
               {(opts?.llcs || []).map((l) => <option key={l.llc_id} value={l.llc_id}>{l.name} ({l.llc_id})</option>)}
-              {!opts && <option value={llc}>{llc}</option>}
+              {!opts && llc && <option value={llc}>{llc}</option>}
             </select>
           </div>
           <div className="space-y-1">
@@ -119,6 +124,21 @@ export function PayDialog({ target, onClose, onPaid }) {
           </div>
         </div>
 
+        {!isLine && target && (
+          <div className="rounded-md border px-3 py-2 text-xs" data-testid="pay-home">
+            <span className="text-muted-foreground">Resident's home: </span><b>{homeLine(target.home)}</b>
+            <span className="text-muted-foreground"> — {target.home?.llc_id ? "this company is pre-selected as the payer and the cost is booked to this home." : "the cost will not be booked to a home; choose the paying company yourself."}</span>
+          </div>
+        )}
+        {!preview && payerMismatch(target, llc) && (
+          <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 flex gap-2" data-testid="pay-payer-warning">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              {payerMismatch(target, llc).homeLabel} belongs to {payerMismatch(target, llc).homeLlcName} ({payerMismatch(target, llc).homeLlc}), but you are paying from a different company. You can still continue.
+            </span>
+          </div>
+        )}
+
         {error && (
           <div className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800 flex gap-2" role="alert" data-testid="pay-error">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" /><span>{error}</span>
@@ -132,6 +152,10 @@ export function PayDialog({ target, onClose, onPaid }) {
               <dt className="text-muted-foreground">Payee</dt><dd>{preview.payee_name}</dd>
               <dt className="text-muted-foreground">Amount</dt><dd className="font-medium">{USD.format(Number(preview.amount))}</dd>
               <dt className="text-muted-foreground">Paying company</dt><dd>{preview.llc_name} ({preview.llc_id})</dd>
+              {preview.kind === "company_item" && (
+                <><dt className="text-muted-foreground">Home (cost)</dt>
+                  <dd data-testid="pay-preview-home">{preview.home ? `${preview.home.label} · ${preview.home.llc_name} (${preview.home.llc_id})` : "No home found: not booked to a home"}</dd></>
+              )}
               <dt className="text-muted-foreground">Bank</dt><dd>{preview.bank_name} …{preview.bank_last_four}</dd>
               <dt className="text-muted-foreground">Method</dt><dd>{payMethodLabel(preview.method)}{preview.reference ? ` · ${preview.reference}` : ""}</dd>
               <dt className="text-muted-foreground">Date</dt><dd>{preview.pay_date}</dd>

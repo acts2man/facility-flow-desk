@@ -20,7 +20,7 @@ import {
   COMPANY_STATES_NEEDING_AMOUNT, COMPANY_TERMS_PROMPT, PAID_OUTSIDE_NOTE, agingLabel, companyStateLabel,
   daysLabel, feeReasonText, feeStateLabel, flagReasonLabel, groupPayouts, needsReviewReason, needsTermsPrompt, noteBlocksSubmit, noteRequired, termsConflictText,
   nextCompanyState, previousCompanyState, ruleLabel, snapshotSourceLabel, summarizePayouts,
-  CHECK_REGISTER_PATH, indexPayments, mechanismLabel, paidSummary, paymentKey, paymentSummaryText,
+  CHECK_REGISTER_PATH, homeLine, indexPayments, mechanismLabel, paidSummary, paymentKey, paymentSummaryText,
 } from "@/lib/placementPayouts";
 
 const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
@@ -281,6 +281,9 @@ function PlacementPayoutsContent() {
                     : <span className="text-amber-800">No vendor chosen yet — needed to pay this company.</span>}
                   {!linked && <Button size="sm" variant="ghost" onClick={() => setVendorDialog({ company: it.company_name })}>{pinfo?.vendor_name ? "Change vendor" : "Choose vendor"}</Button>}
                 </div>}
+                {pinfo && (it.state !== "paid" || linked) && (
+                  <div className="text-xs text-muted-foreground" data-testid="company-home">Home: {homeLine(pinfo.home)}</div>
+                )}
                 {linked ? (
                   <div className="flex flex-wrap items-center gap-2 text-xs text-emerald-700" data-testid="company-paid">
                     <CheckCircle2 className="w-3 h-3" />
@@ -291,7 +294,7 @@ function PlacementPayoutsContent() {
                 ) : (
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     {pinfo && !pinfo.blocker && (
-                      <Button size="sm" data-testid="company-pay-btn" onClick={() => setPayTarget({ kind: "company_item", id: it.id, payee: pinfo.vendor_name || it.company_name, amount: pinfo.amount, mechanism: "contractor" })}>Pay…</Button>
+                      <Button size="sm" data-testid="company-pay-btn" onClick={() => setPayTarget({ kind: "company_item", id: it.id, payee: pinfo.vendor_name || it.company_name, amount: pinfo.amount, mechanism: "contractor", home: pinfo.home || null })}>Pay…</Button>
                     )}
                     {next && <Button size="sm" variant={pinfo && !pinfo.blocker ? "outline" : "default"} onClick={() => setCompanyDialog({ item: it, target: next })}>
                       {next === "paid" ? "Mark paid outside the CRM" : `Move to ${companyStateLabel(next)}`}

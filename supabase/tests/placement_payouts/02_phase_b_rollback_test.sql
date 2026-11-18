@@ -160,6 +160,9 @@ declare
   cr public.check_register%rowtype; cp public.contractor_payment%rowtype; ph public.placement_payout_payment%rowtype;
   ln public.placement_payout_line%rowtype; ci public.placement_company_item%rowtype; vd public.vendor%rowtype;
   n_cr0 bigint; n_cp0 bigint; n_hist0 bigint; jose_total0 numeric; mike_total0 numeric; mike_rows0 bigint; mike_vendor0 jsonb; jose_total1 numeric;
+  po_i uuid; po_j uuid; po_k uuid; l_item_i uuid; l_item_j uuid; l_item_k uuid; res_i uuid; res_j uuid; res_k uuid;
+  home_f uuid; home_llc text; home_label text; other_llc text; other_bank_h uuid; home_bank uuid; fac_b uuid; fac_b_llc text; bed_b uuid;
+  single_llc text; multi_llc text; hm jsonb; v_skip2 boolean := false;
   other_bank uuid;   -- LLC-0009's own active bank account, looked up below (the id differs between live and the local fixture)
   v_cr_id uuid; v_cp_id uuid; v_vendor_new uuid; v_ref text;
   sc record; v_helper text; v_status text; v_skip boolean := false;
@@ -284,7 +287,8 @@ begin
   out := out || pg_temp.chk('contractor_payment row: placement_commission, taxable_1099, source payments_ui, vendor Jose, LLC-0014, $250 net / gross, linked to the check, Chase 2327',
     cp.payment_type = 'placement_commission' and cp.taxable_1099 and cp.source = 'payments_ui' and cp.vendor_id = JOSE and cp.llc_id = 'LLC-0014'
     and cp.net_amount = 250 and cp.gross = 250 and cp.adjustments_total = 0 and cp.loan_deduction = 0 and cp.check_register_id = v_cr_id
-    and cp.bank_account_id = CHASE and cp.method = 'ach' and cp.status = 'recorded' and cp.pay_date = d0, cp.payment_type || ' / ' || cp.net_amount);
+    and cp.bank_account_id = CHASE and cp.method = 'ach' and cp.status = 'recorded' and cp.pay_date = d0
+    and cp.facility_id is null, cp.payment_type || ' / ' || cp.net_amount || ' / facility ' || coalesce(cp.facility_id::text, 'null'));
   out := out || pg_temp.chk('the sacred quad is on the payment: vendor + LLC + category (on its check) + amount, all set',
     cp.vendor_id is not null and cp.llc_id is not null and cp.net_amount is not null and cr.category_id is not null);
   select * into ln from public.placement_payout_line where id = l_jose;
@@ -438,6 +442,130 @@ begin
   out := out || pg_temp.chk('a company row already paid cannot be paid again', not (r ->> 'ok')::boolean and r ->> 'error' like 'Already paid%', r ->> 'error');
 
   -- ── 7. the manual "Paid" marker rule ──
+  out := out || E'\n=== 6b. Outside companies: the PAYING company is the one that owns the home the resident moved into ===\n';
+  select f.id, f.llc_id, coalesce('#' || nullif(btrim(f.home_number), '') || ' ', '') || btrim(regexp_replace(f.name, '^#\d+\s*', '')) into home_f, home_llc, home_label
+    from public.facility f where f.facility_type = 'main' and coalesce(f.status, 'active') = 'active' order by f.id limit 1;
+  select ba.llc_id, ba.id into other_llc, other_bank_h from public.bank_account ba
+   where ba.llc_id <> home_llc and coalesce(ba.active, true) order by ba.llc_id, ba.id limit 1;
+  select ba.id into home_bank from public.bank_account ba where ba.llc_id = home_llc and coalesce(ba.active, true) order by ba.id limit 1;
+  select llc_id into single_llc from public.bank_account where coalesce(active, true) group by 1 having count(*) = 1 order by 1 limit 1;
+  select llc_id into multi_llc from public.bank_account where coalesce(active, true) group by 1 having count(*) > 1 order by 1 limit 1;
+  out := out || pg_temp.chk('setup: the home (a main facility), its company, a bank for it and for ANOTHER company exist',
+    home_f is not null and home_llc is not null and home_bank is not null and other_llc is not null and other_bank_h is not null,
+    coalesce(home_label, '-') || ' / ' || coalesce(home_llc, '-') || ' / other ' || coalesce(other_llc, '-'));
+  po_i := pg_temp.mk_payout('PayI Home pays', 'All About Seniors', d0 - 12, true, 'per_contract', null);
+  l_item_i := pg_temp.item_id(po_i);
+  select resident_id into res_i from public.placement_payout where id = po_i;
+  begin
+    update public.resident set llc_id = other_llc where id = res_i;   -- the denormalised copy: it must be ignored
+  exception when others then v_skip2 := true;
+  end;
+  perform pg_temp.call_json(v_exec, format('select public.placement_company_vendor_set(%L, %L)', 'All About Seniors', PEARL));
+  perform pg_temp.call_json(v_exec, format('select public.placement_company_item_set_state(%L, %L, 320)', l_item_i, 'ready_to_pay'));
+  res := pg_temp.call_json(v_exec, 'select public.placement_payout_overview()');
+  hm := (select e -> 'home' from jsonb_array_elements(res -> 'payments' -> 'company_items') e where e ->> 'item_id' = l_item_i::text);
+  out := out || pg_temp.chk('the page data names the home the resident moved into and ITS company (Assignment -> Bed -> Room -> Facility -> llc_id), not Resident.llc_id'
+    || case when v_skip2 then ' (Resident.llc_id could not be set here)' else '' end,
+    hm ->> 'facility_id' = home_f::text and hm ->> 'llc_id' = home_llc and hm ->> 'label' = home_label
+    and (v_skip2 or hm ->> 'llc_id' is distinct from other_llc), coalesce(hm::text, 'null'));
+  r := pg_temp.pay(v_exec, 'company_item', l_item_i, home_llc, d0, 'ach', null, true, home_bank);
+  out := out || pg_temp.chk('payer = the home''s company: ok, NO payer warning, the home is named in the preview, the cost home = that home',
+    (r ->> 'ok')::boolean and not (r ->> 'payer_differs')::boolean and r -> 'home' ->> 'label' = home_label and r ->> 'facility_id' = home_f::text
+    and r ->> 'llc_id' = home_llc and r ->> 'category_code' = '430'
+    and not exists (select 1 from jsonb_array_elements_text(r -> 'warnings') w where w like '%moved into%'), r::text);
+  r := pg_temp.pay(v_exec, 'company_item', l_item_i, other_llc, d0, 'ach', null, true, other_bank_h);
+  out := out || pg_temp.chk('a DIFFERENT payer is allowed but WARNS: the warning names the home, its company and the chosen payer; it does not block',
+    (r ->> 'ok')::boolean and (r ->> 'payer_differs')::boolean and r ->> 'facility_id' = home_f::text and r ->> 'llc_id' = other_llc
+    and exists (select 1 from jsonb_array_elements_text(r -> 'warnings') w
+                 where w like '%moved into%' and w like '%' || home_label || '%' and w like '%' || home_llc || '%' and w like '%' || other_llc || '%'),
+    (r -> 'warnings')::text);
+  r := pg_temp.pay(v_exec, 'company_item', l_item_i, home_llc, d0, 'ach', null, true, other_bank_h);
+  out := out || pg_temp.chk('WRONG-COMPANY BANK refused: the home''s company paying from another company''s account',
+    not (r ->> 'ok')::boolean and r ->> 'error' like '%does not belong%', r ->> 'error');
+  if single_llc is not null then
+    r := pg_temp.pay(v_exec, 'company_item', l_item_i, single_llc, d0, 'ach', null, true, null);
+    out := out || pg_temp.chk('a company with EXACTLY ONE active account: it is the default (no bank chosen)',
+      (r ->> 'ok')::boolean and (select llc_id from public.bank_account where id = (r ->> 'bank_account_id')::uuid) = single_llc, coalesce(r ->> 'error', 'ok'));
+  else
+    out := out || 'SKIP no company with exactly one active bank account' || E'\n';
+  end if;
+  if multi_llc is not null then
+    r := pg_temp.pay(v_exec, 'company_item', l_item_i, multi_llc, d0, 'ach', null, true, null);
+    out := out || pg_temp.chk('a company with MORE THAN ONE active account (' || multi_llc || '): no default, the bank must be chosen',
+      not (r ->> 'ok')::boolean and r ->> 'error' like 'Choose the bank account%', coalesce(r ->> 'error', 'ok'));
+  else
+    out := out || 'SKIP no company with more than one active bank account' || E'\n';
+  end if;
+  r := pg_temp.pay(v_exec, 'line', pg_temp.line_id(po_i, 'Mike Her'), case when home_llc <> 'LLC-0014' then home_llc else other_llc end, d0, 'ach', null, true, null);
+  out := out || pg_temp.chk('Mike''s line is still forced to LLC-0014 even though the placement''s home belongs to ' || home_llc,
+    not (r ->> 'ok')::boolean and r ->> 'error' like '%LLC-0014%', r ->> 'error');
+  r := pg_temp.pay(v_exec, 'line', pg_temp.line_id(po_i, 'Jose Aranda'), case when home_llc <> 'LLC-0014' then home_llc else other_llc end, d0, 'ach', null, true, null);
+  out := out || pg_temp.chk('Jose''s line is still forced to LLC-0014',
+    not (r ->> 'ok')::boolean and r ->> 'error' like '%LLC-0014%', r ->> 'error');
+  r := pg_temp.pay(v_exec, 'line', pg_temp.line_id(po_i, 'Jose Aranda'), 'LLC-0014', d0, 'ach', null, true, null);
+  out := out || pg_temp.chk('...and the line preview carries no home: facility_id is null for Mike / Jose payments',
+    (r ->> 'ok')::boolean and r -> 'facility_id' = 'null'::jsonb and r -> 'home' = 'null'::jsonb, r::text);
+  r := pg_temp.pay(v_exec, 'company_item', l_item_i, home_llc, d0, 'ach', 'ACH-HOME-1', false, home_bank);
+  out := out || pg_temp.chk('company pay from the home''s company: ok', (r ->> 'ok')::boolean, r::text);
+  select * into cr from public.check_register where id = (r ->> 'check_register_id')::uuid;
+  select * into cp from public.contractor_payment where id = (r ->> 'contractor_payment_id')::uuid;
+  out := out || pg_temp.chk('the payment''s facility_id is the home; the payment and its check are from the home''s company and its bank; category still 430; placement_commission, taxable, $320 (the row)',
+    cp.facility_id = home_f and cp.llc_id = home_llc and cr.llc_id = home_llc and cr.bank_account_id = home_bank and cp.bank_account_id = home_bank
+    and (select code from public.expense_category where id = cr.category_id) = '430'
+    and cp.payment_type = 'placement_commission' and cp.taxable_1099 and cp.net_amount = 320 and cr.amount = 320,
+    coalesce(cp.facility_id::text, 'null') || ' / ' || cp.llc_id);
+  out := out || pg_temp.chk('the 1099 report is not touched by the home: Pearls'' total counts this payment once, by the paying company',
+    exists (select 1 from public.form_1099_report_rows(yr) r1, jsonb_array_elements(r1.by_llc) e
+             where r1.vendor_id = PEARL and e ->> 'llc_id' = home_llc), home_llc);
+  begin update public.contractor_payment set facility_id = null where id = cp.id; txt := 'allowed';
+  exception when others then txt := sqlstate; end;
+  out := out || pg_temp.chk('a recorded payment''s home cannot be changed afterwards (23514)', txt = '23514', txt);
+  begin update public.contractor_payment set facility_id = home_f where id = (select contractor_payment_id from public.placement_payout_payment where line_id = l_jose and released_at is null);
+    txt := 'allowed'; exception when others then txt := sqlstate; end;
+  out := out || pg_temp.chk('...nor can a facility be added to Jose''s payment (23514)', txt = '23514', txt);
+
+  -- a later transfer to a home of ANOTHER company does not change who pays: the FIRST assignment counts
+  select f.id, f.llc_id into fac_b, fac_b_llc from public.facility f
+   where f.llc_id <> home_llc and coalesce(f.status, 'active') = 'active' order by f.id limit 1;
+  po_k := pg_temp.mk_payout('PayK Transferred', 'APFM', d0 - 12, true, 'per_contract', null);
+  l_item_k := pg_temp.item_id(po_k);
+  select resident_id into res_k from public.placement_payout where id = po_k;
+  v_skip2 := false;
+  begin
+    update public.assignment set status = 'completed', end_date = d0 - 6 where resident_id = res_k;
+    bed_b := gen_random_uuid();
+    insert into public.room (id, facility_id, room_number) values (gen_random_uuid(), fac_b, 'ZZ-T' || substr(bed_b::text, 1, 5));
+    insert into public.bed (id, room_id, bed_label) values (bed_b, (select id from public.room where facility_id = fac_b and room_number = 'ZZ-T' || substr(bed_b::text, 1, 5)), 'ZZ-T');
+    insert into public.assignment (resident_id, bed_id, start_date, status) values (res_k, bed_b, d0 - 5, 'active');
+  exception when others then v_skip2 := true;
+  end;
+  perform pg_temp.call_json(v_exec, format('select public.placement_company_vendor_set(%L, %L)', 'APFM', PEARL));
+  perform pg_temp.call_json(v_exec, format('select public.placement_company_item_set_state(%L, %L, 300)', l_item_k, 'ready_to_pay'));
+  res := pg_temp.call_json(v_exec, 'select public.placement_payout_overview()');
+  hm := (select e -> 'home' from jsonb_array_elements(res -> 'payments' -> 'company_items') e where e ->> 'item_id' = l_item_k::text);
+  if v_skip2 or fac_b is null then
+    out := out || 'SKIP transfer case: a second assignment could not be created here' || E'\n';
+  else
+    out := out || pg_temp.chk('moved A -> B (another company) later: the home moved INTO (the first assignment) still decides, not the current one',
+      hm ->> 'facility_id' = home_f::text and hm ->> 'llc_id' = home_llc and hm ->> 'llc_id' is distinct from fac_b_llc, coalesce(hm::text, 'null'));
+  end if;
+
+  -- no assignment at all: nothing to compare with, the cost is not assigned to a home, and it is still payable with a warning
+  po_j := pg_temp.mk_payout('PayJ No home', 'Caring.com', d0 - 12, true, 'per_contract', null);
+  l_item_j := pg_temp.item_id(po_j);
+  select resident_id into res_j from public.placement_payout where id = po_j;
+  v_skip2 := false;
+  begin delete from public.assignment where resident_id = res_j; exception when others then v_skip2 := true; end;
+  perform pg_temp.call_json(v_exec, format('select public.placement_company_vendor_set(%L, %L)', 'Caring.com', PEARL));
+  perform pg_temp.call_json(v_exec, format('select public.placement_company_item_set_state(%L, %L, 150)', l_item_j, 'ready_to_pay'));
+  if v_skip2 then
+    out := out || 'SKIP no-home case: the assignment could not be removed here' || E'\n';
+  else
+    r := pg_temp.pay(v_exec, 'company_item', l_item_j, home_llc, d0, 'ach', null, true, home_bank);
+    out := out || pg_temp.chk('no home found: ok, but the preview says there is no home, facility_id is null and a warning explains it',
+      (r ->> 'ok')::boolean and r -> 'home' = 'null'::jsonb and r -> 'facility_id' = 'null'::jsonb and not (r ->> 'payer_differs')::boolean
+      and exists (select 1 from jsonb_array_elements_text(r -> 'warnings') w where w like 'No home was found%'), r::text);
+  end if;
   out := out || E'\n=== 7. A Phase A manual Paid marker ===\n';
   l_item_h := pg_temp.item_id(po_h);
   perform pg_temp.call_json(v_exec, format('select public.placement_company_vendor_set(%L, %L)', 'Pearl''s Placements', PEARL));
@@ -566,11 +694,12 @@ begin
                   (select c.check_type from public.check_register c where c.id = h.check_register_id) ctype,
                   (select c.status from public.check_register c where c.id = h.check_register_id) cstatus,
                   (select p.status from public.contractor_payment p where p.id = h.contractor_payment_id) pstatus,
-                  (select ba.last_four from public.bank_account ba where ba.id = h.bank_account_id) last4
+                  (select ba.last_four from public.bank_account ba where ba.id = h.bank_account_id) last4,
+                  (select coalesce(f.name, 'none') from public.contractor_payment p left join public.facility f on f.id = p.facility_id where p.id = h.contractor_payment_id) cp_home
              from public.placement_payout_payment h join public.vendor v on v.id = h.vendor_id order by h.recorded_at, h.id loop
-    rows_out := rows_out || format('%-9s %-30s %-11s $%-7s %s %-8s bank ...%s ref %-14s check[%s cat %s %s] payment[%s] %s',
+    rows_out := rows_out || format('%-9s %-30s %-11s $%-7s %s %-8s bank ...%s ref %-14s check[%s cat %s %s] payment[%s] home[%s] %s',
       i.kind, i.vendor_name, i.mechanism, i.amount, i.llc_id, i.method, i.last4, coalesce(i.reference, '-'), i.ctype, i.cat, i.cstatus,
-      coalesce(i.pstatus, 'none (owner draw)'), case when i.released_at is null then 'LIVE' else 'RELEASED (' || i.released_reason || ')' end) || E'\n';
+      coalesce(i.pstatus, 'none (owner draw)'), coalesce(i.cp_home, 'n/a'), case when i.released_at is null then 'LIVE' else 'RELEASED (' || i.released_reason || ')' end) || E'\n';
   end loop;
   rows_out := rows_out || E'\n=== TOTALS ===\n';
   select count(*), coalesce(sum(amount), 0) into n, s from public.placement_payout_payment;

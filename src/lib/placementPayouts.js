@@ -130,6 +130,40 @@ export function payMethodsFor(target) {
 }
 export const methodNeedsReference = (method) => method === "check";
 
+/**
+ * Who pays. Mike / Jose lines: always the placement company (LLC-0014). Outside
+ * company rows: the company that OWNS THE HOME the resident moved into
+ * (target.home.llc_id, derived in the database from Assignment -> Bed -> Room ->
+ * Facility, never Resident.llc_id). No home found -> "" and the user must choose.
+ * Every company stays selectable; a different choice only warns.
+ */
+export function suggestedPayerLlc(target, payLlc = "LLC-0014") {
+  if (!target) return "";
+  if (target.kind === "line") return payLlc;
+  return target.home?.llc_id || "";
+}
+
+/** A bank account is pre-selected only when the company has exactly ONE active account; otherwise the user must choose. */
+export function defaultBankId(banksOfCompany) {
+  return Array.isArray(banksOfCompany) && banksOfCompany.length === 1 ? banksOfCompany[0].id : "";
+}
+
+/** The warning shown BEFORE a preview when a company row is paid from a company other than the home's. */
+export function payerMismatch(target, llc) {
+  if (target?.kind !== "company_item" || !target.home?.llc_id || !llc || llc === target.home.llc_id) return null;
+  return {
+    homeLabel: target.home.label || target.home.name,
+    homeLlc: target.home.llc_id,
+    homeLlcName: target.home.llc_name || target.home.llc_id,
+  };
+}
+
+/** One-line description of a company row's home for the page. */
+export function homeLine(home) {
+  if (!home?.llc_id) return "No home found for this resident";
+  return `${home.label || home.name} · ${home.llc_name || home.llc_id} (${home.llc_id})`;
+}
+
 export const PAYEE_MECHANISMS = { "Jose Aranda": "contractor", "Mike Her": "owner_draw" };
 export const mechanismLabel = (m) => (m === "owner_draw" ? "Owner draw (not a 1099 payment)" : "1099 contractor payment");
 export const CHECK_REGISTER_PATH = "/check-register";

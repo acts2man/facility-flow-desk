@@ -13,6 +13,7 @@ import {
   summarizePayouts, groupPayouts, flagReasonLabel, feeStateLabel, ruleLabel, needsReviewReason, snapshotSourceLabel,
   daysLabel, agingLabel, PAID_OUTSIDE_NOTE, COMPANY_TERMS_PROMPT, FLAG_REASONS, feeReasonText, termsConflictText, noteRequired, noteBlocksSubmit,
   PAYEE_MECHANISMS, payMethodsFor, methodNeedsReference, mechanismLabel, indexPayments, paymentKey, paidSummary, paymentSummaryText,
+  suggestedPayerLlc, payerMismatch, homeLine, defaultBankId,
 } from "@/lib/placementPayouts";
 import { PAYMENT_TYPES, paymentTypeLabel } from "@/lib/paymentsData";
 import { canAccess, canViewPayRates } from "@/lib/permissions";
@@ -431,6 +432,55 @@ describe("Phase B: record_placement_payout and the paid-lock (SQL)", () => {
   it("Phase B writes no row itself: no insert into vendor / payment tables outside the two functions", () => {
     const inserts = [...SQL_B.matchAll(/insert into public\.(\w+)/g)].map((m) => m[1]);
     expect(new Set(inserts)).toEqual(new Set(["check_register", "contractor_payment", "placement_payout_payment", "placement_company_terms", "vendor"]));
+  });
+});
+
+describe("Phase B: the paying company for an outside-company fee is the home's company", () => {
+  const HOME = { facility_id: "f1", label: "#30 Main Home", name: "Main Home", llc_id: "LLC-0009", llc_name: "Loving Legacy Senior Care LLC" };
+  const company = { kind: "company_item", id: "i1", home: HOME };
+  it("company rows suggest the home's company; Mike / Jose lines always LLC-0014; no home = nothing suggested", () => {
+    expect(suggestedPayerLlc(company)).toBe("LLC-0009");
+    expect(suggestedPayerLlc({ kind: "company_item", id: "i2", home: null })).toBe("");
+    expect(suggestedPayerLlc({ kind: "company_item", id: "i3" })).toBe("");
+    expect(suggestedPayerLlc({ kind: "line", id: "l1", mechanism: "contractor", home: HOME })).toBe("LLC-0014");
+    expect(suggestedPayerLlc({ kind: "line", id: "l2", mechanism: "owner_draw" }, "LLC-0014")).toBe("LLC-0014");
+    expect(suggestedPayerLlc(null)).toBe("");
+  });
+  it("a different payer warns (names the home and its company); the home's own company, a line, a missing home or a blank choice do not", () => {
+    expect(payerMismatch(company, "LLC-0014")).toEqual({ homeLabel: "#30 Main Home", homeLlc: "LLC-0009", homeLlcName: "Loving Legacy Senior Care LLC" });
+    expect(payerMismatch(company, "LLC-0009")).toBeNull();
+    expect(payerMismatch(company, "")).toBeNull();
+    expect(payerMismatch({ kind: "company_item", home: null }, "LLC-0014")).toBeNull();
+    expect(payerMismatch({ kind: "line", home: HOME }, "LLC-0014")).toBeNull();
+  });
+  it("homeLine describes the home, or says none was found", () => {
+    expect(homeLine(HOME)).toBe("#30 Main Home · Loving Legacy Senior Care LLC (LLC-0009)");
+    expect(homeLine(null)).toBe("No home found for this resident");
+  });
+  it("a bank is pre-selected ONLY when the company has exactly one active account", () => {
+    expect(defaultBankId([{ id: "b1" }])).toBe("b1");
+    expect(defaultBankId([{ id: "b1" }, { id: "b2" }])).toBe("");
+    expect(defaultBankId([])).toBe("");
+    expect(defaultBankId(undefined)).toBe("");
+  });
+  it("the page hands the row's home to the Pay dialog (a source pin: clicks can't be simulated with static rendering)", () => {
+    const page = read("src/pages/PlacementPayouts.jsx");
+    expect(page).toMatch(/data-testid="company-pay-btn"[^\n]*setPayTarget\(\{ kind: "company_item"[^\n]*home: pinfo\.home \|\| null/);
+    const dialog = read("src/components/placement/PlacementPayDialogs.jsx");
+    expect(dialog).toMatch(/useState\(\(\) => suggestedPayerLlc\(target\)\)/);
+    expect(dialog).toMatch(/setLlc\(suggestedPayerLlc\(target, /);
+  });
+  it("the migration derives the home by Assignment -> Bed -> Room -> Facility (never resident.llc_id), books the payment to it for company rows only, and keeps category 430", () => {
+    const fn = sqlBodyB("placement_resident_home");
+    expect(fn).toMatch(/from public\.assignment a\s+join public\.bed b[\s\S]*join public\.room rm[\s\S]*join public\.facility f/);
+    expect(fn).toMatch(/order by a\.start_date asc nulls last/);
+    expect(fn).not.toMatch(/resident\.llc_id|r\.llc_id/);
+    const rpc = sqlBodyB("record_placement_payout");
+    expect(rpc).toMatch(/v_cp_facility := v_home_fid/);
+    expect(rpc).toMatch(/\(v_vendor\.staff_id, v_vendor_id, p_llc_id, v_cp_facility,/);
+    expect(rpc).toMatch(/v_mech := 'contractor'; v_cat_code := '430'; v_check_type := 'contractor'/);
+    expect(rpc).toMatch(/if p_llc_id <> public\.placement_pay_llc\(\) then/);
+    expect(sqlBodyB("tg_contractor_payment_placement_guard")).toMatch(/new\.facility_id is distinct from old\.facility_id/);
   });
 });
 

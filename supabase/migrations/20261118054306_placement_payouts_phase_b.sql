@@ -18,6 +18,13 @@
 --                 on placement_company_terms.vendor_id. Method is a parameter.
 --                 (Whether placement-company fees are 1099-reportable is a
 --                 question for the CPA; the books follow the Pearls precedent.)
+--                 The PAYING company is the company that owns the home the
+--                 resident moved into (owner decision 2026-11-18): the page
+--                 pre-selects it, every company stays selectable, and paying
+--                 from another company WARNS (never blocks). The payment's
+--                 facility_id is that home, so the cost lands on the home; the
+--                 expense category stays 430. Mike / Jose payments keep
+--                 facility_id NULL and are always LLC-0014 / Chase 2327.
 --   Placement fee (placement_fee_item): OUT of scope. Its manual Paid marker,
 --                 Mark paid and Reopen work exactly as in Phase A.
 --
@@ -64,6 +71,28 @@ create or replace function public.placement_payee_mechanism(p_payee text) return
 language sql immutable set search_path = public as $$
   select case p_payee when 'Jose Aranda' then 'contractor' when 'Mike Her' then 'owner_draw' end
 $$;
+
+-- The home a resident MOVED INTO and the company that owns it, by the standard
+-- chain Assignment -> Bed -> Room -> Facility -> facility.llc_id (never
+-- resident.llc_id). "Moved into" = the resident's FIRST assignment (earliest
+-- start_date, then id), so a later transfer does not change who pays. No
+-- assignment -> no row.
+create or replace function public.placement_resident_home(p_resident_id uuid)
+returns table (facility_id uuid, facility_name text, home_number text, facility_label text, llc_id text, llc_name text)
+language sql stable security definer set search_path = public as $$
+  select f.id, f.name, f.home_number::text,
+         coalesce('#' || nullif(btrim(f.home_number::text), '') || ' ', '') || btrim(regexp_replace(f.name, '^#\d+\s*', '')),
+         f.llc_id, l.name
+    from public.assignment a
+    join public.bed b on b.id = a.bed_id
+    join public.room rm on rm.id = b.room_id
+    join public.facility f on f.id = rm.facility_id
+    left join public.llc l on l.llc_id = f.llc_id
+   where a.resident_id = p_resident_id
+   order by a.start_date asc nulls last, a.id
+   limit 1
+$$;
+revoke all on function public.placement_resident_home(uuid) from public, anon, authenticated;
 
 -- ── 1. payment_type gains 'placement_commission' ─────────────────────────────
 alter table public.contractor_payment drop constraint if exists contractor_payment_payment_type_check;
@@ -257,8 +286,9 @@ begin
      or new.llc_id is distinct from old.llc_id or new.payment_type is distinct from old.payment_type
      or new.taxable_1099 is distinct from old.taxable_1099 or new.check_register_id is distinct from old.check_register_id
      or new.pay_date is distinct from old.pay_date or new.bank_account_id is distinct from old.bank_account_id
+     or new.facility_id is distinct from old.facility_id
      or new.method is distinct from old.method or new.reference is distinct from old.reference then
-    raise exception 'This payment is tied to the placement payout it paid, so its amount, payee, LLC, dates, method, reference and check can''t be edited (voided or not). Void it and record the payout again.'
+    raise exception 'This payment is tied to the placement payout it paid, so its amount, payee, LLC, home, dates, method, reference and check can''t be edited (voided or not). Void it and record the payout again.'
       using errcode = '23514';
   end if;
   if new.status = 'voided' and old.status is distinct from 'voided'
@@ -594,6 +624,8 @@ declare
   v_cat_code text; v_cat_id uuid; v_cat_name text; v_check_type text;
   v_llc_name text; v_vendor_nm text; v_ref text; v_memo text; v_actor text;
   v_cr_id uuid; v_cp_id uuid; v_warnings jsonb := '[]'::jsonb; v_info jsonb := '[]'::jsonb;
+  v_home_fid uuid; v_home_name text; v_home_no text; v_home_llc text; v_home_llc_name text;
+  v_home_label text; v_payer_differs boolean := false; v_cp_facility uuid;
 begin
   if not public.can_run_payout() then
     raise exception 'Not authorized to record placement payouts' using errcode = '42501';
@@ -663,6 +695,24 @@ begin
   select l.name into v_llc_name from public.llc l where l.llc_id = p_llc_id;
   if v_llc_name is null then return jsonb_build_object('ok', false, 'error', 'That company does not exist.'); end if;
 
+  -- ── outside companies: the home the resident moved into decides the cost home
+  --    and the expected paying company. A different payer WARNS, never blocks.
+  --    Mike / Jose payments are not tied to a home (facility_id stays NULL). ──
+  if p_kind = 'company_item' then
+    select h.facility_id, h.facility_name, h.home_number, h.facility_label, h.llc_id, h.llc_name
+      into v_home_fid, v_home_name, v_home_no, v_home_label, v_home_llc, v_home_llc_name
+      from public.placement_resident_home(v_pay.resident_id) h;
+    v_cp_facility := v_home_fid;
+    if v_home_fid is null then
+      v_warnings := v_warnings || to_jsonb('No home was found for this resident (Assignment, Bed, Room, Facility), so the cost is not assigned to a home and there is no home company to compare with.'::text);
+    elsif v_home_llc is distinct from p_llc_id then
+      v_payer_differs := true;
+      v_warnings := v_warnings || to_jsonb(format(
+        'The resident moved into %s, which belongs to %s (%s), but this payment is from %s (%s). Check that this is intended.',
+        v_home_label, coalesce(v_home_llc_name, v_home_llc), v_home_llc, v_llc_name, p_llc_id));
+    end if;
+  end if;
+
   select id into v_cat_id from public.expense_category where code = v_cat_code and coalesce(active, true) order by created_at limit 1;
   if v_cat_id is null then
     return jsonb_build_object('ok', false, 'error', format('Expense category %s is missing or inactive.', v_cat_code));
@@ -715,6 +765,10 @@ begin
       'bank_account_id', v_bank.id, 'bank_name', v_bank.bank_name, 'bank_account_name', v_bank.account_name, 'bank_last_four', v_bank.last_four,
       'method', p_method, 'reference', v_ref, 'pay_date', p_pay_date, 'category_code', v_cat_code, 'category_name', v_cat_name,
       'check_type', v_check_type, 'memo', v_memo,
+      'home', case when v_home_fid is null then null
+                   else jsonb_build_object('facility_id', v_home_fid, 'name', v_home_name, 'home_number', v_home_no,
+                                           'label', v_home_label, 'llc_id', v_home_llc, 'llc_name', v_home_llc_name) end,
+      'payer_differs', v_payer_differs, 'facility_id', v_cp_facility,
       'writes', case when v_mech = 'owner_draw' then jsonb_build_array('check_register') else jsonb_build_array('check_register', 'contractor_payment') end,
       'warnings', v_warnings, 'info', v_info);
   end if;
@@ -741,7 +795,7 @@ begin
        method, reference, bank_account_id, gross, adjustments_total, loan_deduction, net_amount,
        payment_type, taxable_1099, check_register_id, status, source, notes, entered_by)
     values
-      (v_vendor.staff_id, v_vendor_id, p_llc_id, null, v_pay.move_in_date, v_pay.move_in_date, p_pay_date,
+      (v_vendor.staff_id, v_vendor_id, p_llc_id, v_cp_facility, v_pay.move_in_date, v_pay.move_in_date, p_pay_date,
        p_method, v_ref, v_bank.id, v_amount, 0, 0, v_amount,
        'placement_commission', true, v_cr_id, 'recorded', 'payments_ui', v_memo, coalesce(v_actor, 'placement payouts'))
     returning id into v_cp_id;
@@ -767,7 +821,7 @@ begin
 
   return jsonb_build_object('ok', true, 'dry_run', false, 'kind', p_kind, 'payee_name', v_vendor_nm, 'amount', v_amount,
     'mechanism', v_mech, 'check_register_id', v_cr_id, 'contractor_payment_id', v_cp_id, 'reference', v_ref,
-    'warnings', v_warnings, 'info', v_info);
+    'facility_id', v_cp_facility, 'warnings', v_warnings, 'info', v_info);
 end $fn$;
 
 -- ── 10. what the page needs ──────────────────────────────────────────────────
@@ -791,6 +845,10 @@ returns jsonb language sql stable security definer set search_path = public as $
       select jsonb_agg(jsonb_build_object(
         'payout_id', i.payout_id, 'item_id', i.id, 'company_name', i.company_name, 'amount', i.amount, 'state', i.state,
         'vendor_id', t.vendor_id, 'vendor_name', coalesce(nullif(btrim(v.display_name), ''), v.name),
+        'home', (select jsonb_build_object('facility_id', h.facility_id, 'name', h.facility_name, 'home_number', h.home_number,
+                                           'label', h.facility_label,
+                                           'llc_id', h.llc_id, 'llc_name', h.llc_name)
+                   from public.placement_resident_home(i.resident_id) h),
         'check_register_id', i.check_register_id, 'contractor_payment_id', i.contractor_payment_id,
         'blocker', public.placement_payment_blocker('company_item', i.id),
         'payment', (select jsonb_build_object('check_number', cr.check_number, 'pay_date', cr.check_date, 'method', cr.method,

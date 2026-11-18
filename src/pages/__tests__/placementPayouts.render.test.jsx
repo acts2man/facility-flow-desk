@@ -262,7 +262,7 @@ const PAY_INFO = {
   ],
   company_items: [
     { payout_id: "p-ready", item_id: "c1", company_name: "Pearl's Placements", amount: null, state: "needs_terms", vendor_id: null, vendor_name: null, check_register_id: null, contractor_payment_id: null, blocker: "Move this row to Ready to pay first.", payment: null },
-    { payout_id: "x", item_id: "c2", company_name: "Acme Referrals", amount: 450, state: "ready_to_pay", vendor_id: "v-acme", vendor_name: "Acme Referrals Inc", check_register_id: null, contractor_payment_id: null, blocker: null, payment: null },
+    { payout_id: "x", item_id: "c2", company_name: "Acme Referrals", amount: 450, state: "ready_to_pay", vendor_id: "v-acme", vendor_name: "Acme Referrals Inc", home: { facility_id: "f1", label: "#12 Willow Home", name: "Willow Home", llc_id: "LLC-0009", llc_name: "Loving Legacy Senior Care LLC" }, check_register_id: null, contractor_payment_id: null, blocker: null, payment: null },
     { payout_id: "w", item_id: "c5", company_name: "Linked Co", amount: 300, state: "paid", vendor_id: "v-link", vendor_name: "Linked Co LLC", check_register_id: "chk-5", contractor_payment_id: "cp-5", blocker: "Already paid: a payment is recorded for this row.",
       payment: { check_number: "ACH-77", pay_date: "2026-11-17", method: "ach", status: "outstanding", llc_id: "LLC-0014", bank_last_four: "2327" } },
   ],
@@ -323,6 +323,13 @@ describe("Placement Payouts page: Phase B payments", () => {
     expect(row("Ready Person")).not.toContain('data-testid="company-pay-btn"');
     expect(text(row("Ready Person"))).toContain("No vendor chosen yet");
     expect((block.match(/data-testid="company-pay-btn"/g) || []).length).toBe(1);
+  });
+  it("each company row shows the home it belongs to (the company that will pay) or says none was found", () => {
+    const block = html.slice(html.indexOf('data-testid="section-companies"'), html.indexOf('data-testid="section-fees"'));
+    const rows = block.split('data-testid="company-row"').slice(1);
+    const row = (name) => rows.find((r) => r.includes(name)) || "";
+    expect(text(row("Acme Referrals"))).toContain("Home: #12 Willow Home · Loving Legacy Senior Care LLC (LLC-0009)");
+    expect(text(row("Ready Person"))).toContain("Home: No home found for this resident");
   });
   it("a company row with a recorded payment is read-only: paid summary, Check Register link, no state buttons", () => {
     const block = html.slice(html.indexOf('data-testid="section-companies"'), html.indexOf('data-testid="section-fees"'));

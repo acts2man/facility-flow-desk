@@ -76,6 +76,31 @@ describe("Pay dialog", () => {
     expect(tag(html, "select", "pay-llc")).not.toMatch(/\sdisabled=""/);
     expect(text(html)).toContain("Loving Legacy Senior Care LLC (LLC-0009)");
   });
+  it("a company: the HOME's company is pre-selected, the home is shown, and every company stays selectable", () => {
+    const home = { facility_id: "f1", label: "#30 Main Home", name: "Main Home", llc_id: "LLC-0009", llc_name: "Loving Legacy Senior Care LLC" };
+    const html = draw(React.createElement(PayDialog, { target: { ...company, home }, onClose() {}, onPaid() {} }));
+    const sel = html.slice(html.indexOf('data-testid="pay-llc"'));
+    const llcSelect = sel.slice(0, sel.indexOf("</select>"));
+    expect(llcSelect).toMatch(/<option value="LLC-0009"[^>]*selected=""/);
+    expect(llcSelect).not.toMatch(/<option value="LLC-0014"[^>]*selected=""/);
+    expect(llcSelect).toContain('value="LLC-0014"'); // still selectable
+    expect(tag(html, "select", "pay-llc")).not.toMatch(/\sdisabled=""/);
+    expect(text(html)).toContain("Resident's home: #30 Main Home · Loving Legacy Senior Care LLC (LLC-0009)");
+    expect(text(html)).toContain("pre-selected as the payer");
+    expect(html).not.toContain('data-testid="pay-payer-warning"'); // payer = the home's company: no warning
+  });
+  it("a company with no home found: nothing is pre-selected, the user must choose, and the dialog says the cost is not booked to a home", () => {
+    const html = draw(React.createElement(PayDialog, { target: { ...company, home: null }, onClose() {}, onPaid() {} }));
+    expect(html).toContain("Choose the paying company…");
+    expect(text(html)).toContain("No home found for this resident");
+    expect(text(html)).toContain("choose the paying company yourself");
+  });
+  it("Mike and Jose lines show no home box and stay on LLC-0014", () => {
+    const html = draw(React.createElement(PayDialog, { target: { ...mike, home: { llc_id: "LLC-0009", label: "x" } }, onClose() {}, onPaid() {} }));
+    expect(html).not.toContain('data-testid="pay-home"');
+    const sel = html.slice(html.indexOf('data-testid="pay-llc"'));
+    expect(sel.slice(0, sel.indexOf("</select>"))).toMatch(/<option value="LLC-0014"[^>]*selected=""/);
+  });
   it("nothing can be confirmed before a preview: Confirm is disabled, Preview needs a bank account", () => {
     const html = draw(React.createElement(PayDialog, { target: jose, onClose() {}, onPaid() {} }));
     expect(btn(html, "pay-confirm-btn")).toMatch(/\sdisabled=""/);

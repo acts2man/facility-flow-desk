@@ -18,20 +18,21 @@ alter default privileges in schema public grant all on tables to anon, authentic
 alter default privileges in schema public grant execute on functions to anon, authenticated, service_role;
 
 create table public.llc (llc_id text primary key, name text, status text default 'active');
-insert into public.llc (llc_id, name) values ('LLC-0009', 'Loving Legacy Senior Care LLC'), ('LLC-0014', 'Sacramento Senior Placement LLC');
+insert into public.llc (llc_id, name) values ('LLC-0009', 'Loving Legacy Senior Care LLC'), ('LLC-0013', 'Two Bank Care LLC'), ('LLC-0014', 'Sacramento Senior Placement LLC');
 
 create table public.facility (id uuid primary key default gen_random_uuid(), name text not null, home_number text,
   facility_type text, llc_id text not null, status text default 'active');
 insert into public.facility (name, home_number, facility_type, llc_id) values
   ('#30 Main Home', '30', 'main', 'LLC-0009'),
   ('#90 Bed Lease Home', '90', 'bed_lease', 'LLC-0009'),
-  ('#91 Room Board Home', '91', 'room_and_board', 'LLC-0009');
+  ('#91 Room Board Home', '91', 'room_and_board', 'LLC-0009'),
+  ('#40 Other Company Home', '40', 'assisted', 'LLC-0013');
 create table public.room (id uuid primary key default gen_random_uuid(), facility_id uuid not null references public.facility(id), room_number text not null);
 create table public.bed (id uuid primary key default gen_random_uuid(), room_id uuid not null references public.room(id), bed_label text not null, status text default 'vacant');
 create table public.resident (
   id uuid primary key default gen_random_uuid(), first_name text not null, last_name text not null,
   date_of_birth date, resident_match_key text, status text default 'active', move_in_date date,
-  discharge_date date, discharge_type text, source_lead_id uuid, is_soft_deleted boolean default false,
+  discharge_date date, discharge_type text, source_lead_id uuid, is_soft_deleted boolean default false, llc_id text,
   created_at timestamptz not null default now());
 create table public.lead (
   id uuid primary key default gen_random_uuid(), first_name text not null, last_name text not null,
@@ -130,7 +131,9 @@ insert into public.vendor (id, name, display_name, payee_type, is_1099) values
 update public.vendor set form_1099_type = 'nec' where name like 'Pearls%';
 insert into public.bank_account (id, llc_id, account_name, bank_name, account_type, last_four) values
   ('08873a30-90b2-40a2-965e-f6f2d0a41b36', 'LLC-0014', 'Sacramento Senior Placement LLC ', 'Chase', 'Checking', '2327'),
-  ('00000000-0000-0000-0000-00000000b009', 'LLC-0009', 'Loving Legacy operating', 'Wells Fargo', 'Checking', '9009');
+  ('00000000-0000-0000-0000-00000000b009', 'LLC-0009', 'Loving Legacy operating', 'Wells Fargo', 'Checking', '9009'),
+  ('00000000-0000-0000-0000-00000000b131', 'LLC-0013', 'Two Bank operating', 'Chase', 'Checking', '1053'),
+  ('00000000-0000-0000-0000-00000000b132', 'LLC-0013', 'Two Bank payroll', 'Chase', 'Checking', '3809');
 insert into public.expense_category (name, code, account_type, is_1099_reportable) values
   ('Contract Labor', '320', 'expense', true), ('Professional Services', '430', 'expense', true),
   ('Owner Draw / Owner Contribution', '920', 'non_expense', false), ('Transportation', '240', 'expense', false);
