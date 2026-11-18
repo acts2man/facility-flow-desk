@@ -103,7 +103,7 @@ describe("Placement Payouts page", () => {
     expect(t).toContain("Cancelled - needs your confirmation");
   });
 
-  it("Held / Ready / Paid tiles carry counts and totals; Paid is zero until Phase B", () => {
+  it("Held / Ready / Paid tiles carry counts and totals; Paid is zero when no payment is recorded", () => {
     const tile = (id) => text(html.slice(html.indexOf(`data-testid="${id}"`), html.indexOf(`data-testid="${id}"`) + 700));
     expect(tile("tile-held")).toContain("1 · $500.00");
     expect(tile("tile-held")).toContain("Jose Aranda $250.00");
@@ -111,7 +111,7 @@ describe("Placement Payouts page", () => {
     expect(tile("tile-ready")).toContain("1 · $300.00");
     expect(tile("tile-ready")).toContain("Mike Her $150.00");
     expect(tile("tile-paid")).toContain("0 · $0.00");
-    expect(tile("tile-paid")).toContain("Recorded in Phase B");
+    expect(tile("tile-paid")).toContain("Recorded payments (live, not voided)");
   });
 
   it("each record shows the lead's snapshotted source, the rule and its pair of lines", () => {
@@ -210,11 +210,12 @@ describe("Placement Payouts page", () => {
     expect(bed).not.toContain("Loving Legacy");
   });
 
-  it("nothing on the page records a payment, and Mike / Jose have no Paid button", () => {
+  it("without the payments block (migration not applied yet) the page renders and offers no Pay button; Mike / Jose have no manual Paid button", () => {
     expect(t).not.toContain("Record Payment");
     const top = text(html.slice(html.indexOf('data-testid="section-mike-jose"'), html.indexOf('data-testid="section-cancelled"')));
     expect(top).not.toMatch(/Mark paid/);
-    expect(t).toContain("Nothing on this page records a payment.");
+    expect(html).not.toContain('data-testid="line-pay-btn"');
+    expect(t).toContain("A Ready line is paid with its Pay button, one placement at a time");
   });
 
   it("phone width: rows wrap instead of overflowing", () => {
@@ -245,5 +246,111 @@ describe("Placement Payouts page: other states", () => {
   it("function not in the database yet: a plain note", () => {
     const html = render(null, Object.assign(new Error("Could not find the function"), { missing: true }));
     expect(text(html)).toContain("Placement payouts are not turned on in the database yet.");
+  });
+});
+
+
+// ── Phase B: Pay buttons, paid state, the cancelled-row lock ───────────────────
+const PAY_INFO = {
+  pay_llc: "LLC-0014",
+  lines: [
+    { payout_id: "p-ready", line_id: "line-jose", payee: "Jose Aranda", amount: 150, mechanism: "contractor", check_register_id: null, contractor_payment_id: null, blocker: null, payment: null },
+    { payout_id: "p-ready", line_id: "line-mike", payee: "Mike Her", amount: 150, mechanism: "owner_draw", check_register_id: "chk-1", contractor_payment_id: null, blocker: "Already paid: a payment is recorded for this line.",
+      payment: { check_number: "9001", pay_date: "2026-11-18", method: "check", status: "outstanding", llc_id: "LLC-0014", bank_last_four: "2327" } },
+    { payout_id: "p-held", line_id: "held-jose", payee: "Jose Aranda", amount: 250, mechanism: "contractor", check_register_id: null, contractor_payment_id: null, blocker: "Not ready yet: payable from Nov 22, 2026 (8 days after move-in).", payment: null },
+    { payout_id: "p-held", line_id: "held-mike", payee: "Mike Her", amount: 250, mechanism: "owner_draw", check_register_id: null, contractor_payment_id: null, blocker: "Not ready yet: payable from Nov 22, 2026 (8 days after move-in).", payment: null },
+  ],
+  company_items: [
+    { payout_id: "p-ready", item_id: "c1", company_name: "Pearl's Placements", amount: null, state: "needs_terms", vendor_id: null, vendor_name: null, check_register_id: null, contractor_payment_id: null, blocker: "Move this row to Ready to pay first.", payment: null },
+    { payout_id: "x", item_id: "c2", company_name: "Acme Referrals", amount: 450, state: "ready_to_pay", vendor_id: "v-acme", vendor_name: "Acme Referrals Inc", check_register_id: null, contractor_payment_id: null, blocker: null, payment: null },
+    { payout_id: "w", item_id: "c5", company_name: "Linked Co", amount: 300, state: "paid", vendor_id: "v-link", vendor_name: "Linked Co LLC", check_register_id: "chk-5", contractor_payment_id: "cp-5", blocker: "Already paid: a payment is recorded for this row.",
+      payment: { check_number: "ACH-77", pay_date: "2026-11-17", method: "ach", status: "outstanding", llc_id: "LLC-0014", bank_last_four: "2327" } },
+  ],
+  payout_has_payment: ["p-cancel"],
+};
+const OVERVIEW_B = {
+  ...OVERVIEW,
+  company_items: [...OVERVIEW.company_items, { id: "c5", payout_id: "w", resident_name: "Linked Person", company_name: "Linked Co", state: "paid", amount: 300, paid_on: "2026-11-17",
+    lead_fee_type: "other", lead_fee_amount: 300, days_in_state: 0, payout_status: "active" }],
+  payments: PAY_INFO,
+};
+
+describe("Placement Payouts page: Phase B payments", () => {
+  let html;
+  beforeAll(() => { html = render(OVERVIEW_B); });
+
+  it("a Ready line with no blocker gets a Pay button; a Held line gets none (and no blocker text)", () => {
+    const ready = html.slice(html.indexOf('data-testid="group-ready"'), html.indexOf('data-testid="group-held"'));
+    const held = html.slice(html.indexOf('data-testid="group-held"'), html.indexOf('data-testid="group-needs-review"'));
+    expect((ready.match(/data-testid="line-pay-btn"/g) || []).length).toBe(1);
+    expect(held).not.toContain('data-testid="line-pay-btn"');
+    expect(held).not.toContain('data-testid="line-blocker"');
+  });
+  it("the Pay button needs BOTH the Ready group and an empty blocker (the page does not trust either alone)", () => {
+    const withLines = (fix) => ({ ...OVERVIEW_B, payments: { ...PAY_INFO, lines: PAY_INFO.lines.map(fix) } });
+    const groups = (h) => ({
+      ready: h.slice(h.indexOf('data-testid="group-ready"'), h.indexOf('data-testid="group-held"')),
+      held: h.slice(h.indexOf('data-testid="group-held"'), h.indexOf('data-testid="group-needs-review"')),
+    });
+    // a Ready line the database says is blocked: no button, the reason is shown
+    const blocked = groups(render(withLines((l) => (l.line_id === "line-jose" ? { ...l, blocker: "This placement would be flagged: left before the ready date." } : l))));
+    expect(blocked.ready).not.toContain('data-testid="line-pay-btn"');
+    expect(text(blocked.ready)).toContain("This placement would be flagged");
+    // a Held line with a (wrongly) empty blocker still gets no button
+    const heldOpen = groups(render(withLines((l) => (l.line_id === "held-jose" ? { ...l, blocker: null } : l))));
+    expect(heldOpen.held).not.toContain('data-testid="line-pay-btn"');
+  });
+  it("a paid Mike line shows the Owner draw badge, the payment summary and a link to the Check Register", () => {
+    const ready = html.slice(html.indexOf('data-testid="group-ready"'), html.indexOf('data-testid="group-held"'));
+    const rt = text(ready);
+    expect(rt).toContain("Owner draw");
+    expect(rt).toContain("Paid Check #9001 · Nov 18 · ...2327");
+    expect(ready).toContain('href="/check-register"');
+  });
+  it("the Paid tile adds the live payments (Mike $150 + Linked Co $300 = 2 · $450) and Ready drops the paid line", () => {
+    const tile = (id) => text(html.slice(html.indexOf(`data-testid="${id}"`), html.indexOf(`data-testid="${id}"`) + 700));
+    expect(tile("tile-paid")).toContain("2 · $450.00");
+    expect(tile("tile-paid")).toContain("Mike Her $150.00");
+    expect(tile("tile-ready")).toContain("1 · $150.00");
+    expect(tile("tile-ready")).toContain("Jose Aranda $150.00");
+  });
+  it("company rows: the chosen vendor, Pay… only when the database says it is payable, and the no-vendor prompt", () => {
+    const block = html.slice(html.indexOf('data-testid="section-companies"'), html.indexOf('data-testid="section-fees"'));
+    const rows = block.split('data-testid="company-row"').slice(1);
+    const row = (name) => rows.find((r) => r.includes(name)) || "";
+    expect(text(row("Acme Referrals"))).toContain("Vendor: Acme Referrals Inc");
+    expect(row("Acme Referrals")).toContain('data-testid="company-pay-btn"');
+    expect(row("Ready Person")).not.toContain('data-testid="company-pay-btn"');
+    expect(text(row("Ready Person"))).toContain("No vendor chosen yet");
+    expect((block.match(/data-testid="company-pay-btn"/g) || []).length).toBe(1);
+  });
+  it("a company row with a recorded payment is read-only: paid summary, Check Register link, no state buttons", () => {
+    const block = html.slice(html.indexOf('data-testid="section-companies"'), html.indexOf('data-testid="section-fees"'));
+    const row = block.split('data-testid="company-row"').slice(1).find((r) => r.includes("Linked Co")) || "";
+    expect(row).toContain('data-testid="company-paid"');
+    expect(text(row)).toContain("Paid ACH #ACH-77 · Nov 17 · ...2327");
+    expect(text(row)).toContain("To change it, void the payment there.");
+    expect(row).toContain('href="/check-register"');
+    expect(row).not.toContain("Back to Ready to pay");
+    expect(row).not.toContain("Edit amount / note");
+    expect(row).not.toContain("Mark paid outside the CRM");
+  });
+  it("a flagged placement with a recorded payment shows the lock note and disables Confirm / Restore", () => {
+    const rows = html.slice(html.indexOf('data-testid="section-cancelled"'), html.indexOf('data-testid="section-companies"')).split('data-testid="cancel-row"').slice(1);
+    const first = rows.find((r) => r.includes("Left Early")) || "";
+    expect(first).toContain('data-testid="cancel-has-payment"');
+    expect(text(first)).toContain("A payment is recorded for this placement. Void it on the Check Register before confirming or restoring.");
+    const btn = (label) => (first.match(new RegExp(`<button[^>]*>${label}</button>`)) || [""])[0];
+    expect(btn("Confirm cancelled")).toMatch(/\sdisabled=""/);
+    expect(btn("Restore")).toMatch(/\sdisabled=""/);
+    // the other flagged row (no payment) keeps live buttons
+    const second = rows.find((r) => r.includes("No Date Typed")) || "";
+    expect((second.match(/<button[^>]*>Restore<\/button>/) || [""])[0]).not.toMatch(/\sdisabled=""/);
+  });
+  it("the placement fee section is unchanged: still a manual 'paid outside the CRM' marker with Reopen", () => {
+    const fees = text(html.slice(html.indexOf('data-testid="section-fees"')));
+    expect(fees).toContain("Mark paid outside the CRM");
+    expect(fees).toContain("paid outside the CRM, no payment record");
+    expect(fees).toContain("Reopen");
   });
 });

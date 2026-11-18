@@ -1,0 +1,102 @@
+// The Pay dialog and the vendor chooser on Placement Payouts. The Radix dialog
+// renders in a portal that static rendering skips, so the dialog primitive is
+// mocked to render inline; the React Query cache is seeded under the dialog's own
+// key. Typing and clicking can't be simulated with renderToString, so what is
+// covered here is what the dialog OFFERS and what is disabled before anything is
+// previewed; the SQL behind it is proved by 02_phase_b_rollback_test.sql.
+import { describe, it, expect, beforeAll, vi } from "vitest";
+import React from "react";
+
+vi.mock("@/lib/supabaseClient", () => ({ supabase: { rpc: vi.fn(), from: vi.fn() } }));
+vi.mock("@/components/ui/dialog", () => ({
+  Dialog: ({ open, children }) => (open ? React.createElement("div", { "data-dialog": true }, children) : null),
+  DialogContent: ({ children }) => React.createElement("div", null, children),
+  DialogHeader: ({ children }) => React.createElement("div", null, children),
+  DialogTitle: ({ children }) => React.createElement("h2", null, children),
+  DialogFooter: ({ children }) => React.createElement("div", null, children),
+}));
+
+let renderToString, QueryClient, QueryClientProvider, PayDialog, VendorDialog;
+beforeAll(async () => {
+  const win = {
+    location: { href: "http://localhost/placement-payouts", search: "", pathname: "/placement-payouts" },
+    addEventListener() {}, removeEventListener() {},
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  };
+  win.self = win; win.top = win;
+  globalThis.window = win;
+  ({ renderToString } = await import("react-dom/server"));
+  ({ QueryClient, QueryClientProvider } = await import("@tanstack/react-query"));
+  ({ PayDialog, VendorDialog } = await import("@/components/placement/PlacementPayDialogs"));
+});
+
+const OPTIONS = {
+  pay_llc: "LLC-0014",
+  llcs: [{ llc_id: "LLC-0009", name: "Loving Legacy Senior Care LLC" }, { llc_id: "LLC-0014", name: "Sacramento Senior Placement LLC" }],
+  banks: [
+    { id: "b-2327", llc_id: "LLC-0014", account_name: "Sacramento Senior Placement LLC ", bank_name: "Chase", last_four: "2327" },
+    { id: "b-9009", llc_id: "LLC-0009", account_name: "Operating", bank_name: "Wells Fargo", last_four: "9009" },
+  ],
+};
+const draw = (element) => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
+  client.setQueryData(["placement-pay-options"], OPTIONS);
+  return renderToString(React.createElement(QueryClientProvider, { client }, element)).replace(/<!-- -->/g, "");
+};
+const text = (html) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
+const tag = (html, tagName, id) => (html.match(new RegExp(`<${tagName}[^>]*data-testid="${id}"[^>]*>`)) || [""])[0];
+const btn = (html, id) => (html.match(new RegExp(`<button[^>]*data-testid="${id}"[^>]*>`)) || [""])[0];
+
+describe("Pay dialog", () => {
+  const jose = { kind: "line", id: "l1", payee: "Jose Aranda", amount: 250, mechanism: "contractor" };
+  const mike = { kind: "line", id: "l2", payee: "Mike Her", amount: 250, mechanism: "owner_draw" };
+  const company = { kind: "company_item", id: "i1", payee: "Pearls Placements for Seniors", amount: 475, mechanism: "contractor" };
+
+  it("Jose: the amount is shown but not editable; paying company fixed to LLC-0014; ACH is the only method", () => {
+    const html = draw(React.createElement(PayDialog, { target: jose, onClose() {}, onPaid() {} }));
+    const t = text(html);
+    expect(t).toContain("Pay Jose Aranda");
+    expect(t).toContain("$250.00 — the amount is set by the placement and can't be changed here.");
+    expect(t).toContain("1099 contractor payment");
+    expect(html).not.toMatch(/type="number"/);
+    expect(tag(html, "select", "pay-llc")).toMatch(/\sdisabled=""/);
+    const method = html.slice(html.indexOf('data-testid="pay-method"'));
+    const options = [...method.slice(0, method.indexOf("</select>")).matchAll(/<option value="([^"]*)"/g)].map((m) => m[1]);
+    expect(options).toEqual(["ach"]);
+  });
+  it("Mike: an owner draw (not a 1099 payment) with ACH / Check / Zelle", () => {
+    const html = draw(React.createElement(PayDialog, { target: mike, onClose() {}, onPaid() {} }));
+    expect(text(html)).toContain("Owner draw (not a 1099 payment)");
+    const method = html.slice(html.indexOf('data-testid="pay-method"'));
+    const options = [...method.slice(0, method.indexOf("</select>")).matchAll(/<option value="([^"]*)"/g)].map((m) => m[1]);
+    expect(options).toEqual(["ach", "check", "zelle"]);
+  });
+  it("a company: the paying company can be chosen (not fixed)", () => {
+    const html = draw(React.createElement(PayDialog, { target: company, onClose() {}, onPaid() {} }));
+    expect(tag(html, "select", "pay-llc")).not.toMatch(/\sdisabled=""/);
+    expect(text(html)).toContain("Loving Legacy Senior Care LLC (LLC-0009)");
+  });
+  it("nothing can be confirmed before a preview: Confirm is disabled, Preview needs a bank account", () => {
+    const html = draw(React.createElement(PayDialog, { target: jose, onClose() {}, onPaid() {} }));
+    expect(btn(html, "pay-confirm-btn")).toMatch(/\sdisabled=""/);
+    expect(html).not.toContain('data-testid="pay-preview"');
+    expect(html).toContain("Confirm and record payment");
+    expect(html).toContain("Preview payment");
+  });
+  it("closed: renders nothing", () => {
+    expect(draw(React.createElement(PayDialog, { target: null, onClose() {}, onPaid() {} }))).not.toContain("pay-dialog");
+  });
+});
+
+describe("Vendor dialog", () => {
+  it("offers search and a name-only create, and says no tax data is entered here", () => {
+    const html = draw(React.createElement(VendorDialog, { state: { company: "Care First" }, currentName: null, onClose() {}, onDone() {}, onError() {} }));
+    const t = text(html);
+    expect(t).toContain("Vendor for Care First");
+    expect(t).toContain("Create vendor from this name");
+    expect(t).toContain("No tax ID, W-9 or address is entered here.");
+    // the only inputs are the search box and the vendor name: nothing for a tax ID, W-9 or address
+    expect([...html.matchAll(/<input[^>]*>/g)].length).toBe(2);
+    expect(html).not.toMatch(/type="(password|file)"/);
+  });
+});

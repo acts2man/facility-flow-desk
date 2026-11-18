@@ -1,14 +1,18 @@
-// Placement Payouts (Phase A): display helpers for the /placement-payouts page.
+// Placement Payouts: display helpers for the /placement-payouts page.
 //
-// The RULES live in the database (migration 20261118042615_placement_payouts_phase_a.sql:
-// placement_payout_rule(), the triggers, the snapshot). Nothing here decides an
-// amount. These helpers only label and total what the overview RPC returns.
-// placementPayouts.test.js pins the lists below against the migration and
-// against src/lib/leadCardFields.js so they cannot drift apart.
+// The RULES live in the database (20261118042615_placement_payouts_phase_a.sql:
+// placement_payout_rule(), the triggers, the snapshot; 20261118054306_placement_payouts_phase_b.sql:
+// record_placement_payout() and the paid-lock). Nothing here decides an amount
+// or whether a row is payable: the overview RPC returns each row's payment
+// state and, when it can't be paid, the reason (`blocker`). These helpers only
+// label and total what the RPCs return. placementPayouts.test.js pins the
+// lists below against the migrations and against src/lib/leadCardFields.js.
 //
-// Phase A records NO payment. "Paid" on an outside-company or placement-fee row
-// is a manual marker ("paid outside the CRM, no payment record"); Mike Her and
-// Jose Aranda lines have no paid state until Phase B.
+// Phase B: a Mike Her / Jose Aranda line and an outside-company row are paid one
+// at a time with record_placement_payout (check_register, plus contractor_payment
+// for Jose and companies; Mike is an owner draw with no contractor_payment).
+// "Paid" on a placement-fee row is still a manual marker ("paid outside the
+// CRM, no payment record").
 import { sourceLabel } from "@/lib/leadCardFields";
 
 export const PLACEMENT_PAYEES = ["Mike Her", "Jose Aranda"];
@@ -110,12 +114,72 @@ export function needsReviewReason(p) {
 
 const money = (n) => Number(n || 0);
 
+// ── Phase B: payments ───────────────────────────────────────────────────────
+// Payment methods record_placement_payout accepts, and who may use which.
+export const PAY_METHODS = [
+  { value: "ach", label: "ACH" },
+  { value: "check", label: "Check" },
+  { value: "zelle", label: "Zelle" },
+];
+export const payMethodLabel = (v) => PAY_METHODS.find((m) => m.value === v)?.label || v || "";
+// Jose Aranda (a 1099 contractor line) is paid by ACH only; Mike's draw and companies take any.
+export function payMethodsFor(target) {
+  return target?.kind === "line" && target?.mechanism === "contractor"
+    ? PAY_METHODS.filter((m) => m.value === "ach")
+    : PAY_METHODS;
+}
+export const methodNeedsReference = (method) => method === "check";
+
+export const PAYEE_MECHANISMS = { "Jose Aranda": "contractor", "Mike Her": "owner_draw" };
+export const mechanismLabel = (m) => (m === "owner_draw" ? "Owner draw (not a 1099 payment)" : "1099 contractor payment");
+export const CHECK_REGISTER_PATH = "/check-register";
+
+export const paymentKey = (payoutId, payee) => `${payoutId}:${payee}`;
+
+/** Index the overview's `payments` block for the page. */
+export function indexPayments(payments) {
+  const lineByKey = {};
+  for (const l of payments?.lines || []) lineByKey[paymentKey(l.payout_id, l.payee)] = l;
+  const itemById = {};
+  for (const i of payments?.company_items || []) itemById[i.item_id] = i;
+  return {
+    lineByKey, itemById,
+    payoutHasPayment: new Set(payments?.payout_has_payment || []),
+    payLlc: payments?.pay_llc || "LLC-0014",
+  };
+}
+
+/** Live (linked) payments: how many and how much. Computed from the rows, never stored. */
+export function paidSummary(payments) {
+  const out = { count: 0, total: 0, byPayee: {} };
+  for (const l of payments?.lines || []) {
+    if (!l.check_register_id) continue;
+    out.count += 1; out.total += money(l.amount);
+    out.byPayee[l.payee] = (out.byPayee[l.payee] || 0) + money(l.amount);
+  }
+  for (const i of payments?.company_items || []) {
+    if (!i.check_register_id) continue;
+    out.count += 1; out.total += money(i.amount);
+    out.byPayee[i.company_name] = (out.byPayee[i.company_name] || 0) + money(i.amount);
+  }
+  return out;
+}
+
+/** "ACH #ABC · Nov 18 · ...2327" for a paid row. */
+export function paymentSummaryText(payment, fmtDay = (d) => d) {
+  if (!payment) return "";
+  const bits = [payMethodLabel(payment.method) + (payment.check_number ? ` #${payment.check_number}` : ""), fmtDay(payment.pay_date)];
+  if (payment.bank_last_four) bits.push(`...${payment.bank_last_four}`);
+  return bits.filter(Boolean).join(" · ");
+}
+
 /**
  * Totals for the top half. Held / Ready come from `phase` (derived live by the
- * database from move-in + 8 days); Needs review has no amount; Paid is always
- * zero in Phase A (Phase B records the real payment).
+ * database from move-in + 8 days); Needs review has no amount. With the
+ * overview's `payments` block, a line that has a recorded payment moves out of
+ * Held / Ready into Paid (counted per payment, summed from the rows).
  */
-export function summarizePayouts(payouts = []) {
+export function summarizePayouts(payouts = [], payments = null) {
   const out = {
     held: { count: 0, total: 0, byPayee: {} },
     ready: { count: 0, total: 0, byPayee: {} },
@@ -123,6 +187,7 @@ export function summarizePayouts(payouts = []) {
     needsReview: { count: 0 },
     cancelReview: { count: 0, total: 0 },
   };
+  const idx = payments ? indexPayments(payments) : null;
   for (const p of payouts) {
     if (p.status === "cancelled") continue;
     if (p.status === "cancel_review") {
@@ -132,10 +197,22 @@ export function summarizePayouts(payouts = []) {
     }
     if (p.status === "needs_review") { out.needsReview.count += 1; continue; }
     const bucket = p.phase === "ready" ? out.ready : out.held;
-    bucket.count += 1;
+    let unpaid = 0;
     for (const l of p.lines || []) {
-      bucket.total += money(l.amount);
-      bucket.byPayee[l.payee] = (bucket.byPayee[l.payee] || 0) + money(l.amount);
+      const paid = idx?.lineByKey[paymentKey(p.id, l.payee)]?.check_register_id;
+      const b = paid ? out.paid : bucket;
+      if (paid) out.paid.count += 1; else unpaid += 1;
+      b.total += money(l.amount);
+      b.byPayee[l.payee] = (b.byPayee[l.payee] || 0) + money(l.amount);
+    }
+    if (unpaid > 0 || !(p.lines || []).length) bucket.count += 1;
+  }
+  if (idx) {
+    // Outside-company payments are separate rows; they add to Paid too.
+    for (const i of payments.company_items || []) {
+      if (!i.check_register_id) continue;
+      out.paid.count += 1; out.paid.total += money(i.amount);
+      out.paid.byPayee[i.company_name] = (out.paid.byPayee[i.company_name] || 0) + money(i.amount);
     }
   }
   return out;
