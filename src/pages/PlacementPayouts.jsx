@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { useToast } from "@/components/ui/use-toast";
 import { AlertTriangle, CheckCircle2, HeartHandshake, Info } from "lucide-react";
 import PayrollAccessGuard from "@/components/PayrollAccessGuard";
+import { PayDialog, VendorDialog } from "@/components/placement/PlacementPayDialogs";
 import {
   fetchPlacementOverview, confirmPlacementCancelled, restorePlacementPayout, recheckPlacementPayout,
   setCompanyItemState, saveCompanyTerms, markFeePaid, unmarkFeePaid, repriceFee,
@@ -19,16 +20,21 @@ import {
   COMPANY_STATES_NEEDING_AMOUNT, COMPANY_TERMS_PROMPT, PAID_OUTSIDE_NOTE, agingLabel, companyStateLabel,
   daysLabel, feeReasonText, feeStateLabel, flagReasonLabel, groupPayouts, needsReviewReason, needsTermsPrompt, noteBlocksSubmit, noteRequired, termsConflictText,
   nextCompanyState, previousCompanyState, ruleLabel, snapshotSourceLabel, summarizePayouts,
+  CHECK_REGISTER_PATH, homeLine, indexPayments, mechanismLabel, paidSummary, paymentKey, paymentSummaryText,
 } from "@/lib/placementPayouts";
 
 const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const fmtDay = (d) => (d ? new Date(`${String(d).slice(0, 10)}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "—");
 const QUERY_KEY = ["placement-payouts-overview"];
 
-// ── Placement Payouts (Phase A) ──────────────────────────────────────────────
-// What is owed for each placement, and to whom. It records NO payment: nothing
-// here writes contractor_payment, check_register, vendor or any bank table.
-// "Paid" on an outside-company or placement-fee row is a manual marker only.
+// ── Placement Payouts ────────────────────────────────────────────────────────
+// What is owed for each placement, and to whom, and (Phase B) the payment itself.
+// A Ready line (Mike Her / Jose Aranda) or an outside-company row is paid one at a
+// time through record_placement_payout: a dry-run preview, then Confirm. The
+// amount always comes from the placement row, never from this page. Mike Her is
+// an OWNER DRAW (a Check Register entry only, not a 1099 payment); Jose Aranda
+// and the outside companies are contractor payments. The placement fee below is
+// still a manual "paid outside the CRM" marker.
 // Opening the page runs the database sync (placement_payout_overview), which
 // creates records the triggers missed (new placements only), flags early
 // leavers, and stamps a placement fee once active billing profiles exist.
@@ -49,11 +55,15 @@ function PlacementPayoutsContent() {
   const [noteDialog, setNoteDialog] = useState(null);     // { kind: 'confirm'|'restore'|'unpay', row }
   const [companyDialog, setCompanyDialog] = useState(null); // { item, target }
   const [termsDialog, setTermsDialog] = useState(null);   // { company }
+  const [payTarget, setPayTarget] = useState(null);         // { kind, id, payee, amount, mechanism }
+  const [vendorDialog, setVendorDialog] = useState(null);   // { company }
 
   const overviewQ = useQuery({ queryKey: QUERY_KEY, queryFn: fetchPlacementOverview, retry: 1 });
   const data = overviewQ.data || null;
   const payouts = useMemo(() => data?.payouts || [], [data]);
-  const summary = useMemo(() => summarizePayouts(payouts), [payouts]);
+  const pay = useMemo(() => indexPayments(data?.payments), [data]);
+  const summary = useMemo(() => summarizePayouts(payouts, data?.payments), [payouts, data]);
+  const paid = useMemo(() => paidSummary(data?.payments), [data]);
   const groups = useMemo(() => groupPayouts(payouts), [payouts]);
   const termsByKey = useMemo(
     () => Object.fromEntries((data?.company_terms || []).map((t) => [String(t.company_name).trim().toLowerCase(), t])),
@@ -96,7 +106,7 @@ function PlacementPayoutsContent() {
       <div>
         <h1 className="text-xl font-semibold flex items-center gap-2"><HeartHandshake className="w-5 h-5 text-sky-700" />Placement Payouts</h1>
         <p className="text-sm text-muted-foreground">
-          What is owed for each placement that moved in on or after Nov 1, 2026. Nothing on this page records a payment.
+          What is owed for each placement that moved in on or after Nov 1, 2026. A Ready line is paid with its Pay button, one placement at a time; the placement fee further down is still a manual marker.
         </p>
       </div>
 
@@ -142,7 +152,7 @@ function PlacementPayoutsContent() {
         <h2 className="text-base font-semibold">Mike Her &amp; Jose Aranda</h2>
         <p className="text-xs text-muted-foreground">
           Every qualifying placement is a 50/50 pair of lines: $250 each when no outside company is paid, $150 each when one is.
-          Held until 8 days after move-in. Paid is recorded in Phase B.
+          Held until 8 days after move-in. Jose Aranda is a 1099 contractor payment by ACH; Mike Her is an owner draw (not a 1099 payment).
         </p>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <SummaryTile label="Held" tone="amber" bucket={summary.held} testId="tile-held" />
@@ -150,14 +160,16 @@ function PlacementPayoutsContent() {
           <Card data-testid="tile-paid">
             <CardHeader className="pb-1"><CardTitle className="text-sm">Paid</CardTitle></CardHeader>
             <CardContent>
-              <div className="text-lg font-semibold">0 · {USD.format(0)}</div>
-              <p className="text-xs text-muted-foreground">Recorded in Phase B, with the real payment.</p>
+              <div className="text-lg font-semibold">{paid.count} · {USD.format(paid.total)}</div>
+              <p className="text-xs text-muted-foreground">
+                {Object.keys(paid.byPayee).length ? Object.keys(paid.byPayee).sort().map((n) => `${n} ${USD.format(paid.byPayee[n])}`).join(" · ") : "Recorded payments (live, not voided)."}
+              </p>
             </CardContent>
           </Card>
         </div>
 
-        <PayoutGroup title="Ready" rows={groups.ready} testId="group-ready" />
-        <PayoutGroup title="Held" rows={groups.held} testId="group-held" />
+        <PayoutGroup title="Ready" rows={groups.ready} testId="group-ready" pay={pay} onPay={setPayTarget} />
+        <PayoutGroup title="Held" rows={groups.held} testId="group-held" pay={pay} onPay={setPayTarget} />
         {groups.needsReview.length > 0 && (
           <div className="rounded-lg border border-amber-300 bg-amber-50/60" data-testid="group-needs-review">
             <div className="px-3 py-2 text-sm font-semibold text-amber-900">Needs review — no amount until the lead card is fixed ({groups.needsReview.length})</div>
@@ -206,8 +218,13 @@ function PlacementPayoutsContent() {
                   </div>
                 </div>
                 <span className="text-sm">{p.total_amount != null ? USD.format(Number(p.total_amount)) : "no amount"}</span>
-                <Button size="sm" variant="destructive" onClick={() => setNoteDialog({ kind: "confirm", row: p })}>Confirm cancelled</Button>
-                <Button size="sm" variant="outline" onClick={() => setNoteDialog({ kind: "restore", row: p })}>Restore</Button>
+                {pay.payoutHasPayment.has(p.id) ? (
+                  <div className="basis-full text-xs font-medium text-red-800" data-testid="cancel-has-payment">
+                    A payment is recorded for this placement. Void it on the <Link className="underline" to={CHECK_REGISTER_PATH}>Check Register</Link> before confirming or restoring.
+                  </div>
+                ) : null}
+                <Button size="sm" variant="destructive" disabled={pay.payoutHasPayment.has(p.id)} onClick={() => setNoteDialog({ kind: "confirm", row: p })}>Confirm cancelled</Button>
+                <Button size="sm" variant="outline" disabled={pay.payoutHasPayment.has(p.id)} onClick={() => setNoteDialog({ kind: "restore", row: p })}>Restore</Button>
               </div>
             ))}
           </div>
@@ -218,7 +235,8 @@ function PlacementPayoutsContent() {
       <section className="space-y-2" data-testid="section-companies">
         <h2 className="text-base font-semibold">Outside companies</h2>
         <p className="text-xs text-muted-foreground">
-          One row per placement that came through an outside company. Moving a row to Paid is a manual marker — {PAID_OUTSIDE_NOTE}.
+          One row per placement that came through an outside company. Choose the company's vendor, move the row to Ready to pay, then press Pay (after the placement's ready date).
+          "Mark paid outside the CRM" is a manual marker — {PAID_OUTSIDE_NOTE} — and a row marked that way cannot be paid here.
         </p>
         {(data?.company_items || []).length === 0 && !loading && (
           <p className="text-sm text-muted-foreground border rounded-lg p-4 text-center">No outside-company rows.</p>
@@ -228,6 +246,8 @@ function PlacementPayoutsContent() {
             const next = nextCompanyState(it.state);
             const prev = previousCompanyState(it.state);
             const saved = termsByKey[String(it.company_name).trim().toLowerCase()];
+            const pinfo = pay.itemById[it.id];
+            const linked = !!pinfo?.check_register_id;
             return (
               <div key={it.id} className="rounded-lg border px-3 py-2 text-sm space-y-1" data-testid="company-row">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -255,14 +275,36 @@ function PlacementPayoutsContent() {
                     {saved.terms_note ? ` · ${saved.terms_note}` : ""}{saved.due_note ? ` · ${saved.due_note}` : ""}{saved.contact ? ` · ${saved.contact}` : ""}
                   </div>
                 )}
-                <div className="flex flex-wrap gap-2 pt-1">
-                  {next && <Button size="sm" onClick={() => setCompanyDialog({ item: it, target: next })}>
-                    {next === "paid" ? "Mark paid outside the CRM" : `Move to ${companyStateLabel(next)}`}
-                  </Button>}
-                  {prev && <Button size="sm" variant="outline" onClick={() => setCompanyDialog({ item: it, target: prev })}>Back to {companyStateLabel(prev)}</Button>}
-                  <Button size="sm" variant="ghost" onClick={() => setCompanyDialog({ item: it, target: it.state })}>Edit amount / note</Button>
-                  <Button size="sm" variant="ghost" onClick={() => setTermsDialog({ company: it.company_name })}>{saved ? "Edit saved terms" : "Save terms for this company"}</Button>
-                </div>
+                {(it.state !== "paid" || linked) && <div className="text-xs" data-testid="company-vendor">
+                  {pinfo?.vendor_name
+                    ? <span>Vendor: <b>{pinfo.vendor_name}</b></span>
+                    : <span className="text-amber-800">No vendor chosen yet — needed to pay this company.</span>}
+                  {!linked && <Button size="sm" variant="ghost" onClick={() => setVendorDialog({ company: it.company_name })}>{pinfo?.vendor_name ? "Change vendor" : "Choose vendor"}</Button>}
+                </div>}
+                {pinfo && (it.state !== "paid" || linked) && (
+                  <div className="text-xs text-muted-foreground" data-testid="company-home">Home: {homeLine(pinfo.home)}</div>
+                )}
+                {linked ? (
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-emerald-700" data-testid="company-paid">
+                    <CheckCircle2 className="w-3 h-3" />
+                    Paid {paymentSummaryText(pinfo.payment, fmtDay)} ·{" "}
+                    <Link className="underline" to={CHECK_REGISTER_PATH}>Check Register</Link>
+                    <span className="text-muted-foreground">To change it, void the payment there.</span>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    {pinfo && !pinfo.blocker && (
+                      <Button size="sm" data-testid="company-pay-btn" onClick={() => setPayTarget({ kind: "company_item", id: it.id, payee: pinfo.vendor_name || it.company_name, amount: pinfo.amount, mechanism: "contractor", home: pinfo.home || null })}>Pay…</Button>
+                    )}
+                    {next && <Button size="sm" variant={pinfo && !pinfo.blocker ? "outline" : "default"} onClick={() => setCompanyDialog({ item: it, target: next })}>
+                      {next === "paid" ? "Mark paid outside the CRM" : `Move to ${companyStateLabel(next)}`}
+                    </Button>}
+                    {prev && <Button size="sm" variant="outline" onClick={() => setCompanyDialog({ item: it, target: prev })}>Back to {companyStateLabel(prev)}</Button>}
+                    <Button size="sm" variant="ghost" onClick={() => setCompanyDialog({ item: it, target: it.state })}>Edit amount / note</Button>
+                    <Button size="sm" variant="ghost" onClick={() => setTermsDialog({ company: it.company_name })}>{saved ? "Edit saved terms" : "Save terms for this company"}</Button>
+                    {pinfo?.blocker && it.state === "ready_to_pay" && <span className="text-xs text-amber-800" data-testid="company-blocker">{pinfo.blocker}</span>}
+                  </div>
+                )}
               </div>
             );
           })}
@@ -354,6 +396,25 @@ function PlacementPayoutsContent() {
         onDone={() => { setCompanyDialog(null); refresh(); toast({ title: "Saved" }); }}
         onError={onError}
       />
+      <PayDialog
+        target={payTarget}
+        onClose={() => setPayTarget(null)}
+        onPaid={(r) => {
+          setPayTarget(null);
+          toast({
+            title: `Recorded: ${r?.payee_name || "payment"} ${r?.amount != null ? USD.format(Number(r.amount)) : ""}`,
+            description: r?.mechanism === "owner_draw" ? "Owner draw entered on the Check Register. No 1099 payment was created." : "Check Register entry and payment recorded.",
+          });
+          refresh();
+        }}
+      />
+      <VendorDialog
+        state={vendorDialog}
+        currentName={vendorDialog ? pay.itemById && Object.values(pay.itemById).find((x) => x.company_name === vendorDialog.company)?.vendor_name : null}
+        onClose={() => setVendorDialog(null)}
+        onDone={() => { setVendorDialog(null); refresh(); toast({ title: "Vendor saved", description: "New payments to this company use it." }); }}
+        onError={onError}
+      />
       <TermsDialog
         state={termsDialog}
         existing={termsDialog ? termsByKey[String(termsDialog.company).trim().toLowerCase()] : null}
@@ -386,7 +447,7 @@ function SummaryTile({ label, tone, bucket, testId }) {
   );
 }
 
-function PayoutGroup({ title, rows, testId }) {
+function PayoutGroup({ title, rows, testId, pay, onPay }) {
   if (!rows.length) return null;
   return (
     <div className="rounded-lg border" data-testid={testId}>
@@ -403,8 +464,27 @@ function PayoutGroup({ title, rows, testId }) {
             <div className="text-xs text-muted-foreground">
               Moved in {fmtDay(p.move_in_date)} · {p.phase === "held" ? `ready ${fmtDay(p.ready_date)} (${daysLabel(p.days_until_ready)})` : `ready since ${fmtDay(p.ready_date)}`}
             </div>
-            <div className="text-sm text-right">
-              {(p.lines || []).map((l) => <div key={l.payee}>{l.payee} {USD.format(Number(l.amount))}</div>)}
+            <div className="text-sm text-right space-y-1">
+              {(p.lines || []).map((l) => {
+                const info = pay?.lineByKey?.[paymentKey(p.id, l.payee)];
+                const isDraw = info?.mechanism === "owner_draw";
+                return (
+                  <div key={l.payee} className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1" data-testid="line-row">
+                    <span>{l.payee} {USD.format(Number(l.amount))}</span>
+                    {isDraw && <Badge className="bg-violet-100 text-violet-800 text-[10px]" title={mechanismLabel("owner_draw")}>Owner draw</Badge>}
+                    {info?.check_register_id ? (
+                      <span className="text-xs text-emerald-700" data-testid="line-paid">
+                        Paid {paymentSummaryText(info.payment, fmtDay)} ·{" "}
+                        <Link className="underline" to={CHECK_REGISTER_PATH}>Check Register</Link>
+                      </span>
+                    ) : p.phase === "ready" && info && !info.blocker ? (
+                      <Button size="sm" data-testid="line-pay-btn" onClick={() => onPay({ kind: "line", id: info.line_id, payee: l.payee, amount: info.amount, mechanism: info.mechanism })}>Pay</Button>
+                    ) : p.phase === "ready" && info?.blocker ? (
+                      <span className="text-xs text-amber-800" data-testid="line-blocker">{info.blocker}</span>
+                    ) : null}
+                  </div>
+                );
+              })}
             </div>
           </div>
         ))}
@@ -450,7 +530,9 @@ function CompanyDialog({ state, onClose, onDone, onError }) {
   React.useEffect(() => { setAmount(item?.amount != null ? String(item.amount) : ""); setNote(""); }, [item?.id, target]);
   const needsAmount = COMPANY_STATES_NEEDING_AMOUNT.includes(target);
   const m = useMutation({ mutationFn: () => setCompanyItemState(item.id, target, amount, note), onSuccess: onDone, onError });
-  const blocked = needsAmount && (amount === "" || Number(amount) < 0);
+  // A row marked Paid by hand can only be reopened with a note (the database requires it too).
+  const reopening = item?.state === "paid" && target !== "paid";
+  const blocked = (needsAmount && (amount === "" || Number(amount) < 0)) || (reopening && !note.trim());
   return (
     <Dialog open={!!state} onOpenChange={(v) => { if (!v) onClose(); }}>
       <DialogContent className="max-w-md">
@@ -463,7 +545,7 @@ function CompanyDialog({ state, onClose, onDone, onError }) {
           <Input type="number" min="0" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} />
         </div>
         <div className="space-y-1">
-          <Label className="text-xs">Note (optional)</Label>
+          <Label className="text-xs">{reopening ? "Note — required (why is this row being reopened?)" : "Note (optional)"}</Label>
           <Textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} />
         </div>
         <DialogFooter>
