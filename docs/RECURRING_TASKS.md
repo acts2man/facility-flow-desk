@@ -197,3 +197,21 @@ The recurring-tasks proof script runs in the database. It does **not** run the e
 
   The transportation payout task is **not** a template. The existing `transportation-payment-tasks-daily` job is unchanged.
 - **Every other week from a start date:** not supported. See the PR notes for what adding it would involve. Not built.
+
+## Payout templates (migration 20261118044356, owner decisions 2026-11-18)
+
+- **New cadence `every_other_week`:** `weekday` + `anchor_date` (the first scheduled date, which must fall on that weekday). Scheduled dates are the anchor and every 14 days after it, never before it; a non-work day moves by `non_work_day_rule`.
+- **New column `create_work_days_before`** (0–10, default 0): the copy is created that many work days **before** the scheduled date. `due_work_days` still counts from the creation day. Every existing template has 0 and behaves exactly as before (proof P9: new rule = old rule on every day Nov 2026 – Dec 2027).
+- **Holiday added:** 2027-07-05, Independence Day (observed).
+- **Templates** (all paused; role `executive_director`, backups on, shared mode, no reviewer, normal priority; today Javier Castro, Mark Labella and Nina Johnson):
+
+| Template | Schedule | Created | Due |
+|---|---|---|---|
+| Caregiver payout prep | every other Friday from Fri 2026-12-04, business day before (Jan 1 2027 → Thu Dec 31 2026) | 4 work days before payout | 2 work days before payout |
+| Admin payout prep (5th) | the 5th, business day before | 3 work days before payout | the work day before payout |
+| Admin payout prep (20th) | the 20th, business day before | 3 work days before payout | the work day before payout |
+
+- **First dates:** Caregiver: Mon Nov 30 → due Wed Dec 2 (payout Dec 4); Mon Dec 14 → Wed Dec 16; Thu Dec 24 → Tue Dec 29 (payout Thu Dec 31); Mon Jan 11 → Wed Jan 13. Admin 5th: Tue Dec 1 → Thu Dec 3 (payout Fri Dec 4); Wed Dec 30 → Mon Jan 4 (payout Tue Jan 5). Admin 20th: Tue Dec 15 → Thu Dec 17 (payout Fri Dec 18); Fri Jan 15 → Tue Jan 19 (payout Wed Jan 20).
+- **Instructions (owner's words):** Caregiver: "Complete payout preview, set up all ACH transfers in banks, and send live check preparations to accountant by 7AM the day before payout." Admin: "Complete any manual adjustments for deductions or bonuses before payout day."
+- **Team Hub:** the dates follow the holidays table. "Caregiver Payout Dates 2026-2027" lists Fri Jan 1 2027 (owner decision: Thu Dec 31 2026) and needs updating; "Administrator Payout Dates 2026-2027" already lists Fri Jul 2 2027, which now matches.
+- **Proof:** `supabase/tests/recurring_tasks/03_payout_templates_rollback_test.sql`, plus a re-run of the two existing proof files with this migration added (the three new templates removed inside that rolled-back run so the original counts apply).
