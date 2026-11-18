@@ -27,10 +27,12 @@ import SupplementalAssessments from "@/components/assessment/SupplementalAssessm
 import CockpitHeader from "@/components/leads/CockpitHeader";
 import NextBestActionBanner from "@/components/leads/NextBestActionBanner";
 import LeadTimeline from "@/components/leads/LeadTimeline";
+import MasterCareLongTermCard from "@/components/leads/MasterCareLongTermCard";
 import { STAGE_MAP } from "@/lib/assessmentPipeline";
 import { canSkipToPlaced, canConvertToResident } from "@/lib/permissions";
 import { useAuth } from "@/lib/AuthContext";
 import { sourceLabel, transitionLabel, agentUseLabel, facilityLabel, AGENT_PAYOUT_HELPER, leadMissingSource, leadMissingPayer } from "@/lib/leadCardFields";
+import { isMCLongTermLead, canUseMcLtTrack } from "@/lib/mcLongTermTrack";
 import TentativeHoldSummary from "@/components/leads/TentativeHoldSummary";
 import TentativeHoldDialog from "@/components/leads/TentativeHoldDialog";
 
@@ -191,6 +193,19 @@ export default function LeadDetail() {
   const linkedRoom = linkedBed ? rooms.find(r => r.id === linkedBed.room_id) : null;
   const linkedFacility = linkedRoom ? facilities.find(f => f.id === linkedRoom.facility_id) : null;
 
+  // MasterCare Long-Term track (PR 2). BOTH gates, decided here and passed
+  // down, so the card, the cockpit chip and the Next Best Action banner can
+  // never disagree about whether this lead is on the track:
+  //   • the lead's PRIMARY payer canonical is mastercare_long_term
+  //     (isMCLongTermLead — Recuperative and every other payer are false), and
+  //   • the signed-in user's PRIMARY functional role is one of the five
+  //     (canUseMcLtTrack).
+  // False for every other lead and every other role, and then nothing new is
+  // rendered and no mc_lt_* request is made. The database enforces the same two
+  // rules itself on every RPC; this only decides what is shown.
+  const mcLtEnabled =
+    isMCLongTermLead(lead, payerAliases) && canUseMcLtTrack(authFunctionalRole);
+
   const preAssessment = preAssessments[0];
   const inPersonAssessment = inPersonAssessments[0];
   const placementDecision = placementDecisions[0];
@@ -271,10 +286,15 @@ export default function LeadDetail() {
         lead={lead}
         rpPhone={preAssessment?.rp_phone_primary}
         rpEmail={preAssessment?.rp_email}
+        mcLtEnabled={mcLtEnabled}
       />
 
       {/* Next Best Action banner (reuses src/lib/nextBestAction.js) */}
-      <NextBestActionBanner lead={lead} />
+      <NextBestActionBanner lead={lead} mcLtEnabled={mcLtEnabled} />
+
+      {/* MasterCare Long-Term track — renders nothing unless BOTH gates pass.
+          It never writes lead.status. */}
+      <MasterCareLongTermCard leadId={id} enabled={mcLtEnabled} />
 
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 mb-5">

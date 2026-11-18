@@ -2,6 +2,8 @@ import React from "react";
 import { Zap } from "lucide-react";
 import { nextBestAction } from "@/lib/nextBestAction";
 import { calcSlaStatus } from "@/lib/assessmentPipeline";
+import { useMcLtTrack } from "@/hooks/useMcLtTrack";
+import { mcLtActionContext } from "@/lib/mcLongTermTrackView";
 
 // Urgency-styled "Next Best Action" banner shown directly under the cockpit
 // header. Reuses the pure helper from src/lib/nextBestAction.js (built in Phase 1)
@@ -16,8 +18,17 @@ const URGENCY_STYLES = {
   default: "bg-blue-50 border-blue-200 text-blue-800",
 };
 
-export default function NextBestActionBanner({ lead }) {
-  const action = nextBestAction(lead);
+// `mcLtEnabled` (PR 2) is decided by LeadDetail: the lead's primary payer is
+// MasterCare Long-Term AND the user holds one of the five roles. Only then is
+// the track read (sharing the card's query key, so no extra request) and the
+// label taken from the TRACK's stage instead of lead.status. Omitted or false —
+// every other payer and role — this banner is exactly what it was.
+export default function NextBestActionBanner({ lead, mcLtEnabled = false }) {
+  const mcLt = useMcLtTrack(lead?.id, mcLtEnabled);
+  const action = nextBestAction(
+    lead,
+    mcLtEnabled ? mcLtActionContext({ isMcLt: true, track: mcLt.track }) : null,
+  );
   if (!action) return null; // placed / closed_lost -> nothing to do
 
   const sla = calcSlaStatus(lead);
