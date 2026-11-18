@@ -680,20 +680,118 @@ There is **no deploy workflow in this repo**. `.github/workflows/` holds only pr
 
 ## 12. PIPELINE STAGES & SLA TIMERS
 
-| Stage | SLA |
-|---|---|
-| New | 24 hours |
-| Pre-Assessment Scheduled | 48 hours |
-| Pre-Assessment Complete | 48 hours |
-| In-Person Scheduled | 72 hours |
-| In-Person Complete | 48 hours |
-| Facility Tour | 48 hours |
-| Decision Pending | 24 hours |
-| Placed | Terminal |
-| Closed Lost | Terminal |
+> **Corrected 2026-11-18.** This table used to list the retired 7-step codes
+> (`new`, `pre_assess_scheduled`, `pre_assess_complete`, `in_person_scheduled`,
+> `in_person_complete`, `decision_pending`). The live `lead_status_check` has
+> **refused** those values since the pipeline revamp; they survive only as the
+> keys of `LEGACY_STATUS_MAP` in `src/lib/assessmentPipeline.js`, which maps an
+> old row onto a current column. Zero live leads carry one (checked 2026-11-18).
+
+**`lead.status` — the 8 values `lead_status_check` allows.** Definitions,
+labels, colours and SLA hours all live in ONE place:
+[`src/lib/assessmentPipeline.js`](src/lib/assessmentPipeline.js) (`MAIN_STAGES`,
+`SIDE_LANES`). Change them there and the board, the "Move to…" menu, the
+lead-detail stepper, the mobile views and `nextBestAction` all follow.
+
+| `lead.status` | Label | SLA | Notes |
+|---|---|---|---|
+| `lead` | Lead | 24 h | |
+| `pre_assessment` | Pre-Assessment | 48 h | |
+| `full_assessment` | Full Assessment | 72 h | |
+| `facility_tour` | Facility Tour | 48 h | `optional: true` — may be skipped |
+| `decision` | Decision | 48 h | |
+| `placed` | Placed | — | `terminal: true`, no SLA chip |
+| `on_hold_recheck` | On Hold – Recheck | — | **side lane**, no SLA chip; a move here needs a reason from `HOLD_REASONS` and defaults `recheck_due_date` to +90 days |
+| `closed_lost` | Closed – Lost | — | **side lane**, no SLA chip; a move here needs a reason from `CLOSED_LOST_REASONS` |
+
+- **The SLA is "touch to extend", not time-in-stage.** `calcSlaStatus()` measures
+  from `lead.last_activity_at`, falling back to `stage_entered_at` then
+  `created_at` — so a lead someone is actively working never goes red. Amber at
+  66% of the stage's hours, red at 100%. A `lead.snooze_until` date of today or
+  later replaces the countdown with a calm "Follow-up <Mon D>" badge.
+- SLA hours are **constants in that JS file**. There is no SLA table, and
+  `/SLAManagement` reads `SlaRule` / `SlaBreach`, which are not registered
+  entities and do not exist as tables — that page renders permanently empty.
+- The only shared writer of a stage move is
+  [`src/hooks/useLeadStageMove.js`](src/hooks/useLeadStageMove.js): it sets
+  `status`, resets `stage_entered_at` + `last_activity_at`, clears
+  `snooze_until`, and writes one `lead_event` row.
 
 - **Lead-card fields (added 2026-10-12, pipeline revamp build 1).** `lead` gained `target_facility_id`, `is_transition` / `transition_from` / `transition_to`, `secondary_payer_alias_id`, `payer_notes`, `source_other`, `using_agent`, `agent_payment_type`, `agent_payment_amount`, and `lead_source_check` now also allows the four new Source names. They are display/record only. The allowed transition pairs and Source list live in `src/lib/leadCardFields.js`, mirrored by the migration's CHECKs, and a test fails if the two drift. **The `agent_payment_*` / `using_agent` fields are intentional groundwork:** Troy plans to connect them to agent payouts in a later build, once agent contracts are collected. Until that build, nothing may calculate or pay from them.
 - **Tentative hold (added 2026-10-12, pipeline revamp build 2).** `lead.target_room_id` / `target_bed_id` (NULL = room-only hold) / `expected_move_in_date`. It is a **note on the lead only**: it never creates an Assignment, never writes `bed.status`, and never feeds occupancy counts, billing, bookable openings or the room Mismatch flag (do NOT reuse the ReserveBedSheet pattern, which creates a `reserved` Assignment). The Vacancy Tracker shows each hold as **its own Tentative card** in the room's bed grid (sky blue `#e0f2fe`, dashed `#0284c7`, TENTATIVE pill, initials, name, status pill, "Move-in: <date>" or "Move-in date: not set"); bed tiles keep their real colors and the header shows "Tentative move-ins N" (cards on the board) separately from Occupied/Vacant. Shown while the lead is open, and hides it when `lead.status` is `placed` / `closed_lost` (derived, no cleanup job). CHECKs: bed requires room, room requires target home; trigger `lead_tentative_hold_validate` keeps the bed in the room and the room in the target home; trigger `lead_tentative_hold_audit` writes one `audit_log` row per set / changed / cleared. Pure helpers: `src/lib/tentativeHold.js`; the only write: `saveTentativeHold()` / the lead form (`Lead.update`). **Status (added 2026-10-13):** `lead.tentative_status` (8 values, CHECK `lead_tentative_status_check`, labels in `public.lead_tentative_status_label()`) and `tentative_status_other` (required non-blank only for `other`, NULL otherwise); a status needs a target room. The values and labels live in `TENTATIVE_STATUSES` in `src/lib/tentativeHold.js`; `tentativeHold.test.js` fails if the JS list, the CHECK and the label function drift. A status change lands in the same single audit row as the other hold fields.
+
+### MasterCare Long-Term lead track (added 2026-11-18, PR 1 of the build: data + rules only)
+
+> Migration `20261118145747_mc_lt_track_foundation.sql`. Proof
+> `supabase/tests/mc_lt_track/01_pr1_rollback_test.sql` (run on live inside a
+> transaction that ends in RAISE EXCEPTION: 80 PASS, 0 FAIL, nothing persisted).
+> **PR 1 adds no UI, sends no email, registers no cron job and creates no task.**
+
+A lead whose **Primary Payer is MasterCare Long-Term** goes through four extra
+stages before placement. MasterCare **Recuperative and every other payer are
+untouched** and keep today's flow and the activation wizard.
+
+- **It does NOT touch `lead.status`.** The four stages are not lead statuses, and
+  `lead_status_check` is unchanged — an MC-LT lead still moves through the
+  ordinary pipeline columns above. The track is a **separate parallel table keyed
+  to `lead_id`** (`mc_lt_track`, one row per lead). No existing trigger on `lead`
+  was created, dropped or altered (`trg_placement_payout_lead`,
+  `lead_intake_audit`, `guard_duplicate_person` and the rest are as they were).
+- **Stages, in order:** `verify_eligibility` (Verify Eligibility) →
+  `referral_packet` (Submit Referral Packet) → `wrap_packet` (Submit Wrap
+  Packet) → `approved` (Approved). The list lives in **exactly two places** —
+  `public.mc_lt_stages()` / `public.mc_lt_stage_label()` and `STAGES` in
+  [`src/lib/mcLongTermStages.js`](src/lib/mcLongTermStages.js);
+  `mcLongTermTrack.test.js` fails if they drift. To change it, replace that one
+  SQL function in a new migration and edit the constant in the same PR.
+- **The gate is the payer CANONICAL, never a name or substring:**
+  `public.is_mc_lt_lead(lead_id)` checks `payer_alias.canonical =
+  'mastercare_long_term'`; the JS twin `isMCLongTermLead()` in
+  [`src/lib/mcLongTermTrack.js`](src/lib/mcLongTermTrack.js) imports
+  `isMCLongTerm` from `payerCanonical.js` (which is **not** edited by this PR).
+- **Access:** `public.can_use_mc_lt_track()` / `canUseMcLtTrack()` — PRIMARY
+  functional role `placement_agent`, `resident_services_coordinator`,
+  `executive_director`, `app_manager` or `office_manager`. `additional_roles`, a
+  `tab_access` token and platform role `admin` do **not** widen it. The role
+  list is in `mcLongTermTrack.js` (not `permissions.js`) because PR 1 adds no
+  route; if a dedicated route is ever added, move the list to `permissions.js`
+  then so there is still only one.
+- **Everything is written through SECURITY DEFINER RPCs** — `mc_lt_track_start`,
+  `_get`, `_advance`, `mc_lt_record_navigator`, `mc_lt_log_attempt`,
+  `mc_lt_record_decision`. All three tables are RLS-on with **no policy and no
+  grant to anon or authenticated**, so a direct read or write from the browser is
+  refused (42501). Every mutator takes `p_dry_run` (default false). "Who" is
+  stamped with `effective_actor_uuid()`; "may they" always reads the real
+  `auth.uid()`. Calendar dates come from `public.mc_lt_today()` (Pacific).
+- **Stage moves are forward only, one at a time.** Leaving `verify_eligibility`
+  stamps `eligibility_checked_at/_by`; leaving `referral_packet` stamps
+  `referral_sent_at/_by`. Reaching `approved` **requires `wrap_approved_at`
+  already set**, so the Approved stage never means "waiting to hear back".
+- **Either Resident Services or placement may record a decision** (who and when
+  are always stored): `referral_accepted` (needs `referral_sent_at`),
+  `wrap_submitted` (only at the `wrap_packet` stage), `wrap_approved` (**only
+  after `wrap_submitted_at`** — also held by a CHECK). **`wrap_submitted` is a
+  deviation from the build request**, which named only the other two: without a
+  writer for `wrap_submitted_at` the "approved only after submitted" rule makes
+  approval unreachable. **Pending Troy's confirmation.**
+- **Navigator** (name required, phone and email optional) is captured at the
+  `wrap_packet` stage; `navigator_known_at` is stamped the first time and never
+  moved, which is the signal PR 4's cadence switches on.
+- **Every action writes one `mc_lt_track_event`** (`stage_change`,
+  `navigator_captured`, `followup_attempt`, the three decisions, `note`) — this
+  is what makes "every follow-up attempt tracked" and submission-to-approval time
+  answerable.
+- **Follow-up routing is STORED but not acted on** (PR 4 builds it): the work copy
+  goes to every login whose primary role is `placement_agent` (today Mike Her and
+  Jose Aranda, resolved from the role at run time, never a stored name list),
+  plus a separate copy for the `resident_services_coordinator` whose job is to
+  **chase**. Overdue by 2 business days escalates to the tier-2 person, by 5 to
+  the tier-5 people. The people live in `public.mc_lt_escalation_rule`, seeded
+  with **Nina Johnson (2 days)** and **Javier Castro + Mark Labella (5 days)**;
+  Troy is deliberately in no tier. That table **changes only by a migration**
+  (RLS on, no policy, no grant — like `weekly_insurance_spot_checkers`) and must
+  **never** move to `app_config`, which any signed-in user can write. Read it
+  through `public.mc_lt_escalation_targets()`.
 
 ---
 
