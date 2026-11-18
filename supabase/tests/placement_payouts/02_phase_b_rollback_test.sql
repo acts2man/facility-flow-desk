@@ -25,7 +25,7 @@
 create or replace function pg_temp.chk(p_name text, p_ok boolean, p_detail text default '')
 returns text language sql as $$
   select case when p_ok then 'PASS ' else 'FAIL ' end || p_name
-         || case when coalesce(p_detail, '') = '' then '' else '  [' || p_detail || ']' end || E'\n'
+         || case when coalesce(p_detail, '') = '' then '' else '  [' || left(p_detail, 200) || ']' end || E'\n'
 $$;
 
 create or replace function pg_temp.mk_lead(p_name text, p_source text, p_source_other text, p_using_agent boolean,
