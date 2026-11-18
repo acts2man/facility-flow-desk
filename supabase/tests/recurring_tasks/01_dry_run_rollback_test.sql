@@ -724,7 +724,7 @@ select 'E16 Mark done (guard in place), no reviewer, as signed-in assignee: stat
 -- Non-manager (Sophia) — every write refused, reads empty except holidays.
 do $$
 declare
-  v text; n int;
+  v text; n int; o int;
   v_task uuid := (select task_id from _run3 where template_title = 'ZZ daily Sophia' and action = 'created');
   v_occ  uuid := (select id from public.recurring_task_occurrence limit 1);
 begin
@@ -741,10 +741,15 @@ begin
   execute 'reset role';
   insert into _r (test, expected, actual) values ('F2 non-manager sees occurrences', '0', n::text);
 
+  -- F3: count as the database owner first (row security does not apply), then
+  -- as the signed-in non-manager. Same number = they can read every holiday;
+  -- the owner count must also be at least 10, so an empty table cannot pass.
+  select count(*) into o from public.holidays;
   execute 'set local role authenticated';
   select count(*) into n from public.holidays;
   execute 'reset role';
-  insert into _r (test, expected, actual) values ('F3 non-manager can read holidays', '10', n::text);
+  insert into _r (test, expected, actual) values ('F3 non-manager can read holidays (same count as the owner; owner count >= 10)',
+    o::text || ' | owner count >= 10: true', n::text || ' | owner count >= 10: ' || (o >= 10)::text);
 
   begin
     execute 'set local role authenticated';
