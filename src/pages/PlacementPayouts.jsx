@@ -17,7 +17,7 @@ import {
 } from "@/lib/placementPayoutsApi";
 import {
   COMPANY_STATES_NEEDING_AMOUNT, COMPANY_TERMS_PROMPT, PAID_OUTSIDE_NOTE, agingLabel, companyStateLabel,
-  daysLabel, feeReasonText, feeStateLabel, flagReasonLabel, groupPayouts, needsReviewReason, needsTermsPrompt, termsConflictText,
+  daysLabel, feeReasonText, feeStateLabel, flagReasonLabel, groupPayouts, needsReviewReason, needsTermsPrompt, noteBlocksSubmit, noteRequired, termsConflictText,
   nextCompanyState, previousCompanyState, ruleLabel, snapshotSourceLabel, summarizePayouts,
 } from "@/lib/placementPayouts";
 
@@ -418,10 +418,10 @@ const NOTE_COPY = {
   restore: { title: "Restore this payout", button: "Restore", help: "The payout goes back to Held / Ready. The same facts will not flag it again. Logged with your name and the time." },
   feepaid: { title: "Mark paid outside the CRM", button: "Mark paid", help: `This only marks the row — ${PAID_OUTSIDE_NOTE}.` },
   unpay: { title: "Reopen this fee", button: "Reopen", help: "Puts the fee back to Owed." },
-  reprice: { title: "Re-price from active profiles", button: "Re-price", help: "Reads the active billing profiles again with the same counting rules. Refused if a counted profile is not set up, if two share a payer type, or if the fee is already Paid. The old and new amounts are logged." },
+  reprice: { title: "Re-price from active profiles", button: "Re-price", help: "Reads the active billing profiles again with the same counting rules. Refused if a counted profile is not set up, if two share a payer type, or if the fee is already Paid. The old and new amounts are logged with your note." },
 };
 
-function NoteDialog({ state, onClose, onSubmit }) {
+export function NoteDialog({ state, onClose, onSubmit }) {
   const [note, setNote] = useState("");
   const copy = state ? NOTE_COPY[state.kind] : null;
   return (
@@ -430,12 +430,12 @@ function NoteDialog({ state, onClose, onSubmit }) {
         <DialogHeader><DialogTitle>{copy?.title}</DialogTitle></DialogHeader>
         <p className="text-sm text-muted-foreground">{state?.row?.resident_name} — {copy?.help}</p>
         <div className="space-y-1">
-          <Label className="text-xs">Note (optional)</Label>
-          <Textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} />
+          <Label className="text-xs">{noteRequired(state?.kind) ? "Note — required (why is it being re-priced?)" : "Note (optional)"}</Label>
+          <Textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} data-testid="note-input" />
         </div>
         <DialogFooter>
           <Button variant="ghost" onClick={() => { setNote(""); onClose(); }}>Cancel</Button>
-          <Button onClick={() => { const n = note; setNote(""); onSubmit(n); }}>{copy?.button}</Button>
+          <Button data-testid="note-submit" disabled={noteBlocksSubmit(state?.kind, note)} onClick={() => { const n = note; setNote(""); onSubmit(n); }}>{copy?.button}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

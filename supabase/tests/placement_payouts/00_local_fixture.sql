@@ -1,5 +1,5 @@
 -- Throwaway-cluster fixture ONLY (scripts/verify-placement-payouts-sql.sh).
--- Minimal shapes of what 20261118031500_placement_payouts_phase_a.sql reads,
+-- Minimal shapes of what 20261118042615_placement_payouts_phase_a.sql reads,
 -- taken from live 2026-11-17. Never run this against live.
 \set ON_ERROR_STOP on
 

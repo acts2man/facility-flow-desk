@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prove 20261118031500_placement_payouts_phase_a.sql against a throwaway
+# Prove 20261118042615_placement_payouts_phase_a.sql against a throwaway
 # PostgreSQL cluster: the rules, the triggers (both orders of a conversion, and
 # a forced failure that must only warn), the fee stamp, the queues, the access
 # gates, and that no payment table is written. Nothing here touches live.
@@ -23,7 +23,7 @@ export PATH
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$REPO/supabase/tests/placement_payouts"
-MIGRATION="${MIGRATION_FILE:-$REPO/supabase/migrations/20261118031500_placement_payouts_phase_a.sql}"
+MIGRATION="${MIGRATION_FILE:-$REPO/supabase/migrations/20261118042615_placement_payouts_phase_a.sql}"
 WORK="$(mktemp -d)"
 PORT="${PGPORT:-55447}"
 trap 'pg_ctl -D "$WORK/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT

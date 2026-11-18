@@ -1,6 +1,6 @@
 // Placement Payouts (Phase A): display helpers for the /placement-payouts page.
 //
-// The RULES live in the database (migration 20261118031500_placement_payouts_phase_a.sql:
+// The RULES live in the database (migration 20261118042615_placement_payouts_phase_a.sql:
 // placement_payout_rule(), the triggers, the snapshot). Nothing here decides an
 // amount. These helpers only label and total what the overview RPC returns.
 // placementPayouts.test.js pins the lists below against the migration and
@@ -56,6 +56,11 @@ export const FEE_STATES = {
   needs_review: "Needs review",
 };
 export const feeStateLabel = (v) => FEE_STATES[v] || v || "";
+
+// Dialog kinds whose note is REQUIRED (the database refuses a blank one too).
+export const NOTE_REQUIRED_KINDS = ["reprice"];
+export const noteRequired = (kind) => NOTE_REQUIRED_KINDS.includes(kind);
+export const noteBlocksSubmit = (kind, note) => noteRequired(kind) && !String(note ?? "").trim();
 
 // Why a fee is waiting / needs review (placement_fee_item.state_reason).
 export const FEE_STATE_REASONS = {

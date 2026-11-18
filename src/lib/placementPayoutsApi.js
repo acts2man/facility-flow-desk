@@ -3,6 +3,7 @@
 // and each function re-checks can_run_payout() in Postgres (42501 otherwise).
 // Nothing here touches a payment table; Phase A records no payment.
 import { supabase } from "@/lib/supabaseClient";
+import { noteBlocksSubmit } from "@/lib/placementPayouts";
 
 /** True when the error means "that database function does not exist (yet)". */
 export function isMissingFunctionError(error) {
@@ -43,4 +44,8 @@ export const saveCompanyTerms = (t) =>
 
 export const markFeePaid = (id, note) => call("placement_fee_mark_paid", { p_id: id, p_note: note || null });
 export const unmarkFeePaid = (id, note) => call("placement_fee_unmark_paid", { p_id: id, p_note: note || null });
-export const repriceFee = (id, note) => call("placement_fee_reprice", { p_id: id, p_note: note || null });
+export const repriceFee = (id, note) => {
+  // The database refuses a blank note too; failing here saves a round trip.
+  if (noteBlocksSubmit("reprice", note)) return Promise.reject(new Error("A note is required to re-price a fee."));
+  return call("placement_fee_reprice", { p_id: id, p_note: String(note).trim() });
+};

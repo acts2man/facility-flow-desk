@@ -1,4 +1,4 @@
--- Proof for 20261118031500_placement_payouts_phase_a.sql. ALWAYS ROLLED BACK.
+-- Proof for 20261118042615_placement_payouts_phase_a.sql. ALWAYS ROLLED BACK.
 --
 -- HOW TO RUN ON LIVE: paste the migration file's full text, then THIS file, into
 -- ONE execute_sql call (one implicit transaction). The DO block ends in
@@ -106,6 +106,23 @@ begin
 end $$;
 
 -- Run a client entry point as a signed-in user and RETURN its jsonb result (errors propagate).
+create or replace function pg_temp.as_user_err(p_uid uuid, p_role text, p_sql text)
+returns text language plpgsql as $$
+declare v text;
+begin
+  perform set_config('request.jwt.claim.sub', coalesce(p_uid::text, ''), true);
+  execute 'set local role ' || p_role;
+  begin
+    execute p_sql;
+    v := 'ok';
+  exception when others then
+    v := sqlstate || '|' || sqlerrm;
+  end;
+  execute 'reset role';
+  perform set_config('request.jwt.claim.sub', '', true);
+  return v;
+end $$;
+
 create or replace function pg_temp.call_json(p_uid uuid, p_sql text)
 returns jsonb language plpgsql as $$
 declare v jsonb;
@@ -143,7 +160,7 @@ declare
   l_conf uuid; r_conf uuid; l_pearl2 uuid; r_pearl2 uuid; l_fail uuid; r_fail uuid; l_b uuid; r_b uuid;
   p record; i record; fi record; ln record; v jsonb; x jsonb; n int; s numeric; txt text; sq text;
   l_miss uuid; r_miss uuid; l_dayb uuid; r_dayb uuid; l_setup uuid; r_setup uuid; l_mix uuid; r_mix uuid; l_dup uuid; r_dup uuid; l_nulls uuid; r_nulls uuid;
-  l_l1200 uuid; r_l1200 uuid; l_leq uuid; r_leq uuid; prof2 uuid; prof3 uuid;
+  l_l1200 uuid; r_l1200 uuid; l_leq uuid; r_leq uuid; prof2 uuid; prof3 uuid; v_repriced timestamptz; v_note text;
   p_id uuid; prof uuid; arr jsonb; blocked_n int := 0; blocked_ok int := 0; fail_lines text;
 begin
   perform set_config('app.suppress_duplicate_check', 'on', true);
@@ -454,18 +471,32 @@ begin
                             exists (select 1 from public.audit_log a where a.entity_type = 'placement_fee_item' and a.entity_id = fi.id::text and a.action = 'update'
                                      and (a.field_changes -> 'fee_amount' ->> 'old')::numeric = 3250 and (a.field_changes -> 'fee_amount' ->> 'new')::numeric = 5000
                                      and a.field_changes ? 'breakdown'));
+  -- the note is required: null, empty and whitespace-only are all refused, on an otherwise valid Owed fee
+  select * into fi from public.placement_fee_item where resident_id = r_nofee;
+  v_repriced := fi.repriced_at; v_note := fi.note;
+  txt := pg_temp.as_user_err(v_exec, 'authenticated', format('select public.placement_fee_reprice(%L)', fi.id));
+  out := out || pg_temp.chk('Re-price with NO note (null) is REFUSED, 22023, clear message', txt like '22023|%a note is required%', txt);
+  txt := pg_temp.as_user_err(v_exec, 'authenticated', format('select public.placement_fee_reprice(%L, %L)', fi.id, ''));
+  out := out || pg_temp.chk('Re-price with an EMPTY note is REFUSED, 22023, clear message', txt like '22023|%a note is required%', txt);
+  txt := pg_temp.as_user_err(v_exec, 'authenticated', format('select public.placement_fee_reprice(%L, %L)', fi.id, E'  \t \n '));
+  out := out || pg_temp.chk('Re-price with a WHITESPACE-only note is REFUSED, 22023, clear message', txt like '22023|%a note is required%', txt);
+  select * into fi from public.placement_fee_item where resident_id = r_nofee;
+  out := out || pg_temp.chk('...the three refused calls changed nothing (fee, rate, re-priced stamp)', fi.fee_amount = 5000 and fi.rate_total = 10000 and fi.repriced_at is not distinct from v_repriced and fi.note is not distinct from v_note and fi.state = 'owed');
+  txt := pg_temp.as_user_err(v_exec, 'authenticated', format('select public.placement_fee_reprice(%L, %L)', fi.id, '  second look  '));
+  select * into fi from public.placement_fee_item where resident_id = r_nofee;
+  out := out || pg_temp.chk('...the same fee WITH a note is accepted (so the note was the only reason), note stored trimmed', txt = 'ok' and fi.note = 'second look' and fi.note is distinct from v_note, txt || ' / note ' || coalesce(fi.note, '-'));
   prof2 := (select id from public.billing_profile where resident_id = r_nofee and payer_name = 'New second payer');
   update public.billing_profile set billing_setup_complete = false where id = prof2;
-  txt := pg_temp.as_user(v_exec, 'authenticated', format('select public.placement_fee_reprice(%L)', fi.id));
+  txt := pg_temp.as_user(v_exec, 'authenticated', format('select public.placement_fee_reprice(%L, %L)', fi.id, 'try again'));
   out := out || pg_temp.chk('Re-price REFUSED while a counted profile is not setup-complete', txt = '22023', 'sqlstate ' || txt);
   update public.billing_profile set billing_setup_complete = true, payer_type = (select payer_type from public.billing_profile where id = prof) where id = prof2;
-  txt := pg_temp.as_user(v_exec, 'authenticated', format('select public.placement_fee_reprice(%L)', fi.id));
+  txt := pg_temp.as_user(v_exec, 'authenticated', format('select public.placement_fee_reprice(%L, %L)', fi.id, 'try again'));
   out := out || pg_temp.chk('Re-price REFUSED while two counted profiles share a payer type', txt = '22023', 'sqlstate ' || txt);
   update public.billing_profile set payer_type = 'pt_New second payer' where id = prof2;
   select * into fi from public.placement_fee_item where resident_id = r_nofee;
   out := out || pg_temp.chk('...a refused re-price left the fee untouched', fi.fee_amount = 5000 and fi.state = 'owed');
   select * into fi from public.placement_fee_item where resident_id = r_mc;
-  txt := pg_temp.as_user(v_exec, 'authenticated', format('select public.placement_fee_reprice(%L)', fi.id));
+  txt := pg_temp.as_user(v_exec, 'authenticated', format('select public.placement_fee_reprice(%L, %L)', fi.id, 'try again'));
   out := out || pg_temp.chk('Re-price REFUSED on a fee that is not Owed (Needs terms)', txt = '22023', 'sqlstate ' || txt);
   select * into fi from public.placement_fee_item where resident_id = r_nofee;
   txt := pg_temp.as_user(v_exec, 'authenticated', format('select public.placement_fee_mark_paid(%L, %L)', fi.id, 'paid outside the CRM'));
@@ -475,7 +506,7 @@ begin
   select * into fi from public.placement_fee_item where resident_id = r_nofee;
   out := out || pg_temp.chk('Reopen a Paid fee -> Owed', fi.state = 'owed');
   txt := pg_temp.as_user(v_exec, 'authenticated', format('select public.placement_fee_mark_paid(%L)', fi.id));
-  txt := pg_temp.as_user(v_exec, 'authenticated', format('select public.placement_fee_reprice(%L)', fi.id));
+  txt := pg_temp.as_user(v_exec, 'authenticated', format('select public.placement_fee_reprice(%L, %L)', fi.id, 'try again'));
   out := out || pg_temp.chk('Re-price REFUSED on a Paid fee', txt = '22023', 'sqlstate ' || txt);
   txt := pg_temp.as_user(v_exec, 'authenticated', format('select public.placement_fee_unmark_paid(%L)', fi.id));
 

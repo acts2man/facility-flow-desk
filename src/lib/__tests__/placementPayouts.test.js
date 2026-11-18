@@ -11,14 +11,14 @@ import {
   PLACEMENT_PAYEES, PLACEMENT_CUTOFF, PLACEMENT_HOLD_DAYS, PLACEMENT_TOTAL_NO_OUTSIDE_FEE, PLACEMENT_TOTAL_OUTSIDE_FEE,
   LLC_PLACEMENT_PAYEE, COMPANY_STATES, companyStateLabel, nextCompanyState, previousCompanyState, needsTermsPrompt,
   summarizePayouts, groupPayouts, flagReasonLabel, feeStateLabel, ruleLabel, needsReviewReason, snapshotSourceLabel,
-  daysLabel, agingLabel, PAID_OUTSIDE_NOTE, COMPANY_TERMS_PROMPT, FLAG_REASONS, feeReasonText, termsConflictText,
+  daysLabel, agingLabel, PAID_OUTSIDE_NOTE, COMPANY_TERMS_PROMPT, FLAG_REASONS, feeReasonText, termsConflictText, noteRequired, noteBlocksSubmit,
 } from "@/lib/placementPayouts";
 import { canAccess, canViewPayRates } from "@/lib/permissions";
 import { buildNavGroups, ALL_NAV_ITEMS } from "@/lib/navConfig";
 
 const root = process.cwd();
 const read = (p) => readFileSync(join(root, p), "utf8");
-const MIG_NAME = "20261118031500_placement_payouts_phase_a.sql";
+const MIG_NAME = "20261118042615_placement_payouts_phase_a.sql";
 const MIG = read(`supabase/migrations/${MIG_NAME}`);
 // SQL without comments (so a word in a comment cannot satisfy or break a check).
 const SQL = MIG.replace(/--[^\n]*/g, "");
@@ -212,7 +212,31 @@ describe("review fixes: missing discharge date, fee timing, outside-company amou
     const page = read("src/pages/PlacementPayouts.jsx");
     expect(page).toMatch(/f\.state === "owed" && \(\s*<div className="flex flex-wrap gap-2">[\s\S]*?Re-price from active profiles/);
     expect(page.match(/>Re-price from active profiles<\/Button>/g).length).toBe(1);
-    expect(read("src/lib/placementPayoutsApi.js")).toMatch(/repriceFee = \(id, note\) => call\("placement_fee_reprice"/);
+    expect(read("src/lib/placementPayoutsApi.js")).toMatch(/export const repriceFee = \(id, note\) => \{[\s\S]*?call\("placement_fee_reprice"/);
+  });
+  it("re-price needs a note: the database refuses a blank one (after the payout gate, before any read)", () => {
+    const iGate = reprice.indexOf("can_run_payout()");
+    const iNote = reprice.indexOf("p_note !~ '[^[:space:]]'");
+    const iRead = reprice.indexOf("select * into fi from public.placement_fee_item");
+    expect(iGate).toBeGreaterThan(-1);
+    expect(iGate).toBeLessThan(iNote);
+    expect(iNote).toBeLessThan(iRead);
+    expect(reprice).toMatch(/if p_note is null or p_note !~ '\[\^\[:space:\]\]' then\s+raise exception 'placement_fee_reprice: a note is required \(say why the fee is being re-priced\)' using errcode = '22023';/);
+  });
+  it("helpers: a blank / whitespace-only note blocks re-price; other dialogs stay optional", () => {
+    expect(noteRequired("reprice")).toBe(true);
+    for (const k of ["confirm", "restore", "feepaid", "unpay"]) expect(noteRequired(k)).toBe(false);
+    for (const blank of [undefined, null, "", "   ", "\t\n "]) expect(noteBlocksSubmit("reprice", blank)).toBe(true);
+    expect(noteBlocksSubmit("reprice", "profile rate changed")).toBe(false);
+    expect(noteBlocksSubmit("feepaid", "")).toBe(false);
+    expect(noteBlocksSubmit("confirm", null)).toBe(false);
+  });
+  it("the dialog disables its button from the same helper, and the API refuses a blank note before calling", () => {
+    const page = read("src/pages/PlacementPayouts.jsx");
+    expect(page).toMatch(/<Button data-testid="note-submit" disabled=\{noteBlocksSubmit\(state\?\.kind, note\)\}/);
+    expect(page).toMatch(/noteRequired\(state\?\.kind\) \? "Note — required/);
+    const api = read("src/lib/placementPayoutsApi.js");
+    expect(api).toMatch(/if \(noteBlocksSubmit\("reprice", note\)\) return Promise\.reject\(new Error\("A note is required to re-price a fee\."\)\);\s+return call\("placement_fee_reprice"/);
   });
 });
 

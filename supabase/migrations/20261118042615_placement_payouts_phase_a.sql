@@ -951,8 +951,10 @@ end $fn$;
 
 -- Re-price an OWED fee from the active profiles (same counting rules as the first
 -- stamp). Never a Paid fee. Refuses, with a plain reason, when the profiles are not
--- all set up, share a payer type, are not monthly, or there are none. The audit
--- trigger records the old and new fee_amount / rate_total / breakdown.
+-- all set up, share a payer type, are not monthly, or there are none. A note (why
+-- it is being re-priced) is REQUIRED: null / empty / whitespace-only is refused
+-- (22023), after the payout gate. The audit trigger records the old and new
+-- fee_amount / rate_total / breakdown and the note.
 create or replace function public.placement_fee_reprice(p_id uuid, p_note text default null)
 returns jsonb language plpgsql security definer set search_path = public as $fn$
 declare
@@ -962,6 +964,9 @@ declare
 begin
   if not public.can_run_payout() then
     raise exception 'placement_fee_reprice: payout access required' using errcode = '42501';
+  end if;
+  if p_note is null or p_note !~ '[^[:space:]]' then
+    raise exception 'placement_fee_reprice: a note is required (say why the fee is being re-priced)' using errcode = '22023';
   end if;
   select * into fi from public.placement_fee_item where id = p_id for update;
   if not found then raise exception 'placement_fee_reprice: row not found' using errcode = '22023'; end if;
