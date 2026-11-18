@@ -101,6 +101,7 @@ export const SEARCHABLE_PAGES = [
   { label: "Legal Documents", path: "/documents?category=legal_document", section: "Documents", keywords: ["legal"] },
   { label: "Facility Documents", path: "/documents?category=facility_document", section: "Documents", keywords: ["facility documents"] },
   { label: "Staff Documents", path: "/documents?category=staff_document", section: "Documents", keywords: ["staff documents"] },
+  { label: "Bi-Weekly Time Sheet", path: "/documents", section: "Documents", keywords: ["time sheet","timesheet","bi weekly"] },
 
   // ── Reports ────────────────────────────────────────────────────────────────
   { label: "Profitability", path: "/profitability", section: "Reports", keywords: ["profit", "margin", "p&l", "p & l", "pl", "pnl", "profit and loss", "income statement"] },

@@ -13,7 +13,7 @@ import {
   Calculator, DollarSign, FileText, Brain, ClipboardList, Activity, Heart,
   FileCheck, Folder, Upload, Search, ChevronRight, Eye, Download, Edit,
   Share, Trash2, Loader2, Stethoscope, CreditCard, Scale, Building2, UserCog,
-  HeartHandshake, Mail
+  HeartHandshake, Mail, Clock
 } from "lucide-react";
 
 import CostBreakdownGenerator from "@/components/documents/CostBreakdownGenerator";
@@ -28,6 +28,7 @@ import AdmissionAgreement604Generator from "@/components/documents/AdmissionAgre
 import MedicalAssessmentGenerator from "@/components/documents/MedicalAssessmentGenerator";
 import MasterCareECMReferralGenerator from "@/components/documents/MasterCareECMReferralGenerator";
 import LetterheadGenerator from "@/components/documents/LetterheadGenerator";
+import BiWeeklyTimeSheetGenerator from "@/components/documents/BiWeeklyTimeSheetGenerator";
 
 const STORAGE_KEY = "saved_documents";
 
@@ -87,6 +88,7 @@ const documentGenerators = [
   { id: "medical_assessment", name: "LIC 602A - Medical Assessment", icon: Heart, color: "bg-red-100 text-red-800", description: "Medical assessment for residential care facilities for the elderly" },
   { id: "mc_ecm_referral", name: "MasterCare ECM Referral", icon: HeartHandshake, color: "bg-teal-100 text-teal-800", description: "Auto-fill the MasterCare ECM referral from assessment data and save the filled PDF to the resident's documents" },
   { id: "letterhead_letter", name: "Letterhead / Letter", icon: Mail, color: "bg-slate-100 text-slate-800", description: "Write a letter on a home's letterhead, optionally addressed RE: a resident" },
+  { id: "timesheet", name: "Bi-Weekly Time Sheet", icon: Clock, color: "bg-sky-100 text-sky-800", description: "Printable bi-weekly caregiver time sheet with name, home and dates filled in" },
 ];
 
 // admission_agreement is intentionally NOT editable: the LIC 604 flow generates a
@@ -107,6 +109,7 @@ const typeToView = {
   medical_assessment: "medical_assessment_generator",
   mc_ecm_referral: "mc_ecm_referral_generator",
   letterhead_letter: "letterhead_letter_generator",
+  timesheet: "timesheet_generator",
 };
 
 export default function Documents() {
@@ -234,6 +237,7 @@ export default function Documents() {
       medical_assessment_generator: <MedicalAssessmentGenerator {...genProps} />,
       mc_ecm_referral_generator: <MasterCareECMReferralGenerator {...genProps} />,
       letterhead_letter_generator: <LetterheadGenerator {...genProps} />,
+      timesheet_generator: <BiWeeklyTimeSheetGenerator {...genProps} />,
     };
     return generators[view] || null;
   }
