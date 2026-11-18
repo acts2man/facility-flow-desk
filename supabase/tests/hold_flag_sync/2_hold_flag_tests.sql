@@ -1,4 +1,4 @@
--- Tests for migration 20261118021500_audit_and_sync_hold_billing_flags.sql.
+-- Tests for migration 20261118043100_audit_and_sync_hold_billing_flags.sql.
 -- Everything runs in ONE transaction that ends in ROLLBACK.
 --
 -- !! This file CREATES OR REPLACES functions and triggers (it loads the migration
@@ -8,7 +8,7 @@
 --
 -- Needs 0_fixture.sql first (table shapes, the live pre-migration functions and the
 -- live FULL unique index). The two migrations are then loaded in deploy order: the
--- partial-index migration (...192000), then the sync (...192500).
+-- partial-index migration (20261118043000), then the sync (20261118043100).
 \set ON_ERROR_STOP on
 begin;
 
@@ -61,8 +61,8 @@ delete from collection_payment_plan where resident_id='aaaaaaaa-0000-0000-0000-0
 -- ---------------------------------------------------------------------------
 -- Load the migration under test (inside this transaction).
 -- ---------------------------------------------------------------------------
-\ir ../../migrations/20261118021000_resident_billing_flag_active_unique.sql
-\ir ../../migrations/20261118021500_audit_and_sync_hold_billing_flags.sql
+\ir ../../migrations/20261118043000_resident_billing_flag_active_unique.sql
+\ir ../../migrations/20261118043100_audit_and_sync_hold_billing_flags.sql
 
 select pg_temp.ok((select count(*) from pg_indexes where tablename='resident_billing_flag' and indexname='resident_billing_flag_uq') = 0
               and (select indexdef from pg_indexes where indexname='resident_billing_flag_active_uq') like '%WHERE (dismissed_at IS NULL)%',

@@ -1,5 +1,5 @@
 -- Dry run: every derived billing flag the NEW sync_resident_billing_flags(NULL)
--- (migration 20261117192500, after the partial index of 20261117192000) would ADD or
+-- (migration 20261118043100, after the partial index of 20261118043000) would ADD or
 -- DELETE if it ran for ALL residents.
 --
 -- READ-ONLY. One transaction, ends in ROLLBACK. No DDL, no writes: the new

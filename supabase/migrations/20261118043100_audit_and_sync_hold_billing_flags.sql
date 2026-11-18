@@ -27,7 +27,7 @@
 --         of the resident's current active hold (the latest hold_start among
 --         active holds). A hold that started after the dismissal gets a fresh
 --         active row; the old dismissed row stays untouched next to it. This
---         needs the partial unique index from migration ...192000.
+--         needs the partial unique index from migration 20261118043000.
 
 -- 3. A trigger on resident_hold_event (insert, update of status/resident_id,
 --    delete) runs the sync for the affected resident(s) only. Each call is
