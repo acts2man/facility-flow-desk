@@ -138,10 +138,15 @@ describe("the migration writes no payment table and opens no door", () => {
     expect(sqlBody("placement_payout_sync")).toMatch(/r\.created_at >= public\.placement_payout_go_live\(\)/);
     expect(sqlBody("placement_payout_ensure")).toMatch(/not p_force and r\.created_at < public\.placement_payout_go_live\(\)/);
   });
-  it("the version sorts after every other migration file", () => {
-    const names = readdirSync(join(root, "supabase", "migrations")).filter((n) => n.endsWith(".sql") && n !== MIG_NAME).sort();
-    expect(names[names.length - 1].slice(0, 14) < MIG_NAME.slice(0, 14)).toBe(true);
+  it("exists, is versioned, and sorts after the migrations it builds on (it need not be the repository's last)", () => {
+    // A later feature's migration will always sort after this one, so "is it last?" is not a property of this file.
+    // What matters is that it carries a 14-digit version and comes after everything it depends on.
+    const names = readdirSync(join(root, "supabase", "migrations")).filter((n) => n.endsWith(".sql")).sort();
+    expect(names).toContain(MIG_NAME);
     expect(/^\d{14}_/.test(MIG_NAME)).toBe(true);
+    for (const prev of names.filter((n) => /_(placement|transport)_/.test(n) && n !== MIG_NAME)) {
+      expect(names.indexOf(MIG_NAME), `${MIG_NAME} must sort after ${prev}`).toBeGreaterThan(names.indexOf(prev));
+    }
   });
 });
 

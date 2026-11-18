@@ -1,5 +1,7 @@
 import GithubHandoffSettings from "@/components/support/GithubHandoffSettings";
 import EngineeringQueue from "@/components/support/EngineeringQueue";
+import ActivityLog from "@/components/support/ActivityLog";
+import FollowupList from "@/components/support/FollowupList";
 import React, { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabaseClient";
@@ -234,6 +236,8 @@ export default function AIDeveloper() {
       </div>
 
       <EngineeringQueue />
+      <FollowupList />
+      <ActivityLog />
       <GithubHandoffSettings />
 
       <details className="rounded-xl border border-[#e6e9f0] bg-white dark:bg-card">
