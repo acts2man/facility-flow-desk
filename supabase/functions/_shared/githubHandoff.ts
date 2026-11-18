@@ -105,8 +105,14 @@ export async function verifySignature(secret: string, rawBody: string, header: s
 }
 
 // ---- the assignment (issue) ---------------------------------------------------------------------------------------------------------
-export type AssignmentKind = "initial" | "followup" | "implement";
-/** What the GitHub issue asks the agent to do. "autonomous" = one full cycle (investigate, implement, test, draft PR); only ever chosen for UNPROTECTED work. */
+export type AssignmentKind = "initial" | "followup" | "implement" | "assess";
+/**
+ * What the GitHub issue asks the agent to do.
+ *   "autonomous" = one full cycle (investigate, implement, test, draft PR); only ever chosen for UNPROTECTED work.
+ *   "assess"     = read a support ticket, work out what the reporter actually needs, investigate the real implementation and
+ *                  answer with a structured assessment. It changes NO file. This is the mode the CRM dispatches by itself,
+ *                  which is why it is a read: nothing an administrator has not seen can turn into a code change.
+ */
 export type IssueMode = AssignmentKind | "autonomous";
 export type AssignmentInput = {
   kind: AssignmentKind;
@@ -118,6 +124,16 @@ export type AssignmentInput = {
   clarifications?: string;               // follow-up: the administrator's redacted answers
   priorIssue?: number | null;            // follow-up / implement: the issue this continues
   plan?: { text: string; sha256: string } | null;   // implement: the approved plan, verbatim
+  /**
+   * implement: the ASSESSMENT this work comes from, verbatim, when the CRM dispatched the assignment itself (Stage C).
+   * It travels instead of an administrator's approved plan: the requirements and acceptance criteria are the ones the
+   * assessment recorded, so nobody re-types or re-interprets them between the ticket and the branch.
+   */
+  assessment?: {
+    intent?: string; classification?: string; confidence?: string; summary?: string;
+    requirements?: string[]; acceptance_criteria?: string[]; cross_module_risks?: string[];
+    regression_tests?: string[]; modules?: string[]; tables?: string[]; evidence?: string[];
+  } | null;
   /** The administrator ticked "allow automatic release if eligible" (only ever honoured for autonomous, unprotected work). Part of the approved text, so part of the hash. */
   releaseAuto?: boolean;
 };
@@ -130,6 +146,7 @@ const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…"
 const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
 
 export const MODE_TEXT: Record<IssueMode, string> = {
+  assess: "ASSESS THIS SUPPORT TICKET. Change no file and open no pull request. Work out what the reporter is trying to achieve, investigate how the CRM actually behaves today, and answer with ONE comment in the format below. The reporter is a care-home employee, not an engineer: judge the request by what the system does, never by whether they used technical words.",
   autonomous: "AUTONOMOUS RUN. In this single run: investigate, decide, implement the smallest change that fulfils the assignment, run the tests and repair failures (bounded retries), then open a DRAFT pull request and report. The administrator's approval of this assignment is the only approval needed for unprotected work; do not stop to ask for plan approval.",
   initial: "INVESTIGATE AND PLAN. Do not change any file.",
   followup: "INVESTIGATE AND PLAN (continuation). Do not change any file.",
@@ -142,11 +159,16 @@ export async function buildAssignment(i: AssignmentInput): Promise<{ title: stri
   const protectedHere = i.protectedReview || !!mod?.protectedReview;
   if (i.kind === "implement") {
     if (protectedHere) throw new Error("an implementation assignment is never created for a protected module: Claude Code produces a plan only");
-    if (!i.plan?.text || !/^[0-9a-f]{64}$/.test(i.plan.sha256)) throw new Error("an implementation assignment needs the approved plan and its sha256");
-    if (i.plan.text.trim().length > 7000) throw new Error("the approved plan is too long to send whole; shorten it and approve it again");
+    const hasAssessment = !!(i.assessment && (i.assessment.acceptance_criteria?.length));
+    if (!hasAssessment) {
+      if (!i.plan?.text || !/^[0-9a-f]{64}$/.test(i.plan.sha256)) throw new Error("an implementation assignment needs the approved plan and its sha256, or an assessment with acceptance criteria");
+      if (i.plan.text.trim().length > 7000) throw new Error("the approved plan is too long to send whole; shorten it and approve it again");
+    }
   }
-  // Protected work stays plan-only. Unprotected investigation / follow-up assignments run the whole cycle autonomously. (An explicit "implement" keeps its meaning.)
-  const mode: IssueMode = i.kind === "implement" ? "implement" : protectedHere ? i.kind : "autonomous";
+  // An assessment is a read, so it is the same in a protected area - what it may lead to is not. Otherwise: protected work stays
+  // plan-only, and unprotected investigation / follow-up assignments run the whole cycle autonomously ("implement" keeps its meaning).
+  const mode: IssueMode = i.kind === "assess" ? "assess" : i.kind === "implement" ? "implement" : protectedHere ? i.kind : "autonomous";
+  if (i.kind === "assess" && i.releaseAuto) throw new Error("an assessment never releases anything");
   i = { ...i, subject: cleanText(i.subject), report: cleanText(i.report), clarifications: i.clarifications === undefined ? undefined : cleanText(i.clarifications), plan: i.plan ? { ...i.plan, text: cleanText(i.plan.text) } : i.plan };
   const lines: string[] = [];
   lines.push("## Engineering assignment (generated by the CRM, approved by an administrator)", "");
@@ -161,10 +183,51 @@ export async function buildAssignment(i: AssignmentInput): Promise<{ title: stri
   lines.push("", "## Report (redacted)", "", `**${oneLine(i.subject)}**`, "", clip(i.report.trim(), 4000) || "(no description)");
   if (i.clarifications?.trim()) lines.push("", "## Administrator's answers (redacted)", "", clip(i.clarifications.trim(), 3000));
   if (i.kind === "implement" && i.plan) lines.push("", `## Approved plan (sha256 \`${await sha256Hex(i.plan.text.trim())}\` of the trimmed text below)`, "", i.plan.text.trim());
+  if (i.kind === "implement" && i.assessment?.acceptance_criteria?.length) {
+    const a = i.assessment;
+    const bullets = (label: string, xs?: string[]) => (xs?.length ? ["", `**${label}**`, ...xs.map((x) => `- ${cleanText(x)}`)] : []);
+    lines.push("", "## The assessment this comes from (recorded by the earlier assessment run - implement THIS, do not re-scope it)", "",
+      `- Intent: ${oneLine(cleanText(a.intent ?? ""))}`,
+      `- Kind: ${a.classification ?? "not stated"} (confidence ${a.confidence ?? "unknown"})`,
+      ...(a.summary ? [`- Summary: ${oneLine(cleanText(a.summary))}`] : []),
+      ...bullets("Requirements", a.requirements),
+      ...bullets("Acceptance criteria - each one needs a test or a stated reason it cannot have one", a.acceptance_criteria),
+      ...bullets("Cross-module risks the assessment found", a.cross_module_risks),
+      ...bullets("Existing tests that must still pass", a.regression_tests),
+      ...bullets("What the assessment read", a.evidence),
+      "",
+      "If the work turns out to need anything protected (billing, payroll, payments, access control, resident data, the database, CI, agent configuration), or the acceptance criteria turn out to be wrong, STOP: post a plan comment, add `care-hub:protected-review`, and change nothing.",
+      "Check the knowledge system before you code and record what you verified afterwards (`node scripts/agent/knowledge.mjs query --text \"...\"`, `arch.mjs db <table>`, then `knowledge.mjs add` / `repin`). A pull request that changes a file the knowledge store cites must re-pin that record, and CI fails if it does not.");
+  }
+  if (mode === "assess") {
+    lines.push("", "## What the assessment must answer", "",
+      "1. **Intent** - what the reporter is trying to achieve, in their terms. Not a restatement of the subject.",
+      "2. **What the CRM does today** - traced in the code, with `path:line`. Check the DATABASE too, not just the client: `node scripts/agent/knowledge.mjs query --text \"<terms>\"` for what is already known, and `ARCH_ROOT=\"$PWD\" ARCH_DB_INDEX=/tmp/db.json node infra/agent/tools/arch.mjs db <table> | fn <name> | users <table>` for real columns, policies, triggers and SECURITY DEFINER functions. Most of the schema has no CREATE TABLE in the repository, so never infer a column or a constraint from client code.",
+      "3. **Which kind of request it is**, exactly one: `bug` (behaves other than designed), `missing_feature` (works as built, lacks what they need), `data_problem` (code fine, specific records wrong), `configuration_problem` (a setting, role, mapping), `training_request` (the CRM already does it and they need to be shown how), `workflow_conflict` (two rules in the CRM contradict each other, or a guard blocks the real-world process), `incomplete_requirements` (what they ask for is not yet decided), `needs_info` (you cannot tell without an answer from them).",
+      "   A ticket that READS like a how-to question is only `training_request` if you found the working path and can name it. If the path is blocked by a guard, a permission or a missing field, it is a `workflow_conflict` or a `missing_feature` - say so.",
+      "4. **Cross-module dependencies and regression risks** - what else writes the same tables, which triggers and policies fire, what a change here would break elsewhere.",
+      "5. **Requirements and acceptance criteria** - what would have to be true for this to be fixed, written so a later run can implement and verify it without re-reading the ticket.",
+      "", "Post exactly ONE comment whose first line is `<!-- care-hub:assessment v1 ref=" + i.ref + " -->`, then your prose, then this block (the CRM reads only this block and refuses anything it cannot read):",
+      "", "````", "```json care-hub-assessment",
+      JSON.stringify({
+        intent: "one or two sentences",
+        classification: "bug|missing_feature|data_problem|configuration_problem|training_request|workflow_conflict|incomplete_requirements|needs_info",
+        recommendation: "code_change|data_change|config_change|training_reply|needs_info|no_action",
+        protected_area: false, confidence: "high|medium|low",
+        modules: ["domain ids from docs/agent/context/domains.json"], tables: ["table names"],
+        requirements: ["what must be true"], acceptance_criteria: ["how a reviewer checks it"],
+        cross_module_risks: ["what else this touches and why it matters"], regression_tests: ["existing tests that must still pass"],
+        questions: ["only if you genuinely cannot decide without an answer"], evidence: ["path:line or migration file"],
+        summary: "two or three sentences for the administrator",
+      }, null, 1),
+      "```", "````", "",
+      "`recommendation: code_change` needs at least one acceptance criterion; `needs_info` needs at least one question; `protected_area: true` if the work would touch billing, payroll, payments, access control, resident data, the database, CI or agent configuration. Ask a question ONLY when you cannot assess without the answer - an assessment that says \"it depends\" is not an assessment.");
+  }
   lines.push("", "## Constraints (non-negotiable)", "",
     "- This issue contains no resident, medical, financial-account or credential data and must not be enriched with any. If you need data, ask for it in a comment instead.",
     "- You have no production database access and must not ask for any. Work from the repository only.",
     ...(mode === "autonomous" ? ["- Stay inside the assignment: change only what it needs (at most 15 files). If it turns out to need protected files (billing, payroll, access control, database, CI, agent configuration), stop, post a plan comment and add `care-hub:protected-review` instead of changing them.", "- Ask a question only when essential information is missing or you hit a genuine blocker; make ordinary technical decisions yourself."] : []),
+    ...(mode === "assess" ? ["- This is an assessment: change no file, create no branch, open no pull request. If you believe the fix is obvious, say so in the assessment; the administrator decides whether anything is built."] : []),
     "- Never merge, never deploy, never push to `main`. Work only on a `claude/` branch and open a **draft** pull request.",
     "- Follow the repository's CLAUDE.md and the protected-path list in `docs/agent/CLAUDE_CODE_SCHEDULED_TASK.md`.",
     `- Put \`care-hub-ref: ${i.ref}\` on its own line in any pull request body, and answer in comments that start with the markers described in that document.`);
@@ -178,7 +241,7 @@ export async function buildAssignment(i: AssignmentInput): Promise<{ title: stri
 export type Marker = { ref: string; seq: number; mode: IssueMode; protectedReview: boolean; bodySha256: string };
 /** Read the footer back (the scheduled task does the same with sha256sum). Returns null when absent or malformed. */
 export function parseMarker(body: string): Marker | null {
-  const m = /<!-- care-hub:v1 ref=([0-9a-f-]{36}) seq=(\d{1,3}) mode=(initial|followup|implement|autonomous) protected=([01]) body_sha256=([0-9a-f]{64}) -->\s*$/.exec(body ?? "");
+  const m = /<!-- care-hub:v1 ref=([0-9a-f-]{36}) seq=(\d{1,3}) mode=(initial|followup|implement|autonomous|assess) protected=([01]) body_sha256=([0-9a-f]{64}) -->\s*$/.exec(body ?? "");
   return m ? { ref: m[1], seq: Number(m[2]), mode: m[3] as IssueMode, protectedReview: m[4] === "1", bodySha256: m[5] } : null;
 }
 export async function markerMatchesBody(body: string): Promise<boolean> {
@@ -192,7 +255,7 @@ export type EventSummary =
   | { kind: "issue_label"; sender: string; issue_number: number; label: string }
   | { kind: "issue_closed" | "issue_reopened"; sender: string; issue_number: number }
   | { kind: "issue_edited"; sender: string; issue_number: number; edited_body: boolean; edited_title: boolean }
-  | { kind: "issue_comment"; sender: string; issue_number: number; comment_id: number; comment_kind: "plan" | "question" | "finding" | "result" | null; comment_text: string | null }
+  | { kind: "issue_comment"; sender: string; issue_number: number; comment_id: number; comment_kind: "plan" | "question" | "finding" | "result" | "assessment" | null; comment_text: string | null }
   | { kind: "pr"; sender: string; pr_number: number; pr_url: string; pr_draft: boolean; pr_merged: boolean; pr_state: string; pr_head_sha: string; pr_ref: string | null }
   | { kind: "check"; check_name: string; check_status: string; check_conclusion: string | null; check_head_sha: string; check_app: string | null };
 export type Ignored = { ignore: string };
@@ -223,7 +286,8 @@ export function summarizeEvent(event: string, p: any): EventSummary | Ignored {
     if (p.issue?.pull_request) return { ignore: "comment on a pull request" };
     const text = str(p.comment?.body, 9000);
     const first = text.split("\n", 1)[0];
-    const kind = /^<!-- care-hub:plan v1 ref=[0-9a-f-]{36} -->$/.test(first.trim()) ? "plan" : /^<!-- care-hub:question v1 ref=[0-9a-f-]{36} -->$/.test(first.trim()) ? "question" : /^<!-- care-hub:finding v1 ref=[0-9a-f-]{36} -->$/.test(first.trim()) ? "finding" : /^<!-- care-hub:result v1 ref=[0-9a-f-]{36} -->$/.test(first.trim()) ? "result" : null;
+    const marker = (k: string) => new RegExp(`^<!-- care-hub:${k} v1 ref=[0-9a-f-]{36} -->$`).test(first.trim());
+    const kind = marker("plan") ? "plan" : marker("question") ? "question" : marker("finding") ? "finding" : marker("result") ? "result" : marker("assessment") ? "assessment" : null;
     return { kind: "issue_comment", sender, issue_number: n, comment_id: id, comment_kind: kind, comment_text: kind ? text : null };
   }
   if (event === "pull_request") {

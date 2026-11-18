@@ -2,8 +2,9 @@
 // lead to resident, new resident dialog, Residents quick-add). State lives in
 // useDuplicatePersonCheck(); this file only renders it.
 //
-//   strong match -> red panel, Save locked until "This is a different person"
-//                   + a reason
+//   strong match -> red panel, Save locked until the user picks one of the two
+//                   acknowledgements (a different person, or the same person
+//                   returning to our care) and gives a reason
 //   weak match   -> yellow warning, never blocks
 //
 // <DuplicateReactivateHost> must be rendered OUTSIDE the form's <Dialog> so
@@ -14,13 +15,12 @@ import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ExternalLink, Loader2, RotateCcw } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import ReactivateResidentDialog from "@/components/residents/ReactivateResidentDialog";
 import { useAuth } from "@/lib/AuthContext";
 import { canReactivateResident } from "@/lib/permissions";
-import { formatDob, matchLink, matchStatusLine } from "@/lib/duplicateCheck";
+import { OVERRIDE_DIFFERENT, OVERRIDE_KINDS, formatDob, matchLink, matchStatusLine, returningOverrideApplies } from "@/lib/duplicateCheck";
 
 function MatchRow({ m, strong, canReactivate, onReactivate }) {
   const isDischarged = m.kind === "resident" && m.status === "discharged";
@@ -60,6 +60,10 @@ export default function DuplicatePersonStop({ check }) {
   const { actualFunctionalRole, actualUser } = useAuth();
   const canReactivate = canReactivateResident(actualFunctionalRole, actualUser?.role, actualUser);
   const { strong, weak, loading } = check;
+  // "The same person returning" is only offered against an existing resident record; two open leads for one person is just a
+  // duplicate lead, and the honest answer there is to open the other lead.
+  const choices = OVERRIDE_KINDS.filter((c) => c.kind === OVERRIDE_DIFFERENT || returningOverrideApplies(strong));
+  const chosen = choices.find((c) => c.kind === check.overrideKind) || null;
 
   if (!strong.length && !weak.length) {
     return loading
@@ -81,22 +85,36 @@ export default function DuplicatePersonStop({ check }) {
             ))}
           </ul>
           <div className="mt-3 space-y-2 border-t border-red-200 pt-3">
-            <label className="flex items-center gap-2 text-sm text-red-900">
-              <Checkbox
-                checked={check.confirmedDifferent}
-                onCheckedChange={(v) => check.setConfirmedDifferent(v === true)}
-              />
-              This is a different person
-            </label>
-            {check.confirmedDifferent && (
+            {/* Two acknowledgements, not one. A former resident coming back is not "a different person", and saying so to get
+                past this panel puts a false statement in the record's Administrative note (TKT-01067). */}
+            <p className="text-xs font-medium text-red-900">To continue, say which this is:</p>
+            {choices.map((c) => (
+              <label key={c.kind} className="flex items-start gap-2 text-sm text-red-900">
+                <input
+                  type="radio"
+                  className="mt-1"
+                  name="duplicate-override-kind"
+                  checked={check.overrideKind === c.kind}
+                  onChange={() => check.setOverrideKind(c.kind)}
+                />
+                <span>{c.label}</span>
+              </label>
+            ))}
+            {chosen && (
               <div>
                 <Label className="text-xs">Reason (required — saved on the new record)</Label>
                 <Textarea
                   rows={2}
                   value={check.reason}
                   onChange={(e) => check.setReason(e.target.value)}
-                  placeholder="How do you know this is a different person?"
+                  placeholder={chosen.placeholder}
                 />
+                {chosen.kind !== OVERRIDE_DIFFERENT && (
+                  <p className="mt-1 text-[11px] text-red-800">
+                    This records a new enquiry for someone already in the CRM. It does not reopen their resident record —
+                    resident services do that when the placement is agreed.
+                  </p>
+                )}
               </div>
             )}
           </div>

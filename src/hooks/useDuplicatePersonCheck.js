@@ -1,12 +1,15 @@
 // State for the duplicate person check shown by <DuplicatePersonStop>.
 // Runs the shared search (debounced) once first name, last name and DOB are
 // filled, and again on Save via checkNow(). A strong match blocks Save until
-// the user confirms "This is a different person" and gives a reason; the
-// reason then rides on the insert as duplicate_override_reason, and the
-// database trigger records the matches, who/when and the Administrative note.
+// the user picks one of the two acknowledgements (a different person, or the
+// same person returning to our care - see OVERRIDE_KINDS) and gives a reason;
+// the composed reason then rides on the insert as duplicate_override_reason,
+// and the database trigger records the matches, who/when and the
+// Administrative note.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  DUPLICATE_DEBOUNCE_MS, findPossibleDuplicates, isCheckReady, splitMatches,
+  DUPLICATE_DEBOUNCE_MS, OVERRIDE_DIFFERENT, composeOverrideReason,
+  findPossibleDuplicates, isCheckReady, splitMatches,
 } from "@/lib/duplicateCheck";
 
 const EMPTY = { strong: [], weak: [] };
@@ -19,22 +22,22 @@ export function useDuplicatePersonCheck({
 }) {
   const [matches, setMatches] = useState(EMPTY);
   const [loading, setLoading] = useState(false);
-  const [confirmedDifferent, setConfirmedDifferent] = useState(false);
+  const [overrideKind, setOverrideKind] = useState(null);
   const [reason, setReason] = useState("");
   // Kept apart from the check state: it must outlive the form closing.
   const [reactivateId, setReactivateId] = useState(null);
   const seq = useRef(0);
   const strongKeyRef = useRef("");
-  const overrideRef = useRef({ confirmed: false, reason: "" });
-  overrideRef.current = { confirmed: confirmedDifferent, reason };
+  const overrideRef = useRef({ kind: null, reason: "" });
+  overrideRef.current = { kind: overrideKind, reason };
 
   const apply = useCallback((next) => {
     const nextKey = keyOf(next.strong);
     // A different set of strong matches needs a fresh confirmation.
     if (nextKey !== strongKeyRef.current) {
       strongKeyRef.current = nextKey;
-      setConfirmedDifferent(false);
-      overrideRef.current = { ...overrideRef.current, confirmed: false };
+      setOverrideKind(null);
+      overrideRef.current = { ...overrideRef.current, kind: null };
     }
     setMatches(next);
     return next;
@@ -63,7 +66,7 @@ export function useDuplicatePersonCheck({
     strongKeyRef.current = "";
     setMatches(EMPTY);
     setLoading(false);
-    setConfirmedDifferent(false);
+    setOverrideKind(null);
     setReason("");
   }, []);
 
@@ -80,7 +83,7 @@ export function useDuplicatePersonCheck({
     return () => clearTimeout(t);
   }, [enabled, firstName, lastName, dob, run, reset, apply]);
 
-  const isBlocked = (strong, { confirmed, reason: r }) => strong.length > 0 && !(confirmed && r.trim());
+  const isBlocked = (strong, { kind, reason: r }) => strong.length > 0 && !composeOverrideReason(kind, r);
 
   /** Re-run now (Save). Resolves { blocked } — true means do not save. */
   const checkNow = useCallback(async () => {
@@ -89,12 +92,11 @@ export function useDuplicatePersonCheck({
     return { blocked: isBlocked(res.strong, overrideRef.current) };
   }, [firstName, lastName, run]);
 
-  /** Extra insert fields: the reason, only when a strong match was overridden. */
+  /** Extra insert fields: the composed reason, only when a strong match was overridden. */
   const overrideFields = useCallback(() => {
-    const { confirmed, reason: r } = overrideRef.current;
-    return matches.strong.length > 0 && confirmed && r.trim()
-      ? { duplicate_override_reason: r.trim() }
-      : {};
+    const { kind, reason: r } = overrideRef.current;
+    const composed = composeOverrideReason(kind, r);
+    return matches.strong.length > 0 && composed ? { duplicate_override_reason: composed } : {};
   }, [matches]);
 
   const requestReactivate = useCallback((residentId) => {
@@ -106,10 +108,13 @@ export function useDuplicatePersonCheck({
     strong: matches.strong,
     weak: matches.weak,
     loading,
-    saveBlocked: isBlocked(matches.strong, { confirmed: confirmedDifferent, reason }),
-    confirmedDifferent, setConfirmedDifferent,
+    saveBlocked: isBlocked(matches.strong, { kind: overrideKind, reason }),
+    overrideKind, setOverrideKind,
+    // Kept for callers written against the single-checkbox version: ticking it means "a different person".
+    confirmedDifferent: overrideKind !== null,
+    setConfirmedDifferent: (v) => setOverrideKind(v ? OVERRIDE_DIFFERENT : null),
     reason, setReason,
     checkNow, overrideFields, reset,
     reactivateId, requestReactivate, clearReactivate: () => setReactivateId(null),
-  }), [matches, loading, confirmedDifferent, reason, checkNow, overrideFields, reset, reactivateId, requestReactivate]);
+  }), [matches, loading, overrideKind, reason, checkNow, overrideFields, reset, reactivateId, requestReactivate]);
 }

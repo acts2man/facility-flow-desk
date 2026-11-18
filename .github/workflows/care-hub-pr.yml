@@ -56,6 +56,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0        # the knowledge re-pin gate below diffs this pull request against its base
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -65,3 +67,17 @@ jobs:
       # That harness is protected code (scripts/**, infra/**), so a pull request touching it already fails the protected-code check.
       - run: npx vitest run --exclude 'src/lib/__tests__/agentV1/**'
       - run: npm run build
+      # The knowledge system must still match the code: curated domain map, the live schema baseline (every live table described
+      # either by captured columns or by a CREATE TABLE), and the knowledge store's shape. A record whose evidence merely CHANGED
+      # does not fail here - it stops being served as fact until someone re-pins it (docs/agent/KNOWLEDGE_SYSTEM.md).
+      - run: node scripts/agent/arch-index.mjs --check
+      # The re-pin gate: a pull request that CHANGES a file the knowledge store cites as evidence must re-read that record and
+      # re-pin it (`node scripts/agent/knowledge.mjs repin --id <id>`). Without this, the store would keep reading as verified
+      # while the code it describes had moved - which is worse than having no store, because the agent would act on it.
+      # A record staled by somebody else's earlier change is NOT this pull request's problem and does not fail here.
+      # This job runs the pull request's own code, so a pull request could in principle neuter the gate - but scripts/** and
+      # .github/** are protected paths, so doing so fails the protected-code review job, which runs from the base branch.
+      - name: Knowledge records whose evidence this pull request changed must be re-pinned
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/agent/knowledge.mjs check --changed-since "${BASE_SHA}"

@@ -1,0 +1,39 @@
+{
+  "intent": "An employee needs to put a former resident who is coming back into the placement pipeline as a new lead.",
+  "classification": "workflow_conflict",
+  "confidence": "high",
+  "protected_area": false,
+  "summary": "This was filed as a how-to question, and it is not one: there is no honest path for the employee to follow. guard_duplicate_person() is a BEFORE INSERT trigger on lead and resident that refuses a strong name/date-of-birth match with check_violation hint duplicate_person unless duplicate_override_reason is set. A former resident is a strong match (find_possible_duplicate_people searches residents of ANY status, not only active ones), so the insert is refused. The form offered exactly one way to set the reason: a checkbox reading 'This is a different person'. For someone who is the same person that is a false statement, and guard_duplicate_person() writes it into the Administrative note it stamps on the record. The other route, 'Reactivate instead', is gated on canReactivateResident (app_manager, resident_services_coordinator, platform admin, or an admin/resident_services department), so a placement agent sees it disabled. A placement agent therefore had a choice between a false statement and a dead end.",
+  "requirements": [
+    "An employee who may create a lead can record a returning former resident as a new lead without stating something untrue",
+    "The reason stored on the record says which case it was, so the Administrative note the trigger writes is accurate",
+    "The existing refusal is unchanged for everyone who has no reason to give: a blank reason is still refused by the database",
+    "The returning acknowledgement is not offered where it makes no sense, and does not imply the resident record has been reopened"
+  ],
+  "acceptance_criteria": [
+    "With a strong match against a resident record, the panel offers two acknowledgements: a different person, or the same person returning to our care",
+    "Choosing the returning acknowledgement and giving a reason unlocks Save, and the value sent as duplicate_override_reason is prefixed 'Same person returning to our care - '",
+    "Choosing the different-person acknowledgement is unchanged except that its stored reason is prefixed 'Different person - '",
+    "A blank or whitespace-only reason leaves Save locked for either acknowledgement, and an unknown acknowledgement composes no reason at all",
+    "When every strong match is a lead, only the different-person acknowledgement is offered",
+    "The returning acknowledgement states that it does not reopen the resident record"
+  ],
+  "cross_module_risks": [
+    "lead and resident share one trigger function, so a change to guard_duplicate_person() would alter both create paths at once - the fix deliberately changes neither",
+    "Converting the new lead to a resident later hits the same guard again, because the discharged resident record is still a strong match and resident.source_lead_id only exempts the lead itself. The employee will be asked for a reason a second time at conversion. Linking the lead to the existing resident so that conversion reactivates rather than duplicates needs a migration and is left for human review",
+    "resident.assigned_facility_id and resident.llc_id are denormalised copies kept in step by sync_resident_from_assignment; nothing here touches placement, so no sync is involved",
+    "The lead row carries the Administrative note in lead.notes because leads have no note table, so the composed reason is visible to anyone who can read the lead"
+  ],
+  "regression_tests": [
+    "src/lib/__tests__/duplicateCheck.test.js"
+  ],
+  "evidence": [
+    "supabase/migrations/20261029132630_duplicate_person_check.sql",
+    "src/lib/duplicateCheck.js",
+    "src/hooks/useDuplicatePersonCheck.js",
+    "src/components/duplicates/DuplicatePersonStop.jsx",
+    "src/lib/permissions.js"
+  ],
+  "recommendation": "code_change",
+  "questions": []
+}
