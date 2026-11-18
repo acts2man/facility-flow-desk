@@ -1244,7 +1244,7 @@ select 'G10 open alerts left on the 4 SBA copies', '0',
 -- ── H. Cron ───────────────────────────────────────────────────────────────
 insert into _r (test, expected, actual)
 select 'H1 other cron jobs changed, added or removed', '0',
-       ((select count(*) from (select * from _cron_before except
+       ((select count(*) from (select * from _cron_before where jobname <> 'recurring-tasks-daily' except
                                 select jobid, jobname, schedule, command, active from cron.job where jobname <> 'recurring-tasks-daily') z)
       + (select count(*) from (select jobid, jobname, schedule, command, active from cron.job where jobname <> 'recurring-tasks-daily'
                                 except select * from _cron_before) z))::text
