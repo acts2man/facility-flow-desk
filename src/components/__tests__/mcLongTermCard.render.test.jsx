@@ -289,10 +289,17 @@ describe("the gate on the real component", () => {
     expect(render({ leadId: "l-1", enabled: false })).toBe("");
   });
 
-  it("and asks the database nothing at all", () => {
-    render({ leadId: "l-1", enabled: false });
-    expect(rpc.calls).toEqual([]);
-    expect(tables.calls.filter((t) => String(t).startsWith("mc_lt_"))).toEqual([]);
+  // NOTE ON WHAT THIS FILE CANNOT PROVE. Under renderToString, React Query
+  // creates its observers but never subscribes, so NO query runs — measured
+  // 2026-11-18: a render with `enabled: true` also produces zero supabase
+  // calls. An assertion here that "nothing was fetched" is therefore vacuous
+  // and would pass even with the gate broken. The gate is pinned instead by
+  // reading the source in mcLongTermTrackCard.test.js ("nothing is fetched
+  // while the gate is closed"), and the runtime proof needs a real client
+  // mount — see the jsdom note in that test.
+  it("renders no markup at all, whichever half of the gate is closed", () => {
+    expect(render({ leadId: "l-1", enabled: false })).toBe("");
+    expect(render({ leadId: null, enabled: false })).toBe("");
   });
 
   it("with the gate open it renders the card", () => {

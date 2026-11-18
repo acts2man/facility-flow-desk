@@ -8,6 +8,11 @@
  * "a team member" rather than printing a raw uuid.
  *
  * Mirrors useUploaderNames(), which maps by EMAIL for document uploaders.
+ *
+ * `enabled` is the CALLER'S GATE and it is not optional in spirit: this hook
+ * reads `user_profile`, so a caller that mounts on every page must pass false
+ * when it is not going to show a name. With it false nothing is requested and
+ * the map comes back empty.
  */
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabaseClient";
@@ -24,7 +29,7 @@ export function userNameMapById(rows = []) {
   return map;
 }
 
-export function useUserNamesById() {
+export function useUserNamesById(enabled = false) {
   const { data } = useQuery({
     queryKey: ["user-names-by-id"],
     queryFn: async () => {
@@ -34,6 +39,7 @@ export function useUserNamesById() {
       if (error) throw error;
       return userNameMapById(rows || []);
     },
+    enabled: !!enabled,
     staleTime: 5 * 60 * 1000,
   });
   return data || new Map();

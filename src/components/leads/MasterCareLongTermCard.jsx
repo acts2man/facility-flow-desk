@@ -408,7 +408,10 @@ export function MasterCareLongTermTrackView({
  */
 export default function MasterCareLongTermCard({ leadId, enabled }) {
   const qc = useQueryClient();
-  const names = useUserNamesById();
+  // `enabled` is passed to BOTH reads. useUserNamesById reads user_profile, so
+  // without the gate this card would fire that select on every lead page —
+  // including Recuperative and private-pay leads, where it renders nothing.
+  const names = useUserNamesById(enabled);
   const { exists, track, events, isLoading, error } = useMcLtTrack(leadId, enabled);
   const [actionError, setActionError] = useState(null);
   const [confirm, setConfirm] = useState(null);

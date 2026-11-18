@@ -145,6 +145,23 @@ describe("the gate: both halves, and the same flag everywhere", () => {
     expect(hook).toMatch(/export const mcLtTrackQueryKey = \(leadId\) => \["mc-lt-track", leadId\]/);
   });
 
+  it("the NAME lookup is gated too — it reads user_profile on every lead page otherwise", () => {
+    // Both of the card's reads must take the gate. useUserNamesById selects
+    // from user_profile, so an ungated call fires on a Recuperative lead, a
+    // private-pay lead and for a role with no access — pages where this card
+    // renders nothing at all.
+    //
+    // A server render cannot prove this (React Query never subscribes under
+    // renderToString, so even `enabled: true` fetches nothing there — measured
+    // 2026-11-18). These are source assertions; the runtime proof needs a real
+    // client mount, which needs a DOM environment the repo does not install.
+    const namesHook = stripComments(read("src/hooks/useUserNamesById.js"));
+    expect(namesHook).toMatch(/export function useUserNamesById\(enabled = false\)/);
+    expect(namesHook).toMatch(/enabled: !!enabled/);
+    expect(CARD_CODE).toMatch(/useUserNamesById\(enabled\)/);
+    expect(CARD_CODE).not.toMatch(/useUserNamesById\(\s*\)/);
+  });
+
   it("LeadDetail's old StageActions switch is left exactly as it was", () => {
     // PR 2 adds no third stage-action switch and does not touch the dead
     // legacy branches ('new', 'pre_assess_scheduled', ...). They are listed in
