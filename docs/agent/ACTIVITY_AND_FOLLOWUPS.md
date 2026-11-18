@@ -131,17 +131,36 @@ nominates — the independent gate decides for itself.
 
 Seeded by the migration, conditionally and idempotently (a database without that ticket records nothing):
 
-1. **The completed assessment** — recorded as an administrator-recorded historical fact with PR #1060 and
-   `docs/agent/acceptance/tkt-01067-assessment.json` as evidence. There is **no agent-produced
-   `ai_developer_assessment` row for TKT-01067** (the scheduled task's gate stopped before posting one), and this
-   migration does not invent one.
-2. **The merged lead-creation change** — recorded the same way, with the same evidence.
-3. **The remaining duplicate-resident risk** — a tracked follow-up, classified **protected** (the complete fix needs a
-   reviewed migration and possibly a change to who may reactivate a resident), status `open`, with the acceptance
-   criteria and dependencies written down.
+1. **The completed assessment.** The pipeline produced its own structured assessment of TKT-01067 live on
+   **2026-11-17 at 16:19 PT**, about seven minutes after the assessment assignment was dispatched as issue #1061. The
+   backfill records **that** row — `verified = true`, from `ai_developer_assessment` — so it is a gate-observed fact,
+   not an administrator's account of one. The administrator-recorded note about the committed artifact
+   (`docs/agent/acceptance/tkt-01067-assessment.json`) is written **only when no agent-produced assessment exists**, so
+   the log never carries two competing accounts of the same event.
+2. **The merged lead-creation change** — recorded as an administrator-recorded historical fact with PR #1060 as
+   evidence, because the pipeline never observed that merge (the change was made by hand, not by the agent).
+3. **The remaining duplicate-resident risk** — a tracked follow-up, classified **protected**, priority **high**,
+   status `open`.
 
-The follow-up cannot be closed because the assessment is complete: the thread has a finished assessment and the proof
-asserts the follow-up is still `open`.
+### What the live assessment found, and why the follow-up says what it says
+
+The agent classified the ticket `training_request` / `training_reply` with `protected_area: true`, and it was right to:
+by the time it ran, the lead-creation fix from PR #1060 was live, so an honest path existed and the reporter should
+simply be shown it — *and* told it changed on 2026-11-17, so they are not told they were mistaken.
+
+It then found something the hand-written assessment had missed. Converting such a lead does not merely ask for a second
+override: **it inserts a second resident row for the same person.** `ConvertToResidentDialog` calls `Resident.create`
+with `source_lead_id`, which exempts only the lead, so the discharged resident is still a strong match; and nothing
+downstream catches the duplicate because `resident` RLS is open, `resident_match_key` has no unique constraint and
+`trg_flag_duplicate_resident` only flags. The correct route — reactivating the resident — is a *narrower* role than
+converting (`canReactivateResident` vs `canConvertToResident`), and `reactivate_resident()` takes no lead argument, so
+reactivation leaves the new lead unconverted. A duplicate resident row would corrupt placement and billing, which
+derive from Assignment and from the denormalised copies `sync_resident_from_assignment` keeps in step.
+
+The seeded follow-up carries that finding, at **high** priority, with those acceptance criteria and dependencies.
+
+The follow-up cannot be closed because the assessment is complete: the thread has a finished assessment (now a real one)
+and the proof asserts the follow-up is still `open`.
 
 ## Known limitation
 

@@ -968,15 +968,19 @@ begin
   select l.id into v_link from public.ai_developer_github_link l where l.thread_id = v_thread and l.kind = 'assess' order by l.seq desc limit 1;
   v_owner := public.ai_dev_assess_owner();
 
-  perform public.ai_dev_activity_record('historical_note', 'success',
-    'Assessment of TKT-01067 completed and committed: the duplicate-person guard refuses a returning resident unless an '
-    || 'override reason is set, and the form offered only "this is a different person" - a false statement for the same '
-    || 'person. Recorded by an administrator from the committed artifact, not observed by the pipeline.',
-    'manual_admin', 'manual:tkt-01067:assessment-committed', '2026-11-17 16:00:00-08'::timestamptz, false,
-    v_thread, v_link, null, null, v_ticket,
-    jsonb_build_object('evidence_url', 'https://github.com/acts2man/facility-flow-desk/pull/1060',
-                       'evidence_path', 'docs/agent/acceptance/tkt-01067-assessment.json',
-                       'recorded_by_administrator', true, 'ticket_number', 'TKT-01067'), v_owner);
+  -- Only while the pipeline has produced no assessment of its own. Once the agent's structured assessment exists, the
+  -- backfill records THAT (verified, from ai_developer_assessment) and an administrator's note about the committed
+  -- artifact would be a second, weaker account of the same thing.
+  if not exists (select 1 from public.ai_developer_assessment a where a.thread_id = v_thread) then
+    perform public.ai_dev_activity_record('historical_note', 'success',
+      'Assessment of TKT-01067 completed and committed as a repository artifact before the pipeline produced one of its '
+      || 'own. Recorded by an administrator from that artifact, not observed by the pipeline.',
+      'manual_admin', 'manual:tkt-01067:assessment-committed', '2026-11-17 16:00:00-08'::timestamptz, false,
+      v_thread, v_link, null, null, v_ticket,
+      jsonb_build_object('evidence_url', 'https://github.com/acts2man/facility-flow-desk/pull/1060',
+                         'evidence_path', 'docs/agent/acceptance/tkt-01067-assessment.json',
+                         'recorded_by_administrator', true, 'ticket_number', 'TKT-01067'), v_owner);
+  end if;
 
   perform public.ai_dev_activity_record('historical_note', 'success',
     'The lead-creation change from TKT-01067 was merged to main: the duplicate panel now offers "the same person '
@@ -993,30 +997,35 @@ begin
   v_fu := public.ai_dev_followup_write(
     v_thread,
     'Converting a returning resident''s lead still meets the duplicate guard',
-    'A lead created for a returning former resident can now be saved, but converting it to a resident meets '
-    || 'guard_duplicate_person a second time: the discharged resident is still a strong match and resident.source_lead_id '
-    || 'exempts only the lead the resident came from, not the resident already on file. The employee is asked to assert '
-    || 'an override again at conversion, and nothing links the new lead to the existing resident record. The other route, '
-    || 'reactivating the resident, is gated on canReactivateResident, so a placement agent cannot take it either.',
-    'Converting a lead that was raised for a returning resident either reactivates the existing resident record or '
-    || 'records the link to it once, without asking the employee to assert a second override, and without weakening the '
+    'Creating the lead works now, but converting it to a resident meets guard_duplicate_person a second time, and an '
+    || 'override there INSERTS A SECOND RESIDENT ROW for the same person: ConvertToResidentDialog calls Resident.create '
+    || 'with source_lead_id, which exempts only the lead, so the discharged resident is still a strong match. Nothing '
+    || 'downstream catches it - resident RLS is open, resident_match_key has no unique constraint and '
+    || 'trg_flag_duplicate_resident only flags. The correct route, reactivating the resident, is a narrower role than '
+    || 'converting (canReactivateResident vs canConvertToResident), and reactivate_resident() takes no lead argument, so '
+    || 'reactivation leaves the new lead unconverted. A duplicate resident row would corrupt placement and billing, '
+    || 'which derive from Assignment and from the denormalised copies kept in step by sync_resident_from_assignment.',
+    'Converting a lead raised for a returning resident reactivates the existing resident record instead of creating a '
+    || 'second one, closes the lead it came from, and needs no second override from the employee - without weakening the '
     || 'duplicate guard for anybody else.',
-    'Owner decision first: should a returning-resident lead carry a link to the existing resident, and may conversion '
-    || 'reactivate that resident? Then one migration for the guard and the link column.',
-    'medium',
-    array['pipeline', 'residents'],
-    array['supabase/migrations/* is a protected path: the guard change needs a reviewed migration',
-          'src/lib/permissions.js is a protected path: any change to canReactivateResident needs an owner decision',
-          'ConvertToResidentDialog and the Residents quick-add share the same hook'],
-    array['A lead raised for a returning resident can be converted without the employee asserting a second override',
-          'The duplicate guard still refuses an unexplained insert for everyone else',
-          'The administrative note on the resident says the record was continued from the earlier stay'],
-    array['supabase/migrations/20261029132630_duplicate_person_check.sql',
-          'src/components/leads/ConvertToResidentDialog.jsx',
-          'src/lib/permissions.js (canReactivateResident)',
-          'docs/agent/acceptance/tkt-01067-assessment.json'],
+    'Owner decision first: may conversion reactivate the existing resident, and should the lead carry a link to it? '
+    || 'Then one reviewed migration (the link column and the guard) plus a decision on who may take that route.',
+    'high',
+    array['pipeline', 'residents', 'security-access'],
+    array['supabase/migrations/* is a protected path: the guard and the link column need a reviewed migration',
+          'src/lib/permissions.js is a protected path: canReactivateResident vs canConvertToResident is an owner decision',
+          'reactivate_resident() has no lead argument, so closing the lead needs that RPC changed too',
+          'lead and resident share guard_duplicate_person, so a change there alters both create paths at once'],
+    array['Converting a lead raised for a returning resident creates no second resident row',
+          'The existing resident record is reactivated and the lead it came from is closed',
+          'The employee is not asked to assert a second override',
+          'The duplicate guard still refuses an unexplained insert for everyone else'],
+    array['src/components/leads/ConvertToResidentDialog.jsx',
+          'supabase/migrations/20261029132630_duplicate_person_check.sql',
+          'supabase/migrations/20260723182227_reactivate_resident_rpcs.sql',
+          'src/lib/permissions.js (canReactivateResident, canConvertToResident)'],
     true,
-    'The fix needs a database migration and possibly a change to who may reactivate a resident; both are protected paths.',
+    'The fix changes resident data through a migration and touches who may reactivate a resident; both are protected paths.',
     v_link, null, v_owner);
 
   raise notice 'TKT-01067 acceptance case recorded (follow-up %)', v_fu;
