@@ -289,9 +289,9 @@ export function canCloseFromAssigneeSeat({ task, userId, coveredIds }) {
  * wrote it, so this predicate only decides what the button says and which
  * events/alerts the client records — it is never the enforcement point.
  *
- * A null reviewer is NOT a self-close here: that is the legacy reviewer-less
- * branch in submitMutation, kept for rows created before a reviewer was
- * required. Keeping the two apart matters because an Error Found report also
+ * A null reviewer is NOT a self-close here: that is the reviewer-less branch in
+ * submitMutation (the reviewer is optional on an ordinary task, so Mark done
+ * closes it). Keeping the two apart matters because an Error Found report also
  * has a null reviewer and must never close from this seat at all.
  */
 export function selfClosesOnSubmit(task) {

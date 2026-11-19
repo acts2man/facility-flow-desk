@@ -125,6 +125,7 @@
    "description": "Payments, payouts, payroll, 1099, loans, check register. Protected: money.",
    "globs": [
     "src/components/payments/**",
+    "src/components/placement/**",
     "src/components/payroll/**",
     "src/components/loans/**",
     "src/components/timesheets/**",

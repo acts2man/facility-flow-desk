@@ -445,13 +445,14 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - **Templates and holidays:** only primary role `executive_director` / `app_manager` (`public.can_manage_recurring_tasks()`). Work day = Mon–Fri not in `public.holidays`.
 > - **Recipients by role:** same rule as `_has_functional_role` (`assigned_role` or `additional_roles` as "backup"; `include_backups` per template). `user_profile.department` is never used. Resolves to nobody → platform owner + `routing_warning`.
 > - **Generated tasks:** `task_type 'recurring_task'`, `source 'auto'`, one `task_assigned` alert each, `acceptance_criteria` = instructions only, `reviewer_id` NULL unless the template names one.
-> - **Guard (`task_recurring_task_guard`):** the app cannot insert, delete, re-type or re-link these rows. Non-managers (not `executive_director` / `app_manager`) cannot change a copy's due date, assignee (the active `operations` token holder excepted) or reviewer, and cannot cancel it. They may submit it only when it already has a reviewer, and approve it only as the assignee with no reviewer (Mark done) or as the reviewer after submit. The sweep's reminder updates are unchanged. **The Tasks page must hide Delete for recurring copies** (Part 1).
+> - **Guard (`task_recurring_task_guard`):** the app cannot insert, delete, re-type or re-link these rows. Non-managers (not `executive_director` / `app_manager`) cannot change a copy's due date, assignee (the active `operations` token holder excepted) or reviewer, and cannot cancel it. They may submit it only when it already has a reviewer, and approve it only as the assignee with no reviewer (Mark done) or as the reviewer after submit. The sweep's reminder updates are unchanged. **Tasks page (Part 1):** Delete is never offered on a recurring copy (`isRecurringTask`, `src/lib/recurringTasks.js`), and Reassign on a recurring copy moves the task **before** marking the request "reassigned" (`reassignRecurringCopy`, `src/lib/taskReassignment.js`). The reviewer is optional on every ordinary task; with none, Mark done closes it (hint text in `src/lib/taskCloseHint.js`).
 > - **`resolve_alert_tasks()`** (live job that cancels tasks whose `task_id` alert was resolved) **skips `recurring_task`**: one added condition, every other type unchanged. Note: `discharge_billing_review` and the weekly-insurance PCP tasks appear exposed to the same hand-move cancel today (not changed).
 > - **Daily copies:** replaced once their due date has passed. A current recipient's copy is a miss, and so is a copy a manager moved by hand away from a recipient (counted for the original person; `recurring_task_copy`). It is recorded as ONE row per template per day in the locked `recurring_task_miss` (no write grant to anon / authenticated / service_role), listing the assignees.
 >   - Paused or ended templates' overdue copies are cancelled with "Template paused" / "Template ended" and are not counted. `skipped_day` and `merged_holiday` rows are logged, not counted.
 >   - Weekly and monthly copies stay open.
 > - **Non-work-day rule** per template (`non_work_day_rule`): `next` work day (default) or the business day `previous` (weekly / day-N monthly only).
 > - **Cron `recurring-tasks-daily`** (14:07 UTC Mon–Fri) is registered **inactive**. All 13 seed templates are **paused**.
+> - **Payout templates (migration `20261118044356_recurring_tasks_payout_templates.sql`, pending owner approval).** New cadence `every_other_week` (`weekday` + `anchor_date`, the first scheduled date; dates are anchor + 14·k, shifted by `non_work_day_rule`) and column `create_work_days_before` (0–10: the copy is created that many work days before the scheduled date; `due_work_days` still counts from creation). `generate_recurring_tasks()` now asks `recurring_task_creates_on(template, date)`; for every existing template (before = 0) that equals `recurring_task_occurs_on()`. Holiday `2027-07-05` (Independence Day observed). Three **paused** templates to `executive_director` (shared, no reviewer, normal): **Caregiver payout prep** (every other Friday from 2026-12-04, business day before, created 4 work days before payout, due 2 work days before), **Admin payout prep (5th)** / **(20th)** (business day before, created 3 work days before, due the work day before). Proof: `supabase/tests/recurring_tasks/03_payout_templates_rollback_test.sql`. The sweep branch reminds `every_other_week` copies (`REMINDED_CADENCES`).
 > - **`task-reminder-sweep`:** a recurring-tasks-only change (no weekend/holiday reminders; none for daily copies) is **planned for its own PR** and is deployed by hand. It is not in the migration PR, and `main`'s copy of the function is unchanged. Until it is deployed, recurring copies get the sweep's normal reminders and "Due today" emails.
 
 ### Placement Reports (report picker) and Former Residents
@@ -550,9 +551,9 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - **Rules** live in `src/lib/payoutStatementModel.js`: voided rows never show; amount = gross (else net), never loan/advance; only `taxable_1099` counts toward the total; Payout Date = `pay_period.pay_date`, Payment Issued = `contractor_payment.pay_date`; the pay period wins over a row's own period (listed for review); weekend/bank-holiday pay dates are flagged, never moved. The scheduled row and the duplicate check price timecards through `payout_rate_at_home()` only.
 > - **Owner decisions (2026-10-19).** A company with no EIN is **blocked** ("Add this company's EIN before printing statements."); never print "EIN: Not on file". A payer whose legal name is "Sacramento Senior Care LLC" (LLC-0013, the real payer for office staff) **prints**, with the on-screen warning kept. Weekend/holiday pay dates (e.g. Juneteenth, 2027-01-01) stay flagged only; no `pay_period` date is changed.
 
-### Placement Payouts (Phase A: data + screens, NO payment records)
+### Placement Payouts (Phase A: data + screens; Phase B payments follow below)
 
-> **Added 2026-11-17.** `/placement-payouts` (Payroll nav, in `PAYROLL_PATHS`, wrapped in `PayrollAccessGuard`, so the same seats as `/transportation-payouts`: app_manager / executive_director / office_manager). Migration `20261118042615_placement_payouts_phase_a.sql`; proof `supabase/tests/placement_payouts/01_rollback_test.sql` (live, rolled back) and `scripts/verify-placement-payouts-sql.sh` (throwaway Postgres). **Phase A writes NO payment table** (`contractor_payment`, `check_register`, `vendor`, bank tables, `intercompany_transfer`); Mike Her and Jose Aranda have no staff / vendor rows. Phase B records the real payment.
+> **Added 2026-11-17.** `/placement-payouts` (Payroll nav, in `PAYROLL_PATHS`, wrapped in `PayrollAccessGuard`, so the same seats as `/transportation-payouts`: app_manager / executive_director / office_manager). Migration `20261118042615_placement_payouts_phase_a.sql`; proof `supabase/tests/placement_payouts/01_rollback_test.sql` (live, rolled back) and `scripts/verify-placement-payouts-sql.sh` (throwaway Postgres). **Phase A writes NO payment table** (`contractor_payment`, `check_register`, `vendor`, bank tables, `intercompany_transfer`); Mike Her and Jose Aranda have **vendor** rows (Jose `583909e8-968d-487e-8ab8-cb2643890163`, Mike `c09acdda-5d4b-41c9-b225-ec7bcd7575ed`) and no `staff` rows (read from live 2026-11-18; this line earlier said "no staff / vendor rows", which was wrong about vendors). Phase B (below) records the real payment.
 >
 > - **Who is owed (owner decisions 2026-11-17):** a placement with move-in on/after 2026-11-01 (October was paid). Mike Her + Jose Aranda get a 50/50 pair of lines for EVERY qualifying placement: **$500 total ($250 each)** with no outside company, **$300 ($150 each)** when an outside company is paid. No outside fee = `MasterCare`, `Self`, `walk_in`; outside company = `Pearl's Placements`, `All About Seniors`, `My Heart for Seniors (Judith)`, `APFM`, `Caring.com`, `Care First`, `other`. A blank source, an old value (`referral` / `agency` / `website` ...), or a no-fee source with `using_agent` true is **Needs review with NO amount** (never guessed). `public.placement_payout_rule()` is the one definition; `placementPayouts.test.js` fails if it drifts from `src/lib/leadCardFields.js`.
 > - **Snapshot:** the rule inputs (source, outside company, amount rule, split) are copied onto `placement_payout` and later lead edits change nothing. A Needs review record takes new facts only through `placement_payout_recheck()` ("Recheck from lead card", logged).
@@ -561,6 +562,21 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - **Placement fee** (home pays Sacramento Senior Placement LLC, `LLC-0014`): facility_type `main` = 50% of the resident's combined monthly rate (profiles with status `active`, `billing_active` true, not soft-deleted, `end_date` null or on/after move-in; any non-monthly profile, a $0 total, or two counted profiles sharing a `payer_type` = Needs review with no amount), **stamped once** with the profile breakdown. **Fee timing (review fix 2026-11-17):** it is not priced while any counted profile has `billing_setup_complete` not true (stays Waiting for rate, `state_reason 'profile_setup_incomplete'`). An Owed fee (never Paid) can be refreshed with `placement_fee_reprice(id, note)` (page button "Re-price from active profiles"): same counting rules, same refusals, old/new amount and breakdown in the audit log. **A note is required** (null / empty / whitespace-only is refused with 22023 after the payout gate, and the dialog keeps the button disabled until one is typed). `bed_lease` / `room_and_board` = Needs terms, no amount, no direction assumed.
 > - **How records appear:** AFTER triggers on `resident` and `lead` (they only WARN on failure, so a conversion always saves) plus the page-open sync inside `placement_payout_overview()`. Both act ONLY on residents created on/after `placement_payout_go_live()` (2026-11-17 PT). Older placements need the owner-approved `placement_payout_backfill(lead_ids, false)`; its default is a dry run. No cron job.
 > - **Access:** all five tables are RLS-on with no policy and no grant to any client role; every entry point is SECURITY DEFINER and refuses anyone failing `can_run_payout()` (42501).
+
+### Placement Payouts Phase B: real payments
+
+> **Added 2026-11-18 (draft PR; not live until merged).** Migration `20261118054306_placement_payouts_phase_b.sql` (version re-checked against the live ledger before merge, rule 3 of §0A), proofs `supabase/tests/placement_payouts/02_phase_b_rollback_test.sql` (live, BEGIN … RAISE EXCEPTION) and `bash scripts/verify-placement-payouts-sql.sh` (throwaway Postgres; runs Phase A, Phase B, then Phase A again). Same seats and same page as Phase A (`can_run_payout()`; no new route). One placement at a time: each Ready row has a **Pay** button, a dry-run preview (payee, amount, paying LLC, bank, method, warnings) and a confirm. No batching.
+>
+> - **Single entry point:** `record_placement_payout(kind, id, llc, date, method, reference, bank, notes, dry_run default true)`, SECURITY DEFINER, 42501 without `can_run_payout()`, `{ok:false,error}` for refusals. **The amount is never a parameter**: it is the Phase A row's amount. The browser sends no amount (`recordPlacementPayout` has a test). A real run re-evaluates the placement first, takes row locks and an advisory lock on bank + check number, and requires the paying LLC to own the bank.
+> - **Payable only when:** the payout is active (not flagged, not cancelled-for-review), today (Pacific) is on/after move-in + 8 days, no payment is linked, and the dry run's read-only mirror of `placement_payout_evaluate` (`placement_payout_pending_flag`) would not flag it.
+> - **Jose Aranda = 1099 contractor, ACH only, paid from LLC-0014 / Chase 2327:** one `check_register` row (`check_type 'contractor'`) + one `contractor_payment` (`payment_type 'placement_commission'`, `taxable_1099` true, source `payments_ui`); the sacred quad is written as for any contractor payment and he appears in the 1099 report once (+ the amount, never twice).
+> - **Mike Her = OWNER DRAW, not 1099 (owner decision 2026-11-18):** `check_register` only, `check_type 'payment'`, category 920 "Owner Draw / Owner Contribution", memo exactly `OWNER DRAW - placement commission - not for 1099-NEC`, **no `contractor_payment` row**. He stays out of the 1099 report because the report's unlinked-register branch counts only `check_type = 'contractor'`; the proof asserts his report row and year total do not move.
+> - **Outside companies** follow the Pearl's precedent (`check_register` `contractor` + `contractor_payment`, category 430 (kept; Troy is asking his accountant), `placement_commission`). Method is a parameter. **The PAYING company is the company that owns the home the resident moved into (owner decision 2026-11-18)**, derived by `placement_resident_home(resident_id)` = Assignment -> Bed -> Room -> Facility -> `facility.llc_id` (never `Resident.llc_id`); "moved into" = the resident's FIRST assignment (earliest `start_date`), so a later transfer does not change who pays. The Pay dialog pre-selects that company and names the home; every company stays selectable and a different choice only WARNS (preview and dialog), never blocks. No assignment -> nothing pre-selected, a warning, `facility_id` NULL. The bank is pre-selected only when the chosen company has exactly one active account (`payout_default_bank_account`); otherwise it must be chosen, and it must belong to the paying company. The company payment's `contractor_payment.facility_id` is that home (so the cost lands on the home; frozen after recording by the placement guard); Mike / Jose payments keep `facility_id` NULL and are always LLC-0014 / Chase 2327. `check_register.allocations` is not set. `placement_company_terms.vendor_id` links a company to a vendor; the page lets staff pick an existing vendor or create one from a **name only** (`placement_company_vendor_create`): no tax ID / W-9 / address is entered there, so a new vendor starts with no W-9 and the usual warning shows. **CPA question for Troy:** whether placement-company fees are 1099-reportable. They are recorded the Pearl's way (reportable) until he decides.
+> - **W-9 missing = warning only** (`vendor_1099_payment_warnings`), shown in the preview, never blocks.
+> - **Locks (pay-twice protection):** `placement_payout_line` / `placement_company_item` gain nullable `check_register_id` / `contractor_payment_id`, writable only by the RPC (transaction-local flag `app.placement_payout_link`). History table `placement_payout_payment` (RLS on, no grants) keeps one **live** payment per target (partial unique indexes). While a payment is live: amount/payee/state of the row cannot change, the payment and check cannot be edited or deleted, a cleared/matched check cannot be voided, a voided one cannot be restored, and **Confirm cancelled / Restore / Recheck** refuse. **Voiding the check or the payment releases the link** (company row back to Ready to pay, pair voided, history stamped); only then can the placement be paid again.
+> - **Phase A manual "Paid" markers on outside-company rows (rule defined here):** a row marked Paid by hand has **no link**, is not payable here (blocker "Already marked paid outside the CRM"), and cannot be reopened without a note. A row with a recorded payment is read-only and shows the payment with a Check Register link. 0 such manual rows existed on 2026-11-18.
+> - **Out of scope:** the in-house `placement_fee_item` (home pays LLC-0014) keeps its manual Paid marker and mark/unmark; the RPC refuses a fee id. The Nelcha backfill (`placement_payout_backfill`) was not run.
+> - `placement_payout_overview()` now returns the Phase A overview plus a `payments` key (per-line / per-company blocker and payment summary); the page renders without that key if the migration is not applied yet.
 
 ### Pay period lock hold
 
@@ -679,20 +695,152 @@ There is **no deploy workflow in this repo**. `.github/workflows/` holds only pr
 
 ## 12. PIPELINE STAGES & SLA TIMERS
 
-| Stage | SLA |
-|---|---|
-| New | 24 hours |
-| Pre-Assessment Scheduled | 48 hours |
-| Pre-Assessment Complete | 48 hours |
-| In-Person Scheduled | 72 hours |
-| In-Person Complete | 48 hours |
-| Facility Tour | 48 hours |
-| Decision Pending | 24 hours |
-| Placed | Terminal |
-| Closed Lost | Terminal |
+> **Corrected 2026-11-18.** This table used to list the retired 7-step codes
+> (`new`, `pre_assess_scheduled`, `pre_assess_complete`, `in_person_scheduled`,
+> `in_person_complete`, `decision_pending`). The live `lead_status_check` has
+> **refused** those values since the pipeline revamp; they survive only as the
+> keys of `LEGACY_STATUS_MAP` in `src/lib/assessmentPipeline.js`, which maps an
+> old row onto a current column. Zero live leads carry one (checked 2026-11-18).
+
+**`lead.status` — the 8 values `lead_status_check` allows.** Definitions,
+labels, colours and SLA hours all live in ONE place:
+[`src/lib/assessmentPipeline.js`](src/lib/assessmentPipeline.js) (`MAIN_STAGES`,
+`SIDE_LANES`). Change them there and the board, the "Move to…" menu, the
+lead-detail stepper, the mobile views and `nextBestAction` all follow.
+
+| `lead.status` | Label | SLA | Notes |
+|---|---|---|---|
+| `lead` | Lead | 24 h | |
+| `pre_assessment` | Pre-Assessment | 48 h | |
+| `full_assessment` | Full Assessment | 72 h | |
+| `facility_tour` | Facility Tour | 48 h | `optional: true` — may be skipped |
+| `decision` | Decision | 48 h | |
+| `placed` | Placed | — | `terminal: true`, no SLA chip |
+| `on_hold_recheck` | On Hold – Recheck | — | **side lane**, no SLA chip; a move here needs a reason from `HOLD_REASONS` and defaults `recheck_due_date` to +90 days |
+| `closed_lost` | Closed – Lost | — | **side lane**, no SLA chip; a move here needs a reason from `CLOSED_LOST_REASONS` |
+
+- **The SLA is "touch to extend", not time-in-stage.** `calcSlaStatus()` measures
+  from `lead.last_activity_at`, falling back to `stage_entered_at` then
+  `created_at` — so a lead someone is actively working never goes red. Amber at
+  66% of the stage's hours, red at 100%. A `lead.snooze_until` date of today or
+  later replaces the countdown with a calm "Follow-up <Mon D>" badge.
+- SLA hours are **constants in that JS file**. There is no SLA table, and
+  `/SLAManagement` reads `SlaRule` / `SlaBreach`, which are not registered
+  entities and do not exist as tables — that page renders permanently empty.
+- The only shared writer of a stage move is
+  [`src/hooks/useLeadStageMove.js`](src/hooks/useLeadStageMove.js): it sets
+  `status`, resets `stage_entered_at` + `last_activity_at`, clears
+  `snooze_until`, and writes one `lead_event` row.
 
 - **Lead-card fields (added 2026-10-12, pipeline revamp build 1).** `lead` gained `target_facility_id`, `is_transition` / `transition_from` / `transition_to`, `secondary_payer_alias_id`, `payer_notes`, `source_other`, `using_agent`, `agent_payment_type`, `agent_payment_amount`, and `lead_source_check` now also allows the four new Source names. They are display/record only. The allowed transition pairs and Source list live in `src/lib/leadCardFields.js`, mirrored by the migration's CHECKs, and a test fails if the two drift. **The `agent_payment_*` / `using_agent` fields are intentional groundwork:** Troy plans to connect them to agent payouts in a later build, once agent contracts are collected. Until that build, nothing may calculate or pay from them.
 - **Tentative hold (added 2026-10-12, pipeline revamp build 2).** `lead.target_room_id` / `target_bed_id` (NULL = room-only hold) / `expected_move_in_date`. It is a **note on the lead only**: it never creates an Assignment, never writes `bed.status`, and never feeds occupancy counts, billing, bookable openings or the room Mismatch flag (do NOT reuse the ReserveBedSheet pattern, which creates a `reserved` Assignment). The Vacancy Tracker shows each hold as **its own Tentative card** in the room's bed grid (sky blue `#e0f2fe`, dashed `#0284c7`, TENTATIVE pill, initials, name, status pill, "Move-in: <date>" or "Move-in date: not set"); bed tiles keep their real colors and the header shows "Tentative move-ins N" (cards on the board) separately from Occupied/Vacant. Shown while the lead is open, and hides it when `lead.status` is `placed` / `closed_lost` (derived, no cleanup job). CHECKs: bed requires room, room requires target home; trigger `lead_tentative_hold_validate` keeps the bed in the room and the room in the target home; trigger `lead_tentative_hold_audit` writes one `audit_log` row per set / changed / cleared. Pure helpers: `src/lib/tentativeHold.js`; the only write: `saveTentativeHold()` / the lead form (`Lead.update`). **Status (added 2026-10-13):** `lead.tentative_status` (8 values, CHECK `lead_tentative_status_check`, labels in `public.lead_tentative_status_label()`) and `tentative_status_other` (required non-blank only for `other`, NULL otherwise); a status needs a target room. The values and labels live in `TENTATIVE_STATUSES` in `src/lib/tentativeHold.js`; `tentativeHold.test.js` fails if the JS list, the CHECK and the label function drift. A status change lands in the same single audit row as the other hold fields.
+
+### MasterCare Long-Term lead track (added 2026-11-18; PR 1 data + rules, PR 2 the card)
+
+> Migration `20261118145747_mc_lt_track_foundation.sql` (merged as #1065; live
+> objects verified 2026-11-18, ledger row `created_by = null`). Proof
+> `supabase/tests/mc_lt_track/01_pr1_rollback_test.sql` (run on live inside a
+> transaction that ends in RAISE EXCEPTION: 80 PASS, 0 FAIL, nothing persisted).
+> **Still no email, no cron job and no task** — those are PR 4.
+
+A lead whose **Primary Payer is MasterCare Long-Term** goes through four extra
+stages before placement. MasterCare **Recuperative and every other payer are
+untouched** and keep today's flow and the activation wizard.
+
+- **It does NOT touch `lead.status`.** The four stages are not lead statuses, and
+  `lead_status_check` is unchanged — an MC-LT lead still moves through the
+  ordinary pipeline columns above. The track is a **separate parallel table keyed
+  to `lead_id`** (`mc_lt_track`, one row per lead). No existing trigger on `lead`
+  was created, dropped or altered (`trg_placement_payout_lead`,
+  `lead_intake_audit`, `guard_duplicate_person` and the rest are as they were).
+- **Stages, in order:** `verify_eligibility` (Verify Eligibility) →
+  `referral_packet` (Submit Referral Packet) → `wrap_packet` (Submit Wrap
+  Packet) → `approved` (Approved). The list lives in **exactly two places** —
+  `public.mc_lt_stages()` / `public.mc_lt_stage_label()` and `STAGES` in
+  [`src/lib/mcLongTermStages.js`](src/lib/mcLongTermStages.js);
+  `mcLongTermTrack.test.js` fails if they drift. To change it, replace that one
+  SQL function in a new migration and edit the constant in the same PR.
+- **The gate is the payer CANONICAL, never a name or substring:**
+  `public.is_mc_lt_lead(lead_id)` checks `payer_alias.canonical =
+  'mastercare_long_term'`; the JS twin `isMCLongTermLead()` in
+  [`src/lib/mcLongTermTrack.js`](src/lib/mcLongTermTrack.js) imports
+  `isMCLongTerm` from `payerCanonical.js` (which is **not** edited by this PR).
+- **Access:** `public.can_use_mc_lt_track()` / `canUseMcLtTrack()` — PRIMARY
+  functional role `placement_agent`, `resident_services_coordinator`,
+  `executive_director`, `app_manager` or `office_manager`. `additional_roles`, a
+  `tab_access` token and platform role `admin` do **not** widen it. The role
+  list is in `mcLongTermTrack.js` (not `permissions.js`) because PR 1 adds no
+  route; if a dedicated route is ever added, move the list to `permissions.js`
+  then so there is still only one.
+- **Everything is written through SECURITY DEFINER RPCs** — `mc_lt_track_start`,
+  `_get`, `_advance`, `mc_lt_record_navigator`, `mc_lt_log_attempt`,
+  `mc_lt_record_decision`. All three tables are RLS-on with **no policy and no
+  grant to anon or authenticated**, so a direct read or write from the browser is
+  refused (42501). Every mutator takes `p_dry_run` (default false). "Who" is
+  stamped with `effective_actor_uuid()`; "may they" always reads the real
+  `auth.uid()`. Calendar dates come from `public.mc_lt_today()` (Pacific).
+- **Stage moves are forward only, one at a time.** Leaving `verify_eligibility`
+  stamps `eligibility_checked_at/_by`; leaving `referral_packet` stamps
+  `referral_sent_at/_by`. Reaching `approved` **requires `wrap_approved_at`
+  already set**, so the Approved stage never means "waiting to hear back".
+- **Either Resident Services or placement may record a decision** (who and when
+  are always stored): `referral_accepted` (needs `referral_sent_at`),
+  `wrap_submitted` (only at the `wrap_packet` stage), `wrap_approved` (**only
+  after `wrap_submitted_at`** — also held by a CHECK). **`wrap_submitted` is a
+  deviation from the build request**, which named only the other two: without a
+  writer for `wrap_submitted_at` the "approved only after submitted" rule makes
+  approval unreachable. **Pending Troy's confirmation.**
+- **Navigator** (name required, phone and email optional) is captured at the
+  `wrap_packet` stage; `navigator_known_at` is stamped the first time and never
+  moved, which is the signal PR 4's cadence switches on.
+- **Every action writes one `mc_lt_track_event`** (`stage_change`,
+  `navigator_captured`, `followup_attempt`, the three decisions, `note`) — this
+  is what makes "every follow-up attempt tracked" and submission-to-approval time
+  answerable.
+- **Follow-up routing is STORED but not acted on** (PR 4 builds it): the work copy
+  goes to every login whose primary role is `placement_agent` (today Mike Her and
+  Jose Aranda, resolved from the role at run time, never a stored name list),
+  plus a separate copy for the `resident_services_coordinator` whose job is to
+  **chase**. Overdue by 2 business days escalates to the tier-2 person, by 5 to
+  the tier-5 people. The people live in `public.mc_lt_escalation_rule`, seeded
+  with **Nina Johnson (2 days)** and **Javier Castro + Mark Labella (5 days)**;
+  Troy is deliberately in no tier. That table **changes only by a migration**
+  (RLS on, no policy, no grant — like `weekly_insurance_spot_checkers`) and must
+  **never** move to `app_config`, which any signed-in user can write. Read it
+  through `public.mc_lt_escalation_targets()`.
+
+**The card (PR 2, front-end only — no database change).**
+[`src/components/leads/MasterCareLongTermCard.jsx`](src/components/leads/MasterCareLongTermCard.jsx)
+sits on `/leads/:id` under the Next Best Action banner.
+
+- **One flag decides everything.** `LeadDetail.jsx` computes
+  `mcLtEnabled = isMCLongTermLead(lead, payerAliases) && canUseMcLtTrack(authFunctionalRole)`
+  and passes it to the card, the cockpit chip and the banner, so the three can
+  never disagree. False — every other payer, every other role — renders nothing
+  new and makes **no** `mc_lt_*` request. The RPCs enforce the same two rules
+  themselves; the client gate only decides what is shown. It reads the
+  **effective** (impersonation-aware) role, so "view as" a caregiver hides the
+  card even though the real seat would be allowed.
+- **Every call goes through [`src/lib/mcLongTermTrackApi.js`](src/lib/mcLongTermTrackApi.js)**,
+  which names only the six RPCs and touches no table (the tables have no client
+  policy, so there is no other way in). Each mutator **runs the RPC's dry run
+  first**, so a refusal is raised before anything is written and the person sees
+  the database's own sentence, never a code (`explainTrackError`).
+- The rules the buttons disable on live in
+  [`src/lib/mcLongTermTrackView.js`](src/lib/mcLongTermTrackView.js) (pure), each
+  pinned against the migration's own text by `mcLongTermTrackCard.test.js`. The
+  stage list is NOT redefined there — it still comes from `mcLongTermStages.js`.
+- Also added: the cockpit chip "MasterCare Long-Term: `<stage>`", and an
+  **optional second argument** to `nextBestAction(lead, mcLt)` so an MC-LT lead's
+  next step comes from the TRACK's stage. Called with one argument — which is
+  every other call site — the output is byte-identical (tested across all eight
+  lead statuses). **The pipeline board and Work list are NOT wired**: PR 1
+  shipped only `mc_lt_track_get(lead_id)`, so a board row would cost one request
+  per row. A bulk reader is PR 3. `MobileLeadDetail` / `MobilePipeline` are also
+  not covered.
+- The card never writes `lead.status`, and `LeadDetail`'s old `StageActions`
+  switch (which still branches on the retired `pre_assess_scheduled` codes) was
+  left exactly as it was — a test pins both.
 
 ---
 

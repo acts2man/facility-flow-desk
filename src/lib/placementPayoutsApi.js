@@ -1,7 +1,8 @@
 // Every call the Placement Payouts page makes. ALL of them are RPCs: there is no
 // direct table read or write (the tables have RLS on, no policy and no grant),
 // and each function re-checks can_run_payout() in Postgres (42501 otherwise).
-// Nothing here touches a payment table; Phase A records no payment.
+// Phase B payments go through record_placement_payout (a dry run first, then the
+// real call); the browser never writes check_register or contractor_payment.
 import { supabase } from "@/lib/supabaseClient";
 import { noteBlocksSubmit } from "@/lib/placementPayouts";
 
@@ -41,6 +42,29 @@ export const saveCompanyTerms = (t) =>
     p_default_amount: t.default_amount === "" || t.default_amount == null ? null : Number(t.default_amount),
     p_terms_note: t.terms_note || null, p_due_note: t.due_note || null, p_contact: t.contact || null,
   });
+
+/** Companies and bank accounts for the Pay dialog. */
+export const fetchPayOptions = () => call("placement_payout_pay_options");
+
+/**
+ * kind 'line' (Mike Her / Jose Aranda) or 'company_item'. The amount is NOT sent:
+ * the database takes it from the placement row. dryRun defaults to true here too.
+ */
+export const recordPlacementPayout = (a) =>
+  call("record_placement_payout", {
+    p_kind: a.kind, p_id: a.id, p_llc_id: a.llcId, p_pay_date: a.payDate, p_method: a.method,
+    p_reference: a.reference ? String(a.reference).trim() : null,
+    p_bank_account_id: a.bankAccountId || null,
+    p_notes: a.notes ? String(a.notes).trim() : null,
+    p_dry_run: a.dryRun !== false,
+  });
+
+export const searchPlacementVendors = (q) => call("placement_vendor_search", { p_query: q });
+export const setCompanyVendor = (company, vendorId) =>
+  call("placement_company_vendor_set", { p_company: company, p_vendor_id: vendorId });
+/** Creates a vendor from a NAME only (no tax ID / W-9 / address). */
+export const createCompanyVendor = (company, name) =>
+  call("placement_company_vendor_create", { p_company: company, p_name: name });
 
 export const markFeePaid = (id, note) => call("placement_fee_mark_paid", { p_id: id, p_note: note || null });
 export const unmarkFeePaid = (id, note) => call("placement_fee_unmark_paid", { p_id: id, p_note: note || null });

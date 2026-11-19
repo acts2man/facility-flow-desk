@@ -13,7 +13,7 @@ import {
   Calculator, DollarSign, FileText, Brain, ClipboardList, Activity, Heart,
   FileCheck, Folder, Upload, Search, ChevronRight, Eye, Download, Edit,
   Share, Trash2, Loader2, Stethoscope, CreditCard, Scale, Building2, UserCog,
-  HeartHandshake, Mail
+  HeartHandshake, Mail, Banknote
 } from "lucide-react";
 
 import CostBreakdownGenerator from "@/components/documents/CostBreakdownGenerator";
@@ -28,6 +28,7 @@ import AdmissionAgreement604Generator from "@/components/documents/AdmissionAgre
 import MedicalAssessmentGenerator from "@/components/documents/MedicalAssessmentGenerator";
 import MasterCareECMReferralGenerator from "@/components/documents/MasterCareECMReferralGenerator";
 import LetterheadGenerator from "@/components/documents/LetterheadGenerator";
+import CEPSDirectDepositGenerator from "@/components/documents/CEPSDirectDepositGenerator";
 
 const STORAGE_KEY = "saved_documents";
 
@@ -54,6 +55,7 @@ const documentTypes = [
   { id: "medical_assessment", name: "LIC 602A Medical Assessment", icon: Heart, color: "bg-red-100 text-red-800" },
   { id: "mc_ecm_referral", name: "MasterCare ECM Referral", icon: HeartHandshake, color: "bg-teal-100 text-teal-800" },
   { id: "letterhead_letter", name: "Letterhead / Letter", icon: Mail, color: "bg-slate-100 text-slate-800" },
+  { id: "ceps_direct_deposit", name: "CEPS Direct Deposit and Paycard Information Form", icon: Banknote, color: "bg-sky-100 text-sky-800" },
   { id: "medical_document", name: "Medical Documents", icon: Stethoscope, color: "bg-cyan-100 text-cyan-800" },
   { id: "payer_authorization", name: "Payer Authorizations", icon: CreditCard, color: "bg-amber-100 text-amber-800" },
   { id: "legal_document", name: "Legal Documents", icon: Scale, color: "bg-slate-100 text-slate-800" },
@@ -87,12 +89,13 @@ const documentGenerators = [
   { id: "medical_assessment", name: "LIC 602A - Medical Assessment", icon: Heart, color: "bg-red-100 text-red-800", description: "Medical assessment for residential care facilities for the elderly" },
   { id: "mc_ecm_referral", name: "MasterCare ECM Referral", icon: HeartHandshake, color: "bg-teal-100 text-teal-800", description: "Auto-fill the MasterCare ECM referral from assessment data and save the filled PDF to the resident's documents" },
   { id: "letterhead_letter", name: "Letterhead / Letter", icon: Mail, color: "bg-slate-100 text-slate-800", description: "Write a letter on a home's letterhead, optionally addressed RE: a resident" },
+  { id: "ceps_direct_deposit", name: "CEPS Direct Deposit and Paycard Information Form", icon: Banknote, color: "bg-sky-100 text-sky-800", description: "Print the 2-page CEPS direct deposit / Rapid! paycard form with the client's name filled in. Bank numbers and SSN stay blank for the client to write in" },
 ];
 
 // admission_agreement is intentionally NOT editable: the LIC 604 flow generates a
 // server-side DOCX + resident_document row (not a localStorage draft), so there is
 // no local document to re-open for editing.
-const EDITABLE_TYPES = ["cost_breakdown", "rate_justification", "care_statement", "dementia_assessment", "rcfe_placement", "mental_health", "heavy_care", "preplacement_appraisal", "medical_assessment", "letterhead_letter"];
+const EDITABLE_TYPES = ["cost_breakdown", "rate_justification", "care_statement", "dementia_assessment", "rcfe_placement", "mental_health", "heavy_care", "preplacement_appraisal", "medical_assessment", "letterhead_letter", "ceps_direct_deposit"];
 
 const typeToView = {
   cost_breakdown: "cost_breakdown_generator",
@@ -107,6 +110,7 @@ const typeToView = {
   medical_assessment: "medical_assessment_generator",
   mc_ecm_referral: "mc_ecm_referral_generator",
   letterhead_letter: "letterhead_letter_generator",
+  ceps_direct_deposit: "ceps_direct_deposit_generator",
 };
 
 export default function Documents() {
@@ -234,6 +238,7 @@ export default function Documents() {
       medical_assessment_generator: <MedicalAssessmentGenerator {...genProps} />,
       mc_ecm_referral_generator: <MasterCareECMReferralGenerator {...genProps} />,
       letterhead_letter_generator: <LetterheadGenerator {...genProps} />,
+      ceps_direct_deposit_generator: <CEPSDirectDepositGenerator {...genProps} />,
     };
     return generators[view] || null;
   }
