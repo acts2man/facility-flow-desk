@@ -57,9 +57,13 @@ describe("Executive sidebar group", () => {
     expect(GROUP_ORDER).not.toContain("Administrative");
     expect(ALL_NAV_ITEMS.some((i) => i.group === "Administrative")).toBe(false);
   });
-  it("holds Administrative Personnel, Lawsuits and Permits & Projects, nothing else", () => {
+  // Inventory guard: a new item must never appear in this group unnoticed,
+  // because every item here is gated PER PAGE and the group grants nothing.
+  // Recurring Tasks was added 2026-11-19 (canViewRecurringTasks — the same two
+  // primary roles as Lawsuits; pinned in recurringTasksManagement.test.js).
+  it("holds Administrative Personnel, Lawsuits, Permits & Projects and Recurring Tasks, nothing else", () => {
     const items = ALL_NAV_ITEMS.filter((i) => i.group === "Executive").map((i) => i.path).sort();
-    expect(items).toEqual([ADMIN_PERSONNEL_PATH, LAWSUITS_PATH, "/permits-projects"].sort());
+    expect(items).toEqual([ADMIN_PERSONNEL_PATH, LAWSUITS_PATH, "/permits-projects", "/recurring-tasks"].sort());
   });
   it("Executive is not a grantable tab, so no token can light the group", () => {
     expect(AVAILABLE_TABS).not.toContain("Executive");

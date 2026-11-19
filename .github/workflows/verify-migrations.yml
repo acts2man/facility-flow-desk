@@ -152,6 +152,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/verify-ai-developer-github-sql.sh
 
+      - name: Recurring Tasks management screen (next-dates agree with the generator's own rules, hard-coded job reader, miss counting, executives-only gate, read-only) proofs
+        if: ${{ !cancelled() }}
+        run: bash scripts/verify-recurring-tasks-management-sql.sh
+
       - name: Reminder — blind spot
         if: always()
         run: |

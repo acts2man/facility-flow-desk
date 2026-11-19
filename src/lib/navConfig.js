@@ -22,7 +22,7 @@ import {
   Stethoscope, CreditCard, Scale, Award, CheckCircle, Upload, MessageSquare, Bell, Mic,
   Camera, Phone, Wrench, BookOpen, UtensilsCrossed, FolderOpen, LayoutGrid,
   GraduationCap, History, PauseCircle, LifeBuoy, Wallet, BadgeDollarSign,
-  Landmark, Tag, CalendarClock, Banknote, HandCoins, Ambulance, Cake, HeartHandshake,
+  Landmark, Tag, CalendarClock, Banknote, HandCoins, Ambulance, Cake, HeartHandshake, Repeat,
 } from "lucide-react";
 import {
   canAccess, canAccessSecurity, hasFullNavAccess, hasExplicitRouteAccess,
@@ -33,6 +33,7 @@ import {
   canViewLicensing, LICENSING_PATH,
   canViewBirthdayReport, BIRTHDAY_REPORT_PATH,
   canRecordWeeklyInsuranceCheck, WEEKLY_INSURANCE_CHECK_PATH,
+  canViewRecurringTasks, RECURRING_TASKS_PATH,
 } from "@/lib/permissions";
 import { childToken, findChildKeyForPath, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { isRestrictedAlertRole, RESTRICTED_HIDDEN_CATEGORIES } from "@/lib/alertVisibility";
@@ -165,6 +166,9 @@ export const ALL_NAV_ITEMS = [
   // Permits & Projects — canViewPermitsProjects (today the same seats as
   // Lawsuits), the client twin of the database's is_exec_projects_access().
   { group: "Executive", label: "Permits & Projects", path: PERMITS_PROJECTS_PATH, icon: ClipboardList },
+  // Recurring Tasks — canViewRecurringTasks (primary role executive_director /
+  // app_manager), the client twin of public.can_manage_recurring_tasks().
+  { group: "Executive", label: "Recurring Tasks", path: RECURRING_TASKS_PATH, icon: Repeat },
 
   { group: "System", label: "AI Developer", path: "/ai-developer", icon: Wrench },
   { group: "System", label: "System Health", path: "/system-health", icon: ShieldCheck },
@@ -482,6 +486,10 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
     if (item.path === LAWSUITS_PATH) return canViewLawsuits(functionalRole);
     // Permits & Projects — same hard, both-directions filter, its own rule.
     if (item.path === PERMITS_PROJECTS_PATH) return canViewPermitsProjects(functionalRole);
+    // Recurring Tasks — same hard, both-directions filter, its own rule. Decided
+    // by the primary functional role alone, so neither a tab_access token nor the
+    // default-deny group logic below can move it either way.
+    if (item.path === RECURRING_TASKS_PATH) return canViewRecurringTasks(functionalRole);
     // Licensing — same hard, both-directions filter, its own rule.
     if (item.path === LICENSING_PATH) return canViewLicensing(functionalRole);
     // Weekly Birthday Report — REMOVE-only: a seat canViewBirthdayReport refuses

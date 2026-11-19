@@ -14,6 +14,10 @@
 
 import { TAB_CHILDREN, canonicalChildKey } from "@/lib/tabAccessConfig";
 import { NAMED_APPROVER_ROLES } from "@/lib/taskApprovals";
+// Recurring Tasks management. The role list lives in recurringTasks.js because
+// the migration that created public.can_manage_recurring_tasks() names that
+// file as its client twin; it is imported here so there is exactly ONE list.
+import { canManageRecurringTasks } from "@/lib/recurringTasks";
 
 // Flatten a granular group's child paths into the single path list used by
 // TAB_ACCESS_PATHS. Deriving the Facilities/Workforce entries from TAB_CHILDREN
@@ -919,6 +923,27 @@ export function canRecordWeeklyInsuranceCheck(functionalRole) {
 /** True when `path` is the Weekly Insurance Check route (case-insensitive, trailing slash ignored). */
 export function isWeeklyInsuranceCheckPath(path) {
   return String(path || "").toLowerCase().replace(/\/+$/, "") === WEEKLY_INSURANCE_CHECK_PATH;
+}
+
+// Recurring Tasks management (/recurring-tasks). By PRIMARY functional role
+// only — executive_director or app_manager — exactly the seats
+// public.can_manage_recurring_tasks() allows. additional_roles, a tab_access
+// token and platform role 'admin' do NOT widen it. The role list itself is
+// RECURRING_TASK_MANAGER_ROLES in src/lib/recurringTasks.js (imported above,
+// so there is one list); recurringTasksManagement.test.js checks it against
+// the migration's role array. Hiding the route is not the gate: the template
+// table's RLS policies and all three screen functions enforce the same
+// predicate in the database.
+export const RECURRING_TASKS_PATH = "/recurring-tasks";
+
+/** Whether this seat may open Recurring Tasks and edit, pause or unpause templates. */
+export function canViewRecurringTasks(functionalRole) {
+  return canManageRecurringTasks(functionalRole);
+}
+
+/** True when `path` is the Recurring Tasks route (case-insensitive, trailing slash ignored). */
+export function isRecurringTasksPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === RECURRING_TASKS_PATH;
 }
 
 // Vacancy Tracker "Change type" on a room. By PRIMARY functional role only
@@ -1881,6 +1906,11 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (isBirthdayReportPath(path)) return canViewBirthdayReport(functionalRole);
   // Weekly Insurance Check — same shape, its own rule (canRecordWeeklyInsuranceCheck).
   if (isWeeklyInsuranceCheckPath(path)) return canRecordWeeklyInsuranceCheck(functionalRole);
+  // Recurring Tasks — same shape, its own rule (canViewRecurringTasks). Resolves
+  // totally here, before tab_access and the blanket-role short-circuits, so no
+  // tab token and no other full-access role (compliance_manager, office_manager)
+  // can reach it.
+  if (isRecurringTasksPath(path)) return canViewRecurringTasks(functionalRole);
   // Block payroll paths for everyone except the payroll role-tier
   // (canAccessPayroll) OR a user whose tab grant explicitly covers the path.
   // This is a DENY-GUARD: it only prevents access; the positive grant for a tab

@@ -218,3 +218,76 @@ The recurring-tasks proof script runs in the database. It does **not** run the e
 - **Instructions (owner's words):** Caregiver: "Complete payout preview, set up all ACH transfers in banks, and send live check preparations to accountant by 7AM the day before payout." Admin: "Complete any manual adjustments for deductions or bonuses before payout day."
 - **Team Hub:** the dates follow the holidays table. "Caregiver Payout Dates 2026-2027" lists Fri Jan 1 2027 (owner decision: Thu Dec 31 2026) and needs updating; "Administrator Payout Dates 2026-2027" already lists Fri Jul 2 2027, which now matches.
 - **Proof:** `supabase/tests/recurring_tasks/03_payout_templates_rollback_test.sql`, plus a re-run of the two existing proof files with this migration added (the three new templates removed inside that rolled-back run so the original counts apply).
+
+## Management screen (`/recurring-tasks`)
+
+Front end plus ONE read-only migration: `20261119020205_recurring_tasks_management_screen.sql`.
+Proofs: `supabase/tests/recurring_tasks/04_management_screen_rollback_test.sql`
+(live, ends in RAISE EXCEPTION) and `bash scripts/verify-recurring-tasks-management-sql.sh`
+(throwaway Postgres; fixture `00_local_fixture.sql`, checks `05_local_checks.sql`,
+registered in `verify-migrations`).
+
+**Where it lives.** Sidebar **Executive → Recurring Tasks**, route `/recurring-tasks`,
+`src/pages/RecurringTasks.jsx`. Also in the global page search.
+
+**Who sees it.** Primary functional role `executive_director` or `app_manager` and nobody
+else — `canViewRecurringTasks()` in `permissions.js`, which calls
+`canManageRecurringTasks()` / `RECURRING_TASK_MANAGER_ROLES` in `src/lib/recurringTasks.js`
+(the file the original migration names as its client twin, so there is exactly ONE list;
+`permissions.js` imports it). additional_roles, a `tab_access` token and platform role
+`admin` do **not** widen it, and the nav item is filtered in both directions like Lawsuits.
+That is only what is SHOWN: the template table's RLS policies and all three new functions
+enforce `public.can_manage_recurring_tasks()` in the database.
+`src/lib/__tests__/recurringTasksManagement.test.js` checks the client list against the
+predicate's role array.
+
+**What each template shows.** Title, instructions, recipients resolved live (labelled named
+person / main role / backup / fallback), the schedule as one sentence, Paused or On, the next
+5 dates as "created → due", the last copy created (`last_created_date`, "never" today), and
+misses — `not_completed` only, with the 90-day count and the information-only kinds
+(`skipped_day`, `merged_holiday`) shown separately so they can never inflate it.
+
+**Actions.** Pause / unpause one template; edit title, instructions, recipient, backups,
+mode, cadence and all its fields, non-work-day rule, due rule, created-early, start/end date,
+priority, reviewer and department label; create a template (always created paused). **No
+delete** — the table grants none; give it an end date. Renaming is allowed (owner decision
+2026-11-19); tasks and misses already recorded keep the old name because the title is copied
+onto each one at creation, and the form says so. Changing an `every_other_week` **anchor date
+warns and does not block** (owner decision 2026-11-19) — every date is counted in 14-day
+steps from it. **No holidays editor and no "Reassign open copies" button** (owner decisions
+2026-11-19); Reassign in particular moves and cancels real task rows.
+
+`task_department` is offered with a note saying what it really does: on a recurring copy it
+only puts a department chip on the task card and makes Reassign read "Redirect to someone
+else". It does **not** affect who gets the task — the recipient always comes from the
+template — so unlike an ordinary department task (`src/lib/taskDepartments.js`) it routes
+nothing. 14 of the 16 templates have none; 2 are `office`.
+
+**The screen cannot start the schedule.** `generate_recurring_tasks` is not executable by
+`authenticated` at all, no function in the database calls `cron.alter_job`, and
+`authenticated` has no privilege of any kind on `cron.job` (all three read from live
+2026-11-19). So unpausing a template is inert while the job is off. The banner reads the job's
+REAL state through `recurring_task_job_state()` and has three distinct wordings — not
+registered / OFF / ON — so the day the job is turned on the page says so by itself. The
+enabling statement is shown as copyable text and is never handed to the database. Turning the
+job on stays a statement the owner runs by hand.
+
+**The migration** adds three READ-ONLY functions and nothing else — no table, no column, no
+policy, no grant on an existing object, no trigger, no cron change, no template row, and no
+DROP (every name is new). All three are `stable security definer`, pin `search_path`, raise
+42501 through `can_manage_recurring_tasks()`, and are granted to `authenticated` only
+(revoked from public, anon and service_role).
+
+| Function | Why it is needed |
+|---|---|
+| `recurring_task_next_dates(template, count, from)` | The only date function a browser may call, `preview_recurring_tasks()`, walks forward at most **60 work days**, where **5 of the 16 templates return only 2-3 of their next 5 dates** (the monthly ones — five monthly occurrences is about five months) and the call costs ~1.3 s / ~730 rows. Measured on live 2026-11-18. It asks the generator's own `recurring_task_creates_on` / `recurring_task_due_date`, which are not executable by `authenticated`. Clamped to 1..20, scan hard-capped at 800 calendar days. |
+| `recurring_task_job_state()` | `authenticated` has no privilege on `cron.job`, so the banner cannot be truthful without it. Job name **hard-coded** (no parameter, so it cannot be aimed elsewhere); never returns `cron.job.command`, which has carried secrets (§11); `return_message` capped at 200 chars. |
+| `recurring_task_overview(count)` | One round trip instead of ~33: per-template recipients, next dates and miss counts, all from the existing functions. |
+
+**Gotcha worth knowing.** All three refuse a caller with **no `auth.uid()`**, the admin
+included — unlike `preview_recurring_tasks`, which lets a null-auth caller through. So any
+proof or console session must set `request.jwt.claims` to a manager before calling them.
+
+**A forecast, not a promise.** `recurring_task_next_dates` does not model the generator's
+same-day skip (`skipped_day` / `merged_holiday`), which needs run state, and recipients and
+the holidays table can change before a date arrives. Both only ever remove a date.
