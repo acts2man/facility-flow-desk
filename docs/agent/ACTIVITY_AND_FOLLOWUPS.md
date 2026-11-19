@@ -2,7 +2,14 @@
 
 Two additions to the existing AI Developer, in one migration
 (`supabase/migrations/20261119022349_ai_developer_activity_followups.sql`). Proof:
-`bash scripts/verify-ai-developer-github-sql.sh` (306 PASS on a throwaway cluster, 87 of them for this feature).
+`bash scripts/verify-ai-developer-github-sql.sh` (326 PASS on a throwaway cluster, 100 of them for this feature).
+
+The backfill is proven in a **second database**, where the five authoritative tables are filled *before* the migration is
+applied (`supabase/tests/ai_developer_github/05_prebackfill_history.sql`, asserted by `06_backfill_proof.sql`). Every other
+proof creates its records after the migrations, so the backfill loops over zero rows and its body never runs - the opposite
+of a production merge. That gap hid a real defect: the link loop's variable was a generic `record`, which PostgreSQL cannot
+cast to the table type `ai_dev_activity_refs` takes, so the migration aborted the first time the loop met a real row,
+creating `ai_developer_activity` and never reaching `ai_developer_followup`.
 
 ---
 
