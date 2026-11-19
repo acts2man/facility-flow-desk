@@ -152,6 +152,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/verify-ai-developer-github-sql.sh
 
+      - name: service commitment (record-only migration byte-identical to live, idempotent re-apply, existing rows untouched; gate refuses anon and non-payout roles, allows exec + payout tier, Pacific date) proofs
+        if: ${{ !cancelled() }}
+        run: bash scripts/verify-service-commitment-sql.sh
+
       - name: Reminder — blind spot
         if: always()
         run: |
