@@ -140,6 +140,58 @@ begin
                      'a person''s own note is not engineering activity');
 end $$;
 
+-- ONE assessment is ONE assessment, however many records carry it. The agent posts a comment and the reducer parses a
+-- structured row out of it, both stamped at the same instant; if both counted as an assessment the daily summary would
+-- report two. The comment keeps its own kind so the fact survives even when the structured block is refused.
+do $$
+declare v_t uuid; v_th uuid; v_l uuid; v_a uuid; v_sum jsonb; v_today date := (now() at time zone 'America/Los_Angeles')::date;
+begin
+  insert into public.support_ticket (id, ticket_number, subject, description, category, status)
+  values (gen_random_uuid(), 'TKT-ACT-03', 'One assessment, two records', 'x', 'pipeline', 'open') returning id into v_t;
+  insert into public.ai_developer_thread (id, ticket_id, title, engineering_status, module_id, created_by)
+  values (gen_random_uuid(), v_t, 'TKT-ACT-03: one assessment', 'assessed', 'pipeline', public.ai_dev_assess_owner()) returning id into v_th;
+  insert into public.ai_developer_github_link (thread_id, seq, kind, body_sha256, status, created_by, issue_number)
+  values (v_th, 1, 'assess', repeat('9', 64), 'sent', public.ai_dev_assess_owner(), 7777) returning id into v_l;
+
+  -- the agent's comment, and the structured row parsed out of it: the same instant, as live records show
+  insert into public.ai_developer_message (thread_id, author_kind, kind, body, github_comment_id, created_at)
+  values (v_th, 'claude_code', 'assessment', 'prose plus the json block', 123123123, '2026-11-17 16:19:24.643555-08');
+  insert into public.ai_developer_assessment (thread_id, ticket_id, link_id, intent, classification, recommendation,
+    confidence, protected_area, summary, requirements, acceptance_criteria, cross_module_risks, regression_tests, evidence, questions, created_at)
+  values (v_th, v_t, v_l, 'An employee needs something that already works.', 'training_request', 'training_reply', 'high',
+    true, 'summary', array['r'], array['c'], array['risk'], array['t'], array['src/x.js'], '{}', '2026-11-17 16:19:24.643555-08')
+  returning id into v_a;
+
+  perform pg_temp.ck((select count(*) from public.ai_developer_activity where thread_id = v_th and kind = 'assessment_recorded') = 1,
+                     'the structured assessment records exactly one assessment entry');
+  perform pg_temp.ck((select count(*) from public.ai_developer_activity where thread_id = v_th and kind = 'assessment_posted') = 1,
+                     'the agent''s comment is recorded separately, as a posted assessment');
+  perform pg_temp.ck((select count(*) from public.ai_developer_activity where thread_id = v_th
+                        and kind in ('assessment_recorded', 'assessment_posted')) = 2,
+                     'two records of one event, each named for what it actually is');
+  perform pg_temp.ck((select summary from public.ai_developer_activity where thread_id = v_th and kind = 'assessment_recorded')
+                       ilike '%training_request / training_reply%',
+                     'the assessment entry carries the classification and the recommendation, not just a word');
+end $$;
+
+-- And the daily summary counts that as ONE assessment.
+set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000a';
+-- Other suites put their own assessments on this date, so the property is not "the count is 1": it is that the count
+-- equals the number of STRUCTURED assessments and is not inflated by the comments that carried them. The summary is read
+-- as the administrator; the table itself is unreadable to a browser role, so the comparison runs as the owner.
+select (public.ai_developer_activity_summary('2026-11-17'::date)->>'assessments')::int as summary_assessments \gset
+reset role;
+select pg_temp.ck(:summary_assessments = (select count(*) from public.ai_developer_activity
+                                           where occurred_on = '2026-11-17'::date and kind = 'assessment_recorded'),
+                  'the daily summary counts structured assessments only');
+select pg_temp.ck((select count(*) from public.ai_developer_activity
+                    where occurred_on = '2026-11-17'::date and kind = 'assessment_posted') >= 1,
+                  'the day did record at least one posted assessment comment');
+select pg_temp.ck(:summary_assessments < (select count(*) from public.ai_developer_activity
+                                           where occurred_on = '2026-11-17'::date
+                                             and kind in ('assessment_recorded', 'assessment_posted')),
+                  'and is NOT inflated by the comments that carried them');
+
 -- Reading it: administrators only, grouped by Pacific day, searchable and date-filtered.
 set role authenticated; set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000000c';
 select pg_temp.err('select public.ai_developer_activity_feed()', '42501', 'a staff login cannot read the activity feed');

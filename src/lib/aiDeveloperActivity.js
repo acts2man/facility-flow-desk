@@ -10,6 +10,9 @@ export const GITHUB_REPO = "acts2man/facility-flow-desk";
 export const ACTIVITY_KIND_LABEL = {
   assignment_sent: "Assignment sent",
   assessment_recorded: "Assessment",
+  // The agent's assessment COMMENT, as distinct from the structured assessment parsed out of it: one real event, two
+  // records, so they are labelled differently and only the structured one is counted as an assessment.
+  assessment_posted: "Assessment posted",
   finding_posted: "Findings",
   question_posted: "Question",
   plan_proposed: "Plan proposed",

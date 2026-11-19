@@ -26,7 +26,7 @@ create table if not exists public.ai_developer_activity (
   -- Pacific calendar day, derived in Postgres (CLAUDE.md rule 10): the dashboard groups and filters by this.
   occurred_on   date not null,
   kind          text not null check (kind in (
-                  'assignment_sent', 'assessment_recorded', 'finding_posted', 'question_posted', 'plan_proposed',
+                  'assignment_sent', 'assessment_recorded', 'assessment_posted', 'finding_posted', 'question_posted', 'plan_proposed',
                   'protected_review', 'status_changed', 'tests_result', 'policy_result', 'pr_opened', 'pr_ready',
                   'pr_merged', 'release_blocked', 'deploy_verified', 'deploy_failed', 'health_failed',
                   'followup_created', 'followup_dispatched', 'followup_resolved', 'followup_cancelled',
@@ -202,15 +202,20 @@ declare v_ticket uuid; v_kind text; v_outcome text; v_summary text;
 begin
   if NEW.author_kind <> 'claude_code' or NEW.kind not in ('finding', 'question', 'plan', 'result', 'assessment') then return NEW; end if;
   select th.ticket_id into v_ticket from public.ai_developer_thread th where th.id = NEW.thread_id;
+  -- 'assessment' is the agent's COMMENT. The structured row parsed out of it records itself through
+  -- ai_developer_assessment with the classification and the recommendation, and both carry the same timestamp - so the
+  -- comment gets its own kind. Otherwise one assessment would appear twice and the daily summary would count it twice.
+  -- It is kept rather than suppressed: when ai_dev_assess_problem() REFUSES a malformed block there is no structured
+  -- row, and the fact that the agent did answer must not vanish with it.
   v_kind := case NEW.kind when 'finding' then 'finding_posted' when 'question' then 'question_posted'
-                          when 'plan' then 'plan_proposed' when 'assessment' then 'assessment_recorded'
+                          when 'plan' then 'plan_proposed' when 'assessment' then 'assessment_posted'
                           else 'status_changed' end;
   v_outcome := case NEW.kind when 'question' then 'pending' when 'result' then 'info' else 'success' end;
   v_summary := case NEW.kind
                  when 'finding' then 'Investigation findings posted'
                  when 'question' then 'The agent asked for missing information'
                  when 'plan' then 'A plan was posted for review'
-                 when 'assessment' then 'An assessment comment was posted'
+                 when 'assessment' then 'The agent posted its assessment'
                  else 'The agent reported the result of its run' end;
   perform public.ai_dev_activity_record(v_kind, v_outcome, v_summary, 'message',
     'message:' || coalesce(NEW.github_comment_id::text, 'local:' || NEW.id::text), NEW.created_at, NEW.github_comment_id is not null,
@@ -307,10 +312,10 @@ begin
   for r in select * from public.ai_developer_message where author_kind = 'claude_code' and kind in ('finding', 'question', 'plan', 'result', 'assessment') loop
     perform public.ai_dev_activity_record(
       case r.kind when 'finding' then 'finding_posted' when 'question' then 'question_posted'
-                  when 'plan' then 'plan_proposed' when 'assessment' then 'assessment_recorded' else 'status_changed' end,
+                  when 'plan' then 'plan_proposed' when 'assessment' then 'assessment_posted' else 'status_changed' end,
       case r.kind when 'question' then 'pending' when 'result' then 'info' else 'success' end,
       case r.kind when 'finding' then 'Investigation findings posted' when 'question' then 'The agent asked for missing information'
-                  when 'plan' then 'A plan was posted for review' when 'assessment' then 'An assessment comment was posted'
+                  when 'plan' then 'A plan was posted for review' when 'assessment' then 'The agent posted its assessment'
                   else 'The agent reported the result of its run' end,
       'message', 'message:' || coalesce(r.github_comment_id::text, 'local:' || r.id::text), r.created_at,
       r.github_comment_id is not null, r.thread_id, null, null, null,
