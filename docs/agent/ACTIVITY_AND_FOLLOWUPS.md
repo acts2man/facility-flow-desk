@@ -1,7 +1,7 @@
 # Activity Log and Follow-up Management
 
 Two additions to the existing AI Developer, in one migration
-(`supabase/migrations/20261119022349_ai_developer_activity_followups.sql`). Proof:
+(`supabase/migrations/20261119234149_ai_developer_activity_followups.sql`). Proof:
 `bash scripts/verify-ai-developer-github-sql.sh` (326 PASS on a throwaway cluster, 100 of them for this feature).
 
 The backfill is proven in a **second database**, where the five authoritative tables are filled *before* the migration is
