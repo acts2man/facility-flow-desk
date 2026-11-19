@@ -5,11 +5,12 @@
  * NOTHING HERE TOUCHES A TABLE. `mc_lt_track`, `mc_lt_track_event` and
  * `mc_lt_escalation_rule` are RLS-on with no client policy and no grant to
  * `authenticated` (migration 20261118145747), so a `supabase.from(...)` call
- * against them is refused with 42501 anyway. The six SECURITY DEFINER RPCs
+ * against them is refused with 42501 anyway. The SEVEN SECURITY DEFINER RPCs
  * below are the only way in, and each checks the caller's role AND that the
  * lead is MasterCare Long-Term before it does anything.
- * `mcLongTermTrackApi.test.js` fails if this file names any other RPC or uses
- * `supabase.from` / `.storage` at all.
+ * `mcLongTermTrackCard.test.js` fails if this file names any other RPC or uses
+ * `supabase.from` / `.storage` at all — so adding one here is a deliberate act
+ * that also edits that list.
  *
  * EVERY MUTATOR RUNS THE DRY RUN FIRST. The RPCs each take `p_dry_run`; a dry
  * run performs every check and writes nothing. Calling it first means a refusal
@@ -42,6 +43,35 @@ async function dryThenReal(rpc, args) {
  */
 export async function fetchTrack(leadId) {
   return unwrap(await supabase.rpc("mc_lt_track_get", { p_lead_id: leadId }));
+}
+
+/**
+ * The stage of MANY leads in ONE request — the pipeline board and the Work
+ * list (PR 3, migration 20261119015200). Returns an array of
+ * `{ lead_id, stage, stage_label, navigator_known_at, wrap_submitted_at,
+ *    wrap_approved_at, referral_sent_at, last_attempt_at, stage_entered_at }`.
+ *
+ * Only leads that are MasterCare Long-Term AND already have a track come back,
+ * so a Recuperative or private-pay id in the array is simply absent rather than
+ * an error — which is what lets the caller hand over every lead on screen.
+ * The result carries NO notes text and NO navigator name, phone or email: a
+ * board chip needs the stage, not the payer's staff contact.
+ *
+ * The database refuses a null array and more than 500 ids. `leadIds` is
+ * normalised here (nothing falsy, no duplicates, sorted) so the same screen
+ * always produces the same argument — and therefore the same React Query key,
+ * and therefore ONE request however the person filters or sorts.
+ */
+export async function mcLtTrackList(leadIds) {
+  const ids = normalizeLeadIds(leadIds);
+  if (ids.length === 0) return [];
+  return unwrap(await supabase.rpc("mc_lt_track_list", { p_lead_ids: ids })) || [];
+}
+
+/** Falsy out, duplicates out, sorted — a stable argument for a stable key. */
+export function normalizeLeadIds(leadIds) {
+  if (!Array.isArray(leadIds)) return [];
+  return [...new Set(leadIds.filter(Boolean))].sort();
 }
 
 // ── write ────────────────────────────────────────────────────────────────────

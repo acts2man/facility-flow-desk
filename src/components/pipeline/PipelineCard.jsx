@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import SlaChip from "@/components/pipeline/SlaChip";
 import MoveToMenu from "@/components/pipeline/MoveToMenu";
+import McLtStageChip from "@/components/pipeline/McLtStageChip";
 import { timeInStage, formatRelative, SIDE_LANE_KEYS, normalizeStatus } from "@/lib/assessmentPipeline";
 
 const CARE_COLORS = {
@@ -22,8 +23,13 @@ const CARE_COLORS = {
 //   - on a MAIN column: the latest Working Update (detail + relative time)
 //   - on a SIDE lane: the reason label instead
 //   - Working Update control + "Move to…" menu (phone) and HTML5 drag (desktop)
+//   - on a MasterCare Long-Term lead ONLY: that lead's track stage (PR 3)
+//
+// `isMcLt` / `mcLtEntry` default to off, so every other caller of this card —
+// and every lead on any other payer — renders exactly as it did before.
 export default function PipelineCard({
   lead, latestUpdate, laneReason, onWorkingUpdate, onMoveStage, onMoveLane, onDragStart, onDragEnd, canDelete, onDelete,
+  isMcLt = false, mcLtEntry = null,
 }) {
   const navigate = useNavigate();
   const { buildReturnTo } = useReturnTo();
@@ -66,11 +72,16 @@ export default function PipelineCard({
           <SlaChip lead={lead} />
         </div>
 
-        {/* Care level */}
-        {lead.care_level && (
-          <Badge variant="outline" className={`text-xs capitalize ${CARE_COLORS[lead.care_level] || ""}`}>
-            {lead.care_level}
-          </Badge>
+        {/* Care level + the MasterCare Long-Term track stage (MC-LT leads only) */}
+        {(lead.care_level || isMcLt) && (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {lead.care_level && (
+              <Badge variant="outline" className={`text-xs capitalize ${CARE_COLORS[lead.care_level] || ""}`}>
+                {lead.care_level}
+              </Badge>
+            )}
+            <McLtStageChip isMcLt={isMcLt} entry={mcLtEntry} />
+          </div>
         )}
 
         {/* Side lane: reason label. Main column: latest working update. */}

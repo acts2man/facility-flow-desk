@@ -5,6 +5,7 @@ import { ChevronRight, ChevronDown } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import SlaChip from "@/components/pipeline/SlaChip";
 import MoveToMenu from "@/components/pipeline/MoveToMenu";
+import McLtStageChip from "@/components/pipeline/McLtStageChip";
 import {
   STAGE_MAP, normalizeStatus, timeInStage, SIDE_LANE_KEYS,
 } from "@/lib/assessmentPipeline";
@@ -36,8 +37,13 @@ const StagePill = React.forwardRef(function StagePill({ stage, ...props }, ref) 
 // including the side-lane reason flow — behaves identically to the Board.
 //   - Clicking the row (anywhere but the stage pill) opens the lead detail.
 //   - Clicking the stage pill opens the Move menu.
+//   - On a MasterCare Long-Term lead ONLY, the track stage chip (PR 3). Note it
+//     sits NEXT TO the pipeline stage pill and never replaces it: the track is
+//     parallel to lead.status, which this row still reads and moves exactly as
+//     before. `isMcLt` / `mcLtEntry` default to off, so any other caller is
+//     unchanged.
 export default function PipelineWorkRow({
-  lead, laneReason, onMoveStage, onMoveLane, rank,
+  lead, laneReason, onMoveStage, onMoveLane, rank, isMcLt = false, mcLtEntry = null,
 }) {
   const navigate = useNavigate();
   const { buildReturnTo } = useReturnTo();
@@ -76,6 +82,11 @@ export default function PipelineWorkRow({
           </p>
           {subParts.length > 0 && (
             <p className="text-xs text-muted-foreground truncate capitalize">{subParts.join(" · ")}</p>
+          )}
+          {isMcLt && (
+            <div className="mt-1">
+              <McLtStageChip isMcLt={isMcLt} entry={mcLtEntry} />
+            </div>
           )}
         </div>
 

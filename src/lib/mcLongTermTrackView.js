@@ -273,3 +273,71 @@ export function explainTrackError(err) {
   if (code === "PGRST202") return "This CRM is not up to date yet — reload the page and try again.";
   return "Something went wrong. Try again.";
 }
+
+// ── the pipeline chip (PR 3) ─────────────────────────────────────────────────
+
+/**
+ * What the pipeline board / Work list should show for ONE lead. PURE, so the
+ * card, the row and their tests all read the same rule.
+ *
+ *   isMcLt false  -> { kind: "none" }        nothing is rendered at all
+ *   no entry      -> { kind: "not_started" } the lead is on MasterCare
+ *                                            Long-Term but nobody has started
+ *                                            its track — the quiet chip, so
+ *                                            staff can see what still needs
+ *                                            starting
+ *   entry         -> { kind: "stage" }       the teal chip, naming the stage
+ *
+ * `entry` is one row of `mc_lt_track_list`. Its `stage_label` comes from the
+ * database (public.mc_lt_stage_label), and stageLabel() from
+ * mcLongTermStages.js is the fallback — the stage list is NOT redefined here.
+ */
+export function pipelineChip({ isMcLt, entry } = {}) {
+  if (!isMcLt) return { kind: "none", text: null, title: null };
+  if (!entry || !entry.stage) {
+    return {
+      kind: "not_started",
+      text: "MC-LT: not started",
+      title: "MasterCare Long-Term: the track has not been started for this lead yet. Open the lead to start it.",
+    };
+  }
+  const label = entry.stage_label || stageLabel(entry.stage);
+  return {
+    kind: "stage",
+    text: `MasterCare Long-Term: ${label}`,
+    title: pipelineChipTitle(entry, label),
+  };
+}
+
+/**
+ * The chip's hover text: the stage, plus the two facts that say whether the
+ * track is moving — when MasterCare was last chased, and whether the Wrap
+ * packet is still with them. No navigator contact and no notes: those are not
+ * in `mc_lt_track_list` at all.
+ */
+function pipelineChipTitle(entry, label) {
+  const parts = [`MasterCare Long-Term: ${label}`];
+  const waiting = !!entry.wrap_submitted_at && !entry.wrap_approved_at;
+  if (waiting) {
+    const turnaround = wrapTurnaround({
+      wrap_submitted_at: entry.wrap_submitted_at,
+      wrap_approved_at: entry.wrap_approved_at,
+    });
+    parts.push(
+      turnaround
+        ? `Wrap packet with MasterCare for ${turnaround.days} day${turnaround.days === 1 ? "" : "s"}`
+        : "Wrap packet with MasterCare",
+    );
+  }
+  const lastAttempt = formatPacificStamp(entry.last_attempt_at);
+  parts.push(lastAttempt ? `Last follow-up ${lastAttempt}` : "No follow-up attempt logged yet");
+  return parts.join(" · ");
+}
+
+/** Index a `mc_lt_track_list` result by lead id. */
+export function indexTrackList(rows) {
+  const map = new Map();
+  if (!Array.isArray(rows)) return map;
+  for (const r of rows) if (r?.lead_id) map.set(r.lead_id, r);
+  return map;
+}
