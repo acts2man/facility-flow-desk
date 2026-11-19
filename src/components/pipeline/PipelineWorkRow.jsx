@@ -83,11 +83,15 @@ export default function PipelineWorkRow({
           {subParts.length > 0 && (
             <p className="text-xs text-muted-foreground truncate capitalize">{subParts.join(" · ")}</p>
           )}
-          {isMcLt && (
-            <div className="mt-1">
-              <McLtStageChip isMcLt={isMcLt} entry={mcLtEntry} />
-            </div>
-          )}
+          {/* No wrapper: McLtStageChip returns null when there is nothing to
+              say (another payer, or a finished lead with no track), so a
+              suppressed chip leaves no empty element behind. */}
+          <McLtStageChip
+            isMcLt={isMcLt}
+            entry={mcLtEntry}
+            leadStatus={lead.status}
+            className="mt-1"
+          />
         </div>
 
         {/* Clickable stage pill = click-to-advance (same handlers as the Board) */}

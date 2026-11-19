@@ -888,6 +888,32 @@ rolled back). Ledger max at the time: `20261118145747`.
   pipeline stage pill and never replaces it. Hover text adds how long the Wrap
   packet has been with MasterCare and when it was last chased — never a
   navigator or a note.
+- **"Not started" is suppressed on a FINISHED lead** (review fix, 2026-11-19).
+  `lead.status` `placed` or `closed_lost` **with no track** shows **no chip** —
+  there is nothing left to start, so the prompt would be noise. Still open (any
+  other status, **`on_hold_recheck` included** — a lead on hold is live work)
+  keeps the grey chip, and a lead that **has** a track keeps its stage chip
+  whatever its status, so a placed or closed lead that ran the track keeps its
+  history on screen. The rule is `pipelineChip({ isMcLt, entry, leadStatus })`
+  in `mcLongTermTrackView.js`; the suppressed set
+  (`CHIP_SUPPRESSED_LEAD_STATUSES`) is **derived** from `assessmentPipeline`'s
+  own `MAIN_STAGES` terminal flag plus the one `closed_lost` key (both side lanes
+  share `sideLane: true`, so that one cannot be derived), and the status is
+  normalised with `normalizeStatus`, so a retired legacy code is never read as
+  finished. `lead.status` is READ here and nowhere written. **Where it shows:**
+  a placed lead never reaches `PipelineCard` (the Board's Placed column renders
+  `PlacedCard`) and is excluded from Focus by `isFocusable`, so this matters on
+  the Board's Closed – Lost lane and in the Work list when someone picks Placed
+  or Closed – Lost in the stage dropdown.
+- **A non-MC-LT card is byte-identical to before this PR** (review fix,
+  2026-11-19). `PipelineCard` adds its flex wrapper **only** when `isMcLt` is
+  true; the care-level `Badge` is defined once (`careLevelBadge`) and rendered
+  bare otherwise. `PipelineWorkRow` adds no wrapper at all (the chip returns
+  null, so a suppressed chip leaves no empty element). Pinned by
+  `src/components/pipeline/__tests__/mcLtPipelineCardMarkup.test.jsx`, which
+  compares the SHA-256 of the whole rendered card against the **pre-PR
+  component's** render (baselines taken from merge-base `ba73691`; the file's
+  header has the command to regenerate them after an intentional change).
 - **Not changed:** `lead.status`, the board's columns, side lanes, drag-drop,
   `MoveToMenu`, the SLA chip and the urgency sort, `StageActions`, the conversion
   dialog, billing, payouts, any edge function. No cron job, task or email (those
@@ -895,8 +921,11 @@ rolled back). Ledger max at the time: `20261118145747`.
 - **Still out of scope:** `MobilePipeline` (a standalone flat list sharing no
   component with the desktop board) and `MobileLeadDetail`. A test pins that
   neither names the track.
-- Proofs: `src/lib/__tests__/mcLongTermTrackPipeline.test.js` (46 checks, each
-  rule pinned against the migration's own text) and
+- Proofs: `src/lib/__tests__/mcLongTermTrackPipeline.test.js` (59 checks, each
+  rule pinned against the migration's own text),
+  `src/components/pipeline/__tests__/mcLtPipelineCardMarkup.test.jsx` (23
+  checks: the byte-identical baseline hashes, and all four chip cases on both
+  the card and the row) and
   `src/components/__tests__/mcLtPipelineGate.client.test.jsx` (23 checks) — the
   latter mounts the **real `/pipeline` page** in jsdom and counts requests,
   because a server render proves nothing about fetching (React Query never

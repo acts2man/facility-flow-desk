@@ -14,6 +14,10 @@ import { pipelineChip } from "@/lib/mcLongTermTrackView";
 //   • quiet grey "MC-LT: not started" — the lead is on MasterCare Long-Term but
 //     its track has not been started, which is itself the thing to do.
 //
+// `leadStatus` suppresses only that second one on a FINISHED lead (Placed /
+// Closed – Lost): there is nothing left to start there. A lead that HAS a track
+// keeps its stage chip whatever its status. The rule is in pipelineChip().
+//
 // This chip NEVER shows a navigator name, phone, email or any note: those are
 // not in mc_lt_track_list's result at all (see that migration's header).
 const STYLES = {
@@ -21,8 +25,8 @@ const STYLES = {
   not_started: "bg-muted text-muted-foreground border-border",
 };
 
-export default function McLtStageChip({ isMcLt, entry, className = "" }) {
-  const chip = pipelineChip({ isMcLt, entry });
+export default function McLtStageChip({ isMcLt, entry, leadStatus = null, className = "" }) {
+  const chip = pipelineChip({ isMcLt, entry, leadStatus });
   if (chip.kind === "none") return null;
 
   return (

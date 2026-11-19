@@ -21,7 +21,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { STAGES, STAGE_VALUES, stageLabel } from "@/lib/mcLongTermStages";
 import { MC_LT_TRACK_ROLES, canUseMcLtTrack, isMCLongTermLead } from "@/lib/mcLongTermTrack";
-import { pipelineChip, indexTrackList } from "@/lib/mcLongTermTrackView";
+import { pipelineChip, indexTrackList, CHIP_SUPPRESSED_LEAD_STATUSES } from "@/lib/mcLongTermTrackView";
 import { normalizeLeadIds } from "@/lib/mcLongTermTrackApi";
 
 const root = path.resolve(__dirname, "../../..");
@@ -48,6 +48,7 @@ const PROOF_SQL = stripSql(PROOF);
 const API = stripComments(read("src/lib/mcLongTermTrackApi.js"));
 const HOOK = stripComments(read("src/hooks/useMcLtTrackList.js"));
 const CHIP = stripComments(read("src/components/pipeline/McLtStageChip.jsx"));
+const VIEW = stripComments(read("src/lib/mcLongTermTrackView.js"));
 const PIPELINE = stripComments(read("src/pages/Pipeline.jsx"));
 const CARD = stripComments(read("src/components/pipeline/PipelineCard.jsx"));
 const ROW = stripComments(read("src/components/pipeline/PipelineWorkRow.jsx"));
@@ -318,7 +319,7 @@ describe("(a) the chip shows on MasterCare Long-Term leads ONLY", () => {
   });
 
   it("the chip component paints the rule and nothing else decides it", () => {
-    expect(CHIP).toMatch(/pipelineChip\(\{ isMcLt, entry \}\)/);
+    expect(CHIP).toMatch(/pipelineChip\(\{ isMcLt, entry, leadStatus \}\)/);
     expect(CHIP).toMatch(/if \(chip\.kind === "none"\) return null;/);
     expect(CHIP).toMatch(/teal/);
     // The stage list is not redefined in the component.
@@ -333,6 +334,109 @@ describe("(a) the chip shows on MasterCare Long-Term leads ONLY", () => {
     expect(map.size).toBe(1);
     expect(map.get("x").stage).toBe("wrap_packet");
     expect(indexTrackList(null).size).toBe(0);
+  });
+});
+
+describe("review fix 1: a FINISHED lead with no track says nothing", () => {
+  // The "not started" chip is a prompt to go and start the track. On a lead
+  // that is Placed or Closed - Lost there is nothing left to start, so the
+  // prompt is noise. A lead that HAS a track keeps its stage chip whatever its
+  // status - that is history worth seeing.
+  const OPEN_STATUSES = ["lead", "pre_assessment", "full_assessment", "facility_tour", "decision", "on_hold_recheck"];
+  const FINISHED_STATUSES = ["placed", "closed_lost"];
+
+  it("the suppressed set is exactly Placed and Closed - Lost", () => {
+    expect([...CHIP_SUPPRESSED_LEAD_STATUSES].sort()).toEqual(["closed_lost", "placed"]);
+  });
+
+  it("On Hold - Recheck is NOT suppressed: it is still live work", () => {
+    expect(CHIP_SUPPRESSED_LEAD_STATUSES.has("on_hold_recheck")).toBe(false);
+    expect(pipelineChip({ isMcLt: true, entry: null, leadStatus: "on_hold_recheck" }).kind).toBe("not_started");
+  });
+
+  it("placed + no track = NO chip", () => {
+    expect(pipelineChip({ isMcLt: true, entry: null, leadStatus: "placed" })).toEqual({
+      kind: "none", text: null, title: null,
+    });
+  });
+
+  it("closed_lost + no track = NO chip", () => {
+    expect(pipelineChip({ isMcLt: true, entry: null, leadStatus: "closed_lost" })).toEqual({
+      kind: "none", text: null, title: null,
+    });
+  });
+
+  it("open + no track = the 'not started' chip, for every open status", () => {
+    for (const status of OPEN_STATUSES) {
+      const chip = pipelineChip({ isMcLt: true, entry: null, leadStatus: status });
+      expect(chip.kind, status).toBe("not_started");
+      expect(chip.text, status).toBe("MC-LT: not started");
+    }
+  });
+
+  it("any status + a track = the stage chip, finished statuses included", () => {
+    for (const status of [...OPEN_STATUSES, ...FINISHED_STATUSES]) {
+      for (const stage of STAGE_VALUES) {
+        const chip = pipelineChip({ isMcLt: true, entry: entryAt(stage), leadStatus: status });
+        expect(chip.kind, `${status}/${stage}`).toBe("stage");
+        expect(chip.text, `${status}/${stage}`).toBe(`MasterCare Long-Term: ${stageLabel(stage)}`);
+      }
+    }
+  });
+
+  it("a missing or unknown status is treated as OPEN, so no work is hidden", () => {
+    // normalizeStatus() maps anything it does not know to "lead".
+    for (const status of [undefined, null, "", "not_a_real_status"]) {
+      expect(pipelineChip({ isMcLt: true, entry: null, leadStatus: status }).kind, String(status)).toBe("not_started");
+    }
+  });
+
+  it("a retired legacy status code is normalised, not treated as finished", () => {
+    // LEGACY_STATUS_MAP's keys still exist on old rows; none of them is
+    // terminal, so all of them keep the prompt.
+    for (const legacy of ["new", "pre_assess_scheduled", "pre_assess_complete", "in_person_scheduled", "in_person_complete", "decision_pending"]) {
+      expect(pipelineChip({ isMcLt: true, entry: null, leadStatus: legacy }).kind, legacy).toBe("not_started");
+    }
+  });
+
+  it("a non-MC-LT lead is still silent on every status", () => {
+    for (const status of [...OPEN_STATUSES, ...FINISHED_STATUSES]) {
+      expect(pipelineChip({ isMcLt: false, entry: null, leadStatus: status }).kind, status).toBe("none");
+      expect(pipelineChip({ isMcLt: false, entry: entryAt("wrap_packet"), leadStatus: status }).kind, status).toBe("none");
+    }
+  });
+
+  it("the suppressed set is DERIVED from assessmentPipeline, not retyped", () => {
+    // One list of pipeline statuses in the repo, not two.
+    expect(VIEW).toMatch(/MAIN_STAGES\.filter\(\(s\) => s\.terminal\)/);
+    expect(VIEW).toMatch(/from "@\/lib\/assessmentPipeline"/);
+    expect(VIEW).toMatch(/normalizeStatus\(leadStatus\)/);
+    // "closed_lost" is the one key named by hand (both side lanes share
+    // sideLane: true, so it cannot be derived) and it appears exactly once.
+    expect(VIEW.match(/"closed_lost"/g)).toHaveLength(1);
+  });
+
+  it("the card and the row both hand the status to the chip", () => {
+    expect(CARD).toMatch(/leadStatus=\{lead\.status\}/);
+    expect(ROW).toMatch(/leadStatus=\{lead\.status\}/);
+  });
+});
+
+describe("review fix 2: a non-MC-LT card keeps its original markup", () => {
+  it("the wrapper is added only on the MC-LT branch", () => {
+    // The byte-identical proof is the render test
+    // (src/components/pipeline/__tests__/mcLtPipelineCardMarkup.test.jsx).
+    // This pins the shape so the two cannot drift.
+    expect(CARD).toMatch(/\{isMcLt \? \(/);
+    expect(CARD).toMatch(/const careLevelBadge = lead\.care_level && \(/);
+    // exactly one definition of the badge, and one wrapper
+    expect(CARD.match(/CARE_COLORS\[lead\.care_level\]/g)).toHaveLength(1);
+    expect(CARD.match(/flex items-center gap-1\.5 flex-wrap/g)).toHaveLength(1);
+  });
+
+  it("the row adds no wrapper either, so a suppressed chip leaves nothing", () => {
+    expect(ROW).toMatch(/<McLtStageChip\n\s+isMcLt=\{isMcLt\}/);
+    expect(ROW).not.toMatch(/\{isMcLt && \(\s*<div/);
   });
 });
 
@@ -410,11 +514,18 @@ describe("(b) ONE read for the whole page, handed to all three views", () => {
 });
 
 describe("(d) lead.status, the columns and the SLA are untouched", () => {
-  it("nothing added reads or writes lead.status", () => {
-    for (const [name, src] of [["chip", CHIP], ["hook", HOOK]]) {
-      expect(src, name).not.toMatch(/\.status\b/);
+  it("nothing added WRITES lead.status", () => {
+    // Review fix 1 made the chip READ lead.status — only to decide whether the
+    // "not started" prompt is worth showing on a finished lead. Nothing added
+    // writes it, and nothing derives the track's stage from it.
+    for (const [name, src] of [["chip", CHIP], ["hook", HOOK], ["view", VIEW], ["migration", MIGRATION_SQL]]) {
       expect(src, name).not.toMatch(/Lead\.update/);
+      expect(src, name).not.toMatch(/status:\s/);
+      expect(src, name).not.toMatch(/useLeadStageMove|stageMoveMutation/);
     }
+    // The chip receives the status as a prop; it never reaches for the lead.
+    expect(CHIP).not.toMatch(/\.status\b/);
+    expect(HOOK).not.toMatch(/\.status\b/);
     // The row still derives its pipeline pill from lead.status exactly as
     // before — the chip sits beside it rather than replacing it.
     expect(ROW).toMatch(/const stageKey = normalizeStatus\(lead\.status\);/);

@@ -14,6 +14,7 @@
  * which is one of the list's only two homes (the other is SQL).
  */
 import { laDateOf } from "@/lib/dateLA";
+import { MAIN_STAGES, normalizeStatus } from "@/lib/assessmentPipeline";
 import { STAGES, stageLabel, stageIndex, nextStage } from "@/lib/mcLongTermStages";
 
 /** `mc_lt_track_get`'s payload, in the shape the card renders. */
@@ -277,6 +278,22 @@ export function explainTrackError(err) {
 // ── the pipeline chip (PR 3) ─────────────────────────────────────────────────
 
 /**
+ * Lead statuses on which "MC-LT: not started" is NOT worth saying: the lead is
+ * finished either way, so prompting someone to start a track on it is noise.
+ *
+ * Built from assessmentPipeline's OWN definitions rather than a second
+ * hardcoded list — the terminal main stage (Placed) plus Closed – Lost. The two
+ * side lanes carry the same `sideLane: true` flag and nothing distinguishes
+ * Closed – Lost from On Hold – Recheck there, so that one key is named
+ * explicitly. **On Hold – Recheck is deliberately NOT here**: a lead on hold is
+ * still live work and still needs its track started.
+ * `mcLongTermTrackPipeline.test.js` pins the resulting set exactly.
+ */
+export const CHIP_SUPPRESSED_LEAD_STATUSES = Object.freeze(
+  new Set([...MAIN_STAGES.filter((s) => s.terminal).map((s) => s.key), "closed_lost"]),
+);
+
+/**
  * What the pipeline board / Work list should show for ONE lead. PURE, so the
  * card, the row and their tests all read the same rule.
  *
@@ -286,15 +303,27 @@ export function explainTrackError(err) {
  *                                            its track — the quiet chip, so
  *                                            staff can see what still needs
  *                                            starting
- *   entry         -> { kind: "stage" }       the teal chip, naming the stage
+ *               ... EXCEPT on a finished lead (Placed / Closed – Lost), which
+ *                   shows NOTHING: there is nothing left to start.
+ *   entry        -> { kind: "stage" }        the teal chip, naming the stage —
+ *                   ALWAYS, whatever the lead's status. A placed or closed lead
+ *                   that ran the track keeps its history on screen.
+ *
+ * `leadStatus` is `lead.status`, read ONLY to decide whether to render the
+ * "not started" prompt. It is never written, and it never changes which stage
+ * the chip names — the track is parallel to the pipeline, not derived from it.
+ * Legacy status codes are normalised the same way the board normalises them.
  *
  * `entry` is one row of `mc_lt_track_list`. Its `stage_label` comes from the
  * database (public.mc_lt_stage_label), and stageLabel() from
  * mcLongTermStages.js is the fallback — the stage list is NOT redefined here.
  */
-export function pipelineChip({ isMcLt, entry } = {}) {
+export function pipelineChip({ isMcLt, entry, leadStatus } = {}) {
   if (!isMcLt) return { kind: "none", text: null, title: null };
   if (!entry || !entry.stage) {
+    if (CHIP_SUPPRESSED_LEAD_STATUSES.has(normalizeStatus(leadStatus))) {
+      return { kind: "none", text: null, title: null };
+    }
     return {
       kind: "not_started",
       text: "MC-LT: not started",
