@@ -28,5 +28,27 @@ run -d t -v tkt="$(cat "$REPO/docs/agent/acceptance/tkt-01067-assessment.json")"
 ! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
 run -d t -f "$G/04_activity_followups.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/out.txt"
 ! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
-[ "$(grep -c PASS "$WORK/out.txt")" -ge 170 ] || { echo "FAIL: fewer than 170 PASS lines"; exit 1; }
+
+# The backfill, in a database of its own. Every proof above creates its records AFTER the migrations, so the migration's
+# backfill loops over nothing and its body never runs - which is exactly the opposite of a production merge, where the
+# five authoritative tables are already full. Here the history is inserted first and the activity migration applied on
+# top of it, so the backfill really executes. A separate database keeps these extra rows out of the proofs above.
+createdb -h "$WORK/run" -p "$PORT" -U postgres b
+# The fixtures create anon / authenticated / service_role, which are cluster-wide and so already exist by now. Only the
+# three fixture files tolerate an error for that reason; the migrations and the proofs below stay strict, and the proof's
+# first assertions fail loudly if the schema did not in fact get built.
+loose() { psql -h "$WORK/run" -p "$PORT" -U postgres -q "$@" >/dev/null 2>&1 || true; }
+loose -d b -f "$W/01_fixture.sql"
+loose -d b -f "$T/01_fixture.sql"
+loose -d b -f "$G/01_fixture.sql"
+for m in "$REPO"/supabase/migrations/*_ai_developer_queue.sql "$REPO"/supabase/migrations/*_ai_developer_worker_queue.sql "$REPO"/supabase/migrations/*_ai_developer_worker_integration.sql "$REPO"/supabase/migrations/*_ai_developer_ticket_threads.sql "$REPO"/supabase/migrations/*_ai_developer_github_handoff.sql "$REPO"/supabase/migrations/*_ai_developer_direct_assignments.sql "$REPO"/supabase/migrations/*_ai_developer_github_comment_sync.sql "$REPO"/supabase/migrations/*_ai_developer_autonomous_cycle.sql "$REPO"/supabase/migrations/*_ai_developer_safe_release.sql "$REPO"/supabase/migrations/*_ai_developer_ticket_assessment.sql "$REPO"/supabase/migrations/*_ai_developer_auto_implement.sql; do
+  run -d b -q -f "$m" >/dev/null
+done
+run -d b -q -f "$G/05_prebackfill_history.sql" >/dev/null
+run -d b -q -f "$REPO"/supabase/migrations/*_ai_developer_activity_followups.sql >/dev/null
+run -d b -q -c "grant usage on schema public to service_role; grant all on all tables in schema public to service_role" >/dev/null
+run -d b -f "$G/06_backfill_proof.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/out.txt"
+! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
+
+[ "$(grep -c PASS "$WORK/out.txt")" -ge 180 ] || { echo "FAIL: fewer than 180 PASS lines"; exit 1; }
 echo "ALL PROOFS PASSED"

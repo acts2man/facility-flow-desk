@@ -280,33 +280,36 @@ create trigger trg_ai_dev_activity_from_release after insert on public.ai_develo
 -- 4. Backfill: the history that already exists ------------------------------------------------------------------------
 -- The same event_keys the triggers use, so nothing here can be recorded twice and a later trigger firing is a no-op.
 do $$
-declare r record;
+-- The link loop passes the whole row to ai_dev_activity_refs(public.ai_developer_github_link), so its variable must
+-- carry that composite type: a generic `record` cannot be cast to a table type and the backfill would fail the
+-- moment it ran over a real row. The other three loops only read columns, so `record` is right for them.
+declare lk public.ai_developer_github_link%rowtype; r record;
 begin
-  for r in select * from public.ai_developer_github_link where status <> 'failed' loop
-    if r.sent_at is not null or r.status <> 'reserved' then
+  for lk in select * from public.ai_developer_github_link where status <> 'failed' loop
+    if lk.sent_at is not null or lk.status <> 'reserved' then
     perform public.ai_dev_activity_record('assignment_sent', 'success',
-      case r.kind when 'assess' then 'Assessment assignment ' when 'implement' then 'Implementation assignment '
+      case lk.kind when 'assess' then 'Assessment assignment ' when 'implement' then 'Implementation assignment '
                   else 'Investigation assignment ' end
-      || coalesce('#' || r.issue_number::text, 'the assignment') || ' sent to GitHub',
-      'link', 'link:' || r.id::text || ':sent', coalesce(r.sent_at, r.created_at), false,
-      r.thread_id, r.id, null, null,
-      (select th.ticket_id from public.ai_developer_thread th where th.id = r.thread_id),
-      public.ai_dev_activity_refs(r));
+      || coalesce('#' || lk.issue_number::text, 'the assignment') || ' sent to GitHub',
+      'link', 'link:' || lk.id::text || ':sent', coalesce(lk.sent_at, lk.created_at), false,
+      lk.thread_id, lk.id, null, null,
+      (select th.ticket_id from public.ai_developer_thread th where th.id = lk.thread_id),
+      public.ai_dev_activity_refs(lk));
     end if;
-    if r.status not in ('reserved', 'sent') then
+    if lk.status not in ('reserved', 'sent') then
       perform public.ai_dev_activity_record('status_changed', 'info',
-        coalesce('#' || r.issue_number::text, 'The assignment') || ' is now ' || r.status,
-        'link', 'link:' || r.id::text || ':status:' || r.status, coalesce(r.last_event_at, r.created_at), true,
-        r.thread_id, r.id, null, null,
-        (select th.ticket_id from public.ai_developer_thread th where th.id = r.thread_id),
-        public.ai_dev_activity_refs(r));
+        coalesce('#' || lk.issue_number::text, 'The assignment') || ' is now ' || lk.status,
+        'link', 'link:' || lk.id::text || ':status:' || lk.status, coalesce(lk.last_event_at, lk.created_at), true,
+        lk.thread_id, lk.id, null, null,
+        (select th.ticket_id from public.ai_developer_thread th where th.id = lk.thread_id),
+        public.ai_dev_activity_refs(lk));
     end if;
-    if r.pr_number is not null then
-      perform public.ai_dev_activity_record('pr_opened', 'success', 'Draft pull request #' || r.pr_number || ' opened',
-        'link', 'link:' || r.id::text || ':pr:' || r.pr_number::text, coalesce(r.last_event_at, r.created_at), true,
-        r.thread_id, r.id, null, null,
-        (select th.ticket_id from public.ai_developer_thread th where th.id = r.thread_id),
-        public.ai_dev_activity_refs(r));
+    if lk.pr_number is not null then
+      perform public.ai_dev_activity_record('pr_opened', 'success', 'Draft pull request #' || lk.pr_number || ' opened',
+        'link', 'link:' || lk.id::text || ':pr:' || lk.pr_number::text, coalesce(lk.last_event_at, lk.created_at), true,
+        lk.thread_id, lk.id, null, null,
+        (select th.ticket_id from public.ai_developer_thread th where th.id = lk.thread_id),
+        public.ai_dev_activity_refs(lk));
     end if;
   end loop;
   for r in select * from public.ai_developer_message where author_kind = 'claude_code' and kind in ('finding', 'question', 'plan', 'result', 'assessment') loop
