@@ -720,12 +720,13 @@ lead-detail stepper, the mobile views and `nextBestAction` all follow.
 - **Lead-card fields (added 2026-10-12, pipeline revamp build 1).** `lead` gained `target_facility_id`, `is_transition` / `transition_from` / `transition_to`, `secondary_payer_alias_id`, `payer_notes`, `source_other`, `using_agent`, `agent_payment_type`, `agent_payment_amount`, and `lead_source_check` now also allows the four new Source names. They are display/record only. The allowed transition pairs and Source list live in `src/lib/leadCardFields.js`, mirrored by the migration's CHECKs, and a test fails if the two drift. **The `agent_payment_*` / `using_agent` fields are intentional groundwork:** Troy plans to connect them to agent payouts in a later build, once agent contracts are collected. Until that build, nothing may calculate or pay from them.
 - **Tentative hold (added 2026-10-12, pipeline revamp build 2).** `lead.target_room_id` / `target_bed_id` (NULL = room-only hold) / `expected_move_in_date`. It is a **note on the lead only**: it never creates an Assignment, never writes `bed.status`, and never feeds occupancy counts, billing, bookable openings or the room Mismatch flag (do NOT reuse the ReserveBedSheet pattern, which creates a `reserved` Assignment). The Vacancy Tracker shows each hold as **its own Tentative card** in the room's bed grid (sky blue `#e0f2fe`, dashed `#0284c7`, TENTATIVE pill, initials, name, status pill, "Move-in: <date>" or "Move-in date: not set"); bed tiles keep their real colors and the header shows "Tentative move-ins N" (cards on the board) separately from Occupied/Vacant. Shown while the lead is open, and hides it when `lead.status` is `placed` / `closed_lost` (derived, no cleanup job). CHECKs: bed requires room, room requires target home; trigger `lead_tentative_hold_validate` keeps the bed in the room and the room in the target home; trigger `lead_tentative_hold_audit` writes one `audit_log` row per set / changed / cleared. Pure helpers: `src/lib/tentativeHold.js`; the only write: `saveTentativeHold()` / the lead form (`Lead.update`). **Status (added 2026-10-13):** `lead.tentative_status` (8 values, CHECK `lead_tentative_status_check`, labels in `public.lead_tentative_status_label()`) and `tentative_status_other` (required non-blank only for `other`, NULL otherwise); a status needs a target room. The values and labels live in `TENTATIVE_STATUSES` in `src/lib/tentativeHold.js`; `tentativeHold.test.js` fails if the JS list, the CHECK and the label function drift. A status change lands in the same single audit row as the other hold fields.
 
-### MasterCare Long-Term lead track (added 2026-11-18, PR 1 of the build: data + rules only)
+### MasterCare Long-Term lead track (added 2026-11-18; PR 1 data + rules, PR 2 the card)
 
-> Migration `20261118145747_mc_lt_track_foundation.sql`. Proof
+> Migration `20261118145747_mc_lt_track_foundation.sql` (merged as #1065; live
+> objects verified 2026-11-18, ledger row `created_by = null`). Proof
 > `supabase/tests/mc_lt_track/01_pr1_rollback_test.sql` (run on live inside a
 > transaction that ends in RAISE EXCEPTION: 80 PASS, 0 FAIL, nothing persisted).
-> **PR 1 adds no UI, sends no email, registers no cron job and creates no task.**
+> **Still no email, no cron job and no task** — those are PR 4.
 
 A lead whose **Primary Payer is MasterCare Long-Term** goes through four extra
 stages before placement. MasterCare **Recuperative and every other payer are
@@ -792,6 +793,39 @@ untouched** and keep today's flow and the activation wizard.
   (RLS on, no policy, no grant — like `weekly_insurance_spot_checkers`) and must
   **never** move to `app_config`, which any signed-in user can write. Read it
   through `public.mc_lt_escalation_targets()`.
+
+**The card (PR 2, front-end only — no database change).**
+[`src/components/leads/MasterCareLongTermCard.jsx`](src/components/leads/MasterCareLongTermCard.jsx)
+sits on `/leads/:id` under the Next Best Action banner.
+
+- **One flag decides everything.** `LeadDetail.jsx` computes
+  `mcLtEnabled = isMCLongTermLead(lead, payerAliases) && canUseMcLtTrack(authFunctionalRole)`
+  and passes it to the card, the cockpit chip and the banner, so the three can
+  never disagree. False — every other payer, every other role — renders nothing
+  new and makes **no** `mc_lt_*` request. The RPCs enforce the same two rules
+  themselves; the client gate only decides what is shown. It reads the
+  **effective** (impersonation-aware) role, so "view as" a caregiver hides the
+  card even though the real seat would be allowed.
+- **Every call goes through [`src/lib/mcLongTermTrackApi.js`](src/lib/mcLongTermTrackApi.js)**,
+  which names only the six RPCs and touches no table (the tables have no client
+  policy, so there is no other way in). Each mutator **runs the RPC's dry run
+  first**, so a refusal is raised before anything is written and the person sees
+  the database's own sentence, never a code (`explainTrackError`).
+- The rules the buttons disable on live in
+  [`src/lib/mcLongTermTrackView.js`](src/lib/mcLongTermTrackView.js) (pure), each
+  pinned against the migration's own text by `mcLongTermTrackCard.test.js`. The
+  stage list is NOT redefined there — it still comes from `mcLongTermStages.js`.
+- Also added: the cockpit chip "MasterCare Long-Term: `<stage>`", and an
+  **optional second argument** to `nextBestAction(lead, mcLt)` so an MC-LT lead's
+  next step comes from the TRACK's stage. Called with one argument — which is
+  every other call site — the output is byte-identical (tested across all eight
+  lead statuses). **The pipeline board and Work list are NOT wired**: PR 1
+  shipped only `mc_lt_track_get(lead_id)`, so a board row would cost one request
+  per row. A bulk reader is PR 3. `MobileLeadDetail` / `MobilePipeline` are also
+  not covered.
+- The card never writes `lead.status`, and `LeadDetail`'s old `StageActions`
+  switch (which still branches on the retired `pre_assess_scheduled` codes) was
+  left exactly as it was — a test pins both.
 
 ---
 

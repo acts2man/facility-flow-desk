@@ -16,14 +16,42 @@ const STAGE_ACTION = {
   on_hold_recheck: "Recheck / re-engage",
 };
 
+// ── MasterCare Long-Term leads ──────────────────────────────────────────────
+// A lead whose primary payer is MasterCare Long-Term carries a parallel track
+// (see src/lib/mcLongTermStages.js), and what it needs next comes from THAT
+// stage, not from lead.status. Keyed by the track's stage; build the argument
+// with mcLtActionContext() in src/lib/mcLongTermTrackView.js.
+export const MC_LT_STAGE_ACTION = Object.freeze({
+  verify_eligibility: "Verify Anthem is active",
+  referral_packet: "Send referral packet to MasterCare",
+  wrap_packet: "Send Wrap packet and get the Navigator's contact",
+});
+
+// Said once the Wrap packet is with MasterCare and the answer has not come
+// back: there is nothing to send, only to chase.
+export const MC_LT_WAITING_ACTION = "Follow up with MasterCare";
+
+// The MC-LT label, or null to fall through to the ordinary stage action
+// (no track started yet, the track is already Approved, or not an MC-LT lead).
+function mcLtOverride(mcLt) {
+  if (!mcLt?.isMcLt || !mcLt.stage) return null;
+  if (mcLt.waiting) return MC_LT_WAITING_ACTION;
+  return MC_LT_STAGE_ACTION[mcLt.stage] || null;
+}
+
 // A short, urgency-aware action label for a lead. Returns null when there is
 // nothing to do (placed / closed). The urgency prefix is derived from the SAME
 // calcSlaStatus() that colors the SLA chip, so the two never disagree.
-export function nextBestAction(lead) {
+//
+// `mcLt` is OPTIONAL and only ever used by MasterCare Long-Term leads. Called
+// with one argument — which is every existing call site — the output is exactly
+// what it has always been.
+export function nextBestAction(lead, mcLt = null) {
   if (!lead) return null;
   const stage = normalizeStatus(lead.status);
-  const base = STAGE_ACTION[stage];
-  if (!base) return null; // placed / closed_lost -> no action
+  const ordinary = STAGE_ACTION[stage];
+  if (!ordinary) return null; // placed / closed_lost -> no action, MC-LT or not
+  const base = mcLtOverride(mcLt) || ordinary;
 
   const sla = calcSlaStatus(lead);
   if (sla?.status === "red") return `Overdue — ${base}`;

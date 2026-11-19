@@ -6,6 +6,7 @@ import MoveToMenu from "@/components/pipeline/MoveToMenu";
 import ReasonPickerSheet from "@/components/pipeline/ReasonPickerSheet";
 import { MAIN_STAGES, normalizeStatus } from "@/lib/assessmentPipeline";
 import { useLeadStageMove } from "@/hooks/useLeadStageMove";
+import { useMcLtTrack } from "@/hooks/useMcLtTrack";
 
 // Cockpit header mounted at the very top of the desktop lead-detail page. It ADDS
 // a compact command surface above the existing identity/section layout:
@@ -17,10 +18,20 @@ import { useLeadStageMove } from "@/hooks/useLeadStageMove";
 //   • Call / Text / Email quick actions using the lead's phone (falling back to
 //     the responsible party's) and email. Actions with no contact value are hidden.
 //
+// MasterCare Long-Term (PR 2): when `mcLtEnabled` is true — the lead's primary
+// payer is MasterCare Long-Term AND the signed-in user holds one of the five
+// roles, both decided by LeadDetail — a small chip shows the track's stage
+// beside the SLA chip. The read shares its query key with the card below, so
+// the chip costs no extra request. With `mcLtEnabled` false (every other payer,
+// every other role, and the default when the prop is omitted) nothing is
+// fetched and this header renders exactly as it did before.
+//
 // This is purely additive — the page's existing name/badge/action row and all its
 // sections stay exactly as they were.
-export default function CockpitHeader({ lead, rpPhone, rpEmail }) {
+export default function CockpitHeader({ lead, rpPhone, rpEmail, mcLtEnabled = false }) {
   const move = useLeadStageMove();
+  const mcLt = useMcLtTrack(lead?.id, mcLtEnabled);
+  const mcLtStageLabel = (mcLtEnabled && mcLt.exists && mcLt.track?.stage_label) || null;
 
   const current = normalizeStatus(lead.status);
   // Index of the current stage within the main flow. -1 means the lead sits in a
@@ -69,7 +80,12 @@ export default function CockpitHeader({ lead, rpPhone, rpEmail }) {
             );
           })}
         </div>
-        <div className="shrink-0 pt-0.5">
+        <div className="flex shrink-0 items-center gap-2 pt-0.5">
+          {mcLtStageLabel && (
+            <span className="inline-flex shrink-0 items-center rounded-full border border-teal-300 bg-teal-100 px-2.5 py-1 text-xs font-medium text-teal-800">
+              MasterCare Long-Term: {mcLtStageLabel}
+            </span>
+          )}
           <SlaChip lead={lead} />
         </div>
       </div>
