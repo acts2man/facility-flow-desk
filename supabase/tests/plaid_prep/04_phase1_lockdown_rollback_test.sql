@@ -6,7 +6,7 @@
 -- throwaway deposit row, and ONE real unlinked payment (linked then rolled back).
 
 -- (A) PRE ---------------------------------------------------------------------
-create temp table zz_ids(k text primary key, v text);
+create temp table zz_ids(k text primary key, val text);
 create temp table zz_pre(j jsonb);
 do $a$
 declare r jsonb := '{}'; v text; fn text; dep uuid; pay uuid; rnd uuid := gen_random_uuid();
@@ -46,8 +46,8 @@ end $a$;
 
 -- (C) POST --------------------------------------------------------------------
 do $c$
-declare r jsonb := '{}'; v text; fn text; dep uuid := (select v::uuid from zz_ids where k='dep');
-  pay uuid := nullif((select v from zz_ids where k='pay'),'')::uuid; rnd uuid := gen_random_uuid(); res jsonb; n int; role_ text;
+declare r jsonb := '{}'; v text; fn text; dep uuid := (select val::uuid from zz_ids where k='dep');
+  pay uuid := nullif((select val from zz_ids where k='pay'),'')::uuid; rnd uuid := gen_random_uuid(); res jsonb; n int; role_ text;
   acct constant uuid := '34f813c3-f811-44e5-8eb4-2e44bd49b7a2';
   calls text[] := array[
     'public.unreconcile_deposit(%L::uuid)',
@@ -57,7 +57,6 @@ declare r jsonb := '{}'; v text; fn text; dep uuid := (select v::uuid from zz_id
     'public.recompute_has_matched_payments(%L::uuid)',
     'public.edit_payment_amount(%L::uuid, 1, ''x'')'];
   sigs text[] := array['public.unreconcile_deposit(uuid)','public.reconcile_deposit_to_payment(uuid,uuid)','public.reconcile_deposit_to_payments(uuid,uuid[],uuid[])','public.apply_vendor_rules(uuid[],boolean)','public.recompute_has_matched_payments(uuid)','public.edit_payment_amount(uuid,numeric,text)'];
-  s text;
 begin
   -- 1. anon calling each function: must be denied
   foreach fn in array calls loop
@@ -74,7 +73,7 @@ begin
     'anon_exec_on_six', (select count(*) from unnest(sigs) s where has_function_privilege('anon', s, 'execute')),
     'authenticated_exec_on_six', (select count(*) from unnest(sigs) s where has_function_privilege('authenticated', s, 'execute')),
     'service_role_exec_on_six', (select count(*) from unnest(sigs) s where has_function_privilege('service_role', s, 'execute')),
-    'trigger_fn_acls_unchanged', (select string_agg(proname||':'||coalesce(proacl::text,'null'), ';' order by proname) from pg_proc where pronamespace='public'::regnamespace and proname in ('trg_sync_has_matched_payments','trg_guard_has_matched_payments')) = (select v from zz_ids where k='trg_acl'));
+    'trigger_fn_acls_unchanged', (select string_agg(proname||':'||coalesce(proacl::text,'null'), ';' order by proname) from pg_proc where pronamespace='public'::regnamespace and proname in ('trg_sync_has_matched_payments','trg_guard_has_matched_payments')) = (select val from zz_ids where k='trg_acl'));
   -- 3. authenticated: normal flows still work
   set local role authenticated;
   begin insert into public.bank_transaction(bank_account_id,transaction_date,amount,direction,description) values (acct,current_date,2,'debit','TEST csv-style insert'); v:='ok'; exception when others then v:='FAILED '||sqlstate||' '||sqlerrm; end;
@@ -128,8 +127,8 @@ begin
   r := r || jsonb_build_object('policies_after', (select jsonb_agg(policyname||':'||cmd order by policyname) from pg_policies where tablename='bank_transaction'),
     'anon_table_privs_after', coalesce((select string_agg(p, ',') from unnest(array['select','insert','update','delete','truncate','references','trigger']) p where has_table_privilege('anon','public.bank_transaction',p)),'none'),
     'authenticated_table_privs_after', (select string_agg(p, ',') from unnest(array['select','insert','update','delete','truncate','references','trigger']) p where has_table_privilege('authenticated','public.bank_transaction',p)),
-    'bank_account_rows_before_after', (select v from zz_ids where k='n_ba')||' / '||(select count(*) from public.bank_account),
-    'bank_transaction_rows_before', (select v from zz_ids where k='n_bt'),
-    'existing_rows_content_identical', (select md5(string_agg(concat_ws('|',id,bank_account_id,transaction_date,amount,direction,description,status,notes,has_matched_payments), ',' order by id)) from public.bank_transaction where id <> dep and description not like 'TEST %') = (select v from zz_ids where k='h_bt'));
+    'bank_account_rows_before_after', (select val from zz_ids where k='n_ba')||' / '||(select count(*) from public.bank_account),
+    'bank_transaction_rows_before', (select val from zz_ids where k='n_bt'),
+    'existing_rows_content_identical', (select md5(string_agg(concat_ws('|',id,bank_account_id,transaction_date,amount,direction,description,status,notes,has_matched_payments), ',' order by id)) from public.bank_transaction where id <> dep and description not like 'TEST %') = (select val from zz_ids where k='h_bt'));
   raise exception E'PHASE1_REPORT\n--- BEFORE (today) ---\n%\n--- AFTER ---\n%', jsonb_pretty((select j from zz_pre)), jsonb_pretty(r);
 end $c$;
