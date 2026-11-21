@@ -43,6 +43,9 @@ async function mount() {
   return el;
 }
 const cards = (el) => [...el.querySelectorAll(".grid > div")];
+// The cards grew a "Residents (N)" toggle, so the edit button is no longer the
+// first button in a card — select it by its label instead of by position.
+const editButton = (el, name) => el.querySelector(`button[aria-label="Edit ${name}"]`);
 
 describe("billing contact notes", () => {
   it("shows notes on the card, nothing when blank", async () => {
@@ -56,7 +59,7 @@ describe("billing contact notes", () => {
 
   it("edit window is prefilled and saving keeps the notes", async () => {
     const el = await mount();
-    const editBtn = cards(el)[0].querySelectorAll("button")[0];
+    const editBtn = editButton(el, contacts[0].name);
     await act(async () => { editBtn.click(); });
     const ta = el.querySelector("textarea");
     expect(ta.value).toBe(NOTE);
@@ -69,7 +72,7 @@ describe("billing contact notes", () => {
 
   it("blank notes save as null", async () => {
     const el = await mount();
-    await act(async () => { cards(el)[1].querySelectorAll("button")[0].click(); });
+    await act(async () => { editButton(el, contacts[1].name).click(); });
     expect(el.querySelector("textarea").value).toBe("");
     const save = [...el.querySelectorAll("button")].find(b => b.textContent === "Save");
     await act(async () => { save.click(); });
