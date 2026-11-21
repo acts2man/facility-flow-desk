@@ -1,4 +1,4 @@
-import React, { useState, useRef, useLayoutEffect } from "react";
+import React, { useState, useRef, useLayoutEffect, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -10,7 +10,18 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
 import { Badge } from "@/components/ui/badge";
-import { Plus, Pencil, Trash2, Mail, Phone } from "lucide-react";
+import { Plus, Pencil, Trash2, Mail, Phone, Download, Building2 } from "lucide-react";
+import { listAll } from "@/lib/paginatedFetch";
+import ContactResidents from "@/components/billing/ContactResidents";
+import HomesByContactDialog from "@/components/billing/HomesByContactDialog";
+import { exportCSV } from "@/lib/reportExporters";
+import {
+  CSV_HEADERS,
+  buildResidentsByContact,
+  csvRowsForAllPayeeServices,
+  homesByContact,
+  visibleRows,
+} from "@/lib/billingContactResidents";
 
 const CONTACT_TYPES = [
   { value: "payee_service", label: "Payee Service" },
@@ -84,6 +95,56 @@ export default function BillingContactDirectory() {
     queryKey: ["billing-contacts"],
     queryFn: () => base44.entities.BillingContact.list("name"),
   });
+
+  // Which residents bill to each contact. Read-only: these three fetches feed
+  // the "Residents (N)" block and the exports, and nothing else on the page.
+  // listAll() pages past the silent 1,000-row PostgREST cap (CLAUDE.md §15) and
+  // returns [] when an entity doesn't resolve, so a card still renders if one
+  // of them fails.
+  const { data: billingProfiles = [] } = useQuery({
+    queryKey: ["billing-profiles", "for-contact-directory"],
+    queryFn: () => listAll("BillingProfile"),
+  });
+  const { data: residents = [] } = useQuery({
+    queryKey: ["residents", "for-contact-directory"],
+    queryFn: () => listAll("Resident"),
+  });
+  const { data: facilities = [] } = useQuery({
+    queryKey: ["facilities", "for-contact-directory"],
+    queryFn: () => listAll("Facility"),
+  });
+
+  // One page-level toggle, so every card's N, the Homes line and all three
+  // exports agree about which residents are in scope.
+  const [showPast, setShowPast] = useState(false);
+
+  const residentsByContact = useMemo(
+    () => buildResidentsByContact({ billingProfiles, residents, facilities }),
+    [billingProfiles, residents, facilities],
+  );
+
+  const [homesOpen, setHomesOpen] = useState(false);
+  const homeGroups = useMemo(
+    () => homesByContact(contacts, residentsByContact, showPast),
+    [contacts, residentsByContact, showPast],
+  );
+  const payeeServiceCount = contacts.filter(c => c.type === "payee_service").length;
+
+  const copyText = async (text) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast({ title: "Copied" });
+    } catch {
+      toast({ title: "Could not copy", description: "Your browser blocked clipboard access." });
+    }
+  };
+
+  const downloadAllPayeeServices = () =>
+    exportCSV({
+      filename: "payee-service-residents",
+      headers: CSV_HEADERS,
+      rows: csvRowsForAllPayeeServices(contacts, residentsByContact, showPast),
+    });
 
   const saveMutation = useMutation({
     mutationFn: async (data) => {
@@ -165,6 +226,34 @@ export default function BillingContactDirectory() {
           </Button>
         </div>
 
+        {/* Scope + payee service exports. Display only — nothing here writes. */}
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-2 text-sm cursor-pointer">
+            <input
+              type="checkbox"
+              checked={showPast}
+              onChange={e => setShowPast(e.target.checked)}
+              className="h-4 w-4 rounded border-input"
+            />
+            Show discharged/deceased
+          </label>
+          <div className="flex flex-wrap gap-2 ml-auto">
+            <Button variant="outline" size="sm" onClick={() => setHomesOpen(true)}>
+              <Building2 className="w-3.5 h-3.5 mr-2" />
+              Homes by contact
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={downloadAllPayeeServices}
+              disabled={payeeServiceCount === 0}
+            >
+              <Download className="w-3.5 h-3.5 mr-2" />
+              Download all payee services
+            </Button>
+          </div>
+        </div>
+
         {isLoading ? (
           <div className="flex justify-center py-8">
             <div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" />
@@ -214,11 +303,18 @@ export default function BillingContactDirectory() {
                         )}
                         <ContactNotes notes={contact.notes} />
                       </div>
+                      <ContactResidents
+                        contact={contact}
+                        rows={visibleRows(residentsByContact[contact.id], showPast)}
+                        showPast={showPast}
+                        onCopy={copyText}
+                      />
                     </div>
                     <div className="flex gap-2 shrink-0">
                       <Button
                         variant="outline"
                         size="icon"
+                        aria-label={`Edit ${contact.name}`}
                         onClick={() => openEdit(contact)}
                         className="h-8 w-8"
                       >
@@ -227,6 +323,7 @@ export default function BillingContactDirectory() {
                       <Button
                         variant="ghost"
                         size="icon"
+                        aria-label={`Delete ${contact.name}`}
                         onClick={() => {
                           if (window.confirm(`Delete "${contact.name}"?`)) {
                             deleteMutation.mutate(contact.id);
@@ -244,6 +341,14 @@ export default function BillingContactDirectory() {
           </div>
         )}
       </div>
+
+      <HomesByContactDialog
+        open={homesOpen}
+        onOpenChange={setHomesOpen}
+        groups={homeGroups}
+        showPast={showPast}
+        onCopy={copyText}
+      />
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-md">
