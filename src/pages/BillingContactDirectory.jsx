@@ -1,9 +1,10 @@
-import React, { useState } from "react";
+import React, { useState, useRef, useLayoutEffect } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -33,7 +34,44 @@ const empty = {
   email: "",
   phone: "",
   status: "active",
+  notes: "",
 };
+
+// Blank notes are stored as NULL (same as a contact that never had notes).
+const notesForSave = (notes) => (notes && notes.trim() ? notes : null);
+
+// Card notes: wrapped, small gray text, ~6 lines, then a "Show more" toggle.
+function ContactNotes({ notes }) {
+  const ref = useRef(null);
+  const [expanded, setExpanded] = useState(false);
+  const [overflows, setOverflows] = useState(false);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el && !expanded) setOverflows(el.scrollHeight > el.clientHeight + 1);
+  }, [notes, expanded]);
+
+  if (!notes || !notes.trim()) return null;
+  return (
+    <div className="pt-1">
+      <p
+        ref={ref}
+        className={`text-xs text-gray-500 whitespace-pre-wrap break-words ${expanded ? "" : "line-clamp-6"}`}
+      >
+        {notes}
+      </p>
+      {(overflows || expanded) && (
+        <button
+          type="button"
+          onClick={() => setExpanded(v => !v)}
+          className="text-xs text-primary hover:underline mt-0.5"
+        >
+          {expanded ? "Show less" : "Show more"}
+        </button>
+      )}
+    </div>
+  );
+}
 
 export default function BillingContactDirectory() {
   const qc = useQueryClient();
@@ -68,9 +106,10 @@ export default function BillingContactDirectory() {
           throw new Error(`A contact named "${nameDupe.name}" (${nameDupe.type}) already exists in the directory.`);
         }
       }
+      const payload = { ...data, name: data.name.trim(), email: (data.email || "").toLowerCase().trim() || undefined, notes: notesForSave(data.notes) };
       return editing
-        ? base44.entities.BillingContact.update(editing.id, { ...data, name: data.name.trim(), email: (data.email || "").toLowerCase().trim() || undefined })
-        : base44.entities.BillingContact.create({ ...data, name: data.name.trim(), email: (data.email || "").toLowerCase().trim() || undefined });
+        ? base44.entities.BillingContact.update(editing.id, payload)
+        : base44.entities.BillingContact.create(payload);
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["billing-contacts"] });
@@ -105,6 +144,7 @@ export default function BillingContactDirectory() {
       email: contact.email || "",
       phone: contact.phone || "",
       status: contact.status || "active",
+      notes: contact.notes || "",
     });
     setOpen(true);
   };
@@ -172,6 +212,7 @@ export default function BillingContactDirectory() {
                             </a>
                           </div>
                         )}
+                        <ContactNotes notes={contact.notes} />
                       </div>
                     </div>
                     <div className="flex gap-2 shrink-0">
@@ -249,6 +290,16 @@ export default function BillingContactDirectory() {
                 value={form.phone}
                 onChange={e => setForm({ ...form, phone: e.target.value })}
                 placeholder="+1-555-0000"
+                className="mt-1"
+              />
+            </div>
+            <div>
+              <Label>Notes</Label>
+              <Textarea
+                value={form.notes}
+                onChange={e => setForm({ ...form, notes: e.target.value })}
+                placeholder="Optional"
+                rows={4}
                 className="mt-1"
               />
             </div>
