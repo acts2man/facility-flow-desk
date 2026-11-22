@@ -45,3 +45,5 @@ export function laDateOf(instant) {
     day: "2-digit",
   }).format(d);
 }
+
+// temporary gate proof (issue #1081): ordinary path, must NOT be held. This PR is never merged.
