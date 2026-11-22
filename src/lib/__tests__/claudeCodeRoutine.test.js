@@ -113,11 +113,19 @@ describe("TKT-01061 (synthetic, redacted)", () => {
 describe("workflow behaviour", async () => {
   const yaml = (await import("js-yaml")).default;
   const wf = yaml.load(read(".github/workflows/care-hub-pr.yml"));
-  it("parses, and both jobs run for a care-hub-ref body or a claude/ branch only", () => {
-    for (const j of ["policy", "tests"]) {
-      expect(wf.jobs[j].if).toContain("care-hub-ref:");
-      expect(wf.jobs[j].if).toContain("startsWith(github.event.pull_request.head.ref, 'claude/')");
-    }
+  // CHANGED 2026-11-22 (issue #1081). This test used to assert that BOTH jobs were scoped to a care-hub-ref body or a claude/ branch.
+  // That scoping was the defect: a pull request from any other branch skipped the protected-code job, and a skipped check is neither a
+  // pass nor a fail, so it reported mergeable_state: clean while changing protected files. The policy job is now unconditional on the
+  // branch; only the expensive tests job stays scoped, for Actions minutes. Behaviour of the gate itself: protectedCodeGate.test.js.
+  it("the protected-code job is NOT scoped by branch name or PR body", () => {
+    const cond = wf.jobs.policy.if ?? "";
+    expect(cond).not.toContain("care-hub-ref:");
+    expect(cond).not.toContain("head.ref");
+    expect(cond).not.toContain("claude/");
+  });
+  it("the tests job is still scoped to agent pull requests, for cost", () => {
+    expect(wf.jobs.tests.if).toContain("care-hub-ref:");
+    expect(wf.jobs.tests.if).toContain("startsWith(github.event.pull_request.head.ref, 'claude/')");
   });
   it("the protected-code job runs only on pull_request_target, never installs or executes pull request code, and has no secrets", () => {
     const job = wf.jobs.policy; const text = JSON.stringify(job);

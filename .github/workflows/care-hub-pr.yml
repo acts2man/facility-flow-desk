@@ -1,6 +1,32 @@
-# Checks for pull requests opened by the Claude Code scheduled task: identified by the line "care-hub-ref: <uuid>" in the PR body OR a head branch
-# starting with "claude/" (the scheduled task can only push such branches). Any other pull request SKIPS both jobs on purpose - a skipped
-# check is not a pass or a fail and the CRM ignores it.
+# Checks for pull requests in this repository.
+#
+# PROTECTED-CODE REVIEW IS DECIDED BY THE DIFF, NOT BY THE BRANCH NAME (issue #1081).
+# Until 2026-11-22 both jobs carried `if: ... contains(body,'care-hub-ref:') || startsWith(head.ref,'claude/')`, so a pull request from any
+# other branch SKIPPED the protected-code job. A skipped check is neither a pass nor a fail, so such a pull request reported
+# `mergeable_state: clean` while changing protected files - and this repository's own documented branch convention (CLAUDE.md section 1:
+# fix/, feature/, audit/) produced exactly that. PR #1079 changed three protected paths and was evaluated by nothing; #1080, the identical
+# tree from a claude/ branch, was correctly held. A control whose applicability depends on a NAME fails open when the name changes.
+#
+# The `policy` job therefore has NO condition: it runs for every pull request and asks scripts/agent/pr-policy-check.mjs what the diff
+# touches. Nothing protected -> it passes. Protected paths -> it fails and names them. It cannot skip, so its absence can no longer be
+# mistaken for approval.
+#
+# THE HUMAN / AGENT DISTINCTION IS PRESERVED BY THE CONSUMERS, NOT BY WHETHER THE CHECK RUNS - which is the correct layering:
+#   * The CRM matches a check_run to an assignment by HEAD COMMIT (`ai_dev_gh_apply_event`: `where pr_head_sha = check_head_sha`, then
+#     `if l.id is null then ... 'no matching assignment'`). A check on a pull request with no linked thread is dropped, so a passing policy
+#     check on a human pull request can never be read as "this assignment cleared review".
+#   * The automatic release gate independently requires the branch prefix (`release-policy.json` branchPrefix, enforced in
+#     scripts/agent/lib/releasePolicy.mjs) and treats a required check that is `skipped` or `neutral` as a BLOCKER, not as acceptable.
+#     Widening this job cannot make a human pull request eligible for automatic release.
+#
+# The `tests` job KEEPS its eligibility condition on purpose: this is a private repository on GitHub Free, where Actions minutes are
+# metered, and vitest + build is the expensive job. Two consequences, both deliberate:
+#   * A pull request from a non-claude/ branch gets no CI-executed vitest/build evidence here. The always-on workflows
+#     (verify-migrations, lint-fetch-limits, lint-import-cycles, ai-developer-dashboard-validation) still run, and the author is expected
+#     to run the suite locally. Widening this is a cost decision, tracked as a follow-up - NOT a security one.
+#   * A fast "success" exit without running the suite was deliberately NOT used: the CRM reads this job's `success` as "tests passed", so a
+#     green check that ran nothing would be exactly the silent skip this change removes.
+#
 # NOTE: pull_request_target always runs the workflow file from the DEFAULT branch, so the protected-code job cannot run on any pull request
 # (including the one that introduces this file) until this file is on main. The tests job runs from the pull request itself.
 # Their conclusions are what the CRM shows as "Tests passed / failed" and "Requires protected-code review" (the job NAMES are an interface:
@@ -28,7 +54,8 @@ permissions:
 jobs:
   policy:
     name: care-hub protected-code review required (fails when protected files change)
-    if: github.event_name == 'pull_request_target' && (contains(github.event.pull_request.body, 'care-hub-ref:') || startsWith(github.event.pull_request.head.ref, 'claude/'))
+    # NO `if:` on purpose - see the header. Every pull request is evaluated; the diff decides the outcome.
+    if: github.event_name == 'pull_request_target'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -49,6 +76,8 @@ jobs:
 
   tests:
     name: care-hub tests (vitest and build)
+    # Deliberately still scoped: metered Actions minutes on GitHub Free. This is a COST decision, not a security one - the
+    # protected-code job above runs for every pull request regardless of branch. See the header.
     if: github.event_name == 'pull_request' && (contains(github.event.pull_request.body, 'care-hub-ref:') || startsWith(github.event.pull_request.head.ref, 'claude/'))
     runs-on: ubuntu-latest
     timeout-minutes: 25

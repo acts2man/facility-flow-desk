@@ -103,6 +103,27 @@ A **Senior Care / RCFE (Residential Care Facility for the Elderly) Operations & 
 - New features: `feature/short-description` (e.g. `feature/department-inbox-routing`)
 - Audits/refactors: `audit/short-description` (e.g. `audit/communications-system`)
 
+> **What the branch name does and does not control (corrected 2026-11-22, issue #1081).**
+> **Protected-code review no longer depends on the branch name.** The `policy` job in `.github/workflows/care-hub-pr.yml` runs on
+> **every** pull request and asks `scripts/agent/pr-policy-check.mjs` what the diff touches: nothing protected → it passes, a protected
+> path → it fails and names the files. Before this, both jobs were guarded by `startsWith(head.ref, 'claude/') || contains(body,
+> 'care-hub-ref:')`, so a pull request from a `fix/` branch — **the convention this very section documents** — skipped the check, and a
+> skipped check is neither a pass nor a fail, so the pull request reported `mergeable_state: clean` while changing protected files.
+> PR #1079 did exactly that; #1080 (identical tree, `claude/` branch) was correctly held. Pinned by
+> `src/lib/__tests__/protectedCodeGate.test.js`, which fails if the condition returns in any form.
+>
+> A `claude/` prefix still matters for two things, both deliberate:
+> - **`care-hub tests (vitest and build)`** only runs for `claude/` branches (or a `care-hub-ref:` body marker). That is a **cost**
+>   decision — metered Actions minutes on a private repo — not a security one. A non-`claude/` pull request gets no CI-executed
+>   vitest/build evidence; run the suite locally and say so in the PR.
+> - **The automatic release gate** requires the prefix independently (`scripts/agent/release-policy.json` `branchPrefix`, enforced in
+>   `scripts/agent/lib/releasePolicy.mjs`, which also treats a `skipped` **required** check as a blocker). Widening the policy job cannot
+>   make a human pull request eligible for automatic release.
+>
+> **Never add a `care-hub-ref:` line by hand to make a check run.** That marker is the CRM's provenance interface
+> (`supabase/functions/_shared/githubHandoff.ts`); writing it on a human pull request misrepresents provenance and can draw the PR into
+> the release gate's consideration. Rename the branch instead, or simply accept the documented scoping.
+
 ### Workflow for Every Session
 1. Check current branch and status before touching anything
 2. Create a new branch if needed
