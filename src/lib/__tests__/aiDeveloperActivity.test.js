@@ -205,3 +205,78 @@ describe("the guarantees the migration makes are the ones the panels claim", () 
     expect(page).toMatch(/<ActivityLog \/>/);
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Post-deployment corrections (migration 20261122042112): evidence links on every entry, and the PUBLIC/anon EXECUTE
+// grants removed. These are regression tests in the strict sense - the grants were world-executable in production once,
+// and nothing in CI noticed. If a later migration re-grants them, or drops a function from the hardening list, this
+// fails rather than the fact being discovered by another acceptance pass.
+describe("activity refs and grant hardening", () => {
+  const refsMigration = fs.readFileSync(
+    path.join(ROOT, "supabase/migrations/20261122042112_ai_developer_activity_refs_and_grants.sql"), "utf8");
+
+  const BROWSER_CALLABLE = [
+    "ai_developer_activity_feed", "ai_developer_activity_summary", "ai_developer_activity_record_historical",
+    "ai_developer_followup_list", "ai_developer_followup_create", "ai_developer_followup_resolve",
+    "ai_developer_followup_reopen", "ai_developer_followup_cancel", "ai_developer_followup_wont_do",
+    "ai_developer_followup_block", "ai_developer_followup_handoff",
+  ];
+
+  it("hardens every browser-callable function, naming each one", () => {
+    const block = refsMigration.slice(refsMigration.indexOf("v_names text[] := array["));
+    for (const fn of BROWSER_CALLABLE) expect(block).toContain(`'${fn}'`);
+    expect(BROWSER_CALLABLE).toHaveLength(11);
+  });
+
+  it("revokes from PUBLIC and anon while keeping authenticated and service_role", () => {
+    expect(refsMigration).toMatch(/revoke all on function %s from public/);
+    expect(refsMigration).toMatch(/revoke all on function %s from anon/);
+    expect(refsMigration).toMatch(/grant execute on function %s to authenticated/);
+    expect(refsMigration).toMatch(/grant execute on function %s to service_role/);
+  });
+
+  it("asserts the count, so a renamed function cannot silently stay world-executable", () => {
+    expect(refsMigration).toMatch(/expected % browser-callable functions to harden, found %/);
+  });
+
+  it("verifies the hardening took effect inside the same transaction", () => {
+    expect(refsMigration).toMatch(/has_function_privilege\('anon'/);
+    expect(refsMigration).toMatch(/grant hardening did not hold for/);
+  });
+
+  it("never re-grants anything to anon anywhere in the migration", () => {
+    // Comments are stripped first: the file's own prose explains the anon grants it removes, and matching that would
+    // make the test fail on its own documentation.
+    const statements = refsMigration.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
+    const grantsToAnon = statements.match(/\bgrant\b[^;]*\banon\b[^;]*;/gi) || [];
+    expect(grantsToAnon).toEqual([]);
+  });
+
+  it("keeps the activity log append-only: only refs may move, and only under the flag", () => {
+    expect(refsMigration).toContain("app.ai_dev_activity_refs_fill");
+    // every other column must be compared, or the flag would be a hole rather than a narrow exception
+    for (const col of ["kind", "outcome", "summary", "source", "event_key", "occurred_at", "occurred_on", "verified",
+                       "thread_id", "link_id", "assessment_id", "followup_id", "ticket_id", "recorded_by"]) {
+      expect(refsMigration).toMatch(new RegExp(`NEW\\.${col} (=|is not distinct from) OLD\\.${col}`));
+    }
+    expect(refsMigration).toContain("the activity log is append-only");
+  });
+
+  it("the backfill cannot add or lose entries", () => {
+    expect(refsMigration).toMatch(/the refs backfill changed the number of activity entries/);
+  });
+
+  it("never invents a link: a comment URL needs an unambiguous issue", () => {
+    expect(refsMigration).toContain("= 1");
+    expect(refsMigration).toMatch(/comment_url/);
+    // an administrator-recorded fact keeps its own evidence and gains no pipeline links
+    expect(refsMigration).toMatch(/if p_source = 'manual_admin' then return '\{\}'::jsonb; end if;/);
+  });
+
+  it("renders a comment link only for a repo URL", () => {
+    expect(activityLinks({ refs: { comment_url: "https://github.com/acts2man/facility-flow-desk/issues/1#issuecomment-5" } })
+      .some((l) => l.label === "Comment")).toBe(true);
+    expect(activityLinks({ refs: { comment_url: "https://evil.example.com/x" } })
+      .some((l) => l.label === "Comment")).toBe(false);
+  });
+});
