@@ -201,3 +201,57 @@ issue builder renders. Its `intent` says plainly *"TRACKED FOLLOW-UP … not a f
 still reads "The assessment this comes from". Fixing the heading means editing and redeploying
 `supabase/functions/_shared/githubHandoff.ts`; it is cosmetic, and it is deliberately not bundled with a database
 migration.
+
+---
+
+## Progress on an open follow-up (migration `20261122232135_ai_developer_followup_progress.sql`)
+
+> Added 2026-11-22. Proof `supabase/tests/ai_developer_github/08_followup_progress.sql`, run by
+> `bash scripts/verify-ai-developer-github-sql.sh` on a throwaway cluster.
+
+### The gap this closes
+
+A follow-up could be **created**, **dispatched**, **blocked**, **escalated**, **resolved** or **cancelled** — and nothing
+else. There was no way to record that engineering work had been *done* against one. That bit twice in two days:
+
+- The CI governance defect (issue #1081) had no support ticket, so `ai_developer_followup.thread_id NOT NULL` meant it
+  could not be recorded as a follow-up at all; it lived in a GitHub issue instead.
+- The TKT-01067 conversion fix was implemented, proven and merged while its follow-up could say only "open". Marking it
+  `blocked` would have been false — nothing was blocked — and resolving it would have been false too, because the fix has
+  still never run on a real lead in production.
+
+So the two honest states the system lacked are exactly the two this adds: **work completed** and **work verified in
+production**, with evidence, and a way to leave the rest open.
+
+### What was added
+
+| Object | What it is |
+|---|---|
+| `ai_developer_followup_progress` | One append-only row per thing that happened: `action`, `finding`, `blocker`, `dependency`, `test_result`, `deployment`, `verification`, `note`. `seq` orders them. A trigger refuses every UPDATE and DELETE. |
+| `ai_developer_followup_criterion` | One row per acceptance criterion, each `open` / `met_unverified` / `verified_in_production` with its own https evidence URL. Seeded idempotently from the follow-up's `acceptance_criteria`. |
+| `ai_developer_followup_progress_record(...)` | The only writer. Records the entry, moves the follow-up when the entry warrants it (a `blocker` sets `blocked` + `blocked_reason`; a `dependency` is appended), and mirrors ONE entry into `ai_developer_activity`. |
+| `ai_developer_followup_criterion_set(...)` | Marks one criterion. `verified_in_production` without an https evidence URL is refused. |
+| `ai_developer_followup_progress_list(id)` | The chronological history. |
+| `ai_developer_followup_open_work(limit)` | What the next cycle picks up: open follow-ups with `criteria_remaining`, their unmet criteria, the last progress entry and the next action. |
+
+`ai_developer_followup_resolve` was **replaced**: it still requires a verification note, and now also refuses while any
+acceptance criterion is not `verified_in_production`, naming how many remain. A merged pull request and a green suite do
+not resolve a follow-up. **DEPLOYED is not VERIFIED.**
+
+`ai_developer_followup.thread_id` is now nullable, so the agent can track its own engineering work. The fingerprint
+index is split in two so de-duplication still holds per thread and, separately, for thread-less follow-ups.
+
+### What it deliberately does not do
+
+- **It is not a second log.** Progress is mirrored into `ai_developer_activity` with a deterministic
+  `event_key` (`followup_progress:<id>`), so a replay collapses onto the same row rather than duplicating. No competing
+  activity table was created, and the one authoritative feed stays the single account of what happened.
+- `verified = true` on the activity entry is set only for `work_state = 'verified_in_production'`, and that work state
+  is refused without evidence in `refs`. The `deploy_verified` kind still comes only from the release gate's `deployed`
+  phase; nothing here can manufacture one.
+- All writes go through the existing guard: `app.ai_dev_followup_rpc` is set transaction-locally around each follow-up
+  update, so a direct table write is still refused.
+- Administrator-only (`ai_developer_is_admin()`), `PUBLIC` and `anon` revoked on all five functions, both new tables
+  RLS-on with no policy and no grant.
+- It touches no resident, lead, billing or payroll object, and changes no switch: `implement_enabled`,
+  `followup_dispatch_enabled` and `report_to_reporter` are left exactly as they are.

@@ -28,6 +28,9 @@ export const ACTIVITY_KIND_LABEL = {
   deploy_failed: "Deployment failed",
   health_failed: "Health check failed",
   followup_created: "Follow-up",
+  // Progress recorded against an open follow-up: what was done, found, blocked or verified. It lives in this one log
+  // rather than a parallel history, so the feed stays the single account of what happened.
+  followup_progress: "Follow-up progress",
   followup_dispatched: "Follow-up dispatched",
   followup_resolved: "Follow-up closed",
   followup_cancelled: "Follow-up cancelled",
