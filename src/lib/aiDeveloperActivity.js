@@ -58,6 +58,11 @@ export function activityLinks(item) {
   if (Number.isInteger(r.issue_number)) {
     out.push({ label: `Issue #${r.issue_number}`, href: r.issue_url || `https://github.com/${GITHUB_REPO}/issues/${r.issue_number}` });
   }
+  // The agent's own comment on that issue. Built in SQL only when the thread's issue is unambiguous, so if it is here it
+  // is the right one; the client never derives it from an issue number itself.
+  if (typeof r.comment_url === "string" && r.comment_url.startsWith(`https://github.com/${GITHUB_REPO}/`)) {
+    out.push({ label: "Comment", href: r.comment_url });
+  }
   if (Number.isInteger(r.pr_number)) {
     out.push({ label: `PR #${r.pr_number}`, href: r.pr_url || `https://github.com/${GITHUB_REPO}/pull/${r.pr_number}` });
   }

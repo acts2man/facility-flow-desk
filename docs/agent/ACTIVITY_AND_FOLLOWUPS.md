@@ -4,6 +4,31 @@ Two additions to the existing AI Developer, in one migration
 (`supabase/migrations/20261122034532_ai_developer_activity_followups.sql`). Proof:
 `bash scripts/verify-ai-developer-github-sql.sh` (326 PASS on a throwaway cluster, 100 of them for this feature).
 
+**Post-deployment corrections (migration `20261122042112_ai_developer_activity_refs_and_grants.sql`).** Acceptance
+against production found two defects, both now fixed:
+
+1. **Nine of the seventeen live entries carried no evidence link.** The `link` and `release` triggers passed refs, but
+   the backfill passed `'{}'::jsonb` for its message, assessment and release loops, and the message trigger passed
+   nothing - so the entries projected from existing history had nothing to click. `ai_dev_activity_refs_resolve()` is
+   now the single place that decides what an entry links to, and `ai_dev_activity_record()` calls it at the one INSERT
+   choke point, so a future source cannot forget. A value the caller passes still wins, so an administrator's
+   `evidence_url` is never replaced. An idempotent `UPDATE` filled the nine existing rows, merging computed keys *under*
+   whatever a row already held; no `event_key`, timestamp or summary moved and the entry count is asserted unchanged.
+   - **It never guesses.** A message carries no `link_id`, so a comment URL is built only when the thread has exactly
+     one assignment with an issue number; a thread with two yields no link rather than a plausible wrong one. A release
+     entry's commit comes from the release event named by its `event_key`, not from whatever sha the assignment happens
+     to carry.
+   - The append-only rule was **narrowed, not loosened**: with the transaction-local flag
+     `app.ai_dev_activity_refs_fill` an UPDATE may change `refs` and nothing else - every other column, every DELETE and
+     any UPDATE without the flag are refused as before. The flag is not a permission; the table still has RLS on, no
+     policy and no grant, so a browser cannot issue the UPDATE at all.
+2. **The eleven browser-callable functions kept PostgreSQL's default `GRANT EXECUTE TO PUBLIC`**, which `anon`
+   inherits. Each gates on `ai_developer_is_admin()` as its first statement, so nothing leaked and no anonymous caller
+   could do anything - but it contradicted this document, which claimed there was no anon grant. **That claim was
+   wrong.** PUBLIC and anon are now revoked; `authenticated` (the administrator path) and `service_role` keep EXECUTE.
+   The signatures are read from the catalogue rather than written out, the count is asserted, and the migration proves
+   the privileges took effect in the same transaction. `aiDeveloperActivity.test.js` pins all of it.
+
 The backfill is proven in a **second database**, where the five authoritative tables are filled *before* the migration is
 applied (`supabase/tests/ai_developer_github/05_prebackfill_history.sql`, asserted by `06_backfill_proof.sql`). Every other
 proof creates its records after the migrations, so the backfill loops over zero rows and its body never runs - the opposite
