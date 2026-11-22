@@ -48,7 +48,10 @@ run -d b -q -f "$G/05_prebackfill_history.sql" >/dev/null
 run -d b -q -f "$REPO"/supabase/migrations/*_ai_developer_activity_followups.sql >/dev/null
 run -d b -q -c "grant usage on schema public to service_role; grant all on all tables in schema public to service_role" >/dev/null
 run -d b -f "$G/06_backfill_proof.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/out.txt"
+# The refs fix + grant hardening, applied ON TOP of the backfilled history so its enriching UPDATE really runs.
+run -d b -q -f "$REPO"/supabase/migrations/*_ai_developer_activity_refs_and_grants.sql >/dev/null
+run -d b -f "$G/07_refs_and_grants.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/out.txt"
 ! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
 
-[ "$(grep -c PASS "$WORK/out.txt")" -ge 180 ] || { echo "FAIL: fewer than 180 PASS lines"; exit 1; }
+[ "$(grep -c PASS "$WORK/out.txt")" -ge 200 ] || { echo "FAIL: fewer than 200 PASS lines"; exit 1; }
 echo "ALL PROOFS PASSED"
