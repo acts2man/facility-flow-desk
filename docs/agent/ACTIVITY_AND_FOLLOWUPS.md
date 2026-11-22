@@ -201,3 +201,5 @@ issue builder renders. Its `intent` says plainly *"TRACKED FOLLOW-UP … not a f
 still reads "The assessment this comes from". Fixing the heading means editing and redeploying
 `supabase/functions/_shared/githubHandoff.ts`; it is cosmetic, and it is deliberately not bundled with a database
 migration.
+
+<!-- temporary gate proof (issue #1081). This PR is never merged; it exists to confirm the protected-code check now fires on a non-claude branch. -->
