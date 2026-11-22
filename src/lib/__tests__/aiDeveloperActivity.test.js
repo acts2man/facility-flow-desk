@@ -15,10 +15,21 @@ const MIGRATION = fs.readFileSync(path.join(ROOT, "supabase/migrations/202611220
 
 describe("the client's vocabulary matches the database's", () => {
   it("every kind the table allows has a label on screen, and no label is invented", () => {
-    const check = /kind\s+text not null check \(kind in \(([\s\S]*?)\)\)/.exec(MIGRATION);
-    expect(check).not.toBeNull();
-    const kinds = [...check[1].matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
+    // The kind list is whatever the LAST migration to touch the CHECK leaves it as - the original CREATE TABLE, plus any
+    // later ALTER that widens it. Reading only the first one would make a new kind look invented.
+    const created = /kind\s+text not null check \(kind in \(([\s\S]*?)\)\)/.exec(MIGRATION);
+    expect(created).not.toBeNull();
+    const asCreated = [...created[1].matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
+    let kinds = asCreated;
+    const dir = path.join(ROOT, "supabase/migrations");
+    for (const f of fs.readdirSync(dir).sort()) {
+      const alter = /add constraint ai_developer_activity_kind_check check \(kind in \(([\s\S]*?)\)\)/
+        .exec(fs.readFileSync(path.join(dir, f), "utf8"));
+      if (alter) kinds = [...alter[1].matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
+    }
     expect(kinds.length).toBeGreaterThan(15);
+    // a later ALTER may only widen the list: a kind the feed already labels must not silently disappear
+    for (const k of asCreated) expect(kinds, `${k} was dropped from the kind CHECK`).toContain(k);
     for (const k of kinds) expect(ACTIVITY_KIND_LABEL[k], `no label for ${k}`).toBeTruthy();
     for (const k of Object.keys(ACTIVITY_KIND_LABEL)) expect(kinds, `${k} is not a kind the database stores`).toContain(k);
   });
@@ -278,5 +289,106 @@ describe("activity refs and grant hardening", () => {
       .some((l) => l.label === "Comment")).toBe(true);
     expect(activityLinks({ refs: { comment_url: "https://evil.example.com/x" } })
       .some((l) => l.label === "Comment")).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Progress on an OPEN follow-up (migration 20261122232135). The gap this closes bit twice in two days: the #1081
+// workflow fix and the TKT-01067 conversion fix were both completed with the follow-up unable to record a word of it,
+// because the only writable statuses were resolve / cancel / block and `blocked` misrepresents work in flight.
+describe("follow-up progress recording", () => {
+  const PROGRESS = fs.readFileSync(
+    path.join(ROOT, "supabase/migrations/20261122232135_ai_developer_followup_progress.sql"), "utf8");
+  const STMTS = PROGRESS.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
+
+  it("records progress into the ONE authoritative log, not a parallel one", () => {
+    expect(STMTS).toContain("ai_dev_activity_record(");
+    expect(STMTS).toMatch(/'followup_progress'/);
+    // a deterministic key is what makes a replay collapse instead of duplicating
+    expect(STMTS).toMatch(/'followup_progress:' \|\| v_id/);
+    // and no second log table is introduced for activity
+    expect(STMTS).not.toMatch(/create table[^;]*ai_developer_activity_/i);
+  });
+
+  it("extends the activity kind CHECK so the new kind is storable", () => {
+    expect(STMTS).toMatch(/add constraint ai_developer_activity_kind_check/);
+    expect(STMTS).toMatch(/'followup_progress'/);
+  });
+
+  it("the client label map knows the new kind (the parity the feed depends on)", () => {
+    expect(ACTIVITY_KIND_LABEL.followup_progress).toBe("Follow-up progress");
+    expect(kindLabel("followup_progress")).toBe("Follow-up progress");
+  });
+
+  it("separates work COMPLETED from work VERIFIED IN PRODUCTION", () => {
+    expect(STMTS).toMatch(/work_state[^;]*'n_a', 'completed', 'verified_in_production'/);
+    expect(STMTS).toMatch(/verified work must carry evidence in refs/);
+  });
+
+  it("keeps the history append-only", () => {
+    expect(STMTS).toMatch(/the follow-up progress history is append-only/);
+    expect(STMTS).toMatch(/before update or delete on public\.ai_developer_followup_progress/);
+  });
+
+  it("turns acceptance criteria into rows with their own state and evidence", () => {
+    expect(STMTS).toMatch(/create table if not exists public\.ai_developer_followup_criterion/);
+    expect(STMTS).toMatch(/'open', 'met_unverified', 'verified_in_production'/);
+    expect(STMTS).toMatch(/evidence_url[^;]*~ '\^https:\/\/'/);
+  });
+
+  it("REFUSES resolution until every criterion is verified in production", () => {
+    const resolve = STMTS.slice(STMTS.indexOf("function public.ai_developer_followup_resolve"));
+    expect(resolve).toMatch(/acceptance criteria are not verified in production yet/);
+    expect(resolve).toMatch(/state <> 'verified_in_production'/);
+    // the old note-only rule is kept as well, not replaced by it
+    expect(resolve).toMatch(/say what you verified/);
+  });
+
+  it("records blockers and dependencies on the follow-up, so the next cycle sees them", () => {
+    expect(STMTS).toMatch(/blocked_reason = left\(btrim\(p_summary\), 500\)/);
+    expect(STMTS).toMatch(/dependencies \|\| left\(btrim\(p_summary\), 300\)/);
+  });
+
+  it("carries unfinished work forward with its unmet criteria and last progress", () => {
+    const openWork = STMTS.slice(STMTS.indexOf("function public.ai_developer_followup_open_work"));
+    expect(openWork).toMatch(/criteria_remaining/);
+    expect(openWork).toMatch(/last_progress/);
+    expect(openWork).toMatch(/status in \('open', 'dispatched', 'in_progress', 'blocked'\)/);
+  });
+
+  it("lets a follow-up exist without a support ticket, so the agent can track its own work", () => {
+    expect(STMTS).toMatch(/alter column thread_id drop not null/);
+    expect(STMTS).toMatch(/where thread_id is null and status in/);
+    // the writer must stop rejecting a null thread, or nullable alone changes nothing
+    expect(STMTS).toMatch(/if p_thread is not null then/);
+  });
+
+  it("writes the follow-up only through the guard's transaction-local flag", () => {
+    expect(STMTS).toMatch(/set_config\('app\.ai_dev_followup_rpc', 'on', true\)/);
+    expect(STMTS).toMatch(/set_config\('app\.ai_dev_followup_rpc', 'off', true\)/);
+  });
+
+  it("is administrator-only and grants nothing to anon", () => {
+    expect(STMTS).toMatch(/ai_developer_is_admin\(\)/);
+    expect(STMTS).toMatch(/revoke all on function %s from anon/);
+    const grantsToAnon = STMTS.match(/\bgrant\b[^;]*\banon\b[^;]*;/gi) || [];
+    expect(grantsToAnon).toEqual([]);
+  });
+
+  it("touches no resident, lead, billing or payroll object", () => {
+    for (const t of ["resident", "lead", "accounting_invoice", "contractor_payment", "check_register", "timecard", "staff"]) {
+      expect(STMTS).not.toMatch(new RegExp(`(insert into|update)\\s+public\\.${t}\\b`, "i"));
+    }
+  });
+});
+
+describe("the progress client", () => {
+  const API = fs.readFileSync(path.join(ROOT, "src/lib/aiDeveloperActivityApi.js"), "utf8");
+  it("names only the RPCs and touches no table", () => {
+    for (const fn of ["ai_developer_followup_progress_record", "ai_developer_followup_criterion_set",
+                      "ai_developer_followup_progress_list", "ai_developer_followup_open_work"]) {
+      expect(API).toContain(fn);
+    }
+    expect(API).not.toMatch(/\.from\(/);
   });
 });

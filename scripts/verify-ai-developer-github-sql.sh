@@ -51,7 +51,10 @@ run -d b -f "$G/06_backfill_proof.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a
 # The refs fix + grant hardening, applied ON TOP of the backfilled history so its enriching UPDATE really runs.
 run -d b -q -f "$REPO"/supabase/migrations/*_ai_developer_activity_refs_and_grants.sql >/dev/null
 run -d b -f "$G/07_refs_and_grants.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/out.txt"
+# Follow-up progress recording, on the database that already has the follow-up fixtures.
+run -d b -q -f "$REPO"/supabase/migrations/*_ai_developer_followup_progress.sql >/dev/null
+run -d b -f "$G/08_followup_progress.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/out.txt"
 ! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
 
-[ "$(grep -c PASS "$WORK/out.txt")" -ge 200 ] || { echo "FAIL: fewer than 200 PASS lines"; exit 1; }
+[ "$(grep -c PASS "$WORK/out.txt")" -ge 220 ] || { echo "FAIL: fewer than 220 PASS lines"; exit 1; }
 echo "ALL PROOFS PASSED"
