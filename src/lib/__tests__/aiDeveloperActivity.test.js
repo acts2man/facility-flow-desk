@@ -11,7 +11,7 @@ import {
 } from "@/lib/aiDeveloperActivity";
 
 const ROOT = path.resolve(__dirname, "../../..");
-const MIGRATION = fs.readFileSync(path.join(ROOT, "supabase/migrations/20261119234149_ai_developer_activity_followups.sql"), "utf8");
+const MIGRATION = fs.readFileSync(path.join(ROOT, "supabase/migrations/20261122034532_ai_developer_activity_followups.sql"), "utf8");
 
 describe("the client's vocabulary matches the database's", () => {
   it("every kind the table allows has a label on screen, and no label is invented", () => {

@@ -617,7 +617,7 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 
 ### AI Developer: Activity Log and Follow-up Management
 
-> **Added 2026-11-18 (migration `20261119234149_ai_developer_activity_followups.sql`; follow-up dispatch OFF by default).** An extension of the existing AI Developer, not a parallel system. Full contract: [`docs/agent/ACTIVITY_AND_FOLLOWUPS.md`](docs/agent/ACTIVITY_AND_FOLLOWUPS.md).
+> **Added 2026-11-18 (migration `20261122034532_ai_developer_activity_followups.sql`; follow-up dispatch OFF by default).** An extension of the existing AI Developer, not a parallel system. Full contract: [`docs/agent/ACTIVITY_AND_FOLLOWUPS.md`](docs/agent/ACTIVITY_AND_FOLLOWUPS.md).
 >
 > - **`ai_developer_activity` is DERIVED, never written by hand.** Triggers on `ai_developer_github_link`, `ai_developer_message`, `ai_developer_assessment` and `ai_developer_release_event` record one entry per fact with a deterministic `event_key` (`link:<id>:status:<s>`, `message:<github_comment_id>`, `release:<link>:<phase>:<commit>`, ...); a unique index on it makes a webhook redelivery, the "Refresh from GitHub" replay and the migration's backfill collapse onto the same row. RLS on with **no policy and no grant**, `UPDATE`/`DELETE` refused by trigger: a browser cannot write, edit or delete an entry, so the feed cannot be dressed up afterwards.
 > - **A deployment is only ever "verified" when the release gate recorded phase `deployed`** (which `ai_dev_gh_release_record` already refuses unless the merge was recorded first). A merge produces `pr_merged` only, and the daily summary has nothing but a `deployments_verified` count to print.
