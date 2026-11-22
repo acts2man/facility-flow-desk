@@ -495,7 +495,11 @@ function ActivationWizardBody() {
               payer_name: charityAlias.alias || "Charity / Subsidy",
               payer_alias_id: charityAlias.id,
               payer_type: "CharitySubsidy",
-              billing_type: charityAlias.billing_type || "calendar_based",
+              // billing_profile.billing_type only allows recuperative / long_term /
+              // private_pay / supplemental / other. The alias's own billing_type
+              // ("calendar_based") is a different vocabulary and is refused by
+              // billing_profile_billing_type_check, so map from the canonical.
+              billing_type: CANONICAL_TO_BILLING_TYPE[charityAlias.canonical] ?? "supplemental",
               billing_contact_name: draft?.contact_name || "Resident",
               billing_contact_phone: draft?.contact_phone,
               rate_type: "monthly",
