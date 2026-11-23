@@ -32,11 +32,25 @@ export default function ClaudeProjectInbox({ selectedProjects = [], onPrepareAss
     if (!window.confirm("Save " + selectedProjects.length + " selected Claude project summaries to the administrator-only CRM inbox? Confirm that the contents contain no private resident information, financial details or secrets. No engineering tasks will be started.")) return;
     setSaving(true); setSaveError(""); setMessage("");
     try {
-      // Idempotent: each source/source_id has exactly one row; a retry updates it.
+      // Read-before-write avoids browser UPSERT updating immutable identity columns.
+      // Unique (source,source_id) enforces idempotency under concurrent imports.
       for (const item of selectedProjects) {
-        const response = await supabase.from("ai_developer_project_intake")
-          .upsert(toRow(item), { onConflict: "source,source_id" });
-        if (response.error) throw response.error;
+        const row = toRow(item);
+        const { data: existing, error: readError } = await supabase
+          .from("ai_developer_project_intake").select("id")
+          .eq("source", item.source).eq("source_id", item.source_id).maybeSingle();
+        if (readError) throw readError;
+        const { source, source_id, ...summary } = row;
+        const write = existing
+          ? await supabase.from("ai_developer_project_intake").update(summary)
+              .eq("source", source).eq("source_id", source_id)
+          : await supabase.from("ai_developer_project_intake").insert(row);
+        if (write.error?.code === "23505" && !existing) {
+          // Another authorized import inserted the same identity concurrently.
+          const retry = await supabase.from("ai_developer_project_intake").update(summary)
+            .eq("source", source).eq("source_id", source_id);
+          if (retry.error) throw retry.error;
+        } else if (write.error) throw write.error;
       }
       setMessage(selectedProjects.length + " project summaries saved to the inbox.");
     } catch (e) {
