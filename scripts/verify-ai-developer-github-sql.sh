@@ -54,7 +54,11 @@ run -d b -f "$G/07_refs_and_grants.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -
 # Follow-up progress recording, on the database that already has the follow-up fixtures.
 run -d b -q -f "$REPO"/supabase/migrations/*_ai_developer_followup_progress.sql >/dev/null
 run -d b -f "$G/08_followup_progress.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/out.txt"
+# Carrying an open follow-up through the autonomous cycle, applied on top of everything above: the thread-less follow-up
+# that 08 created is still there, so adoption of a follow-up recorded BEFORE this migration is proven on a real one.
+run -d b -q -f "$REPO"/supabase/migrations/*_ai_developer_followup_autonomous_cycle.sql >/dev/null
+run -d b -f "$G/09_followup_autonomous_cycle.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/out.txt"
 ! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
 
-[ "$(grep -c PASS "$WORK/out.txt")" -ge 220 ] || { echo "FAIL: fewer than 220 PASS lines"; exit 1; }
+[ "$(grep -c PASS "$WORK/out.txt")" -ge 250 ] || { echo "FAIL: fewer than 250 PASS lines"; exit 1; }
 echo "ALL PROOFS PASSED"

@@ -42,3 +42,8 @@ export const listFollowupProgress = (followupId) =>
 // happened. This is how unfinished work survives a cycle instead of living in somebody's memory.
 export const listOpenFollowupWork = (limit = 50) =>
   call("ai_developer_followup_open_work", { p_limit: limit });
+
+// Adopting a follow-up that was recorded before it could own an engineering thread. A follow-up with no thread is
+// invisible to the dispatcher, so this is what makes older residue reachable by a later cycle.
+export const adoptFollowup = (followupId) =>
+  call("ai_developer_followup_adopt", { p_id: followupId });

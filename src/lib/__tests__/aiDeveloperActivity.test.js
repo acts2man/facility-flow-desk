@@ -392,3 +392,101 @@ describe("the progress client", () => {
     expect(API).not.toMatch(/\.from\(/);
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Carrying an open follow-up through the autonomous cycle (migration 20261123002900). Four things were missing, and each
+// one was a reason a cycle could not finish work it had started.
+describe("an open follow-up in the autonomous cycle", () => {
+  const CYCLE = fs.readFileSync(
+    path.join(ROOT, "supabase/migrations/20261123002900_ai_developer_followup_autonomous_cycle.sql"), "utf8");
+  const STMTS = CYCLE.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
+
+  it("reuses the existing dispatch path instead of adding a second one", () => {
+    // The three functions the deployed ai-dev-assess edge function calls, replaced in place.
+    expect(STMTS).toMatch(/create or replace function public\.ai_dev_implement_prepare/);
+    expect(STMTS).toMatch(/create or replace function public\.ai_dev_followup_next/);
+    // and no new dispatcher, queue or agent of its own
+    expect(STMTS).not.toMatch(/create table[^;]*(queue|dispatch_job|agent_run)/i);
+    expect(STMTS).not.toMatch(/cron\.schedule/);
+  });
+
+  it("gives a ticket-less follow-up an ordinary engineering thread, so a cycle can find it", () => {
+    expect(STMTS).toMatch(/create or replace function public\.ai_dev_followup_ensure_thread/);
+    expect(STMTS).toMatch(/insert into public\.ai_developer_thread[\s\S]{0,200}'direct'/);
+    // owned by a real administrator, because /ai-developer is scoped by created_by
+    expect(STMTS).toMatch(/ai_dev_assess_owner\(\)/);
+    expect(STMTS).toMatch(/if v_owner is null then return null; end if;/);
+  });
+
+  it("sends the history with the assignment, so a second run continues instead of restarting", () => {
+    expect(STMTS).toMatch(/create or replace function public\.ai_dev_followup_resume_context/);
+    expect(STMTS).toMatch(/ALREADY DONE in an earlier run/);
+    expect(STMTS).toMatch(/What stopped the last run/);
+    expect(STMTS).toMatch(/continue from where it stopped/);
+    // only the criteria that are NOT yet verified are sent back
+    expect(STMTS).toMatch(/remaining_criteria/);
+    expect(STMTS).toMatch(/state <> 'verified_in_production'/);
+  });
+
+  it("derives the progress from the run's own records, with one key per fact", () => {
+    for (const t of ["ai_developer_github_link", "ai_developer_release_event", "ai_developer_message"]) {
+      expect(STMTS).toMatch(new RegExp(`after (insert or update|insert) on public\\.${t}`));
+    }
+    expect(STMTS).toMatch(/add column if not exists event_key text/);
+    expect(STMTS).toMatch(/ai_developer_followup_progress_event_key_uniq/);
+    expect(STMTS).toMatch(/when unique_violation then/);
+  });
+
+  it("records a merge as COMPLETED and only the gate's deployed phase as VERIFIED", () => {
+    const link = STMTS.slice(STMTS.indexOf("ai_dev_followup_progress_from_link"));
+    expect(link).toMatch(/'deployment',[\s\S]{0,400}'completed'/);
+    expect(link).toMatch(/Merged is not verified/);
+    const rel = STMTS.slice(STMTS.indexOf("ai_dev_followup_progress_from_release"));
+    expect(rel).toMatch(/NEW\.phase = 'deployed'[\s\S]{0,600}'verified_in_production'/);
+  });
+
+  it("escalates protected work instead of retrying it", () => {
+    expect(STMTS).toMatch(/NEW\.protected_review_required and \(TG_OP = 'INSERT' or not OLD\.protected_review_required\)/);
+    expect(STMTS).toMatch(/set protected_area = true/);
+    // protected AND dispatched is refused by the existing guard, so the escalation must also unblock that state
+    expect(STMTS).toMatch(/status = case when status in \('open', 'dispatched', 'in_progress'\) then 'blocked'/);
+    expect(STMTS).toMatch(/not f\.protected_area/);
+  });
+
+  it("lets a FAILED run be picked up again, which stranded the work before", () => {
+    const next = STMTS.slice(STMTS.indexOf("function public.ai_dev_followup_next"));
+    expect(next).toMatch(/l\.status not in \('failed', 'superseded'\)/);
+    expect(next).not.toMatch(/dispatch_link_id is null/);
+    expect(next).toMatch(/f\.status = 'open'/);     // a blocked follow-up still waits for a person
+  });
+
+  it("changes no switch, so nothing starts dispatching because this merged", () => {
+    for (const s of ["implement_enabled", "followup_dispatch_enabled", "implement_release_auto", "report_to_reporter",
+                     "assess_enabled"]) {
+      expect(STMTS).not.toMatch(new RegExp(`set\\s+${s}\\s*=`, "i"));
+    }
+    expect(STMTS).not.toMatch(/alter job|cron\.alter_job/i);
+  });
+
+  it("keeps every write on the follow-up behind the guard flag, and nothing callable by a browser", () => {
+    expect(STMTS).toMatch(/set_config\('app\.ai_dev_followup_rpc', 'on', true\)/);
+    for (const fn of ["ai_dev_followup_progress_write", "ai_dev_followup_ensure_thread", "ai_dev_followup_resume_context",
+                      "ai_dev_followup_of_link"]) {
+      expect(STMTS).toMatch(new RegExp(`revoke all on function public\\.${fn}[^;]*from public, anon, authenticated`));
+    }
+    const grantsToAnon = STMTS.match(/\bgrant\b[^;]*\banon\b[^;]*;/gi) || [];
+    expect(grantsToAnon).toEqual([]);
+  });
+
+  it("touches no resident, lead, billing or payroll object", () => {
+    for (const t of ["resident", "lead", "accounting_invoice", "contractor_payment", "check_register", "timecard", "staff"]) {
+      expect(STMTS).not.toMatch(new RegExp(`(insert into|update)\\s+public\\.${t}\\b`, "i"));
+    }
+  });
+
+  it("is reachable from the client through the RPC only", () => {
+    const api = fs.readFileSync(path.join(ROOT, "src/lib/aiDeveloperActivityApi.js"), "utf8");
+    expect(api).toContain("ai_developer_followup_adopt");
+    expect(api).not.toMatch(/\.from\(/);
+  });
+});

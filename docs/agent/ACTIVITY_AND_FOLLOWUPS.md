@@ -255,3 +255,83 @@ index is split in two so de-duplication still holds per thread and, separately, 
   RLS-on with no policy and no grant.
 - It touches no resident, lead, billing or payroll object, and changes no switch: `implement_enabled`,
   `followup_dispatch_enabled` and `report_to_reporter` are left exactly as they are.
+
+---
+
+## Carrying an open follow-up through the autonomous cycle (migration `20261123002900_ai_developer_followup_autonomous_cycle.sql`)
+
+> Added 2026-11-22. Proof `supabase/tests/ai_developer_github/09_followup_autonomous_cycle.sql`, run by
+> `bash scripts/verify-ai-developer-github-sql.sh`. **Every switch is unchanged; on live they are all off.**
+
+The previous migration gave a follow-up a history and acceptance criteria. This one connects that to the cycle that
+already exists, so the developer can continue work it started instead of waiting for someone to restart it. Four things
+were missing, and each was a reason a cycle could not finish:
+
+### 1. Discovery
+
+`ai_dev_followup_next(p_thread)` reads `where f.thread_id = p_thread`, and `ai_dev_implement_candidates` / `_prepare` /
+`_reserve` all join `ai_developer_thread`. Making `thread_id` nullable let the developer record its own engineering work
+— and made that work **invisible to every one of those functions**. Now `ai_dev_followup_write` calls
+`ai_dev_followup_ensure_thread`, which gives such a follow-up an ordinary **direct assignment** thread (no ticket, the
+problem text as the request, owned by `ai_dev_assess_owner()`), so it appears in `/ai-developer` and in the dispatcher's
+candidate list like any other assignment. A follow-up recorded earlier is adopted on request with
+`ai_developer_followup_adopt(id)`. With no active administrator it stays thread-less rather than ownerless.
+
+### 2. Resume
+
+The dispatched issue carried the follow-up's title, problem, criteria and evidence and **nothing about what had already
+been done**, so a second cycle would redo the first one's work. `ai_dev_implement_prepare` now builds from
+`ai_dev_followup_resume_context(id)`:
+
+- `requirements` lead with **"ALREADY DONE in an earlier run — read it and do NOT repeat it:"** and each completed step,
+  then **"What stopped the last run"** and each blocker, then the step the work stopped at.
+- `acceptance_criteria` are **only the criteria not yet verified in production**; one believed done is marked
+  "(believed done, NOT verified in production)".
+- `intent` says to continue from where it stopped whenever any history exists, and `summary` says how many criteria
+  remain and that the follow-up stays open until all of them are verified.
+
+### 3. Automatic recording
+
+Status changes, findings, test results, pull requests and release phases were recorded against the **link**, so the
+follow-up's own history stayed empty unless a person typed it in. They are now **derived by trigger from the same
+authoritative rows the activity log uses**, through one writer (`ai_dev_followup_progress_write`, no gate of its own,
+granted to nobody but `service_role`):
+
+| Source | Becomes |
+|---|---|
+| `ai_developer_github_link` status change | `action` (`needs_info` / `failed` → `blocker` with the reason) |
+| `tests_state` | `test_result`, `completed` when it passed |
+| `pr_number` appearing | `action` with the pull-request link |
+| `pr_merged` | `deployment`, work **completed** — with "Merged is not verified" in the detail |
+| `ai_developer_release_event` phase `deployed` | `verification`, **`verified_in_production`**, carrying the commit |
+| phase `blocked` / `deploy_failed` / `health_failed` | `blocker` |
+| `ai_developer_message` from `claude_code`: `finding` / `plan` / `question` | `finding` / `note` / `blocker` |
+
+Each carries a deterministic `event_key` (`link:<id>:tests:passed`, `release:<link>:deployed:<commit>`,
+`message:<id>`, …) under a partial unique index, so a webhook redelivery or a "Refresh from GitHub" replay records
+nothing new. A message is attributed only when the thread has exactly **one** follow-up in flight — an ambiguous thread
+gets no entry rather than an entry on the wrong follow-up. A resolved, cancelled or declined follow-up is skipped
+silently, so a late GitHub event can never break the webhook that is applying it.
+
+### 4. A failed run no longer strands the work
+
+`ai_dev_followup_next` required `dispatch_link_id is null`, so once dispatched a follow-up could never be dispatched
+again — **including when that run failed**. It now asks whether a dispatch is *live* (`status not in ('failed',
+'superseded')`). A failure is recorded as a blocker, which leaves the follow-up **blocked** so a person sees it; once
+reopened it is offered again, and the history is what stops the retry repeating the first run's work.
+
+### What this does not do
+
+- **No switch is changed.** `implement_enabled`, `followup_dispatch_enabled`, `implement_release_auto`,
+  `report_to_reporter` and `assess_enabled` keep their values, and no cron job is registered or altered.
+- **Protected work is escalated, never built.** A run that reports protected code marks the follow-up
+  `protected_area` **and** `blocked` in one statement (the existing guard refuses "dispatched + protected"), records the
+  escalation in its history, and `ai_developer_followup_handoff` prepares the handoff. It is then in no dispatch query.
+- **It cannot close anything.** Resolution still requires every acceptance criterion verified in production with
+  evidence, so a merge and a deployment leave the follow-up open.
+- **No new dispatcher, queue or agent**, and the deployed `ai-dev-assess` edge function needs no change: the same three
+  functions with the same payload shape.
+- It touches no resident, lead, billing or payroll object.
+
+`ai_developer_followup_open_work()` keeps its existing keys and adds `thread_id`, `dispatchable` and
+`not_dispatchable_because` — reported, never acted on; the switches still decide.
