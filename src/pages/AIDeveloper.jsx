@@ -1,5 +1,6 @@
 import GithubHandoffSettings from "@/components/support/GithubHandoffSettings";
 import EngineeringQueue from "@/components/support/EngineeringQueue";
+import ClaudeChatTrackerImport from "@/components/support/ClaudeChatTrackerImport";
 import ActivityLog from "@/components/support/ActivityLog";
 import FollowupList from "@/components/support/FollowupList";
 import React, { useState } from "react";
@@ -235,6 +236,7 @@ export default function AIDeveloper() {
         </span>
       </div>
 
+      <ClaudeChatTrackerImport />
       <EngineeringQueue />
       <FollowupList />
       <ActivityLog />
