@@ -105,3 +105,77 @@ describe("change set from real git repos", () => {
     expect(() => parseRawZ(":100644 100644 a b X\0p\0")).not.toThrow();
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// FILE STATUS IS LOAD-BEARING (verified 2026-11-23, after the first controlled pilot).
+//
+// The policy judges "added a new test" and "edited an existing test" by completely different rules, so a change list
+// that loses each file's status makes a legitimate patch unjudgeable. During the pilot an ad-hoc verdict script built
+// its list from `git diff --numstat` alone; the new test file then looked like an EDIT of an existing test and the
+// patch was refused with `test-modification` + `no-new-test`. The production harness does not have that bug - it
+// parses `git diff --raw -z`, which carries the status letter - and these cases pin both halves: the real path accepts
+// the patch, and the lossy path fails CLOSED rather than open.
+describe("the change list must carry each file's status", () => {
+  const task = {
+    id: "pilot", allowed_paths: ["src/lib/residentMatch.js", "src/lib/__tests__/residentMatch.test.js"],
+    max_files: 4, max_added_lines: 400,
+  };
+  const SOURCE = "export const f = (x) => x + 1;\n";
+  const TEST = 'import { it, expect } from "vitest";\nit("adds one", () => { expect(f(1)).toBe(2); });\n';
+  const files = (status) => [
+    { filename: "src/lib/residentMatch.js", status: "modified", added: 10, deleted: 2, additions: 10 },
+    { filename: "src/lib/__tests__/residentMatch.test.js", status, added: 20, deleted: 0, additions: 20 },
+  ];
+  const added = {
+    "src/lib/residentMatch.js": SOURCE,
+    "src/lib/__tests__/residentMatch.test.js": TEST,
+  };
+  const contents = (status) => ({
+    "src/lib/__tests__/residentMatch.test.js": { old: status === "added" ? null : TEST, next: TEST },
+  });
+
+  it("parses the status letter out of git's own raw output", () => {
+    // :mode mode sha sha STATUS\0path\0 - A, M and D become added / modified / removed.
+    const out = [
+      ":000000 100644 0000000 1111111 A", "src/lib/__tests__/residentMatch.test.js",
+      ":100644 100644 2222222 3333333 M", "src/lib/residentMatch.js",
+      ":100644 000000 4444444 0000000 D", "src/lib/gone.js", "",
+    ].join("\0");
+    expect(parseRawZ(out).map((f) => [f.filename, f.status])).toEqual([
+      ["src/lib/__tests__/residentMatch.test.js", "added"],
+      ["src/lib/residentMatch.js", "modified"],
+      ["src/lib/gone.js", "removed"],
+    ]);
+  });
+
+  it("refuses a malformed record instead of guessing a status", () => {
+    expect(() => parseRawZ("not a raw record\0path\0")).toThrow(/malformed/);
+    expect(() => parseRawZ(":100644 100644 aaa bbb M\0")).toThrow(/odd token count/);
+  });
+
+  it("ALLOWS the pilot's patch when the status is present", () => {
+    const v = evaluatePatch({ files: files("added"), task, added, testContents: contents("added") });
+    expect(v.violations).toEqual([]);
+    expect(v.ok).toBe(true);
+  });
+
+  it("REFUSES the same patch when the status is lost, so the failure is closed and not open", () => {
+    const v = evaluatePatch({ files: files("modified"), task, added, testContents: contents("modified") });
+    expect(v.ok).toBe(false);
+    const rules = v.violations.map((x) => x.rule);
+    expect(rules).toContain("test-modification");
+    expect(rules).toContain("no-new-test");
+    // and it is refused for the metadata, not because anything about the change is unsafe
+    expect(rules).not.toContain("hard-deny");
+    expect(rules).not.toContain("not-allowed");
+  });
+
+  it("still refuses a patch whose only 'test' is empty, however the status reads", () => {
+    const v = evaluatePatch({
+      files: files("added"), task, added,
+      testContents: { "src/lib/__tests__/residentMatch.test.js": { old: null, next: "// nothing here\n" } },
+    });
+    expect(v.ok).toBe(false);
+    expect(v.violations.map((x) => x.rule)).toContain("empty-test");
+  });
+});
