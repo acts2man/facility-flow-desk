@@ -65,6 +65,7 @@
 import React, { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/lib/AuthContext';
+import RideChargeRecodeSuggestion from '@/components/finance/RideChargeRecodeSuggestion';
 import { useToast } from '@/components/ui/use-toast';
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
@@ -523,6 +524,15 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
             </p>
           </div>
         )}
+
+        {/* Ride advances, reverse direction. A Lyft/Uber deduction sitting here
+            usually has a card charge already imported — and that charge is
+            normally coded to Transportation, leaving the home carrying an
+            expense it is being repaid for. This names it and links to Expense
+            Coding; it writes nothing and changes no payroll row. */}
+        {outstanding.map(a => (
+          <RideChargeRecodeSuggestion key={`ride-${a.id}`} deduction={a} />
+        ))}
 
         <div className="space-y-3">
           <div>
