@@ -51,8 +51,20 @@ create table public.billing_profile (
   payer_email text, billing_contact_phone text, rate_exception_notes text, loa_document_url text,
   is_soft_deleted boolean default false);
 create table public.accounting_invoice (
-  id uuid primary key default gen_random_uuid(), resident_id uuid, billing_profile_id uuid, number text,
+  id uuid primary key default gen_random_uuid(), resident_id uuid, facility_id uuid,
+  billing_profile_id uuid, number text,
   period_start date, period_end date, status text, balance numeric, total numeric,
+  -- The columns public.accounting_invoice_operational projects (migration
+  -- 20261123041500), plus sensitive ones it must NOT carry, so
+  -- 03_invoice_read_gate.sql checks a real projection.
+  invoice_type text, delivery_status text, delivery_method text, delivery_email text,
+  scheduled_send_at timestamptz, delivered_at timestamptz, delivered_by text,
+  delivery_attempts integer, last_delivery_error text, last_delivery_attempted_at timestamptz,
+  resend_id text, portal_alert_sent boolean, portal_alert_sent_at timestamptz,
+  stripe_payment_status text, created_at timestamptz default now(), updated_at timestamptz default now(),
+  subtotal numeric, tax numeric, amount_paid numeric, credits_applied numeric,
+  write_offs_applied numeric, stripe_link_amount numeric, pdf_url text, stripe_payment_url text,
+  notes text, void_reason text, credit_reason text, correction_note text,
   is_soft_deleted boolean default false);
 create table public.payer_alias (
   id uuid primary key default gen_random_uuid(), name text, canonical text, billing_type text, active boolean default true);

@@ -58,8 +58,10 @@ select pg_temp.ck(
      from pg_policies where schemaname = 'public' and tablename = t))
 from (values ('billing_profile'), ('payer_alias')) v(t);
 
--- accounting_invoice is deliberately untouched by this migration.
-select pg_temp.ck('accounting_invoice reads are deliberately left open (owner decision pending)',
+-- accounting_invoice is untouched by THIS migration. 20261123041500 gates it
+-- afterwards (owner decision 2026-11-23) and 03_invoice_read_gate.sql asserts
+-- that; at this point in the replay it must still be open.
+select pg_temp.ck('accounting_invoice reads are still open at this point in the sequence',
   (select count(*) = 1 from pg_policies
     where schemaname = 'public' and tablename = 'accounting_invoice'
       and cmd = 'SELECT' and qual = 'true'));

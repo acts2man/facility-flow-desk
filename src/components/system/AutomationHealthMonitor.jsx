@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { fetchQueuedOperationalInvoicesSorted } from "@/lib/invoiceOperationalApi";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -48,8 +49,9 @@ const REFRESH_INTERVAL_MS = 60 * 1000; // 60 seconds
 
 async function fetchStuckQueuedInvoices() {
   // Pull all queued invoices; filter client-side by scheduled_send_at threshold.
-  const queued = await base44.entities.AccountingInvoice.filter(
-    { delivery_status: "queued" },
+  // Limited-data view -- this monitor is on /system-health. It reads only
+  // number / scheduled_send_at, both of which the view carries.
+  const queued = await fetchQueuedOperationalInvoicesSorted(
     "-scheduled_send_at",
     INVOICE_FETCH_LIMIT
   );

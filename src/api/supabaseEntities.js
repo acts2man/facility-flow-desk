@@ -168,6 +168,10 @@ const KNOWN_TABLES = new Set([
   // non-sensitive fields Dashboard / SystemHealth need for their alerts.
   // See src/lib/billingProfileOperational.js and migration 20261123034500.
   "billing_profile_operational",
+  // Read-only limited-data view over accounting_invoice: delivery and
+  // processing diagnostics for /system-health, with `total` gated in SQL.
+  // See src/lib/invoiceOperational.js and migration 20261123041500.
+  "accounting_invoice_operational",
   "facility",
   "invoice_line_item",
   "invoice_sequence",

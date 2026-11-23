@@ -1,6 +1,8 @@
 import React, { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
+import { QUEUED_INVOICES_KEY } from "@/lib/invoiceOperational";
+import { fetchQueuedOperationalInvoices } from "@/lib/invoiceOperationalApi";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -24,8 +26,11 @@ export default function QueuedInvoiceFlush() {
   const [rowStatus, setRowStatus] = useState({});
 
   const { data: invoices = [], isLoading, refetch } = useQuery({
-    queryKey: ["accounting-invoices", "queued"],
-    queryFn: () => base44.entities.AccountingInvoice.filter({ delivery_status: "queued" }),
+    // The limited-data view, not the base table: this panel is on
+    // /system-health, which it_department can open. `total` below is NULL
+    // for a seat that fails can_read_billing_data() -- gated in SQL, not here.
+    queryKey: QUEUED_INVOICES_KEY,
+    queryFn: fetchQueuedOperationalInvoices,
   });
 
   const { data: residents = [] } = useQuery({
@@ -94,7 +99,11 @@ export default function QueuedInvoiceFlush() {
                   <TableCell className="text-xs font-medium">
                     {resident ? `${resident.first_name} ${resident.last_name}` : "—"}
                   </TableCell>
-                  <TableCell className="text-xs font-mono">{formatCurrency(inv.total)}</TableCell>
+                  <TableCell className="text-xs font-mono">
+                    {/* NULL for a seat without finance read access (the view
+                        gates it in SQL). Show a dash, never a misleading $0. */}
+                    {inv.total == null ? <span className="text-slate-400">—</span> : formatCurrency(inv.total)}
+                  </TableCell>
                   <TableCell className="text-xs text-muted-foreground">
                     {inv.scheduled_send_at
                       ? format(parseISO(inv.scheduled_send_at), "MMM d, HH:mm")
