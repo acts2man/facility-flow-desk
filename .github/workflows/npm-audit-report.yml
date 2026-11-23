@@ -1,0 +1,43 @@
+name: npm-audit-report (report only)
+
+# REPORT ONLY. This job can never fail a build or block a release: every step that could fail
+# is `continue-on-error`, the audit command is followed by `|| true`, and it is not a required
+# check. It reads package-lock.json only (no install, no repo code is executed).
+# Production AND dev dependencies are audited (npm's default), at audit level "critical".
+
+on:
+  schedule:
+    - cron: "17 14 * * 1" # Mondays, 14:17 UTC
+  pull_request:
+    branches: [main]
+    paths: ["package.json", "package-lock.json"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: npm audit (report only)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        continue-on-error: true
+        with:
+          node-version: "22"
+      - name: npm audit (production + dev, level critical)
+        continue-on-error: true
+        run: |
+          {
+            echo "## npm audit (report only, does not block anything)"
+            echo
+            echo "Scope: production + dev dependencies. Audit level: critical."
+            echo
+            echo '```'
+            npm audit --audit-level=critical 2>&1 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
