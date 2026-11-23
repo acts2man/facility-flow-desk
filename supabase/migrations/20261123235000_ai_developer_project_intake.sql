@@ -25,7 +25,7 @@ create table public.ai_developer_project_intake (
   -- No insert/update from this table can authorize code execution.
   requires_human_triage boolean not null default true check (requires_human_triage = true),
   approved_for_implementation boolean not null default false check (approved_for_implementation = false),
-  imported_by uuid not null default auth.uid() check (imported_by = auth.uid()),
+  imported_by uuid not null default auth.uid(),
   imported_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   unique (source,source_id)
@@ -37,7 +37,7 @@ grant select, insert on public.ai_developer_project_intake to authenticated;
 -- The browser may update only imported project summaries, never the source identity,
 -- importer, authorization flags, or record timestamps. No DELETE grant.
 grant update (source_url, title, chat_status, area, owner_label, last_active,
-  verified_on, verified_how, scope, built, outstanding, next_step, updated_at)
+  verified_on, verified_how, scope, built, outstanding, next_step)
   on public.ai_developer_project_intake to authenticated;
 create policy ai_dev_project_intake_read on public.ai_developer_project_intake
   for select to authenticated using ((select public.ai_developer_is_admin()));
@@ -50,3 +50,16 @@ create policy ai_dev_project_intake_edit on public.ai_developer_project_intake
 -- imported_by is immutable (not granted UPDATE); other active admins can update summaries.
 comment on table public.ai_developer_project_intake is
   'Reviewed Claude project summaries only. Not an engineering work queue. Does not authorize implementation, publishing, database writes or release.';
+
+-- Maintain the timestamp on any legitimate summary update without granting clients
+-- permission to edit it directly. The function is invoker-owned and grants no rights.
+create function public.ai_dev_project_intake_touch_updated_at()
+returns trigger language plpgsql security invoker set search_path = public, pg_temp as $fn$
+begin
+  new.updated_at = now();
+  return new;
+end $fn$;
+revoke all on function public.ai_dev_project_intake_touch_updated_at() from public, anon, authenticated;
+create trigger ai_dev_project_intake_touch_updated_at
+before update on public.ai_developer_project_intake
+for each row execute function public.ai_dev_project_intake_touch_updated_at();
