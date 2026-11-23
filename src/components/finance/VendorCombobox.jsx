@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, Plus, Check } from "lucide-react";
 import { base44 } from "@/api/base44Client";
+import { vendorPayeeOptions, isInactiveVendor } from "@/lib/payeeSearch";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/components/ui/use-toast";
 
@@ -78,6 +79,8 @@ export default function VendorCombobox({
   //
   // TWO THINGS THIS DELIBERATELY DOES NOT DO:
   //
+  //  0. It no longer filters by status at all: inactive vendors are listed
+  //     after active ones with an "Inactive" tag (1099s go to everyone paid).
   //  1. It does not read `vendor.active`. The table carries BOTH `active` and
   //     `is_active` and they disagree on ~70 rows (171 vs 240 true), because
   //     only `is_active` has ever been written by the app — every vendor form,
@@ -93,10 +96,9 @@ export default function VendorCombobox({
   const { data: vendors = [] } = useQuery({
     queryKey: VENDORS_QUERY_KEY,
     queryFn: async () => {
-      const all = await listAll("Vendor", "display_name");
-      return all
-        .filter((v) => v.is_active !== false)
-        .sort((a, b) => vendorLabel(a).localeCompare(vendorLabel(b)));
+      // Inactive vendors are kept (active first, inactive tagged): anyone who was
+      // paid must be findable, 1099s go to them too.
+      return vendorPayeeOptions(await listAll("Vendor", "display_name"), vendorLabel);
     },
   });
 
@@ -250,6 +252,11 @@ export default function VendorCombobox({
                 <span className="min-w-0">
                   <span className="flex items-center gap-1.5">
                     <span className="font-medium truncate">{vendorLabel(v)}</span>
+                    {isInactiveVendor(v) && (
+                      <span className="shrink-0 text-[10px] leading-none px-1.5 py-0.5 rounded border border-border bg-muted text-muted-foreground">
+                        Inactive
+                      </span>
+                    )}
                     {v.payee_type === "1099_contractor" && (
                       <span className="shrink-0 text-[10px] leading-none px-1.5 py-0.5 rounded border border-amber-200 bg-amber-50 text-amber-700">
                         1099
@@ -267,7 +274,7 @@ export default function VendorCombobox({
                 otherwise the picker reads as "this vendor doesn't exist". */}
             {hideContractors && !q && (
               <div className="px-3 py-2 text-[11px] text-muted-foreground border-t">
-                Type to search all active vendors, including 1099 contractors.
+                Type to search all vendors, including inactive ones and 1099 contractors.
               </div>
             )}
 

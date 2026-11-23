@@ -81,11 +81,11 @@ describe("staffPickerOptions", () => {
     { id: "s2", first_name: "Ann", last_name: "Baker", status: "active" },
     { id: "s3", first_name: "Old", last_name: "Timer", status: "inactive" },
   ];
-  it("offers active staff only, sorted by last name", () => {
-    expect(staffPickerOptions(STAFF).map(s => s.id)).toEqual(["s2", "s1"]);
+  it("lists inactive staff too: active first by last name, then inactive", () => {
+    expect(staffPickerOptions(STAFF).map(s => s.id)).toEqual(["s2", "s1", "s3"]);
   });
-  it("keeps an inactive staff member who is already selected on the line", () => {
-    expect(staffPickerOptions(STAFF, { keepId: "s3" }).map(s => s.id)).toEqual(["s2", "s3", "s1"]);
+  it("is unchanged by keepId (nobody is dropped any more)", () => {
+    expect(staffPickerOptions(STAFF, { keepId: "s3" }).map(s => s.id)).toEqual(["s2", "s1", "s3"]);
   });
 });
 

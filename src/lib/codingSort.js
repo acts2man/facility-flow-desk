@@ -142,7 +142,7 @@ export function matchVendorRuleForTransaction(vendorRules, transaction) {
  * route from a rule to a staff member is rule → vendor → staff.
  *
  * staffId is returned ONLY for `payee_type === "1099_contractor"` with an
- * ACTIVE staff row. AllocationRow's Staff/Contractor picker lists active staff
+ * staff row (any status: the picker lists inactive staff too). It used to list active staff
  * only, so handing it an inactive — or non-contractor — staff_id would set
  * state the dropdown cannot render (the field would read "None" while a real id
  * sat underneath it). Non-contractor vendors, and contractors with no staff
@@ -170,7 +170,7 @@ export function resolveRuleVendorLink(vendorId, vendors, staff) {
   const wantsStaff = vendor.payee_type === "1099_contractor" && !!vendor.staff_id;
   const staffList = Array.isArray(staff) ? staff : [];
   const staffId = wantsStaff
-    ? staffList.find((s) => s.id === vendor.staff_id && s.status === "active")?.id || null
+    ? staffList.find((s) => s.id === vendor.staff_id)?.id || null
     : null;
 
   return {
