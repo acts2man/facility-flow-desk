@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { normalizeChatTrackerRecord, normalizeChatTrackerSnapshot } from "../claudeChatTrackerIntake.js";
+import { normalizeChatTrackerRecord, normalizeChatTrackerSnapshot, draftAssignmentFromChatTracker } from "../claudeChatTrackerIntake.js";
 
 const sample = { id: "c_1234abcd", title: "Resident transfer improvement", url: "https://claude.ai/chat/123e4567-e89b-12d3-a456-426614174000", owner: "Troy", status: "working", area: "Placement Pipeline", next: "Investigate resident transfer", lastActive: "2026-11-22", open: "Bug remains" };
 
@@ -28,5 +28,23 @@ describe("Claude Chat Tracker intake contract", () => {
   });
   it("defaults unknown status and area to non-executable holding state", () => {
     expect(normalizeChatTrackerRecord({ ...sample, status: "execute", area: "Unknown" })).toMatchObject({ status: "hold", area: "Other" });
+  });
+});
+
+describe("reviewed task handoff", () => {
+  it("prepares readable editable context with no acceptance, dispatch or authorization", () => {
+    const source = normalizeChatTrackerRecord({ ...sample, scope: "Review behavior", built: "Form exists" });
+    const draft = draftAssignmentFromChatTracker(source);
+    expect(draft).toMatchObject({ kind: "feature", area: "dashboard_ui", title: sample.title, acceptance: "" });
+    expect(draft.description).toContain("Source: " + sample.url);
+    expect(draft.description).toContain("Scope:\nReview behavior");
+    expect(draft.description).toContain("Remaining:\nBug remains");
+    expect(draft).not.toHaveProperty("approved_for_implementation");
+    expect(draft).not.toHaveProperty("status");
+  });
+  it("refuses unreviewed fabricated authorization and raw unnormalized inputs", () => {
+    const source = normalizeChatTrackerRecord(sample);
+    expect(() => draftAssignmentFromChatTracker({ ...source, approved_for_implementation: true })).toThrow();
+    expect(() => draftAssignmentFromChatTracker(sample)).toThrow();
   });
 });
