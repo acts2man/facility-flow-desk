@@ -4,7 +4,7 @@ import { normalizeChatTrackerSnapshot } from "@/lib/claudeChatTrackerIntake";
 const MAX_BYTES = 2 * 1024 * 1024;
 const STATUSES = { decision: "Waiting on decision", working: "Working", merge: "Waiting on merge", hold: "On hold", moved: "Moved", done: "Finished" };
 
-export default function ClaudeChatTrackerImport() {
+export default function ClaudeChatTrackerImport({ onPrepareAssignment }) {
   const [items, setItems] = useState([]);
   const [error, setError] = useState("");
   const [fileName, setFileName] = useState("");
@@ -64,6 +64,17 @@ export default function ClaudeChatTrackerImport() {
             </span>
           </label>)}
         </div>
+        <div className="flex flex-wrap gap-2">
+          {typeof onPrepareAssignment === "function" && <button type="button" disabled={selected.size !== 1}
+            onClick={() => {
+              const item = items.find(record => selected.has(record.source_id));
+              if (item) onPrepareAssignment(item);
+            }}
+            className="rounded-md border border-slate-500 px-3 py-2 text-sm disabled:opacity-50">
+            Prepare one engineering assignment
+          </button>}
+        </div>
+        <p className="text-xs text-muted-foreground">Preparing an assignment fills an editable form for your review. It does not submit it or start any worker.</p>
         <button type="button" disabled={!selected.size} onClick={downloadSelected} className="rounded-md bg-slate-800 px-3 py-2 text-sm text-white disabled:opacity-50">Download reviewed project intake ({selected.size})</button>
         <p className="text-xs text-muted-foreground">Review-only: this component does not create tasks, alter records, or authorize AI implementation. The secured server-side intake is a separate stage.</p>
       </>}
