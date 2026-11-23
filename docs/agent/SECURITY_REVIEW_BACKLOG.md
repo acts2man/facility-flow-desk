@@ -132,6 +132,39 @@ eleven AI Developer functions (`20261122042112`) and these three. It is a defaul
 right fix is probably a check rather than another round of revokes: a test, or a migration guard, that fails when a new
 `SECURITY DEFINER` function in `public` is executable by `anon`.
 
+## 7. Billing-table READS are still open to every signed-in login (2026-11-23)
+
+Item 6 said the gate on `suggest_billing_rate` was defence in depth, not a closure. `20261123033000` then closed the
+**write** half on the three tables underneath it. This is what is left, and it is a product decision rather than an
+engineering one.
+
+**The state.** `billing_profile`, `accounting_invoice` and `payer_alias` now each have one SELECT policy
+(`to authenticated using (true)`) and three write policies behind `can_write_billing_data()`. So a caregiver, a home
+director or IT can still read every resident's rate and every invoice, including `total` and `balance` - they simply
+cannot change them any more.
+
+**Why reads were not restricted in that migration.** Measured: 31 pages read these tables, and **`Dashboard.jsx` and
+`Pipeline.jsx` call `BillingProfile.list()` unconditionally for every seat**, including a caregiver whose only route is
+`/`. They use `resident_id`, `status`, `billing_type` and the recuperative date fields, and **never `rate_amount`**. So
+the narrow answer looks like a column-level revoke - except that PostgREST issues `select *` for `.list()`, so revoking
+one column breaks the entire read and the dashboard goes blank.
+
+**The two viable routes, for the owner to choose between:**
+
+1. **Name the columns.** Change those two pages (and any other broad-audience reader) to select only the fields they
+   use, then `revoke select (rate_amount, …)` from `authenticated` and grant it back to the finance seats. Server
+   enforced, no behaviour change for anyone - but it needs each broad reader audited and changed first.
+2. **Gate the query.** Keep `select *` and make the read itself conditional on a finance predicate, with the dashboard
+   tiles that need it degrading for seats without access. Simpler, but it changes what a caregiver's dashboard shows -
+   the recuperative-alert tile and the "missing billing profile" tile both derive from this read.
+
+Either way the decision is "what may a caregiver's dashboard compute?", which is why a migration did not answer it.
+
+**Also open, from the same audit:** `placement_agent` can write a billing profile today, because its route list
+reaches `/residents/:id` and that page's Billing tab has **no role gate**. The write migration deliberately preserved
+that rather than remove an ability silently. Whether a placement agent should be able to change a resident's rate is a
+one-line decision: if not, drop `'placement_agent'` from `can_write_billing_data()` and add a gate to the tab.
+
 ---
 
 ## How to use this document
