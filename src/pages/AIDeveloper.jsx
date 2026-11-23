@@ -218,6 +218,22 @@ export default function AIDeveloper() {
     if (!canPrepare) { setError("Add a title and describe what should change before submitting."); return; }
     enqueue.mutate(task);
   };
+  const prepareFromTracker = (item) => {
+    // Source content is untrusted context. Preparing does not enqueue or grant execution permission.
+    const parts = [
+      "Imported project context from Claude Chat Tracker (review before sending to an agent).",
+      item.source_url ? "Source: " + item.source_url : "Source ID: " + item.source_id,
+      "Area: " + item.area,
+      "Chat status: " + item.status,
+      item.scope ? "Scope:\\n" + item.scope : "",
+      item.built ? "Built so far:\\n" + item.built : "",
+      item.outstanding ? "Remaining:\\n" + item.outstanding : "",
+      item.next_step ? "Next step:\\n" + item.next_step : "",
+    ].filter(Boolean).join("\\n\\n");
+    setTask({ kind: "feature", area: "dashboard_ui", title: item.title.slice(0, 120),
+      description: parts.slice(0, 7000), acceptance: "" });
+    document.getElementById("ai-task-title")?.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
   const plan = current ? planReview(current) : null;
   const verified = current ? verificationReview(current) : null;
 
@@ -236,7 +252,7 @@ export default function AIDeveloper() {
         </span>
       </div>
 
-      <ClaudeChatTrackerImport />
+      <ClaudeChatTrackerImport onPrepareAssignment={prepareFromTracker} />
       <EngineeringQueue />
       <FollowupList />
       <ActivityLog />
