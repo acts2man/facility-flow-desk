@@ -10,6 +10,7 @@ import path from "node:path";
 import {
   BILLING_PROFILE_OPERATIONAL_KEY,
   BILLING_PROFILE_OPERATIONAL_FIELDS,
+  isMissingRelationError,
 } from "@/lib/billingProfileOperational";
 
 const root = path.resolve(__dirname, "../../..");
@@ -108,5 +109,38 @@ describe("billing-profile limited read interface", () => {
       sql.indexOf("comment on view public.billing_profile_operational"),
     );
     expect(body).not.toMatch(/\bwhere\b/i);
+  });
+});
+
+// The deploy-ordering hazard CLAUDE.md section 11 names: Netlify publishes the
+// frontend and Supabase applies the migration on the same merge, in no
+// guaranteed order. Dashboard's read is unconditional, so a throw here is every
+// seat's landing page.
+describe("the view read tolerates the migration not having landed yet", () => {
+  it.each([
+    ["PostgREST schema-cache miss", { code: "PGRST205" }],
+    ["Postgres undefined_table", { code: "42P01" }],
+    ["a bare 404", { status: 404 }],
+    ["a message naming the relation", { message: 'relation "x" does not exist' }],
+    ["a schema-cache message", { message: "Could not find the table in the schema cache" }],
+  ])("treats %s as a missing relation", (_label, error) => {
+    expect(isMissingRelationError(error)).toBe(true);
+  });
+
+  it.each([
+    ["a permission error", { code: "42501", message: "permission denied" }],
+    ["a network error", { message: "Failed to fetch" }],
+    ["no error", null],
+  ])("does NOT swallow %s", (_label, error) => {
+    expect(isMissingRelationError(error)).toBe(false);
+  });
+
+  it("the fallback reads the base table, which is what these pages read today", () => {
+    const src = read("src/lib/billingProfileOperationalApi.js");
+    expect(src).toContain("entities.BillingProfile.list()");
+    // and only as a fallback -- the view is still the first choice
+    expect(src.indexOf("BillingProfileOperational.list()")).toBeLessThan(
+      src.indexOf("entities.BillingProfile.list()"),
+    );
   });
 });

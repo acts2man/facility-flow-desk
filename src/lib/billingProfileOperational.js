@@ -43,3 +43,25 @@ export const BILLING_PROFILE_OPERATIONAL_FIELDS = [
   "recoup_override",
   "is_soft_deleted",
 ];
+
+// Does this error mean the relation is not there yet?
+//
+// Netlify publishes the frontend on merge and the Supabase integration applies
+// migrations on the same merge, in no guaranteed order (CLAUDE.md section 11:
+// "a UI change that needs new schema must tolerate the schema not being there
+// yet"). Dashboard's billing read is unconditional, so a throw on a
+// not-yet-created view would be every seat's landing page.
+//
+// PostgREST reports an unknown relation as PGRST205 (schema-cache miss) or
+// Postgres 42P01 (undefined_table); older stacks surface a bare 404. A
+// permission error or a network failure is NOT this and must still throw.
+const MISSING_RELATION_CODES = new Set(["PGRST205", "PGRST202", "42P01", "404"]);
+
+export function isMissingRelationError(error) {
+  if (!error) return false;
+  if (MISSING_RELATION_CODES.has(String(error.code))) return true;
+  if (String(error.status) === "404") return true;
+  return /does not exist|could not find the table|schema cache/i.test(
+    `${error.message || ""} ${error.details || ""}`,
+  );
+}
