@@ -9,15 +9,9 @@
 create temp table zz_ids(k text primary key, val text);
 create temp table zz_pre(j jsonb);
 do $a$
-declare r jsonb := '{}'; v text; fn text; dep uuid; pay uuid; rnd uuid := gen_random_uuid();
+declare r jsonb := '{}'; dep uuid; pay uuid;
   acct constant uuid := '34f813c3-f811-44e5-8eb4-2e44bd49b7a2';
-  calls text[] := array[
-    'public.unreconcile_deposit(%L::uuid)',
-    'public.reconcile_deposit_to_payment(%L::uuid, %L::uuid)',
-    'public.reconcile_deposit_to_payments(%L::uuid, array[]::uuid[], array[]::uuid[])',
-    'public.apply_vendor_rules(array[]::uuid[], true)',
-    'public.recompute_has_matched_payments(%L::uuid)',
-    'public.edit_payment_amount(%L::uuid, 1, ''x'')'];
+  sigs text[] := array['public.unreconcile_deposit(uuid)','public.reconcile_deposit_to_payment(uuid,uuid)','public.reconcile_deposit_to_payments(uuid,uuid[],uuid[])','public.apply_vendor_rules(uuid[],boolean)','public.recompute_has_matched_payments(uuid)','public.edit_payment_amount(uuid,numeric,text)'];
 begin
   insert into zz_ids values ('n_bt', (select count(*) from public.bank_transaction)::text),
     ('n_ba', (select count(*) from public.bank_account)::text),
@@ -27,15 +21,10 @@ begin
   insert into zz_ids values ('dep', dep::text);
   select id into pay from public.accounting_payment where bank_transaction_id is null and coalesce(is_soft_deleted,false)=false order by id limit 1;
   insert into zz_ids values ('pay', coalesce(pay::text,''));
-  foreach fn in array calls loop
-    set local role anon;
-    begin
-      execute case when fn like '%L%L%' then format(fn, rnd, rnd) when fn like '%L%' then format(fn, rnd) else fn end;
-      v := 'ALLOWED';
-    exception when insufficient_privilege then v := 'denied 42501'; when others then v := 'ALLOWED (ran, then: '||sqlstate||')'; end;
-    reset role;
-    r := r || jsonb_build_object('anon_'||split_part(split_part(fn,'(',1),'.',2), v);
-  end loop;
+  -- BEFORE: catalog facts only (the functions are NOT called here).
+  r := r || jsonb_build_object('anon_exec_on_six', (select count(*) from unnest(sigs) s where has_function_privilege('anon', s, 'execute')),
+    'anon_exec_per_function', (select jsonb_object_agg(s, has_function_privilege('anon', s, 'execute')) from unnest(sigs) s),
+    'PUBLIC_grants_on_six', (select count(*) from pg_proc p, aclexplode(p.proacl) a where p.oid = any (array(select s::regprocedure::oid from unnest(sigs) s)) and a.grantee = 0));
   r := r || jsonb_build_object('anon_table_privs', (select string_agg(p, ',') from unnest(array['select','insert','update','delete','truncate','references','trigger']) p where has_table_privilege('anon','public.bank_transaction',p)),
     'authenticated_table_privs', (select string_agg(p, ',') from unnest(array['select','insert','update','delete','truncate','references','trigger']) p where has_table_privilege('authenticated','public.bank_transaction',p)),
     'policies', (select jsonb_agg(policyname||':'||cmd order by policyname) from pg_policies where tablename='bank_transaction'));
@@ -58,13 +47,18 @@ declare r jsonb := '{}'; v text; fn text; dep uuid := (select val::uuid from zz_
     'public.edit_payment_amount(%L::uuid, 1, ''x'')'];
   sigs text[] := array['public.unreconcile_deposit(uuid)','public.reconcile_deposit_to_payment(uuid,uuid)','public.reconcile_deposit_to_payments(uuid,uuid[],uuid[])','public.apply_vendor_rules(uuid[],boolean)','public.recompute_has_matched_payments(uuid)','public.edit_payment_amount(uuid,numeric,text)'];
 begin
-  -- 1. anon calling each function: must be denied
+  -- 1. anon really CALLS each function ('select ' || call). Only SQLSTATE 42501 counts as denied.
+  --    42601 (syntax error) = TEST ERROR; anything else, including a clean run, = NOT DENIED.
   foreach fn in array calls loop
     set local role anon;
     begin
-      execute case when fn like '%L%L%' then format(fn, rnd, rnd) when fn like '%L%' then format(fn, rnd) else fn end;
-      v := 'ALLOWED (BAD)';
-    exception when insufficient_privilege then v := 'denied 42501'; when others then v := 'ALLOWED (BAD; then '||sqlstate||')'; end;
+      execute 'select ' || case when fn like '%L%L%' then format(fn, rnd, rnd) when fn like '%L%' then format(fn, rnd) else fn end;
+      v := 'NOT DENIED (function ran, no error)';
+    exception
+      when sqlstate '42501' then v := 'denied 42501';
+      when sqlstate '42601' then v := 'TEST ERROR (sqlstate 42601)';
+      when others then v := 'NOT DENIED (sqlstate '||sqlstate||')';
+    end;
     reset role;
     r := r || jsonb_build_object('POST_anon_'||split_part(split_part(fn,'(',1),'.',2), v);
   end loop;

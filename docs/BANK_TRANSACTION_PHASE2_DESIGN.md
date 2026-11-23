@@ -59,3 +59,46 @@ independent reviewer before merge.
    (write list + `compliance_manager`). Without this, a Home Director can still read and edit rows from a browser.
 2. **Screens that read this table for other roles** (finance alerts, dashboards, Alert Center, Daily Operations, mobile
    home) would go blank or error for seats outside the read list. Needs a per-screen check before any SELECT restriction.
+
+## Who reads bank_transaction today (per screen), for the owner's later read-policy decision
+Compiled 2026-11-23 from the repo (client reads) and live catalog (database readers). **No read policy is changed by
+Phase 1 or by this document**: every signed-in user can read all rows today and still can after Phase 1.
+Route access is from `src/lib/permissions.js` (primary functional role). "Reach" = who can open the route.
+
+| Screen / component | Route | What it reads | Who can reach it today |
+|---|---|---|---|
+| Bank Activity hub | `/bank-activity` | all rows, status in (pending_coding, coded, reconciled) | exec director, office mgr, app mgr, Team Lead (full nav), accounting mgr, resident services coord |
+| Bank Activity health check | `/bank-activity/health-check` | all rows (reconciliation checks) | same |
+| Expense Coding | `/expense-coding` (also mobile bottom tab, "Snap Receipt" FAB) | queue + counts (pending_coding) | same |
+| Coded Transactions | `/coded-transactions` | coded rows | same |
+| Transaction Reconciliation | `/transaction-reconciliation` | rows for one bank account | same |
+| Deposit Matching | `/deposit-matching` | credit rows, counts, rows by id | same |
+| Bank Import | `/bank-import` | rows by import batch (post-import matching) | exec director, office mgr, app mgr, accounting mgr, resident services coord (Team Lead NOT in the import list) |
+| Receipts Review | `/receipts-review` | rows by id | finance seats above |
+| Finance Dashboard | `/finance-dashboard` | id+amount of pending_coding and of receipt_url null rows | finance seats above (also exec mobile home) |
+| Profitability report | `/profitability` | all rows | accounting mgr, resident services coord, exec/full-nav seats |
+| Custom Reports | `/custom-reports` | rows (report builder) | per route ACL, full-nav seats at least |
+| Daily Operations | `/daily-operations` | all rows | accounting mgr, resident services coord, exec/full-nav seats |
+| PNI unlinked matches report | `/reports/pni-unlinked-matches` | all rows | per route ACL |
+| Health Check (data audit) | `/bank-activity/health-check` | all rows | same as Bank Activity |
+| Resident billing: Payment History, PNI tab | resident detail billing tab | one row by id (the deposit a payment is matched to) | any seat that can open resident billing |
+| **Alert Center** | `/alerts` | ALL rows (to derive finance alerts) | **every seat that opens alerts, not only finance seats** (category hiding applies to Home Director / Team Lead for billing categories only) |
+| **Header alert badge** | every page (Layout) | COUNT of pending_coding, and of coded rows with no receipt | **every logged-in seat that shows the badge** |
+| Accounting Manager dashboard, mobile Accounting home | dashboards | counts / id+amount of pending and no-receipt rows | accounting mgr (and exec views) |
+| **Receipt Submission (public)** | `/submit-receipt/:token` | one row by id: description, vendor_name, card_last_four | **unauthenticated cardholders with a link** |
+
+Database readers (functions): `find_payee_matches`, `get_payee_match_suggestion`, `suggest_payment_matches`,
+`get_reserve_targets` (finance-gated), `accounting_exceptions_scan` (leadership-only), trigger `guard_payment_not_income_coded`.
+No view reads the table. No edge function reads it (43 scanned).
+
+### Seats outside the owner's read list that read this table today, through no finance screen
+- **Header alert badge and Alert Center**: run for every seat, so a Home Director, caregiver, placement agent or IT login
+  makes COUNT/SELECT calls on `bank_transaction`. A SELECT restriction would make these error or return 0 for those seats.
+- **Public receipt page**: see the Phase 1 note below.
+
+### Phase 1 interaction to test before merge (not yet tested)
+`/submit-receipt/:token` is public and reads one `bank_transaction` row as `anon`. Today `anon` has no RLS policy, so that
+read already returns zero rows (the page falls back to showing no bank description). Phase 1 removes `anon`'s table
+privileges, which turns "zero rows" into a permission error (42501) on that query (`retry: false`). The page must be
+checked in a browser as an unauthenticated visitor to confirm it still renders. If it breaks, the fix is on the page
+(treat a failed lookup as "no description") or a narrow SECURITY DEFINER lookup by token, not re-granting `anon`.
