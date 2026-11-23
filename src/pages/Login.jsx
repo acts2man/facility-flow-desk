@@ -337,6 +337,15 @@ export default function Login() {
             <div style={{ color: "#a39b8c", fontSize: "12px", marginTop: "6px" }}>
               © 2026 Sacramento Senior Care
             </div>
+            <div style={{ fontSize: "12px", marginTop: "6px" }}>
+              <a
+                href="/privacy"
+                className="hover:underline"
+                style={{ color: "#A8842F", fontWeight: 600 }}
+              >
+                Privacy Policy
+              </a>
+            </div>
           </div>
         </>
         ) : (
