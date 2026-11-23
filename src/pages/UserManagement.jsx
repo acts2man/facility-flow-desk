@@ -17,6 +17,7 @@ import { useRef } from "react";
 import FinanceAccessSection from "@/components/admin/FinanceAccessSection";
 import { useAuth } from "@/lib/AuthContext";
 import { canEditUserRoles, canAdministerUserAccounts } from "@/lib/permissions";
+import { applyActiveChange, setLoginActive, sweepPendingLocks, retryPendingLock, listPendingLocks } from "@/lib/userLockClient";
 import {
   AVAILABLE_TABS,
   TAB_DESCRIPTIONS,
@@ -61,6 +62,9 @@ export default function UserManagement() {
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState({ message: "", type: "" });
   const photoInputRef = useRef();
+  // Leaver-lock: login (Auth) lock/unlock requests an earlier attempt left open.
+  const [pendingLocks, setPendingLocks] = useState([]);
+  const [lockingId, setLockingId] = useState(null);
 
   useEffect(() => {
     const loadData = async () => {
@@ -81,14 +85,37 @@ export default function UserManagement() {
     loadData();
   }, []);
 
+  // Retry-on-open is the only retry mechanism (no scheduler): anything a past
+  // lock/unlock left pending or failed is re-run once when an administrator
+  // opens this page, and whatever is still open is shown below.
+  useEffect(() => {
+    if (!mayAdminAccounts) return undefined;
+    let live = true;
+    sweepPendingLocks().then((open) => { if (live) setPendingLocks(open); }).catch(() => {});
+    return () => { live = false; };
+  }, [mayAdminAccounts]);
+
+  const handleRetryLocks = async () => {
+    for (const req of pendingLocks) await retryPendingLock(req.id);
+    setPendingLocks(await listPendingLocks());
+  };
+
+  // is_active is changed ONLY through the set-user-lock function, which also
+  // bans / un-bans the Auth login. The switch moves only after the function
+  // confirms; on any failure the list is returned unchanged (the switch reverts).
   const handleToggleActive = async (userRecord, value) => {
+    setLockingId(userRecord.id);
     try {
-      await base44.entities.User.update(userRecord.id, { is_active: value });
-      setUsers(prev => prev.map(u => u.id === userRecord.id ? { ...u, is_active: value } : u));
+      const r = await applyActiveChange({ users, userId: userRecord.id, active: value });
+      if (!r.ok) {
+        setFeedback({ message: r.message, type: "error" });
+        return;
+      }
+      setUsers(r.users);
       setFeedback({ message: `✓ ${userRecord.first_name} ${userRecord.last_name} access ${value ? "enabled" : "disabled"}`, type: "success" });
       setTimeout(() => setFeedback({ message: "", type: "" }), 3000);
-    } catch (error) {
-      setFeedback({ message: `Error: ${error.message}`, type: "error" });
+    } finally {
+      setLockingId(null);
     }
   };
 
@@ -182,6 +209,19 @@ export default function UserManagement() {
 
     setSaving(true);
     try {
+      // App Access goes through set-user-lock (is_active + Auth ban + sessions),
+      // never through User.update. It runs FIRST, so a refusal saves nothing.
+      if (mayAdminAccounts && editForm.is_active !== (editingUser.is_active === true)) {
+        const lock = await setLoginActive({ userId: editingUser.id, active: editForm.is_active });
+        if (!lock.ok) {
+          setEditForm(prev => ({ ...prev, is_active: editingUser.is_active === true }));
+          setFeedback({ message: lock.message, type: "error" });
+          return;
+        }
+        setUsers(prev => prev.map(u => u.id === editingUser.id ? { ...u, is_active: editForm.is_active } : u));
+        setEditingUser(prev => ({ ...prev, is_active: editForm.is_active }));
+      }
+
       // Update name
       await base44.functions.invoke("updateUserName", {
         userId: editingUser.id,
@@ -203,7 +243,6 @@ export default function UserManagement() {
           inbox_email: editForm.inbox_email,
           departments: depts,
           department: depts[0] || null,
-          is_active: editForm.is_active,
           tab_access: editForm.tab_access || [],
         });
       }
@@ -252,6 +291,17 @@ export default function UserManagement() {
         description="View and edit user profiles, identity, and permissions."
       />
 
+      {mayAdminAccounts && pendingLocks.length > 0 && (
+        <Alert className="mb-4 border-amber-300 bg-amber-50">
+          <AlertDescription className="flex items-center justify-between gap-3 text-amber-900">
+            <span>
+              {pendingLocks.length} login change{pendingLocks.length === 1 ? " is" : "s are"} not finished
+              (the account's sign-in has not been locked or unlocked yet).
+            </span>
+            <Button size="sm" variant="outline" onClick={handleRetryLocks}>Retry</Button>
+          </AlertDescription>
+        </Alert>
+      )}
       {feedback.message && (
         <Alert className={`mb-6 ${feedback.type === "success" ? "bg-green-50 border-green-200" : "bg-red-50 border-red-200"}`}>
           <AlertDescription className={feedback.type === "success" ? "text-green-800" : "text-red-800"}>
@@ -320,7 +370,7 @@ export default function UserManagement() {
                           <Switch
                             checked={u.is_active === true}
                             onCheckedChange={(val) => handleToggleActive(u, val)}
-                            disabled={!mayAdminAccounts}
+                            disabled={!mayAdminAccounts || lockingId === u.id}
                             title={mayAdminAccounts ? undefined : "Only an administrator can turn access on or off"}
                           />
                         )}

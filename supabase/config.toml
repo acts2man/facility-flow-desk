@@ -18,3 +18,10 @@ major_version = 17
 # hold-notification-check is disabled (returns 410). Keep JWT verification on.
 [functions.hold-notification-check]
 verify_jwt = true
+
+# set-user-lock: the only caller of the Auth admin API (lock / unlock a login
+# when user_profile.is_active changes). Declared so a merge deploys it WITH
+# JWT verification on; the function additionally checks the caller is an
+# administrator. Do not add --no-verify-jwt anywhere for it.
+[functions.set-user-lock]
+verify_jwt = true
