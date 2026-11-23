@@ -26,5 +26,11 @@ run -d t -f "$T/01_proof.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee "$WORK/out.
 ! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
 run -d t -f "$T/02_reconcile_proof.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/out.txt"
 ! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
-[ "$(grep -c PASS "$WORK/out.txt")" -ge 50 ] || { echo "FAIL: fewer than 50 PASS lines"; exit 1; }
+# The finance gate on suggest_billing_rate, applied after the reconciliation that revoked its anon grant. Its
+# dependency (has_finance_access) and the seats it judges go in first - see that file's header.
+run -d t -q -f "$T/03a_finance_access_fixture.sql" >/dev/null
+run -d t -q -f "$REPO"/supabase/migrations/*_suggest_billing_rate_finance_gate.sql >/dev/null
+run -d t -f "$T/03_suggest_billing_rate_gate.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/out.txt"
+! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
+[ "$(grep -c PASS "$WORK/out.txt")" -ge 80 ] || { echo "FAIL: fewer than 80 PASS lines"; exit 1; }
 echo "ALL PROOFS PASSED"
