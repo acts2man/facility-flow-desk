@@ -1,15 +1,9 @@
 import React, { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabaseClient";
+import { chatToInboxRow, inboxEditableSummary, storedProjectToDraftSource } from "@/lib/claudeProjectInbox";
 
 const FIELDS = "id,source,source_id,source_url,title,chat_status,area,owner_label,last_active,verified_on,verified_how,scope,built,outstanding,next_step,updated_at";
-const toRow = (item) => ({
-  source: item.source, source_id: item.source_id, source_url: item.source_url,
-  title: item.title, chat_status: item.status, area: item.area, owner_label: item.owner_label,
-  last_active: item.last_active, verified_on: item.verified_on, verified_how: item.verified_how,
-  scope: item.scope, built: item.built, outstanding: item.outstanding, next_step: item.next_step,
-});
-
 export default function ClaudeProjectInbox({ selectedProjects = [], onPrepareAssignment }) {
   const qc = useQueryClient();
   const [saving, setSaving] = useState(false);
@@ -35,12 +29,13 @@ export default function ClaudeProjectInbox({ selectedProjects = [], onPrepareAss
       // Read-before-write avoids browser UPSERT updating immutable identity columns.
       // Unique (source,source_id) enforces idempotency under concurrent imports.
       for (const item of selectedProjects) {
-        const row = toRow(item);
+        const row = chatToInboxRow(item);
         const { data: existing, error: readError } = await supabase
           .from("ai_developer_project_intake").select("id")
           .eq("source", item.source).eq("source_id", item.source_id).maybeSingle();
         if (readError) throw readError;
-        const { source, source_id, ...summary } = row;
+        const { source, source_id } = row;
+        const summary = inboxEditableSummary(row);
         const write = existing
           ? await supabase.from("ai_developer_project_intake").update(summary)
               .eq("source", source).eq("source_id", source_id)
@@ -79,11 +74,7 @@ export default function ClaudeProjectInbox({ selectedProjects = [], onPrepareAss
           <p className="text-sm font-medium">{project.title}</p>
           <p className="text-xs text-muted-foreground">{project.area} · {project.chat_status} · Updated {new Date(project.updated_at).toLocaleDateString()}</p>
         </div>
-        <button type="button" className="shrink-0 rounded-md border px-2 py-1 text-xs" onClick={() =>
-          onPrepareAssignment?.({
-            ...project, status: project.chat_status, requires_human_triage: true,
-            approved_for_implementation: false, source: "claude_chat_tracker",
-          })}>
+        <button type="button" className="shrink-0 rounded-md border px-2 py-1 text-xs" onClick={() => onPrepareAssignment?.(storedProjectToDraftSource(project))}>
           Prepare assignment
         </button>
       </div>)}
