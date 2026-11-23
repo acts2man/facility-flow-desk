@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
+import { canWriteBillingData } from "@/lib/permissions";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useReturnTo } from "@/hooks/useReturnTo";
@@ -85,7 +86,33 @@ export default function ResidentDetail() {
   const { actualFunctionalRole, actualUser } = useAuth();
   const canReactivate = canReactivateResident(actualFunctionalRole, actualUser?.role, actualUser);
   const focusNoteId = searchParams.get("note") || null;
-  const [activeTab, setActiveTab] = useState(() => searchParams.get("tab") || "notes");
+  // The Billing tab is this resident's FINANCE workspace: billing profiles,
+  // invoices, payments, collections, PNI and the intercompany transfer. It
+  // carried no role gate, and a placement agent's route list includes
+  // /residents/:id, so that seat could adjust an invoice, raise a credit memo,
+  // split a payment, apply a deposit or post a transfer (owner decision
+  // 2026-11-23: it should not).
+  //
+  // placement_agent is the ONLY seat that reaches /residents/:id and is not in
+  // BILLING_WRITE_ROLES, so gating the tab here removes it for exactly that
+  // seat and changes nothing for anyone else. Its own billing need -- whether
+  // activation/billing setup is finished -- is on the pipeline board, which
+  // reads billing_setup_complete and is untouched.
+  //
+  // The database refuses the writes regardless (can_write_billing_data());
+  // this only stops the UI offering an action the server will reject.
+  // actualFunctionalRole, not the effective one: AuthContext is explicit that
+  // a permission gate reads the REAL identity ("NEVER use effectiveUser to
+  // decide what the impersonator is allowed to do"), and the adjacent
+  // canReactivate check above does the same. The server agrees -- its gate
+  // reads the real auth.uid() too -- so an impersonating executive keeps the
+  // tab, which is the documented intent.
+  const canSeeBilling = canWriteBillingData(actualFunctionalRole);
+
+  const [activeTab, setActiveTab] = useState(() => {
+    const requested = searchParams.get("tab") || "notes";
+    return requested === "billing" && !canSeeBilling ? "notes" : requested;
+  });
   // Keep the visible outer tab in sync with ?tab so deep-links / assistant
   // co-navigation select the right tab even when this page is ALREADY mounted
   // (the useState initializer above only runs on first mount). Display-only:
@@ -94,8 +121,11 @@ export default function ResidentDetail() {
   const tabParam = searchParams.get("tab");
   useEffect(() => {
     if (!tabParam) return;
+    // A deep link to ?tab=billing from a seat without billing access would
+    // otherwise select a trigger that is not rendered, leaving a blank page.
+    if (tabParam === "billing" && !canSeeBilling) return;
     setActiveTab(tabParam);
-  }, [tabParam]);
+  }, [tabParam, canSeeBilling]);
   const [uploading, setUploading] = useState(false);
   // Drives the Billing tab's inner sub-tab focus. Carries a nonce so repeated
   // "View hold history" clicks re-fire the effect in ResidentBillingTab even
@@ -374,6 +404,7 @@ export default function ResidentDetail() {
       <ActiveHoldBanner
         holdEvent={activeHoldEvent}
         onViewHistory={() => {
+          if (!canSeeBilling) return;
           setActiveTab("billing");
           setBillingFocus(prev => ({ tab: "holds", nonce: (prev?.nonce || 0) + 1 }));
         }}
@@ -476,7 +507,7 @@ export default function ResidentDetail() {
           <TabsTrigger value="mar">MAR</TabsTrigger>
           <TabsTrigger value="assessments">Assessments</TabsTrigger>
           <TabsTrigger value="compliance">Compliance</TabsTrigger>
-          <TabsTrigger value="billing">Billing</TabsTrigger>
+          {canSeeBilling && <TabsTrigger value="billing">Billing</TabsTrigger>}
           <TabsTrigger value="income">Income</TabsTrigger>
           <TabsTrigger value="documents">Documents</TabsTrigger>
           <TabsTrigger value="contacts">Contacts</TabsTrigger>
@@ -504,13 +535,15 @@ export default function ResidentDetail() {
           <ComplianceTab residentId={id} onNavigateTab={setActiveTab} />
         </TabsContent>
 
-        <TabsContent value="billing">
-          <ResidentBillingTab
-            resident={resident}
-            focusSubTab={billingFocus}
-            onFocusSubTabHandled={() => setBillingFocus(null)}
-          />
-        </TabsContent>
+        {canSeeBilling && (
+          <TabsContent value="billing">
+            <ResidentBillingTab
+              resident={resident}
+              focusSubTab={billingFocus}
+              onFocusSubTabHandled={() => setBillingFocus(null)}
+            />
+          </TabsContent>
+        )}
 
         <TabsContent value="income">
           <IncomeTab residentId={id} resident={resident} />

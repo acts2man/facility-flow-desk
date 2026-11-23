@@ -149,6 +149,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/verify-lead-intake-required-sql.sh
 
+      - name: placement agents cannot modify financial records (write predicate drops placement_agent while the read predicate keeps it, payment / line item / collection / intercompany writes gated, intercompany RLS enabled) proofs
+        if: ${{ !cancelled() }}
+        run: bash scripts/verify-placement-agent-writes-sql.sh
+
       - name: AI Developer worker integration (token-gated worker RPCs, owner approvals bound to task hash / verified tree, lease expiry, cancel/retry, no browser status writes) proofs
         if: ${{ !cancelled() }}
         run: bash scripts/verify-ai-developer-worker-sql.sh
