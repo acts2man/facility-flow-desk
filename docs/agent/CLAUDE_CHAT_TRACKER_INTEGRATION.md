@@ -20,3 +20,10 @@ Source: an existing Claude Artifact titled **Chat Tracker**. Its uploaded HTML u
 
 ## Explicitly not authorized here
 No changes to production resident, billing, payment, placement or ticket records. No automatic reading of all Claude chats. No unattended engineering runs. No automatic merges or deployment. Review the endpoint auth model and threat model before any network bridge is implemented.
+
+## First usable handoff (implemented in this draft PR)
+
+- A new **Claude Chat Tracker — import preview** panel appears at the top of the **System → AI Developer** admin page. It accepts only local `sac-care-chat-tracker-v1` JSON files, previews the validated records, and lets the owner choose records for a reviewed JSON output. It does not POST or persist the records.
+- An upgraded copy of the user-supplied Chat Tracker HTML has an **Export for CRM** button. It exports the live `chats` snapshot into the required JSON shape, and sends nothing across the network. The user must install/replace the existing Claude Artifact code with the revised HTML in Claude before that button is available. The Artifact remains the owner of its existing database and records.
+- Manual handoff today: launch upgraded Tracker in Claude → **Export for CRM** → sign into the CRM as platform admin → **AI Developer** → upload JSON → inspect and select records. Because imports are preview-only, the downloadable reviewed JSON is not an executable task or a database record.
+- Before moving to automatic synchronization: confirm the Artifact runtime supports remote outbound requests and reliable auth; do not put long-lived credentials or Supabase service role credentials into public client HTML; add a server-controlled intake with authenticated user confirmation and explicit review states.
