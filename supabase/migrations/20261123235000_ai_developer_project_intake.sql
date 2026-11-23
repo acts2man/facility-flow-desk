@@ -33,7 +33,12 @@ create table public.ai_developer_project_intake (
 create index ai_developer_project_intake_imported_idx on public.ai_developer_project_intake (updated_at desc);
 alter table public.ai_developer_project_intake enable row level security;
 revoke all on public.ai_developer_project_intake from public, anon, authenticated;
-grant select, insert, update on public.ai_developer_project_intake to authenticated;
+grant select, insert on public.ai_developer_project_intake to authenticated;
+-- The browser may update only imported project summaries, never the source identity,
+-- importer, authorization flags, or record timestamps. No DELETE grant.
+grant update (source_url, title, chat_status, area, owner_label, last_active,
+  verified_on, verified_how, scope, built, outstanding, next_step, updated_at)
+  on public.ai_developer_project_intake to authenticated;
 create policy ai_dev_project_intake_read on public.ai_developer_project_intake
   for select to authenticated using ((select public.ai_developer_is_admin()));
 create policy ai_dev_project_intake_create on public.ai_developer_project_intake
@@ -41,7 +46,7 @@ create policy ai_dev_project_intake_create on public.ai_developer_project_intake
 create policy ai_dev_project_intake_edit on public.ai_developer_project_intake
   for update to authenticated
   using ((select public.ai_developer_is_admin()))
-  with check ((select public.ai_developer_is_admin()) and imported_by = (select auth.uid()));
--- Preserve original importer on updates. A second administrator can read, but cannot silently take ownership.
+  with check ((select public.ai_developer_is_admin()));
+-- imported_by is immutable (not granted UPDATE); other active admins can update summaries.
 comment on table public.ai_developer_project_intake is
   'Reviewed Claude project summaries only. Not an engineering work queue. Does not authorize implementation, publishing, database writes or release.';
