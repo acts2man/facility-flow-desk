@@ -164,6 +164,10 @@ const KNOWN_TABLES = new Set([
   "billing_contact",
   "billing_entity",
   "billing_profile",
+  // Read-only limited-data view over billing_profile: the eight
+  // non-sensitive fields Dashboard / SystemHealth need for their alerts.
+  // See src/lib/billingProfileOperational.js and migration 20261123034500.
+  "billing_profile_operational",
   "facility",
   "invoice_line_item",
   "invoice_sequence",

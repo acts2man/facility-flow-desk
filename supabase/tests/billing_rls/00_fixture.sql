@@ -44,6 +44,11 @@ $$;
 create table public.billing_profile (
   id uuid primary key default gen_random_uuid(), resident_id uuid, payer_alias_id uuid, payer_name text,
   rate_type text, rate_amount numeric, status text, billing_active boolean, billing_type text,
+  -- The columns public.billing_profile_operational projects (migration
+  -- 20261123034500), plus two of the sensitive ones the view must NOT carry,
+  -- so 02_read_gate.sql is checking a real projection and not an empty table.
+  start_date date, recoup_start_date date, recoup_override text,
+  payer_email text, billing_contact_phone text, rate_exception_notes text, loa_document_url text,
   is_soft_deleted boolean default false);
 create table public.accounting_invoice (
   id uuid primary key default gen_random_uuid(), resident_id uuid, billing_profile_id uuid, number text,

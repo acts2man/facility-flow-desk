@@ -17,6 +17,9 @@ createdb -h "$WORK/run" -p "$PORT" -U postgres t
 run -d t -q -f "$T/00_fixture.sql" >/dev/null
 run -d t -q -f "$REPO"/supabase/migrations/*_billing_tables_write_gate.sql >/dev/null
 run -d t -f "$T/01_write_gate.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee "$WORK/out.txt"
+# Then the limited-read interface on top of it (20261123034500).
+run -d t -q -f "$REPO"/supabase/migrations/*_billing_profile_limited_read.sql >/dev/null
+run -d t -f "$T/02_read_gate.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/out.txt"
 ! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
-[ "$(grep -c PASS "$WORK/out.txt")" -ge 45 ] || { echo "FAIL: fewer than 45 PASS lines"; exit 1; }
+[ "$(grep -c PASS "$WORK/out.txt")" -ge 60 ] || { echo "FAIL: fewer than 60 PASS lines"; exit 1; }
 echo "ALL PROOFS PASSED"
