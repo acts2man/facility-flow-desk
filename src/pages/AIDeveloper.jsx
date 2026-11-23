@@ -1,6 +1,7 @@
 import GithubHandoffSettings from "@/components/support/GithubHandoffSettings";
 import EngineeringQueue from "@/components/support/EngineeringQueue";
 import ClaudeChatTrackerImport from "@/components/support/ClaudeChatTrackerImport";
+import { draftAssignmentFromChatTracker } from "@/lib/claudeChatTrackerIntake";
 import ActivityLog from "@/components/support/ActivityLog";
 import FollowupList from "@/components/support/FollowupList";
 import React, { useState } from "react";
@@ -219,19 +220,8 @@ export default function AIDeveloper() {
     enqueue.mutate(task);
   };
   const prepareFromTracker = (item) => {
-    // Source content is untrusted context. Preparing does not enqueue or grant execution permission.
-    const parts = [
-      "Imported project context from Claude Chat Tracker (review before sending to an agent).",
-      item.source_url ? "Source: " + item.source_url : "Source ID: " + item.source_id,
-      "Area: " + item.area,
-      "Chat status: " + item.status,
-      item.scope ? "Scope:\\n" + item.scope : "",
-      item.built ? "Built so far:\\n" + item.built : "",
-      item.outstanding ? "Remaining:\\n" + item.outstanding : "",
-      item.next_step ? "Next step:\\n" + item.next_step : "",
-    ].filter(Boolean).join("\\n\\n");
-    setTask({ kind: "feature", area: "dashboard_ui", title: item.title.slice(0, 120),
-      description: parts.slice(0, 7000), acceptance: "" });
+    // Human-only review: does not queue work or authorize implementation.
+    setTask(draftAssignmentFromChatTracker(item));
     document.getElementById("ai-task-title")?.scrollIntoView({ behavior: "smooth", block: "center" });
   };
   const plan = current ? planReview(current) : null;
