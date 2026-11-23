@@ -167,6 +167,46 @@ one-line decision: if not, drop `'placement_agent'` from `can_write_billing_data
 
 ---
 
+## 8. `accounting_invoice` reads, and the placement-agent billing surface (2026-11-23)
+
+Item 7 is **partly answered**. The limited-data interface it asked for exists for `billing_profile` and `payer_alias`
+(migration `20261123034500`, documented in CLAUDE.md): the two cross-seat pages read
+`public.billing_profile_operational`, a nine-column projection with no rate, contact, exception, LOA or note column,
+and the base tables' SELECT is gated on `can_read_billing_data()`. Measured blast radius before the change: the only
+reads a non-writing seat performed were `Dashboard.jsx`'s unconditional `BillingProfile.list()` (every seat, because
+the hook sits above `return <RoleDashboard/>`) and `SystemHealth.jsx`'s. Verified by walking the import closure of all
+20 routes those seats reach plus their three role dashboards.
+
+**What is still open, and why a migration did not answer it:**
+
+**(a) `accounting_invoice` reads.** Left open deliberately. `/system-health` is reachable by `it_department`, and
+`QueuedInvoiceFlush.jsx` displays `inv.total` there today. The other two invoice widgets on that page
+(`AutomationHealthMonitor`, `PayPortalClientErrors`) use only `number` and `scheduled_send_at`, so a view would cover
+them -- but gating invoice reads would remove a figure an IT seat sees now. **Owner question:** should an IT seat see
+invoice totals in the delivery queue? If no, the same pattern applies (project `id`, `resident_id`, `number`,
+`delivery_status`, `scheduled_send_at`, `delivery_email`) and `QueuedInvoiceFlush` drops the total column. If yes,
+`it_department` needs adding to the read gate and the table stays open to it.
+
+**(b) The placement-agent billing surface is wider than item 7 recorded.** Item 7 said a placement agent "can write a
+billing profile". Tracing the write call sites reachable from `/residents/:id` gives the real list: the Billing tab
+(`<TabsTrigger value="billing">`, `ResidentDetail.jsx` line 479, **no role gate**) reaches `BillingProfileSection`,
+`BillingStartPanel`, `ChangePayerDialog`, `CoverageLapseDialog`, `InvoiceFormDialog`, `CreateLegacyInvoiceDialog`,
+`AdjustInvoiceDialog`, `CreditMemoDialog`, `PostPaymentSplitDialog`, `InvoiceDeliveryActions`, `InvoiceList`,
+`PaymentHistory`, `applyDepositAcrossInvoices`, `autoApplyFunds` and `intercompanyTransfer`. So a placement agent can
+adjust an invoice, raise a credit memo, split a payment and apply a deposit -- not merely edit a rate.
+
+What the role's own responsibilities need is narrower and is already visible in the code: `Pipeline.jsx` reads
+`billing_setup_complete` / `status` to show whether activation is finished, and `/agent-metrics` reads placement
+figures. Both are **reads**, and both are satisfied by the operational view.
+
+**Narrowest appropriate permission, for a separate owner-reviewed PR:** drop `'placement_agent'` from
+`can_write_billing_data()`, gate the Billing tab on a billing predicate, and leave the pipeline reads alone. This was
+**not** done here, because removing an ability a seat exercises today is a product decision and the measurement cannot
+say whether Mike Her or Jose Aranda has in fact been editing billing. Confirm with the owner, then it is a
+one-migration, one-tab change with the existing proof extended per seat.
+
+---
+
 ## How to use this document
 
 - It is **evidence for a scoping conversation**, not a task list.

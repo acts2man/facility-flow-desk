@@ -1,5 +1,7 @@
 import React, { useMemo } from "react";
 import { base44 } from "@/api/base44Client";
+import { BILLING_PROFILE_OPERATIONAL_KEY } from "@/lib/billingProfileOperational";
+import { fetchOperationalBillingProfiles } from "@/lib/billingProfileOperationalApi";
 import { useQuery } from "@tanstack/react-query";
 import { Link, Navigate } from "react-router-dom";
 import { useAuth } from "@/lib/AuthContext";
@@ -125,7 +127,10 @@ export default function Dashboard() {
   const { data: assignments = [], isLoading: assignmentsLoading } = useQuery({ queryKey: ["assignments"],          queryFn: () => base44.entities.Assignment.list(),                  staleTime: FIVE_MIN });
   const { data: residents = [], isLoading: residentsLoading }     = useQuery({ queryKey: ["residents", "all"],     queryFn: () => base44.entities.Resident.list(),                    staleTime: FIVE_MIN });
   const { data: ledger = [] }          = useQuery({ queryKey: ["revenue-ledger"],       queryFn: () => base44.entities.RevenueLedger.list(),               staleTime: FIVE_MIN });
-  const { data: billingProfiles = [] } = useQuery({ queryKey: ["all-billing-profiles"], queryFn: () => base44.entities.BillingProfile.list(),              staleTime: FIVE_MIN });
+  // Read the limited-data view, not the base table: this fires for EVERY seat
+  // (the hook is above the `return <RoleDashboard/>` below), and the two alerts
+  // it feeds need eight non-sensitive fields, not all seventy columns.
+  const { data: billingProfiles = [] } = useQuery({ queryKey: BILLING_PROFILE_OPERATIONAL_KEY, queryFn: fetchOperationalBillingProfiles,                 staleTime: FIVE_MIN });
   const { data: allStaff = [] }        = useQuery({ queryKey: ["staff"],                queryFn: () => base44.entities.Staff.list(),                       staleTime: FIVE_MIN });
   const { data: timeLogs = [] }        = useQuery({ queryKey: ["all-timelogs"],         queryFn: () => base44.entities.TimeLog.list("-clock_in_time"),      staleTime: 60_000 });
   const { data: shifts = [] }          = useQuery({ queryKey: ["shifts"],               queryFn: () => base44.entities.Shift.list(),                       staleTime: 60_000 });

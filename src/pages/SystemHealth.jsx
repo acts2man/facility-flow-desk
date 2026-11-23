@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { BILLING_PROFILE_OPERATIONAL_KEY } from "@/lib/billingProfileOperational";
+import { fetchOperationalBillingProfiles } from "@/lib/billingProfileOperationalApi";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ShieldCheck, AlertTriangle, AlertCircle, Wrench } from "lucide-react";
 import QueuedInvoiceFlush from "@/components/invoice/QueuedInvoiceFlush";
@@ -90,7 +92,8 @@ export default function SystemHealth() {
   const { data: beds = [] }            = useQuery({ queryKey: ["all-beds"],             queryFn: () => base44.entities.Bed.list() });
   const { data: rooms = [] }           = useQuery({ queryKey: ["all-rooms"],            queryFn: () => base44.entities.Room.list() });
   const { data: facilities = [] }      = useQuery({ queryKey: ["facilities"],           queryFn: () => base44.entities.Facility.list() });
-  const { data: billingProfiles = [] } = useQuery({ queryKey: ["all-billing-profiles"], queryFn: () => base44.entities.BillingProfile.list() });
+  // Limited-data view, not the base table -- see src/lib/billingProfileOperational.js.
+  const { data: billingProfiles = [] } = useQuery({ queryKey: BILLING_PROFILE_OPERATIONAL_KEY, queryFn: fetchOperationalBillingProfiles });
   const { data: timeLogs = [] }        = useQuery({ queryKey: ["all-timelogs"],         queryFn: () => base44.entities.TimeLog.list("-clock_in_time") });
   // Error Found routing: the same two reads the Tasks page routes off.
   const { data: activeUsers = [] }     = useQuery({ queryKey: ["active-users"],          queryFn: () => base44.entities.User.filter({ is_active: true }) });
