@@ -19,7 +19,12 @@ run -d t -q -f "$T/00_fixture.sql" >/dev/null
 run -d t -q -f "$REPO/supabase/migrations/20260723182227_reactivate_resident_rpcs.sql" >/dev/null
 run -d t -q -f "$REPO/supabase/migrations/20261029132630_duplicate_person_check.sql" >/dev/null
 run -d t -q -f "$REPO"/supabase/migrations/*_returning_resident_conversion.sql >/dev/null
+# The reconciliation, applied in REPLAY ORDER: after the 2026-07-23 file that creates the 8-argument version, so the
+# proof really exercises the overload collision this removes.
+run -d t -q -f "$REPO"/supabase/migrations/*_reactivate_resident_reconcile_with_live.sql >/dev/null
 run -d t -f "$T/01_proof.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee "$WORK/out.txt"
 ! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
-[ "$(grep -c PASS "$WORK/out.txt")" -ge 25 ] || { echo "FAIL: fewer than 25 PASS lines"; exit 1; }
+run -d t -f "$T/02_reconcile_proof.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/out.txt"
+! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
+[ "$(grep -c PASS "$WORK/out.txt")" -ge 50 ] || { echo "FAIL: fewer than 50 PASS lines"; exit 1; }
 echo "ALL PROOFS PASSED"

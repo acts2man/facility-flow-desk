@@ -132,36 +132,20 @@ select pg_temp.ck((select count(*) from public.resident_stay where resident_id =
                   'history is preserved: the old stay is closed and a second one opened');
 select pg_temp.ck((select stay_number from public.resident_stay where resident_id = :'res' and is_current) = 2,
                   'the new stay is numbered 2');
--- PLACEMENT: live-only, and that is a finding rather than a gap in this change.
--- The COMMITTED reactivate_resident (20260723182227) accepts p_bed_id but never inserts an assignment or touches `bed`;
--- the LIVE function does both (and syncs the denormalised facility / LLC copies). The repository is materially behind
--- live here. These assertions therefore run only when the applied reactivation actually handles placement, so this proof
--- is honest against the committed code today and tightens by itself once the repo catches up. Until then, placement must
--- be confirmed against live after merge - it is in the PR's post-merge checklist.
-do $$
-declare v_handles_beds boolean;
-begin
-  select pg_get_functiondef(p.oid) ilike '%insert into assignment%' into v_handles_beds
-    from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-   where n.nspname = 'public' and p.proname = 'reactivate_resident' limit 1;
-
-  if v_handles_beds then
-    if (select count(*) from public.assignment where resident_id = '66666666-6666-6666-6666-666666666666' and status = 'active') <> 1
-    then raise exception 'FAIL exactly one active assignment, so placement derives correctly'; end if;
-    raise notice 'PASS exactly one active assignment, so placement derives correctly';
-
-    if (select status from public.bed where id = '55555555-5555-5555-5555-555555555555') <> 'occupied'
-    then raise exception 'FAIL the bed is occupied'; end if;
-    raise notice 'PASS the bed is occupied';
-
-    if (select assigned_facility_id from public.resident where id = '66666666-6666-6666-6666-666666666666')
-         <> '33333333-3333-3333-3333-333333333333'
-    then raise exception 'FAIL the denormalised facility copy is in step'; end if;
-    raise notice 'PASS the denormalised facility and LLC copies are in step';
-  else
-    raise notice 'PASS placement assertions skipped: the COMMITTED reactivate_resident does not handle beds (live does) - repo/live drift, recorded as a follow-up';
-  end if;
-end $$;
+-- PLACEMENT. These assertions used to be capability-gated, because the COMMITTED reactivate_resident accepted
+-- p_bed_id and then ignored it while the LIVE one placed the resident properly. Migration 20261123011500 reconciled
+-- the repository with live, so placement is now unconditional here: if a replay ever loses it again, this fails.
+select pg_temp.ck((select count(*) from public.assignment
+                    where resident_id = :'res' and status = 'active') = 1,
+                  'exactly one active assignment, so placement derives correctly');
+select pg_temp.ck((select status from public.bed where id = :'bed') = 'occupied',
+                  'the bed is occupied');
+select pg_temp.ck((select assigned_facility_id from public.resident where id = :'res') = :'fac'::uuid
+                  and (select llc_id from public.resident where id = :'res')
+                      = (select llc_id from public.facility where id = :'fac'::uuid),
+                  'the denormalised facility and LLC copies are in step with the Assignment chain');
+select pg_temp.ck((select assigned_bed_id from public.resident where id = :'res') = :'bed'::uuid,
+                  'and the resident points at the bed they were placed in');
 select pg_temp.ck((select status from public.billing_profile where id = '77777777-7777-7777-7777-777777777777') = 'active'
                   and (select billing_active from public.billing_profile where id = '77777777-7777-7777-7777-777777777777'),
                   'the dormant billing profile is reactivated rather than duplicated');
