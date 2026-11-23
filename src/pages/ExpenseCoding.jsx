@@ -23,6 +23,7 @@ import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import VendorCombobox, { vendorLabel } from "@/components/finance/VendorCombobox";
+import CategoryPicker from "@/components/common/CategoryPicker";
 import { findRegisterMatchesForTransaction, clearCheck } from "@/lib/checkClearingMatch";
 import { byResidentName, byStaffName, byFacilityOrder, facilityOptionsForTransaction, matchVendorRuleForTransaction, resolveRuleVendorLink } from "@/lib/codingSort";
 import { PENDING_CODING_STATUS } from "@/lib/codingQueue";
@@ -209,16 +210,8 @@ export function AllocationRow({ alloc, categories, facilities, residents, staff,
   const sortedStaff = [...staff].filter(s => s.status === "active").sort(byStaffName);
 
   // expense_category is GLOBAL (no llc/status column — column is `active`); the
-  // fetch already returns active rows ordered by code. Dedupe by code+name and
-  // keep numeric code order.
-  const dedupedCategories = useMemo(() => {
-    const deduped = new Map();
-    categories.forEach(c => {
-      const key = `${c.code}-${c.name}`.toLowerCase();
-      if (!deduped.has(key)) deduped.set(key, c);
-    });
-    return Array.from(deduped.values()).sort((a, b) => (a.code || 0) - (b.code || 0));
-  }, [categories]);
+  // fetch already returns active rows. CategoryPicker dedupes by code+name and
+  // puts them in numeric code order (see src/lib/categoryPickerMatch.js).
 
   return (
     <>
@@ -245,16 +238,12 @@ export function AllocationRow({ alloc, categories, facilities, residents, staff,
           )}
           <div>
             <Label className="text-xs mb-2 block font-semibold">Category</Label>
-            <Select value={alloc.expense_category_id || ""} onValueChange={v => onChange({ ...alloc, expense_category_id: v })}>
-              <SelectTrigger className="h-9 text-sm"><SelectValue placeholder="Select category" /></SelectTrigger>
-              <SelectContent>
-                {dedupedCategories.map(c => (
-                  <SelectItem key={c.id} value={c.id}>
-                    {c.code ? `${c.code} - ${c.name}` : c.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <CategoryPicker
+              value={alloc.expense_category_id || ""}
+              onChange={v => onChange({ ...alloc, expense_category_id: v })}
+              categories={categories}
+              buttonClassName="h-9 text-sm"
+            />
           </div>
         </div>
 
@@ -1209,14 +1198,12 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
             <div className="space-y-3">
               <div>
                 <Label className="text-xs mb-2 block font-semibold">Category</Label>
-                <Select value={censusCategoryId} onValueChange={setCensusCategoryId}>
-                  <SelectTrigger className="h-9 text-sm"><SelectValue placeholder="Select category" /></SelectTrigger>
-                  <SelectContent>
-                    {categories.map(c => (
-                      <SelectItem key={c.id} value={c.id}>{c.code ? `${c.code} - ${c.name}` : c.name}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <CategoryPicker
+                  value={censusCategoryId}
+                  onChange={setCensusCategoryId}
+                  categories={categories}
+                  buttonClassName="h-9 text-sm"
+                />
               </div>
               <Label className="text-xs font-semibold block">Preview — split by resident census</Label>
               <CensusSplitPreview
@@ -1402,16 +1389,6 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
   const [progress, setProgress] = useState(null); // { done, total }
   const [result, setResult] = useState(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
-
-  // expense_category dropdown — same dedupe/order as the single-coding row.
-  const dedupedCategories = useMemo(() => {
-    const deduped = new Map();
-    categories.forEach(c => {
-      const key = `${c.code}-${c.name}`.toLowerCase();
-      if (!deduped.has(key)) deduped.set(key, c);
-    });
-    return Array.from(deduped.values()).sort((a, b) => (a.code || 0) - (b.code || 0));
-  }, [categories]);
 
   const count = selectedTransactions.length;
   const canApply = count > 0 && !useAssignHome && (useRuleSuggested || !!categoryId) && !progress;
@@ -1706,16 +1683,13 @@ function BulkCodeBar({ selectedTransactions, categories, facilities, vendorRules
             <Label className="text-[11px] mb-1 block text-muted-foreground">
               Category {useRuleSuggested ? "(ignored — using rule)" : "(required)"}
             </Label>
-            <Select value={categoryId} onValueChange={setCategoryId} disabled={useRuleSuggested}>
-              <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Select category" /></SelectTrigger>
-              <SelectContent>
-                {dedupedCategories.map(c => (
-                  <SelectItem key={c.id} value={c.id}>
-                    {c.code ? `${c.code} - ${c.name}` : c.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <CategoryPicker
+              value={categoryId}
+              onChange={setCategoryId}
+              categories={categories}
+              disabled={useRuleSuggested}
+              buttonClassName="h-8 text-xs"
+            />
           </div>
 
           <div className="min-w-52">
