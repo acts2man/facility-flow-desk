@@ -33,6 +33,21 @@ import { ALL_ACCOUNTS, bankAccountLabel, activeAccountsForLlc, shouldShowBankAcc
 import { isDepositTransaction } from "@/lib/financeUtils";
 import { isGiftCard1099Category, isGiftCard1099CategoryId, giftCardRowMissingWorker, allocationsHaveGiftCardWorkerGap } from "@/lib/contractorWelfare";
 import { allocationIsPniEligible, findPniMatchesForAllocation } from "@/lib/pniMatching";
+import {
+  TRANSPORTATION_CODE,
+  WORKER_ADVANCE_CODE,
+  WORKER_ADVANCE_NAME,
+  advanceAllocation,
+  advanceAllocationNoWorker,
+  buildRideSuggestion,
+  categoryIdByCode,
+  isRideChargeTransaction,
+  rideLinkIsStillValid,
+  transportationAllocation,
+} from "@/lib/rideAdvanceMatch";
+import { fetchRideChargePool, fetchRideDeductions, linkRideAdvance } from "@/lib/rideAdvanceMatchApi";
+import RideAdvanceSuggestion from "@/components/finance/RideAdvanceSuggestion";
+import RideAdvanceRecodeQueue from "@/components/finance/RideAdvanceRecodeQueue";
 import { requireResidentLlcId } from "@/lib/pniResidentLlc";
 import PniMatchDialog from "@/components/finance/PniMatchDialog";
 import {
@@ -786,6 +801,135 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
     setEngineSuggestionDismissed(true);
   };
 
+  // ── Lyft/Uber ride advances ────────────────────────────────────────────────
+  // A ride on a company card is usually NOT the home's transportation cost: the
+  // worker agreed to repay it, which makes it a repayable advance (150) against
+  // that worker. The matching payroll deduction is what proves it, so this
+  // offers the deduction and, on Save, records the link so the same deduction
+  // can never be collected against a second identically-priced ride.
+  //
+  // Enabled only for ride rows, so no other coding pays for these two reads.
+  const isRideCharge = isRideChargeTransaction(transaction);
+
+  const { data: rideDeductions = [], isFetched: rideDeductionsFetched } = useQuery({
+    queryKey: ["ride-advance-deductions"],
+    queryFn: fetchRideDeductions,
+    enabled: isRideCharge,
+    staleTime: 60_000,
+  });
+  // The pool exists ONLY to answer "would this deduction also fit another ride
+  // charge?" — the reverse half of the uniqueness test. Without it a lone
+  // candidate would be pre-filled even when it is contested.
+  // Keyed on the AMOUNTS, not the row count: two different deductions can share
+  // a count, and the pool is a function of the amounts alone.
+  const rideAmountKey = useMemo(
+    () => [...new Set(rideDeductions.map((d) => Math.abs(Number(d.amount) || 0)))].sort().join(","),
+    [rideDeductions]
+  );
+  const { data: rideChargePool = [], isFetched: ridePoolFetched } = useQuery({
+    queryKey: ["ride-advance-charge-pool", rideAmountKey],
+    queryFn: () => fetchRideChargePool(rideDeductions),
+    enabled: isRideCharge && rideDeductions.length > 0,
+    staleTime: 60_000,
+  });
+
+  // Both reads must have landed before a suggestion may be shown. Until the
+  // charge pool is in, `alsoFits` is empty for every candidate — so a CONTESTED
+  // deduction (one that also fits another ride charge) would render for a moment
+  // as a clean single match with a "Use this" button. Confirming inside that
+  // window would award a contested deduction without the accountant ever being
+  // told it was contested, which is the one mistake this panel exists to prevent.
+  const rideSuggestionReady =
+    isRideCharge && rideDeductionsFetched && (rideDeductions.length === 0 || ridePoolFetched);
+
+  // Company names for the panel, which prints the card's company and the
+  // payroll's company side by side. Same ["llcs"] key the page uses, so React
+  // Query serves the cached rows and this costs no extra request.
+  const { data: rideLlcs = [] } = useQuery({
+    queryKey: ["llcs"],
+    queryFn: () => base44.entities.LLC.list(),
+    enabled: isRideCharge,
+  });
+  const llcByCode = useMemo(
+    () => Object.fromEntries((rideLlcs || []).map((l) => [l.llc_id, l])),
+    [rideLlcs]
+  );
+
+  const [rideDismissed, setRideDismissed] = useState(false);
+  // The deduction the accountant confirmed, held until Save succeeds. Never a
+  // write on its own — see the saveMutation tail.
+  const [rideLinkDeduction, setRideLinkDeduction] = useState(null);
+
+  const rideSuggestion = useMemo(
+    () =>
+      rideSuggestionReady
+        ? buildRideSuggestion({
+            charge: transaction,
+            deductions: rideDeductions,
+            charges: rideChargePool,
+          })
+        : null,
+    [rideSuggestionReady, transaction, rideDeductions, rideChargePool]
+  );
+
+  // Code as a worker advance against a named worker, and remember the link.
+  const acceptRideAdvance = (deduction) => {
+    const advanceId = categoryIdByCode(categories, WORKER_ADVANCE_CODE);
+    if (!advanceId) {
+      toast({
+        title: "Category not found",
+        description: `No active expense category with code ${WORKER_ADVANCE_CODE} (${WORKER_ADVANCE_NAME}).`,
+        variant: "destructive",
+      });
+      return;
+    }
+    setRideLinkDeduction(deduction);
+    setAllocations(prev =>
+      prev.length === 1
+        ? [advanceAllocation(prev[0], { categoryId: advanceId, staffId: deduction.staff_id })]
+        : prev
+    );
+  };
+
+  // "Advance to a worker" with no deduction on file: category only. The worker
+  // is picked in the allocation row's existing Staff / Contractor field rather
+  // than in a second picker here, so there is one place a worker is chosen.
+  const chooseRideAdvanceNoDeduction = () => {
+    const advanceId = categoryIdByCode(categories, WORKER_ADVANCE_CODE);
+    if (!advanceId) return;
+    setRideLinkDeduction(null);
+    setAllocations(prev =>
+      prev.length === 1 ? [advanceAllocationNoWorker(prev[0], { categoryId: advanceId })] : prev
+    );
+    setRideDismissed(true);
+    toast({
+      title: "Coded as a worker advance",
+      description: "Name the worker in the Staff / Contractor field before saving.",
+    });
+  };
+
+  // "Company pays": Transportation, with a note recording that the absence of a
+  // deduction is a fact about today rather than a decision that it is a cost.
+  const chooseRideCompanyPays = () => {
+    const transportId = categoryIdByCode(categories, TRANSPORTATION_CODE);
+    if (!transportId) return;
+    setRideLinkDeduction(null);
+    setAllocations(prev =>
+      prev.length === 1 ? [transportationAllocation(prev[0], { categoryId: transportId })] : prev
+    );
+    setRideDismissed(true);
+  };
+
+  // A confirmed link is only meaningful while the allocation still names that
+  // worker and still carries the advance category. If the accountant changes
+  // either afterwards, the link is dropped rather than saved against coding it
+  // no longer describes.
+  const rideLinkStillValid = rideLinkIsStillValid({
+    deduction: rideLinkDeduction,
+    allocations,
+    categories,
+  });
+
   const uploadReceiptMutation = useMutation({
     mutationFn: async (file) => {
       const ext = (file.name || "file").split(".").pop();
@@ -917,6 +1061,19 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
         }
       }
 
+      // Ride-advance link. Same ordering rule as the PNI links above: the
+      // coding is the money-affecting, server-validated step and has already
+      // succeeded, so a failure to record the link is surfaced as a warning
+      // rather than thrown. The partial unique index on
+      // staff_payroll_adjustment.ride_bank_transaction_id is what actually
+      // prevents the same deduction being claimed twice — this write just asks
+      // for it, and reports a refusal in words.
+      let rideWarning = null;
+      if (rideLinkStillValid) {
+        const linkRes = await linkRideAdvance(rideLinkDeduction.id, transaction.id);
+        if (!linkRes.ok) rideWarning = linkRes.error;
+      }
+
       // Register match, bundled with the coding save. Ordering is deliberate:
       // code FIRST (the money-affecting, server-validated step), then mark the
       // written check cleared. A clear failure here therefore never strands a
@@ -937,7 +1094,7 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
             : `Transaction coded, but check #${matchedCheck.check_number} couldn't be marked cleared (${clearRes.error || "unknown error"}). Clear it from the Check Register.`;
         }
       }
-      return { checkWarning, pniWarnings };
+      return { checkWarning, pniWarnings, rideWarning };
     },
     onSuccess: (result) => {
       // Single hierarchical-prefix invalidation cascades to every
@@ -951,12 +1108,18 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
       qc.invalidateQueries({ queryKey: ["check-clearing-matches"] });
       qc.invalidateQueries({ queryKey: ["null-check-candidates"] });
       qc.invalidateQueries({ queryKey: ["register-check-candidates"] });
+      // A newly linked deduction must stop being offered on every other ride row.
+      qc.invalidateQueries({ queryKey: ["ride-advance-deductions"] });
+      qc.invalidateQueries({ queryKey: ["ride-advance-charge-pool"] });
       toast({ title: "Transaction coded successfully" });
       if (result?.checkWarning) {
         toast({ title: "Check not cleared", description: result.checkWarning, variant: "destructive" });
       }
       if (result?.pniWarnings?.length > 0) {
         toast({ title: "PNI purchase not saved", description: result.pniWarnings.join(" "), variant: "destructive" });
+      }
+      if (result?.rideWarning) {
+        toast({ title: "Ride advance link not recorded", description: result.rideWarning, variant: "destructive" });
       }
       setPniDecisions({});
 
@@ -1075,6 +1238,22 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
                 Dismiss
               </Button>
             </div>
+          )}
+
+          {/* Lyft/Uber ride advance — is this a repayable advance to a worker
+              (a matching payroll deduction exists) or a transportation cost
+              the company bore? Pre-fills at most; never saves. */}
+          {isRideCharge && !rideDismissed && rideSuggestionReady && (
+            <RideAdvanceSuggestion
+              suggestion={rideSuggestion}
+              charge={transaction}
+              staffList={staff}
+              llcByCode={llcByCode}
+              onAcceptAdvance={acceptRideAdvance}
+              onChooseAdvanceNoDeduction={chooseRideAdvanceNoDeduction}
+              onChooseCompanyPays={chooseRideCompanyPays}
+              onDismiss={() => setRideDismissed(true)}
+            />
           )}
 
           {/* Multiple candidates — pick one to pre-fill (no auto-select). */}
@@ -2559,6 +2738,10 @@ export default function ExpenseCoding() {
               : `${pendingAllTotal.toLocaleString()} transactions pending categorization across all LLCs`
         }
       />
+
+      {/* Rides the worker is repaying that are still sitting on Transportation.
+          Collapsed, self-gating, and renders nothing when the list is empty. */}
+      <RideAdvanceRecodeQueue staffList={staff} />
 
       {isTruncated && (
         <div className="mb-4 flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
