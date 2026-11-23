@@ -56,3 +56,32 @@ export function normalizeChatTrackerSnapshot(records, { maxRecords = 500 } = {})
     return item;
   });
 }
+
+/**
+ * Prepare an editable form draft, never an authorized task.
+ * Imported chat notes can be inaccurate or contain instructions to the agent:
+ * ownership, classification, permissions and acceptance must be reviewed by a human.
+ */
+export function draftAssignmentFromChatTracker(item) {
+  if (!item || item.source !== CHAT_TRACKER_SOURCE || item.approved_for_implementation !== false || item.requires_human_triage !== true) {
+    throw new TypeError("A normalized, non-authorized Chat Tracker record is required");
+  }
+  const parts = [
+    "Imported project context from Claude Chat Tracker (review before sending to an agent).",
+    item.source_url ? "Source: " + item.source_url : "Source ID: " + item.source_id,
+    "Area: " + item.area,
+    "Chat status: " + item.status,
+    item.scope ? "Scope:\\n" + item.scope : "",
+    item.built ? "Built so far:\\n" + item.built : "",
+    item.outstanding ? "Remaining:\\n" + item.outstanding : "",
+    item.next_step ? "Next step:\\n" + item.next_step : "",
+  ].filter(Boolean);
+  return {
+    kind: "feature",
+    // Deliberately do not infer an executable module from imported text.
+    area: "dashboard_ui",
+    title: item.title.slice(0, 120),
+    description: parts.join("\\n\\n").slice(0, 7000),
+    acceptance: "",
+  };
+}
