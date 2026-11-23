@@ -102,6 +102,36 @@ but do not exist in the live database. Recorded in the knowledge store as the op
 `three-repo-tables-missing-from-live`. Harmless today, but it means the repository's migration history and live have
 diverged in a way nobody has explained, which matters when reading §0A's account of the 239 directly-applied migrations.
 
+## 6. `suggest_billing_rate` is gated now, but the tables under it are still open (2026-11-23)
+
+Found while reconciling `reactivate_resident` with live, and the clearest single example of item 1 in practice.
+
+**What was fixed.** `suggest_billing_rate` is `SECURITY DEFINER` and carried PostgreSQL's default
+`GRANT EXECUTE TO PUBLIC`, which `anon` inherits, **and had no authorization check of any kind**. An unauthenticated
+caller with a resident id and a payer alias id got that resident's monthly rate and an invoice number back, bypassing
+RLS entirely. `20261123011500` revoked the grant; `20261123014500` added `can_suggest_billing_rate()`
+(`has_finance_access()` or the seat that may reactivate a resident). Two other functions from the same 2026-07-23
+migration carried the same inherited grant and were revoked with it: `reactivate_resident` (gated at its first
+statement, so nothing leaked) and `find_possible_duplicate_residents` (SECURITY INVOKER, so RLS already stopped anon).
+
+**What is NOT fixed, and is the item for review.** `billing_profile`, `accounting_invoice` and `payer_alias` each carry
+RLS with a single policy `authenticated_all` whose predicate is literally `true`. So **any signed-in login can still
+read the same figures straight from the tables**:
+
+```sql
+select total, number from accounting_invoice where resident_id = '<any resident>';
+```
+
+The gate on the function is therefore correctness and defence in depth - a `SECURITY DEFINER` function should not be
+the widest door in the building - and **not** a closure of the exposure. Deciding what `billing_profile` /
+`accounting_invoice` / `payer_alias` should return to a caregiver or a placement agent is the owner-level question, and
+it is item 1's question with concrete money attached.
+
+**Worth noting for item 1's scope:** the inherited-PUBLIC-grant class has now been found twice, in unrelated places -
+eleven AI Developer functions (`20261122042112`) and these three. It is a default, not a mistake anyone made, so the
+right fix is probably a check rather than another round of revokes: a test, or a migration guard, that fails when a new
+`SECURITY DEFINER` function in `public` is executable by `anon`.
+
 ---
 
 ## How to use this document
