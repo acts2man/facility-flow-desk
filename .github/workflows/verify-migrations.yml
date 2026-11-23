@@ -27,12 +27,21 @@ jobs:
     name: lint (migration guards)
     runs-on: ubuntu-latest
     steps:
+      # The definer-grant guard compares this pull request's migrations against the base branch, so it needs the
+      # base commit as well as this one. Nothing else in this job does, hence the shallow-but-not-single fetch.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
       - name: Migration guard (privileged catalog + version collisions)
         run: node scripts/lint-migrations.mjs
+      # A SECURITY DEFINER function runs as its owner and bypasses RLS, and PostgreSQL grants EXECUTE to PUBLIC by
+      # default, which Supabase's `anon` inherits. Found twice already (20261122042112, 20261123011500); this stops
+      # the third time. Reviewed exceptions: .github/public-definer-functions.txt
+      - name: Definer-grant guard (new SECURITY DEFINER functions are not anon-executable)
+        run: node scripts/lint-definer-grants.mjs --changed-since origin/${{ github.base_ref || 'main' }}
 
   verify:
     name: verify (SQL only — does NOT catch permission errors)

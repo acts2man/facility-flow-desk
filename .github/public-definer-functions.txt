@@ -1,0 +1,14 @@
+# Reviewed exceptions to the definer-grant guard (scripts/lint-definer-grants.mjs).
+#
+# A SECURITY DEFINER function runs as its owner and therefore bypasses row-level security. PostgreSQL grants EXECUTE
+# to PUBLIC on every new function and Supabase's `anon` role inherits PUBLIC, so leaving that default on a definer
+# function opens a path straight through RLS to an unauthenticated caller. The guard fails a pull request that adds or
+# changes such a function without revoking PUBLIC/anon in the same migration.
+#
+# A function belongs here ONLY if an unauthenticated caller is MEANT to be able to run it - a genuine public API, for
+# example something a signup or a public form needs before anyone is signed in. "It is harmless because it checks the
+# role itself" is NOT a reason to be here: revoke the grant as well, so the function is not the last line of defence.
+#
+# One per line:   function_name: why an unauthenticated caller must be able to run it
+#
+# (Empty: there is no intentionally public SECURITY DEFINER function in this schema today.)
