@@ -1,0 +1,220 @@
+import { describe, it, expect, vi } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  canAccess, canViewCashNotDepositedReport, canViewSecurityPolicies, ROLE_NAV_ACCESS, SECURITY_POLICIES_PATH,
+} from "@/lib/permissions";
+import { buildNavGroups } from "@/lib/navConfig";
+import { SEARCHABLE_PAGES } from "@/lib/searchablePages";
+import { AVAILABLE_TABS } from "@/lib/tabAccessConfig";
+import {
+  TITLE_MAX, BODY_MAX, NOTE_MAX, formatPolicyDate, validateEdit, isUnchanged, explainPolicyError,
+  policyFileName, toPdfText,
+} from "@/lib/securityPolicies";
+
+const root = process.cwd();
+const read = (p) => fs.readFileSync(path.join(root, p), "utf8");
+const MIGRATION = fs.readdirSync(path.join(root, "supabase/migrations")).find((f) => f.endsWith("_security_policies.sql"));
+const SQL = read(`supabase/migrations/${MIGRATION}`);
+
+// ── who may open it (the client twin of the database gate) ──────────────────
+const ROLES = [...Object.keys(ROLE_NAV_ACCESS), "made_up_role"];
+const P = SECURITY_POLICIES_PATH;
+
+describe("Security Policies is executive-only on the PRIMARY functional role", () => {
+  it("is exactly the Cash Not Deposited rule, for every role the client knows", () => {
+    for (const r of ROLES) expect([r, canViewSecurityPolicies(r)]).toEqual([r, canViewCashNotDepositedReport(r)]);
+  });
+  it("only executive_director and app_manager", () => {
+    expect(ROLES.filter((r) => canViewSecurityPolicies(r)).sort()).toEqual(["app_manager", "executive_director"]);
+  });
+  it("canAccess agrees for every role, platform role and tab grant (nothing widens it)", () => {
+    const tabs = [[], ...AVAILABLE_TABS.map((t) => [t]), ["Security"], ["Reports", "Workforce", "Billing"]];
+    for (const r of ROLES) for (const platform of ["user", "admin"]) for (const t of tabs) for (const extra of [[], ["operations"], ["executive_director"]]) {
+      expect([r, platform, t, extra, canAccess(r, platform, P, extra, t)])
+        .toEqual([r, platform, t, extra, canViewSecurityPolicies(r)]);
+    }
+  });
+  it("case and trailing slash do not slip past", () => {
+    for (const variant of ["/Security-Policies", "/security-policies/", "/SECURITY-POLICIES//"]) {
+      expect(canAccess("it_department", "user", variant, [], ["Security"])).toBe(false);
+      expect(canAccess("home_director", "admin", variant, [], [])).toBe(false);
+      expect(canAccess("executive_director", "user", variant, [], [])).toBe(true);
+    }
+  });
+  it("logged-out / missing role is refused", () => {
+    for (const r of [null, undefined, ""]) expect(canAccess(r, undefined, P, [], [])).toBe(false);
+  });
+});
+
+describe("nav and search", () => {
+  const securityItems = (groups) => (groups.find((g) => g.label === "Security")?.items || []).map((i) => i.path);
+  it("executives see Policies right after Access Reviews", () => {
+    for (const role of ["executive_director", "app_manager"]) {
+      const items = securityItems(buildNavGroups(role, "admin", [], []));
+      expect(items).toContain(P);
+      expect(items.indexOf(P)).toBe(items.indexOf("/access-reviews") + 1);
+      expect(items.indexOf("/hipaa")).toBeLessThan(items.indexOf(P));
+    }
+  });
+  it("nobody else sees it anywhere in the sidebar, whatever they are granted", () => {
+    for (const role of ROLES.filter((r) => !canViewSecurityPolicies(r))) {
+      for (const tabs of [[], ["Security"], ["Reports"], AVAILABLE_TABS]) {
+        const all = buildNavGroups(role, "user", [], tabs).flatMap((g) => g.items.map((i) => i.path));
+        expect([role, all.includes(P)]).toEqual([role, false]);
+      }
+    }
+  });
+  it("it_department keeps the other Security items but not Policies", () => {
+    const items = securityItems(buildNavGroups("it_department", "user", [], []));
+    expect(items).toContain("/hipaa");
+    expect(items).not.toContain(P);
+  });
+  it("global search lists it, and canAccess is what filters it", () => {
+    expect(SEARCHABLE_PAGES.filter((p) => p.path === P)).toHaveLength(1);
+  });
+});
+
+// ── the database half: structure the migration must keep ────────────────────
+describe("migration", () => {
+  it("is stamped after the highest earlier migration", () => {
+    const names = fs.readdirSync(path.join(root, "supabase/migrations")).filter((f) => f !== MIGRATION).sort();
+    expect(MIGRATION.slice(0, 14) > names[names.length - 1].slice(0, 14)).toBe(true);
+  });
+  it("row security is on for both tables, with one SELECT policy each and no write policy", () => {
+    expect(SQL).toMatch(/alter table public\.security_policy\s+enable row level security/);
+    expect(SQL).toMatch(/alter table public\.security_policy_version enable row level security/);
+    expect((SQL.match(/create policy/g) || []).length).toBe(2);
+    expect((SQL.match(/for select to authenticated using \(public\.is_security_policy_exec\(\)\)/g) || []).length).toBe(2);
+    expect(SQL).not.toMatch(/create policy[^;]*\bfor (insert|update|delete|all)\b/i);
+  });
+  it("no grant to anon; authenticated gets SELECT only", () => {
+    expect(SQL).not.toMatch(/grant [^;]*to[^;]*\banon\b/i);
+    const grants = SQL.match(/^grant [^;]*;/gim) || [];
+    for (const g of grants.filter((x) => /to authenticated/i.test(x) && /^grant (?!execute)/i.test(x))) {
+      expect(g).toMatch(/^grant select on /i);
+    }
+    expect(SQL).toMatch(/revoke all on public\.security_policy\s+from public, anon, authenticated/);
+  });
+  it("both definer functions revoke public and anon", () => {
+    for (const fn of ["is_security_policy_exec\\(\\)", "security_policy_save\\(uuid, text, text, date, text, integer\\)"]) {
+      expect(SQL).toMatch(new RegExp(`revoke all on function public\\.${fn} from public, anon`));
+    }
+  });
+  it("the gate is the executive seat rule (same body as is_legal_exec)", () => {
+    expect(SQL).toMatch(/fa\.assigned_role in \('executive_director', 'app_manager'\)/);
+    expect(SQL).toMatch(/up\.id = auth\.uid\(\)\s+and up\.is_active/);
+  });
+  it("attribution goes through effective_actor_uuid, and no raw auth.uid() is stamped", () => {
+    expect(SQL).toMatch(/new\.updated_by := public\.effective_actor_uuid\(auth\.uid\(\)\)/);
+    expect(SQL).not.toMatch(/updated_by\s*=\s*auth\.uid\(\)/);
+    expect(SQL).not.toMatch(/saved_by[^,)]*auth\.uid\(\)/);
+  });
+  it("history is append-only, deletion of an edited policy is restricted, and no policy text is inserted", () => {
+    expect(SQL).toMatch(/before update or delete on public\.security_policy_version/);
+    expect(SQL).toMatch(/on delete restrict/);
+    expect(SQL).not.toMatch(/insert into public\.security_policy\s*\(/i);
+  });
+  it("uses no bare current_date / now()::date", () => {
+    expect(SQL).not.toMatch(/current_date|now\(\)::date/i);
+  });
+  it("limits match the client", () => {
+    expect(SQL).toContain(`char_length(title) <= ${TITLE_MAX}`);
+    expect(SQL).toContain(`char_length(body) <= ${BODY_MAX}`);
+    expect(SQL).toContain(`char_length(p_change_note) > ${NOTE_MAX}`);
+  });
+});
+
+// ── the client API: reads two tables, writes only through the function ──────
+describe("securityPoliciesApi", () => {
+  const api = read("src/lib/securityPoliciesApi.js");
+  it("never writes a table directly", () => {
+    expect(api).not.toMatch(/\.(insert|update|upsert|delete)\(/);
+  });
+  it("names only the two tables and the one function", () => {
+    expect([...api.matchAll(/\.from\("([a-z_]+)"\)/g)].map((m) => m[1]).sort())
+      .toEqual(["security_policy", "security_policy", "security_policy_version"].sort());
+    expect([...api.matchAll(/\.rpc\(\s*"([a-z_]+)"/g)].map((m) => m[1])).toEqual(["security_policy_save"]);
+  });
+  it("is the only code outside the page that touches the tables", () => {
+    const hits = [];
+    const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).forEach((e) => {
+      const f = path.join(d, e.name);
+      if (e.isDirectory()) { if (e.name !== "__tests__" && e.name !== "node_modules") walk(f); }
+      else if (/\.(js|jsx)$/.test(e.name) && /security_policy/.test(fs.readFileSync(f, "utf8"))) hits.push(path.relative(root, f));
+    });
+    walk(path.join(root, "src"));
+    expect(hits.sort()).toEqual(["src/lib/permissions.js", "src/lib/securityPolicies.js", "src/lib/securityPoliciesApi.js", "src/lib/securityPolicyPdf.js"].filter((f) => hits.includes(f)));
+    expect(hits).toContain("src/lib/securityPoliciesApi.js");
+    expect(hits).not.toContain("src/pages/SecurityPolicies.jsx");
+  });
+});
+
+// ── pure rules ──────────────────────────────────────────────────────────────
+describe("rules", () => {
+  it("formats dates without a timezone shift", () => {
+    expect(formatPolicyDate("2026-11-01")).toBe("Nov 1, 2026");
+    expect(formatPolicyDate("2026-12-31")).toBe("Dec 31, 2026");
+    expect(formatPolicyDate(null)).toBe("Not set");
+  });
+  it("requires title, text and a note", () => {
+    expect(validateEdit({ title: "", body: "b", changeNote: "n" })).toMatch(/title/);
+    expect(validateEdit({ title: "t", body: "  ", changeNote: "n" })).toMatch(/policy text/);
+    expect(validateEdit({ title: "t", body: "b", changeNote: " " })).toMatch(/what changed and why/);
+    expect(validateEdit({ title: "t", body: "b", changeNote: "n" })).toBeNull();
+  });
+  it("detects an unchanged edit", () => {
+    const p = { title: "T", body: "B\n1.", effective_date: "2026-11-01" };
+    expect(isUnchanged(p, { title: "T", body: "B\n1.", effectiveDate: "2026-11-01" })).toBe(true);
+    expect(isUnchanged(p, { title: "T", body: "B\n1. x", effectiveDate: "2026-11-01" })).toBe(false);
+  });
+  it("explains errors in plain words", () => {
+    expect(explainPolicyError({ code: "40001" })).toMatch(/Someone else/);
+    expect(explainPolicyError({ code: "42501" })).toMatch(/permission/);
+    expect(explainPolicyError({ code: "XX" })).toMatch(/try again/);
+  });
+  it("builds a safe file name", () => {
+    expect(policyFileName("Acceptable Use / Policy?", 3)).toBe("Acceptable-Use-Policy_v3.pdf");
+  });
+  it("keeps line breaks and numbering for the PDF, spells out symbols, never throws", () => {
+    expect(toPdfText("1. a\r\n2. b\tc")).toBe("1. a\n2. b    c");
+    expect(toPdfText("a → b ✓")).toBe("a -> b [x]");
+  });
+});
+
+// ── PDF ─────────────────────────────────────────────────────────────────────
+const saved = vi.hoisted(() => []);
+vi.mock("jspdf", async (importOriginal) => {
+  const actual = await importOriginal();
+  function stub(...a) { const d = new actual.jsPDF(...a); d.save = (f) => { saved.push({ f, d }); return d; }; return d; }
+  return { ...actual, jsPDF: stub, default: stub };
+});
+
+describe("security policy PDF", async () => {
+  const { renderSecurityPolicyPdf, downloadSecurityPolicyPdf } = await import("@/lib/securityPolicyPdf");
+  const base = { title: "Acceptable Use Policy", body: "1. Purpose\n2. Scope\n\n   a) indented line", effectiveDate: "2026-11-01", version: 2, ownerName: "Troy Johnson" };
+  const text = (doc) => doc.output();
+  it("prints title, company, effective date, version and owner", () => {
+    const out = text(renderSecurityPolicyPdf(base));
+    for (const s of ["Acceptable Use Policy", "Sacramento Senior Care", "Nov 1, 2026", "Version:", "Troy Johnson", "1. Purpose", "2. Scope"]) {
+      expect(out).toContain(s);
+    }
+  });
+  it("paginates a long policy and numbers the pages", () => {
+    const body = Array.from({ length: 220 }, (_, i) => `${i + 1}. Line number ${i + 1} of the policy text`).join("\n");
+    const doc = renderSecurityPolicyPdf({ ...base, body });
+    expect(doc.getNumberOfPages()).toBeGreaterThan(3);
+    expect(text(doc)).toContain(`Page 1 of ${doc.getNumberOfPages()}`);
+  });
+  it("wraps a very long line and still builds with blank owner and date", () => {
+    const doc = renderSecurityPolicyPdf({ title: "T", body: "x ".repeat(2000), version: 1 });
+    expect(text(doc)).toContain("Not set");
+    expect(doc.getNumberOfPages()).toBeGreaterThanOrEqual(1);
+  });
+  it("an old version carries its note and downloads under its own version number", () => {
+    const out = text(renderSecurityPolicyPdf({ ...base, version: 1, note: "Older version. Replaced by a newer version of this policy." }));
+    expect(out).toContain("Older version");
+    downloadSecurityPolicyPdf({ ...base, version: 1 });
+    expect(saved.at(-1).f).toBe("Acceptable-Use-Policy_v1.pdf");
+  });
+});
