@@ -44,7 +44,7 @@ begin
     return jsonb_build_object('recovered', false, 'reason', 'reference mismatch');
   end if;
   begin
-    v_json := (substring(p_comment_text from '```json care-hub-assessment\\s*([\\s\\S]*?)```'))::jsonb;
+    v_json := (substring(p_comment_text from '```json care-hub-assessment\s*([\s\S]*?)```'))::jsonb;
   exception when others then v_json := null;
   end;
   v_bad := public.ai_dev_assess_problem(v_json);
