@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent } from "@/components/ui/card";
 import { supabase } from "@/lib/supabaseClient";
 import { activeTicketRows, PIPELINE_STEPS, ticketProgress } from "@/lib/aiDeveloperTicketProgress";
+import { supervisorStatus } from "@/lib/aiDeveloperSupervisorStatus";
 
 const STALE_MINUTES = 15;
 const formatAge = (stamp) => {
@@ -25,6 +26,19 @@ export default function LiveTicketProgress() {
     refetchInterval: 10000,
     refetchIntervalInBackground: false,
   });
+  const supervision = useQuery({
+    queryKey: ["ai-dev-supervision"],
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("ai_developer_supervisor_overview");
+      if (error) throw error;
+      return data || [];
+    },
+    refetchInterval: 15000,
+    refetchIntervalInBackground: false,
+  });
+  const supervisionById = new Map(
+    (Array.isArray(supervision.data) ? supervision.data : []).map(s => [s.link_id,s])
+  );
   const rows = activeTicketRows(data);
   const pendingIds = rows
     .filter(row => row.link?.kind === "assess" &&
@@ -61,7 +75,7 @@ export default function LiveTicketProgress() {
         <div>
           <h2 className="font-semibold text-base">Live help-ticket progress</h2>
           <p className="text-xs text-muted-foreground">
-            Actual CRM and GitHub milestones — updated every 10 seconds while this page is open. Bars show stages reached, not time remaining.
+            Actual CRM and GitHub milestones update every 10 seconds; the server checks active runs even when this page is closed. Bars show stages reached, not time remaining.
           </p>
         </div>
         <span className="text-xs text-muted-foreground" role="status">
@@ -76,6 +90,7 @@ export default function LiveTicketProgress() {
         const stale = progress.active && !progress.blocked && progress.status !== "assessed" &&
           progress.lastEvent && Date.now() - new Date(progress.lastEvent).getTime() > STALE_MINUTES * 60000;
         const steps = PIPELINE_STEPS.map((step,i) => ({ title: step, reached: i < progress.reached }));
+        const supervisor = supervisorStatus(row, supervisionById.get(row.link?.id));
         return <div key={row.id} className="rounded-lg border border-slate-200 p-3 space-y-2">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="min-w-0">
@@ -98,7 +113,9 @@ export default function LiveTicketProgress() {
             {progress.prUrl && <a href={progress.prUrl} target="_blank" rel="noopener noreferrer" className="underline">Pull request</a>}
             {progress.testLabel && <span>{progress.testLabel}</span>}
             {progress.blocked && <span className="font-semibold text-amber-800">Needs attention — see engineering queue</span>}
-            {stale && <span className="font-semibold text-amber-800">No new event for 15+ minutes — check the agent run</span>}
+            {stale && <span className="font-semibold text-amber-800">No new agent event for 15+ minutes</span>}
+            {supervision.isError && <span className="font-semibold text-amber-800">Supervisor status unavailable</span>}
+            {supervisor.text && <span className={supervisor.kind === "checked" ? "text-slate-600" : "font-semibold text-amber-800"}>{supervisor.text}</span>}
           </div>
         </div>;
       })}
