@@ -91,6 +91,7 @@ import SecurityIncidents from '@/pages/SecurityIncidents';
 import SecurityAlerts from '@/pages/SecurityAlerts';
 import AccessReviews from '@/pages/AccessReviews';
 import Hipaa from '@/pages/Hipaa';
+import SecurityPolicies from '@/pages/SecurityPolicies';
 import SystemHealth from '@/pages/SystemHealth';
 import InfrastructureImport from '@/pages/InfrastructureImport';
 import BedCleanup from '@/pages/BedCleanup';
@@ -466,6 +467,7 @@ export default function AuthenticatedRoutes() {
         <Route path="/security-alerts" element={<SecurityAlerts />} />
         <Route path="/access-reviews" element={<AccessReviews />} />
         <Route path="/hipaa" element={<Hipaa />} />
+        <Route path="/security-policies" element={<SecurityPolicies />} />
         <Route path="/infrastructure-import" element={<InfrastructureImport />} />
         <Route path="/bed-cleanup" element={<BedCleanup />} />
         <Route path="/bed-reset" element={<BedReset />} />
