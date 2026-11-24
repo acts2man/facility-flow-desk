@@ -77,9 +77,13 @@ describe("nav and search", () => {
 
 // ── the database half: structure the migration must keep ────────────────────
 describe("migration", () => {
-  it("is stamped after the highest earlier migration", () => {
-    const names = fs.readdirSync(path.join(root, "supabase/migrations")).filter((f) => f !== MIGRATION).sort();
-    expect(MIGRATION.slice(0, 14) > names[names.length - 1].slice(0, 14)).toBe(true);
+  it("is stamped after the migrations that existed when it was written", () => {
+    // Pinned on purpose. This used to compare against EVERY other file in the folder, which can never
+    // hold once a later migration lands (e.g. 20261124033500). What matters (CLAUDE.md section 0A rule 3)
+    // is that it sorts after what was already there: this is the newest migration on main that was
+    // already present and sorts before it (live ledger max was 20261123193813 when it was written).
+    const NEWEST_EARLIER = "20261124013238";
+    expect(MIGRATION.slice(0, 14) > NEWEST_EARLIER).toBe(true);
   });
   it("row security is on for both tables, with one SELECT policy each and no write policy", () => {
     expect(SQL).toMatch(/alter table public\.security_policy\s+enable row level security/);
