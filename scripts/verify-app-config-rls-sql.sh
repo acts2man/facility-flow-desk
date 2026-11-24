@@ -17,7 +17,8 @@ createdb -h "$WORK/run" -p "$PORT" -U postgres t
 run -d t -q -f "$T/00_fixture.sql" >/dev/null
 cd "$REPO"
 # The proof file reads the migration itself (\i), so what is tested is the committed file.
-run -d t -f "$T/01_write_gate.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee "$WORK/out.txt"
+MIG="$(ls "$REPO"/supabase/migrations/*_app_config_write_gate.sql)"
+run -d t -v mig="$MIG" -f "$T/01_write_gate.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee "$WORK/out.txt"
 ! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
 [ "$(grep -c PASS "$WORK/out.txt")" -ge 28 ] || { echo "FAIL: fewer than 28 PASS lines"; exit 1; }
 echo "ALL PROOFS PASSED"

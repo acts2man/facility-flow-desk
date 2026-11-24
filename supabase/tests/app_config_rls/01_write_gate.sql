@@ -41,7 +41,9 @@ $$ select ('00000000-0000-0000-0000-0000000000' || lpad(n::text, 2, '0'))::uuid 
 set role authenticated;
 select pg_temp.ck(pg_temp.matrix(pg_temp.id(10)) = 'select=sees 3 insert=OK update=OK delete=OK', 'BEFORE: a caregiver can read AND write app_config');
 reset role;
-\i supabase/migrations/20261124033500_app_config_write_gate.sql
+-- :mig is the migration file's path, passed by scripts/verify-app-config-rls-sql.sh (found by name, so re-stamping the version
+-- is a plain rename).
+\i :mig
 -- (the pg_temp functions are session-local, so they survive the migration)
 
 -- 1. table x login x operation, after ------------------------------------------------------------------------------------
