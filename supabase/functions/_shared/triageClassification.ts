@@ -146,6 +146,28 @@ export const CRM_MODULES: CrmModule[] = [
     docs: ["src/ARCHITECTURE.md"],
   },
   {
+    id: "transportation",
+    label: "Transportation scheduling",
+    categories: ["transportation"],
+    keywords: [
+      "transportation", "transporation", "transport", "modivcare", "motivecare",
+      "motivcare", "nonmedical trip", "nonmedical transportation", "ride",
+      "rides", "driver", "appointment category", "other appointment",
+    ],
+    paths: ["/transportation"],
+    files: [
+      "src/components/residents/TransportationTab.jsx",
+      "src/lib/transportRides.js",
+      "src/lib/transportationType.js",
+    ],
+    tables: ["resident_transportation", "resident_transportation_profile"],
+    // Routing to the transportation UI is not permission to alter resident data.
+    // Database/permissions changes are still blocked by agent path policy.
+    protectedReview: false,
+    area: "resident_ui",
+    docs: ["src/ARCHITECTURE.md"],
+  },
+  {
     id: "facilities",
     label: "Facilities & vacancy",
     categories: ["facilities", "vacancy"],
