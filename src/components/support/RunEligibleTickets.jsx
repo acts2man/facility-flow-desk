@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Bot, Loader2 } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
+import { ticketBatchCounts, ticketBatchItems, ticketBatchNeedsAttention } from "@/lib/aiDeveloperTicketBatch";
 
 /**
  * One action to discover and send eligible help tickets to the established
@@ -38,11 +39,9 @@ export default function RunEligibleTickets() {
 
   const assess = result?.assess;
   const implement = result?.implement;
-  const dispatched = (Number(assess?.dispatched) || 0) + (Number(implement?.dispatched) || 0);
-  const details = [
-    ...(Array.isArray(assess?.results) ? assess.results.map(x => ({ ...x, stage: "Assessment" })) : []),
-    ...(Array.isArray(implement?.results) ? implement.results.map(x => ({ ...x, stage: "Implementation" })) : []),
-  ];
+  const dispatched = ticketBatchCounts(result).total;
+  const details = ticketBatchItems(result);
+  const needsAttention = ticketBatchNeedsAttention(result);
 
   return <Card className="border-[#dfe5ef] rounded-2xl shadow-none">
     <CardContent className="py-4 space-y-3">
@@ -72,6 +71,7 @@ export default function RunEligibleTickets() {
         </p>
         {assess?.reason && <p className="text-xs text-slate-600">Assessment: {assess.reason}</p>}
         {implement?.reason && <p className="text-xs text-slate-600">Implementation: {implement.reason}</p>}
+        {needsAttention.length > 0 && <p className="text-xs text-amber-800">{needsAttention.length} ticket(s) need review or a retry; see results below.</p>}
         {details.length > 0 && <div className="space-y-1">
           {details.map((item, i) => <p key={i} className="text-xs break-words">
             <span className="font-medium">{item.stage} · {item.ticket || item.thread || "Ticket"}:</span> {item.outcome || "Unknown"}
