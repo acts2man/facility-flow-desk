@@ -35,7 +35,8 @@ import MobileBottomTabBar from "@/components/mobile/MobileBottomTabBar";
 import MobileDrawer from "@/components/mobile/MobileDrawer";
 import MobilePWAInstallPrompt from "@/components/mobile/MobilePWAInstallPrompt";
 import { useAuth } from "@/lib/AuthContext";
-import { canAccess, displayRoleFor, WEEKLY_INSURANCE_CHECK_PATH } from "@/lib/permissions";
+import { canAccess, displayRoleFor, WEEKLY_INSURANCE_CHECK_PATH, SECURITY_POLICIES_PATH } from "@/lib/permissions";
+import { useSecurityPolicyAccess } from "@/hooks/useSecurityPolicyAccess";
 import { SEARCHABLE_PAGES } from "@/lib/searchablePages";
 import {
   CAREGIVER_NAV,
@@ -479,6 +480,8 @@ function LayoutShell() {
   const isMobile = useIsMobile();
   const { functionalRole, additionalRoles = [], user: authUser, allowedFacilityIds, actualUser, isImpersonating, tabAccess = [], isAuthReady } = useAuth();
   const { visible: weeklyInsuranceVisible } = useWeeklyInsuranceCheckVisibility();
+  // Security > Policies: shown only to a login the database says can see at least one document.
+  const { showMenu: securityPoliciesVisible } = useSecurityPolicyAccess();
   const isCaregiver = CARE_HOME_ROLES.has(functionalRole);
   const { recordVisit } = useRecentlyVisited();
 
@@ -569,9 +572,10 @@ function LayoutShell() {
     console.log('Tab access granted:', tabAccess);
   }
   // Weekly Insurance Check launch switch (UI only; the database enforces roles).
-  const baseNavGroups = weeklyInsuranceVisible
+  const baseNavGroupsRaw = weeklyInsuranceVisible
     ? buildNavGroups(functionalRole, authUser?.role, additionalRoles, tabAccess)
     : hideNavPath(buildNavGroups(functionalRole, authUser?.role, additionalRoles, tabAccess), WEEKLY_INSURANCE_CHECK_PATH);
+  const baseNavGroups = securityPoliciesVisible ? baseNavGroupsRaw : hideNavPath(baseNavGroupsRaw, SECURITY_POLICIES_PATH);
 
   // Inject the data-driven "My Homes" group directly under Facilities. Gated to
   // home_admin / home_director (MY_HOMES_ROLES) so unrestricted back-office roles

@@ -25,7 +25,7 @@ import {
   Landmark, Tag, CalendarClock, Banknote, HandCoins, Ambulance, Cake, HeartHandshake,
 } from "lucide-react";
 import {
-  canAccess, canAccessSecurity, hasFullNavAccess, hasExplicitRouteAccess,
+  canAccess, canAccessSecurity, canViewSecurityPolicies, hasFullNavAccess, hasExplicitRouteAccess,
   canAccessAdminPersonnel, ADMIN_PERSONNEL_PATH,
   canAccessAchSetup, ACH_SETUP_PATH,
   canViewLawsuits, LAWSUITS_PATH,
@@ -384,8 +384,18 @@ export const GROUP_ORDER = [
   "System Settings",
 ];
 
-function buildSecurityGroup() {
-  return { label: "Security", items: SECURITY_NAV_ITEMS.map(item => ({ ...item, built: true })) };
+// Security Policies is executives-only, so it is deliberately NOT in
+// SECURITY_NAV_ITEMS (that list is also the whole it_department sidebar). It is
+// inserted right after Access Reviews only when the caller says the seat may see it.
+const SECURITY_POLICIES_NAV_ITEM = { group: "Security", label: "Policies", path: "/security-policies", icon: FileText };
+
+function buildSecurityGroup({ withPolicies = false } = {}) {
+  const items = SECURITY_NAV_ITEMS.map(item => ({ ...item, built: true }));
+  if (withPolicies) {
+    const at = items.findIndex(i => i.path === "/access-reviews");
+    items.splice(at >= 0 ? at + 1 : items.length, 0, { ...SECURITY_POLICIES_NAV_ITEM, built: true });
+  }
+  return { label: "Security", items };
 }
 
 // Universal Audit Log viewer nav item. Placed in ALL_NAV_ITEMS (covers
@@ -538,7 +548,7 @@ export function buildNavGroups(functionalRole, platformRole, additionalRoles = [
 
   // app_manager and executive_director additionally see the security nav at the bottom.
   if (canAccessSecurity(functionalRole)) {
-    groups.push(buildSecurityGroup());
+    groups.push(buildSecurityGroup({ withPolicies: canViewSecurityPolicies(functionalRole) }));
   }
 
   return groups;

@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { normalizeChatTrackerSnapshot } from "@/lib/claudeChatTrackerIntake";
+import ClaudeProjectInbox from "@/components/support/ClaudeProjectInbox";
 
 const MAX_BYTES = 2 * 1024 * 1024;
 const STATUSES = { decision: "Waiting on decision", working: "Working", merge: "Waiting on merge", hold: "On hold", moved: "Moved", done: "Finished" };
@@ -78,6 +79,7 @@ export default function ClaudeChatTrackerImport({ onPrepareAssignment }) {
         <button type="button" disabled={!selected.size} onClick={downloadSelected} className="rounded-md bg-slate-800 px-3 py-2 text-sm text-white disabled:opacity-50">Download reviewed project intake ({selected.size})</button>
         <p className="text-xs text-muted-foreground">Review-only: this component does not create tasks, alter records, or authorize AI implementation. The secured server-side intake is a separate stage.</p>
       </>}
+      <ClaudeProjectInbox selectedProjects={items.filter(item => selected.has(item.source_id))} onPrepareAssignment={onPrepareAssignment} />
     </section>
   );
 }
