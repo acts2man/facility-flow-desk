@@ -8,6 +8,8 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
 import { makeUserVisibility } from "@/lib/userVisibility";
+import { useAuth } from "@/lib/AuthContext";
+import { canWriteAppConfig } from "@/lib/appConfigAccess";
 import {
   DEPARTMENTS,
   INSURANCE_VERIFICATION_ASSIGNEE_KEY,
@@ -32,6 +34,10 @@ const displayName = (u) =>
 export default function TaskRoutingConfigCard() {
   const qc = useQueryClient();
   const { toast } = useToast();
+  // Reading app_config is open to every signed-in user; changing it is limited to executives and the app manager
+  // (database policy; see src/lib/appConfigAccess.js). Everyone else sees the seats read-only.
+  const { functionalRole } = useAuth();
+  const canWrite = canWriteAppConfig(functionalRole);
 
   const { data: configRows = [], isLoading } = useQuery({
     queryKey: ["app-config"],
@@ -103,7 +109,13 @@ export default function TaskRoutingConfigCard() {
       setDraft((d) => { const next = { ...d }; delete next[key]; return next; });
       toast({ title: "Task routing updated", description: `New tasks for this seat now go to ${name}.` });
     },
-    onError: (e) => toast({ title: "Could not save", description: e.message, variant: "destructive" }),
+    onError: (e) => toast({
+      title: "Could not save",
+      description: /row-level security|permission denied/i.test(e?.message || "")
+        ? "Only an executive or the app manager can change task routing."
+        : e.message,
+      variant: "destructive",
+    }),
   });
 
   const rows = [
@@ -132,6 +144,11 @@ export default function TaskRoutingConfigCard() {
           Changing a seat affects new tasks only; anything already assigned stays put until
           Operations reassigns it.
         </p>
+        {!canWrite && (
+          <p className="text-xs text-amber-700 mt-1">
+            View only. Only an executive or the app manager can change these seats.
+          </p>
+        )}
       </CardHeader>
       <CardContent>
         {isLoading ? (
@@ -166,6 +183,7 @@ export default function TaskRoutingConfigCard() {
                     <Select
                       value={current}
                       onValueChange={(v) => setDraft((d) => ({ ...d, [row.key]: v }))}
+                      disabled={!canWrite}
                     >
                       <SelectTrigger className="w-64 h-9 text-sm"><SelectValue placeholder="Choose a person" /></SelectTrigger>
                       <SelectContent>
@@ -181,7 +199,7 @@ export default function TaskRoutingConfigCard() {
                     </Select>
                     <Button
                       size="sm"
-                      disabled={!dirty || saveMutation.isPending}
+                      disabled={!canWrite || !dirty || saveMutation.isPending}
                       onClick={() => saveMutation.mutate({ key: row.key, userId: current })}
                     >
                       {saveMutation.isPending ? "Saving…" : "Save"}
