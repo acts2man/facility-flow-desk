@@ -12,10 +12,11 @@ export const SECURITY_POLICY_ACCESS_KEY = ["security-policies", "access"];
  * Until the answer arrives (or if it fails) the menu item stays hidden.
  */
 export function useSecurityPolicyAccess() {
-  const { functionalRole } = useAuth();
+  const { functionalRole, user } = useAuth();
   const seat = canViewSecurityPolicies(functionalRole);
   const q = useQuery({
-    queryKey: SECURITY_POLICY_ACCESS_KEY,
+    // Scoped to the login: a different person in the same tab never sees this one's cached answer.
+    queryKey: [...SECURITY_POLICY_ACCESS_KEY, user?.id ?? null],
     queryFn: getPolicyAccess,
     enabled: seat,
     staleTime: 60_000,

@@ -256,6 +256,11 @@ describe("what the menu and screen show", () => {
       expect(src).toMatch(/hideNavPath\([^)]*SECURITY_POLICIES_PATH\)/);
     }
   });
+  it("every cached answer is scoped to the login, so a second person in the same tab never sees the first one's", () => {
+    expect(read("src/hooks/useSecurityPolicyAccess.js")).toMatch(/queryKey: \[\.\.\.SECURITY_POLICY_ACCESS_KEY, user\?\.id/);
+    const page = read("src/pages/SecurityPolicies.jsx");
+    for (const k of ['"list", user?.id', '"one", id, uid', '"versions", id, uid']) expect(page).toContain(k);
+  });
   it("the page only shows the visibility to editors and only offers Edit to editors", () => {
     const page = read("src/pages/SecurityPolicies.jsx");
     expect(page).toMatch(/isEditor && <Button onClick=\{\(\) => setEditing\(true\)\}/);

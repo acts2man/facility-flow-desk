@@ -27,7 +27,7 @@ vi.hoisted(() => {
 const state = vi.hoisted(() => ({ role: null, queries: [], rows: [], access: null }));
 
 vi.mock("@/lib/app-params", () => ({ appParams: { appId: "test", token: null, functionsVersion: null, appBaseUrl: "" } }));
-vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ functionalRole: state.role }) }));
+vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ functionalRole: state.role, user: { id: "u-test" } }) }));
 vi.mock("@/lib/securityPoliciesApi", () => ({
   listPolicies: vi.fn(), getPolicy: vi.fn(), listVersions: vi.fn(), savePolicy: vi.fn(), getPolicyAccess: vi.fn(),
 }));

@@ -13,6 +13,7 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/components/ui/use-toast";
 import { FileText, Download, Pencil, History, ArrowLeft } from "lucide-react";
+import { useAuth } from "@/lib/AuthContext";
 import { useSecurityPolicyAccess, SECURITY_POLICY_ACCESS_KEY } from "@/hooks/useSecurityPolicyAccess";
 import { getPolicy, listPolicies, listVersions, savePolicy } from "@/lib/securityPoliciesApi";
 import { downloadSecurityPolicyPdf } from "@/lib/securityPolicyPdf";
@@ -105,11 +106,13 @@ function EditDialog({ policy, onClose, onSaved }) {
 }
 
 function PolicyDetail({ id, onBack, isEditor }) {
+  const { user } = useAuth();
+  const uid = user?.id ?? null;
   const qc = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [openVersion, setOpenVersion] = useState(null);
-  const policyQ = useQuery({ queryKey: [KEY, "one", id], queryFn: () => getPolicy(id) });
-  const versionsQ = useQuery({ queryKey: [KEY, "versions", id], queryFn: () => listVersions(id) });
+  const policyQ = useQuery({ queryKey: [KEY, "one", id, uid], queryFn: () => getPolicy(id) });
+  const versionsQ = useQuery({ queryKey: [KEY, "versions", id, uid], queryFn: () => listVersions(id) });
   const policy = policyQ.data;
 
   if (policyQ.isLoading) return <p className="text-sm text-muted-foreground">Loading…</p>;
@@ -214,12 +217,13 @@ function PolicyDetail({ id, onBack, isEditor }) {
 }
 
 export default function SecurityPolicies() {
+  const { user } = useAuth();
   const access = useSecurityPolicyAccess();
   const [params, setParams] = useSearchParams();
   const openId = params.get("policy");
   // The list is only requested once the database has said this login may use the
   // screen: nobody else triggers a request at all.
-  const listQ = useQuery({ queryKey: [KEY, "list"], queryFn: listPolicies, enabled: access.showScreen });
+  const listQ = useQuery({ queryKey: [KEY, "list", user?.id ?? null], queryFn: listPolicies, enabled: access.showScreen });
   const rows = useMemo(() => listQ.data || [], [listQ.data]);
 
   // Layout already shows "Access Denied" for a refused path; this keeps the page
