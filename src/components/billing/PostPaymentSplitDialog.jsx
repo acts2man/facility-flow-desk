@@ -1744,6 +1744,11 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
                             {" · "}Excluded from bank reconciliation; still counts as income on the home's P&amp;L.
                           </p>
                         )}
+                        {cashNotDeposited && anyPniEnabled && cashedByChoice === "envelope" && (
+                          <p className="text-xs text-amber-700">
+                            For a check with PNI, select the person who took the cash. Envelope pickup is available for invoice-only payments.
+                          </p>
+                        )}
                         {!cashSelectionValid && (
                           <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded px-3 py-1.5">
                             ✗ Choose who took the cash{cashedByChoice === "other" ? " and enter their name" : ""}.
