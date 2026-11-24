@@ -14,9 +14,9 @@ const formatAge = (stamp) => {
 
 export default function LiveTicketProgress() {
   const { data, isLoading, error, dataUpdatedAt } = useQuery({
-    queryKey: ["ai-dev-overview"],
+    queryKey: ["ai-dev-ticket-progress"],
     queryFn: async () => {
-      const { data, error } = await supabase.rpc("ai_developer_engineering_overview");
+      const { data, error } = await supabase.rpc("ai_developer_ticket_progress_overview");
       if (error) throw error;
       return data || [];
     },
