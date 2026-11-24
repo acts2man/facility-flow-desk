@@ -57,7 +57,7 @@ begin
       join lateral (
         select link.*
         from public.ai_developer_github_link link
-        where link.thread_id = t.id and link.status <> 'failed'
+        where link.thread_id = t.id
         order by link.seq desc limit 1
       ) l on true
       where t.ticket_id is not null
