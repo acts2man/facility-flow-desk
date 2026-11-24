@@ -14,6 +14,9 @@ function world(o: {
   id?: string; email?: string; role?: string; is_active?: boolean;
   banned_until?: string | null; isAdmin?: boolean; others?: number;
   fail?: Fail; dbRefusal?: string; verifyReturnsNull?: boolean;
+  failReadN?: number;            // fail exactly the Nth Auth read
+  flipAfterVerifyTo?: boolean;   // another admin flips is_active after the read-back
+  unbanThenReadFails?: boolean;  // setBan('none') takes effect, but is reported/read back as failure
 } = {}) {
   const NOW = Date.parse("2026-11-23T20:00:00Z");
   const s = {
@@ -29,6 +32,7 @@ function world(o: {
     now: () => NOW,
     async getProfile(id) {
       s.calls.push("getProfile");
+      if (o.flipAfterVerifyTo !== undefined && reads >= 2) s.is_active = o.flipAfterVerifyTo;
       return { id, email: o.email ?? "someone@example.com", role: o.role ?? "user", is_active: s.is_active } as ProfileRow;
     },
     async isAdmin() { return o.isAdmin ?? false; },
@@ -36,6 +40,7 @@ function world(o: {
     async getBannedUntil() {
       reads += 1;
       s.calls.push("getBan");
+      if (o.failReadN === reads) return { ok: false, error: "auth read timeout" };
       if (fail.getBan && reads === 1) return { ok: false, error: "auth down" };
       if (fail.verifyRead && reads > 1) return { ok: false, error: "auth down" };
       return { ok: true, banned_until: s.banned_until };
@@ -264,5 +269,52 @@ describe("retry planning and request parsing", () => {
     expect(isOwner({ id: OWNER_USER_ID })).toBe(true);
     expect(isOwner({ email: " Troy@ReputationGuardians.net " })).toBe(true);
     expect(isOwner({ id: "x", email: "troy@other.net" })).toBe(false);
+  });
+});
+
+describe("review fixes: rollbacks never leave a leaver unbanned or a person banned", () => {
+  it("UNLOCK: the unban took effect but the read-back failed -> the lock is RE-APPLIED and verified", async () => {
+    const w = world({ is_active: false, banned_until: "2126-11-23T20:00:00Z", failReadN: 2 });
+    const r = await runUnlock(w.id, w.deps);
+    expect(r).toMatchObject({ ok: false, code: "verify_failed", rolled_back: true });
+    expect(w.s.is_active).toBe(false);
+    expect(isFuture(w.s.banned_until, Date.parse("2026-11-23T20:00:00Z"))).toBe(true); // banned again
+    expect(w.s.sessions).toBe(0);
+    expect(w.s.calls).toContain(`ban:${LOCK_BAN_DURATION}`);
+    expect(w.s.requests).toEqual(["lock:done"]);
+  });
+  it("UNLOCK: if the lock cannot be re-applied the request stays FAILED and the result is partial (never 'done')", async () => {
+    const w = world({ is_active: false, banned_until: "2126-11-23T20:00:00Z", failReadN: 2 });
+    const orig = w.deps.setBan;
+    w.deps.setBan = async (id, d) => (d === LOCK_BAN_DURATION ? { ok: false, error: "auth 500" } : orig(id, d));
+    const r = await runUnlock(w.id, w.deps);
+    expect(r).toMatchObject({ ok: false, partial: true });
+    expect(w.s.requests).toEqual(["lock:failed"]);
+    expect(w.s.requests).not.toContain("lock:done");
+  });
+  it("LOCK rollback lifts the ban when the ban found beforehand had already EXPIRED", async () => {
+    const w = world({ banned_until: "2020-01-01T00:00:00Z", fail: { revoke: true } });
+    const r = await runLock(w.id, w.deps);
+    expect(r).toMatchObject({ ok: false, code: "revoke_failed", rolled_back: true });
+    expect(w.s.is_active).toBe(true);
+    expect(w.s.banned_until).toBeNull();
+  });
+  it("LOCK rollback still leaves a LIVE earlier ban alone", async () => {
+    const w = world({ banned_until: "2126-10-15T17:00:00Z", fail: { revoke: true } });
+    await runLock(w.id, w.deps);
+    expect(w.s.banned_until).not.toBeNull();
+    expect(w.s.calls).not.toContain(`ban:${UNLOCK_BAN_DURATION}`);
+  });
+  it("LOCK: another administrator flipped is_active during the operation -> not reported as success", async () => {
+    const w = world({ flipAfterVerifyTo: true });
+    const r = await runLock(w.id, w.deps);
+    expect(r).toMatchObject({ ok: false, code: "verify_failed", partial: true });
+    expect(w.s.requests).toEqual(["lock:failed"]);
+  });
+  it("UNLOCK: another administrator flipped is_active during the operation -> not reported as success", async () => {
+    const w = world({ is_active: false, banned_until: "2126-11-23T20:00:00Z", flipAfterVerifyTo: false });
+    const r = await runUnlock(w.id, w.deps);
+    expect(r).toMatchObject({ ok: false, code: "verify_failed", partial: true });
+    expect(w.s.requests).toEqual(["unlock:failed"]);
   });
 });

@@ -121,9 +121,6 @@ Deno.serve(async (req) => {
         .eq("id", request.id).in("status", ["pending", "failed"]);
       return json({ ok: true, stale: true });
     }
-    await service.from("auth_lock_request")
-      .update({ attempts: (request.attempts ?? 0) + 1, updated_at: new Date().toISOString() })
-      .eq("id", request.id);
     const result: LockResult = request.action === "lock"
       ? await runLock(request.user_id, deps)
       : await runUnlock(request.user_id, deps);

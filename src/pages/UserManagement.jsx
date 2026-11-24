@@ -95,6 +95,18 @@ export default function UserManagement() {
     return () => { live = false; };
   }, [mayAdminAccounts]);
 
+  // After a PARTLY applied change the screen could disagree with the database,
+  // so re-read both what is still queued and the user list itself.
+  const refreshAfterPartial = async () => {
+    try {
+      setPendingLocks(await listPendingLocks());
+      const res = await base44.functions.invoke('listAllUsers', {});
+      setUsers(res?.data?.users || []);
+    } catch (e) {
+      console.error("Could not refresh after a partial lock change", e);
+    }
+  };
+
   const handleRetryLocks = async () => {
     for (const req of pendingLocks) await retryPendingLock(req.id);
     setPendingLocks(await listPendingLocks());
@@ -109,6 +121,7 @@ export default function UserManagement() {
       const r = await applyActiveChange({ users, userId: userRecord.id, active: value });
       if (!r.ok) {
         setFeedback({ message: r.message, type: "error" });
+        if (r.partial) await refreshAfterPartial();
         return;
       }
       setUsers(r.users);
@@ -216,6 +229,7 @@ export default function UserManagement() {
         if (!lock.ok) {
           setEditForm(prev => ({ ...prev, is_active: editingUser.is_active === true }));
           setFeedback({ message: lock.message, type: "error" });
+          if (lock.partial) await refreshAfterPartial();
           return;
         }
         setUsers(prev => prev.map(u => u.id === editingUser.id ? { ...u, is_active: editForm.is_active } : u));

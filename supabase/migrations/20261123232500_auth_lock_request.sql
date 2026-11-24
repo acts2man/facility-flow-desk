@@ -134,7 +134,7 @@ begin
 
   if new.is_active is not true then
     -- Deactivation.
-    if new.id = c_owner_id or lower(coalesce(new.email, '')) = c_owner_email then
+    if new.id = c_owner_id or lower(btrim(coalesce(new.email, ''))) = c_owner_email then
       raise exception 'The owner account cannot be deactivated.'
         using errcode = '42501', hint = 'owner_account';
     end if;

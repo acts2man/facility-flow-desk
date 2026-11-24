@@ -177,6 +177,15 @@ export async function runLock(id: string, d: LockDeps): Promise<LockResult> {
   if (!after.ok) return undo("verify_failed", after.error);
   if (!isFuture(after.banned_until, d.now())) return undo("verify_failed", "banned_until is not in the future");
 
+  // Another administrator may have changed this user while we worked. Do not
+  // report success over a state that no longer matches; leave the newest
+  // request open so the retry on page load converges Auth to is_active.
+  const seen = await d.getProfile(id);
+  if (!seen || seen.is_active !== false) {
+    await d.closeRequests(id, "lock", "failed", { error: "is_active changed while locking" });
+    return fail("lock", "verify_failed", { partial: true });
+  }
+
   await d.closeRequests(id, "lock", "done", { banned_until: after.banned_until });
   return { ok: true, action: "lock", is_active: false, banned_until: after.banned_until, sessions: rev.detail };
 }
@@ -199,8 +208,10 @@ async function undoLock(
     await d.closeRequests(id, "lock", "failed", { error: `${o.error}; could not restore is_active: ${back.error}` });
     return fail("lock", o.code, { partial: true });
   }
-  // Active again. Lift only a ban this attempt may have introduced.
-  if (o.before === null) {
+  // Active again. Lift the ban unless a live ban already existed BEFORE this
+  // attempt. A past (expired) timestamp is not a live ban: GoTrue keeps the
+  // column value after expiry, and our 876000h ban must not outlive a rollback.
+  if (!isFuture(o.before, d.now())) {
     const un = await d.setBan(id, UNLOCK_BAN_DURATION);
     if (!un.ok) {
       await d.closeRequests(id, "unlock", "failed", { error: `${o.error}; could not lift ban: ${un.error}` });
@@ -238,10 +249,18 @@ export async function runUnlock(id: string, d: LockDeps): Promise<LockResult> {
       await d.closeRequests(id, "unlock", "failed", { error: `${error}; could not restore is_active: ${back.error}` });
       return fail("unlock", code, { partial: true });
     }
-    // Deactivated again; the trigger queued a lock request for that. The ban we
-    // found (or any partial change) is re-asserted by that request being closed.
-    await d.closeRequests(id, "lock", "done", { banned_until: before.banned_until });
-    return fail("unlock", code, { rolled_back: true });
+    // Deactivated again (the trigger queued a lock request). The unban may have
+    // been applied even if we could not read it back, so the ban is RE-APPLIED
+    // and verified; the lock request is closed only when that is confirmed.
+    const reban = await d.setBan(id, LOCK_BAN_DURATION);
+    const rerev = reban.ok ? await d.revokeSessions(id) : reban;
+    const reread = rerev.ok ? await d.getBannedUntil(id) : rerev;
+    if (reban.ok && rerev.ok && reread.ok && isFuture(reread.banned_until, d.now())) {
+      await d.closeRequests(id, "lock", "done", { banned_until: reread.banned_until });
+      return fail("unlock", code, { rolled_back: true });
+    }
+    await d.closeRequests(id, "lock", "failed", { error: `${error}; could not re-apply the lock` });
+    return fail("unlock", code, { partial: true });
   };
 
   const un = await d.setBan(id, UNLOCK_BAN_DURATION);
@@ -251,6 +270,12 @@ export async function runUnlock(id: string, d: LockDeps): Promise<LockResult> {
   if (!after.ok) return undo("verify_failed", after.error);
   if (after.banned_until !== null && isFuture(after.banned_until, d.now())) {
     return undo("verify_failed", "banned_until is still set");
+  }
+
+  const seen = await d.getProfile(id);
+  if (!seen || seen.is_active !== true) {
+    await d.closeRequests(id, "unlock", "failed", { error: "is_active changed while unlocking" });
+    return fail("unlock", "verify_failed", { partial: true });
   }
 
   await d.closeRequests(id, "unlock", "done", { banned_until: null });

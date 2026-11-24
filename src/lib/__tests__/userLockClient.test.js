@@ -60,6 +60,14 @@ describe("the toggle reverts on failure", () => {
     expect(r).toMatchObject({ ok: false, partial: true, message: PARTIAL_TEXT });
     expect(r.message).not.toMatch(/No change was made/);
   });
+  it("a partial result is flagged so the page re-reads the queue and the user list", async () => {
+    const r = await applyActiveChange({ users: USERS, userId: "a", active: false, invoke: async () => ({ ok: false, partial: true }), now: NOW });
+    expect(r).toMatchObject({ ok: false, partial: true });
+    expect(r.users).toBe(USERS);
+    const page = fs.readFileSync(path.resolve(__dirname, "../../pages/UserManagement.jsx"), "utf8");
+    expect((page.match(/refreshAfterPartial\(\)/g) ?? []).length).toBe(2); // toggle + edit-form Save
+    expect(page).toMatch(/listPendingLocks\(\)[\s\S]{0,200}listAllUsers/);
+  });
   it("only the confirmed user changes on success", async () => {
     const invoke = async () => ({ ok: true, is_active: false, banned_until: FUTURE });
     const r = await applyActiveChange({ users: USERS, userId: "a", active: false, invoke, now: NOW });
