@@ -50,6 +50,18 @@ describe("resolveStorageRef", () => {
   });
 });
 
+describe("urls from another project", () => {
+  const OLD = "https://qepeuszaemuuurlpnjfl.supabase.co/storage/v1/object/public/resident-documents/r/f.pdf";
+
+  it("are not ours: no ref, no signing, returned unchanged even for a flipped bucket", async () => {
+    expect(resolveStorageRef(OLD, "resident-documents")).toBeNull();
+    expect(needsSigning(OLD, { signBuckets: new Set(["resident-documents"]) })).toBe(false);
+    const signer = vi.fn();
+    expect(await resolveStorageUrl(OLD, { signBuckets: new Set(["resident-documents"]), signer })).toBe(OLD);
+    expect(signer).not.toHaveBeenCalled();
+  });
+});
+
 describe("today's behaviour: nothing is signed", () => {
   it("SIGN_ON_READ_BUCKETS is empty until the owner flips a bucket", () => {
     expect([...SIGN_ON_READ_BUCKETS]).toEqual([]);

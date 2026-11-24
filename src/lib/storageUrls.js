@@ -29,6 +29,7 @@
  */
 
 import { supabase } from '@/lib/supabaseClient';
+import { SUPABASE_URL } from '@/lib/supabaseConfig';
 
 /**
  * Buckets whose links must be signed when read. EMPTY ON PURPOSE: today every
@@ -76,16 +77,31 @@ export function parseStorageUrl(url) {
   }
 }
 
+/** True when an absolute URL is on this app's own Supabase project. */
+export function isOwnProjectUrl(url, base = SUPABASE_URL) {
+  try {
+    return new URL(url).host === new URL(base).host;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Work out which object a stored value points at.
- *  - a Storage URL            -> its own bucket and path
+ *  - a Storage URL on THIS project -> its own bucket and path
+ *  - a Storage URL on another project -> null (not ours; left unchanged)
  *  - a bare path + `bucket`   -> that bucket and that path
  *  - anything else            -> null (leave it alone)
  */
 export function resolveStorageRef(value, bucket) {
   if (typeof value !== 'string' || value.trim() === '') return null;
   const parsed = parseStorageUrl(value);
-  if (parsed) return parsed;
+  if (parsed) {
+    // A Storage URL from ANOTHER project (313 resident_document and 28 resident
+    // rows still point at the retired project qepeuszaemuuurlpnjfl) is not ours
+    // to sign: signing it here would look for the file in the wrong project.
+    return isOwnProjectUrl(value) ? parsed : null;
+  }
   // Not a URL: only a bare path with a known bucket counts.
   if (bucket && !/^[a-z][a-z0-9+.-]*:/i.test(value) && !value.startsWith('//')) {
     return { bucket, path: value.replace(/^\/+/, '') };
