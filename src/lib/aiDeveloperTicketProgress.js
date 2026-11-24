@@ -28,7 +28,7 @@ export function ticketProgress(row) {
   const finishedAssessmentOnly = kind === "assess" && (status === "assessed" || hasAssessment) && !implementing && !hasPr;
   const label = hasPr
     ? link.pr_merged ? "PR merged — deployment not confirmed here" : "Draft PR opened — tests and release still require verification"
-    : blocked ? row?.plan_awaiting_approval ? "Plan waiting for review" : "Blocked or needs input"
+    : blocked ? row?.protected_review && hasAssessment ? "Assessment returned — protected change requires review" : row?.plan_awaiting_approval ? "Plan waiting for review" : "Blocked or needs input"
     : implementing ? "Claude Code implementing"
     : finishedAssessmentOnly ? "Assessment returned — awaiting eligible implementation"
     : status === "investigating" ? "Claude Code investigating"
