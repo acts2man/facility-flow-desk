@@ -284,7 +284,9 @@ export function summarizeEvent(event: string, p: any): EventSummary | Ignored {
   if (event === "issue_comment" && action === "created") {
     const n = int(p.issue?.number); const id = bigId(p.comment?.id); if (!n || !id) return { ignore: "no issue / comment id" };
     if (p.issue?.pull_request) return { ignore: "comment on a pull request" };
-    const text = str(p.comment?.body, 9000);
+    // Structured assessment comments can exceed 9 KB; clipping here silently corrupts their JSON block.
+    // The reducer still redacts and stores only bounded portions in the CRM.
+    const text = str(p.comment?.body, 20000);
     const first = text.split("\n", 1)[0];
     const marker = (k: string) => new RegExp(`^<!-- care-hub:${k} v1 ref=[0-9a-f-]{36} -->$`).test(first.trim());
     const kind = marker("plan") ? "plan" : marker("question") ? "question" : marker("finding") ? "finding" : marker("result") ? "result" : marker("assessment") ? "assessment" : null;
