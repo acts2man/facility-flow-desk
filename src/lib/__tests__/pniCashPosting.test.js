@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
 import { pniCashNeedsBank, pniCashCustodyValid, pniCashFields } from "../pniCashPosting";
 
 describe("TKT-01061: PNI cash kept outside bank", () => {
@@ -46,5 +47,27 @@ describe("TKT-01061: PNI cash kept outside bank", () => {
       cashNotDeposited: true, hasPni: true,
       cashTakenBy: "Cash custodian", cashDisposition: "1099",
     })).toBe(true);
+  });
+});
+
+describe("mixed check post payment integration wiring", () => {
+  const source = readFileSync(new URL("../../components/billing/PostPaymentSplitDialog.jsx", import.meta.url), "utf8");
+  it("does not prevent an operator from selecting both PNI and cash retained", () => {
+    expect(source).not.toContain("disabled={cashNotDeposited}");
+    expect(source).not.toContain("disabled={anyPniEnabled}");
+    expect(source).toContain("pniCashCustodyValid({ cashNotDeposited, hasPni: anyPniEnabled");
+  });
+  it("propagates the cash flag to the separately created PNI row", () => {
+    const create = source.slice(source.indexOf("base44.entities.PniTransaction.create({"),
+      source.indexOf("createdPniTxns.push"));
+    expect(create).toContain("...pniCashFields({ cashNotDeposited, cashTakenBy, cashDisposition })");
+    expect(create).toContain("check_group_id: checkGroupId");
+    expect(create).toContain("llc_id: residentLlc");
+  });
+  it("keeps invoice payment cash posting and no-LLC guessing checks in place", () => {
+    expect(source).toContain("applyDepositAcrossInvoices({");
+    expect(source).toContain("cashNotDeposited,");
+    expect(source).toContain("if (residentLlc !== target.llcId)");
+    expect(source).toContain("pniCashNeedsBank({ cashNotDeposited }) && !t.hasBank");
   });
 });
