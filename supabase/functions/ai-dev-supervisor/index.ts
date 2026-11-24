@@ -84,9 +84,9 @@ Deno.serve(async (req) => {
         });
         if ("ignore" in event || event.kind !== "issue_comment" || !event.comment_kind) continue;
         const result = await rpc("ai_dev_gh_apply_event", {
-          // A previously rejected event can be replayed; the stored GitHub comment
-          // ID is still the one true deduplication key for actual acceptance.
-          p_delivery: `super:i${issue}:c${comment.id}:${Date.now().toString(36)}`,
+          // Stable delivery IDs prevent repeated replay from inflating the event ledger.
+          // The separate repair handles comments an earlier webhook imported incompletely.
+          p_delivery: `super:i${issue}:c${comment.id}`,
           p_event: "issue_comment", p_action: "created", p_summary: event,
         });
         if (result?.applied) changed++;
