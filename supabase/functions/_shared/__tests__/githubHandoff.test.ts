@@ -168,3 +168,23 @@ describe("issue comments modelled on the first live run", () => {
     expect(forged.comment_kind).toBeNull();
   });
 });
+
+describe("long assessment webhook recovery", () => {
+  it("preserves a full 14 KB GitHub assessment comment instead of cutting its JSON block", () => {
+    const commentBody = '<!-- care-hub:assessment v1 ref=' + REF + ' -->\\n'
+      + 'Investigation detail '.repeat(500)
+      + '\\n\x60\x60\x60json care-hub-assessment\\n'
+      + JSON.stringify({ intent: "Fix the issue", classification: "missing_feature", recommendation: "code_change" })
+      + '\\n\x60\x60\x60';
+    expect(commentBody.length).toBeGreaterThan(9000);
+    const event = summarizeEvent("issue_comment", {
+      repository: { full_name: REPO }, action: "created", sender: { login: "acts2man" },
+      issue: { number: 1133 }, comment: { id: 7143344195, body: commentBody },
+    });
+    expect("ignore" in event).toBe(false);
+    if ("ignore" in event || event.kind !== "issue_comment") throw Error("comment not recognized");
+    expect(event.comment_kind).toBe("assessment");
+    expect(event.comment_text).toBe(commentBody);
+    expect(event.comment_text?.endsWith("\\n\x60\x60\x60")).toBe(true);
+  });
+});
