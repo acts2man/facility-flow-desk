@@ -37,8 +37,19 @@
 -- the visibility it was saved with, so a document later opened up to
 -- 'executives' does NOT expose its older technical versions to Mark or Javier.
 --
--- who / when: stamped with public.effective_actor_uuid(auth.uid()) (Troy ->
--- the Executive Director seat), by trigger, never by the client.
+-- WHO REALLY DID IT. Every save records three things on the document row and on
+-- the version row it archives, all stamped by the database, never by the client:
+--   updated_by / saved_by              public.effective_actor_uuid(auth.uid())
+--                                      (Troy -> the Executive Director seat, per
+--                                      the standing attribution rule)
+--   updated_by_login / saved_by_login  the REAL login: raw auth.uid(), Troy stays
+--                                      Troy. Trusted: it comes from the session.
+--   updated_view_as / saved_view_as    the "view as" user the app reported during
+--                                      the save, else NULL. A client-reported
+--                                      claim (the session itself is always the
+--                                      real login), checked only to be a real
+--                                      user. The screen blocks editing while
+--                                      "view as" is on, so this is normally NULL.
 --
 -- NO POLICY TEXT IS INSERTED HERE. The owner loads the policies himself. The
 -- only rows inserted are the two allow-list user ids.
@@ -107,6 +118,8 @@ create table public.security_policy (
   version        integer not null default 1,
   updated_at     timestamptz,
   updated_by     uuid,
+  updated_by_login uuid,
+  updated_view_as  uuid,
   change_note    text,
   visibility     text not null default 'technical',
   constraint security_policy_slug_ck    check (slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$' and char_length(slug) <= 80),
@@ -126,6 +139,8 @@ create table public.security_policy_version (
   change_note    text,
   saved_at       timestamptz,
   saved_by       uuid,
+  saved_by_login uuid,
+  saved_view_as  uuid,
   visibility     text not null default 'technical',
   constraint security_policy_version_unique unique (policy_id, version),
   constraint security_policy_version_visibility_ck check (visibility in ('executives', 'technical'))
@@ -170,6 +185,10 @@ begin
         is distinct from (old.title, old.body, old.effective_date, old.version, old.change_note, old.visibility) then
     new.updated_at := now();
     new.updated_by := public.effective_actor_uuid(auth.uid());
+    -- The real login, never mapped. NULL for a hand load by the table owner.
+    new.updated_by_login := auth.uid();
+    -- Set by security_policy_save() for the duration of the save only.
+    new.updated_view_as := nullif(current_setting('app.security_policy_view_as', true), '')::uuid;
   end if;
   return new;
 end $$;
@@ -233,7 +252,8 @@ create or replace function public.security_policy_save(
   p_effective_date   date,
   p_change_note      text,
   p_expected_version integer,
-  p_visibility       text
+  p_visibility       text,
+  p_view_as_user_id  uuid default null
 ) returns public.security_policy
 language plpgsql
 security definer
@@ -257,6 +277,10 @@ begin
   if char_length(p_title) > 200 or char_length(p_body) > 200000 or char_length(p_change_note) > 2000 then
     raise exception 'Text is too long' using errcode = '22023';
   end if;
+  if p_view_as_user_id is not null
+     and not exists (select 1 from public.user_profile up where up.id = p_view_as_user_id) then
+    raise exception 'Unknown user' using errcode = '22023';
+  end if;
 
   select * into v_old from public.security_policy where id = p_policy_id for update;
   if not found then raise exception 'Policy not found' using errcode = 'P0002'; end if;
@@ -266,24 +290,27 @@ begin
 
   -- Keep the previous text, at the visibility it had.
   insert into public.security_policy_version
-    (policy_id, version, title, body, effective_date, change_note, saved_at, saved_by, visibility)
+    (policy_id, version, title, body, effective_date, change_note, saved_at, saved_by,
+     saved_by_login, saved_view_as, visibility)
   values
     (v_old.id, v_old.version, v_old.title, v_old.body, v_old.effective_date, v_old.change_note,
-     v_old.updated_at, v_old.updated_by, v_old.visibility);
+     v_old.updated_at, v_old.updated_by, v_old.updated_by_login, v_old.updated_view_as, v_old.visibility);
 
   perform set_config('app.security_policy_rpc', 'on', true);
+  perform set_config('app.security_policy_view_as', coalesce(p_view_as_user_id::text, ''), true);
   update public.security_policy
      set title = btrim(p_title), body = p_body, effective_date = p_effective_date,
          change_note = btrim(p_change_note), visibility = p_visibility, version = v_old.version + 1
    where id = p_policy_id
    returning * into v_new;
   perform set_config('app.security_policy_rpc', 'off', true);
+  perform set_config('app.security_policy_view_as', '', true);
   return v_new;
 end $$;
-comment on function public.security_policy_save(uuid, text, text, date, text, integer, text) is
-  'Editors only (security_policy_technical_viewer). Copies the current text and its visibility to security_policy_version, then saves the new text as version + 1. Stamps updated_by through effective_actor_uuid(auth.uid()).';
-revoke all on function public.security_policy_save(uuid, text, text, date, text, integer, text) from public, anon;
-grant execute on function public.security_policy_save(uuid, text, text, date, text, integer, text) to authenticated;
+comment on function public.security_policy_save(uuid, text, text, date, text, integer, text, uuid) is
+  'Editors only (security_policy_technical_viewer). Copies the current text and its visibility to security_policy_version, then saves the new text as version + 1. Stamps updated_by through effective_actor_uuid(auth.uid()) and the real login in updated_by_login.';
+revoke all on function public.security_policy_save(uuid, text, text, date, text, integer, text, uuid) from public, anon;
+grant execute on function public.security_policy_save(uuid, text, text, date, text, integer, text, uuid) to authenticated;
 
 -- ── 5. What the screen and menu ask ─────────────────────────────────────────
 -- One call: may I use the page, may I edit, and how many documents can I see?

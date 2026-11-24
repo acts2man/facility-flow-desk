@@ -108,3 +108,19 @@ export function policyAccessView(access) {
     showScreen: executive && (visible > 0 || editor),
   };
 }
+
+/**
+ * One audit line for an editor: who REALLY made the change, and, only when
+ * different, who it is attributed to and whom the app said they were viewing as.
+ *   real = the login (raw auth.uid()), effective = updated_by / saved_by,
+ *   viewAs = updated_view_as / saved_view_as.
+ * `names` maps id -> display name; an unknown id shows as "unknown user".
+ */
+export function auditLine({ real, effective, viewAs }, names = {}) {
+  const nm = (id) => (id ? names[id] || "unknown user" : null);
+  if (!real && !effective) return "Loaded directly in the database";
+  const parts = [`Saved by ${nm(real) || "a login that was not recorded"}`];
+  if (effective && effective !== real) parts.push(`recorded as ${nm(effective)}`);
+  if (viewAs) parts.push(`while viewing as ${nm(viewAs)}`);
+  return parts.join(", ");
+}

@@ -9,7 +9,7 @@ import { SEARCHABLE_PAGES } from "@/lib/searchablePages";
 import { AVAILABLE_TABS } from "@/lib/tabAccessConfig";
 import {
   TITLE_MAX, BODY_MAX, NOTE_MAX, formatPolicyDate, validateEdit, isUnchanged, explainPolicyError,
-  policyFileName, toPdfText, policyAccessView, VISIBILITY_LEVELS, VISIBILITY_LABELS,
+  policyFileName, toPdfText, policyAccessView, auditLine, VISIBILITY_LEVELS, VISIBILITY_LABELS,
 } from "@/lib/securityPolicies";
 
 const root = process.cwd();
@@ -104,7 +104,7 @@ describe("migration", () => {
   it("both definer functions revoke public and anon", () => {
     for (const fn of [
       "is_security_policy_exec\\(\\)", "is_security_policy_technical\\(\\)", "security_policy_is_exec_visible\\(uuid\\)",
-      "security_policy_my_access\\(\\)", "security_policy_save\\(uuid, text, text, date, text, integer, text\\)",
+      "security_policy_my_access\\(\\)", "security_policy_save\\(uuid, text, text, date, text, integer, text, uuid\\)",
     ]) {
       expect(SQL).toMatch(new RegExp(`revoke all on function public\\.${fn} from public, anon`));
     }
@@ -116,7 +116,7 @@ describe("migration", () => {
   it("attribution goes through effective_actor_uuid, and no raw auth.uid() is stamped", () => {
     expect(SQL).toMatch(/new\.updated_by := public\.effective_actor_uuid\(auth\.uid\(\)\)/);
     expect(SQL).not.toMatch(/updated_by\s*=\s*auth\.uid\(\)/);
-    expect(SQL).not.toMatch(/saved_by[^,)]*auth\.uid\(\)/);
+    expect(SQL.replace(/^\s*--.*$/gm, "")).not.toMatch(/\bsaved_by\b[^,)]*auth\.uid\(\)/);
   });
   it("history is append-only, deletion of an edited policy is restricted, and no policy text is inserted", () => {
     expect(SQL).toMatch(/before update or delete on public\.security_policy_version/);
@@ -141,7 +141,7 @@ describe("securityPoliciesApi", () => {
   });
   it("names only the two tables and the one function", () => {
     expect([...api.matchAll(/\.from\("([a-z_]+)"\)/g)].map((m) => m[1]).sort())
-      .toEqual(["security_policy", "security_policy", "security_policy_version"].sort());
+      .toEqual(["security_policy", "security_policy", "security_policy_version", "user_profile"].sort());
     expect([...api.matchAll(/\.rpc\(\s*"([a-z_]+)"/g)].map((m) => m[1]).sort()).toEqual(["security_policy_my_access", "security_policy_save"]);
   });
   it("is the only code outside the page that touches the tables", () => {
@@ -227,12 +227,65 @@ describe("visibility levels (technical = Troy and Nina only)", () => {
     expect(policy).toMatch(/visibility = 'executives' or public\.is_security_policy_technical\(\)/);
   });
   it("an old version keeps the level it was saved at, and is hidden once its policy is no longer at the executives level", () => {
-    expect(SQL).toMatch(/v_old\.updated_by, v_old\.visibility\)/);
+    expect(SQL).toMatch(/v_old\.updated_view_as, v_old\.visibility\)/);
     const policy = SQL.split("create policy security_policy_version_read")[1].split(";")[0];
     expect(policy).toMatch(/visibility = 'executives' and public\.security_policy_is_exec_visible\(policy_id\)/);
   });
   it("visibility changes only through the save function", () => {
     expect(SQL).toMatch(/new\.change_note, new\.visibility\)\s+is distinct from \(old\.title/);
+  });
+});
+
+describe("audit trail: who really made the change", () => {
+  it("records the real login, the attributed user and the view-as user, on the row and on the archived version", () => {
+    for (const col of ["updated_by_login uuid", "updated_view_as  uuid", "saved_by_login uuid", "saved_view_as  uuid"]) expect(SQL).toContain(col);
+    expect(SQL).toMatch(/new\.updated_by_login := auth\.uid\(\)/);                       // raw, never mapped
+    expect(SQL).toMatch(/new\.updated_by := public\.effective_actor_uuid\(auth\.uid\(\)\)/); // standing attribution rule kept
+    expect(SQL).toMatch(/v_old\.updated_by, v_old\.updated_by_login, v_old\.updated_view_as, v_old\.visibility/);
+  });
+  it("the view-as id is only ever taken from the save function's argument, checked to be a real user", () => {
+    expect(SQL).toMatch(/set_config\('app\.security_policy_view_as', coalesce\(p_view_as_user_id::text, ''\), true\)/);
+    expect(SQL).toMatch(/p_view_as_user_id is not null\s+and not exists \(select 1 from public\.user_profile/);
+    expect(SQL).toMatch(/set_config\('app\.security_policy_view_as', '', true\)/);   // cleared after the save
+    expect(SQL).toMatch(/p_view_as_user_id  uuid default null/);
+  });
+  it("the client passes the view-as user and the page cannot edit while View as is on", () => {
+    expect(read("src/lib/securityPoliciesApi.js")).toContain("p_view_as_user_id: viewAsUserId || null");
+    const page = read("src/pages/SecurityPolicies.jsx");
+    expect(page).toContain("viewAsUserId: isImpersonating ? viewAsUser?.id : null");
+    expect(page).toMatch(/isEditor && !isReadOnly && <Button onClick=\{\(\) => setEditing\(true\)\}/);
+  });
+  it("audit names are fetched and shown to editors only", () => {
+    const page = read("src/pages/SecurityPolicies.jsx");
+    expect(page).toMatch(/enabled: isEditor && auditIds\.some\(Boolean\)/);
+    expect(page).toMatch(/isEditor && <TableHead>Saved by<\/TableHead>/);
+  });
+  it("writes a plain sentence: real login first, then who it is recorded as, then view-as", () => {
+    const T = "41e48971-5109-4b7f-b81c-02177f6cf06a", N = "7c46209b-2489-4f63-a2eb-8dacb8e0f1a0", M = "d3010beb-6d93-410c-a540-d596848d8e50";
+    const names = { [T]: "Troy Johnson", [N]: "Nina Johnson", [M]: "Mark Labella" };
+    expect(auditLine({ real: T, effective: N }, names)).toBe("Saved by Troy Johnson, recorded as Nina Johnson");
+    expect(auditLine({ real: N, effective: N }, names)).toBe("Saved by Nina Johnson");
+    expect(auditLine({ real: T, effective: N, viewAs: M }, names)).toBe("Saved by Troy Johnson, recorded as Nina Johnson, while viewing as Mark Labella");
+    expect(auditLine({ real: null, effective: null }, names)).toBe("Loaded directly in the database");
+    expect(auditLine({ real: "x", effective: "x" }, {})).toBe("Saved by unknown user");
+  });
+});
+
+describe("the owner's load statement", () => {
+  const tpl = read("supabase/tests/security_policies/02_load_policy_template.sql");
+  it("creates the document with an explicit visibility and no history row", () => {
+    expect(tpl).toMatch(/insert into public\.security_policy\s+\(slug, title, body, effective_date, owner_name, visibility\)/);
+    expect(tpl).not.toMatch(/insert into public\.security_policy_version/i);
+    expect(tpl).toMatch(/NO separate/);
+  });
+  it("is wrapped in a transaction the owner finishes by hand", () => {
+    expect(tpl).toMatch(/^begin;$/m);
+    expect(tpl).not.toMatch(/^commit;$/m);
+  });
+  it("is the same statement the rolled-back proof runs", () => {
+    const proof = read("supabase/tests/security_policies/01_rollback_test.sql");
+    expect(proof).toContain("L01 load statement");
+    expect(proof).toContain("(slug, title, body, effective_date, owner_name, visibility)");
   });
 });
 
@@ -263,7 +316,7 @@ describe("what the menu and screen show", () => {
   });
   it("the page only shows the visibility to editors and only offers Edit to editors", () => {
     const page = read("src/pages/SecurityPolicies.jsx");
-    expect(page).toMatch(/isEditor && <Button onClick=\{\(\) => setEditing\(true\)\}/);
+    expect(page).toMatch(/isEditor && !isReadOnly && <Button onClick=\{\(\) => setEditing\(true\)\}/);
     expect(page).toMatch(/access\.editor && <TableHead>Seen by/);
     expect(page).toMatch(/isEditor && policy\.visibility/);
   });

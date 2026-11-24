@@ -39,7 +39,7 @@ export async function listVersions(policyId) {
   return unwrap(
     await supabase
       .from("security_policy_version")
-      .select("id, policy_id, version, title, body, effective_date, change_note, saved_at, visibility")
+      .select("id, policy_id, version, title, body, effective_date, change_note, saved_at, saved_by, saved_by_login, saved_view_as, visibility")
       .eq("policy_id", policyId)
       .order("version", { ascending: false }),
   ) || [];
@@ -49,7 +49,7 @@ export async function listVersions(policyId) {
  * Save a new version. `expectedVersion` is the version the person was editing;
  * the database refuses (40001) if someone saved in between.
  */
-export async function savePolicy({ id, title, body, effectiveDate, changeNote, expectedVersion, visibility }) {
+export async function savePolicy({ id, title, body, effectiveDate, changeNote, expectedVersion, visibility, viewAsUserId = null }) {
   return unwrap(
     await supabase.rpc("security_policy_save", {
       p_policy_id: id,
@@ -59,6 +59,8 @@ export async function savePolicy({ id, title, body, effectiveDate, changeNote, e
       p_change_note: changeNote,
       p_expected_version: expectedVersion,
       p_visibility: visibility,
+      // Reported for the audit trail only; the database always records the real login itself.
+      p_view_as_user_id: viewAsUserId || null,
     }),
   );
 }
@@ -70,4 +72,13 @@ export async function savePolicy({ id, title, body, effectiveDate, changeNote, e
  */
 export async function getPolicyAccess() {
   return unwrap(await supabase.rpc("security_policy_my_access"));
+}
+
+/** id -> "First Last" for the audit lines an editor sees. A name that cannot be read falls back to the id. */
+export async function listUserNames(ids) {
+  const unique = [...new Set((ids || []).filter(Boolean))];
+  if (unique.length === 0) return {};
+  const { data, error } = await supabase.from("user_profile").select("id, first_name, last_name, email").in("id", unique);
+  if (error) return {};
+  return Object.fromEntries((data || []).map((u) => [u.id, [u.first_name, u.last_name].filter(Boolean).join(" ") || u.email || u.id]));
 }

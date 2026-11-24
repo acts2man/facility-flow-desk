@@ -15,10 +15,10 @@ import { useToast } from "@/components/ui/use-toast";
 import { FileText, Download, Pencil, History, ArrowLeft } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { useSecurityPolicyAccess, SECURITY_POLICY_ACCESS_KEY } from "@/hooks/useSecurityPolicyAccess";
-import { getPolicy, listPolicies, listVersions, savePolicy } from "@/lib/securityPoliciesApi";
+import { getPolicy, listPolicies, listVersions, savePolicy, listUserNames } from "@/lib/securityPoliciesApi";
 import { downloadSecurityPolicyPdf } from "@/lib/securityPolicyPdf";
 import {
-  formatPolicyDate, formatUpdatedAt, validateEdit, isUnchanged, explainPolicyError,
+  formatPolicyDate, formatUpdatedAt, auditLine, validateEdit, isUnchanged, explainPolicyError,
   TITLE_MAX, NOTE_MAX, VISIBILITY_LEVELS, VISIBILITY_LABELS, VISIBILITY_SHORT, VISIBILITY_TECHNICAL,
 } from "@/lib/securityPolicies";
 
@@ -36,6 +36,7 @@ function PolicyText({ text }) {
 
 function EditDialog({ policy, onClose, onSaved }) {
   const { toast } = useToast();
+  const { isImpersonating, viewAsUser } = useAuth();
   const [title, setTitle] = useState(policy.title);
   const [body, setBody] = useState(policy.body);
   const [effectiveDate, setEffectiveDate] = useState(policy.effective_date || "");
@@ -52,7 +53,7 @@ function EditDialog({ policy, onClose, onSaved }) {
     if (problem) { setError(problem); return; }
     setSaving(true);
     try {
-      await savePolicy({ id: policy.id, title, body, effectiveDate, changeNote, expectedVersion: policy.version, visibility });
+      await savePolicy({ id: policy.id, title, body, effectiveDate, changeNote, expectedVersion: policy.version, visibility, viewAsUserId: isImpersonating ? viewAsUser?.id : null });
       toast({ title: "Saved", description: `Now version ${policy.version + 1}. The older version is kept.` });
       onSaved();
     } catch (e) {
@@ -106,7 +107,7 @@ function EditDialog({ policy, onClose, onSaved }) {
 }
 
 function PolicyDetail({ id, onBack, isEditor }) {
-  const { user } = useAuth();
+  const { user, isReadOnly } = useAuth();
   const uid = user?.id ?? null;
   const qc = useQueryClient();
   const [editing, setEditing] = useState(false);
@@ -114,6 +115,11 @@ function PolicyDetail({ id, onBack, isEditor }) {
   const policyQ = useQuery({ queryKey: [KEY, "one", id, uid], queryFn: () => getPolicy(id) });
   const versionsQ = useQuery({ queryKey: [KEY, "versions", id, uid], queryFn: () => listVersions(id) });
   const policy = policyQ.data;
+  // Audit names are for editors only.
+  const auditIds = isEditor ? [policy?.updated_by_login, policy?.updated_by, policy?.updated_view_as,
+    ...(versionsQ.data || []).flatMap((v) => [v.saved_by_login, v.saved_by, v.saved_view_as])] : [];
+  const namesQ = useQuery({ queryKey: [KEY, "names", uid, auditIds.filter(Boolean).sort().join(",")], queryFn: () => listUserNames(auditIds), enabled: isEditor && auditIds.some(Boolean) });
+  const names = namesQ.data || {};
 
   if (policyQ.isLoading) return <p className="text-sm text-muted-foreground">Loading…</p>;
   if (policyQ.error) return <p role="alert" className="text-sm text-red-700">{explainPolicyError(policyQ.error)}</p>;
@@ -142,10 +148,11 @@ function PolicyDetail({ id, onBack, isEditor }) {
                 {isEditor && policy.visibility ? ` · Seen by: ${VISIBILITY_SHORT[policy.visibility] || policy.visibility}` : ""}
               </p>
               {policy.change_note && <p className="text-sm mt-1"><span className="font-medium">Last change:</span> {policy.change_note}</p>}
+              {isEditor && <p className="text-xs text-muted-foreground mt-1">{auditLine({ real: policy.updated_by_login, effective: policy.updated_by, viewAs: policy.updated_view_as }, names)}</p>}
             </div>
             <div className="flex gap-2 shrink-0">
               <Button variant="outline" onClick={() => pdfOf(policy)}><Download className="w-4 h-4 mr-1" /> Download PDF</Button>
-              {isEditor && <Button onClick={() => setEditing(true)}><Pencil className="w-4 h-4 mr-1" /> Edit</Button>}
+              {isEditor && !isReadOnly && <Button onClick={() => setEditing(true)}><Pencil className="w-4 h-4 mr-1" /> Edit</Button>}
             </div>
           </div>
           <PolicyText text={policy.body} />
@@ -166,7 +173,7 @@ function PolicyDetail({ id, onBack, isEditor }) {
               <TableHeader>
                 <TableRow>
                   <TableHead>Version</TableHead><TableHead>Effective</TableHead><TableHead>Saved</TableHead>
-                  <TableHead>What changed and why</TableHead><TableHead className="text-right"> </TableHead>
+                  <TableHead>What changed and why</TableHead>{isEditor && <TableHead>Saved by</TableHead>}<TableHead className="text-right"> </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -176,6 +183,7 @@ function PolicyDetail({ id, onBack, isEditor }) {
                     <TableCell>{formatPolicyDate(v.effective_date)}</TableCell>
                     <TableCell>{formatUpdatedAt(v.saved_at)}</TableCell>
                     <TableCell className="max-w-md whitespace-pre-wrap">{v.change_note || "First version"}</TableCell>
+                    {isEditor && <TableCell className="text-xs">{auditLine({ real: v.saved_by_login, effective: v.saved_by, viewAs: v.saved_view_as }, names)}</TableCell>}
                     <TableCell className="text-right whitespace-nowrap">
                       <Button size="sm" variant="outline" onClick={() => setOpenVersion(v)}>Open</Button>{" "}
                       <Button size="sm" variant="outline" onClick={() => pdfOf(v)}><Download className="w-4 h-4 mr-1" /> PDF</Button>
@@ -237,6 +245,11 @@ export default function SecurityPolicies() {
   return (
     <div className="p-4 sm:p-6 max-w-6xl mx-auto">
       <PageHeader title="Policies" description="Our written policies." />
+      {access.isImpersonating && (
+        <p role="status" className="mb-4 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          "View as" is on. This page always shows what YOUR own login can see, not what the person you are viewing as can see, and it cannot be edited while "View as" is on.
+        </p>
+      )}
       {openId ? (
         <PolicyDetail id={openId} onBack={() => setParams({})} isEditor={access.editor} />
       ) : listQ.isLoading ? (

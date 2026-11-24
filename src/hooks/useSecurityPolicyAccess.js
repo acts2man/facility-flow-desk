@@ -12,7 +12,7 @@ export const SECURITY_POLICY_ACCESS_KEY = ["security-policies", "access"];
  * Until the answer arrives (or if it fails) the menu item stays hidden.
  */
 export function useSecurityPolicyAccess() {
-  const { functionalRole, user } = useAuth();
+  const { functionalRole, user, isImpersonating } = useAuth();
   const seat = canViewSecurityPolicies(functionalRole);
   const q = useQuery({
     // Scoped to the login: a different person in the same tab never sees this one's cached answer.
@@ -23,5 +23,5 @@ export function useSecurityPolicyAccess() {
     retry: false,
   });
   const view = policyAccessView(seat ? q.data : null);
-  return { ...view, seat, isLoading: seat && q.isLoading, isError: q.isError };
+  return { ...view, seat, isImpersonating: !!isImpersonating, isLoading: seat && q.isLoading, isError: q.isError };
 }

@@ -1,5 +1,7 @@
 -- ─────────────────────────────────────────────────────────────────────────────
 -- Proof for 20261124032000_security_policies.sql. ALWAYS ROLLED BACK.
+-- Includes a test of the owner's load statement (02_load_policy_template.sql) and of
+-- the three identities recorded on every save (attributed-to, real login, view-as).
 --
 -- HOW TO RUN ON LIVE: paste the migration file's full text, then THIS file, into
 -- ONE Supabase MCP execute_sql call (one implicit transaction). The final DO
@@ -301,14 +303,85 @@ select pg_temp.o('I03 edited policy cannot be deleted (history exists)', '23503'
 select pg_temp.o('I04 direct text change without the save function refused', '42501', $q$update public.security_policy set body = 'x' where slug = 'zz-generic'$q$);
 select pg_temp.o('I04b direct visibility change without the save function refused', '42501', $q$update public.security_policy set visibility = 'executives' where slug = 'zz-generic'$q$);
 create temp table zz_before on commit drop as select updated_at, updated_by from public.security_policy where slug = 'zz-generic';
+create temp table zz_before_audit on commit drop as select updated_by_login, updated_view_as from public.security_policy where slug = 'zz-generic';
 select pg_temp.o('I05 owner may still fix the owner name', 'OK ', $q$update public.security_policy set owner_name = 'New Owner' where slug = 'zz-generic' returning ''$q$);
 select pg_temp.o('I05b owner-name fix leaves updated_at / updated_by untouched', 'OK true',
   $q$select (p.updated_at = b.updated_at and p.updated_by = b.updated_by)::text from public.security_policy p, zz_before b where p.slug = 'zz-generic'$q$);
+insert into zz_r(test, expected, actual)
+select 'I05c owner-name fix leaves the real-login and view-as audit columns untouched', 'true',
+       (p.updated_by_login is not distinct from b.updated_by_login and p.updated_view_as is not distinct from b.updated_view_as)::text
+from public.security_policy p, zz_before_audit b where p.slug = 'zz-generic';
 select pg_temp.o('I06 bad slug refused', '23514', $q$insert into public.security_policy (slug,title,body) values ('Bad Slug','t','b')$q$);
 select pg_temp.o('I07 duplicate slug refused', '23505', $q$insert into public.security_policy (slug,title,body) values ('zz-generic','t','b')$q$);
 select pg_temp.o('I08 unknown visibility refused on insert', '23514', $q$insert into public.security_policy (slug,title,body,visibility) values ('zz-bad-vis','t','b','everyone')$q$);
 select pg_temp.o('I09 never-edited policy loads at version 1, technical, updated_by null', 'OK 1 technical null',
   $q$insert into public.security_policy (slug,title,body) values ('zz-fourth','t','b') returning version::text || ' ' || visibility || ' ' || coalesce(updated_by::text,'null')$q$);
+
+-- ── WHO REALLY MADE THE CHANGE: three identities per save ───────────────────
+-- Troy saves C (loaded with no visibility) while the app reports "viewing as Mark".
+select pg_temp.t('A1 Troy saves C with view-as = Mark', 'OK 2', 'authenticated', '41e48971-5109-4b7f-b81c-02177f6cf06a',
+  $q$select (public.security_policy_save('33333333-3333-3333-3333-333333333333','ZZ C v2','text 2',null,'audit test',1,'technical','d3010beb-6d93-410c-a540-d596848d8e50')).version::text$q$);
+insert into zz_r(test, expected, actual)
+select 'A2 C row: attributed to Nina, REAL login Troy, view-as Mark',
+       '7c46209b-2489-4f63-a2eb-8dacb8e0f1a0 | 41e48971-5109-4b7f-b81c-02177f6cf06a | d3010beb-6d93-410c-a540-d596848d8e50',
+       updated_by::text || ' | ' || updated_by_login::text || ' | ' || coalesce(updated_view_as::text, 'null')
+from public.security_policy where slug = 'zz-no-visibility';
+-- Nina saves A (technical) with no view-as: login = Nina, effective = Nina, view-as null.
+select pg_temp.t('A3 Nina saves A v3 -> v4 with no view-as', 'OK 4', 'authenticated', '7c46209b-2489-4f63-a2eb-8dacb8e0f1a0',
+  $q$select (public.security_policy_save('11111111-1111-1111-1111-111111111111','ZZ Generic Policy v4',E'1. First line (edited)\n2. Second line\n3. Backend detail',date '2026-12-15','audit test 2',3,'technical')).version::text$q$);
+insert into zz_r(test, expected, actual)
+select 'A4 A row: Nina for all three, view-as null', 'Nina=Nina | login Nina | null',
+       case when updated_by = '7c46209b-2489-4f63-a2eb-8dacb8e0f1a0' then 'Nina=Nina' else 'WRONG' end || ' | '
+       || case when updated_by_login = '7c46209b-2489-4f63-a2eb-8dacb8e0f1a0' then 'login Nina' else 'WRONG' end || ' | '
+       || coalesce(updated_view_as::text, 'null')
+from public.security_policy where slug = 'zz-generic';
+-- The archived row keeps the identities of the version it replaced (C v1 was hand loaded: all null).
+insert into zz_r(test, expected, actual)
+select 'A5 archived C v1: loaded by hand, no identities recorded', 'null | null | null',
+       coalesce(saved_by::text, 'null') || ' | ' || coalesce(saved_by_login::text, 'null') || ' | ' || coalesce(saved_view_as::text, 'null')
+from public.security_policy_version where policy_id = '33333333-3333-3333-3333-333333333333' and version = 1;
+-- Archived A v3 was saved by Nina (X2): login Nina.
+insert into zz_r(test, expected, actual)
+select 'A6 archived A v3 keeps who really saved it', '7c46209b-2489-4f63-a2eb-8dacb8e0f1a0',
+       saved_by_login::text from public.security_policy_version
+where policy_id = '11111111-1111-1111-1111-111111111111' and version = 3;
+-- Troy's earlier save of B (E11): archived B v2 shows REAL login Troy, attributed to Nina.
+insert into zz_r(test, expected, actual)
+select 'A7 archived B v2 (saved by Troy): attributed Nina, real login Troy',
+       '7c46209b-2489-4f63-a2eb-8dacb8e0f1a0 | 41e48971-5109-4b7f-b81c-02177f6cf06a',
+       saved_by::text || ' | ' || saved_by_login::text
+from public.security_policy_version where policy_id = '22222222-2222-2222-2222-222222222222' and version = 2;
+select pg_temp.t('A8 a view-as id that is not a user is refused', '22023', 'authenticated', '41e48971-5109-4b7f-b81c-02177f6cf06a',
+  $q$select (public.security_policy_save('33333333-3333-3333-3333-333333333333','T','B',null,'why',2,'technical',gen_random_uuid())).version::text$q$);
+select pg_temp.t('A9 Mark cannot save even with a view-as id', '42501', 'authenticated', 'd3010beb-6d93-410c-a540-d596848d8e50',
+  $q$select (public.security_policy_save('33333333-3333-3333-3333-333333333333','T','B',null,'why',2,'technical','41e48971-5109-4b7f-b81c-02177f6cf06a')).version::text$q$);
+-- GRID 4: after the audit saves. 4 documents (A, B, C and the hand-loaded zz-fourth); C v2 and A v4 add two hidden history rows.
+select pg_temp.grid('G4', '{"Troy":[4,6],"Nina":[4,6],"Mark":[1,0],"Javier":[1,0],"others":[0,0]}');
+
+-- ── THE LOAD STATEMENT (02_load_policy_template.sql), run as the owner ───────
+-- Same statement, with the placeholders filled in. Then an editor saves once.
+select pg_temp.o('L01 load statement creates one document at version 1, visibility stated, audit null', 'OK 1 | executives | null | null',
+  $q$insert into public.security_policy (slug, title, body, effective_date, owner_name, visibility)
+     values ('zz-loaded', 'ZZ Loaded Policy', $policy_body$1. One
+2. Two
+   a) indented$policy_body$, date '2026-12-01', 'Troy Johnson', 'executives')
+     returning version::text || ' | ' || visibility || ' | ' || coalesce(updated_by::text, 'null') || ' | ' || coalesce(updated_by_login::text, 'null')$q$);
+insert into zz_r(test, expected, actual)
+select 'L02 loaded text keeps its line breaks and numbering, and no history row exists yet',
+       E'1. One\n2. Two\n   a) indented | history=0',
+       p.body || ' | history=' || (select count(*) from public.security_policy_version v where v.policy_id = p.id)::text
+from public.security_policy p where p.slug = 'zz-loaded';
+select pg_temp.t('L03 Mark sees the loaded (executives) document', '1', 'authenticated', 'd3010beb-6d93-410c-a540-d596848d8e50',
+  $q$select count(*)::text from public.security_policy where slug = 'zz-loaded'$q$);
+select pg_temp.t('L04 first edit by Nina works', 'OK 2', 'authenticated', '7c46209b-2489-4f63-a2eb-8dacb8e0f1a0',
+  $q$select (public.security_policy_save((select id from public.security_policy where slug = 'zz-loaded'),'ZZ Loaded Policy','changed',null,'first edit',1,'executives')).version::text$q$);
+insert into zz_r(test, expected, actual)
+select 'L05 the first edit created exactly one history row: the loaded v1, hand-loaded (no identities)', '1 | 1 | null',
+       count(*)::text || ' | ' || min(version)::text || ' | ' || coalesce(min(saved_by_login::text), 'null')
+from public.security_policy_version v where v.policy_id = (select id from public.security_policy where slug = 'zz-loaded');
+select pg_temp.o('L06 a hand-made version-1 history row collides with the real one (so never insert one)', '23505',
+  $q$insert into public.security_policy_version (policy_id, version, title, body, visibility)
+     select id, 1, 't', 'b', 'executives' from public.security_policy where slug = 'zz-loaded'$q$);
 
 -- ── report ──────────────────────────────────────────────────────────────────
 create function pg_temp.verdict(p_expected text, p_actual text) returns text language sql immutable as $f$
