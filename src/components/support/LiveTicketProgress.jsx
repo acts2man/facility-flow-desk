@@ -1,5 +1,5 @@
-import React from "react";
-import { useQuery } from "@tanstack/react-query";
+import React, { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent } from "@/components/ui/card";
 import { supabase } from "@/lib/supabaseClient";
 import { activeTicketRows, PIPELINE_STEPS, ticketProgress } from "@/lib/aiDeveloperTicketProgress";
@@ -13,6 +13,8 @@ const formatAge = (stamp) => {
 };
 
 export default function LiveTicketProgress() {
+  const qc = useQueryClient();
+  const [syncError, setSyncError] = useState("");
   const { data, isLoading, error, dataUpdatedAt } = useQuery({
     queryKey: ["ai-dev-ticket-progress"],
     queryFn: async () => {
@@ -24,6 +26,35 @@ export default function LiveTicketProgress() {
     refetchIntervalInBackground: false,
   });
   const rows = activeTicketRows(data);
+  const pendingIds = rows
+    .filter(row => row.link?.kind === "assess" &&
+      ["sent", "accepted", "investigating"].includes(row.link.status) &&
+      !row.assessment?.classification)
+    .map(row => row.link.issue_number).filter(Boolean).sort().join(",");
+  // Restore assessment results when the webhook was lost or the body was cut.
+  useEffect(() => {
+    if (!pendingIds) return;
+    let cancelled = false, working = false;
+    const reconcile = async () => {
+      if (cancelled || working || document.visibilityState === "hidden") return;
+      working = true;
+      try {
+        const { error } = await supabase.functions.invoke("ai-dev-ticket-reconcile", {
+          body: { action: "reconcile_automatic_tickets" },
+        });
+        if (error) throw error;
+        if (!cancelled) {
+          setSyncError("");
+          await qc.invalidateQueries({ queryKey: ["ai-dev-ticket-progress"] });
+        }
+      } catch (e) {
+        if (!cancelled) setSyncError(e?.message || "Could not synchronize ticket results");
+      } finally { working = false; }
+    };
+    const initial = setTimeout(reconcile, 1000);
+    const interval = setInterval(reconcile, 45000);
+    return () => { cancelled = true; clearTimeout(initial); clearInterval(interval); };
+  }, [pendingIds, qc]);
   return <Card className="rounded-2xl border-[#dfe5ef] shadow-none" data-testid="live-ticket-progress">
     <CardContent className="space-y-3 py-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -38,6 +69,7 @@ export default function LiveTicketProgress() {
         </span>
       </div>
       {error && <p className="text-sm text-destructive" role="alert">Ticket progress unavailable: {error.message}</p>}
+      {syncError && <p className="text-xs text-amber-800" role="alert">GitHub synchronization needs attention: {syncError}. The ticket list will continue refreshing.</p>}
       {!isLoading && !error && !rows.length && <p className="text-sm text-muted-foreground">No currently tracked help-ticket runs.</p>}
       {rows.map(row => {
         const progress = ticketProgress(row);
