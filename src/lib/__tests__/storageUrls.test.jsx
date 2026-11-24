@@ -1,0 +1,127 @@
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  SIGN_ON_READ_BUCKETS,
+  clearSignedUrlCache,
+  needsSigning,
+  parseStorageUrl,
+  resolveStorageRef,
+  resolveStorageUrl,
+} from "@/lib/storageUrls";
+import SignedImage from "@/components/ui/SignedImage";
+
+const BASE = "https://ntkmjjfjlipdqxkykrtw.supabase.co/storage/v1/object";
+const PUB = `${BASE}/public/resident-documents/abc/1700-My_File.pdf`;
+
+beforeEach(() => clearSignedUrlCache());
+
+describe("parseStorageUrl", () => {
+  it("reads the public, sign and authenticated shapes", () => {
+    expect(parseStorageUrl(PUB)).toEqual({ bucket: "resident-documents", path: "abc/1700-My_File.pdf" });
+    expect(parseStorageUrl(`${BASE}/sign/billing-documents/x/y.png?token=abc`)).toEqual({
+      bucket: "billing-documents",
+      path: "x/y.png",
+    });
+    expect(parseStorageUrl(`${BASE}/authenticated/care-home-files/a/b.pdf`)).toEqual({
+      bucket: "care-home-files",
+      path: "a/b.pdf",
+    });
+  });
+
+  it("decodes percent-escapes in the path", () => {
+    expect(parseStorageUrl(`${BASE}/public/resident-documents/a%20b/c%2B1.pdf`).path).toBe("a b/c+1.pdf");
+  });
+
+  it("returns null for anything that is not a storage object url", () => {
+    for (const v of [null, undefined, "", "   ", 42, "https://example.com/a.pdf", "blob:http://x/1", "data:image/png;base64,AA", "abc/def.pdf", `${BASE}/public/only-bucket`, `${BASE}/public/bucket/`]) {
+      expect(parseStorageUrl(v)).toBeNull();
+    }
+  });
+});
+
+describe("resolveStorageRef", () => {
+  it("uses the url's own bucket, and a given bucket only for a bare path", () => {
+    expect(resolveStorageRef(PUB, "billing-documents").bucket).toBe("resident-documents");
+    expect(resolveStorageRef("/a/b.pdf", "billing-documents")).toEqual({ bucket: "billing-documents", path: "a/b.pdf" });
+    expect(resolveStorageRef("a/b.pdf")).toBeNull();
+    expect(resolveStorageRef("https://example.com/a.pdf", "billing-documents")).toBeNull();
+    expect(resolveStorageRef("blob:abc", "billing-documents")).toBeNull();
+  });
+});
+
+describe("today's behaviour: nothing is signed", () => {
+  it("SIGN_ON_READ_BUCKETS is empty until the owner flips a bucket", () => {
+    expect([...SIGN_ON_READ_BUCKETS]).toEqual([]);
+  });
+
+  it("returns every value unchanged and never calls the signer", async () => {
+    const signer = vi.fn();
+    for (const v of [PUB, `${BASE}/sign/billing-documents/x.png?token=t`, "https://example.com/x.pdf", "blob:abc", "", null, undefined]) {
+      expect(await resolveStorageUrl(v, { bucket: "billing-documents", signer })).toBe(v ?? "");
+    }
+    expect(signer).not.toHaveBeenCalled();
+    expect(needsSigning(PUB)).toBe(false);
+  });
+});
+
+describe("once a bucket is flipped", () => {
+  const flipped = new Set(["resident-documents"]);
+
+  it("signs legacy public urls and bare paths in that bucket only", async () => {
+    const signer = vi.fn(async (b, p) => `https://signed/${b}/${p}?t=1`);
+    expect(await resolveStorageUrl(PUB, { signBuckets: flipped, signer })).toBe(
+      "https://signed/resident-documents/abc/1700-My_File.pdf?t=1",
+    );
+    expect(await resolveStorageUrl("q/r.pdf", { bucket: "resident-documents", signBuckets: flipped, signer })).toBe(
+      "https://signed/resident-documents/q/r.pdf?t=1",
+    );
+    const other = `${BASE}/public/resident-photos/p/1.jpg`;
+    expect(await resolveStorageUrl(other, { signBuckets: flipped, signer })).toBe(other);
+    expect(signer).toHaveBeenCalledTimes(2);
+  });
+
+  it("re-signs an old signed url from its path (the expired token is ignored)", async () => {
+    const signer = vi.fn(async () => "https://signed/new");
+    const old = `${BASE}/sign/resident-documents/a/b.pdf?token=expired`;
+    expect(await resolveStorageUrl(old, { signBuckets: flipped, signer })).toBe("https://signed/new");
+    expect(signer).toHaveBeenCalledWith("resident-documents", "a/b.pdf", 3600);
+  });
+
+  it("caches, shares one in-flight request, and refreshes before expiry", async () => {
+    let t = 1_000_000;
+    const now = () => t;
+    const signer = vi.fn(async () => `https://signed/${t}`);
+    const o = { signBuckets: flipped, signer, now, expiresIn: 3600 };
+    const [a, b] = await Promise.all([resolveStorageUrl(PUB, o), resolveStorageUrl(PUB, o)]);
+    expect(a).toBe(b);
+    expect(signer).toHaveBeenCalledTimes(1);
+    await resolveStorageUrl(PUB, o);
+    expect(signer).toHaveBeenCalledTimes(1); // cache hit
+    t += 3600 * 1000 - 30 * 1000; // inside the 60s refresh margin
+    await resolveStorageUrl(PUB, o);
+    expect(signer).toHaveBeenCalledTimes(2);
+  });
+
+  it("falls back to the stored value if signing fails", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const signer = vi.fn(async () => {
+      throw new Error("nope");
+    });
+    expect(await resolveStorageUrl(PUB, { signBuckets: flipped, signer })).toBe(PUB);
+    warn.mockRestore();
+  });
+});
+
+describe("<SignedImage />", () => {
+  it("renders the stored url unchanged while the bucket is public", () => {
+    const html = renderToStaticMarkup(<SignedImage src={PUB} alt="x" className="c" />);
+    expect(html).toContain(`src="${PUB}"`);
+    expect(html).toContain('alt="x"');
+    expect(html).toContain('class="c"');
+  });
+
+  it("renders nothing for a blank value", () => {
+    expect(renderToStaticMarkup(<SignedImage src="" />)).toBe("");
+  });
+});
