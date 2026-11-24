@@ -116,6 +116,12 @@ export default function AiTriagePanel({ assessment, ticket, onRefetch, onUseRepl
     }
   }, [ticket?.id, onRefetch]);
 
+  // Declared before the early return below: the "no diagnosis yet" branch reads it too, and a ticket that was just saved
+  // always lands there. Reading a const above its declaration throws "Cannot access ... before initialization".
+  // Once the AI Developer has assessed the ticket, this panel is history: it was produced from the wording alone, without
+  // reading the code. It is kept (never deleted) so the trail stays, but it must not read as the engineering verdict.
+  const superseded = diagnosisIsSuperseded(assessment);
+
   // ── No diagnosis yet ──────────────────────────────────────────────────────
   if (!dx) {
     return (
@@ -163,9 +169,6 @@ export default function AiTriagePanel({ assessment, ticket, onRefetch, onUseRepl
   const clarifying = Array.isArray(eng?.clarifying_questions) ? eng.clarifying_questions.filter(Boolean) : [];
   const indep = eng?.independent_check && typeof eng.independent_check === "object" ? eng.independent_check : null;
   const draftedReply = dx.drafted_reply || "";
-  // Once the AI Developer has assessed the ticket, this panel is history: it was produced from the wording alone, without
-  // reading the code. It is kept (never deleted) so the trail stays, but it must not read as the engineering verdict.
-  const superseded = diagnosisIsSuperseded(assessment);
 
   return (
     <Card className={superseded ? "mb-4 border-slate-200 bg-slate-50/60" : "mb-4 border-indigo-200 bg-indigo-50/30"}>
