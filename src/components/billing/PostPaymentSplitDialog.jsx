@@ -1322,7 +1322,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
               {multiResident ? `${residentName(sec.resident)} — ` : ""}PNI deposit
             </span>
             <span className="text-xs text-muted-foreground">
-              Carve a Personal &amp; Incidental deposit for this resident. It deposits into this LLC's bank account and posts to their PNI ledger, linked to the check.
+              Carve a Personal &amp; Incidental deposit for this resident. {cashNotDeposited ? "The cash is kept outside the bank and recorded on the PNI ledger." : "It deposits into this LLC’s bank account and posts to the PNI ledger."} Both portions remain linked to this check.
             </span>
           </span>
         </label>
@@ -1698,7 +1698,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
                           Cash — not deposited
                         </span>
                         <span className="text-xs text-muted-foreground">
-                          The check was cashed and the cash kept — it settles the invoice(s) but never hits the bank, so it is excluded from deposit matching and tracked for owner-draw vs 1099.
+                          The check was cashed and the cash kept — invoice and PNI portions are excluded from deposit matching and tracked for owner-draw vs 1099.
                         </span>
                       </span>
                     </label>
