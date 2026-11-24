@@ -1,6 +1,7 @@
 -- DRAFT - NOT APPLIED, NOT RUN. Reviewed by the owner before it merges (see the "needs Troy's decision" list in
 -- docs/agent/RLS_EIGHT_OPEN_TABLES.md). Proof script (rolled back, to be run only on the owner's "go"):
--- supabase/tests/rls_eight_open_tables/01_rollback_test.sql
+-- supabase/tests/rls_eight_open_tables/01_rollback_test.sql   (the one-step undo: supabase/rollbacks/20261124033500_rollback_rls_close_eight_open_tables.sql,
+-- NOT in this folder, so a merge can never apply it)
 --
 -- Eight tables have row security OFF and no policy, and give every signed-in login SELECT / INSERT / UPDATE / DELETE
 -- plus TRUNCATE, REFERENCES and TRIGGER (TRUNCATE is not subject to RLS at all). `anon` holds nothing on any of them.
@@ -50,13 +51,18 @@
 --   * staff_payroll_adjustment: Expense Coding's ride-advance link writes ride_bank_transaction_id from the browser.
 --     That is now payroll tier only. (Today the client already strips `amount` for accounting_manager / RSC, so the
 --     suggestion could not have matched for them - see the doc.)
---   * staff_payroll_adjustment: a floor role's "outstanding adjustments" list no longer shows Extra Days rows.
+--   * staff_payroll_adjustment: a floor role reads the TABLE for dollar rows only. Extra Days rows reach them through the
+--     view public.staff_payroll_adjustment_floor (owner decision 2026-11-24): the row is visible, `amount` and the
+--     free-text `description` (which carries the typed note) are NULL on a days row. The dialog's outstanding list
+--     reads that view for every seat that cannot see pay rates (src/lib/payrollAdjustments.js).
 --   * Access that exists today ONLY through a tab_access token is honoured where the app's gate honours it:
 --     'Residents' (resident tables), 'Placement' (via can_access_pipeline), 'Finance' / 'Bank Activity' / 'Setup'
 --     (cardholder_contact). A 'Communications' token alone does NOT open resident_contact.
 --
 -- ORDERING. This file must carry a version later than max(version) in the live ledger at merge time
--- (20261123193813 when it was drafted, 2026-11-24). Re-check immediately before merging (CLAUDE.md section 0A rule 3).
+-- (20261123193813 when it was drafted, 2026-11-24). The other open migrations on branches on 2026-11-24 topped out at
+-- 20261124032000; this file is stamped after them. Re-check the ledger and the open branches immediately before merging
+-- (CLAUDE.md section 0A rule 3).
 
 -- 1. Gates ---------------------------------------------------------------------------------------------------------
 
@@ -309,6 +315,40 @@ create policy staff_payroll_adjustment_update_payroll on public.staff_payroll_ad
   using (public.can_manage_payroll_adjustments()) with check (public.can_manage_payroll_adjustments());
 -- No DELETE policy: nothing in the client deletes an adjustment; SECURITY DEFINER functions and service_role still can.
 
+-- The floor-role window onto adjustments, INCLUDING Extra Days rows, without the figures that would reveal a pay rate.
+-- RLS cannot hide one column, so this is a second, narrower door (the same pattern as public.billing_profile_operational,
+-- migration 20261123034500). It is deliberately NOT security_invoker: it is the interface a floor role is allowed, it runs
+-- as its owner, and the ONLY row filter is can_adjust_staff_pay() - the same home-scoped rule as the table policies.
+--   * a DOLLAR row (days_count is null) shows everything the table policy already shows;
+--   * an EXTRA DAYS row shows that it exists, how many days, which day it is for, which company and period, but
+--     amount IS NULL (amount / days_count = the daily rate) and description IS NULL (it carries the typed note,
+--     `Extra Days Payout - N day(s). <note>`, which can contain a figure).
+-- The payroll tier reads the table, not this view, and gets no rows from it (it is not a floor role). SELECT only:
+-- no INSERT / UPDATE / DELETE grant, so the auto-updatable view cannot be used to write around the table's policies.
+create or replace view public.staff_payroll_adjustment_floor as
+select a.id,
+       a.staff_id,
+       a.llc_id,
+       a.period_start,
+       a.period_end,
+       a.adjustment_type,
+       case when a.days_count is null then a.amount      end as amount,
+       case when a.days_count is null then a.description end as description,
+       a.days_count,
+       a.applied,
+       a.service_date,
+       a.approved_by,
+       a.created_at
+  from public.staff_payroll_adjustment a
+ where public.can_adjust_staff_pay(a.staff_id, a.llc_id);
+
+revoke all on public.staff_payroll_adjustment_floor from public, anon, authenticated;
+grant select on public.staff_payroll_adjustment_floor to authenticated;
+grant all on public.staff_payroll_adjustment_floor to service_role;
+
+comment on view public.staff_payroll_adjustment_floor is
+  'Home Director / Team Lead window onto staff_payroll_adjustment for caregivers at their own homes. amount and description are NULL on Extra Days (days_count not null) rows. Read only. The payroll tier reads the table.';
+
 -- 3. Table privileges -----------------------------------------------------------------------------------------------
 revoke all on public.resident_contact, public.resident_status_history, public.resident_transportation,
               public.resident_transportation_profile, public.lead_condition, public.cardholder_contact,
@@ -339,4 +379,14 @@ begin
       raise exception 'authenticated still holds truncate/references/trigger on %', t;
     end if;
   end loop;
+  -- the floor view is read-only and closed to anon
+  if has_table_privilege('anon', 'public.staff_payroll_adjustment_floor', 'select,insert,update,delete') then
+    raise exception 'anon holds a privilege on staff_payroll_adjustment_floor';
+  end if;
+  if has_table_privilege('authenticated', 'public.staff_payroll_adjustment_floor', 'insert,update,delete,truncate,references,trigger') then
+    raise exception 'authenticated can write through staff_payroll_adjustment_floor';
+  end if;
+  if not has_table_privilege('authenticated', 'public.staff_payroll_adjustment_floor', 'select') then
+    raise exception 'authenticated cannot read staff_payroll_adjustment_floor';
+  end if;
 end $check$;

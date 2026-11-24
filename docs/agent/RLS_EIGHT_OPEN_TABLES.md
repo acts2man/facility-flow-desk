@@ -1,17 +1,18 @@
 # Closing eight open tables (row security OFF, no policies)
 
-**Status: DRAFT. Nothing was applied, merged, deployed or run.** Drafted 2026-11-24 from `origin/main` **`4af477c`** (PR #1112 merge); branch `claude/hopeful-bardeen-oyx2lj` started at that same commit.
+**Status: DRAFT. Nothing applied, merged or deployed. The dry run has been run on live only inside rolled-back transactions.** Drafted 2026-11-24 from `origin/main` **`4af477c`** (PR #1112 merge); branch `claude/hopeful-bardeen-oyx2lj` started at that same commit.
 
 | File | What it is | Run? |
 |---|---|---|
-| `supabase/migrations/20261124011000_rls_close_eight_open_tables.sql` | the migration | **No** |
-| `supabase/tests/rls_eight_open_tables/01_rollback_test.sql` | rolled-back dry run, 16 logins | **No - waits for "go"** |
+| `supabase/migrations/20261124033500_rls_close_eight_open_tables.sql` | the migration | **No** |
+| `supabase/tests/rls_eight_open_tables/01_rollback_test.sql` | rolled-back dry run, 16 logins, view cases, rollback proof | run on live twice (see section 6) |
+| `supabase/rollbacks/20261124033500_rollback_rls_close_eight_open_tables.sql` | one-step undo; **outside** `supabase/migrations/` so a merge cannot apply it | **No** |
 
 Tags: **[VERIFIED]** = read from live Supabase (project `ntkmjjfjlipdqxkykrtw`, SELECT only) or from the repo file named, this session. **[REPORTED]** = stated by you or by a repo document, not re-checked. **[INFERRED]** = my reading of code or data, not observed.
 
 ## 0. What was checked
 
-- **[VERIFIED]** Live ledger max version `20261123193813` (`ride_advance_link`, `created_by = null`). The migration is stamped `20261124011000`, later than that. Re-check the ledger right before merge (CLAUDE.md 0A rule 3).
+- **[VERIFIED]** Live ledger max version `20261123193813` (`ride_advance_link`, `created_by = null`). The migration is stamped `20261124033500`, later than that. Re-check the ledger right before merge (CLAUDE.md 0A rule 3).
 - **[VERIFIED]** All eight tables: `relrowsecurity = false`, 0 policies. `authenticated` holds SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES and TRIGGER; `service_role` the same; **`anon` holds nothing**. Row counts: cardholder_contact 26, lead_condition 0, resident_contact 5, resident_status_history 0, resident_transportation 33, resident_transportation_profile 81, staff_llc_ach_enrollment 259, staff_payroll_adjustment 73.
 - **[VERIFIED]** `postgres`, `service_role` and `supabase_admin` have `BYPASSRLS`; `authenticated` and `anon` do not. So definer functions (owner `postgres`), triggers, pg_cron and edge functions using the service role are unaffected by enabling RLS.
 - **[VERIFIED]** **No edge function and no script** under `supabase/functions` or `scripts` mentions any of the eight tables or their entity names. Every client access is the logged-in user's browser session (`src/api/supabaseEntities.js` adapter or `supabase.from(...)`), never the service role.
@@ -97,7 +98,7 @@ New gates (all SECURITY DEFINER, `search_path = public`, read `auth.uid()` only,
 
 ## 3. Migration
 
-`supabase/migrations/20261124011000_rls_close_eight_open_tables.sql`, **drafted, not run.**
+`supabase/migrations/20261124033500_rls_close_eight_open_tables.sql`, **drafted, not run.**
 - Passed the repo's two static guards: `node scripts/lint-migrations.mjs` (no duplicate version, no privileged-catalog write) and `node scripts/lint-definer-grants.mjs` (every new definer function revokes PUBLIC/anon). **[VERIFIED]** Neither executes SQL.
 - **Not checked:** that the SQL parses and behaves on Postgres. I did not run it anywhere, including a scratch database, because you said not to run it. That is the job of the dry run.
 - It ends with a self-check block that raises (and so aborts the deploy) unless RLS is on, every table has a policy, `anon` holds nothing and `authenticated` holds no TRUNCATE / REFERENCES / TRIGGER.
@@ -118,3 +119,40 @@ New gates (all SECURITY DEFINER, `search_path = public`, read `auth.uid()` only,
 - **Nothing is "done" or "safe".** The migration has not been parsed or executed by Postgres, and the dry run has not run.
 - Column-level exposure is unchanged (RLS is row-level).
 - Other open tables in the schema (CLAUDE.md **[REPORTED]** 112 live policies are literally `true`; I did not re-count them) are out of scope.
+
+
+## 6. Update 2026-11-24 (after the first dry runs)
+
+### Extra Days view (owner decision: Home Directors and Team Leads keep seeing their own homes' Extra Days rows, no figures)
+- `public.staff_payroll_adjustment_floor` (in the migration): rows where `can_adjust_staff_pay(staff_id, llc_id)`; **`amount` and `description` are NULL on a days row** (`days_count` is kept, so "2 days" still shows); read only (`SELECT` granted to `authenticated`, nothing else). The table policy for those two roles is unchanged (dollar rows only).
+- Client: `getOutstandingAdjustments(staffId, { floorView })` reads the view for any seat without `canViewPayRates`, with a deploy-window fallback to the old table read if the view does not exist yet; the dialog prints "Extra Days payout" when `description` is NULL. `src/lib/__tests__/adjustmentFloorView.test.js` pins the view, the grants, the rollback location and the client read (8 tests; 138 passed across the four related suites).
+
+### Dry run results to date (rolled back; live compared to snapshot after each)
+- **Run on the earlier draft (7 tables + payroll table, 608 cells): 608/608 PASS.** Accepted by the owner.
+- **Run with the view + rollback proof (768 cells): 752 PASS, 16 ERROR, 2 FAIL. NOT a pass.** Every one of the 18 was a defect in the test script, none in the migration: (a) the view-insert probe named the computed `amount` column, which Postgres refuses before checking privileges (`0A000`) - the probe now names plain columns only; (b) a variable called `k` collided with a column called `k` in the Extra Days RPC probe, so that probe never ran - renamed. All other cells matched, including the view cases for Home Director and Team Lead (see the matrix in the session) and the **rollback proof (RLS off, 0 policies, original per-table ACL md5 `4f886665...`, view and five functions gone)**. A re-run with both fixes was started and **timed out on the Supabase confirmation prompt before it ran**; it has to be re-run before this counts as passed.
+
+### Real logins: what each loses (evaluated by running the real gate functions as each active login, rolled back; 3 inactive logins lose everything, as designed)
+| Login (role) | Loses ALL access to | Limited | staff_payroll_adjustment |
+|---|---|---|---|
+| the Home Director, Una (home_director) | cardholder_contact, staff_llc_ach_enrollment | resident_status_history: no delete, no update | dollar rows + Extra Days via the view, own homes only (29 home-access rows). Keeps resident_contact, resident_transportation(+profile), lead_condition **only through her `Residents` and `Placement` tab grants** |
+| the two Team Leads (compliance_manager) | staff_llc_ach_enrollment | none | dollar rows + Extra Days via the view, own homes only (29 home-access rows each) |
+| the Accounting Manager (accounting_manager, + RSC, placement_agent) | staff_llc_ach_enrollment | rsh no delete/update | **none** (no access to the table) |
+| the Resident Services Coordinator | staff_llc_ach_enrollment | rsh no delete/update | none |
+| the two Placement Agents | cardholder_contact, staff_llc_ach_enrollment | rsh no delete/update | none |
+| the one active caregiver login | all seven: resident_contact, resident_status_history, resident_transportation, resident_transportation_profile, lead_condition, cardholder_contact, staff_llc_ach_enrollment | none | none |
+| the App Manager, the three Executive Directors, the Office Manager | nothing | none | full |
+
+Facts worth knowing: the Team Leads and the accounting login lose the ACH table, which they cannot open any screen for today (ACH Setups is platform-admin only; the staff payroll section is the pay tier). The accounting login's loss of `staff_payroll_adjustment` matters only for the Expense Coding ride-advance link (see decision 2).
+
+### Final migration version
+`20261124033500`: later than the live ledger max (`20261123193813`) and later than every open migration found on other branches on 2026-11-24 (`20261124032000_security_policies`, `20261124013238_mfa_required_default_true`, `20261123235000_ai_developer_project_intake`, `20261123232500_auth_lock_request`); none of those four touches any of the eight tables. **Re-check the ledger and the open branches immediately before merging**, and move the stamp (and the rollback file's name) if anything later has landed.
+
+### After-merge screen test (one screen per table; a real non-executive login each; ~15 minutes)
+1. **resident_contact** - Placement Agent (either one): open any resident -> Contacts; add, edit and delete a test contact. Expect it to work. Then as the Home Director (Una, via her Residents grant): open the same list; expect it to show.
+2. **resident_status_history** - Resident Services Coordinator : change a resident's status on the resident edit dialog. Expect it saves with no error (the history insert is silent). Expect a Placement Agent or RSC not to be offered a purge.
+3. **resident_transportation + _profile** - Home Director (Una): open a resident -> PCP & Transportation; add a ride, set a payer, save the MotiveCare ZIP. Expect all to work. Then Accounting: Finance Reports -> Transportation. Expect rows to show.
+4. **lead_condition** - Placement Agent: open a lead -> Pre-Screen, tick two conditions, Save, reopen. Expect the ticks to persist.
+5. **cardholder_contact** - Accounting: Card Holders -> Add Contact -> Save -> Delete. Expect it to work. Then as the RSC: Expense Coding opens a card transaction and shows the card contact (read only).
+6. **staff_llc_ach_enrollment** - Team Lead: open a caregiver's staff page; expect **no** ACH Payees card (pay tier only). Then as an executive (Nina): the same page shows it, and ACH Setups lists enrollments.
+7. **staff_payroll_adjustment** - Home Director (Una): Timecard Approval -> Adjustment on a caregiver at one of her homes. Expect: the "outstanding" list shows any Extra Days row as "N days" with **no dollar figure and no note text**; add a Lyft deduction and see it appear. Repeat for a Team Lead. Then an Executive: sees dollars and the full note.
+Anything that shows an empty list or "permission denied" where a row is expected is a regression. Roll back with the file in `supabase/rollbacks/` (copy it to `supabase/migrations/` under a later version, per CLAUDE.md 0A).
