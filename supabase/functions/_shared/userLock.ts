@@ -3,29 +3,34 @@
  *
  * Plain TypeScript: no Deno globals, no remote imports, every side effect is an
  * injected dependency, so the ORDER of operations and what happens when each one
- * fails is unit-tested (see __tests__/userLock.test.ts) instead of trusted.
+ * fails is unit-tested (see __tests__/userLock.test.ts, whose fake models the
+ * auth_lock_request ROWS and the trigger that writes them).
  *
  * LOCK  (is_active -> false)         UNLOCK (is_active -> true)
  *   1. refuse the owner                1. read the Auth ban state
  *   2. read the Auth ban state         2. flip is_active = true
  *   3. refuse the last administrator   3. ban_duration "none"
  *   4. flip is_active = false          4. verify banned_until is null
- *   5. ban 876000h                     5. close the request
+ *   5. ban 876000h                     5. re-read is_active, close the request
  *   6. end sessions + refresh tokens
  *   7. verify banned_until is future
- *   8. close the request
+ *   8. re-read is_active, close the request
  *
- * The flip ALWAYS comes first, so:
- *   - A refusal by the database (owner / last administrator) happens before any
- *     Auth call: banned_until is never touched.
- *   - "ban succeeds, flip fails" cannot happen: the ban is only attempted after
- *     the flip succeeded.
- *   - "flip succeeds, Auth step fails" is undone: flip back, then restore the
- *     ban state we found. The UI is told what really happened (`partial`).
+ * The flip ALWAYS comes first, so a database refusal (owner / last
+ * administrator) happens before any Auth call: banned_until is never touched.
+ * "Ban succeeds, flip fails" cannot happen: the ban is only attempted after the
+ * flip succeeded.
  *
- * Fail-closed bias for the one case that cannot be fully undone: the account is
- * left deactivated / banned, with a `failed` request that User Management lists
- * and retries. It is never left active-and-unbanded by a failed lock.
+ * QUEUE RULES (auth_lock_request):
+ *   - The trigger SUPERSEDES every open row for the user on each is_active
+ *     change and queues one pending row for the NEW state. So a run's own row can
+ *     already be superseded by someone else's change.
+ *   - Whenever a run cannot finish, it leaves an OPEN (failed) row for the
+ *     state the user is in NOW, inserting one if none matches (closeRequests).
+ *     A lock row is re-run automatically when an administrator opens User
+ *     Management. An UNLOCK row is never run automatically: unbanning happens
+ *     only when an administrator clicks it (see planRetry).
+ *   - A request is closed `done` only after the Auth state was read back.
  */
 
 export const OWNER_USER_ID = "41e48971-5109-4b7f-b81c-02177f6cf06a";
@@ -52,8 +57,10 @@ export interface LockFailure {
   message: string;
   /** The flip was undone and the Auth state restored: nothing changed. */
   rolled_back: boolean;
-  /** Something could not be undone. A failed request is queued for retry. */
+  /** Something could not be undone / confirmed. A failed request is queued. */
   partial: boolean;
+  /** Which request was left open (what a retry will try to do), if any. */
+  queued: LockAction | null;
 }
 
 export interface LockSuccess {
@@ -75,6 +82,8 @@ export interface ProfileRow {
 
 export type Step<T = Record<string, never>> = ({ ok: true } & T) | { ok: false; error: string; hint?: string | null };
 
+export type CloseStatus = "done" | "failed" | "superseded";
+
 export interface LockDeps {
   getProfile(id: string): Promise<ProfileRow | null>;
   isAdmin(id: string): Promise<boolean>;
@@ -84,10 +93,15 @@ export interface LockDeps {
   setActive(id: string, value: boolean): Promise<Step>;
   setBan(id: string, duration: string): Promise<Step<{ banned_until: string | null }>>;
   revokeSessions(id: string): Promise<Step<{ detail?: unknown }>>;
+  /**
+   * Update the OPEN (pending/failed) requests of this user and action. When
+   * `status` is `failed` and NO open row matches, a failed row is inserted, so
+   * a failure can never vanish from the queue.
+   */
   closeRequests(
     id: string,
     action: LockAction,
-    status: "done" | "failed",
+    status: CloseStatus,
     info: { error?: string; banned_until?: string | null },
   ): Promise<void>;
   now(): number;
@@ -109,11 +123,23 @@ const REASONS: Partial<Record<LockErrorCode, string>> = {
   last_administrator: "This is the last active administrator.",
 };
 
-export function userMessage(action: LockAction, code: LockErrorCode, partial = false): string {
+export const UNKNOWN_TEXT =
+  "Could not confirm this change. It may or may not have been applied: check the list, and use Retry in the notice at the top of this page if one appears.";
+
+export function userMessage(
+  action: LockAction,
+  code: LockErrorCode,
+  partial = false,
+  queued: LockAction | null = null,
+): string {
   if (partial) {
-    return action === "lock"
-      ? "The lock was only partly applied and will be retried. Use Retry in the notice at the top of this page."
-      : "The unlock was only partly applied and will be retried. Use Retry in the notice at the top of this page.";
+    if (queued === "lock") {
+      return "This login is deactivated, but its sign-in could not be locked yet. It will be retried when an administrator opens User Management.";
+    }
+    if (queued === "unlock") {
+      return "This login is active, but its sign-in could not be unlocked. Use Retry in the notice at the top of this page to finish.";
+    }
+    return "The change was only partly applied. Check the list and use Retry in the notice at the top of this page.";
   }
   const head = action === "lock"
     ? "Could not lock this login. No change was made."
@@ -125,16 +151,18 @@ export function userMessage(action: LockAction, code: LockErrorCode, partial = f
 function fail(
   action: LockAction,
   code: LockErrorCode,
-  o: { rolled_back?: boolean; partial?: boolean } = {},
+  o: { rolled_back?: boolean; partial?: boolean; queued?: LockAction | null } = {},
 ): LockFailure {
   const partial = o.partial === true;
+  const queued = o.queued ?? null;
   return {
     ok: false,
     action,
     code,
-    message: userMessage(action, code, partial),
+    message: userMessage(action, code, partial, queued),
     rolled_back: o.rolled_back === true,
     partial,
+    queued,
   };
 }
 
@@ -142,6 +170,43 @@ function mapFlipFailure(hint?: string | null): LockErrorCode {
   if (hint === "owner_account") return "owner_account";
   if (hint === "last_active_administrator") return "last_administrator";
   return "flip_failed";
+}
+
+async function reread(d: LockDeps, id: string): Promise<ProfileRow | null> {
+  try {
+    return await d.getProfile(id);
+  } catch (_e) {
+    return null;
+  }
+}
+
+/**
+ * Flip is_active. A database REFUSAL (owner / last administrator) is definitive.
+ * Any other error is ambiguous - the update may have committed while the reply
+ * was lost - so the profile is read back before deciding nothing changed.
+ */
+async function flip(
+  id: string,
+  value: boolean,
+  d: LockDeps,
+): Promise<{ ok: true } | { ok: false; hint: string | null; unknown: boolean }> {
+  const f = await d.setActive(id, value);
+  if (f.ok) return { ok: true };
+  if (f.hint === "owner_account" || f.hint === "last_active_administrator") {
+    return { ok: false, hint: f.hint, unknown: false };
+  }
+  try {
+    const p = await d.getProfile(id);
+    if (p && p.is_active === value) return { ok: true };
+    return { ok: false, hint: f.hint ?? null, unknown: false };
+  } catch (_e) {
+    return { ok: false, hint: f.hint ?? null, unknown: true };
+  }
+}
+
+/** The queue action that matches where the user is NOW (fail-closed when unknown). */
+function currentAction(seen: ProfileRow | null): LockAction {
+  return seen?.is_active === true ? "unlock" : "lock";
 }
 
 // ── LOCK ────────────────────────────────────────────────────────────────────
@@ -160,8 +225,14 @@ export async function runLock(id: string, d: LockDeps): Promise<LockResult> {
     if ((await d.isAdmin(id)) && (await d.countOtherAdmins(id)) === 0) {
       return fail("lock", "last_administrator");
     }
-    const f = await d.setActive(id, false);
-    if (!f.ok) return fail("lock", mapFlipFailure(f.hint)); // nothing banned yet
+    const f = await flip(id, false, d);
+    if (!f.ok) {
+      if (f.unknown) {
+        await d.closeRequests(id, "lock", "failed", { error: "could not confirm the is_active update" });
+        return fail("lock", "flip_failed", { partial: true, queued: "lock" });
+      }
+      return fail("lock", mapFlipFailure(f.hint)); // nothing banned yet
+    }
     flipped = true;
   }
 
@@ -178,12 +249,13 @@ export async function runLock(id: string, d: LockDeps): Promise<LockResult> {
   if (!isFuture(after.banned_until, d.now())) return undo("verify_failed", "banned_until is not in the future");
 
   // Another administrator may have changed this user while we worked. Do not
-  // report success over a state that no longer matches; leave the newest
-  // request open so the retry on page load converges Auth to is_active.
-  const seen = await d.getProfile(id);
+  // report success over a state that no longer matches: leave an OPEN request
+  // for where the user is NOW (our own row may have been superseded by theirs).
+  const seen = await reread(d, id);
   if (!seen || seen.is_active !== false) {
-    await d.closeRequests(id, "lock", "failed", { error: "is_active changed while locking" });
-    return fail("lock", "verify_failed", { partial: true });
+    const cur = currentAction(seen);
+    await d.closeRequests(id, cur, "failed", { error: "is_active changed while locking" });
+    return fail("lock", "verify_failed", { partial: true, queued: cur });
   }
 
   await d.closeRequests(id, "lock", "done", { banned_until: after.banned_until });
@@ -196,30 +268,44 @@ async function undoLock(
   o: { flipped: boolean; before: string | null; code: LockErrorCode; error: string },
 ): Promise<LockFailure> {
   if (!o.flipped) {
-    // Retry of an already-inactive account: there is no flip to undo. State is
-    // as before the attempt; the request stays failed for another retry.
+    // Retry of an already-inactive account (or a stale edit form): there is no
+    // flip to undo and the person must stay deactivated. The ban may already be
+    // applied, so only a plain ban failure is "nothing changed".
     await d.closeRequests(id, "lock", "failed", { error: o.error });
-    return fail("lock", o.code);
+    return fail("lock", o.code, o.code === "ban_failed" ? { queued: "lock" } : { partial: true, queued: "lock" });
   }
   // Flip back first (fail-closed ordering: if this fails the account stays
   // deactivated, and the ban we may have applied stays too).
   const back = await d.setActive(id, true);
   if (!back.ok) {
     await d.closeRequests(id, "lock", "failed", { error: `${o.error}; could not restore is_active: ${back.error}` });
-    return fail("lock", o.code, { partial: true });
+    return fail("lock", o.code, { partial: true, queued: "lock" });
   }
-  // Active again. Lift the ban unless a live ban already existed BEFORE this
-  // attempt. A past (expired) timestamp is not a live ban: GoTrue keeps the
-  // column value after expiry, and our 876000h ban must not outlive a rollback.
+  // Active again; the trigger superseded our lock row and queued an unlock row.
   if (!isFuture(o.before, d.now())) {
+    // No LIVE ban before the attempt (an expired timestamp is not live: GoTrue
+    // keeps it after expiry). Lift ours, then READ BACK before closing anything.
     const un = await d.setBan(id, UNLOCK_BAN_DURATION);
-    if (!un.ok) {
-      await d.closeRequests(id, "unlock", "failed", { error: `${o.error}; could not lift ban: ${un.error}` });
-      return fail("lock", o.code, { partial: true });
+    const chk = un.ok ? await d.getBannedUntil(id) : un;
+    if (!un.ok || !chk.ok || isFuture(chk.banned_until, d.now())) {
+      await d.closeRequests(id, "unlock", "failed", { error: `${o.error}; could not lift ban` });
+      return fail("lock", o.code, { partial: true, queued: "unlock" });
     }
+    await d.closeRequests(id, "unlock", "done", { banned_until: null });
+    return fail("lock", o.code, { rolled_back: true });
   }
-  await d.closeRequests(id, "unlock", "done", { banned_until: o.before });
-  return fail("lock", o.code, { rolled_back: true });
+  // A LIVE ban existed before: our 876000h ban replaced its expiry, so put an
+  // equivalent ban back (rounded UP to whole hours), verify, and close the
+  // queued unlock as superseded - the account is exactly as we found it.
+  const hours = Math.max(1, Math.ceil((Date.parse(o.before as string) - d.now()) / 3_600_000));
+  const rs = await d.setBan(id, `${hours}h`);
+  const chk = rs.ok ? await d.getBannedUntil(id) : rs;
+  if (rs.ok && chk.ok && isFuture(chk.banned_until, d.now())) {
+    await d.closeRequests(id, "unlock", "superseded", { banned_until: chk.banned_until });
+    return fail("lock", o.code, { rolled_back: true });
+  }
+  await d.closeRequests(id, "unlock", "failed", { error: `${o.error}; could not restore the earlier ban` });
+  return fail("lock", o.code, { partial: true, queued: "unlock" });
 }
 
 // ── UNLOCK ──────────────────────────────────────────────────────────────────
@@ -233,34 +319,42 @@ export async function runUnlock(id: string, d: LockDeps): Promise<LockResult> {
 
   let flipped = false;
   if (profile.is_active !== true) {
-    const f = await d.setActive(id, true);
-    if (!f.ok) return fail("unlock", "flip_failed"); // ban untouched
+    const f = await flip(id, true, d);
+    if (!f.ok) {
+      if (f.unknown) {
+        await d.closeRequests(id, "unlock", "failed", { error: "could not confirm the is_active update" });
+        return fail("unlock", "flip_failed", { partial: true, queued: "unlock" });
+      }
+      return fail("unlock", "flip_failed"); // ban untouched
+    }
     flipped = true;
   }
 
   const undo = async (code: LockErrorCode, error: string): Promise<LockFailure> => {
     if (!flipped) {
+      // Already active (an explicit retry): nothing to flip back. The unban may
+      // or may not have taken effect, so a failed read-back is partial.
       await d.closeRequests(id, "unlock", "failed", { error });
-      return fail("unlock", code);
+      return fail("unlock", code, code === "verify_failed" ? { partial: true, queued: "unlock" } : { queued: "unlock" });
     }
     const back = await d.setActive(id, false);
     if (!back.ok) {
-      // Active in the app, still banned in Auth: fail-closed (cannot sign in).
+      // Active in the app. The ban state is whatever the failed step left.
       await d.closeRequests(id, "unlock", "failed", { error: `${error}; could not restore is_active: ${back.error}` });
-      return fail("unlock", code, { partial: true });
+      return fail("unlock", code, { partial: true, queued: "unlock" });
     }
     // Deactivated again (the trigger queued a lock request). The unban may have
     // been applied even if we could not read it back, so the ban is RE-APPLIED
     // and verified; the lock request is closed only when that is confirmed.
     const reban = await d.setBan(id, LOCK_BAN_DURATION);
     const rerev = reban.ok ? await d.revokeSessions(id) : reban;
-    const reread = rerev.ok ? await d.getBannedUntil(id) : rerev;
-    if (reban.ok && rerev.ok && reread.ok && isFuture(reread.banned_until, d.now())) {
-      await d.closeRequests(id, "lock", "done", { banned_until: reread.banned_until });
+    const reread2 = rerev.ok ? await d.getBannedUntil(id) : rerev;
+    if (reban.ok && rerev.ok && reread2.ok && isFuture(reread2.banned_until, d.now())) {
+      await d.closeRequests(id, "lock", "done", { banned_until: reread2.banned_until });
       return fail("unlock", code, { rolled_back: true });
     }
     await d.closeRequests(id, "lock", "failed", { error: `${error}; could not re-apply the lock` });
-    return fail("unlock", code, { partial: true });
+    return fail("unlock", code, { partial: true, queued: "lock" });
   };
 
   const un = await d.setBan(id, UNLOCK_BAN_DURATION);
@@ -272,10 +366,11 @@ export async function runUnlock(id: string, d: LockDeps): Promise<LockResult> {
     return undo("verify_failed", "banned_until is still set");
   }
 
-  const seen = await d.getProfile(id);
+  const seen = await reread(d, id);
   if (!seen || seen.is_active !== true) {
-    await d.closeRequests(id, "unlock", "failed", { error: "is_active changed while unlocking" });
-    return fail("unlock", "verify_failed", { partial: true });
+    const cur = currentAction(seen);
+    await d.closeRequests(id, cur, "failed", { error: "is_active changed while unlocking" });
+    return fail("unlock", "verify_failed", { partial: true, queued: cur });
   }
 
   await d.closeRequests(id, "unlock", "done", { banned_until: null });
@@ -291,16 +386,24 @@ export interface RequestRow {
   status: string;
 }
 
+export type RetryPlan = "run" | "stale" | "needs_click";
+
 /**
  * A request is only retried while it still describes what the profile says:
- * a `lock` needs is_active = false, an `unlock` needs is_active = true.
- * Anything else was overtaken by a later change and is closed as stale.
+ * a `lock` needs is_active = false, an `unlock` needs is_active = true; anything
+ * else was overtaken by a later change and is closed as stale.
+ *
+ * AN UNLOCK IS NEVER RUN AUTOMATICALLY. It runs only when it is a FAILED
+ * attempt (an administrator tried it from the UI) AND the caller says an
+ * administrator clicked it (`confirmUnlock`). A pending unlock - which is what a
+ * SQL-made reactivation leaves behind - is never run by the page-load sweep.
  */
-export function planRetry(req: RequestRow, profile: ProfileRow | null): "run" | "stale" {
+export function planRetry(req: RequestRow, profile: ProfileRow | null, opts: { confirmUnlock?: boolean } = {}): RetryPlan {
   if (!profile) return "stale";
   if (req.status !== "pending" && req.status !== "failed") return "stale";
   if (req.action === "lock") return profile.is_active === false ? "run" : "stale";
-  return profile.is_active === true ? "run" : "stale";
+  if (profile.is_active !== true) return "stale";
+  return req.status === "failed" && opts.confirmUnlock === true ? "run" : "needs_click";
 }
 
 // ── request body ────────────────────────────────────────────────────────────
@@ -310,7 +413,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export type ParsedRequest =
   | { kind: "set"; action: LockAction; user_id: string }
   | { kind: "list_pending" }
-  | { kind: "retry"; request_id: string }
+  | { kind: "retry"; request_id: string; confirm_unlock: boolean }
   | { kind: "invalid"; error: string };
 
 export function parseRequest(body: unknown): ParsedRequest {
@@ -319,7 +422,7 @@ export function parseRequest(body: unknown): ParsedRequest {
   if (action === "list_pending") return { kind: "list_pending" };
   if (action === "retry") {
     return typeof b.request_id === "string" && UUID.test(b.request_id)
-      ? { kind: "retry", request_id: b.request_id }
+      ? { kind: "retry", request_id: b.request_id, confirm_unlock: b.confirm_unlock === true }
       : { kind: "invalid", error: "request_id must be a uuid" };
   }
   if (action === "lock" || action === "unlock") {

@@ -99,9 +99,9 @@ describe("set-user-lock function", () => {
   });
   it("the flip always precedes the ban in both directions", () => {
     const lockSrc = logic.slice(logic.indexOf("export async function runLock"), logic.indexOf("async function undoLock"));
-    expect(lockSrc.indexOf("d.setActive(id, false)")).toBeLessThan(lockSrc.indexOf("d.setBan(id, LOCK_BAN_DURATION)"));
+    expect(lockSrc.indexOf("flip(id, false, d)")).toBeLessThan(lockSrc.indexOf("d.setBan(id, LOCK_BAN_DURATION)"));
     const unlockSrc = logic.slice(logic.indexOf("export async function runUnlock"), logic.indexOf("// ── RETRY"));
-    expect(unlockSrc.indexOf("d.setActive(id, true)")).toBeLessThan(unlockSrc.indexOf("d.setBan(id, UNLOCK_BAN_DURATION)"));
+    expect(unlockSrc.indexOf("flip(id, true, d)")).toBeLessThan(unlockSrc.indexOf("d.setBan(id, UNLOCK_BAN_DURATION)"));
   });
   it("no scheduler or second system-caller branch was added", () => {
     expect(code).not.toMatch(/cron\./i);

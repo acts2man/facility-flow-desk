@@ -17,7 +17,7 @@ import { useRef } from "react";
 import FinanceAccessSection from "@/components/admin/FinanceAccessSection";
 import { useAuth } from "@/lib/AuthContext";
 import { canEditUserRoles, canAdministerUserAccounts } from "@/lib/permissions";
-import { applyActiveChange, setLoginActive, sweepPendingLocks, retryPendingLock, listPendingLocks } from "@/lib/userLockClient";
+import { applyActiveChange, setLoginActive, sweepPendingLocks, retryAllFromClick, listPendingLocks } from "@/lib/userLockClient";
 import {
   AVAILABLE_TABS,
   TAB_DESCRIPTIONS,
@@ -64,7 +64,8 @@ export default function UserManagement() {
   const photoInputRef = useRef();
   // Leaver-lock: login (Auth) lock/unlock requests an earlier attempt left open.
   const [pendingLocks, setPendingLocks] = useState([]);
-  const [lockingId, setLockingId] = useState(null);
+  const [lockingIds, setLockingIds] = useState(() => new Set());
+  const [retrying, setRetrying] = useState(false);
 
   useEffect(() => {
     const loadData = async () => {
@@ -107,16 +108,23 @@ export default function UserManagement() {
     }
   };
 
+  // The Retry button is an administrator's click, so a FAILED unlock may be
+  // re-run from here. The page-load sweep above never unlocks anything.
   const handleRetryLocks = async () => {
-    for (const req of pendingLocks) await retryPendingLock(req.id);
-    setPendingLocks(await listPendingLocks());
+    if (retrying) return;
+    setRetrying(true);
+    try {
+      setPendingLocks(await retryAllFromClick(pendingLocks));
+    } finally {
+      setRetrying(false);
+    }
   };
 
   // is_active is changed ONLY through the set-user-lock function, which also
   // bans / un-bans the Auth login. The switch moves only after the function
   // confirms; on any failure the list is returned unchanged (the switch reverts).
   const handleToggleActive = async (userRecord, value) => {
-    setLockingId(userRecord.id);
+    setLockingIds(prev => new Set(prev).add(userRecord.id));
     try {
       const r = await applyActiveChange({ users, userId: userRecord.id, active: value });
       if (!r.ok) {
@@ -124,11 +132,12 @@ export default function UserManagement() {
         if (r.partial) await refreshAfterPartial();
         return;
       }
-      setUsers(r.users);
+      // Functional update: another row's confirmed change must not be overwritten.
+      setUsers(prev => prev.map(u => u.id === userRecord.id ? { ...u, is_active: value } : u));
       setFeedback({ message: `✓ ${userRecord.first_name} ${userRecord.last_name} access ${value ? "enabled" : "disabled"}`, type: "success" });
       setTimeout(() => setFeedback({ message: "", type: "" }), 3000);
     } finally {
-      setLockingId(null);
+      setLockingIds(prev => { const n = new Set(prev); n.delete(userRecord.id); return n; });
     }
   };
 
@@ -224,10 +233,13 @@ export default function UserManagement() {
     try {
       // App Access goes through set-user-lock (is_active + Auth ban + sessions),
       // never through User.update. It runs FIRST, so a refusal saves nothing.
-      if (mayAdminAccounts && editForm.is_active !== (editingUser.is_active === true)) {
+      // Compare with the LATEST value in the list (a row toggle may have moved it
+      // while this dialog was open), not the value the dialog opened with.
+      const currentActive = users.find(u => u.id === editingUser.id)?.is_active === true;
+      if (mayAdminAccounts && editForm.is_active !== currentActive) {
         const lock = await setLoginActive({ userId: editingUser.id, active: editForm.is_active });
         if (!lock.ok) {
-          setEditForm(prev => ({ ...prev, is_active: editingUser.is_active === true }));
+          setEditForm(prev => ({ ...prev, is_active: currentActive }));
           setFeedback({ message: lock.message, type: "error" });
           if (lock.partial) await refreshAfterPartial();
           return;
@@ -309,10 +321,16 @@ export default function UserManagement() {
         <Alert className="mb-4 border-amber-300 bg-amber-50">
           <AlertDescription className="flex items-center justify-between gap-3 text-amber-900">
             <span>
-              {pendingLocks.length} login change{pendingLocks.length === 1 ? " is" : "s are"} not finished
-              (the account's sign-in has not been locked or unlocked yet).
+              {pendingLocks.filter(r => r.action === "lock").length > 0 && (
+                <>{pendingLocks.filter(r => r.action === "lock").length} login(s) deactivated but not locked yet. </>
+              )}
+              {pendingLocks.filter(r => r.action === "unlock").length > 0 && (
+                <>{pendingLocks.filter(r => r.action === "unlock").length} unlock(s) failed: Retry will unlock those accounts.</>
+              )}
             </span>
-            <Button size="sm" variant="outline" onClick={handleRetryLocks}>Retry</Button>
+            <Button size="sm" variant="outline" onClick={handleRetryLocks} disabled={retrying}>
+              {retrying ? "Retrying…" : "Retry"}
+            </Button>
           </AlertDescription>
         </Alert>
       )}
@@ -384,7 +402,7 @@ export default function UserManagement() {
                           <Switch
                             checked={u.is_active === true}
                             onCheckedChange={(val) => handleToggleActive(u, val)}
-                            disabled={!mayAdminAccounts || lockingId === u.id}
+                            disabled={!mayAdminAccounts || lockingIds.has(u.id)}
                             title={mayAdminAccounts ? undefined : "Only an administrator can turn access on or off"}
                           />
                         )}

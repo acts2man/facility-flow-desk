@@ -2,8 +2,9 @@ import { describe, it, expect, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import {
-  LOCK_FAILED_TEXT, UNLOCK_FAILED_TEXT, PARTIAL_TEXT,
+  LOCK_FAILED_TEXT, UNLOCK_FAILED_TEXT, PARTIAL_TEXT, UNKNOWN_TEXT,
   isConfirmed, setLoginActive, applyActiveChange, sweepPendingLocks, invokeSetUserLock,
+  retryPendingLock, retryAllFromClick,
 } from "@/lib/userLockClient";
 
 const NOW = Date.parse("2026-11-23T20:00:00Z");
@@ -31,13 +32,29 @@ describe("success is shown only when the function confirms banned_until", () => 
 });
 
 describe("the toggle reverts on failure", () => {
-  it("returns the SAME list and the exact failure text when the function errors", async () => {
-    const invoke = vi.fn().mockResolvedValue({ ok: false, code: "request_failed" });
+  it("returns the SAME list and the exact failure text when the function REFUSES or fails cleanly", async () => {
+    const invoke = vi.fn().mockResolvedValue({ ok: false, code: "flip_failed" });
     const r = await applyActiveChange({ users: USERS, userId: "a", active: false, invoke, now: NOW });
     expect(r.ok).toBe(false);
     expect(r.users).toBe(USERS); // not even a copy: nothing moved
     expect(r.message).toBe("Could not lock this login. No change was made.");
     expect(r.message).toBe(LOCK_FAILED_TEXT);
+    expect(r.partial).toBe(false);
+  });
+  it("a request that did not come back is UNKNOWN: never 'No change was made', and the page is told to re-read", async () => {
+    for (const reply of [{ ok: false, code: "request_failed", unknown: true }, { ok: false, code: "bad_response", unknown: true },
+      { ok: false, code: "unexpected" }]) {
+      const r = await applyActiveChange({ users: USERS, userId: "a", active: false, invoke: async () => reply, now: NOW });
+      expect(r).toMatchObject({ ok: false, partial: true, unknown: true, message: UNKNOWN_TEXT });
+      expect(r.users).toBe(USERS);
+      expect(r.message).not.toMatch(/No change was made/);
+    }
+  });
+  it("a thrown transport error is unknown too", async () => {
+    const client = { functions: { invoke: async () => { throw new Error("network"); } } };
+    const reply = await invokeSetUserLock({ action: "lock", user_id: "a" }, client);
+    const r = await setLoginActive({ userId: "a", active: false, invoke: async () => reply, now: NOW });
+    expect(r).toMatchObject({ ok: false, unknown: true, partial: true });
   });
   it("a refusal keeps the function's own sentence (owner / last administrator)", async () => {
     const invoke = async () => ({ ok: false, code: "last_administrator", message: "Could not lock this login. No change was made. This is the last active administrator." });
@@ -55,10 +72,15 @@ describe("the toggle reverts on failure", () => {
     const r = await setLoginActive({ userId: "a", active: true, invoke: async () => ({ ok: false }), now: NOW });
     expect(r).toMatchObject({ ok: false, message: UNLOCK_FAILED_TEXT, partial: false });
   });
-  it("a partly applied change says so instead of claiming no change was made", async () => {
-    const r = await setLoginActive({ userId: "a", active: false, invoke: async () => ({ ok: false, partial: true, message: "x" }), now: NOW });
-    expect(r).toMatchObject({ ok: false, partial: true, message: PARTIAL_TEXT });
+  it("a partly applied change shows the FUNCTION's sentence about what is actually queued", async () => {
+    const msg = "This login is deactivated, but its sign-in could not be locked yet. It will be retried when an administrator opens User Management.";
+    const r = await setLoginActive({ userId: "a", active: false, invoke: async () => ({ ok: false, partial: true, queued: "lock", message: msg }), now: NOW });
+    expect(r).toMatchObject({ ok: false, partial: true, message: msg });
     expect(r.message).not.toMatch(/No change was made/);
+  });
+  it("a partial reply with no message falls back to the generic partial text", async () => {
+    const r = await setLoginActive({ userId: "a", active: false, invoke: async () => ({ ok: false, partial: true }), now: NOW });
+    expect(r).toMatchObject({ ok: false, partial: true, message: PARTIAL_TEXT });
   });
   it("a partial result is flagged so the page re-reads the queue and the user list", async () => {
     const r = await applyActiveChange({ users: USERS, userId: "a", active: false, invoke: async () => ({ ok: false, partial: true }), now: NOW });
@@ -82,27 +104,56 @@ describe("the toggle reverts on failure", () => {
   });
 });
 
-describe("retry on open (the only retry mechanism)", () => {
-  it("retries each queued request once, then reports what is still open", async () => {
+describe("retry on open: locks are retried, an unlock is NEVER run automatically", () => {
+  const LOCK1 = { id: "r1", action: "lock", status: "pending" };
+  const LOCK2 = { id: "r2", action: "lock", status: "failed" };
+  const UNLOCK_FAILED = { id: "u1", action: "unlock", status: "failed" };
+  it("retries each queued LOCK once (without any unlock confirmation), then reports what is still open", async () => {
     const calls = [];
     let listed = 0;
     const invoke = async (body) => {
-      calls.push(body.action);
+      calls.push(body);
       if (body.action === "list_pending") {
         listed += 1;
-        return { ok: true, requests: listed === 1 ? [{ id: "r1" }, { id: "r2" }] : [{ id: "r2" }] };
+        return { ok: true, requests: listed === 1 ? [LOCK1, LOCK2, UNLOCK_FAILED] : [LOCK2, UNLOCK_FAILED] };
       }
       return { ok: true };
     };
     const open = await sweepPendingLocks(invoke);
-    expect(calls).toEqual(["list_pending", "retry", "retry", "list_pending"]);
-    expect(open).toEqual([{ id: "r2" }]);
+    expect(calls.map((c) => c.action)).toEqual(["list_pending", "retry", "retry", "list_pending"]);
+    expect(calls.filter((c) => c.action === "retry").map((c) => c.request_id)).toEqual(["r1", "r2"]);
+    expect(JSON.stringify(calls)).not.toMatch(/confirm_unlock/);
+    expect(open).toEqual([LOCK2, UNLOCK_FAILED]);
+  });
+  it("when only a failed unlock is queued, the sweep sends NO retry at all - it only shows it", async () => {
+    const calls = [];
+    const open = await sweepPendingLocks(async (b) => { calls.push(b.action); return { ok: true, requests: [UNLOCK_FAILED] }; });
+    expect(calls).toEqual(["list_pending"]);
+    expect(open).toEqual([UNLOCK_FAILED]);
   });
   it("does nothing more when nothing is queued", async () => {
     const calls = [];
     const open = await sweepPendingLocks(async (b) => { calls.push(b.action); return { ok: true, requests: [] }; });
     expect(calls).toEqual(["list_pending"]);
     expect(open).toEqual([]);
+  });
+  it("only the administrator's click sends confirm_unlock, and only for unlock rows", async () => {
+    const sent = [];
+    const invoke = async (b) => { sent.push(b); return b.action === "list_pending" ? { ok: true, requests: [] } : { ok: true }; };
+    await retryAllFromClick([LOCK2, UNLOCK_FAILED], invoke);
+    const retries = sent.filter((b) => b.action === "retry");
+    expect(retries.find((b) => b.request_id === "r2")).not.toHaveProperty("confirm_unlock");
+    expect(retries.find((b) => b.request_id === "u1")).toMatchObject({ confirm_unlock: true });
+    await retryPendingLock("x", {}, invoke);
+    expect(sent.at(-1)).not.toHaveProperty("confirm_unlock");
+  });
+  it("the page never sends confirm_unlock itself and the mount sweep is sweepPendingLocks only", () => {
+    const page = fs.readFileSync(path.resolve(__dirname, "../../pages/UserManagement.jsx"), "utf8");
+    expect(page).not.toMatch(/confirm_unlock|confirmUnlock/);
+    expect(page).toMatch(/sweepPendingLocks\(\)\.then/);
+    expect(page).toMatch(/retryAllFromClick\(pendingLocks\)/);
+    const effect = page.slice(page.indexOf("useEffect(() => {\n    if (!mayAdminAccounts)"), page.indexOf("[mayAdminAccounts]);"));
+    expect(effect).not.toMatch(/retryAllFromClick|retryPendingLock/);
   });
 });
 
@@ -124,7 +175,7 @@ describe("User Management routes BOTH is_active paths through the function", () 
   it("a failed lock in Save reverts the switch and stops before saving anything", () => {
     const save = src.slice(src.indexOf("const handleSaveChanges"));
     const failBranch = save.slice(save.indexOf("if (!lock.ok)"), save.indexOf("setUsers(prev => prev.map(u => u.id === editingUser.id"));
-    expect(failBranch).toMatch(/is_active: editingUser\.is_active === true/);
+    expect(failBranch).toMatch(/is_active: currentActive/);
     expect(failBranch).toMatch(/return;/);
     expect(failBranch).toMatch(/lock\.message/);
   });

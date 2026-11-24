@@ -11,7 +11,14 @@
  * (public.can_administer_user_accounts(): platform admin or primary app_manager):
  *   { action: "lock" | "unlock", user_id }   -> LockResult
  *   { action: "list_pending" }                -> { ok, requests: [...] }
- *   { action: "retry", request_id }           -> LockResult | { ok, stale: true }
+ *   { action: "retry", request_id, confirm_unlock? }
+ *                                             -> LockResult | { ok, stale: true }
+ *
+ * RETRY RULES: a LOCK request may be retried by anyone with access (the page
+ * does it on open). An UNLOCK request is never run automatically: it needs
+ * status `failed` AND `confirm_unlock: true`, which only an administrator's click
+ * on Retry sends. A pending unlock (what a SQL-made reactivation leaves) is
+ * never run by this function on its own.
  *
  * Business refusals and failures come back as HTTP 200 { ok: false, code,
  * message, rolled_back, partial } so the page can show the specific text. A
@@ -32,8 +39,10 @@ import {
   type ProfileRow,
   type RequestRow,
   type LockAction,
+  type CloseStatus,
   parseRequest,
   planRetry,
+  UNKNOWN_TEXT,
   runLock,
   runUnlock,
 } from "../_shared/userLock.ts";
@@ -93,6 +102,9 @@ Deno.serve(async (req) => {
         .from("auth_lock_request")
         .select("id, user_id, action, status, attempts, last_error, created_at")
         .in("status", ["pending", "failed"])
+        // Locks (pending or failed) and only FAILED unlocks: a pending unlock is a
+        // SQL-made change nobody attempted, and must not be offered or run.
+        .or("action.eq.lock,status.eq.failed")
         .order("created_at", { ascending: true })
         .limit(100);
       if (error) return json({ ok: false, error: "Could not read pending lock requests." });
@@ -115,11 +127,19 @@ Deno.serve(async (req) => {
     if (rowErr || !row) return json({ ok: false, code: "not_found", message: "That lock request was not found." });
     const request = row as RequestRow & { attempts: number };
     const profile = await deps.getProfile(request.user_id);
-    if (planRetry(request, profile) === "stale") {
+    const plan = planRetry(request, profile, { confirmUnlock: parsed.confirm_unlock });
+    if (plan === "stale") {
       await service.from("auth_lock_request")
         .update({ status: "superseded", updated_at: new Date().toISOString() })
         .eq("id", request.id).in("status", ["pending", "failed"]);
       return json({ ok: true, stale: true });
+    }
+    if (plan === "needs_click") {
+      return json({
+        ok: false, code: "needs_click",
+        message: "Unlocking a login is never done automatically. An administrator has to click Retry on a failed unlock.",
+        rolled_back: false, partial: false, queued: null,
+      });
     }
     const result: LockResult = request.action === "lock"
       ? await runLock(request.user_id, deps)
@@ -127,7 +147,9 @@ Deno.serve(async (req) => {
     return json(result);
   } catch (e) {
     console.error("[set-user-lock] unexpected", e instanceof Error ? e.message : e);
-    return json({ ok: false, code: "unexpected", message: "Could not complete the request. No change is confirmed.", rolled_back: false, partial: false });
+    // An unexpected error can land after the flip or the ban: say "unknown",
+    // never "no change", and let the page re-read.
+    return json({ ok: false, code: "unexpected", message: UNKNOWN_TEXT, rolled_back: false, partial: true, queued: null });
   }
 });
 
@@ -191,21 +213,30 @@ function makeDeps(service: ReturnType<typeof createClient>, callerId: string): L
       return { ok: true, detail: data };
     },
 
-    async closeRequests(id, action: LockAction, status, info) {
+    async closeRequests(id, action: LockAction, status: CloseStatus, info) {
       try {
         const { data: rows } = await service
           .from("auth_lock_request").select("id, attempts")
           .eq("user_id", id).eq("action", action).in("status", ["pending", "failed"]);
         const now = new Date().toISOString();
-        for (const r of (rows ?? []) as { id: string; attempts: number }[]) {
+        const open = (rows ?? []) as { id: string; attempts: number }[];
+        for (const r of open) {
           await service.from("auth_lock_request").update({
             status,
             attempts: (r.attempts ?? 0) + (status === "failed" ? 1 : 0),
-            last_error: status === "failed" ? (info.error ?? null) : null,
+            last_error: status === "done" ? null : (info.error ?? null),
             banned_until_after: info.banned_until ?? null,
             updated_at: now,
-            completed_at: status === "done" ? now : null,
+            completed_at: status === "failed" ? null : now,
           }).eq("id", r.id);
+        }
+        // A failure must never vanish: our own row may already have been
+        // superseded by another change, so leave a failed row for this state.
+        if (open.length === 0 && status === "failed") {
+          await service.from("auth_lock_request").insert({
+            user_id: id, action, status: "failed", attempts: 1,
+            last_error: info.error ?? null,
+          });
         }
       } catch (e) {
         console.error("[set-user-lock] could not update request row", errText(e));

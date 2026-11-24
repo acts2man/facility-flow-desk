@@ -14,7 +14,11 @@ import { supabase } from "@/lib/supabaseClient";
 export const LOCK_FAILED_TEXT = "Could not lock this login. No change was made.";
 export const UNLOCK_FAILED_TEXT = "Could not unlock this login. No change was made.";
 export const PARTIAL_TEXT =
-  "This change was only partly applied and will be retried. Use Retry in the notice at the top of this page.";
+  "The change was only partly applied. Check the list and use Retry in the notice at the top of this page.";
+// The request itself did not come back (timeout, dropped connection, unreadable
+// reply): the function may still have finished, so this is NEVER "no change".
+export const UNKNOWN_TEXT =
+  "Could not confirm this change. It may or may not have been applied: check the list, and use Retry in the notice at the top of this page if one appears.";
 
 const FUNCTION_NAME = "set-user-lock";
 
@@ -22,11 +26,11 @@ const FUNCTION_NAME = "set-user-lock";
 export async function invokeSetUserLock(body, client = supabase) {
   try {
     const { data, error } = await client.functions.invoke(FUNCTION_NAME, { body });
-    if (error) return { ok: false, code: "request_failed" };
-    if (!data || typeof data !== "object") return { ok: false, code: "bad_response" };
+    if (error) return { ok: false, code: "request_failed", unknown: true };
+    if (!data || typeof data !== "object") return { ok: false, code: "bad_response", unknown: true };
     return data;
   } catch {
-    return { ok: false, code: "request_failed" };
+    return { ok: false, code: "request_failed", unknown: true };
   }
 }
 
@@ -44,21 +48,29 @@ export function isConfirmed(action, res, now = Date.now()) {
   return res.is_active === true && (res.banned_until === null || res.banned_until === undefined);
 }
 
+/** Replies where we do not know whether anything changed. */
+function isUnknown(res) {
+  return res?.unknown === true || res?.code === "unexpected" || res?.code === "request_failed" || res?.code === "bad_response";
+}
+
 /**
  * Lock or unlock one login.
- * @returns {Promise<{ok:true, banned_until:string|null} | {ok:false, message:string, partial:boolean}>}
+ * `partial` is true whenever the page must re-read (partly applied OR unknown).
+ * @returns {Promise<{ok:true, banned_until:string|null} | {ok:false, message:string, partial:boolean, unknown:boolean}>}
  */
 export async function setLoginActive({ userId, active, invoke = invokeSetUserLock, now = Date.now() }) {
   const action = active ? "unlock" : "lock";
   const res = await invoke({ action, user_id: userId });
   if (isConfirmed(action, res, now)) return { ok: true, banned_until: res.banned_until ?? null };
-  const partial = res?.partial === true;
-  const message = partial
-    ? PARTIAL_TEXT
-    : typeof res?.message === "string" && res.message.trim()
-      ? res.message
-      : defaultFailureText(action);
-  return { ok: false, message, partial };
+  const unknown = isUnknown(res);
+  const partial = unknown || res?.partial === true;
+  const serverText = typeof res?.message === "string" && res.message.trim() ? res.message : null;
+  const message = unknown
+    ? UNKNOWN_TEXT
+    : partial
+      ? serverText ?? PARTIAL_TEXT
+      : serverText ?? defaultFailureText(action);
+  return { ok: false, message, partial, unknown };
 }
 
 /**
@@ -67,7 +79,7 @@ export async function setLoginActive({ userId, active, invoke = invokeSetUserLoc
  */
 export async function applyActiveChange({ users, userId, active, invoke, now }) {
   const r = await setLoginActive({ userId, active, invoke, now });
-  if (!r.ok) return { ok: false, users, message: r.message, partial: r.partial };
+  if (!r.ok) return { ok: false, users, message: r.message, partial: r.partial, unknown: r.unknown };
   return {
     ok: true,
     users: users.map((u) => (u.id === userId ? { ...u, is_active: active } : u)),
@@ -76,26 +88,45 @@ export async function applyActiveChange({ users, userId, active, invoke, now }) 
   };
 }
 
-/** Lock / unlock requests an earlier attempt left pending or failed. */
+/**
+ * Open requests: locks (pending or failed) and FAILED unlocks. A pending unlock -
+ * what a SQL-made reactivation leaves behind - is never listed or run.
+ */
 export async function listPendingLocks(invoke = invokeSetUserLock) {
   const res = await invoke({ action: "list_pending" });
   return res?.ok === true && Array.isArray(res.requests) ? res.requests : [];
 }
 
-/** Re-run one queued request. A stale request is closed by the function. */
-export async function retryPendingLock(requestId, invoke = invokeSetUserLock) {
-  const res = await invoke({ action: "retry", request_id: requestId });
+/**
+ * Re-run one queued request. `confirmUnlock` is sent ONLY by an administrator's
+ * click on Retry; the page-load sweep never sets it, so it can never unban.
+ */
+export async function retryPendingLock(requestId, { confirmUnlock = false } = {}, invoke = invokeSetUserLock) {
+  const body = { action: "retry", request_id: requestId };
+  if (confirmUnlock) body.confirm_unlock = true;
+  const res = await invoke(body);
   return { ok: res?.ok === true, stale: res?.stale === true };
 }
 
 /**
- * On opening User Management: retry everything queued once, then report what is
- * still open. This is the whole retry mechanism - no scheduler is involved.
+ * On opening User Management: retry every queued LOCK once (a lock that failed
+ * fails safe), then report what is still open. Unlock requests are listed for
+ * the Retry button but are never run here. This is the whole retry mechanism -
+ * no scheduler is involved.
  */
 export async function sweepPendingLocks(invoke = invokeSetUserLock) {
   const first = await listPendingLocks(invoke);
-  for (const req of first) {
-    await retryPendingLock(req.id, invoke);
+  const locks = first.filter((r) => r.action === "lock");
+  for (const req of locks) {
+    await retryPendingLock(req.id, {}, invoke);
   }
-  return first.length === 0 ? [] : listPendingLocks(invoke);
+  return locks.length === 0 ? first : listPendingLocks(invoke);
+}
+
+/** The Retry button: an administrator's click, so failed unlocks are confirmed. */
+export async function retryAllFromClick(requests, invoke = invokeSetUserLock) {
+  for (const req of requests) {
+    await retryPendingLock(req.id, { confirmUnlock: req.action === "unlock" }, invoke);
+  }
+  return listPendingLocks(invoke);
 }
