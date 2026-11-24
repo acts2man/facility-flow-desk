@@ -181,6 +181,7 @@ export const SEARCHABLE_PAGES = [
   { label: "Security Alerts", path: "/security-alerts", section: "Security", keywords: ["security alerts"] },
   { label: "Access Reviews", path: "/access-reviews", section: "Security", keywords: ["access reviews"] },
   { label: "HIPAA", path: "/hipaa", section: "Security", keywords: ["hipaa", "phi"] },
+  { label: "Policies", path: "/security-policies", section: "Security", keywords: ["policies", "policy", "security policies"] },
 ];
 
 /**

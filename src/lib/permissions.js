@@ -752,6 +752,37 @@ export function canViewCashNotDepositedReport(functionalRole) {
   return functionalRole === "executive_director" || functionalRole === "app_manager";
 }
 
+// Security Policies (/security-policies) — Security section, next to HIPAA and
+// Access Reviews. Executives only: the SAME seat rule as Cash Not Deposited
+// above (PRIMARY functional role executive_director or app_manager; no
+// additional role, tab_access token or platform 'admin' widens it). Troy is
+// app_manager, so he is in by his real seat.
+//
+// Unlike Cash Not Deposited this is not screen-only: the database enforces the
+// identical predicate in public.is_security_policy_exec() (RLS on both
+// security_policy tables, one SELECT policy, no client write grant, one save
+// function). Deliberately its own function, not a call to
+// canViewCashNotDepositedReport, so a later change to either audience cannot
+// silently move the other. it_department sees the rest of the Security group
+// but NOT this page.
+export const SECURITY_POLICIES_PATH = "/security-policies";
+
+/**
+ * Whether this seat may open Security Policies. Client twin of
+ * public.is_security_policy_exec().
+ *
+ * @param {string|null|undefined} functionalRole  the PRIMARY functional role
+ * @returns {boolean}
+ */
+export function canViewSecurityPolicies(functionalRole) {
+  return functionalRole === "executive_director" || functionalRole === "app_manager";
+}
+
+/** True when `path` is the Security Policies route (case-insensitive, trailing slash ignored). */
+export function isSecurityPoliciesPath(path) {
+  return String(path || "").toLowerCase().replace(/\/+$/, "") === SECURITY_POLICIES_PATH;
+}
+
 // Executive Overview (/executive-overview) — company KPIs: AR balance, month
 // revenue, revenue per resident, across LLCs. Team Lead (compliance_manager)
 // reached it only through its blanket route grant; the owner decided
@@ -1861,6 +1892,9 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   if (CASH_NOT_DEPOSITED_PATHS.has(String(path || "").toLowerCase().replace(/\/+$/, ""))) {
     return canViewCashNotDepositedReport(functionalRole);
   }
+  // Security Policies — executives only, resolved totally here (before tab_access
+  // and the blanket-role short-circuits). See canViewSecurityPolicies.
+  if (isSecurityPoliciesPath(path)) return canViewSecurityPolicies(functionalRole);
   // Executive Overview — Team Lead is refused (see EXECUTIVE_OVERVIEW_PATH).
   // Deny-only: every other seat falls through to the rules below unchanged.
   if (

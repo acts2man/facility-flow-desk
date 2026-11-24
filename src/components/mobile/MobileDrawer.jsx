@@ -18,7 +18,8 @@ import {
   hideNavPath,
   isItemActive,
 } from "@/lib/navConfig";
-import { WEEKLY_INSURANCE_CHECK_PATH } from "@/lib/permissions";
+import { WEEKLY_INSURANCE_CHECK_PATH, SECURITY_POLICIES_PATH } from "@/lib/permissions";
+import { useSecurityPolicyAccess } from "@/hooks/useSecurityPolicyAccess";
 import { useWeeklyInsuranceCheckVisibility } from "@/hooks/useWeeklyInsuranceCheckVisibility";
 import { displayRoleFor } from "@/lib/permissions";
 import { useFacility } from "@/lib/FacilityContext";
@@ -75,10 +76,13 @@ export default function MobileDrawer() {
   const { myFacilities } = useFacility();
   // Weekly Insurance Check launch switch (UI only) — same rule as the desktop sidebar.
   const { visible: weeklyInsuranceVisible } = useWeeklyInsuranceCheckVisibility();
+  // Security > Policies: shown only to a login the database says can see at least one document.
+  const { showMenu: securityPoliciesVisible } = useSecurityPolicyAccess();
   const baseNavGroups = useMemo(() => {
     const groups = buildNavGroups(functionalRole, authUser?.role, additionalRoles, tabAccess);
-    return weeklyInsuranceVisible ? groups : hideNavPath(groups, WEEKLY_INSURANCE_CHECK_PATH);
-  }, [functionalRole, authUser?.role, additionalRoles, tabAccess, weeklyInsuranceVisible]);
+    const withInsurance = weeklyInsuranceVisible ? groups : hideNavPath(groups, WEEKLY_INSURANCE_CHECK_PATH);
+    return securityPoliciesVisible ? withInsurance : hideNavPath(withInsurance, SECURITY_POLICIES_PATH);
+  }, [functionalRole, authUser?.role, additionalRoles, tabAccess, weeklyInsuranceVisible, securityPoliciesVisible]);
   // Inject the data-driven "My Homes" group under Facilities — gated to
   // home_admin / home_director, then scope-driven. Mirrors the desktop sidebar.
   const showMyHomes = canSeeMyHomes(functionalRole) && myFacilities.length > 0;
