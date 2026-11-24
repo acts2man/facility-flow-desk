@@ -1,12 +1,23 @@
 // Security Policies — pure rules (no fetching, no browser APIs). The page, the
 // PDF and the tests all use these, so the limits and the wording live once.
-// Limits mirror the CHECKs / checks in migration 20261124004900_security_policies.sql;
+// Limits mirror the CHECKs / checks in migration 20261124032000_security_policies.sql;
 // securityPolicies.test.js fails if they drift.
 
 export const TITLE_MAX = 200;
 export const BODY_MAX = 200000;
 export const NOTE_MAX = 2000;
 export const ORGANIZATION_NAME = "Sacramento Senior Care";
+
+// Who may see a document. The database decides (row security); these words are
+// only what an EDITOR sees on screen. 'technical' = Troy and Nina only.
+export const VISIBILITY_EXECUTIVES = "executives";
+export const VISIBILITY_TECHNICAL = "technical";
+export const VISIBILITY_LEVELS = [VISIBILITY_EXECUTIVES, VISIBILITY_TECHNICAL];
+export const VISIBILITY_LABELS = {
+  [VISIBILITY_EXECUTIVES]: "All executives (Troy, Nina, Mark, Javier)",
+  [VISIBILITY_TECHNICAL]: "Troy and Nina only (technical)",
+};
+export const VISIBILITY_SHORT = { [VISIBILITY_EXECUTIVES]: "All executives", [VISIBILITY_TECHNICAL]: "Troy and Nina only" };
 
 /** "2026-11-01" -> "Nov 1, 2026". No Date object, so no timezone shift. Blank -> "Not set". */
 export function formatPolicyDate(iso) {
@@ -27,22 +38,24 @@ export function formatUpdatedAt(ts) {
 }
 
 /** Returns a plain sentence describing the first problem, or null when the edit can be saved. */
-export function validateEdit({ title, body, changeNote }) {
+export function validateEdit({ title, body, changeNote, visibility }) {
   if (!String(title || "").trim()) return "Please enter a title.";
   if (String(title).length > TITLE_MAX) return `The title is too long (most ${TITLE_MAX} characters).`;
   if (!String(body || "").trim()) return "Please enter the policy text.";
   if (String(body).length > BODY_MAX) return "The policy text is too long.";
+  if (!VISIBILITY_LEVELS.includes(visibility)) return "Please choose who can see this document.";
   if (!String(changeNote || "").trim()) return "Please say what changed and why.";
   if (String(changeNote).length > NOTE_MAX) return `"What changed and why" is too long (most ${NOTE_MAX} characters).`;
   return null;
 }
 
 /** True when nothing differs from the saved policy (so there is nothing to save). */
-export function isUnchanged(policy, { title, body, effectiveDate }) {
+export function isUnchanged(policy, { title, body, effectiveDate, visibility }) {
   return (
     String(policy?.title ?? "") === String(title ?? "") &&
     String(policy?.body ?? "") === String(body ?? "") &&
-    String(policy?.effective_date ?? "") === String(effectiveDate ?? "")
+    String(policy?.effective_date ?? "") === String(effectiveDate ?? "") &&
+    String(policy?.visibility ?? "") === String(visibility ?? "")
   );
 }
 
@@ -75,4 +88,23 @@ export function toPdfText(text) {
     .replace(/\r\n?/g, "\n")
     .replace(/\t/g, "    ")
     .replace(/[^\n -~ -ÿ–—‘’“”•…]/gu, (ch) => swaps[ch] ?? "?");
+}
+
+/**
+ * What the menu and the screen show, from the database's own answer
+ * (security_policy_my_access). Nothing is shown until the answer is in, and
+ * anyone who can see no document gets neither the menu item nor the screen -
+ * except that an editor (Troy, Nina) still gets the screen's empty state.
+ */
+export function policyAccessView(access) {
+  const visible = Number(access?.visible ?? 0);
+  const executive = access?.executive === true;
+  const editor = access?.editor === true;
+  return {
+    executive,
+    editor,
+    visible,
+    showMenu: executive && visible > 0,
+    showScreen: executive && (visible > 0 || editor),
+  };
 }

@@ -13,13 +13,12 @@ import {
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useToast } from "@/components/ui/use-toast";
 import { FileText, Download, Pencil, History, ArrowLeft } from "lucide-react";
-import { useAuth } from "@/lib/AuthContext";
-import { canViewSecurityPolicies } from "@/lib/permissions";
+import { useSecurityPolicyAccess, SECURITY_POLICY_ACCESS_KEY } from "@/hooks/useSecurityPolicyAccess";
 import { getPolicy, listPolicies, listVersions, savePolicy } from "@/lib/securityPoliciesApi";
 import { downloadSecurityPolicyPdf } from "@/lib/securityPolicyPdf";
 import {
   formatPolicyDate, formatUpdatedAt, validateEdit, isUnchanged, explainPolicyError,
-  TITLE_MAX, NOTE_MAX,
+  TITLE_MAX, NOTE_MAX, VISIBILITY_LEVELS, VISIBILITY_LABELS, VISIBILITY_SHORT, VISIBILITY_TECHNICAL,
 } from "@/lib/securityPolicies";
 
 // ── Security Policies ────────────────────────────────────────────────────────
@@ -39,19 +38,20 @@ function EditDialog({ policy, onClose, onSaved }) {
   const [title, setTitle] = useState(policy.title);
   const [body, setBody] = useState(policy.body);
   const [effectiveDate, setEffectiveDate] = useState(policy.effective_date || "");
+  const [visibility, setVisibility] = useState(policy.visibility || VISIBILITY_TECHNICAL);
   const [changeNote, setChangeNote] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
-  const problem = validateEdit({ title, body, changeNote });
-  const unchanged = isUnchanged(policy, { title, body, effectiveDate });
+  const problem = validateEdit({ title, body, changeNote, visibility });
+  const unchanged = isUnchanged(policy, { title, body, effectiveDate, visibility });
 
   async function save() {
     setError("");
     if (problem) { setError(problem); return; }
     setSaving(true);
     try {
-      await savePolicy({ id: policy.id, title, body, effectiveDate, changeNote, expectedVersion: policy.version });
+      await savePolicy({ id: policy.id, title, body, effectiveDate, changeNote, expectedVersion: policy.version, visibility });
       toast({ title: "Saved", description: `Now version ${policy.version + 1}. The older version is kept.` });
       onSaved();
     } catch (e) {
@@ -75,6 +75,14 @@ function EditDialog({ policy, onClose, onSaved }) {
             <Input id="sp-date" type="date" value={effectiveDate} onChange={(e) => setEffectiveDate(e.target.value)} className="w-48" />
           </div>
           <div>
+            <Label htmlFor="sp-visibility">Who can see this document</Label>
+            <select id="sp-visibility" value={visibility} onChange={(e) => setVisibility(e.target.value)}
+              className="block w-full max-w-md rounded-md border border-input bg-background px-3 py-2 text-sm">
+              {VISIBILITY_LEVELS.map((v) => <option key={v} value={v}>{VISIBILITY_LABELS[v]}</option>)}
+            </select>
+            <p className="text-xs text-muted-foreground mt-1">Choose "Troy and Nina only" for anything about the code, GitHub, Supabase, Netlify, Plaid, access reviews or system incident response.</p>
+          </div>
+          <div>
             <Label htmlFor="sp-body">Policy text</Label>
             <Textarea id="sp-body" value={body} onChange={(e) => setBody(e.target.value)} rows={16} className="font-mono text-sm" />
           </div>
@@ -96,7 +104,7 @@ function EditDialog({ policy, onClose, onSaved }) {
   );
 }
 
-function PolicyDetail({ id, onBack }) {
+function PolicyDetail({ id, onBack, isEditor }) {
   const qc = useQueryClient();
   const [editing, setEditing] = useState(false);
   const [openVersion, setOpenVersion] = useState(null);
@@ -128,12 +136,13 @@ function PolicyDetail({ id, onBack }) {
               <h2 className="text-xl font-semibold">{policy.title}</h2>
               <p className="text-sm text-muted-foreground mt-1">
                 Effective {formatPolicyDate(policy.effective_date)} · Version {policy.version} · Owner {policy.owner_name || "not set"} · Last updated {formatUpdatedAt(policy.updated_at)}
+                {isEditor && policy.visibility ? ` · Seen by: ${VISIBILITY_SHORT[policy.visibility] || policy.visibility}` : ""}
               </p>
               {policy.change_note && <p className="text-sm mt-1"><span className="font-medium">Last change:</span> {policy.change_note}</p>}
             </div>
             <div className="flex gap-2 shrink-0">
               <Button variant="outline" onClick={() => pdfOf(policy)}><Download className="w-4 h-4 mr-1" /> Download PDF</Button>
-              <Button onClick={() => setEditing(true)}><Pencil className="w-4 h-4 mr-1" /> Edit</Button>
+              {isEditor && <Button onClick={() => setEditing(true)}><Pencil className="w-4 h-4 mr-1" /> Edit</Button>}
             </div>
           </div>
           <PolicyText text={policy.body} />
@@ -180,7 +189,8 @@ function PolicyDetail({ id, onBack }) {
         <EditDialog
           policy={policy}
           onClose={() => setEditing(false)}
-          onSaved={() => { setEditing(false); qc.invalidateQueries({ queryKey: [KEY] }); }}
+          onSaved={() => { setEditing(false); qc.invalidateQueries({ queryKey: [KEY] });
+            qc.invalidateQueries({ queryKey: SECURITY_POLICY_ACCESS_KEY }); }}
         />
       )}
       {openVersion && (
@@ -204,23 +214,27 @@ function PolicyDetail({ id, onBack }) {
 }
 
 export default function SecurityPolicies() {
-  const { functionalRole } = useAuth();
-  const allowed = canViewSecurityPolicies(functionalRole);
+  const access = useSecurityPolicyAccess();
   const [params, setParams] = useSearchParams();
   const openId = params.get("policy");
-  // The query only runs for an allowed seat: nobody else triggers a request at all.
-  const listQ = useQuery({ queryKey: [KEY, "list"], queryFn: listPolicies, enabled: allowed });
+  // The list is only requested once the database has said this login may use the
+  // screen: nobody else triggers a request at all.
+  const listQ = useQuery({ queryKey: [KEY, "list"], queryFn: listPolicies, enabled: access.showScreen });
   const rows = useMemo(() => listQ.data || [], [listQ.data]);
 
   // Layout already shows "Access Denied" for a refused path; this keeps the page
   // itself safe if it is ever rendered some other way.
-  if (!allowed) return <p className="p-6 text-sm text-muted-foreground">You do not have access to this page.</p>;
+  if (!access.seat) return <p className="p-6 text-sm text-muted-foreground">You do not have access to this page.</p>;
+  if (access.isLoading) return <p className="p-6 text-sm text-muted-foreground">Loading…</p>;
+  if (access.isError) return <p role="alert" className="p-6 text-sm text-red-700">Something went wrong. Please try again.</p>;
+  // A login that can see no document gets no screen (Troy and Nina still get the empty state).
+  if (!access.showScreen) return <p className="p-6 text-sm text-muted-foreground">You do not have access to this page.</p>;
 
   return (
     <div className="p-4 sm:p-6 max-w-6xl mx-auto">
-      <PageHeader title="Policies" description="Our written security policies. Only executives can see and change them." />
+      <PageHeader title="Policies" description="Our written policies." />
       {openId ? (
-        <PolicyDetail id={openId} onBack={() => setParams({})} />
+        <PolicyDetail id={openId} onBack={() => setParams({})} isEditor={access.editor} />
       ) : listQ.isLoading ? (
         <p className="text-sm text-muted-foreground">Loading…</p>
       ) : listQ.error ? (
@@ -237,7 +251,9 @@ export default function SecurityPolicies() {
             <TableHeader>
               <TableRow>
                 <TableHead>Policy</TableHead><TableHead>Effective date</TableHead>
-                <TableHead>Version</TableHead><TableHead>Last updated</TableHead><TableHead className="text-right"> </TableHead>
+                <TableHead>Version</TableHead><TableHead>Last updated</TableHead>
+                {access.editor && <TableHead>Seen by</TableHead>}
+                <TableHead className="text-right"> </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -247,6 +263,7 @@ export default function SecurityPolicies() {
                   <TableCell>{formatPolicyDate(r.effective_date)}</TableCell>
                   <TableCell>{r.version}</TableCell>
                   <TableCell>{formatUpdatedAt(r.updated_at)}</TableCell>
+                  {access.editor && <TableCell>{VISIBILITY_SHORT[r.visibility] || r.visibility}</TableCell>}
                   <TableCell className="text-right"><Button size="sm" onClick={() => setParams({ policy: r.id })}>Open</Button></TableCell>
                 </TableRow>
               ))}

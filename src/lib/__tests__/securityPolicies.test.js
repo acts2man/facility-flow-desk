@@ -9,7 +9,7 @@ import { SEARCHABLE_PAGES } from "@/lib/searchablePages";
 import { AVAILABLE_TABS } from "@/lib/tabAccessConfig";
 import {
   TITLE_MAX, BODY_MAX, NOTE_MAX, formatPolicyDate, validateEdit, isUnchanged, explainPolicyError,
-  policyFileName, toPdfText,
+  policyFileName, toPdfText, policyAccessView, VISIBILITY_LEVELS, VISIBILITY_LABELS,
 } from "@/lib/securityPolicies";
 
 const root = process.cwd();
@@ -85,7 +85,12 @@ describe("migration", () => {
     expect(SQL).toMatch(/alter table public\.security_policy\s+enable row level security/);
     expect(SQL).toMatch(/alter table public\.security_policy_version enable row level security/);
     expect((SQL.match(/create policy/g) || []).length).toBe(2);
-    expect((SQL.match(/for select to authenticated using \(public\.is_security_policy_exec\(\)\)/g) || []).length).toBe(2);
+    expect((SQL.match(/for select to authenticated/g) || []).length).toBe(2);
+    // both policies start from the executive gate
+    for (const name of ["security_policy_read", "security_policy_version_read"]) {
+      const body = SQL.split(`create policy ${name}`)[1].split(";")[0];
+      expect(body).toMatch(/using \(\s*public\.is_security_policy_exec\(\)/);
+    }
     expect(SQL).not.toMatch(/create policy[^;]*\bfor (insert|update|delete|all)\b/i);
   });
   it("no grant to anon; authenticated gets SELECT only", () => {
@@ -97,7 +102,10 @@ describe("migration", () => {
     expect(SQL).toMatch(/revoke all on public\.security_policy\s+from public, anon, authenticated/);
   });
   it("both definer functions revoke public and anon", () => {
-    for (const fn of ["is_security_policy_exec\\(\\)", "security_policy_save\\(uuid, text, text, date, text, integer\\)"]) {
+    for (const fn of [
+      "is_security_policy_exec\\(\\)", "is_security_policy_technical\\(\\)", "security_policy_is_exec_visible\\(uuid\\)",
+      "security_policy_my_access\\(\\)", "security_policy_save\\(uuid, text, text, date, text, integer, text\\)",
+    ]) {
       expect(SQL).toMatch(new RegExp(`revoke all on function public\\.${fn} from public, anon`));
     }
   });
@@ -134,7 +142,7 @@ describe("securityPoliciesApi", () => {
   it("names only the two tables and the one function", () => {
     expect([...api.matchAll(/\.from\("([a-z_]+)"\)/g)].map((m) => m[1]).sort())
       .toEqual(["security_policy", "security_policy", "security_policy_version"].sort());
-    expect([...api.matchAll(/\.rpc\(\s*"([a-z_]+)"/g)].map((m) => m[1])).toEqual(["security_policy_save"]);
+    expect([...api.matchAll(/\.rpc\(\s*"([a-z_]+)"/g)].map((m) => m[1]).sort()).toEqual(["security_policy_my_access", "security_policy_save"]);
   });
   it("is the only code outside the page that touches the tables", () => {
     const hits = [];
@@ -158,15 +166,22 @@ describe("rules", () => {
     expect(formatPolicyDate(null)).toBe("Not set");
   });
   it("requires title, text and a note", () => {
-    expect(validateEdit({ title: "", body: "b", changeNote: "n" })).toMatch(/title/);
-    expect(validateEdit({ title: "t", body: "  ", changeNote: "n" })).toMatch(/policy text/);
-    expect(validateEdit({ title: "t", body: "b", changeNote: " " })).toMatch(/what changed and why/);
-    expect(validateEdit({ title: "t", body: "b", changeNote: "n" })).toBeNull();
+    const ok = { title: "t", body: "b", changeNote: "n", visibility: "executives" };
+    expect(validateEdit({ ...ok, title: "" })).toMatch(/title/);
+    expect(validateEdit({ ...ok, body: "  " })).toMatch(/policy text/);
+    expect(validateEdit({ ...ok, changeNote: " " })).toMatch(/what changed and why/);
+    expect(validateEdit({ ...ok, visibility: "" })).toMatch(/who can see/);
+    expect(validateEdit({ ...ok, visibility: "everyone" })).toMatch(/who can see/);
+    expect(validateEdit(ok)).toBeNull();
+    expect(validateEdit({ ...ok, visibility: "technical" })).toBeNull();
   });
   it("detects an unchanged edit", () => {
-    const p = { title: "T", body: "B\n1.", effective_date: "2026-11-01" };
-    expect(isUnchanged(p, { title: "T", body: "B\n1.", effectiveDate: "2026-11-01" })).toBe(true);
-    expect(isUnchanged(p, { title: "T", body: "B\n1. x", effectiveDate: "2026-11-01" })).toBe(false);
+    const p = { title: "T", body: "B\n1.", effective_date: "2026-11-01", visibility: "technical" };
+    const same = { title: "T", body: "B\n1.", effectiveDate: "2026-11-01", visibility: "technical" };
+    expect(isUnchanged(p, same)).toBe(true);
+    expect(isUnchanged(p, { ...same, body: "B\n1. x" })).toBe(false);
+    // changing only who can see it is a change
+    expect(isUnchanged(p, { ...same, visibility: "executives" })).toBe(false);
   });
   it("explains errors in plain words", () => {
     expect(explainPolicyError({ code: "40001" })).toMatch(/Someone else/);
@@ -179,6 +194,73 @@ describe("rules", () => {
   it("keeps line breaks and numbering for the PDF, spells out symbols, never throws", () => {
     expect(toPdfText("1. a\r\n2. b\tc")).toBe("1. a\n2. b    c");
     expect(toPdfText("a → b ✓")).toBe("a -> b [x]");
+  });
+});
+
+// ── two visibility levels ───────────────────────────────────────────────────
+describe("visibility levels (technical = Troy and Nina only)", () => {
+  it("has exactly the two levels the database allows", () => {
+    expect(VISIBILITY_LEVELS).toEqual(["executives", "technical"]);
+    expect(Object.keys(VISIBILITY_LABELS)).toEqual(VISIBILITY_LEVELS);
+    expect(SQL).toContain("check (visibility in ('executives', 'technical'))");
+    expect(SQL).toContain("p_visibility not in ('executives', 'technical')");
+  });
+  it("a new row defaults to technical (fails closed), on both tables", () => {
+    expect((SQL.match(/visibility\s+text not null default 'technical'/g) || []).length).toBe(2);
+  });
+  it("the allow-list is exactly Troy and Nina, in a table no client role can read or write", () => {
+    const ids = [...SQL.split("insert into public.security_policy_technical_viewer")[1].split(";")[0].matchAll(/'([0-9a-f-]{36})'/g)].map((m) => m[1]);
+    expect(ids.sort()).toEqual(["41e48971-5109-4b7f-b81c-02177f6cf06a", "7c46209b-2489-4f63-a2eb-8dacb8e0f1a0"]);
+    expect(SQL).toMatch(/alter table public\.security_policy_technical_viewer enable row level security/);
+    expect(SQL).toMatch(/revoke all on public\.security_policy_technical_viewer from public, anon, authenticated/);
+    expect(SQL).not.toMatch(/grant [^;]*on public\.security_policy_technical_viewer to (anon|authenticated)/);
+  });
+  it("the technical gate is the executive gate AND the allow-list, on the real auth.uid()", () => {
+    const body = SQL.split("function public.is_security_policy_technical()")[1].split("$$;")[0];
+    expect(body).toMatch(/public\.is_security_policy_exec\(\)/);
+    expect(body).toMatch(/v\.user_id = auth\.uid\(\)/);
+    expect(body).not.toMatch(/effective_actor_uuid/);
+  });
+  it("only editors (the allow-list) can save, and a technical document is only ever returned to them", () => {
+    expect(SQL).toMatch(/if auth\.uid\(\) is null or not public\.is_security_policy_technical\(\) then\s+raise exception 'Not allowed'/);
+    const policy = SQL.split("create policy security_policy_read")[1].split(";")[0];
+    expect(policy).toMatch(/visibility = 'executives' or public\.is_security_policy_technical\(\)/);
+  });
+  it("an old version keeps the level it was saved at, and is hidden once its policy is no longer at the executives level", () => {
+    expect(SQL).toMatch(/v_old\.updated_by, v_old\.visibility\)/);
+    const policy = SQL.split("create policy security_policy_version_read")[1].split(";")[0];
+    expect(policy).toMatch(/visibility = 'executives' and public\.security_policy_is_exec_visible\(policy_id\)/);
+  });
+  it("visibility changes only through the save function", () => {
+    expect(SQL).toMatch(/new\.change_note, new\.visibility\)\s+is distinct from \(old\.title/);
+  });
+});
+
+describe("what the menu and screen show", () => {
+  it("shows nothing until the database has answered, or for someone who sees no document", () => {
+    expect(policyAccessView(null)).toMatchObject({ showMenu: false, showScreen: false });
+    expect(policyAccessView({ executive: false, editor: false, visible: 0 })).toMatchObject({ showMenu: false, showScreen: false });
+    expect(policyAccessView({ executive: true, editor: false, visible: 0 })).toMatchObject({ showMenu: false, showScreen: false });
+  });
+  it("shows the menu to anyone who can see at least one document", () => {
+    expect(policyAccessView({ executive: true, editor: false, visible: 1 })).toMatchObject({ showMenu: true, showScreen: true, editor: false });
+    expect(policyAccessView({ executive: true, editor: true, visible: 3 })).toMatchObject({ showMenu: true, showScreen: true, editor: true });
+  });
+  it("an editor with nothing loaded yet still gets the screen (its empty state) but no menu item", () => {
+    expect(policyAccessView({ executive: true, editor: true, visible: 0 })).toMatchObject({ showMenu: false, showScreen: true });
+  });
+  it("both sidebars hide the item unless the database says there is something to see", () => {
+    for (const f of ["src/components/Layout.jsx", "src/components/mobile/MobileDrawer.jsx"]) {
+      const src = read(f);
+      expect(src).toMatch(/useSecurityPolicyAccess\(\)/);
+      expect(src).toMatch(/hideNavPath\([^)]*SECURITY_POLICIES_PATH\)/);
+    }
+  });
+  it("the page only shows the visibility to editors and only offers Edit to editors", () => {
+    const page = read("src/pages/SecurityPolicies.jsx");
+    expect(page).toMatch(/isEditor && <Button onClick=\{\(\) => setEditing\(true\)\}/);
+    expect(page).toMatch(/access\.editor && <TableHead>Seen by/);
+    expect(page).toMatch(/isEditor && policy\.visibility/);
   });
 });
 

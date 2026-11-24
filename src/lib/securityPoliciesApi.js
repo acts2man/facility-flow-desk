@@ -7,7 +7,7 @@
  * zero rows (or 42501 when logged out), whatever this file asks for.
  *
  * The ONLY write is the SECURITY DEFINER function security_policy_save(): it
- * checks the seat, copies the previous text into security_policy_version, then
+ * checks the editor allow-list (Troy and Nina), copies the previous text into security_policy_version, then
  * saves the new text as version + 1. No client role has an INSERT / UPDATE /
  * DELETE grant on either table. securityPolicies.test.js fails if this file
  * ever writes to a table directly.
@@ -19,7 +19,7 @@ function unwrap({ data, error }) {
   return data;
 }
 
-const LIST_COLUMNS = "id, slug, title, effective_date, owner_name, version, updated_at";
+const LIST_COLUMNS = "id, slug, title, effective_date, owner_name, version, updated_at, visibility";
 
 /** All policies by title, without the (large) text. */
 export async function listPolicies() {
@@ -39,7 +39,7 @@ export async function listVersions(policyId) {
   return unwrap(
     await supabase
       .from("security_policy_version")
-      .select("id, policy_id, version, title, body, effective_date, change_note, saved_at")
+      .select("id, policy_id, version, title, body, effective_date, change_note, saved_at, visibility")
       .eq("policy_id", policyId)
       .order("version", { ascending: false }),
   ) || [];
@@ -49,7 +49,7 @@ export async function listVersions(policyId) {
  * Save a new version. `expectedVersion` is the version the person was editing;
  * the database refuses (40001) if someone saved in between.
  */
-export async function savePolicy({ id, title, body, effectiveDate, changeNote, expectedVersion }) {
+export async function savePolicy({ id, title, body, effectiveDate, changeNote, expectedVersion, visibility }) {
   return unwrap(
     await supabase.rpc("security_policy_save", {
       p_policy_id: id,
@@ -58,6 +58,16 @@ export async function savePolicy({ id, title, body, effectiveDate, changeNote, e
       p_effective_date: effectiveDate || null,
       p_change_note: changeNote,
       p_expected_version: expectedVersion,
+      p_visibility: visibility,
     }),
   );
+}
+
+/**
+ * What this login may do, straight from the database: { executive, editor, visible }.
+ * `visible` is how many documents row security lets THIS caller read, so a
+ * technical-only library reads as 0 for Mark and Javier.
+ */
+export async function getPolicyAccess() {
+  return unwrap(await supabase.rpc("security_policy_my_access"));
 }
