@@ -1305,8 +1305,8 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     const acctLabel = t.llcId ? (bankAccountsByLlc[t.llcId] || []).map(bankAccountLabel).join(", ") : "";
     const emphasize = sec.pniEnabled && t.ambiguous;
     return (
-      <div key={`pni-${rid}`} className={`rounded-lg border p-3 ${emphasize ? "border-amber-300 bg-amber-50/40" : "border-indigo-200 bg-indigo-50/40"} `}>
-        <label className={`flex items-start gap-2.5 cursor-pointer`}>
+      <div key={`pni-${rid}`} className={`rounded-lg border p-3 ${emphasize ? "border-amber-300 bg-amber-50/40" : "border-indigo-200 bg-indigo-50/40"}`}>
+        <label className="flex items-start gap-2.5 cursor-pointer">
           <Checkbox
             checked={sec.pniEnabled}
             onCheckedChange={(v) => updateSection(rid, { pniEnabled: !!v, ...(v ? {} : { pniAmount: "" }) })}
@@ -1669,7 +1669,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
                   block for UX consistency; mutually exclusive with PNI carves. */}
               {!isDepositMatch && (
                 <div className="col-span-2">
-                  <div className={`rounded-lg border p-3 ${cashNotDeposited ? "border-rose-300 bg-rose-50/50" : "border-slate-200 bg-slate-50/40"} `}>
+                  <div className={`rounded-lg border p-3 ${cashNotDeposited ? "border-rose-300 bg-rose-50/50" : "border-slate-200 bg-slate-50/40"}`}>
                     <label className={`flex items-start gap-2.5 cursor-pointer`}>
                       <Checkbox
                         checked={cashNotDeposited}
