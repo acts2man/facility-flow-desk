@@ -79,7 +79,7 @@ Deno.serve(async req => {
           sender: { login: comment.author }, issue: { number: n },
           comment: { id: comment.id, body: comment.body },
         });
-        if ("ignore" in summary || summary.comment_kind !== "assessment") continue;
+        if ("ignore" in summary || summary.kind !== "issue_comment" || summary.comment_kind !== "assessment") continue;
         const delivery = `reconcile:i${n}:c${comment.id}:${Date.now().toString(36)}`;
         const first = await svc.rpc("ai_dev_gh_apply_event", {
           p_delivery: delivery, p_event: "issue_comment", p_action: "created", p_summary: summary,
