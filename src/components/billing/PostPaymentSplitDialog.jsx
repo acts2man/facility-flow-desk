@@ -889,6 +889,10 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
           reference_number: pniRef || undefined,
           payment_method: method,
           check_group_id: checkGroupId,
+          notes: cashNotDeposited
+            ? `CASH NOT DEPOSITED — cashed by ${cashTakenBy} (${cashDisposition === "owner_draw" ? "owner draw" : "1099"}); excluded from bank reconciliation.`
+            : undefined,
+          ...pniCashFields({ cashNotDeposited, cashTakenBy, cashDisposition }),
           created_by_email: user?.email ?? null,
         });
         createdPniTxns.push(pniTxn.id);
@@ -1371,7 +1375,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
               </div>
             ) : (
               <p className="text-xs mt-1">
-                {t.hasBank
+                {cashNotDeposited
+                  ? <span className="text-muted-foreground">PNI cash retained outside the bank · {t.llcId ? llcOptionLabel(t.llcId) : "LLC not selected"}</span>
+                  : t.hasBank
                   ? <span className="text-muted-foreground">→ Deposits to {t.llcId ? llcOptionLabel(t.llcId) : ""}{acctLabel ? ` · ${acctLabel}` : ""}</span>
                   : <span className="text-amber-700">No active bank account for {t.llcId} — this PNI deposit can't be routed.</span>}
               </p>
@@ -1666,7 +1672,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
               </div>
 
               {/* Cash — not deposited (manual only). Mirrors the PNI checkbox
-                  block for UX consistency; mutually exclusive with PNI carves. */}
+                  block for UX consistency; applies to the PNI portion too. */}
               {!isDepositMatch && (
                 <div className="col-span-2">
                   <div className={`rounded-lg border p-3 ${cashNotDeposited ? "border-rose-300 bg-rose-50/50" : "border-slate-200 bg-slate-50/40"}`}>
