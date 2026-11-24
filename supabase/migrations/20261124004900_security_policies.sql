@@ -100,8 +100,14 @@ begin
          is distinct from (old.title, old.body, old.effective_date, old.version, old.change_note) then
     raise exception 'Policy text changes only through security_policy_save()' using errcode = '42501';
   end if;
-  new.updated_at := now();
-  new.updated_by := public.effective_actor_uuid(auth.uid());
+  -- Who / when describe the TEXT: an edit that leaves it alone (e.g. fixing
+  -- owner_name by hand) keeps the existing stamp.
+  if tg_op = 'INSERT'
+     or (new.title, new.body, new.effective_date, new.version, new.change_note)
+        is distinct from (old.title, old.body, old.effective_date, old.version, old.change_note) then
+    new.updated_at := now();
+    new.updated_by := public.effective_actor_uuid(auth.uid());
+  end if;
   return new;
 end $$;
 create trigger security_policy_stamp

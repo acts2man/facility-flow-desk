@@ -222,7 +222,10 @@ select pg_temp.o('I01 history UPDATE refused', '42501', $q$update public.securit
 select pg_temp.o('I02 history DELETE refused', '42501', $q$delete from public.security_policy_version where version = 1$q$);
 select pg_temp.o('I03 edited policy cannot be deleted (history exists)', '23503', $q$delete from public.security_policy where slug = 'zz-test-policy'$q$);
 select pg_temp.o('I04 direct text change without save function refused', '42501', $q$update public.security_policy set body = 'x' where slug = 'zz-test-policy'$q$);
+create temp table zz_before on commit drop as select updated_at, updated_by from public.security_policy where slug = 'zz-test-policy';
 select pg_temp.o('I05 owner may still fix the owner name', 'OK ', $q$update public.security_policy set owner_name = 'New Owner' where slug = 'zz-test-policy' returning ''$q$);
+select pg_temp.o('I05b owner-name fix leaves updated_at / updated_by untouched', 'OK true',
+  $q$select (p.updated_at = b.updated_at and p.updated_by = b.updated_by)::text from public.security_policy p, zz_before b where p.slug = 'zz-test-policy'$q$);
 select pg_temp.o('I06 bad slug refused', '23514', $q$insert into public.security_policy (slug,title,body) values ('Bad Slug','t','b')$q$);
 select pg_temp.o('I07 duplicate slug refused', '23505', $q$insert into public.security_policy (slug,title,body) values ('zz-test-policy','t','b')$q$);
 select pg_temp.o('I08 never-edited policy loads with version 1, updated_by null', 'OK 1 null',
