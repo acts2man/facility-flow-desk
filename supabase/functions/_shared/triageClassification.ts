@@ -157,7 +157,7 @@ export const CRM_MODULES: CrmModule[] = [
     paths: ["/transportation"],
     files: [
       "src/components/residents/TransportationTab.jsx",
-      "src/lib/rideAppointments.js",
+      "src/lib/transportRides.js",
       "src/lib/transportationType.js",
     ],
     tables: ["resident_transportation", "resident_transportation_profile"],
