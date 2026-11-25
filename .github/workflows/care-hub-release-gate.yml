@@ -56,6 +56,8 @@ jobs:
             scripts/agent
             infra/agent
           sparse-checkout-cone-mode: true
+      - name: Install the pinned presentation parser from the default branch
+        run: npm ci --prefix scripts/agent/parser --ignore-scripts --no-audit --no-fund
       - name: Release gate
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
