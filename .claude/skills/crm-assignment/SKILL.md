@@ -1,6 +1,6 @@
 ---
 name: crm-assignment
-description: Procedure for handling one approved CRM engineering assignment from a GitHub issue created by the CRM's GitHub App - validate, accept, investigate, report findings, and for unprotected work carry the whole cycle (implement, test, repair, draft PR, result) in one run; ask only for essential information or a genuine blocker; protected work is plan-only. Use whenever a care-hub issue is assigned.
+description: Procedure for handling one approved CRM engineering assignment from a GitHub issue created by the CRM's GitHub App - validate, accept, investigate, report findings, and for unprotected work carry the whole cycle (implement, test, repair, draft PR, result) in one run; ask only for essential information or a genuine blocker; protected work is plan-only except for the discharge-comment reviewed draft scope in the routine. Use whenever a care-hub issue is assigned.
 ---
 
 # Handling a CRM engineering assignment
@@ -9,7 +9,7 @@ The scheduled task's prompt contains the gate (is this issue really for me?) and
 
 ## 0. The contract
 * `mode=autonomous` (unprotected): the administrator approved the assignment when sending it. **That is the only approval.** You own the whole cycle in this one run: investigate, decide, implement, test, repair, open a draft PR, report. Do not ask for plan approval; do not stop at a plan.
-* `mode=initial|followup` with `protected=1`: plan only for protected work. `mode=implement`: implement the recorded assessment or verify and follow the approved plan.
+* `mode=initial|followup` with `protected=1`: plan only for protected work except the verified discharge-comment reviewed draft defined in the routine. `mode=implement`: implement the recorded assessment or verify and follow the approved plan.
 * You interrupt the administrator only for: essential missing information, protected or sensitive work, a genuine blocker, or the finished draft PR (which a person reviews). Ordinary engineering choices (which file, which helper, test structure, naming) are yours.
 
 ## 0a. `mode=assess` (the CRM dispatched this by itself)
@@ -35,7 +35,7 @@ Mode, protected flag and reference are in the issue's last line: `<!-- care-hub:
 3. Trace the behaviour end to end; check both layouts / both roles when UI differs by role (CLAUDE.md section 2).
 4. Reproduce with an existing test or a small script if you can. Run `npx vitest run <file>` for related tests.
 5. Check CLAUDE.md for rules the change could violate (billing, dates in Pacific time, facility names, etc.).
-6. Decide whether the work needs any protected path (anything `node scripts/agent/pr-policy-check.mjs origin/main HEAD` would list, plus changes to automatic billing, protected payroll behavior, authentication, resident data access, access control, database, CI, agent configuration). If it does, jump to section 5 (plan only).
+6. Decide whether the work needs any protected path (anything `node scripts/agent/pr-policy-check.mjs origin/main HEAD` would list, plus changes to automatic billing, protected payroll behavior, authentication, resident data access, access control, database, CI, agent configuration). If the routine permits the discharge-comment reviewed draft, implement and test only within that scope. For other protected changes, jump to section 5 (plan only).
 
 ## 3. Report findings (before you change anything)
 Post one comment, first line exactly `<!-- care-hub:finding v1 ref=UUID -->`, then: What I found (with `path:line`), How I verified it, What I could not verify, and in an autonomous run "Plan": the short list of files you will change and the tests you will add. Under 7000 characters.
@@ -46,7 +46,7 @@ Post one comment, first line exactly `<!-- care-hub:finding v1 ref=UUID -->`, th
 3. Run `npx vitest run <your tests>`, `npm run build`, `npx eslint <changed files>`.
 4. **Repair loop:** when a check fails, read the failure, fix the cause, run again. At most 3 repair rounds per failing check. Never weaken, skip or delete a test, never lower a threshold, never edit the checks.
 5. **Genuine blocker** (still failing after 3 rounds; the failure is outside your change and cannot be fixed inside the scope; the assignment contradicts the code; a needed file is protected): do not open a PR. Post a question comment (first line `<!-- care-hub:question v1 ref=UUID -->`) that says what you tried, the failing command and a short output summary, and what decision you need. Add `care-hub:needs-info`. Stop.
-6. `node scripts/agent/pr-policy-check.mjs origin/main HEAD` must report `protected-files: 0`; otherwise revert those files and use section 5.
+6. `node scripts/agent/pr-policy-check.mjs origin/main HEAD` must report `protected-files: 0` for ordinary drafts. For the approved discharge-comment draft scope, run the same command with `--reviewed-draft` on the scoped branch. If it fails, fix the scope or use section 5.
 7. Commit with a clear message; `git push -u origin HEAD`; open a **draft** PR into `main`; body: summary, the real test results, `care-hub-ref: UUID` on its own line, "Requires human review before merge".
 8. Post the result comment (first line exactly `<!-- care-hub:result v1 ref=UUID -->`): what changed, the commands you ran and their real outcome, the PR link, what a reviewer should look at. Stop. The CRM shows "Draft PR ready" from GitHub's own event and test results from GitHub Actions, not from anything you write.
 
