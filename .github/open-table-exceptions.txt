@@ -1,0 +1,20 @@
+# Reviewed exceptions to ONE rule of the secure-by-default guard (scripts/lint-secure-by-default.mjs):
+# "any signed-in login can do anything" on a NEW table.
+#
+# A new table normally gets one policy per command, each limited to the roles that need it. This file is for the rare
+# table where every signed-in login really must read it - a shared lookup list, say - so a `using (true)` SELECT policy
+# is the correct answer rather than an oversight.
+#
+# Being listed here exempts that table from the open-policy rule ONLY. Row security must still be enabled, `anon` and
+# PUBLIC must still be revoked, and TRUNCATE / REFERENCES / TRIGGER must still be revoked from `authenticated`. There
+# is no exception to any of those.
+#
+# "It is harmless because the writes go through a SECURITY DEFINER function" is NOT a reason to be here: write the
+# per-command policies as well, so the function is not the last line of defence.
+#
+# The owner approves an entry by merging the pull request that adds it. The pull request must also say, in plain words,
+# who can read and write the table and how that was tested with real roles.
+#
+# One per line:   table_name: why every signed-in login must be able to read it
+#
+# (Empty: no new table has needed this yet.)

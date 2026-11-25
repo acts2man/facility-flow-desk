@@ -1,0 +1,16 @@
+# Reviewed exceptions to ONE rule of the secure-by-default guard (scripts/lint-secure-by-default.mjs):
+# an edge function declared in supabase/config.toml with `verify_jwt = false`.
+#
+# `verify_jwt = false` means anyone on the internet can call the function with no login. That is correct for a few
+# things and wrong for everything else:
+#   * an inbound webhook from an outside service (Telnyx, Resend, GitHub, Stripe) which cannot send a CRM login - such
+#     a function must check a shared secret or signature of its own, and say here which one;
+#   * a pg_cron job calling in with `cron_token` (CLAUDE.md section 11) - the token is the authentication.
+# "The function checks the role itself" is not a reason: keep verify_jwt on as well.
+#
+# The owner approves an entry by merging the pull request that adds it. The pull request description must name the
+# reason the function is public, so the approval is a decision and not a side effect.
+#
+# One per line:   function-slug: why an unauthenticated caller must be able to call it, and what authenticates it instead
+#
+# (Empty: both functions declared in supabase/config.toml today keep verify_jwt = true.)

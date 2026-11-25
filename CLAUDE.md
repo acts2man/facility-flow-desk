@@ -73,6 +73,41 @@ Full record + the remaining held-PR sequence: [`docs/MIGRATION_CUTOVER_PLAN.md`]
 
 ---
 
+## 0B. SECURE BY DEFAULT — MANDATORY
+
+**Everything new is locked in the same migration or PR that creates it. There is no later security cleanup.**
+
+Nothing starts out open and gets closed afterwards. Half this database is already waiting to be closed, and every one
+of those tables now needs its own owner decision. That is the cost this rule exists to stop repeating.
+
+Applies to every new **table, view, function, edge function and storage bucket**:
+
+1. **New public table** — row security ON; `anon` and PUBLIC revoked; TRUNCATE, REFERENCES and TRIGGER revoked from
+   `authenticated`; one policy per command, each limited to the roles that need it.
+   **"Any signed-in login can do anything" (`authenticated_all`, `using (true)`) is not allowed on a new table.**
+2. **New SECURITY DEFINER function** — PUBLIC and `anon` revoked. (It runs as its owner, so it ignores row security.)
+3. **New view** — `security_invoker = true`, unless the PR says why not. Without it the view reads its tables as the
+   view's OWNER, which hands the reader rows row security would have refused.
+4. **New edge function** — `verify_jwt` on, unless the PR description names the reason it must be public and Troy
+   approves it.
+5. **New storage bucket** — private. Hand out signed URLs; never a public bucket.
+
+**Every PR that adds one of these says, in plain words, who can read it and who can write it, and how that was tested
+with real roles.** "The screens don't show it" is not a test. A signed-in login can go around the screens.
+
+**Never leave something open "to lock later."**
+
+Checked automatically by `scripts/lint-secure-by-default.mjs` (the `lint (migration guards)` job), for migrations
+stamped after `20261124033500` only — older ones are the existing backlog, not a new PR's fault. Reviewed exceptions,
+one written reason per line, approved by merging: [`.github/open-table-exceptions.txt`](.github/open-table-exceptions.txt)
+(a new table every signed-in login really must read) and
+[`.github/public-edge-functions.txt`](.github/public-edge-functions.txt) (a function that must answer without a login).
+The check reads files, so it cannot see DDL applied straight to the database, a function deployed by hand, whether a
+gate is actually tight, which columns a readable row exposes, a bucket made in the dashboard, or a view without
+`security_invoker`. Passing it is the floor, not the proof.
+
+---
+
 ## WHAT THIS SYSTEM IS
 
 A **Senior Care / RCFE (Residential Care Facility for the Elderly) Operations & Finance CRM** built for a multi-facility, multi-LLC senior care organization operating in California. It manages the full business lifecycle: prospect intake → clinical assessment → resident placement → daily care operations → workforce management → multi-entity billing → AR/collections → executive reporting.
