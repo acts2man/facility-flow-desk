@@ -1,5 +1,9 @@
 -- Batch C proof. Run as ONE batch: BEGIN; <migration 20261125211500>; <this DO block>; ROLLBACK.
 -- The block always ends in RAISE EXCEPTION, so nothing persists even if the ROLLBACK is forgotten.
+-- home_director expects true for backfill / open records / move history because the ONLY live Home Director holds the
+-- Placement and Residents tab grants (read from live 2026-11-25); a Home Director without those grants gets false.
+-- No active home_admin login exists in functional_assignment on 2026-11-25, so the home-admin assessment rule is not
+-- exercised by a real login (the block prints NOSEAT / NOTE).
 -- It acts as one REAL active login per seat (own auth.uid() via request.jwt.claims, role authenticated), preferring a login
 -- with no tab grants so a personal grant cannot hide a wrong gate. "View as" cannot do this: it never changes the DB session.
 do $t$
@@ -17,7 +21,7 @@ declare
    "compliance_manager":            [true,true,true,true,false,true],
    "resident_services_coordinator": [true,true,true,true,false,true],
    "accounting_manager":            [true,false,true,true,false,false],
-   "home_director":                 [false,false,false,false,false,true],
+   "home_director":                 [false,true,true,true,false,true],
    "home_admin":                    [false,false,false,false,false,false],
    "placement_agent":               [false,true,true,true,false,false],
    "caregiver":                     [false,false,false,false,false,false]
@@ -119,7 +123,7 @@ begin
   perform set_config('role','postgres',true);
 
   -- 6. TRUNCATE no longer granted to signed-in logins
-  if has_table_privilege('authenticated','public.move_history','TRUNCATE') then v_fail:=v_fail+1; v_rep:=v_rep||' FAIL truncate;' else v_pass:=v_pass+1; end if;
+  if has_table_privilege('authenticated','public.move_history','TRUNCATE') then v_fail:=v_fail+1; v_rep:=v_rep||' FAIL truncate;'; else v_pass:=v_pass+1; end if;
 
   raise exception E'RESULT pass=% fail=% %', v_pass, v_fail, v_rep;
 end $t$;
