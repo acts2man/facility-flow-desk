@@ -67,7 +67,8 @@ begin
     (14, 'HADMIN',    'user',  'home_admin',                    '[]'::jsonb,                          '[]'::jsonb, true),
     (15, 'IT',        'user',  'it_department',                 '[]'::jsonb,                          '[]'::jsonb, true),
     (16, 'PLATADMIN', 'admin', null,                            '[]'::jsonb,                          '[]'::jsonb, true),
-    (17, 'INACT_ED',  'user',  'executive_director',            '[]'::jsonb,                          '[]'::jsonb, false)
+    (17, 'INACT_ED',  'user',  'executive_director',            '[]'::jsonb,                          '[]'::jsonb, false),
+    (18, 'RSC_AE',    'user',  'resident_services_coordinator', '["Workforce:attendance-exceptions"]'::jsonb, '[]'::jsonb, true)
   ) t(seq, key, platform_role, assigned_role, tab_access, departments, is_active)
   loop
     v_uid := gen_random_uuid();
@@ -80,8 +81,8 @@ begin
     end if;
     insert into zz_persona values (r.seq, r.key, v_uid, 'auth');
   end loop;
-  insert into zz_persona values (18, 'NOPROFILE', gen_random_uuid(), 'auth');
-  insert into zz_persona values (19, 'ANON',      null,              'anon');
+  insert into zz_persona values (19, 'NOPROFILE', gen_random_uuid(), 'auth');
+  insert into zz_persona values (20, 'ANON',      null,              'anon');
 
   for t in select * from (values (1,'pay_period'),(2,'pay_cycle_setting'),(3,'schedule_name_map'),(4,'timesheet_recap')) x(seq, tbl)
   loop
@@ -110,17 +111,17 @@ end $sanity$;
 create function pg_temp.expect(p_key text, p_tbl text, p_op text) returns text language sql as $f$
   select case
     when p_tbl = 'pay_period' and p_op = 'select'
-      then case when p_key = any (array['ED','APP','OFFICE','TEAMLEAD','HD','HD_TS','RSC_WF','RSC_TCA','PLATADMIN']) then 'allowed' else 'blocked' end
+      then case when p_key = any (array['ED','APP','OFFICE','TEAMLEAD','HD','HD_TS','RSC_WF','RSC_AE','RSC_TCA','PLATADMIN']) then 'allowed' else 'blocked' end
     when p_tbl = 'pay_period' and p_op = 'update'
-      then case when p_key = any (array['ED','APP','OFFICE','TEAMLEAD','HD_TS','RSC_WF','PLATADMIN']) then 'allowed' else 'blocked' end
+      then case when p_key = any (array['ED','APP','OFFICE','TEAMLEAD','HD_TS','RSC_WF','RSC_AE','PLATADMIN']) then 'allowed' else 'blocked' end
     when p_tbl = 'pay_cycle_setting' and p_op = 'select'
-      then case when p_key = any (array['ED','APP','OFFICE','TEAMLEAD','HD_TS','RSC_WF','PLATADMIN']) then 'allowed' else 'blocked' end
+      then case when p_key = any (array['ED','APP','OFFICE','TEAMLEAD','HD_TS','RSC_WF','RSC_AE','PLATADMIN']) then 'allowed' else 'blocked' end
     when p_tbl = 'pay_cycle_setting' and p_op = 'update'
       then case when p_key = any (array['ED','APP','OFFICE']) then 'allowed' else 'blocked' end
     when p_tbl = 'schedule_name_map' and p_op in ('select','insert','update')
-      then case when p_key = any (array['ED','APP','OFFICE','TEAMLEAD','HD_TS','RSC_WF','PLATADMIN']) then 'allowed' else 'blocked' end
+      then case when p_key = any (array['ED','APP','OFFICE','TEAMLEAD','HD_TS','RSC_WF','RSC_AE','PLATADMIN']) then 'allowed' else 'blocked' end
     when p_tbl = 'timesheet_recap' and p_op = 'select'
-      then case when p_key = any (array['ED','APP','OFFICE','TEAMLEAD','HD_TS','RSC_WF','PLATADMIN']) then 'allowed' else 'blocked' end
+      then case when p_key = any (array['ED','APP','OFFICE','TEAMLEAD','HD_TS','RSC_WF','RSC_AE','PLATADMIN']) then 'allowed' else 'blocked' end
     else 'blocked'  -- every other command (client insert/delete on pay_period and pay_cycle_setting, delete on schedule_name_map, any write on timesheet_recap)
   end
 $f$;

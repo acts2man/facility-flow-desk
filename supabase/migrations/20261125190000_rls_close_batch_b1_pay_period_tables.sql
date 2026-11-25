@@ -35,7 +35,7 @@
 --   can_use_workforce_pay_tables() is true for an ACTIVE login that
 --       * has the primary functional role app_manager / executive_director / office_manager / compliance_manager (the four seats
 --         with no route allow-list in permissions.js, so they open Scheduling, Timesheets and Timecard Approval), OR
---       * holds a Workforce, Workforce:scheduling or Workforce:timesheets tab grant (the tokens that open those pages), OR
+--       * holds a Workforce, Workforce:scheduling, Workforce:timesheets or Workforce:attendance-exceptions tab grant (the tokens that open those pages), OR
 --       * is a platform admin with no functional role (canAccess fallback).
 --   can_read_pay_period_dates() is that, OR a primary role of home_director (legacy care_home_director is normalized), OR a
 --   Workforce:timecard-approval tab grant. It is false for caregiver, home_admin, it_department, placement_agent,
@@ -82,7 +82,7 @@ as $fn$
              -- the tab grants that open Scheduling and Timesheets
           or exists (select 1
                        from jsonb_array_elements_text(coalesce(up.tab_access, '[]'::jsonb)) tok
-                      where tok in ('Workforce','Workforce:scheduling','Workforce:timesheets'))
+                      where tok in ('Workforce','Workforce:scheduling','Workforce:timesheets','Workforce:attendance-exceptions'))
              -- platform admin with no functional role (canAccess fallback)
           or (fa.assigned_role is null and up.role = 'admin')
        )
