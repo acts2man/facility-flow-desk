@@ -25,3 +25,26 @@ describe("contactTypeLabel", () => {
     expect(contactTypeLabel("legacy_value")).toBe("legacy_value");
   });
 });
+
+import { latestCaseworkerContact, CASEWORKER_TYPE } from "@/lib/residentContactTypes";
+
+describe("latestCaseworkerContact", () => {
+  it("returns null when there is no caseworker contact", () => {
+    expect(latestCaseworkerContact([{ id: "1", type: MASTERCARE_NAVIGATOR_TYPE }])).toBeNull();
+    expect(latestCaseworkerContact(undefined)).toBeNull();
+  });
+
+  it("returns the most recent caseworker and ignores the navigator", () => {
+    const contacts = [
+      { id: "old", type: CASEWORKER_TYPE, created_at: "2026-08-01T10:00:00+00:00" },
+      { id: "nav", type: MASTERCARE_NAVIGATOR_TYPE, created_at: "2026-10-01T10:00:00+00:00" },
+      { id: "new", type: CASEWORKER_TYPE, created_at: "2026-09-15T10:00:00+00:00" },
+    ];
+    expect(latestCaseworkerContact(contacts).id).toBe("new");
+  });
+
+  it("uses the same value the Contacts tab option saves", () => {
+    expect(CASEWORKER_TYPE).toBe("caseworker");
+    expect(contactTypeLabel(CASEWORKER_TYPE)).toBe("Caseworker");
+  });
+});
