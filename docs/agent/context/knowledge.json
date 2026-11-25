@@ -427,7 +427,7 @@
   {
    "id": "protected-paths-are-never-auto-released",
    "topic": "release",
-   "statement": "The independent release gate can merge eligible test-only changes and small UI changes on the exact frontend allowlist. It rejects protected paths, including migrations, edge functions, payroll, access controls, CI, agent configuration, dependencies and deployment configuration. The named manual payment-posting files can be proposed in a draft and are independently blocked from automatic release. The scoped discharge-comment UI, tests and migration may be prepared in a reviewed draft and remain protected for release. Changes to the gate or its policy always require review.",
+   "statement": "The automatic release gate merges only two categories. test_only: every changed file matches ^src/(<dir>/)*__tests__/<name>.test.jsx$ (.test.js/.jsx only, no nesting, case-sensitive), and a modified test whose patch removes or rewrites ANY existing line is refused TEST_WEAKENED. frontend_allowlist: at least one changed .js/.jsx/.css file matches frontend.allowlist in scripts/agent/release-policy.json, the others being such tests or further allowlisted files; UI-only with NO test is eligible. Migrations, edge functions, payroll, auth, permissions, CI, agent config, dependencies and deploy config are refused by protectedReason() in infra/agent/lib/policy.mjs as FILE_PROTECTED. Three manual-posting billing files (src/components/billing/PostPaymentSplitDialog.jsx, src/lib/pniCashPosting.js and its test under src/lib/__tests__/) are deliberately NOT refused by protectedReason(), so the agent may propose them when its task allows the path; MANUAL_BILLING_REVIEW still holds all three for a person. Other pni*.js directly in src/lib/ stay hard-denied. A PR touching the gate or its policy is never eligible: .github/**, infra/** and scripts/** are hard-denied.",
    "provenance": "verified_code",
    "domains": [
     "system-support"
@@ -448,7 +448,8 @@
     }
    ],
    "added_at": "2026-11-17",
-   "added_by": "stage-a-seed"
+   "added_by": "stage-a-seed",
+   "repinned_at": "2026-11-25"
   },
   {
    "id": "rls-is-not-the-authorization-layer",
