@@ -6,6 +6,7 @@ import fs from "node:fs";
 import yaml from "js-yaml";
 import { classifyChange, evaluateChecks, decideRelease, refFromBody, isTestFile } from "../../../scripts/agent/lib/releasePolicy.mjs";
 import { attemptRelease, verifyDeployment, checkHealth } from "../../../scripts/agent/lib/releaseGateRun.mjs";
+import { netlifyProductionCommit } from "../../../scripts/agent/lib/productionDeployMarker.mjs";
 import { createCrmClient } from "../../../scripts/agent/lib/releaseGithub.mjs";
 import { handleRelease, MAX_SKEW_SECONDS } from "../../../supabase/functions/_shared/releaseApi.ts";
 
@@ -187,6 +188,7 @@ function fakeWorld(over = {}) {
     record: async (ref, phase, head, merge, detail) => { calls.push(`record:${phase}`); if (world.recordFails === true || world.recordFails?.includes?.(phase)) throw new Error("CRM unreachable"); rec.push({ ref, phase, head, merge, detail }); return { recorded: true }; },
   };
   const okFetch = async (url) => { const u = String(url); const html = '<html><div id="root"></div><script src="/assets/index-abc.js"></script><link href="/assets/index-abc.css" rel="stylesheet"></html>';
+    if (u.includes("/release-commit.json?") && world.liveCommit) return new Response(JSON.stringify({ commit: world.liveCommit }), { headers: { "content-type": "application/json" } });
     if (world.healthThrows) throw new Error("network down");
     if (world.healthFail) return { status: 503, text: async () => "down", arrayBuffer: async () => new ArrayBuffer(0), headers: { get: () => "text/html" } };
     if (u.endsWith("/")) return { status: 200, text: async () => html, headers: { get: () => "text/html" } };
@@ -196,6 +198,11 @@ function fakeWorld(over = {}) {
 }
 
 describe("attemptRelease: the full path", () => {
+  it("finishes the release using the live commit when GitHub has no deploy status", async () => {
+    const w = fakeWorld({ deploy: [], liveCommit: MERGED });
+    expect(await attemptRelease(w.args())).toMatchObject({ outcome: "released", mergeSha: MERGED });
+    expect(w.rec.map((entry) => entry.phase)).toEqual(["merged", "deployed"]);
+  });
   it("authorised + eligible + green -> lease, re-verify, mark ready, merge the EXACT commit, report, deployment, health, report", async () => {
     const w = fakeWorld(); const r = await attemptRelease(w.args());
     expect(r).toMatchObject({ outcome: "released", mergeSha: MERGED });
@@ -255,7 +262,7 @@ describe("attemptRelease: after the merge, deployment and health decide, and a f
     expect(r.outcome).toBe("merged_deploy_failed"); expect(w.rec.map((x) => x.phase)).toEqual(["merged", "deploy_failed"]); expect(w.rec[1].merge).toBe(MERGED);
   });
   it("no deployment signal within the time limit -> deploy_failed (unverified is not success)", async () => {
-    const w = fakeWorld({ deploy: [] }); const r = await attemptRelease(w.args()); expect(r.outcome).toBe("merged_deploy_failed"); expect(r.reason).toMatch(/no deployment signal/);
+    const w = fakeWorld({ deploy: [] }); const r = await attemptRelease(w.args()); expect(r.outcome).toBe("merged_deploy_failed"); expect(r.reason).toMatch(/confirmed deployment of the merge commit/);
   });
   it("a deployment that succeeds but an application that does not load -> health_failed", async () => {
     const w = fakeWorld({ healthFail: true }); const r = await attemptRelease(w.args()); expect(r.outcome).toBe("merged_health_failed"); expect(w.rec.map((x) => x.phase)).toEqual(["merged", "health_failed"]);
@@ -266,6 +273,36 @@ describe("attemptRelease: after the merge, deployment and health decide, and a f
     expect((await verifyDeployment({ github, mergeSha: MERGED, policy, sleep: async (ms) => { t += ms; }, now: () => t })).ok).toBe(true); expect(n).toBe(3);
     const none = { deploymentSignals: async () => [] }; t = 0;
     expect((await verifyDeployment({ github: none, mergeSha: MERGED, policy: { ...policy, deploy: { ...policy.deploy, requireSignal: false, timeoutMinutes: 1 } }, sleep: async (ms) => { t += ms; }, now: () => t })).ok).toBe(true);
+  });
+  it("uses the exact commit served by production when GitHub reports no deployment signal", async () => {
+    const deploymentSignals = async () => [];
+    const fetchImpl = async (url, init) => {
+      expect(url).toBe(`${policy.health.siteUrl}/release-commit.json?expected=${MERGED}`);
+      expect(init.redirect).toBe("error");
+      return new Response(JSON.stringify({ commit: MERGED }), { headers: { "content-type": "application/json" } });
+    };
+    const out = await verifyDeployment({ github: { deploymentSignals }, mergeSha: MERGED, policy, fetchImpl, sleep: async () => {}, now: () => 0 });
+    expect(out).toMatchObject({ ok: true, reason: "the production site serves the exact merge commit" });
+  });
+  it("holds when production returns an older commit, HTML, or an explicit deployment failure", async () => {
+    let t = 0;
+    const options = {
+      github: { deploymentSignals: async () => [] }, mergeSha: MERGED,
+      policy: { ...policy, deploy: { ...policy.deploy, timeoutMinutes: 0 } },
+      sleep: async (ms) => { t += ms; }, now: () => t,
+    };
+    const response = (commit) => new Response(JSON.stringify({ commit }), { headers: { "content-type": "application/json" } });
+    expect((await verifyDeployment({ ...options, fetchImpl: async () => response(SHA) })).ok).toBe(false);
+    expect((await verifyDeployment({ ...options, fetchImpl: async () => new Response("<html>") })).ok).toBe(false);
+    const failed = { deploymentSignals: async () => [{ state: "failure", name: "production" }] };
+    expect((await verifyDeployment({ ...options, github: failed, fetchImpl: async () => response(MERGED) })).ok).toBe(false);
+  });
+  it("publishes a commit marker only in validated Netlify production builds", () => {
+    const env = { NETLIFY: "true", CONTEXT: "production", COMMIT_REF: MERGED };
+    expect(netlifyProductionCommit(env)).toBe(MERGED);
+    expect(netlifyProductionCommit({ ...env, CONTEXT: "deploy-preview" })).toBeNull();
+    expect(netlifyProductionCommit({ ...env, COMMIT_REF: "invalid" })).toBeNull();
+    expect(netlifyProductionCommit({ ...env, NETLIFY: undefined })).toBeNull();
   });
   it("checkHealth requires a 200 page with the app root, a real bundle and a stylesheet", async () => {
     let t = 0; const mk = (js) => async (url) => { const u = String(url); if (u.endsWith("/")) return { status: 200, text: async () => '<div id="root"></div><script src="/assets/a.js"></script>', headers: { get: () => "text/html" } }; return js; };
