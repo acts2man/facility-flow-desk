@@ -46,3 +46,11 @@ jobs:
         run: npx vitest run src/lib/__tests__/pniCashPosting.test.js src/lib/__tests__/checkGroupPosting.test.js
       - name: PNI cash posting changed-file lint
         run: npx eslint src/components/billing/PostPaymentSplitDialog.jsx src/lib/pniCashPosting.js src/lib/__tests__/pniCashPosting.test.js --quiet
+      - name: Install PostgreSQL server for isolated cash posting proof
+        run: |
+          if ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql
+          fi
+      - name: Synthetic PNI cash allocation + rollback on scratch database
+        run: bash scripts/verify-pni-cash-mixed-sql.sh
