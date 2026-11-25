@@ -84,31 +84,38 @@ describe("the whole diff must be within scope", () => {
   it("an incomplete file list is held", () => { expect(codes(decideRelease(goodFacts({ filesComplete: false }), policy))).toContain("FILES_INCOMPLETE"); });
 });
 
-describe("frontend fixes need the owner's explicit allowlist", () => {
-  const p2 = { ...policy, frontend: { ...policy.frontend, allowlist: ["src/components/widgets/**"] } };
-  const ui = (over = {}) => ({ filename: "src/components/widgets/Badge.jsx", status: "modified", additions: 3, deletions: 2, patch: "@@ -1,2 +1,3 @@\n-<span>a</span>\n+<span className=\"x\">a</span>", ...over });
-  it("the shipped policy admits routine edits to exact approved components and holds other UI files", () => {
-    expect(policy.frontend.allowlist).toEqual([
-      "src/components/dashboard/FollowUpSectionHeading.jsx",
-      "src/components/residents/PrescheduledPill.jsx",
-      "src/components/ui/badge.jsx",
-      "src/components/ui/skeleton.jsx",
-    ]);
-    for (const filename of policy.frontend.allowlist) {
-      expect(decideRelease(goodFacts({ files: [ui({ filename })] }), policy))
-        .toMatchObject({ action: "merge", category: "frontend_allowlist" });
-    }
-    expect(codes(decideRelease(goodFacts({ files: [ui()] }), policy))).toContain("FILE_NOT_ELIGIBLE");
+describe("routine CRM work", () => {
+  const decide = (filename, edits, extra = {}) => decideRelease(goodFacts({ files: [{
+    filename, status: "modified", additions: edits.length, deletions: 0, patch: PATCH(edits), ...extra,
+  }] }), policy);
+  it.each([
+    ["src/pages/Facilities.jsx", "navigate('/facility/' + id);"],
+    ["src/components/residents/DischargedResidentBanner.jsx", "await supabase.rpc('update_discharge_comment', values);"],
+    ["src/pages/ReceiptSubmission.jsx", "if (canAccess('receiptSubmission')) openForm();"],
+    ["src/hooks/useTicketAction.js", "await base44.entities.SupportTicket.update(id, values);"],
+    ["src/lib/residentContactTypes.js", "return contacts.filter(contact => contact.active);"],
+  ])("allows ordinary changes in %s", (filename, line) => {
+    expect(decide(filename, [line])).toMatchObject({ action: "merge", category: "frontend_allowlist" });
   });
-  it("an allow-listed small UI fix with a test is released as frontend_allowlist", () => {
-    const d = decideRelease(goodFacts({ files: [ui(), testFile()] }), p2); expect(d).toMatchObject({ action: "merge", category: "frontend_allowlist" });
+  it.each([
+    "src/lib/permissions.js", "src/pages/AIDeveloper.jsx", "src/pages/Login.jsx",
+    "src/components/support/GithubHandoffSettings.jsx", "src/AuthenticatedRoutes.jsx",
+    "supabase/functions/triggerCatchUpOnProfileCreate/index.ts", "src/pages/Payments.jsx",
+  ])("holds established controls in %s", filename => {
+    expect(codes(decide(filename, ["return null;"]))).toContain("FILE_PROTECTED");
   });
-  it("a UI fix that adds data access, navigation, or is too large, or touches a non-allow-listed file, is held", () => {
-    for (const l of ["supabase.from('x')", "fetch('/api')", "localStorage.setItem('a','b')", "window.location.href = '/x'", "dangerouslySetInnerHTML={{__html: x}}"])
-      expect(decideRelease(goodFacts({ files: [ui({ patch: PATCH([l]) })] }), p2).action, l).toBe("hold");
-    expect(codes(decideRelease(goodFacts({ files: [ui({ additions: 60 })] }), p2))).toContain("TOO_LARGE");
-    expect(codes(decideRelease(goodFacts({ files: [ui({ filename: "src/components/widgets/Badge.jsx" }), ui({ filename: "src/pages/Dashboard.jsx" })] }), p2))).toContain("FILE_NOT_ELIGIBLE");
-    expect(decideRelease(goodFacts({ files: [ui({ filename: "src/components/widgets/data.json" })] }), p2).action).toBe("hold");
+  it("holds added and removed references to automatic billing from ordinary pages", () => {
+    const file = "src/pages/Facilities.jsx";
+    expect(codes(decide(file, ["await supabase.rpc('generate_invoices_for_profile', input);"]))).toContain("AUTOMATIC_BILLING_REVIEW");
+    expect(codes(decide(file, ["return null;"], {
+      deletions: 1, patch: "@@ -1 +1 @@\n-next_invoice_date = tomorrow;\n+return null;",
+    }))).toContain("AUTOMATIC_BILLING_REVIEW");
+  });
+  it("holds manual payment posting, unsupported file types and unsafe or oversized diffs", () => {
+    expect(codes(decide("src/components/billing/PostPaymentSplitDialog.jsx", ["return null;"]))).toContain("MANUAL_BILLING_REVIEW");
+    expect(codes(decide("src/components/residents/data.json", ["{}"]))).toContain("FILE_NOT_ELIGIBLE");
+    expect(codes(decide("src/pages/Facilities.jsx", ["dangerouslySetInnerHTML={{__html: x}}"]))).toContain("FORBIDDEN_CONTENT");
+    expect(codes(decide("src/pages/Facilities.jsx", ["return null;"], { additions: 1001 }))).toContain("TOO_LARGE");
   });
 });
 
