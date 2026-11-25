@@ -38,6 +38,15 @@ const removedLines = (patch) => lines(patch).filter((l) => l.startsWith("-") && 
 export function refFromBody(body) { return REF_LINE.exec(String(body ?? ""))?.[1] ?? null; }
 export const isTestFile = (p) => TEST_FILE.test(p);
 
+/** Exact protected paths take precedence over the CRM-wide JSX presentation scope. */
+export function isPresentationCandidate(file, policy) {
+  const name = String(file?.filename ?? "");
+  const patterns = policy?.frontend?.presentationPaths;
+  const exclusions = policy?.frontend?.presentationExcludedPaths ?? [];
+  return file?.status === "modified" && !file.previous_filename && /\.jsx$/.test(name) &&
+    Array.isArray(patterns) && matchesAny(patterns, name) && !matchesAny(exclusions, name) && !protectedReason(name) && !requiresManualBillingReview(name);
+}
+
 /** Classify the whole change. Returns { category, blockers[], totals }. */
 export function classifyChange(files, policy) {
   const blockers = []; const add = (code, detail) => blockers.push({ code, detail });
@@ -69,7 +78,7 @@ export function classifyChange(files, policy) {
       if (t) add("FORBIDDEN_CONTENT", `${name}: ${t.label}`);
       continue;
     }
-    if (allow.length && matchesAny(allow, name) && /\.(jsx?|css)$/.test(name)) {
+    if ((allow.length && matchesAny(allow, name) && /\.(jsx?|css)$/.test(name)) || (f.presentationOnly === true && isPresentationCandidate(f, policy))) {
       frontend++; totals.frontendFiles++; totals.frontendLines += changed;
       const fb = FRONTEND_FORBIDDEN_ADDED.find((r) => added.some((l) => r.re.test(l)));
       if (fb) add("FORBIDDEN_CONTENT", `${name}: ${fb.label}`);
