@@ -371,3 +371,15 @@ begin
     'reassessment_pending', exists (select 1 from public.ai_developer_reassessment r
       where r.thread_id = a.thread_id and r.completed_at is null));
 end $function$;
+
+-- Reassert the existing role boundaries for every replaced SECURITY DEFINER RPC.
+revoke all on function public.ai_dev_assess_candidates(integer) from public, anon, authenticated;
+revoke all on function public.ai_dev_assess_prepare(uuid) from public, anon, authenticated;
+revoke all on function public.ai_dev_assess_reserve(uuid, text) from public, anon, authenticated;
+revoke all on function public.ai_dev_recover_assessment(integer, bigint, text) from public, anon, authenticated;
+revoke all on function public.ai_developer_assessment_get(uuid) from public, anon;
+grant execute on function public.ai_dev_assess_candidates(integer) to service_role;
+grant execute on function public.ai_dev_assess_prepare(uuid) to service_role;
+grant execute on function public.ai_dev_assess_reserve(uuid, text) to service_role;
+grant execute on function public.ai_dev_recover_assessment(integer, bigint, text) to service_role;
+grant execute on function public.ai_developer_assessment_get(uuid) to authenticated, service_role;

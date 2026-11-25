@@ -75,16 +75,13 @@ export default function EngineeringThreadPanel({ ticketId, threadId }) {
   });
 
   const reassess = useMutation({
-    mutationFn: () => requestReassessment({
-      threadId: thread.id, revision: assessmentQ.data.revision,
-      reason: reassessReason.trim(), reconsiderProtection,
-    }),
-    onSuccess: () => {
-      qc.setQueryData(["eng-thread-assessment", thread.id], (assessment) => ({ ...assessment, reassessment_pending: true }));
+    mutationFn: requestReassessment,
+    onSuccess: (_, request) => {
+      qc.setQueryData(["eng-thread-assessment", request.threadId], (assessment) => ({ ...assessment, reassessment_pending: true }));
       setReassessReason("");
       setReconsiderProtection(false);
       setError("");
-      qc.invalidateQueries({ queryKey: ["eng-thread-messages", thread.id] });
+      qc.invalidateQueries({ queryKey: ["eng-thread-messages", request.threadId] });
       qc.invalidateQueries({ queryKey: ["eng-thread", key] });
     },
     onError: (e) => setError(e?.message || "Could not request a new assessment."),
@@ -186,7 +183,10 @@ export default function EngineeringThreadPanel({ ticketId, threadId }) {
         {canRequestReassessment && assessmentQ.data?.revision && (
           <form className="space-y-2 rounded-md border border-slate-200 p-3 text-sm" onSubmit={(e) => {
             e.preventDefault();
-            if (!reassessmentQueued && !reassess.isPending && reassessReason.trim().length >= 20) reassess.mutate();
+            if (!reassessmentQueued && !reassess.isPending && reassessReason.trim().length >= 20) {
+              reassess.mutate({ threadId: thread.id, revision: assessmentQ.data.revision,
+                reason: reassessReason.trim(), reconsiderProtection });
+            }
           }}>
             {reassessmentQueued ? <p role="status">Reassessment queued. The previous assessment remains in the audit history.</p> : <>
               <label className="block font-medium">
