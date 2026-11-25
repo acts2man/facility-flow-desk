@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { decideBash, decideWrite } from "../hooks/guard.mjs";
+import { classifyChange } from "../lib/releasePolicy.mjs";
+import { checkChange } from "../pr-policy-check.mjs";
+
+const branch = "claude/reviewed-draft/discharge-comment/example";
+const draftScope = "discharge-comment";
+const banner = "src/components/residents/DischargedResidentBanner.jsx";
+const existing = "supabase/migrations/20261125195615_edit_resident_discharge_comment.sql";
+const migration = "supabase/migrations/20261125221500_add_discharge_comment_validation.sql";
+
+test("scoped draft accepts discharge files and refuses access, billing, and its own policy", () => {
+  const projectDir = process.cwd();
+  const allowed = (filePath, draftBranch = branch) => decideWrite({ filePath, projectDir, branch: draftBranch }).allow;
+  assert.equal(allowed(banner), true);
+  assert.equal(allowed(migration), true);
+  assert.equal(allowed("supabase/tests/discharge_comment/02_behavior.sql"), true);
+  assert.equal(allowed(banner, "claude/ordinary"), false);
+  assert.equal(allowed("src/lib/permissions.js"), false);
+  assert.equal(allowed("src/pages/Payments.jsx"), false);
+  assert.equal(allowed(".github/workflows/care-hub-pr.yml"), false);
+  assert.equal(allowed("supabase/migrations/20261125221500_automatic_invoice.sql"), false);
+  assert.equal(decideBash({ branch, command: "git push -u origin HEAD", pushedFiles: [banner, migration] }).allow, true);
+  assert.equal(decideBash({ branch, command: "git push origin claude/other", pushedFiles: [banner] }).allow, false);
+  assert.equal(decideBash({ branch, command: "gh pr create" }).allow, false);
+  assert.equal(decideBash({ branch, command: "gh pr merge" }).allow, false);
+});
+
+test("the real diff admits a new scoped migration for a draft and requests review for release", (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "reviewed-draft-"));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd, stdio: "pipe", encoding: "utf8" }).trim();
+  const write = (file, content) => {
+    const full = path.join(cwd, file);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content);
+  };
+  git("init", "-b", "main");
+  git("config", "user.email", "tests@example.invalid");
+  git("config", "user.name", "Reviewed draft test");
+  write(existing, "select 1;\n");
+  write(banner, "export const text = 'old';\n");
+  git("add", ".");
+  git("commit", "-m", "base");
+  git("checkout", "-b", branch);
+  write(banner, "export const text = 'edited';\n");
+  write(migration, "select 1;\n");
+  git("add", ".");
+  git("commit", "-m", "scoped change");
+  const diff = { cwd, base: "main", head: "HEAD" };
+  assert.deepEqual(checkChange({ ...diff, draftScope }).findings, []);
+  assert.deepEqual(checkChange(diff).findings.map(({ path }) => path).sort(), [banner, migration].sort());
+  const result = classifyChange([{ filename: banner, status: "modified" }, { filename: migration, status: "added" }], { frontend: { allowlist: [banner] } });
+  assert.equal(result.category, null);
+  assert.deepEqual(result.blockers.map(({ code }) => code), ["FILE_PROTECTED", "FILE_PROTECTED"]);
+
+  write(existing, "select 2;\n");
+  write("supabase/migrations/20261125221501_another_discharge_comment.sql", "select 1;\n");
+  write(".github/workflows/change.yml", "name: forbidden\n");
+  git("add", ".");
+  git("commit", "-m", "outside supported scope");
+  const findings = checkChange({ ...diff, draftScope }).findings;
+  assert.ok(findings.some(({ path, rule }) => path === existing && rule === "migration-history"));
+  assert.ok(findings.some(({ path, rule }) => path === ".github/workflows/change.yml" && rule === "draft-scope"));
+  assert.ok(findings.some(({ why }) => why.includes("at most one migration")));
+});
