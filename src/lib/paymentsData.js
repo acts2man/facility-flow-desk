@@ -121,6 +121,48 @@ export async function voidContractorPayment(paymentId, reason, { dryRun = true }
 }
 
 /**
+ * Can this recorded payment be edited, and what does it look like right now?
+ * Returns { ok, editable, blocked_reason, llc_id, method, reference, pay_date,
+ * bank_account_id, net_amount, check_register_id }. A payment that cannot be
+ * edited comes back with editable false and the sentence to show.
+ */
+export async function getContractorPaymentEditContext(paymentId) {
+  const { data, error } = await supabase.rpc('get_contractor_payment_edit_context', {
+    p_payment_id: paymentId,
+  });
+  if (error) throw error;
+  return data;
+}
+
+/**
+ * Change HOW an already-recorded payment was paid (e.g. ACH -> Check): method,
+ * check/reference number, pay date and bank account. It never takes an amount,
+ * a worker or a pay period; those need a void and a new payment.
+ *
+ * Called TWICE by the dialog: dryRun true to show before/after, then false on
+ * confirm. The RPC defaults to a dry run, so a call that forgets the flag
+ * writes nothing. A refusal comes back as { ok: false, error }, not a throw.
+ * Dates are the 'YYYY-MM-DD' strings they already are (CLAUDE.md §3.10).
+ */
+export async function editContractorPayment(
+  paymentId,
+  { method, reference, payDate, bankAccountId, reason },
+  { dryRun = true } = {},
+) {
+  const { data, error } = await supabase.rpc('edit_contractor_payment', {
+    p_payment_id: paymentId,
+    p_method: method,
+    p_reference: reference || null,
+    p_pay_date: payDate || null,
+    p_bank_account_id: bankAccountId || null,
+    p_reason: reason,
+    p_dry_run: dryRun,
+  });
+  if (error) throw error;
+  return data;
+}
+
+/**
  * The payment history table on the Payments screen.
  *
  * Goes through get_contractor_payments rather than reading the table, because
