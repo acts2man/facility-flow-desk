@@ -26,6 +26,17 @@ describe("assignment issue", () => {
     expect(a.body).toMatch(/INVESTIGATE AND PLAN\. Do not change any file/); expect(a.body).toMatch(/Protected-code review: \*\*required/); expect(a.body).toMatch(/Do NOT commit to any protected path/);
     expect(a.labels).toEqual([LABEL_APPROVED]); expect(scanAssignment(a.title + "\n" + a.body)).toEqual([]);
   });
+  it("assesses billing impact by automatic behavior without relaxing existing gates", async () => {
+    const a = await buildAssignment(input({ kind: "assess" }));
+    expect(a.mode).toBe("assess");
+    expect(a.protectedReview).toBe(true);
+    expect(a.body).toContain("alter automatic invoice generation");
+    expect(a.body).toContain("not protected solely because it relates to billing or payments");
+    expect(a.body).toContain("Do not infer permission to bypass a path guard");
+    expect(a.body).toContain("Retain independent protections");
+    expect(await markerMatchesBody(a.body)).toBe(true);
+    expect(scanAssignment(a.title + "\n" + a.body)).toEqual([]);
+  });
   it("carries an opaque reference and a hash the scheduled task can recompute; editing the body breaks it", async () => {
     const a = await buildAssignment(input()); const m = parseMarker(a.body)!;
     expect(m).toMatchObject({ ref: REF, seq: 1, mode: "initial", protectedReview: true, bodySha256: a.bodySha256 });
