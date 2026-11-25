@@ -60,7 +60,7 @@ describe("the implementation assignment carries the assessment, and does not re-
     expect(a.body).toMatch(/implement THIS, do not re-scope it/i);
     // and every acceptance criterion needs a test or a stated reason it cannot have one
     expect(a.body).toMatch(/each one needs a test or a stated reason it cannot have one/i);
-    expect(parseMarker(a.body)?.mode).toBe("implement");
+    expect(parseMarker(a.body)?.mode).toBe("autonomous");
   });
 
   it("tells the agent to use the knowledge store, not to invent schema", async () => {
