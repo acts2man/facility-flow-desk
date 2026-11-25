@@ -16,6 +16,14 @@
     "src/components/residents/PrescheduledPill.jsx",
     "src/components/ui/badge.jsx",
     "src/components/ui/skeleton.jsx"
+  ], "presentationPaths": ["src/components/**/*.jsx", "src/pages/**/*.jsx"], "presentationExcludedPaths": [
+    "src/pages/AIDeveloper.jsx",
+    "src/pages/Login.jsx",
+    "src/pages/ActivationWizard.jsx",
+    "src/pages/*Mfa*.jsx",
+    "src/components/support/GithubHandoff*.jsx",
+    "src/components/support/RunEligibleTickets.jsx",
+    "src/components/support/EngineeringThreadPanel.jsx"
   ], "maxFrontendFiles": 3, "maxTotalFiles": 6, "maxFrontendChangedLines": 40 },
   "deploy": {
     "requireSignal": true,
