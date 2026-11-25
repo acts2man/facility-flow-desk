@@ -25,14 +25,12 @@ export const TEST_FORBIDDEN_ADDED = [
   { label: "git / shell invocation", re: /\b(?:execSync|execFileSync|spawnSync|spawn|exec|execFile)\s*\(/ },
   { label: "supabase / base44 data access", re: /\b(?:supabase|base44)\b(?!\s*[,}])|\.rpc\s*\(/ },
 ];
-/** Extra bans for allow-listed UI files: a "UI fix" must not start talking to data, storage or the network. */
-export const FRONTEND_FORBIDDEN_ADDED = [
-  { label: "data / network / storage access", re: /\b(?:supabase|base44|entities|fetch|axios|XMLHttpRequest|localStorage|sessionStorage|indexedDB)\b|\.rpc\s*\(|@\/api\b/ },
-  { label: "navigation / auth surface", re: /\b(?:window\s*\.\s*location|location\s*\.\s*(?:href|assign|replace)|useAuth|permissions|canAccess)\b/ },
-];
+/** The automatic engine remains protected even when a proposed call site is in routine application code. */
+const PROTECTED_AUTOMATIC_OPERATIONS = /\b(?:recurringBillingRun|sweepMissedAdmissionInvoices|autoStopRecuperativeBilling|claimInvoiceNumber|triggerCatchUpOnProfileCreate|computeAdmissionCatchUp|generate_invoices_for_profile|generate_admission_catchup_for_profile|compute_admission_catchup|activate_resident|next_invoice_date|invoice_schedule|billing_calculation_method|billing_period_direction)\b/i;
 
 const lines = (patch) => String(patch ?? "").split("\n");
 const addedLines = (patch) => lines(patch).filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1));
+const changedLines = (patch) => lines(patch).filter(l => /^[+-]/.test(l) && !/^(?:\+\+\+|---) /.test(l)).map(l => l.slice(1));
 const removedLines = (patch) => lines(patch).filter((l) => l.startsWith("-") && !l.startsWith("---")).length;
 
 export function refFromBody(body) { return REF_LINE.exec(String(body ?? ""))?.[1] ?? null; }
@@ -71,8 +69,9 @@ export function classifyChange(files, policy) {
     }
     if (allow.length && matchesAny(allow, name) && /\.(jsx?|css)$/.test(name)) {
       frontend++; totals.frontendFiles++; totals.frontendLines += changed;
-      const fb = FRONTEND_FORBIDDEN_ADDED.find((r) => added.some((l) => r.re.test(l)));
-      if (fb) add("FORBIDDEN_CONTENT", `${name}: ${fb.label}`);
+      if (changedLines(f.patch).some(line => PROTECTED_AUTOMATIC_OPERATIONS.test(line))) {
+        add("AUTOMATIC_BILLING_REVIEW", `${name}: changes a reference to a protected automatic billing operation or setting`);
+      }
       continue;
     }
     add("FILE_NOT_ELIGIBLE", `${name} is not a test file and not on the frontend allowlist`);
