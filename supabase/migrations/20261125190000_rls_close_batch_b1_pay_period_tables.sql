@@ -180,7 +180,7 @@ begin
 
   select count(*) into v_pol from pg_policies
    where schemaname = 'public' and tablename in ('pay_cycle_setting','pay_period','schedule_name_map','timesheet_recap');
-  if v_pol <> 7 then raise exception 'B1 self-check: expected 7 policies, found %', v_pol; end if;
+  if v_pol <> 8 then raise exception 'B1 self-check: expected 8 policies, found %', v_pol; end if;
 
   if exists (select 1 from pg_policies where schemaname = 'public'
                 and tablename in ('pay_cycle_setting','pay_period','schedule_name_map','timesheet_recap')
