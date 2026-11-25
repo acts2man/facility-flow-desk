@@ -4,7 +4,7 @@ const requireParser = createRequire(new URL("../parser/package.json", import.met
 const TEXT_TAGS = new Set(["div", "span", "p", "h1", "h2", "h3", "h4", "h5", "h6", "small", "strong", "em", "label", "button", "li", "dt", "dd", "th", "td"]);
 const ATTRIBUTE_TAGS = new Set([...TEXT_TAGS, "input", "textarea", "section", "header", "footer", "main", "aside", "nav", "article", "ul", "ol", "table", "form"]);
 const COPY_ATTRIBUTES = new Set(["aria-label", "title", "placeholder"]);
-const LOCATION = new Set(["start", "end", "loc", "extra", "leadingComments", "innerComments", "trailingComments", "comments"]);
+const LOCATION = new Set(["start", "end", "loc", "extra"]);
 const SAFE_CLASS = /^(?:(?:gap|space-[xy]|p[xytrblse]?|m[xytrblse]?)-(?:0|0\.5|1|1\.5|2|2\.5|3|3\.5|4|5|6|7|8|9|10|12)|text-(?:xs|sm|base|lg|xl|2xl|3xl|left|center|right)|font-(?:normal|medium|semibold|bold)|leading-(?:none|tight|snug|normal|relaxed|loose))$/;
 const tagName = node => node?.name?.type === "JSXIdentifier" ? node.name.name : null;
 const safeCopy = value => typeof value === "string" && value.trim().length > 0 && !/[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(value);
