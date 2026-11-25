@@ -260,7 +260,8 @@ export async function handleAssess(d: AssessDeps, input: any): Promise<Res> {
  * criteria and evidence, becomes an engineering assignment without an administrator re-typing it.
  *
  * The eligibility rules are the database's (ai_dev_implement_candidates / _prepare / _reserve) - this only carries the text.
- * The assignment is a normal `implement` assignment, so every later safeguard still applies: the protected-path policy and
+ * The database records an implementation assignment and the runner receives an autonomous assignment backed by its assessment.
+ * Every later safeguard still applies: the protected-path policy and
  * the guard hook inside the run, the protected-code check on the pull request, human review, and the independent release gate
  * (which re-decides eligibility, the checks and the exact commit for itself even when the release tick is set).
  */

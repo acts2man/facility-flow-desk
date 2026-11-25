@@ -55,7 +55,7 @@ jobs:
       - name: Synthetic PNI cash allocation + rollback on scratch database
         run: bash scripts/verify-pni-cash-mixed-sql.sh
       - name: AI Developer assignment regression (no live DB)
-        run: npx vitest run supabase/functions/_shared/__tests__/githubHandoff.test.ts src/lib/__tests__/claudeCodeRoutine.test.js
+        run: npx vitest run supabase/functions/_shared/__tests__/githubHandoff.test.ts supabase/functions/_shared/__tests__/githubHandoffHandlers.test.ts src/lib/__tests__/claudeCodeRoutine.test.js
       - name: Manual billing implementation and release policy regression
         run: node --test scripts/agent/tests/manualBillingDraft.test.mjs
       - name: Discharge comment authorization and audit rollback (scratch DB)

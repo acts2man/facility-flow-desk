@@ -25,7 +25,10 @@ describe("assignment issue", () => {
       assessment: { acceptance_criteria: ["Verify the manual posting option using a synthetic fixture."] },
     };
     const assignment = await assemble(prepared, "implement", undefined, REF);
-    expect(assignment.mode).toBe("implement");
+    expect(assignment.mode).toBe("autonomous");
+    expect(parseMarker(assignment.body)).toMatchObject({ mode: "autonomous", protectedReview: false });
+    expect(assignment.releaseAuto).toBe(false);
+    expect(assignment.body).not.toContain("## Approved plan");
     expect(assignment.protectedReview).toBe(false);
     expect(assignment.body).toContain("manual payment action can be eligible for a draft PR");
     expect(await markerMatchesBody(assignment.body)).toBe(true);
@@ -36,6 +39,16 @@ describe("assignment issue", () => {
     await expect(assemble({ ...prepared, assessment: undefined }, "implement", undefined, REF)).rejects.toThrow(/protected module/);
     const payrollThread = { ...prepared.thread, title: "Correct payroll calculations", module_id: "payroll_1099" };
     await expect(assemble({ ...prepared, thread: payrollThread }, "implement", undefined, REF)).rejects.toThrow(/protected module/);
+  });
+  it("keeps manually approved plans in implement mode with their exact digest", async () => {
+    const planText = "Update a display label without changing its stored value.";
+    const assignment = await buildAssignment(input({ kind: "implement", moduleId: "dashboard", protectedReview: false,
+      assessedImplementation: true, assessment: { acceptance_criteria: ["Earlier acceptance criterion"] },
+      plan: { text: planText, sha256: await sha256Hex(planText) } }));
+    expect(parseMarker(assignment.body)).toMatchObject({ mode: "implement", protectedReview: false });
+    expect(assignment.body).toContain(`## Approved plan (sha256 \`${await sha256Hex(planText)}\``);
+    expect(assignment.body).not.toContain("Earlier acceptance criterion");
+    expect(await markerMatchesBody(assignment.body)).toBe(true);
   });
   it("TKT-01061 becomes a protected-module, plan-only assignment that starts in the PNI dialog, not the Dashboard", async () => {
     const mod = identifyModule(TKT).primary!.module; expect(mod.id).toBe("billing_invoicing");
