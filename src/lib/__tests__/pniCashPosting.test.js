@@ -69,5 +69,6 @@ describe("mixed check post payment integration wiring", () => {
     expect(source).toContain("cashNotDeposited,");
     expect(source).toContain("if (residentLlc !== target.llcId)");
     expect(source).toContain("pniCashNeedsBank({ cashNotDeposited }) && !t.hasBank");
+    expect(source).toContain("const manualUnroutable = !cashNotDeposited && llcBuckets.some");
   });
 });
