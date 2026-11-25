@@ -65,6 +65,8 @@ export const HARD_DENY_GLOBS = [
   ".github/**", ".claude/**", "infra/**", "scripts/**", "docs/agent/**",
   // database, edge functions, migrations, legacy platform
   "supabase/**", "db/**", "base44/**", "src/api/**", "src/integrations/**",
+  // Resident discharge comment workflow requires human review even for UI-only changes.
+  "src/components/residents/DischargedResidentBanner.jsx",
   // access control and client configuration
   "src/lib/permissions.js", "src/lib/threadAccess.js", "src/lib/alertVisibility.js",
   "src/lib/supabaseClient.js", "src/lib/supabaseConfig.js",
