@@ -8,7 +8,7 @@
 # tree from a claude/ branch, was correctly held. A control whose applicability depends on a NAME fails open when the name changes.
 #
 # The `policy` job therefore has NO condition: it runs for every pull request and asks scripts/agent/pr-policy-check.mjs what the diff
-# touches. Nothing protected -> it passes. Protected paths -> it fails and names them. It cannot skip, so its absence can no longer be
+# touches. Nothing protected -> it passes. Protected paths -> it names them and requires an independent review for the current base and head. It cannot skip, so its absence can no longer be
 # mistaken for approval.
 #
 # THE HUMAN / AGENT DISTINCTION IS PRESERVED BY THE CONSUMERS, NOT BY WHETHER THE CHECK RUNS - which is the correct layering:
@@ -60,6 +60,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      pull-requests: read
     steps:
       - name: Check out the BASE branch (trusted code)
         uses: actions/checkout@v4
@@ -72,6 +73,10 @@ jobs:
       - name: Protected-path policy (base-branch script)
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CARE_HUB_PR_NUMBER: ${{ github.event.pull_request.number }}
+          CARE_HUB_PROTECTED_REVIEWER_IDS: ${{ vars.CARE_HUB_PROTECTED_REVIEWER_IDS }}
+          CARE_HUB_AGENT_USER_IDS: ${{ vars.CARE_HUB_AGENT_USER_IDS }}
+          CARE_HUB_REVIEW_TOKEN: ${{ github.token }}
         run: node scripts/agent/pr-policy-check.mjs "${BASE_SHA}" refs/remotes/pr/head
 
   tests:

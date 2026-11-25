@@ -2,9 +2,8 @@
 // Protected-code check for pull requests opened by the Claude Code scheduled task (docs/agent/CLAUDE_CODE_SCHEDULED_TASK.md).
 //   node scripts/agent/pr-policy-check.mjs <base-ref> <head-ref>
 // Applies the SAME path policy the AI Developer harness uses (infra/agent/lib/policy.mjs: protectedReason, unusualPathReason and the
-// structural rules) to every file the pull request changes relative to the merge base. Exit 0 = nothing protected; exit 1 = a person must
-// review (the GitHub job that runs this is named so the CRM can show "Requires protected-code review"). It reads git only; it executes nothing
-// from the pull request.
+// structural rules) to every file the pull request changes relative to the merge base. Exit 0 = no findings or independently reviewed
+// maintenance in trusted CI. Exit 1 = protected change. It executes nothing from the pull request.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -12,6 +11,7 @@ import path from "node:path";
 import { changedFiles } from "../../infra/agent/lib/changeSet.mjs";
 import { protectedReason, unusualPathReason } from "../../infra/agent/lib/policy.mjs";
 import { gitSafeEnv } from "../../infra/agent/lib/gitEnv.mjs";
+import { checkGitHubMaintenanceReview } from "./lib/protectedReviewGitHub.mjs";
 
 /** @returns { files, findings: [{ path, rule, why }] } */
 export function checkChange({ cwd, base, head }) {
@@ -34,8 +34,11 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   const [base, head] = process.argv.slice(2);
   if (!base || !head || !/^[A-Za-z0-9_./~^@{}-]+$/.test(base) || !/^[A-Za-z0-9_./~^@{}-]+$/.test(head)) { console.error("usage: pr-policy-check.mjs <base-ref> <head-ref>"); process.exit(64); }
   const { files, findings } = checkChange({ cwd: process.cwd(), base, head });
+  const headSha = execFileSync("git", ["rev-parse", head], { env: gitSafeEnv(), encoding: "utf8" }).trim();
+  const manuallyApproved = await checkGitHubMaintenanceReview({ findings, base, head: headSha });
   const lines = [`care-hub PR policy: ${files.length} file(s) changed`, ...findings.map((f) => `PROTECTED ${f.path} (${f.rule}: ${f.why})`), `protected-files: ${new Set(findings.map((f) => f.path)).size}`];
+  if (manuallyApproved) lines.push("Independent maintenance review verified for the current base and head.");
   console.log(lines.join("\n"));
   if (process.env.GITHUB_STEP_SUMMARY) { try { fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, "### care-hub protected-code review\n\n```\n" + lines.join("\n") + "\n```\n"); } catch { /* summary is optional */ } }
-  process.exit(findings.length ? 1 : 0);
+  process.exit(findings.length && !manuallyApproved ? 1 : 0);
 }
