@@ -466,8 +466,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   const manualPniTotal = sectionData.reduce((s, d) => s + d.pni, 0);
   const manualGrandTotal = manualAllocatedTotal + manualPniTotal;
   const manualHasAllocErrors = llcBuckets.some(b => Object.keys(b.allocationErrors).length > 0);
-  // An allocation in an LLC with no active bank account can't be routed.
-  const manualUnroutable = llcBuckets.some(b => b.allocated > 0 && b.accounts.length === 0);
+  // Only banked payments need a deposit account. Retained cash never reaches
+  // bank matching, but its accounting rows still retain the correct LLC.
+  const manualUnroutable = !cashNotDeposited && llcBuckets.some(b => b.allocated > 0 && b.accounts.length === 0);
   const manualPniInvalid = sectionData.some(d => d.sec.pniEnabled && !(d.pni > 0.005));
 
   // ── PNI section resolution ───────────────────────────────────────────────────
