@@ -26,7 +26,7 @@
 // Everything is best-effort: a failed thread read or a dropped channel is
 // swallowed (console.warn, no payload contents) and must never crash the app.
 import React, {
-  createContext, useContext, useState, useEffect, useCallback, useRef,
+  createContext, useContext, useState, useEffect, useCallback, useMemo, useRef,
 } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -38,6 +38,8 @@ import {
   INBOUND_DIRECTION, shouldAlert, canOpenEmailsPage, singleToastContent, batchToastContent,
   createBurstState, pushBurstEvent, tabTitleFor,
   readSoundMuted, writeSoundMuted, readDesktopPopups, writeDesktopPopups,
+  readInboxAlertPrefs, writeInboxAlertPrefs, setInboxAlertPref,
+  accessibleInboxEntries, inboxAlertEnabled,
 } from "@/lib/newEmailAlerts";
 import { playChime, primeChime } from "@/lib/newEmailChime";
 
@@ -52,6 +54,10 @@ const DEFAULT_CTX = {
   popupPermission: "default",
   enableDesktopPopups: () => {},
   setActiveThread: () => {},
+  inboxEntries: [],
+  inboxPrefs: {},
+  isInboxAlerting: () => true,
+  toggleInbox: () => {},
 };
 
 export function useNewEmailNotifications() {
@@ -74,6 +80,9 @@ export function NewEmailNotificationsProvider({ children }) {
 
   const prefUserId = actualUser?.id || null;
   const [soundMuted, setSoundMuted] = useState(false);
+  // Only the boxes this person has actually changed; everything else falls back
+  // to the entry's default (workforce off, the rest on).
+  const [inboxPrefs, setInboxPrefs] = useState({});
   const [desktopPopups, setDesktopPopups] = useState(false);
   const [popupPermission, setPopupPermission] = useState(
     typeof Notification !== "undefined" ? Notification.permission : "unsupported",
@@ -84,12 +93,21 @@ export function NewEmailNotificationsProvider({ children }) {
   useEffect(() => {
     setSoundMuted(readSoundMuted(prefUserId));
     setDesktopPopups(readDesktopPopups(prefUserId));
+    setInboxPrefs(readInboxAlertPrefs(prefUserId));
   }, [prefUserId]);
 
   const toggleSound = useCallback(() => {
     setSoundMuted((was) => {
       const next = !was;
       writeSoundMuted(prefUserId, next);
+      return next;
+    });
+  }, [prefUserId]);
+
+  const toggleInbox = useCallback((key) => {
+    setInboxPrefs((was) => {
+      const next = setInboxAlertPref(was, key, !inboxAlertEnabled(key, was));
+      writeInboxAlertPrefs(prefUserId, next);
       return next;
     });
   }, [prefUserId]);
@@ -194,6 +212,7 @@ export function NewEmailNotificationsProvider({ children }) {
   const queryClientRef = useRef(queryClient);
   const mutedRef = useRef(soundMuted);
   const popupsRef = useRef(desktopPopups);
+  const inboxPrefsRef = useRef(inboxPrefs);
   // Everything shouldAlert needs about "who is this and what may they open" —
   // the same four values Layout.jsx passes to its own canAccess route gate.
   const identityRef = useRef({ user, functionalRole, additionalRoles, tabAccess });
@@ -202,8 +221,9 @@ export function NewEmailNotificationsProvider({ children }) {
     queryClientRef.current = queryClient;
     mutedRef.current = soundMuted;
     popupsRef.current = desktopPopups;
+    inboxPrefsRef.current = inboxPrefs;
     identityRef.current = { user, functionalRole, additionalRoles, tabAccess };
-  }, [navigate, queryClient, soundMuted, desktopPopups, user, functionalRole, additionalRoles, tabAccess]);
+  }, [navigate, queryClient, soundMuted, desktopPopups, inboxPrefs, user, functionalRole, additionalRoles, tabAccess]);
 
   // ── Subscription ──────────────────────────────────────────────────────────
   // Keyed on the effective user id + role: a logout (user → null) tears the
@@ -342,6 +362,7 @@ export function NewEmailNotificationsProvider({ children }) {
           additionalRoles: id.additionalRoles,
           tabAccess: id.tabAccess,
           activeThreadId: activeThreadRef.current,
+          inboxPrefs: inboxPrefsRef.current,
         });
         if (!verdict.alert) return;
         announce(message, thread);
@@ -405,6 +426,18 @@ export function NewEmailNotificationsProvider({ children }) {
     };
   }, [isAuthReady, userId, mayOpenEmails, applyTabTitle]);
 
+  // The checkboxes to offer: only inboxes this person can actually reach,
+  // decided by the same access rules as the alert itself.
+  const inboxEntries = useMemo(
+    () => accessibleInboxEntries({ user, functionalRole, additionalRoles, tabAccess }),
+    [user, functionalRole, additionalRoles, tabAccess],
+  );
+
+  const isInboxAlerting = useCallback(
+    (key) => inboxAlertEnabled(key, inboxPrefs),
+    [inboxPrefs],
+  );
+
   const value = {
     soundMuted,
     toggleSound,
@@ -412,6 +445,10 @@ export function NewEmailNotificationsProvider({ children }) {
     popupPermission,
     enableDesktopPopups,
     setActiveThread,
+    inboxEntries,
+    inboxPrefs,
+    isInboxAlerting,
+    toggleInbox,
   };
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

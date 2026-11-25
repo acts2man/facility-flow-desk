@@ -33,7 +33,9 @@
 // Do not add a third, local set of inbox rules here: if either gate changes,
 // this follows.
 
-import { filterThreadsByAccess } from "@/lib/threadAccess";
+import {
+  filterThreadsByAccess, canSeeWorkforceInboxes, WORKFORCE_DEPARTMENT_KEY,
+} from "@/lib/threadAccess";
 import { canAccess } from "@/lib/permissions";
 
 /** The Emails page's own route. canAccess takes the bare path, not the ?tab= nav href. */
@@ -93,11 +95,17 @@ export function canSeeThread(thread, user, functionalRole) {
  *   • the message is inbound,
  *   • its thread is neither junk nor deleted,
  *   • the user can open the Emails page,
- *   • the Emails page would show that thread to this user, and
- *   • the user is not already looking at that thread.
+ *   • the Emails page would show that thread to this user,
+ *   • the user is not already looking at that thread, and
+ *   • the user has not switched that inbox off (workforce is off by default).
+ *
+ * The inbox preference is checked LAST, deliberately. Every access test has
+ * already passed by then, so the preference can only ever turn an alert OFF —
+ * it is structurally incapable of alerting for an inbox this person cannot
+ * reach, whatever is in their stored settings.
  */
 export function shouldAlert({
-  message, thread, user, functionalRole, additionalRoles, tabAccess, activeThreadId,
+  message, thread, user, functionalRole, additionalRoles, tabAccess, activeThreadId, inboxPrefs,
 } = {}) {
   if (!message) return { alert: false, reason: "no-message" };
   if (message.direction !== INBOUND_DIRECTION) return { alert: false, reason: "not-inbound" };
@@ -115,7 +123,117 @@ export function shouldAlert({
   if (activeThreadId && String(activeThreadId) === String(message.thread_id)) {
     return { alert: false, reason: "thread-open" };
   }
-  return { alert: true, reason: "ok" };
+  // The person's own choice, applied only to alerts that are already allowed.
+  const inboxKey = inboxKeyForThread(thread);
+  if (!inboxAlertEnabled(inboxKey, inboxPrefs)) {
+    return { alert: false, reason: "inbox-muted", inboxKey };
+  }
+  return { alert: true, reason: "ok", inboxKey };
+}
+
+// ── Which inboxes alert me ──────────────────────────────────────────────────
+// A per-person choice, one entry per inbox that can raise an alert. It can ONLY
+// NARROW: `shouldAlert` consults it LAST, after both access gates, so an inbox
+// the person cannot reach can never be switched on from here (and an unchecked
+// box cannot grant anything). The checklist itself is built from
+// filterThreadsByAccess / canSeeWorkforceInboxes, so it never even OFFERS an
+// inbox the Emails page would not show.
+//
+// WHY WORKFORCE IS OFF BY DEFAULT (owner decision 2026-11-25). Measured over
+// the 60 days to 2026-11-25, the LLC timesheet inboxes carried 1,487 of ~4,600
+// inbound messages — the single busiest class, and the one whose mail is least
+// likely to need anyone the moment it lands. Every other inbox is on by
+// default; anyone may switch workforce on.
+
+/** The personal-inbox key. Not a department_key — `inbox_type = 'personal'`. */
+export const PERSONAL_INBOX_KEY = "personal";
+/** The LLC / timesheet class. Same key threadAccess uses for those threads. */
+export const WORKFORCE_INBOX_KEY = WORKFORCE_DEPARTMENT_KEY;
+
+/**
+ * Every inbox that gets a checkbox, in the order they are shown, each with the
+ * default that applies when the person has never touched it.
+ *
+ * An inbox NOT listed here (a department_key added later, an internal chat
+ * thread) is treated as ON — see inboxAlertEnabled. Defaulting an unknown inbox
+ * to OFF would silently swallow mail nobody chose to mute, which is the one
+ * failure mode worse than a surplus toast.
+ */
+export const INBOX_ALERT_ENTRIES = [
+  { key: "billing", label: "Billing", default: true },
+  { key: "resident_services", label: "Resident Services", default: true },
+  { key: "placement", label: "Placement", default: true },
+  { key: "accounting", label: "Accounting", default: true },
+  { key: "admin", label: "Admin", default: true },
+  { key: "support", label: "Support", default: true },
+  { key: PERSONAL_INBOX_KEY, label: "My inbox", default: true },
+  {
+    key: WORKFORCE_INBOX_KEY,
+    label: "Timesheets (LLC inboxes)",
+    default: false,
+    note: "Off by default — the busiest inbox on the system",
+  },
+];
+
+/** Entry lookup by key, or undefined for an inbox with no checkbox. */
+export function inboxAlertEntry(key) {
+  return INBOX_ALERT_ENTRIES.find((e) => e.key === key);
+}
+
+/** The checklist key a thread belongs to, or null when it has no checkbox. */
+export function inboxKeyForThread(thread) {
+  if (!thread) return null;
+  if (thread.inbox_type === "personal") return PERSONAL_INBOX_KEY;
+  if (thread.inbox_type === "team") return thread.department_key || null;
+  return null; // internal chat and anything else: no checkbox, so it alerts
+}
+
+/**
+ * Whether this person wants alerts from `key`: their own choice if they have
+ * made one, else the entry's default, else ON for an inbox with no entry.
+ */
+export function inboxAlertEnabled(key, prefs) {
+  const p = prefs && typeof prefs === "object" && !Array.isArray(prefs) ? prefs : {};
+  if (typeof p[key] === "boolean") return p[key];
+  const entry = inboxAlertEntry(key);
+  return entry ? entry.default : true;
+}
+
+/**
+ * A one-row stand-in thread for `key`, used to ask filterThreadsByAccess
+ * whether this person can reach that inbox at all. Reusing the real rule is
+ * what stops the checklist offering an inbox the Emails page would refuse.
+ */
+export function probeThreadFor(key, user) {
+  if (key === PERSONAL_INBOX_KEY) {
+    return { id: "inbox-probe", inbox_type: "personal", assigned_to: user?.id || user?.email || null };
+  }
+  return { id: "inbox-probe", inbox_type: "team", department_key: key, department_inbox_id: null };
+}
+
+/**
+ * The checkboxes to show this person: the entries whose inbox they can actually
+ * reach. Empty when they cannot open the Emails page at all.
+ *
+ * The workforce entry asks canSeeWorkforceInboxes() — the function written for
+ * exactly this question ("should this user be offered the LLC inboxes") —
+ * rather than a probe thread, because that class is scoped by LLC code and a
+ * made-up code would answer the wrong question for a future facility-scoped
+ * role.
+ */
+export function accessibleInboxEntries({ user, functionalRole, additionalRoles, tabAccess } = {}) {
+  if (!user) return [];
+  if (!canOpenEmailsPage({ user, functionalRole, additionalRoles, tabAccess })) return [];
+  return INBOX_ALERT_ENTRIES.filter((e) => {
+    if (e.key === WORKFORCE_INBOX_KEY) {
+      try {
+        return !!canSeeWorkforceInboxes(functionalRole, user?.role, user);
+      } catch {
+        return false;
+      }
+    }
+    return canSeeThread(probeThreadFor(e.key, user), user, functionalRole);
+  });
 }
 
 /** Who it is from, for the toast title. Never an empty string. */
@@ -209,6 +327,7 @@ export function tabTitleFor(count, baseTitle) {
 
 const MUTE_KEY_PREFIX = "comms-new-email-muted:";
 const POPUP_KEY_PREFIX = "comms-new-email-popups:";
+const INBOX_PREFS_KEY_PREFIX = "comms-new-email-inboxes:";
 
 function keyFor(prefix, userId) {
   return `${prefix}${userId || "anonymous"}`;
@@ -236,6 +355,48 @@ export function writeSoundMuted(userId, muted, storage = globalThis.localStorage
  * from the browser's own permission: popups are used only when this is true AND
  * Notification.permission === "granted".
  */
+/**
+ * This person's inbox choices: a map of key -> boolean holding ONLY the boxes
+ * they have actually changed, so an inbox added later picks up its own default
+ * instead of a stale stored value. Unknown keys and non-booleans are dropped,
+ * so corrupt storage degrades to "use the defaults" rather than changing who
+ * gets alerted.
+ */
+export function readInboxAlertPrefs(userId, storage = globalThis.localStorage) {
+  try {
+    const raw = storage?.getItem(keyFor(INBOX_PREFS_KEY_PREFIX, userId));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out = {};
+    for (const entry of INBOX_ALERT_ENTRIES) {
+      if (typeof parsed[entry.key] === "boolean") out[entry.key] = parsed[entry.key];
+    }
+    return out;
+  } catch {
+    return {}; // storage unavailable: everyone gets the defaults
+  }
+}
+
+export function writeInboxAlertPrefs(userId, prefs, storage = globalThis.localStorage) {
+  try {
+    const out = {};
+    for (const entry of INBOX_ALERT_ENTRIES) {
+      if (typeof prefs?.[entry.key] === "boolean") out[entry.key] = prefs[entry.key];
+    }
+    if (Object.keys(out).length === 0) storage?.removeItem(keyFor(INBOX_PREFS_KEY_PREFIX, userId));
+    else storage?.setItem(keyFor(INBOX_PREFS_KEY_PREFIX, userId), JSON.stringify(out));
+  } catch {
+    /* storage unavailable: the choice just won't be remembered */
+  }
+}
+
+/** Pure update: the prefs map with one box set. Unknown keys are ignored. */
+export function setInboxAlertPref(prefs, key, enabled) {
+  if (!inboxAlertEntry(key)) return { ...(prefs || {}) };
+  return { ...(prefs || {}), [key]: !!enabled };
+}
+
 export function readDesktopPopups(userId, storage = globalThis.localStorage) {
   try {
     return storage?.getItem(keyFor(POPUP_KEY_PREFIX, userId)) === "1";

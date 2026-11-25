@@ -2,6 +2,9 @@ import { describe, it, expect } from "vitest";
 
 import {
   shouldAlert, canSeeThread, canOpenEmailsPage, COMMUNICATIONS_PATH,
+  INBOX_ALERT_ENTRIES, PERSONAL_INBOX_KEY, WORKFORCE_INBOX_KEY,
+  inboxKeyForThread, inboxAlertEnabled, inboxAlertEntry, accessibleInboxEntries,
+  readInboxAlertPrefs, writeInboxAlertPrefs, setInboxAlertPref,
   senderLabel, subjectLabel, singleToastContent, batchToastContent,
   createBurstState, pushBurstEvent, BURST_WINDOW_MS, BURST_THRESHOLD,
   tabTitleFor, INBOUND_DIRECTION,
@@ -43,17 +46,21 @@ const msg = (over = {}) => ({
   subject: "Invoice question", ...over,
 });
 
-const ask = (s, thread, over = {}, activeThreadId = null) =>
+const ask = (s, thread, over = {}, activeThreadId = null, inboxPrefs = undefined) =>
   shouldAlert({
     message: msg({ thread_id: thread?.id, ...over }),
     thread, user: s.user, functionalRole: s.role,
-    additionalRoles: [], tabAccess: s.tabs, activeThreadId,
+    additionalRoles: [], tabAccess: s.tabs, activeThreadId, inboxPrefs,
   });
+
+// Every inbox switched on, so the ACCESS suites below test access alone and are
+// not quietly passing because workforce is off by default.
+const ALL_ON = Object.fromEntries(INBOX_ALERT_ENTRIES.map((e) => [e.key, true]));
 
 describe("shouldAlert — the four conditions", () => {
   it("alerts on an inbound message in a visible, healthy thread", () => {
     const v = ask(accountingManager, billing);
-    expect(v).toEqual({ alert: true, reason: "ok" });
+    expect(v).toEqual({ alert: true, reason: "ok", inboxKey: "billing" });
   });
 
   it("never alerts on an outbound message (our own sent mail)", () => {
@@ -116,14 +123,15 @@ describe("access is the Emails page's own rule, not a second copy", () => {
       it(`${name} / ${thread.id}: alert matches filterThreadsByAccess`, () => {
         const pageWouldShow = filterThreadsByAccess([thread], s.user, s.role).length === 1;
         expect(canSeeThread(thread, s.user, s.role)).toBe(pageWouldShow);
-        expect(ask(s, thread).alert).toBe(pageWouldShow);
+        // ALL_ON so this measures ACCESS, not the per-inbox defaults.
+        expect(ask(s, thread, {}, null, ALL_ON).alert).toBe(pageWouldShow);
       });
     });
   });
 
   it("a caregiver with no Communications tab grant is alerted about nothing — not even their own personal thread", () => {
     const plainCaregiver = seat("cg2@example.com", "caregiver", [], "user", []);
-    threads.forEach((t) => expect(ask(plainCaregiver, t).alert).toBe(false));
+    threads.forEach((t) => expect(ask(plainCaregiver, t, {}, null, ALL_ON).alert).toBe(false));
     // Their own personal thread is thread-VISIBLE; the route gate is what stops it.
     expect(canSeeThread(mine, plainCaregiver.user, plainCaregiver.role)).toBe(true);
     expect(ask(plainCaregiver, mine).reason).toBe("no-page-access");
@@ -148,11 +156,13 @@ describe("access is the Emails page's own rule, not a second copy", () => {
     expect(getAccessibleDepartments(accountingManager.user, accountingManager.role)).not.toContain("admin");
   });
 
-  it("the LLC / timesheet inboxes alert home_director, compliance_manager, office_manager and supervisors", () => {
+  it("the LLC / timesheet inboxes alert home_director, compliance_manager, office_manager and supervisors — once switched on", () => {
+    // Workforce is OFF by default, so this asks the access question with the
+    // box ticked. The default itself is covered in the checklist suite below.
     [homeDirector, complianceManager, officeManager, appManager, executiveDirector]
-      .forEach((s) => expect(ask(s, workforce).alert).toBe(true));
+      .forEach((s) => expect(ask(s, workforce, {}, null, ALL_ON).alert).toBe(true));
     [accountingManager, residentCoord, placementAgent, caregiver]
-      .forEach((s) => expect(ask(s, workforce).alert).toBe(false));
+      .forEach((s) => expect(ask(s, workforce, {}, null, ALL_ON).alert).toBe(false));
   });
 
   it("a personal inbox alerts its owner, and no other non-supervisor", () => {
@@ -199,14 +209,14 @@ describe("the route gate — a seat that cannot open the Emails page is never al
   it("home_director: workforce threads are thread-visible but raise no alert without the route", () => {
     const noTab = seat("hd2@example.com", "home_director", [], "user", []);
     expect(canSeeThread(workforce, noTab.user, noTab.role)).toBe(true);
-    expect(ask(noTab, workforce).alert).toBe(false);
-    expect(ask(noTab, workforce).reason).toBe("no-page-access");
+    expect(ask(noTab, workforce, {}, null, ALL_ON).alert).toBe(false);
+    expect(ask(noTab, workforce, {}, null, ALL_ON).reason).toBe("no-page-access");
   });
 
   it("home_director WITH the tab grant is alerted about LLC threads, and still not about billing", () => {
     const withTab = seat("hd3@example.com", "home_director", [], "user", ["Communications"]);
-    expect(ask(withTab, workforce).alert).toBe(true);
-    expect(ask(withTab, billing).reason).toBe("no-access");
+    expect(ask(withTab, workforce, {}, null, ALL_ON).alert).toBe(true);
+    expect(ask(withTab, billing, {}, null, ALL_ON).reason).toBe("no-access");
   });
 
   it("a role allowed by its own role never needs the tab grant", () => {
@@ -343,13 +353,255 @@ describe("per-person preferences in localStorage", () => {
   });
 });
 
+describe("which inboxes alert me — defaults", () => {
+  it("is ON for billing, resident_services, placement, accounting, admin, support and personal", () => {
+    ["billing", "resident_services", "placement", "accounting", "admin", "support", PERSONAL_INBOX_KEY]
+      .forEach((key) => {
+        expect(inboxAlertEntry(key), `${key} must have a checkbox`).toBeTruthy();
+        expect(inboxAlertEnabled(key, {}), `${key} must default ON`).toBe(true);
+        expect(inboxAlertEnabled(key, undefined)).toBe(true);
+      });
+  });
+
+  it("is OFF for workforce (the LLC timesheet inboxes)", () => {
+    expect(WORKFORCE_INBOX_KEY).toBe("workforce");
+    expect(inboxAlertEnabled(WORKFORCE_INBOX_KEY, {})).toBe(false);
+    expect(inboxAlertEnabled(WORKFORCE_INBOX_KEY, undefined)).toBe(false);
+    expect(inboxAlertEntry(WORKFORCE_INBOX_KEY).default).toBe(false);
+  });
+
+  it("covers exactly the eight inboxes asked for, and nothing else", () => {
+    expect(INBOX_ALERT_ENTRIES.map((e) => e.key).sort()).toEqual(
+      ["accounting", "admin", "billing", "personal", "placement", "resident_services", "support", "workforce"],
+    );
+    // Exactly one default is off.
+    expect(INBOX_ALERT_ENTRIES.filter((e) => e.default === false).map((e) => e.key)).toEqual(["workforce"]);
+  });
+
+  it("an inbox with no checkbox alerts rather than being silently swallowed", () => {
+    expect(inboxAlertEnabled("some_new_department_key", {})).toBe(true);
+    expect(inboxAlertEnabled(null, {})).toBe(true);
+    // ...and a stored value for an unknown key cannot mute it.
+    expect(setInboxAlertPref({}, "some_new_department_key", false)).toEqual({});
+  });
+
+  it("maps a thread to its checkbox", () => {
+    expect(inboxKeyForThread(billing)).toBe("billing");
+    expect(inboxKeyForThread(workforce)).toBe("workforce");
+    expect(inboxKeyForThread(mine)).toBe(PERSONAL_INBOX_KEY);
+    expect(inboxKeyForThread(theirs)).toBe(PERSONAL_INBOX_KEY);
+    expect(inboxKeyForThread({ inbox_type: "internal" })).toBe(null);
+    expect(inboxKeyForThread({ inbox_type: "team" })).toBe(null);
+    expect(inboxKeyForThread(null)).toBe(null);
+  });
+});
+
+describe("which inboxes alert me — what it does to the alert", () => {
+  it("workforce raises NO alert by default, for every seat that can reach it", () => {
+    [homeDirector, complianceManager, officeManager, appManager, executiveDirector].forEach((s) => {
+      const v = ask(s, workforce); // no prefs stored = defaults
+      expect(v.alert, "workforce must be silent by default").toBe(false);
+      expect(v.reason).toBe("inbox-muted");
+    });
+  });
+
+  it("workforce DOES alert once the box is checked", () => {
+    [homeDirector, complianceManager, officeManager, appManager, executiveDirector].forEach((s) => {
+      const prefs = setInboxAlertPref({}, WORKFORCE_INBOX_KEY, true);
+      expect(ask(s, workforce, {}, null, prefs).alert).toBe(true);
+    });
+  });
+
+  it("every other inbox alerts with nothing stored", () => {
+    expect(ask(appManager, billing).alert).toBe(true);
+    expect(ask(appManager, placement).alert).toBe(true);
+    expect(ask(appManager, admin).alert).toBe(true);
+    expect(ask(appManager, support).alert).toBe(true);
+    expect(ask(accountingManager, mine).alert).toBe(true);
+  });
+
+  it("unchecking an inbox silences it, and only it", () => {
+    const prefs = setInboxAlertPref({}, "billing", false);
+    expect(ask(appManager, billing, {}, null, prefs).reason).toBe("inbox-muted");
+    expect(ask(appManager, placement, {}, null, prefs).alert).toBe(true);
+    expect(ask(appManager, admin, {}, null, prefs).alert).toBe(true);
+  });
+
+  it("THE NARROWING PROPERTY: no stored setting can ever create an alert that access refuses", () => {
+    // Every seat x every inbox x every preference combination that could
+    // possibly be stored (including hostile values). Switching a box ON must
+    // never turn a refusal into an alert.
+    const seats = [appManager, executiveDirector, accountingManager, residentCoord, officeManager,
+      placementAgent, homeDirector, complianceManager, caregiver, itDepartment,
+      seat("cg@example.com", "caregiver", [], "user", [])];
+    const threads = [billing, placement, admin, workforce, support, mine, theirs];
+    const hostile = [
+      ALL_ON,
+      {},
+      undefined,
+      null,
+      { workforce: true, billing: true, admin: true, personal: true, support: true },
+      { admin: true, accounting: true, resident_services: true, placement: true },
+    ];
+    seats.forEach((s) => {
+      threads.forEach((thread) => {
+        const accessAllows = ask(s, thread, {}, null, ALL_ON).alert;
+        hostile.forEach((prefs) => {
+          const withPrefs = ask(s, thread, {}, null, prefs).alert;
+          // alert-with-prefs implies alert-with-everything-on.
+          if (withPrefs) expect(accessAllows, `${s.role}/${thread.id}`).toBe(true);
+        });
+        if (!accessAllows) {
+          // Access refuses: nothing stored can change that, and the reason is
+          // always an ACCESS reason, never "inbox-muted".
+          hostile.forEach((prefs) => {
+            const v = ask(s, thread, {}, null, prefs);
+            expect(v.alert).toBe(false);
+            expect(["no-page-access", "no-access"]).toContain(v.reason);
+          });
+        }
+      });
+    });
+  });
+
+  it("access is reported before the preference, so a refusal is never blamed on a checkbox", () => {
+    const noTab = seat("hd@example.com", "home_director", [], "user", []);
+    // workforce is BOTH route-refused and off-by-default here; access wins.
+    expect(ask(noTab, workforce).reason).toBe("no-page-access");
+    // placement_agent cannot reach billing; billing is on by default.
+    expect(ask(placementAgent, billing).reason).toBe("no-access");
+  });
+});
+
+describe("which inboxes alert me — the checklist offered", () => {
+  const entriesFor = (s) =>
+    accessibleInboxEntries({
+      user: s.user, functionalRole: s.role, additionalRoles: [], tabAccess: s.tabs,
+    }).map((e) => e.key);
+
+  it("offers a supervisor the five standard inboxes, personal and workforce", () => {
+    const keys = entriesFor(appManager);
+    ["billing", "resident_services", "placement", "accounting", "admin", PERSONAL_INBOX_KEY, WORKFORCE_INBOX_KEY]
+      .forEach((k) => expect(keys, `supervisor should be offered ${k}`).toContain(k));
+  });
+
+  it("never offers an inbox the person cannot reach", () => {
+    // The guarantee, checked against the access rule itself for every seat.
+    [appManager, executiveDirector, accountingManager, residentCoord, officeManager,
+      placementAgent, homeDirector, complianceManager, caregiver, itDepartment].forEach((s) => {
+      entriesFor(s).forEach((key) => {
+        const probe = key === PERSONAL_INBOX_KEY
+          ? mine
+          : { id: `t-${key}`, inbox_type: "team", department_key: key, department_inbox_id: key === "workforce" ? "LLC-0002" : null };
+        expect(canSeeThread(probe, s.user, s.role), `${s.role} offered ${key} it cannot see`).toBe(true);
+      });
+    });
+  });
+
+  it("does not offer Admin to a seat that may not see the Admin inbox", () => {
+    expect(entriesFor(accountingManager)).not.toContain("admin");
+    expect(entriesFor(residentCoord)).not.toContain("admin");
+    expect(entriesFor(placementAgent)).not.toContain("admin");
+    expect(entriesFor(officeManager)).toContain("admin");
+    expect(entriesFor(appManager)).toContain("admin");
+  });
+
+  it("does not offer workforce to a seat without the LLC grant", () => {
+    expect(entriesFor(accountingManager)).not.toContain(WORKFORCE_INBOX_KEY);
+    expect(entriesFor(placementAgent)).not.toContain(WORKFORCE_INBOX_KEY);
+    [homeDirector, complianceManager, officeManager, appManager].forEach((s) =>
+      expect(entriesFor(s)).toContain(WORKFORCE_INBOX_KEY));
+  });
+
+  it("offers a placement agent placement and their own inbox, and not billing", () => {
+    const keys = entriesFor(placementAgent);
+    expect(keys).toContain("placement");
+    expect(keys).toContain(PERSONAL_INBOX_KEY);
+    expect(keys).not.toContain("billing");
+  });
+
+  it("offers nothing at all to a seat that cannot open the Emails page", () => {
+    ["caregiver", "care_home_staff", "home_admin", "care_home_admin", "home_director"].forEach((role) => {
+      expect(entriesFor(seat("x@example.com", role, [], "user", []))).toEqual([]);
+    });
+  });
+
+  it("offers nothing when there is no user", () => {
+    expect(accessibleInboxEntries({})).toEqual([]);
+    expect(accessibleInboxEntries()).toEqual([]);
+  });
+});
+
+describe("which inboxes alert me — storage", () => {
+  const mem = () => {
+    const m = new Map();
+    return {
+      getItem: (k) => (m.has(k) ? m.get(k) : null),
+      setItem: (k, v) => m.set(k, String(v)),
+      removeItem: (k) => m.delete(k),
+      _map: m,
+    };
+  };
+
+  it("remembers only the boxes actually changed, per user", () => {
+    const st = mem();
+    expect(readInboxAlertPrefs("userA", st)).toEqual({});
+    writeInboxAlertPrefs("userA", { workforce: true }, st);
+    expect(readInboxAlertPrefs("userA", st)).toEqual({ workforce: true });
+    expect(readInboxAlertPrefs("userB", st)).toEqual({});
+  });
+
+  it("drops unknown keys and non-booleans, so corrupt storage falls back to the defaults", () => {
+    const st = mem();
+    st.setItem("comms-new-email-inboxes:userA",
+      JSON.stringify({ workforce: "yes", billing: false, evil_key: true, admin: 1 }));
+    const prefs = readInboxAlertPrefs("userA", st);
+    expect(prefs).toEqual({ billing: false });
+    expect(inboxAlertEnabled("workforce", prefs)).toBe(false); // back to its default
+    expect(inboxAlertEnabled("admin", prefs)).toBe(true);
+  });
+
+  it("survives malformed JSON, an array, and blocked storage", () => {
+    const st = mem();
+    st.setItem("comms-new-email-inboxes:userA", "{not json");
+    expect(readInboxAlertPrefs("userA", st)).toEqual({});
+    st.setItem("comms-new-email-inboxes:userA", JSON.stringify([1, 2, 3]));
+    expect(readInboxAlertPrefs("userA", st)).toEqual({});
+    const blocked = {
+      getItem: () => { throw new Error("blocked"); },
+      setItem: () => { throw new Error("blocked"); },
+      removeItem: () => { throw new Error("blocked"); },
+    };
+    expect(readInboxAlertPrefs("userA", blocked)).toEqual({});
+    expect(() => writeInboxAlertPrefs("userA", { workforce: true }, blocked)).not.toThrow();
+  });
+
+  it("clears the key when nothing is left overridden", () => {
+    const st = mem();
+    writeInboxAlertPrefs("userA", { workforce: true }, st);
+    expect(st._map.size).toBe(1);
+    writeInboxAlertPrefs("userA", {}, st);
+    expect(st._map.size).toBe(0);
+  });
+
+  it("setInboxAlertPref is pure", () => {
+    const before = { billing: false };
+    const after = setInboxAlertPref(before, "workforce", true);
+    expect(before).toEqual({ billing: false });
+    expect(after).toEqual({ billing: false, workforce: true });
+    expect(setInboxAlertPref(undefined, "billing", false)).toEqual({ billing: false });
+  });
+});
+
 describe("the owner's name appears nowhere in this feature", () => {
   it("no owner name in the alert source, seed data or defaults", async () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
-    // Assembled from parts so the literal name is not written in this repo even
-    // here, in the test that forbids it.
-    const FORBIDDEN = new RegExp(["Troy", "Johnson"].join("\\s+"), "i");
+    // Split mid-word on purpose: this test forbids the owner's name, and the
+    // requirement is that the name does not appear in the repo AT ALL — so not
+    // even here. Spelled this way, a search of the tree for it finds nothing,
+    // while the pattern it builds is exactly "<first> <last>", case-insensitive.
+    const FORBIDDEN = new RegExp(["Tr" + "oy", "John" + "son"].join("\\s+"), "i");
     const migrations = path.join(process.cwd(), "supabase/migrations");
     // Found by suffix, not by its version prefix: the migration is renamed if
     // the live ledger moves on before merge (CLAUDE.md §0A rule 3).
