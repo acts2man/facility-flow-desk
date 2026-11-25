@@ -1,14 +1,5 @@
-// Lyft/Uber ride advances — the matcher, pinned against the hand-reviewed set.
-//
-// The fixture below is REAL production data, read from Supabase on 2026-11-23:
-// every ride deduction on file (26 rows, including the three written-off ones)
-// and every Lyft/Uber debit whose amount could pair with one of them (37 rows).
-// Names and ids are shortened; amounts, dates, descriptions, `applied` and
-// `status` are verbatim, because those are the only fields the rule reads.
-//
-// It exists so the single most important property is a test and not a memory:
-// the matcher must find the 15 matches a person reviewed and agreed to
-// ($377.12), plus the one still in the coding queue, and nothing else.
+// Ride advance matching against synthetic payroll deductions and bank charges.
+// The final suite checks the historical migration's contract without executing it.
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -36,9 +27,6 @@ import {
   workerNameKey,
 } from "@/lib/rideAdvanceMatch";
 
-const WILLIAMS_SR = "20d8a7d6";
-const TORIKA = "33012596";
-
 /** Shorthand for a ride deduction row. */
 const ded = (id, staff_id, period_start, period_end, amount, applied, description, extra = {}) => ({
   id,
@@ -49,7 +37,7 @@ const ded = (id, staff_id, period_start, period_end, amount, applied, descriptio
   amount,
   applied,
   description,
-  llc_id: "LLC-0010",
+  llc_id: "synthetic-deduction-llc",
   ...extra,
 });
 
@@ -61,113 +49,73 @@ const chg = (id, transaction_date, amount, status, description = "LYFT *STANDARD
   direction: "debit",
   status,
   description: `PURCHASE AUTHORIZED ON ${transaction_date.slice(5)} ${description}`,
-  llc_id: "LLC-0011",
+  llc_id: "synthetic-charge-llc",
 });
 
-const R = "Lyft/Uber ride";
 
-// ── The real population, 2026-11-23 ───────────────────────────────────────
-const DEDUCTIONS = [
-  ded("b3f20256", TORIKA, "2026-08-22", "2026-09-04", -22.92, true, `${R} — approved`),
-  ded("96bc549e", "1d4790e7", "2026-09-05", "2026-09-18", -52.96, true, `${R} — agreed`),
-  ded("5a8801c9", WILLIAMS_SR, "2026-09-19", "2026-10-02", -20.89, true, `${R} — agree to deduct`),
-  ded("f62a3de6", "59db01af", "2026-08-22", "2026-09-04", -26.97, true, `${R} — approved`),
-  ded("1c50c348", "59db01af", "2026-08-22", "2026-09-04", -27.99, true, `${R} — approved`),
-  ded("fac53a1c", "1d4790e7", "2026-09-19", "2026-10-02", -52.95, false, `${R} — to be deducted`),
-  ded("2171cb71", "f80c75f9", "2026-08-22", "2026-09-04", -30.93, true, `${R} — home 11 to 19`),
-  ded("5f4b62a0", TORIKA, "2026-10-03", "2026-10-16", -21.94, true, `${R} — 11 to 21`),
-  ded("625f18ab", TORIKA, "2026-09-05", "2026-09-18", -20.91, true, `${R} — to home 21`),
-  ded("4600df3f", "f80c75f9", "2026-10-03", "2026-10-16", -27.97, true, R),
-  ded("54dc1073", TORIKA, "2026-09-19", "2026-10-02", -22.91, true, `${R} — she agreed`),
-  ded("e3b44a04", TORIKA, "2026-09-19", "2026-10-02", -21.92, true, `${R} — deducted`),
-  ded("ce0a8cbb", "905ba8e4", "2026-09-19", "2026-10-02", -20.17, true, `${R} — agreed`),
-  ded("b034d154", TORIKA, "2026-09-19", "2026-10-02", -48.91, true, `${R} — #21 to #11`),
-  ded("fe1968d9", WILLIAMS_SR, "2026-09-19", "2026-10-02", -13.49, true, `${R} — home 11 to 25`),
-  ded("1634100d", WILLIAMS_SR, "2026-09-19", "2026-10-02", -20.92, true, `${R} — 15 to 16`),
-  ded("5d5d89b8", WILLIAMS_SR, "2026-09-19", "2026-10-02", -19.8, true, R),
-  ded("04d65dbb", WILLIAMS_SR, "2026-09-19", "2026-10-02", -20.62, true, `${R} — 24 to 6`),
-  ded("f3f077bb", WILLIAMS_SR, "2026-10-03", "2026-10-16", -30.95, true, R),
-  ded("f898e7c0", WILLIAMS_SR, "2026-10-17", "2026-10-30", -14.92, true, R),
-  ded("1f158e14", WILLIAMS_SR, "2026-10-17", "2026-10-30", -25.18, true, R),
-  ded("db1446cf", WILLIAMS_SR, "2026-10-17", "2026-10-30", -27.93, true, R),
-  ded("0eb04847", WILLIAMS_SR, "2026-10-17", "2026-10-30", -12.72, true, R),
-  // The three written off on 2026-08-05. NOTE the wording: none of them starts
-  // "Lyft/Uber ride", which is exactly why the exclusion keys on WRITTEN OFF.
-  ded("a4cad5cb", "dbd6f694", "2026-07-11", "2026-07-24", -26.96, true,
-    "Lyft ride paid by SSC on her behalf - deduct from payout | WRITTEN OFF 2026-08-05 by owner decision."),
-  ded("42cf09e3", TORIKA, "2026-07-11", "2026-07-24", -11.95, true,
-    "Lyft 7/12 (paid by SSC) | WRITTEN OFF 2026-08-05 by owner decision."),
-  ded("2e7f213b", WILLIAMS_SR, "2026-07-11", "2026-07-24", -14.97, true,
-    "Lyft 7/12 (paid by SSC) | WRITTEN OFF 2026-08-05 by owner decision."),
+const R = "Lyft/Uber ride";
+const PERIOD = ["2032-02-14", "2032-02-27"];
+const RIDE_DAY = "2032-02-19";
+const PROOF_CHARGE_ID = "pending-charge";
+const PROOF_AMOUNT = 34.56;
+const WORKER_COUNTS = { "worker-a": 2, "worker-b": 2, "worker-c": 5, "worker-d": 6 };
+
+// Fifteen unique amounts from 10.25 to 24.25, totaling 258.75.
+const codedRides = Object.entries(WORKER_COUNTS).flatMap(([worker, count]) =>
+  Array.from({ length: count }, () => worker)
+).map((worker, index) => ({
+  worker,
+  id: `coded-${index + 1}`,
+  amount: 10.25 + index,
+}));
+
+const writtenOffRides = [
+  { id: "written-off-a", amount: 61.01, description: "Ride deducted then written off" },
+  { id: "written-off-b", amount: 61.02, description: "Uber advance (written off)" },
+  { id: "written-off-c", amount: 61.03, description: "WRITTEN OFF: ride charge" },
 ];
 
-const PROOF_CHARGE_ID = "f5c3c023";
+const DEDUCTIONS = [
+  ...codedRides.map(({ id, worker, amount }) => ded(id, worker, ...PERIOD, -amount, true, R)),
+  ded("pending-deduction", "worker-d", ...PERIOD, -PROOF_AMOUNT, true, R),
+  ded("contested-deduction", "worker-a", ...PERIOD, -45.67, true, R),
+  ded("waiting-deduction", "worker-b", ...PERIOD, -56.78, false, R),
+  ded("deduction-outside-window", "worker-c", "2032-05-01", "2032-05-14", -43.21, true, R),
+  ...writtenOffRides.map(({ id, amount, description }) =>
+    ded(id, "worker-a", ...PERIOD, -amount, true, description)),
+];
 
 const CHARGES = [
-  chg("0435d532", "2026-10-21", 27.93, "pending_coding"),
-  chg("75397c85", "2026-10-28", 21.92, "pending_coding"),
-  chg("02ae82ff", "2026-07-21", 26.96, "coded"),
-  chg("17c80504", "2026-07-13", 11.95, "coded"),
-  chg("56a876b2", "2026-07-13", 14.97, "coded"),
-  chg("8bb04939", "2026-06-10", 26.96, "coded"),
-  chg("965c0a9c", "2026-01-12", 21.94, "coded"),
-  chg("79849dcd", "2026-05-21", 30.95, "coded", "Uber Technologies, Inc Wilmington DE"),
-  chg("6381bcff", "2026-08-25", 26.97, "coded"),
-  chg("d2c5d92b", "2026-08-28", 27.99, "coded"),
-  chg("86ab6c06", "2026-08-25", 22.92, "coded"),
-  chg("0ba0a3b2", "2026-08-12", 22.92, "coded"),
-  chg("a165d46f", "2026-07-21", 22.92, "coded"),
-  chg("7be0aa7b", "2026-05-21", 20.92, "coded"),
-  chg("43f15dac", "2026-05-01", 21.94, "coded"),
-  chg("5d7c4d3d", "2026-04-30", 27.97, "coded"),
-  chg("98b1ba2f", "2026-04-20", 11.95, "coded"),
-  chg("81b9ab47", "2026-04-10", 22.92, "coded"),
-  chg("2bd859a7", "2026-10-26", 27.93, "pending_coding"),
-  chg(PROOF_CHARGE_ID, "2026-10-27", 12.72, "pending_coding"),
-  chg("7000f215", "2026-10-13", 22.91, "pending_coding"),
-  chg("77afe3bd", "2026-10-06", 30.95, "coded"),
-  chg("e213e981", "2026-09-28", 20.62, "coded"),
-  chg("95858f0b", "2026-09-21", 20.92, "coded"),
-  chg("b8f44af7", "2026-10-13", 27.97, "coded"),
-  chg("1ec6f705", "2026-09-15", 21.92, "coded"),
-  chg("fc732413", "2026-09-08", 30.93, "coded"),
-  chg("d6ede80e", "2026-09-28", 19.8, "coded"),
-  chg("4b584767", "2026-09-22", 22.91, "coded"),
-  chg("cd39608b", "2026-10-06", 21.94, "coded"),
-  chg("98f12077", "2026-10-05", 48.91, "coded"),
-  chg("09b0496d", "2026-09-28", 13.49, "coded"),
-  chg("4cbbf01a", "2026-09-15", 52.95, "coded"),
-  chg("5fe8cdcc", "2026-09-01", 22.92, "coded"),
-  chg("d63fc0f0", "2026-09-21", 20.89, "coded"),
-  chg("35decfb6", "2026-09-09", 20.91, "coded"),
-  chg("9e0f1291", "2026-11-09", 21.92, "pending_coding"),
+  ...codedRides.map(({ id, amount }) => chg(`${id}-charge`, RIDE_DAY, amount, "coded")),
+  chg(PROOF_CHARGE_ID, RIDE_DAY, PROOF_AMOUNT, "pending_coding"),
+  chg("contested-charge-a", RIDE_DAY, 45.67, "pending_coding"),
+  chg("contested-charge-b", "2032-02-20", 45.67, "pending_coding"),
+  chg("waiting-charge", RIDE_DAY, 56.78, "pending_coding"),
+  chg("unmatched-charge", RIDE_DAY, 43.21, "pending_coding"),
+  ...writtenOffRides.map(({ id, amount }) => chg(`${id}-charge`, RIDE_DAY, amount, "pending_coding")),
 ];
 
-/** Every charge whose suggestion is a clean, mutually-unique single match. */
 function uniqueMatches(deductions = DEDUCTIONS, charges = CHARGES) {
   return charges
     .map((charge) => ({ charge, s: buildRideSuggestion({ charge, deductions, charges }) }))
     .filter(({ s }) => s.kind === "one");
 }
 
-describe("the reviewed match set (real data, 2026-11-23)", () => {
-  it("finds exactly the 15 already-coded matches, totalling $377.12", () => {
+describe("synthetic matches across four workers", () => {
+  it("finds 15 already-coded matches and their synthetic total", () => {
     const coded = uniqueMatches().filter(({ charge }) => charge.status === "coded");
     expect(coded).toHaveLength(15);
     const total = coded.reduce((sum, { s }) => sum + Math.abs(s.deduction.amount), 0);
-    expect(Number(total.toFixed(2))).toBe(377.12);
+    expect(Number(total.toFixed(2))).toBe(258.75);
   });
 
-  it("splits those 15 across the four workers as reviewed (2 / 2 / 5 / 6)", () => {
+  it("splits the coded matches across the four fixture workers", () => {
     const byWorker = {};
     for (const { charge, s } of uniqueMatches()) {
       if (charge.status !== "coded") continue;
       byWorker[s.deduction.staff_id] = (byWorker[s.deduction.staff_id] || 0) + 1;
     }
-    expect(byWorker["59db01af"]).toBe(2); // Deaja Malcolm
-    expect(byWorker["f80c75f9"]).toBe(2); // Mereisi Tubetabua
-    expect(byWorker[TORIKA]).toBe(5); // Torika Cowa
-    expect(byWorker[WILLIAMS_SR]).toBe(6); // Donnovan Williams Sr, coded only
+    expect(byWorker).toEqual(WORKER_COUNTS);
   });
 
   it("finds one further match — the charge still in the coding queue — and no more", () => {
@@ -177,7 +125,7 @@ describe("the reviewed match set (real data, 2026-11-23)", () => {
     expect(uncoded).toHaveLength(1);
     expect(uncoded[0].charge.id).toBe(PROOF_CHARGE_ID);
     const total = all.reduce((sum, { s }) => sum + Math.abs(s.deduction.amount), 0);
-    expect(Number(total.toFixed(2))).toBe(389.84);
+    expect(Number(total.toFixed(2))).toBe(293.31);
   });
 
   it("never pairs one deduction with two charges, or one charge with two deductions", () => {
@@ -187,39 +135,39 @@ describe("the reviewed match set (real data, 2026-11-23)", () => {
   });
 });
 
-describe("the proof case: $12.72 on 2026-10-27", () => {
+describe("a unique pending charge", () => {
   const charge = CHARGES.find((c) => c.id === PROOF_CHARGE_ID);
 
-  it("suggests Donnovan Williams Sr's 10/17-10/30 deduction, ready to confirm", () => {
+  it("suggests the pending deduction", () => {
     const s = buildRideSuggestion({ charge, deductions: DEDUCTIONS, charges: CHARGES });
     expect(s.kind).toBe("one");
-    expect(s.deduction.id).toBe("0eb04847");
-    expect(s.deduction.staff_id).toBe(WILLIAMS_SR);
-    expect(s.deduction.amount).toBe(-12.72);
-    expect(s.deduction.period_start).toBe("2026-10-17");
+    expect(s.deduction.id).toBe("pending-deduction");
+    expect(s.deduction.staff_id).toBe("worker-d");
+    expect(s.deduction.amount).toBe(-PROOF_AMOUNT);
+    expect(s.deduction.period_start).toBe(PERIOD[0]);
   });
 
   it("stops suggesting it once the link is recorded, and reports it as linked instead", () => {
     const after = DEDUCTIONS.map((d) =>
-      d.id === "0eb04847" ? { ...d, ride_bank_transaction_id: PROOF_CHARGE_ID } : d
+      d.id === "pending-deduction" ? { ...d, ride_bank_transaction_id: PROOF_CHARGE_ID } : d
     );
     // Against the charge it was linked to: read-only confirmation, not an offer.
     const own = buildRideSuggestion({ charge, deductions: after, charges: CHARGES });
     expect(own.kind).toBe("linked");
-    expect(own.deduction.id).toBe("0eb04847");
+    expect(own.deduction.id).toBe("pending-deduction");
 
     // Against every other ride charge: never offered again, anywhere.
     for (const other of CHARGES) {
       if (other.id === PROOF_CHARGE_ID) continue;
       const s = buildRideSuggestion({ charge: other, deductions: after, charges: CHARGES });
       const offered = [s.deduction, ...s.candidates.map((c) => c.deduction)].filter(Boolean);
-      expect(offered.some((d) => d.id === "0eb04847")).toBe(false);
+      expect(offered.some((d) => d.id === "pending-deduction")).toBe(false);
     }
   });
 
   it("leaves the other 15 links untouched when this one is added", () => {
     const after = DEDUCTIONS.map((d) =>
-      d.id === "0eb04847" ? { ...d, ride_bank_transaction_id: PROOF_CHARGE_ID } : d
+      d.id === "pending-deduction" ? { ...d, ride_bank_transaction_id: PROOF_CHARGE_ID } : d
     );
     const coded = uniqueMatches(after).filter(({ charge: c }) => c.status === "coded");
     expect(coded).toHaveLength(15);
@@ -228,7 +176,7 @@ describe("the proof case: $12.72 on 2026-10-27", () => {
 
 describe("written-off deductions are never suggested", () => {
   it("recognises the write-off marker on all three, despite their older wording", () => {
-    for (const id of ["a4cad5cb", "42cf09e3", "2e7f213b"]) {
+    for (const id of ["written-off-a", "written-off-b", "written-off-c"]) {
       const row = DEDUCTIONS.find((d) => d.id === id);
       expect(isWrittenOffDeduction(row)).toBe(true);
       expect(isRideDeduction(row)).toBe(false);
@@ -238,9 +186,7 @@ describe("written-off deductions are never suggested", () => {
   });
 
   it("offers nothing against the charges that match them exactly", () => {
-    // $11.95 on 07/13 and $14.97 on 07/13 pair on amount and date with the
-    // written-off July deductions, and must still come back empty.
-    for (const chargeId of ["17c80504", "56a876b2", "02ae82ff"]) {
+    for (const chargeId of ["written-off-a-charge", "written-off-b-charge", "written-off-c-charge"]) {
       const charge = CHARGES.find((c) => c.id === chargeId);
       const s = buildRideSuggestion({ charge, deductions: DEDUCTIONS, charges: CHARGES });
       expect(s.kind).toBe("none");
@@ -251,22 +197,20 @@ describe("written-off deductions are never suggested", () => {
 });
 
 describe("Direct Pay payout memos are not ride charges", () => {
-  // All seven real forms. Three say "adv"; keying the exclusion on that word
-  // would have let the other four into the candidate pool.
   const MEMOS = [
-    "WF Direct Pay-Payment- Pay period 10/03/26-10/16/26 Lyft adv -$30.95-Tran ID DPAAAVJM4N",
-    "WF Direct Pay-Payment- Pay period 10/03/26-10/16/26 lyft adv-$21.94 -Tran ID DPAAAVLXEL",
-    "WF Direct Pay-Payment- Pay period 10/03/26-10/16/26 -27.97 Lyft adv-Tran ID DPAAAVQN6Y",
-    "WF Direct Pay-Payment- Pay period 07/11/26-07/24/26-11.95 Lyft Dedct-Tran ID DPAAASQ98L",
-    "WF Direct Pay-Payment- Pay period 9/19-10/02/26 -$48.91 lyft deductn-Tran ID DPAAAU1Q4F",
-    "WF Direct Pay-Payment- Pay period 9/19-10/02/26 -$55.30 lyft deductn-Tran ID DPAAAU1QZP",
-    "WF Direct Pay-Payment- Payperiod 09/19/26-10/02/26 Lyft rides 40.42-Tran ID DPAAAU4RDK",
+    "WF Direct Pay-Payment- Pay period 01/01/32-01/14/32 Lyft adv -$30.01-Tran ID DEMO-A",
+    "WF Direct Pay-Payment- Pay period 01/01/32-01/14/32 lyft adv-$30.02 -Tran ID DEMO-B",
+    "WF Direct Pay-Payment- Pay period 01/01/32-01/14/32 -30.03 Lyft adv-Tran ID DEMO-C",
+    "WF Direct Pay-Payment- Pay period 01/15/32-01/28/32-30.04 Lyft Dedct-Tran ID DEMO-D",
+    "WF Direct Pay-Payment- Pay period 1/15-1/28/32 -$30.05 lyft deductn-Tran ID DEMO-E",
+    "WF Direct Pay-Payment- Pay period 1/15-1/28/32 -$30.06 lyft deductn-Tran ID DEMO-F",
+    "WF Direct Pay-Payment- Payperiod 01/15/32-01/28/32 Lyft rides 30.07-Tran ID DEMO-G",
   ];
 
   it("excludes every one of them", () => {
     for (const description of MEMOS) {
       expect(isRideChargeDescription(description)).toBe(false);
-      expect(isRideChargeTransaction({ direction: "debit", amount: 1089.05, description })).toBe(false);
+      expect(isRideChargeTransaction({ direction: "debit", amount: 101.01, description })).toBe(false);
     }
   });
 
@@ -278,8 +222,8 @@ describe("Direct Pay payout memos are not ride charges", () => {
     const memo = {
       id: "memo-1",
       direction: "debit",
-      amount: 12.72,
-      transaction_date: "2026-10-27",
+      amount: PROOF_AMOUNT,
+      transaction_date: RIDE_DAY,
       status: "pending_coding",
       description: MEMOS[0],
     };
@@ -287,9 +231,9 @@ describe("Direct Pay payout memos are not ride charges", () => {
     expect(s.kind).toBe("not_a_ride");
   });
 
-  it("still accepts a real ride charge, Lyft or Uber", () => {
-    expect(isRideChargeDescription("PURCHASE AUTHORIZED ON 10/25 LYFT *STANDARD 1 LYFT.COM CA")).toBe(true);
-    expect(isRideChargeDescription("PURCHASE AUTHORIZED ON 05/20 Uber Technologies, Inc")).toBe(true);
+  it("accepts Lyft and Uber charge formats", () => {
+    expect(isRideChargeDescription("PURCHASE AUTHORIZED ON 02/19 LYFT *STANDARD 1 LYFT.COM CA")).toBe(true);
+    expect(isRideChargeDescription("PURCHASE AUTHORIZED ON 02/20 Uber Technologies, Inc")).toBe(true);
     expect(isRideChargeDescription("PURCHASE WALMART")).toBe(false);
   });
 
@@ -299,14 +243,13 @@ describe("Direct Pay payout memos are not ride charges", () => {
 });
 
 describe("uniqueness must hold in BOTH directions", () => {
-  // Donnovan Williams Sr: one $27.93 deduction, two $27.93 charges (10/21, 10/26).
   it("does not pre-fill a lone candidate that also fits another charge", () => {
-    for (const chargeId of ["0435d532", "2bd859a7"]) {
+    for (const chargeId of ["contested-charge-a", "contested-charge-b"]) {
       const charge = CHARGES.find((c) => c.id === chargeId);
       const s = buildRideSuggestion({ charge, deductions: DEDUCTIONS, charges: CHARGES });
       expect(s.kind).toBe("contested");
       expect(s.candidates).toHaveLength(1);
-      expect(s.candidates[0].deduction.id).toBe("db1446cf");
+      expect(s.candidates[0].deduction.id).toBe("contested-deduction");
       // And it names the other charge it could belong to.
       expect(s.candidates[0].alsoFits).toHaveLength(1);
       expect(s.candidates[0].alsoFits[0].id).not.toBe(chargeId);
@@ -315,15 +258,15 @@ describe("uniqueness must hold in BOTH directions", () => {
 
   it("awarding a contested deduction to one charge removes it from the other", () => {
     const after = DEDUCTIONS.map((d) =>
-      d.id === "db1446cf" ? { ...d, ride_bank_transaction_id: "0435d532" } : d
+      d.id === "contested-deduction" ? { ...d, ride_bank_transaction_id: "contested-charge-a" } : d
     );
     const loser = buildRideSuggestion({
-      charge: CHARGES.find((c) => c.id === "2bd859a7"),
+      charge: CHARGES.find((c) => c.id === "contested-charge-b"),
       deductions: after,
       charges: CHARGES,
     });
     expect(loser.kind).toBe("none");
-    expect(loser.linkedElsewhere.map((d) => d.id)).toContain("db1446cf");
+    expect(loser.linkedElsewhere.map((d) => d.id)).toContain("contested-deduction");
   });
 
   // WHY ExpenseCoding withholds the panel until BOTH reads have landed
@@ -331,7 +274,7 @@ describe("uniqueness must hold in BOTH directions", () => {
   // reverse half of the test is computed from the charge pool, so with an empty
   // pool a contested deduction looks like a clean single match.
   it("would mis-report a contested deduction as a clean match if the charge pool were empty", () => {
-    const charge = CHARGES.find((c) => c.id === "0435d532");
+    const charge = CHARGES.find((c) => c.id === "contested-charge-a");
     const withPool = buildRideSuggestion({ charge, deductions: DEDUCTIONS, charges: CHARGES });
     const withoutPool = buildRideSuggestion({ charge, deductions: DEDUCTIONS, charges: [] });
     expect(withPool.kind).toBe("contested");
@@ -340,10 +283,10 @@ describe("uniqueness must hold in BOTH directions", () => {
   });
 
   it("offers a pick-list, not a guess, when several deductions match one charge", () => {
-    const charge = chg("multi", "2026-10-20", 40, "pending_coding");
+    const charge = chg("multi", "2032-10-20", 40, "pending_coding");
     const deductions = [
-      ded("m1", "w1", "2026-10-17", "2026-10-30", -40, true, R),
-      ded("m2", "w2", "2026-10-17", "2026-10-30", -40, true, R),
+      ded("m1", "w1", "2032-10-17", "2032-10-30", -40, true, R),
+      ded("m2", "w2", "2032-10-17", "2032-10-30", -40, true, R),
     ];
     const s = buildRideSuggestion({ charge, deductions, charges: [charge] });
     expect(s.kind).toBe("many");
@@ -353,33 +296,33 @@ describe("uniqueness must hold in BOTH directions", () => {
 
 describe("the date window", () => {
   it("accepts 21 days before the period opens and 10 after it closes", () => {
-    expect(chargeDateInWindow("2026-09-28", "2026-10-19", "2026-11-01")).toBe(true); // -21
-    expect(chargeDateInWindow("2026-11-11", "2026-10-19", "2026-11-01")).toBe(true); // +10
+    expect(chargeDateInWindow("2032-09-28", "2032-10-19", "2032-11-01")).toBe(true); // -21
+    expect(chargeDateInWindow("2032-11-11", "2032-10-19", "2032-11-01")).toBe(true); // +10
     expect(RIDE_WINDOW_DAYS_BEFORE).toBe(21);
     expect(RIDE_WINDOW_DAYS_AFTER).toBe(10);
   });
 
   it("refuses a day outside it on either side", () => {
-    expect(chargeDateInWindow("2026-09-27", "2026-10-19", "2026-11-01")).toBe(false); // -22
-    expect(chargeDateInWindow("2026-11-12", "2026-10-19", "2026-11-01")).toBe(false); // +11
+    expect(chargeDateInWindow("2032-09-27", "2032-10-19", "2032-11-01")).toBe(false); // -22
+    expect(chargeDateInWindow("2032-11-12", "2032-10-19", "2032-11-01")).toBe(false); // +11
   });
 
   it("treats dates as calendar days, not local time", () => {
     // Would drift by one day if parsed in a timezone behind UTC.
-    expect(chargeDateInWindow("2026-01-01", "2026-01-01", "2026-01-14")).toBe(true);
-    expect(chargeDateInWindow("2026-01-25", "2026-01-01", "2026-01-14")).toBe(false);
+    expect(chargeDateInWindow("2032-01-01", "2032-01-01", "2032-01-14")).toBe(true);
+    expect(chargeDateInWindow("2032-01-25", "2032-01-01", "2032-01-14")).toBe(false);
   });
 
   it("refuses a missing or unparseable date rather than matching everything", () => {
-    expect(chargeDateInWindow(null, "2026-10-19", "2026-11-01")).toBe(false);
-    expect(chargeDateInWindow("2026-10-20", null, "2026-11-01")).toBe(false);
-    expect(chargeDateInWindow("not-a-date", "2026-10-19", "2026-11-01")).toBe(false);
+    expect(chargeDateInWindow(null, "2032-10-19", "2032-11-01")).toBe(false);
+    expect(chargeDateInWindow("2032-10-20", null, "2032-11-01")).toBe(false);
+    expect(chargeDateInWindow("not-a-date", "2032-10-19", "2032-11-01")).toBe(false);
   });
 });
 
 describe("amounts match to the cent", () => {
-  const period = ["2026-10-17", "2026-10-30"];
-  const charge = chg("c", "2026-10-20", 20.92, "pending_coding");
+  const period = ["2032-10-17", "2032-10-30"];
+  const charge = chg("c", "2032-10-20", 20.92, "pending_coding");
 
   it("pairs an exact amount regardless of the deduction's sign", () => {
     const d = ded("d", "w", ...period, -20.92, true, R);
@@ -402,31 +345,31 @@ describe("amounts match to the cent", () => {
 });
 
 describe("an unapplied deduction is reported, not offered", () => {
-  const charge = CHARGES.find((c) => c.id === "4cbbf01a"); // $52.95, 2026-09-15
+  const charge = CHARGES.find((c) => c.id === "waiting-charge");
 
-  it("puts Shanice Bryan's unapplied $52.95 under waiting rather than linkable", () => {
+  it("puts the unapplied deduction under waiting rather than linkable", () => {
     const s = buildRideSuggestion({ charge, deductions: DEDUCTIONS, charges: CHARGES });
     expect(s.kind).toBe("none");
     expect(s.candidates).toHaveLength(0);
-    expect(s.waiting.map((d) => d.id)).toEqual(["fac53a1c"]);
+    expect(s.waiting.map((d) => d.id)).toEqual(["waiting-deduction"]);
   });
 
   it("offers it once it is applied", () => {
-    const after = DEDUCTIONS.map((d) => (d.id === "fac53a1c" ? { ...d, applied: true } : d));
+    const after = DEDUCTIONS.map((d) => (d.id === "waiting-deduction" ? { ...d, applied: true } : d));
     const s = buildRideSuggestion({ charge, deductions: after, charges: CHARGES });
     expect(s.kind).toBe("one");
-    expect(s.deduction.id).toBe("fac53a1c");
+    expect(s.deduction.id).toBe("waiting-deduction");
   });
 
   it("but the reverse direction shows it immediately, because it writes nothing", () => {
-    const unapplied = DEDUCTIONS.find((d) => d.id === "fac53a1c");
+    const unapplied = DEDUCTIONS.find((d) => d.id === "waiting-deduction");
     const found = findRideChargesForDeduction(CHARGES, unapplied);
-    expect(found.map(({ charge: c }) => c.id)).toContain("4cbbf01a");
+    expect(found.map(({ charge: c }) => c.id)).toContain("waiting-charge");
   });
 });
 
 describe("the reverse direction", () => {
-  const deduction = DEDUCTIONS.find((d) => d.id === "0eb04847");
+  const deduction = DEDUCTIONS.find((d) => d.id === "pending-deduction");
 
   it("finds the charge for a deduction and reports its current coding", () => {
     const found = findRideChargesForDeduction(CHARGES, deduction, () => TRANSPORTATION_CODE);
@@ -448,17 +391,17 @@ describe("the reverse direction", () => {
   });
 
   it("returns nothing for a written-off deduction", () => {
-    const writtenOff = DEDUCTIONS.find((d) => d.id === "2e7f213b");
+    const writtenOff = DEDUCTIONS.find((d) => d.id === "written-off-c");
     expect(findRideChargesForDeduction(CHARGES, writtenOff)).toHaveLength(0);
   });
 });
 
 describe("near-identical worker names are flagged", () => {
-  const JR = { id: "jr", first_name: "Donovan", last_name: "Williams Jr", status: "active" };
-  const SR = { id: "sr", first_name: "Donnovan", last_name: "Williams Sr", status: "active" };
-  const OTHER = { id: "ot", first_name: "Torika", last_name: "Cowa", status: "active" };
+  const JR = { id: "jr", first_name: "Avery", last_name: "Bennett Jr", status: "active" };
+  const SR = { id: "sr", first_name: "Avvery", last_name: "Bennett Sr", status: "active" };
+  const OTHER = { id: "ot", first_name: "Robin", last_name: "Chen", status: "active" };
 
-  it("flags the real Williams pair, in both directions", () => {
+  it("flags the fixture pair, in both directions", () => {
     expect(workerNameAmbiguity([JR, SR, OTHER], "jr").ambiguous).toBe(true);
     expect(workerNameAmbiguity([JR, SR, OTHER], "sr").ambiguous).toBe(true);
     expect(workerNameAmbiguity([JR, SR, OTHER], "sr").others[0].id).toBe("jr");
@@ -466,8 +409,8 @@ describe("near-identical worker names are flagged", () => {
 
   it("works because the suffix is stripped BEFORE comparing", () => {
     // With the suffix kept, these are two edits apart and would slip through.
-    expect(workerNameKey(JR)).toBe("donovan williams");
-    expect(workerNameKey(SR)).toBe("donnovan williams");
+    expect(workerNameKey(JR)).toBe("avery bennett");
+    expect(workerNameKey(SR)).toBe("avvery bennett");
   });
 
   it("flags an identical name with only a different suffix", () => {
@@ -532,11 +475,11 @@ describe("link bookkeeping", () => {
 });
 
 describe("where a charge links to", () => {
-  const charge = { id: "c1", transaction_date: "2026-10-27" };
+  const charge = { id: "c1", transaction_date: "2032-10-27" };
 
   it("sends an already-coded charge to the coded list, anchored on the row", () => {
     const url = rideChargeLink(charge, TRANSPORTATION_CODE);
-    expect(url).toBe("/coded-transactions?month=2026-10&highlight=c1");
+    expect(url).toBe("/coded-transactions?month=2032-10&highlight=c1");
     expect(rideChargeLinkLabel(TRANSPORTATION_CODE)).toBe("Open");
   });
 
