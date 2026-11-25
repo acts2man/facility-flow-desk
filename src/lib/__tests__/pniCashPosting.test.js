@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
+import { computeSectionSplit, needsCheckGroupId } from "../checkGroupPosting";
 import { pniCashNeedsBank, pniCashCustodyValid, pniCashFields } from "../pniCashPosting";
 
 describe("TKT-01061: PNI cash kept outside bank", () => {
@@ -70,5 +71,26 @@ describe("mixed check post payment integration wiring", () => {
     expect(source).toContain("if (residentLlc !== target.llcId)");
     expect(source).toContain("pniCashNeedsBank({ cashNotDeposited }) && !t.hasBank");
     expect(source).toContain("const manualUnroutable = !cashNotDeposited && llcBuckets.some");
+  });
+});
+
+describe("mixed-check arithmetic invariants (synthetic only)", () => {
+  it("preserves $1050 = $1000 invoice + $50 PNI with no remainder", () => {
+    const split = computeSectionSplit({ subtotal: 1050, allocated: 1000, pniPortion: 50 });
+    expect(split.isValid).toBe(true);
+    expect(split.remainder).toBe(0);
+    expect(split.invoiceBudget).toBe(1000);
+    expect(needsCheckGroupId({ paymentRowCount: 1, pniRowCount: 1 })).toBe(true);
+  });
+  it("refuses overallocated mixed check rather than silently moving money", () => {
+    const split = computeSectionSplit({ subtotal: 1050, allocated: 1025, pniPortion: 50 });
+    expect(split.isOverAllocated).toBe(true);
+    expect(split.isValid).toBe(false);
+  });
+  it("preserves banked PNI default and cash-retained PNI marking", () => {
+    expect(pniCashFields({ cashNotDeposited: false })).toEqual({});
+    expect(pniCashFields({ cashNotDeposited: true, cashTakenBy: "Custodian", cashDisposition: "1099" })).toMatchObject({
+      cash_not_deposited: true, cash_taken_by: "Custodian", cash_disposition: "1099",
+    });
   });
 });
