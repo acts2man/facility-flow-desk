@@ -119,6 +119,7 @@ export type AssignmentInput = {
   ref: string; seq: number;
   ticketNumber: string | null;
   moduleId: string | null; classification: string | null; protectedReview: boolean;
+  assessedImplementation?: boolean;
   /** Redacted subject / report text; a person has approved exactly this. */
   subject: string; report: string;
   clarifications?: string;               // follow-up: the administrator's redacted answers
@@ -156,7 +157,8 @@ export const MODE_TEXT: Record<IssueMode, string> = {
 export async function buildAssignment(i: AssignmentInput): Promise<{ title: string; body: string; bodySha256: string; labels: string[]; protectedReview: boolean; moduleId: string | null; mode: IssueMode; releaseAuto: boolean }> {
   const mod = CRM_MODULES.find((m) => m.id === i.moduleId) ?? null;
   const cls = (i.classification && (CLASSIFICATION_LABELS as Record<string, string>)[i.classification]) || "Not classified";
-  const protectedHere = i.protectedReview || !!mod?.protectedReview;
+  const assessedBilling = i.kind === "implement" && i.assessedImplementation === true && mod?.id === "billing_invoicing";
+  const protectedHere = i.protectedReview || (!!mod?.protectedReview && !assessedBilling);
   if (i.kind === "implement") {
     if (protectedHere) throw new Error("an implementation assignment is never created for a protected module: Claude Code produces a plan only");
     const hasAssessment = !!(i.assessment && (i.assessment.acceptance_criteria?.length));
@@ -196,7 +198,7 @@ export async function buildAssignment(i: AssignmentInput): Promise<{ title: stri
       ...bullets("Existing tests that must still pass", a.regression_tests),
       ...bullets("What the assessment read", a.evidence),
       "",
-      "If the work turns out to need anything protected (billing, payroll, payments, access control, resident data, the database, CI, agent configuration), or the acceptance criteria turn out to be wrong, STOP: post a plan comment, add `care-hub:protected-review`, and change nothing.",
+      "Trace the call path. If the proposed change alters automatic billing or needs protected payroll, access control, resident data, database, CI, agent configuration, or any protected path, STOP: post a plan comment, add `care-hub:protected-review`, and change nothing. Follow the same rule if the acceptance criteria are wrong. An existing manual payment action can be eligible for a draft PR when the path guard permits it. The independent release gate checks the diff.",
       "Check the knowledge system before you code and record what you verified afterwards (`node scripts/agent/knowledge.mjs query --text \"...\"`, `arch.mjs db <table>`, then `knowledge.mjs add` / `repin`). A pull request that changes a file the knowledge store cites must re-pin that record, and CI fails if it does not.");
   }
   if (mode === "assess") {

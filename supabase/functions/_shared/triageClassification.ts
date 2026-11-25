@@ -270,11 +270,13 @@ export function identifyModule(t: TicketLike): { primary: ModuleMatch | null; se
 }
 
 /** True when ANY plausible module (primary or a close secondary) is money/access code. Fail-closed gate for automation. */
-export function touchesProtectedModule(t: TicketLike): boolean {
+export function touchesProtectedModule(t: TicketLike, { assessedImplementation = false } = {}): boolean {
   const { primary, secondary } = identifyModule(t);
   if (!primary) return false;
-  if (primary.module.protectedReview) return true;
-  return secondary.some((s) => s.module.protectedReview && s.score >= primary.score * 0.8);
+  const needsProtection = (module: CrmModule) =>
+    module.protectedReview && !(assessedImplementation && module.id === "billing_invoicing");
+  if (needsProtection(primary.module)) return true;
+  return secondary.some((s) => needsProtection(s.module) && s.score >= primary.score * 0.8);
 }
 
 // ── Triage verdict (what ai_diagnosis carries, additively) ───────────────────

@@ -45,12 +45,17 @@ export async function assemble(p: any, kind: AssignmentKind, reportText: string 
   const tk = p.context?.ticket ?? {};
   const subject = String(tk.subject ?? p.thread?.title ?? "Support ticket");
   const report = typeof reportText === "string" ? reportText : String(tk.description ?? "");
-  // Fail closed twice: the thread's stored module / flag AND the platform's own reading of the words (a direct assignment has no triage).
+  // Only a prepared implementation can use the database's assessed billing decision.
+  // A billing routing hint still protects direct assignments without an assessment.
   const words = { category: p.thread?.module_id ?? tk.category ?? null, subject, description: report };
   const moduleId = p.thread?.module_id ?? identifyModule(words).primary?.module.id ?? null;
+  const assessedImplementation = kind === "implement" && p.thread?.protected_review === false
+    && Array.isArray(p.assessment?.acceptance_criteria) && p.assessment.acceptance_criteria.length > 0;
   const input: AssignmentInput = {
     kind, ref, seq: Number(p.seq), ticketNumber: tk.ticket_number ?? null,
-    moduleId, classification: p.thread?.classification ?? null, protectedReview: !!p.thread?.protected_review || touchesProtectedModule(words),
+    moduleId, classification: p.thread?.classification ?? null,
+    protectedReview: !!p.thread?.protected_review || touchesProtectedModule(words, { assessedImplementation }),
+    assessedImplementation,
     subject, report,
     clarifications: kind === "followup" ? String(p.answers ?? "") : kind === "implement" ? String(p.answers ?? "") : undefined,
     priorIssue: p.prior_issue ?? null,

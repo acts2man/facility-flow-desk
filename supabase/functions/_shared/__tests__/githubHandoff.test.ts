@@ -5,6 +5,7 @@ import {
   REPO, LABEL_APPROVED, STATUS_LABELS, CHECK_TESTS, CHECK_POLICY, buildAssignment, parseMarker, markerMatchesBody, sensitiveFindings, scanAssignment, sha256Hex, verifySignature, summarizeEvent,
 } from "../githubHandoff.ts";
 import { appJwt } from "../githubApp.ts";
+import { assemble } from "../githubHandoffHandlers.ts";
 import { identifyModule, normalizeTriage } from "../triageClassification.ts";
 
 const TKT = {
@@ -17,6 +18,25 @@ const REF = "123e4567-e89b-42d3-a456-426614174000";
 const input = (over: any = {}) => ({ kind: "initial", ref: REF, seq: 1, ticketNumber: "TKT-01061", moduleId: "billing_invoicing", classification: "missing_feature", protectedReview: true, subject: TKT.subject, report: TKT.description, ...over });
 
 describe("assignment issue", () => {
+  it("accepts an assessed manual billing implementation without dropping protected decisions", async () => {
+    const prepared = {
+      seq: 2,
+      thread: { title: "Add a cash posting option", module_id: "billing_invoicing", protected_review: false },
+      assessment: { acceptance_criteria: ["Verify the manual posting option using a synthetic fixture."] },
+    };
+    const assignment = await assemble(prepared, "implement", undefined, REF);
+    expect(assignment.mode).toBe("implement");
+    expect(assignment.protectedReview).toBe(false);
+    expect(assignment.body).toContain("manual payment action can be eligible for a draft PR");
+    expect(await markerMatchesBody(assignment.body)).toBe(true);
+    expect(scanAssignment(assignment.title + "\n" + assignment.body)).toEqual([]);
+
+    const protectedThread = { ...prepared.thread, protected_review: true };
+    await expect(assemble({ ...prepared, thread: protectedThread }, "implement", undefined, REF)).rejects.toThrow(/protected module/);
+    await expect(assemble({ ...prepared, assessment: undefined }, "implement", undefined, REF)).rejects.toThrow(/protected module/);
+    const payrollThread = { ...prepared.thread, title: "Correct payroll calculations", module_id: "payroll_1099" };
+    await expect(assemble({ ...prepared, thread: payrollThread }, "implement", undefined, REF)).rejects.toThrow(/protected module/);
+  });
   it("TKT-01061 becomes a protected-module, plan-only assignment that starts in the PNI dialog, not the Dashboard", async () => {
     const mod = identifyModule(TKT).primary!.module; expect(mod.id).toBe("billing_invoicing");
     const triage = normalizeTriage({ classification: "missing_feature" }, TKT as any);
