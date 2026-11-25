@@ -9,6 +9,12 @@ import {
   invoiceBalanceCap,
   isTransferOverCap,
 } from "@/lib/intercompanyTransferCap";
+import {
+  SETTLEMENT_APPLY,
+  SETTLEMENT_CASH_ONLY,
+  isCashOnly,
+  cashOnlyProblems,
+} from "@/lib/intercompanyTransferSettlement";
 
 /**
  * Intercompany Transfer (ICT) state machine + atomic actions.
@@ -24,9 +30,17 @@ import {
  * this module never writes balance / amount_paid / status itself.
  *
  * NOTE: confirming an ICT does NOT create bank transactions or category-900
- * allocations. The two real bank rows (the sending LLC's outflow and the
- * receiving LLC's inflow) are coded to category 900 LATER, at bank-import time.
- * That step lives in the bank-import / reconciliation flow, not here.
+ * allocations, and nothing in this codebase does it automatically. The two real
+ * bank rows (the sending LLC's outflow and the receiving LLC's inflow) are coded
+ * to category 900 BY HAND in Expense Coding / Deposit Matching, with no link back
+ * to the transfer (verified 2026-11-25: neither page reads intercompany_transfer).
+ *
+ * CASH TRANSFER ONLY (settlement_type = 'cash_only'): the invoices were already
+ * paid, so there is no target invoice. Create/edit take no invoice and place no
+ * collections hold; confirm posts NO AccountingPayment, touches NO invoice and
+ * clears NO hold - it writes an audit row and then flips the status. The database
+ * CHECK intercompany_transfer_cash_only_shape_check guarantees such a row never
+ * carries an invoice or a payment and always has both bank accounts and a note.
  */
 
 const HOLD_REASON = "funds_in_transit_intercompany";
@@ -54,8 +68,47 @@ async function fetchOne(entity, id) {
  */
 export async function createIntercompanyTransfer({
   fromLlcId, toLlcId, residentId, invoice, amount, expectedBy, reference, reason, reasonId,
-  fromBankAccountId, toBankAccountId, checkGroupId,
+  fromBankAccountId, toBankAccountId, checkGroupId, settlementType,
 }) {
+  // Cash transfer only: no invoice, no hold. Handled first so the invoice
+  // requirement below stays exactly as it was for every other transfer.
+  if (settlementType === SETTLEMENT_CASH_ONLY) {
+    const problems = cashOnlyProblems({
+      toLlcId, fromLlcId, fromBankAccountId, toBankAccountId, note: reason, amount, invoiceId: invoice?.id,
+    });
+    if (problems.length) throw new Error(problems.join(" "));
+
+    const user = await resolveCurrentActor(base44);
+    const actor = displayActor(user);
+    const ict = await base44.entities.IntercompanyTransfer.create({
+      from_llc_id: fromLlcId || null,
+      to_llc_id: toLlcId,
+      resident_id: residentId || null,
+      invoice_id: null,
+      amount: Number(amount),
+      expected_by: expectedBy || null,
+      reference: reference || null,
+      reason: String(reason).trim(),
+      reason_id: reasonId || null,
+      from_bank_account_id: fromBankAccountId,
+      to_bank_account_id: toBankAccountId,
+      check_group_id: null,
+      status: "pending",
+      payment_method: "intercompany",
+      settlement_type: SETTLEMENT_CASH_ONLY,
+      created_by_email: user?.email,
+    });
+    await logBillingAudit({
+      resident_id: residentId || null,
+      entity_type: "IntercompanyTransfer",
+      entity_id: ict.id,
+      action: "intercompany_transfer_created",
+      notes: `CASH TRANSFER ONLY ${fmtAmount(amount)} ${fromLlcId || "?"} → ${toLlcId}, ref ${reference || "—"}. No invoice, no payment, no collections hold. Note: ${String(reason).trim()}`,
+      performed_by: actor,
+    });
+    return { ict };
+  }
+
   if (!invoice?.id) throw new Error("A target invoice is required.");
   if (!toLlcId) throw new Error("A receiving (to) LLC is required.");
 
@@ -139,13 +192,75 @@ export async function createIntercompanyTransfer({
  */
 export async function updateIntercompanyTransfer({
   ict, fromLlcId, toLlcId, invoice, amount, expectedBy, reference, reason, reasonId, paymentMethod,
-  fromBankAccountId, toBankAccountId, actor, checkGroupId,
+  fromBankAccountId, toBankAccountId, actor, checkGroupId, settlementType,
 }) {
   const fresh = await fetchOne("IntercompanyTransfer", ict?.id);
   if (!fresh) throw new Error("Intercompany transfer not found.");
-  if (fresh.status !== "pending") {
+  const toCashOnly = settlementType === SETTLEMENT_CASH_ONLY;
+  // An in_transit row is NOT editable - with ONE exception: converting it to a
+  // cash transfer only (the legacy rows that were started with no invoice and
+  // could never be confirmed). Pending rows stay editable exactly as before.
+  const convertingInTransit = fresh.status === "in_transit" && toCashOnly;
+  if (fresh.status !== "pending" && !convertingInTransit) {
     return { noop: true, ict: fresh };
   }
+
+  if (toCashOnly) {
+    // Cash transfer only: no invoice, no cap, no hold. Same validation as create;
+    // the database CHECK is the backstop.
+    const problems = cashOnlyProblems({
+      toLlcId, fromLlcId, fromBankAccountId, toBankAccountId, note: reason, amount, invoiceId: invoice?.id,
+    });
+    if (problems.length) throw new Error(problems.join(" "));
+
+    const user = await resolveCurrentActor(base44);
+    const performedBy = actor || displayActor(user);
+    const wasCashOnly = isCashOnly(fresh);
+
+    // Status, transfer_started_date and resident are intentionally untouched, so an
+    // in_transit row stays in_transit and keeps its start date.
+    const updated = await base44.entities.IntercompanyTransfer.update(fresh.id, {
+      from_llc_id: fromLlcId || null,
+      to_llc_id: toLlcId,
+      invoice_id: null,
+      amount: Number(amount),
+      expected_by: expectedBy || null,
+      reference: reference || null,
+      reason: String(reason).trim(),
+      reason_id: reasonId || null,
+      from_bank_account_id: fromBankAccountId,
+      to_bank_account_id: toBankAccountId,
+      payment_method: paymentMethod || fresh.payment_method || "intercompany",
+      settlement_type: SETTLEMENT_CASH_ONLY,
+    });
+
+    // Converting away from an invoice: release the hold we had placed on it so the
+    // invoice is not suppressed from collections by a transfer that no longer
+    // applies to it (mirrors the invoice-changed branch below).
+    if (fresh.invoice_id) {
+      try {
+        await base44.entities.AccountingInvoice.update(fresh.invoice_id, {
+          collections_hold_until: null,
+          collections_hold_reason: null,
+        });
+      } catch (err) {
+        console.warn("[ICT] Failed to clear collections hold on old invoice during cash-only conversion:", err?.message);
+      }
+    }
+
+    await logBillingAudit({
+      resident_id: fresh.resident_id,
+      entity_type: "IntercompanyTransfer",
+      entity_id: fresh.id,
+      action: "intercompany_transfer_edited",
+      notes: `${wasCashOnly ? "Edited cash transfer only" : "Converted to CASH TRANSFER ONLY"} (${fresh.status}) ${fmtAmount(amount)} ${fromLlcId || "?"} → ${toLlcId}, ref ${reference || "—"}.`
+        + (fresh.invoice_id ? ` Invoice ${fresh.invoice_id} released.` : " No invoice.")
+        + ` Note: ${String(reason).trim()}`,
+      performed_by: performedBy,
+    });
+    return { ok: true, ict: updated };
+  }
+
   if (!invoice?.id) throw new Error("A target invoice is required.");
   if (!toLlcId) throw new Error("A receiving (to) LLC is required.");
 
@@ -188,6 +303,11 @@ export async function updateIntercompanyTransfer({
     // default-to-existing rule) so an ordinary edit can never wipe a check_group_id
     // that was set at create. No dialog passes this yet.
     check_group_id: checkGroupId !== undefined ? (checkGroupId || null) : (fresh.check_group_id ?? null),
+    // Switching a pending cash-only row back to "apply to invoice": it now has an
+    // invoice, which the cash_only CHECK forbids, so the type must flip with it.
+    // Sent ONLY in that case, so an ordinary edit never carries the key (it keeps
+    // working before the migration is applied).
+    ...(isCashOnly(fresh) ? { settlement_type: SETTLEMENT_APPLY } : {}),
   });
 
   // (2) Move / re-sync the collections hold. Wrapped — the hold is recoverable
@@ -294,6 +414,76 @@ export async function markIntercompanyTransferInTransit({ ict, transferStartedDa
 }
 
 /**
+ * CONFIRM, cash transfer only. Posts NO AccountingPayment, reads and writes NO
+ * invoice, clears NO hold, syncs NO collection case.
+ *
+ * Order (owner decision 2026-11-25):
+ *   (1) re-validate (both bank accounts + note + amount; the DB CHECK is the backstop)
+ *   (2) write the AUDIT row first, in strict mode - if it fails, the error is
+ *       thrown and the status is NOT flipped (the transfer stays pending/in_transit
+ *       and retryable)
+ *   (3) re-read, and flip to confirmed only if it is still open.
+ *
+ * Not transactional, by design (there is no RPC): a double-click can write the
+ * audit row twice (at most two). A second click that arrives after the first has
+ * finished returns alreadyConfirmed at the top of confirmIntercompanyTransfer; two
+ * truly simultaneous clicks may both pass step (3) and both write the same
+ * `confirmed` values (idempotent - one row, one final state, no payment either
+ * way). The page's own button is disabled while a confirm is in flight. If the flip fails
+ * AFTER the audit row was written, that row exists without a flip (the status
+ * still shows pending/in_transit, which is the truth) and a retry writes a second
+ * one. That is the accepted cost of audit-first.
+ */
+async function confirmCashOnlyTransfer(fresh) {
+  if (!["pending", "in_transit"].includes(fresh.status)) {
+    throw new Error(`Cannot confirm a ${fresh.status || "unknown-status"} transfer.`);
+  }
+  const problems = cashOnlyProblems({
+    toLlcId: fresh.to_llc_id,
+    fromLlcId: fresh.from_llc_id,
+    fromBankAccountId: fresh.from_bank_account_id,
+    toBankAccountId: fresh.to_bank_account_id,
+    note: fresh.reason,
+    amount: fresh.amount,
+    invoiceId: fresh.invoice_id,
+  });
+  if (problems.length) throw new Error(`Cannot confirm: ${problems.join(" ")}`);
+
+  const user = await resolveCurrentActor(base44);
+  const actor = displayActor(user);
+
+  // (2) Audit FIRST. strict: a failed write throws, so nothing below runs.
+  await logBillingAudit({
+    resident_id: fresh.resident_id || null,
+    entity_type: "IntercompanyTransfer",
+    entity_id: fresh.id,
+    action: "intercompany_transfer_confirmed",
+    notes: `CASH TRANSFER ONLY confirm: ${fmtAmount(fresh.amount)} ${fresh.from_llc_id || "?"} → ${fresh.to_llc_id}, ref ${fresh.reference || "—"}. `
+      + `No payment posted; no invoice touched. Note: ${String(fresh.reason).trim()}`,
+    performed_by: actor,
+    strict: true,
+  });
+
+  // (3) Re-read so a concurrent confirm (double-click) flips the status only once.
+  const latest = await fetchOne("IntercompanyTransfer", fresh.id);
+  if (!latest) throw new Error("Intercompany transfer not found.");
+  if (latest.status === "confirmed") return { alreadyConfirmed: true, ict: latest, cashOnly: true };
+  if (!["pending", "in_transit"].includes(latest.status)) {
+    throw new Error(`Cannot confirm a ${latest.status || "unknown-status"} transfer.`);
+  }
+
+  const updated = await base44.entities.IntercompanyTransfer.update(fresh.id, {
+    status: "confirmed",
+    confirmed_at: new Date().toISOString(),
+    confirmed_by: actor,
+    matched_by: "manual",
+    // confirmed_payment_id stays null: there is no payment. The DB CHECK keeps a
+    // cash-only row from ever carrying one.
+  });
+  return { ict: updated, cashOnly: true };
+}
+
+/**
  * CONFIRM — idempotent, safely ordered. The atomic core.
  *
  * Order is mandatory:
@@ -314,9 +504,22 @@ export async function confirmIntercompanyTransfer({ ict }) {
     return { alreadyConfirmed: true, ict: fresh };
   }
 
+  // CASH TRANSFER ONLY: no invoice, no payment. Never reaches the invoice code
+  // below, so it also works on an in_transit row whose invoice_id is null.
+  if (isCashOnly(fresh)) return confirmCashOnlyTransfer(fresh);
+
   const user = await resolveCurrentActor(base44);
   const actor = displayActor(user);
   const today = format(new Date(), "yyyy-MM-dd");
+
+  // A transfer with no invoice that is not cash-only is a legacy row (created
+  // before cash-only existed). Say what to do instead of "not found".
+  if (!fresh.invoice_id) {
+    throw new Error(
+      "This transfer has no target invoice, so there is nothing to apply a payment to. "
+      + "Edit it and choose \"Cash transfer only\" (if the invoices were already paid), or cancel it."
+    );
+  }
 
   // The target invoice is the source of truth for facility / customer / payer.
   const invoice = await fetchOne("AccountingInvoice", fresh.invoice_id);
