@@ -20,13 +20,21 @@ export function createGithubClient({ token, repo, fetchImpl = fetch }) {
       return { number: j.number, node_id: j.node_id, title: j.title, state: j.state, merged: !!j.merged, merge_commit_sha: j.merge_commit_sha ?? null, draft: !!j.draft, base_ref: j.base?.ref, base_repo: j.base?.repo?.full_name, head_repo: j.head?.repo?.full_name ?? null, head_ref: j.head?.ref, head_sha: j.head?.sha, body: j.body ?? "", mergeable: j.mergeable, changed_files: j.changed_files, user: j.user?.login };
     },
     async listFiles(n) { return paged(`/repos/${repo}/pulls/${n}/files`, (j) => j.map((f) => ({ filename: f.filename, status: f.status, additions: f.additions, deletions: f.deletions, patch: f.patch, previous_filename: f.previous_filename })), 3); },
+    async getFileAt(filename, sha) {
+      if (!/^[0-9a-f]{40}$/.test(sha)) return null;
+      const encoded = filename.split("/").map(encodeURIComponent).join("/");
+      const file = await get(`/repos/${repo}/contents/${encoded}?ref=${sha}`);
+      if (file.type !== "file" || file.encoding !== "base64" || typeof file.content !== "string" || !Number.isInteger(file.size) || file.size > 250_000) return null;
+      const bytes = Buffer.from(file.content, "base64");
+      return bytes.length === file.size ? new TextDecoder("utf-8", { fatal: true }).decode(bytes) : null;
+    },
     async listCheckRuns(sha) { return paged(`/repos/${repo}/commits/${sha}/check-runs`, (j) => (j.check_runs ?? []).map((c) => ({ id: c.id, name: c.name, status: c.status, conclusion: c.conclusion, app_slug: c.app?.slug ?? null, head_sha: c.head_sha })), 5); },
     /** how far the branch is behind the base, and which paths the base changed since the merge base */
     async compareBase(base, sha) {
       const c = await get(`/repos/${repo}/compare/${base}...${sha}`);
       const behind = Number(c.behind_by ?? 0); let baseChangedPaths = [];
       if (behind > 0) { const mb = c.merge_base_commit?.sha; if (mb) { const d = await get(`/repos/${repo}/compare/${mb}...${base}`); baseChangedPaths = (d.files ?? []).map((f) => f.filename); } else baseChangedPaths = ["?"]; }
-      return { behind_by: behind, baseChangedPaths };
+      return { behind_by: behind, baseChangedPaths, merge_base_sha: c.merge_base_commit?.sha ?? null };
     },
     async markReady(nodeId) {
       const r = await call("POST", "/graphql", { query: "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft } } }", variables: { id: nodeId } });
