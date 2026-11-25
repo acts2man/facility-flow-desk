@@ -30,8 +30,13 @@ jobs:
   cycles:
     name: lint (import cycles + TDZ)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -57,6 +62,23 @@ jobs:
       - name: AI Developer assignment regression (no live DB)
         run: npx vitest run supabase/functions/_shared/__tests__/githubHandoff.test.ts supabase/functions/_shared/__tests__/githubHandoffHandlers.test.ts src/lib/__tests__/claudeCodeRoutine.test.js
       - name: Manual billing implementation and release policy regression
-        run: node --test scripts/agent/tests/manualBillingDraft.test.mjs
+        run: node --test scripts/agent/tests/manualBillingDraft.test.mjs scripts/agent/tests/reviewedDraft.test.mjs
       - name: Discharge comment authorization and audit rollback (scratch DB)
-        run: bash scripts/verify-discharge-comment-sql.sh
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ -z "$BASE_SHA" ]]; then
+            bash scripts/verify-discharge-comment-sql.sh
+            exit
+          fi
+          mapfile -t migrations < <(
+            git diff --name-only --diff-filter=A "$BASE_SHA" HEAD -- 'supabase/migrations/*discharge_comment*.sql'
+          )
+          if (( ${#migrations[@]} == 0 )); then
+            bash scripts/verify-discharge-comment-sql.sh
+          elif (( ${#migrations[@]} == 1 )); then
+            bash scripts/verify-discharge-comment-sql.sh "${migrations[0]##*/}"
+          else
+            echo "Split discharge-comment migrations into separate pull requests."
+            exit 1
+          fi
