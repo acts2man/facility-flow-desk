@@ -9,7 +9,7 @@
 // Everything else (migrations, billing/payroll, auth/permissions, resident data, secrets, CI, agent config, dependencies, deployment config, any protected path,
 // deletions, renames, binaries, symlinks) is held for a person.
 
-import { protectedReason, unusualPathReason, matchesAny, ALWAYS_FORBIDDEN_ADDED } from "../../../infra/agent/lib/policy.mjs";
+import { protectedReason, requiresManualBillingReview, unusualPathReason, matchesAny, ALWAYS_FORBIDDEN_ADDED } from "../../../infra/agent/lib/policy.mjs";
 import { scanText } from "../../../infra/agent/lib/secretScan.mjs";
 
 const REF_LINE = /(?:^|\n)care-hub-ref: ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})[ \t]*(?:\r?\n|$)/;
@@ -51,6 +51,7 @@ export function classifyChange(files, policy) {
     if (odd) { add("FILE_UNUSUAL_PATH", `${JSON.stringify(name)}: ${odd}`); continue; }
     const prot = protectedReason(name);
     if (prot) { add("FILE_PROTECTED", `${name} (${prot.rule})`); continue; }
+    if (requiresManualBillingReview(name)) { add("MANUAL_BILLING_REVIEW", `${name} requires review before release`); continue; }
     if (f.status !== "added" && f.status !== "modified") { add("FILE_STATUS", `${name} is ${f.status} (only added or modified files can be released automatically)`); continue; }
     if (f.previous_filename) { add("FILE_STATUS", `${name} was renamed`); continue; }
     if (typeof f.patch !== "string" || f.patch.length === 0) { add("PATCH_MISSING", `${name} has no readable patch (binary, empty or too large)`); continue; }

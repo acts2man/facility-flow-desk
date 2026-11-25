@@ -9,7 +9,7 @@ The scheduled task's prompt contains the gate (is this issue really for me?) and
 
 ## 0. The contract
 * `mode=autonomous` (unprotected): the administrator approved the assignment when sending it. **That is the only approval.** You own the whole cycle in this one run: investigate, decide, implement, test, repair, open a draft PR, report. Do not ask for plan approval; do not stop at a plan.
-* `mode=initial|followup` with `protected=1`: plan only (money, payroll, access control). `mode=implement`: implement an approved plan exactly.
+* `mode=initial|followup` with `protected=1`: plan only for protected work. `mode=implement`: implement the recorded assessment or verify and follow the approved plan.
 * You interrupt the administrator only for: essential missing information, protected or sensitive work, a genuine blocker, or the finished draft PR (which a person reviews). Ordinary engineering choices (which file, which helper, test structure, naming) are yours.
 
 ## 0a. `mode=assess` (the CRM dispatched this by itself)
@@ -17,7 +17,7 @@ An assessment is a READ: change no file, create no branch, open no pull request.
 * **Judge the request by what the system does, not by how the reporter wrote it.** A ticket that reads like "how do I ..." is a `training_request` ONLY if you found the working path and can name it. If a guard, a permission, a missing field or a contradiction blocks it, it is a `workflow_conflict` or a `missing_feature` - say which, and point at the code.
 * **Check the database, not just the client.** `node scripts/agent/knowledge.mjs query --text "<terms>"` first, then `ARCH_ROOT="$PWD" ARCH_DB_INDEX=/tmp/db.json node infra/agent/tools/arch.mjs db <table> | fn <name> | users <table>`. Most tables have no CREATE TABLE in the repository and 112 policies are open to any authenticated caller, so never infer a column, a constraint or an access rule from client code.
 * **Requirements and acceptance criteria must be usable by a later run** that will not have read the ticket: name files, tables and the observable outcome.
-* Mark `protected_area: true` if the work would touch billing, payroll, payments, access control, resident data, the database, CI or agent configuration. The assessment still gets posted - a person decides what happens next.
+* Mark `protected_area: true` if the work changes automatic billing, protected payroll behavior, access control, resident data access, the database, CI or agent configuration. A report or authorized manual billing action using existing interfaces does not imply an automatic billing change. Cite the relevant call path. The assessment still gets posted - a person decides what happens next.
 * Post exactly one comment, first line `<!-- care-hub:assessment v1 ref=UUID -->`, with the `json care-hub-assessment` block. The CRM reads only that block and refuses anything it cannot parse (a `code_change` needs at least one acceptance criterion; `needs_info` needs at least one question).
 * Add what you verified to the knowledge store (section 4a) before you finish: an assessment is exactly the moment a run has read code nobody has indexed yet.
 
@@ -35,7 +35,7 @@ Mode, protected flag and reference are in the issue's last line: `<!-- care-hub:
 3. Trace the behaviour end to end; check both layouts / both roles when UI differs by role (CLAUDE.md section 2).
 4. Reproduce with an existing test or a small script if you can. Run `npx vitest run <file>` for related tests.
 5. Check CLAUDE.md for rules the change could violate (billing, dates in Pacific time, facility names, etc.).
-6. Decide whether the work needs any protected path (anything `node scripts/agent/pr-policy-check.mjs origin/main HEAD` would list, plus billing, payroll, authentication, resident data, access control, database, CI, agent configuration). If it does, jump to section 5 (plan only).
+6. Decide whether the work needs any protected path (anything `node scripts/agent/pr-policy-check.mjs origin/main HEAD` would list, plus changes to automatic billing, protected payroll behavior, authentication, resident data access, access control, database, CI, agent configuration). If it does, jump to section 5 (plan only).
 
 ## 3. Report findings (before you change anything)
 Post one comment, first line exactly `<!-- care-hub:finding v1 ref=UUID -->`, then: What I found (with `path:line`), How I verified it, What I could not verify, and in an autonomous run "Plan": the short list of files you will change and the tests you will add. Under 7000 characters.

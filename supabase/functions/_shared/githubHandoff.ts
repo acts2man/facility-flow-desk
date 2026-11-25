@@ -119,6 +119,7 @@ export type AssignmentInput = {
   ref: string; seq: number;
   ticketNumber: string | null;
   moduleId: string | null; classification: string | null; protectedReview: boolean;
+  assessedImplementation?: boolean;
   /** Redacted subject / report text; a person has approved exactly this. */
   subject: string; report: string;
   clarifications?: string;               // follow-up: the administrator's redacted answers
@@ -156,7 +157,8 @@ export const MODE_TEXT: Record<IssueMode, string> = {
 export async function buildAssignment(i: AssignmentInput): Promise<{ title: string; body: string; bodySha256: string; labels: string[]; protectedReview: boolean; moduleId: string | null; mode: IssueMode; releaseAuto: boolean }> {
   const mod = CRM_MODULES.find((m) => m.id === i.moduleId) ?? null;
   const cls = (i.classification && (CLASSIFICATION_LABELS as Record<string, string>)[i.classification]) || "Not classified";
-  const protectedHere = i.protectedReview || !!mod?.protectedReview;
+  const assessedBilling = i.kind === "implement" && i.assessedImplementation === true && mod?.id === "billing_invoicing";
+  const protectedHere = i.protectedReview || (!!mod?.protectedReview && !assessedBilling);
   if (i.kind === "implement") {
     if (protectedHere) throw new Error("an implementation assignment is never created for a protected module: Claude Code produces a plan only");
     const hasAssessment = !!(i.assessment && (i.assessment.acceptance_criteria?.length));
@@ -178,7 +180,7 @@ export async function buildAssignment(i: AssignmentInput): Promise<{ title: stri
   lines.push(`- Mode: **${MODE_TEXT[mode]}**`);
   const releaseAuto = mode === "autonomous" && i.releaseAuto === true;
   if (releaseAuto) lines.push("- Release: **automatic merge allowed** only if an independent release gate finds the change eligible (tests only, or an allow-listed UI fix) and every required check passed. You never merge; otherwise a person reviews the draft pull request.");
-  if (protectedHere) lines.push("- Protected-code review: **required.** This module involves money, payroll or access control. Produce a plan and, if useful, a proposed patch as plain text in a comment. Do NOT commit to any protected path.");
+  if (protectedHere) lines.push("- Protected-code review: **required.** The current implementation gate requires review; this is not evidence that automatic billing changes. Assess actual impact under BILLING_GUARDRAIL.md. Produce a plan and, if useful, a proposed patch as plain text in a comment. Do NOT commit to any protected path.");
   if (mod?.files.length) lines.push(`- Starting points (hints, not limits): ${mod.files.map((f) => `\`${f}\``).join(", ")}`);
   lines.push("", "## Report (redacted)", "", `**${oneLine(i.subject)}**`, "", clip(i.report.trim(), 4000) || "(no description)");
   if (i.clarifications?.trim()) lines.push("", "## Administrator's answers (redacted)", "", clip(i.clarifications.trim(), 3000));
@@ -196,7 +198,7 @@ export async function buildAssignment(i: AssignmentInput): Promise<{ title: stri
       ...bullets("Existing tests that must still pass", a.regression_tests),
       ...bullets("What the assessment read", a.evidence),
       "",
-      "If the work turns out to need anything protected (billing, payroll, payments, access control, resident data, the database, CI, agent configuration), or the acceptance criteria turn out to be wrong, STOP: post a plan comment, add `care-hub:protected-review`, and change nothing.",
+      "Trace the call path. If the proposed change alters automatic billing or needs protected payroll, access control, resident data, database, CI, agent configuration, or any protected path, STOP: post a plan comment, add `care-hub:protected-review`, and change nothing. Follow the same rule if the acceptance criteria are wrong. An existing manual payment action can be eligible for a draft PR when the path guard permits it. The independent release gate checks the diff.",
       "Check the knowledge system before you code and record what you verified afterwards (`node scripts/agent/knowledge.mjs query --text \"...\"`, `arch.mjs db <table>`, then `knowledge.mjs add` / `repin`). A pull request that changes a file the knowledge store cites must re-pin that record, and CI fails if it does not.");
   }
   if (mode === "assess") {
@@ -221,7 +223,7 @@ export async function buildAssignment(i: AssignmentInput): Promise<{ title: stri
         summary: "two or three sentences for the administrator",
       }, null, 1),
       "```", "````", "",
-      "`recommendation: code_change` needs at least one acceptance criterion; `needs_info` needs at least one question; `protected_area: true` if the work would touch billing, payroll, payments, access control, resident data, the database, CI or agent configuration. Ask a question ONLY when you cannot assess without the answer - an assessment that says \"it depends\" is not an assessment.");
+      "`recommendation: code_change` needs at least one acceptance criterion; `needs_info` needs at least one question; For billing, set `protected_area: true` when the proposed change would alter automatic invoice generation, recurring calculations, schedules, eligibility, automatic start/stop behavior, or shared logic used by those processes. A report, button, dropdown, or authorized user-initiated action using existing interfaces is not protected solely because it relates to billing or payments. Trace the actual automatic call path and cite the specific behavior at risk; if none is found, say so. Retain independent protections for payroll, access control, resident data, database, CI and agent configuration, and identify any existing executable protected-path restriction separately from the billing impact. Do not infer permission to bypass a path guard. Ask a question ONLY when you cannot assess without the answer - an assessment that says \"it depends\" is not an assessment.");
   }
   lines.push("", "## Constraints (non-negotiable)", "",
     "- This issue contains no resident, medical, financial-account or credential data and must not be enriched with any. If you need data, ask for it in a comment instead.",

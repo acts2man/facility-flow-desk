@@ -37,7 +37,10 @@ describe("scheduled-task prompt", () => {
   });
   it("defines the autonomous cycle: one approval, bounded repair, blockers, scope, result comment, and keeps every hard rule", () => {
     const p = routinePrompt();
-    expect(p).toContain("mode=autonomous|initial|followup|implement");
+    expect(p).toContain("mode=autonomous|initial|followup|implement|assess");
+    expect(p).toContain("implement the recorded assessment's acceptance criteria");
+    expect(p).toContain("would alter automatic billing");
+    expect(p).toContain("Existing manual payment actions can be eligible");
     expect(p).toMatch(/with no further approval/); expect(p).toMatch(/At most 3 repair rounds/); expect(p).toMatch(/at most 15 files/);
     expect(p).toContain("<!-- care-hub:result v1 ref=UUID -->"); expect(p).toMatch(/genuine blocker/); expect(p).toMatch(/never weaken, skip or delete a test/i);
     expect(p).toMatch(/Never talk yourself into a protected change/); expect(p).toMatch(/Never merge, never mark a pull request ready/);
