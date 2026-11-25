@@ -68,6 +68,7 @@ run -d b -q -f "$REPO/supabase/migrations/20261125061147_ai_developer_reassessme
 run -d b -f "$G/11_reassessment.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/out.txt"
 run -d b -q -f "$REPO/supabase/migrations/20261125192842_ai_developer_reassessment_admin_access.sql" >/dev/null
 run -d b -f "$G/12_reassessment_admin_access.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/out.txt"
+run -d b -f "$G/13_implementation_protocol_recovery.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/out.txt"
 ! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
 
 [ "$(grep -c PASS "$WORK/out.txt")" -ge 260 ] || { echo "FAIL: fewer than 260 PASS lines"; exit 1; }
