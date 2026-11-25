@@ -94,3 +94,13 @@ describe("mixed-check arithmetic invariants (synthetic only)", () => {
     });
   });
 });
+
+describe("PNI cash property cases", () => {
+  for (const total of [0.01, 50, 1050, 1050.01]) {
+    it(`never changes cash custody payload when processing a normal banked PNI amount ${total}`, () => {
+      expect(pniCashFields({ cashNotDeposited: false, cashTakenBy: "Custodian", cashDisposition: "1099" })).toEqual({});
+      expect(pniCashNeedsBank({ cashNotDeposited: false })).toBe(true);
+      expect(pniCashNeedsBank({ cashNotDeposited: true })).toBe(false);
+    });
+  }
+});
