@@ -11,6 +11,7 @@ import { checkChange } from "../pr-policy-check.mjs";
 const branch = "claude/reviewed-draft/discharge-comment/example";
 const draftScope = "discharge-comment";
 const banner = "src/components/residents/DischargedResidentBanner.jsx";
+const bannerTest = "src/components/residents/__tests__/DischargedResidentBanner.test.jsx";
 const existing = "supabase/migrations/20261125195615_edit_resident_discharge_comment.sql";
 const migration = "supabase/migrations/20261125221500_add_discharge_comment_validation.sql";
 
@@ -19,6 +20,8 @@ test("scoped draft accepts discharge files and refuses access, billing, and its 
   const allowed = (filePath, draftBranch = branch) => decideWrite({ filePath, projectDir, branch: draftBranch }).allow;
   assert.equal(allowed(banner), true);
   assert.equal(allowed(migration), true);
+  assert.equal(allowed(bannerTest), true);
+  assert.equal(allowed(bannerTest, "claude/ordinary"), false);
   assert.equal(allowed("supabase/tests/discharge_comment/02_behavior.sql"), true);
   assert.equal(allowed(banner, "claude/ordinary"), false);
   assert.equal(allowed("src/lib/permissions.js"), false);
@@ -57,6 +60,9 @@ test("the real diff admits a new scoped migration for a draft and requests revie
   assert.deepEqual(checkChange(diff).findings.map(({ path }) => path).sort(), [banner, migration].sort());
   const result = classifyChange([{ filename: banner, status: "modified" }, { filename: migration, status: "added" }], { frontend: { allowlist: [banner] } });
   assert.equal(result.category, null);
+  const testOnly = classifyChange([{ filename: bannerTest, status: "added" }], {});
+  assert.equal(testOnly.category, null);
+  assert.equal(testOnly.blockers[0].code, "FILE_PROTECTED");
   assert.deepEqual(result.blockers.map(({ code }) => code), ["FILE_PROTECTED", "FILE_PROTECTED"]);
 
   write(existing, "select 2;\n");
