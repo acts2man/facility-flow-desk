@@ -1,3 +1,4 @@
+import { provePresentationOnly } from "../../../scripts/agent/lib/presentationProof.mjs";
 // The automatic release gate: every passing and failing release decision, malicious pull-request modifications, stale commits, protected paths,
 // missing / skipped / failing checks, unauthorised assignments, the orchestration order (lease -> verify again -> ready -> merge with the exact sha ->
 // report -> deployment -> health), pause on failure, and the signed CRM endpoint. No network: GitHub, the CRM and the clock are fakes.
@@ -82,6 +83,47 @@ describe("the whole diff must be within scope", () => {
     expect(codes(decideRelease(goodFacts({ files: [] }), policy))).toContain("NO_FILES");
   });
   it("an incomplete file list is held", () => { expect(codes(decideRelease(goodFacts({ filesComplete: false }), policy))).toContain("FILES_INCOMPLETE"); });
+});
+
+describe("CRM-wide static JSX release scope", () => {
+  const ui = (over) => ({ filename: "src/pages/Facilities.jsx", status: "modified", additions: 1, deletions: 1, patch: "@@ -1 +1 @@\n-<h2>Overview</h2>\n+<h2>Facilities</h2>", ...over });
+  it("allows bounded wording, typography and spacing edits on common CRM screens", () => {
+    const before = '<article><h2 className="text-sm mb-1">Overview</h2><input placeholder="Search" /></article>';
+    const after = '<article><h2 className="text-base mb-2">Facility overview</h2><input placeholder="Find a facility" /></article>';
+    expect(provePresentationOnly(before, after)).toBe(true);
+    for (const filename of ["src/pages/Facilities.jsx", "src/components/leads/LeadTimeline.jsx"]) {
+      const patch = ui({ filename, presentationOnly: true });
+      expect(decideRelease(goodFacts({ files: [patch] }), policy)).toMatchObject({ action: "merge", category: "frontend_allowlist" });
+      expect(codes(decideRelease(goodFacts({ files: [ui({ filename })] }), policy))).toContain("FILE_NOT_ELIGIBLE");
+    }
+    expect(codes(decideRelease(goodFacts({ files: [ui({ filename: "src/pages/AIDeveloper.jsx", presentationOnly: true })] }), policy))).toContain("FILE_NOT_ELIGIBLE");
+  });
+
+  it.each([
+    ['<button onClick={save}>Save</button>', '<button onClick={remove}>Delete</button>'],
+    ['<div className="hidden text-sm">Label</div>', '<div className="text-sm">Label</div>'],
+    ['<a href="/details">More</a>', '<a href="/people">More info</a>'],
+    ['<div>{allowed && <span>Open</span>}</div>', '<div>{<span>Open</span>}</div>'],
+    ['<Button>Save</Button>', '<Button>Submit</Button>'],
+    ['<div>{' + '"hello"}' + '</div>', '<div>{getData()}</div>'],
+  ])("rejects logic, visibility, navigation and custom component changes", (before, after) => {
+    expect(provePresentationOnly(before, after)).toBe(false);
+  });
+
+  it("loads source at the immutable base and head before allowing a production merge", async () => {
+    const filename = "src/pages/Facilities.jsx";
+    const w = fakeWorld({ files: [ui({ filename })] });
+    const base = "b".repeat(40);
+    const refs = [];
+    w.github.compareBase = async () => ({ behind_by: 0, baseChangedPaths: [], merge_base_sha: base });
+    w.github.getFileAt = async (file, sha) => {
+      expect(file).toBe(filename);
+      refs.push(sha);
+      return sha === base ? "<h2>Current facilities</h2>" : "<h2>Facilities</h2>";
+    };
+    expect(await attemptRelease(w.args())).toMatchObject({ outcome: "released" });
+    expect(refs).toEqual([base, SHA, base, SHA]);
+  });
 });
 
 describe("frontend fixes need the owner's explicit allowlist", () => {
@@ -371,8 +413,8 @@ describe("workflow file and CLI", () => {
   it("never checks out or executes pull-request code and gives the write token only to the trusted script", () => {
     const job = wf.jobs.gate; const checkout = job.steps.find((s) => String(s.uses).startsWith("actions/checkout"));
     expect(checkout.with.ref).toBe("${{ github.event.repository.default_branch }}"); expect(checkout.with["persist-credentials"]).toBe(false);
-    expect(text).not.toMatch(/head\.sha|head_sha|pull_request\.head|github\.head_ref|refs\/pull/); expect(text).not.toMatch(/npm |npx |pnpm|yarn/);
-    const run = job.steps.find((s) => s.run); expect(run.run).toBe("node scripts/agent/release-gate.mjs");
+    expect(text).not.toMatch(/head\.sha|head_sha|pull_request\.head|github\.head_ref|refs\/pull/); expect(job.steps.find(s => s.name?.startsWith("Install the pinned presentation parser"))?.run).toBe("npm ci --prefix scripts/agent/parser --ignore-scripts --no-audit --no-fund");
+    const run = job.steps.find((s) => s.name === "Release gate"); expect(run.run).toBe("node scripts/agent/release-gate.mjs");
     expect(wf.permissions).toEqual({ contents: "write", "pull-requests": "write", checks: "read", statuses: "read", deployments: "read" });
   });
   it("is itself, and everything it runs, a protected path the policy never auto-merges", () => {
