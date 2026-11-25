@@ -371,7 +371,7 @@
    "evidence": [
     {
      "path": "docs/agent/AUTO_RELEASE.md",
-     "sha": "506a2847123ead68d8496e9be356cc45ee8509ca"
+     "sha": "ccec7c947e438531873a733103262e9c17280a26"
     }
    ],
    "added_at": "2026-11-17",
@@ -427,7 +427,7 @@
   {
    "id": "protected-paths-are-never-auto-released",
    "topic": "release",
-   "statement": "The independent release gate can merge eligible test-only changes and small UI changes on the exact frontend allowlist. It rejects protected paths, including migrations, edge functions, payroll, access controls, CI, agent configuration, dependencies and deployment configuration. The named manual payment-posting files can be proposed in a draft and are independently blocked from automatic release. The scoped discharge-comment UI, tests and migration may be prepared in a reviewed draft and remain protected for release. Changes to the gate or its policy always require review.",
+   "statement": "The independent release gate can merge eligible tests and routine application changes across the configured source areas. It holds changes to core access control, automatic billing operations and settings, manual money movement, migrations, edge functions, agent controls and deployment configuration. Use of an existing authorized save operation for a discharge comment is routine application work. Changes to the gate or its policy require review.",
    "provenance": "verified_code",
    "domains": [
     "system-support"
@@ -436,15 +436,15 @@
    "evidence": [
     {
      "path": "scripts/agent/release-policy.json",
-     "sha": "1172f23ef671bf54495f891747ddd2d13a0593db"
+     "sha": "71acfdd923b519f0b12902c6602d318b37e7a7ea"
     },
     {
      "path": "infra/agent/lib/policy.mjs",
-     "sha": "27eec929c86aa14c49cd25e58af44567ac813400"
+     "sha": "fb273b27869b25767b751f720b391b7ac92dd12b"
     },
     {
      "path": "scripts/agent/lib/releasePolicy.mjs",
-     "sha": "4c299cd5f44c1edd6d45b346020cc21d0be1ea4f"
+     "sha": "84e5876caa1f0a6cc8f43f874b09ecc50d3ca276"
     }
    ],
    "added_at": "2026-11-17",
