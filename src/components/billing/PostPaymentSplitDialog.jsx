@@ -15,6 +15,7 @@ import { syncCollectionBalanceFromInvoices } from "@/lib/syncCollectionBalanceFr
 import { applyDepositAcrossInvoices, markDepositReconciled } from "@/lib/applyDepositAcrossInvoices";
 import { formatFacilityDisplayName } from "@/lib/facilityNames";
 import { CASHED_BY_OPTIONS, cashCustodyFromChoice } from "@/lib/cashNotDeposited";
+import { pniCashNeedsBank, pniCashCustodyValid, pniCashFields } from "@/lib/pniCashPosting";
 import { createEnvelopePickupTasks, shouldCreatePickupTasks, writeThenPickup } from "@/lib/cashEnvelopePickup";
 import { resolveResidentLlc } from "@/lib/residentLlcChain";
 import { requireResidentLlcId } from "@/lib/pniResidentLlc";
@@ -465,8 +466,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
   const manualPniTotal = sectionData.reduce((s, d) => s + d.pni, 0);
   const manualGrandTotal = manualAllocatedTotal + manualPniTotal;
   const manualHasAllocErrors = llcBuckets.some(b => Object.keys(b.allocationErrors).length > 0);
-  // An allocation in an LLC with no active bank account can't be routed.
-  const manualUnroutable = llcBuckets.some(b => b.allocated > 0 && b.accounts.length === 0);
+  // Only banked payments need a deposit account. Retained cash never reaches
+  // bank matching, but its accounting rows still retain the correct LLC.
+  const manualUnroutable = !cashNotDeposited && llcBuckets.some(b => b.allocated > 0 && b.accounts.length === 0);
   const manualPniInvalid = sectionData.some(d => d.sec.pniEnabled && !(d.pni > 0.005));
 
   // ── PNI section resolution ───────────────────────────────────────────────────
@@ -533,17 +535,17 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     return out;
   }, [isDepositMatch, sectionData, residentLlcInfo, sectionLlcMap, bankAccountsByLlc]);
 
-  // A PNI carve is unroutable if its target section is unresolved (ambiguous) or
-  // that LLC has no active bank account to deposit into.
+  // Cash kept outside the bank does not require an active bank account;
+  // LLC ownership must still resolve and agree with the resident record.
   const manualPniUnrouted = sectionData.some(d => {
     if (!d.sec.pniEnabled || !(d.pni > 0.005)) return false;
     const t = pniTargets[d.sec.residentId];
-    return !t || !t.resolved || !t.hasBank;
+    return !t || !t.resolved || (pniCashNeedsBank({ cashNotDeposited }) && !t.hasBank);
   });
 
   // ── Cash — not deposited (manual only) ──────────────────────────────────────
-  // Header-level flag on the whole cashed check. It is mutually exclusive with
-  // PNI carves (a check can't be both a PNI deposit and cash-never-deposited).
+  // The flag applies to the WHOLE physical check, including its PNI carve.
+  // Invoice and PNI portions are distinct rows sharing one check_group_id.
   const anyPniEnabled = sections.some(s => s.pniEnabled);
   const { cashTakenBy, cashDisposition } = cashCustodyFromChoice(cashNotDeposited, cashedByChoice, cashedByOther);
   // Valid when off, or when a cashed-by is chosen (and "Other" carries a name).
@@ -551,7 +553,8 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     !cashNotDeposited ||
     (!!cashedByChoice &&
       (cashedByChoice !== "other" || cashedByOther.trim().length > 0) &&
-      !!cashTakenBy);
+      !!cashTakenBy) &&
+    pniCashCustodyValid({ cashNotDeposited, hasPni: anyPniEnabled, cashTakenBy, cashDisposition });
 
   // facility_id → clean home name, for the "Home {facility}" part of the notes
   // stamp written by applyDepositAcrossInvoices (strips the UI-only #NN prefix).
@@ -887,6 +890,10 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
           reference_number: pniRef || undefined,
           payment_method: method,
           check_group_id: checkGroupId,
+          notes: cashNotDeposited
+            ? `CASH NOT DEPOSITED — cashed by ${cashTakenBy} (${cashDisposition === "owner_draw" ? "owner draw" : "1099"}); excluded from bank reconciliation.`
+            : undefined,
+          ...pniCashFields({ cashNotDeposited, cashTakenBy, cashDisposition }),
           created_by_email: user?.email ?? null,
         });
         createdPniTxns.push(pniTxn.id);
@@ -1303,11 +1310,10 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
     const acctLabel = t.llcId ? (bankAccountsByLlc[t.llcId] || []).map(bankAccountLabel).join(", ") : "";
     const emphasize = sec.pniEnabled && t.ambiguous;
     return (
-      <div key={`pni-${rid}`} className={`rounded-lg border p-3 ${emphasize ? "border-amber-300 bg-amber-50/40" : "border-indigo-200 bg-indigo-50/40"} ${cashNotDeposited ? "opacity-60" : ""}`}>
-        <label className={`flex items-start gap-2.5 ${cashNotDeposited ? "cursor-not-allowed" : "cursor-pointer"}`}>
+      <div key={`pni-${rid}`} className={`rounded-lg border p-3 ${emphasize ? "border-amber-300 bg-amber-50/40" : "border-indigo-200 bg-indigo-50/40"}`}>
+        <label className="flex items-start gap-2.5 cursor-pointer">
           <Checkbox
             checked={sec.pniEnabled}
-            disabled={cashNotDeposited}
             onCheckedChange={(v) => updateSection(rid, { pniEnabled: !!v, ...(v ? {} : { pniAmount: "" }) })}
             className="mt-0.5"
           />
@@ -1317,7 +1323,7 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
               {multiResident ? `${residentName(sec.resident)} — ` : ""}PNI deposit
             </span>
             <span className="text-xs text-muted-foreground">
-              Carve a Personal &amp; Incidental deposit for this resident. It deposits into this LLC's bank account and posts to their PNI ledger, linked to the check.
+              Carve a Personal &amp; Incidental deposit for this resident. {cashNotDeposited ? "The cash is kept outside the bank and recorded on the PNI ledger." : "It deposits into this LLC’s bank account and posts to the PNI ledger."} Both portions remain linked to this check.
             </span>
           </span>
         </label>
@@ -1370,7 +1376,9 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
               </div>
             ) : (
               <p className="text-xs mt-1">
-                {t.hasBank
+                {cashNotDeposited
+                  ? <span className="text-muted-foreground">PNI cash retained outside the bank · {t.llcId ? llcOptionLabel(t.llcId) : "LLC not selected"}</span>
+                  : t.hasBank
                   ? <span className="text-muted-foreground">→ Deposits to {t.llcId ? llcOptionLabel(t.llcId) : ""}{acctLabel ? ` · ${acctLabel}` : ""}</span>
                   : <span className="text-amber-700">No active bank account for {t.llcId} — this PNI deposit can't be routed.</span>}
               </p>
@@ -1665,14 +1673,13 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
               </div>
 
               {/* Cash — not deposited (manual only). Mirrors the PNI checkbox
-                  block for UX consistency; mutually exclusive with PNI carves. */}
+                  block for UX consistency; applies to the PNI portion too. */}
               {!isDepositMatch && (
                 <div className="col-span-2">
-                  <div className={`rounded-lg border p-3 ${cashNotDeposited ? "border-rose-300 bg-rose-50/50" : "border-slate-200 bg-slate-50/40"} ${anyPniEnabled ? "opacity-60" : ""}`}>
-                    <label className={`flex items-start gap-2.5 ${anyPniEnabled ? "cursor-not-allowed" : "cursor-pointer"}`}>
+                  <div className={`rounded-lg border p-3 ${cashNotDeposited ? "border-rose-300 bg-rose-50/50" : "border-slate-200 bg-slate-50/40"}`}>
+                    <label className={`flex items-start gap-2.5 cursor-pointer`}>
                       <Checkbox
                         checked={cashNotDeposited}
-                        disabled={anyPniEnabled}
                         onCheckedChange={(v) => {
                           setCashNotDeposited(!!v);
                           if (v) {
@@ -1692,14 +1699,14 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
                           Cash — not deposited
                         </span>
                         <span className="text-xs text-muted-foreground">
-                          The check was cashed and the cash kept — it settles the invoice(s) but never hits the bank, so it is excluded from deposit matching and tracked for owner-draw vs 1099.
+                          The check was cashed and the cash kept — invoice and PNI portions are excluded from deposit matching and tracked for owner-draw vs 1099.
                         </span>
                       </span>
                     </label>
 
                     {anyPniEnabled && (
-                      <p className="text-[11px] text-amber-700 mt-2">
-                        Turn off the PNI deposit above to use this — a check can't be both a PNI carve and cash-not-deposited.
+                      <p className="text-[11px] text-slate-600 mt-2">
+                        The cash status applies to both invoice payments and the PNI portion of this check.
                       </p>
                     )}
 
@@ -1736,6 +1743,11 @@ export default function PostPaymentSplitDialog({ open, onOpenChange, residentId,
                           <p className="text-[11px] text-muted-foreground">
                             Disposition: <span className="font-medium">{cashDisposition === "owner_draw" ? "Owner Draw" : "1099"}</span>
                             {" · "}Excluded from bank reconciliation; still counts as income on the home's P&amp;L.
+                          </p>
+                        )}
+                        {cashNotDeposited && anyPniEnabled && cashedByChoice === "envelope" && (
+                          <p className="text-xs text-amber-700">
+                            For a check with PNI, select the person who took the cash. Envelope pickup is available for invoice-only payments.
                           </p>
                         )}
                         {!cashSelectionValid && (
