@@ -269,7 +269,13 @@ export default function ReceiptSubmission() {
   // Fetch receipt pending record by token
   const { data: receiptRecord, isLoading, error } = useQuery({
     queryKey: ["receipt-pending", token],
-    queryFn: () => base44.entities.ReceiptPending.filter({ submission_token: token }).then(r => r[0]),
+    // Read through the token-keyed function, never the table (receipt_pending is
+    // finance-only; the link itself is the permission, so it can be forwarded).
+    queryFn: async () => {
+      const { data, error: rpcError } = await supabase.rpc("receipt_submission_get", { p_token: token });
+      if (rpcError) throw rpcError;
+      return data || null;
+    },
     enabled: !!token,
     retry: false,
   });
@@ -280,12 +286,11 @@ export default function ReceiptSubmission() {
   // BankTransaction row. Pull them so the cardholder can tell WHICH purchase
   // this is. Only safe-to-expose fields are read out of the row below
   // (description, vendor_name, card_last_four); no full card number / no PII.
-  const { data: bankTxn } = useQuery({
-    queryKey: ["receipt-bank-txn", receiptRecord?.bank_transaction_id],
-    queryFn: () => base44.entities.BankTransaction.filter({ id: receiptRecord.bank_transaction_id }).then(r => r[0] || null),
-    enabled: !!receiptRecord?.bank_transaction_id,
-    retry: false,
-  });
+  // The charge description / card last-4 now arrive with the token lookup (bank_transaction is
+  // finance-only, so a non-finance submitter could not read it directly).
+  const bankTxn = receiptRecord
+    ? { description: receiptRecord.bank_description, vendor_name: receiptRecord.bank_vendor_name, card_last_four: receiptRecord.card_last_four }
+    : null;
 
   // Fetch facilities for the per-line home picker. Filtered to the CARD'S LLC:
   // receipt_pending carries llc_id (set when the card charge was imported), so a
@@ -610,7 +615,16 @@ export default function ReceiptSubmission() {
           reimbursable: !!s.reimbursable,
         }));
       }
-      await base44.entities.ReceiptPending.update(receiptRecord.id, payload);
+      const { error: submitError } = await supabase.rpc("receipt_submission_submit", {
+        p_token: token,
+        p_receipt_url: payload.receipt_url,
+        p_receipt_urls: payload.receipt_urls,
+        p_gl_code: payload.gl_code_selected,
+        p_facility_id: payload.facility_id || null,
+        p_notes: payload.notes_from_cardholder,
+        p_splits: payload.cardholder_splits || null,
+      });
+      if (submitError) throw new Error(submitError.message);
 
       return true;
     },
