@@ -48,7 +48,8 @@ begin
     (15,'CARE','user','caregiver','[]'::jsonb,true),
     (16,'IT','user','it_department','[]'::jsonb,true),
     (17,'PLATADMIN','admin',null,'[]'::jsonb,true),
-    (18,'INACT_ED','user','executive_director','[]'::jsonb,false)
+    (18,'INACT_ED','user','executive_director','[]'::jsonb,false),
+    (19,'RSC_AE','user','resident_services_coordinator','["Workforce:attendance-exceptions"]'::jsonb,true)
   ) t(seq, key, platform_role, assigned_role, tab_access, is_active)
   loop
     v_uid := gen_random_uuid();
@@ -67,15 +68,15 @@ begin
     end if;
     insert into zz_persona values (r.seq, r.key, v_uid, 'auth');
   end loop;
-  insert into zz_persona values (19, 'NOPROFILE', gen_random_uuid(), 'auth');
-  insert into zz_persona values (20, 'ANON', null, 'anon');
+  insert into zz_persona values (20, 'NOPROFILE', gen_random_uuid(), 'auth');
+  insert into zz_persona values (21, 'ANON', null, 'anon');
   insert into zz_tbl values (1, 'schedule_assignment', v_sa_id, 'status', v_sa_fac);
   insert into zz_tbl values (2, 'time_off', v_to_id, 'scope', v_to_fac);
 end $setup$;
 create function pg_temp.expect(p_key text, p_tbl text, p_op text) returns text language sql as $f$
   select case
     when p_op = 'select' then
-      case when p_key = any (array['ED','APP','OFFICE','TEAMLEAD','HD','HD_TS','RSC_WF','PLATADMIN','HADMIN_A','RSC_TCA_A']) then 'allowed' else 'blocked' end
+      case when p_key = any (array['ED','APP','OFFICE','TEAMLEAD','HD','HD_TS','RSC_WF','PLATADMIN','HADMIN_A','RSC_TCA_A','RSC_AE']) then 'allowed' else 'blocked' end
     else
       case when p_key = any (array['ED','APP','OFFICE','TEAMLEAD','HD_TS','RSC_WF','PLATADMIN']) then 'allowed' else 'blocked' end
   end
@@ -169,7 +170,8 @@ begin
   exception when others then insert into zz_lines (line) values ('FAIL Home Director count: ' || sqlerrm); end;
   execute 'reset role';
   insert into zz_lines (line) values (
-    case when not has_function_privilege('anon','public.can_read_all_schedule_rows()','execute')
+    case when not has_function_privilege('anon','public.can_write_schedule_rows()','execute')
+          and not has_function_privilege('anon','public.can_read_all_schedule_rows()','execute')
           and not has_function_privilege('anon','public.my_scoped_home_ids()','execute')
           and not has_function_privilege('anon','public.my_scoped_home_staff_ids()','execute') then 'PASS' else 'FAIL' end || ' the three gates are not executable by anon');
   insert into zz_lines (line) values (
@@ -190,6 +192,7 @@ begin
     end loop;
     drop function if exists public.my_scoped_home_staff_ids();
     drop function if exists public.my_scoped_home_ids();
+    drop function if exists public.can_write_schedule_rows();
     drop function if exists public.can_read_all_schedule_rows();
     foreach t in array array['schedule_assignment','time_off'] loop
       if (select relrowsecurity from pg_class where oid = ('public.' || t)::regclass) then raise exception 'RLS still on for %', t; end if;

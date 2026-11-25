@@ -25,6 +25,21 @@ returns boolean language sql stable security definer set search_path to 'public'
   );
 $fn$;
 
+create or replace function public.can_write_schedule_rows()
+returns boolean language sql stable security definer set search_path to 'public' as $fn$
+  select exists (
+    select 1 from user_profile up
+      left join functional_assignment fa on lower(fa.user_email) = lower(up.email)
+     where up.id = auth.uid() and up.is_active
+       and (
+             normalize_role(fa.assigned_role) in ('app_manager','executive_director','office_manager','compliance_manager')
+          or exists (select 1 from jsonb_array_elements_text(coalesce(up.tab_access, '[]'::jsonb)) tok
+                      where tok in ('Workforce','Workforce:scheduling','Workforce:timesheets'))
+          or (fa.assigned_role is null and up.role = 'admin')
+       )
+  );
+$fn$;
+
 create or replace function public.my_scoped_home_ids()
 returns setof uuid language sql stable security definer set search_path to 'public' as $fn$
   select uf.facility_id
@@ -51,12 +66,16 @@ returns setof uuid language sql stable security definer set search_path to 'publ
 $fn$;
 
 revoke all on function public.can_read_all_schedule_rows() from public, anon;
+revoke all on function public.can_write_schedule_rows() from public, anon;
 revoke all on function public.my_scoped_home_ids() from public, anon;
 revoke all on function public.my_scoped_home_staff_ids() from public, anon;
 grant execute on function public.can_read_all_schedule_rows() to authenticated, service_role;
+grant execute on function public.can_write_schedule_rows() to authenticated, service_role;
 grant execute on function public.my_scoped_home_ids() to authenticated, service_role;
 grant execute on function public.my_scoped_home_staff_ids() to authenticated, service_role;
 
+comment on function public.can_write_schedule_rows() is
+  'B2: may change shifts / time off: the workforce group WITHOUT the Attendance Exceptions page box (that box reads only).';
 comment on function public.can_read_all_schedule_rows() is
   'B2: may read every shift / time-off row: workforce group (can_use_workforce_pay_tables) or an active Home Director. Read only.';
 comment on function public.my_scoped_home_ids() is
@@ -72,22 +91,22 @@ create policy schedule_assignment_select_all_reader on public.schedule_assignmen
 create policy schedule_assignment_select_own_homes on public.schedule_assignment
   for select to authenticated using (facility_id in (select public.my_scoped_home_ids()));
 create policy schedule_assignment_insert_workforce_seat on public.schedule_assignment
-  for insert to authenticated with check ((select public.can_use_workforce_pay_tables()));
+  for insert to authenticated with check ((select public.can_write_schedule_rows()));
 create policy schedule_assignment_update_workforce_seat on public.schedule_assignment
-  for update to authenticated using ((select public.can_use_workforce_pay_tables())) with check ((select public.can_use_workforce_pay_tables()));
+  for update to authenticated using ((select public.can_write_schedule_rows())) with check ((select public.can_write_schedule_rows()));
 create policy schedule_assignment_delete_workforce_seat on public.schedule_assignment
-  for delete to authenticated using ((select public.can_use_workforce_pay_tables()));
+  for delete to authenticated using ((select public.can_write_schedule_rows()));
 
 create policy time_off_select_all_reader on public.time_off
   for select to authenticated using ((select public.can_read_all_schedule_rows()));
 create policy time_off_select_own_homes on public.time_off
   for select to authenticated using (staff_id in (select public.my_scoped_home_staff_ids()));
 create policy time_off_insert_workforce_seat on public.time_off
-  for insert to authenticated with check ((select public.can_use_workforce_pay_tables()));
+  for insert to authenticated with check ((select public.can_write_schedule_rows()));
 create policy time_off_update_workforce_seat on public.time_off
-  for update to authenticated using ((select public.can_use_workforce_pay_tables())) with check ((select public.can_use_workforce_pay_tables()));
+  for update to authenticated using ((select public.can_write_schedule_rows())) with check ((select public.can_write_schedule_rows()));
 create policy time_off_delete_workforce_seat on public.time_off
-  for delete to authenticated using ((select public.can_use_workforce_pay_tables()));
+  for delete to authenticated using ((select public.can_write_schedule_rows()));
 
 revoke all on public.schedule_assignment, public.time_off from public, anon;
 revoke truncate, references, trigger on public.schedule_assignment, public.time_off from authenticated;
@@ -110,7 +129,8 @@ begin
     if has_table_privilege('authenticated', 'public.'||t, 'truncate') then
       raise exception 'B2 self-check: authenticated can still truncate %', t; end if;
   end loop;
-  if has_function_privilege('anon', 'public.can_read_all_schedule_rows()', 'execute')
+  if has_function_privilege('anon', 'public.can_write_schedule_rows()', 'execute')
+     or has_function_privilege('anon', 'public.can_read_all_schedule_rows()', 'execute')
      or has_function_privilege('anon', 'public.my_scoped_home_ids()', 'execute')
      or has_function_privilege('anon', 'public.my_scoped_home_staff_ids()', 'execute') then
     raise exception 'B2 self-check: anon can execute a gate function';
