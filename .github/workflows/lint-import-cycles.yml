@@ -54,3 +54,5 @@ jobs:
           fi
       - name: Synthetic PNI cash allocation + rollback on scratch database
         run: bash scripts/verify-pni-cash-mixed-sql.sh
+      - name: AI Developer assignment regression (no live DB)
+        run: npx vitest run supabase/functions/_shared/__tests__/githubHandoff.test.ts
