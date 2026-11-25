@@ -371,7 +371,7 @@
    "evidence": [
     {
      "path": "docs/agent/AUTO_RELEASE.md",
-     "sha": "506a2847123ead68d8496e9be356cc45ee8509ca"
+     "sha": "8f11099496e2de554a11d0a139a04d5d14db6fb2"
     }
    ],
    "added_at": "2026-11-17",
@@ -427,7 +427,7 @@
   {
    "id": "protected-paths-are-never-auto-released",
    "topic": "release",
-   "statement": "The independent release gate can merge eligible test-only changes and small UI changes on the exact frontend allowlist. It rejects protected paths, including migrations, edge functions, payroll, access controls, CI, agent configuration, dependencies and deployment configuration. The named manual payment-posting files can be proposed in a draft and are independently blocked from automatic release. The scoped discharge-comment UI, tests and migration may be prepared in a reviewed draft and remain protected for release. Changes to the gate or its policy always require review.",
+   "statement": "The independent release gate can merge eligible test-only changes and small UI changes on the exact frontend allowlist or proved to affect only literal presentation on existing CRM JSX screens. It rejects protected paths, including migrations, edge functions, payroll, access controls, CI, agent configuration, dependencies and deployment configuration. The named manual payment-posting files can be proposed in a draft and are independently blocked from automatic release. The scoped discharge-comment UI, tests and migration may be prepared in a reviewed draft and remain protected for release. Changes to the gate or its policy always require review.",
    "provenance": "verified_code",
    "domains": [
     "system-support"
@@ -436,7 +436,7 @@
    "evidence": [
     {
      "path": "scripts/agent/release-policy.json",
-     "sha": "1172f23ef671bf54495f891747ddd2d13a0593db"
+     "sha": "8e7de32fcbd235dfb5ec09da19fe1912172200a3"
     },
     {
      "path": "infra/agent/lib/policy.mjs",
@@ -444,7 +444,7 @@
     },
     {
      "path": "scripts/agent/lib/releasePolicy.mjs",
-     "sha": "4c299cd5f44c1edd6d45b346020cc21d0be1ea4f"
+     "sha": "933c7ea1a22bb16832b406dd0f6193684cac540c"
     }
    ],
    "added_at": "2026-11-17",
