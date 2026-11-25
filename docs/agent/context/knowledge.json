@@ -427,7 +427,7 @@
   {
    "id": "protected-paths-are-never-auto-released",
    "topic": "release",
-   "statement": "The automatic release gate merges only two categories: new or grown test files under src/**/__tests__, and files matching frontend.allowlist in scripts/agent/release-policy.json, which ships empty. Migrations, edge functions, billing, payroll, auth, permissions, CI, agent configuration, dependencies and deployment config are refused by protectedReason() in infra/agent/lib/policy.mjs, and a pull request that touches the gate or its policy is never eligible.",
+   "statement": "The independent release gate can merge eligible test-only changes and small UI changes on the exact frontend allowlist, which is currently empty. It rejects protected paths, including migrations, edge functions, payroll, access controls, CI, agent configuration, dependencies and deployment configuration. The named manual payment-posting files can be proposed in a draft and are independently blocked from automatic release. The scoped discharge-comment UI, tests and migration may be prepared in a reviewed draft and remain protected for release. Changes to the gate or its policy always require review.",
    "provenance": "verified_code",
    "domains": [
     "system-support"
@@ -440,11 +440,11 @@
     },
     {
      "path": "infra/agent/lib/policy.mjs",
-     "sha": "511f169239593b724dc789655fef45ba753ebe38"
+     "sha": "27eec929c86aa14c49cd25e58af44567ac813400"
     },
     {
      "path": "scripts/agent/lib/releasePolicy.mjs",
-     "sha": "334f6da50c332d468e6a73526e23f210762bfb9a"
+     "sha": "4c299cd5f44c1edd6d45b346020cc21d0be1ea4f"
     }
    ],
    "added_at": "2026-11-17",
