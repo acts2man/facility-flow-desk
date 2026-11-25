@@ -1976,6 +1976,17 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   // be the wrong layer — every seat has SOME links, just not the same ones.
   if (path === "/links" || path.startsWith("/links/")) return true;
 
+  // Receipt upload link (/submit-receipt/:token) is open at the ROUTE layer to
+  // EVERY signed-in role, like /links above. A cardholder's link may be forwarded
+  // to whoever holds the card (caregiver, overseer, Home Director...) and none
+  // of them is in ROLE_NAV_ACCESS for it, so a route gate here showed them
+  // "Access Denied". The real gate is in the database: receipt_pending has row
+  // security with finance-only policies, and the page reads and submits ONLY
+  // through receipt_submission_get / receipt_submission_submit, which need the
+  // link's secret code. Opening the route grants no finance page: /receipts-review
+  // and the rest stay gated exactly as before.
+  if (path.startsWith("/submit-receipt/") && path.length > "/submit-receipt/".length) return true;
+
   // Functional role always wins for nav filtering.
   // Platform "admin" alone does NOT bypass nav — only app_manager functional role does.
   // it_department is intentionally NOT a blanket-grant role: it is restricted to
