@@ -14,7 +14,7 @@ An assignment you send with "Allow automatic release if eligible" ticked can be 
 
 ## What is eligible (`scripts/agent/release-policy.json`, a protected path)
 1. **test_only**: new or grown `src/**/__tests__/*.test.js(x)` files only (no deletes/renames, no weakening, no skips, no network/process/file/data access, no secrets, size limits).
-2. **frontend_allowlist**: small edits to files matching `frontend.allowlist`. The first entries cover the follow-up section heading, transportation scheduling pill, badge, and loading skeleton. Each entry is an exact existing file. Add further paths in a reviewed PR.
+2. **frontend_allowlist**: routine application changes across pages, components, hooks and helpers. The gate accepts screen access logic, authorized save actions, navigation and workflow changes. Existing protections for core authorization, automatic billing, manual money movement, credentials and release controls apply. The gate holds changes to known automatic billing calls or settings even when they appear in an ordinary file.
 Never eligible: migrations, edge functions, billing/payroll/payments, resident data, auth/permissions, secrets, CI/workflows, agent config, dependencies, deployment config, docs, and every protected path in `infra/agent/lib/policy.mjs`. A PR that edits the gate, its policy, or its workflow is itself never eligible.
 
 ## After the merge
