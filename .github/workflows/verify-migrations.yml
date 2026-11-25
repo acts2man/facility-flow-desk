@@ -5,7 +5,10 @@ name: verify-migrations (pre-merge)
 #   1. lint (migration guards) — static, always runs, no database. Catches the
 #      two failure classes a superuser SQL reset structurally CANNOT: direct
 #      writes to a privileged catalog (pg_cron's cron.job) and duplicate
-#      migration version prefixes.
+#      migration version prefixes. It also carries the two security guards,
+#      which a passing SQL replay says nothing about: a new SECURITY DEFINER
+#      function left executable by anon, and anything new (table, storage
+#      bucket, edge function) left open to be locked later.
 #
 #   2. verify (SQL only — does NOT catch permission errors) — replays the repo's
 #      SQL proof suites against a throwaway PostgreSQL cluster running as a local
@@ -42,6 +45,13 @@ jobs:
       # the third time. Reviewed exceptions: .github/public-definer-functions.txt
       - name: Definer-grant guard (new SECURITY DEFINER functions are not anon-executable)
         run: node scripts/lint-definer-grants.mjs --changed-since origin/${{ github.base_ref || 'main' }}
+      # Anything NEW is locked in the pull request that builds it (CLAUDE.md section 0B): row security on, nothing for
+      # anon/PUBLIC, TRUNCATE revoked from authenticated, no "any signed-in login can do anything" policy, no public
+      # storage bucket, and no edge function with verify_jwt = false. Only migrations stamped later than 20261124033500,
+      # so the ~112 already-open tables (docs/agent/SECURITY_REVIEW_BACKLOG.md) do not fail unrelated pull requests.
+      # Reviewed exceptions: .github/open-table-exceptions.txt, .github/public-edge-functions.txt
+      - name: Secure-by-default guard (new tables, buckets and edge functions are locked when they are built)
+        run: node scripts/lint-secure-by-default.mjs --changed-since origin/${{ github.base_ref || 'main' }}
 
   verify:
     name: verify (SQL only — does NOT catch permission errors)
