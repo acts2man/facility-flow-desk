@@ -1,6 +1,7 @@
 // Draft preparation only. The default protected-code and release checks do
 // not consult this allowlist. Scope names are maintained in the trusted repo.
 const DISCHARGE_BANNER = "src/components/residents/DischargedResidentBanner.jsx";
+const DISCHARGE_BANNER_TEST = "src/components/residents/__tests__/DischargedResidentBanner.test.jsx";
 const DISCHARGE_MIGRATION = /^supabase\/migrations\/\d{14}_[a-z0-9_]*discharge_comment[a-z0-9_]*\.sql$/;
 const DISCHARGE_TEST = /^supabase\/tests\/discharge_comment\/[a-z0-9_]+\.sql$/;
 
@@ -12,7 +13,7 @@ export function reviewedDraftScope(branch) {
 
 export function reviewedDraftPath(scope, path) {
   return scope === "discharge-comment" && (
-    path === DISCHARGE_BANNER || DISCHARGE_MIGRATION.test(path) || DISCHARGE_TEST.test(path)
+    path === DISCHARGE_BANNER || path === DISCHARGE_BANNER_TEST || DISCHARGE_MIGRATION.test(path) || DISCHARGE_TEST.test(path)
   );
 }
 
