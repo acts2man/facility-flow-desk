@@ -2,7 +2,8 @@
 // verify the deployment and the application, and report every outcome to the CRM thread. Every side effect is injected, so the whole flow is unit-tested.
 //
 // Trusted code, run from the default branch. It never checks out, installs or executes anything from a pull request.
-import { decideRelease, refFromBody } from "./releasePolicy.mjs";
+import { decideRelease, isPresentationCandidate, refFromBody } from "./releasePolicy.mjs";
+import { provePresentationOnly } from "./presentationProof.mjs";
 import { productionServesCommit } from "./productionDeployMarker.mjs";
 
 const norm = (b) => (b ?? []).map((x) => ({ code: x.code, detail: String(x.detail ?? "").slice(0, 160) }));
@@ -16,6 +17,19 @@ export async function evaluatePull({ github, crm, policy, number, assumeAuthoriz
   const files = await github.listFiles(number);
   const checks = pr.head_sha ? await github.listCheckRuns(pr.head_sha) : [];
   const cmp = pr.head_sha ? await github.compareBase(policy.baseBranch, pr.head_sha) : { behind_by: 0, baseChangedPaths: [] };
+  if (files.length <= (policy.frontend?.maxTotalFiles ?? 6) &&
+      cmp.merge_base_sha && pr.head_sha && pr.head_repo === pr.base_repo && github.getFileAt) {
+    await Promise.all(files.filter(file => isPresentationCandidate(file, policy)).map(async file => {
+      try {
+        const [before, after] = await Promise.all([
+          github.getFileAt(file.filename, cmp.merge_base_sha), github.getFileAt(file.filename, pr.head_sha),
+        ]);
+        file.presentationOnly = provePresentationOnly(before, after);
+      } catch {
+        // Missing, unreadable, or unsupported source goes to manual review.
+      }
+    }));
+  }
   let authorization = null;
   if (assumeAuthorized) authorization = { authorized: true, reason: "ASSUMED for this dry run only" };
   else { try { authorization = lease ? await crm.authorize(ref, number, pr.head_sha) : await crm.check(ref, number, pr.head_sha); } catch (e) { authorization = { authorized: false, reason: "the CRM could not be reached (fail closed)" }; } }
