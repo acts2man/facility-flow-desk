@@ -494,6 +494,19 @@ export default function StaffDetail() {
             </Button>
           </CardHeader>
           <CardContent className="p-0">
+            {/* Read-only list. To change how a payout was paid (ACH -> check,
+                check number, date, bank) the edit lives on Payments -> History. */}
+            <p
+              className="mx-4 mb-3 rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900"
+              data-testid="payout-history-edit-note"
+            >
+              This list is read-only. To edit a payout (for example ACH to check, the
+              check number, date or bank), go to{" "}
+              <Link to="/payments?tab=history" className="font-medium underline">
+                Payments &rarr; History
+              </Link>{" "}
+              and use Edit on that row.
+            </p>
             {payoutHistory.rows.length === 0 ? (
               <p className="text-sm text-muted-foreground text-center py-6">No payouts recorded.</p>
             ) : (
