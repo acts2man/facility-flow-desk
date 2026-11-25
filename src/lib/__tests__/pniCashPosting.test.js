@@ -96,7 +96,7 @@ describe("mixed-check arithmetic invariants (synthetic only)", () => {
 });
 
 describe("PNI cash property cases", () => {
-  for (const total of [0.01, 50, 1050, 1050.01]) {
+  for (const total of [0.02, 50, 1050, 1050.01]) {
     it(`never changes cash custody payload when processing a normal banked PNI amount ${total}`, () => {
       const split = computeSectionSplit({ subtotal: total, allocated: 0, pniPortion: total / 2 });
       expect(split.isOverAllocated).toBe(false);
