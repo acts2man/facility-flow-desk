@@ -2,6 +2,17 @@
 
 This document defines the LOCKED billing logic for the Sacramento Senior Care CRM and the protection rules around it.
 
+## Owner clarification — November 24, 2026
+
+The billing guardrail protects the **automatic billing flow**, not every feature that relates to billing.
+
+- Protected: changes to scheduled or automatic invoice generation, recurring calculations, billing cadence, eligibility, automatic start/stop behavior, and shared logic that changes those behaviors without a deliberate user action.
+- Billing-adjacent and eligible for engineering: reports, dropdowns, buttons, manual workflows and authorized user-initiated actions using existing interfaces, even when an operator's deliberate action can affect billing.
+- A module name, directory, filename, table reference or financial keyword is not by itself evidence that the automatic billing flow changes. Assess the actual call path and effect. Identify the specific automatic behavior at risk, or state that none was found.
+- Manual workflows must still preserve authorization, financial integrity, auditability, validation and existing automatic behavior. Test with synthetic data; do not modify live resident or financial records during development.
+- Keep independent security, privacy, access-control, infrastructure and release safeguards intact. Uncertain or sensitive implementations may be proposed for reviewed release without being described as prohibited solely for billing adjacency.
+- This clarification defines the intended classification policy. It does not itself override existing executable path guards, grant credentials, authorize a protected engine modification or enable automatic production release.
+
 ## Protected paths
 
 The following code paths are LOCKED. Modifying them requires explicit operator approval.
