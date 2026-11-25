@@ -671,6 +671,18 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - **How records appear:** AFTER triggers on `resident` and `lead` (they only WARN on failure, so a conversion always saves) plus the page-open sync inside `placement_payout_overview()`. Both act ONLY on residents created on/after `placement_payout_go_live()` (2026-11-17 PT). Older placements need the owner-approved `placement_payout_backfill(lead_ids, false)`; its default is a dry run. No cron job.
 > - **Access:** all five tables are RLS-on with no policy and no grant to any client role; every entry point is SECURITY DEFINER and refuses anyone failing `can_run_payout()` (42501).
 
+### Edit how a payment was paid (Payments -> History -> Edit)
+
+> **Added 2026-11-24 (pending owner approval; not live until merged and the migration is applied).** Migration `20261125001000_edit_contractor_payment.sql`, proof `supabase/tests/edit_contractor_payment/01_rollback_test.sql` (live, ends in RAISE EXCEPTION; 0 failed checks on 2026-11-24, nothing persisted).
+>
+> - **Why:** a payout recorded as ACH was really paid by live check (Tevita Wainiqolo, 10/31-11/13). Void is the wrong tool: it puts the settled days back to "payable again". Edit changes only the METHOD, check/reference number, pay date and bank account, on the payment AND its `check_register` row, in one transaction.
+> - **Never changes** amount, worker, vendor, company, home, period, settled timecards / adjustments / loan, `taxable_1099`, status. Those still need void + re-record.
+> - `edit_contractor_payment(payment, method, reference, pay_date, bank_account, reason, dry_run default true)` and `get_contractor_payment_edit_context(payment)`: `can_run_payout()` seats only. A typed reason is required and is stamped on `contractor_payment.notes` with the date and actor (`effective_actor_uuid`). **There is no amount parameter.**
+> - **Refused:** voided / cleared payments, a cleared or bank-matched check, placement payouts, transport payments, bank-backfill sources, rows with no register row, a duplicate check number on the same bank, a bank account of another company. Helper `contractor_payment_edit_block()` is the single definition (no client grant).
+> - **ACH enrolment:** if the edited ACH payment is what `tg_contractor_payment_infer_ach_enrollment` used to mark the worker enrolled, a REVIEW note is appended to that enrolment (status is NOT changed). Written inside the dry-run rollback block, so a preview writes nothing.
+> - **Check numbers are typed, never suggested.** Switching ACH <-> Check clears the reference box (`referenceAfterMethodChange`). `contractor_payment` has no audit trigger: the history is the notes stamp plus the `check_register` audit trigger.
+> - Client: `EditContractorPaymentDialog`, rules in `src/lib/paymentEdit.js`, wrappers in `src/lib/paymentsData.js`; `paymentEdit.test.js` also pins the migration's safety properties.
+
 ### Placement Payouts Phase B: real payments
 
 > **Added 2026-11-18 (draft PR; not live until merged).** Migration `20261118054306_placement_payouts_phase_b.sql` (version re-checked against the live ledger before merge, rule 3 of §0A), proofs `supabase/tests/placement_payouts/02_phase_b_rollback_test.sql` (live, BEGIN … RAISE EXCEPTION) and `bash scripts/verify-placement-payouts-sql.sh` (throwaway Postgres; runs Phase A, Phase B, then Phase A again). Same seats and same page as Phase A (`can_run_payout()`; no new route). One placement at a time: each Ready row has a **Pay** button, a dry-run preview (payee, amount, paying LLC, bank, method, warnings) and a confirm. No batching.

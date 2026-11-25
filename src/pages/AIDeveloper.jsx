@@ -1,5 +1,7 @@
 import GithubHandoffSettings from "@/components/support/GithubHandoffSettings";
 import EngineeringQueue from "@/components/support/EngineeringQueue";
+import RunEligibleTickets from "@/components/support/RunEligibleTickets";
+import LiveTicketProgress from "@/components/support/LiveTicketProgress";
 import ClaudeChatTrackerImport from "@/components/support/ClaudeChatTrackerImport";
 import { draftAssignmentFromChatTracker } from "@/lib/claudeChatTrackerIntake";
 import ActivityLog from "@/components/support/ActivityLog";
@@ -243,6 +245,8 @@ export default function AIDeveloper() {
       </div>
 
       <ClaudeChatTrackerImport onPrepareAssignment={prepareFromTracker} />
+      <RunEligibleTickets />
+      <LiveTicketProgress />
       <EngineeringQueue />
       <FollowupList />
       <ActivityLog />
