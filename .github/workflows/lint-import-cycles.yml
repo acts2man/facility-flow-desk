@@ -58,3 +58,5 @@ jobs:
         run: npx vitest run supabase/functions/_shared/__tests__/githubHandoff.test.ts src/lib/__tests__/claudeCodeRoutine.test.js
       - name: Manual billing implementation and release policy regression
         run: node --test scripts/agent/tests/manualBillingDraft.test.mjs
+      - name: Discharge comment authorization and audit rollback (scratch DB)
+        run: bash scripts/verify-discharge-comment-sql.sh
