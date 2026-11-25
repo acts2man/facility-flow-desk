@@ -178,7 +178,7 @@ export async function buildAssignment(i: AssignmentInput): Promise<{ title: stri
   lines.push(`- Mode: **${MODE_TEXT[mode]}**`);
   const releaseAuto = mode === "autonomous" && i.releaseAuto === true;
   if (releaseAuto) lines.push("- Release: **automatic merge allowed** only if an independent release gate finds the change eligible (tests only, or an allow-listed UI fix) and every required check passed. You never merge; otherwise a person reviews the draft pull request.");
-  if (protectedHere) lines.push("- Protected-code review: **required.** This module involves money, payroll or access control. Produce a plan and, if useful, a proposed patch as plain text in a comment. Do NOT commit to any protected path.");
+  if (protectedHere) lines.push("- Protected-code review: **required.** The current implementation gate requires review; this is not evidence that automatic billing changes. Assess actual impact under BILLING_GUARDRAIL.md. Produce a plan and, if useful, a proposed patch as plain text in a comment. Do NOT commit to any protected path.");
   if (mod?.files.length) lines.push(`- Starting points (hints, not limits): ${mod.files.map((f) => `\`${f}\``).join(", ")}`);
   lines.push("", "## Report (redacted)", "", `**${oneLine(i.subject)}**`, "", clip(i.report.trim(), 4000) || "(no description)");
   if (i.clarifications?.trim()) lines.push("", "## Administrator's answers (redacted)", "", clip(i.clarifications.trim(), 3000));
@@ -221,7 +221,7 @@ export async function buildAssignment(i: AssignmentInput): Promise<{ title: stri
         summary: "two or three sentences for the administrator",
       }, null, 1),
       "```", "````", "",
-      "`recommendation: code_change` needs at least one acceptance criterion; `needs_info` needs at least one question; `protected_area: true` if the work would touch billing, payroll, payments, access control, resident data, the database, CI or agent configuration. Ask a question ONLY when you cannot assess without the answer - an assessment that says \"it depends\" is not an assessment.");
+      "`recommendation: code_change` needs at least one acceptance criterion; `needs_info` needs at least one question; For billing, set `protected_area: true` when the proposed change would alter automatic invoice generation, recurring calculations, schedules, eligibility, automatic start/stop behavior, or shared logic used by those processes. A report, button, dropdown, or authorized user-initiated action using existing interfaces is not protected solely because it relates to billing or payments. Trace the actual automatic call path and cite the specific behavior at risk; if none is found, say so. Retain independent protections for payroll, access control, resident data, database, CI and agent configuration, and identify any existing executable protected-path restriction separately from the billing impact. Do not infer permission to bypass a path guard. Ask a question ONLY when you cannot assess without the answer - an assessment that says \"it depends\" is not an assessment.");
   }
   lines.push("", "## Constraints (non-negotiable)", "",
     "- This issue contains no resident, medical, financial-account or credential data and must not be enriched with any. If you need data, ask for it in a comment instead.",
