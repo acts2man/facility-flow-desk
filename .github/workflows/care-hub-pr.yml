@@ -78,11 +78,13 @@ jobs:
     name: care-hub tests (vitest and build)
     # Deliberately still scoped: metered Actions minutes on GitHub Free. This is a COST decision, not a security one - the
     # protected-code job above runs for every pull request regardless of branch. See the header.
-    if: github.event_name == 'pull_request' && (contains(github.event.pull_request.body, 'care-hub-ref:') || startsWith(github.event.pull_request.head.ref, 'claude/'))
+    if: github.event_name == 'pull_request' && (contains(github.event.pull_request.body, 'care-hub-ref:') || startsWith(github.event.pull_request.head.ref, 'claude/') || github.event.pull_request.head.ref == 'ci/diagnose-automatic-release-pilot')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
       contents: read
+    outputs:
+      failed_suites: ${{ steps.failed_suites.outputs.paths }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -94,7 +96,20 @@ jobs:
       - run: npm ci --ignore-scripts
       # The agentV1 suites test the Codespaces worker harness: they need a checkout of main and Docker and fail on any pull-request merge ref.
       # That harness is protected code (scripts/**, infra/**), so a pull request touching it already fails the protected-code check.
-      - run: npx vitest run --exclude 'src/lib/__tests__/agentV1/**'
+      - run: npx vitest run --exclude 'src/lib/__tests__/agentV1/**' --reporter=default --reporter=json --outputFile.json=vitest-diagnostic.json
+      - name: Collect failing test filenames
+        id: failed_suites
+        if: failure()
+        run: |
+          node --input-type=module <<'JS' >> "$GITHUB_OUTPUT"
+          import fs from "node:fs";
+          import path from "node:path";
+          const report = fs.existsSync("vitest-diagnostic.json") ? JSON.parse(fs.readFileSync("vitest-diagnostic.json", "utf8")) : {};
+          const paths = (report.testResults ?? []).filter(result => result.status === "failed")
+            .map(result => path.relative(process.cwd(), result.name))
+            .filter(file => /^(src|supabase|scripts|infra)\/[\w/.-]+$/.test(file)).slice(0, 20);
+          process.stdout.write("paths=" + JSON.stringify(paths.length ? paths : ["No failed suite was reported"]) + "\n");
+          JS
       - run: npm run build
       # The knowledge system must still match the code: curated domain map, the live schema baseline (every live table described
       # either by captured columns or by a CREATE TABLE), and the knowledge store's shape. A record whose evidence merely CHANGED
@@ -110,3 +125,15 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: node scripts/agent/knowledge.mjs check --changed-since "${BASE_SHA}"
+
+  failed-test-files:
+    name: "Failed suite / ${{ matrix.path }}"
+    needs: tests
+    if: ${{ always() && needs.tests.result == 'failure' && needs.tests.outputs.failed_suites != '' }}
+    permissions: {}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        path: ${{ fromJSON(needs.tests.outputs.failed_suites) }}
+    steps:
+      - run: exit 1
