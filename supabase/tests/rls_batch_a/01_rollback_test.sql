@@ -132,7 +132,7 @@ create function pg_temp.expect(p_key text, p_grp text, p_op text) returns text l
       case when p_key = any (array['ED','APP','OFFICE','TEAMLEAD','HD_FIN','ACCT','RSC','RSC_ACCT','HD_ACCT','PLATADMIN']) then 'allowed' else 'blocked' end
     when p_grp = 'resident_billing' then
       case when p_op = 'select'
-        then case when p_key = any (array['ED','APP','OFFICE','TEAMLEAD','HD_FIN','ACCT','RSC','RSC_ACCT','HD_ACCT','PLATADMIN','PLACE']) then 'allowed' else 'blocked' end
+        then case when p_key = any (array['ED','APP','OFFICE','TEAMLEAD','HD_FIN','ACCT','RSC','RSC_ACCT','HD_ACCT','PLATADMIN']) then 'allowed' else 'blocked' end
         else case when p_key = any (array['ED','APP','OFFICE','TEAMLEAD','HD_FIN','ACCT','RSC','RSC_ACCT','HD_ACCT','PLATADMIN']) then 'allowed' else 'blocked' end
       end
     when p_grp = 'bed_lease' then
@@ -235,10 +235,10 @@ begin
   insert into zz_lines (line) values (
     case when exists (select 1 from pg_policy where polrelid in ('public.pni_statement'::regclass,'public.pni_transaction'::regclass,'public.promise_to_pay'::regclass)
                          and polcmd <> 'r' and pg_get_expr(coalesce(polqual, polwithcheck), polrelid) ilike '%can_read_resident_billing_tables%')
-         then 'FAIL' else 'PASS' end || ' no WRITE policy uses the placement-agent read gate');
+         then 'FAIL' else 'PASS' end || ' no WRITE policy uses the read gate');
 end $priv$;
 
--- pni_transaction_void_or_delete: a placement agent (read only) must be REFUSED, a finance seat must succeed
+-- pni_transaction_void_or_delete: a placement agent (no access) must be REFUSED, a finance seat must succeed
 do $voidchk$
 declare v_txn uuid; v_pa uuid; v_ed uuid; r jsonb;
 begin
@@ -248,7 +248,7 @@ begin
   execute 'set local role authenticated';
   perform set_config('request.jwt.claims', json_build_object('sub', v_pa::text, 'role', 'authenticated')::text, true);
   r := public.pni_transaction_void_or_delete(v_txn, 'void', 'dry run', 'zz@example.invalid');
-  insert into zz_lines (line) values (case when (r->>'ok')::boolean is false then 'PASS' else 'FAIL' end || ' placement agent void is refused, not faked: ' || r::text);
+  insert into zz_lines (line) values (case when (r->>'ok')::boolean is false then 'PASS' else 'FAIL' end || ' placement agent void is refused: ' || r::text);
   perform set_config('request.jwt.claims', json_build_object('sub', v_ed::text, 'role', 'authenticated')::text, true);
   r := public.pni_transaction_void_or_delete(v_txn, 'void', 'dry run', 'zz@example.invalid');
   insert into zz_lines (line) values (case when (r->>'ok')::boolean is true and r->>'action' = 'voided' then 'PASS' else 'FAIL' end || ' executive void succeeds: ' || left(r::text, 60));

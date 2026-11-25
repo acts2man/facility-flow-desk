@@ -25,8 +25,9 @@
 --   billing_exception, intercompany_transfer, mastercare_remittance, mastercare_report_dispatch
 --       read + write   can_use_billing_money_tables()
 --   pni_statement, pni_transaction, promise_to_pay
---       read           can_read_resident_billing_tables()  = can_use_billing_money_tables() OR placement_agent
---       write          can_use_billing_money_tables()      (placement agents are READ ONLY: owner decision 2026-11-24)
+--       read           can_read_resident_billing_tables()  = can_use_billing_money_tables() today (a SEPARATE function so reads can
+--                       widen later without moving who may write)
+--       write          can_use_billing_money_tables()      (placement agents have NO access: owner decision 2026-11-25)
 --   bed_lease_payout_obligation, bed_lease_payout_payment, bed_lease_payout_rate
 --       read + write   can_use_bed_lease_payouts()  = can_use_billing_money_tables() OR the Facilities / Facilities:bed-lease
 --                       tab grant (the seats that can open /bed-lease). Owner decision 2026-11-24 overturns the 2026-09-16
@@ -70,8 +71,9 @@
 --   * The ai_readonly_reader grants, receipt_pending, every function body, every cron job, every other table.
 --
 -- KNOWN SIDE EFFECTS (each is in the owner-decision list)
---   * A placement agent opening a resident's Billing tab sees the PNI and Collections sub-tabs still read normally and
---     can no longer change anything on them. Their billing-profile and invoice access is governed by #1097, not this file.
+--   * A placement agent opening a resident's Billing tab sees EMPTY PNI and Collections sub-tabs (owner decision 2026-11-25,
+--     for the Plaid attestation; they had read-only in an earlier draft). Their billing-profile and invoice access is governed
+--     by #1097, not this file.
 --   * A Home Director, caregiver or IT login sees EMPTY PNI / Collections sub-tabs and an empty dashboard follow-up widget
 --     (RLS returns zero rows; it does not raise an error).
 --   * The amber "Bed-lease payouts still active" badge on a discharged resident and the stop-payouts prompt in the resident
@@ -115,8 +117,8 @@ as $fn$
   );
 $fn$;
 
--- Read-only widening for the three tables a resident's Billing tab reads (PNI and Collections sub-tabs). A placement agent
--- (primary or additional role) may READ them; every write still needs can_use_billing_money_tables().
+-- READ gate for the three tables a resident's Billing tab reads (PNI and Collections sub-tabs). Today it is exactly
+-- can_use_billing_money_tables(); it is a separate function only so reads can be widened later without touching writes.
 create or replace function public.can_read_resident_billing_tables()
 returns boolean
 language sql
@@ -124,16 +126,7 @@ stable
 security definer
 set search_path to 'public'
 as $fn$
-  select public.can_use_billing_money_tables()
-      or exists (
-    select 1
-      from user_profile up
-      left join functional_assignment fa on lower(fa.user_email) = lower(up.email)
-     where up.id = auth.uid()
-       and up.is_active
-       and (normalize_role(fa.assigned_role) = 'placement_agent'
-            or coalesce(fa.additional_roles, '[]'::jsonb) ? 'placement_agent')
-  );
+  select public.can_use_billing_money_tables();
 $fn$;
 
 -- Bed lease payouts (money OUT to partner homes): the finance seats plus whoever holds the tab grant that opens /bed-lease.
@@ -166,7 +159,7 @@ grant execute on function public.can_use_bed_lease_payouts()        to authentic
 comment on function public.can_use_billing_money_tables() is
   'Who may read / write the Batch A money tables (billing_exception, intercompany_transfer, mastercare_remittance, mastercare_report_dispatch, and the write side of pni_statement / pni_transaction / promise_to_pay): has_finance_access() (accounting department, a current finance_access_grant, platform admin), the four full-access roles (primary), accounting_manager / resident_services_coordinator (primary or additional), a Finance or Bank Activity tab grant, or a platform admin with no functional role. Active login only. Reads auth.uid(); takes no role argument.';
 comment on function public.can_read_resident_billing_tables() is
-  'READ gate for pni_statement, pni_transaction and promise_to_pay: can_use_billing_money_tables() OR a placement_agent (primary or additional role). Placement agents are read only; writes use can_use_billing_money_tables().';
+  'READ gate for pni_statement, pni_transaction and promise_to_pay: today exactly can_use_billing_money_tables(). Separate so reads can widen later without moving writes. Placement agents have no access (owner decision 2026-11-25).';
 comment on function public.can_use_bed_lease_payouts() is
   'Who may read / write bed_lease_payout_obligation, _payment and _rate: can_use_billing_money_tables() OR a Facilities / Facilities:bed-lease tab grant (the seats that can open /bed-lease). Active login only.';
 
@@ -185,7 +178,7 @@ comment on function public.can_use_cardholder_contacts(boolean) is
 alter function public.tg_transport_ride_payout_guard() security definer;
 
 -- pni_transaction_void_or_delete() is SECURITY INVOKER and returned ok:true without checking that its UPDATE changed a row.
--- Under RLS a placement agent (read only) would see 'voided' while nothing changed. Same body as live, plus one check after each
+-- Under RLS a login that can read but not write would see 'voided' while nothing changed. Same body as live, plus one check after each
 -- UPDATE: no row changed = refuse in plain words. Still SECURITY INVOKER (not widened). Found by the independent review.
 
 create or replace function public.pni_transaction_void_or_delete(p_txn_id uuid, p_action text, p_reason text default null::text, p_actor_email text default null::text)
@@ -306,7 +299,7 @@ begin
   end loop;
 end $same_gate$;
 
--- The three tables a resident's Billing tab reads: placement agents READ, finance seats read + write ------------------
+-- The three tables a resident's Billing tab reads: finance seats read + write ------------------
 do $resident_billing$
 declare t text;
 begin
@@ -373,13 +366,13 @@ begin
       raise exception 'authenticated still holds truncate/references/trigger on %', t;
     end if;
   end loop;
-  -- placement agents are read only: the widened gate appears in the SELECT policy of exactly the three tables
+  -- the read gate appears in the SELECT policy of exactly the three tables
   select count(*) into v_n
     from pg_policy p
    where p.polrelid in ('public.pni_statement'::regclass, 'public.pni_transaction'::regclass, 'public.promise_to_pay'::regclass)
      and p.polcmd <> 'r'
      and pg_get_expr(coalesce(p.polqual, p.polwithcheck), p.polrelid) ilike '%can_read_resident_billing_tables%';
-  if v_n <> 0 then raise exception 'a write policy uses the placement-agent read gate'; end if;
+  if v_n <> 0 then raise exception 'a write policy uses the read gate'; end if;
   -- the AI read-only role keeps what it had
   if not (has_table_privilege('ai_readonly_reader', 'public.intercompany_transfer', 'select')
           and has_table_privilege('ai_readonly_reader', 'public.pni_statement', 'select')
