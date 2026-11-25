@@ -105,6 +105,8 @@ describe("CRM-wide static JSX release scope", () => {
     ['<a href="/details">More</a>', '<a href="/people">More info</a>'],
     ['<div>{allowed && <span>Open</span>}</div>', '<div>{<span>Open</span>}</div>'],
     ['<Button>Save</Button>', '<Button>Submit</Button>'],
+    ['const loader = () => import(path);', 'const loader = () => import(/* @vite-ignore */ path);'],
+    ['const a = import(/* @vite-ignore */ first); const b = import(second);', 'const a = import(first); const b = import(/* @vite-ignore */ second);'],
     ['<div>{' + '"hello"}' + '</div>', '<div>{getData()}</div>'],
   ])("rejects logic, visibility, navigation and custom component changes", (before, after) => {
     expect(provePresentationOnly(before, after)).toBe(false);
