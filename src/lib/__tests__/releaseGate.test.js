@@ -87,8 +87,17 @@ describe("the whole diff must be within scope", () => {
 describe("frontend fixes need the owner's explicit allowlist", () => {
   const p2 = { ...policy, frontend: { ...policy.frontend, allowlist: ["src/components/widgets/**"] } };
   const ui = (over = {}) => ({ filename: "src/components/widgets/Badge.jsx", status: "modified", additions: 3, deletions: 2, patch: "@@ -1,2 +1,3 @@\n-<span>a</span>\n+<span className=\"x\">a</span>", ...over });
-  it("the shipped policy has an EMPTY allowlist: a UI file is held by default", () => {
-    expect(policy.frontend.allowlist).toEqual([]);
+  it("the shipped policy admits routine edits to exact approved components and holds other UI files", () => {
+    expect(policy.frontend.allowlist).toEqual([
+      "src/components/dashboard/FollowUpSectionHeading.jsx",
+      "src/components/residents/PrescheduledPill.jsx",
+      "src/components/ui/badge.jsx",
+      "src/components/ui/skeleton.jsx",
+    ]);
+    for (const filename of policy.frontend.allowlist) {
+      expect(decideRelease(goodFacts({ files: [ui({ filename })] }), policy))
+        .toMatchObject({ action: "merge", category: "frontend_allowlist" });
+    }
     expect(codes(decideRelease(goodFacts({ files: [ui()] }), policy))).toContain("FILE_NOT_ELIGIBLE");
   });
   it("an allow-listed small UI fix with a test is released as frontend_allowlist", () => {
