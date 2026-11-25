@@ -611,6 +611,12 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
   // An in_transit row can only be edited to convert it to cash-only (legacy rows
   // started with no invoice), so the choice is locked on.
   const inTransitEdit = isEdit && editTarget?.status === "in_transit";
+  // An in-transit conversion may change ONLY the bank accounts and the note; every
+  // other field is read-only (the service refuses a change to them as well).
+  const frozen = inTransitEdit;
+  // Converting a row that has an invoice detaches that invoice and releases its
+  // collections hold: the person must say they understand before saving.
+  const [confirmDetach, setConfirmDetach] = useState(false);
 
   // Tracks the invoice the edit dialog opened with, so its pre-filled amount is
   // not clobbered when the invoice query resolves (mirror of referenceDirty).
@@ -639,6 +645,7 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
       setPaymentMethod(editTarget.payment_method || "intercompany");
       initialInvoiceRef.current = editTarget.invoice_id || null;
       setSettlementType(isCashOnly(editTarget) || editTarget.status === "in_transit" ? SETTLEMENT_CASH_ONLY : SETTLEMENT_APPLY);
+      setConfirmDetach(false);
     } else {
       setFromLlcId("");
       setToLlcId("");
@@ -655,6 +662,7 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
       setPaymentMethod("intercompany");
       initialInvoiceRef.current = null;
       setSettlementType(SETTLEMENT_APPLY);
+      setConfirmDetach(false);
     }
     setAddingReason(false);
     setNewReasonLabel("");
@@ -991,8 +999,18 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
     toLlcId, fromLlcId, fromBankAccountId, toBankAccountId, note: reason, amount: parsedAmount,
   });
 
+  // Detaching an invoice (converting a row that has one) needs an explicit tick.
+  const detachesInvoice = isEdit && isCash && !!editTarget?.invoice_id && !isCashOnly(editTarget);
+  const detachInvoiceLabel = linkedInvoice?.number
+    ? `#${linkedInvoice.number}`
+    : (editTarget?.invoice_id ? `(id ${String(editTarget.invoice_id).slice(0, 8)}…)` : "");
+
   const canSubmit = isCash
-    ? cashProblems.length === 0 && reasonValid && !addingReason && !!expectedBy
+    // An in-transit conversion keeps the stored category and expected date (they are
+    // frozen and a legacy row may lack them), so only a pending/new row needs them.
+    ? cashProblems.length === 0 && !addingReason
+      && (frozen || (reasonValid && !!expectedBy))
+      && (!detachesInvoice || confirmDetach)
     : (
       !!toLlcId &&
       !!residentId &&
@@ -1069,8 +1087,11 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
           throw new Error(`Amount can't exceed the invoice balance ($${invoiceBalance.toFixed(2)}).`);
         }
       }
-      if (!reasonValid) {
+      if (!reasonValid && !frozen) {
         throw new Error("Select a reason category.");
+      }
+      if (detachesInvoice && !confirmDetach) {
+        throw new Error(`Confirm that invoice ${detachInvoiceLabel} will be detached and its collections hold released.`);
       }
       if (isEdit) {
         return updateIntercompanyTransfer({
@@ -1088,6 +1109,9 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
           paymentMethod,
           // Sent only for cash-only; an ordinary edit carries no settlement key.
           settlementType: isCash ? SETTLEMENT_CASH_ONLY : undefined,
+          // The stored resident, so the service can refuse a change on an in-transit
+          // conversion (this dialog never changes it).
+          residentId: editTarget?.resident_id || null,
         });
       }
       return createIntercompanyTransfer({
@@ -1182,7 +1206,7 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
               <span className="font-medium">Cash transfer only — invoices already paid</span>
               <span className="block text-xs text-muted-foreground mt-0.5">
                 {inTransitEdit
-                  ? "This transfer is already in transit, so it can only be converted to a cash transfer only."
+                  ? "This transfer is already in transit, so it can only be converted to a cash transfer only. Only the bank accounts and the note can change; the amount, LLCs, resident, dates, reference and category are locked."
                   : "Records the money moved between the two bank accounts. No invoice is chosen, no payment is posted and no collections hold is placed."}
               </span>
             </span>
@@ -1306,6 +1330,7 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
                   max={!isCash && capKnown ? invoiceBalance : undefined}
                   value={amount}
                   onChange={e => setAmount(e.target.value)}
+                  disabled={frozen}
                   placeholder="0.00"
                   className={!isCash && overCap ? "border-red-400 focus-visible:ring-red-400" : ""}
                 />
@@ -1325,7 +1350,7 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
             </div>
             <div>
               <Label>Expected By *</Label>
-              <Input type="date" value={expectedBy} onChange={e => setExpectedBy(e.target.value)} className="mt-1.5" />
+              <Input type="date" value={expectedBy} onChange={e => setExpectedBy(e.target.value)} disabled={frozen} className="mt-1.5" />
             </div>
           </div>
 
@@ -1336,6 +1361,7 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
               <Input
                 value={paymentMethod}
                 onChange={e => setPaymentMethod(e.target.value)}
+                disabled={frozen}
                 placeholder="intercompany"
                 className="mt-1.5"
               />
@@ -1348,6 +1374,7 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
             <Input
               value={reference}
               onChange={e => { setReference(e.target.value); setReferenceDirty(true); }}
+              disabled={frozen}
               placeholder="ICT INV-… LastName"
               className="mt-1.5"
             />
@@ -1385,7 +1412,7 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
           <div className="space-y-2">
             <div>
               <Label>Reason category *</Label>
-              <Select value={reasonId} onValueChange={onCategoryChange}>
+              <Select value={reasonId} onValueChange={onCategoryChange} disabled={frozen}>
                 <SelectTrigger className="mt-1.5"><SelectValue placeholder="Select a category..." /></SelectTrigger>
                 <SelectContent>
                   {referencedInactiveReason && (
@@ -1454,6 +1481,27 @@ export default function IntercompanyTransferDialog({ open, onOpenChange, residen
               />
             </div>
           </div>
+
+          {detachesInvoice && (
+            <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900" role="alert">
+              <p className="font-medium flex items-center gap-1.5">
+                <AlertCircle className="w-3.5 h-3.5" /> This transfer is linked to invoice {detachInvoiceLabel}.
+              </p>
+              <p className="text-xs mt-1">
+                Saving will <strong>detach invoice {detachInvoiceLabel}</strong> from this transfer and <strong>release its collections hold</strong>,
+                so the invoice goes back into collections. No payment is posted either way.
+              </p>
+              <label className="mt-2 flex items-start gap-2 text-xs cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={confirmDetach}
+                  onChange={e => setConfirmDetach(e.target.checked)}
+                />
+                <span>I understand: detach invoice {detachInvoiceLabel} and release its collections hold.</span>
+              </label>
+            </div>
+          )}
 
           {isCash ? (
             <p className="text-xs text-muted-foreground bg-slate-50 border rounded px-3 py-2">

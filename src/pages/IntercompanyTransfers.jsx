@@ -18,7 +18,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { ArrowLeftRight, Download, Loader2, CheckCircle2, XCircle, Plus, Truck, Pencil, Layers, ChevronDown, ChevronRight } from "lucide-react";
 import { confirmIntercompanyTransfer, cancelIntercompanyTransfer, markIntercompanyTransferInTransit } from "@/lib/intercompanyTransfer";
 import { invoiceBalanceCap, isTransferOverCap } from "@/lib/intercompanyTransferCap";
-import { isCashOnly, hasNoInvoice, settlementLabel } from "@/lib/intercompanyTransferSettlement";
+import { isCashOnly, hasNoInvoice, settlementLabel, splitPendingByCheckGroup } from "@/lib/intercompanyTransferSettlement";
 import { exportCSV } from "@/lib/reportExporters";
 import { buildUserNameByEmail } from "@/lib/userDisplay";
 import IntercompanyTransferDialog from "@/components/billing/IntercompanyTransferDialog";
@@ -166,19 +166,9 @@ export default function IntercompanyTransfers() {
   // lines into ONE group (rendered as a card with a one-click "Confirm group");
   // null-id transfers render as individual rows EXACTLY as before (no regression).
   // Group order follows first appearance; lines keep list order (newest-first).
-  const pendingGroups = useMemo(() => {
-    const byGid = new Map();
-    const singles = [];
-    for (const t of pending) {
-      if (t.check_group_id) {
-        if (!byGid.has(t.check_group_id)) byGid.set(t.check_group_id, { gid: t.check_group_id, lines: [] });
-        byGid.get(t.check_group_id).lines.push(t);
-      } else {
-        singles.push(t);
-      }
-    }
-    return { groups: [...byGid.values()], singles };
-  }, [pending]);
+  // A cash transfer only is never part of a group (splitPendingByCheckGroup), so
+  // "Confirm group" can never confirm it.
+  const pendingGroups = useMemo(() => splitPendingByCheckGroup(pending), [pending]);
 
   // Invoice numbers for the grouped lines only (bounded, usually a handful) —
   // the transfer row carries invoice_id, not the human number. Per-id filter is

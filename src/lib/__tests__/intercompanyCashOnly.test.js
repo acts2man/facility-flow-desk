@@ -8,7 +8,7 @@ import { join } from "node:path";
 
 // ── In-memory fake of the entity layer ──────────────────────────────────────
 const h = vi.hoisted(() => ({
-  ict: {}, invoices: {}, audits: [], payments: [], invoiceWrites: [], auditFails: false,
+  ict: {}, invoices: {}, audits: [], payments: [], invoiceWrites: [], auditFails: false, updates: [], onAudit: null,
   apply: vi.fn(), syncCollections: vi.fn(),
 }));
 
@@ -22,7 +22,7 @@ vi.mock("@/api/base44Client", () => {
         IntercompanyTransfer: {
           filter: byId(h.ict),
           create: async (row) => { const r = { id: `ict-${Object.keys(h.ict).length + 1}`, ...row }; h.ict[r.id] = r; return { ...r }; },
-          update: async (id, patch) => { h.ict[id] = { ...h.ict[id], ...patch }; return { ...h.ict[id] }; },
+          update: async (id, patch) => { h.updates.push({ id, patch }); h.ict[id] = { ...h.ict[id], ...patch }; return { ...h.ict[id] }; },
         },
         AccountingInvoice: {
           filter: byId(h.invoices),
@@ -33,6 +33,7 @@ vi.mock("@/api/base44Client", () => {
           create: async (row) => {
             if (h.auditFails) throw new Error("audit insert rejected");
             h.audits.push(row);
+            if (h.onAudit) await h.onAudit();   // lets a test make "another confirm finishes while this one is auditing" happen
             return row;
           },
         },
@@ -49,6 +50,7 @@ import {
 } from "@/lib/intercompanyTransfer";
 import {
   SETTLEMENT_TYPES, isCashOnly, hasNoInvoice, settlementLabel, cashOnlyProblems,
+  inTransitConversionChanges, splitPendingByCheckGroup,
 } from "@/lib/intercompanyTransferSettlement";
 import { logBillingAudit, resetAuditIdentityCache } from "@/lib/billingAudit";
 
@@ -60,17 +62,17 @@ const seedTransfer = (over = {}) => {
     id: "t1", status: "pending", from_llc_id: "LLC-0001", to_llc_id: "LLC-0002", resident_id: null, invoice_id: null,
     amount: 250, reference: "ICT cash", reason: "Already paid", reason_id: "r1",
     from_bank_account_id: "bank-from", to_bank_account_id: "bank-to", settlement_type: "cash_only",
-    confirmed_payment_id: null, payment_method: "intercompany", ...over,
+    confirmed_payment_id: null, payment_method: "intercompany", expected_by: "2026-12-01", ...over,
   };
   h.ict[row.id] = row;
   return row;
 };
-const invoice = (over = {}) => ({ id: "inv1", number: "LLC02-INV-2026-0001", balance: 300, status: "open", facility_id: "f1", customer_id: "c1", payer_alias_id: "p1", ...over });
+const invoice = (over = {}) => ({ id: "inv1", number: "LLC02-INV-2026-0001", balance: 300, status: "open", facility_id: "f1", customer_id: "c1", payer_alias_id: "p1", resident_id: "res-1", ...over });
 
 beforeEach(() => {
   for (const k of Object.keys(h.ict)) delete h.ict[k];
   for (const k of Object.keys(h.invoices)) delete h.invoices[k];
-  h.audits.length = 0; h.payments.length = 0; h.invoiceWrites.length = 0; h.auditFails = false;
+  h.audits.length = 0; h.payments.length = 0; h.invoiceWrites.length = 0; h.updates.length = 0; h.auditFails = false; h.onAudit = null;
   h.apply.mockReset().mockResolvedValue({ newBalance: 0 });
   h.syncCollections.mockReset().mockResolvedValue(undefined);
   resetAuditIdentityCache();
@@ -173,13 +175,30 @@ describe("confirm - cash only", () => {
     expect(h.audits).toHaveLength(1);
   });
 
-  it("two clicks at the same moment: at most TWO audit rows, ONE confirmed state, no payment", async () => {
+  // What is guaranteed for two clicks at the same moment - and ONLY this: at most two
+  // audit rows, one confirmed state, no payment. It is NOT a guarantee that the status
+  // is written once: overlapping clicks can both pass the re-read and both write the
+  // same `confirmed` values.
+  it("two clicks at the same moment: at most TWO audit rows, ONE confirmed state, NO payment (not a once-only status write)", async () => {
     seedTransfer();
     await Promise.all([confirmIntercompanyTransfer({ ict: { id: "t1" } }), confirmIntercompanyTransfer({ ict: { id: "t1" } })]);
     expect(h.audits.length).toBeGreaterThanOrEqual(1);
     expect(h.audits.length).toBeLessThanOrEqual(2);
     expect(Object.keys(h.ict)).toHaveLength(1);
     expect(h.ict.t1.status).toBe("confirmed");
+    expect(h.payments).toEqual([]);
+  });
+
+  // The ONE thing the re-read before the status write does: if another confirm has
+  // already finished writing `confirmed` by the time this one has written its audit
+  // row, this one writes no second status update (and returns alreadyConfirmed).
+  it("re-read: another confirm that already finished during this one's audit write -> no second status update", async () => {
+    seedTransfer({ status: "in_transit" });
+    h.onAudit = async () => { h.ict.t1.status = "confirmed"; h.ict.t1.confirmed_at = "earlier"; };
+    const res = await confirmIntercompanyTransfer({ ict: { id: "t1" } });
+    expect(res.alreadyConfirmed).toBe(true);
+    expect(h.updates.filter((u) => u.patch.status === "confirmed")).toEqual([]);
+    expect(h.ict.t1.confirmed_at).toBe("earlier");
     expect(h.payments).toEqual([]);
   });
 
@@ -260,12 +279,15 @@ describe("update - the in_transit exception", () => {
     expect(h.ict.t1.settlement_type).toBe("apply_to_invoice");
     expect(h.ict.t1.invoice_id).toBe("inv1");
   });
-  it("an ordinary pending edit sends no settlement_type key", async () => {
+  it("an ordinary pending edit sends no settlement_type and no resident_id key", async () => {
     h.invoices.inv1 = invoice();
-    seedTransfer({ settlement_type: undefined, invoice_id: "inv1", amount: 100, reason: "x" });
+    seedTransfer({ settlement_type: undefined, invoice_id: "inv1", amount: 100, reason: "x", resident_id: "res-1" });
     delete h.ict.t1.settlement_type;
     await updateIntercompanyTransfer({ ict: { id: "t1" }, ...CASH, amount: 90, invoice: invoice() });
     expect("settlement_type" in h.ict.t1).toBe(false);
+    const patch = h.updates.at(-1).patch;
+    expect("settlement_type" in patch).toBe(false);
+    expect("resident_id" in patch).toBe(false);
   });
 });
 
@@ -329,5 +351,144 @@ describe("migration pins", () => {
   it("is idempotent: column IF NOT EXISTS and guarded constraints", () => {
     expect(SQL).toMatch(/add column if not exists settlement_type/i);
     expect((SQL.match(/if not exists \(\s*select 1 from pg_constraint/gi) || []).length).toBe(2);
+  });
+});
+
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Fixes from the PR #1145 self-review
+// ═════════════════════════════════════════════════════════════════════════════
+
+describe("FIX 1 - switching a cash-only row back to apply takes the invoice's resident", () => {
+  it("a resident-less cash-only row switched to apply, then confirmed, mints a payment WITH the invoice's resident", async () => {
+    h.invoices.inv1 = invoice({ resident_id: "res-9", balance: 300 });
+    seedTransfer({ settlement_type: "cash_only", resident_id: null, status: "pending", amount: 100 });
+    await updateIntercompanyTransfer({ ict: { id: "t1" }, ...CASH, amount: 100, invoice: invoice({ resident_id: "res-9" }) });
+    expect(h.ict.t1).toMatchObject({ settlement_type: "apply_to_invoice", invoice_id: "inv1", resident_id: "res-9" });
+
+    await confirmIntercompanyTransfer({ ict: { id: "t1" } });
+    expect(h.payments).toHaveLength(1);
+    expect(h.payments[0].resident_id).toBe("res-9");
+    expect(h.apply.mock.calls[0][0].residentId).toBe("res-9");
+    expect(h.syncCollections).toHaveBeenCalledWith("res-9");
+  });
+  it("the audit row of the switch-back names that resident too", async () => {
+    h.invoices.inv1 = invoice({ resident_id: "res-9" });
+    seedTransfer({ settlement_type: "cash_only", resident_id: null, amount: 100 });
+    await updateIntercompanyTransfer({ ict: { id: "t1" }, ...CASH, amount: 100, invoice: invoice({ resident_id: "res-9" }) });
+    expect(h.audits.at(-1).resident_id).toBe("res-9");
+  });
+  it("refuses an invoice with no resident (nothing is written)", async () => {
+    h.invoices.inv1 = invoice({ resident_id: null });
+    seedTransfer({ settlement_type: "cash_only", resident_id: null, amount: 100 });
+    await expect(updateIntercompanyTransfer({ ict: { id: "t1" }, ...CASH, amount: 100, invoice: invoice({ resident_id: null }) })).rejects.toThrow(/no resident/);
+    expect(h.updates).toEqual([]);
+    expect(h.ict.t1.settlement_type).toBe("cash_only");
+  });
+  it("refuses an invoice for a DIFFERENT resident than the one the row already has", async () => {
+    h.invoices.inv1 = invoice({ resident_id: "res-2" });
+    seedTransfer({ settlement_type: "cash_only", resident_id: "res-1", amount: 100 });
+    await expect(updateIntercompanyTransfer({ ict: { id: "t1" }, ...CASH, amount: 100, invoice: invoice({ resident_id: "res-2" }) })).rejects.toThrow(/different resident/);
+    expect(h.updates).toEqual([]);
+  });
+  it("a switch-back for a row that already has the same resident keeps it", async () => {
+    h.invoices.inv1 = invoice({ resident_id: "res-1" });
+    seedTransfer({ settlement_type: "cash_only", resident_id: "res-1", amount: 100 });
+    await updateIntercompanyTransfer({ ict: { id: "t1" }, ...CASH, amount: 100, invoice: invoice({ resident_id: "res-1" }) });
+    expect(h.ict.t1.resident_id).toBe("res-1");
+  });
+});
+
+describe("FIX 2 - converting a grouped line leaves its check group", () => {
+  it("a pending line with a check_group_id is converted: check_group_id is cleared", async () => {
+    h.invoices.inv1 = invoice();
+    seedTransfer({ settlement_type: "apply_to_invoice", invoice_id: "inv1", check_group_id: "grp-1", resident_id: "res-1" });
+    await updateIntercompanyTransfer({ ict: { id: "t1" }, ...CASH, invoice: null, settlementType: "cash_only" });
+    expect(h.ict.t1.check_group_id).toBeNull();
+    expect(h.updates.at(-1).patch.check_group_id).toBeNull();
+    expect(h.audits.at(-1).notes).toMatch(/check group/i);
+  });
+  it("the converted line is a SINGLE on the Pending tab; its former siblings stay grouped", async () => {
+    const mk = (id, extra = {}) => ({ id, status: "pending", check_group_id: "grp-1", settlement_type: "apply_to_invoice", invoice_id: `inv-${id}`, ...extra });
+    seedTransfer({ id: "t1", settlement_type: "apply_to_invoice", invoice_id: "inv1", check_group_id: "grp-1" });
+    const before = splitPendingByCheckGroup([mk("t1"), mk("t2"), mk("t3")]);
+    expect(before.groups).toHaveLength(1);
+    expect(before.groups[0].lines.map((t) => t.id)).toEqual(["t1", "t2", "t3"]);
+
+    await updateIntercompanyTransfer({ ict: { id: "t1" }, ...CASH, invoice: null, settlementType: "cash_only" });
+    const after = splitPendingByCheckGroup([{ ...mk("t1"), ...h.ict.t1 }, mk("t2"), mk("t3")]);
+    expect(after.singles.map((t) => t.id)).toEqual(["t1"]);
+    expect(after.groups[0].lines.map((t) => t.id)).toEqual(["t2", "t3"]);   // "Confirm group" now covers only these two
+  });
+  it("belt and braces: a cash-only row that STILL carries a check_group_id is never put in a group", () => {
+    const cash = { id: "c1", status: "pending", check_group_id: "grp-1", settlement_type: "cash_only" };
+    const apply = { id: "a1", status: "pending", check_group_id: "grp-1", settlement_type: "apply_to_invoice", invoice_id: "x" };
+    const r = splitPendingByCheckGroup([cash, apply]);
+    expect(r.singles.map((t) => t.id)).toEqual(["c1"]);
+    expect(r.groups[0].lines.map((t) => t.id)).toEqual(["a1"]);
+  });
+  it("an in-transit conversion also clears check_group_id", async () => {
+    seedTransfer({ settlement_type: "apply_to_invoice", status: "in_transit", check_group_id: "grp-2" });
+    await updateIntercompanyTransfer({ ict: { id: "t1" }, ...CASH, invoice: null, settlementType: "cash_only" });
+    expect(h.ict.t1.check_group_id).toBeNull();
+  });
+});
+
+describe("FIX 3 - in-transit conversion: ONLY the bank accounts and the note may change", () => {
+  const seedInTransit = (over = {}) => seedTransfer({
+    settlement_type: "apply_to_invoice", status: "in_transit", resident_id: "res-1", invoice_id: null,
+    from_bank_account_id: null, to_bank_account_id: null, reason: null, transfer_started_date: "2026-11-10", ...over,
+  });
+  const CONVERT = { ...CASH, invoice: null, settlementType: "cash_only", residentId: "res-1" };
+
+  it("allowed: banks + note change; the update writes ONLY those fields (plus the settlement bits)", async () => {
+    seedInTransit();
+    await updateIntercompanyTransfer({ ict: { id: "t1" }, ...CONVERT, fromBankAccountId: "bank-A", toBankAccountId: "bank-B", reason: "  Paid already  " });
+    const patch = h.updates.at(-1).patch;
+    expect(Object.keys(patch).sort()).toEqual(["check_group_id", "from_bank_account_id", "invoice_id", "reason", "settlement_type", "to_bank_account_id"]);
+    expect(patch).toMatchObject({ from_bank_account_id: "bank-A", to_bank_account_id: "bank-B", reason: "Paid already", invoice_id: null, settlement_type: "cash_only" });
+    expect(h.ict.t1).toMatchObject({ status: "in_transit", amount: 250, from_llc_id: "LLC-0001", to_llc_id: "LLC-0002", resident_id: "res-1", expected_by: "2026-12-01", transfer_started_date: "2026-11-10" });
+  });
+  it.each([
+    ["amount", { amount: 251 }],
+    ["from LLC", { fromLlcId: "LLC-0009" }],
+    ["to LLC", { toLlcId: "LLC-0010" }],
+    ["resident", { residentId: "res-2" }],
+    ["expected-by date", { expectedBy: "2027-01-01" }],
+    ["reference", { reference: "different" }],
+    ["reason category", { reasonId: "r-other" }],
+    ["payment method", { paymentMethod: "wire" }],
+  ])("refuses a change to %s, names it, and writes nothing", async (label, over) => {
+    seedInTransit();
+    await expect(updateIntercompanyTransfer({ ict: { id: "t1" }, ...CONVERT, ...over })).rejects.toThrow(new RegExp(`Not allowed to change: .*${label}`));
+    expect(h.updates).toEqual([]);
+    expect(h.audits).toEqual([]);
+    expect(h.ict.t1.settlement_type).toBe("apply_to_invoice");
+  });
+  it("an in-transit row that HAS an invoice is detached and its hold released - banks + note still the only changes", async () => {
+    h.invoices.inv1 = invoice({ collections_hold_until: "2026-12-01", collections_hold_reason: "funds_in_transit_intercompany" });
+    seedInTransit({ invoice_id: "inv1" });
+    await updateIntercompanyTransfer({ ict: { id: "t1" }, ...CONVERT });
+    expect(h.ict.t1.invoice_id).toBeNull();
+    expect(h.invoiceWrites).toEqual([{ id: "inv1", patch: { collections_hold_until: null, collections_hold_reason: null } }]);
+    expect(h.audits.at(-1).notes).toMatch(/detached and its collections hold released/);
+  });
+  it("a legacy row with no category / expected date can still be converted (stored values are kept, not required)", async () => {
+    seedInTransit({ reason_id: null, expected_by: null });
+    await updateIntercompanyTransfer({ ict: { id: "t1" }, ...CONVERT, reasonId: "", expectedBy: "" });
+    expect(h.ict.t1.settlement_type).toBe("cash_only");
+    expect(h.ict.t1.reason_id).toBeNull();
+  });
+  it("a PENDING conversion is unchanged: it may still change the amount and the LLCs", async () => {
+    seedTransfer({ settlement_type: "apply_to_invoice", status: "pending", invoice_id: "inv1" });
+    h.invoices.inv1 = invoice();
+    await updateIntercompanyTransfer({ ict: { id: "t1" }, ...CASH, invoice: null, settlementType: "cash_only", amount: 300, toLlcId: "LLC-0005" });
+    expect(h.ict.t1).toMatchObject({ amount: 300, to_llc_id: "LLC-0005", settlement_type: "cash_only" });
+  });
+  it("inTransitConversionChanges: unsupplied fields count as unchanged; '' and null are the same", () => {
+    const fresh = { amount: 250, from_llc_id: "A", to_llc_id: "B", resident_id: null, expected_by: null, reference: "r", reason_id: null, payment_method: null };
+    expect(inTransitConversionChanges(fresh, {})).toEqual([]);
+    expect(inTransitConversionChanges(fresh, { amount: "250.00", residentId: "", expectedBy: "", reasonId: "", paymentMethod: "intercompany" })).toEqual([]);
+    expect(inTransitConversionChanges(fresh, { amount: 1, fromLlcId: "Z", residentId: "x" })).toEqual(["amount", "from LLC", "resident"]);
   });
 });

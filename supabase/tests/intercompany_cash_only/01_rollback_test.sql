@@ -1,5 +1,5 @@
 -- ─────────────────────────────────────────────────────────────────────────────
--- Proof for 20261125015500_intercompany_transfer_cash_only.sql. ALWAYS ROLLED BACK.
+-- Proof for 20261125142642_intercompany_transfer_cash_only.sql. ALWAYS ROLLED BACK.
 --
 -- HOW TO RUN ON LIVE: paste the migration file's full text TWICE (the second copy
 -- proves it is idempotent), then THIS file, into ONE Supabase MCP execute_sql call
