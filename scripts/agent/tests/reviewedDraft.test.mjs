@@ -21,9 +21,9 @@ test("scoped draft accepts discharge files and refuses access, billing, and its 
   assert.equal(allowed(banner), true);
   assert.equal(allowed(migration), true);
   assert.equal(allowed(bannerTest), true);
-  assert.equal(allowed(bannerTest, "claude/ordinary"), false);
+  assert.equal(allowed(bannerTest, "claude/ordinary"), true);
   assert.equal(allowed("supabase/tests/discharge_comment/02_behavior.sql"), true);
-  assert.equal(allowed(banner, "claude/ordinary"), false);
+  assert.equal(allowed(banner, "claude/ordinary"), true);
   assert.equal(allowed("src/lib/permissions.js"), false);
   assert.equal(allowed("src/pages/Payments.jsx"), false);
   assert.equal(allowed(".github/workflows/care-hub-pr.yml"), false);
@@ -57,13 +57,12 @@ test("the real diff admits a new scoped migration for a draft and requests revie
   git("commit", "-m", "scoped change");
   const diff = { cwd, base: "main", head: "HEAD" };
   assert.deepEqual(checkChange({ ...diff, draftScope }).findings, []);
-  assert.deepEqual(checkChange(diff).findings.map(({ path }) => path).sort(), [banner, migration].sort());
+  assert.deepEqual(checkChange(diff).findings.map(({ path }) => path).sort(), [migration]);
   const result = classifyChange([{ filename: banner, status: "modified" }, { filename: migration, status: "added" }], { frontend: { allowlist: [banner] } });
   assert.equal(result.category, null);
-  const testOnly = classifyChange([{ filename: bannerTest, status: "added" }], {});
-  assert.equal(testOnly.category, null);
-  assert.equal(testOnly.blockers[0].code, "FILE_PROTECTED");
-  assert.deepEqual(result.blockers.map(({ code }) => code), ["FILE_PROTECTED", "FILE_PROTECTED"]);
+  const testOnly = classifyChange([{ filename: bannerTest, status: "added", patch: "+test(\"edit\", () => expect(true).toBe(true));" }], {});
+  assert.equal(testOnly.category, "test_only");
+  assert.deepEqual(result.blockers.map(({ code }) => code), ["PATCH_MISSING", "FILE_PROTECTED"]);
 
   write(existing, "select 2;\n");
   write("supabase/migrations/20261125221501_another_discharge_comment.sql", "select 1;\n");

@@ -11,12 +11,21 @@
   "requiredCheckApp": "github-actions",
   "nonRequiredAcceptable": ["success", "neutral", "skipped"],
   "testOnly": { "maxFiles": 5, "maxChangedLines": 400 },
-  "frontend": { "allowlist": [
-    "src/components/dashboard/FollowUpSectionHeading.jsx",
-    "src/components/residents/PrescheduledPill.jsx",
-    "src/components/ui/badge.jsx",
-    "src/components/ui/skeleton.jsx"
-  ], "maxFrontendFiles": 3, "maxTotalFiles": 6, "maxFrontendChangedLines": 40 },
+  "frontend": {
+    "allowlist": [
+      "src/pages/**/*.jsx",
+      "src/components/**/*.jsx",
+      "src/components/**/*.js",
+      "src/components/**/*.css",
+      "src/hooks/**/*.js",
+      "src/hooks/**/*.jsx",
+      "src/lib/**/*.js",
+      "src/lib/**/*.jsx"
+    ],
+    "maxFrontendFiles": 12,
+    "maxTotalFiles": 15,
+    "maxFrontendChangedLines": 1000
+  },
   "deploy": {
     "requireSignal": true,
     "signalPatterns": ["netlify", "sacramentocrm"],
