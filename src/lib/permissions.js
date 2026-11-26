@@ -159,10 +159,12 @@ export function canAccessPath(functionalRole, platformRole, path, additionalRole
 }
 
 // ── Navigation access per role ────────────────────────────────────────────────
+// NOTE: "/residents/:id" on the four home-level seats opens the ROUTE only; ResidentDetail then shows the limited care view
+// (src/lib/limitedResidentView.js) and refuses residents outside the person's own homes.
 export const ROLE_NAV_ACCESS = {
-  caregiver: ["/"],
-  care_home_staff: ["/"],
-  care_home_admin: ["/"],
+  caregiver: ["/", "/residents/:id"],
+  care_home_staff: ["/", "/residents/:id"],
+  care_home_admin: ["/", "/residents/:id"],
   // care_home_director is normalized to home_director at auth time
   // (AuthContext LEGACY_ROLE_ALIASES), so the effective role that reaches
   // canAccess is always home_director. This entry is a defensive fallback for
@@ -171,7 +173,7 @@ export const ROLE_NAV_ACCESS = {
 
   // /attendance-alerts is the home-scoped attendance surface for this seat (the
   // Home Admin dashboard links to it). It is operational, never pay data.
-  home_admin: ["/", "/attendance-alerts"],
+  home_admin: ["/", "/attendance-alerts", "/residents/:id"],
   // Home Directors manage their own staff's training. Training is a Workforce
   // page (compliance/training hours), gated by the standard route ACL — NOT
   // pay data (canViewPayRates is unchanged; no payroll access granted).
