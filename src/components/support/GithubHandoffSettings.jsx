@@ -51,10 +51,8 @@ function AssessmentControls() {
 function ImplementControls() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["ai-dev-implement-config"], queryFn: fetchImplementConfig });
-  const [limit, setLimit] = useState("");
-  useEffect(() => { if (q.data && limit === "") setLimit(String(q.data.implement_max_per_day ?? 2)); }, [q.data, limit]);
   const save = useMutation({
-    mutationFn: (patch) => setImplementConfig({ enabled: patch.enabled ?? q.data.implement_enabled, maxPerDay: Number(limit) >= 0 ? Number(limit) : null, ...patch }),
+    mutationFn: (patch) => setImplementConfig({ enabled: patch.enabled ?? q.data.implement_enabled, ...patch }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["ai-dev-implement-config"] }),
   });
   if (q.isError || !q.data) return null;
@@ -72,12 +70,7 @@ function ImplementControls() {
           onClick={() => save.mutate({ enabled: !c.implement_enabled })}>
           {c.implement_enabled ? "Automatic implementation is ON - switch off" : "Automatic implementation is OFF - switch on"}
         </Button>
-        <label className="text-xs text-slate-700 flex items-center gap-1">
-          At most
-          <Input className="h-7 w-16" value={limit} inputMode="numeric" onChange={(e) => setLimit(e.target.value.replace(/[^0-9]/g, ""))} />
-          per day
-        </label>
-        <span className="text-xs text-slate-600">{c.used_today} sent today, {c.eligible_now} assessment(s) eligible now.</span>
+        <span className="text-xs text-slate-600">{c.used_today} sent today, {c.eligible_now} candidate(s) ready to dispatch.</span>
       </div>
       <label className="flex items-start gap-2 text-xs text-slate-700">
         <input type="checkbox" className="mt-0.5" checked={!!c.implement_release_auto} disabled={save.isPending || !c.release_enabled}
