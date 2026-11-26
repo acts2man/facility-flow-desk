@@ -26,9 +26,9 @@ const fnBody = (name) => {
 };
 
 describe("migration identity", () => {
-  it("is stamped after the live ledger newest version (20261126013000 when restamped)", () => {
+  it("is stamped after the live ledger newest version (20261126015000 when restamped)", () => {
     const v = MIG_FILE.slice(0, 14);
-    expect(v > "20261126013000").toBe(true);
+    expect(v > "20261126015000").toBe(true);
   });
   it("has a one-step rollback OUTSIDE the migrations folder with the same version", () => {
     expect(RB).toMatch(/NOT in supabase\/migrations on purpose/);

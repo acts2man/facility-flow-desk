@@ -3,7 +3,7 @@
 -- Branch claude/rls-ops-safe-now. DRAFT. Needs an INDEPENDENT REVIEWER before merge (it changes who can reach money tables).
 -- Proof (rolled back, live):  supabase/tests/rls_ops_safe_now/02_live_rollback_test.sql
 -- Proof (throwaway Postgres): bash scripts/verify-rls-ops-sql.sh
--- One-step undo (outside this folder, so a merge can never apply it): supabase/rollbacks/20261126013500_rollback_rls_ops_safe_now.sql
+-- One-step undo (outside this folder, so a merge can never apply it): supabase/rollbacks/20261126015100_rollback_rls_ops_safe_now.sql
 -- Plans for everything NOT done here: docs/agent/RLS_OPS_LANE_PLANS.md
 --
 -- THE PROBLEM. Every table below has ONE policy, `authenticated_all` (FOR ALL TO authenticated, using true / with check true):
@@ -81,7 +81,7 @@
 --     uses it), accounting_payment, collection_case, system_alert, the inbox, every other table, every cron job.
 --   * No row is touched: row security never deletes data.
 --
--- ORDERING. Version must be later than max(version) in the live ledger at merge time (20261126013000 when restamped, 2026-11-26)
+-- ORDERING. Version must be later than max(version) in the live ledger at merge time (20261126015000 when restamped, 2026-11-26)
 -- and later than every open pull request's migration. Re-check immediately before merging (CLAUDE.md section 0A rule 3).
 
 -- 1. Gates ---------------------------------------------------------------------------------------------------------------

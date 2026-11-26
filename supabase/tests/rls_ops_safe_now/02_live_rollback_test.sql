@@ -1,4 +1,4 @@
--- LIVE DRY RUN for supabase/migrations/20261126013500_rls_ops_safe_now.sql. ALWAYS ROLLED BACK.
+-- LIVE DRY RUN for supabase/migrations/20261126015100_rls_ops_safe_now.sql. ALWAYS ROLLED BACK.
 --
 -- HOW TO RUN ON LIVE (read-only for the data: nothing survives): ONE execute_sql call that contains `begin;`, the migration
 -- file's text, then THIS file. The last statement is a RAISE EXCEPTION, so the migration, every synthetic login and every probe are

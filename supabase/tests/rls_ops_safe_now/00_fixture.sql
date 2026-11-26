@@ -1,4 +1,4 @@
--- A throwaway model of just enough of the CRM to exercise supabase/migrations/20261126013500_rls_ops_safe_now.sql:
+-- A throwaway model of just enough of the CRM to exercise supabase/migrations/20261126015100_rls_ops_safe_now.sql:
 -- the user tables the gate reads, has_finance_access() / normalize_role() (live's own logic), the 20 tables the migration
 -- touches in their LIVE starting shape (one `authenticated_all` policy), the Batch A tables that share the money gate, the
 -- real update_llc_details() and guard_payment_not_income_coded() bodies, and one row per table to read and try to change.

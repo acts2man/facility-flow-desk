@@ -1,4 +1,4 @@
--- ONE-STEP UNDO for supabase/migrations/20261126013500_rls_ops_safe_now.sql.
+-- ONE-STEP UNDO for supabase/migrations/20261126015100_rls_ops_safe_now.sql.
 -- NOT in supabase/migrations on purpose, so a merge can never apply it. Run by hand only, in one transaction, and only on the
 -- owner's say-so. It puts every policy, the old money-gate function (with compliance_manager) and the old guard function back
 -- exactly as they were on live 2026-11-26, then drops the two new gate functions. No row is touched.
