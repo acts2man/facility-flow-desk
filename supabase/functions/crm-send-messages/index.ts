@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { bearerToken, decideCrmSendAuth, type UserCheck } from "../_shared/crmSendAuth.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -13,6 +14,43 @@ Deno.serve(async (req) => {
 
   try {
     const p = await req.json();
+
+    // ── Caller check (LOG-ONLY until CRM_SEND_AUTH_MODE=enforce) ─────────────────────────────────────────
+    // Accepts a signed-in user with an active, non-banned profile, the service key, or the scheduler token; refuses the
+    // anon key and everything else. In "log" mode (the default, including when the secret is unset) it only RECORDS what it
+    // would refuse and sends anyway, so the callers can be watched before anything is locked. See _shared/crmSendAuth.ts.
+    // bypass_sandbox is deliberately NOT touched here. Tokens and addresses are never logged.
+    const AUTH_ENFORCE = (Deno.env.get("CRM_SEND_AUTH_MODE") ?? "log").toLowerCase() === "enforce";
+    const SB_URL = Deno.env.get("SUPABASE_URL")!;
+    const SB_ANON = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
+    const SB_SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+    const authDecision = await decideCrmSendAuth({
+      bearer: bearerToken(req.headers.get("Authorization")),
+      bodyToken: p?.cron_token,
+      anonKey: SB_ANON,
+      serviceKey: SB_SERVICE,
+      cronToken: Deno.env.get("CRON_TOKEN") ?? "",
+      lookupUser: async (jwt: string): Promise<UserCheck | null> => {
+        const userDb = createClient(SB_URL, SB_ANON, {
+          global: { headers: { Authorization: `Bearer ${jwt}` } },
+          auth: { persistSession: false },
+        });
+        const { data: u } = await userDb.auth.getUser(jwt);
+        if (!u?.user) return null;
+        const admin = createClient(SB_URL, SB_SERVICE, { auth: { persistSession: false } });
+        const { data: prof } = await admin.from("user_profile").select("is_active").eq("id", u.user.id).maybeSingle();
+        const { data: au } = await admin.auth.admin.getUserById(u.user.id);
+        return { active: prof?.is_active === true, bannedUntil: (au?.user as { banned_until?: string | null } | undefined)?.banned_until ?? null };
+      },
+    });
+    console.log("CRM_SEND_AUTH", JSON.stringify({ mode: AUTH_ENFORCE ? "enforce" : "log", ...authDecision }));
+    if (!authDecision.ok && AUTH_ENFORCE) {
+      return new Response(JSON.stringify({ error: "unauthorized" }), {
+        status: 401,
+        headers: { ...cors, "Content-Type": "application/json" },
+      });
+    }
+    if (p && typeof p === "object") delete p.cron_token;
 
     const RESEND_KEY = Deno.env.get("RESEND_API_KEY");
     const SANDBOX_ENV = (Deno.env.get("SANDBOX_MODE") ?? "true").toLowerCase() === "true";
