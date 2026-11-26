@@ -1,588 +1,589 @@
 {
- "schema_version": 1,
- "note": "What the engineering agent may believe about this CRM, and on what grounds. Levels: verified_code and documented pin their evidence by git blob sha and go stale when it changes; verified_live carries the date it was read from the live database; assumption and open_question are NEVER served as fact. Add a record with: node scripts/agent/knowledge.mjs add. Check with: node scripts/agent/knowledge.mjs check.",
- "levels": {
-  "verified_code": "Computed from or quoted out of committed source. Stale when the pinned evidence changes.",
-  "verified_live": "Read from the live database by read-only introspection. Stale after max_age_days (default 120).",
-  "documented": "Written down by a person in a repository document. Stale when that document changes.",
-  "assumption": "A working belief. Never authoritative. Must carry how_to_verify.",
-  "open_question": "A known hole. Never authoritative. Must carry what_would_answer_it."
- },
- "entries": [
-  {
-   "id": "a-third-of-the-schema-has-no-committed-file",
-   "topic": "migrations",
-   "statement": "83 of the 245 live tables have no CREATE TABLE in any committed migration and 41 more appear only through later ALTERs, because the base schema predates the migration ledger and 239 migrations were applied directly before #806 recovered them. task reached its name by a rename from compliance_task, so it has no create statement either. The committed db-baseline.json is the only in-repo description of those tables' columns.",
-   "provenance": "verified_live",
-   "domains": [
-    "system-support"
-   ],
-   "tables": [
-    "accounting_invoice",
-    "lead",
-    "resident",
-    "staff",
-    "task"
-   ],
-   "evidence": [
-    {
-     "path": "docs/agent/context/db-baseline.json",
-     "sha": "c9dd6b47cd73d651a602f766f92f43e3cc0a5934"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed",
-   "how_to_verify": "node scripts/agent/arch-index.mjs --db-drift, which compares the folded migrations with docs/agent/context/db-baseline.json",
-   "verified_at": "2026-11-17",
-   "max_age_days": 180,
-   "repinned_at": "2026-11-17"
+  "schema_version": 1,
+  "note": "What the engineering agent may believe about this CRM, and on what grounds. Levels: verified_code and documented pin their evidence by git blob sha and go stale when it changes; verified_live carries the date it was read from the live database; assumption and open_question are NEVER served as fact. Add a record with: node scripts/agent/knowledge.mjs add. Check with: node scripts/agent/knowledge.mjs check.",
+  "levels": {
+    "verified_code": "Computed from or quoted out of committed source. Stale when the pinned evidence changes.",
+    "verified_live": "Read from the live database by read-only introspection. Stale after max_age_days (default 120).",
+    "documented": "Written down by a person in a repository document. Stale when that document changes.",
+    "assumption": "A working belief. Never authoritative. Must carry how_to_verify.",
+    "open_question": "A known hole. Never authoritative. Must carry what_would_answer_it."
   },
-  {
-   "id": "assignment-is-the-placement-truth",
-   "topic": "placement",
-   "statement": "A resident's current bed, room and facility are derived from Assignment -> Bed -> Room -> Facility. bed.status is a cache and resident.assigned_facility_id / resident.llc_id are denormalised convenience copies kept in step by sync_resident_from_assignment; none of the three is the source of truth.",
-   "provenance": "documented",
-   "domains": [
-    "residents",
-    "vacancy-facilities"
-   ],
-   "tables": [
-    "assignment",
-    "bed",
-    "facility",
-    "resident",
-    "room"
-   ],
-   "evidence": [
+  "entries": [
     {
-     "path": "CLAUDE.md",
-     "heading": "3. ABSOLUTE ARCHITECTURE RULES",
-     "sha": "d9538f3f640fb6c66abbbb9b3eb284cbe7af8e0b"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed"
-  },
-  {
-   "id": "bed-lease-has-no-write-gate-by-decision",
-   "topic": "roles",
-   "statement": "Bed Lease has no role check at any layer: the action buttons carry none, the four RPCs behind them are SECURITY DEFINER granted to authenticated with no role test, and reaching the route is the access. The owner confirmed this is deliberate (2026-09-16), and permissions.facilitiesNav.test.js pins it, including that no src/components/bedlease file has grown a gate.",
-   "provenance": "documented",
-   "domains": [
-    "executive-sections",
-    "finance"
-   ],
-   "tables": [
-    "bed_lease_facility",
-    "bed_lease_payout_payment",
-    "bed_lease_resident"
-   ],
-   "evidence": [
-    {
-     "path": "CLAUDE.md",
-     "heading": "Bed Lease access",
-     "sha": "a3ffdca6ef8931dc9866c2ca20b687a20c1c879e"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed"
-  },
-  {
-   "id": "billing-never-controls-occupancy",
-   "topic": "billing",
-   "statement": "A billing_profile row never affects roster counts or placement status. Billing is assignment-driven (billing = profile x assignment segments) and profiles are not cloned on transfer.",
-   "provenance": "documented",
-   "domains": [
-    "billing",
-    "residents"
-   ],
-   "tables": [
-    "assignment",
-    "billing_profile"
-   ],
-   "evidence": [
-    {
-     "path": "CLAUDE.md",
-     "heading": "3. ABSOLUTE ARCHITECTURE RULES",
-     "sha": "d9538f3f640fb6c66abbbb9b3eb284cbe7af8e0b"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed"
-  },
-  {
-   "id": "calendar-dates-are-pacific",
-   "topic": "dates",
-   "statement": "Supabase runs in UTC, so current_date, now()::date and new Date().toISOString().slice(0,10) all give the UTC date, which is tomorrow between about 16:00 PT and midnight. Calendar dates must come from (now() at time zone 'America/Los_Angeles')::date in SQL or todayLA() from src/lib/dateLA.js on the client; an ESLint rule errors on the ISO-slice forms.",
-   "provenance": "documented",
-   "domains": [
-    "billing",
-    "lib-shared"
-   ],
-   "tables": [],
-   "evidence": [
-    {
-     "path": "CLAUDE.md",
-     "heading": "3. ABSOLUTE ARCHITECTURE RULES",
-     "sha": "d9538f3f640fb6c66abbbb9b3eb284cbe7af8e0b"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed"
-  },
-  {
-   "id": "do-block-ddl-is-partly-invisible",
-   "topic": "migrations",
-   "statement": "The migration fold reads 112 statements inside DO blocks but 414 more are dynamic (execute format, built strings) and cannot be read statically, which is why the repo-derived model finds 14 cron jobs where live has 43. Any claim that an object does not exist must be checked against db-baseline.json, not against the folded migrations alone.",
-   "provenance": "verified_code",
-   "domains": [
-    "system-support"
-   ],
-   "tables": [],
-   "evidence": [
-    {
-     "path": "infra/agent/lib/dbIndex.mjs",
-     "sha": "a88277c0999ffa54a1a9e831a16bb12838d628ef"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed",
-   "repinned_at": "2026-11-17"
-  },
-  {
-   "id": "facility-credential-reveal-gate-is-inconsistent",
-   "topic": "access",
-   "statement": "reveal_facility_credential and save_facility_credential are SECURITY DEFINER and still gate 'license' lookups on _can_access_ssn() plus a PIN, not on is_facility_licensing_access() like the rest of the care-home licensing tables. The owner has this recorded as a known gap with a follow-up pending.",
-   "provenance": "open_question",
-   "domains": [
-    "compliance-documents",
-    "security-access"
-   ],
-   "tables": [
-    "facility_license"
-   ],
-   "evidence": [
-    {
-     "path": "CLAUDE.md",
-     "heading": "Executive section & Lawsuits access",
-     "sha": "0a2e3ae3eb376033526ecb6c2dbf4fb70864618f"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed",
-   "what_would_answer_it": "An owner decision on which predicate should guard license credentials, then one migration that changes both functions and a test that pins the chosen gate."
-  },
-  {
-   "id": "hold-rules-are-mastercare-only",
-   "topic": "billing",
-   "statement": "Hold adjustments apply only to MasterCare payers: recuperative bills the first 24 hours then zero, long-term bills 100 percent for days 1-15, 50 percent for 16-31 and zero from day 32. Every other payer bills in full during a hold. One hold event per hold, with transitions appended to hold_reason_history, and the adjustment must be clipped to each assignment segment rather than applied across the whole period.",
-   "provenance": "documented",
-   "domains": [
-    "billing",
-    "residents"
-   ],
-   "tables": [
-    "billing_profile",
-    "payer_alias",
-    "resident_hold_event"
-   ],
-   "evidence": [
-    {
-     "path": "CLAUDE.md",
-     "heading": "Hold Rules (MasterCare ONLY",
-     "sha": "f5ee2a86ad30cbf5374e1af80938ac8a8b7707c5"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed",
-   "repinned_at": "2026-11-17"
-  },
-  {
-   "id": "inbox-access-is-an-application-rule",
-   "topic": "access",
-   "statement": "communication_thread and communication_message carry a single permissive policy whose predicate is true, so the database returns every thread to any authenticated caller. Who may read which inbox is decided in the application by getAccessibleDepartments / isSupervisorAccess in src/lib/threadAccess.js plus the filterThreadsByAccess safety net, and mirrored in SQL by email_recipient_access() for the suggestions feature only.",
-   "provenance": "documented",
-   "domains": [
-    "communications",
-    "security-access"
-   ],
-   "tables": [
-    "communication_message",
-    "communication_thread"
-   ],
-   "evidence": [
-    {
-     "path": "CLAUDE.md",
-     "heading": "Inbox Access Control",
-     "sha": "34f5a878987a6c34cd9491fa7b63cca2e3274997"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed",
-   "repinned_at": "2026-11-17"
-  },
-  {
-   "id": "invoice-balance-is-the-ar-number",
-   "topic": "billing",
-   "statement": "Outstanding A/R is the sum of accounting_invoice.balance for status open or overdue with balance > 0. Never sum total: payments, credits and write-offs are already applied to balance at write time, and invoice status is immutable once written.",
-   "provenance": "documented",
-   "domains": [
-    "billing",
-    "finance"
-   ],
-   "tables": [
-    "accounting_invoice",
-    "accounting_payment"
-   ],
-   "evidence": [
-    {
-     "path": "CLAUDE.md",
-     "heading": "Outstanding A/R Calculation",
-     "sha": "172f41de0cc600c5315f6d30cec8d4414c1c0701"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed",
-   "repinned_at": "2026-11-17"
-  },
-  {
-   "id": "invoice-numbers-come-from-claim",
-   "topic": "billing",
-   "statement": "Invoice numbers are LLC_CODE-INV-YEAR-SEQ and are always taken from claim_invoice_number(), which allocates from invoice_sequence. Generating one in application code risks duplicates.",
-   "provenance": "documented",
-   "domains": [
-    "billing"
-   ],
-   "tables": [
-    "accounting_invoice",
-    "invoice_sequence"
-   ],
-   "evidence": [
-    {
-     "path": "CLAUDE.md",
-     "heading": "Invoice Number Format",
-     "sha": "d785967ee29ce106a446a2ea8e66ba602813f64e"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed",
-   "repinned_at": "2026-11-17"
-  },
-  {
-   "id": "lead-and-resident-inserts-are-duplicate-guarded",
-   "topic": "pipeline",
-   "statement": "A BEFORE INSERT trigger (guard_duplicate_person) on both lead and resident refuses a strong name/date-of-birth match with a check_violation whose hint is duplicate_person, unless duplicate_override_reason is set, in which case it stamps the matches and writes an administrative note. resident.source_lead_id exempts the lead a resident was converted from. Only INSERT is checked: renaming an existing row into a duplicate is not.",
-   "provenance": "documented",
-   "domains": [
-    "leads-pipeline",
-    "residents"
-   ],
-   "tables": [
-    "lead",
-    "resident"
-   ],
-   "evidence": [
-    {
-     "path": "CLAUDE.md",
-     "heading": "Duplicate person check (leads + residents)",
-     "sha": "23acbb7d7f8d3df87ada9bdad68cf150bebe0d98"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed"
-  },
-  {
-   "id": "llc-id-is-the-finance-key",
-   "topic": "finance",
-   "statement": "llc.llc_id (the LLC-NNNN code, not the uuid) is the canonical key for every invoice, bank account and transaction, and it is derived Assignment -> Facility -> llc_id. resident.llc_id is a denormalised copy and must not be used as the source of truth.",
-   "provenance": "documented",
-   "domains": [
-    "billing",
-    "finance"
-   ],
-   "tables": [
-    "accounting_invoice",
-    "accounting_payment",
-    "bank_account",
-    "facility",
-    "llc"
-   ],
-   "evidence": [
-    {
-     "path": "CLAUDE.md",
-     "heading": "3. ABSOLUTE ARCHITECTURE RULES",
-     "sha": "d9538f3f640fb6c66abbbb9b3eb284cbe7af8e0b"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed"
-  },
-  {
-   "id": "merge-to-main-is-a-production-release",
-   "topic": "deployment",
-   "statement": "Netlify builds and publishes main on every merge, so a merge is a production release. Edge functions are the exception: a merge deploys only the functions declared in supabase/config.toml (today only hold-notification-check), so every other function can drift from main until someone deploys it by hand.",
-   "provenance": "documented",
-   "domains": [
-    "system-support"
-   ],
-   "tables": [],
-   "evidence": [
-    {
-     "path": "CLAUDE.md",
-     "heading": "11. DEPLOYMENT (Netlify)",
-     "sha": "172564e424d62fe5e2d462061ba557892a7269a1"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed",
-   "repinned_at": "2026-11-17"
-  },
-  {
-   "id": "most-business-logic-is-security-definer-sql",
-   "topic": "architecture",
-   "statement": "The database holds 618 functions in public (extension functions excluded) and 376 of them are SECURITY DEFINER: the authorization checks for payouts, loans, legal cases, licensing, weekly insurance checks, room types and more live inside those bodies, which raise 42501 when the caller fails. Reading the client code alone cannot tell you whether a change is permitted.",
-   "provenance": "verified_live",
-   "domains": [
-    "system-support"
-   ],
-   "tables": [],
-   "evidence": [
-    {
-     "path": "docs/agent/context/db-baseline.json",
-     "sha": "c9dd6b47cd73d651a602f766f92f43e3cc0a5934"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed",
-   "how_to_verify": "docs/agent/context/db-baseline.json counts.functions_security_definer, or: select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.prosecdef",
-   "verified_at": "2026-11-17",
-   "max_age_days": 120,
-   "repinned_at": "2026-11-17"
-  },
-  {
-   "id": "netlify-deploy-signal-on-main-is-unobserved",
-   "topic": "deployment",
-   "statement": "Nobody has observed what Netlify posts on a production commit to main: a commit status, a check run, a GitHub deployment, or nothing visible to the gate's token. The release gate treats a missing signal as a failure (deploy.requireSignal is true), so the first live auto-release may pause releases even though the site is fine.",
-   "provenance": "open_question",
-   "domains": [
-    "system-support"
-   ],
-   "tables": [],
-   "evidence": [
-    {
-     "path": "docs/agent/AUTO_RELEASE.md",
-     "sha": "ccec7c947e438531873a733103262e9c17280a26"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed",
-   "what_would_answer_it": "After the next merge to main, read the commit's statuses, check runs and deployments with a token that can see them, and record the names that appear."
-  },
-  {
-   "id": "office-manager-is-an-owner-tier-role",
-   "topic": "roles",
-   "statement": "The functional role office_manager is named Operations Supervisor but carries owner-level access: it is in FULL_ACCESS_ROLES, passes canViewPayRates, sees all five standard inboxes including Admin, and sees every LLC timesheet inbox. The owner confirmed this is intentional (2026-09-11). Do not reason about it from the title.",
-   "provenance": "documented",
-   "domains": [
-    "security-access"
-   ],
-   "tables": [
-    "functional_assignment",
-    "user_profile"
-   ],
-   "evidence": [
-    {
-     "path": "CLAUDE.md",
-     "heading": "10. USER ROLES AND ACCESS",
-     "sha": "a1f510372987d869692cadaf5f277647523f623c"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed",
-   "repinned_at": "2026-11-17"
-  },
-  {
-   "id": "one-payment-row-per-invoice",
-   "topic": "payments",
-   "statement": "One accounting_payment row applies to exactly one invoice. A payment covering several invoices is several rows sharing a reference_number; there is no junction table.",
-   "provenance": "documented",
-   "domains": [
-    "billing",
-    "payments-payroll"
-   ],
-   "tables": [
-    "accounting_invoice",
-    "accounting_payment"
-   ],
-   "evidence": [
-    {
-     "path": "CLAUDE.md",
-     "heading": "3. ABSOLUTE ARCHITECTURE RULES",
-     "sha": "d9538f3f640fb6c66abbbb9b3eb284cbe7af8e0b"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed"
-  },
-  {
-   "id": "protected-paths-are-never-auto-released",
-   "topic": "release",
-   "statement": "The independent release gate can merge eligible tests and routine application changes across the configured source areas. It holds changes to core access control, automatic billing operations and settings, manual money movement, migrations, edge functions, agent controls and deployment configuration. Use of an existing authorized save operation for a discharge comment is routine application work. Changes to the gate or its policy require review.",
-   "provenance": "verified_code",
-   "domains": [
-    "system-support"
-   ],
-   "tables": [],
-   "evidence": [
-    {
-     "path": "scripts/agent/release-policy.json",
-     "sha": "71acfdd923b519f0b12902c6602d318b37e7a7ea"
+      "id": "a-third-of-the-schema-has-no-committed-file",
+      "topic": "migrations",
+      "statement": "83 of the 245 live tables have no CREATE TABLE in any committed migration and 41 more appear only through later ALTERs, because the base schema predates the migration ledger and 239 migrations were applied directly before #806 recovered them. task reached its name by a rename from compliance_task, so it has no create statement either. The committed db-baseline.json is the only in-repo description of those tables' columns.",
+      "provenance": "verified_live",
+      "domains": [
+        "system-support"
+      ],
+      "tables": [
+        "accounting_invoice",
+        "lead",
+        "resident",
+        "staff",
+        "task"
+      ],
+      "evidence": [
+        {
+          "path": "docs/agent/context/db-baseline.json",
+          "sha": "c9dd6b47cd73d651a602f766f92f43e3cc0a5934"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed",
+      "how_to_verify": "node scripts/agent/arch-index.mjs --db-drift, which compares the folded migrations with docs/agent/context/db-baseline.json",
+      "verified_at": "2026-11-17",
+      "max_age_days": 180,
+      "repinned_at": "2026-11-17"
     },
     {
-     "path": "infra/agent/lib/policy.mjs",
-     "sha": "fb273b27869b25767b751f720b391b7ac92dd12b"
+      "id": "assignment-is-the-placement-truth",
+      "topic": "placement",
+      "statement": "A resident's current bed, room and facility are derived from Assignment -> Bed -> Room -> Facility. bed.status is a cache and resident.assigned_facility_id / resident.llc_id are denormalised convenience copies kept in step by sync_resident_from_assignment; none of the three is the source of truth.",
+      "provenance": "documented",
+      "domains": [
+        "residents",
+        "vacancy-facilities"
+      ],
+      "tables": [
+        "assignment",
+        "bed",
+        "facility",
+        "resident",
+        "room"
+      ],
+      "evidence": [
+        {
+          "path": "CLAUDE.md",
+          "heading": "3. ABSOLUTE ARCHITECTURE RULES",
+          "sha": "d9538f3f640fb6c66abbbb9b3eb284cbe7af8e0b"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed"
     },
     {
-     "path": "scripts/agent/lib/releasePolicy.mjs",
-     "sha": "84e5876caa1f0a6cc8f43f874b09ecc50d3ca276"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed"
-  },
-  {
-   "id": "rls-is-not-the-authorization-layer",
-   "topic": "access",
-   "statement": "112 of the 246 policies in live are a permissive ALL policy whose predicate is literally true, on tables including resident, accounting_invoice, accounting_payment, billing_profile, staff, timecard, lead and user_profile. For those tables row-level security grants every authenticated caller full access, and the real gate is the application plus the SECURITY DEFINER functions that wrap writes. A change must never be justified by 'RLS will stop it'.",
-   "provenance": "verified_live",
-   "domains": [
-    "security-access"
-   ],
-   "tables": [],
-   "evidence": [
-    {
-     "path": "docs/agent/context/db-baseline.json",
-     "sha": "c9dd6b47cd73d651a602f766f92f43e3cc0a5934"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed",
-   "how_to_verify": "docs/agent/context/db-baseline.json counts.policies_open_to_any_authenticated_user, or: select count(*) from pg_policies where schemaname='public' and permissive='PERMISSIVE' and cmd='ALL' and qual='true'",
-   "verified_at": "2026-11-17",
-   "max_age_days": 120,
-   "repinned_at": "2026-11-17"
-  },
-  {
-   "id": "schema-reaches-production-only-by-merge",
-   "topic": "migrations",
-   "statement": "A schema change reaches production only by merging a migration file to main, which the Supabase GitHub integration applies incrementally. Applying over the MCP leaves a ledger version with no committed file and every later deploy fails until a file with that exact version lands. New file versions must sort after max(version) in the live ledger.",
-   "provenance": "documented",
-   "domains": [
-    "system-support"
-   ],
-   "tables": [],
-   "evidence": [
-    {
-     "path": "CLAUDE.md",
-     "heading": "0A. DATABASE MIGRATIONS - MANDATORY (how deploys work, and the rules)",
-     "sha": "bc7b241225b2af8bbc330045e1a13d0d6dff8822"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed"
-  },
-  {
-   "id": "task-rls-branches-on-task-type",
-   "topic": "tasks",
-   "statement": "The task policies are a CASE on task_type: legal_case rows require is_legal_exec(), permit_item rows is_exec_projects_access(), licensing_item rows is_licensing_access(), and everything else can_see_task(...). Those shared executive tasks also carry NULL in every party column, which is what keeps the reminder sweep from writing globally readable alert and thread rows about them.",
-   "provenance": "documented",
-   "domains": [
-    "executive-sections",
-    "tasks-alerts"
-   ],
-   "tables": [
-    "task"
-   ],
-   "evidence": [
-    {
-     "path": "CLAUDE.md",
-     "heading": "Executive section & Lawsuits access",
-     "sha": "0a2e3ae3eb376033526ecb6c2dbf4fb70864618f"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed"
-  },
-  {
-   "id": "three-repo-tables-missing-from-live",
-   "topic": "migrations",
-   "statement": "Three tables are created by committed migrations but do not exist in live: med_import_batch, med_import_line and schedule_import_raw. No committed file drops them, so either the migration never reached production or they were dropped directly. Treat any code that reads them as broken until this is settled.",
-   "provenance": "open_question",
-   "domains": [
-    "system-support"
-   ],
-   "tables": [],
-   "evidence": [
-    {
-     "path": "docs/agent/context/db-baseline.json",
-     "sha": "c9dd6b47cd73d651a602f766f92f43e3cc0a5934"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed",
-   "what_would_answer_it": "select to_regclass('public.med_import_batch'), and look for versions 20260703000000 and 20260710195612 in supabase_migrations.schema_migrations; if they are applied but the tables are gone they were dropped outside a file.",
-   "repinned_at": "2026-11-17"
-  },
-  {
-   "id": "ticket-assessment-replaces-legacy-triage",
-   "topic": "support",
-   "statement": "An eligible support ticket is dispatched to GitHub as an assessment assignment (mode=assess) with no administrator translating it, and the structured assessment recorded in ai_developer_assessment - not support_ticket.ai_diagnosis - is the engineering evidence for that ticket. An assessment changes no file; ai_dev_assess_problem() refuses a block it cannot read, a code_change with no acceptance criterion, or a classification outside the eight allowed values. assess_enabled is off by default and the cron job ai-dev-assess-tickets is registered inactive.",
-   "provenance": "verified_code",
-   "domains": [
-    "system-support"
-   ],
-   "tables": [
-    "support_ticket"
-   ],
-   "evidence": [
-    {
-     "path": "supabase/migrations/20261118030000_ai_developer_ticket_assessment.sql",
-     "sha": "610414219b01de82e2c6cfa109d1f9f43a95cbbc"
+      "id": "bed-lease-has-no-write-gate-by-decision",
+      "topic": "roles",
+      "statement": "Bed Lease has no role check at any layer: the action buttons carry none, the four RPCs behind them are SECURITY DEFINER granted to authenticated with no role test, and reaching the route is the access. The owner confirmed this is deliberate (2026-09-16), and permissions.facilitiesNav.test.js pins it, including that no src/components/bedlease file has grown a gate.",
+      "provenance": "documented",
+      "domains": [
+        "executive-sections",
+        "finance"
+      ],
+      "tables": [
+        "bed_lease_facility",
+        "bed_lease_payout_payment",
+        "bed_lease_resident"
+      ],
+      "evidence": [
+        {
+          "path": "CLAUDE.md",
+          "heading": "Bed Lease access",
+          "sha": "a3ffdca6ef8931dc9866c2ca20b687a20c1c879e"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed"
     },
     {
-     "path": "src/lib/aiDeveloperAssessment.js",
-     "sha": "2b57c2843fbefc2514982c99480ab0e0df60c05f"
+      "id": "billing-never-controls-occupancy",
+      "topic": "billing",
+      "statement": "A billing_profile row never affects roster counts or placement status. Billing is assignment-driven (billing = profile x assignment segments) and profiles are not cloned on transfer.",
+      "provenance": "documented",
+      "domains": [
+        "billing",
+        "residents"
+      ],
+      "tables": [
+        "assignment",
+        "billing_profile"
+      ],
+      "evidence": [
+        {
+          "path": "CLAUDE.md",
+          "heading": "3. ABSOLUTE ARCHITECTURE RULES",
+          "sha": "d9538f3f640fb6c66abbbb9b3eb284cbe7af8e0b"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed"
     },
     {
-     "path": "docs/agent/TICKET_ASSESSMENT.md",
-     "sha": "86e39e8dd57aa4f5a720934e1697909e30d7f005"
-    }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-b",
-   "repinned_at": "2026-11-17"
-  },
-  {
-   "id": "writes-go-through-paginated-fetch",
-   "topic": "data-access",
-   "statement": "Supabase returns at most 1000 rows per request and does so silently, so any read that can exceed that must use listAll / filterAll / paginate from src/lib/paginatedFetch.js. scripts/lint-fetch-limits.mjs fails the build on a raw call with a limit of 1000 or more.",
-   "provenance": "verified_code",
-   "domains": [
-    "lib-shared"
-   ],
-   "tables": [],
-   "evidence": [
-    {
-     "path": "src/lib/paginatedFetch.js",
-     "sha": "b3dc2cb5070a34ca67927aa758062a538f571174"
+      "id": "calendar-dates-are-pacific",
+      "topic": "dates",
+      "statement": "Supabase runs in UTC, so current_date, now()::date and new Date().toISOString().slice(0,10) all give the UTC date, which is tomorrow between about 16:00 PT and midnight. Calendar dates must come from (now() at time zone 'America/Los_Angeles')::date in SQL or todayLA() from src/lib/dateLA.js on the client; an ESLint rule errors on the ISO-slice forms.",
+      "provenance": "documented",
+      "domains": [
+        "billing",
+        "lib-shared"
+      ],
+      "tables": [],
+      "evidence": [
+        {
+          "path": "CLAUDE.md",
+          "heading": "3. ABSOLUTE ARCHITECTURE RULES",
+          "sha": "d9538f3f640fb6c66abbbb9b3eb284cbe7af8e0b"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed"
     },
     {
-     "path": "scripts/lint-fetch-limits.mjs",
-     "sha": "ad62e1a711a718b2cc38adfc14740c3c623cfc0c"
+      "id": "do-block-ddl-is-partly-invisible",
+      "topic": "migrations",
+      "statement": "The migration fold reads 112 statements inside DO blocks but 414 more are dynamic (execute format, built strings) and cannot be read statically, which is why the repo-derived model finds 14 cron jobs where live has 43. Any claim that an object does not exist must be checked against db-baseline.json, not against the folded migrations alone.",
+      "provenance": "verified_code",
+      "domains": [
+        "system-support"
+      ],
+      "tables": [],
+      "evidence": [
+        {
+          "path": "infra/agent/lib/dbIndex.mjs",
+          "sha": "a88277c0999ffa54a1a9e831a16bb12838d628ef"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed",
+      "repinned_at": "2026-11-17"
+    },
+    {
+      "id": "facility-credential-reveal-gate-is-inconsistent",
+      "topic": "access",
+      "statement": "reveal_facility_credential and save_facility_credential are SECURITY DEFINER and still gate 'license' lookups on _can_access_ssn() plus a PIN, not on is_facility_licensing_access() like the rest of the care-home licensing tables. The owner has this recorded as a known gap with a follow-up pending.",
+      "provenance": "open_question",
+      "domains": [
+        "compliance-documents",
+        "security-access"
+      ],
+      "tables": [
+        "facility_license"
+      ],
+      "evidence": [
+        {
+          "path": "CLAUDE.md",
+          "heading": "Executive section & Lawsuits access",
+          "sha": "0a2e3ae3eb376033526ecb6c2dbf4fb70864618f"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed",
+      "what_would_answer_it": "An owner decision on which predicate should guard license credentials, then one migration that changes both functions and a test that pins the chosen gate."
+    },
+    {
+      "id": "hold-rules-are-mastercare-only",
+      "topic": "billing",
+      "statement": "Hold adjustments apply only to MasterCare payers: recuperative bills the first 24 hours then zero, long-term bills 100 percent for days 1-15, 50 percent for 16-31 and zero from day 32. Every other payer bills in full during a hold. One hold event per hold, with transitions appended to hold_reason_history, and the adjustment must be clipped to each assignment segment rather than applied across the whole period.",
+      "provenance": "documented",
+      "domains": [
+        "billing",
+        "residents"
+      ],
+      "tables": [
+        "billing_profile",
+        "payer_alias",
+        "resident_hold_event"
+      ],
+      "evidence": [
+        {
+          "path": "CLAUDE.md",
+          "heading": "Hold Rules (MasterCare ONLY",
+          "sha": "f5ee2a86ad30cbf5374e1af80938ac8a8b7707c5"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed",
+      "repinned_at": "2026-11-17"
+    },
+    {
+      "id": "inbox-access-is-an-application-rule",
+      "topic": "access",
+      "statement": "communication_thread and communication_message carry a single permissive policy whose predicate is true, so the database returns every thread to any authenticated caller. Who may read which inbox is decided in the application by getAccessibleDepartments / isSupervisorAccess in src/lib/threadAccess.js plus the filterThreadsByAccess safety net, and mirrored in SQL by email_recipient_access() for the suggestions feature only.",
+      "provenance": "documented",
+      "domains": [
+        "communications",
+        "security-access"
+      ],
+      "tables": [
+        "communication_message",
+        "communication_thread"
+      ],
+      "evidence": [
+        {
+          "path": "CLAUDE.md",
+          "heading": "Inbox Access Control",
+          "sha": "34f5a878987a6c34cd9491fa7b63cca2e3274997"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed",
+      "repinned_at": "2026-11-17"
+    },
+    {
+      "id": "invoice-balance-is-the-ar-number",
+      "topic": "billing",
+      "statement": "Outstanding A/R is the sum of accounting_invoice.balance for status open or overdue with balance > 0. Never sum total: payments, credits and write-offs are already applied to balance at write time, and invoice status is immutable once written.",
+      "provenance": "documented",
+      "domains": [
+        "billing",
+        "finance"
+      ],
+      "tables": [
+        "accounting_invoice",
+        "accounting_payment"
+      ],
+      "evidence": [
+        {
+          "path": "CLAUDE.md",
+          "heading": "Outstanding A/R Calculation",
+          "sha": "172f41de0cc600c5315f6d30cec8d4414c1c0701"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed",
+      "repinned_at": "2026-11-17"
+    },
+    {
+      "id": "invoice-numbers-come-from-claim",
+      "topic": "billing",
+      "statement": "Invoice numbers are LLC_CODE-INV-YEAR-SEQ and are always taken from claim_invoice_number(), which allocates from invoice_sequence. Generating one in application code risks duplicates.",
+      "provenance": "documented",
+      "domains": [
+        "billing"
+      ],
+      "tables": [
+        "accounting_invoice",
+        "invoice_sequence"
+      ],
+      "evidence": [
+        {
+          "path": "CLAUDE.md",
+          "heading": "Invoice Number Format",
+          "sha": "d785967ee29ce106a446a2ea8e66ba602813f64e"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed",
+      "repinned_at": "2026-11-17"
+    },
+    {
+      "id": "lead-and-resident-inserts-are-duplicate-guarded",
+      "topic": "pipeline",
+      "statement": "A BEFORE INSERT trigger (guard_duplicate_person) on both lead and resident refuses a strong name/date-of-birth match with a check_violation whose hint is duplicate_person, unless duplicate_override_reason is set, in which case it stamps the matches and writes an administrative note. resident.source_lead_id exempts the lead a resident was converted from. Only INSERT is checked: renaming an existing row into a duplicate is not.",
+      "provenance": "documented",
+      "domains": [
+        "leads-pipeline",
+        "residents"
+      ],
+      "tables": [
+        "lead",
+        "resident"
+      ],
+      "evidence": [
+        {
+          "path": "CLAUDE.md",
+          "heading": "Duplicate person check (leads + residents)",
+          "sha": "23acbb7d7f8d3df87ada9bdad68cf150bebe0d98"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed"
+    },
+    {
+      "id": "llc-id-is-the-finance-key",
+      "topic": "finance",
+      "statement": "llc.llc_id (the LLC-NNNN code, not the uuid) is the canonical key for every invoice, bank account and transaction, and it is derived Assignment -> Facility -> llc_id. resident.llc_id is a denormalised copy and must not be used as the source of truth.",
+      "provenance": "documented",
+      "domains": [
+        "billing",
+        "finance"
+      ],
+      "tables": [
+        "accounting_invoice",
+        "accounting_payment",
+        "bank_account",
+        "facility",
+        "llc"
+      ],
+      "evidence": [
+        {
+          "path": "CLAUDE.md",
+          "heading": "3. ABSOLUTE ARCHITECTURE RULES",
+          "sha": "d9538f3f640fb6c66abbbb9b3eb284cbe7af8e0b"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed"
+    },
+    {
+      "id": "merge-to-main-is-a-production-release",
+      "topic": "deployment",
+      "statement": "Netlify builds and publishes main on every merge, so a merge is a production release. Edge functions are the exception: a merge deploys only the functions declared in supabase/config.toml (today only hold-notification-check), so every other function can drift from main until someone deploys it by hand.",
+      "provenance": "documented",
+      "domains": [
+        "system-support"
+      ],
+      "tables": [],
+      "evidence": [
+        {
+          "path": "CLAUDE.md",
+          "heading": "11. DEPLOYMENT (Netlify)",
+          "sha": "172564e424d62fe5e2d462061ba557892a7269a1"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed",
+      "repinned_at": "2026-11-17"
+    },
+    {
+      "id": "most-business-logic-is-security-definer-sql",
+      "topic": "architecture",
+      "statement": "The database holds 618 functions in public (extension functions excluded) and 376 of them are SECURITY DEFINER: the authorization checks for payouts, loans, legal cases, licensing, weekly insurance checks, room types and more live inside those bodies, which raise 42501 when the caller fails. Reading the client code alone cannot tell you whether a change is permitted.",
+      "provenance": "verified_live",
+      "domains": [
+        "system-support"
+      ],
+      "tables": [],
+      "evidence": [
+        {
+          "path": "docs/agent/context/db-baseline.json",
+          "sha": "c9dd6b47cd73d651a602f766f92f43e3cc0a5934"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed",
+      "how_to_verify": "docs/agent/context/db-baseline.json counts.functions_security_definer, or: select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.prosecdef",
+      "verified_at": "2026-11-17",
+      "max_age_days": 120,
+      "repinned_at": "2026-11-17"
+    },
+    {
+      "id": "netlify-deploy-signal-on-main-is-unobserved",
+      "topic": "deployment",
+      "statement": "Nobody has observed what Netlify posts on a production commit to main: a commit status, a check run, a GitHub deployment, or nothing visible to the gate's token. The release gate treats a missing signal as a failure (deploy.requireSignal is true), so the first live auto-release may pause releases even though the site is fine.",
+      "provenance": "open_question",
+      "domains": [
+        "system-support"
+      ],
+      "tables": [],
+      "evidence": [
+        {
+          "path": "docs/agent/AUTO_RELEASE.md",
+          "sha": "ccec7c947e438531873a733103262e9c17280a26"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed",
+      "what_would_answer_it": "After the next merge to main, read the commit's statuses, check runs and deployments with a token that can see them, and record the names that appear."
+    },
+    {
+      "id": "office-manager-is-an-owner-tier-role",
+      "topic": "roles",
+      "statement": "The functional role office_manager is named Operations Supervisor but carries owner-level access: it is in FULL_ACCESS_ROLES, passes canViewPayRates, sees all five standard inboxes including Admin, and sees every LLC timesheet inbox. The owner confirmed this is intentional (2026-09-11). Do not reason about it from the title.",
+      "provenance": "documented",
+      "domains": [
+        "security-access"
+      ],
+      "tables": [
+        "functional_assignment",
+        "user_profile"
+      ],
+      "evidence": [
+        {
+          "path": "CLAUDE.md",
+          "heading": "10. USER ROLES AND ACCESS",
+          "sha": "a1f510372987d869692cadaf5f277647523f623c"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed",
+      "repinned_at": "2026-11-17"
+    },
+    {
+      "id": "one-payment-row-per-invoice",
+      "topic": "payments",
+      "statement": "One accounting_payment row applies to exactly one invoice. A payment covering several invoices is several rows sharing a reference_number; there is no junction table.",
+      "provenance": "documented",
+      "domains": [
+        "billing",
+        "payments-payroll"
+      ],
+      "tables": [
+        "accounting_invoice",
+        "accounting_payment"
+      ],
+      "evidence": [
+        {
+          "path": "CLAUDE.md",
+          "heading": "3. ABSOLUTE ARCHITECTURE RULES",
+          "sha": "d9538f3f640fb6c66abbbb9b3eb284cbe7af8e0b"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed"
+    },
+    {
+      "id": "protected-paths-are-never-auto-released",
+      "topic": "release",
+      "statement": "The independent release gate can merge eligible tests and routine application changes across the configured source areas. It holds changes to core access control, automatic billing operations and settings, manual money movement, migrations, edge functions, agent controls and deployment configuration. Use of an existing authorized save operation for a discharge comment is routine application work. Changes to the gate or its policy require review. Eligible workflows use the frontend_allowlist category. Test-only changes still use test_only and may not remove existing assertions. The named manual-posting files may be drafted and remain blocked for automatic release under MANUAL_BILLING_REVIEW.",
+      "provenance": "verified_code",
+      "domains": [
+        "system-support"
+      ],
+      "tables": [],
+      "evidence": [
+        {
+          "path": "scripts/agent/release-policy.json",
+          "sha": "71acfdd923b519f0b12902c6602d318b37e7a7ea"
+        },
+        {
+          "path": "infra/agent/lib/policy.mjs",
+          "sha": "fb273b27869b25767b751f720b391b7ac92dd12b"
+        },
+        {
+          "path": "scripts/agent/lib/releasePolicy.mjs",
+          "sha": "84e5876caa1f0a6cc8f43f874b09ecc50d3ca276"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed",
+      "repinned_at": "2026-11-25"
+    },
+    {
+      "id": "rls-is-not-the-authorization-layer",
+      "topic": "access",
+      "statement": "112 of the 246 policies in live are a permissive ALL policy whose predicate is literally true, on tables including resident, accounting_invoice, accounting_payment, billing_profile, staff, timecard, lead and user_profile. For those tables row-level security grants every authenticated caller full access, and the real gate is the application plus the SECURITY DEFINER functions that wrap writes. A change must never be justified by 'RLS will stop it'.",
+      "provenance": "verified_live",
+      "domains": [
+        "security-access"
+      ],
+      "tables": [],
+      "evidence": [
+        {
+          "path": "docs/agent/context/db-baseline.json",
+          "sha": "c9dd6b47cd73d651a602f766f92f43e3cc0a5934"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed",
+      "how_to_verify": "docs/agent/context/db-baseline.json counts.policies_open_to_any_authenticated_user, or: select count(*) from pg_policies where schemaname='public' and permissive='PERMISSIVE' and cmd='ALL' and qual='true'",
+      "verified_at": "2026-11-17",
+      "max_age_days": 120,
+      "repinned_at": "2026-11-17"
+    },
+    {
+      "id": "schema-reaches-production-only-by-merge",
+      "topic": "migrations",
+      "statement": "A schema change reaches production only by merging a migration file to main, which the Supabase GitHub integration applies incrementally. Applying over the MCP leaves a ledger version with no committed file and every later deploy fails until a file with that exact version lands. New file versions must sort after max(version) in the live ledger.",
+      "provenance": "documented",
+      "domains": [
+        "system-support"
+      ],
+      "tables": [],
+      "evidence": [
+        {
+          "path": "CLAUDE.md",
+          "heading": "0A. DATABASE MIGRATIONS - MANDATORY (how deploys work, and the rules)",
+          "sha": "bc7b241225b2af8bbc330045e1a13d0d6dff8822"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed"
+    },
+    {
+      "id": "task-rls-branches-on-task-type",
+      "topic": "tasks",
+      "statement": "The task policies are a CASE on task_type: legal_case rows require is_legal_exec(), permit_item rows is_exec_projects_access(), licensing_item rows is_licensing_access(), and everything else can_see_task(...). Those shared executive tasks also carry NULL in every party column, which is what keeps the reminder sweep from writing globally readable alert and thread rows about them.",
+      "provenance": "documented",
+      "domains": [
+        "executive-sections",
+        "tasks-alerts"
+      ],
+      "tables": [
+        "task"
+      ],
+      "evidence": [
+        {
+          "path": "CLAUDE.md",
+          "heading": "Executive section & Lawsuits access",
+          "sha": "0a2e3ae3eb376033526ecb6c2dbf4fb70864618f"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed"
+    },
+    {
+      "id": "three-repo-tables-missing-from-live",
+      "topic": "migrations",
+      "statement": "Three tables are created by committed migrations but do not exist in live: med_import_batch, med_import_line and schedule_import_raw. No committed file drops them, so either the migration never reached production or they were dropped directly. Treat any code that reads them as broken until this is settled.",
+      "provenance": "open_question",
+      "domains": [
+        "system-support"
+      ],
+      "tables": [],
+      "evidence": [
+        {
+          "path": "docs/agent/context/db-baseline.json",
+          "sha": "c9dd6b47cd73d651a602f766f92f43e3cc0a5934"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed",
+      "what_would_answer_it": "select to_regclass('public.med_import_batch'), and look for versions 20260703000000 and 20260710195612 in supabase_migrations.schema_migrations; if they are applied but the tables are gone they were dropped outside a file.",
+      "repinned_at": "2026-11-17"
+    },
+    {
+      "id": "ticket-assessment-replaces-legacy-triage",
+      "topic": "support",
+      "statement": "An eligible support ticket is dispatched to GitHub as an assessment assignment (mode=assess) with no administrator translating it, and the structured assessment recorded in ai_developer_assessment - not support_ticket.ai_diagnosis - is the engineering evidence for that ticket. An assessment changes no file; ai_dev_assess_problem() refuses a block it cannot read, a code_change with no acceptance criterion, or a classification outside the eight allowed values. assess_enabled is off by default and the cron job ai-dev-assess-tickets is registered inactive.",
+      "provenance": "verified_code",
+      "domains": [
+        "system-support"
+      ],
+      "tables": [
+        "support_ticket"
+      ],
+      "evidence": [
+        {
+          "path": "supabase/migrations/20261118030000_ai_developer_ticket_assessment.sql",
+          "sha": "610414219b01de82e2c6cfa109d1f9f43a95cbbc"
+        },
+        {
+          "path": "src/lib/aiDeveloperAssessment.js",
+          "sha": "2b57c2843fbefc2514982c99480ab0e0df60c05f"
+        },
+        {
+          "path": "docs/agent/TICKET_ASSESSMENT.md",
+          "sha": "86e39e8dd57aa4f5a720934e1697909e30d7f005"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-b",
+      "repinned_at": "2026-11-17"
+    },
+    {
+      "id": "writes-go-through-paginated-fetch",
+      "topic": "data-access",
+      "statement": "Supabase returns at most 1000 rows per request and does so silently, so any read that can exceed that must use listAll / filterAll / paginate from src/lib/paginatedFetch.js. scripts/lint-fetch-limits.mjs fails the build on a raw call with a limit of 1000 or more.",
+      "provenance": "verified_code",
+      "domains": [
+        "lib-shared"
+      ],
+      "tables": [],
+      "evidence": [
+        {
+          "path": "src/lib/paginatedFetch.js",
+          "sha": "b3dc2cb5070a34ca67927aa758062a538f571174"
+        },
+        {
+          "path": "scripts/lint-fetch-limits.mjs",
+          "sha": "ad62e1a711a718b2cc38adfc14740c3c623cfc0c"
+        }
+      ],
+      "added_at": "2026-11-17",
+      "added_by": "stage-a-seed"
     }
-   ],
-   "added_at": "2026-11-17",
-   "added_by": "stage-a-seed"
-  }
- ]
+  ]
 }
