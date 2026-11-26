@@ -15,6 +15,8 @@ begin
   select p.oid, p.proacl::text as acl, p.prosecdef as definer, (p.prorettype = 'trigger'::regtype) as is_trigger, p.proname,
          has_function_privilege('anon', p.oid, 'EXECUTE') as anon_exec, has_function_privilege('authenticated', p.oid, 'EXECUTE') as auth_exec
   from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prokind = 'f';
+  -- the checks below read this table while running as anon / authenticated / service_role
+  grant select on _pre_acl to anon, authenticated, service_role;
   select count(*) filter (where definer and anon_exec), count(*) filter (where definer and anon_exec and not is_trigger), count(*) filter (where definer and anon_exec and is_trigger)
     into v_pre_all, v_pre_nt, v_pre_tr from _pre_acl;
 
@@ -61,7 +63,7 @@ begin
   -- 6. REAL calls (only if every catalog check above passed)
   if v_fail = 0 then
     -- 6a. signed out: every changed regular function, every trigger function and run_late_fees(date) is refused before any body runs
-    for s in select p.oid::regprocedure::text from _pre_acl b join pg_proc p on p.oid=b.oid where b.acl is distinct from p.proacl::text order by 1 loop
+    for s in select p.oid::regprocedure::text from _pre_acl b join pg_proc p on p.oid=b.oid where b.acl is distinct from p.proacl::text and p.oid <> v_late order by 1 loop
       v_oid := s::regprocedure;
       select 'select '||p.oid::regproc::text||'('||coalesce(string_agg('null::'||t::regtype::text, ',' order by o),'')||')' into v_call
         from pg_proc p left join lateral unnest(p.proargtypes::oid[]) with ordinality as a(t,o) on true where p.oid=v_oid group by p.oid;
@@ -72,13 +74,22 @@ begin
       end;
     end loop;
     reset role;
-    -- 6b. signed in with no rights: run_late_fees(date) is refused; the others are still allowed (privilege check as that role)
+    -- 6b. signed in with no rights: run_late_fees(date) is refused (catalog check); the others are still allowed (privilege check as that role)
     perform set_config('request.jwt.claims', json_build_object('sub',v_uid,'role','authenticated')::text, true);
-    begin
-      set local role authenticated; perform public.run_late_fees(current_date); reset role; v_fail:=v_fail+1; v_report:=v_report||E'\nFAIL signed-in ran run_late_fees(date)';
-    exception when insufficient_privilege then reset role; v_pass:=v_pass+1;
-    when others then reset role; v_fail:=v_fail+1; v_report:=v_report||E'\nFAIL signed-in call to run_late_fees(date) failed another way: '||sqlstate;
-    end;
+    -- run_late_fees(date) is NOT called for real: run_late_fees(date) and run_late_fees(date, boolean) both accept a one-date call,
+    -- so the call is ambiguous. Its access is checked from the catalog under each role instead.
+    set local role anon;
+    v_n := (case when has_function_privilege(current_user, v_late, 'EXECUTE') then 1 else 0 end);
+    reset role;
+    if v_n = 0 then v_pass:=v_pass+1; else v_fail:=v_fail+1; v_report:=v_report||E'\nFAIL anon can still run run_late_fees(date)'; end if;
+    set local role authenticated;
+    v_n := (case when has_function_privilege(current_user, v_late, 'EXECUTE') then 1 else 0 end);
+    reset role;
+    if v_n = 0 then v_pass:=v_pass+1; else v_fail:=v_fail+1; v_report:=v_report||E'\nFAIL a signed-in login can still run run_late_fees(date)'; end if;
+    set local role service_role;
+    v_n := (case when has_function_privilege(current_user, v_late, 'EXECUTE') then 1 else 0 end);
+    reset role;
+    if v_n = 1 then v_pass:=v_pass+1; else v_fail:=v_fail+1; v_report:=v_report||E'\nFAIL service_role cannot run run_late_fees(date)'; end if;
     reset role;
     set local role authenticated;
     select count(*) into v_n from _pre_acl b join pg_proc p on p.oid=b.oid where b.acl is distinct from p.proacl::text and p.oid <> v_late and not has_function_privilege(current_user, p.oid, 'EXECUTE');
