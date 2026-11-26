@@ -125,3 +125,8 @@ begin
   return jsonb_build_object('reused', false, 'link_id', l.id, 'ref', l.ref, 'seq', l.seq, 'status', l.status,
                             'release_auto', v_release, 'work', case when v_is_followup then 'followup' else 'assessment' end);
 end $function$;
+
+revoke all on function public.ai_dev_implement_candidates(integer) from public, anon, authenticated;
+grant execute on function public.ai_dev_implement_candidates(integer) to service_role;
+revoke all on function public.ai_dev_implement_reserve(uuid, text) from public, anon, authenticated;
+grant execute on function public.ai_dev_implement_reserve(uuid, text) to service_role;
