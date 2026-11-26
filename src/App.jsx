@@ -34,17 +34,29 @@ const path = typeof window !== 'undefined' ? window.location.pathname : '';
 const IS_PAY_ROUTE = path.startsWith('/pay/');
 const IS_PNI_PAY_ROUTE = path.startsWith('/pay-pni/');
 const IS_ENROLL_ROUTE = path.startsWith('/enroll/');
+// /privacy — the public Privacy Policy. Static text, no login, no Supabase.
+// Matches '/privacy' and '/privacy/' only, so no other path can reach it.
+const IS_PRIVACY_ROUTE = path === '/privacy' || path === '/privacy/';
 
 const PayPage = React.lazy(() => import('@/pages/PayPage'));
 const PniPayPage = React.lazy(() => import('@/pages/PniPayPage'));
 const EnrollAutopayPage = React.lazy(() => import('@/pages/EnrollAutopayPage'));
+const PrivacyPolicy = React.lazy(() => import('@/pages/PrivacyPolicy'));
 
 export default function App() {
-  if (!IS_PAY_ROUTE && !IS_PNI_PAY_ROUTE && !IS_ENROLL_ROUTE) return <PreAuthBoot />;
+  if (!IS_PAY_ROUTE && !IS_PNI_PAY_ROUTE && !IS_ENROLL_ROUTE && !IS_PRIVACY_ROUTE) return <PreAuthBoot />;
 
   return (
     <Suspense fallback={<div style={{ minHeight: '100vh', background: '#f8fafc' }} />}>
-      {IS_PAY_ROUTE ? <PayPage /> : IS_PNI_PAY_ROUTE ? <PniPayPage /> : <EnrollAutopayPage />}
+      {IS_PRIVACY_ROUTE ? (
+        <PrivacyPolicy />
+      ) : IS_PAY_ROUTE ? (
+        <PayPage />
+      ) : IS_PNI_PAY_ROUTE ? (
+        <PniPayPage />
+      ) : (
+        <EnrollAutopayPage />
+      )}
     </Suspense>
   );
 }
