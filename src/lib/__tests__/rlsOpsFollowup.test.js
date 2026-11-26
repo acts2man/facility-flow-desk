@@ -5,6 +5,7 @@ import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { canAccess } from "@/lib/permissions";
+import { PERSONAS, canComposeFor, composeExpectationsSql } from "../../../supabase/tests/rls_ops_followup/composePersonas.js";
 
 const ROOT = path.resolve(__dirname, "../../..");
 const SUFFIX = "_rls_ops_followup_invoice_sequence_billing_contact.sql";
@@ -14,6 +15,7 @@ const STMTS = MIG.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n
 const RB = fs.readFileSync(path.join(ROOT, "supabase/rollbacks", MIG_FILE.replace(SUFFIX, "_rollback" + SUFFIX)), "utf8");
 const LIVE = fs.readFileSync(path.join(ROOT, "supabase/tests/rls_ops_followup/02_live_rollback_test.sql"), "utf8");
 const AFTER = fs.readFileSync(path.join(ROOT, "supabase/tests/rls_ops_followup/02_after.sql"), "utf8");
+const GEN_PATH = path.join(ROOT, "supabase/tests/rls_ops_followup/compose_expectations.sql");
 const POST = fs.readFileSync(path.join(ROOT, "supabase/tests/rls_ops_followup/03_post_merge_check.sql"), "utf8");
 const PLANS = fs.readFileSync(path.join(ROOT, "docs/agent/RLS_OPS_LANE_PLANS.md"), "utf8");
 
@@ -107,32 +109,88 @@ describe("billing_contact: reads = finance + compose seats, writes = the finance
     expect(STMTS).toContain("revoke all on function public.can_read_billing_contacts() from public, anon;");
     expect(STMTS).toContain("grant execute on function public.can_read_billing_contacts() to authenticated, service_role;");
   });
-  it("the SQL compose list matches what the app lets open /communications, role by role", () => {
+  // every role the app knows about: the keys of ROLE_NAV_ACCESS (read from the source) plus the blanket roles and the odd ones
+  const KNOWN_ROLES = (() => {
+    const perms = fs.readFileSync(path.join(ROOT, "src/lib/permissions.js"), "utf8");
+    const block = perms.slice(perms.indexOf("export const ROLE_NAV_ACCESS = {"));
+    const keys = [...block.slice(0, block.indexOf("\n};")).matchAll(/^  (\w+): (?:\[|null)/gm)].map((m) => m[1]);
+    return [...new Set([...keys, "app_manager", "executive_director", "office_manager", "compliance_manager", "it_department", "accounting_manager",
+      "resident_services_coordinator", "placement_agent", "home_director", "care_home_director", "home_admin", "caregiver", "care_home_staff", "operations"])];
+  })();
+  const gateLists = () => {
     const g = gateBody();
-    const primary = sqlRoles(g.slice(g.indexOf("normalize_role(fa.assigned_role) in"), g.indexOf("or coalesce(fa.additional_roles")));
-    const addStart = g.indexOf("?| array[");
-    const additional = sqlRoles(g.slice(addStart, g.indexOf("or exists (select 1", addStart)));
-    expect(additional.sort()).toEqual(primary.slice().sort());
-    const allRoles = ["app_manager", "executive_director", "office_manager", "compliance_manager", "it_department", "accounting_manager",
-      "resident_services_coordinator", "placement_agent", "home_director", "care_home_director", "home_admin", "caregiver", "care_home_staff"];
-    for (const role of allRoles) {
-      const inSql = primary.includes(role);
-      const inApp = canAccess(role, "user", "/communications", [], []);
-      expect({ role, inSql }).toEqual({ role, inSql: inApp });
+    const pStart = g.indexOf("normalize_role(fa.assigned_role) in");
+    const primary = sqlRoles(g.slice(pStart, g.indexOf("or (normalize_role(fa.assigned_role) is not null", pStart)));
+    const aStart = g.indexOf("?| array[");
+    const additional = sqlRoles(g.slice(aStart, g.indexOf("])", aStart)));
+    return { g, primary, additional };
+  };
+  it("the SQL PRIMARY-role list is exactly the roles canAccess lets open /communications on their own", () => {
+    const { primary } = gateLists();
+    const fromApp = KNOWN_ROLES.filter((r) => canAccess(r, "user", "/communications", [], [])).sort();
+    expect(primary.slice().sort()).toEqual(fromApp);
+    expect(fromApp.length).toBeGreaterThan(0);
+  });
+  it("the SQL ADDITIONAL-role list is exactly the roles canAccess counts as an additional role (canAccess called WITH additional roles)", () => {
+    const { additional } = gateLists();
+    // home_director gets nothing for /communications by itself, so any access here comes from the additional role alone
+    expect(canAccess("home_director", "user", "/communications", [], [])).toBe(false);
+    const fromApp = KNOWN_ROLES.filter((r) => canAccess("home_director", "user", "/communications", [r], [])).sort();
+    expect(additional.slice().sort()).toEqual(fromApp);
+    expect(fromApp).toEqual(["accounting_manager", "it_department", "placement_agent", "resident_services_coordinator"]);
+  });
+  it("the four blanket roles give NOTHING as an additional role (the reviewer's defect), and the SQL does not list them", () => {
+    const { additional } = gateLists();
+    for (const r of ["app_manager", "executive_director", "office_manager", "compliance_manager"]) {
+      expect(canAccess("home_director", "user", "/communications", [r], [])).toBe(false);
+      expect(canAccess("caregiver", "user", "/communications", [r], ["Residents"])).toBe(false);
+      expect(additional).not.toContain(r);
     }
-    // the Communications tab grant opens it, an unrelated grant does not
+    expect(canAccess("home_director", "user", "/communications", ["app_manager", "executive_director", "office_manager", "compliance_manager"], [])).toBe(false);
+  });
+  it("with NO functional role, additional roles and tab grants count for nothing; only a platform admin gets in (canAccess called with no role)", () => {
+    expect(canAccess(null, "user", "/communications", ["placement_agent", "it_department", "accounting_manager"], ["Communications"])).toBe(false);
+    expect(canAccess(undefined, "user", "/communications", [], ["Communications"])).toBe(false);
+    expect(canAccess("", "user", "/communications", ["placement_agent"], ["Communications"])).toBe(false);
+    expect(canAccess(null, "user", "/communications", [], [])).toBe(false);
+    expect(canAccess(null, "admin", "/communications", [], [])).toBe(true);
+    // the same tab grant WITH a functional role does open it
     expect(canAccess("home_director", "user", "/communications", [], ["Communications"])).toBe(true);
     expect(canAccess("home_director", "user", "/communications", [], ["Residents", "Documents"])).toBe(false);
-    expect(g).toContain("tok = 'Communications'");
-    // a platform admin with no functional role (canAccess fallback)
-    expect(canAccess(null, "admin", "/communications", [], [])).toBe(true);
-    expect(g).toContain("fa.assigned_role is null and up.role = 'admin'");
-  });
-  it("the live proof's compose list is the migration's list", () => {
+    // and the SQL says the same: additional roles and the tab grant need a functional role; the admin arm needs none
     const g = gateBody();
-    const primary = sqlRoles(g.slice(g.indexOf("normalize_role(fa.assigned_role) in"), g.indexOf("or coalesce(fa.additional_roles"))).sort();
-    const m = LIVE.match(/function pg_temp\.compose[\s\S]*?p\.prim in \(([^)]*)\)/);
-    expect(sqlRoles(m[1]).sort()).toEqual(primary);
+    const addlArm = g.slice(g.indexOf("or (normalize_role(fa.assigned_role) is not null"), g.indexOf("-- the Communications tab grant") > 0 ? undefined : undefined);
+    expect(g).toMatch(/normalize_role\(fa\.assigned_role\) is not null\s+and coalesce\(fa\.additional_roles/);
+    expect(g).toMatch(/normalize_role\(fa\.assigned_role\) is not null\s+and exists \(select 1\s+from jsonb_array_elements_text\(coalesce\(up\.tab_access[\s\S]*?tok = 'Communications'/);
+    expect(g).toMatch(/normalize_role\(fa\.assigned_role\) is null and up\.role = 'admin'/);
+    expect(addlArm.length).toBeGreaterThan(0);
+  });
+  it("compose_expectations.sql is exactly what canAccess produces for the persona list (regenerate with UPDATE_COMPOSE_EXPECTATIONS=1)", () => {
+    const fresh = composeExpectationsSql();
+    if (process.env.UPDATE_COMPOSE_EXPECTATIONS === "1") fs.writeFileSync(GEN_PATH, fresh);
+    expect(fs.readFileSync(GEN_PATH, "utf8")).toBe(fresh);
+  });
+  it("the persona list covers every defect case: each blanket role as an additional role, no role with tab/additional roles, and the real seat shapes", () => {
+    const keys = PERSONAS.map((p) => p.key);
+    for (const k of ["HD_ADDL_APP", "HD_ADDL_ED", "HD_ADDL_OM", "HD_ADDL_CM", "HD_ADDL_ALL_BLANKET", "NOROLE_TAB", "NOROLE_ROW_ADDL_TAB", "CARE_PLACE_ADDL", "CARE_IT_ADDL", "HD_COMMS_TAB"]) {
+      expect(keys).toContain(k);
+    }
+    expect(PERSONAS.filter((p) => !p.synthetic).length).toBe(6);
+    // every blanket-additional persona is expected NOT to compose, straight from canAccess
+    for (const k of ["HD_ADDL_APP", "HD_ADDL_ED", "HD_ADDL_OM", "HD_ADDL_CM", "HD_ADDL_ALL_BLANKET", "NOROLE_TAB", "NOROLE_ROW_ADDL_TAB"]) {
+      expect(canComposeFor(PERSONAS.find((p) => p.key === k))).toBe(false);
+    }
+    for (const k of ["CARE_PLACE_ADDL", "CARE_IT_ADDL", "HD_COMMS_TAB", "PLATADMIN"]) {
+      expect(canComposeFor(PERSONAS.find((p) => p.key === k))).toBe(true);
+    }
+  });
+  it("the live proof takes its expected values from compose_expectations.sql and carries no role list of its own", () => {
+    expect(LIVE).toContain("zz_gen");
+    expect(LIVE).not.toMatch(/'it_department'/);
+    expect(LIVE).not.toMatch(/array\['app_manager'/);
+    expect(LIVE).not.toMatch(/function pg_temp\.compose/);
+    expect(AFTER).toContain("can_compose");
+    expect(AFTER).not.toMatch(/array\['TEAMLEAD'/);
   });
   it("the rollback restores the open policy and drops the new gate", () => {
     expect(RB).toContain("create policy authenticated_all on public.billing_contact for all to authenticated using (true) with check (true);");

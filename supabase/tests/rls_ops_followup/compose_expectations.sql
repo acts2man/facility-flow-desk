@@ -1,0 +1,41 @@
+-- GENERATED from the app's canAccess(role, platformRole, '/communications', additionalRoles, tabAccess) by
+-- src/lib/__tests__/rlsOpsFollowup.test.js (source: composePersonas.js). DO NOT EDIT BY HAND; regenerate with
+--   UPDATE_COMPOSE_EXPECTATIONS=1 npx vitest run src/lib/__tests__/rlsOpsFollowup.test.js
+-- The proofs read can_compose from here; nothing in the proofs copies the migration's role list.
+create temp table zz_gen(key text primary key, plat text, prim text, fa_row boolean, addl jsonb, depts jsonb, tabs jsonb,
+                         active boolean, synthetic boolean, can_compose boolean);
+insert into zz_gen values
+  ('LIVE:accounting_manager', 'user', 'accounting_manager', false, '["resident_services_coordinator","placement_agent"]', '[]', '["Facilities:care-homes","Facilities:bed-lease","Facilities:partner-facilities"]', true, false, true),
+  ('LIVE:app_manager', 'admin', 'app_manager', false, '[]', '[]', '[]', true, false, true),
+  ('LIVE:compliance_manager', 'user', 'compliance_manager', false, '[]', '[]', '["Communications","Documents","Facilities:care-homes","Residents","Workforce"]', true, false, true),
+  ('LIVE:executive_director', 'admin', 'executive_director', false, '["operations","resident_services_coordinator"]', '[]', '[]', true, false, true),
+  ('LIVE:office_manager', 'user', 'office_manager', false, '["resident_services_coordinator","placement_agent","accounting_manager"]', '[]', '["Facilities:bed-lease","Facilities:care-homes","Facilities:partner-facilities","Workforce"]', true, false, true),
+  ('LIVE:placement_agent', 'user', 'placement_agent', false, '[]', '[]', '[]', true, false, true),
+  ('ED', 'user', 'executive_director', false, '[]', '[]', '[]', true, true, true),
+  ('APP', 'user', 'app_manager', false, '[]', '[]', '[]', true, true, true),
+  ('OFFICE', 'user', 'office_manager', false, '[]', '[]', '[]', true, true, true),
+  ('TEAMLEAD', 'user', 'compliance_manager', false, '[]', '[]', '["Communications","Documents","Facilities:care-homes","Residents","Workforce"]', true, true, true),
+  ('ACCT', 'user', 'accounting_manager', false, '[]', '["accounting"]', '["Facilities:bed-lease"]', true, true, true),
+  ('RSC', 'user', 'resident_services_coordinator', false, '[]', '[]', '[]', true, true, true),
+  ('PLACE', 'user', 'placement_agent', false, '[]', '["placement"]', '[]', true, true, true),
+  ('IT', 'user', 'it_department', false, '[]', '[]', '[]', true, true, true),
+  ('HD', 'user', 'home_director', false, '[]', '[]', '[]', true, true, false),
+  ('CARE', 'user', 'caregiver', false, '[]', '[]', '[]', true, true, false),
+  ('HADMIN', 'user', 'home_admin', false, '[]', '[]', '[]', true, true, false),
+  ('PLATADMIN', 'admin', null, false, '[]', '[]', '[]', true, true, true),
+  ('ACCTDEPT', 'user', 'home_director', false, '[]', '["accounting"]', '[]', true, true, false),
+  ('TL_ACCT_ROLE', 'user', 'compliance_manager', false, '["accounting_manager"]', '[]', '[]', true, true, true),
+  ('INACT_ED', 'user', 'executive_director', false, '[]', '[]', '[]', false, true, true),
+  ('HD_COMMS_TAB', 'user', 'home_director', false, '[]', '[]', '["Communications"]', true, true, true),
+  ('HD_OTHER_TAB', 'user', 'home_director', false, '[]', '[]', '["Residents","Documents"]', true, true, false),
+  ('CARE_PLACE_ADDL', 'user', 'caregiver', false, '["placement_agent"]', '[]', '[]', true, true, true),
+  ('CARE_IT_ADDL', 'user', 'caregiver', false, '["it_department"]', '[]', '[]', true, true, true),
+  ('HD_ADDL_APP', 'user', 'home_director', false, '["app_manager"]', '[]', '[]', true, true, false),
+  ('HD_ADDL_ED', 'user', 'home_director', false, '["executive_director"]', '[]', '[]', true, true, false),
+  ('HD_ADDL_OM', 'user', 'home_director', false, '["office_manager"]', '[]', '[]', true, true, false),
+  ('HD_ADDL_CM', 'user', 'home_director', false, '["compliance_manager"]', '[]', '[]', true, true, false),
+  ('HD_ADDL_OPS', 'user', 'home_director', false, '["operations"]', '[]', '[]', true, true, false),
+  ('HD_ADDL_ALL_BLANKET', 'user', 'home_director', false, '["app_manager","executive_director","office_manager","compliance_manager"]', '[]', '[]', true, true, false),
+  ('NOROLE_TAB', 'user', null, false, '[]', '[]', '["Communications"]', true, true, false),
+  ('NOROLE_ROW_ADDL_TAB', 'user', null, true, '["placement_agent","it_department"]', '[]', '["Communications"]', true, true, false),
+  ('NOROLE_USER', 'user', null, false, '[]', '[]', '[]', true, true, false);

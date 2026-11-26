@@ -25,24 +25,29 @@ end $f$;
 grant execute on function pg_temp.probe(text) to public;
 
 -- EXPECTED OUTCOMES, from the proposal ---------------------------------------------------------------------------------------------
---   finance set (writes, and reads): ED APP OFFICE ACCT RSC PLATADMIN ACCTDEPT TL_ACCT_ROLE (an explicit accounting role), nobody else.
---   compose set (reads only): the eight roles that can open /communications as the primary OR an additional role, the Communications
---   tab grant, a platform admin with no role. So TEAMLEAD, PLACE, IT, CARE_PLACE_ADDL, HD_COMMS_TAB read but cannot write.
---   NOT readable: HD, CARE, HADMIN, HD_OTHER_TAB, INACT_ED, NOPROFILE, ANON.
-create or replace function pg_temp.fin(p_key text) returns boolean language sql as $$
-  select p_key = any (array['ED','APP','OFFICE','ACCT','RSC','PLATADMIN','ACCTDEPT','TL_ACCT_ROLE']) $$;
-create or replace function pg_temp.compose(p_key text) returns boolean language sql as $$
-  select p_key = any (array['TEAMLEAD','PLACE','IT','CARE_PLACE_ADDL','HD_COMMS_TAB']) $$;
-create or replace function pg_temp.expect(p_key text, p_tbl text, p_op text) returns text language sql as $$
+--   WRITES (and the finance part of reads): the finance gate, re-derived below from role facts (this PR does not change it).
+--   READS also: any login for which the app's canAccess(..., '/communications', additionalRoles, tabAccess) is true. That value is
+--   zz_persona.can_compose, GENERATED from canAccess (compose_expectations.sql). No role list from the migration is copied here.
+create or replace function pg_temp.has_tab(p zz_persona, pat text) returns boolean language sql as $$
+  select exists (select 1 from jsonb_array_elements_text(coalesce(p.tabs,'[]'::jsonb)) t where t like pat) $$;
+create or replace function pg_temp.fin(p zz_persona) returns boolean language sql as $$
+  select coalesce(p.active and p.kind = 'auth' and (
+        p.plat = 'admin'
+     or p.depts ? 'accounting'
+     or p.prim in ('app_manager','executive_director','office_manager','accounting_manager','resident_services_coordinator')
+     or p.addl ?| array['accounting_manager','resident_services_coordinator']
+     or pg_temp.has_tab(p, 'Finance') or pg_temp.has_tab(p, 'Bank Activity%')), false) $$;
+create or replace function pg_temp.expect(p zz_persona, p_tbl text, p_op text) returns text language sql as $$
   select case
+    when p.kind = 'anon' then 'blocked'
     when p_tbl = 'invoice_sequence' then 'blocked'
-    when p_tbl = 'billing_contact' and p_op = 'select' then case when pg_temp.fin(p_key) or pg_temp.compose(p_key) then 'allowed' else 'blocked' end
-    when p_tbl = 'billing_contact' then case when pg_temp.fin(p_key) then 'allowed' else 'blocked' end
+    when p_tbl = 'billing_contact' and p_op = 'select' then case when pg_temp.fin(p) or (p.active and p.can_compose) then 'allowed' else 'blocked' end
+    when p_tbl = 'billing_contact' then case when pg_temp.fin(p) then 'allowed' else 'blocked' end
   end $$;
-grant execute on function pg_temp.fin(text), pg_temp.compose(text), pg_temp.expect(text,text,text) to public;
+grant execute on function pg_temp.has_tab(zz_persona, text), pg_temp.fin(zz_persona), pg_temp.expect(zz_persona, text, text) to public;
 
 create or replace function pg_temp.run_matrix(p_role text) returns void language plpgsql as $f$
-declare p record; t text; op text; v_sql text; v_act text;
+declare p zz_persona; t text; op text; v_sql text; v_act text;
 begin
   for p in select * from zz_persona where (p_role = 'anon') = (kind = 'anon') order by seq loop
     perform set_config('test.uid', coalesce(p.uid::text, ''), true);
@@ -58,7 +63,7 @@ begin
           else format('select count(*) from public.%I', t) end;
         v_act := pg_temp.probe(v_sql);
         insert into zz_cells(persona, tbl, op, expect, actual)
-          values (p.key, t, op, case when p_role = 'anon' then 'blocked' else pg_temp.expect(p.key, t, op) end, v_act);
+          values (p.key, t, op, case when p_role = 'anon' then 'blocked' else pg_temp.expect(p, t, op) end, v_act);
       end loop;
     end loop;
   end loop;
@@ -87,7 +92,7 @@ end $$;
 -- Specific, plain-words checks ----------------------------------------------------------------------------------------------------
 do $$
 declare
-  v_acct uuid; v_hd uuid; v_place uuid; v_tl uuid; v_n bigint; v_a text; v_b text; v_c text; v_last int;
+  r zz_persona; v_acct uuid; v_hd uuid; v_place uuid; v_tl uuid; v_n bigint; v_a text; v_b text; v_c text; v_last int;
 begin
   select uid into v_acct from zz_persona where key='ACCT';
   select uid into v_hd from zz_persona where key='HD';
@@ -140,6 +145,15 @@ begin
   update public.billing_contact set notes = 'by finance'; get diagnostics v_n = row_count; perform pg_temp.ck(v_n = 1, 'billing_contact: an accounting manager can still CHANGE it');
   reset role;
   perform pg_temp.ck((select notes from public.billing_contact limit 1) = 'by finance', 'billing_contact: only the finance change landed');
+
+  -- the reviewer's defect cases, read as the logins themselves (expected values come from canAccess, see zz_persona.can_compose)
+  for r in select * from zz_persona where key in ('HD_ADDL_APP','HD_ADDL_ED','HD_ADDL_OM','HD_ADDL_CM','HD_ADDL_ALL_BLANKET','NOROLE_TAB','NOROLE_ROW_ADDL_TAB','CARE_PLACE_ADDL','CARE_IT_ADDL','HD_COMMS_TAB') order by key loop
+    perform set_config('test.uid', r.uid::text, true);
+    set local role authenticated;
+    select count(*) into v_n from public.billing_contact;
+    reset role;
+    perform pg_temp.ck((v_n = 1) = r.can_compose, format('billing_contact read for %s = canAccess says %s (read %s row)', r.key, r.can_compose, v_n));
+  end loop;
 
   -- service_role and the gate function
   set local role service_role;

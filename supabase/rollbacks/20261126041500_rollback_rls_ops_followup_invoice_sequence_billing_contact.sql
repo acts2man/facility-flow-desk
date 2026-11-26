@@ -1,4 +1,4 @@
--- ONE-STEP UNDO for supabase/migrations/20261126034500_rls_ops_followup_invoice_sequence_billing_contact.sql.
+-- ONE-STEP UNDO for supabase/migrations/20261126041500_rls_ops_followup_invoice_sequence_billing_contact.sql.
 -- NOT in supabase/migrations on purpose, so a merge can never apply it. Run by hand only, in one transaction, and only on the
 -- owner's say-so. It puts the four finance-seat policies and the table privileges back on invoice_sequence (as after #1199 and the
 -- people-lane PR), restores billing_contact's open policy, and drops the new gate function. No row is touched.

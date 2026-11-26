@@ -1,6 +1,7 @@
--- LIVE DRY RUN for supabase/migrations/20261126034500_rls_ops_followup_invoice_sequence_billing_contact.sql. ALWAYS ROLLED BACK.
+-- LIVE DRY RUN for supabase/migrations/20261126041500_rls_ops_followup_invoice_sequence_billing_contact.sql. ALWAYS ROLLED BACK.
 --
--- HOW TO RUN ON LIVE: ONE execute_sql call that contains `begin;`, the migration file's text, then THIS file. The last statement is a
+-- HOW TO RUN ON LIVE: ONE execute_sql call that contains `begin;`, the migration file's text, compose_expectations.sql (GENERATED from the
+-- app's canAccess; it creates the temp table zz_gen), then THIS file. The last statement is a
 -- RAISE EXCEPTION, so the migration, every synthetic login, every probe and every invoice number claimed are undone; the report comes
 -- back as the error text. Afterwards confirm nothing persisted (all must be 0 / false / equal to before):
 --   select count(*) from pg_proc where proname = 'can_read_billing_contacts';                                              -- 0
@@ -11,15 +12,18 @@
 --
 -- WHAT IT DOES
 --   * Takes the REAL active logins as they are in user_profile / functional_assignment (labelled by role only) plus SYNTHETIC logins
---     (zzfu-*@example.invalid) for roles no real login holds: caregiver, home admin, IT, Home Director with and without a Communications
---     grant, a caregiver holding placement_agent as an extra role, an accounting-department login, a Team Lead GIVEN an accounting role,
---     a deactivated login, a login with no profile; and signed-out.
+--     (zzfu-*@example.invalid), one per row of zz_gen (see composePersonas.js): every role, a Home Director holding each of the four
+--     blanket roles as an ADDITIONAL role, logins with NO functional role but a Communications tab and/or additional roles, a deactivated
+--     login; plus a login with no profile; and signed-out.
+--   * "Can compose email" expectations are NOT written here: they are zz_gen.can_compose, produced by calling the app's
+--     canAccess(role, platformRole, '/communications', additionalRoles, tabAccess). A REAL login is matched to a zz_gen row by its shape
+--     (platform role, primary role, additional roles, tab grants); a shape with no row is reported UNMATCHED and counts as a difference.
 --   * billing_contact and invoice_sequence x every persona x {select, insert, update, delete}. A probe touches / copies ONE existing row
 --     inside an undone sub-transaction (a unique collision 23505 on the copy-insert counts as "allowed": the policy already passed).
 --   * Expected outcomes are re-derived below from the role facts in the proposal, NOT by calling the new gate function.
 --   * Then the invoice-number functions: the nine-argument one the app calls (with a real facility and customer) and the text one, as a
 --     real accounting manager, and the text one as a seat outside the gate (unchanged); the counter is read as the owner before and after.
-create temp table zz_p(seq serial, key text primary key, uid uuid, kind text, plat text, prim text, addl jsonb, depts jsonb, tabs jsonb, active boolean);
+create temp table zz_p(seq serial, key text primary key, uid uuid, kind text, plat text, prim text, addl jsonb, depts jsonb, tabs jsonb, active boolean, can_compose boolean);
 create temp table zz_cells(seq serial, persona text, tbl text, op text, expect text, actual text);
 grant all on zz_p, zz_cells to public;
 grant usage on sequence zz_p_seq_seq, zz_cells_seq_seq to public;
@@ -44,68 +48,56 @@ end $f$;
 -- 1. PERSONAS ---------------------------------------------------------------------------------------------------------------
 set local session_replication_role = replica;
 do $setup$
-declare r record; v uuid; i int := 0;
+declare r record; v uuid; i int := 0; v_cc boolean; v_matched int;
 begin
+  -- real active logins, by role only; can_compose comes from the canAccess-generated row with the same shape
   for r in select up.id, up.role plat, fa.assigned_role prim, coalesce(fa.additional_roles,'[]'::jsonb) addl,
                   coalesce(up.departments,'[]'::jsonb) depts, coalesce(up.tab_access,'[]'::jsonb) tabs
              from public.user_profile up left join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
             where up.is_active order by fa.assigned_role nulls last, up.id loop
     i := i + 1;
-    insert into zz_p(key, uid, kind, plat, prim, addl, depts, tabs, active)
-      values ('REAL' || i || ':' || coalesce(r.prim, 'platform_admin'), r.id, 'auth', r.plat, r.prim, r.addl, r.depts, r.tabs, true);
+    select count(*), bool_or(g.can_compose) into v_matched, v_cc from zz_gen g
+     where not g.synthetic and g.plat is not distinct from r.plat and g.prim is not distinct from r.prim
+       and g.addl = r.addl and g.tabs = r.tabs;
+    insert into zz_p(key, uid, kind, plat, prim, addl, depts, tabs, active, can_compose)
+      values ('REAL' || i || ':' || coalesce(r.prim, 'platform_admin') || case when v_matched = 0 then ' UNMATCHED-SHAPE' else '' end,
+              r.id, 'auth', r.plat, r.prim, r.addl, r.depts, r.tabs, true, case when v_matched = 0 then null else v_cc end);
   end loop;
-  for r in select * from (values
-    ('CARE','user','caregiver','[]','[]','[]',true),
-    ('HADMIN','user','home_admin','[]','[]','[]',true),
-    ('IT','user','it_department','[]','[]','[]',true),
-    ('HD','user','home_director','[]','[]','[]',true),
-    ('HD_COMMS_TAB','user','home_director','[]','[]','["Communications"]',true),
-    ('HD_OTHER_TAB','user','home_director','[]','[]','["Residents","Documents"]',true),
-    ('CARE_PLACE_ADDL','user','caregiver','["placement_agent"]','[]','[]',true),
-    ('PLATADMIN','admin',null,'[]','[]','[]',true),
-    ('ACCTDEPT','user','home_director','[]','["accounting"]','[]',true),
-    ('TL_ACCT_ROLE','user','compliance_manager','["accounting_manager"]','[]','[]',true),
-    ('RSC','user','resident_services_coordinator','[]','[]','[]',true),
-    ('ACCT','user','accounting_manager','[]','[]','[]',true),
-    ('INACT_ED','user','executive_director','[]','[]','[]',false)
-  ) t(key,plat,prim,addl,depts,tabs,active) loop
+  -- synthetic logins: one per generated row
+  for r in select * from zz_gen where synthetic order by key loop
     v := gen_random_uuid();
     insert into auth.users(id) values (v);
     insert into public.user_profile(id,email,role,is_active,tab_access,departments)
-      values (v, 'zzfu-' || lower(r.key) || '@example.invalid', r.plat, r.active, r.tabs::jsonb, r.depts::jsonb);
-    if r.prim is not null then
+      values (v, 'zzfu-' || lower(r.key) || '@example.invalid', r.plat, r.active, r.tabs, r.depts);
+    if r.prim is not null or r.fa_row then
       insert into public.functional_assignment(user_email,assigned_role,additional_roles)
-        values ('zzfu-' || lower(r.key) || '@example.invalid', r.prim, r.addl::jsonb);
+        values ('zzfu-' || lower(r.key) || '@example.invalid', r.prim, r.addl);
     end if;
-    insert into zz_p(key, uid, kind, plat, prim, addl, depts, tabs, active)
-      values ('SYN:' || r.key, v, 'auth', r.plat, r.prim, r.addl::jsonb, r.depts::jsonb, r.tabs::jsonb, r.active);
+    insert into zz_p(key, uid, kind, plat, prim, addl, depts, tabs, active, can_compose)
+      values ('SYN:' || r.key, v, 'auth', r.plat, r.prim, r.addl, r.depts, r.tabs, r.active, r.can_compose);
   end loop;
-  insert into zz_p(key, uid, kind, active) values ('SYN:NOPROFILE', gen_random_uuid(), 'auth', true);
-  insert into zz_p(key, uid, kind, active) values ('ANON', null, 'anon', true);
+  insert into zz_p(key, uid, kind, active, can_compose) values ('SYN:NOPROFILE', gen_random_uuid(), 'auth', true, false);
+  insert into zz_p(key, uid, kind, active, can_compose) values ('ANON', null, 'anon', true, false);
 end $setup$;
 set local session_replication_role = origin;
 
--- 2. EXPECTED OUTCOMES, re-derived from the role facts (never from the new function) -----------------------------------------------
+-- 2. EXPECTED OUTCOMES. Writes and the finance part of reads: the finance gate, re-derived from role facts (not changed by this PR).
+--    The compose part: zz_p.can_compose, i.e. what canAccess said. No role list from the migration is copied here.
 create function pg_temp.has_tab(p zz_p, pat text) returns boolean language sql as $$
   select exists (select 1 from jsonb_array_elements_text(coalesce(p.tabs,'[]'::jsonb)) t where t like pat) $$;
 create function pg_temp.fin(p zz_p) returns boolean language sql as $$
-  select p.active and p.kind = 'auth' and (
+  select coalesce(p.active and p.kind = 'auth' and (
         p.plat = 'admin'
      or p.depts ? 'accounting'
      or p.prim in ('app_manager','executive_director','office_manager','accounting_manager','resident_services_coordinator')
      or p.addl ?| array['accounting_manager','resident_services_coordinator']
-     or pg_temp.has_tab(p, 'Finance') or pg_temp.has_tab(p, 'Bank Activity%')) $$;
-create function pg_temp.compose(p zz_p) returns boolean language sql as $$
-  select p.active and p.kind = 'auth' and (
-        p.prim in ('app_manager','executive_director','office_manager','compliance_manager','it_department','accounting_manager','resident_services_coordinator','placement_agent')
-     or p.addl ?| array['app_manager','executive_director','office_manager','compliance_manager','it_department','accounting_manager','resident_services_coordinator','placement_agent']
-     or pg_temp.has_tab(p, 'Communications')
-     or (p.prim is null and p.plat = 'admin')) $$;
+     or pg_temp.has_tab(p, 'Finance') or pg_temp.has_tab(p, 'Bank Activity%')), false) $$;
 create function pg_temp.expect(p zz_p, p_tbl text, p_op text) returns text language sql as $$
   select case
     when p.kind = 'anon' then 'blocked'
     when p_tbl = 'invoice_sequence' then 'blocked'
-    when p_op = 'select' then case when pg_temp.fin(p) or pg_temp.compose(p) then 'allowed' else 'blocked' end
+    when p_op = 'select' and p.can_compose is null then 'UNMATCHED'
+    when p_op = 'select' then case when pg_temp.fin(p) or (p.active and p.can_compose) then 'allowed' else 'blocked' end
     else case when pg_temp.fin(p) then 'allowed' else 'blocked' end
   end $$;
 
@@ -149,6 +141,9 @@ begin
   for r in select persona||'/'||tbl||'/'||op||' expected '||expect||' got '||actual as m from zz_cells where expect <> actual order by seq limit 30 loop
     v_msgs := v_msgs || '  DIFF ' || r.m || E'\n';
   end loop;
+  v_msgs := v_msgs || format(E'REAL SEATS: %s, of which %s matched a canAccess-generated shape; SYNTHETIC logins: %s (one per generated row); expected-compose true for %s of them\n',
+    (select count(*) from zz_p where key like 'REAL%'), (select count(*) from zz_p where key like 'REAL%' and can_compose is not null),
+    (select count(*) from zz_p where key like 'SYN:%' and key <> 'SYN:NOPROFILE'), (select count(*) from zz_p where key like 'SYN:%' and can_compose));
   for r in select persona,
         bool_or(tbl='billing_contact' and op='select' and actual='allowed') reads_contacts,
         bool_or(tbl='billing_contact' and op in ('insert','update','delete') and actual='allowed') writes_contacts,

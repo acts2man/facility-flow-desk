@@ -1,4 +1,4 @@
--- A throwaway model of just enough of the CRM to exercise supabase/migrations/20261126034500_rls_ops_followup_invoice_sequence_billing_contact.sql:
+-- A throwaway model of just enough of the CRM to exercise supabase/migrations/20261126041500_rls_ops_followup_invoice_sequence_billing_contact.sql:
 -- the user tables the gates read, live's has_finance_access() / can_use_billing_money_tables() (as merged in #1199, Team Lead removed),
 -- billing_contact and invoice_sequence in their LIVE starting shape, and the REAL claim_invoice_number(text, integer) body.
 \set ON_ERROR_STOP 1
@@ -122,43 +122,28 @@ begin return jsonb_build_object('invoice_number', public.claim_invoice_number('L
 revoke all on function public.claim_invoice_number(uuid,uuid,date,uuid,uuid,uuid,date,date,text) from public, anon;
 grant execute on function public.claim_invoice_number(uuid,uuid,date,uuid,uuid,uuid,date,date,text) to authenticated, service_role;
 
--- Personas: live seat shapes plus the edges the compose rule has arms for.
-create table public.zz_persona(seq int primary key, key text unique, uid uuid, kind text);
+-- Personas: every row of compose_expectations.sql (GENERATED from the app's canAccess by the unit test; nothing here is copied from the migration).
+\ir compose_expectations.sql
+create table public.zz_persona(seq serial primary key, key text unique, uid uuid, kind text, plat text, prim text, addl jsonb, depts jsonb,
+                               tabs jsonb, active boolean, can_compose boolean);
 grant all on public.zz_persona to public;
+grant usage on sequence public.zz_persona_seq_seq to public;
 do $$
 declare r record; v uuid;
 begin
-  for r in select * from (values
-    (1,'ED','user','executive_director','[]','[]','[]',true),
-    (2,'APP','user','app_manager','[]','[]','[]',true),
-    (3,'OFFICE','user','office_manager','[]','[]','[]',true),
-    (4,'TEAMLEAD','user','compliance_manager','[]','[]','["Communications","Documents","Facilities:care-homes","Residents","Workforce"]',true),
-    (5,'ACCT','user','accounting_manager','[]','["accounting"]','["Facilities:bed-lease"]',true),
-    (6,'RSC','user','resident_services_coordinator','[]','[]','[]',true),
-    (7,'PLACE','user','placement_agent','[]','["placement"]','[]',true),
-    (8,'IT','user','it_department','[]','[]','[]',true),
-    (9,'HD','user','home_director','[]','[]','[]',true),
-    (10,'CARE','user','caregiver','[]','[]','[]',true),
-    (11,'HADMIN','user','home_admin','[]','[]','[]',true),
-    (12,'PLATADMIN','admin',null,'[]','[]','[]',true),
-    (13,'HD_COMMS_TAB','user','home_director','[]','[]','["Communications"]',true),
-    (14,'CARE_PLACE_ADDL','user','caregiver','["placement_agent"]','[]','[]',true),
-    (15,'ACCTDEPT','user','home_director','[]','["accounting"]','[]',true),
-    (16,'TL_ACCT_ROLE','user','compliance_manager','["accounting_manager"]','[]','[]',true),
-    (17,'INACT_ED','user','executive_director','[]','[]','[]',false),
-    (18,'HD_OTHER_TAB','user','home_director','[]','[]','["Residents","Documents"]',true)
-  ) t(seq,key,plat,fr,addl,depts,tabs,active) loop
+  for r in select * from zz_gen order by synthetic desc, key loop
     v := gen_random_uuid();
     insert into auth.users(id) values (v);
     insert into public.user_profile(id,email,is_active,role,departments,tab_access)
-      values (v, lower(r.key)||'@test', r.active, r.plat, r.depts::jsonb, r.tabs::jsonb);
-    if r.fr is not null then
-      insert into public.functional_assignment(user_email,assigned_role,additional_roles) values (lower(r.key)||'@test', r.fr, r.addl::jsonb);
+      values (v, lower(replace(r.key, ':', '_'))||'@test', r.active, r.plat, r.depts, r.tabs);
+    if r.prim is not null or r.fa_row then
+      insert into public.functional_assignment(user_email,assigned_role,additional_roles) values (lower(replace(r.key, ':', '_'))||'@test', r.prim, r.addl);
     end if;
-    insert into zz_persona values (r.seq, r.key, v, 'auth');
+    insert into public.zz_persona(key, uid, kind, plat, prim, addl, depts, tabs, active, can_compose)
+      values (r.key, v, 'auth', r.plat, r.prim, r.addl, r.depts, r.tabs, r.active, r.can_compose);
   end loop;
-  insert into zz_persona values (19,'NOPROFILE',gen_random_uuid(),'auth');
-  insert into zz_persona values (20,'ANON',null,'anon');
+  insert into public.zz_persona(key, uid, kind, active, can_compose) values ('NOPROFILE', gen_random_uuid(), 'auth', true, false);
+  insert into public.zz_persona(key, uid, kind, active, can_compose) values ('ANON', null, 'anon', true, false);
 end $$;
 
 -- the migration ledger, so the post-merge check can ask whether the migration is recorded

@@ -5,7 +5,7 @@
 -- Proof (rolled back, live):  supabase/tests/rls_ops_followup/02_live_rollback_test.sql
 -- Proof (throwaway Postgres): bash scripts/verify-rls-ops-followup-sql.sh
 -- "Proven when" check (after merge): supabase/tests/rls_ops_followup/03_post_merge_check.sql
--- One-step undo (outside this folder, so a merge can never apply it): supabase/rollbacks/20261126034500_rollback_rls_ops_followup_invoice_sequence_billing_contact.sql
+-- One-step undo (outside this folder, so a merge can never apply it): supabase/rollbacks/20261126041500_rollback_rls_ops_followup_invoice_sequence_billing_contact.sql
 --
 -- WHAT THIS DOES (owner decisions 2026-11-26)
 --   invoice_sequence (14 rows live 2026-11-26: one counter per company and year)
@@ -19,10 +19,17 @@
 --             pg_proc / pg_trigger / pg_class views / cron.job, 2026-11-26).
 --   billing_contact (12 rows: name, type, email, phone, status, notes of the people who receive a resident's bills)
 --     BEFORE  one policy, authenticated_all (FOR ALL, true / true): any signed-in login could read, change and delete every contact.
---     AFTER   read   can_read_billing_contacts() = the finance gate OR a seat that can compose email (the seats that can open
---                    /communications: it_department, accounting_manager, resident_services_coordinator, placement_agent and the four
---                    unrestricted-nav roles app_manager / executive_director / office_manager / compliance_manager, as the primary OR an
---                    additional role; or a Communications tab grant; or a platform admin with no functional role)
+--     AFTER   read   can_read_billing_contacts() = the finance gate OR a seat that can compose email, i.e. a seat for which the app's
+--                    canAccess(role, platformRole, '/communications', additionalRoles, tabAccess) is true:
+--                      * PRIMARY functional role app_manager / executive_director / office_manager / compliance_manager (blanket nav) or
+--                        it_department / accounting_manager / resident_services_coordinator / placement_agent (their allow-lists name it);
+--                      * an ADDITIONAL role counts ONLY if it is one of the four allow-list roles (it_department, accounting_manager,
+--                        resident_services_coordinator, placement_agent). The four blanket roles give nothing as an additional role:
+--                        canAccess takes their path list from ROLE_NAV_ACCESS, where they have none;
+--                      * a Communications tab grant, but only for a login that HAS a functional role (canAccess returns before it reads
+--                        tab grants when there is none);
+--                      * a platform admin with no functional role.
+--                    A login with no functional role (no row, or a row with no role) gets nothing from additional roles or tab grants.
 --             write  can_use_billing_money_tables() (insert, update, delete). Placement agents, Team Leads and every other non-finance
 --                    seat can read but not change.
 --             The email composer's recipient suggestions, the inbox contact panels and the resident Billing tab keep working for every
@@ -57,7 +64,7 @@
 --   * Every other table, every other function, every cron job. No row is touched: row security never deletes data.
 --   * Table privileges on billing_contact (the people-lane PR already removed TRUNCATE / REFERENCES / TRIGGER).
 --
--- ORDERING. Version must be later than max(version) in the live ledger at merge time (20261126031049 when drafted, 2026-11-26) and
+-- ORDERING. Version must be later than max(version) in the live ledger at merge time (20261126034100 when restamped, 2026-11-26) and
 -- later than every open pull request's migration. Re-check immediately before merging (CLAUDE.md section 0A rule 3).
 
 -- 1. Gate for reading billing contacts ----------------------------------------------------------------------------------------------
@@ -76,18 +83,21 @@ as $fn$
      where up.id = auth.uid()
        and up.is_active
        and (
-             -- the seats that can open /communications (src/lib/permissions.js: the four unrestricted-nav roles and the three
-             -- allow-lists that contain it), as the primary OR an additional role
+             -- the PRIMARY functional role: the four blanket-nav roles, and the four whose allow-list names /communications
              normalize_role(fa.assigned_role) in ('app_manager','executive_director','office_manager','compliance_manager',
                                                   'it_department','accounting_manager','resident_services_coordinator','placement_agent')
-          or coalesce(fa.additional_roles, '[]'::jsonb) ?| array['app_manager','executive_director','office_manager','compliance_manager',
-                                                  'it_department','accounting_manager','resident_services_coordinator','placement_agent']
-             -- the Communications tab grant opens the inbox
-          or exists (select 1
-                       from jsonb_array_elements_text(coalesce(up.tab_access, '[]'::jsonb)) tok
-                      where tok = 'Communications')
+             -- an ADDITIONAL role, only with a functional role, and only the four whose allow-list names /communications
+             -- (the blanket roles give nothing as an additional role: canAccess reads their paths from ROLE_NAV_ACCESS, where they have none)
+          or (normalize_role(fa.assigned_role) is not null
+              and coalesce(fa.additional_roles, '[]'::jsonb) ?| array['it_department','accounting_manager',
+                                                                      'resident_services_coordinator','placement_agent'])
+             -- the Communications tab grant, only with a functional role (no functional role: no tab grant counts)
+          or (normalize_role(fa.assigned_role) is not null
+              and exists (select 1
+                            from jsonb_array_elements_text(coalesce(up.tab_access, '[]'::jsonb)) tok
+                           where tok = 'Communications'))
              -- platform admin with no functional role (canAccess fallback)
-          or (fa.assigned_role is null and up.role = 'admin')
+          or (normalize_role(fa.assigned_role) is null and up.role = 'admin')
        )
   );
 $fn$;
