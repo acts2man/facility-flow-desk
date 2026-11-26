@@ -146,6 +146,28 @@ export const CRM_MODULES: CrmModule[] = [
     docs: ["src/ARCHITECTURE.md"],
   },
   {
+    id: "transportation",
+    label: "Transportation scheduling",
+    categories: ["transportation"],
+    keywords: [
+      "transportation", "transporation", "transport", "modivcare", "motivecare",
+      "motivcare", "nonmedical trip", "nonmedical transportation", "ride",
+      "rides", "driver", "appointment category", "other appointment",
+    ],
+    paths: ["/transportation"],
+    files: [
+      "src/components/residents/TransportationTab.jsx",
+      "src/lib/transportRides.js",
+      "src/lib/transportationType.js",
+    ],
+    tables: ["resident_transportation", "resident_transportation_profile"],
+    // Routing to the transportation UI is not permission to alter resident data.
+    // Database/permissions changes are still blocked by agent path policy.
+    protectedReview: false,
+    area: "resident_ui",
+    docs: ["src/ARCHITECTURE.md"],
+  },
+  {
     id: "facilities",
     label: "Facilities & vacancy",
     categories: ["facilities", "vacancy"],
@@ -248,11 +270,13 @@ export function identifyModule(t: TicketLike): { primary: ModuleMatch | null; se
 }
 
 /** True when ANY plausible module (primary or a close secondary) is money/access code. Fail-closed gate for automation. */
-export function touchesProtectedModule(t: TicketLike): boolean {
+export function touchesProtectedModule(t: TicketLike, { assessedImplementation = false } = {}): boolean {
   const { primary, secondary } = identifyModule(t);
   if (!primary) return false;
-  if (primary.module.protectedReview) return true;
-  return secondary.some((s) => s.module.protectedReview && s.score >= primary.score * 0.8);
+  const needsProtection = (module: CrmModule) =>
+    module.protectedReview && !(assessedImplementation && module.id === "billing_invoicing");
+  if (needsProtection(primary.module)) return true;
+  return secondary.some((s) => needsProtection(s.module) && s.score >= primary.score * 0.8);
 }
 
 // ── Triage verdict (what ai_diagnosis carries, additively) ───────────────────

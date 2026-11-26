@@ -13,7 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Bot, MessageSquare, ShieldAlert, Loader2, CircleDashed, CheckCircle2, GitPullRequest, Lock } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabaseClient";
-import { clearAssessBlock } from "@/lib/aiDeveloperAssessmentApi";
+import { clearAssessBlock, fetchAssessment, fetchTicketReassessment, requestReassessment } from "@/lib/aiDeveloperAssessmentApi";
 import { formatTimestamp } from "@/lib/dates";
 import GithubHandoffPanel from "@/components/support/GithubHandoffPanel";
 
@@ -39,6 +39,8 @@ export default function EngineeringThreadPanel({ ticketId, threadId }) {
   const [reply, setReply] = useState("");
   const [error, setError] = useState("");
   const [ack, setAck] = useState(false);
+  const [reassessReason, setReassessReason] = useState("");
+  const [reconsiderProtection, setReconsiderProtection] = useState(false);
 
   const threadQ = useQuery({
     queryKey: ["eng-thread", key], enabled: !!key,
@@ -51,6 +53,18 @@ export default function EngineeringThreadPanel({ ticketId, threadId }) {
     },
   });
   const thread = threadQ.data;
+  const canRequestReassessment = thread?.source === "ticket_auto" && thread.engineering_status === "assessed" && thread.protected_review;
+  const assessmentQ = useQuery({
+    queryKey: ["eng-thread-assessment", thread?.id], enabled: !ticketId && canRequestReassessment,
+    queryFn: () => fetchAssessment(thread.id), refetchInterval: 15000,
+  });
+  const ticketReassessmentKey = ["ticket-reassessment", ticketId];
+  const ticketReassessmentQ = useQuery({
+    queryKey: ticketReassessmentKey, enabled: !!ticketId,
+    queryFn: () => fetchTicketReassessment(ticketId), refetchInterval: 15000,
+  });
+  const reassessment = ticketId ? ticketReassessmentQ.data : (canRequestReassessment && assessmentQ.data
+    ? { ...assessmentQ.data, thread_id: thread.id } : null);
   const messagesQ = useQuery({
     queryKey: ["eng-thread-messages", thread?.id], enabled: !!thread?.id, refetchInterval: 15000,
     queryFn: async () => {
@@ -65,6 +79,20 @@ export default function EngineeringThreadPanel({ ticketId, threadId }) {
     mutationFn: () => clearAssessBlock(thread.id),
     onSuccess: () => { setError(""); qc.invalidateQueries({ queryKey: ["eng-thread", key] }); qc.invalidateQueries({ queryKey: ["eng-thread-messages", thread?.id] }); },
     onError: (e) => setError(e?.message || "Could not clear the block."),
+  });
+
+  const reassess = useMutation({
+    mutationFn: requestReassessment,
+    onSuccess: (_, request) => {
+      qc.setQueryData(request.ticketId ? ["ticket-reassessment", request.ticketId] : ["eng-thread-assessment", request.threadId],
+        (assessment) => assessment ? { ...assessment, reassessment_pending: true } : assessment);
+      setReassessReason("");
+      setReconsiderProtection(false);
+      setError("");
+      qc.invalidateQueries({ queryKey: ["eng-thread-messages", request.threadId] });
+      qc.invalidateQueries({ queryKey: ["eng-thread", key] });
+    },
+    onError: (e) => setError(e?.message || "Could not request a new assessment."),
   });
 
   const openT = useMutation({
@@ -102,6 +130,42 @@ export default function EngineeringThreadPanel({ ticketId, threadId }) {
     return null;
   }, [messagesQ.data]);
 
+  const reassessmentQueued = reassessment?.reassessment_pending === true;
+  const reassessmentForm = reassessment?.revision ? (
+    <form className="space-y-2 rounded-md border border-slate-200 p-3 text-sm" onSubmit={(e) => {
+      e.preventDefault();
+      if (!reassessmentQueued && !reassess.isPending && reassessReason.trim().length >= 20) {
+        reassess.mutate({ threadId: reassessment.thread_id, ticketId, revision: reassessment.revision,
+          reason: reassessReason.trim(), reconsiderProtection });
+      }
+    }}>
+      {reassessmentQueued ? <p role="status">Reassessment queued. The previous assessment remains in the audit history.</p> : <>
+        <label className="block font-medium">
+          Reason for a fresh assessment
+          <Textarea value={reassessReason} onChange={(e) => setReassessReason(e.target.value)} maxLength={500} />
+        </label>
+        <label className="flex items-start gap-2 text-xs text-slate-700">
+          <input type="checkbox" checked={reconsiderProtection} onChange={(e) => setReconsiderProtection(e.target.checked)} />
+          Allow the new assessment to reconsider the previous assessment’s protection decision. Separate protected-code findings stay in force.
+        </label>
+        <Button type="submit" size="sm" variant="outline" disabled={reassess.isPending || reassessReason.trim().length < 20}>
+          {reassess.isPending ? "Queueing…" : "Request reassessment"}
+        </Button>
+      </>}
+    </form>
+  ) : null;
+  if (!thread && ticketId && (ticketReassessmentQ.isPending || threadQ.isPending)) return null;
+  if (!thread && reassessmentForm) {
+    return (
+      <Card className="mb-4 border-slate-200">
+        <CardContent className="space-y-3 py-4">
+          <p className="text-sm font-semibold">Engineering reassessment</p>
+          {reassessmentForm}
+          {error && <p role="alert" className="text-xs text-rose-700">{error}</p>}
+        </CardContent>
+      </Card>
+    );
+  }
   if (!thread && threadId) return null;
   if (!thread) {
     return (
@@ -135,7 +199,7 @@ export default function EngineeringThreadPanel({ ticketId, threadId }) {
           </Badge>
           {thread.protected_review && (
             <Badge variant="outline" className="text-xs bg-rose-100 text-rose-900 border-rose-300">
-              <ShieldAlert className="w-3 h-3 mr-1" />Protected review (billing / payroll / access)
+              <ShieldAlert className="w-3 h-3 mr-1" />Protected review
             </Badge>
           )}
           {thread.draft_pr_url && (
@@ -159,6 +223,7 @@ export default function EngineeringThreadPanel({ ticketId, threadId }) {
         {thread.source === "ticket_auto" && !thread.assess_blocked_at && (
           <p className="text-xs text-slate-600">Opened automatically from the ticket: no one had to translate it into an assignment.</p>
         )}
+        {reassessmentForm}
         {clarifying.length > 0 && thread.engineering_status === "needs_clarification" && (
           <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
             <p className="font-semibold mb-1">Open questions</p>

@@ -1,5 +1,9 @@
 import GithubHandoffSettings from "@/components/support/GithubHandoffSettings";
 import EngineeringQueue from "@/components/support/EngineeringQueue";
+import RunEligibleTickets from "@/components/support/RunEligibleTickets";
+import LiveTicketProgress from "@/components/support/LiveTicketProgress";
+import ClaudeChatTrackerImport from "@/components/support/ClaudeChatTrackerImport";
+import { draftAssignmentFromChatTracker } from "@/lib/claudeChatTrackerIntake";
 import ActivityLog from "@/components/support/ActivityLog";
 import FollowupList from "@/components/support/FollowupList";
 import React, { useState } from "react";
@@ -217,6 +221,11 @@ export default function AIDeveloper() {
     if (!canPrepare) { setError("Add a title and describe what should change before submitting."); return; }
     enqueue.mutate(task);
   };
+  const prepareFromTracker = (item) => {
+    // Human-only review: does not queue work or authorize implementation.
+    setTask(draftAssignmentFromChatTracker(item));
+    document.getElementById("ai-task-title")?.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
   const plan = current ? planReview(current) : null;
   const verified = current ? verificationReview(current) : null;
 
@@ -235,6 +244,9 @@ export default function AIDeveloper() {
         </span>
       </div>
 
+      <ClaudeChatTrackerImport onPrepareAssignment={prepareFromTracker} />
+      <RunEligibleTickets />
+      <LiveTicketProgress />
       <EngineeringQueue />
       <FollowupList />
       <ActivityLog />

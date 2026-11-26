@@ -61,6 +61,16 @@ run -d b -f "$G/09_followup_autonomous_cycle.sql" 2>&1 | grep -E 'PASS|FAIL|ERRO
 # Thread ownership: the administrator who recorded a follow-up owns its thread, with the old rule as the fallback.
 run -d b -q -f "$REPO"/supabase/migrations/*_followup_thread_owner_is_recorder.sql >/dev/null
 run -d b -f "$G/10_followup_thread_owner.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/out.txt"
+# Reassessment follows the existing recovery schema and runs against the same synthetic history.
+run -d b -q -f "$REPO/supabase/migrations/20261124131417_ai_dev_recover_assessments.sql" >/dev/null
+run -d b -q -f "$REPO/supabase/migrations/20261124131750_ai_dev_assessment_fence_recovery.sql" >/dev/null
+run -d b -q -f "$REPO/supabase/migrations/20261125061147_ai_developer_reassessment.sql" >/dev/null
+run -d b -f "$G/11_reassessment.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/out.txt"
+run -d b -q -f "$REPO/supabase/migrations/20261125192842_ai_developer_reassessment_admin_access.sql" >/dev/null
+run -d b -f "$G/12_reassessment_admin_access.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/out.txt"
+run -d b -q -f "$REPO"/supabase/migrations/20261126013000_ai_developer_bulk_reassessment.sql >/dev/null
+run -d b -f "$G/13_bulk_reassessment.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/out.txt"
+run -d b -f "$G/13_implementation_protocol_recovery.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/out.txt"
 ! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
 
 [ "$(grep -c PASS "$WORK/out.txt")" -ge 260 ] || { echo "FAIL: fewer than 260 PASS lines"; exit 1; }

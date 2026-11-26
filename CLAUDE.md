@@ -73,6 +73,41 @@ Full record + the remaining held-PR sequence: [`docs/MIGRATION_CUTOVER_PLAN.md`]
 
 ---
 
+## 0B. SECURE BY DEFAULT — MANDATORY
+
+**Everything new is locked in the same migration or PR that creates it. There is no later security cleanup.**
+
+Nothing starts out open and gets closed afterwards. Half this database is already waiting to be closed, and every one
+of those tables now needs its own owner decision. That is the cost this rule exists to stop repeating.
+
+Applies to every new **table, view, function, edge function and storage bucket**:
+
+1. **New public table** — row security ON; `anon` and PUBLIC revoked; TRUNCATE, REFERENCES and TRIGGER revoked from
+   `authenticated`; one policy per command, each limited to the roles that need it.
+   **"Any signed-in login can do anything" (`authenticated_all`, `using (true)`) is not allowed on a new table.**
+2. **New SECURITY DEFINER function** — PUBLIC and `anon` revoked. (It runs as its owner, so it ignores row security.)
+3. **New view** — `security_invoker = true`, unless the PR says why not. Without it the view reads its tables as the
+   view's OWNER, which hands the reader rows row security would have refused.
+4. **New edge function** — `verify_jwt` on, unless the PR description names the reason it must be public and Troy
+   approves it.
+5. **New storage bucket** — private. Hand out signed URLs; never a public bucket.
+
+**Every PR that adds one of these says, in plain words, who can read it and who can write it, and how that was tested
+with real roles.** "The screens don't show it" is not a test. A signed-in login can go around the screens.
+
+**Never leave something open "to lock later."**
+
+Checked automatically by `scripts/lint-secure-by-default.mjs` (the `lint (migration guards)` job), for migrations
+stamped after `20261124033500` only — older ones are the existing backlog, not a new PR's fault. Reviewed exceptions,
+one written reason per line, approved by merging: [`.github/open-table-exceptions.txt`](.github/open-table-exceptions.txt)
+(a new table every signed-in login really must read) and
+[`.github/public-edge-functions.txt`](.github/public-edge-functions.txt) (a function that must answer without a login).
+The check reads files, so it cannot see DDL applied straight to the database, a function deployed by hand, whether a
+gate is actually tight, which columns a readable row exposes, a bucket made in the dashboard, or a view without
+`security_invoker`. Passing it is the floor, not the proof.
+
+---
+
 ## WHAT THIS SYSTEM IS
 
 A **Senior Care / RCFE (Residential Care Facility for the Elderly) Operations & Finance CRM** built for a multi-facility, multi-LLC senior care organization operating in California. It manages the full business lifecycle: prospect intake → clinical assessment → resident placement → daily care operations → workforce management → multi-entity billing → AR/collections → executive reporting.
@@ -450,6 +485,21 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - UI: Operations → Licenses, Operations → Licensing and the header licensing chips show by role only (`canViewOperationsTab`), never by tab grant; a hidden tab falls back to the first visible one. Care-home page access is unchanged.
 > - **Known gap (follow-up pending):** `reveal_facility_credential` / `save_facility_credential` are SECURITY DEFINER and still gate `'license'` lookups on `_can_access_ssn()` (+ PIN), not on `is_facility_licensing_access()`.
 
+### Security Policies (`/security-policies`)
+
+> **Added 2026-11-24 (pending owner approval; not live until merged and the migration is applied).** Migration `20261124032000_security_policies.sql`, proof `supabase/tests/security_policies/01_rollback_test.sql` (live, BEGIN … RAISE EXCEPTION; 324 PASS across 12 seats) and `bash scripts/verify-security-policies-sql.sh` (throwaway Postgres). Sidebar: Security group, directly after Access Reviews, **not** in `SECURITY_NAV_ITEMS` (that list is the whole `it_department` sidebar), and hidden for anyone whose `security_policy_my_access()` says they can see no document.
+>
+> - **Two levels per document (`visibility`).** `executives`: every executive seat (primary functional role `executive_director` / `app_manager`: Troy, Nina, Mark, Javier), generic policies. `technical`: ONLY the two logins in `security_policy_technical_viewer` (Troy `41e48971…`, Nina `7c46209b…`), for anything about building or running the backend (code, GitHub, Supabase, Netlify, the Plaid dashboard, access reviews, system incident response). Mark and Javier are front-end users and never receive a technical document from any query. A row loaded by hand with no visibility defaults to `technical` (fails closed). The allow-list is a table with RLS on and no grant (changes only by a migration, never `app_config`).
+> - **Editors = the same two logins.** `security_policy_save(policy, title, body, effective_date, change_note, expected_version, visibility)` checks `is_security_policy_technical()` first; Mark and Javier read executives-level documents and change nothing. Only editors see or set the visibility on screen.
+> - **Gates.** Client `canViewSecurityPolicies()` (executive seats, the Cash Not Deposited rule; `securityPolicies.test.js` pins it for every role) decides the route; the database decides what rows come back: `is_security_policy_exec()` (same body as `is_legal_exec()`, its own function) and `is_security_policy_technical()` (exec seat AND allow-list, by the REAL `auth.uid()`). No additional role, tab grant or platform `admin` widens either. `it_department`, Home Director, Team Lead, Office Manager, accounting, caregivers and anon get zero rows or 42501.
+> - **Lock in the database:** one SELECT policy per table; no INSERT/UPDATE/DELETE policy or grant for any client role, no privilege for anon. History is append-only (trigger) and an edited policy cannot be deleted (FK RESTRICT). Direct changes to text, version or visibility without the save function are refused even for the table owner. **A version keeps the visibility it was saved with, and executives-level readers see it only while its policy is still at the executives level**, so opening a document up does not expose its older technical versions, and taking one back to technical hides all of its versions from Mark and Javier.
+> - **Menu and screen:** `security_policy_my_access()` (SECURITY INVOKER, so the count is what row security lets that caller read) returns `{executive, editor, visible}`. The sidebars (desktop and mobile) show the item only when `visible > 0`; a non-editor with nothing visible gets no screen; Troy and Nina with nothing loaded yet still get the screen's empty state.
+> - **Attribution - who REALLY made the change.** Every save records three identities on the document row and on the version row it archives, stamped by the database: `updated_by` / `saved_by` = `public.effective_actor_uuid(auth.uid())` (Troy -> the Executive Director seat, the standing attribution rule); **`updated_by_login` / `saved_by_login` = the REAL login, raw `auth.uid()` (Troy stays Troy; deliberate exception to the mapping rule for this table, owner decision 2026-11-24)**; `updated_view_as` / `saved_view_as` = the "view as" user the app reported during the save, else NULL (a client-reported claim checked only to be a real user; the session is always the real login). The page blocks editing while "View as" is on, and shows editors a "Saved by …" line. A hand load as owner leaves all three NULL ("loaded directly in the database").
+> - **"View as" does not show another person's view here.** Impersonation is client state (`AuthContext`: `functionalRole`/`user` swap, `isReadOnly`); the database session stays the real login. So while Troy views as Mark this page still shows what TROY can see (technical documents included); only a real login as Mark shows Mark's view. The page says so and refuses edits while "View as" is on.
+> - **Loading a policy** (owner, after merge): `supabase/tests/security_policies/02_load_policy_template.sql`, one INSERT with an explicit `visibility`, inside a transaction the owner commits. There is no separate "first version row": version 1 IS the `security_policy` row; the history table gets its first row when the first edit is saved. Never insert a version-1 history row by hand.
+> - **No policy text is inserted by the migration** (only the two allow-list ids). The owner loads policies by hand: `insert into security_policy (slug, title, body, effective_date, owner_name, visibility)`; say `visibility` explicitly. Added beyond the first column list: `security_policy.change_note` and `visibility` on both tables.
+> - **PDF:** `src/lib/securityPolicyPdf.js`, browser-side jsPDF (already a dependency, same approach as `schedulePdf.js` / `payoutStatementPdf.js`). The pay-period timesheet PDF itself is a Deno edge function (`render-timesheet-pdf`) the browser cannot import, and a new edge function would be deployed by hand outside the merge flow, so it was not reused directly. An old version's PDF prints the policy's CURRENT owner (the version table has no owner column).
+
 ### Weekly Birthday Report
 
 > **Added 2026-10-16.** `/reports/birthdays` (read-only) and a Monday task "Send weekly birthday list to care homes", due that Friday, covering the FOLLOWING Monday–Sunday.
@@ -656,6 +706,18 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - **How records appear:** AFTER triggers on `resident` and `lead` (they only WARN on failure, so a conversion always saves) plus the page-open sync inside `placement_payout_overview()`. Both act ONLY on residents created on/after `placement_payout_go_live()` (2026-11-17 PT). Older placements need the owner-approved `placement_payout_backfill(lead_ids, false)`; its default is a dry run. No cron job.
 > - **Access:** all five tables are RLS-on with no policy and no grant to any client role; every entry point is SECURITY DEFINER and refuses anyone failing `can_run_payout()` (42501).
 
+### Edit how a payment was paid (Payments -> History -> Edit)
+
+> **Added 2026-11-24 (pending owner approval; not live until merged and the migration is applied).** Migration `20261125001000_edit_contractor_payment.sql`, proof `supabase/tests/edit_contractor_payment/01_rollback_test.sql` (live, ends in RAISE EXCEPTION; 0 failed checks on 2026-11-24, nothing persisted).
+>
+> - **Why:** a payout recorded as ACH was really paid by live check (Tevita Wainiqolo, 10/31-11/13). Void is the wrong tool: it puts the settled days back to "payable again". Edit changes only the METHOD, check/reference number, pay date and bank account, on the payment AND its `check_register` row, in one transaction.
+> - **Never changes** amount, worker, vendor, company, home, period, settled timecards / adjustments / loan, `taxable_1099`, status. Those still need void + re-record.
+> - `edit_contractor_payment(payment, method, reference, pay_date, bank_account, reason, dry_run default true)` and `get_contractor_payment_edit_context(payment)`: `can_run_payout()` seats only. A typed reason is required and is stamped on `contractor_payment.notes` with the date and actor (`effective_actor_uuid`). **There is no amount parameter.**
+> - **Refused:** voided / cleared payments, a cleared or bank-matched check, placement payouts, transport payments, bank-backfill sources, rows with no register row, a duplicate check number on the same bank, a bank account of another company. Helper `contractor_payment_edit_block()` is the single definition (no client grant).
+> - **ACH enrolment:** if the edited ACH payment is what `tg_contractor_payment_infer_ach_enrollment` used to mark the worker enrolled, a REVIEW note is appended to that enrolment (status is NOT changed). Written inside the dry-run rollback block, so a preview writes nothing.
+> - **Check numbers are typed, never suggested.** Switching ACH <-> Check clears the reference box (`referenceAfterMethodChange`). `contractor_payment` has no audit trigger: the history is the notes stamp plus the `check_register` audit trigger.
+> - Client: `EditContractorPaymentDialog`, rules in `src/lib/paymentEdit.js`, wrappers in `src/lib/paymentsData.js`; `paymentEdit.test.js` also pins the migration's safety properties.
+
 ### Placement Payouts Phase B: real payments
 
 > **Added 2026-11-18 (draft PR; not live until merged).** Migration `20261118054306_placement_payouts_phase_b.sql` (version re-checked against the live ledger before merge, rule 3 of §0A), proofs `supabase/tests/placement_payouts/02_phase_b_rollback_test.sql` (live, BEGIN … RAISE EXCEPTION) and `bash scripts/verify-placement-payouts-sql.sh` (throwaway Postgres; runs Phase A, Phase B, then Phase A again). Same seats and same page as Phase A (`can_run_payout()`; no new route). One placement at a time: each Ready row has a **Pay** button, a dry-run preview (payee, amount, paying LLC, bank, method, warnings) and a confirm. No batching.
@@ -777,6 +839,17 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 - Troy Johnson is always `is_active = true` and cannot be changed
 - Only admins can toggle `is_active` via `/user-management`
 
+> **Leaver-lock (added 2026-11-24, pending owner approval; not live until merged).** Deactivating a person in `/user-management` now also locks their **Supabase Auth login**: `is_active` false + `ban_duration` `876000h` + sessions and refresh tokens ended. Before this, `is_active` only gated the React shell and the SECURITY DEFINER role checks, so a deactivated login could still sign in and call PostgREST (118 tables carry an open `authenticated_all` policy). The owner accepted the up-to-1-hour access-token window: **no shorter JWT lifetime and no RLS `is_active` check**. Migration `20261123232500_auth_lock_request.sql`, edge function `supabase/functions/set-user-lock` (`verify_jwt = true`, declared in `config.toml`, so a merge deploys it), pure logic and its failure orders in `supabase/functions/_shared/userLock.ts`, client `src/lib/userLockClient.js`.
+>
+> - **The function is the only caller of the Auth admin API** and does everything: it flips `is_active` FIRST (so a database refusal never touches `banned_until`), then bans, ends sessions, reads `banned_until` back, re-reads `is_active`, and only then reports success. On a failure it undoes what it did, and every path ends with the `auth_lock_request` queue honest (a failure is never left without an OPEN failed row).
+> - **Both `UserManagement.jsx` write paths** (the row toggle and the edit-form Save) go through it; no `User.update` carries `is_active`. A failed lock leaves the switch where it was and shows "Could not lock this login. No change was made."; an unknown outcome (timeout) says so and the page re-reads.
+> - **Refused server-side, `banned_until` untouched:** the owner (user id `41e48971-5109-4b7f-b81c-02177f6cf06a` or email `troy@reputationguardians.net`) and the **last active administrator** (`role = 'admin'` OR functional `app_manager`, same as `can_administer_user_accounts()`; an administrator whose `banned_until` is in the future is NOT counted). The `AFTER UPDATE OF is_active` trigger enforces both for **every** writer, service_role and SQL included.
+> - **Retry is on admin page load only. No cron job, no second system-caller branch.** The page-load sweep retries **lock** requests only. **An unlock is never run automatically**: a SQL-made reactivation leaves a *pending* unlock row that nothing runs; only a FAILED unlock an administrator attempted from the UI can be re-run, and only when the administrator clicks Retry (`confirm_unlock`, `planRetry` in `userLock.ts`).
+> - **A person deactivated by direct SQL / service role is NOT locked by anything automatic.** The offboarding step is: **ask Claude to ban the login** (or lock them from User Management).
+> - Existing accounts are untouched by the migration. `supabase/tests/auth_lock/02_existing_accounts_readonly.sql` lists deactivated accounts that are not fully locked (read-only); applying anything to them needs the owner's explicit go.
+> - **Known limit (rare), accepted:** two administrators acting on the SAME user in opposite directions at the same moment, or an administrator opening User Management while another's lock is mid-flight, can interleave Auth calls. The queue rules above leave an open row so the state converges (a lock is re-run automatically; an active-but-banned person fails closed and shows a Retry), but there is no per-request claim step (`in_progress`), so a duplicate run is possible. Adding one needs a migration (new status).
+> - **Not proven until:** a test login deactivated in the CRM shows `banned_until` set and 0 `auth.sessions` / unrevoked `auth.refresh_tokens` in a read-only query. Dry runs and unit tests are not that proof.
+
 **Hold override:** Available to Home Admin, Home Director, Executive Director, Accounting Manager, Compliance Manager ONLY. Never Caregivers.
 
 `runHoldEvaluation()` is admin-only. `dry_run` must default to `true`.
@@ -802,7 +875,7 @@ There is **no deploy workflow in this repo**. `.github/workflows/` holds only pr
 | Migrations | Supabase GitHub integration, "Deploy to production" (§0A): applies pending `supabase/migrations/*` files. | Ledger rows with `created_by = null` match merges. The integration's settings are not visible from the repo. |
 | Edge functions | Supabase GitHub integration deploys **only the functions declared in `supabase/config.toml`** (`[functions.<slug>]`). Undeclared functions are **never** deployed by a merge. Changing their code on `main` does not change live; someone has to deploy them by hand (`supabase functions deploy <slug>`, the MCP, or the dashboard). | Supabase docs say this. Live data agrees: before #937, `config.toml` declared no functions, and no merge changed a live function. #937 added `[functions.hold-notification-check]`, and live version 66 (the 410 code) appeared at 16:03:04 UTC, 35 s after the merge. Not known: whether a declared function redeploys on every merge or only when its files change, and whether removing a declaration deletes the live function. |
 
-**Today only `hold-notification-check` is declared.** Every other function in `supabase/functions/` deploys by hand, so `main` and live can drift apart. Read live with `get_edge_function` before you assume they match.
+**Today only `hold-notification-check` and `set-user-lock` are declared** (`set-user-lock`, the leaver-lock, `verify_jwt = true`; added with migration `20261123232500_auth_lock_request.sql`, so merging that change deploys it). Every other function in `supabase/functions/` deploys by hand, so `main` and live can drift apart. Read live with `get_edge_function` before you assume they match.
 
 **Failed deploys.** The integration runs **after** the merge, so it cannot block that merge. Whether a required "Supabase" status check exists for later PRs is **not known** (branch protection is not visible from the repo). §0A records two months of production migration failures nobody noticed. Treat a failed deploy as silent unless you check the ledger or live functions.
 

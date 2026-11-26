@@ -3,6 +3,7 @@
 //
 // Trusted code, run from the default branch. It never checks out, installs or executes anything from a pull request.
 import { decideRelease, refFromBody } from "./releasePolicy.mjs";
+import { productionServesCommit } from "./productionDeployMarker.mjs";
 
 const norm = (b) => (b ?? []).map((x) => ({ code: x.code, detail: String(x.detail ?? "").slice(0, 160) }));
 
@@ -26,17 +27,20 @@ export async function evaluatePull({ github, crm, policy, number, assumeAuthoriz
   return { number, ref, pr, decision, authorization, files: files.map((f) => f.filename) };
 }
 
-export async function verifyDeployment({ github, mergeSha, policy, sleep, now }) {
+export async function verifyDeployment({ github, mergeSha, policy, fetchImpl, sleep, now }) {
   const d = policy.deploy; const deadline = now() + d.timeoutMinutes * 60_000; let last = [];
   for (;;) {
     last = await github.deploymentSignals(mergeSha, d.signalPatterns);
     if (last.some((s) => s.state === "failure")) return { ok: false, reason: `deployment reported a failure (${last.filter((s) => s.state === "failure").map((s) => s.name).slice(0, 2).join(", ")})`, signals: last };
     if (last.length && last.every((s) => s.state === "success")) return { ok: true, reason: `${last[0].source} "${last[0].name}" succeeded`, signals: last };
+    if (await productionServesCommit({ fetchImpl, siteUrl: policy.health?.siteUrl, commit: mergeSha })) {
+      return { ok: true, reason: "the production site serves the exact merge commit", signals: last };
+    }
     if (now() >= deadline) break;
     await sleep(d.pollSeconds * 1000);
   }
   if (!last.length && !d.requireSignal) return { ok: true, reason: "no deployment signal available; health checks decide", signals: [] };
-  return { ok: false, reason: last.length ? "deployment still pending after the time limit" : "no deployment signal was seen for the merge commit within the time limit", signals: last };
+  return { ok: false, reason: last.length ? "deployment still pending after the time limit" : "neither GitHub nor the production site confirmed deployment of the merge commit within the time limit", signals: last };
 }
 
 export async function checkHealth({ fetchImpl, policy, sleep, now }) {
@@ -127,7 +131,7 @@ async function postMerge({ github, crm, policy, number, ref, sha, mergeSha, deci
   try {
     const mergedOk = await report("merged", { category: decision.category, files: decision.totals?.files, checks: decision.checks });
     let dep;
-    try { dep = await verifyDeployment({ github, mergeSha, policy, sleep, now }); } catch (e) { dep = { ok: false, reason: `deployment check failed (${String(e?.message ?? e).slice(0, 80)})` }; }
+    try { dep = await verifyDeployment({ github, mergeSha, policy, fetchImpl, sleep, now }); } catch (e) { dep = { ok: false, reason: `deployment check failed (${String(e?.message ?? e).slice(0, 80)})` }; }
     if (!dep.ok) {
       const ok = await report("deploy_failed", { reason: dep.reason });
       return { outcome: ok && !reportFailed ? "merged_deploy_failed" : "merged_report_failed", number, mergeSha, reason: [dep.reason, ...notes].join("; ") };

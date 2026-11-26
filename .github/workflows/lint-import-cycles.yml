@@ -30,8 +30,13 @@ jobs:
   cycles:
     name: lint (import cycles + TDZ)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -42,3 +47,38 @@ jobs:
         run: node scripts/lint-import-cycles.mjs
       - name: Temporal-dead-zone guard (no-undef / no-use-before-define)
         run: npx eslint src/lib src/hooks src/components/payments --quiet
+      - name: Targeted PNI cash posting regression (no live DB)
+        run: npx vitest run src/lib/__tests__/pniCashPosting.test.js src/lib/__tests__/checkGroupPosting.test.js
+      - name: PNI cash posting changed-file lint
+        run: npx eslint src/components/billing/PostPaymentSplitDialog.jsx src/lib/pniCashPosting.js src/lib/__tests__/pniCashPosting.test.js --quiet
+      - name: Install PostgreSQL server for isolated cash posting proof
+        run: |
+          if ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql
+          fi
+      - name: Synthetic PNI cash allocation + rollback on scratch database
+        run: bash scripts/verify-pni-cash-mixed-sql.sh
+      - name: AI Developer assignment regression (no live DB)
+        run: npx vitest run supabase/functions/_shared/__tests__/githubHandoff.test.ts supabase/functions/_shared/__tests__/githubHandoffHandlers.test.ts src/lib/__tests__/claudeCodeRoutine.test.js
+      - name: Manual billing implementation and release policy regression
+        run: node --test scripts/agent/tests/manualBillingDraft.test.mjs scripts/agent/tests/reviewedDraft.test.mjs
+      - name: Discharge comment authorization and audit rollback (scratch DB)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ -z "$BASE_SHA" ]]; then
+            bash scripts/verify-discharge-comment-sql.sh
+            exit
+          fi
+          mapfile -t migrations < <(
+            git diff --name-only --diff-filter=A "$BASE_SHA" HEAD -- 'supabase/migrations/*discharge_comment*.sql'
+          )
+          if (( ${#migrations[@]} == 0 )); then
+            bash scripts/verify-discharge-comment-sql.sh
+          elif (( ${#migrations[@]} == 1 )); then
+            bash scripts/verify-discharge-comment-sql.sh "${migrations[0]##*/}"
+          else
+            echo "Split discharge-comment migrations into separate pull requests."
+            exit 1
+          fi

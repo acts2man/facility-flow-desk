@@ -5,6 +5,7 @@ import {
   REPO, LABEL_APPROVED, STATUS_LABELS, CHECK_TESTS, CHECK_POLICY, buildAssignment, parseMarker, markerMatchesBody, sensitiveFindings, scanAssignment, sha256Hex, verifySignature, summarizeEvent,
 } from "../githubHandoff.ts";
 import { appJwt } from "../githubApp.ts";
+import { assemble } from "../githubHandoffHandlers.ts";
 import { identifyModule, normalizeTriage } from "../triageClassification.ts";
 
 const TKT = {
@@ -17,6 +18,38 @@ const REF = "123e4567-e89b-42d3-a456-426614174000";
 const input = (over: any = {}) => ({ kind: "initial", ref: REF, seq: 1, ticketNumber: "TKT-01061", moduleId: "billing_invoicing", classification: "missing_feature", protectedReview: true, subject: TKT.subject, report: TKT.description, ...over });
 
 describe("assignment issue", () => {
+  it("accepts an assessed manual billing implementation without dropping protected decisions", async () => {
+    const prepared = {
+      seq: 2,
+      thread: { title: "Add a cash posting option", module_id: "billing_invoicing", protected_review: false },
+      assessment: { acceptance_criteria: ["Verify the manual posting option using a synthetic fixture."] },
+    };
+    const assignment = await assemble(prepared, "implement", undefined, REF);
+    expect(assignment.mode).toBe("autonomous");
+    expect(parseMarker(assignment.body)).toMatchObject({ mode: "autonomous", protectedReview: false });
+    expect(assignment.releaseAuto).toBe(false);
+    expect(assignment.body).not.toContain("## Approved plan");
+    expect(assignment.protectedReview).toBe(false);
+    expect(assignment.body).toContain("manual payment action can be eligible for a draft PR");
+    expect(await markerMatchesBody(assignment.body)).toBe(true);
+    expect(scanAssignment(assignment.title + "\n" + assignment.body)).toEqual([]);
+
+    const protectedThread = { ...prepared.thread, protected_review: true };
+    await expect(assemble({ ...prepared, thread: protectedThread }, "implement", undefined, REF)).rejects.toThrow(/protected module/);
+    await expect(assemble({ ...prepared, assessment: undefined }, "implement", undefined, REF)).rejects.toThrow(/protected module/);
+    const payrollThread = { ...prepared.thread, title: "Correct payroll calculations", module_id: "payroll_1099" };
+    await expect(assemble({ ...prepared, thread: payrollThread }, "implement", undefined, REF)).rejects.toThrow(/protected module/);
+  });
+  it("keeps manually approved plans in implement mode with their exact digest", async () => {
+    const planText = "Update a display label without changing its stored value.";
+    const assignment = await buildAssignment(input({ kind: "implement", moduleId: "dashboard", protectedReview: false,
+      assessedImplementation: true, assessment: { acceptance_criteria: ["Earlier acceptance criterion"] },
+      plan: { text: planText, sha256: await sha256Hex(planText) } }));
+    expect(parseMarker(assignment.body)).toMatchObject({ mode: "implement", protectedReview: false });
+    expect(assignment.body).toContain(`## Approved plan (sha256 \`${await sha256Hex(planText)}\``);
+    expect(assignment.body).not.toContain("Earlier acceptance criterion");
+    expect(await markerMatchesBody(assignment.body)).toBe(true);
+  });
   it("TKT-01061 becomes a protected-module, plan-only assignment that starts in the PNI dialog, not the Dashboard", async () => {
     const mod = identifyModule(TKT).primary!.module; expect(mod.id).toBe("billing_invoicing");
     const triage = normalizeTriage({ classification: "missing_feature" }, TKT as any);
@@ -25,6 +58,17 @@ describe("assignment issue", () => {
     expect(a.body).toContain("PNI"); expect(a.body).toContain("src/components/billing/PniTransactionDialog.jsx"); expect(a.body).not.toMatch(/Dashboard/i);
     expect(a.body).toMatch(/INVESTIGATE AND PLAN\. Do not change any file/); expect(a.body).toMatch(/Protected-code review: \*\*required/); expect(a.body).toMatch(/Do NOT commit to any protected path/);
     expect(a.labels).toEqual([LABEL_APPROVED]); expect(scanAssignment(a.title + "\n" + a.body)).toEqual([]);
+  });
+  it("assesses billing impact by automatic behavior without relaxing existing gates", async () => {
+    const a = await buildAssignment(input({ kind: "assess" }));
+    expect(a.mode).toBe("assess");
+    expect(a.protectedReview).toBe(true);
+    expect(a.body).toContain("alter automatic invoice generation");
+    expect(a.body).toContain("not protected solely because it relates to billing or payments");
+    expect(a.body).toContain("Do not infer permission to bypass a path guard");
+    expect(a.body).toContain("Retain independent protections");
+    expect(await markerMatchesBody(a.body)).toBe(true);
+    expect(scanAssignment(a.title + "\n" + a.body)).toEqual([]);
   });
   it("carries an opaque reference and a hash the scheduled task can recompute; editing the body breaks it", async () => {
     const a = await buildAssignment(input()); const m = parseMarker(a.body)!;
@@ -166,5 +210,26 @@ describe("issue comments modelled on the first live run", () => {
     expect(plain.comment_kind).toBeNull(); expect(plain.comment_text).toBeNull();
     const forged: any = summarizeEvent("issue_comment", payload("plan", 6862478971, { comment: { id: 6862478971, body: "text first\n<!-- care-hub:plan v1 ref=" + REF + " -->" } }));
     expect(forged.comment_kind).toBeNull();
+  });
+});
+
+describe("long assessment webhook recovery", () => {
+  it("preserves a 10KB+ structured assessment instead of clipping its closing fence", () => {
+    const nl = String.fromCharCode(10), fence = String.fromCharCode(96).repeat(3);
+    const commentBody = "<!-- care-hub:assessment v1 ref=" + REF + " -->" + nl
+      + "Investigation detail ".repeat(500)
+      + nl + fence + "json care-hub-assessment" + nl
+      + JSON.stringify({ intent: "Fix", classification: "missing_feature", recommendation: "code_change" })
+      + nl + fence;
+    expect(commentBody.length).toBeGreaterThan(9000);
+    const event = summarizeEvent("issue_comment", {
+      repository: { full_name: REPO }, action: "created", sender: { login: "acts2man" },
+      issue: { number: 1133 }, comment: { id: 7143344195, body: commentBody },
+    });
+    expect("ignore" in event).toBe(false);
+    if ("ignore" in event || event.kind !== "issue_comment") throw Error("comment not recognized");
+    expect(event.comment_kind).toBe("assessment");
+    expect(event.comment_text).toBe(commentBody);
+    expect(event.comment_text?.endsWith(nl + fence)).toBe(true);
   });
 });
