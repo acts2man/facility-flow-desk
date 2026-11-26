@@ -17,7 +17,7 @@
 -- NOT CLOSED HERE: the bucket is still PUBLIC, so reads by public link stay open to anyone who has a file's direct
 -- link, signed out, until Stage 3 makes the bucket private. A public bucket's links ignore these policies.
 -- Seats that lose upload: placement agents / limited viewers using "Invoice attachments" on a resident's Billing tab;
--- inactive logins can no longer upload receipts. Rollback: supabase/rollbacks/20261126014500_rollback_...sql
+-- inactive logins can no longer upload receipts. Rollback: supabase/rollbacks/20261126015300_rollback_...sql
 
 -- 1. Active-login test for the receipt exception (definer so it can read user_profile whatever the caller's RLS).
 create or replace function public.can_upload_receipt_proof()

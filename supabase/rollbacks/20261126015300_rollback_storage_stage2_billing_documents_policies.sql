@@ -1,4 +1,4 @@
--- Rollback for 20261126014500_storage_stage2_billing_documents_policies.sql. Run by hand; not in migrations.
+-- Rollback for 20261126015300_storage_stage2_billing_documents_policies.sql. Run by hand; not in migrations.
 drop policy if exists billing_documents_finance_select on storage.objects;
 drop policy if exists billing_documents_finance_insert on storage.objects;
 drop policy if exists billing_documents_finance_update on storage.objects;
