@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Bot, GitPullRequest, Loader2, ShieldAlert, MessageCircleQuestion, FileText, ArrowRight } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
-import { SECTIONS, groupQueue, testsText, policyText, sourceText, validateAssignment } from "@/lib/aiDeveloperQueue";
+import { SECTIONS, groupQueue, holdReason, testsText, policyText, sourceText, validateAssignment } from "@/lib/aiDeveloperQueue";
 import { STATUS_TEXT } from "@/lib/aiDeveloperGithub";
 import EngineeringThreadPanel from "@/components/support/EngineeringThreadPanel";
 import { callHandoff } from "@/lib/aiDeveloperGithubApi";
@@ -19,7 +19,7 @@ import { syncOnce, SYNC_INTERVAL_MS } from "@/lib/aiDeveloperAutoSync";
 
 const rpc = async (fn, args) => { const { data, error } = await supabase.rpc(fn, args); if (error) throw error; return data; };
 
-function Row({ row, selected, onSelect }) {
+function Row({ row, selected, onSelect, reason }) {
   const link = row.link;
   const tests = testsText(link); const policy = policyText(link);
   return (
@@ -34,12 +34,13 @@ function Row({ row, selected, onSelect }) {
           {link ? (STATUS_TEXT[link.status] || link.status) : "Not sent to GitHub yet"}
           {row.module_id ? ` · ${row.module_id}` : ""}
         </p>
-        {row.open_question && <p className="mt-1 text-amber-900 flex gap-1"><MessageCircleQuestion className="w-3 h-3 mt-0.5 shrink-0" /><span className="line-clamp-2">{row.open_question}</span></p>}
+        {reason && <p className="mt-1 text-amber-900">{reason}</p>}
+        {!reason && row.open_question && <p className="mt-1 text-amber-900 flex gap-1"><MessageCircleQuestion className="w-3 h-3 mt-0.5 shrink-0" /><span className="line-clamp-2">{row.open_question}</span></p>}
         {row.latest_finding && <p className="mt-1 text-slate-700 flex gap-1"><FileText className="w-3 h-3 mt-0.5 shrink-0" /><span className="line-clamp-2">{row.latest_finding}</span></p>}
         {(tests || policy) && <p className="mt-1 text-slate-700">{[tests, policy].filter(Boolean).join(" · ")} <span className="text-slate-400">(reported by GitHub Actions)</span></p>}
       </button>
       <div className="mt-1 flex gap-3">
-        {row.ticket_id && <Link to="/support" className="underline text-slate-500">Ticket →</Link>}
+        {row.ticket_id && <Link to={`/support/${row.ticket_id}`} className="underline text-slate-500">Ticket →</Link>}
         {link?.issue_url && <a href={link.issue_url} target="_blank" rel="noopener noreferrer" className="underline text-slate-500">Issue #{link.issue_number}</a>}
         {(link?.pr_url || row.draft_pr_url) && <a href={link?.pr_url || row.draft_pr_url} target="_blank" rel="noopener noreferrer" className="underline text-indigo-700 inline-flex items-center gap-1"><GitPullRequest className="w-3 h-3" />{link?.pr_draft === false ? "Pull request" : "Draft PR"}</a>}
       </div>
@@ -47,7 +48,7 @@ function Row({ row, selected, onSelect }) {
   );
 }
 
-export default function EngineeringQueue() {
+export default function EngineeringQueue({ onHold = false }) {
   const qc = useQueryClient();
   const [selected, setSelected] = useState(null);
   const [form, setForm] = useState({ title: "", request: "" });
@@ -56,6 +57,10 @@ export default function EngineeringQueue() {
   const overview = useQuery({
     queryKey: ["ai-dev-overview"], refetchInterval: 15000,
     queryFn: () => rpc("ai_developer_engineering_overview", {}),
+  });
+  const ticketProgress = useQuery({
+    queryKey: ["ai-dev-ticket-progress"], refetchInterval: 10000,
+    queryFn: () => rpc("ai_developer_ticket_progress_overview", {}),
   });
   const create = useMutation({
     mutationFn: () => rpc("ai_developer_create_assignment", { p_title: form.title, p_request: form.request, p_module_id: null }),
@@ -77,7 +82,27 @@ export default function EngineeringQueue() {
     const first = setTimeout(run, 4000); const t = setInterval(run, SYNC_INTERVAL_MS);
     return () => { stop = true; clearTimeout(first); clearInterval(t); };
   }, [qc]);
-  const groups = groupQueue(rows);
+  const ticketRows = Array.isArray(ticketProgress.data) ? ticketProgress.data : [];
+  const byId = new Map(rows.map(row => [row.id, row]));
+  for (const ticket of ticketRows) {
+    const own = byId.get(ticket.id);
+    byId.set(ticket.id, { ...own, ...ticket, assessment: { ...ticket.assessment, ...own?.assessment } });
+  }
+  const held = [...byId.values()].filter(holdReason);
+  const chosen = byId.get(selected);
+  const groups = groupQueue(rows.filter(row => !holdReason(byId.get(row.id))));
+  if (onHold) return <Card className="border-[#dfe5ef] rounded-2xl shadow-none">
+    <CardHeader><CardTitle className="text-base">On hold</CardTitle></CardHeader>
+    <CardContent className="space-y-3" aria-busy={overview.isLoading || ticketProgress.isLoading}>
+      {(overview.isError || ticketProgress.isError) &&
+        <p role="alert" className="text-sm text-destructive">Some held work could not be loaded.</p>}
+      {!overview.isLoading && !ticketProgress.isLoading && !held.length && !overview.isError && !ticketProgress.isError &&
+        <p className="text-sm text-muted-foreground">Nothing needs a decision right now.</p>}
+      {held.map(row => <Row key={row.id} row={row} selected={selected === row.id} onSelect={setSelected} reason={holdReason(row)} />)}
+      {chosen && <EngineeringThreadPanel key={chosen.id}
+        {...(rows.some(row => row.id === chosen.id) ? { threadId: chosen.id } : { ticketId: chosen.ticket_id })} />}
+    </CardContent>
+  </Card>;
 
   return (
     <div className="space-y-4" data-testid="engineering-queue">

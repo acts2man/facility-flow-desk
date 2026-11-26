@@ -13,7 +13,7 @@ const formatAge = (stamp, now) => {
   return minutes < 1 ? "Updated just now" : minutes < 60 ? `Updated ${minutes}m ago` : `Updated ${Math.floor(minutes / 60)}h ago`;
 };
 
-export default function LiveTicketProgress() {
+export default function LiveTicketProgress({ onOpenHolds }) {
   const qc = useQueryClient();
   const [syncError, setSyncError] = useState("");
   const [now, setNow] = useState(Date.now);
@@ -136,7 +136,7 @@ export default function LiveTicketProgress() {
             {progress.issueUrl && <a href={progress.issueUrl} target="_blank" rel="noopener noreferrer" className="underline">{progress.complete && row.link?.kind === "assess" ? "Assessment issue" : "GitHub issue"} #{row.link?.issue_number}</a>}
             {progress.prUrl && <a href={progress.prUrl} target="_blank" rel="noopener noreferrer" className="underline">Pull request</a>}
             {progress.testLabel && <span>{progress.testLabel}</span>}
-            {progress.blocked && <span className="font-semibold text-amber-800">Needs attention — see engineering queue</span>}
+            {progress.blocked && (onOpenHolds ? <button type="button" onClick={onOpenHolds} className="font-semibold text-amber-800 underline">Review in On Hold</button> : <span className="font-semibold text-amber-800">Needs attention</span>)}
             {stale && <span className="font-semibold text-amber-800">No new agent event for 15+ minutes</span>}
             {supervision.isError && <span className="font-semibold text-amber-800">Supervisor status unavailable</span>}
             {!progress.complete && supervisor.text && <span className={supervisor.kind === "checked" ? "text-slate-600" : "font-semibold text-amber-800"}>{supervisor.text}</span>}
