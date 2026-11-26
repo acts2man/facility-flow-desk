@@ -102,6 +102,10 @@ describe("the function file", () => {
   it("removes the scheduler token from the payload after checking it", () => {
     expect(src).toContain("delete p.cron_token");
   });
+  it("does not use the Auth admin API (only set-user-lock may); the ban date comes from the login lookup", () => {
+    expect(src).not.toMatch(/auth\.admin\./);
+    expect(src).toContain("banned_until");
+  });
   it("is NOT declared in config.toml (a merge must not deploy it)", () => {
     const cfg = readFileSync(new URL("../../../config.toml", import.meta.url), "utf8");
     expect(cfg).not.toContain("crm-send-messages");
