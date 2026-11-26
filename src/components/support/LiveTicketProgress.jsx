@@ -2,13 +2,13 @@ import React, { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent } from "@/components/ui/card";
 import { supabase } from "@/lib/supabaseClient";
-import { activeTicketRows, PIPELINE_STEPS, ticketProgress } from "@/lib/aiDeveloperTicketProgress";
+import { activeTicketRows, PIPELINE_STEPS, ticketCompletion, ticketProgress } from "@/lib/aiDeveloperTicketProgress";
 import { supervisorStatus } from "@/lib/aiDeveloperSupervisorStatus";
 
 const STALE_MINUTES = 15;
-const formatAge = (stamp) => {
+const formatAge = (stamp, now) => {
   if (!stamp) return "No event time";
-  const minutes = Math.max(0, Math.floor((Date.now() - new Date(stamp).getTime()) / 60000));
+  const minutes = Math.max(0, Math.floor((now - new Date(stamp).getTime()) / 60000));
   if (!Number.isFinite(minutes)) return "Unknown last update";
   return minutes < 1 ? "Updated just now" : minutes < 60 ? `Updated ${minutes}m ago` : `Updated ${Math.floor(minutes / 60)}h ago`;
 };
@@ -16,6 +16,11 @@ const formatAge = (stamp) => {
 export default function LiveTicketProgress() {
   const qc = useQueryClient();
   const [syncError, setSyncError] = useState("");
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
   const { data, isLoading, error, dataUpdatedAt } = useQuery({
     queryKey: ["ai-dev-ticket-progress"],
     queryFn: async () => {
@@ -75,7 +80,7 @@ export default function LiveTicketProgress() {
         <div>
           <h2 className="font-semibold text-base">Live help-ticket progress</h2>
           <p className="text-xs text-muted-foreground">
-            Actual CRM and GitHub milestones update every 10 seconds; the server checks active runs even when this page is closed. Bars show stages reached, not time remaining.
+            Percentages are estimated between milestones. Waiting tickets pause, and 100% means the ticket was resolved or deployment was verified.
           </p>
         </div>
         <span className="text-xs text-muted-foreground" role="status">
@@ -87,8 +92,9 @@ export default function LiveTicketProgress() {
       {!isLoading && !error && !rows.length && <p className="text-sm text-muted-foreground">No currently tracked help-ticket runs.</p>}
       {rows.map(row => {
         const progress = ticketProgress(row);
-        const stale = progress.active && !progress.blocked && progress.status !== "assessed" &&
-          progress.lastEvent && Date.now() - new Date(progress.lastEvent).getTime() > STALE_MINUTES * 60000;
+        const completion = ticketCompletion(row, progress, now);
+        const stale = !progress.complete && progress.active && !progress.blocked && progress.status !== "assessed" &&
+          progress.lastEvent && now - new Date(progress.lastEvent).getTime() > STALE_MINUTES * 60000;
         const steps = PIPELINE_STEPS.map((step,i) => ({ title: step, reached: i < progress.reached }));
         const supervisor = supervisorStatus(row, supervisionById.get(row.link?.id));
         return <div key={row.id} className="rounded-lg border border-slate-200 p-3 space-y-2">
@@ -97,7 +103,14 @@ export default function LiveTicketProgress() {
               <p className="text-sm font-semibold">{row.ticket_number || "Help ticket"} — {row.title}</p>
               <p className="text-xs text-muted-foreground">{progress.label}</p>
             </div>
-            <span className="text-xs text-muted-foreground">{formatAge(progress.lastEvent)}</span>
+            <div className="shrink-0 text-right">
+              <div className="text-xs text-muted-foreground">{formatAge(progress.lastEvent, now)}</div>
+              <div className={`text-sm font-semibold tabular-nums ${progress.complete ? "text-emerald-700 dark:text-emerald-400" : "text-foreground"}`}>
+                {completion.percent}% <span className="text-xs font-normal text-muted-foreground">
+                  {progress.complete ? "Complete" : completion.moving ? "Estimated" : "Paused"}
+                </span>
+              </div>
+            </div>
           </div>
           <div className="grid grid-cols-5 gap-1" role="progressbar"
             aria-label={`${row.ticket_number || "Help ticket"} verified engineering milestones`}
@@ -115,13 +128,11 @@ export default function LiveTicketProgress() {
             {progress.blocked && <span className="font-semibold text-amber-800">Needs attention — see engineering queue</span>}
             {stale && <span className="font-semibold text-amber-800">No new agent event for 15+ minutes</span>}
             {supervision.isError && <span className="font-semibold text-amber-800">Supervisor status unavailable</span>}
-            {supervisor.text && <span className={supervisor.kind === "checked" ? "text-slate-600" : "font-semibold text-amber-800"}>{supervisor.text}</span>}
+            {!progress.complete && supervisor.text && <span className={supervisor.kind === "checked" ? "text-slate-600" : "font-semibold text-amber-800"}>{supervisor.text}</span>}
           </div>
         </div>;
       })}
-      <p className="text-xs text-muted-foreground">
-        Assessment and implementation are separate runs. A full bar means a PR exists, not that a fix has shipped; deployment must be verified separately.
-      </p>
+      <p className="text-xs text-muted-foreground">The five bars show recorded engineering milestones through the draft PR.</p>
     </CardContent>
   </Card>;
 }
