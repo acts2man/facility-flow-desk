@@ -11,8 +11,11 @@
 -- submitters. No read, update or delete for them. (4) The bucket gets a 25 MB file limit (largest file today: 11 MB).
 -- Bucket-level allowed_mime_types is NOT set: finance forms accept .doc/.docx here.
 --
--- WHO CAN READ / WRITE AFTER. Read/update/delete: finance seats only (can_use_billing_money_tables()). Insert: finance
--- seats anywhere in the bucket; any active login under receipts/ with an allowed file type. Anonymous: nothing.
+-- WHO CAN READ / WRITE AFTER, THROUGH THE APP (the Storage API: list, open by signed link, replace, delete).
+-- List/open/replace/delete: finance seats only (can_use_billing_money_tables()). Insert: finance seats anywhere in the
+-- bucket; any active login under receipts/<anything>/<file> with an allowed file type (write-only, no read).
+-- NOT CLOSED HERE: the bucket is still PUBLIC, so reads by public link stay open to anyone who has a file's direct
+-- link, signed out, until Stage 3 makes the bucket private. A public bucket's links ignore these policies.
 -- Seats that lose upload: placement agents / limited viewers using "Invoice attachments" on a resident's Billing tab;
 -- inactive logins can no longer upload receipts. Rollback: supabase/rollbacks/20261126014500_rollback_...sql
 
