@@ -16,3 +16,7 @@ RESTAMPED 2026-11-26: the migration was renamed from 20261126014500 to 202611260
 Storage stage 2 pull request). The proof does not contain the stamp; it was built again, found byte-identical, and re-run
 on production at ~01:36 UTC as one rolled-back statement:
 RESULT pass=161 fail=0 ; before 113 after 83 (drop 30); signed-in-callable before 340 after 324 (drop 16).
+
+RESTAMPED AGAIN 2026-11-26 (~03:15 UTC): 20261126015000 -> 20261126015400, because main merged an AI Developer migration that
+already uses 20261126015000 (it is in the live ledger). Only the file names and the stamp text inside the files changed; the
+grants, the lists and the proof text did not, so the live proof above was not re-run (a rename changes nothing the proof reads).

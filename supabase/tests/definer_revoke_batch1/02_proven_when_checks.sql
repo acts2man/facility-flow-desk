@@ -1,8 +1,8 @@
--- "Proven when" checks for 20261126015000_definer_revoke_batch1_signed_out.sql. READ-ONLY (SELECTs only).
+-- "Proven when" checks for 20261126015400_definer_revoke_batch1_signed_out.sql. READ-ONLY (SELECTs only).
 -- Run these AFTER the merge, once the ledger shows the version (merging is not applying).
 
 -- CHECK 1. The migration reached production. Expect 1 row.
-select version, name, created_by from supabase_migrations.schema_migrations where version = '20261126015000';
+select version, name, created_by from supabase_migrations.schema_migrations where version = '20261126015400';
 
 -- CHECK 2. The count. Expect 83 (it was 113 before). If another pull request that also closes signed-out access has
 -- merged in between, this can be lower; CHECK 3 is then the deciding one.

@@ -1,4 +1,4 @@
--- Rollback for 20261126015000_definer_revoke_batch1_signed_out.sql.
+-- Rollback for 20261126015400_definer_revoke_batch1_signed_out.sql.
 -- Not in supabase/migrations on purpose.
 --
 -- WHAT IT DOES: grants EXECUTE on all 30 functions back to anon, authenticated and service_role.

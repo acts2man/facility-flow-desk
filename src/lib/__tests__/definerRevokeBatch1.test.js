@@ -1,4 +1,4 @@
-// Pins 20261126015000_definer_revoke_batch1_signed_out.sql. The behaviour was proven against production in a
+// Pins 20261126015400_definer_revoke_batch1_signed_out.sql. The behaviour was proven against production in a
 // rolled-back transaction (supabase/tests/definer_revoke_batch1/01_rollback_test.sql, PR body); this keeps the
 // three lists, the revokes, the rollback and the proof from drifting apart or being edited away.
 import { describe, it, expect } from "vitest";
@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const ROOT = process.cwd();
-const VER = "20261126015000";
+const VER = "20261126015400";
 const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
 const migration = read(`supabase/migrations/${VER}_definer_revoke_batch1_signed_out.sql`);
 const rollback = read(`supabase/rollbacks/${VER}_rollback_definer_revoke_batch1_signed_out.sql`);

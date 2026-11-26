@@ -40,7 +40,7 @@
 -- DEFINER functions in public drops by exactly 30 (113 -> 83), and the count signed-in callable drops by
 -- exactly 16. Proof: supabase/tests/definer_revoke_batch1/01_rollback_test.sql.
 --
--- ROLLBACK: supabase/rollbacks/20261126015000_rollback_definer_revoke_batch1_signed_out.sql
+-- ROLLBACK: supabase/rollbacks/20261126015400_rollback_definer_revoke_batch1_signed_out.sql
 
 do $$
 declare

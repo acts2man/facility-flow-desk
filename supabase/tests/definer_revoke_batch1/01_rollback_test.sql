@@ -1,4 +1,4 @@
--- Proof for 20261126015000_definer_revoke_batch1_signed_out.sql.
+-- Proof for 20261126015400_definer_revoke_batch1_signed_out.sql.
 -- Run in ONE batch, built by supabase/tests/definer_revoke_batch1/build_proof_batch.sh:
 --   BEGIN; <00_snapshot_before.sql>; <the migration>; <this file>
 -- This file always ends in RAISE EXCEPTION, so the whole batch rolls back and nothing persists. The report
