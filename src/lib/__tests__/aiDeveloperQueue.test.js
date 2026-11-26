@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { sectionOf, groupQueue, testsText, policyText, sourceText, validateAssignment, SECTIONS } from "../aiDeveloperQueue.js";
+import { sectionOf, groupQueue, ticketNextAction, testsText, policyText, sourceText, validateAssignment, SECTIONS } from "../aiDeveloperQueue.js";
 import { STATUS_TEXT } from "../aiDeveloperGithub.js";
 
 const row = (o = {}) => ({ id: "t", title: "x", source: "ticket", engineering_status: "discussing", unsent: false, plan_awaiting_approval: false, open_question: null, latest_finding: null, link: null, ...o });
@@ -42,5 +42,19 @@ describe("wording never invents a result", () => {
     expect(validateAssignment({ title: "A title", request: "short" })).toMatch(/Describe/);
     expect(validateAssignment({ title: "A title", request: "x".repeat(4001) })).toMatch(/4000/);
     expect(validateAssignment({ title: "A title", request: "A request that is long enough." })).toBeNull();
+  });
+});
+
+describe("help ticket next actions", () => {
+  it("asks for plan review or required information while keeping the ticket open", () => {
+    expect(ticketNextAction(row({ link: { status: "plan_proposed" } })).title).toBe("Review the proposed plan");
+    expect(ticketNextAction(row({ assessment: { questions: ["Which screen?"] } })).title).toBe("Clarify the request");
+  });
+  it("distinguishes review and deployment from closeout", () => {
+    const ticket = { ticket_id: "support-id", ticket_status: "open" };
+    expect(ticketNextAction(row({ ...ticket, link: { pr_url: "https://github.com/example/app/pull/1" } })).title).toBe("Review the pull request");
+    expect(ticketNextAction(row({ ...ticket, link: { pr_merged: true } })).title).toBe("Confirm the production release");
+    expect(ticketNextAction(row({ ...ticket, link: { release_state: "deployed" } })).readyToClose).toBe(true);
+    expect(ticketNextAction(row({ ...ticket, ticket_status: "resolved", link: { release_state: "deployed" } }))).toBeNull();
   });
 });
