@@ -371,7 +371,7 @@ export default function TransportationTab({ residentId, resident }) {
         appointment_time: formData.appointment_time || undefined,
         destination: formData.destination || undefined,
         purpose: formData.purpose || undefined,
-        pcp_appointment_note: formData.pcp_appointment_note || undefined,
+        pcp_appointment_note: formData.appointment_category === CATEGORY_OTHER ? null : (formData.pcp_appointment_note || undefined),
         eligibility_checked: formData.eligibility_checked,
         ambulatory_status: formData.ambulatory_status,
         transport_mode: formData.transport_mode,
@@ -404,6 +404,7 @@ export default function TransportationTab({ residentId, resident }) {
       };
       // Category columns ship in 20261013171758; until that migration is live,
       // a MotiveCare save must not send them (PostgREST rejects unknown columns).
+      if (ridesLive) payload.transport_type = TRANSPORT_TYPE_MOTIVECARE;
       Object.assign(payload, ridePayload);
 
       const saved = editing
@@ -870,8 +871,8 @@ export default function TransportationTab({ residentId, resident }) {
                         onClick={() => !editing && setForm(f => ({
                           ...f,
                           appointment_category: value,
-                          // Other appointments are always with one of our drivers.
-                          transport_type: value === CATEGORY_OTHER ? TRANSPORT_TYPE_PRIVATE : f.transport_type,
+                          // Other starts with our drivers, but staff can select MotiveCare.
+                          transport_type: value === CATEGORY_OTHER && value !== f.appointment_category ? TRANSPORT_TYPE_PRIVATE : f.transport_type,
                           other_subtype: value === CATEGORY_OTHER ? f.other_subtype : "",
                           other_subtype_text: value === CATEGORY_OTHER ? f.other_subtype_text : "",
                         }))}>
@@ -906,8 +907,8 @@ export default function TransportationTab({ residentId, resident }) {
               </div>
             )}
 
-            {/* ── Medical: through MotiveCare (existing PCP flow) or our driver ── */}
-            {(drivers.length === 0 || form.appointment_category === CATEGORY_MEDICAL) && (
+            {/* Both appointment categories can use MotiveCare or our drivers. */}
+            {(drivers.length === 0 || form.appointment_category) && (
             <div>
               <Label>Who is driving?</Label>
               <div className="mt-1 grid grid-cols-2 gap-2">
@@ -983,7 +984,7 @@ export default function TransportationTab({ residentId, resident }) {
               </p>
             )}
 
-            {!isPrivateForm && (drivers.length === 0 || form.appointment_category === CATEGORY_MEDICAL) && (<>
+            {!isPrivateForm && (drivers.length === 0 || form.appointment_category) && (<>
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <Label>Appointment Date *</Label>
@@ -1014,11 +1015,13 @@ export default function TransportationTab({ residentId, resident }) {
               </div>
             </div>
 
-            <div>
-              <Label>PCP appointment note (optional)</Label>
-              <Input className="mt-1" value={form.pcp_appointment_note} onChange={e => setForm({ ...form, pcp_appointment_note: e.target.value })}
-                placeholder="Which PCP appointment this is for" />
-            </div>
+            {form.appointment_category !== CATEGORY_OTHER && (
+              <div>
+                <Label>PCP appointment note (optional)</Label>
+                <Input className="mt-1" value={form.pcp_appointment_note} onChange={e => setForm({ ...form, pcp_appointment_note: e.target.value })}
+                  placeholder="Which PCP appointment this is for" />
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-3">
               <div>
