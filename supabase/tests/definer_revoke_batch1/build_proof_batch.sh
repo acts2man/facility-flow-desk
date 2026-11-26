@@ -9,6 +9,6 @@ body() { sed -e '/^do \$\$$/,$!d' "$1" | sed -e '1d' -e '$s/^end \$\$;$/end;/'; 
 echo 'do $proof$'
 echo 'begin'
 grep -v '^--' supabase/tests/definer_revoke_batch1/00_snapshot_before.sql
-body supabase/migrations/20261126014500_definer_revoke_batch1_signed_out.sql
+body supabase/migrations/20261126015000_definer_revoke_batch1_signed_out.sql
 body supabase/tests/definer_revoke_batch1/01_rollback_test.sql
 echo 'end $proof$;'

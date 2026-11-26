@@ -11,3 +11,8 @@ An earlier run of the same proof reported pass=159 fail=1: the one failure was b
 "operator does not exist: text = uuid" for a signed-in login. A read-only check run BEFORE any migration (rolled back)
 showed the same error on production today, so it is an existing defect, not caused by this change. The proof now treats
 "reached the body" as the pass condition for that function.
+
+RESTAMPED 2026-11-26: the migration was renamed from 20261126014500 to 20261126015000 (the old stamp collided with the
+Storage stage 2 pull request). The proof does not contain the stamp; it was built again, found byte-identical, and re-run
+on production at ~01:36 UTC as one rolled-back statement:
+RESULT pass=161 fail=0 ; before 113 after 83 (drop 30); signed-in-callable before 340 after 324 (drop 16).

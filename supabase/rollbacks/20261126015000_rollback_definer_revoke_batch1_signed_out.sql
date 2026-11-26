@@ -1,4 +1,4 @@
--- Rollback for 20261126014500_definer_revoke_batch1_signed_out.sql.
+-- Rollback for 20261126015000_definer_revoke_batch1_signed_out.sql.
 -- Not in supabase/migrations on purpose. Restores the previous grants: anon, authenticated and service_role
 -- can run all 30 functions again. The old PUBLIC grant is not recreated (anon alone gives the same signed-out
 -- behaviour). This REOPENS 30 owner-rights functions to signed-out callers; use only to undo a confirmed
