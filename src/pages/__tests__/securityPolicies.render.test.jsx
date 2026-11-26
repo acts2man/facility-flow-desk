@@ -90,7 +90,8 @@ describe("a front-end executive (Mark, Javier): generic documents only", () => {
     const html = render();
     for (const s of ["Acceptable Use Policy", "Nov 1, 2026", "Nov 20, 2026", "Effective date", "Last updated"]) expect(html).toContain(s);
     expect(html).not.toContain("Seen by");
-    expect(html).not.toContain("Troy and Nina only");
+    expect(html).not.toContain("Restricted");
+    expect(html).not.toContain("Troy");
   });
 });
 
@@ -111,7 +112,9 @@ describe("editors (Troy, Nina)", () => {
       const html = render();
       expect(html).toContain("Seen by");
       expect(html).toContain("All executives");
-      expect(html).toContain("Troy and Nina only");
+      expect(html).toContain("Restricted");
+      // The screen never prints a person's name for who can see a document.
+      expect(html).not.toContain("Troy");
     });
   }
 });
