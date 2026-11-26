@@ -1,4 +1,4 @@
--- ROLLBACK for supabase/migrations/20261124142100_rls_close_batch_a_money_tables.sql.  WRITTEN, NOT APPLIED.
+-- ROLLBACK for supabase/migrations/20261124142100_rls_close_batch_a_money_tables.sql.  Written as an emergency undo; not applied.
 --
 -- ONE STEP. Lives in supabase/rollbacks/, NOT supabase/migrations/, so a merge can never apply it. To use it in an
 -- emergency: copy it to supabase/migrations/ under a version LATER than max(version) in the live ledger (CLAUDE.md 0A rules
@@ -6,7 +6,7 @@
 --
 -- RESTORES (the state read from live 2026-11-24, before the migration): row security OFF and no policy on the eleven tables;
 -- `authenticated` holds TRUNCATE, REFERENCES and TRIGGER again; `anon` holds nothing (nothing is granted to it here);
--- the two views run with their owner's rights again; tg_transport_ride_payout_guard() is SECURITY INVOKER again; the three
+-- (the two views are NOT changed by this rollback); tg_transport_ride_payout_guard() is SECURITY INVOKER again; the three
 -- gate functions are gone. It does NOT touch any row, any other table, function, policy or cron job, so it cannot lose data.
 -- The comment on can_use_cardholder_contacts(boolean) keeps its corrected text (a comment is documentation, not behaviour).
 --
@@ -27,8 +27,8 @@ begin
   end loop;
 end $undo$;
 
-alter view public.bed_lease_monthly_owed      set (security_invoker = off);
-alter view public.v_invoice_remittance_state  set (security_invoker = off);
+-- The two views are left as they are (security_invoker stays ON). Turning it off would hand these views' rows to any
+-- signed-in login again, which is part of what the migration closed. See the owner decision list before changing it.
 alter function public.tg_transport_ride_payout_guard() security invoker;
 
 -- put back the original function body (no row-count check)
@@ -95,7 +95,9 @@ BEGIN
   END IF;
 END;
 $function$;
-grant execute on function public.pni_transaction_void_or_delete(uuid, text, text, text) to public, anon;
+-- Signed-in users and the server only. NEVER public or anon: a signed-out caller must not be able to void or delete a PNI entry.
+revoke all on function public.pni_transaction_void_or_delete(uuid, text, text, text) from public, anon;
+grant execute on function public.pni_transaction_void_or_delete(uuid, text, text, text) to authenticated, service_role;
 
 drop function if exists public.can_read_resident_billing_tables();
 drop function if exists public.can_use_bed_lease_payouts();
@@ -121,6 +123,9 @@ begin
      or to_regprocedure('public.can_read_resident_billing_tables()') is not null
      or to_regprocedure('public.can_use_bed_lease_payouts()') is not null then
     raise exception 'rollback: a gate function still exists';
+  end if;
+  if has_function_privilege('anon', 'public.pni_transaction_void_or_delete(uuid, text, text, text)', 'execute') then
+    raise exception 'rollback: anon can execute pni_transaction_void_or_delete';
   end if;
   if (select prosecdef from pg_proc where oid = 'public.tg_transport_ride_payout_guard()'::regprocedure) then
     raise exception 'rollback: the ride guard is still security definer';

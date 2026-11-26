@@ -1,4 +1,4 @@
--- DRAFT - NOT APPLIED, NOT RUN. Batch B1 of the 26 "row security off" tables (pay-period and scheduling-setup tables).
+-- Batch B1 of the 26 "row security off" tables (pay-period and scheduling-setup tables). Applied to live via merge (see the migration ledger).
 -- Reviewed by the owner before it merges. Proof script (rolled back, to be run only on the owner's "ready"):
 -- supabase/tests/rls_batch_b1/01_rollback_test.sql. One-step undo (NOT in this folder, so a merge can never apply it):
 -- supabase/rollbacks/20261125190000_rollback_rls_close_batch_b1_pay_period_tables.sql

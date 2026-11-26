@@ -1,4 +1,4 @@
--- ROLLBACK for supabase/migrations/20261124033500_rls_close_eight_open_tables.sql.  WRITTEN, NOT APPLIED.
+-- ROLLBACK for supabase/migrations/20261124033500_rls_close_eight_open_tables.sql.  Written as an emergency undo; not applied.
 --
 -- ONE STEP. This file lives in supabase/rollbacks/, NOT supabase/migrations/, on purpose: the production applier runs every
 -- pending file in supabase/migrations on merge to main, so a rollback left there would undo the migration the moment it
