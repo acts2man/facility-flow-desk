@@ -17,9 +17,14 @@
 // attachment id can get a link, which matches the storage policy
 // comm_attachments_auth_all. Do not add role scoping without a new decision.
 //
-// Deploy by hand with JWT verification OFF (--no-verify-jwt); the JWT is
-// verified below. Not declared in supabase/config.toml, so a merge does NOT
-// deploy it.
+// Deploy by hand with JWT verification ON (the default: `supabase functions deploy
+// get-communication-attachment-url`, WITHOUT --no-verify-jwt). The platform then turns away any request that carries
+// no valid login before this code runs. The public (anon) key is itself a valid JWT, so it passes that platform check;
+// the code below therefore ALSO refuses the anon key and the service-role key by name, and asks Auth who the token
+// belongs to. Both locks stay on. Not declared in supabase/config.toml, so a merge does NOT deploy it.
+//
+// A signed-out or expired session now gets the platform's own 401 ("Invalid JWT") instead of { error: "unauthorized" }.
+// Both callers (GHLThreadPanel, ResidentDocumentsTab) already do nothing when no signed_url comes back.
 //
 // Response shape is unchanged for callers: { signed_url } on success and
 // { error } (HTTP 200) for not-found, as before. Unauthenticated callers get
