@@ -35,6 +35,7 @@
 import { supabase } from "@/lib/supabaseClient";
 import { base44 } from "@/api/base44Client";
 import { PIN_NOT_SET_MESSAGE } from "@/lib/pinPolicy";
+import { readTableFor, filterHasPayRate } from "@/lib/staffTables";
 
 /** Ceiling on every list read in this module. */
 export const ROW_LIMIT = 500;
@@ -565,7 +566,7 @@ export async function deleteLicensingVisit(visitId) {
 /** Active staff, for the association picker. No SSN column is ever read here. */
 export async function listStaffForPicker() {
   const { data, error } = await supabase
-    .from("staff")
+    .from(readTableFor("staff"))
     .select("id, first_name, last_name, role, status, assigned_facility_id")
     .order("last_name", { ascending: true })
     .limit(ROW_LIMIT * 4);

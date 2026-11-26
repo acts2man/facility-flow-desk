@@ -29,6 +29,7 @@
 import { supabase } from '@/lib/supabaseClient';
 import { laDateOf } from '@/lib/dateLA';
 import { STATUS, noticeDays, isShortNotice } from '@/lib/unavailability';
+import { readTableFor, filterHasPayRate } from "@/lib/staffTables";
 
 // UI-only "#NN " prefix is stripped for display (CLAUDE.md rule 8).
 const stripHash = (name) => (name || '').replace(/^#\d+\s*/, '').trim();
@@ -65,7 +66,7 @@ async function enrich(rows) {
   // find that out. Neither field affects what the queue shows or how a decision
   // is made; they only answer "will they actually hear about this?".
   const { data: staff, error: sErr } = await supabase
-    .from('staff')
+    .from(readTableFor('staff'))
     .select('id,first_name,last_name,assigned_facility_id,contact_email,email_bounced_at')
     .in('id', staffIds);
   if (sErr) throw sErr;
