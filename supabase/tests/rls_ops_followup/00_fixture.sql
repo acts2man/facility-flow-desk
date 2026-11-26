@@ -1,4 +1,4 @@
--- A throwaway model of just enough of the CRM to exercise supabase/migrations/20261126041500_rls_ops_followup_invoice_sequence_billing_contact.sql:
+-- A throwaway model of just enough of the CRM to exercise supabase/migrations/20261126051959_rls_ops_followup_invoice_sequence_billing_contact.sql:
 -- the user tables the gates read, live's has_finance_access() / can_use_billing_money_tables() (as merged in #1199, Team Lead removed),
 -- billing_contact and invoice_sequence in their LIVE starting shape, and the REAL claim_invoice_number(text, integer) body.
 \set ON_ERROR_STOP 1

@@ -1,4 +1,4 @@
--- LIVE DRY RUN for supabase/migrations/20261126041500_rls_ops_followup_invoice_sequence_billing_contact.sql. ALWAYS ROLLED BACK.
+-- LIVE DRY RUN for supabase/migrations/20261126051959_rls_ops_followup_invoice_sequence_billing_contact.sql. ALWAYS ROLLED BACK.
 --
 -- HOW TO RUN ON LIVE: ONE execute_sql call that contains `begin;`, the migration file's text, compose_expectations.sql (GENERATED from the
 -- app's canAccess; it creates the temp table zz_gen), then THIS file. The last statement is a

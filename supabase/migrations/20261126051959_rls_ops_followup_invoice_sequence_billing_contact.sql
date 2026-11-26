@@ -5,7 +5,7 @@
 -- Proof (rolled back, live):  supabase/tests/rls_ops_followup/02_live_rollback_test.sql
 -- Proof (throwaway Postgres): bash scripts/verify-rls-ops-followup-sql.sh
 -- "Proven when" check (after merge): supabase/tests/rls_ops_followup/03_post_merge_check.sql
--- One-step undo (outside this folder, so a merge can never apply it): supabase/rollbacks/20261126041500_rollback_rls_ops_followup_invoice_sequence_billing_contact.sql
+-- One-step undo (outside this folder, so a merge can never apply it): supabase/rollbacks/20261126051959_rollback_rls_ops_followup_invoice_sequence_billing_contact.sql
 --
 -- WHAT THIS DOES (owner decisions 2026-11-26)
 --   invoice_sequence (14 rows live 2026-11-26: one counter per company and year)
