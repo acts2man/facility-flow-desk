@@ -27,7 +27,8 @@ dispatcher, so a bug in the TypeScript cannot widen it:
 | no open questions | An assessment that ended in a question is waiting for an answer, not for an implementation. |
 | `protected_area = false` **and** the thread's `protected_review = false` | Protected work is never implemented automatically, whatever the switches say. |
 | the thread has no live `implement` link | One implementation per thread, ever. A second attempt is a human decision. |
-| the day's `implement_max_per_day` is not used up | A runaway dispatcher costs money and review attention. |
+
+The dispatcher processes work in batches without a daily implementation quota.
 
 `ai_dev_implement_prepare()` re-checks every one of these and raises rather than returning a half-prepared assignment, so a
 race between the candidate read and the dispatch cannot smuggle an ineligible thread through.
@@ -74,7 +75,6 @@ verifies the deployment and the live application afterwards, and pauses all auto
 | Switch | Default | Effect |
 |---|---|---|
 | `implement_enabled` | off | Dispatch eligible assessments as implementation assignments. |
-| `implement_max_per_day` | 2 | Hard daily cap, 0–20. |
 | `implement_release_auto` | off | Nominate those pull requests for automatic release. Needs `release_enabled` too. |
 | `report_to_reporter` | off | Allow the single public reply. |
 
