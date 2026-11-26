@@ -10,6 +10,7 @@ import React, { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabaseClient";
 import { Link } from "react-router-dom";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuth } from "@/lib/AuthContext";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -96,6 +97,8 @@ const callRpc = async (name, args) => { const { error } = await supabase.rpc(nam
 export default function AIDeveloper() {
   const { actualUser, isImpersonating } = useAuth();
   const owner = !isImpersonating && actualUser?.role === "admin";
+  const [showLegacy, setShowLegacy] = useState(false);
+  const [tab, setTab] = useState("tickets");
   const [task, setTask] = useState(INITIAL_TASK);
   const qc = useQueryClient();
   const [selected, setSelected] = useState(null);
@@ -224,7 +227,8 @@ export default function AIDeveloper() {
   const prepareFromTracker = (item) => {
     // Human-only review: does not queue work or authorize implementation.
     setTask(draftAssignmentFromChatTracker(item));
-    document.getElementById("ai-task-title")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    setTab("settings");
+    setShowLegacy(true);
   };
   const plan = current ? planReview(current) : null;
   const verified = current ? verificationReview(current) : null;
@@ -235,8 +239,7 @@ export default function AIDeveloper() {
         <div>
           <h1 className="text-[23px] font-bold tracking-tight">AI Developer</h1>
           <p className="mt-1 text-sm text-[#7183a3] dark:text-muted-foreground max-w-2xl">
-            Assign engineering work (from a support ticket or directly), answer the agent's questions,
-            approve plans, and follow findings, test results and draft pull requests. Nothing is merged or deployed automatically.
+            Track help tickets, review work on hold, and follow engineering changes through release.
           </p>
         </div>
         <span className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium ${TONE[ws.tone]}`}>
@@ -244,16 +247,34 @@ export default function AIDeveloper() {
         </span>
       </div>
 
-      <ClaudeChatTrackerImport onPrepareAssignment={prepareFromTracker} />
-      <RunEligibleTickets />
-      <LiveTicketProgress />
-      <EngineeringQueue />
-      <FollowupList />
-      <ActivityLog />
-      <GithubHandoffSettings />
+      <Tabs value={tab} onValueChange={setTab} className="space-y-4">
+        <TabsList aria-label="AI Developer workspace" className="h-auto flex-wrap justify-start gap-1">
+          <TabsTrigger value="tickets">Help Tickets</TabsTrigger>
+          <TabsTrigger value="holds">On Hold</TabsTrigger>
+          <TabsTrigger value="queue">Engineering Queue</TabsTrigger>
+          <TabsTrigger value="activity">Engineering Activity</TabsTrigger>
+          <TabsTrigger value="settings">Settings</TabsTrigger>
+        </TabsList>
 
-      <details className="rounded-xl border border-[#e6e9f0] bg-white dark:bg-card">
-        <summary className="cursor-pointer px-4 py-3 text-sm font-medium">Legacy Codespaces worker and copy/paste session (not used by the Claude Code workflow; shown for history)</summary>
+        <TabsContent value="tickets" className="space-y-4">
+          <RunEligibleTickets />
+          <LiveTicketProgress onOpenHolds={() => setTab("holds")} />
+        </TabsContent>
+
+        <TabsContent value="holds" className="space-y-4">
+          <EngineeringQueue onHold />
+          <FollowupList />
+        </TabsContent>
+
+        <TabsContent value="queue"><EngineeringQueue /></TabsContent>
+        <TabsContent value="activity"><ActivityLog /></TabsContent>
+
+        <TabsContent value="settings" className="space-y-4">
+          <GithubHandoffSettings />
+          <ClaudeChatTrackerImport onPrepareAssignment={prepareFromTracker} />
+
+      <details open={showLegacy} onToggle={event => setShowLegacy(event.currentTarget.open)} className="rounded-xl border border-[#e6e9f0] bg-white dark:bg-card">
+        <summary className="cursor-pointer px-4 py-3 text-sm font-medium">Legacy Codespaces worker and copy/paste session</summary>
         <div className="space-y-6 p-4 pt-2">
       <Card className="border-[#e6e9f0] rounded-xl shadow-none">
         <CardContent className="py-4 flex flex-wrap items-start gap-4 justify-between">
@@ -564,9 +585,11 @@ export default function AIDeveloper() {
 
         </div>
       </details>
+        </TabsContent>
+      </Tabs>
 
       <div className="text-xs text-muted-foreground flex flex-wrap items-center gap-2">
-        <CheckCircle2 className="h-4 w-4" /> No auto-merge, no auto-deploy, no browser access to the sandbox or its credentials.
+        <CheckCircle2 className="h-4 w-4" /> Repository and system links
         <a href="https://github.com/acts2man/facility-flow-desk/pulls" target="_blank" rel="noopener noreferrer" className="ml-auto underline">GitHub pull requests</a>
         <Link to="/system-health" className="underline">System health</Link>
       </div>
