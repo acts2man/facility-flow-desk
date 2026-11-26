@@ -39,8 +39,8 @@ Deno.serve(async (req) => {
         if (!u?.user) return null;
         const admin = createClient(SB_URL, SB_SERVICE, { auth: { persistSession: false } });
         const { data: prof } = await admin.from("user_profile").select("is_active").eq("id", u.user.id).maybeSingle();
-        const { data: au } = await admin.auth.admin.getUserById(u.user.id);
-        return { active: prof?.is_active === true, bannedUntil: (au?.user as { banned_until?: string | null } | undefined)?.banned_until ?? null };
+        // The ban date comes from the login lookup itself (no Auth admin call: only set-user-lock may use that API).
+        return { active: prof?.is_active === true, bannedUntil: (u.user as { banned_until?: string | null }).banned_until ?? null };
       },
     });
     console.log("CRM_SEND_AUTH", JSON.stringify({ mode: AUTH_ENFORCE ? "enforce" : "log", ...authDecision }));
