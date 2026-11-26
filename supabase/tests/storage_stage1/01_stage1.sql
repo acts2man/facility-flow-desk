@@ -39,5 +39,5 @@ select 'INFO ' || k || ' call-recordings=' || (v ->> 'call-recordings') from res
 \i :mig
 select case when (select count(*) from storage.buckets where public) = 10 then 'PASS: re-running changes nothing' else 'FAIL: not idempotent' end;
 -- rollback restores
-\i supabase/rollbacks/20261126014000_rollback_storage_stage1_private_empty_buckets.sql
+\i supabase/rollbacks/20261126015200_rollback_storage_stage1_private_empty_buckets.sql
 select case when (select count(*) from storage.buckets where public) = 13 then 'PASS: rollback restores all 13 public' else 'FAIL: rollback' end;

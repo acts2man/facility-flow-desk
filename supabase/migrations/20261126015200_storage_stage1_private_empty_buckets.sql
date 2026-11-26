@@ -10,7 +10,7 @@
 -- anonymous (signed-out) caller can no longer open a file by its public URL.
 --
 -- Touches only storage.buckets.public for three ids. No policy, no object, no other bucket.
--- Rollback: supabase/rollbacks/20261126014000_rollback_storage_stage1_private_empty_buckets.sql
+-- Rollback: supabase/rollbacks/20261126015200_rollback_storage_stage1_private_empty_buckets.sql
 
 do $$
 declare v_files bigint;
