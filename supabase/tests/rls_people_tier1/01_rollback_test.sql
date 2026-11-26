@@ -71,6 +71,10 @@ begin
        or has_table_privilege('authenticated', 'public.'||quote_ident(t), 'MAINTAIN') then
       v_fail := v_fail+1; v_rep := v_rep||' FAIL tier0 '||t||';';
     else v_pass := v_pass+1; end if;
+    -- anon holds NO table privilege of any kind on any of the 121 (added at review)
+    if exists (select 1 from unnest(array['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN']) pv where has_table_privilege('anon', 'public.'||quote_ident(t), pv))
+    then v_fail := v_fail+1; v_rep := v_rep||' FAIL tier0 anon still holds a privilege on '||t||';';
+    else v_pass := v_pass+1; end if;
   end loop;
   v_rep := v_rep || case when v_src='' then '' else ' [tier0 note:'||v_src||']' end;
   -- and the ordinary privileges the screens use are still there on a non-Tier-1 table (reads must not vanish)

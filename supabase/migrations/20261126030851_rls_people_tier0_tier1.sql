@@ -14,9 +14,12 @@
 -- do not list it, which is why an earlier version of this note wrongly said it was absent). It comes from Supabase's default privileges
 -- for new tables. It is revoked from `authenticated` on the 121 tables below on PostgreSQL 17 and later; on older servers the keyword does
 -- not exist and the step is skipped. Nothing that runs as postgres, supabase_admin or service_role is affected (they own the tables or
--- carry BYPASSRLS / their own grants). Only `authenticated` is touched on the 102 non-Tier-1 tables: `anon` still holds every table
--- privilege on them (a signed-out caller cannot reach them through the REST API, which has no TRUNCATE verb and whose row policies refuse
--- anon, but the grants are untidy). Cleaning up `anon` there is an open decision in the PR description.
+-- carry BYPASSRLS / their own grants). `anon` held every table privilege on 112 of the 121 tables (TRUNCATE included; app_config and
+-- staff_loan_event held a subset, nine held none). A signed-out caller cannot reach them through the REST API (no TRUNCATE verb, and no
+-- row policy names anon: measured, 0 policies for anon/public on these tables, 0 anon-readable views over them), so this is hygiene,
+-- but it is the same default-privilege mistake: ALL table privileges are now revoked from anon on all 121 tables (added at review,
+-- owner decision 2026-11-26). A signed-out call to a caller-rights SQL function that touches one of these tables used to return nothing
+-- and now stops with "permission denied"; no signed-out screen does that.
 --
 -- TIER 1. 19 tables nothing outside a named seat reads or writes (traced screens, edge functions, SQL functions, views, cron):
 --   resend_inbound_webhook_log, ai_query_log                          read: the four full-access seats; NO client write
@@ -68,7 +71,7 @@ grant execute on function public.can_read_security_logs()                  to au
 grant execute on function public.can_read_placement_assessment_documents() to authenticated, service_role;
 
 -- ---------------------------------------------------------------------------------------------------------------------------
--- TIER 0: revoke TRUNCATE / REFERENCES / TRIGGER (and MAINTAIN on PostgreSQL 17+) from authenticated.
+-- TIER 0: revoke TRUNCATE / REFERENCES / TRIGGER (and MAINTAIN on PostgreSQL 17+) from authenticated, and every table privilege from anon.
 -- ---------------------------------------------------------------------------------------------------------------------------
 do $t0$
 declare
@@ -100,6 +103,7 @@ begin
   foreach t in array tables loop
     if to_regclass('public.' || quote_ident(t)) is null then continue; end if;
     execute format('revoke truncate, references, trigger on table public.%I from authenticated', t);
+    execute format('revoke all on table public.%I from anon', t);
     if has_maintain then
       execute format('revoke maintain on table public.%I from authenticated', t);
     end if;

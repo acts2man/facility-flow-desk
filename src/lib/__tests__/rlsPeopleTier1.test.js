@@ -23,8 +23,8 @@ const TIER1 = [
 ];
 
 describe("people lane PR 1 (Tier 0 + Tier 1)", () => {
-  it("is stamped after every open PR and the live ledger seen on 2026-11-26 (20261126015000)", () => {
-    expect(migFile.slice(0, 14) > "20261126015000").toBe(true);
+  it("is stamped after every open PR and the live ledger seen on 2026-11-26 (20261126021500)", () => {
+    expect(migFile.slice(0, 14) > "20261126021500").toBe(true);
   });
 
   it("Tier 0 revokes only the three dangerous privileges from authenticated, on 121 tables, with no duplicates", () => {
@@ -106,10 +106,18 @@ describe("people lane PR 1 (Tier 0 + Tier 1)", () => {
     expect(PROOF).toMatch(/role anon|set_config\('role','anon'/);
   });
 
+  it("revokes every table privilege from anon on all 121 tables, and the rollback restores them as measured", () => {
+    expect(STMTS).toMatch(/revoke all on table public\.%I from anon/);
+    expect(PROOF).toMatch(/anon holds NO table privilege of any kind on any of the 121/);
+    expect(RB).toMatch(/do \$anon\$/);
+    for (const t of ["backfill_plan", "facility_document", "holidays", "invoice_pending_payment", "llc_sender", "pay_portal_client_error", "pni_payment", "title22_condition", "transport_driver"]) expect(RB).toContain(`'${t}'`);
+    expect(RB).toMatch(/app_config to anon/);
+    expect(RB).toMatch(/staff_loan_event to anon/);
+  });
+
   it("the rollback restores MAINTAIN on PostgreSQL 17+ and says what it does not restore", () => {
     expect(RB).toMatch(/server_version_num'\)::int >= 170000/);
     expect((RB.match(/grant maintain/g) ?? []).length).toBeGreaterThanOrEqual(3);
-    expect(RB).toMatch(/NOT restored: `anon` rights on the 102 non-Tier-1 tables/);
     expect(MIG).toMatch(/188 public tables/);
     expect(MIG).not.toMatch(/MAINTAIN does not exist/);
   });
