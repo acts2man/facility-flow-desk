@@ -31,7 +31,7 @@ export const POLICY_SECTIONS = [
   {
     heading: "3. Bank connections through Plaid",
     paragraphs: [
-      "We use Plaid Technologies, Inc. to connect to bank accounts of the companies we manage. When a connection is made, Plaid collects information from the bank as described in Plaid's End User Privacy Policy (https://plaid.com/legal/#end-user-privacy-policy). We receive account and transaction information. We do not see or store your bank login username or password. Bank-connection access tokens are stored in encrypted form. We use this information only to record and reconcile company bank transactions in our accounting records. Connections can be reviewed or removed at my.plaid.com.",
+      "We use Plaid Technologies, Inc. to connect to bank accounts of the companies we manage. When a connection is made, Plaid collects information from the bank as described in Plaid's End User Privacy Policy (https://plaid.com/legal/#end-user-privacy-policy). We receive account and transaction information. We do not see or store your bank login username or password. Bank-connection access tokens will be stored in encrypted form. We use this information only to record and reconcile company bank transactions in our accounting records. Connections can be reviewed or removed at my.plaid.com.",
     ],
   },
   {
@@ -53,13 +53,13 @@ export const POLICY_SECTIONS = [
   {
     heading: "6. Security",
     paragraphs: [
-      "We use access controls, encrypted connections, and encrypted storage of bank-connection tokens. No system is perfectly secure.",
+      "We use access controls and encrypted connections to protect information. When we connect a company bank account through Plaid, the Plaid access token is stored in encrypted form in a secure secret store that only our server-side systems can read, not browsers or users. No system is perfectly secure.",
     ],
   },
   {
     heading: "7. Retention",
     paragraphs: [
-      "We keep information for as long as it is needed to run our services and meet legal and tax record-keeping requirements. We do not have a fixed deletion date.",
+      "We keep each type of record only as long as the law, our contracts or our business require. Our internal Data Retention Policy sets a retention period for each type of record and is reviewed every year. At the end of that period we intend to delete the record or make it anonymous, unless the law or a legal hold requires us to keep it. Information obtained through Plaid is kept no longer than needed for our accounting records. Because the period depends on the type of record, we do not have a single deletion date.",
     ],
   },
   {
