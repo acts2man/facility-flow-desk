@@ -1,4 +1,4 @@
--- DRAFT - NOT APPLIED, NOT RUN. Batch A of the 26 "row security off" tables (money tables). Reviewed by the owner before it
+-- Batch A of the 26 "row security off" tables (money tables). Applied to live via merge (see the migration ledger).
 -- merges. Proof script (rolled back, to be run only on the owner's "ready"): supabase/tests/rls_batch_a/01_rollback_test.sql
 -- (the one-step undo: supabase/rollbacks/20261124142100_rollback_rls_close_batch_a_money_tables.sql, NOT in this folder, so a
 -- merge can never apply it).

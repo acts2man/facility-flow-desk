@@ -47,6 +47,8 @@ import ResidentCommunicationsTab from "@/components/residents/ResidentCommunicat
 import StayHistorySection from "@/components/residents/StayHistorySection";
 import ReactivateResidentDialog from "@/components/residents/ReactivateResidentDialog";
 import { isInactiveResident } from "@/lib/residentStatus";
+import LimitedResidentView from "@/components/residents/LimitedResidentView";
+import { isLimitedResidentViewer } from "@/lib/limitedResidentView";
 import { DISCHARGE_TYPES, statusForDischargeType } from "@/lib/dischargeTypes";
 import { todayLA } from "@/lib/dateLA";
 import { canReactivateResident } from "@/lib/permissions";
@@ -58,7 +60,7 @@ import { displayActor } from "@/lib/billingAudit";
 // misprices the final invoice and a wrong type mislabels the record.
 const EMPTY_DISCHARGE_FORM = { date: "", type: "", reason: "" };
 
-export default function ResidentDetail() {
+function FullResidentDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -717,4 +719,11 @@ export default function ResidentDetail() {
       </AlertDialog>
     </div>
   );
+}
+// Care-home seats (caregiver, care-home staff / admin, home admin) get the limited care view instead of the full profile.
+// Hooks run in the same order on every render; only the component rendered below differs.
+export default function ResidentDetail() {
+  const { functionalRole, user, additionalRoles = [], tabAccess = [] } = useAuth();
+  if (isLimitedResidentViewer(functionalRole, user?.role, additionalRoles, tabAccess)) return <LimitedResidentView />;
+  return <FullResidentDetail />;
 }

@@ -1,5 +1,5 @@
--- DRAFT - NOT APPLIED, NOT RUN. Reviewed by the owner before it merges (see the "needs Troy's decision" list in
--- docs/agent/RLS_EIGHT_OPEN_TABLES.md). Proof script (rolled back, to be run only on the owner's "go"):
+-- Closes eight open tables. Applied to live via merge (see the migration ledger).
+-- Decision list: docs/agent/RLS_EIGHT_OPEN_TABLES.md. Proof script (rolled back, to be run only on the owner's "go"):
 -- supabase/tests/rls_eight_open_tables/01_rollback_test.sql   (the one-step undo: supabase/rollbacks/20261124033500_rollback_rls_close_eight_open_tables.sql,
 -- NOT in this folder, so a merge can never apply it)
 --

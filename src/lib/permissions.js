@@ -159,10 +159,12 @@ export function canAccessPath(functionalRole, platformRole, path, additionalRole
 }
 
 // ── Navigation access per role ────────────────────────────────────────────────
+// NOTE: "/residents/:id" on the four home-level seats opens the ROUTE only; ResidentDetail then shows the limited care view
+// (src/lib/limitedResidentView.js) and refuses residents outside the person's own homes.
 export const ROLE_NAV_ACCESS = {
-  caregiver: ["/"],
-  care_home_staff: ["/"],
-  care_home_admin: ["/"],
+  caregiver: ["/", "/residents/:id"],
+  care_home_staff: ["/", "/residents/:id"],
+  care_home_admin: ["/", "/residents/:id"],
   // care_home_director is normalized to home_director at auth time
   // (AuthContext LEGACY_ROLE_ALIASES), so the effective role that reaches
   // canAccess is always home_director. This entry is a defensive fallback for
@@ -171,7 +173,7 @@ export const ROLE_NAV_ACCESS = {
 
   // /attendance-alerts is the home-scoped attendance surface for this seat (the
   // Home Admin dashboard links to it). It is operational, never pay data.
-  home_admin: ["/", "/attendance-alerts"],
+  home_admin: ["/", "/attendance-alerts", "/residents/:id"],
   // Home Directors manage their own staff's training. Training is a Workforce
   // page (compliance/training hours), gated by the standard route ACL — NOT
   // pay data (canViewPayRates is unchanged; no payroll access granted).
@@ -1975,6 +1977,17 @@ export function canAccess(functionalRole, platformRole, path, additionalRoles = 
   // functional role (the exec tier sees all of them). A route gate here would
   // be the wrong layer — every seat has SOME links, just not the same ones.
   if (path === "/links" || path.startsWith("/links/")) return true;
+
+  // Receipt upload link (/submit-receipt/:token) is open at the ROUTE layer to
+  // EVERY signed-in role, like /links above. A cardholder's link may be forwarded
+  // to whoever holds the card (caregiver, overseer, Home Director...) and none
+  // of them is in ROLE_NAV_ACCESS for it, so a route gate here showed them
+  // "Access Denied". The real gate is in the database: receipt_pending has row
+  // security with finance-only policies, and the page reads and submits ONLY
+  // through receipt_submission_get / receipt_submission_submit, which need the
+  // link's secret code. Opening the route grants no finance page: /receipts-review
+  // and the rest stay gated exactly as before.
+  if (path.startsWith("/submit-receipt/") && path.length > "/submit-receipt/".length) return true;
 
   // Functional role always wins for nav filtering.
   // Platform "admin" alone does NOT bypass nav — only app_manager functional role does.

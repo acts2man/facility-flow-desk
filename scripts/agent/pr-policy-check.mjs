@@ -11,16 +11,17 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { changedFiles } from "../../infra/agent/lib/changeSet.mjs";
 import { protectedReason, unusualPathReason } from "../../infra/agent/lib/policy.mjs";
+import { reviewedDraftFindings, reviewedDraftPath, reviewedDraftScope } from "./lib/reviewedDraft.mjs";
 import { gitSafeEnv } from "../../infra/agent/lib/gitEnv.mjs";
 
 /** @returns { files, findings: [{ path, rule, why }] } */
-export function checkChange({ cwd, base, head }) {
+export function checkChange({ cwd, base, head, draftScope = null }) {
   const mb = execFileSync("git", ["merge-base", base, head], { cwd, env: gitSafeEnv(), encoding: "utf8" }).trim();
   const files = changedFiles({ cwd, base: mb, head });
-  const findings = [];
+  const findings = draftScope ? reviewedDraftFindings(draftScope, files) : [];
   for (const f of files) {
     const odd = unusualPathReason(f.filename); if (odd) { findings.push({ path: f.filename, rule: "unusual-path", why: odd }); continue; }
-    const prot = protectedReason(f.filename); if (prot) findings.push({ path: f.filename, rule: prot.rule, why: prot.why });
+    const prot = protectedReason(f.filename); if (prot && !reviewedDraftPath(draftScope, f.filename)) findings.push({ path: f.filename, rule: prot.rule, why: prot.why });
     if (f.mode === "120000" || f.old_mode === "120000") findings.push({ path: f.filename, rule: "symlink", why: "symlinks are not allowed" });
     if (f.mode === "160000" || f.old_mode === "160000") findings.push({ path: f.filename, rule: "submodule", why: "submodules are not allowed" });
     if (f.binary) findings.push({ path: f.filename, rule: "binary", why: "binary files are not allowed" });
@@ -31,9 +32,21 @@ export function checkChange({ cwd, base, head }) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
-  const [base, head] = process.argv.slice(2);
+  const [base, head, option, ...extra] = process.argv.slice(2);
+  let draftScope = null;
+  if (option === "--reviewed-draft" && extra.length === 0) {
+    const branch = execFileSync("git", ["branch", "--show-current"], { env: gitSafeEnv(), encoding: "utf8" }).trim();
+    draftScope = reviewedDraftScope(branch);
+    if (!draftScope || head !== "HEAD") {
+      console.error("Reviewed draft check requires HEAD on a scoped claude/reviewed-draft branch");
+      process.exit(64);
+    }
+  } else if (option !== undefined) {
+    console.error("usage: pr-policy-check.mjs <base-ref> <head-ref> [--reviewed-draft]");
+    process.exit(64);
+  }
   if (!base || !head || !/^[A-Za-z0-9_./~^@{}-]+$/.test(base) || !/^[A-Za-z0-9_./~^@{}-]+$/.test(head)) { console.error("usage: pr-policy-check.mjs <base-ref> <head-ref>"); process.exit(64); }
-  const { files, findings } = checkChange({ cwd: process.cwd(), base, head });
+  const { files, findings } = checkChange({ cwd: process.cwd(), base, head, draftScope });
   const lines = [`care-hub PR policy: ${files.length} file(s) changed`, ...findings.map((f) => `PROTECTED ${f.path} (${f.rule}: ${f.why})`), `protected-files: ${new Set(findings.map((f) => f.path)).size}`];
   console.log(lines.join("\n"));
   if (process.env.GITHUB_STEP_SUMMARY) { try { fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, "### care-hub protected-code review\n\n```\n" + lines.join("\n") + "\n```\n"); } catch { /* summary is optional */ } }

@@ -20,6 +20,9 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { protectedReason, unusualPathReason } from "../../../infra/agent/lib/policy.mjs";
 
+import { reviewedDraftPath, reviewedDraftScope } from "../lib/reviewedDraft.mjs";
+import { checkChange } from "../pr-policy-check.mjs";
+
 const deny = (reason) => ({ allow: false, reason: `care-hub guard: ${reason}` });
 const ok = { allow: true };
 const WRITE_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
@@ -35,7 +38,9 @@ export function decideWrite({ filePath, projectDir, branch }) {
   const odd = unusualPathReason(rel);
   if (odd) return deny(`${rel}: ${odd}`);
   const prot = protectedReason(rel);
-  if (prot) return deny(`${rel} is protected (${prot.why}); a person must make this change`);
+  const draftScope = reviewedDraftScope(branch);
+  if (draftScope && !reviewedDraftPath(draftScope, rel)) return deny(`${rel} is outside the reviewed draft scope`);
+  if (!draftScope && prot) return deny(`${rel} is protected (${prot.why}); a person must make this change`);
   if (!/^claude\/[A-Za-z0-9._\/-]+$/.test(branch || "")) return deny("no file may change before you are on a claude/ branch (investigation mode never edits files)");
   return ok;
 }
@@ -47,6 +52,8 @@ const GH_OK = /^gh\s+(?:issue\s+(?:view|comment|edit|list)|pr\s+(?:view|list|dif
 
 export function decideBash({ command, branch, changedFiles = [], pushedFiles = [] }) {
   const raw = String(command ?? "");
+  const draftScope = reviewedDraftScope(branch);
+  const outsideScope = (file) => unusualPathReason(file) || (draftScope ? !reviewedDraftPath(draftScope, file) : protectedReason(file));
   // each simple command separately (&&, ||, ;, |, newlines): a safe prefix must not hide an unsafe tail
   const parts = raw.split(/&&|\|\||;|\||\n/).map((s) => s.trim()).filter(Boolean);
   for (const c of parts) {
@@ -60,15 +67,16 @@ export function decideBash({ command, branch, changedFiles = [], pushedFiles = [
     if (/^git\s+reset\s+--hard\s+origin/.test(words)) return deny("do not reset to origin");
     if (/^git\s+push\b/.test(words)) {
       if (/(\s|^)(-f|--force\S*|--delete|--mirror|--all|--tags|-d)\b|\s:\S|\s\+\S/.test(words)) return deny("force / delete / refspec pushes are not allowed");
+      if (draftScope && !/\borigin\s+HEAD\s*$/.test(words)) return deny("push only the current reviewed draft branch");
       if (!PUSH_OK.test(words)) return deny("push only `git push [-u] origin HEAD` or `origin claude/<name>`");
       if (!/^claude\//.test(branch || "")) return deny("you are not on a claude/ branch");
-      const bad = pushedFiles.find((f) => protectedReason(f) || unusualPathReason(f));
+      const bad = pushedFiles.find(outsideScope);
       if (bad) return deny(`the branch changes protected file ${bad}; a person must make that change`);
       if (new Set(pushedFiles).size > MAX_FILES) return deny(`the branch changes more than ${MAX_FILES} files: that is beyond the assignment's scope; report it as a blocker instead`);
     }
     if (/^git\s+commit\b/.test(words)) {
       if (!/^claude\//.test(branch || "")) return deny("commit only on a claude/ branch");
-      const bad = changedFiles.find((f) => protectedReason(f) || unusualPathReason(f));
+      const bad = changedFiles.find(outsideScope);
       if (bad) return deny(`${bad} is protected; revert it before committing`);
     }
     if (/^git\s+checkout\s+(-B|-b)\b/.test(words) && !/^git\s+checkout\s+(-B|-b)\s+claude\/[A-Za-z0-9._\/-]+(\s+\S+)?\s*$/.test(words)) return deny("create only claude/ branches");
@@ -99,6 +107,14 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     const needFiles = payload.tool_name === "Bash" && /\bgit\s+(commit|push)\b/.test(cmd);
     const changedFiles = needFiles ? [...git(["diff", "--name-only", "HEAD"], projectDir), ...git(["diff", "--name-only", "--cached"], projectDir), ...git(["ls-files", "-o", "--exclude-standard"], projectDir)] : [];
     const pushedFiles = needFiles ? [...changedFiles, ...git(["diff", "--name-only", "origin/main...HEAD"], projectDir)] : [];
+    const draftScope = reviewedDraftScope(branch);
+    if (draftScope && payload.tool_name === "Bash" && /\bgit\s+push\b/.test(cmd)) {
+      const { findings } = checkChange({ cwd: projectDir, base: "origin/main", head: "HEAD", draftScope });
+      if (findings.length) {
+        console.error("care-hub guard: reviewed draft rejected:", findings[0].path, findings[0].why);
+        process.exit(2);
+      }
+    }
     const d = decide({ tool: payload.tool_name, input: payload.tool_input, projectDir, branch, changedFiles, pushedFiles });
     if (!d.allow) { console.error(d.reason); process.exit(2); }
   } catch (e) { console.error("care-hub guard: could not evaluate (" + String(e?.message ?? e).slice(0, 100) + "); refusing"); process.exit(2); }

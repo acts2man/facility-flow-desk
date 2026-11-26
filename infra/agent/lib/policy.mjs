@@ -83,6 +83,8 @@ export const HARD_DENY_GLOBS = [
   ".gitignore", ".gitattributes", ".dockerignore", "**/.gitattributes", "**/.gitignore", "**/.gitmodules", "**/.npmrc", "**/.dockerignore", "**/.git*",
   // application shell, routing and gating, impersonation, MFA, service worker and public assets
   "src/App.jsx", "src/AuthenticatedApp.jsx", "src/AuthenticatedRoutes.jsx", "src/main.jsx", "src/PreAuthBoot.jsx", "src/components/Layout.jsx", "src/lib/navConfig.js",
+  "src/pages/AIDeveloper.jsx", "src/pages/Login.jsx", "src/pages/ActivationWizard.jsx", "src/pages/*Mfa*.jsx",
+  "src/components/support/GithubHandoff*.jsx", "src/components/support/RunEligibleTickets.jsx", "src/components/support/EngineeringThreadPanel.jsx",
   "src/components/ViewAsPicker.jsx", "src/components/MfaEnrollment.jsx", "src/components/ImpersonationRouteLogger.jsx", "public/**",
   // secrets, keys, generated and vendored trees
   ".env*", "**/.env*", "**/*.sql", "**/*.pem", "**/*.key", "**/*.p12", "**/node_modules/**", "**/dist/**",

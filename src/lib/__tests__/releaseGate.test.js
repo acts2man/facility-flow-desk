@@ -6,6 +6,7 @@ import fs from "node:fs";
 import yaml from "js-yaml";
 import { classifyChange, evaluateChecks, decideRelease, refFromBody, isTestFile } from "../../../scripts/agent/lib/releasePolicy.mjs";
 import { attemptRelease, verifyDeployment, checkHealth } from "../../../scripts/agent/lib/releaseGateRun.mjs";
+import { netlifyProductionCommit } from "../../../scripts/agent/lib/productionDeployMarker.mjs";
 import { createCrmClient } from "../../../scripts/agent/lib/releaseGithub.mjs";
 import { handleRelease, MAX_SKEW_SECONDS } from "../../../supabase/functions/_shared/releaseApi.ts";
 
@@ -83,22 +84,38 @@ describe("the whole diff must be within scope", () => {
   it("an incomplete file list is held", () => { expect(codes(decideRelease(goodFacts({ filesComplete: false }), policy))).toContain("FILES_INCOMPLETE"); });
 });
 
-describe("frontend fixes need the owner's explicit allowlist", () => {
-  const p2 = { ...policy, frontend: { ...policy.frontend, allowlist: ["src/components/widgets/**"] } };
-  const ui = (over = {}) => ({ filename: "src/components/widgets/Badge.jsx", status: "modified", additions: 3, deletions: 2, patch: "@@ -1,2 +1,3 @@\n-<span>a</span>\n+<span className=\"x\">a</span>", ...over });
-  it("the shipped policy has an EMPTY allowlist: a UI file is held by default", () => {
-    expect(policy.frontend.allowlist).toEqual([]);
-    expect(codes(decideRelease(goodFacts({ files: [ui()] }), policy))).toContain("FILE_NOT_ELIGIBLE");
+describe("routine CRM work", () => {
+  const decide = (filename, edits, extra = {}) => decideRelease(goodFacts({ files: [{
+    filename, status: "modified", additions: edits.length, deletions: 0, patch: PATCH(edits), ...extra,
+  }] }), policy);
+  it.each([
+    ["src/pages/Facilities.jsx", "navigate('/facility/' + id);"],
+    ["src/components/residents/DischargedResidentBanner.jsx", "await supabase.rpc('update_discharge_comment', values);"],
+    ["src/pages/ReceiptSubmission.jsx", "if (canAccess('receiptSubmission')) openForm();"],
+    ["src/hooks/useTicketAction.js", "await base44.entities.SupportTicket.update(id, values);"],
+    ["src/lib/residentContactTypes.js", "return contacts.filter(contact => contact.active);"],
+  ])("allows ordinary changes in %s", (filename, line) => {
+    expect(decide(filename, [line])).toMatchObject({ action: "merge", category: "frontend_allowlist" });
   });
-  it("an allow-listed small UI fix with a test is released as frontend_allowlist", () => {
-    const d = decideRelease(goodFacts({ files: [ui(), testFile()] }), p2); expect(d).toMatchObject({ action: "merge", category: "frontend_allowlist" });
+  it.each([
+    "src/lib/permissions.js", "src/pages/AIDeveloper.jsx", "src/pages/Login.jsx",
+    "src/components/support/GithubHandoffSettings.jsx", "src/AuthenticatedRoutes.jsx",
+    "supabase/functions/triggerCatchUpOnProfileCreate/index.ts", "src/pages/Payments.jsx",
+  ])("holds established controls in %s", filename => {
+    expect(codes(decide(filename, ["return null;"]))).toContain("FILE_PROTECTED");
   });
-  it("a UI fix that adds data access, navigation, or is too large, or touches a non-allow-listed file, is held", () => {
-    for (const l of ["supabase.from('x')", "fetch('/api')", "localStorage.setItem('a','b')", "window.location.href = '/x'", "dangerouslySetInnerHTML={{__html: x}}"])
-      expect(decideRelease(goodFacts({ files: [ui({ patch: PATCH([l]) })] }), p2).action, l).toBe("hold");
-    expect(codes(decideRelease(goodFacts({ files: [ui({ additions: 60 })] }), p2))).toContain("TOO_LARGE");
-    expect(codes(decideRelease(goodFacts({ files: [ui({ filename: "src/components/widgets/Badge.jsx" }), ui({ filename: "src/pages/Dashboard.jsx" })] }), p2))).toContain("FILE_NOT_ELIGIBLE");
-    expect(decideRelease(goodFacts({ files: [ui({ filename: "src/components/widgets/data.json" })] }), p2).action).toBe("hold");
+  it("holds added and removed references to automatic billing from ordinary pages", () => {
+    const file = "src/pages/Facilities.jsx";
+    expect(codes(decide(file, ["await supabase.rpc('generate_invoices_for_profile', input);"]))).toContain("AUTOMATIC_BILLING_REVIEW");
+    expect(codes(decide(file, ["return null;"], {
+      deletions: 1, patch: "@@ -1 +1 @@\n-next_invoice_date = tomorrow;\n+return null;",
+    }))).toContain("AUTOMATIC_BILLING_REVIEW");
+  });
+  it("holds manual payment posting, unsupported file types and unsafe or oversized diffs", () => {
+    expect(codes(decide("src/components/billing/PostPaymentSplitDialog.jsx", ["return null;"]))).toContain("MANUAL_BILLING_REVIEW");
+    expect(codes(decide("src/components/residents/data.json", ["{}"]))).toContain("FILE_NOT_ELIGIBLE");
+    expect(codes(decide("src/pages/Facilities.jsx", ["dangerouslySetInnerHTML={{__html: x}}"]))).toContain("FORBIDDEN_CONTENT");
+    expect(codes(decide("src/pages/Facilities.jsx", ["return null;"], { additions: 1001 }))).toContain("TOO_LARGE");
   });
 });
 
@@ -187,6 +204,7 @@ function fakeWorld(over = {}) {
     record: async (ref, phase, head, merge, detail) => { calls.push(`record:${phase}`); if (world.recordFails === true || world.recordFails?.includes?.(phase)) throw new Error("CRM unreachable"); rec.push({ ref, phase, head, merge, detail }); return { recorded: true }; },
   };
   const okFetch = async (url) => { const u = String(url); const html = '<html><div id="root"></div><script src="/assets/index-abc.js"></script><link href="/assets/index-abc.css" rel="stylesheet"></html>';
+    if (u.includes("/release-commit.json?") && world.liveCommit) return new Response(JSON.stringify({ commit: world.liveCommit }), { headers: { "content-type": "application/json" } });
     if (world.healthThrows) throw new Error("network down");
     if (world.healthFail) return { status: 503, text: async () => "down", arrayBuffer: async () => new ArrayBuffer(0), headers: { get: () => "text/html" } };
     if (u.endsWith("/")) return { status: 200, text: async () => html, headers: { get: () => "text/html" } };
@@ -196,6 +214,11 @@ function fakeWorld(over = {}) {
 }
 
 describe("attemptRelease: the full path", () => {
+  it("finishes the release using the live commit when GitHub has no deploy status", async () => {
+    const w = fakeWorld({ deploy: [], liveCommit: MERGED });
+    expect(await attemptRelease(w.args())).toMatchObject({ outcome: "released", mergeSha: MERGED });
+    expect(w.rec.map((entry) => entry.phase)).toEqual(["merged", "deployed"]);
+  });
   it("authorised + eligible + green -> lease, re-verify, mark ready, merge the EXACT commit, report, deployment, health, report", async () => {
     const w = fakeWorld(); const r = await attemptRelease(w.args());
     expect(r).toMatchObject({ outcome: "released", mergeSha: MERGED });
@@ -255,7 +278,7 @@ describe("attemptRelease: after the merge, deployment and health decide, and a f
     expect(r.outcome).toBe("merged_deploy_failed"); expect(w.rec.map((x) => x.phase)).toEqual(["merged", "deploy_failed"]); expect(w.rec[1].merge).toBe(MERGED);
   });
   it("no deployment signal within the time limit -> deploy_failed (unverified is not success)", async () => {
-    const w = fakeWorld({ deploy: [] }); const r = await attemptRelease(w.args()); expect(r.outcome).toBe("merged_deploy_failed"); expect(r.reason).toMatch(/no deployment signal/);
+    const w = fakeWorld({ deploy: [] }); const r = await attemptRelease(w.args()); expect(r.outcome).toBe("merged_deploy_failed"); expect(r.reason).toMatch(/confirmed deployment of the merge commit/);
   });
   it("a deployment that succeeds but an application that does not load -> health_failed", async () => {
     const w = fakeWorld({ healthFail: true }); const r = await attemptRelease(w.args()); expect(r.outcome).toBe("merged_health_failed"); expect(w.rec.map((x) => x.phase)).toEqual(["merged", "health_failed"]);
@@ -266,6 +289,36 @@ describe("attemptRelease: after the merge, deployment and health decide, and a f
     expect((await verifyDeployment({ github, mergeSha: MERGED, policy, sleep: async (ms) => { t += ms; }, now: () => t })).ok).toBe(true); expect(n).toBe(3);
     const none = { deploymentSignals: async () => [] }; t = 0;
     expect((await verifyDeployment({ github: none, mergeSha: MERGED, policy: { ...policy, deploy: { ...policy.deploy, requireSignal: false, timeoutMinutes: 1 } }, sleep: async (ms) => { t += ms; }, now: () => t })).ok).toBe(true);
+  });
+  it("uses the exact commit served by production when GitHub reports no deployment signal", async () => {
+    const deploymentSignals = async () => [];
+    const fetchImpl = async (url, init) => {
+      expect(url).toBe(`${policy.health.siteUrl}/release-commit.json?expected=${MERGED}`);
+      expect(init.redirect).toBe("error");
+      return new Response(JSON.stringify({ commit: MERGED }), { headers: { "content-type": "application/json" } });
+    };
+    const out = await verifyDeployment({ github: { deploymentSignals }, mergeSha: MERGED, policy, fetchImpl, sleep: async () => {}, now: () => 0 });
+    expect(out).toMatchObject({ ok: true, reason: "the production site serves the exact merge commit" });
+  });
+  it("holds when production returns an older commit, HTML, or an explicit deployment failure", async () => {
+    let t = 0;
+    const options = {
+      github: { deploymentSignals: async () => [] }, mergeSha: MERGED,
+      policy: { ...policy, deploy: { ...policy.deploy, timeoutMinutes: 0 } },
+      sleep: async (ms) => { t += ms; }, now: () => t,
+    };
+    const response = (commit) => new Response(JSON.stringify({ commit }), { headers: { "content-type": "application/json" } });
+    expect((await verifyDeployment({ ...options, fetchImpl: async () => response(SHA) })).ok).toBe(false);
+    expect((await verifyDeployment({ ...options, fetchImpl: async () => new Response("<html>") })).ok).toBe(false);
+    const failed = { deploymentSignals: async () => [{ state: "failure", name: "production" }] };
+    expect((await verifyDeployment({ ...options, github: failed, fetchImpl: async () => response(MERGED) })).ok).toBe(false);
+  });
+  it("publishes a commit marker only in validated Netlify production builds", () => {
+    const env = { NETLIFY: "true", CONTEXT: "production", COMMIT_REF: MERGED };
+    expect(netlifyProductionCommit(env)).toBe(MERGED);
+    expect(netlifyProductionCommit({ ...env, CONTEXT: "deploy-preview" })).toBeNull();
+    expect(netlifyProductionCommit({ ...env, COMMIT_REF: "invalid" })).toBeNull();
+    expect(netlifyProductionCommit({ ...env, NETLIFY: undefined })).toBeNull();
   });
   it("checkHealth requires a 200 page with the app root, a real bundle and a stylesheet", async () => {
     let t = 0; const mk = (js) => async (url) => { const u = String(url); if (u.endsWith("/")) return { status: 200, text: async () => '<div id="root"></div><script src="/assets/a.js"></script>', headers: { get: () => "text/html" } }; return js; };

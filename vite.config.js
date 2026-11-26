@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { componentTagger } from 'lovable-tagger'
+import { productionCommitPlugin } from './scripts/agent/lib/productionDeployMarker.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -13,6 +14,7 @@ export default defineConfig(({ mode }) => ({
   },
   plugins: [
     react(),
+    productionCommitPlugin(process.env),
     mode === 'development' && componentTagger(),
   ].filter(Boolean),
   resolve: {
