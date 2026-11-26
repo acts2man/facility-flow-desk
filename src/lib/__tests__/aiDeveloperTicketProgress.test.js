@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activeTicketRows, PIPELINE_STEPS, ticketProgress } from "../aiDeveloperTicketProgress";
+import { activeTicketRows, PIPELINE_STEPS, ticketCompletion, ticketProgress } from "../aiDeveloperTicketProgress";
 
 const base = {
   id: "thread-1", ticket_id: "ticket-1", ticket_number: "TKT-01062",
@@ -36,5 +36,41 @@ describe("live help ticket progress", () => {
       link: { ...base.link, status: "investigating", last_event_at: "2026-11-24T20:14:00Z" } };
     const direct = { ...base, id: "direct", ticket_id: null };
     expect(activeTicketRows([base, direct, other]).map(r => r.id)).toEqual(["thread-2", "thread-1"]);
+  });
+});
+
+describe("ticket completion estimate", () => {
+  const start = Date.parse(base.link.last_event_at);
+  const estimate = (row, elapsed = 0) => ticketCompletion(row, ticketProgress(row), start + elapsed);
+
+  it("advances during investigation and stops short of the next milestone", () => {
+    const row = { ...base, link: { ...base.link, status: "investigating" } };
+    expect(estimate(row)).toEqual({ percent: 15, moving: true });
+    expect(estimate(row, 90_000)).toEqual({ percent: 27, moving: true });
+    expect(estimate(row, 600_000)).toEqual({ percent: 39, moving: false });
+  });
+
+  it("holds a completed assessment while it waits for implementation or review", () => {
+    const row = { ...base, link: { ...base.link, status: "assessed" },
+      assessment: { classification: "missing_feature", recommendation: "code_change" } };
+    expect(estimate(row, 300_000)).toEqual({ percent: 40, moving: false });
+    expect(estimate({ ...row, protected_review: true }, 300_000)).toEqual({ percent: 40, moving: false });
+  });
+
+  it("holds on failed checks and caps a merged PR below 100 until deployment is verified", () => {
+    const row = { ...base, link: { ...base.link, kind: "implement", status: "pr_ready", pr_number: 1142,
+      tests_state: "failed" } };
+    expect(estimate(row, 300_000)).toEqual({ percent: 75, moving: false });
+    const merged = { ...row, link: { ...row.link, tests_state: "passed", pr_merged: true } };
+    expect(estimate(merged, 300_000)).toEqual({ percent: 99, moving: false });
+    expect(estimate({ ...merged, link: { ...merged.link, release_state: "deployed" } }))
+      .toEqual({ percent: 100, moving: false });
+  });
+
+  it("shows manually resolved tickets as complete even with an old engineering hold", () => {
+    const row = { ...base, ticket_status: "resolved", protected_review: true };
+    expect(ticketProgress(row)).toMatchObject({ complete: true, label: "Ticket resolved", blocked: false });
+    expect(estimate(row)).toEqual({ percent: 100, moving: false });
+    expect(activeTicketRows([row])).toEqual([row]);
   });
 });
