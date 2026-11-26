@@ -190,6 +190,11 @@ begin
     not has_function_privilege('anon','public.can_use_billing_money_tables()','execute'),
     not has_function_privilege('anon','public.can_edit_llc_records()','execute'),
     not has_function_privilege('anon','public.can_manage_expense_categories()','execute'));
+  v_msgs := v_msgs || format(E'GUARD FUNCTION execute rights: anon=%s authenticated=%s service_role=%s PUBLIC=%s (expected f / t / t / f)\n',
+    has_function_privilege('anon','public.guard_payment_not_income_coded()','execute'),
+    has_function_privilege('authenticated','public.guard_payment_not_income_coded()','execute'),
+    has_function_privilege('service_role','public.guard_payment_not_income_coded()','execute'),
+    exists (select 1 from pg_proc p, aclexplode(p.proacl) x where p.oid = 'public.guard_payment_not_income_coded()'::regprocedure and x.grantee = 0));
   v_msgs := v_msgs || format(E'LITERAL-TRUE POLICIES LEFT on the 20 touched tables: %s (expected 2: llc and expense_category reads)\n',
     (select count(*) from pg_policy p join pg_class c on c.oid = p.polrelid
       where c.relnamespace = 'public'::regnamespace

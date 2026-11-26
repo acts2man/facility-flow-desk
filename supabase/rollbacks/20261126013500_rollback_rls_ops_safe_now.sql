@@ -97,6 +97,8 @@ create policy staff_loan_event_read on public.staff_loan_event for select to aut
 
 -- the guard goes back to running as its caller, with no pinned search_path (as on live before)
 alter function public.guard_payment_not_income_coded() security invoker reset search_path;
+-- and gets its open execute rights back (public and anon), as on live before
+grant execute on function public.guard_payment_not_income_coded() to public, anon;
 
 -- the money gate goes back to listing compliance_manager (the function every other money table's policy calls)
 create or replace function public.can_use_billing_money_tables()

@@ -142,6 +142,8 @@ begin
 end; $function$;
 create trigger trg_guard_payment_not_income_coded before insert on public.accounting_payment
   for each row execute function public.guard_payment_not_income_coded();
+-- live's ACL on this function (read 2026-11-26): PUBLIC, anon, authenticated and service_role all hold EXECUTE explicitly.
+grant execute on function public.guard_payment_not_income_coded() to anon, authenticated, service_role;
 
 -- update_llc_details(), SECURITY INVOKER, body copied from live 2026-11-26 (shortened to the fields the proof changes).
 create or replace function public.update_llc_details(p_record_id uuid, p_legal_name text default null)

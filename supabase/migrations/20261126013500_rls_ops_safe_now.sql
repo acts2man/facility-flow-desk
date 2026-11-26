@@ -168,6 +168,10 @@ grant execute on function public.can_manage_expense_categories() to authenticate
 
 -- Keep the "already coded" deposit guard seeing every row (see KEEPS WORKING). Body unchanged.
 alter function public.guard_payment_not_income_coded() security definer set search_path to 'public';
+-- It is a trigger function, so nobody can call it directly (0A000), but it was created with the database's default open execute
+-- rights. Same rule as the three gate functions: PUBLIC and anon lose EXECUTE; authenticated and service_role keep it as today.
+-- Firing the trigger needs no EXECUTE right, and the proof tests exactly that.
+revoke all on function public.guard_payment_not_income_coded() from public, anon;
 
 -- 2. The 13 money tables: finance seats only ------------------------------------------------------------------------------
 

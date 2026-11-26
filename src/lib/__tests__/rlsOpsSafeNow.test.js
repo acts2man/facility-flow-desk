@@ -140,6 +140,15 @@ describe("what the file deliberately does NOT do", () => {
     expect(STMTS).toContain("alter function public.guard_payment_not_income_coded() security definer set search_path to 'public';");
     expect(STMTS).not.toMatch(/create or replace function public\.guard_payment_not_income_coded/);
   });
+  it("takes PUBLIC and anon off the guard function and leaves authenticated and service_role alone", () => {
+    expect(STMTS).toContain("revoke all on function public.guard_payment_not_income_coded() from public, anon;");
+    expect(STMTS).not.toMatch(/revoke[^;]*guard_payment_not_income_coded\(\)[^;]*authenticated/);
+    expect(STMTS).not.toMatch(/revoke[^;]*guard_payment_not_income_coded\(\)[^;]*service_role/);
+    // the revoke comes after the ALTER, and the rollback gives the rights back
+    expect(STMTS.indexOf("revoke all on function public.guard_payment_not_income_coded()"))
+      .toBeGreaterThan(STMTS.indexOf("alter function public.guard_payment_not_income_coded()"));
+    expect(RB).toContain("grant execute on function public.guard_payment_not_income_coded() to public, anon;");
+  });
   it("says in the file that an independent reviewer is needed", () => {
     expect(MIG).toMatch(/INDEPENDENT REVIEWER/);
   });

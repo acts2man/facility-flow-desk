@@ -21,6 +21,9 @@ run -d t -f "$T/02_after.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/o
 # the one-step undo must also run clean, and must put the starting point back
 run -d t -q -f "$REPO"/supabase/rollbacks/*_rollback_rls_ops_safe_now.sql >/dev/null
 run -d t -f "$T/01_before.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | sed 's/^/ROLLED BACK: /' | tee -a "$WORK/out.txt"
+run -d t -tA -c "select has_function_privilege('anon','public.guard_payment_not_income_coded()','execute')" | grep -qx t \
+  && echo "ROLLED BACK: PASS the guard function has its open execute rights back" | tee -a "$WORK/out.txt" \
+  || { echo "FAIL rollback did not restore the guard function's execute rights" | tee -a "$WORK/out.txt"; }
 ! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
 [ "$(grep -c PASS "$WORK/out.txt")" -ge 30 ] || { echo "FAIL: fewer than 30 PASS lines"; exit 1; }
 echo "ALL PROOFS PASSED"

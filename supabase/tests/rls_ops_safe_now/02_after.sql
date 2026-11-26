@@ -181,6 +181,9 @@ begin
   perform pg_temp.ck(not has_function_privilege('anon', 'public.can_edit_llc_records()', 'execute'), 'gates: anon cannot execute can_edit_llc_records');
   perform pg_temp.ck(not has_function_privilege('anon', 'public.can_manage_expense_categories()', 'execute'), 'gates: anon cannot execute can_manage_expense_categories');
   perform pg_temp.ck(has_function_privilege('authenticated', 'public.can_use_billing_money_tables()', 'execute'), 'gates: signed-in policies can still call the money gate');
+  perform pg_temp.ck(not has_function_privilege('anon', 'public.guard_payment_not_income_coded()', 'execute'), 'guard function: anon cannot execute it');
+  perform pg_temp.ck(not exists (select 1 from pg_proc p, aclexplode(p.proacl) x where p.oid = 'public.guard_payment_not_income_coded()'::regprocedure and x.grantee = 0), 'guard function: PUBLIC has no execute right');
+  perform pg_temp.ck(has_function_privilege('authenticated', 'public.guard_payment_not_income_coded()', 'execute') and has_function_privilege('service_role', 'public.guard_payment_not_income_coded()', 'execute'), 'guard function: authenticated and service_role keep execute, as today');
   -- no literal-true write policy anywhere on the touched tables
   select count(*) into v_n from pg_policy p join pg_class c on c.oid = p.polrelid
    where c.relnamespace = 'public'::regnamespace
