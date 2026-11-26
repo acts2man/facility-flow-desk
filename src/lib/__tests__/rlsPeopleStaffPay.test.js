@@ -17,13 +17,13 @@ const PROOF = fs.readFileSync(path.join(ROOT, "supabase/tests/rls_people_staff_p
 const RB = fs.readFileSync(path.join(ROOT, "supabase/rollbacks", migFile.replace("_rls_people_staff_pay", "_rollback_rls_people_staff_pay")), "utf8");
 const DASH = fs.readFileSync(path.join(ROOT, "src/pages/Dashboard.jsx"), "utf8");
 
-const viewBody = (name) => SQL.slice(SQL.indexOf(`view public.${name} as`), SQL.indexOf(";", SQL.indexOf(`view public.${name} as`)));
+const viewBody = (name) => { const a = SQL.indexOf(`view public.${name}`); return SQL.slice(a, SQL.indexOf(";", a)); };
 const colsOf = (name) => viewBody(name).replace(/\s+/g, " ").replace(/^.*?select /i, "").replace(/ from public\..*$/i, "")
   .split(",").map((c) => c.trim().split(/\s+as\s+/i).pop().trim()).filter(Boolean);
 
 describe("pay columns are enforced in the database", () => {
-  it("is stamped after the live ledger head seen on 2026-11-26 (20261126013000)", () => {
-    expect(migFile.slice(0, 14) > "20261126013000").toBe(true);
+  it("is stamped after every open PR and the live ledger seen on 2026-11-26 (20261126015000) and after people PR 1", () => {
+    expect(migFile.slice(0, 14) > "20261126020240").toBe(true);
   });
 
   it("the pay-seat test is exactly canViewPayRates()", () => {
@@ -70,6 +70,16 @@ describe("pay columns are enforced in the database", () => {
     expect(SQL).toMatch(/revoke all on public\.staff_directory, public\.staff_role_assignment_directory, public\.staff_editor, public\.staff_role_assignment_editor\s+from public, anon/);
     for (const fn of ["can_view_staff_pay", "can_edit_staff_nonpay"]) expect(SQL).toMatch(new RegExp(`revoke all on function public\\.${fn}\\(\\)\\s+from public, anon`));
     expect(SQL).toMatch(/grant select on public\.staff_directory, public\.staff_role_assignment_directory to authenticated/);
+  });
+
+  it("no new view keeps the default privileges: authenticated is reset, then given exactly what it needs", () => {
+    expect(SQL).toMatch(/from public, anon, authenticated;\s*grant select on public\.staff_directory, public\.staff_role_assignment_directory to authenticated, service_role;\s*grant select, insert, update, delete on public\.staff_editor, public\.staff_role_assignment_editor to authenticated, service_role;/);
+    expect(viewBody("staff_editor")).toMatch(/security_barrier = true/);
+    expect(viewBody("staff_role_assignment_editor")).toMatch(/security_barrier = true/);
+    expect(SQL).toMatch(/revoke all on function public\.block_schedule_for_do_not_rehire\(\) from public, anon/);
+    expect(PROOF).toMatch(/has_table_privilege\('authenticated','public\.'\|\|rel,c\)/);
+    expect(RB).toMatch(/grant maintain on public\.staff to authenticated, anon/);
+    expect(RB).toMatch(/to authenticated, anon;/);
   });
 
   it("the do-not-rehire scheduling guard becomes SECURITY DEFINER so it cannot fail open", () => {

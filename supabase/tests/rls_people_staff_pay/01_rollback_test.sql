@@ -61,8 +61,8 @@ begin
     if (select count(*) from pg_policies where schemaname='public' and tablename=rel) = 4
        and not exists (select 1 from pg_policies where schemaname='public' and tablename=rel and (qual='true' or with_check='true'))
     then v_pass:=v_pass+1; else v_fail:=v_fail+1; v_rep:=v_rep||' FAIL policies '||rel||';'; end if;
-    if has_table_privilege('authenticated','public.'||rel,'TRUNCATE') or has_table_privilege('authenticated','public.'||rel,'REFERENCES')
-       or has_table_privilege('authenticated','public.'||rel,'TRIGGER') or has_table_privilege('anon','public.'||rel,'SELECT')
+    if exists (select 1 from unnest(array['TRUNCATE','REFERENCES','TRIGGER','MAINTAIN']) pv where has_table_privilege('authenticated','public.'||rel,pv))
+       or exists (select 1 from unnest(array['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN']) pv where has_table_privilege('anon','public.'||rel,pv))
     then v_fail:=v_fail+1; v_rep:=v_rep||' FAIL privileges '||rel||';'; else v_pass:=v_pass+1; end if;
   end loop;
   foreach rel in array array['staff_directory','staff_editor'] loop
@@ -85,6 +85,30 @@ begin
   for c in select column_name from information_schema.columns where table_schema='public' and table_name='staff_role_assignment' loop
     if exists (select 1 from information_schema.columns where table_schema='public' and table_name='staff_role_assignment_directory' and column_name=c)
        or c = any(sensitive_sra) then v_pass:=v_pass+1; else v_fail:=v_fail+1; v_rep:=v_rep||format(' FAIL sra column %s is neither exposed nor sensitive;',c); end if;
+  end loop;
+  -- the four new views: EXACT privilege sets (default privileges would have given authenticated and anon everything, which for the
+  -- directory views meant a signed-in login could UPDATE staff through them)
+  foreach rel in array array['staff_directory','staff_role_assignment_directory','staff_editor','staff_role_assignment_editor'] loop
+    foreach c in array array['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN'] loop
+      exp := case when rel like '%\_directory' then c = 'SELECT' else c in ('SELECT','INSERT','UPDATE','DELETE') end;
+      if has_table_privilege('authenticated','public.'||rel,c) is distinct from exp
+      then v_fail:=v_fail+1; v_rep:=v_rep||format(' FAIL authenticated %s on %s should be %s;',c,rel,exp); else v_pass:=v_pass+1; end if;
+      if has_table_privilege('anon','public.'||rel,c)
+      then v_fail:=v_fail+1; v_rep:=v_rep||format(' FAIL anon holds %s on %s;',c,rel); else v_pass:=v_pass+1; end if;
+    end loop;
+    -- PUBLIC (grantee 0) must hold nothing either
+    if exists (select 1 from pg_class k, aclexplode(coalesce(k.relacl, acldefault('r', k.relowner))) a where k.oid = ('public.'||rel)::regclass and a.grantee = 0)
+    then v_fail:=v_fail+1; v_rep:=v_rep||' FAIL PUBLIC holds a privilege on '||rel||';'; else v_pass:=v_pass+1; end if;
+  end loop;
+  foreach rel in array array['staff_editor','staff_role_assignment_editor'] loop
+    if (select coalesce('security_barrier=true' = any(reloptions), false) from pg_class where oid = ('public.'||rel)::regclass)
+    then v_pass:=v_pass+1; else v_fail:=v_fail+1; v_rep:=v_rep||' FAIL security_barrier missing on '||rel||';'; end if;
+  end loop;
+  -- the three functions this PR creates or changes: anon / PUBLIC cannot execute them
+  foreach rel in array array['can_view_staff_pay','can_edit_staff_nonpay','block_schedule_for_do_not_rehire'] loop
+    if has_function_privilege('anon', ('public.'||rel||'()')::regprocedure, 'EXECUTE')
+       or exists (select 1 from pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a where p.oid = ('public.'||rel||'()')::regprocedure and a.grantee = 0)
+    then v_fail:=v_fail+1; v_rep:=v_rep||' FAIL function open to anon/PUBLIC '||rel||';'; else v_pass:=v_pass+1; end if;
   end loop;
   if (select prosecdef from pg_proc where proname='block_schedule_for_do_not_rehire' and pronamespace='public'::regnamespace)
   then v_pass:=v_pass+1; else v_fail:=v_fail+1; v_rep:=v_rep||' FAIL do-not-rehire guard is not SECURITY DEFINER;'; end if;
@@ -128,6 +152,22 @@ begin
       begin execute 'select tax_id_last4 from public.staff_directory limit 1'; exception when others then v_sqlstate := sqlstate; end;
       if v_sqlstate='42703' then v_pass:=v_pass+1; else v_fail:=v_fail+1; v_rep:=v_rep||format(' FAIL %s could name tax_id_last4 (%s);',seat,v_sqlstate); end if;
     end if;
+
+    -- 4b. nobody writes through a directory view (the privilege is gone, so this is a permission error, not a quiet zero)
+    foreach rel in array array['staff_directory','staff_role_assignment_directory'] loop
+      v_sqlstate := 'none';
+      begin execute format('update public.%I set id = id', rel); exception when others then v_sqlstate := sqlstate; end;
+      if v_sqlstate = '42501' then v_pass:=v_pass+1; else v_fail:=v_fail+1; v_rep:=v_rep||format(' FAIL %s could UPDATE through %s (%s);',seat,rel,v_sqlstate); end if;
+      v_sqlstate := 'none';
+      begin execute format('delete from public.%I', rel); exception when others then v_sqlstate := sqlstate; end;
+      if v_sqlstate = '42501' then v_pass:=v_pass+1; else v_fail:=v_fail+1; v_rep:=v_rep||format(' FAIL %s could DELETE through %s (%s);',seat,rel,v_sqlstate); end if;
+    end loop;
+    v_sqlstate := 'none';
+    begin insert into public.staff_directory (first_name,last_name) values ('Proof','Dir'); exception when others then v_sqlstate := sqlstate; end;
+    if v_sqlstate = '42501' then v_pass:=v_pass+1; else v_fail:=v_fail+1; v_rep:=v_rep||format(' FAIL %s could INSERT through staff_directory (%s);',seat,v_sqlstate); end if;
+    v_sqlstate := 'none';
+    begin truncate public.staff_editor; exception when others then v_sqlstate := sqlstate; end;
+    if v_sqlstate in ('42501','42809') then v_pass:=v_pass+1; else v_fail:=v_fail+1; v_rep:=v_rep||format(' FAIL %s could TRUNCATE through staff_editor (%s);',seat,v_sqlstate); end if;
 
     -- 5. writes on the real tables: pay seats only
     update public.staff set notes = notes where id = v_x; get diagnostics rc = row_count;

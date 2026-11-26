@@ -7,6 +7,13 @@
 -- pay_rate, payment method, payout / deposit details and tax_id_last4 (30 rows). The app hid those columns in the browser
 -- (`stripPayFields`), which the network tab does not respect.
 --
+-- PRIVILEGES ON THE NEW OBJECTS (review 2026-11-26). Supabase's default privileges hand `authenticated` (and `anon`) every table
+-- privilege on every NEW table or view: select, insert, update, delete, truncate, references, trigger and, on PostgreSQL 17, maintain.
+-- Because the directory views are plain projections they are AUTOMATICALLY UPDATABLE, so without the explicit revoke below any signed-in
+-- login could have written to `staff` through `staff_directory`. Each new object therefore gets `revoke all ... from public, anon,
+-- authenticated` and then exactly the rights it needs: directory views SELECT only; editor views SELECT / INSERT / UPDATE / DELETE only
+-- (no TRUNCATE, REFERENCES, TRIGGER, MAINTAIN). The proof asserts the exact privilege set of all four views and both functions.
+--
 -- AFTER
 --   * REAL TABLES `staff`, `staff_role_assignment`: read / insert / update / delete ONLY by the pay-rate seats, `can_view_staff_pay()` =
 --     primary role app_manager, executive_director or office_manager = exactly canViewPayRates() in permissions.js. For those seats
@@ -76,7 +83,7 @@ select id, staff_id, facility_id, staff_role, is_primary, status, legacy_base44_
        (pay_rate is not null) as has_pay_rate
   from public.staff_role_assignment;
 
-create or replace view public.staff_editor as
+create or replace view public.staff_editor with (security_barrier = true) as
 select id, first_name, last_name, role, assigned_facility_id, status, pto_eligible, tax_id_type,
        contact_email, contact_phone, profile_image_url, notes, legacy_base44_id, created_at, updated_at, aka_names,
        needs_facility_assignment, esign_consent_at,
@@ -86,20 +93,21 @@ select id, first_name, last_name, role, assigned_facility_id, status, pto_eligib
  where public.can_edit_staff_nonpay()
   with cascaded check option;
 
-create or replace view public.staff_role_assignment_editor as
+create or replace view public.staff_role_assignment_editor with (security_barrier = true) as
 select id, staff_id, facility_id, staff_role, is_primary, status, legacy_base44_id, created_at, updated_at
   from public.staff_role_assignment
  where public.can_edit_staff_nonpay()
   with cascaded check option;
 
 revoke all on public.staff_directory, public.staff_role_assignment_directory, public.staff_editor, public.staff_role_assignment_editor
-  from public, anon;
+  from public, anon, authenticated;
 grant select on public.staff_directory, public.staff_role_assignment_directory to authenticated, service_role;
 grant select, insert, update, delete on public.staff_editor, public.staff_role_assignment_editor to authenticated, service_role;
 
 -- ---------------------------------------------------------------------------------------------------------------------------
--- The real tables: pay-rate seats only. anon / PUBLIC lose everything; TRUNCATE / REFERENCES / TRIGGER go (people PR 1
--- does the same for 121 tables; repeated here so this PR stands alone).
+-- The real tables: pay-rate seats only. anon / PUBLIC lose everything; TRUNCATE / REFERENCES / TRIGGER (and MAINTAIN on PostgreSQL 17+)
+-- go from authenticated (people PR 1 does the same for 121 tables; repeated here so this PR stands alone). `anon` held all eight
+-- privileges on both tables before this PR (read from live 2026-11-26) and holds none after.
 -- ---------------------------------------------------------------------------------------------------------------------------
 drop policy if exists authenticated_all on public.staff;
 create policy staff_select on public.staff for select to authenticated using ((select public.can_view_staff_pay()));
@@ -118,7 +126,18 @@ create policy staff_role_assignment_update on public.staff_role_assignment for u
 create policy staff_role_assignment_delete on public.staff_role_assignment for delete to authenticated using ((select public.can_view_staff_pay()));
 revoke all on public.staff_role_assignment from public, anon;
 revoke truncate, references, trigger on public.staff_role_assignment from authenticated;
+do $m$
+begin
+  if current_setting('server_version_num')::int >= 170000 then
+    execute 'revoke maintain on public.staff from authenticated';
+    execute 'revoke maintain on public.staff_role_assignment from authenticated';
+  end if;
+end
+$m$;
 
 -- The do-not-rehire scheduling guard must keep working for a scheduler who cannot read the staff table.
 alter function public.block_schedule_for_do_not_rehire() security definer;
 alter function public.block_schedule_for_do_not_rehire() set search_path = public;
+-- A trigger function is not callable on its own, but a SECURITY DEFINER function should still not be executable by PUBLIC or anon.
+-- (Trigger firing does not re-check EXECUTE for the person writing the row; the proof fires it as a Team Lead after this revoke.)
+revoke all on function public.block_schedule_for_do_not_rehire() from public, anon;

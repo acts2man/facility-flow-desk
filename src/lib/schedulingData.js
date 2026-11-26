@@ -1824,17 +1824,30 @@ export function timecardKeySet(timecards) {
 // opaque and only decrypts server-side via the PIN-gated, audit-logged
 // reveal_ssn RPC — this function never decrypts anything.
 export async function getStaffSsnContext(staffId) {
-  if (!staffId) return { encrypted: null, last4: null, tax_id_type: null };
+  if (!staffId) return { encrypted: null, last4: null, tax_id_type: null, has_tax_id: false, last4_hidden: false };
+  // The last 4 digits are a pay-seat field (canViewPayRates; owner decision 2026-11-26) and the database enforces it: the real `staff`
+  // table only answers a pay seat. Every other seat reads the directory view, which carries the ID type and a yes/no `has_tax_id` but
+  // never the digits, and this function does not ask the linked vendor row for its copy of the digits either. The encrypted blob and the
+  // PIN-gated reveal_ssn() path are unchanged, so a seat that may reveal an SSN still can.
+  const paySeat = getPayRateVisibility();
   const [staffR, vendorR] = await Promise.all([
-    supabase.from('staff').select('id,tax_id_type,tax_id_last4').eq('id', staffId).maybeSingle(),
-    supabase.from('vendor').select('tax_id_encrypted,tax_id_last4,tax_id_type').eq('staff_id', staffId).limit(1),
+    paySeat
+      ? supabase.from('staff').select('id,tax_id_type,tax_id_last4').eq('id', staffId).maybeSingle()
+      : supabase.from(readTableFor('staff')).select('id,tax_id_type,has_tax_id').eq('id', staffId).maybeSingle(),
+    supabase.from('vendor').select(paySeat ? 'tax_id_encrypted,tax_id_last4,tax_id_type' : 'tax_id_encrypted,tax_id_type').eq('staff_id', staffId).limit(1),
   ]);
   if (staffR.error) throw staffR.error;
   const vendor = vendorR.error ? null : (vendorR.data && vendorR.data[0]) || null;
   const staff = staffR.data || null;
+  const last4 = paySeat ? (staff?.tax_id_last4 || vendor?.tax_id_last4 || null) : null;
+  const encrypted = vendor?.tax_id_encrypted || null;
+  const hasTaxId = paySeat ? !!(last4 || encrypted) : !!(staff?.has_tax_id || encrypted);
   return {
-    encrypted: vendor?.tax_id_encrypted || null,
-    last4: staff?.tax_id_last4 || vendor?.tax_id_last4 || null,
+    encrypted,
+    last4,
     tax_id_type: staff?.tax_id_type || vendor?.tax_id_type || null,
+    has_tax_id: hasTaxId,
+    // true when a number exists but this seat is not shown its last 4 (the panel says so instead of "No SSN on file")
+    last4_hidden: !paySeat && hasTaxId,
   };
 }

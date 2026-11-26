@@ -163,8 +163,13 @@ export default function CaregiverDetailPanel({
                     staffId={staffId}
                     label={ssnQ.data?.tax_id_type === "ein" ? "EIN" : "SSN"}
                   />
-                  {ssnQ.data && !ssnQ.data.last4 && (
+                  {ssnQ.data && !ssnQ.data.last4 && !ssnQ.data.has_tax_id && (
                     <div className="text-xs text-muted-foreground">No SSN on file.</div>
+                  )}
+                  {ssnQ.data && ssnQ.data.last4_hidden && (
+                    <div className="text-xs text-muted-foreground">
+                      On file. The last 4 digits are shown to payroll seats only; use Reveal with your PIN to see the number.
+                    </div>
                   )}
                 </div>
               </>
