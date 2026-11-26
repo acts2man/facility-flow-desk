@@ -23,8 +23,8 @@ const TIER1 = [
 ];
 
 describe("people lane PR 1 (Tier 0 + Tier 1)", () => {
-  it("is stamped after the previous newest ledger version", () => {
-    expect(migFile.slice(0, 14) > "20261126000500").toBe(true);
+  it("is stamped after every open PR and the live ledger seen on 2026-11-26 (20261126015000)", () => {
+    expect(migFile.slice(0, 14) > "20261126015000").toBe(true);
   });
 
   it("Tier 0 revokes only the three dangerous privileges from authenticated, on 121 tables, with no duplicates", () => {
@@ -104,6 +104,14 @@ describe("people lane PR 1 (Tier 0 + Tier 1)", () => {
     expect(PROOF).toMatch(/raise exception 'PEOPLE-TIER1 PROOF/);
     for (const seat of ["caregiver", "home_admin", "home_director", "it_department"]) expect(PROOF).toContain(`'${seat}'`);
     expect(PROOF).toMatch(/role anon|set_config\('role','anon'/);
+  });
+
+  it("the rollback restores MAINTAIN on PostgreSQL 17+ and says what it does not restore", () => {
+    expect(RB).toMatch(/server_version_num'\)::int >= 170000/);
+    expect((RB.match(/grant maintain/g) ?? []).length).toBeGreaterThanOrEqual(3);
+    expect(RB).toMatch(/NOT restored: `anon` rights on the 102 non-Tier-1 tables/);
+    expect(MIG).toMatch(/188 public tables/);
+    expect(MIG).not.toMatch(/MAINTAIN does not exist/);
   });
 
   it("the rollback is not in the migrations folder and reopens only what this PR closed", () => {

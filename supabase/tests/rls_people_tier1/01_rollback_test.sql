@@ -81,11 +81,21 @@ begin
   for i in 1..array_length(tabs,1) loop
     t := tabs[i][1];
     if (select relrowsecurity from pg_class where oid=('public.'||t)::regclass) then v_pass:=v_pass+1; else v_fail:=v_fail+1; v_rep:=v_rep||' FAIL rls off '||t||';'; end if;
-    if has_table_privilege('anon','public.'||t,'SELECT') or has_table_privilege('anon','public.'||t,'INSERT') or has_table_privilege('anon','public.'||t,'UPDATE') or has_table_privilege('anon','public.'||t,'DELETE')
+    if exists (select 1 from unnest(array['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER','MAINTAIN']) pv where has_table_privilege('anon','public.'||t,pv))
     then v_fail:=v_fail+1; v_rep:=v_rep||' FAIL anon privilege '||t||';'; else v_pass:=v_pass+1; end if;
+    if exists (select 1 from unnest(array['TRUNCATE','REFERENCES','TRIGGER','MAINTAIN']) pv where has_table_privilege('authenticated','public.'||t,pv))
+    then v_fail:=v_fail+1; v_rep:=v_rep||' FAIL authenticated dangerous privilege '||t||';'; else v_pass:=v_pass+1; end if;
     if exists (select 1 from pg_policies where schemaname='public' and tablename=t and (qual='true' or with_check='true'))
     then v_fail:=v_fail+1; v_rep:=v_rep||' FAIL open policy left '||t||';'; else v_pass:=v_pass+1; end if;
     if has_table_privilege('authenticated','public.'||t,'DELETE') then v_fail:=v_fail+1; v_rep:=v_rep||' FAIL delete grant '||t||';'; else v_pass:=v_pass+1; end if;
+  end loop;
+
+  -- 2b. every function this migration creates: nobody signed out, authenticated may run it (default privileges would have granted PUBLIC/anon)
+  for t in select unnest(array['can_read_people_admin_data','can_read_security_logs','can_read_placement_assessment_documents']) loop
+    if has_function_privilege('anon', ('public.'||t||'()')::regprocedure, 'EXECUTE')
+       or exists (select 1 from pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a where p.oid = ('public.'||t||'()')::regprocedure and a.grantee = 0)
+    then v_fail:=v_fail+1; v_rep:=v_rep||' FAIL function open to anon/PUBLIC '||t||';'; else v_pass:=v_pass+1; end if;
+    if has_function_privilege('authenticated', ('public.'||t||'()')::regprocedure, 'EXECUTE') then v_pass:=v_pass+1; else v_fail:=v_fail+1; v_rep:=v_rep||' FAIL function not executable by authenticated '||t||';'; end if;
   end loop;
 
   -- 3. seats: real where an active login exists, else simulated

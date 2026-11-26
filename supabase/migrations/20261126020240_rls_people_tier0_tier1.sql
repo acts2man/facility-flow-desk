@@ -9,9 +9,14 @@
 --   * supabase/functions/  none (only the English words "truncated" / "references");
 --   * live SECURITY INVOKER functions: two match the word "references" in text, none runs TRUNCATE / CREATE TRIGGER / ALTER TABLE;
 --   * live cron jobs: 0 mention TRUNCATE; the one SECURITY DEFINER function with TRUNCATE is a trigger that BLOCKS truncating a table.
--- MAINTAIN does not exist on this server's `authenticated` grants (PostgreSQL 17 would add it for new tables; the revoke below is
--- harmless where it is absent). Nothing that runs as postgres, supabase_admin or service_role is affected (they own the tables or
--- carry BYPASSRLS / their own grants). Only `authenticated` is touched; `anon` is left for a later pass on these 102 non-Tier-1 tables.
+-- MAINTAIN (PostgreSQL 17: VACUUM, ANALYZE, REINDEX, CLUSTER, REFRESH MATERIALIZED VIEW and LOCK TABLE ... ACCESS EXCLUSIVE) IS held by
+-- `authenticated` on 188 public tables and by `anon` on 142 (read with has_table_privilege on 2026-11-26; the information_schema grant views
+-- do not list it, which is why an earlier version of this note wrongly said it was absent). It comes from Supabase's default privileges
+-- for new tables. It is revoked from `authenticated` on the 121 tables below on PostgreSQL 17 and later; on older servers the keyword does
+-- not exist and the step is skipped. Nothing that runs as postgres, supabase_admin or service_role is affected (they own the tables or
+-- carry BYPASSRLS / their own grants). Only `authenticated` is touched on the 102 non-Tier-1 tables: `anon` still holds every table
+-- privilege on them (a signed-out caller cannot reach them through the REST API, which has no TRUNCATE verb and whose row policies refuse
+-- anon, but the grants are untidy). Cleaning up `anon` there is an open decision in the PR description.
 --
 -- TIER 1. 19 tables nothing outside a named seat reads or writes (traced screens, edge functions, SQL functions, views, cron):
 --   resend_inbound_webhook_log, ai_query_log                          read: the four full-access seats; NO client write
@@ -63,7 +68,7 @@ grant execute on function public.can_read_security_logs()                  to au
 grant execute on function public.can_read_placement_assessment_documents() to authenticated, service_role;
 
 -- ---------------------------------------------------------------------------------------------------------------------------
--- TIER 0: revoke TRUNCATE / REFERENCES / TRIGGER (and MAINTAIN where the server has it) from authenticated.
+-- TIER 0: revoke TRUNCATE / REFERENCES / TRIGGER (and MAINTAIN on PostgreSQL 17+) from authenticated.
 -- ---------------------------------------------------------------------------------------------------------------------------
 do $t0$
 declare

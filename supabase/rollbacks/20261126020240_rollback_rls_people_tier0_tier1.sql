@@ -1,6 +1,8 @@
 -- Rollback for 20261126010657 (people lane PR 1: Tier 0 + Tier 1). NOT in supabase/migrations on purpose: a merge must never apply it.
 -- Puts the 19 Tier 1 tables back to the single open "any signed-in login can do anything" policy and returns TRUNCATE / REFERENCES /
--- TRIGGER to `authenticated` on the 121 Tier 0 tables, exactly as measured on live 2026-11-26. Idempotent.
+-- TRIGGER to `authenticated` on the 121 Tier 0 tables, and (on PostgreSQL 17+ only) MAINTAIN to `authenticated` on the 121 and to `anon` on the 19
+-- Tier 1 tables, exactly as measured on live 2026-11-26 (authenticated and anon each held all eight table privileges there). Idempotent.
+-- NOT restored: `anon` rights on the 102 non-Tier-1 tables, because this migration never touched them.
 -- Only run it if a screen is proven broken by the lock and a fix-forward is slower than reopening. Reopening is a security regression:
 -- tell the owner first.
 do $rb$
@@ -17,10 +19,17 @@ begin
                    case when t in ('lic602_alert','lic603_alert','lic625_alert','insurance_alert','security_alert') then t || '_authenticated_all' else 'authenticated_all' end, t);
     execute format('grant select, insert, update, delete on public.%I to authenticated', t);
     execute format('grant select, insert, update, delete, truncate, references, trigger on public.%I to anon', t);
+    if current_setting('server_version_num')::int >= 170000 then
+      execute format('grant maintain on public.%I to anon', t);
+      execute format('grant maintain on public.%I to authenticated', t);
+    end if;
   end loop;
   foreach t in array t0 loop
     if to_regclass('public.' || quote_ident(t)) is not null then
       execute format('grant truncate, references, trigger on table public.%I to authenticated', t);
+      if current_setting('server_version_num')::int >= 170000 then
+        execute format('grant maintain on table public.%I to authenticated', t);
+      end if;
     end if;
   end loop;
 end
