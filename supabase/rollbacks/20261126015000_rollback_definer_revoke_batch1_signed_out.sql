@@ -1,8 +1,15 @@
 -- Rollback for 20261126015000_definer_revoke_batch1_signed_out.sql.
--- Not in supabase/migrations on purpose. Restores the previous grants: anon, authenticated and service_role
--- can run all 30 functions again. The old PUBLIC grant is not recreated (anon alone gives the same signed-out
--- behaviour). This REOPENS 30 owner-rights functions to signed-out callers; use only to undo a confirmed
--- breakage.
+-- Not in supabase/migrations on purpose.
+--
+-- WHAT IT DOES: grants EXECUTE on all 30 functions back to anon, authenticated and service_role.
+--
+-- WHAT IT DOES NOT DO: it does NOT recreate the old PUBLIC ("everyone") grant. Where a function had that grant,
+-- the effect for anon and for authenticated is the same as before: both roles can run the function again, because
+-- each is granted explicitly here. (PUBLIC covers only roles that have no grant of their own, and the two roles
+-- that matter, anon and authenticated, both get one.) The grant listing (proacl) will therefore look different from
+-- the original, but who can run what is the same.
+--
+-- This REOPENS 30 owner-rights functions to signed-out callers; use only to undo a confirmed breakage.
 do $$
 declare
   s text;
