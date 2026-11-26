@@ -35,6 +35,7 @@
 import { supabase } from "@/lib/supabaseClient";
 import { base44 } from "@/api/base44Client";
 import { todayLA } from "@/lib/dateLA";
+import { readTableFor, filterHasPayRate } from "@/lib/staffTables";
 
 // Human labels for the stored staff.payment_method codes (mirrors StaffDetail).
 export const PAYMENT_METHOD_LABELS = {
@@ -117,9 +118,11 @@ export async function loadStaffDataHealth() {
     base44.entities.User.list(), // user_profile
     // PRESENCE-only pay queries: select id alone, filter server-side. The amount
     // never crosses the wire, so this is safe for Team Leads / Home Directors.
-    fetchAll(() => supabase.from("staff").select("id").not("pay_rate", "is", null)),
-    fetchAll(() => supabase.from("staff_role_assignment").select("staff_id").not("pay_rate", "is", null)),
-    fetchAll(() => supabase.from("staff").select("id,payment_method")),
+    fetchAll(() => filterHasPayRate(supabase.from(readTableFor("staff")).select("id"))),
+    fetchAll(() => filterHasPayRate(supabase.from(readTableFor("staff_role_assignment")).select("staff_id"))),
+    fetchAll(() => supabase.from(readTableFor("staff")).select(readTableFor("staff") === "staff" ? "id,payment_method" : "id,has_payment_method"))
+      // A pay seat reads the real column; every other seat reads the yes/no flag and never the method itself.
+      .then((rows) => (readTableFor("staff") === "staff" ? rows : rows.map((r) => ({ id: r.id, payment_method: r.has_payment_method ? "set" : null })))),
     fetchAll(() => supabase.from("schedule_assignment").select("staff_id,service_date").gte("service_date", start365)),
     // Email DELIVERABILITY, kept separate from the base staff read so the page
     // never depends on the entity layer carrying these columns. Set by the
@@ -129,7 +132,7 @@ export async function loadStaffDataHealth() {
     // an address that bounces looked perfectly healthy here until now. Filtered
     // server-side to the bouncing rows only, so this stays a handful of rows.
     fetchAll(() => supabase
-      .from("staff")
+      .from(readTableFor("staff"))
       .select("id,email_bounced_at,email_bounce_reason,email_bounce_detail")
       .not("email_bounced_at", "is", null)),
   ]);

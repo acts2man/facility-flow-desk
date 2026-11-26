@@ -42,6 +42,7 @@ import {
   hmToMinutes, minutesToHm, handoverPlan, handoverNoteLine, applyHandoverNote,
   validateHandoverTime, validateBreaks,
 } from '@/lib/partialDayHandover';
+import { readTableFor, filterHasPayRate } from "@/lib/staffTables";
 
 // UI-only "#NN " prefix is stripped for display (CLAUDE.md rule 8).
 const stripHash = (name) => (name || '').replace(/^#\d+\s*/, '').trim();
@@ -217,7 +218,7 @@ export async function getSchedulingBootstrap() {
     : 'id,first_name,last_name,aka_names,role,status,do_not_rehire,contact_phone,contact_email,email_bounced_at,email_bounce_reason';
   const [staffR, facR, senderR, llcR] = await Promise.all([
     supabase
-      .from('staff')
+      .from(readTableFor('staff'))
       .select(staffCols)
       .order('first_name', { ascending: true }),
     supabase.from('facility').select('id,home_number,name,display_name,capacity,llc_id,status,facility_type,break_count'),
@@ -346,8 +347,8 @@ export const payRateHomeKey = (staffId, facilityId) => `${staffId}@${facilityId}
 export async function getStaffWithPayRate() {
   const ids = new Set();
   const [staffR, sraR] = await Promise.all([
-    supabase.from('staff').select('id').not('pay_rate', 'is', null),
-    supabase.from('staff_role_assignment').select('staff_id,facility_id').eq('status', 'active').not('pay_rate', 'is', null),
+    filterHasPayRate(supabase.from(readTableFor('staff')).select('id')),
+    filterHasPayRate(supabase.from(readTableFor('staff_role_assignment')).select('staff_id,facility_id').eq('status', 'active')),
   ]);
   if (staffR.error) throw staffR.error;
   (staffR.data || []).forEach((r) => { if (r.id) ids.add(r.id); });

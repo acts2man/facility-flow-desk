@@ -20,6 +20,7 @@
 // ============================================================================
 import { supabase } from '@/lib/supabaseClient';
 import { base44 } from '@/api/base44Client';
+import { readTableFor, filterHasPayRate } from "@/lib/staffTables";
 
 // UI-only "#NN " prefix is stripped for display (CLAUDE.md rule 8).
 const stripHash = (name) => (name || '').replace(/^#\d+\s*/, '').trim();
@@ -46,7 +47,7 @@ async function fetchAll(build) {
 export async function getBootstrap() {
   const [staffR, facR, senderR, llcR, ppR] = await Promise.all([
     supabase
-      .from('staff')
+      .from(readTableFor('staff'))
       .select('id,first_name,last_name,role,status,do_not_rehire,contact_phone,contact_email')
       .order('first_name', { ascending: true }),
     supabase.from('facility').select('id,home_number,name,capacity,llc_id,status,facility_type'),

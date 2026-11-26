@@ -17,6 +17,7 @@
 // boundary of the migration is explicit and loud rather than silent.
 
 import { stripPayFields, stripPayList } from "@/lib/payRateVisibility";
+import { readTableFor, writeTableFor, sanitizeWritePayload } from "@/lib/staffTables";
 
 // Entity name -> table name: insert "_" on lower->upper boundaries and
 // lowercase. Pure-acronym names (e.g. "LLC") have no lower->upper boundary
@@ -792,7 +793,7 @@ function makeEntity(supabase, name) {
     // is respected as-is.
     async list(sort, limit, offset) {
       if (!isMigrated) return [];
-      let query = supabase.from(table).select("*");
+      let query = supabase.from(readTableFor(table)).select("*");
       query = applySort(query, sort);
       if (!sort && typeof offset === "number") {
         query = query.order("id", { ascending: true });
@@ -819,7 +820,7 @@ function makeEntity(supabase, name) {
     // .range() pages could otherwise duplicate or skip rows.
     async filter(query, sort, limit, offset) {
       if (!isMigrated) return [];
-      let q = supabase.from(table).select("*");
+      let q = supabase.from(readTableFor(table)).select("*");
       q = applyFilters(q, query);
       q = applySort(q, sort);
       if (typeof offset === "number") {
@@ -839,7 +840,7 @@ function makeEntity(supabase, name) {
     // Paginate it with paginate(entity, "filterColumns", [columns, query, sort]).
     async filterColumns(columns, query, sort, limit, offset) {
       if (!isMigrated) return [];
-      let q = supabase.from(table).select(columns || "id");
+      let q = supabase.from(readTableFor(table)).select(columns || "id");
       q = applyFilters(q, query);
       q = applySort(q, sort);
       if (typeof offset === "number") {
@@ -857,7 +858,7 @@ function makeEntity(supabase, name) {
     // again. -> Number
     async count(query) {
       if (!isMigrated) return 0;
-      let q = supabase.from(table).select("id", { count: "exact", head: true });
+      let q = supabase.from(readTableFor(table)).select("id", { count: "exact", head: true });
       q = applyFilters(q, query);
       const { count: total, error } = await q;
       if (error) throw error;
@@ -868,7 +869,7 @@ function makeEntity(supabase, name) {
     async get(id) {
       if (!isMigrated) return null;
       const { data, error } = await supabase
-        .from(table)
+        .from(readTableFor(table))
         .select("*")
         .eq("id", id)
         .maybeSingle();
@@ -880,8 +881,8 @@ function makeEntity(supabase, name) {
     async create(data) {
       if (!isMigrated) refuseWrite();
       const { data: created, error } = await supabase
-        .from(table)
-        .insert(mapEntityWrite(table, data))
+        .from(writeTableFor(table))
+        .insert(sanitizeWritePayload(table, mapEntityWrite(table, data)))
         .select()
         .single();
       if (error) throw error;
@@ -892,8 +893,8 @@ function makeEntity(supabase, name) {
     async update(id, data) {
       if (!isMigrated) refuseWrite();
       const { data: updated, error } = await supabase
-        .from(table)
-        .update(mapEntityWrite(table, data))
+        .from(writeTableFor(table))
+        .update(sanitizeWritePayload(table, mapEntityWrite(table, data)))
         .eq("id", id)
         .select()
         .single();
@@ -928,7 +929,7 @@ function makeEntity(supabase, name) {
     async delete(id) {
       if (!isMigrated) refuseWrite();
       const { data: removed, error } = await supabase
-        .from(table)
+        .from(writeTableFor(table))
         .delete()
         .eq("id", id)
         .select("id");
@@ -936,7 +937,7 @@ function makeEntity(supabase, name) {
       if (Array.isArray(removed) && removed.length > 0) return { success: true };
 
       const { data: survivor, error: readError } = await supabase
-        .from(table)
+        .from(readTableFor(table))
         .select("id")
         .eq("id", id)
         .maybeSingle();
@@ -948,9 +949,9 @@ function makeEntity(supabase, name) {
     // -> Array of created records
     async bulkCreate(rows) {
       if (!isMigrated) refuseWrite();
-      const mapped = (rows || []).map((r) => mapEntityWrite(table, r));
+      const mapped = (rows || []).map((r) => sanitizeWritePayload(table, mapEntityWrite(table, r)));
       const { data: created, error } = await supabase
-        .from(table)
+        .from(writeTableFor(table))
         .insert(mapped)
         .select();
       if (error) throw error;
@@ -962,8 +963,8 @@ function makeEntity(supabase, name) {
     // "staff_id,facility_id,staff_role"). -> Array of upserted records.
     async upsert(rows, { onConflict } = {}) {
       if (!isMigrated) refuseWrite();
-      const mapped = (rows || []).map((r) => mapEntityWrite(table, r));
-      let q = supabase.from(table).upsert(mapped, onConflict ? { onConflict } : undefined);
+      const mapped = (rows || []).map((r) => sanitizeWritePayload(table, mapEntityWrite(table, r)));
+      let q = supabase.from(writeTableFor(table)).upsert(mapped, onConflict ? { onConflict } : undefined);
       const { data: saved, error } = await q.select();
       if (error) throw error;
       return mapReadList(table, saved);
