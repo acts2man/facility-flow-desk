@@ -1,4 +1,4 @@
--- Rolled-back dry run for 20261126044500_fix_bulk_delete_threads_permanent_text_uuid.sql.
+-- Rolled-back dry run for 20261126050100_fix_bulk_delete_threads_permanent_text_uuid.sql.
 -- HOW TO RUN (read-only outcome): paste the WHOLE file as ONE statement (SQL editor / MCP execute_sql). It creates its own
 -- two fixture threads + three messages, runs the migration body, deletes the fixtures through the function, checks the counts,
 -- and ALWAYS ends in RAISE EXCEPTION, so nothing persists. The report is in the error text: "RESULT pass=N fail=M ...".

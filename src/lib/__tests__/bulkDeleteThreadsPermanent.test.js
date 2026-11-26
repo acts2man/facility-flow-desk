@@ -1,4 +1,4 @@
-// Pins 20261126044500_fix_bulk_delete_threads_permanent_text_uuid.sql. communication_message.thread_id is TEXT while the
+// Pins 20261126050100_fix_bulk_delete_threads_permanent_text_uuid.sql. communication_message.thread_id is TEXT while the
 // function's p_ids is uuid[]; `thread_id = any(p_ids)` raised "operator does not exist: text = uuid" on every call.
 // Behaviour was proven in a rolled-back transaction (supabase/tests/fix_bulk_delete_threads_permanent/01_rollback_dry_run.sql).
 import { describe, it, expect } from "vitest";
@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const read = (p) => fs.readFileSync(path.join(process.cwd(), p), "utf8");
-const VER = "20261126044500";
+const VER = "20261126050100";
 const migration = read(`supabase/migrations/${VER}_fix_bulk_delete_threads_permanent_text_uuid.sql`);
 const rollback = read(`supabase/rollbacks/${VER}_rollback_fix_bulk_delete_threads_permanent_text_uuid.sql`);
 const dryRun = read("supabase/tests/fix_bulk_delete_threads_permanent/01_rollback_dry_run.sql");

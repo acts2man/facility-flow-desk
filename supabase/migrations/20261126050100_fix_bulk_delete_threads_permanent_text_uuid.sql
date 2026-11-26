@@ -21,7 +21,7 @@
 -- GRANTS (definer-grant guard): PUBLIC and anon stay revoked; authenticated and service_role keep EXECUTE, as after
 -- 20261126015400.
 --
--- ROLLBACK: supabase/rollbacks/20261126044500_rollback_fix_bulk_delete_threads_permanent_text_uuid.sql (restores the bug).
+-- ROLLBACK: supabase/rollbacks/20261126050100_rollback_fix_bulk_delete_threads_permanent_text_uuid.sql (restores the bug).
 
 CREATE OR REPLACE FUNCTION public.bulk_delete_threads_permanent(p_ids uuid[])
  RETURNS integer

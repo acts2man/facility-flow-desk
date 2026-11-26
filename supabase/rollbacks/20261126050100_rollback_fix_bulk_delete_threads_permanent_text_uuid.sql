@@ -1,4 +1,4 @@
--- Rollback for 20261126044500_fix_bulk_delete_threads_permanent_text_uuid.sql.
+-- Rollback for 20261126050100_fix_bulk_delete_threads_permanent_text_uuid.sql.
 -- Not in supabase/migrations on purpose. Restores the body as it stood, INCLUDING `thread_id = any(p_ids)`, which fails with
 -- "operator does not exist: text = uuid". Use only to undo a confirmed breakage of the fix itself. Grants are not changed.
 CREATE OR REPLACE FUNCTION public.bulk_delete_threads_permanent(p_ids uuid[])
