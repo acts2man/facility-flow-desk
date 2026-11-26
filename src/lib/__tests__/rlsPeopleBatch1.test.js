@@ -13,8 +13,8 @@ const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
 const TABLES = ["resident_stay", "resident_income_pathway", "resident_income_step", "lic602_record", "lic603_record", "lic625_record"];
 
 describe("people batch 1: resident-profile tables", () => {
-  it("is stamped after the live ledger head and every open PR seen on 2026-11-26 (20261126041500)", () => {
-    expect(migFile.slice(0, 14) > "20261126041500").toBe(true);
+  it("is stamped after the live ledger head (20261126045000) and every open PR seen on 2026-11-26 (newest 20261126050200)", () => {
+    expect(migFile.slice(0, 14) > "20261126050200").toBe(true);
   });
 
   it("drops every open policy, leaves none open, and gates everything on can_open_resident_records()", () => {
