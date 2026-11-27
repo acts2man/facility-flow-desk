@@ -27,6 +27,40 @@ describe("accepted callers", () => {
   });
 });
 
+describe("the service key in the apikey header (supabase-js sends new-style sb_secret keys there and sends no Authorization)", () => {
+  it("is accepted as the service key when it is the only credential", async () => {
+    expect(await decideCrmSendAuth(base({ apikey: SERVICE }))).toEqual({ ok: true, via: "service_key" });
+  });
+  it("is accepted even beside an Authorization header that is not the service key", async () => {
+    expect(await decideCrmSendAuth(base({ bearer: "something-else", apikey: SERVICE }))).toEqual({ ok: true, via: "service_key" });
+  });
+  it("a wrong apikey is not accepted", async () => {
+    expect(await decideCrmSendAuth(base({ apikey: "not-the-key" }))).toEqual({ ok: false, reason: "no_credentials" });
+  });
+  it("the anon key in apikey is never accepted as a credential", async () => {
+    expect(await decideCrmSendAuth(base({ apikey: ANON }))).toEqual({ ok: false, reason: "no_credentials" });
+  });
+  it("a browser call (user token as Authorization, anon key as apikey) still takes the signed-in path", async () => {
+    const d = await decideCrmSendAuth(base({ bearer: "user-jwt", apikey: ANON, lookupUser: user({ active: true, bannedUntil: null }) }));
+    expect(d).toEqual({ ok: true, via: "signed_in_user" });
+  });
+  it("a browser call from a deactivated profile is still refused", async () => {
+    const d = await decideCrmSendAuth(base({ bearer: "user-jwt", apikey: ANON, lookupUser: user({ active: false, bannedUntil: null }) }));
+    expect(d).toEqual({ ok: false, reason: "profile_inactive" });
+  });
+  it("an unset service key accepts nothing, even an empty or missing apikey", async () => {
+    expect((await decideCrmSendAuth(base({ serviceKey: "", apikey: "" }))).ok).toBe(false);
+    expect((await decideCrmSendAuth(base({ serviceKey: "", apikey: undefined }))).ok).toBe(false);
+    expect((await decideCrmSendAuth(base({ serviceKey: "", bearer: "", apikey: "" }))).ok).toBe(false);
+  });
+  it("the scheduler token in the body still works with no headers at all", async () => {
+    expect(await decideCrmSendAuth(base({ bodyToken: CRON }))).toEqual({ ok: true, via: "scheduler_token" });
+  });
+  it("an apikey of a different length than the service key is refused without error", async () => {
+    expect((await decideCrmSendAuth(base({ apikey: SERVICE + "x" }))).ok).toBe(false);
+  });
+});
+
 describe("refused callers", () => {
   it("no credential at all", async () => {
     expect(await decideCrmSendAuth(base())).toEqual({ ok: false, reason: "no_credentials" });
@@ -94,10 +128,23 @@ describe("the function file", () => {
     expect(src.indexOf("decideCrmSendAuth({")).toBeLessThan(src.indexOf('const RESEND_KEY'));
     expect(src.indexOf("decideCrmSendAuth({")).toBeLessThan(src.indexOf('fetch("https://api.resend.com/emails"'));
   });
-  it("never logs a token or an address in the auth line", () => {
-    const line = src.split("\n").find((l) => l.includes('console.log("CRM_SEND_AUTH"')) ?? "";
-    expect(line).toContain("mode");
-    expect(line).not.toMatch(/token|bearer|email|to_email/i);
+  const authLogStatement = (() => {
+    const i = src.indexOf('console.log("CRM_SEND_AUTH"');
+    return src.slice(i, src.indexOf("}));", i) + 4);
+  })();
+  it("never logs a token, key or address in the auth line: only the mode, the decision, and yes/no header presence", () => {
+    expect(authLogStatement).toContain("mode:");
+    expect(authLogStatement).toContain("...authDecision");
+    expect(authLogStatement).not.toMatch(/token|bearer|email|to_email|serviceKey|SB_SERVICE|SB_ANON|cron_token/i);
+    // every header in the line is turned into a boolean with !!, never printed
+    expect(authLogStatement).toContain('authorization: !!req.headers.get("Authorization")');
+    expect(authLogStatement).toContain('apikey: !!req.headers.get("apikey")');
+    expect(authLogStatement.match(/req\.headers\.get\(/g)?.length).toBe(2);
+  });
+  it("reads the apikey header once, only to hand it to the check", () => {
+    expect(src).toContain('apikey: (req.headers.get("apikey") ?? "").trim(),');
+    const uses = src.match(/req\.headers\.get\("apikey"\)/g) ?? [];
+    expect(uses.length).toBe(2); // one for the check, one inside the yes/no log field
   });
   it("removes the scheduler token from the payload after checking it", () => {
     expect(src).toContain("delete p.cron_token");

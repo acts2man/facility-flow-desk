@@ -26,6 +26,7 @@ Deno.serve(async (req) => {
     const SB_SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const authDecision = await decideCrmSendAuth({
       bearer: bearerToken(req.headers.get("Authorization")),
+      apikey: (req.headers.get("apikey") ?? "").trim(),
       bodyToken: p?.cron_token,
       anonKey: SB_ANON,
       serviceKey: SB_SERVICE,
@@ -43,7 +44,12 @@ Deno.serve(async (req) => {
         return { active: prof?.is_active === true, bannedUntil: (u.user as { banned_until?: string | null }).banned_until ?? null };
       },
     });
-    console.log("CRM_SEND_AUTH", JSON.stringify({ mode: AUTH_ENFORCE ? "enforce" : "log", ...authDecision }));
+    // Yes/no only: whether each header was present. Never a value.
+    console.log("CRM_SEND_AUTH", JSON.stringify({
+      mode: AUTH_ENFORCE ? "enforce" : "log",
+      ...authDecision,
+      hdr: { authorization: !!req.headers.get("Authorization"), apikey: !!req.headers.get("apikey") },
+    }));
     if (!authDecision.ok && AUTH_ENFORCE) {
       return new Response(JSON.stringify({ error: "unauthorized" }), {
         status: 401,
