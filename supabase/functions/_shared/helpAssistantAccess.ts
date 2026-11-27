@@ -15,7 +15,8 @@
 //      diagnosis) run only when the DATABASE says this caller may read billing data - the can_read_billing_data()
 //      predicate that already guards billing_profile and payer_alias - and their reads go through the CALLER's own
 //      client, so row security is a second line. Anyone else gets a "not permitted" tool result and the assistant says so.
-//   The resident look-up tools (name, status, dates, facility, holds) are unchanged: they stay available to any active login.
+//   4. Residents: a home-limited seat (caregiver / care-home staff / care-home admin / home admin) sees only residents at its own
+//      homes, by the app's existing rule (see helpAssistantResidentScope.ts). Back-office seats and platform admins are unchanged.
 
 import { extractBearer, looksLikeUserSessionJwt } from "./triageAccess.ts";
 
@@ -36,22 +37,23 @@ export const NOT_PERMITTED_RESULT = {
 };
 
 export type Refusal = { ok: false; status: 401 | 403; error: string };
-export type Authed = { ok: true; userId: string; token: string };
+export type CallerProfile = { email?: string | null; is_active?: boolean | null; role?: string | null; is_admin?: boolean | null };
+export type Authed = { ok: true; userId: string; token: string; profile: CallerProfile };
 
 /** Step 1 and 2: who is calling, and are they active staff. Every lookup failure fails closed. */
 export async function authorizeCaller(args: {
   authHeader: string | null | undefined;
   getUser: (token: string) => Promise<{ id: string } | null>;
-  getProfile: (userId: string) => Promise<{ email?: string | null; is_active?: boolean | null } | null>;
+  getProfile: (userId: string) => Promise<CallerProfile | null>;
 }): Promise<Authed | Refusal> {
   const token = extractBearer(args.authHeader);
   if (!token || !looksLikeUserSessionJwt(token)) return { ok: false, status: 401, error: "sign-in required" };
   let user: { id: string } | null = null;
   try { user = await args.getUser(token); } catch { user = null; }
   if (!user?.id) return { ok: false, status: 401, error: "sign-in required" };
-  let profile: { email?: string | null; is_active?: boolean | null } | null = null;
+  let profile: CallerProfile | null = null;
   try { profile = await args.getProfile(user.id); } catch { profile = null; }
   const active = profile?.is_active === true || (profile?.email ?? "").toLowerCase() === TROY_EMAIL;
-  if (!active) return { ok: false, status: 403, error: "not allowed" };
-  return { ok: true, userId: user.id, token };
+  if (!active || !profile) return { ok: false, status: 403, error: "not allowed" };
+  return { ok: true, userId: user.id, token, profile };
 }

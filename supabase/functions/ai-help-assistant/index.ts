@@ -10,13 +10,20 @@
 //   * the four billing tools (get_billing_profiles, get_invoices, get_account_summary, diagnose_missing_invoice) run only when
 //     the database function can_read_billing_data() says yes for THIS caller, and read through the caller's own client.
 //     Anyone else gets a "not_permitted" tool result and the assistant tells them so.
-//   Resident look-ups (find_resident, get_resident_overview) and navigate_ui are unchanged.
+//   * a HOME-LIMITED seat (caregiver, care-home staff, care-home admin, home admin) sees only residents at its own homes, by the
+//     app's existing rule (src/lib/limitedResidentView.js, restated in ../_shared/helpAssistantResidentScope.ts). This covers
+//     find_resident, get_resident_overview and the four billing tools. Back-office seats and platform admins are unchanged.
+//     Row security cannot do this (resident/assignment/bed/room/facility are all authenticated_all), so the rule runs here, and
+//     any failed lookup fails closed.
 //
 // DEPLOY: by hand, with JWT verification ON (the default). It is deliberately NOT declared in supabase/config.toml, so a merge
 // does not deploy it. Needs SUPABASE_ANON_KEY (provided by the platform) for the caller's client.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { authorizeCaller, BILLING_READ_RPC, isBillingTool, NOT_PERMITTED_RESULT } from "../_shared/helpAssistantAccess.ts";
+import {
+  deniedResult, limitedResidentAccess, residentHomeId, resolveResidentScope, type Scope,
+} from "../_shared/helpAssistantResidentScope.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -30,23 +37,79 @@ const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 const NL = "\n";
 
+// ── Who may see which resident (home-limited seats) ──────────────────────────
+
+type ScopeInfo = { scope: Scope; allowed: string[] };
+const DENIED_SCOPE: ScopeInfo = { scope: { kind: "denied" }, allowed: [] };
+
+/** Reads the caller's role row and, if they are home-limited, their homes. Any failure -> denied. */
+async function loadScope(service: any, profile: { email?: string | null; role?: string | null; is_admin?: boolean | null }): Promise<ScopeInfo> {
+  try {
+    if (profile.role === "admin" || profile.is_admin === true) return { scope: { kind: "unrestricted" }, allowed: [] };
+    const email = String(profile.email ?? "").trim();
+    if (!email) return DENIED_SCOPE;
+    const emails = [...new Set([email, email.toLowerCase()])];
+    const { data: rows, error } = await service.from("functional_assignment").select("assigned_role").in("user_email", emails);
+    if (error) return DENIED_SCOPE;
+    const scope = resolveResidentScope({ profile, assignments: rows ?? [] });
+    if (scope.kind !== "home_limited") return { scope, allowed: [] };
+    const { data: acc, error: ae } = await service.from("user_facility_access").select("facility_id").in("user_email", emails);
+    if (ae) return DENIED_SCOPE;
+    return { scope, allowed: (acc ?? []).map((r: any) => r.facility_id).filter(Boolean) };
+  } catch { return DENIED_SCOPE; }
+}
+
+/** resident id -> home id (or null), by the app's residentHomeId(). Throws on a failed read (callers fail closed). */
+async function residentHomes(service: any, ids: string[]): Promise<Record<string, string | null>> {
+  const out: Record<string, string | null> = {};
+  if (!ids.length) return out;
+  const { data: asg, error } = await service.from("assignment").select("resident_id, bed_id, status, start_date").in("resident_id", ids);
+  if (error) throw new Error(error.message);
+  const bedIds = [...new Set((asg ?? []).map((a: any) => a.bed_id).filter(Boolean))];
+  const bedMap: Record<string, any> = {}, roomMap: Record<string, any> = {};
+  if (bedIds.length) {
+    const { data: beds, error: be } = await service.from("bed").select("id, room_id").in("id", bedIds);
+    if (be) throw new Error(be.message);
+    for (const b of beds ?? []) bedMap[b.id] = b;
+    const roomIds = [...new Set((beds ?? []).map((b: any) => b.room_id).filter(Boolean))];
+    if (roomIds.length) {
+      const { data: rooms, error: re } = await service.from("room").select("id, facility_id").in("id", roomIds);
+      if (re) throw new Error(re.message);
+      for (const r of rooms ?? []) roomMap[r.id] = r;
+    }
+  }
+  for (const id of ids) out[id] = residentHomeId((asg ?? []).filter((a: any) => a.resident_id === id), bedMap, roomMap);
+  return out;
+}
+
 // ── Tools ────────────────────────────────────────────────────────────────────
 
-async function findResident(db: any, input: any) {
+async function findResident(db: any, input: any, info: ScopeInfo) {
   const name = String(input?.name ?? "").trim();
   if (!name) return { error: "name required" };
+  if (info.scope.kind === "denied") return deniedResult("unconfirmed");
+  const limited = info.scope.kind === "home_limited";
   const parts = name.split(" ").filter(Boolean);
   let q = db.from("resident")
     .select("id, first_name, last_name, status, move_in_date, discharge_date, llc_id")
     .eq("is_soft_deleted", false)
-    .limit(10);
+    // a home-limited seat reads a wider page and is then filtered to its own homes; everyone else is exactly as before (10)
+    .limit(limited ? 50 : 10);
   q = parts.length >= 2
     ? q.ilike("first_name", `%${parts[0]}%`).ilike("last_name", `%${parts[parts.length - 1]}%`)
     : q.or(`first_name.ilike.%${parts[0]}%,last_name.ilike.%${parts[0]}%`);
   const { data, error } = await q;
   if (error) return { error: error.message };
+  let found: any[] = data ?? [];
+  if (info.scope.kind === "home_limited") {
+    const role = info.scope.role;
+    const homes = await residentHomes(db, found.map((a) => a.id));
+    found = found
+      .filter((a) => limitedResidentAccess({ role, residentStatus: a.status, homeId: homes[a.id] ?? null, allowedFacilityIds: info.allowed }).ok)
+      .slice(0, 10);
+  }
   return {
-    matches: (data ?? []).map((a: any) => ({
+    matches: found.map((a: any) => ({
       resident_id: a.id,
       name: `${a.first_name ?? ""} ${a.last_name ?? ""}`.trim(),
       status: a.status,
@@ -178,7 +241,10 @@ async function diagnoseMissingInvoice(service: any, caller: any, input: any) {
 
 /** Runs one tool. Billing tools never run unless `canBilling()` is true; they then read through the caller's client. */
 async function runTool(
-  ctx: { service: any; caller: () => any | null; canBilling: () => Promise<boolean> },
+  ctx: {
+    service: any; caller: () => any | null; canBilling: () => Promise<boolean>;
+    scope: () => Promise<ScopeInfo>; gateResident: (residentId: unknown) => Promise<object | null>;
+  },
   name: string,
   input: any,
 ) {
@@ -187,6 +253,8 @@ async function runTool(
       if (!(await ctx.canBilling())) return NOT_PERMITTED_RESULT;
       const caller = ctx.caller();
       if (!caller) return NOT_PERMITTED_RESULT; // no caller client available: fail closed
+      const outside = await ctx.gateResident(input?.resident_id); // home-limited seats: own homes only
+      if (outside) return outside;
       switch (name) {
         case "get_billing_profiles": return await billingProfiles(caller, input);
         case "get_invoices": return await invoices(caller, input);
@@ -195,8 +263,12 @@ async function runTool(
       }
     }
     switch (name) {
-      case "find_resident": return await findResident(ctx.service, input);
-      case "get_resident_overview": return await residentOverview(ctx.service, input);
+      case "find_resident": return await findResident(ctx.service, input, await ctx.scope());
+      case "get_resident_overview": {
+        const outside = await ctx.gateResident(input?.resident_id);
+        if (outside) return outside;
+        return await residentOverview(ctx.service, input);
+      }
       default: return { error: "unknown tool: " + name };
     }
   } catch (e) {
@@ -230,7 +302,7 @@ You have READ-ONLY investigation tools to look up live data (residents, billing 
 
 // Added with the access rules: appended to whichever base prompt is in use, so an edited app_config prompt cannot drop it.
 const PERMISSION_NOTE =
-  "If a billing tool returns error \"not_permitted\", this login is not allowed to see billing information: say so plainly, do not guess any billing figure, and still help with anything that is not billing.";
+  "If a tool returns error \"not_permitted\", this login is not allowed to see that information (billing, or a resident who is not at the person's own homes): say so plainly, do not guess or describe it, and still help with anything else.";
 
 // ── Handler ──────────────────────────────────────────────────────────────────
 
@@ -247,7 +319,7 @@ Deno.serve(async (req: Request) => {
         return error || !data?.user ? null : { id: data.user.id };
       },
       getProfile: async (userId) => {
-        const { data } = await service.from("user_profile").select("email, is_active").eq("id", userId).maybeSingle();
+        const { data } = await service.from("user_profile").select("email, is_active, role, is_admin").eq("id", userId).maybeSingle();
         return data ?? null;
       },
     });
@@ -277,6 +349,24 @@ Deno.serve(async (req: Request) => {
       return billingAllowed;
     };
 
+    let scopeInfo: ScopeInfo | null = null;
+    const scope = async () => (scopeInfo ??= await loadScope(service, auth.profile));
+    // null = this resident may be shown; otherwise the tool result to return instead. Fails closed on any error.
+    const gateResident = async (residentId: unknown): Promise<object | null> => {
+      const info = await scope();
+      if (info.scope.kind === "unrestricted") return null;
+      if (info.scope.kind === "denied") return deniedResult("unconfirmed");
+      if (!residentId) return null; // the tool itself answers "resident_id required"
+      try {
+        const { data: r, error } = await service.from("resident").select("id, status").eq("id", residentId).maybeSingle();
+        if (error) return deniedResult("unconfirmed");
+        if (!r) return { error: "resident not found" };
+        const homes = await residentHomes(service, [r.id]);
+        const a = limitedResidentAccess({ role: info.scope.role, residentStatus: r.status, homeId: homes[r.id] ?? null, allowedFacilityIds: info.allowed });
+        return a.ok ? null : deniedResult(a.reason);
+      } catch { return deniedResult("unconfirmed"); }
+    };
+
     const body = await req.json().catch(() => ({}));
     const raw = Array.isArray(body?.messages) ? body.messages : null;
     if (!raw) return json({ success: false, error: "missing messages array" }, 400);
@@ -299,7 +389,7 @@ Deno.serve(async (req: Request) => {
     const actions: any[] = [];
     const replies: string[] = [];
     const textOf = (blocks: any[]) => (blocks ?? []).filter((p: any) => p.type === "text").map((p: any) => p.text).join(NL).trim();
-    const ctx = { service, caller, canBilling };
+    const ctx = { service, caller, canBilling, scope, gateResident };
 
     for (let turn = 0; turn < 6; turn++) {
       const resp = await fetch("https://api.anthropic.com/v1/messages", {
