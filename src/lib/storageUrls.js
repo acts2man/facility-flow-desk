@@ -1,0 +1,204 @@
+/**
+ * Storage links: one place that turns a stored file pointer into something a
+ * browser can open.
+ *
+ * WHY: most file columns hold a full PUBLIC Supabase URL
+ * (.../storage/v1/object/public/<bucket>/<path>), written by getPublicUrl().
+ * A public URL stops working the day its bucket is made private. This module
+ * lets every read site stay the same across that flip:
+ *
+ *   - stored value = a legacy public/sign URL, OR a bare path (+ the bucket);
+ *   - while the bucket is still public, the value comes back UNCHANGED, with no
+ *     network call (this is the behaviour today: SIGN_ON_READ_BUCKETS is empty);
+ *   - once a bucket is added to SIGN_ON_READ_BUCKETS, the same value is
+ *     re-signed on read (createSignedUrl) and cached until shortly before it
+ *     expires. Old URLs keep working, so no stored row is rewritten.
+ *
+ * RULES
+ *   - Adding a bucket to SIGN_ON_READ_BUCKETS is the code half of making it
+ *     private. It ships together with (or after) the migration that flips the
+ *     bucket, and only on the owner's explicit go. Never add one on its own.
+ *   - Nothing here creates or changes a bucket, a policy or a row.
+ *   - The access model is unchanged: signing needs a signed-in user, and the
+ *     storage policies decide the rest (owner decision 2026-11-24: "no
+ *     anonymous links", no per-role scoping).
+ *
+ * The same legacy-URL parsing exists for one bucket in facilityDocumentsData.js
+ * (legacyStoragePathFromUrl) and for the edge runtime in submit-wrap-packet;
+ * this is the general, bucket-agnostic version for the browser.
+ */
+
+import { supabase } from '@/lib/supabaseClient';
+import { SUPABASE_URL } from '@/lib/supabaseConfig';
+
+/**
+ * Buckets whose links must be signed when read. EMPTY ON PURPOSE: today every
+ * bucket in the audit is public and links are used as stored. Flipping a bucket
+ * adds its name here in the same change (see RULES above).
+ */
+export const SIGN_ON_READ_BUCKETS = new Set([]);
+
+/** Default lifetime of a link signed for display or a click. */
+export const DEFAULT_SIGNED_URL_SECONDS = 60 * 60;
+
+/** A cached link is dropped this long before it really expires. */
+const REFRESH_MARGIN_MS = 60 * 1000;
+
+const OBJECT_MARKER = '/storage/v1/object/';
+
+/**
+ * Split a Supabase Storage object URL into { bucket, path }. Understands the
+ * public/, sign/ and authenticated/ shapes, decodes percent-escapes and drops
+ * the query string (a signed URL's token). Returns null for anything that is
+ * not a Storage object URL: external links, blob:, data:, a bare path, blanks.
+ *
+ * @param {unknown} url
+ * @returns {{ bucket: string, path: string } | null}
+ */
+export function parseStorageUrl(url) {
+  if (typeof url !== 'string') return null;
+  const at = url.indexOf(OBJECT_MARKER);
+  if (at === -1) return null;
+  let rest = url.slice(at + OBJECT_MARKER.length).split('?')[0].split('#')[0];
+  for (const prefix of ['public/', 'sign/', 'authenticated/']) {
+    if (rest.startsWith(prefix)) {
+      rest = rest.slice(prefix.length);
+      break;
+    }
+  }
+  const slash = rest.indexOf('/');
+  if (slash <= 0 || slash === rest.length - 1) return null;
+  try {
+    const bucket = decodeURIComponent(rest.slice(0, slash));
+    const path = rest.slice(slash + 1).split('/').map(decodeURIComponent).join('/');
+    return { bucket, path };
+  } catch {
+    return null;
+  }
+}
+
+/** True when an absolute URL is on this app's own Supabase project. */
+export function isOwnProjectUrl(url, base = SUPABASE_URL) {
+  try {
+    return new URL(url).host === new URL(base).host;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Work out which object a stored value points at.
+ *  - a Storage URL on THIS project -> its own bucket and path
+ *  - a Storage URL on another project -> null (not ours; left unchanged)
+ *  - a bare path + `bucket`   -> that bucket and that path
+ *  - anything else            -> null (leave it alone)
+ */
+export function resolveStorageRef(value, bucket) {
+  if (typeof value !== 'string' || value.trim() === '') return null;
+  const parsed = parseStorageUrl(value);
+  if (parsed) {
+    // A Storage URL from ANOTHER project (313 resident_document and 28 resident
+    // rows still point at the retired project qepeuszaemuuurlpnjfl) is not ours
+    // to sign: signing it here would look for the file in the wrong project.
+    return isOwnProjectUrl(value) ? parsed : null;
+  }
+  // Not a URL: only a bare path with a known bucket counts.
+  if (bucket && !/^[a-z][a-z0-9+.-]*:/i.test(value) && !value.startsWith('//')) {
+    return { bucket, path: value.replace(/^\/+/, '') };
+  }
+  return null;
+}
+
+/**
+ * Does this stored value have to be signed before a browser can open it?
+ * False for external URLs, blob:/data: previews, blanks, and every bucket that
+ * is still public.
+ */
+export function needsSigning(value, { bucket, signBuckets = SIGN_ON_READ_BUCKETS } = {}) {
+  const ref = resolveStorageRef(value, bucket);
+  return !!ref && signBuckets.has(ref.bucket);
+}
+
+// bucket/path -> { url, expiresAt } and in-flight requests, so a list of 100
+// rows asking for the same file signs it once.
+const cache = new Map();
+const inflight = new Map();
+
+/** Test hook and sign-out hook: forget every cached link. */
+export function clearSignedUrlCache() {
+  cache.clear();
+  inflight.clear();
+}
+
+async function defaultSigner(bucket, path, expiresIn) {
+  const { data, error } = await supabase.storage.from(bucket).createSignedUrl(path, expiresIn);
+  if (error) throw error;
+  return data?.signedUrl || '';
+}
+
+/**
+ * The URL a browser should use for a stored file value.
+ *
+ * Returns the value itself when nothing needs doing (public bucket, external
+ * URL, blank). Otherwise returns a signed URL. If signing fails it logs and
+ * returns the original value, so a still-public bucket never loses a link.
+ *
+ * @param {string|null|undefined} value  legacy URL or bare path
+ * @param {object} [opts]
+ * @param {string} [opts.bucket]         required only for a bare path
+ * @param {number} [opts.expiresIn]      seconds
+ * @param {Set<string>} [opts.signBuckets]  test override of SIGN_ON_READ_BUCKETS
+ * @param {Function} [opts.signer]       test override: (bucket, path, seconds) => url
+ * @param {() => number} [opts.now]      test override of Date.now
+ * @returns {Promise<string>}
+ */
+export async function resolveStorageUrl(value, opts = {}) {
+  const {
+    bucket,
+    expiresIn = DEFAULT_SIGNED_URL_SECONDS,
+    signBuckets = SIGN_ON_READ_BUCKETS,
+    signer = defaultSigner,
+    now = Date.now,
+  } = opts;
+
+  if (!needsSigning(value, { bucket, signBuckets })) return value ?? '';
+  const ref = resolveStorageRef(value, bucket);
+  const key = `${ref.bucket}/${ref.path}`;
+
+  const hit = cache.get(key);
+  if (hit && hit.expiresAt - REFRESH_MARGIN_MS > now()) return hit.url;
+  if (inflight.has(key)) return inflight.get(key);
+
+  const job = (async () => {
+    try {
+      const url = await signer(ref.bucket, ref.path, expiresIn);
+      if (!url) throw new Error('empty signed url');
+      cache.set(key, { url, expiresAt: now() + expiresIn * 1000 });
+      return url;
+    } catch (err) {
+      console.warn(`[storageUrls] could not sign ${key}: ${err?.message || err}`);
+      return value;
+    } finally {
+      inflight.delete(key);
+    }
+  })();
+  inflight.set(key, job);
+  return job;
+}
+
+/**
+ * Open a stored file in a new tab. For a public bucket this is exactly
+ * window.open(url). For a signed bucket a blank tab is opened first (inside the
+ * click, so popup blockers allow it) and pointed at the link once it is signed.
+ */
+export async function openStorageFile(value, opts = {}) {
+  if (!value) return;
+  if (!needsSigning(value, opts)) {
+    window.open(value, '_blank', 'noopener,noreferrer');
+    return;
+  }
+  const tab = window.open('', '_blank');
+  const url = await resolveStorageUrl(value, opts);
+  if (tab && url) tab.location.href = url;
+  else if (tab) tab.close();
+}
