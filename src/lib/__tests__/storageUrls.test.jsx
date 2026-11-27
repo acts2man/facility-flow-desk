@@ -62,9 +62,11 @@ describe("urls from another project", () => {
   });
 });
 
-describe("today's behaviour: nothing is signed", () => {
-  it("SIGN_ON_READ_BUCKETS is empty until the owner flips a bucket", () => {
-    expect([...SIGN_ON_READ_BUCKETS]).toEqual([]);
+describe("buckets that are not flipped are left alone", () => {
+  it("SIGN_ON_READ_BUCKETS lists exactly the buckets flipped so far (batch 1)", () => {
+    expect([...SIGN_ON_READ_BUCKETS].sort()).toEqual([
+      "facility-images", "ivr-audio", "kb-images", "user-profile-photos",
+    ]);
   });
 
   it("returns every value unchanged and never calls the signer", async () => {

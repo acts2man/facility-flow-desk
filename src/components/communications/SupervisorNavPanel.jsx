@@ -10,6 +10,7 @@ import FoldersSection from "./workspace/FoldersSection";
 import LlcInboxSection from "./workspace/LlcInboxSection";
 import { useThreadDropTarget } from "./workspace/useThreadDropTarget";
 import { makeUserVisibility } from "@/lib/userVisibility";
+import SignedImage from "@/components/ui/SignedImage";
 
 const DEPARTMENTS = [
   { key: "placement",         label: "Placement" },
@@ -199,7 +200,7 @@ export default function SupervisorNavPanel({ allThreads, selectedView, onSelectV
               style={{ background: isActive ? GOLD : "transparent", boxShadow: isActive ? "var(--comms-glow-gold)" : undefined }}
             />
             {(u.profile_picture_url || u.profile_image_url) ? (
-              <img
+              <SignedImage
                 src={u.profile_picture_url || u.profile_image_url}
                 alt={name}
                 className="w-5 h-5 rounded-full object-cover shrink-0"

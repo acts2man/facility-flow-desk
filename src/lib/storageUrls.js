@@ -8,9 +8,9 @@
  * lets every read site stay the same across that flip:
  *
  *   - stored value = a legacy public/sign URL, OR a bare path (+ the bucket);
- *   - while the bucket is still public, the value comes back UNCHANGED, with no
- *     network call (this is the behaviour today: SIGN_ON_READ_BUCKETS is empty);
- *   - once a bucket is added to SIGN_ON_READ_BUCKETS, the same value is
+ *   - while a bucket is NOT in SIGN_ON_READ_BUCKETS the value comes back
+ *     UNCHANGED, with no network call;
+ *   - once a bucket is in SIGN_ON_READ_BUCKETS, the same value is
  *     re-signed on read (createSignedUrl) and cached until shortly before it
  *     expires. Old URLs keep working, so no stored row is rewritten.
  *
@@ -32,11 +32,23 @@ import { supabase } from '@/lib/supabaseClient';
 import { SUPABASE_URL } from '@/lib/supabaseConfig';
 
 /**
- * Buckets whose links must be signed when read. EMPTY ON PURPOSE: today every
- * bucket in the audit is public and links are used as stored. Flipping a bucket
- * adds its name here in the same change (see RULES above).
+ * Buckets whose links must be signed when read. A bucket is added here in the
+ * SAME change as the migration that makes it private (see RULES above).
+ *
+ * Storage lockdown, batch 1 (the four smallest public buckets):
+ *   ivr-audio            0 files, no stored links, no screen shows it
+ *   facility-images      facility.image_url (FacilityDetail, CareHomeDetail)
+ *   kb-images            Team Hub article links/images (MarkdownView)
+ *   user-profile-photos  user_profile.profile_photo_url, the avatars
+ * Signing also works while a bucket is still public, so this code can be live
+ * before the migration lands without breaking anything.
  */
-export const SIGN_ON_READ_BUCKETS = new Set([]);
+export const SIGN_ON_READ_BUCKETS = new Set([
+  'ivr-audio',
+  'facility-images',
+  'kb-images',
+  'user-profile-photos',
+]);
 
 /** Default lifetime of a link signed for display or a click. */
 export const DEFAULT_SIGNED_URL_SECONDS = 60 * 60;
