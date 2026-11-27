@@ -8,6 +8,7 @@ import {
   MAX_LINKS_PER_SHIFT,
   todayPT,
 } from "../_shared/timesheetLinkGuards.ts";
+import { canIssueTimesheetLinks } from "../_shared/timesheetLinkAccess.ts";
 
 const LEAD_HOURS = 15;
 // The BASELINE grace this function REQUESTS on the insert: how long a link stays
@@ -143,6 +144,22 @@ Deno.serve(async (req) => {
       const { data: { user } } = await userClient.auth.getUser();
       if (!user) return json({ ok: false, error: "unauthorized" }, 401);
       actorEmail = user.email ?? null;
+
+      // ROLE CHECK. Being signed in is not enough: the caller must be able to open the page that holds
+      // this button (Scheduling board / Timesheets; Timecard Approval for correction links). Read with
+      // the CALLER's own client, so their profile and role rows come through the tables' policies,
+      // never the service role. Any lookup error fails closed. See _shared/timesheetLinkAccess.ts.
+      let allowed = false;
+      try {
+        const { data: profile, error: pe } = await userClient.from("user_profile")
+          .select("email, role, is_admin, is_active, tab_access").eq("id", user.id).maybeSingle();
+        if (!pe && profile?.email) {
+          const { data: rows, error: fe } = await userClient.from("functional_assignment")
+            .select("assigned_role").eq("user_email", profile.email);
+          allowed = !fe && canIssueTimesheetLinks(profile, rows, opts?.reissue_rejected === true);
+        }
+      } catch { allowed = false; }
+      if (!allowed) return json({ ok: false, error: "forbidden" }, 403);
     } catch {
       return json({ ok: false, error: "unauthorized" }, 401);
     }

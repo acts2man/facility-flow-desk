@@ -51,8 +51,18 @@ export type ProfileRow = {
 };
 export type AssignmentRow = { assigned_role?: string | null };
 
-/** True when this login would be let onto /timesheets. Fails closed on odd input. */
-export function canOpenTimesheetsPage(profile: ProfileRow | null, assignments: AssignmentRow[] | null): boolean {
+/**
+ * True when this login would be let onto a Workforce page whose route rule is "the four blanket roles,
+ * a platform admin with no role, or a tab_access token in `tokens`" (plus `extraRoles` where a page also
+ * lists a role in ROLE_NAV_ACCESS). Fails closed on odd input. /timesheets and /scheduling are both
+ * this shape; src/lib/__tests__ checks each copy against the client's canAccess.
+ */
+export function canOpenWorkforcePage(
+  profile: ProfileRow | null,
+  assignments: AssignmentRow[] | null,
+  tokens: readonly string[],
+  extraRoles: readonly string[] = [],
+): boolean {
   if (!profile || !Array.isArray(assignments)) return false;
   // The client takes "the" row by email; two rows would make that a guess.
   if (assignments.length > 1) return false;
@@ -63,9 +73,14 @@ export function canOpenTimesheetsPage(profile: ProfileRow | null, assignments: A
   let role = raw ? (LEGACY_ROLE_ALIASES[raw] ?? raw) : null;
   if (!role && isPlatformAdmin) role = "app_manager";
   if (!role) return false;
-  if (TIMESHEETS_BLANKET_ROLES.includes(role)) return true;
+  if (TIMESHEETS_BLANKET_ROLES.includes(role) || extraRoles.includes(role)) return true;
   const tabs = Array.isArray(profile.tab_access) ? profile.tab_access : [];
-  return tabs.some((t) => typeof t === "string" && TIMESHEETS_TAB_TOKENS.includes(t));
+  return tabs.some((t) => typeof t === "string" && tokens.includes(t));
+}
+
+/** True when this login would be let onto /timesheets. Fails closed on odd input. */
+export function canOpenTimesheetsPage(profile: ProfileRow | null, assignments: AssignmentRow[] | null): boolean {
+  return canOpenWorkforcePage(profile, assignments, TIMESHEETS_TAB_TOKENS);
 }
 
 export type Caller =
