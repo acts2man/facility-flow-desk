@@ -23,8 +23,9 @@
 --     resident_services_coordinator and those four; every one of these seats is inside can_open_resident_records().
 --   * No signed-out page reads them: `anon` held nothing on them in live, and the two public portal functions (pay-portal, timesheet-portal)
 --     use the service key and do not touch them. No view reads them. The only caller-rights SQL functions that read the lic tables are
---     generate_compliance_alerts() and sync_compliance_system_alerts(), run by the 14:00 UTC cron job as postgres (unaffected); a person
---     outside the seats who called them by hand would now see no licence rows.
+--     generate_compliance_alerts() and sync_compliance_system_alerts(), run by the 14:00 UTC cron job as postgres (unaffected). A signed-in
+--     login that called them by hand would now see no licence rows, and sync_compliance_system_alerts() would then auto-resolve every
+--     open licence alert; so execute on the three functions is revoked from signed-in callers at the end of this file (finding A below).
 -- Not claimed: dynamic SQL inside functions is invisible to the function scan.
 
 drop policy if exists authenticated_all on public.resident_stay;
@@ -57,3 +58,21 @@ begin
   end loop;
 end
 $lic$;
+
+-- FINDING A (independent review of this PR, 2026-11-27). sync_compliance_system_alerts() is SECURITY INVOKER and was executable by PUBLIC,
+-- anon and authenticated. Its first statements auto-resolve every open lic602 / lic603 / lic625 expiry alert for which the CALLER cannot see a
+-- matching licence row. Today every signed-in login sees every licence row, so a call resolves nothing; once the six tables are closed above,
+-- a login outside the seats sees none, so ONE call by such a login would resolve all of them (263 open on live 2026-11-27, proved in a
+-- rolled-back test: 263 -> 0 for a simulated caregiver). refresh_compliance_alerts() runs it, and generate_compliance_alerts() is the
+-- other half of the same job, so all three are closed together.
+-- Nothing calls them as a signed-in user (checked 2026-11-27): only refresh_compliance_alerts() calls the other two; only the cron job
+-- `refresh-compliance-alerts-daily` calls it, as postgres; no client code, repo script, view, policy, default or trigger names them; none
+-- of the 47 live edge functions names them; and the API logs show no REST call to any of the three in 72 hours.
+-- postgres (owner, the cron job's account) and service_role keep execute; the grant to service_role is already held and is repeated so
+-- this file states who may run them. Signed-in logins and signed-out callers can no longer run them.
+revoke execute on function public.sync_compliance_system_alerts() from public, anon, authenticated;
+revoke execute on function public.generate_compliance_alerts() from public, anon, authenticated;
+revoke execute on function public.refresh_compliance_alerts() from public, anon, authenticated;
+grant execute on function public.sync_compliance_system_alerts() to service_role;
+grant execute on function public.generate_compliance_alerts() to service_role;
+grant execute on function public.refresh_compliance_alerts() to service_role;

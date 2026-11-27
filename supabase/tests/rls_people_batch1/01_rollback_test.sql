@@ -1,4 +1,5 @@
 -- PEOPLE LANE BATCH 1 proof. Run as ONE batch:  BEGIN; <migration *_rls_people_batch1_resident_profile_tables.sql>; <this DO block>; ROLLBACK.
+-- (The original checks report as pass=/fail=; the finding-A checks on the three compliance-alert functions report separately as FINDING-A GROUP.)
 -- Always ends in RAISE EXCEPTION, so nothing persists. REAL = an active login with no additional roles / tab grants; SIM = created inside
 -- this rolled-back batch (printed per run). No active caregiver, home_admin, home_director or it_department login exists on 2026-11-26.
 do $t$
@@ -6,6 +7,10 @@ declare
   v_pass int := 0; v_fail int := 0; v_rep text := '';
   seat text; v_uid uuid; v_email text; i int; t text; n bigint; tot bigint; rc bigint; got boolean; exp boolean;
   v_payload jsonb; v_sqlstate text;
+  -- FINDING A group (kept apart from the original checks so the original count stays comparable)
+  v_pass_b int := 0; v_fail_b int := 0; v_rep_b text := ''; v_lic0 bigint; v_lic_b bigint; v_lic_a bigint; v_noprof uuid; v_info text := '';
+  fns text[] := array['sync_compliance_system_alerts','generate_compliance_alerts','refresh_compliance_alerts'];
+  fn text; fid oid;
   seats text[] := array['executive_director','app_manager','office_manager','compliance_manager','accounting_manager','placement_agent',
                         'resident_services_coordinator','it_department','home_director','home_admin','caregiver','care_home_staff','home_director_residents_tab'];
   uids jsonb := '{}'; srcs jsonb := '{}';
@@ -102,6 +107,71 @@ begin
     end loop;
   end loop;
 
+  -- ===== FINDING A GROUP: the three compliance-alert functions are closed to every signed-in login and signed out =====
+  -- Why: sync_compliance_system_alerts() resolves every open licence alert the CALLER cannot see a licence row for. After this migration a
+  -- login outside the seats sees none, so one call used to resolve them all (263 open on live 2026-11-27).
+  perform set_config('role','postgres',true);
+  v_noprof := gen_random_uuid();   -- a signed-in login that has NO user_profile row
+  insert into auth.users (id, instance_id, aud, role, email) values (v_noprof,'00000000-0000-0000-0000-000000000000','authenticated','authenticated','zz-proof-noprofile@example.invalid');
+  execute 'set local session_replication_role = replica';
+  delete from user_profile where id = v_noprof;
+  execute 'set local session_replication_role = origin';
+  uids := uids || jsonb_build_object('no_profile', v_noprof);
+
+  select count(*) into v_lic0 from public.system_alert
+   where alert_domain = 'compliance' and resolved_at is null and context_key ~ '^lic(602|603|625)_expiry_';
+
+  -- structure: nobody but the owner and service_role holds execute
+  foreach fn in array fns loop
+    select p.oid into fid from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = fn and p.pronargs = 0;
+    if not exists (select 1 from aclexplode(coalesce((select proacl from pg_proc where oid = fid), acldefault('f', (select proowner from pg_proc where oid = fid)))) a where a.grantee = 0 and a.privilege_type = 'EXECUTE')
+      then v_pass_b:=v_pass_b+1; else v_fail_b:=v_fail_b+1; v_rep_b:=v_rep_b||format(' FAIL PUBLIC still has execute on %s;',fn); end if;
+    if not has_function_privilege('anon', fid, 'execute') then v_pass_b:=v_pass_b+1; else v_fail_b:=v_fail_b+1; v_rep_b:=v_rep_b||format(' FAIL anon can execute %s;',fn); end if;
+    if not has_function_privilege('authenticated', fid, 'execute') then v_pass_b:=v_pass_b+1; else v_fail_b:=v_fail_b+1; v_rep_b:=v_rep_b||format(' FAIL authenticated can execute %s;',fn); end if;
+    if has_function_privilege('service_role', fid, 'execute') then v_pass_b:=v_pass_b+1; else v_fail_b:=v_fail_b+1; v_rep_b:=v_rep_b||format(' FAIL service_role lost execute on %s;',fn); end if;
+    if has_function_privilege('postgres', fid, 'execute') then v_pass_b:=v_pass_b+1; else v_fail_b:=v_fail_b+1; v_rep_b:=v_rep_b||format(' FAIL postgres lost execute on %s;',fn); end if;
+  end loop;
+
+  -- behaviour: every seat (real + simulated), the no-profile login and signed-out are refused on all three, and the open licence alerts do not move
+  foreach seat in array (seats || array['no_profile']) loop
+    perform set_config('role','postgres',true);
+    select count(*) into v_lic_b from public.system_alert
+     where alert_domain = 'compliance' and resolved_at is null and context_key ~ '^lic(602|603|625)_expiry_';
+    perform set_config('request.jwt.claims', json_build_object('sub',uids->>seat,'role','authenticated')::text, true);
+    perform set_config('role','authenticated',true);
+    foreach fn in array fns loop
+      v_sqlstate := 'none';
+      begin execute format('select public.%I()', fn); exception when others then v_sqlstate := sqlstate; end;
+      if v_sqlstate = '42501' then v_pass_b:=v_pass_b+1; else v_fail_b:=v_fail_b+1; v_rep_b:=v_rep_b||format(' FAIL %s was not refused on %s (state=%s);',seat,fn,v_sqlstate); end if;
+    end loop;
+    perform set_config('role','postgres',true);
+    select count(*) into v_lic_a from public.system_alert
+     where alert_domain = 'compliance' and resolved_at is null and context_key ~ '^lic(602|603|625)_expiry_';
+    if v_lic_a = v_lic_b then v_pass_b:=v_pass_b+1; else v_fail_b:=v_fail_b+1; v_rep_b:=v_rep_b||format(' FAIL %s changed open licence alerts %s -> %s;',seat,v_lic_b,v_lic_a); end if;
+  end loop;
+  perform set_config('role','anon',true);
+  foreach fn in array fns loop
+    v_sqlstate := 'none';
+    begin execute format('select public.%I()', fn); exception when others then v_sqlstate := sqlstate; end;
+    if v_sqlstate = '42501' then v_pass_b:=v_pass_b+1; else v_fail_b:=v_fail_b+1; v_rep_b:=v_rep_b||format(' FAIL anon was not refused on %s (state=%s);',fn,v_sqlstate); end if;
+  end loop;
+  perform set_config('role','postgres',true);
+  select count(*) into v_lic_a from public.system_alert
+   where alert_domain = 'compliance' and resolved_at is null and context_key ~ '^lic(602|603|625)_expiry_';
+  if v_lic_a = v_lic0 then v_pass_b:=v_pass_b+1; else v_fail_b:=v_fail_b+1; v_rep_b:=v_rep_b||format(' FAIL open licence alerts moved %s -> %s across all refused calls;',v_lic0,v_lic_a); end if;
+
+  -- the nightly job's account (postgres) can still run all three. Run LAST in this group because they change alert rows (rolled back with the rest).
+  foreach fn in array fns loop
+    begin execute format('select public.%I()', fn); v_pass_b:=v_pass_b+1;
+    exception when others then v_fail_b:=v_fail_b+1; v_rep_b:=v_rep_b||format(' FAIL postgres cannot run %s: %s;',fn,sqlerrm); end;
+  end loop;
+  -- service_role: execute right is checked above; an actual call is informational only (not counted)
+  perform set_config('role','service_role',true);
+  begin perform public.generate_compliance_alerts(); v_info := v_info || ' service_role call generate_compliance_alerts: ok;';
+  exception when others then v_info := v_info || format(' service_role call generate_compliance_alerts: %s;',sqlstate); end;
+  perform set_config('role','postgres',true);
+  v_info := v_info || format(' open licence alerts: before=%s, after the refused calls=%s;', v_lic0, v_lic_a);
+
   -- the cron path (runs as postgres) still reads the licence tables
   begin perform public.generate_compliance_alerts(); v_pass:=v_pass+1;
   exception when others then v_fail:=v_fail+1; v_rep:=v_rep||' FAIL generate_compliance_alerts as postgres: '||sqlerrm||';'; end;
@@ -115,6 +185,7 @@ begin
   end loop;
   perform set_config('role','postgres',true);
 
-  raise exception 'PEOPLE-BATCH1 PROOF: pass=% fail=% | seats=% | %', v_pass, v_fail, srcs::text, case when v_fail=0 then 'ALL PASS' else v_rep end;
+  raise exception 'PEOPLE-BATCH1 PROOF: pass=% fail=% | FINDING-A GROUP: pass=% fail=% |%| seats=% | %', v_pass, v_fail, v_pass_b, v_fail_b, v_info, srcs::text,
+    case when v_fail=0 and v_fail_b=0 then 'ALL PASS' else v_rep || v_rep_b end;
 end
 $t$;

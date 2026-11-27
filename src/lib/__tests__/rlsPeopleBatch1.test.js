@@ -64,3 +64,54 @@ describe("people batch 1: resident-profile tables", () => {
     expect(fs.existsSync(path.join(ROOT, "supabase/migrations", migFile.replace("_rls_people_batch1", "_rollback_rls_people_batch1")))).toBe(false);
   });
 });
+
+// Finding A of the independent review (2026-11-27): the three compliance-alert functions are SECURITY INVOKER and were executable by
+// every signed-in login. Once the six tables are closed, a login outside the seats sees no licence rows, so one call by such a login
+// would auto-resolve every open licence alert (263 -> 0 in a rolled-back test). They are closed to everyone but postgres and service_role.
+describe("people batch 1: the compliance-alert functions are closed to signed-in callers", () => {
+  const FNS = ["sync_compliance_system_alerts", "generate_compliance_alerts", "refresh_compliance_alerts"];
+
+  it("the migration revokes execute on all three from public, anon and authenticated", () => {
+    for (const f of FNS) {
+      expect(SQL).toMatch(new RegExp(`revoke execute on function public\\.${f}\\(\\) from public, anon, authenticated;`));
+    }
+  });
+
+  it("postgres (the cron job's account) and service_role keep it: never revoked, and service_role is granted by name", () => {
+    expect(SQL).not.toMatch(/revoke[^;]*(postgres|service_role)/i);
+    for (const f of FNS) expect(SQL).toMatch(new RegExp(`grant execute on function public\\.${f}\\(\\) to service_role;`));
+    expect(SQL).not.toMatch(/grant execute on function public\.(sync|generate|refresh)_compliance[a-z_]*\(\) to[^;]*(public|anon|authenticated)/);
+  });
+
+  it("the rollback gives the three functions their old execute rights back", () => {
+    expect(RB).toMatch(/grant execute on function public\.sync_compliance_system_alerts\(\), public\.generate_compliance_alerts\(\), public\.refresh_compliance_alerts\(\)\s+to public, anon, authenticated;/);
+  });
+
+  it("nothing in the repo calls them as a signed-in user: no client code, edge function or script names them", () => {
+    const hits = [];
+    const walk = (d) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        const full = path.join(d, e.name);
+        if (e.isDirectory()) { if (!["node_modules", "__tests__", ".git"].includes(e.name)) walk(full); }
+        else if (/\.(jsx?|tsx?|mjs|cjs)$/.test(e.name) && FNS.some((f) => fs.readFileSync(full, "utf8").includes(f))) hits.push(path.relative(ROOT, full));
+      }
+    };
+    for (const dir of ["src", "supabase/functions", "scripts"]) walk(path.join(ROOT, dir));
+    expect(hits).toEqual([]);
+  });
+
+  it("the proof checks the finding-A behaviour: refused on all three for every seat, signed out and a no-profile login; alerts do not move; postgres still runs them", () => {
+    expect(PROOF).toMatch(/FINDING-A GROUP/);
+    for (const f of FNS) expect(PROOF).toContain(`'${f}'`);
+    expect(PROOF).toMatch(/was not refused on/);
+    expect(PROOF).toMatch(/'42501'/);
+    expect(PROOF).toMatch(/changed open licence alerts/);
+    expect(PROOF).toMatch(/lic\(602\|603\|625\)_expiry_/);
+    expect(PROOF).toMatch(/'no_profile'/);
+    expect(PROOF).toMatch(/set_config\('role','anon',true\)/);
+    expect(PROOF).toMatch(/FAIL postgres cannot run/);
+    expect(PROOF).toMatch(/has_function_privilege\('service_role'/);
+    // the original checks keep their own count
+    expect(PROOF).toMatch(/pass=% fail=% \| FINDING-A GROUP: pass=% fail=%/);
+  });
+});
