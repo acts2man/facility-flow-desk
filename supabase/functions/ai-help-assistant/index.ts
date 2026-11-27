@@ -13,6 +13,8 @@
 //   * a HOME-LIMITED seat (caregiver, care-home staff, care-home admin, home admin) sees only residents at its own homes, by the
 //     app's existing rule (src/lib/limitedResidentView.js, restated in ../_shared/helpAssistantResidentScope.ts). This covers
 //     find_resident, get_resident_overview and the four billing tools. Back-office seats and platform admins are unchanged.
+//   * the IT seat (primary role it_department) gets no resident look-ups here at all: find_resident, get_resident_overview and the
+//     four billing tools return "not_permitted". Assistant only; IT keeps how-to help and navigation, and no app screen changes.
 //     Row security cannot do this (resident/assignment/bed/room/facility are all authenticated_all), so the rule runs here, and
 //     any failed lookup fails closed.
 //
@@ -44,19 +46,19 @@ const DENIED_SCOPE: ScopeInfo = { scope: { kind: "denied" }, allowed: [] };
 
 /** Reads the caller's role row and, if they are home-limited, their homes. Any failure -> denied. */
 async function loadScope(service: any, profile: { email?: string | null; role?: string | null; is_admin?: boolean | null }): Promise<ScopeInfo> {
+  const isAdmin = profile.role === "admin" || profile.is_admin === true;
   try {
-    if (profile.role === "admin" || profile.is_admin === true) return { scope: { kind: "unrestricted" }, allowed: [] };
     const email = String(profile.email ?? "").trim();
-    if (!email) return DENIED_SCOPE;
+    if (!email) return isAdmin ? { scope: { kind: "unrestricted" }, allowed: [] } : DENIED_SCOPE;
     const emails = [...new Set([email, email.toLowerCase()])];
     const { data: rows, error } = await service.from("functional_assignment").select("assigned_role").in("user_email", emails);
-    if (error) return DENIED_SCOPE;
-    const scope = resolveResidentScope({ profile, assignments: rows ?? [] });
+    // a platform admin is never locked out by a failed read (AuthContext); everyone else fails closed
+    const scope = resolveResidentScope({ profile, assignments: error ? null : rows ?? [] });
     if (scope.kind !== "home_limited") return { scope, allowed: [] };
     const { data: acc, error: ae } = await service.from("user_facility_access").select("facility_id").in("user_email", emails);
     if (ae) return DENIED_SCOPE;
     return { scope, allowed: (acc ?? []).map((r: any) => r.facility_id).filter(Boolean) };
-  } catch { return DENIED_SCOPE; }
+  } catch { return isAdmin ? { scope: { kind: "unrestricted" }, allowed: [] } : DENIED_SCOPE; }
 }
 
 /** resident id -> home id (or null), by the app's residentHomeId(). Throws on a failed read (callers fail closed). */
@@ -87,6 +89,7 @@ async function residentHomes(service: any, ids: string[]): Promise<Record<string
 async function findResident(db: any, input: any, info: ScopeInfo) {
   const name = String(input?.name ?? "").trim();
   if (!name) return { error: "name required" };
+  if (info.scope.kind === "blocked") return deniedResult("role_blocked");
   if (info.scope.kind === "denied") return deniedResult("unconfirmed");
   const limited = info.scope.kind === "home_limited";
   const parts = name.split(" ").filter(Boolean);
@@ -249,6 +252,10 @@ async function runTool(
   input: any,
 ) {
   try {
+    // The IT seat gets no resident look-ups at all, billing tools included. Checked first, so nothing else is read or asked.
+    if (name === "find_resident" || name === "get_resident_overview" || isBillingTool(name)) {
+      if ((await ctx.scope()).scope.kind === "blocked") return deniedResult("role_blocked");
+    }
     if (isBillingTool(name)) {
       if (!(await ctx.canBilling())) return NOT_PERMITTED_RESULT;
       const caller = ctx.caller();
@@ -302,7 +309,7 @@ You have READ-ONLY investigation tools to look up live data (residents, billing 
 
 // Added with the access rules: appended to whichever base prompt is in use, so an edited app_config prompt cannot drop it.
 const PERMISSION_NOTE =
-  "If a tool returns error \"not_permitted\", this login is not allowed to see that information (billing, or a resident who is not at the person's own homes): say so plainly, do not guess or describe it, and still help with anything else.";
+  "If a tool returns error \"not_permitted\", this login is not allowed to see that information (billing, a resident who is not at the person's own homes, or any resident look-up for this role): say so plainly, do not guess or describe it, and still help with anything else.";
 
 // ── Handler ──────────────────────────────────────────────────────────────────
 
@@ -355,6 +362,7 @@ Deno.serve(async (req: Request) => {
     const gateResident = async (residentId: unknown): Promise<object | null> => {
       const info = await scope();
       if (info.scope.kind === "unrestricted") return null;
+      if (info.scope.kind === "blocked") return deniedResult("role_blocked");
       if (info.scope.kind === "denied") return deniedResult("unconfirmed");
       if (!residentId) return null; // the tool itself answers "resident_id required"
       try {

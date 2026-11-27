@@ -6,7 +6,7 @@ import { describe, it, expect, vi, beforeAll, beforeEach } from "vitest";
 import { state, resetLog, SERVICE_KEY, type Seat } from "./helpers/fakeSupabase.ts";
 import { FIXTURE_ROWS, HOME_A, HOME_B, R } from "./helpers/residentFixture.ts";
 import {
-  resolveResidentScope, residentHomeId, limitedResidentAccess, isInactiveResident, normalizeRole, DENIED_TEXT,
+  resolveResidentScope, residentHomeId, limitedResidentAccess, isInactiveResident, normalizeRole, DENIED_TEXT, RESIDENT_BLOCKED_ROLES,
 } from "../helpAssistantResidentScope.ts";
 
 describe("resolveResidentScope (pure)", () => {
@@ -19,9 +19,22 @@ describe("resolveResidentScope (pure)", () => {
     expect(resolveResidentScope({ profile: p(), assignments: one("care_home_admin") })).toEqual({ kind: "home_limited", role: "home_admin" });
   });
   it("back-office seats are unrestricted, exactly as before", () => {
-    for (const r of ["executive_director", "office_manager", "compliance_manager", "app_manager", "accounting_manager", "resident_services_coordinator", "placement_agent", "home_director", "care_home_director", "it_department"]) {
+    for (const r of ["executive_director", "office_manager", "compliance_manager", "app_manager", "accounting_manager", "resident_services_coordinator", "placement_agent", "home_director", "care_home_director"]) {
       expect(resolveResidentScope({ profile: p(), assignments: one(r) }), r).toEqual({ kind: "unrestricted" });
     }
+  });
+  it("the IT seat is blocked from resident look-ups - by its primary role, even for a platform admin; Home Director is not", () => {
+    expect(resolveResidentScope({ profile: p(), assignments: one("it_department") })).toEqual({ kind: "blocked", role: "it_department" });
+    expect(resolveResidentScope({ profile: p({ role: "admin" }), assignments: one("it_department") })).toEqual({ kind: "blocked", role: "it_department" });
+    expect(resolveResidentScope({ profile: p(), assignments: one("home_director") })).toEqual({ kind: "unrestricted" });
+    expect([...RESIDENT_BLOCKED_ROLES]).toEqual(["it_department"]);
+    // IT as an ADDITIONAL role does not count (every other gate here keys on the primary role)
+    expect(resolveResidentScope({ profile: p(), assignments: [{ assigned_role: "executive_director", additional_roles: ["it_department"] } as any] })).toEqual({ kind: "unrestricted" });
+    // a platform admin with no row, or whose role lookup failed, is still never locked out
+    expect(resolveResidentScope({ profile: p({ role: "admin" }), assignments: [] })).toEqual({ kind: "unrestricted" });
+    expect(resolveResidentScope({ profile: p({ role: "admin" }), assignments: null })).toEqual({ kind: "unrestricted" });
+    // a non-admin IT login whose lookup failed or is ambiguous is denied, not unrestricted
+    expect(resolveResidentScope({ profile: p(), assignments: null })).toEqual({ kind: "denied" });
   });
   it("a platform admin is never scoped, even holding a scoped role row (AuthContext)", () => {
     expect(resolveResidentScope({ profile: p({ role: "admin" }), assignments: one("home_admin") })).toEqual({ kind: "unrestricted" });
@@ -52,7 +65,7 @@ describe("resolveResidentScope (pure)", () => {
     expect(isInactiveResident("deceased")).toBe(true);
     expect(isInactiveResident("active")).toBe(false);
     expect(normalizeRole("care_home_admin")).toBe("home_admin");
-    expect(Object.keys(DENIED_TEXT)).toEqual(expect.arrayContaining(["other_home", "former_resident", "no_home", "unconfirmed"]));
+    expect(Object.keys(DENIED_TEXT)).toEqual(expect.arrayContaining(["other_home", "former_resident", "no_home", "role_blocked", "unconfirmed"]));
   });
 });
 
@@ -70,6 +83,9 @@ const SEATS: Record<string, Seat> = {
   [USER("cg-a-billing")]: seat("cg-a-billing", ["caregiver"], true, { homes: [HOME_A] }),
   [USER("ed")]: seat("ed", ["executive_director"], true),
   [USER("hd")]: seat("hd", ["home_director"], false),
+  [USER("it")]: seat("it", ["it_department"], false),
+  [USER("it-billing")]: seat("it-billing", ["it_department"], true),
+  [USER("it-admin")]: seat("it-admin", ["it_department"], true, { profileRole: "admin" }),
   [USER("plat")]: seat("plat", [], false, { profileRole: "admin" }),
   [USER("two-rows")]: seat("two-rows", ["caregiver", "executive_director"], false, { homes: [HOME_A] }),
   [USER("no-row")]: seat("no-row", [], false),
@@ -198,5 +214,54 @@ describe("fails closed", () => {
   it("navigation is still available when the scope cannot be confirmed", async () => {
     const res = await handler(new Request("https://x/f", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${USER("no-row")}` }, body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }) }));
     expect(res.status).toBe(200);
+  });
+});
+
+describe("the IT seat", () => {
+  const ALL_RESIDENT_TOOLS = [
+    { name: "find_resident", input: { name: "Webb" } }, { name: "get_resident_overview", input: { resident_id: R.ANN } },
+    { name: "get_billing_profiles", input: { resident_id: R.ANN } }, { name: "get_invoices", input: { resident_id: R.ANN } },
+    { name: "get_account_summary", input: { resident_id: R.ANN } }, { name: "diagnose_missing_invoice", input: { resident_id: R.ANN } },
+  ];
+  const READ_TABLES = ["resident", "assignment", "bed", "room", "facility", "billing_profile", "payer_alias", "accounting_invoice", "v_active_resident_holds"];
+  it("is refused with a plain 'not permitted' message by find_resident, get_resident_overview and all four billing tools", async () => {
+    for (const t of [USER("it"), USER("it-billing"), USER("it-admin")]) {
+      state.log.reads.length = 0; state.log.rpcs.length = 0;
+      const out = await ask(t, ALL_RESIDENT_TOOLS);
+      expect(out, t).toHaveLength(6);
+      for (const r of out) {
+        expect(r.error).toBe("not_permitted");
+        expect(r.message).toContain(DENIED_TEXT.role_blocked);
+      }
+      // no resident, placement or billing data was read for them, by anyone, and the billing question was never even asked
+      expect(state.log.reads.filter((x) => READ_TABLES.includes(x.table)), t).toEqual([]);
+      expect(state.log.rpcs, t).toEqual([]);
+      expect(JSON.stringify(out)).not.toMatch(/Webb|Home A|7777|INV-ANN|LLC-0001/);
+    }
+  });
+  it("keeps everything else in the assistant: signs in, navigation and how-to help still work", async () => {
+    script = [{ name: "navigate_ui", input: { screen: "help_desk", label: "Help Desk" } }];
+    const res = await handler(new Request("https://x/f", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${USER("it")}` }, body: JSON.stringify({ messages: [{ role: "user", content: "how do I reset a password?" }] }) }));
+    const body = await res.json();
+    expect(res.status).toBe(200);
+    expect(body.success).toBe(true);
+    expect(body.actions).toEqual([{ type: "navigate", screen: "help_desk", resident_id: null, label: "Help Desk" }]);
+    script = [];
+    const how = await handler(new Request("https://x/f", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${USER("it")}` }, body: JSON.stringify({ messages: [{ role: "user", content: "how do I add a user?" }] }) }));
+    expect((await how.json()).success).toBe(true);
+  });
+  it("Home Director and finance seats are unchanged: they still find, open and (finance) see billing for any resident", async () => {
+    for (const t of [USER("hd"), USER("ed"), USER("plat")]) {
+      const out = await ask(t, [{ name: "find_resident", input: { name: "Webb" } }, { name: "get_resident_overview", input: { resident_id: R.BOB } }]);
+      expect(names(out[0]), t).toEqual(["Ann Webb", "Bob Webb", "Cy Webb", "Di Webb", "Eve Webb"]);
+      expect(out[1], t).toMatchObject({ name: "Bob Webb", facility: "Home B" });
+    }
+    const fin = await ask(USER("ed"), [{ name: "get_billing_profiles", input: { resident_id: R.BOB } }, { name: "get_invoices", input: { resident_id: R.BOB } }]);
+    expect(fin[0].profiles[0].rate_amount).toBe(9999.99);
+    expect(fin[1].invoices[0].number).toBe("INV-BOB");
+    // Home Director still has no billing role: the billing tools still say so, in the billing words
+    const hdBilling = await ask(USER("hd"), [{ name: "get_billing_profiles", input: { resident_id: R.ANN } }]);
+    expect(hdBilling[0].error).toBe("not_permitted");
+    expect(hdBilling[0].message).not.toContain(DENIED_TEXT.role_blocked);
   });
 });

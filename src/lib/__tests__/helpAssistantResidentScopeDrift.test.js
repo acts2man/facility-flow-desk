@@ -5,13 +5,13 @@
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { FACILITY_SCOPED_ROLES } from "@/lib/permissions";
+import { FACILITY_SCOPED_ROLES, canAccess } from "@/lib/permissions";
 import { RESIDENT_STATUSES, isInactiveResident as clientInactive } from "@/lib/residentStatus";
 import {
   residentHomeId as clientHomeId, limitedResidentAccess as clientAccess, LIMITED_DENIED_TEXT,
 } from "@/lib/limitedResidentView";
 import {
-  HOME_LIMITED_ROLES, FORMER_RESIDENT_ROLES, LEGACY_ROLE_ALIASES, normalizeRole, resolveResidentScope,
+  HOME_LIMITED_ROLES, FORMER_RESIDENT_ROLES, RESIDENT_BLOCKED_ROLES, LEGACY_ROLE_ALIASES, normalizeRole, resolveResidentScope,
   residentHomeId as serverHomeId, limitedResidentAccess as serverAccess, isInactiveResident as serverInactive, DENIED_TEXT,
 } from "../../../supabase/functions/_shared/helpAssistantResidentScope.ts";
 
@@ -72,5 +72,19 @@ describe("the resident's home and who may see them", () => {
   });
   it("the refusal wording is the app's wording", () => {
     for (const k of ["other_home", "former_resident", "no_home"]) expect(DENIED_TEXT[k]).toBe(LIMITED_DENIED_TEXT[k]);
+  });
+});
+
+describe("the IT block in the assistant", () => {
+  it("is the assistant only: the app already gives the IT seat no resident screen, and this test pins that so the block is not a new screen rule", () => {
+    for (const role of RESIDENT_BLOCKED_ROLES) {
+      for (const p of ["/residents", "/residents/:id"]) expect([role, p, canAccess(role, "user", p, [], [])]).toEqual([role, p, false]);
+      // and IT keeps the screens it has today (nothing about them is changed by this PR)
+      for (const p of ["/system-health", "/communications", "/security-dashboard"]) expect([role, p, canAccess(role, "user", p, [], [])]).toEqual([role, p, true]);
+    }
+  });
+  it("Home Director is deliberately NOT blocked", () => {
+    expect(RESIDENT_BLOCKED_ROLES.has("home_director")).toBe(false);
+    expect(RESIDENT_BLOCKED_ROLES.has("care_home_director")).toBe(false);
   });
 });
