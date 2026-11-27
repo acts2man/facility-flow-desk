@@ -22,5 +22,22 @@ It answers one yes/no question for a key that the per-LLC model no longer uses (
 3. If the global `STRIPE_SECRET_KEY` secret is used by nothing else, remove it too. Check first: `stripe-pi-diagnostic` and `stripe-radar-diagnostic` use their own gate and may read it.
 4. Verify: `list_edge_functions` no longer shows `stripe-ping`.
 
+## Restore copy
+The full live source (version 71, `ezbr_sha256` `c8bbb94f…b7f`, read from the project on 2026-11-27) is saved in
+[`retire-stripe-ping/stripe-ping.index.ts.txt`](retire-stripe-ping/stripe-ping.index.ts.txt). It is a `.txt` on purpose, so it is not a function folder
+and cannot be deployed by accident. To bring the function back exactly as it was:
+
+```bash
+mkdir -p /tmp/stripe-ping/supabase/functions/stripe-ping
+cp docs/runbooks/retire-stripe-ping/stripe-ping.index.ts.txt /tmp/stripe-ping/supabase/functions/stripe-ping/index.ts
+cd /tmp/stripe-ping && supabase functions deploy stripe-ping --no-verify-jwt --project-ref ntkmjjfjlipdqxkykrtw
+```
+
+That restores the OPEN version (no check inside). If it is wanted back, prefer the gated way below.
+
+The copy was made from the `get_edge_function` result, not from a source hash (the platform only exposes the bundle hash). Before deleting,
+you can check it byte for byte with `supabase functions download stripe-ping --project-ref ntkmjjfjlipdqxkykrtw`.
+
 ## If someone still needs it
-Do not redeploy the old file. Add it under `supabase/functions/`, declare it in `supabase/config.toml` with `verify_jwt = true`, and gate it like `stripe-pi-diagnostic` (`_shared/diagToken.ts`). Then delete `src/lib/__tests__/stripePingRetired.test.js`.
+Do not redeploy the old file as it is. Add it under `supabase/functions/`, declare it in `supabase/config.toml` with `verify_jwt = true`, and gate it like
+`stripe-pi-diagnostic` (`_shared/diagToken.ts`). Then delete `src/lib/__tests__/stripePingRetired.test.js`.

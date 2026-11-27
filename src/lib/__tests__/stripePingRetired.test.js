@@ -7,14 +7,18 @@ import path from "node:path";
 
 const ROOT = process.cwd();
 const SKIP = new Set(["node_modules", ".git", "dist", "build", ".netlify"]);
-const SELF = ["src/lib/__tests__/stripePingRetired.test.js", "docs/runbooks/retire-stripe-ping.md"].map((p) => path.join(ROOT, p));
+const SELF = [
+  "src/lib/__tests__/stripePingRetired.test.js",
+  "docs/runbooks/retire-stripe-ping.md",
+  "docs/runbooks/retire-stripe-ping/stripe-ping.index.ts.txt",
+].map((p) => path.join(ROOT, p));
 
 function walk(dir, out = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     if (SKIP.has(e.name)) continue;
     const p = path.join(dir, e.name);
     if (e.isDirectory()) walk(p, out);
-    else if (/\.(js|jsx|ts|tsx|sql|toml|yml|yaml|json|md|mjs|sh)$/.test(e.name)) out.push(p);
+    else if (/\.(js|jsx|ts|tsx|sql|toml|yml|yaml|json|md|mjs|sh|txt)$/.test(e.name)) out.push(p);
   }
   return out;
 }
@@ -42,5 +46,14 @@ describe("stripe-ping is retired", () => {
     const doc = fs.readFileSync(path.join(ROOT, "docs/runbooks/retire-stripe-ping.md"), "utf8");
     expect(doc).toContain("supabase functions delete stripe-ping");
     expect(doc).toContain("Not checked");
+  });
+  it("keeps the full live source as a restore copy that is not a deployable function", () => {
+    const f = path.join(ROOT, "docs/runbooks/retire-stripe-ping/stripe-ping.index.ts.txt");
+    const src = fs.readFileSync(f, "utf8");
+    expect(src).toContain('Deno.env.get("STRIPE_SECRET_KEY")');
+    expect(src).toContain("https://api.stripe.com/v1/balance");
+    expect(src.startsWith("// stripe-ping")).toBe(true);
+    expect(f.endsWith(".txt")).toBe(true);
+    expect(fs.existsSync(path.join(ROOT, "supabase/functions/stripe-ping"))).toBe(false);
   });
 });
