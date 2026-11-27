@@ -1,5 +1,5 @@
-// Which storage object analyze-receipt may read for a receipt_pending row. Pure — unit-tested in
-// __tests__/receiptPath.test.ts and, through the real handler, in __tests__/analyzeReceiptPath.test.ts.
+// Which storage object analyze-receipt may read for a receipt_pending row. Pure — unit-tested, and driven
+// through the real handler, in __tests__/analyzeReceiptPath.test.ts.
 //
 // WHY. analyze-receipt runs on the service role with verify_jwt off; its only identity is the
 // submission_token. It used to download whatever `receipt_path` the caller named from the PRIVATE
