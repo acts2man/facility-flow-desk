@@ -5,7 +5,10 @@
 // call it from the database and cannot present a login; the lock is therefore this check, in the code.
 //
 // Accepted, in this order:
-//   (a) the service key, as a Bearer token (server callers: send-alert-task-emails, task-reminder-sweep);
+//   (a) the service key, as a Bearer token OR in the `apikey` header (server callers: send-alert-task-emails,
+//       task-reminder-sweep). supabase-js sends a new-style `sb_secret_...` key ONLY in `apikey` and no Authorization
+//       header, so a check that read Authorization alone saw those callers as anonymous (2026-11-27: 30 `no_credentials`
+//       lines from the 15:00 UTC task-reminder-sweep);
 //   (b) the scheduler token, in the request body as `cron_token`, compared with the CRON_TOKEN secret (database callers,
 //       same pattern as the cron jobs in CLAUDE.md section 11);
 //   (c) a signed-in user: a Bearer user token that Auth accepts AND whose user_profile is active AND whose login is not banned.
@@ -32,6 +35,8 @@ export interface UserCheck {
 
 export interface AuthInput {
   bearer: string;
+  /** The `apikey` request header (may be empty). Accepted ONLY when it equals the service key. */
+  apikey?: string;
   bodyToken: unknown;
   anonKey: string;
   serviceKey: string;
@@ -55,7 +60,11 @@ export function bearerToken(header: string | null | undefined): string {
 
 export async function decideCrmSendAuth(i: AuthInput): Promise<AuthDecision> {
   const bearer = i.bearer ?? "";
-  if (bearer && i.serviceKey && safeEqual(bearer, i.serviceKey)) return { ok: true, via: "service_key" };
+  const apikey = i.apikey ?? "";
+  // The service key may arrive in either header. An unset service key accepts nothing (otherwise "" would match "").
+  if (i.serviceKey && ((bearer && safeEqual(bearer, i.serviceKey)) || (apikey && safeEqual(apikey, i.serviceKey)))) {
+    return { ok: true, via: "service_key" };
+  }
 
   // An unset or empty CRON_TOKEN accepts nothing (otherwise "" would match "").
   if (i.cronToken && typeof i.bodyToken === "string" && i.bodyToken && safeEqual(i.bodyToken, i.cronToken)) {
