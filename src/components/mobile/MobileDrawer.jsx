@@ -33,6 +33,7 @@ import {
 } from "@/lib/myHomesNav";
 import { useMobileDrawer } from "@/contexts/MobileDrawerContext";
 import { usePWAInstall } from "@/contexts/PWAInstallContext";
+import SignedImage from "@/components/ui/SignedImage";
 
 // Sliding nav drawer for the mobile shell.
 // Mounted by Layout in the mobile branch. Opens from the left at 85vw width
@@ -146,7 +147,7 @@ export default function MobileDrawer() {
         {/* Header: user identity + facility access summary */}
         <div className="px-4 py-4 border-b border-border flex items-center gap-3">
           {displayUser?.profile_picture_url ? (
-            <img
+            <SignedImage
               src={displayUser.profile_picture_url}
               alt={fullName}
               className="w-11 h-11 rounded-full object-cover shrink-0"
