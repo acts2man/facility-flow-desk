@@ -4,8 +4,8 @@
 // suppress on mismatch/low-confidence. Public token flow; verify_jwt=false.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import { RECEIPT_BUCKET, ownReceiptObjectPath } from "../_shared/receiptPath.ts";
 
-const RECEIPT_BUCKET = "billing-documents";
 const OPEN_STATUSES = new Set(["pending", "submitted"]);
 const MAX_BYTES = 8 * 1024 * 1024;
 const SUPPORTED_MEDIA = new Set(["image/jpeg", "image/png", "image/webp", "application/pdf"]);
@@ -25,15 +25,6 @@ function mediaFromPath(path) {
   if (ext === "webp") return "image/webp";
   if (ext === "pdf") return "application/pdf";
   return null;
-}
-
-function normalizeObjectPath(raw) {
-  let p = String(raw || "").trim();
-  const marker = `/${RECEIPT_BUCKET}/`;
-  const idx = p.indexOf(marker);
-  if (idx !== -1) p = p.slice(idx + marker.length);
-  if (p.startsWith(`${RECEIPT_BUCKET}/`)) p = p.slice(RECEIPT_BUCKET.length + 1);
-  return p.replace(/^\/+/, "");
 }
 
 function bytesToBase64(bytes) {
@@ -99,8 +90,11 @@ Deno.serve(async (req) => {
       fileBase64 = receipt_base64;
       mediaType = client_media_type;
     } else {
-      const objectPath = normalizeObjectPath(receipt_path);
-      if (!objectPath) return json({ ok: false, reason: "analysis_failed" });
+      // The caller may name a file only inside THIS row's own folder (receipts/<pending.id>/<file>).
+      // Any other path - another row's receipt, another folder, a traversal - is refused before
+      // any storage read. See _shared/receiptPath.ts.
+      const objectPath = ownReceiptObjectPath(receipt_path, pending.id);
+      if (!objectPath) return json({ ok: false, reason: "invalid_receipt_path" }, 403);
 
       const { data: blob, error: dErr } = await supa.storage.from(RECEIPT_BUCKET).download(objectPath);
       if (dErr || !blob) return json({ ok: false, reason: "analysis_failed" });
