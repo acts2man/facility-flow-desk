@@ -6,12 +6,13 @@ import { useAuth } from "@/lib/AuthContext";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
 import { displayRoleFor } from "@/lib/permissions";
 import { useRoleLabelOverrides } from "@/hooks/useRoleLabelOverrides";
+import SignedImage from "@/components/ui/SignedImage";
 
 function Avatar({ user, size = 28 }) {
   const initial = (user?.first_name?.[0] || user?.email?.[0] || "?").toUpperCase();
   if (user?.profile_picture_url) {
     return (
-      <img
+      <SignedImage
         src={user.profile_picture_url}
         alt={user.first_name || user.email || "user"}
         style={{ width: size, height: size, borderRadius: "9999px", objectFit: "cover", flexShrink: 0 }}

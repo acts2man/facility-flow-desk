@@ -18,6 +18,7 @@ import FinanceAccessSection from "@/components/admin/FinanceAccessSection";
 import { useAuth } from "@/lib/AuthContext";
 import { canEditUserRoles, canAdministerUserAccounts } from "@/lib/permissions";
 import { applyActiveChange, setLoginActive, sweepPendingLocks, retryAllFromClick, listPendingLocks } from "@/lib/userLockClient";
+import SignedImage from "@/components/ui/SignedImage";
 import {
   AVAILABLE_TABS,
   TAB_DESCRIPTIONS,
@@ -371,7 +372,7 @@ export default function UserManagement() {
                       <TableCell>
                         <div className="flex items-center gap-3">
                           {u.profile_picture_url ? (
-                            <img src={u.profile_picture_url} alt="" className="w-8 h-8 rounded-full object-cover shrink-0 border border-border" />
+                            <SignedImage src={u.profile_picture_url} alt="" className="w-8 h-8 rounded-full object-cover shrink-0 border border-border" />
                           ) : (
                             <div className="w-8 h-8 rounded-full bg-muted flex items-center justify-center text-xs font-bold text-muted-foreground shrink-0">
                               {(u.first_name?.[0] || u.email?.[0] || "?").toUpperCase()}
@@ -447,7 +448,7 @@ export default function UserManagement() {
               <div className="flex justify-center">
                 <div className="relative group cursor-pointer" onClick={() => photoInputRef.current?.click()}>
                   {editForm.profile_picture_url ? (
-                    <img src={editForm.profile_picture_url} alt="" className="w-20 h-20 rounded-full object-cover border-2 border-border" />
+                    <SignedImage src={editForm.profile_picture_url} alt="" className="w-20 h-20 rounded-full object-cover border-2 border-border" />
                   ) : (
                     <div className="w-20 h-20 rounded-full bg-muted flex items-center justify-center text-2xl font-bold text-muted-foreground border-2 border-border">
                       {(editForm.firstName?.[0] || editingUser.email?.[0] || "?").toUpperCase()}

@@ -31,6 +31,7 @@ import FacilityLicensingChips from "@/components/carehome/operations/FacilityLic
 import { operationsTabForEntityType } from "@/lib/facilityDocumentsData";
 import { useAuth } from "@/lib/AuthContext";
 import { canViewFacilityLicensing } from "@/lib/permissions";
+import SignedImage from "@/components/ui/SignedImage";
 
 const TABS = [
   { id: "overview",    label: "Overview" },
@@ -243,7 +244,7 @@ export default function CareHomeDetail() {
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div className="flex items-center gap-3">
             {facility?.image_url ? (
-              <img
+              <SignedImage
                 src={facility.image_url}
                 alt={resolved.name || "Facility"}
                 className="h-14 w-14 object-cover rounded-xl border shrink-0"

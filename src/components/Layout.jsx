@@ -51,6 +51,7 @@ import { insertMyHomesGroup, activeCareHomeFacilityId, canSeeMyHomes, filterFaci
 import { useRecentlyVisited } from "@/hooks/useRecentlyVisited";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useQuery } from "@tanstack/react-query";
+import SignedImage from "@/components/ui/SignedImage";
 
 const LOGO_URL = "https://media.base44.com/images/public/69c4c32065e536b51efb03db/b29067361_b798d13af_a6397c46d_SSCLogo1-removebg-preview1.png";
 
@@ -823,7 +824,7 @@ function LayoutShell() {
                     }}
                   >
                     {user.profile_picture_url
-                      ? <img src={user.profile_picture_url} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", borderRadius: "9999px" }} />
+                      ? <SignedImage src={user.profile_picture_url} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", borderRadius: "9999px" }} />
                       : ((user.first_name?.[0] || user.email?.[0] || "?").toUpperCase())}
                   </button>
                 )}
@@ -927,7 +928,7 @@ function LayoutShell() {
             {user && (
               <div className="flex items-center gap-3 min-w-0">
                 {user.profile_picture_url ? (
-                  <img src={user.profile_picture_url} alt={user.first_name || "User"} className="w-10 h-10 rounded-full object-cover shrink-0" />
+                  <SignedImage src={user.profile_picture_url} alt={user.first_name || "User"} className="w-10 h-10 rounded-full object-cover shrink-0" />
                 ) : (
                   <div className="w-10 h-10 rounded-full bg-primary/10 flex items-center justify-center text-sm font-bold text-primary shrink-0">
                     {user.first_name ? user.first_name.substring(0, 1).toUpperCase() : "?"}

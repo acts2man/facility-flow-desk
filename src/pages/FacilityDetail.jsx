@@ -16,6 +16,7 @@ import EmptyState from "@/components/EmptyState";
 import OccupancyBar from "@/components/facility/OccupancyBar";
 import RoomCard from "@/components/facility/RoomCard";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
+import SignedImage from "@/components/ui/SignedImage";
 
 const ROOM_TYPE_LABELS = {
   private: "Private",
@@ -195,7 +196,7 @@ export default function FacilityDetail() {
         <Card className="md:col-span-2">
           <CardContent className="p-5 space-y-3">
             {facility?.image_url ? (
-              <img
+              <SignedImage
                 src={facility.image_url}
                 alt={facility?.name || "Facility"}
                 className="h-40 w-full object-cover rounded-md border"
