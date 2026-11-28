@@ -91,22 +91,18 @@ describe("security definer views migration", () => {
 describe("who may read active holds", () => {
   const roles = sql.match(/array\['executive_director'[^\]]*\]/)[0].match(/'([a-z_]+)'/g).map((s) => s.slice(1, -1));
   const tabs = sql.match(/array\['Residents'\]/);
-  // Owner decision 2026-11-28: placement agents (Jose, Mike) keep seeing who is on hold. canAccess still refuses them the
-  // /residents-on-hold PAGE, so SQL is deliberately one role wider than the route until ROLE_NAV_ACCESS.placement_agent
-  // gains "/residents-on-hold". The exemption test below fails the day that happens, so this list cannot go stale.
-  const SQL_ONLY_BY_DECISION = ["placement_agent"];
+  // placement_agent was added to the SQL list by owner decision 2026-11-28 (Jose and Mike keep seeing who is on hold) and
+  // ROLE_NAV_ACCESS.placement_agent now lists "/residents-on-hold", so SQL and canAccess agree again with no exemption.
 
-  it("the SQL role list is exactly the roles canAccess lets open /residents-on-hold, plus the owner-decided extras", () => {
+  it("the SQL role list is exactly the roles canAccess lets open /residents-on-hold", () => {
     const everyRole = new Set([...Object.keys(ROLE_NAV_ACCESS), ...roles]);
     const jsRoles = [...everyRole].filter((r) => canAccess(r, "user", "/residents-on-hold", [], []));
-    expect(roles.slice().sort()).toEqual([...jsRoles, ...SQL_ONLY_BY_DECISION].sort());
+    expect(roles.slice().sort()).toEqual(jsRoles.sort());
   });
 
-  it("each SQL-only role is still refused the page; delete it from SQL_ONLY_BY_DECISION once the route opens", () => {
-    for (const r of SQL_ONLY_BY_DECISION) {
-      expect(roles, r).toContain(r);
-      expect(canAccess(r, "user", "/residents-on-hold", [], []), `${r} can now open the page: remove it from SQL_ONLY_BY_DECISION`).toBe(false);
-    }
+  it("placement agents can open the page, since the owner decided they keep seeing who is on hold", () => {
+    expect(roles).toContain("placement_agent");
+    expect(canAccess("placement_agent", "user", "/residents-on-hold", [], [])).toBe(true);
   });
 
   it("the Residents tab grant opens the same route, and no other role is widened by it in SQL", () => {
@@ -115,7 +111,7 @@ describe("who may read active holds", () => {
     expect(canAccess("home_director", "user", "/residents-on-hold", [], ["Workforce"])).toBe(false);
   });
 
-  it("seats that neither open the page nor were added by decision are not in the list", () => {
+  it("seats that cannot open the page are not in the list", () => {
     for (const r of ["home_director", "caregiver", "home_admin", "it_department", "care_home_staff", "care_home_admin"]) {
       expect(roles, r).not.toContain(r);
       expect(canAccess(r, "user", "/residents-on-hold", [], []), r).toBe(false);
