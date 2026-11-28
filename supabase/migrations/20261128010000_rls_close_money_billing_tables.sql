@@ -74,9 +74,17 @@
 --     (supabaseEntities.js filter(): `if (error) throw error`) [VERIFIED, read the code], so that lookup most likely fails for EVERY seat today,
 --     before this migration, after both invoice updates are written and before the audit row [INFERRED: no write-off appears in the 4 days of
 --     gateway logs, so it has not been seen failing]. An earlier draft of this header said a Team Lead's case update would "throw" after this
---     migration: that was wrong. For a seat outside the finance gate the lookup is not even reached as a permission failure; the dry run replays
---     the dialog's exact steps for every real login before and after (see the PR for the recorded result).
+--     migration: that was wrong. Dry run 2026-11-28 [VERIFIED, all 8 real logins, triggers on, rolled back]: the lookup fails with 42703
+--     `column "invoice_id" does not exist` for EVERY seat both BEFORE and AFTER this migration, after the memo row and the source invoice
+--     (write_offs_applied +1, balance -1) are written; the standard credit memo has no failing step for any seat before or after. What this
+--     migration changes: if the lookup were fixed to the resident's open cases, a Team Lead or placement agent would see 0 and close 0
+--     (before: 1 and 1), so the case would stay open with a stale balance, silently.
 --     Not changed here: fixing the lookup (filter by the resident's open cases, or add the column) is a client / schema decision for the owner.
+--   * Resident Billing > Collections > Log activity for a Team Lead or placement agent: the sub-tab is empty (0 cases visible), log_collection_effort
+--     returns ok=false 'collection_case not found' (no error), and ensure_collection_case() no longer finds the existing case, so it reaches its
+--     INSERT and fails [VERIFIED by the dry run: refused 42P10 for all four such logins]. 42P10 is NOT a permission error: the function's
+--     ON CONFLICT (resident_id, coalesce(llc_id,'')) matches no unique index (the only partial unique index, uq_open_case_per_resident_payer, also
+--     includes payer_alias_id) [VERIFIED live], so that INSERT path fails for EVERY seat whenever no open case exists. Pre-existing; not changed here.
 --   * Anyone who deletes billing_audit_log rows: only the Purge Test Resident tool does, and only seats in the finance gate can now.
 --
 -- WHAT IS DELIBERATELY NOT CHANGED
