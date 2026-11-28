@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Download } from "lucide-react";
 import { safeFormat, exportToCSV } from "@/lib/financeUtils";
+import StorageLink from "@/components/ui/StorageLink";
 import {
   buildScopedLLCCodes,
   scopedLLCLabel,
@@ -227,7 +228,7 @@ export default function LIC602Report({
                 </TableCell>
                 <TableCell className="text-xs">
                   {rec?.document_url ? (
-                    <a href={rec.document_url} target="_blank" rel="noreferrer" className="text-primary underline">View</a>
+                    <StorageLink value={rec.document_url} target="_blank" rel="noreferrer" className="text-primary underline">View</StorageLink>
                   ) : "—"}
                 </TableCell>
               </TableRow>

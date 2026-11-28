@@ -1,6 +1,7 @@
 import { jsPDF } from "jspdf";
 import { format, parseISO } from "date-fns";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
+import { fetchStoredFile } from "@/lib/storageFetch";
 import { todayLA, laDateOf } from "@/lib/dateLA";
 
 // PNI reimbursement statement generator. Reuses the letterhead/format style of
@@ -92,7 +93,8 @@ export function computeOwedCycle(transactions = []) {
 // (e.g. PDF receipts) or any fetch failure — callers treat that as
 // "receipt on file" rather than embedding.
 async function urlToDataUrl(url) {
-  const resp = await fetch(url);
+  // Signs the link first once the receipt's bucket is private; falls back to the stored link if that fails.
+  const resp = await fetchStoredFile(url);
   if (!resp.ok) throw new Error(`fetch ${resp.status}`);
   const blob = await resp.blob();
   if (!blob.type.startsWith("image/")) throw new Error("not an image");

@@ -50,6 +50,8 @@ export const SIGN_ON_READ_BUCKETS = new Set([
   'facility-images',
   'kb-images',
   'user-profile-photos',
+  'resident-documents', // storage lockdown stage 3a
+  'discharge-paperwork', // storage lockdown stage 3a
 ]);
 
 /** Default lifetime of a link signed for display or a click. */
