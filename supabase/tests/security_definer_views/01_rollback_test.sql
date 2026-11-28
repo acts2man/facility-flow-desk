@@ -16,7 +16,8 @@
 --
 -- EXPECTED reading rules (re-derived here from the roles, not from the new function):
 --   holds      = primary role executive_director / office_manager / compliance_manager / app_manager / accounting_manager /
---                resident_services_coordinator, OR a "Residents" tab, OR (no functional role AND platform admin)
+--                resident_services_coordinator / placement_agent (owner decision 2026-11-28), OR a "Residents" tab,
+--                OR (no functional role AND platform admin)
 --   corrections= platform admin OR primary role executive_director / app_manager / it_department / compliance_manager
 --   editors    = primary role app_manager / executive_director / office_manager / compliance_manager, OR a "Workforce" tab,
 --                OR (no functional role AND platform admin)
@@ -180,7 +181,7 @@ begin
 
   -- 2. what every seat reads ------------------------------------------------------------------------------------------
   for s in select * from sdv_seats where dbrole = 'authenticated' loop
-    holds_aud := s.primary_role in ('executive_director','office_manager','compliance_manager','app_manager','accounting_manager','resident_services_coordinator')
+    holds_aud := s.primary_role in ('executive_director','office_manager','compliance_manager','app_manager','accounting_manager','resident_services_coordinator','placement_agent')
                  or 'Residents' = any (s.tabs) or (s.primary_role is null and s.platform_role = 'admin');
     audit_ok  := s.platform_role = 'admin' or s.primary_role in ('executive_director','app_manager','it_department','compliance_manager');
     edit_ok   := s.primary_role in ('app_manager','executive_director','office_manager','compliance_manager')

@@ -21,10 +21,13 @@
 --                                    No caller in the app.
 --   v_active_resident_holds          was: any signed-in login read every active hold (resident name, home, LLC, payer, hold
 --                                    reason, notes).
---                                    now: the seats that may open /residents-on-hold: primary role executive_director,
---                                    office_manager, compliance_manager, app_manager, accounting_manager or
---                                    resident_services_coordinator, a "Residents" tab grant, or a platform admin with no
---                                    functional role (the same rule as canAccess; public.can_view_resident_holds()).
+--                                    now: primary role executive_director, office_manager, compliance_manager,
+--                                    app_manager, accounting_manager, resident_services_coordinator or placement_agent,
+--                                    a "Residents" tab grant, or a platform admin with no functional role
+--                                    (public.can_view_resident_holds()). That is the rule canAccess applies to
+--                                    /residents-on-hold PLUS placement_agent, added on the owner's instruction
+--                                    (2026-11-28: Jose and Mike keep seeing who is on hold). The page route still refuses
+--                                    placement_agent in src/lib/permissions.js; this migration does not change that.
 --                                    Also readable by service_role, postgres and ai_readonly_reader, which have no login:
 --                                    ai-help-assistant reads it with its service client and ai-triage-ticket through
 --                                    ai_readonly_query. security_invoker on, so it also follows the resident / hold tables
@@ -55,7 +58,7 @@ security definer
 set search_path = public
 as $$
   select public.batch_c_seat(
-    array['executive_director','office_manager','compliance_manager','app_manager','accounting_manager','resident_services_coordinator'],
+    array['executive_director','office_manager','compliance_manager','app_manager','accounting_manager','resident_services_coordinator','placement_agent'],
     array['Residents']);
 $$;
 
