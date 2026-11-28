@@ -44,6 +44,26 @@
 -- if this merges first, the deploy refuses #1240 until it is re-stamped (CLAUDE.md section 0A rule 3). Merge #1240 first, or
 -- re-stamp it.
 
+-- ============================ OWNER DECISION REQUIRED BEFORE MERGE: transfer and discharge ============================
+-- Found by the live dry run of 2026-11-28 (supabase/tests/placement_agent_writes/05_live_dry_run_states_and_rpcs.sql). [V] = read from
+-- live or shown by that run; [I] = inferred.
+-- transfer_resident() and discharge_resident() are SECURITY INVOKER with no authorization of their own, and they call the INVOKER
+-- generate_transfer_final_invoice() / generate_discharge_final_invoice(). Everything they write runs AS THE CALLER, under row security. [V]
+-- The resident page shows Transfer and Edit (which runs discharge_resident on a status change) to a placement agent with no role check,
+-- and 7 transfers and 22 discharges / deaths were saved in the last 60 days, by someone. [V counts; I who]
+-- With placement_agent out of can_write_billing_data(), as a placement agent (real login, rolled back):
+--   * Transfer to another home, MasterCare resident:  the move SUCCEEDS but the old home's final invoice is NOT created. The RLS refusal is
+--     caught by transfer_resident's own EXCEPTION block and returned as final_invoice.success=false. Before: invoice created. [V]
+--   * Discharge, MasterCare resident:  the whole discharge FAILS with 42501 "new row violates row-level security policy for table
+--     accounting_invoice". Before: succeeds, 1 invoice. [V]
+--   * Discharge, private-pay (calendar-based) resident:  discharge_resident returns success=true but the resident's billing profile is
+--     NOT ended and stays status 'active' (the UPDATE matches zero rows under row security and raises nothing). Before: ended. [V]
+--     A discharged resident with a live billing profile can be billed by the recurring run. [I: not run]
+-- An executive director gets identical results before and after. [V]
+-- This is the owner's call, not this file's: (a) hide Transfer / discharge from placement agents (they could no longer move or discharge a
+-- resident), (b) make those RPCs SECURITY DEFINER with their own role gate (a change to live billing functions, its own reviewed PR), or
+-- (c) leave placement_agent in the write gate and rely on the Billing tab gate alone. Until one is chosen, do not merge this file.
+
 -- ---------------------------------------------------------------- the reads
 -- Today's membership, frozen as its own list. Changing who may write no longer changes who may read.
 create or replace function public.can_read_billing_data()

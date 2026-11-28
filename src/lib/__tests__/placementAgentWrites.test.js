@@ -145,6 +145,16 @@ describe("placement agents cannot modify financial records", () => {
     expect(sql).toMatch(/revoke all on function public\.can_write_billing_data\(\) from public, anon/);
   });
 
+  it("the migration header records the transfer / discharge side effect and who must decide, and the dry-run script is committed", () => {
+    expect(sql).toMatch(/OWNER DECISION REQUIRED BEFORE MERGE: transfer and discharge/);
+    expect(sql).toContain("transfer_resident");
+    expect(sql).toContain("discharge_resident");
+    expect(sql).toContain("05_live_dry_run_states_and_rpcs.sql");
+    const states = read("supabase/tests/placement_agent_writes/05_live_dry_run_states_and_rpcs.sql");
+    expect(states).toMatch(/raise exception E'ZZDRYRUN/);
+    expect(states).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?<!0000-0000-0000-00000000000[123])/);
+  });
+
   it("the live dry run embeds the migration text verbatim", () => {
     const dry = read("supabase/tests/placement_agent_writes/04_live_dry_run.sql");
     expect(dry).toContain(sql.trimEnd());
