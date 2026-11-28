@@ -157,6 +157,14 @@ describe("placement agents cannot modify financial records", () => {
     expect(states).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?<!0000-0000-0000-00000000000[123])/);
   });
 
+  it("the post-#1240 live dry run is committed, embeds the migration verbatim, and records what a placement agent loses and a Team Lead keeps", () => {
+    const f = read("supabase/tests/placement_agent_writes/06_live_dry_run_after_1240.sql");
+    expect(f).toContain(sql.trimEnd());
+    expect(f).toMatch(/raise exception E'ZZDRYRUN/);
+    expect(f).toMatch(/placement_agent \(2\)\s+A\s+t xW WW WW - -W- WWW--\s+B\s+f -- -- -- - --- -----/);
+    expect(f).toMatch(/Team Lead keeps invoice lines and audit inserts/);
+  });
+
   it("the live dry run embeds the migration text verbatim", () => {
     const dry = read("supabase/tests/placement_agent_writes/04_live_dry_run.sql");
     expect(dry).toContain(sql.trimEnd());
