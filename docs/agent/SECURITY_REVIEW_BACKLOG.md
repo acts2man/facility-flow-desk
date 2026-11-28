@@ -226,6 +226,30 @@ gated, a placement agent can still change a payment's amount through `edit_payme
 live body verbatim with a gate prepended and md5-verifying it (the `suggest_billing_rate` pattern); that needs its own review and
 the owner's choice of gate per function. Not done here.
 
+## 10. `transfer_resident` / `discharge_resident` have no gate of their own, and a refusal inside them is silent or partial (2026-11-28)
+
+Read from live 2026-11-28 and shown by a rolled-back dry run (`supabase/tests/placement_agent_writes/05_live_dry_run_states_and_rpcs.sql`).
+Both are SECURITY INVOKER, executable by `authenticated` **and `anon`** [V grants] (anon should then fail on table privileges [I]), and
+reference no gate helper. Their writes run as the caller. With a caller who cannot write `accounting_invoice` / `billing_profile` (a placement agent, after
+migration `20261128214500`): a cross-home transfer completes with no final invoice (`transfer_resident` catches the refusal in
+`exception when others` and returns `final_invoice.success=false`); a MasterCare discharge raises 42501 (loud, nothing written); a
+private-pay discharge returns success and leaves the billing profile active, because the `UPDATE billing_profile ... status='active'`
+matches zero rows under row security and raises nothing. The client now hides the controls for placement agents (owner decision
+2026-11-28); a direct API call still behaves as above.
+
+**Can the private-pay case be made to raise?** Yes, two ways, neither done:
+1. *Gate at the top of both functions* (recommended): `if not public.can_write_billing_data() then raise exception ... using errcode =
+   '42501'; end if;` as the first statement of `discharge_resident` and `transfer_resident`, plus `revoke execute ... from public, anon`.
+   Nothing partial can happen, for any caller, whatever the table policies say. It changes who can discharge or transfer only if some role
+   can today but is outside `can_write_billing_data()`: the audit log shows executive, office manager, accounting manager and resident
+   services logins did these in the last 60 days, all inside the gate [V]; one inactive login with no current role also did some, and its
+   role at the time is unknown; the full-view resident page is otherwise reachable only by placement agents [I]. Cost: a new migration that reproduces both live bodies verbatim with the gate prepended (md5-checked
+   against live, the `suggest_billing_rate` pattern), a throwaway-cluster proof per seat, a rolled-back live dry run per seat, and the
+   owner's approval, because these are live billing functions on a protected path.
+2. *Row-count check inside `discharge_resident`*: `get diagnostics v_n = row_count` after the `update billing_profile` and raise when
+   fewer rows than were active at the start changed. Weaker: a caller who cannot even read the profiles sees zero expected and zero
+   changed and still passes silently, and `transfer_resident` would additionally need its swallowed invoice error re-raised.
+
 ---
 
 ## How to use this document

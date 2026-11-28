@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
-import { canWriteBillingData } from "@/lib/permissions";
+import { canWriteBillingData, canTransferOrDischargeResident } from "@/lib/permissions";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useReturnTo } from "@/hooks/useReturnTo";
@@ -111,6 +111,13 @@ function FullResidentDetail() {
   // tab, which is the documented intent.
   const canSeeBilling = canWriteBillingData(actualFunctionalRole);
 
+  // Placement agents do not transfer or discharge residents (owner decision 2026-11-28). transfer_resident and
+  // discharge_resident run as the caller, and with placement_agent out of can_write_billing_data() a transfer would
+  // finish with no final invoice and a private-pay discharge would leave the billing profile active. False for
+  // placement_agent only; true for every other role, so nothing changes for them. UI control only: the RPCs
+  // themselves are not gated in the database.
+  const canTransferDischarge = canTransferOrDischargeResident(actualFunctionalRole);
+
   const [activeTab, setActiveTab] = useState(() => {
     const requested = searchParams.get("tab") || "notes";
     return requested === "billing" && !canSeeBilling ? "notes" : requested;
@@ -214,6 +221,7 @@ function FullResidentDetail() {
   const dischargeMutation = useMutation({
     mutationFn: async () => {
       const { date, type, reason } = dischargeForm;
+      if (!canTransferDischarge) throw new Error("Discharging a resident is not available for your role.");
       // Belt-and-braces — the confirm button is already disabled without these,
       // and the RPC raises on them too.
       if (!date) throw new Error("Discharge date is required.");
@@ -381,7 +389,7 @@ function FullResidentDetail() {
         onEdit={() => setEditOpen(true)}
         onTransfer={() => setTransferOpen(true)}
         onFaceSheet={openFaceSheet}
-        canTransfer={!!activeAssignment && !isInactiveResident(resident.status)}
+        canTransfer={canTransferDischarge && !!activeAssignment && !isInactiveResident(resident.status)}
       />
 
       <button onClick={() => navigate(backPath)} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4">
@@ -432,7 +440,7 @@ function FullResidentDetail() {
         <Button size="sm" variant="outline" onClick={openFaceSheet}>
           <FileText className="w-3.5 h-3.5 mr-1.5" />Face Sheet
         </Button>
-        {activeAssignment && !isInactiveResident(resident.status) && (
+        {canTransferDischarge && activeAssignment && !isInactiveResident(resident.status) && (
           <Button size="sm" variant="outline" onClick={() => setTransferOpen(true)}>
             <ArrowRightLeft className="w-3.5 h-3.5 mr-1.5" />Transfer
           </Button>
@@ -464,7 +472,7 @@ function FullResidentDetail() {
             <CalendarOff className="w-3.5 h-3.5 mr-1.5" />Mark Vacating
           </Button>
         )}
-        {!isInactiveResident(resident.status) && (
+        {canTransferDischarge && !isInactiveResident(resident.status) && (
           <Button size="sm" variant="outline" className="border-orange-300 text-orange-700 hover:bg-orange-50" onClick={() => setDischargeOpen(true)}>
             <LogOut className="w-3.5 h-3.5 mr-1.5" />Discharge
           </Button>
@@ -616,7 +624,7 @@ function FullResidentDetail() {
       />
 
       <TransferDialog
-        open={transferOpen}
+        open={canTransferDischarge && transferOpen}
         onOpenChange={setTransferOpen}
         resident={resident}
         activeAssignment={activeAssignment}
@@ -679,7 +687,7 @@ function FullResidentDetail() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={dischargeOpen} onOpenChange={(v) => { setDischargeOpen(v); if (!v) setDischargeForm(EMPTY_DISCHARGE_FORM); }}>
+      <Dialog open={canTransferDischarge && dischargeOpen} onOpenChange={(v) => { setDischargeOpen(v); if (!v) setDischargeForm(EMPTY_DISCHARGE_FORM); }}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle>Discharge {resident.first_name} {resident.last_name}</DialogTitle>

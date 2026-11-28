@@ -1236,6 +1236,31 @@ export const BILLING_WRITE_ROLES = [
 ];
 
 /**
+ * Functional roles that may NOT transfer or discharge a resident.
+ *
+ * Owner decision 2026-11-28 (Troy): placement agents do not transfer or discharge residents at this time.
+ * transfer_resident() and discharge_resident() are SECURITY INVOKER, so everything they write (final invoices,
+ * ending billing profiles) runs as the caller under row security. With placement_agent out of
+ * can_write_billing_data() those writes are refused, and the result is worse than a refusal: a transfer
+ * completes with no final invoice, a discharge of a private-pay resident reports success and leaves the billing
+ * profile active (live dry run 2026-11-28, supabase/tests/placement_agent_writes/05_live_dry_run_states_and_rpcs.sql).
+ * So the controls are hidden for this role. This is a UI control, not a database one: the RPCs are still
+ * executable by any signed-in login. Every other role (and no role) is unaffected.
+ */
+export const TRANSFER_DISCHARGE_BLOCKED_ROLES = ["placement_agent"];
+
+/**
+ * Returns false only for a role in TRANSFER_DISCHARGE_BLOCKED_ROLES; true for every other value, including null.
+ * Read the REAL role (actualFunctionalRole), like canWriteBillingData: a permission check uses the real identity.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @returns {boolean}
+ */
+export function canTransferOrDischargeResident(functionalRole) {
+  return !TRANSFER_DISCHARGE_BLOCKED_ROLES.includes(functionalRole);
+}
+
+/**
  * Returns true if the given functional role may modify billing/payment data.
  *
  * @param {string|null|undefined} functionalRole

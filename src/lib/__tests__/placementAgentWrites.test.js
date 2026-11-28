@@ -145,8 +145,10 @@ describe("placement agents cannot modify financial records", () => {
     expect(sql).toMatch(/revoke all on function public\.can_write_billing_data\(\) from public, anon/);
   });
 
-  it("the migration header records the transfer / discharge side effect and who must decide, and the dry-run script is committed", () => {
-    expect(sql).toMatch(/OWNER DECISION REQUIRED BEFORE MERGE: transfer and discharge/);
+  it("the migration header records the transfer / discharge side effect and the decision, and the dry-run script is committed", () => {
+    expect(sql).toMatch(/DECIDED 2026-11-28 \(Troy\): placement agents do not transfer or discharge residents/);
+    expect(sql).toContain("canTransferOrDischargeResident");
+    expect(sql).toContain("SECURITY_REVIEW_BACKLOG.md item 10");
     expect(sql).toContain("transfer_resident");
     expect(sql).toContain("discharge_resident");
     expect(sql).toContain("05_live_dry_run_states_and_rpcs.sql");
