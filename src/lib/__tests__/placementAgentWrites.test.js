@@ -1,4 +1,7 @@
-// Holds the client and migration 20261123042919 to one contract.
+// Holds the client and migration 20261128214500 to one contract.
+//
+// RE-SCOPED 2026-11-28: the migration changes ONLY the two gate functions. Draft PR #1240 owns accounting_payment,
+// invoice_line_item, collection_case and collection_effort, and Batch A already closed intercompany_transfer on live.
 //
 // Owner decision 2026-11-23: placement agents should not modify invoices,
 // payments, credit memos, payment allocations, deposit applications,
@@ -14,7 +17,13 @@ import { BILLING_WRITE_ROLES, canWriteBillingData } from "@/lib/permissions";
 
 const root = path.resolve(__dirname, "../../..");
 const read = (p) => fs.readFileSync(path.join(root, p), "utf8");
-const sql = read("supabase/migrations/20261123042919_placement_agent_no_financial_writes.sql");
+const MIGRATION = "supabase/migrations/20261128214500_placement_agent_no_financial_writes.sql";
+const sql = read(MIGRATION);
+// the executable statements only: the header is prose and mentions the tables it deliberately does NOT touch
+const code = sql
+  .split("\n")
+  .filter((l) => !l.trim().startsWith("--"))
+  .join("\n");
 
 const fnBody = (name) => {
   const start = sql.indexOf(`create or replace function public.${name}`);
@@ -97,20 +106,38 @@ describe("placement agents cannot modify financial records", () => {
     expect(src.slice(i, i + 220)).toMatch(/if \(!canSeeBilling\) return;/);
   });
 
+  it("the migration creates, drops or alters NO policy, table or row-security setting (so it cannot collide with #1240)", () => {
+    expect(code).not.toMatch(/create\s+policy/i);
+    expect(code).not.toMatch(/drop\s+policy/i);
+    expect(code).not.toMatch(/alter\s+table/i);
+    expect(code).not.toMatch(/create\s+table/i);
+    expect(code).not.toMatch(/\bgrant\b[^;]*\bon\s+(table\s+)?public\.(?!can_)/i);
+  });
+
   it.each([
     "accounting_payment",
     "invoice_line_item",
     "collection_case",
     "collection_effort",
     "intercompany_transfer",
-  ])("%s writes are gated and its reads are left open", (table) => {
-    expect(sql).toContain(table);
-    // every table gets a plain SELECT policy so reads do not move
-    expect(sql).toMatch(/for select to authenticated using \(true\)/);
+    "billing_audit_log",
+  ])("the executable statements never mention %s (owned by #1240 or already closed by Batch A)", (table) => {
+    expect(code).not.toContain(table);
   });
 
-  it("intercompany_transfer has RLS enabled, having had none at all", () => {
-    expect(sql).toMatch(/alter table public\.intercompany_transfer enable row level security/);
+  it("it only ever (re)defines the two gate functions", () => {
+    const defs = [...code.matchAll(/create or replace function public\.([a-z_]+)/g)].map((m) => m[1]).sort();
+    expect(defs).toEqual(["can_read_billing_data", "can_write_billing_data"]);
+  });
+
+  it("no other migration in the repository creates a policy of the same name as another open money migration", () => {
+    // If #1240's migration is in this checkout, no policy name may be created by both files.
+    const dir = path.join(root, "supabase/migrations");
+    const money = fs.readdirSync(dir).filter((f) => f.endsWith("_rls_close_money_billing_tables.sql"));
+    if (money.length === 0) return;
+    const names = (t) => [...t.matchAll(/create policy (\w+)/gi)].map((m) => m[1]);
+    const theirs = new Set(names(fs.readFileSync(path.join(dir, money[0]), "utf8")));
+    expect(names(code).filter((n) => theirs.has(n))).toEqual([]);
   });
 
   it("the migration revokes PUBLIC and anon on both predicates", () => {
@@ -118,20 +145,23 @@ describe("placement agents cannot modify financial records", () => {
     expect(sql).toMatch(/revoke all on function public\.can_write_billing_data\(\) from public, anon/);
   });
 
-  it("the migration does not weaken the earlier billing/invoice gates", () => {
-    expect(sql).not.toMatch(/drop policy[^\n]*billing_profile/);
-    expect(sql).not.toMatch(/drop policy[^\n]*accounting_invoice/);
-    expect(sql).not.toMatch(/drop policy[^\n]*payer_alias/);
+  it("the live dry run embeds the migration text verbatim", () => {
+    const dry = read("supabase/tests/placement_agent_writes/04_live_dry_run.sql");
+    expect(dry).toContain(sql.trimEnd());
+    expect(dry).toMatch(/raise exception E'ZZDRYRUN/);
   });
 
-  it("the SQL proof is wired into CI", () => {
+  it("the SQL proof is wired into CI and checks both apply orders against #1240", () => {
     expect(read(".github/workflows/verify-migrations.yml")).toContain(
       "scripts/verify-placement-agent-writes-sql.sh",
     );
+    const script = read("scripts/verify-placement-agent-writes-sql.sh");
+    expect(script).toContain("rls_close_money_billing_tables");
+    expect(script).toContain("both orders end in the identical fingerprint");
   });
 
-  it("the proof asserts a placement agent with the accounting department still writes", () => {
-    const proof = read("supabase/tests/placement_agent_writes/01_proof.sql");
-    expect(proof).toMatch(/WITH the accounting department still writes/);
+  it("the fixture keeps a placement agent WITH the accounting department, who still writes via has_finance_access()", () => {
+    const fixture = read("supabase/tests/placement_agent_writes/00_fixture.sql");
+    expect(fixture).toMatch(/placement_agent WITH accounting department',true,true/);
   });
 });

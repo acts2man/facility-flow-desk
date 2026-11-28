@@ -1,0 +1,102 @@
+-- A placement agent may read billing status, not change money.
+--
+-- Owner decision 2026-11-23: placement agents should not modify invoices, payments, credit memos, payment
+-- allocations, deposit applications, intercompany transfers or other financial transactions merely because they
+-- can open a resident.
+--
+-- RE-SCOPED 2026-11-28 (owner decision: draft PR #1240 OWNS the money / billing tables it covers).
+-- This file used to be stamped 20261123042919 and also rewrote the policies on accounting_payment, invoice_line_item,
+-- collection_case, collection_effort and intercompany_transfer. It no longer touches ANY table, policy, grant or row
+-- security setting, for these reasons (tags: [V] read from live 2026-11-28, [I] inferred):
+--   * accounting_payment, invoice_line_item, collection_case, collection_effort: #1240
+--     (20261128010000_rls_close_money_billing_tables.sql) creates policies with the SAME names this file used
+--     (invoice_line_item_select/insert/update/delete_*, accounting_payment_select_authenticated), and a second set
+--     on the other tables. Whichever applied second would fail with 42710 (duplicate policy) or leave two competing
+--     policy sets that #1240's own self-check rejects. #1240 owns them. [V: both files read]
+--   * intercompany_transfer: ALREADY CLOSED on live by Batch A (20261124142100_rls_close_batch_a_money_tables.sql):
+--     row security on, four policies intercompany_transfer_{select,insert,update,delete}_finance_seat on
+--     can_use_billing_money_tables(), which excludes placement agents and Team Leads. [V: pg_policy]
+--     The old section here (open SELECT using (true) + can_write_billing_data() writes) would have WIDENED that table:
+--     any signed-in login could read it again and compliance_manager could write it. Removed, not merely deferred. [V/I]
+--
+-- WHAT THIS FILE STILL DOES: it changes WHO IS IN TWO GATE FUNCTIONS and nothing else.
+--   * public.can_write_billing_data()  loses 'placement_agent'.
+--   * public.can_read_billing_data()   stops delegating to it and carries its OWN list, which still includes
+--     'placement_agent', so every READ is unchanged (Pipeline.jsx reads billing_profile.billing_setup_complete / status
+--     through it).
+-- Policies live today that call can_write_billing_data(): accounting_invoice (insert/update/delete),
+-- billing_profile (insert/update/delete), payer_alias (insert/update/delete); and can_read_billing_data():
+-- billing_profile and payer_alias SELECT. [V: pg_policy; no function body in public references either gate.]
+-- So the effective change is: a placement agent can no longer insert, change or delete an invoice header, a billing
+-- profile or a payer alias, and keeps every read. #1240 reuses can_write_billing_data() for invoice_line_item and the
+-- billing_audit_log insert, so once both merge, those follow this change with no further edit (and with no collision).
+--
+-- has_finance_access() is still the first arm of can_write_billing_data(), so a placement agent who also holds the
+-- accounting department keeps write access by that route, exactly as any other seat does.
+--
+-- WHAT THIS DOES NOT DO: it does not restrict accounting_payment, collection_*, invoice_line_item or the other tables
+-- #1240 covers. Until #1240 is applied those still carry authenticated_all on live, and a placement agent can write them
+-- from the resident Billing tab unless the (separate, client-side) tab gate in this PR hides it. [V]
+--
+-- ORDER WITH #1240: independent. This file creates and drops no policy, so it cannot collide with #1240 in either apply
+-- order (proved on a throwaway cluster: scripts/verify-placement-agent-writes-sql.sh). LEDGER: this file's version is later
+-- than every migration open at 2026-11-28 (highest: 20261128175000, #1245). #1240's own version (20261128010000) is EARLIER;
+-- if this merges first, the deploy refuses #1240 until it is re-stamped (CLAUDE.md section 0A rule 3). Merge #1240 first, or
+-- re-stamp it.
+
+-- ---------------------------------------------------------------- the reads
+-- Today's membership, frozen as its own list. Changing who may write no longer changes who may read.
+create or replace function public.can_read_billing_data()
+returns boolean
+language sql
+stable
+security definer
+set search_path to 'public'
+as $fn$
+  select public.has_finance_access()
+     or exists (
+       select 1 from public.user_profile up
+        left join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
+        where up.id = auth.uid() and up.is_active = true
+          and (up.role = 'admin' or up.is_admin = true
+               or fa.assigned_role in ('executive_director', 'office_manager', 'compliance_manager', 'app_manager',
+                                       'accounting_manager', 'resident_services_coordinator', 'placement_agent'))
+     );
+$fn$;
+
+comment on function public.can_read_billing_data() is
+  'Read gate for billing_profile, payer_alias and accounting_invoice. Keeps '
+  'placement_agent, which needs billing_setup_complete on the pipeline board. '
+  'Deliberately a separate list from can_write_billing_data().';
+
+revoke all on function public.can_read_billing_data() from public, anon;
+grant execute on function public.can_read_billing_data() to authenticated, service_role;
+
+-- --------------------------------------------------------------- the writes
+-- Identical to the live body with 'placement_agent' removed. Nothing else changes.
+create or replace function public.can_write_billing_data()
+returns boolean
+language sql
+stable
+security definer
+set search_path to 'public'
+as $fn$
+  -- The established finance predicate, not re-implemented.
+  select public.has_finance_access()
+     or exists (
+       select 1 from public.user_profile up
+        left join public.functional_assignment fa on lower(fa.user_email) = lower(up.email)
+        where up.id = auth.uid() and up.is_active = true
+          and (up.role = 'admin' or up.is_admin = true
+               or fa.assigned_role in ('executive_director', 'office_manager', 'compliance_manager', 'app_manager',
+                                       'accounting_manager', 'resident_services_coordinator'))
+     );
+$fn$;
+
+comment on function public.can_write_billing_data() is
+  'Write gate for the billing and payment tables. placement_agent was removed '
+  '2026-11-23 by owner decision: it may read billing status but not change '
+  'money. Reads use can_read_billing_data(), which still includes it.';
+
+revoke all on function public.can_write_billing_data() from public, anon;
+grant execute on function public.can_write_billing_data() to authenticated, service_role;

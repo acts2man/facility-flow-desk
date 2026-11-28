@@ -205,6 +205,27 @@ figures. Both are **reads**, and both are satisfied by the operational view.
 say whether Mike Her or Jose Aranda has in fact been editing billing. Confirm with the owner, then it is a
 one-migration, one-tab change with the existing proof extended per seat.
 
+## 9. Money-moving RPCs that any signed-in login can call (2026-11-28)
+
+Read from live 2026-11-28. The following are SECURITY DEFINER, `EXECUTE` granted to `authenticated`, **no** execute for `anon`
+(closed since 2026-11-23), and their bodies reference none of `has_finance_access`, `can_write_billing_data`,
+`can_use_billing_money_tables`, `_has_functional_role` or `can_run_payout`. The caller is at most recorded, never
+checked (`edit_payment_amount` reads the JWT `email` claim; `stop_bed_lease_payouts` reads `auth.uid()` to stamp an actor):
+
+| Function | Note |
+|---|---|
+| `edit_payment_amount(uuid, numeric, text)` | records the actor from the JWT `email` claim, never authorizes one; changes a payment's amount and the invoice balance |
+| `claim_invoice_number(...)` (both overloads) | consumes an invoice number; the long overload creates a draft invoice |
+| `get_billing_rate_history(uuid)` | reads a billing profile's rate history |
+| `payment_plan_period_status(uuid, date)` | reads |
+| `sync_resident_billing_flags(uuid)` | writes billing flags |
+| `stop_bed_lease_payouts(uuid, date)` | **Bed Lease is an owner decision: no write gate, reaching the route is the access (CLAUDE.md).** Do not add a role gate without overturning it. |
+
+They bypass RLS by design, so neither the placement-agent migration (`20261128214500`) nor #1240 affects them. **Until they are
+gated, a placement agent can still change a payment's amount through `edit_payment_amount`.** Fixing each means reproducing the
+live body verbatim with a gate prepended and md5-verifying it (the `suggest_billing_rate` pattern); that needs its own review and
+the owner's choice of gate per function. Not done here.
+
 ---
 
 ## How to use this document

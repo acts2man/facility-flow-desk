@@ -159,7 +159,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/verify-lead-intake-required-sql.sh
 
-      - name: placement agents cannot modify financial records (write predicate drops placement_agent while the read predicate keeps it, payment / line item / collection / intercompany writes gated, intercompany RLS enabled) proofs
+      - name: placement agents cannot modify billing (gate functions only - write predicate drops placement_agent while the read predicate keeps it; no policy created, so no collision with #1240 in either apply order) proofs
         if: ${{ !cancelled() }}
         run: bash scripts/verify-placement-agent-writes-sql.sh
 
