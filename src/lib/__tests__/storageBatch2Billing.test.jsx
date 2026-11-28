@@ -6,6 +6,7 @@ import path from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { SIGN_ON_READ_BUCKETS, clearSignedUrlCache } from "@/lib/storageUrls";
+import { ENFORCED_READ_GATES } from "@/lib/storageReadAccess";
 import { openableAttachmentUrls, isBillingDocumentLink } from "@/hooks/useCanReadBillingDocuments";
 import StorageLink from "@/components/ui/StorageLink";
 import PaymentAttachmentLinks from "@/components/billing/PaymentAttachmentLinks";
@@ -110,6 +111,9 @@ async function click(node, init = {}) {
 let tab;
 let openSpy;
 beforeEach(() => {
+  // The hide rule is a switch that ships OFF (see "SWITCH OFF" at the end). Every test above that section is about the
+  // rule once it is ON, which is how stage 2b leaves it.
+  ENFORCED_READ_GATES.add("billing-documents");
   clearSignedUrlCache();
   createSignedUrl.mockReset();
   invokeFn.mockReset();
@@ -119,6 +123,7 @@ beforeEach(() => {
   auth.current = null;
 });
 afterEach(async () => {
+  ENFORCED_READ_GATES.clear();
   for (const m of mounted) await act(async () => m.root.unmount());
   mounted = [];
   document.body.innerHTML = "";
@@ -646,5 +651,55 @@ describe("W9StatusCard (Vendors): the View button is PIN-gated, and opens throug
     await settle();
     expect(openSpy).toHaveBeenCalledWith(old, "_blank", "noopener,noreferrer");
     expect(createSignedUrl).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// SWITCH OFF: the state this pull request ships in. Fully behavior-neutral: every seat sees every billing link, every
+// whole-affordance (paperclip, count, "Attachments:" block, invoice button, W-9 View) is shown. Stage 2b adds
+// 'billing-documents' to ENFORCED_READ_GATES; nothing else changes the rule.
+// ---------------------------------------------------------------------------------------------------------------------
+describe("SWITCH OFF (as shipped): the hide does not apply to any seat", () => {
+  beforeEach(() => {
+    ENFORCED_READ_GATES.clear();
+  });
+
+  it("the shipped source has no gate enforced", () => {
+    const src = read("src/lib/storageReadAccess.js").split("\n").filter((l) => !l.trim().startsWith("*") && !l.trim().startsWith("//")).join("\n");
+    expect(src).toMatch(/export const ENFORCED_READ_GATES = new Set\(\[\]\);/);
+  });
+
+  for (const [seatName, s] of Object.entries(SEATS)) {
+    it(`${seatName}: PaymentPaperclip, PaymentAttachmentLinks, InvoiceAttachmentsButton, EffortAttachments, ReceiptLink and ExistingAttachmentRow all render`, async () => {
+      loginAs(s);
+      signOk();
+      const urls = [SHAPES[1].url, SHAPES[2].url];
+      expect((await mount(<PaymentPaperclip urls={urls} />)).querySelector("a")?.textContent).toBe("(2)");
+      expect((await mount(<PaymentAttachmentLinks urls={urls} />)).textContent).toContain("Attachments:");
+      const invoice = { id: "inv-1", number: "X", attachment_urls: [SHAPES[0].url] };
+      expect((await mount(<InvoiceAttachmentsButton invoice={invoice} residentId="r1" />)).querySelector("button")).toBeTruthy();
+      expect((await mount(<EffortAttachments urls={[SHAPES[3].url]} />)).querySelector("a")).toBeTruthy();
+      const rl = await mount(<ReceiptLink url={SHAPES[2].url} fallback={<span>Receipt on file</span>}>View Receipt</ReceiptLink>);
+      expect(rl.querySelector("a")?.textContent).toBe("View Receipt");
+      // a PDF, so there is no image thumbnail (a thumbnail is signed when it is rendered, by design)
+      const row = await mount(<ExistingAttachmentRow url={SHAPES[0].url} label="Check Image 1" onRemove={() => {}} />);
+      expect(row.querySelector("a")).toBeTruthy();
+      expect(createSignedUrl).not.toHaveBeenCalled(); // nothing is signed at render
+    });
+
+    it(`${seatName}: a click on a billing link still opens it signed (the bucket is in the signed set)`, async () => {
+      loginAs(s);
+      signOk();
+      const host = await mount(<ReceiptLink url={SHAPES[1].url}>View</ReceiptLink>);
+      await click(host.querySelector("a"));
+      expect(createSignedUrl).toHaveBeenCalledWith(SHAPES[1].path, 3600);
+      expect(tab.location.href).toBe(signedFor(SHAPES[1].path));
+    });
+  }
+
+  it("no AuthProvider (a static render) also shows the link while the switch is off", async () => {
+    auth.current = null;
+    const host = await mount(<PaymentPaperclip urls={[SHAPES[1].url]} />);
+    expect(host.querySelector("a")).toBeTruthy();
   });
 });

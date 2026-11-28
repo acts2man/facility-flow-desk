@@ -1,5 +1,5 @@
 import { useAuth } from '@/lib/AuthContext';
-import { canReadBillingDocuments } from '@/lib/storageReadAccess';
+import { canReadBillingDocuments, isReadGateEnforced } from '@/lib/storageReadAccess';
 import { resolveStorageRef } from '@/lib/storageUrls';
 
 /**
@@ -8,7 +8,11 @@ import { resolveStorageRef } from '@/lib/storageUrls';
  * (paperclip, count, "Attachments" block, upload button) that would otherwise be left empty or useless.
  *
  * Uses the REAL login's values (actual*), never the "view as" ones: Storage is checked against the real session.
- * Outside an AuthProvider (a unit test, a static render) there is no login to ask, so the answer is "no".
+ * Outside an AuthProvider (a unit test, a static render) there is no login to ask, so the answer is "no" once the gate is
+ * enforced.
+ *
+ * THE SWITCH (src/lib/storageReadAccess.js ENFORCED_READ_GATES): while 'billing-documents' is not listed there, the answer
+ * is "yes" for everyone, so the screens behave exactly as before this code existed.
  *
  * @returns {boolean}
  */
@@ -19,6 +23,8 @@ export function useCanReadBillingDocuments() {
   } catch {
     auth = null;
   }
+  // THE SWITCH: until 'billing-documents' is in ENFORCED_READ_GATES (stage 2b), every login may open these files.
+  if (!isReadGateEnforced('billing-documents')) return true;
   if (!auth) return false;
   return canReadBillingDocuments({
     functionalRole: auth.actualFunctionalRole ?? null,
