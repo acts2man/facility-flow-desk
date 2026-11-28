@@ -1,4 +1,4 @@
-// People lane follow-up: eleven columns of public.staff_directory are blank for seats the owner did not approve (owner answers 2026-11-28).
+// People lane follow-up: TWELVE columns of public.staff_directory are blank for seats the owner did not approve (owner answers 2026-11-28).
 // These tests read the COMMITTED migration, rollback and proofs, so a drift between them and the app's own permission lists fails here.
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
@@ -55,13 +55,18 @@ describe("migration placement and shape", () => {
     expect(v > "20261128131137").toBe(true);
   });
 
-  it("keeps the same 31 columns in the same order as the prior migration's view, and gates exactly the eleven named columns", () => {
+  it("keeps the same 31 columns in the same order as the prior migration's view, and gates exactly the twelve named columns", () => {
     const before = viewItems(PRIOR).map(colName);
     const after = viewItems(SQL).map(colName);
     expect(after).toEqual(before);
     expect(after.length).toBe(31);
     const gated = viewItems(SQL).filter((i) => /^case when /i.test(i)).map(colName).sort();
     expect(gated).toEqual(Object.keys(COLUMN_GATES).sort());
+    expect(gated.length).toBe(12); // owner review 2026-11-28: it is TWELVE (1 tax + 1 notes + 1 flag + 3 reason/by/at + 6 bounce), not eleven
+  });
+
+  it("never says 'eleven' for the gated columns anywhere in the migration, rollback, proofs or runner", () => {
+    for (const text of [MIG, RB, PROOF, DRY, fs.readFileSync(path.join(ROOT, "scripts/verify-staff-directory-field-visibility-sql.sh"), "utf8")]) expect(text).not.toMatch(/\beleven\b/i);
   });
 
   it("each gated column is exactly `case when (select public.<its gate>()) then <col> end as <col>`, and no other column carries a CASE", () => {
@@ -88,11 +93,16 @@ describe("migration placement and shape", () => {
 
   it("states the review requirement, the known staff_editor residual, and the ledger ordering in the file", () => {
     expect(MIG).toMatch(/INDEPENDENT REVIEW REQUIRED BEFORE MERGE/);
-    expect(MIG).toMatch(/KNOWN RESIDUAL/);
+    expect(MIG).toMatch(/KNOWN RESIDUAL \(named, owner\s+--\s+decision 2026-11-28: NOT tightened in this PR, follow-up needed\)/);
+    expect(MIG).toMatch(/ALL TWELVE columns through/);
+    expect(MIG).toMatch(/FOLLOW-UP: give those seats a read path/);
     expect(MIG).toMatch(/20261128131037/);
     expect(MIG).toMatch(/service_role/);
   });
 });
+
+// Owner decision 2026-11-28 (review of PR #1245): the two PAGE tokens see the do-not-rehire FLAG and the bounce columns, nothing else.
+const PAGE_TOKENS = ["Workforce:staff-directory", "Workforce:staff-data-health"];
 
 describe("the five seat tests are the owner's lists (2026-11-28)", () => {
   it("every function is SECURITY DEFINER, pinned, revoked from PUBLIC and anon, executable by authenticated and service_role only", () => {
@@ -133,7 +143,8 @@ describe("the five seat tests are the owner's lists (2026-11-28)", () => {
     const sched = arrays(SCHED.slice(SCHED.indexOf("function public.can_write_schedule_rows")));
     const g = gate("can_see_staff_dnr_flag");
     expect(g.roles.sort()).toEqual([...FIVE].sort());
-    for (const t of ["Workforce", "Workforce:scheduling", "Workforce:timesheets"]) expect(g.tokens).toContain(t);
+    for (const t of ["Workforce", "Workforce:scheduling", "Workforce:timesheets", ...PAGE_TOKENS]) expect(g.tokens).toContain(t);
+    expect([...g.tokens].sort()).toEqual(["Workforce", "Workforce:scheduling", "Workforce:staff-data-health", "Workforce:staff-directory", "Workforce:timesheets"]);
     // the tokens can_write_schedule_rows() grants are all in the flag gate; the proof's reason for this is that the pickers use !do_not_rehire
     const schedTokens = SCHED.slice(SCHED.indexOf("function public.can_write_schedule_rows")).match(/tok in \(([^)]*)\)/)[1].match(/'[^']+'/g).map((x) => x.slice(1, -1));
     for (const t of schedTokens) expect(g.tokens).toContain(t);
@@ -148,7 +159,33 @@ describe("the five seat tests are the owner's lists (2026-11-28)", () => {
   it("email bounce fields: staff managers + schedulers + home_director + the unavailability and timecard-approval tab tokens", () => {
     const g = gate("can_see_staff_email_bounce");
     expect(g.roles.sort()).toEqual([...FIVE].sort());
-    expect(g.tokens.sort()).toEqual(["Workforce", "Workforce:scheduling", "Workforce:timecard-approval", "Workforce:timesheets", "Workforce:unavailability"]);
+    expect(g.tokens.sort()).toEqual(["Workforce", "Workforce:scheduling", "Workforce:staff-data-health", "Workforce:staff-directory", "Workforce:timecard-approval", "Workforce:timesheets", "Workforce:unavailability"]);
+  });
+
+  it("the two page tokens reach ONLY the flag and the bounce columns: not notes, not reason/by/at, not tax_id_type", () => {
+    expect(PAGE_TOKENS.sort()).toEqual(["Workforce:staff-data-health", "Workforce:staff-directory"]);
+    for (const t of PAGE_TOKENS) {
+      expect(gate("can_see_staff_dnr_flag").tokens).toContain(t);
+      expect(gate("can_see_staff_email_bounce").tokens).toContain(t);
+      for (const fn of ["can_see_staff_notes", "can_see_staff_dnr_detail", "can_see_staff_tax_id_type"]) expect(gate(fn).tokens).not.toContain(t);
+    }
+    // and no OTHER Workforce child was widened by this change (training, time-clock, attendance-*, scheduling-adjacent pages stay blank)
+    const allowed = new Set(["scheduling", "timesheets", "unavailability", "timecard-approval", "staff-directory", "staff-data-health"]);
+    for (const fn of ["can_see_staff_dnr_flag", "can_see_staff_email_bounce"]) {
+      for (const t of gate(fn).tokens.filter((x) => x.startsWith("Workforce:"))) expect(allowed.has(t.split(":")[1])).toBe(true);
+    }
+    expect(MIG).toMatch(/Owner decision 2026-11-28: compliance_manager \(Team Lead\) and home_director STAY in the notes and reason \/ by \/ at gates/);
+  });
+
+  it("the pages those two tokens open really read the flag / bounce columns (why the tokens are in the gates)", () => {
+    const children = Object.fromEntries(TAB_CHILDREN.Workforce.map((c) => [c.key, c.paths]));
+    expect(children["staff-directory"]).toEqual(expect.arrayContaining(["/staff", "/staff-import"]));
+    expect(children["staff-data-health"]).toEqual(["/staff-data-health"]);
+    const read = (f) => fs.readFileSync(path.join(ROOT, f), "utf8");
+    expect(read("src/pages/Staff.jsx")).toMatch(/do_not_rehire/);
+    expect(read("src/pages/StaffImport.jsx")).toMatch(/do_not_rehire: true/);
+    expect(read("src/pages/StaffDataHealth.jsx")).toMatch(/do_not_rehire: true/);
+    expect(read("src/lib/staffDataHealth.js")).toMatch(/email_bounced_at/);
   });
 
   it("every 'Workforce:<key>' token used is a real child key in TAB_CHILDREN.Workforce, so a typo cannot silently grant nobody", () => {
@@ -180,16 +217,34 @@ describe("rollback and proofs", () => {
     for (const s of ["app_manager", "office_manager", "compliance_manager (Team Lead)", "home_director", "care_home_director (legacy)", "accounting_manager",
       "resident_services_coordinator", "caregiver", "it_department", "platform admin, no functional role", "caregiver + tab Workforce:unavailability",
       "caregiver + tab Workforce:timecard-approval", "caregiver + tab Workforce:scheduling", "inactive app_manager",
-      "office_manager in accounting dept (like live)", "executive_director, not a platform admin", "inactive executive_director (like Mark and Javier on live)"]) expect(PROOF).toContain(`'${s}'`);
+      "office_manager in accounting dept (like live)", "executive_director, not a platform admin", "inactive executive_director (like Mark and Javier on live)",
+      "caregiver + ONLY tab Workforce:staff-directory", "caregiver + ONLY tab Workforce:staff-data-health", "caregiver + BOTH new tokens", "INACTIVE caregiver + both new tokens",
+      "placement_agent + ONLY tab Workforce:staff-data-health", "caregiver + tab Workforce:time-clock", "caregiver + tab Workforce:attendance-alerts",
+      "caregiver + tab Workforce:staff (typo)", "caregiver + tab workforce:staff-directory (case)"]) expect(PROOF).toContain(`'${s}'`);
     expect(PROOF).toMatch(/KNOWN RESIDUAL/);
     expect(PROOF).toMatch(/\\i :rb/);
     expect(PROOF).toMatch(/idempotent/);
-    expect(fs.readFileSync(path.join(ROOT, "scripts/verify-staff-directory-field-visibility-sql.sh"), "utf8")).toMatch(/-ge 200/);
+    expect(fs.readFileSync(path.join(ROOT, "scripts/verify-staff-directory-field-visibility-sql.sh"), "utf8")).toMatch(/-ge 359/);
+  });
+
+  it("the proof reads the ACL of every one of the five functions back (no PUBLIC grantee, no anon grantee, exactly postgres + authenticated + service_role, EXECUTE only)", () => {
+    expect(PROOF).toMatch(/aclexplode\(p\.proacl\)/);
+    expect(PROOF).toMatch(/ACL read-back: no PUBLIC grantee/);
+    expect(PROOF).toMatch(/ACL read-back: no anon grantee/);
+    expect(PROOF).toMatch(/array\['authenticated','postgres','service_role'\]/);
+    expect(PROOF).toMatch(/foreach f in array array\['can_see_staff_tax_id_type','can_see_staff_notes','can_see_staff_dnr_flag','can_see_staff_dnr_detail','can_see_staff_email_bounce'\]/);
   });
 
   it("the live dry run always ends in RAISE EXCEPTION and never commits", () => {
     expect(DRY).toMatch(/raise exception 'STAFF-DIRECTORY-VISIBILITY DRY RUN/);
     expect(DRY).not.toMatch(/^\s*commit\s*;/im);
+  });
+
+  it("the live dry run reads back the ACL of the five functions (no PUBLIC, no anon, exactly postgres + authenticated + service_role) and the scoped seats", () => {
+    expect(DRY).toMatch(/aclexplode\(p\.proacl\)/);
+    expect(DRY).toMatch(/grantee = 0/);
+    expect(DRY).toMatch(/'anon'::regrole/);
+    expect(DRY).toMatch(/array\['authenticated','postgres','service_role'\]/);
   });
 });
 
@@ -232,6 +287,8 @@ describe("the live dry run embeds exactly the committed migration", () => {
     for (const s of ["SIM home_director", "SIM resident_services_coordinator (primary)", "SIM caregiver + tab Workforce:unavailability",
       "SIM caregiver + tab Workforce:timecard-approval", "SIM platform admin, no functional role", "SIM inactive app_manager",
       "SIM office_manager (no accounting dept): NOT an executive", "SIM office_manager in accounting dept (like the live one)",
-      "SIM executive_director (not a platform admin)", "REAL-INACTIVE"]) expect(DRY).toContain(s);
+      "SIM executive_director (not a platform admin)", "REAL-INACTIVE",
+      "SIM caregiver + ONLY tab Workforce:staff-directory", "SIM caregiver + ONLY tab Workforce:staff-data-health", "SIM caregiver + BOTH new tokens",
+      "SIM caregiver + tab Workforce:time-clock", "SIM caregiver + tab Workforce:staff (typo, negative)"]) expect(DRY).toContain(s);
   });
 });

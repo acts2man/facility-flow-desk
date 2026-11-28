@@ -8,6 +8,10 @@
 -- Observable signals on live data: tax_id_type (non-null count), notes (non-null count), do_not_rehire (NOT NULL, so 175 when visible, 0 when
 -- blank), reason+by+at (non-null counts), email_bounce_count (NOT NULL, so every row when visible, 0 when blank). Live has 0 bouncing rows, so the
 -- bounce signal is the NOT NULL count column; the six bounce columns share one gate, which the throwaway proof exercises with real bounce values.
+-- Added 2026-11-28 (review of PR #1245): the gated set is TWELVE columns. After the migration is applied inside the rollback, ONE seeded
+-- staff row (inserted with triggers off, rolled back with everything) carries a value in all twelve, and every seat's 12 columns are read off it one
+-- by one and compared with the owner's matrix, so a column that is gated by the wrong function is caught cell by cell, not by a group count. The five
+-- functions' ACLs are read back with aclexplode (no PUBLIC grantee, no anon grantee, exactly postgres + authenticated + service_role, EXECUTE only).
 -- The statements between the two $mig$ markers are the migration's with comments removed; src/lib/__tests__/staffDirectoryFieldVisibility.test.js
 -- fails if they stop matching the committed file (regenerate: see scripts note in the PR).
 do $dry$
@@ -31,6 +35,14 @@ declare
     {"label":"SIM caregiver + tab Workforce:unavailability","role":"caregiver","tabs":["Workforce:unavailability"],"exp":[false,false,false,false,true]},
     {"label":"SIM caregiver + tab Workforce:timecard-approval","role":"caregiver","tabs":["Workforce:timecard-approval"],"exp":[false,false,false,false,true]},
     {"label":"SIM caregiver + tab Workforce:training (negative)","role":"caregiver","tabs":["Workforce:training"],"exp":[false,false,false,false,false]},
+    {"label":"SIM caregiver + ONLY tab Workforce:staff-directory","role":"caregiver","tabs":["Workforce:staff-directory"],"exp":[false,false,true,false,true]},
+    {"label":"SIM caregiver + ONLY tab Workforce:staff-data-health","role":"caregiver","tabs":["Workforce:staff-data-health"],"exp":[false,false,true,false,true]},
+    {"label":"SIM caregiver + BOTH new tokens","role":"caregiver","tabs":["Workforce:staff-directory","Workforce:staff-data-health"],"exp":[false,false,true,false,true]},
+    {"label":"SIM INACTIVE caregiver + both new tokens","role":"caregiver","tabs":["Workforce:staff-directory","Workforce:staff-data-health"],"inactive":true,"exp":[false,false,false,false,false]},
+    {"label":"SIM home_director + ONLY tab Workforce:staff-data-health","role":"home_director","tabs":["Workforce:staff-data-health"],"exp":[false,true,true,true,true]},
+    {"label":"SIM caregiver + tab Workforce:time-clock (negative)","role":"caregiver","tabs":["Workforce:time-clock"],"exp":[false,false,false,false,false]},
+    {"label":"SIM caregiver + tab Workforce:attendance-alerts (negative)","role":"caregiver","tabs":["Workforce:attendance-alerts"],"exp":[false,false,false,false,false]},
+    {"label":"SIM caregiver + tab Workforce:staff (typo, negative)","role":"caregiver","tabs":["Workforce:staff"],"exp":[false,false,false,false,false]},
     {"label":"SIM caregiver in accounting department (finance)","role":"caregiver","depts":["accounting"],"exp":[true,false,false,false,false]},
     {"label":"SIM platform admin, no functional role","role":null,"platform":"admin","exp":[true,true,true,true,true]},
     {"label":"SIM inactive app_manager","role":"app_manager","inactive":true,"exp":[false,false,false,false,false]},
@@ -46,7 +58,9 @@ declare
     "56359539":[false,false,false,false,false], "cef8117f":[false,false,false,false,false] } $rx$::jsonb;
   grp text[] := array['tax_id_type','notes','do_not_rehire flag','reason+by+at','email_bounce_count'];
   i int;
+  seed uuid := gen_random_uuid(); j jsonb; v_bits text; v_ebits text; f text;
 begin
+  execute 'create function pg_temp.bits(j jsonb) returns text language sql as $f$ select string_agg(case when jsonb_typeof(j->c) = ''null'' or j->c is null then ''0'' else ''1'' end, '''' order by ord) from unnest(array[''tax_id_type'',''notes'',''do_not_rehire'',''do_not_rehire_reason'',''do_not_rehire_by'',''do_not_rehire_at'',''email_bounced_at'',''email_bounce_reason'',''email_bounce_detail'',''email_bounce_count'',''email_last_bounce_at'',''email_delivery_delayed_at'']) with ordinality u(c, ord) $f$';
   -- real seats
   for r in select up.id, left(up.id::text, 8) u8, coalesce(normalize_role(fa.assigned_role), '(none)') fr, up.role pr
              from user_profile up left join functional_assignment fa on lower(fa.user_email) = lower(up.email)
@@ -111,7 +125,7 @@ $fn$;
 create or replace function public.can_see_staff_dnr_flag()
 returns boolean language sql stable security definer set search_path to 'public' as $fn$
   select public.batch_c_seat(array['app_manager','executive_director','office_manager','compliance_manager','home_director'],
-                             array['Workforce','Workforce:scheduling','Workforce:timesheets']);
+                             array['Workforce','Workforce:scheduling','Workforce:timesheets','Workforce:staff-directory','Workforce:staff-data-health']);
 $fn$;
 
 create or replace function public.can_see_staff_dnr_detail()
@@ -123,7 +137,8 @@ $fn$;
 create or replace function public.can_see_staff_email_bounce()
 returns boolean language sql stable security definer set search_path to 'public' as $fn$
   select public.batch_c_seat(array['app_manager','executive_director','office_manager','compliance_manager','home_director'],
-                             array['Workforce','Workforce:scheduling','Workforce:timesheets','Workforce:unavailability','Workforce:timecard-approval']);
+                             array['Workforce','Workforce:scheduling','Workforce:timesheets','Workforce:unavailability','Workforce:timecard-approval',
+                                   'Workforce:staff-directory','Workforce:staff-data-health']);
 $fn$;
 
 revoke all on function public.can_see_staff_tax_id_type() from public, anon;
@@ -219,6 +234,35 @@ $chk$;
     if not has_function_privilege('anon', (array['can_see_staff_tax_id_type','can_see_staff_notes','can_see_staff_dnr_flag','can_see_staff_dnr_detail','can_see_staff_email_bounce'])[i] || '()', 'execute')
        and has_function_privilege('authenticated', (array['can_see_staff_tax_id_type','can_see_staff_notes','can_see_staff_dnr_flag','can_see_staff_dnr_detail','can_see_staff_email_bounce'])[i] || '()', 'execute')
     then v_pass := v_pass + 1; else v_fail := v_fail + 1; v_fails := v_fails || format(' FAIL gate function %s privileges;', i); end if;
+  end loop;
+
+  -- per-cell proof on ONE seeded row (all twelve gated columns carry a value; triggers off; rolled back with the batch)
+  execute 'set local session_replication_role = replica';
+  insert into public.staff (id, first_name, last_name, tax_id_type, notes, do_not_rehire, do_not_rehire_reason, do_not_rehire_by, do_not_rehire_at,
+         email_bounced_at, email_bounce_reason, email_bounce_detail, email_bounce_count, email_last_bounce_at, email_delivery_delayed_at)
+  values (seed, 'ZZDryrun', 'Seed', 'ein', 'seed note', true, 'seed reason', gen_random_uuid(), now(), now(), 'seed', 'seed detail', 3, now(), now());
+  execute 'set local session_replication_role = origin';
+  for s in select * from jsonb_array_elements(seats) loop
+    if jsonb_typeof(s -> 'exp') <> 'array' then continue; end if;
+    perform set_config('request.jwt.claims', json_build_object('sub', s ->> 'uid', 'role', 'authenticated')::text, true);
+    perform set_config('role', 'authenticated', true);
+    select to_jsonb(d) into j from public.staff_directory d where d.id = seed;
+    perform set_config('role', 'postgres', true);
+    v_bits := pg_temp.bits(j);
+    v_ebits := (case when (s -> 'exp' -> 0)::boolean then '1' else '0' end) || (case when (s -> 'exp' -> 1)::boolean then '1' else '0' end)
+            || (case when (s -> 'exp' -> 2)::boolean then '1' else '0' end)
+            || repeat(case when (s -> 'exp' -> 3)::boolean then '1' else '0' end, 3) || repeat(case when (s -> 'exp' -> 4)::boolean then '1' else '0' end, 6);
+    if v_bits = v_ebits then v_pass := v_pass + 1; else v_fail := v_fail + 1; v_fails := v_fails || format(' FAIL [%s] 12-cell read %s expected %s;', s ->> 'label', v_bits, v_ebits); end if;
+  end loop;
+  -- ACL read-back of the five new functions
+  foreach f in array array['can_see_staff_tax_id_type','can_see_staff_notes','can_see_staff_dnr_flag','can_see_staff_dnr_detail','can_see_staff_email_bounce'] loop
+    if not exists (select 1 from pg_proc p, aclexplode(p.proacl) a where p.oid = ('public.' || f || '()')::regprocedure and a.grantee = 0)
+       and not exists (select 1 from pg_proc p, aclexplode(p.proacl) a where p.oid = ('public.' || f || '()')::regprocedure and a.grantee = 'anon'::regrole)
+       and (select array_agg(distinct a.grantee::regrole::text order by a.grantee::regrole::text) from pg_proc p, aclexplode(p.proacl) a where p.oid = ('public.' || f || '()')::regprocedure)
+           = array['authenticated','postgres','service_role']
+       and not exists (select 1 from pg_proc p, aclexplode(p.proacl) a where p.oid = ('public.' || f || '()')::regprocedure and a.privilege_type <> 'EXECUTE')
+       and not has_function_privilege('anon', 'public.' || f || '()', 'execute')
+    then v_pass := v_pass + 1; else v_fail := v_fail + 1; v_fails := v_fails || format(' FAIL ACL read-back of %s (PUBLIC/anon grantee or unexpected grantee/privilege);', f); end if;
   end loop;
 
   raise exception 'STAFF-DIRECTORY-VISIBILITY DRY RUN: pass=% fail=% | base rows=% tax=% notes=% flag=% detail=% bounce=% | view md5 % -> % | %',

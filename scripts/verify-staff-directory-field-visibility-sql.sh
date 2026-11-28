@@ -22,5 +22,5 @@ RB="$(ls "$REPO"/supabase/rollbacks/*_rollback_staff_directory_field_visibility.
 run -d t -q -v prior="$PRIOR" -f "$T/00_fixture.sql" >/dev/null
 run -d t -v mig="$MIG" -v rb="$RB" -f "$T/01_visibility.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR|INFO' | sed 's/^psql:[^ ]* //' | tee "$WORK/out.txt"
 ! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
-[ "$(grep -c PASS "$WORK/out.txt")" -ge 200 ] || { echo "FAIL: fewer than 200 PASS lines"; exit 1; }
+[ "$(grep -c PASS "$WORK/out.txt")" -ge 359 ] || { echo "FAIL: fewer than 359 PASS lines"; exit 1; }
 echo "ALL PROOFS PASSED"

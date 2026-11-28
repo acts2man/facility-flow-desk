@@ -9,7 +9,7 @@
 -- tax-ID type. The previous people PR (20261126031049) removed the PAY columns from it and said these were "a separate decision".
 --
 -- AFTER: `staff_directory` keeps exactly the same 31 columns, in the same order, with the same types, owner and grants (authenticated = SELECT
--- only). Eleven columns become `CASE WHEN <gate> THEN <column> END`: a seat that fails the gate gets NULL in that column, row for row, so
+-- only). TWELVE columns become `CASE WHEN <gate> THEN <column> END`: a seat that fails the gate gets NULL in that column, row for row, so
 -- `select *` keeps working and no screen loses a row. Nothing else about the view changes.
 --
 --   column(s)                                                                     gate (all read auth.uid(); none takes a role from the client)
@@ -33,23 +33,32 @@
 --   notes           app_manager, executive_director, office_manager, compliance_manager (Team Lead) and anyone holding the "Workforce" tab
 --                   (= can_edit_staff_nonpay(), the staff managers), plus home_director.
 --   do_not_rehire   app_manager, executive_director, office_manager, compliance_manager, home_director, AND every seat that schedules
---                   (can_write_schedule_rows(): the "Workforce", "Workforce:scheduling" and "Workforce:timesheets" tab tokens). The scheduling
---                   pickers filter with `!staff.do_not_rehire`; a blank would read as "not flagged" and list people the database then refuses.
+--                   (can_write_schedule_rows(): the "Workforce", "Workforce:scheduling" and "Workforce:timesheets" tab tokens), AND (owner
+--                   decision 2026-11-28) the two page tokens "Workforce:staff-directory" (/staff, /staff/:id, /staff-import) and
+--                   "Workforce:staff-data-health" (/staff-data-health): those pages show the flag, count it, filter on it and reject a DNR match
+--                   on import, and would otherwise show a false all-clear. The scheduling pickers filter with `!staff.do_not_rehire`; a blank
+--                   would read as "not flagged" and list people the database then refuses. The two page tokens get ONLY the flag and the bounce
+--                   columns: not notes, not reason / by / at, not tax_id_type.
 --   do_not_rehire_* app_manager, executive_director, office_manager, compliance_manager, home_director (no tab token).
 --   email_bounce_*  the staff managers and schedulers (the four roles above + "Workforce", "Workforce:scheduling", "Workforce:timesheets"),
---                   home_director, and the "Workforce:unavailability" and "Workforce:timecard-approval" tab tokens.
+--                   home_director, the "Workforce:unavailability" and "Workforce:timecard-approval" tab tokens, and (owner decision 2026-11-28)
+--                   the "Workforce:staff-directory" and "Workforce:staff-data-health" page tokens (the data-health page lists bouncing addresses).
+--   Owner decision 2026-11-28: compliance_manager (Team Lead) and home_director STAY in the notes and reason / by / at gates, as written.
 --
 -- WHAT THIS DOES NOT CHANGE
 --   * `staff_editor` (the non-pay WRITE view, visible only to can_edit_staff_nonpay() seats) still returns every column. It cannot carry the
---     same CASE: an expression column is not automatically updatable, so the editor would stop accepting writes. KNOWN RESIDUAL, to be decided:
---     a Team Lead (compliance_manager) or a "Workforce" tab holder who is not on a gate above can still read that column through
---     `staff_editor` if they ask the API for it. This PR narrows the directory only, as asked; the proof prints this residual so it is not
---     mistaken for closed.
+--     same CASE: an expression column is not automatically updatable, so the editor would stop accepting writes. KNOWN RESIDUAL (named, owner
+--     decision 2026-11-28: NOT tightened in this PR, follow-up needed): every seat that passes can_edit_staff_nonpay() (app_manager,
+--     executive_director, office_manager, compliance_manager and any "Workforce" tab holder) still reads ALL TWELVE columns through
+--     `staff_editor` if it asks the API for them, including tax_id_type for a Team Lead and reason / by / at for a "Workforce" tab holder.
+--     FOLLOW-UP: give those seats a read path that applies the same gates (for example a read-only view with the CASE columns plus a
+--     writable editor that omits them), or move the writes to an RPC. This PR narrows the directory only, as asked; the proof prints this
+--     residual so it is not mistaken for closed.
 --   * The real `staff` table (pay seats only), the scheduling trigger block_schedule_for_do_not_rehire() (SECURITY DEFINER, reads the table, not
 --     this view) and block_reactivate_do_not_rehire() (reads OLD/NEW) are untouched, so a blank in the directory can never let a flagged person
 --     be scheduled or reactivated.
 --   * Edge functions read `staff` as service_role (not this view). service_role bypasses row security but has no auth.uid(), so reading THIS
---     view as service_role would now show these eleven columns blank; no function, trigger or job in the repo does that (checked 2026-11-28).
+--     view as service_role would now show these twelve columns blank; no function, trigger or job in the repo does that (checked 2026-11-28).
 --   * Contact email / phone, aka_names, status and the other columns stay readable by every signed-in login, as today.
 --
 -- PRIVILEGES. CREATE OR REPLACE VIEW keeps the owner and the ACL. The five new functions are SECURITY DEFINER (they must read user_profile /
@@ -78,7 +87,7 @@ $fn$;
 create or replace function public.can_see_staff_dnr_flag()
 returns boolean language sql stable security definer set search_path to 'public' as $fn$
   select public.batch_c_seat(array['app_manager','executive_director','office_manager','compliance_manager','home_director'],
-                             array['Workforce','Workforce:scheduling','Workforce:timesheets']);
+                             array['Workforce','Workforce:scheduling','Workforce:timesheets','Workforce:staff-directory','Workforce:staff-data-health']);
 $fn$;
 
 create or replace function public.can_see_staff_dnr_detail()
@@ -90,7 +99,8 @@ $fn$;
 create or replace function public.can_see_staff_email_bounce()
 returns boolean language sql stable security definer set search_path to 'public' as $fn$
   select public.batch_c_seat(array['app_manager','executive_director','office_manager','compliance_manager','home_director'],
-                             array['Workforce','Workforce:scheduling','Workforce:timesheets','Workforce:unavailability','Workforce:timecard-approval']);
+                             array['Workforce','Workforce:scheduling','Workforce:timesheets','Workforce:unavailability','Workforce:timecard-approval',
+                                   'Workforce:staff-directory','Workforce:staff-data-health']);
 $fn$;
 
 revoke all on function public.can_see_staff_tax_id_type() from public, anon;
@@ -105,7 +115,7 @@ grant execute on function public.can_see_staff_dnr_detail()   to authenticated, 
 grant execute on function public.can_see_staff_email_bounce() to authenticated, service_role;
 
 -- ---------------------------------------------------------------------------------------------------------------------------
--- The directory view. Same column names, order and types as before: only the eleven expressions below change. `(select fn())` makes each
+-- The directory view. Same column names, order and types as before: only the twelve expressions below change. `(select fn())` makes each
 -- gate an InitPlan, evaluated once per query rather than once per row.
 -- ---------------------------------------------------------------------------------------------------------------------------
 create or replace view public.staff_directory as
