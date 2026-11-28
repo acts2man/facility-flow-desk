@@ -11,6 +11,7 @@
 
 import React, { useState } from "react";
 import { base44 } from "@/api/base44Client";
+import { fetchOperationalInvoicesByIds } from "@/lib/invoiceOperationalApi";
 import { useQuery } from "@tanstack/react-query";
 import { MonitorX, RefreshCw } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -54,7 +55,8 @@ export default function PayPortalClientErrors() {
     queryKey: ["pay-portal-client-errors-invoices", invoiceIds.join(",")],
     enabled: invoiceIds.length > 0,
     staleTime: 60_000,
-    queryFn: () => base44.entities.AccountingInvoice.filter({ id: { $in: invoiceIds } }, null, invoiceIds.length),
+    // Limited-data view -- only inv.number is read below.
+    queryFn: () => fetchOperationalInvoicesByIds(invoiceIds),
   });
   const invoiceById = Object.fromEntries(invoices.map((i) => [i.id, i]));
 

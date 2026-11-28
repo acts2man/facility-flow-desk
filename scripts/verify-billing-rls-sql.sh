@@ -20,6 +20,9 @@ run -d t -f "$T/01_write_gate.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee "$WORK
 # Then the limited-read interface on top of it (20261123034500).
 run -d t -q -f "$REPO"/supabase/migrations/*_billing_profile_limited_read.sql >/dev/null
 run -d t -f "$T/02_read_gate.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/out.txt"
+# Then the invoice limited-read interface (20261123041500).
+run -d t -q -f "$REPO"/supabase/migrations/*_accounting_invoice_limited_read.sql >/dev/null
+run -d t -f "$T/03_invoice_read_gate.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee -a "$WORK/out.txt"
 ! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
-[ "$(grep -c PASS "$WORK/out.txt")" -ge 60 ] || { echo "FAIL: fewer than 60 PASS lines"; exit 1; }
+[ "$(grep -c PASS "$WORK/out.txt")" -ge 90 ] || { echo "FAIL: fewer than 90 PASS lines"; exit 1; }
 echo "ALL PROOFS PASSED"

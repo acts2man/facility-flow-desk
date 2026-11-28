@@ -179,7 +179,7 @@ the hook sits above `return <RoleDashboard/>`) and `SystemHealth.jsx`'s. Verifie
 
 **What is still open, and why a migration did not answer it:**
 
-**(a) `accounting_invoice` reads.** Left open deliberately. `/system-health` is reachable by `it_department`, and
+**(a) `accounting_invoice` reads. ANSWERED and implemented 2026-11-23** by migration `20261123041500` (owner decision: IT sees processing/delivery diagnostics, not amounts; `total` is gated inside `accounting_invoice_operational`). The original note read: Left open deliberately. `/system-health` is reachable by `it_department`, and
 `QueuedInvoiceFlush.jsx` displays `inv.total` there today. The other two invoice widgets on that page
 (`AutomationHealthMonitor`, `PayPortalClientErrors`) use only `number` and `scheduled_send_at`, so a view would cover
 them -- but gating invoice reads would remove a figure an IT seat sees now. **Owner question:** should an IT seat see
@@ -204,6 +204,48 @@ figures. Both are **reads**, and both are satisfied by the operational view.
 **not** done here, because removing an ability a seat exercises today is a product decision and the measurement cannot
 say whether Mike Her or Jose Aranda has in fact been editing billing. Confirm with the owner, then it is a
 one-migration, one-tab change with the existing proof extended per seat.
+
+---
+
+## 9. Financial tables and SECURITY DEFINER financial RPCs measured 2026-11-23
+
+Found while tracing the placement-agent write surface the owner asked about. **Nothing here is speculative - each line was read from the live catalogue.**
+
+### (a) Four financial tables are still `[ALL] true`, and one has RLS OFF
+
+| Table | State | Live rows |
+|---|---|---|
+| `accounting_payment` | one policy, `FOR ALL`, predicate `true` | 4,303 |
+| `invoice_line_item` | one policy, `FOR ALL`, predicate `true` | 2,628 |
+| `collection_case` | one policy, `FOR ALL`, predicate `true` | 484 |
+| `collection_effort` | one policy, `FOR ALL`, predicate `true` | - |
+| `intercompany_transfer` | **RLS disabled entirely, no policy**, and `authenticated` holds SELECT/INSERT/UPDATE/DELETE | 100 |
+
+`check_register` and `contractor_payment` are correctly gated on `has_finance_access()`. `anon` has no grant on `intercompany_transfer`.
+
+So any signed-in login can today create, alter or delete a payment - the table the "1 AccountingPayment row = 1 invoice" architecture rests on - and can write the intercompany transfer ledger with no policy in the way at all.
+
+### (b) SECURITY DEFINER financial RPCs that are anon-executable with no authorization
+
+`prosecdef = true` means the function runs as its owner and **bypasses RLS**; `anon` inherits PostgreSQL's default PUBLIC grant.
+
+| Function | Definer | anon EXECUTE | Authorization in the body |
+|---|---|---|---|
+| `edit_payment_amount(uuid, numeric, text)` | yes | **yes** | **none** |
+| `claim_invoice_number(uuid, uuid, date, uuid, uuid, uuid, date, date, text)` | yes | **yes** | none |
+| `claim_invoice_number(text, integer)` | yes | **yes** | none |
+| `get_billing_rate_history(uuid)` | yes | **yes** | none |
+| `payment_plan_period_status(uuid, date)` | yes | **yes** | none |
+| `stop_bed_lease_payouts(uuid, date)` | yes | **yes** | none |
+| `sync_resident_billing_flags(uuid)` | yes | **yes** | none |
+| `mark_invoice_delivered(uuid, text, text)` | no (INVOKER) | yes | none, but RLS applies |
+
+**`edit_payment_amount` is the serious one.** Its only identity handling is
+`v_user_email := COALESCE(jwt ->> 'email', 'system')` - it **records** an actor but never **authorizes** one. It validates the amount, locks the row and refuses a reconciled-deposit link, then rewrites the payment and the invoice balance. Being SECURITY DEFINER and anon-executable, **an unauthenticated caller holding a payment UUID can change that payment's amount and the invoice's balance.** `claim_invoice_number` likewise lets an unauthenticated caller consume an invoice number and create a draft invoice.
+
+This is the same class #1094's guard now prevents for NEW functions; these predate it and are part of the measured 223-definition backlog, but these specific ones are financial mutators, so they are not backlog - they are a live hole.
+
+**`stop_bed_lease_payouts` needs care:** CLAUDE.md records an explicit owner decision that Bed Lease has no write gate at any layer and "reaching the route is the access", pinned by a test. Revoking `anon` closes the unauthenticated hole **without** overturning that decision; adding a role gate would overturn it and must not be done without the owner.
 
 ---
 
