@@ -25,7 +25,7 @@ end $$;
 --          label                              n   func role                       tax    notes  flag   detail bounce  active platform tabs                       dept        depts
 select pg_temp.mk('app_manager',               1, 'app_manager',                   true,  true,  true,  true,  true);
 select pg_temp.mk('executive_director',        2, 'executive_director',            true,  true,  true,  true,  true);
-select pg_temp.mk('office_manager',            3, 'office_manager',                true,  true,  true,  true,  true);
+select pg_temp.mk('office_manager',            3, 'office_manager',                false, true,  true,  true,  true);   -- NOT an executive: no tax_id_type unless finance access
 select pg_temp.mk('compliance_manager (Team Lead)', 4, 'compliance_manager',      false, true,  true,  true,  true);
 select pg_temp.mk('home_director',             5, 'home_director',                 false, true,  true,  true,  true);
 select pg_temp.mk('care_home_director (legacy)', 6, 'care_home_director',          false, true,  true,  true,  true);
@@ -54,6 +54,10 @@ select pg_temp.mk('caregiver, additional roles only (rsc, app_manager)', 28, 'ca
 select pg_temp.mk('caregiver with a live finance grant',  29, 'caregiver',         true,  false, false, false, false);
 select pg_temp.mk('caregiver with an EXPIRED finance grant', 30, 'caregiver',      false, false, false, false, false);
 select pg_temp.mk('inactive finance dept login',          31, 'caregiver',         false, false, false, false, false, false, 'user', '[]', 'accounting');
+select pg_temp.mk('office_manager in accounting dept (like live)', 32, 'office_manager', true,  true,  true,  true,  true,  true, 'user', '[]', 'resident_services', '["resident_services","accounting"]');
+select pg_temp.mk('executive_director, not a platform admin',  33, 'executive_director', true,  true,  true,  true,  true);
+select pg_temp.mk('app_manager, not a platform admin',         34, 'app_manager',        true,  true,  true,  true,  true);
+select pg_temp.mk('inactive executive_director (like Mark and Javier on live)', 35, 'executive_director', false, false, false, false, false, false, 'admin', '[]', 'admin', '["admin"]');
 insert into public.finance_access_grant(user_id, starts_on, expires_on)
   select uid, (now() at time zone 'America/Los_Angeles')::date - 5, (now() at time zone 'America/Los_Angeles')::date + 5 from seat where label = 'caregiver with a live finance grant';
 insert into public.finance_access_grant(user_id, starts_on, expires_on)

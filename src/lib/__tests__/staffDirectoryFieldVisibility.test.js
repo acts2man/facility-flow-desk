@@ -3,7 +3,7 @@
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { canViewPayRates, canSetDoNotRehire } from "@/lib/permissions";
+import { canSetDoNotRehire, canViewLawsuits } from "@/lib/permissions";
 import { TAB_CHILDREN } from "@/lib/tabAccessConfig";
 import { staffTaxIdLabel } from "@/lib/staffTaxIdLabel";
 
@@ -35,6 +35,7 @@ const gateBody = (text, fn) => { const a = text.indexOf(`function public.${fn}()
 const arrays = (body) => [...body.matchAll(/array\[([^\]]*)\]/g)].map((m) => [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]));
 const gate = (fn) => { const [roles, tokens] = arrays(gateBody(SQL, fn)); return { roles: roles || [], tokens: tokens || [] }; };
 
+// LEADERSHIP (not "executives"): office_manager is in here by the owner's decision. The tax_id_type gate uses neither list.
 const EXEC = ["app_manager", "executive_director", "office_manager"];
 const FIVE = [...EXEC, "compliance_manager", "home_director"];
 const COLUMN_GATES = {
@@ -102,16 +103,24 @@ describe("the five seat tests are the owner's lists (2026-11-28)", () => {
     }
   });
 
-  it("tax_id_type: executives (can_view_staff_pay) + finance (has_finance_access) + primary accounting_manager / resident_services_coordinator", () => {
+  it("tax_id_type: executives (executive_director + app_manager ONLY) + finance (has_finance_access) + primary accounting_manager / resident_services_coordinator", () => {
     const body = gateBody(SQL, "can_see_staff_tax_id_type");
-    expect(body).toMatch(/public\.can_view_staff_pay\(\)/);
     expect(body).toMatch(/public\.has_finance_access\(\)/);
-    expect(gate("can_see_staff_tax_id_type")).toEqual({ roles: ["accounting_manager", "resident_services_coordinator"], tokens: [] });
-    // the executives arm is the same list the client calls the pay tier, and the prior migration's seat test
-    const payList = PRIOR.slice(PRIOR.indexOf("function public.can_view_staff_pay")).match(/in \(([^)]*)\)/)[1];
-    const payRoles = [...payList.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
-    expect(payRoles.sort()).toEqual([...EXEC].sort());
-    for (const r of EXEC) expect(canViewPayRates(r)).toBe(true);
+    expect(body).not.toMatch(/can_view_staff_pay/); // that predicate admits office_manager, who is not an executive (owner, 2026-11-28)
+    expect(gate("can_see_staff_tax_id_type")).toEqual({ roles: ["app_manager", "executive_director", "accounting_manager", "resident_services_coordinator"], tokens: [] });
+    expect(gate("can_see_staff_tax_id_type").roles).not.toContain("office_manager");
+    // the executive arm is the same role set as is_legal_exec() / is_security_policy_exec(): primary executive_director or app_manager
+    expect(gate("can_see_staff_tax_id_type").roles.filter((r) => r === "app_manager" || r === "executive_director").sort()).toEqual(["app_manager", "executive_director"]);
+    // and the client's executive-only predicates agree on who an executive is
+    for (const r of ["executive_director", "app_manager"]) expect(canViewLawsuits(r)).toBe(true);
+    expect(canViewLawsuits("office_manager")).toBe(false);
+  });
+
+  it("office_manager is leadership, not an executive: out of the tax_id_type roles, still in notes, the do-not-rehire flag and detail, and bounce", () => {
+    expect(gate("can_see_staff_tax_id_type").roles).not.toContain("office_manager");
+    for (const fn of ["can_see_staff_notes", "can_see_staff_dnr_flag", "can_see_staff_dnr_detail", "can_see_staff_email_bounce"]) expect(gate(fn).roles).toContain("office_manager");
+    expect(MIG).toMatch(/office_manager is NOT an executive/);
+    expect(MIG).toMatch(/office_manager is LEADERSHIP, not an executive/);
   });
 
   it("notes: the staff managers (can_edit_staff_nonpay) plus home_director", () => {
@@ -170,7 +179,8 @@ describe("rollback and proofs", () => {
   it("the throwaway proof covers the seats, the residual, the rollback and idempotency, and the runner enforces a floor", () => {
     for (const s of ["app_manager", "office_manager", "compliance_manager (Team Lead)", "home_director", "care_home_director (legacy)", "accounting_manager",
       "resident_services_coordinator", "caregiver", "it_department", "platform admin, no functional role", "caregiver + tab Workforce:unavailability",
-      "caregiver + tab Workforce:timecard-approval", "caregiver + tab Workforce:scheduling", "inactive app_manager"]) expect(PROOF).toContain(`'${s}'`);
+      "caregiver + tab Workforce:timecard-approval", "caregiver + tab Workforce:scheduling", "inactive app_manager",
+      "office_manager in accounting dept (like live)", "executive_director, not a platform admin", "inactive executive_director (like Mark and Javier on live)"]) expect(PROOF).toContain(`'${s}'`);
     expect(PROOF).toMatch(/KNOWN RESIDUAL/);
     expect(PROOF).toMatch(/\\i :rb/);
     expect(PROOF).toMatch(/idempotent/);
@@ -220,6 +230,8 @@ describe("the live dry run embeds exactly the committed migration", () => {
   it("names every real expectation by uid8 only (no names or emails) and lists the simulated seats the throwaway proof also covers", () => {
     expect(DRY).not.toMatch(/@(?!example\.invalid)[a-z0-9-]+\.[a-z]{2,}/i);
     for (const s of ["SIM home_director", "SIM resident_services_coordinator (primary)", "SIM caregiver + tab Workforce:unavailability",
-      "SIM caregiver + tab Workforce:timecard-approval", "SIM platform admin, no functional role", "SIM inactive app_manager"]) expect(DRY).toContain(s);
+      "SIM caregiver + tab Workforce:timecard-approval", "SIM platform admin, no functional role", "SIM inactive app_manager",
+      "SIM office_manager (no accounting dept): NOT an executive", "SIM office_manager in accounting dept (like the live one)",
+      "SIM executive_director (not a platform admin)", "REAL-INACTIVE"]) expect(DRY).toContain(s);
   });
 });

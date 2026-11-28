@@ -22,9 +22,14 @@
 --
 -- WHO PASSES (PRIMARY functional role after normalize_role(), so care_home_director counts as home_director; additional_roles never count; an
 -- inactive login never passes; a platform admin with NO functional assignment passes every gate, exactly as batch_c_seat() already treats them):
---   tax_id_type     executives (app_manager, executive_director, office_manager = can_view_staff_pay()), finance (has_finance_access(): platform
---                   admin, "accounting" department, or a live finance grant; and primary accounting_manager), and primary
---                   resident_services_coordinator.
+--   tax_id_type     executives = primary executive_director or app_manager ONLY (the same role set as is_legal_exec(); Nina, Mark and Javier hold
+--                   executive_director, Troy holds app_manager). office_manager is NOT an executive (owner correction 2026-11-28) and is no
+--                   longer admitted by that arm, which therefore does NOT call can_view_staff_pay(). Plus finance (has_finance_access(): platform
+--                   admin, "accounting" department / departments entry, or a live finance grant; and primary accounting_manager), and primary
+--                   resident_services_coordinator. CONSEQUENCE, stated plainly: a login whose profile department is "accounting" passes the finance
+--                   arm whatever its role, so an office_manager in that department still reads tax_id_type (the live office_manager is one).
+--                   Changing that is a decision about has_finance_access(), which many other tables depend on, so it is not done here.
+--   (office_manager is LEADERSHIP, not an executive: it stays in the notes, do-not-rehire and bounce gates below, by the owner's decision.)
 --   notes           app_manager, executive_director, office_manager, compliance_manager (Team Lead) and anyone holding the "Workforce" tab
 --                   (= can_edit_staff_nonpay(), the staff managers), plus home_director.
 --   do_not_rehire   app_manager, executive_director, office_manager, compliance_manager, home_director, AND every seat that schedules
@@ -60,9 +65,8 @@
 -- ---------------------------------------------------------------------------------------------------------------------------
 create or replace function public.can_see_staff_tax_id_type()
 returns boolean language sql stable security definer set search_path to 'public' as $fn$
-  select public.can_view_staff_pay()
-      or public.has_finance_access()
-      or public.batch_c_seat(array['accounting_manager','resident_services_coordinator'], array[]::text[]);
+  select public.has_finance_access()
+      or public.batch_c_seat(array['app_manager','executive_director','accounting_manager','resident_services_coordinator'], array[]::text[]);
 $fn$;
 
 create or replace function public.can_see_staff_notes()

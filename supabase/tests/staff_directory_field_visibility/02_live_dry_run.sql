@@ -33,8 +33,13 @@ declare
     {"label":"SIM caregiver + tab Workforce:training (negative)","role":"caregiver","tabs":["Workforce:training"],"exp":[false,false,false,false,false]},
     {"label":"SIM caregiver in accounting department (finance)","role":"caregiver","depts":["accounting"],"exp":[true,false,false,false,false]},
     {"label":"SIM platform admin, no functional role","role":null,"platform":"admin","exp":[true,true,true,true,true]},
-    {"label":"SIM inactive app_manager","role":"app_manager","inactive":true,"exp":[false,false,false,false,false]}
+    {"label":"SIM inactive app_manager","role":"app_manager","inactive":true,"exp":[false,false,false,false,false]},
+    {"label":"SIM office_manager (no accounting dept): NOT an executive","role":"office_manager","exp":[false,true,true,true,true]},
+    {"label":"SIM office_manager in accounting dept (like the live one)","role":"office_manager","depts":["resident_services","accounting"],"exp":[true,true,true,true,true]},
+    {"label":"SIM executive_director (not a platform admin)","role":"executive_director","exp":[true,true,true,true,true]},
+    {"label":"SIM app_manager (not a platform admin)","role":"app_manager","exp":[true,true,true,true,true]}
   ]$sim$::jsonb;
+  -- 4e2c7f9b is the live office_manager: tax_id_type stays visible to it ONLY because its profile lists the accounting department (has_finance_access).
   real_exp jsonb := $rx$ {
     "115f6bc1":[true,false,false,false,false], "41e48971":[true,true,true,true,true], "00e331ef":[false,true,true,true,true],
     "89ee67c1":[false,true,true,true,true],    "7c46209b":[true,true,true,true,true], "4e2c7f9b":[true,true,true,true,true],
@@ -63,6 +68,15 @@ begin
     seats := seats || jsonb_build_array(jsonb_build_object('label', s ->> 'label', 'uid', v_uid::text, 'exp', s -> 'exp'));
   end loop;
   execute 'set local session_replication_role = origin';
+  -- Mark and Javier exist on live as executive_director + platform admin but are INACTIVE (read 2026-11-28). Activating them here, inside
+  -- this rolled-back batch only, shows what each executive seat would read on the day they are switched on.
+  for r in select id, left(id::text, 8) u8 from user_profile where not is_active and id::text like any (array['1648296e%', 'd3010beb%']) loop
+    execute 'set local session_replication_role = replica';
+    update user_profile set is_active = true where id = r.id;
+    execute 'set local session_replication_role = origin';
+    seats := seats || jsonb_build_array(jsonb_build_object('label', format('REAL-INACTIVE %s executive_director (activated inside this rolled-back batch)', r.u8),
+                                          'uid', r.id::text, 'exp', '[true,true,true,true,true]'::jsonb));
+  end loop;
 
   select count(*) n, count(tax_id_type) tax, count(notes) notes, count(do_not_rehire) flag,
          count(do_not_rehire_reason) + count(do_not_rehire_by) + count(do_not_rehire_at) detail, count(email_bounce_count) bounce into base from public.staff;
@@ -84,9 +98,8 @@ begin
   execute $mig$
 create or replace function public.can_see_staff_tax_id_type()
 returns boolean language sql stable security definer set search_path to 'public' as $fn$
-  select public.can_view_staff_pay()
-      or public.has_finance_access()
-      or public.batch_c_seat(array['accounting_manager','resident_services_coordinator'], array[]::text[]);
+  select public.has_finance_access()
+      or public.batch_c_seat(array['app_manager','executive_director','accounting_manager','resident_services_coordinator'], array[]::text[]);
 $fn$;
 
 create or replace function public.can_see_staff_notes()
