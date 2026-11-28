@@ -52,6 +52,7 @@ export const SIGN_ON_READ_BUCKETS = new Set([
   'kb-images',
   'user-profile-photos',
   'resident-documents', // storage lockdown stage 3a
+  'discharge-paperwork', // storage lockdown stage 3 batch 4: ON with the migration and after the safe MasterCare test
 ]);
 
 /** Default lifetime of a link signed for display or a click. */
