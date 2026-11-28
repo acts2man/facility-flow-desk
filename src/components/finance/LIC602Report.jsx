@@ -10,6 +10,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Download } from "lucide-react";
 import { safeFormat, exportToCSV } from "@/lib/financeUtils";
 import StorageLink from "@/components/ui/StorageLink";
+import { documentCell } from "@/lib/licReportExport";
 import {
   buildScopedLLCCodes,
   scopedLLCLabel,
@@ -148,7 +149,7 @@ export default function LIC602Report({
       resident_status: r.status || "—",
       expiration_date: rec?.expiration_date || "—",
       status: badgeFor(statusKey, rec, asOfDate).label,
-      document_url: rec?.document_url || "—",
+      document: documentCell(rec),
     })),
     buildReportFilename("lic602", { homeName, llcLabel, complianceStatus }),
   );
