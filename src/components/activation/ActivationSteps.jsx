@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { base44 } from "@/api/base44Client";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
+import { resolveStorageUrl } from "@/lib/storageUrls";
 import { format, parseISO, endOfMonth, differenceInDays } from "date-fns";
 import { safeFormat } from "@/lib/dateValidation";
 import { AlertCircle, CheckCircle2, Upload, AlertTriangle, Send } from "lucide-react";
@@ -840,7 +841,10 @@ export function Step5AMCNotification({ draft, onDraftChange, facility, resident,
         bcc: "Billing@sacseniorcarecrm.com",
         subject: getEmailSubject(),
         text: buildEmailBody(),
-        attachment_url: draft.discharge_paperwork_url,
+        // The send-mc-notification edge function DOWNLOADS this link itself (no login), so once the discharge-paperwork bucket
+        // is private it needs a freshly signed link. While the bucket is public this is the stored link unchanged; if signing
+        // fails it is the stored link too (resolveStorageUrl's fallback).
+        attachment_url: await resolveStorageUrl(draft.discharge_paperwork_url),
         attachment_filename: draft.discharge_paperwork_filename,
         resident_id: resident?.id,
       });

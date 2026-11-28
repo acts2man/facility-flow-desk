@@ -715,3 +715,14 @@ describe("fetchStoredFile", () => {
     expect(r.tag).toBe("plain");
   });
 });
+
+// The MasterCare move-in email: send-mc-notification (an edge function, no login) downloads attachment_url itself, so the
+// wizard must hand it a signed link once discharge-paperwork is private. Source-level check; the component is too heavy to mount.
+describe("activation wizard: the MasterCare email attachment link is signed before it is sent", () => {
+  const src = fs.readFileSync(path.join(process.cwd(), "src/components/activation/ActivationSteps.jsx"), "utf8");
+  it("imports resolveStorageUrl and awaits it for attachment_url", () => {
+    expect(src).toMatch(/import \{ resolveStorageUrl \} from "@\/lib\/storageUrls"/);
+    expect(src).toMatch(/attachment_url:\s*await resolveStorageUrl\(draft\.discharge_paperwork_url\)/);
+    expect(src).not.toMatch(/attachment_url:\s*draft\.discharge_paperwork_url/);
+  });
+});
