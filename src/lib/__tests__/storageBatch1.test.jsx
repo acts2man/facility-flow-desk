@@ -26,9 +26,8 @@ const SCREENS = [
 ];
 
 describe("batch 1 buckets are signed on read", () => {
-  it("all four are in SIGN_ON_READ_BUCKETS, and no bucket from a later batch is", () => {
+  it("all four are in SIGN_ON_READ_BUCKETS (the set grows with later batches; storageLinkShared.test.jsx pins what is NOT flipped yet)", () => {
     for (const b of BUCKETS) expect(SIGN_ON_READ_BUCKETS.has(b)).toBe(true);
-    expect(SIGN_ON_READ_BUCKETS.size).toBe(4);
   });
 });
 
@@ -62,7 +61,7 @@ describe("Team Hub article text (MarkdownView)", () => {
     `[Guide](${BASE}/kb-images/articles/1786567584181-Service_Time_Log_Guide.pdf)`,
     `![Pic](${BASE}/kb-images/articles/pic.png)`,
     `[Outside](https://example.com/page)`,
-    `[Other bucket](${BASE}/resident-documents/abc/file.pdf)`,
+    `[Other bucket](${BASE}/zz-test-bucket/abc/file.pdf)`,
   ].join("\n\n");
   const html = renderToStaticMarkup(<MarkdownView>{md}</MarkdownView>);
 
@@ -74,7 +73,7 @@ describe("Team Hub article text (MarkdownView)", () => {
   });
   it("leaves a link to another site, and a link into a bucket not flipped yet, exactly as written", () => {
     expect(html).toContain('href="https://example.com/page"');
-    expect(html).toContain(`href="${BASE}/resident-documents/abc/file.pdf"`);
+    expect(html).toContain(`href="${BASE}/zz-test-bucket/abc/file.pdf"`);
   });
   it("keeps the link text for a signed link", () => {
     expect(html).toContain(">Guide</a>");
