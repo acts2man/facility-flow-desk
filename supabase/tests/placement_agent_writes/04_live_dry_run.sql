@@ -118,7 +118,8 @@ begin
 -- transfer_resident() and discharge_resident() are SECURITY INVOKER with no authorization of their own, and they call the INVOKER
 -- generate_transfer_final_invoice() / generate_discharge_final_invoice(). Everything they write runs AS THE CALLER, under row security. [V]
 -- The resident page shows Transfer and Edit (which runs discharge_resident on a status change) to a placement agent with no role check,
--- and 7 transfers and 22 discharges / deaths were saved in the last 60 days, by someone. [V counts; I who]
+-- and the last 60 days hold 7 move_history rows (transfers) and 22 discharged / deceased residents whose record was updated, saved by
+-- someone. [V counts; who is unknown; the 22 is an upper bound on discharges, it counts any update of an already-discharged resident]
 -- With placement_agent out of can_write_billing_data(), as a placement agent (real login, rolled back):
 --   * Transfer to another home, MasterCare resident:  the move SUCCEEDS but the old home's final invoice is NOT created. The RLS refusal is
 --     caught by transfer_resident's own EXCEPTION block and returned as final_invoice.success=false. Before: invoice created. [V]
