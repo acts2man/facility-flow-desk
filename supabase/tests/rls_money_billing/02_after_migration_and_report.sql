@@ -18,14 +18,6 @@ select pg_temp.run_matrix('after');
 set local session_replication_role = origin;
 
 -- 4. REAL WORKFLOW PROBES (triggers ON) ---------------------------------------------------------------------------------------------------
-create function pg_temp.as_login(p_uid uuid) returns void language plpgsql as $f$
-begin
-  execute 'reset role';
-  perform set_config('request.jwt.claims', json_build_object('sub', p_uid, 'role', 'authenticated')::text, true);
-  perform set_config('request.jwt.claim.sub', p_uid::text, true);
-  execute 'set local role authenticated';
-end $f$;
-
 create function pg_temp.run_flows() returns void language plpgsql as $f$
 declare
   p zz_p; v_case uuid; v_res uuid; v_llc text; v_cnt text; v_t text; v_r text; v_j jsonb;
@@ -81,13 +73,18 @@ end $f$;
 -- Every probe above is rolled back at the end of the whole call; this savepoint-free run is safe because the only writes are the
 -- invoker functions' own inserts, undone by the closing exception.
 select pg_temp.run_flows();
+select pg_temp.credit_memo_probe('AFTER migration');
 
 -- 5. REPORT -------------------------------------------------------------------------------------------------------------------------------
+-- The tool that runs this truncates a very long error message (about 12,000 characters survive). Print a subset of sections by running
+--   set local zzmb.part = 'L,2,3';    -- sections: 1 matrix + fingerprint, L real-login delta, 2 workflow probes, 3 credit memo / write-off replay, S final shape + roles + gates
+-- before part A. Default (nothing set) prints everything.
 do $report$
 declare
-  v_msgs text := ''; r record; v_tot int; v_bad int;
+  v_msgs text := ''; r record; v_tot int; v_bad int; v_part text := ',' || coalesce(nullif(current_setting('zzmb.part', true), ''), 'all') || ',';
 begin
   -- 5a. matrix correctness, before and after
+  if v_part like '%,all,%' or v_part like '%,1,%' then
   for r in select phase, count(*) tot, count(*) filter (where expect <> actual) bad, count(*) filter (where actual like 'ERROR%') errs from zz_cells group by phase order by phase desc loop
     v_msgs := v_msgs || format(E'MATRIX %s migration: %s cells, %s differ from the expectation re-derived from role facts, %s probe errors\n',
       case r.phase when 'before' then 'BEFORE' else 'AFTER ' end, r.tot, r.bad, r.errs);
@@ -116,23 +113,42 @@ begin
     (select (b.value = a.value)::text from zz_fp b join zz_fp a on a.item = b.item and a.phase = 'after' where b.phase = 'before' and b.item = 'logins'));
 
   -- 5c. per real login: what they lose, what they gain (gain must be empty)
-  v_msgs := v_msgs || E'REAL LOGINS: operations allowed BEFORE and blocked AFTER (nothing else changes for them)\n';
-  for r in select b.persona,
-            coalesce(string_agg(b.tbl || '.' || b.op, ', ' order by b.tbl, b.op) filter (where b.actual = 'allowed' and a.actual = 'blocked'), '(nothing lost)') lost,
-            coalesce(string_agg(b.tbl || '.' || b.op, ', ' order by b.tbl, b.op) filter (where b.actual = 'blocked' and a.actual = 'allowed'), '(nothing gained)') gained,
-            count(*) filter (where b.actual like 'ERROR%' or a.actual like 'ERROR%') errs
-       from zz_cells b join zz_cells a on a.persona = b.persona and a.tbl = b.tbl and a.op = b.op and a.phase = 'after'
-      where b.phase = 'before' and b.persona like 'REAL%' group by b.persona order by min(b.seq) loop
-    v_msgs := v_msgs || format(E'  %s\n     LOST  : %s\n     GAINED: %s   (probe errors: %s)\n', r.persona, r.lost, r.gained, r.errs);
-  end loop;
-
-  -- 5d. real workflow probes
-  v_msgs := v_msgs || E'REAL WORKFLOW PROBES (triggers ON, as each real login; all undone):\n';
-  for r in select persona, string_agg(step || ' -> ' || result, E'\n       ' order by seq) steps from zz_flow group by persona order by min(seq) loop
-    v_msgs := v_msgs || format(E'  %s\n       %s\n', r.persona, r.steps);
-  end loop;
+  end if;
+  if v_part like '%,all,%' or v_part like '%,L,%' then
+    v_msgs := v_msgs || E'REAL LOGINS: operations allowed BEFORE and blocked AFTER (s=select i=insert u=update d=delete; nothing else changes for them)\n';
+    for r in select x.persona,
+              coalesce(string_agg(x.tbl || '(' || x.ops || ')', ', ' order by x.tbl) filter (where x.dir = 'lost'), 'nothing') lost,
+              coalesce(string_agg(x.tbl || '(' || x.ops || ')', ', ' order by x.tbl) filter (where x.dir = 'gained'), 'nothing') gained
+         from (select b.persona, b.tbl, case when b.actual = 'allowed' then 'lost' else 'gained' end dir,
+                      string_agg(left(b.op, 1), '' order by b.op desc) ops, min(b.seq) sq
+                 from zz_cells b join zz_cells a on a.persona = b.persona and a.tbl = b.tbl and a.op = b.op and a.phase = 'after'
+                where b.phase = 'before' and b.persona like 'REAL%' and b.actual <> a.actual and b.actual in ('allowed', 'blocked')
+                group by b.persona, b.tbl, case when b.actual = 'allowed' then 'lost' else 'gained' end) x
+        group by x.persona order by min(x.sq) loop
+      v_msgs := v_msgs || format(E'  %s\n     LOST: %s | GAINED: %s\n', r.persona, r.lost, r.gained);
+    end loop;
+  end if;
+  if v_part like '%,all,%' or v_part like '%,2,%' then
+    v_msgs := v_msgs || E'REAL WORKFLOW PROBES (triggers ON, as each real login; all undone):\n';
+    for r in select persona, string_agg(replace(replace(replace(replace(step, ' (triggers on)', ''), ' (real, not dry)', ''), ' (existing case)', ''), 'collection ', 'coll. ') || '=' || result, '; ' order by seq) steps
+               from zz_flow group by persona order by min(seq) loop
+      v_msgs := v_msgs || format(E'  %s: %s\n', r.persona, r.steps);
+    end loop;
+  end if;
+  -- 5d2. the credit memo / write-off replay, before and after (one line per login, phase and path)
+  if v_part like '%,all,%' or v_part like '%,3,%' then
+    v_msgs := v_msgs || E'CREDIT MEMO / WRITE-OFF REPLAY (CreditMemoDialog.jsx, as each real login, triggers ON, all undone; steps: 1 claim draft, 2 memo row, 3 source invoice, 4a lookup by invoice_id, 4b/4c see + close cases, 5 audit row):\n';
+    for r in select phase, persona, path, replace(btrim(result, E'\n'), E'\n  ', ' | ') line,
+                    (persona like '%accounting_manager' or persona like 'REAL3:%' or persona like 'REAL7:%') full,
+                    coalesce(substring(result from 'FIRST STEP THAT DID NOT WORK: ([^\n]*)'), '?') first_bad
+               from zz_cm order by path desc, persona, phase desc loop
+      v_msgs := v_msgs || format(E' [%s] %s %s: %s\n', case r.phase when 'BEFORE migration' then 'BEFORE' else 'AFTER' end, r.persona, r.path,
+                                 case when r.full then ltrim(r.line) else 'first step that did not work: ' || r.first_bad end);
+    end loop;
+  end if;
 
   -- 5e. the final shape
+  if v_part like '%,all,%' or v_part like '%,S,%' then
   for r in select c.relname, (select count(*) from pg_policy p where p.polrelid = c.oid) pols,
                   (select string_agg(g.privilege_type, ',' order by g.privilege_type) from information_schema.role_table_grants g
                     where g.table_schema = 'public' and g.table_name = c.relname and g.grantee = 'authenticated') auth_privs,
@@ -148,5 +164,6 @@ begin
     has_table_privilege('ai_readonly_reader', 'public.billing_audit_log', 'select'), has_table_privilege('ai_readonly_reader', 'public.invoice_line_item', 'select'));
   v_msgs := v_msgs || format(E'GATES: can_use_billing_money_tables anon-executable=%s, can_write_billing_data anon-executable=%s (both must be false)\n',
     has_function_privilege('anon', 'public.can_use_billing_money_tables()', 'execute'), has_function_privilege('anon', 'public.can_write_billing_data()', 'execute'));
+  end if;
   raise exception E'DRY RUN REPORT (everything is rolled back)\n%', v_msgs;
 end $report$;

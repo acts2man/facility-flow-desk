@@ -67,9 +67,16 @@
 --   * Team Leads and placement agents see an EMPTY resident Billing > Collections sub-tab (no cases, no efforts). Silent, like the
 --     promise_to_pay / PNI sub-tabs since Batch A. /finance-reports collections reports, /daily-operations "stale collection cases" and
 --     /finance-alerts come up empty for a Team Lead.
---   * CreditMemoDialog.jsx:293-295 closes a resident's collection cases after the invoice update with no try/catch; for a Team Lead
---     (who can still write invoices) that second step would now throw after the invoice update committed [INFERRED from the code].
---     Not changed here; a one-line client fix or removing Team Leads from can_write_billing_data() is the owner's call.
+--   * CreditMemoDialog.jsx:293-295 is the WRITE-OFF branch (lines 258-305), not the standard credit memo (lines 306-354), which never touches
+--     collections [VERIFIED, read the file]. The write-off writes the memo row and updates the SOURCE invoice first (lines 260-290), then looks up
+--     the invoice's collection cases with CollectionCase.filter({resident_id, invoice_id}) (line 293), closes them (295) and only then writes the
+--     audit row (298). collection_case has NO invoice_id column [VERIFIED live, 2026-11-28], and the entity adapter throws on a PostgREST error
+--     (supabaseEntities.js filter(): `if (error) throw error`) [VERIFIED, read the code], so that lookup most likely fails for EVERY seat today,
+--     before this migration, after both invoice updates are written and before the audit row [INFERRED: no write-off appears in the 4 days of
+--     gateway logs, so it has not been seen failing]. An earlier draft of this header said a Team Lead's case update would "throw" after this
+--     migration: that was wrong. For a seat outside the finance gate the lookup is not even reached as a permission failure; the dry run replays
+--     the dialog's exact steps for every real login before and after (see the PR for the recorded result).
+--     Not changed here: fixing the lookup (filter by the resident's open cases, or add the column) is a client / schema decision for the owner.
 --   * Anyone who deletes billing_audit_log rows: only the Purge Test Resident tool does, and only seats in the finance gate can now.
 --
 -- WHAT IS DELIBERATELY NOT CHANGED

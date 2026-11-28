@@ -23,8 +23,9 @@ create temp table zz_p(seq serial, key text primary key, uid uuid, kind text, ha
 create temp table zz_cells(seq serial, phase text, persona text, tbl text, op text, expect text, actual text);
 create temp table zz_fp(phase text, item text, value text);
 create temp table zz_flow(seq serial, persona text, step text, result text);
-grant all on zz_p, zz_cells, zz_fp, zz_flow to public;
-grant usage on sequence zz_p_seq_seq, zz_cells_seq_seq, zz_flow_seq_seq to public;
+create temp table zz_cm(seq serial, phase text, persona text, path text, result text);
+grant all on zz_p, zz_cells, zz_fp, zz_flow, zz_cm to public;
+grant usage on sequence zz_p_seq_seq, zz_cells_seq_seq, zz_flow_seq_seq, zz_cm_seq_seq to public;
 
 -- 0. FINGERPRINT (the same query as 00_fingerprint.sql, stored under a phase name) -------------------------------------------------------
 create function pg_temp.take_fp(p_phase text) returns void language plpgsql as $f$
@@ -208,3 +209,108 @@ end $f$;
 set local session_replication_role = replica;
 select pg_temp.run_matrix('before');
 set local session_replication_role = origin;
+create function pg_temp.as_login(p_uid uuid) returns void language plpgsql as $f$
+begin
+  execute 'reset role';
+  perform set_config('request.jwt.claims', json_build_object('sub', p_uid, 'role', 'authenticated')::text, true);
+  perform set_config('request.jwt.claim.sub', p_uid::text, true);
+  execute 'set local role authenticated';
+end $f$;
+
+-- 5. CREDIT MEMO / WRITE-OFF PROBE ---------------------------------------------------------------------------------------------------------
+-- Replays, as each REAL login and with triggers ON, the exact sequence of table operations src/components/billing/CreditMemoDialog.jsx issues:
+--   write-off branch (lines 246-305): claim a draft invoice number, update the draft (the write-off memo row), update the SOURCE invoice
+--   (write_offs_applied / balance - this is the update that "commits"), look up the invoice's collection cases (lines 293-295), close them, write the
+--   audit row. Standard credit-memo branch (lines 306-354): claim, update the draft, update the source invoice's credits_applied / balance, audit row.
+-- Each step is its own sub-block, so a failing step is reported and the sequence carries on, exactly as the dialog would stop at the first
+-- failure; the summary says which step failed first. Everything is undone (RAISE 'UNDO') after the state is read as the owner.
+-- The dialog's lookup is CollectionCase.filter({resident_id, invoice_id}); collection_case has NO invoice_id column, so that lookup is also
+-- issued literally (step 4a) to show what the database answers. A real PostgREST request with the same filter gets the same error.
+create function pg_temp.credit_memo_probe(p_phase text) returns void language plpgsql as $f$
+declare
+  p zz_p; v_inv record; v_log text; v_draft uuid; v_resp jsonb; v_n int; v_cases int; v_first text;
+  v_wo0 numeric; v_wo1 numeric; v_cr0 numeric; v_cr1 numeric; v_bal0 numeric; v_bal1 numeric; v_open0 int; v_open1 int; v_path text;
+begin
+  execute 'reset role';
+  select ci.id, ci.resident_id, ci.facility_id, ci.customer_id, ci.payer_alias_id, ci.balance, coalesce(ci.write_offs_applied, 0) wo, coalesce(ci.credits_applied, 0) cr
+    into v_inv from public.accounting_invoice ci
+   where ci.balance > 1 and coalesce(ci.is_soft_deleted, false) = false and ci.customer_id is not null and ci.facility_id is not null
+     and exists (select 1 from public.collection_case cc where cc.resident_id = ci.resident_id and cc.status <> 'closed')
+   order by ci.id limit 1;
+  for p in select * from zz_p where key like 'REAL%' order by seq loop
+    foreach v_path in array array['write-off', 'credit memo'] loop
+      v_log := ''; v_first := null;
+      begin
+        execute 'reset role';
+        select coalesce(write_offs_applied, 0), coalesce(credits_applied, 0), balance into v_wo0, v_cr0, v_bal0 from public.accounting_invoice where id = v_inv.id;
+        select count(*) into v_open0 from public.collection_case where resident_id = v_inv.resident_id and status <> 'closed';
+        perform pg_temp.as_login(p.uid);
+        -- 1. claim a draft invoice number (definer function the claimInvoiceNumber edge call uses)
+        begin
+          v_resp := public.claim_invoice_number(p_facility_id => v_inv.facility_id, p_customer_id => v_inv.customer_id,
+                      p_date => (now() at time zone 'America/Los_Angeles')::date, p_resident_id => v_inv.resident_id, p_payer_alias_id => v_inv.payer_alias_id);
+          select id into v_draft from public.accounting_invoice where number = v_resp->>'invoice_number';
+          v_log := v_log || E'  1 claim a draft invoice number: ok\n';
+        exception when others then v_first := coalesce(v_first, '1'); v_log := v_log || format(E'  1 claim a draft invoice number: FAILED %s %s\n', sqlstate, left(sqlerrm, 70)); end;
+        -- 2. update the draft into the memo row
+        begin
+          update public.accounting_invoice set total = -1, subtotal = -1, balance = -1, notes = 'zzmb probe',
+                 status = case v_path when 'write-off' then 'write_off' else 'credit_memo' end,
+                 invoice_type = case v_path when 'write-off' then 'write_off' else 'credit_memo' end where id = v_draft;
+          get diagnostics v_n = row_count;
+          if v_n = 0 then v_first := coalesce(v_first, '2'); end if;
+          v_log := v_log || format(E'  2 update the %s memo row: %s row(s) changed\n', v_path, v_n);
+        exception when others then v_first := coalesce(v_first, '2'); v_log := v_log || format(E'  2 update the memo row: FAILED %s %s\n', sqlstate, left(sqlerrm, 70)); end;
+        -- 3. update the SOURCE invoice (the update that commits)
+        begin
+          if v_path = 'write-off' then
+            update public.accounting_invoice set write_offs_applied = coalesce(write_offs_applied, 0) + 1, balance = balance - 1 where id = v_inv.id;
+          else
+            update public.accounting_invoice set credits_applied = coalesce(credits_applied, 0) + 1, balance = balance - 1 where id = v_inv.id;
+          end if;
+          get diagnostics v_n = row_count;
+          if v_n = 0 then v_first := coalesce(v_first, '3'); end if;
+          v_log := v_log || format(E'  3 update the source invoice (%s): %s row(s) changed\n', case v_path when 'write-off' then 'write_offs_applied' else 'credits_applied' end, v_n);
+        exception when others then v_first := coalesce(v_first, '3'); v_log := v_log || format(E'  3 update the source invoice: FAILED %s %s\n', sqlstate, left(sqlerrm, 70)); end;
+        if v_path = 'write-off' then
+          -- 4a. the lookup exactly as the dialog issues it: filter on resident_id AND invoice_id
+          begin
+            execute 'select count(*) from public.collection_case where resident_id = $1 and invoice_id = $2' into v_cases using v_inv.resident_id, v_inv.id;
+            v_log := v_log || format(E'  4a case lookup by resident_id + invoice_id (dialog line 293): %s case(s)\n', v_cases);
+          exception when others then v_first := coalesce(v_first, '4a'); v_log := v_log || format(E'  4a case lookup by resident_id + invoice_id (dialog line 293): FAILED %s %s\n', sqlstate, left(sqlerrm, 70)); end;
+          -- 4b. what the dialog meant to find (the resident's open cases) and 4c. closing them (dialog line 295)
+          begin
+            select count(*) into v_cases from public.collection_case where resident_id = v_inv.resident_id and status <> 'closed';
+            v_log := v_log || format(E'  4b the resident''s open cases this login can see: %s\n', v_cases);
+            update public.collection_case set status = 'closed', balance_due = 0 where resident_id = v_inv.resident_id and status <> 'closed';
+            get diagnostics v_n = row_count;
+            v_log := v_log || format(E'  4c close them: %s row(s) changed\n', v_n);
+          exception when others then v_first := coalesce(v_first, '4c'); v_log := v_log || format(E'  4b/4c: FAILED %s %s\n', sqlstate, left(sqlerrm, 70)); end;
+        end if;
+        -- 5. the audit row
+        begin
+          insert into public.billing_audit_log(resident_id, entity_type, entity_id, action, notes, performed_by)
+            values (v_inv.resident_id::text, 'Invoice', v_draft::text, case v_path when 'write-off' then 'write_off' else 'credit_memo' end, 'zzmb probe', 'zzmb');
+          v_log := v_log || E'  5 audit row: ok\n';
+        exception when others then v_first := coalesce(v_first, '5'); v_log := v_log || format(E'  5 audit row: FAILED %s %s\n', sqlstate, left(sqlerrm, 70)); end;
+        -- state after the steps, read as the owner
+        execute 'reset role';
+        select coalesce(write_offs_applied, 0), coalesce(credits_applied, 0), balance into v_wo1, v_cr1, v_bal1 from public.accounting_invoice where id = v_inv.id;
+        select count(*) into v_open1 from public.collection_case where resident_id = v_inv.resident_id and status <> 'closed';
+        v_log := v_log || format(E'  STATE (read as owner): source invoice balance %s -> %s, write_offs_applied %s -> %s, credits_applied %s -> %s; the resident''s open collection cases %s -> %s\n',
+                                 v_bal0, v_bal1, v_wo0, v_wo1, v_cr0, v_cr1, v_open0, v_open1);
+        v_log := v_log || format(E'  FIRST STEP THAT DID NOT WORK: %s\n', coalesce(v_first, 'none'));
+        raise exception 'UNDO';
+      exception when others then
+        if sqlerrm <> 'UNDO' then v_log := v_log || format(E'  UNEXPECTED %s %s\n', sqlstate, left(sqlerrm, 90)); end if;
+      end;
+      execute 'reset role';
+      insert into zz_cm(phase, persona, path, result) values (p_phase, p.key, v_path, v_log);
+    end loop;
+  end loop;
+  perform set_config('request.jwt.claims', '', true);
+  perform set_config('request.jwt.claim.sub', '', true);
+end $f$;
+
+-- the credit memo / write-off replay, BEFORE the migration (triggers ON)
+select pg_temp.credit_memo_probe('BEFORE migration');
