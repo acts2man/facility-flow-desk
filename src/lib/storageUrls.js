@@ -46,6 +46,7 @@ import { SUPABASE_URL } from '@/lib/supabaseConfig';
  * before the migration lands without breaking anything.
  */
 export const SIGN_ON_READ_BUCKETS = new Set([
+  'billing-documents', // storage lockdown stage 2a
   'ivr-audio',
   'facility-images',
   'kb-images',
