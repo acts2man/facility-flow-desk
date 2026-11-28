@@ -13,6 +13,11 @@
  * finance_access_grant is a table the client does not load, so a login whose ONLY money access is such a grant is hidden
  * the link. Live on 2026-11-28 there were 0 active grants.
  *
+ * THE SWITCH (owner decision 2026-11-28): every rule below is OFF until its bucket is listed in ENFORCED_READ_GATES. While a
+ * bucket is not listed, every login sees every link into it, exactly as before this file existed. The stage 2b migration
+ * PR (which makes billing-documents private) adds 'billing-documents' to ENFORCED_READ_GATES in the same change, so the
+ * hide starts with the migration and not with the code PR.
+ *
  * Pass the REAL login's values (actualUser / actualFunctionalRole / actualAdditionalRoles), not the "view as" values:
  * the database session is always the real login.
  */
@@ -33,9 +38,21 @@ export const READ_GATED_BUCKETS = {
 };
 
 /**
+ * THE ONE-LINE SWITCH. A bucket listed here has its READ_GATED_BUCKETS rule enforced; a bucket not listed is open to every
+ * login. EMPTY in the code PRs on purpose (fully behavior-neutral). Stage 2b adds 'billing-documents'.
+ * Do not mutate at run time; tests add and remove an entry to exercise both states.
+ */
+export const ENFORCED_READ_GATES = new Set([]);
+
+/** Is the read rule for this bucket switched on? */
+export function isReadGateEnforced(bucket) {
+  return ENFORCED_READ_GATES.has(bucket);
+}
+
+/**
  * May this seat open the file a stored value points at?
  * True for anything that is not one of our Storage links (external URL, other project, blob:, blank): the gate only
- * ever hides a link into a bucket listed in READ_GATED_BUCKETS.
+ * ever hides a link into a bucket listed in READ_GATED_BUCKETS AND switched on in ENFORCED_READ_GATES.
  *
  * @param {unknown} value  stored link or bare path
  * @param {object} seat    { functionalRole, platformRole, additionalRoles, tabAccess, departments, department }
@@ -45,5 +62,6 @@ export function canOpenStoredFile(value, seat, { bucket } = {}) {
   const ref = resolveStorageRef(value, bucket);
   if (!ref) return true;
   const rule = READ_GATED_BUCKETS[ref.bucket];
-  return rule ? !!rule(seat) : true;
+  if (!rule || !isReadGateEnforced(ref.bucket)) return true;
+  return !!rule(seat);
 }

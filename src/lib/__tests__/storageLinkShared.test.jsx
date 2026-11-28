@@ -3,7 +3,9 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { SIGN_ON_READ_BUCKETS, clearSignedUrlCache } from "@/lib/storageUrls";
-import { canOpenStoredFile, canReadBillingDocuments, READ_GATED_BUCKETS } from "@/lib/storageReadAccess";
+import {
+  canOpenStoredFile, canReadBillingDocuments, READ_GATED_BUCKETS, ENFORCED_READ_GATES, isReadGateEnforced,
+} from "@/lib/storageReadAccess";
 import StorageLink from "@/components/ui/StorageLink";
 
 // Shared plumbing for the storage lockdown code PRs (billing-documents; resident-documents + discharge-paperwork).
@@ -85,6 +87,7 @@ beforeEach(() => {
   auth.current = null;
 });
 afterEach(async () => {
+  ENFORCED_READ_GATES.clear(); // every test starts from the shipped state: no gate enforced
   for (const m of mounted) await act(async () => m.root.unmount());
   mounted = [];
   document.body.innerHTML = "";
@@ -110,8 +113,23 @@ describe("who may open a stored file (storageReadAccess)", () => {
     expect(Object.keys(READ_GATED_BUCKETS)).toEqual(["billing-documents"]);
   });
 
+  it("THE SWITCH IS OFF as shipped: no bucket is enforced", () => {
+    expect(ENFORCED_READ_GATES.size).toBe(0);
+    expect(isReadGateEnforced("billing-documents")).toBe(false);
+  });
+
   for (const [name, s] of Object.entries(SEATS)) {
-    it(`${name}: billing-documents ${s.finance ? "opens" : "is hidden"}, every other bucket opens`, () => {
+    it(`${name}: switch OFF => every seat opens billing-documents links (behavior-neutral)`, () => {
+      const seat = {
+        functionalRole: s.fr, platformRole: s.user.role, additionalRoles: s.add || [],
+        tabAccess: s.user.tab_access || [], departments: s.user.departments || [], department: s.user.department || null,
+      };
+      expect(canOpenStoredFile(BILLING, seat)).toBe(true);
+      expect(canOpenStoredFile(OPEN_SIGNED, seat)).toBe(true);
+    });
+
+    it(`${name}: switch ON => billing-documents ${s.finance ? "opens" : "is hidden"}, every other bucket opens`, () => {
+      ENFORCED_READ_GATES.add("billing-documents");
       const seat = {
         functionalRole: s.fr, platformRole: s.user.role, additionalRoles: s.add || [],
         tabAccess: s.user.tab_access || [], departments: s.user.departments || [], department: s.user.department || null,
@@ -149,7 +167,14 @@ describe("<StorageLink> click to open, per seat type", () => {
       expect(tab.location.href).toBe("https://signed.example/u1/profile-1.jpg?token=t");
     });
 
-    it(`${name}: billing-documents is ${s.finance ? "shown and opens signed" : "not rendered at all"}`, async () => {
+    it(`${name}: switch OFF => a billing-documents link is shown`, async () => {
+      loginAs(s);
+      const host = await mount(<StorageLink value={BILLING}>Receipt</StorageLink>);
+      expect(host.querySelector("a")).toBeTruthy();
+    });
+
+    it(`${name}: switch ON => billing-documents is ${s.finance ? "shown and opens signed" : "not rendered at all"}`, async () => {
+      ENFORCED_READ_GATES.add("billing-documents");
       loginAs(s);
       createSignedUrl.mockResolvedValue({ data: { signedUrl: "https://signed.example/p?token=t" }, error: null });
       const host = await mount(<StorageLink value={BILLING}>Receipt</StorageLink>);
@@ -229,7 +254,13 @@ describe("<StorageLink> click to open, per seat type", () => {
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 
-  it("outside a login (no provider) a billing-documents link is hidden and every other link still shows", async () => {
+  it("outside a login (no provider): switch OFF shows a billing-documents link", async () => {
+    auth.current = null;
+    expect((await mount(<StorageLink value={BILLING}>x</StorageLink>)).querySelector("a")).toBeTruthy();
+  });
+
+  it("outside a login (no provider) with the switch ON a billing-documents link is hidden and every other link still shows", async () => {
+    ENFORCED_READ_GATES.add("billing-documents");
     auth.current = null;
     expect((await mount(<StorageLink value={BILLING}>x</StorageLink>)).innerHTML).toBe("");
     expect((await mount(<StorageLink value={UNSIGNED}>x</StorageLink>)).querySelector("a")).toBeTruthy();
