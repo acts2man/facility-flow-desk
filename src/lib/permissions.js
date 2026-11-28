@@ -1206,6 +1206,46 @@ export function canViewPayRates(functionalRole) {
 }
 
 /**
+ * The functional roles that may MODIFY billing and payment data.
+ *
+ * The SQL twin is public.can_write_billing_data(), which governs the write
+ * policies on billing_profile, payer_alias, accounting_invoice,
+ * accounting_payment, invoice_line_item, collection_case, collection_effort
+ * and intercompany_transfer. The database is the enforcement; this list exists
+ * so the UI does not offer an action the server will refuse, and
+ * placementAgentWrites.test.js fails if the two lists drift.
+ *
+ * placement_agent was REMOVED 2026-11-23 by owner decision: a placement agent
+ * may read billing status (can_read_billing_data() keeps it, and Pipeline reads
+ * billing_setup_complete) but may not adjust an invoice, raise a credit memo,
+ * split a payment, apply a deposit or post an intercompany transfer.
+ *
+ * NOTE: this is deliberately NOT the whole story on the server. A login that
+ * holds the `accounting` department passes has_finance_access() and therefore
+ * can_write_billing_data() whatever its functional role, so the server may
+ * allow a write this predicate does not. That asymmetry is safe in this
+ * direction: the UI shows less, never more.
+ */
+export const BILLING_WRITE_ROLES = [
+  "executive_director",
+  "office_manager",
+  "compliance_manager",
+  "app_manager",
+  "accounting_manager",
+  "resident_services_coordinator",
+];
+
+/**
+ * Returns true if the given functional role may modify billing/payment data.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @returns {boolean}
+ */
+export function canWriteBillingData(functionalRole) {
+  return BILLING_WRITE_ROLES.includes(functionalRole);
+}
+
+/**
  * Returns true if the given functional role can access payroll data/pages.
  * Now an alias of the single canViewPayRates concept so the route gate, the
  * component guards, and the fetch-level strip can never diverge. (This drops
