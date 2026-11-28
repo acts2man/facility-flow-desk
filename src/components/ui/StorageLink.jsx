@@ -11,8 +11,9 @@ import { useCanOpenStoredFile } from '@/hooks/useCanOpenStoredFile';
  * - Once the bucket is signed on read, a plain left click is intercepted: a blank tab is opened inside the click (so
  *   popup blockers allow it) and pointed at a freshly signed link. Signing happens at CLICK time, never at render, so a
  *   list of 600 payments makes no requests until someone opens one, and a link left open all afternoon still works.
- * - FALLBACK: if signing fails, openStorageFile navigates the tab to the ORIGINAL stored link (resolveStorageUrl returns
- *   the stored value on failure and logs a console warning). While the bucket is still public that link works.
+ * - FALLBACK: if signing fails or takes longer than SIGN_TIMEOUT_MS (8 s), openStorageFile navigates the tab to the ORIGINAL
+ *   stored link (resolveStorageUrl returns the stored value on failure and logs a console warning). If the browser blocks
+ *   the new tab, a short message says so (nothing is navigated away from the app). While the bucket is still public that link works.
  * - The href stays the stored link, so a modified click (ctrl/cmd/shift/middle) opens the old link in the browser's own
  *   way. After a bucket is made private that old link is dead; a plain click is the supported path.
  * - If the bucket's read rule hides it from this login (src/lib/storageReadAccess.js), nothing is rendered at all.
@@ -30,7 +31,9 @@ export default function StorageLink({ value, bucket, expiresIn, children, onClic
     // Leave modified and non-primary clicks to the browser (it opens the stored href).
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
-    openStorageFile(value, { bucket, expiresIn });
+    // openStorageFile reports a blocked pop-up itself (a short message) and falls back to the stored link if signing fails or
+    // times out; the catch only keeps an unexpected error from becoming an unhandled rejection.
+    Promise.resolve(openStorageFile(value, { bucket, expiresIn })).catch((err) => console.warn('[StorageLink] could not open the file:', err?.message || err));
   };
 
   return (
