@@ -1,4 +1,4 @@
--- State S2: the live-faithful fixture + BOTH migrations (#1240 and 20261128214500), in whichever order the caller applied them.
+-- State S2: the live-faithful fixture + BOTH migrations (#1240 and 20261128024500), in whichever order the caller applied them.
 -- Each of the 13 seats attempts a real insert / update / delete on the tables; every write is rolled back.
 begin;
 set client_min_messages to notice;

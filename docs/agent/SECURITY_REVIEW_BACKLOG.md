@@ -221,7 +221,7 @@ checked (`edit_payment_amount` reads the JWT `email` claim; `stop_bed_lease_payo
 | `sync_resident_billing_flags(uuid)` | writes billing flags |
 | `stop_bed_lease_payouts(uuid, date)` | **Bed Lease is an owner decision: no write gate, reaching the route is the access (CLAUDE.md).** Do not add a role gate without overturning it. |
 
-They bypass RLS by design, so neither the placement-agent migration (`20261128214500`) nor #1240 affects them. **Until they are
+They bypass RLS by design, so neither the placement-agent migration (`20261128024500`) nor #1240 affects them. **Until they are
 gated, a placement agent can still change a payment's amount through `edit_payment_amount`.** Fixing each means reproducing the
 live body verbatim with a gate prepended and md5-verifying it (the `suggest_billing_rate` pattern); that needs its own review and
 the owner's choice of gate per function. Not done here.
@@ -231,7 +231,7 @@ the owner's choice of gate per function. Not done here.
 Read from live 2026-11-28 and shown by a rolled-back dry run (`supabase/tests/placement_agent_writes/05_live_dry_run_states_and_rpcs.sql`).
 Both are SECURITY INVOKER, executable by `authenticated` **and `anon`** [V grants] (anon should then fail on table privileges [I]), and
 reference no gate helper. Their writes run as the caller. With a caller who cannot write `accounting_invoice` / `billing_profile` (a placement agent, after
-migration `20261128214500`): a cross-home transfer completes with no final invoice (`transfer_resident` catches the refusal in
+migration `20261128024500`): a cross-home transfer completes with no final invoice (`transfer_resident` catches the refusal in
 `exception when others` and returns `final_invoice.success=false`); a MasterCare discharge raises 42501 (loud, nothing written); a
 private-pay discharge returns success and leaves the billing profile active, because the `UPDATE billing_profile ... status='active'`
 matches zero rows under row security and raises nothing. The client now hides the controls for placement agents (owner decision

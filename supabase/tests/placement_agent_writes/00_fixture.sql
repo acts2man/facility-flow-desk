@@ -1,4 +1,4 @@
--- Live-faithful stand-in for the objects 20261128214500_placement_agent_no_financial_writes.sql and
+-- Live-faithful stand-in for the objects 20261128024500_placement_agent_no_financial_writes.sql and
 -- 20261128010000_rls_close_money_billing_tables.sql (#1240) touch, so the proof runs on a throwaway cluster
 -- with no Supabase and no live data. Function bodies are copied verbatim from live (read 2026-11-28);
 -- policies and grants are the state on live that day: the billing write gate (20261123033000) already in place on

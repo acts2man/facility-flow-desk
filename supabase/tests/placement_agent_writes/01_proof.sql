@@ -1,4 +1,4 @@
--- State S1: the live-faithful fixture + ONLY 20261128214500_placement_agent_no_financial_writes.sql.
+-- State S1: the live-faithful fixture + ONLY 20261128024500_placement_agent_no_financial_writes.sql.
 -- Every write below really runs and is rolled back.
 begin;
 set client_min_messages to notice;

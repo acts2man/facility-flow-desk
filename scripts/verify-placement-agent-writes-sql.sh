@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prove 20261128214500_placement_agent_no_financial_writes.sql on a throwaway PostgreSQL cluster. Nothing touches live.
+# Prove 20261128024500_placement_agent_no_financial_writes.sql on a throwaway PostgreSQL cluster. Nothing touches live.
 #   ./scripts/verify-placement-agent-writes-sql.sh
 # PostgreSQL refuses to run as root, so a root caller is re-run as the `postgres` user.
 #

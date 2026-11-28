@@ -1,4 +1,4 @@
-// Holds the client and migration 20261128214500 to one contract.
+// Holds the client and migration 20261128024500 to one contract.
 //
 // RE-SCOPED 2026-11-28: the migration changes ONLY the two gate functions. Draft PR #1240 owns accounting_payment,
 // invoice_line_item, collection_case and collection_effort, and Batch A already closed intercompany_transfer on live.
@@ -13,11 +13,19 @@
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { BILLING_WRITE_ROLES, canWriteBillingData } from "@/lib/permissions";
+import {
+  BILLING_WRITE_ROLES,
+  BILLING_TAB_HIDDEN_ROLES,
+  ROLE_NAV_ACCESS,
+  ROLE_PERMISSIONS,
+  canAccess,
+  canSeeResidentBillingTab,
+  canWriteBillingData,
+} from "@/lib/permissions";
 
 const root = path.resolve(__dirname, "../../..");
 const read = (p) => fs.readFileSync(path.join(root, p), "utf8");
-const MIGRATION = "supabase/migrations/20261128214500_placement_agent_no_financial_writes.sql";
+const MIGRATION = "supabase/migrations/20261128024500_placement_agent_no_financial_writes.sql";
 const sql = read(MIGRATION);
 // the executable statements only: the header is prose and mentions the tables it deliberately does NOT touch
 const code = sql
@@ -81,16 +89,19 @@ describe("placement agents cannot modify financial records", () => {
     }
   });
 
-  it("the Billing tab on a resident is gated on that predicate", () => {
+  it("the Billing tab on a resident is gated on canSeeResidentBillingTab, NOT on the write-role list", () => {
     const src = read("src/pages/ResidentDetail.jsx");
-    expect(src).toContain("canWriteBillingData");
+    expect(src).toContain("canSeeResidentBillingTab");
+    // the write list would also hide the tab from seats that see it today (see the matrix below)
+    expect(src).not.toContain("canWriteBillingData");
+    expect(src).not.toContain("BILLING_WRITE_ROLES");
     expect(src).toMatch(/\{canSeeBilling && <TabsTrigger value="billing">/);
     expect(src).toMatch(/\{canSeeBilling && \(\s*<TabsContent value="billing">/);
   });
 
-  it("the gate reads the ACTUAL role, as AuthContext requires of a permission check", () => {
+  it("the gate reads the ACTUAL primary role and nothing else (no additional roles, no tab grants)", () => {
     const src = read("src/pages/ResidentDetail.jsx");
-    expect(src).toMatch(/canWriteBillingData\(actualFunctionalRole\)/);
+    expect(src).toMatch(/canSeeResidentBillingTab\(actualFunctionalRole\)/);
   });
 
   it("a deep link to ?tab=billing cannot land a gated seat on a hidden tab", () => {
@@ -183,5 +194,80 @@ describe("placement agents cannot modify financial records", () => {
   it("the fixture keeps a placement agent WITH the accounting department, who still writes via has_finance_access()", () => {
     const fixture = read("supabase/tests/placement_agent_writes/00_fixture.sql");
     expect(fixture).toMatch(/placement_agent WITH accounting department',true,true/);
+  });
+});
+
+// ── The Billing tab on /residents/:id: hidden for primary role placement_agent, and for nobody else ──────────────────
+// Review of 8bf5c4e found the first version keyed the tab on the write-role list, which also hid it from seats that see
+// it today. This matrix is the guard: every role the app knows about, plus the shapes AuthContext can hand over.
+const KNOWN_ROLES = [
+  ...new Set([
+    ...Object.keys(ROLE_NAV_ACCESS),
+    ...Object.keys(ROLE_PERMISSIONS),
+    "app_manager", "executive_director", "office_manager", "compliance_manager", "it_department",
+    "accounting_manager", "resident_services_coordinator", "placement_agent", "home_director", "home_admin",
+    "caregiver", "care_home_director", "care_home_admin", "care_home_staff",
+  ]),
+];
+
+describe("Billing tab on a resident: hidden for primary role placement_agent ONLY", () => {
+  it("evaluates a real matrix (not a vacuous one)", () => {
+    expect(KNOWN_ROLES.length).toBeGreaterThanOrEqual(12);
+    for (const r of ["executive_director", "app_manager", "office_manager", "accounting_manager", "resident_services_coordinator", "compliance_manager", "home_director", "caregiver", "it_department", "placement_agent"]) {
+      expect(KNOWN_ROLES).toContain(r);
+    }
+  });
+
+  it("is hidden for placement_agent and for NO other known role", () => {
+    expect(KNOWN_ROLES.filter((r) => !canSeeResidentBillingTab(r))).toEqual(["placement_agent"]);
+  });
+
+  it("the hidden list is exactly placement_agent (a second role cannot be added silently)", () => {
+    expect([...BILLING_TAB_HIDDEN_ROLES]).toEqual(["placement_agent"]);
+  });
+
+  it("is shown for every shape that carries no primary role: a platform admin with no functional role keeps the tab", () => {
+    for (const r of [null, undefined, "", "some_future_role"]) expect(canSeeResidentBillingTab(r)).toBe(true);
+    // that seat really does reach the page today
+    expect(canAccess(null, "admin", "/residents/:id")).toBe(true);
+  });
+
+  it("the roles outside BILLING_WRITE_ROLES that reach the page keep the tab (the exact case the write-role list got wrong)", () => {
+    const outsideWriteList = KNOWN_ROLES.filter((r) => !canWriteBillingData(r) && r !== "placement_agent");
+    expect(outsideWriteList.length).toBeGreaterThan(0);
+    for (const r of outsideWriteList) expect(canSeeResidentBillingTab(r)).toBe(true);
+  });
+
+  it("someone who reaches the page through an ADDITIONAL ROLE keeps the tab", () => {
+    // home_director has no /residents/:id of its own; an additional finance role opens it
+    expect(canAccess("home_director", "user", "/residents/:id")).toBe(false);
+    expect(canAccess("home_director", "user", "/residents/:id", ["accounting_manager"])).toBe(true);
+    expect(canSeeResidentBillingTab("home_director")).toBe(true);
+  });
+
+  it("someone who reaches the page through a TAB GRANT keeps the tab", () => {
+    expect(canAccess("home_director", "user", "/residents/:id", [], ["Residents"])).toBe(true);
+    expect(canSeeResidentBillingTab("home_director")).toBe(true);
+    expect(canAccess("it_department", "user", "/residents/:id", [], ["Residents"])).toBe(true);
+    expect(canSeeResidentBillingTab("it_department")).toBe(true);
+  });
+
+  it("a second or third argument cannot change the answer (additional roles / tab grants are not inputs)", () => {
+    expect(canSeeResidentBillingTab.length).toBe(1);
+    // .length ignores parameters that have defaults, so pin the declared signature in the source as well
+    expect(read("src/lib/permissions.js")).toMatch(/export function canSeeResidentBillingTab\(functionalRole\) \{/);
+    expect(canSeeResidentBillingTab("home_director", ["placement_agent"], ["Residents"])).toBe(true);
+    // and a primary placement_agent stays hidden even when it carries an additional finance role: the database gate
+    // reads the primary assigned_role only, so the screen and the server agree
+    expect(canSeeResidentBillingTab("placement_agent", ["accounting_manager"], ["Finance"])).toBe(false);
+  });
+
+  it("a primary accounting_manager or office_manager who carries placement_agent as an ADDITIONAL role keeps the tab (two live logins)", () => {
+    expect(canSeeResidentBillingTab("accounting_manager", ["resident_services_coordinator", "placement_agent"])).toBe(true);
+    expect(canSeeResidentBillingTab("office_manager", ["resident_services_coordinator", "placement_agent", "accounting_manager"])).toBe(true);
+  });
+
+  it("placement_agent still reaches /residents/:id (only the tab is hidden, not the page)", () => {
+    expect(ROLE_NAV_ACCESS.placement_agent).toContain("/residents/:id");
   });
 });

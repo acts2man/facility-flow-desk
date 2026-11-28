@@ -1223,8 +1223,14 @@ export function canViewPayRates(functionalRole) {
  * NOTE: this is deliberately NOT the whole story on the server. A login that
  * holds the `accounting` department passes has_finance_access() and therefore
  * can_write_billing_data() whatever its functional role, so the server may
- * allow a write this predicate does not. That asymmetry is safe in this
- * direction: the UI shows less, never more.
+ * allow a write this predicate does not.
+ *
+ * It is the SQL twin ONLY (the drift test compares the two lists). It does NOT
+ * decide who sees the Billing tab on a resident: that is
+ * canSeeResidentBillingTab() below, which hides the tab from placement_agent
+ * and from nobody else. Using this list for the tab would also have hidden it
+ * from a platform admin with no functional role and from anyone who reaches the
+ * page through an additional role or a tab grant, who see it today.
  */
 export const BILLING_WRITE_ROLES = [
   "executive_director",
@@ -1268,6 +1274,29 @@ export function canTransferOrDischargeResident(functionalRole) {
  */
 export function canWriteBillingData(functionalRole) {
   return BILLING_WRITE_ROLES.includes(functionalRole);
+}
+
+/**
+ * Roles for which the Billing tab on /residents/:id is hidden. Exactly one: placement_agent (owner decision
+ * 2026-11-23: a placement agent may read billing status, not change money). It is a deny-list on purpose, so a role
+ * nobody has thought about yet keeps the tab it has today.
+ */
+export const BILLING_TAB_HIDDEN_ROLES = ["placement_agent"];
+
+/**
+ * Whether the Billing tab on a resident is shown. False ONLY when the PRIMARY functional role is placement_agent;
+ * true for every other value, including null / undefined / "" (a platform admin with no functional role).
+ *
+ * It takes ONE argument on purpose: additional roles and tab grants cannot change the answer, so someone who reaches
+ * the page that way sees exactly what they saw before. Call it with the REAL role (actualFunctionalRole): a permission
+ * check uses the real identity, and the database gate reads the real auth.uid(). UI control only; the database refuses
+ * a placement agent's billing writes through can_write_billing_data().
+ *
+ * @param {string|null|undefined} functionalRole
+ * @returns {boolean}
+ */
+export function canSeeResidentBillingTab(functionalRole) {
+  return !BILLING_TAB_HIDDEN_ROLES.includes(functionalRole);
 }
 
 /**

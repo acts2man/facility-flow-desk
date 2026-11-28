@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { base44 } from "@/api/base44Client";
-import { canWriteBillingData, canTransferOrDischargeResident } from "@/lib/permissions";
+import { canSeeResidentBillingTab, canTransferOrDischargeResident } from "@/lib/permissions";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useReturnTo } from "@/hooks/useReturnTo";
@@ -95,21 +95,25 @@ function FullResidentDetail() {
   // split a payment, apply a deposit or post a transfer (owner decision
   // 2026-11-23: it should not).
   //
-  // placement_agent is the ONLY seat that reaches /residents/:id and is not in
-  // BILLING_WRITE_ROLES, so gating the tab here removes it for exactly that
-  // seat and changes nothing for anyone else. Its own billing need -- whether
-  // activation/billing setup is finished -- is on the pipeline board, which
-  // reads billing_setup_complete and is untouched.
+  // The tab is hidden when the PRIMARY functional role is placement_agent, and for
+  // nobody else (canSeeResidentBillingTab). It is a deny-list of one, NOT the
+  // list of billing-write roles: other seats reach this page without being in
+  // that list (a platform admin with no functional role, someone who arrives
+  // through an additional role or a tab grant), and they see the tab today and
+  // must keep it. Its own billing need -- whether activation/billing setup is
+  // finished -- is on the pipeline board, which reads billing_setup_complete and
+  // is untouched.
   //
-  // The database refuses the writes regardless (can_write_billing_data());
-  // this only stops the UI offering an action the server will reject.
+  // The database refuses a placement agent's writes regardless
+  // (can_write_billing_data()); this only stops the UI offering an action the
+  // server will reject.
   // actualFunctionalRole, not the effective one: AuthContext is explicit that
   // a permission gate reads the REAL identity ("NEVER use effectiveUser to
   // decide what the impersonator is allowed to do"), and the adjacent
   // canReactivate check above does the same. The server agrees -- its gate
   // reads the real auth.uid() too -- so an impersonating executive keeps the
   // tab, which is the documented intent.
-  const canSeeBilling = canWriteBillingData(actualFunctionalRole);
+  const canSeeBilling = canSeeResidentBillingTab(actualFunctionalRole);
 
   // Placement agents do not transfer or discharge residents (owner decision 2026-11-28). transfer_resident and
   // discharge_resident run as the caller, and with placement_agent out of can_write_billing_data() a transfer would

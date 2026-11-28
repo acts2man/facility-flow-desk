@@ -1,4 +1,4 @@
--- LIVE dry run AFTER #1240 is applied: live as it is now (A) against live plus 20261128214500_placement_agent_no_financial_writes.sql (B),
+-- LIVE dry run AFTER #1240 is applied: live as it is now (A) against live plus 20261128024500_placement_agent_no_financial_writes.sql (B),
 -- per login, on the invoice header / billing profile / payer alias and on #1240's tables. ONE transaction that ends in an unconditional
 -- RAISE EXCEPTION: the migration runs inside a sub-block that is rolled back, and every probe write runs in its own rolled-back sub-block.
 -- Not an apply (CLAUDE.md section 0A rule 1). Ran on live 2026-11-28 with the ledger max at 20261128010000 (#1240, created_by null);
@@ -107,11 +107,17 @@ begin
 -- #1240 covers. Until #1240 is applied those still carry authenticated_all on live, and a placement agent can write them
 -- from the resident Billing tab unless the (separate, client-side) tab gate in this PR hides it. [V]
 --
--- ORDER WITH #1240: independent. This file creates and drops no policy, so it cannot collide with #1240 in either apply
--- order (proved on a throwaway cluster: scripts/verify-placement-agent-writes-sql.sh). LEDGER: this file's version is later
--- than every migration open at 2026-11-28 (highest: 20261128175000, #1245). #1240's own version (20261128010000) is EARLIER;
--- if this merges first, the deploy refuses #1240 until it is re-stamped (CLAUDE.md section 0A rule 3). Merge #1240 first, or
--- re-stamp it.
+-- ORDER WITH #1240: #1240 (20261128010000) is merged and applied on live, and this file creates and drops no policy, so
+-- there is nothing left to collide with (both apply orders were proved on a throwaway cluster:
+-- scripts/verify-placement-agent-writes-sql.sh).
+-- LEDGER: this file's version, 20261128024500, is later than the live ledger max (20261128010000, read 2026-11-28) and sorts
+-- BETWEEN #1235's 20261128023000 and #1242's 20261128131037. Merge order matters (CLAUDE.md section 0A rule 3: db push
+-- refuses a pending file older than the newest applied version): #1236 (20261128020000) and #1235 (20261128023000) must be
+-- applied BEFORE this one or be re-stamped; #1242 and every later stamp sort after it and are not affected.
+-- KNOWN LIMIT: has_finance_access() is still the first arm of can_write_billing_data(). A placement agent who is later
+-- given the accounting department, an active finance_access_grant, or platform role admin keeps write access by that
+-- route. None exists on live today (read 2026-11-28: both placement agents have only the placement department, role
+-- user, no grant).
 
 -- ======================= DECIDED 2026-11-28 (Troy): placement agents do not transfer or discharge residents =======================
 -- Found by the live dry run of 2026-11-28 (supabase/tests/placement_agent_writes/05_live_dry_run_states_and_rpcs.sql). [V] = read from

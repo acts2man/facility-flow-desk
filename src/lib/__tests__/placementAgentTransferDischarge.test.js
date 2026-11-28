@@ -2,7 +2,7 @@
 //
 // transfer_resident() and discharge_resident() are SECURITY INVOKER: what they write (final invoices, ending billing
 // profiles) runs as the caller under row security. With placement_agent out of can_write_billing_data() (migration
-// 20261128214500) a placement agent's transfer would finish with no final invoice and a private-pay discharge would
+// 20261128024500) a placement agent's transfer would finish with no final invoice and a private-pay discharge would
 // leave the billing profile active (live dry run, supabase/tests/placement_agent_writes/05_live_dry_run_states_and_rpcs.sql).
 // So every control that reaches those RPCs is hidden or refused for placement_agent, and for NO other role.
 import { describe, it, expect } from "vitest";
