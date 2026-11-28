@@ -45,3 +45,23 @@ export function laDateOf(instant) {
     day: "2-digit",
   }).format(d);
 }
+
+/**
+ * Format a plain calendar date ('YYYY-MM-DD', e.g. a Postgres `date` column)
+ * exactly as stored. `new Date('2026-10-19')` is UTC midnight, which shows as
+ * Oct 18 in Pacific; this reads the parts directly so the day never shifts.
+ * A full timestamp is reduced to its leading date part first.
+ *
+ * @param {string} ymd  'YYYY-MM-DD' (anything after the date is ignored)
+ * @param {"MMM d"|"MMM d, yyyy"} [pattern]
+ * @returns {string|null} e.g. 'Oct 19' / 'Oct 19, 2026', or null when unparseable
+ */
+export function formatPlainDate(ymd, pattern = "MMM d") {
+  const m = typeof ymd === "string" ? /^(\d{4})-(\d{2})-(\d{2})/.exec(ymd) : null;
+  if (!m) return null;
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const month = MONTHS[Number(m[2]) - 1];
+  if (!month) return null;
+  const day = Number(m[3]);
+  return pattern === "MMM d, yyyy" ? `${month} ${day}, ${m[1]}` : `${month} ${day}`;
+}
