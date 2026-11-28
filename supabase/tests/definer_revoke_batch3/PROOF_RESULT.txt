@@ -1,0 +1,20 @@
+Rolled-back dry run of 20261128023000_definer_revoke_batch3_role_helpers.sql against production (project ntkmjjfjlipdqxkykrtw)
+Run: 2026-11-28 ~02:40 UTC, one statement (supabase/tests/definer_revoke_batch3/01_rollback_test.template.sql with the migration's
+do-block inlined), ends in RAISE EXCEPTION. The migration was NOT applied.
+
+RESULT pass=16 fail=0
+INFO signed-in probes compared: 368 across 8 active logins
+INFO signed-out answer from can_override_unavailability() BEFORE: ok:true  AFTER: err:42501:permission denied for function can_override_unavailability
+INFO other roles whose execute count on the nine changed (they relied on PUBLIC): ai_readonly_reader(9->0) authenticator(9->0) dashboard_user(9->0) pgbouncer(9->0) supabase_auth_admin(9->0) supabase_etl_admin(9->0) supabase_functions_admin(9->0) supabase_privileged_role(9->0) supabase_read_only_user(9->0) supabase_realtime_admin(9->0) supabase_replication_admin(9->0) supabase_storage_admin(9->0)
+INFO logins 8; "true" helper answers before 51; non-empty signed-in table reads 92; signed-out table reads that returned a row (expected 0) 0
+INFO service_role answer after / postgres: every helper answers (no error), same as before
+
+Live fingerprint (00_fingerprint.sql), read in separate statements BEFORE and AFTER the dry run - identical:
+  functions    6591ef8e4bd6cb2bbac83f2451e4e34f
+  policies     f48b2f9a5524f9369cbb9093db4566ab
+  table_grants f9cfb8dfb80cb777509796b8ba354d26
+  ledger_rows  528   ledger_max 20261127182000   signed_out_callable_definer_fns 20 (unchanged: the dry run rolled back)
+
+Note: the first run of this proof reported fail=1 because the signed-out table check counted a returned "0" from storage.objects
+(anon has the default SELECT grant there but no policy that shows it a row). The check was corrected to count rows, not a count
+result; nothing about the migration changed between the two runs.
