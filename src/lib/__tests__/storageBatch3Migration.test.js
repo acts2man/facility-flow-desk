@@ -2,9 +2,9 @@ import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 
-// Storage lockdown, stage 3 batch 3 (resident-documents and discharge-paperwork): the migration, its rollback, and the canary files.
+// Storage lockdown, stage 3 batch 3 (resident-documents): the migration, its rollback, and the canary files.
 const ROOT = path.resolve(__dirname, "../../..");
-const BUCKETS = ['discharge-paperwork', 'resident-documents'];
+const BUCKETS = ['resident-documents'];
 const migDir = path.join(ROOT, "supabase/migrations");
 const rbDir = path.join(ROOT, "supabase/rollbacks");
 const mig = fs.readdirSync(migDir).find((f) => f.endsWith("_storage_stage3_batch3_private_resident_documents.sql"));

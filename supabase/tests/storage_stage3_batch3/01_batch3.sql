@@ -30,16 +30,16 @@ select pg_temp.snap('before');
 select pg_temp.snap('after');
 
 -- 0. the starting point is today's live state
-select case when (select pubs from pre_n) = 6 and (select array_agg(id order by id) from storage.buckets b where public and id <> all(array['discharge-paperwork','resident-documents'])) = array['billing-documents','care-home-files','communication-attachments','resident-photos']
+select case when (select pubs from pre_n) = 6 and (select array_agg(id order by id) from storage.buckets b where public and id <> all(array['resident-documents'])) = array['billing-documents','care-home-files','communication-attachments','discharge-paperwork','resident-photos']
   then 'PASS: starting state = live (6 public buckets)' else 'FAIL: starting state is not live''s' end;
 -- 1. exactly the named bucket(s) changed, and they are private now
-select case when (select count(*) from storage.buckets b join pre using (id) where b.public is distinct from pre.public) = 2 then 'PASS: exactly 2 bucket(s) changed visibility' else 'FAIL: wrong number of buckets changed' end;
-select case when (select array_agg(id order by id) from storage.buckets b join pre using (id) where b.public is distinct from pre.public) = array['discharge-paperwork','resident-documents']
-  and (select bool_and(not public) from storage.buckets where id = any(array['discharge-paperwork','resident-documents']))
-  then 'PASS: discharge-paperwork, resident-documents are now private' else 'FAIL: wrong buckets changed' end;
+select case when (select count(*) from storage.buckets b join pre using (id) where b.public is distinct from pre.public) = 1 then 'PASS: exactly 1 bucket(s) changed visibility' else 'FAIL: wrong number of buckets changed' end;
+select case when (select array_agg(id order by id) from storage.buckets b join pre using (id) where b.public is distinct from pre.public) = array['resident-documents']
+  and (select bool_and(not public) from storage.buckets where id = any(array['resident-documents']))
+  then 'PASS: resident-documents is now private' else 'FAIL: wrong buckets changed' end;
 -- 2. everything else is as it was
-select case when (select count(*) from storage.buckets where public) = (select pubs from pre_n) - 2 then 'PASS: public buckets 6 -> 4' else 'FAIL: public count' end;
-select case when (select array_agg(id order by id) from storage.buckets where public) = array['billing-documents','care-home-files','communication-attachments','resident-photos'] then 'PASS: the other public buckets are still public, nothing else changed' else 'FAIL: public set is wrong' end;
+select case when (select count(*) from storage.buckets where public) = (select pubs from pre_n) - 1 then 'PASS: public buckets 6 -> 5' else 'FAIL: public count' end;
+select case when (select array_agg(id order by id) from storage.buckets where public) = array['billing-documents','care-home-files','communication-attachments','discharge-paperwork','resident-photos'] then 'PASS: the other public buckets are still public, nothing else changed' else 'FAIL: public set is wrong' end;
 select case when not exists (select 1 from storage.buckets b join pre using (id) where b.file_size_limit is distinct from pre.file_size_limit) then 'PASS: no file-size limit changed' else 'FAIL: a size limit changed' end;
 select case when (select count(*) from storage.objects) = (select objs from pre_n) then 'PASS: no file added or removed' else 'FAIL: objects changed' end;
 -- 3. NO policy changed at all
@@ -59,11 +59,11 @@ select case when (select count(*) from res r, jsonb_each_text(r.v) e where r.k i
 select case when (select count(*) from res r, jsonb_each_text(r.v) e where r.k = 'after:anon' and (e.value ~ 'insert=OK' or e.value ~ 'update=OK' or e.value ~ 'delete=OK')) = 0
   then 'PASS: signed-out caller can write nothing, anywhere' else 'FAIL: anon can write' end;
 -- 6. what the changed bucket(s) still allow, spelled out per seat
-select case when (select bool_and((v ->> b) like 'select=sees 1%') from res, unnest(array['resident-documents','discharge-paperwork']) b where k in ('after:finance','after:exec','after:placement','after:caregiver','after:caregiver-inactive','after:no-role'))
-  then 'PASS: every signed-in seat (active, inactive profile and no-role alike, as today under app_buckets_all) still reads both buckets' else 'FAIL: signed-in access to the resident buckets changed' end;
+select case when (select bool_and((v ->> b) like 'select=sees 1%') from res, unnest(array['resident-documents']) b where k in ('after:finance','after:exec','after:placement','after:caregiver','after:caregiver-inactive','after:no-role'))
+  then 'PASS: every signed-in seat (active, inactive profile and no-role alike, as today under app_buckets_all) still reads resident-documents' else 'FAIL: signed-in access to the changed bucket changed' end;
 -- 7. idempotent
 \i :mig
-select case when (select count(*) from storage.buckets where public) = 4 and (select count(*) from pg_policies where schemaname = 'storage' and tablename = 'objects') = (select count(*) from pre_pol)
+select case when (select count(*) from storage.buckets where public) = 5 and (select count(*) from pg_policies where schemaname = 'storage' and tablename = 'objects') = (select count(*) from pre_pol)
   then 'PASS: re-running changes nothing' else 'FAIL: not idempotent' end;
 -- 8. rollback restores today's state exactly
 \i :rb

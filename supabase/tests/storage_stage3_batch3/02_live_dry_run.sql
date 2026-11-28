@@ -5,14 +5,14 @@
 do $dry$
 declare v_before text; v_after text; v_files bigint; v_pol_before int; v_pol_after int; v_pub_before int;
 begin
-  select string_agg(id || '=' || public, ', ' order by id) into v_before from storage.buckets where id in ('resident-documents', 'discharge-paperwork');
+  select string_agg(id || '=' || public, ', ' order by id) into v_before from storage.buckets where id in ('resident-documents');
   select count(*) into v_pol_before from pg_policies where schemaname = 'storage' and tablename = 'objects';
   select count(*) into v_pub_before from storage.buckets where public;
-  select count(*) into v_files from storage.objects where bucket_id in ('resident-documents', 'discharge-paperwork');
+  select count(*) into v_files from storage.objects where bucket_id in ('resident-documents');
   execute $mig$
 {{MIGRATION}}
   $mig$;
-  select string_agg(id || '=' || public, ', ' order by id) into v_after from storage.buckets where id in ('resident-documents', 'discharge-paperwork');
+  select string_agg(id || '=' || public, ', ' order by id) into v_after from storage.buckets where id in ('resident-documents');
   select count(*) into v_pol_after from pg_policies where schemaname = 'storage' and tablename = 'objects';
   raise exception E'DRY RUN (rolled back, nothing persisted):\nbefore: %\nafter:  %\nfiles in the bucket(s): %\npublic buckets before/after: %/%\nstorage.objects policies before/after: %/%',
     v_before, v_after, v_files, v_pub_before, (select count(*) from storage.buckets where public), v_pol_before, v_pol_after;
