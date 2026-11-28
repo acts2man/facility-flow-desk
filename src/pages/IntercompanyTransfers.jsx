@@ -18,6 +18,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { ArrowLeftRight, Download, Loader2, CheckCircle2, XCircle, Plus, Truck, Pencil, Layers, ChevronDown, ChevronRight } from "lucide-react";
 import { confirmIntercompanyTransfer, cancelIntercompanyTransfer, markIntercompanyTransferInTransit } from "@/lib/intercompanyTransfer";
 import { invoiceBalanceCap, isTransferOverCap } from "@/lib/intercompanyTransferCap";
+import { isCashOnly, hasNoInvoice, settlementLabel, splitPendingByCheckGroup } from "@/lib/intercompanyTransferSettlement";
 import { exportCSV } from "@/lib/reportExporters";
 import { buildUserNameByEmail } from "@/lib/userDisplay";
 import IntercompanyTransferDialog from "@/components/billing/IntercompanyTransferDialog";
@@ -51,6 +52,23 @@ function FromToCell({ from, to }) {
       <div className="font-medium break-words">{to}</div>
     </div>
   );
+}
+
+// "No invoice" - a cash transfer only, or a legacy transfer created with no invoice.
+function NoInvoiceBadge({ t }) {
+  const cash = isCashOnly(t);
+  return (
+    <Badge
+      variant="outline"
+      title={cash ? "Cash transfer only: no invoice, no payment" : "Legacy transfer with no invoice - convert it to a cash transfer only, or cancel it"}
+      className={`ml-1.5 text-[10px] font-medium ${cash ? "bg-indigo-50 text-indigo-700 border-indigo-200" : "bg-amber-50 text-amber-700 border-amber-200"}`}
+    >
+      No invoice
+    </Badge>
+  );
+}
+function ResidentWithBadge({ name, t }) {
+  return <>{name}{hasNoInvoice(t) && <NoInvoiceBadge t={t} />}</>;
 }
 
 export default function IntercompanyTransfers() {
@@ -148,19 +166,9 @@ export default function IntercompanyTransfers() {
   // lines into ONE group (rendered as a card with a one-click "Confirm group");
   // null-id transfers render as individual rows EXACTLY as before (no regression).
   // Group order follows first appearance; lines keep list order (newest-first).
-  const pendingGroups = useMemo(() => {
-    const byGid = new Map();
-    const singles = [];
-    for (const t of pending) {
-      if (t.check_group_id) {
-        if (!byGid.has(t.check_group_id)) byGid.set(t.check_group_id, { gid: t.check_group_id, lines: [] });
-        byGid.get(t.check_group_id).lines.push(t);
-      } else {
-        singles.push(t);
-      }
-    }
-    return { groups: [...byGid.values()], singles };
-  }, [pending]);
+  // A cash transfer only is never part of a group (splitPendingByCheckGroup), so
+  // "Confirm group" can never confirm it.
+  const pendingGroups = useMemo(() => splitPendingByCheckGroup(pending), [pending]);
 
   // Invoice numbers for the grouped lines only (bounded, usually a handful) —
   // the transfer row carries invoice_id, not the human number. Per-id filter is
@@ -199,7 +207,10 @@ export default function IntercompanyTransfers() {
       // the ICT amount now exceeds its current balance (surface a blocking dialog
       // rather than posting an over-cap payment). If the re-fetch fails, fall
       // through and let the service-side guard decide.
-      try {
+      // A cash transfer only (or any transfer with no invoice) has nothing to
+      // compare - skip the check; the service decides (cash-only closes, a legacy
+      // no-invoice row gets a clear message).
+      if (!isCashOnly(ict) && ict.invoice_id) try {
         const rows = await base44.entities.AccountingInvoice.filter({ id: ict.invoice_id });
         const inv = rows?.[0];
         const cap = invoiceBalanceCap(inv);
@@ -219,7 +230,9 @@ export default function IntercompanyTransfers() {
         title: res?.alreadyConfirmed ? "Already confirmed" : "Transfer confirmed",
         description: res?.alreadyConfirmed
           ? "This transfer was already confirmed — no payment was posted."
-          : `${fmt(ict.amount)} applied to the target invoice; collections hold cleared.`,
+          : (res?.cashOnly
+            ? `${fmt(ict.amount)} cash transfer closed. No payment was posted and no invoice was touched.`
+            : `${fmt(ict.amount)} applied to the target invoice; collections hold cleared.`),
       });
     },
     // Covers the race window where drift happens between the UI check and the
@@ -304,11 +317,12 @@ export default function IntercompanyTransfers() {
   const handleExport = () => {
     exportCSV({
       filename: `intercompany-transfers-confirmed-${format(new Date(), "yyyy-MM-dd")}`,
-      headers: ["Confirmed At", "From LLC", "To LLC", "Resident", "Amount", "Reference", "Reason Category", "Reason", "Confirmed By", "Matched By", "Payment ID", "Transfer ID"],
+      headers: ["Confirmed At", "From LLC", "To LLC", "Resident", "Amount", "Reference", "Reason Category", "Reason", "Confirmed By", "Matched By", "Payment ID", "Transfer ID", "Settlement"],
       rows: confirmed.map(t => [
         fmtDateTime(t.confirmed_at), llcName(t.from_llc_id), llcName(t.to_llc_id),
         residentName(t.resident_id), Number(t.amount || 0).toFixed(2), t.reference || "",
         reasonLabel(t.reason_id), t.reason || "", t.confirmed_by || "", t.matched_by || "", t.confirmed_payment_id || "", t.id,
+        settlementLabel(t),
       ]),
     });
   };
@@ -321,7 +335,7 @@ export default function IntercompanyTransfers() {
             <ArrowLeftRight className="w-6 h-6 text-indigo-600" /> Intercompany Transfers
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Cross-LLC payments applied to an existing invoice. Confirmed transfers are the year-end intercompany audit trail.
+            Cross-LLC payments applied to an existing invoice, or recorded as a cash transfer only when the invoices were already paid. Confirmed transfers are the year-end intercompany audit trail.
           </p>
         </div>
         <Button onClick={() => setNewOpen(true)} className="bg-indigo-600 hover:bg-indigo-700 text-white">
@@ -407,7 +421,7 @@ export default function IntercompanyTransfers() {
                                   to={llcWithAccount(t.to_llc_id, t.to_bank_account_id)}
                                 />
                               </TableCell>
-                              <TableCell className={wrapCell}>{residentName(t.resident_id)}</TableCell>
+                              <TableCell className={wrapCell}><ResidentWithBadge name={residentName(t.resident_id)} t={t} /></TableCell>
                               <TableCell className="text-sm font-semibold whitespace-nowrap">{fmt(t.amount)}</TableCell>
                               <TableCell className={nowrapCell}>{fmtDate(t.expected_by)}</TableCell>
                               <TableCell className={refCell} title={t.reference || ""}>{t.reference || "—"}</TableCell>
@@ -473,7 +487,7 @@ export default function IntercompanyTransfers() {
                               to={llcWithAccount(t.to_llc_id, t.to_bank_account_id)}
                             />
                           </TableCell>
-                          <TableCell className={wrapCell}>{residentName(t.resident_id)}</TableCell>
+                          <TableCell className={wrapCell}><ResidentWithBadge name={residentName(t.resident_id)} t={t} /></TableCell>
                           <TableCell className="text-sm font-semibold whitespace-nowrap">{fmt(t.amount)}</TableCell>
                           <TableCell className={nowrapCell}>{fmtDate(t.transfer_started_date)}</TableCell>
                           <TableCell className={nowrapCell}>{fmtDate(t.expected_by)}</TableCell>
@@ -484,6 +498,7 @@ export default function IntercompanyTransfers() {
                               busy={busy}
                               confirming={busy && confirmMutation.variables?.id === t.id}
                               onConfirm={() => confirmMutation.mutate(t)}
+                              onEdit={() => setEditTarget(t)}
                               onCancel={() => { setCancelTarget(t); setCancelReason(""); }}
                             />
                           </TableCell>
@@ -532,7 +547,7 @@ export default function IntercompanyTransfers() {
                             to={llcWithAccount(t.to_llc_id, t.to_bank_account_id)}
                           />
                         </TableCell>
-                        <TableCell className={wrapCell}>{residentName(t.resident_id)}</TableCell>
+                        <TableCell className={wrapCell}><ResidentWithBadge name={residentName(t.resident_id)} t={t} /></TableCell>
                         <TableCell className="text-sm font-semibold whitespace-nowrap">{fmt(t.amount)}</TableCell>
                         <TableCell className={refCell} title={t.reference || ""}>{t.reference || "—"}</TableCell>
                         <TableCell className={wrapCell}>{t.confirmed_by || "—"}</TableCell>
@@ -575,7 +590,7 @@ export default function IntercompanyTransfers() {
                             to={llcWithAccount(t.to_llc_id, t.to_bank_account_id)}
                           />
                         </TableCell>
-                        <TableCell className={wrapCell}>{residentName(t.resident_id)}</TableCell>
+                        <TableCell className={wrapCell}><ResidentWithBadge name={residentName(t.resident_id)} t={t} /></TableCell>
                         <TableCell className="text-sm font-semibold whitespace-nowrap">{fmt(t.amount)}</TableCell>
                         <TableCell className={reasonCell} title={t.cancel_reason || ""}>{t.cancel_reason || "—"}</TableCell>
                         <TableCell className={wrapCell}>{createdByName(t.created_by_email)}</TableCell>
@@ -771,10 +786,24 @@ function PendingRowActions({ busy, confirming, onConfirm, onMark, onEdit, onCanc
 }
 
 // In-transit rows: Confirm | Cancel
-function ConfirmCancelRowActions({ busy, confirming, onConfirm, onCancel }) {
+function ConfirmCancelRowActions({ busy, confirming, onConfirm, onEdit, onCancel }) {
   return (
     <div className="flex items-center justify-end gap-1 shrink-0">
       <ConfirmButton busy={busy} confirming={confirming} onConfirm={onConfirm} />
+      {/* An in-transit transfer is not editable - except to convert it to a cash
+          transfer only (the dialog locks that choice on). */}
+      {onEdit && (
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-7 w-7 text-muted-foreground hover:text-foreground"
+          title="Convert to cash transfer only"
+          disabled={busy}
+          onClick={onEdit}
+        >
+          <Pencil className="w-3.5 h-3.5" />
+        </Button>
+      )}
       <span className="mx-1 h-4 w-px bg-border" aria-hidden="true" />
       <CancelIconButton busy={busy} onCancel={onCancel} />
     </div>
@@ -834,7 +863,7 @@ function PendingGroupCard({ group, llcWithAccount, residentName, invoiceNumber, 
                 <div key={t.id} className="flex items-center justify-between gap-2">
                   <div className="min-w-0 text-sm">
                     <span className="font-medium">{residentName(t.resident_id)}</span>
-                    <span className="text-muted-foreground"> · #{num || "—"}</span>
+                    {hasNoInvoice(t) ? <NoInvoiceBadge t={t} /> : <span className="text-muted-foreground"> · #{num || "—"}</span>}
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <span className="text-sm font-semibold">{fmt(t.amount)}</span>

@@ -189,7 +189,7 @@ export function auditActorFields(user) {
  * explicitly to skip that lookup, or pass `null` explicitly to record no
  * identity (an automation write with no session behind it).
  */
-export async function logBillingAudit({ resident_id, entity_type, entity_id, action, notes, performed_by, performed_by_email, performed_by_id, field_changes }) {
+export async function logBillingAudit({ resident_id, entity_type, entity_id, action, notes, performed_by, performed_by_email, performed_by_id, field_changes, strict = false }) {
   try {
     if (!performed_by) {
       console.warn("[logBillingAudit] performed_by missing — falling back to 'Unknown'. Fix the call site to pass displayActor(user).", { resident_id, entity_type, entity_id, action });
@@ -223,6 +223,10 @@ export async function logBillingAudit({ resident_id, entity_type, entity_id, act
       performed_at: new Date().toISOString(),
     });
   } catch (err) {
+    // `strict: true` is for a caller whose NEXT write must not happen unless this
+    // row exists (e.g. the cash-only intercompany confirm: audit first, then flip
+    // status). Every other call site keeps the historical non-fatal behaviour.
+    if (strict) throw new Error(`Audit log write failed: ${err.message}`);
     console.warn("Billing audit log failed (non-fatal):", err.message);
   }
 }

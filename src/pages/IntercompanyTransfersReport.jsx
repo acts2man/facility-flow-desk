@@ -16,6 +16,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { ArrowLeftRight, Download, Search } from "lucide-react";
 import { exportCSV } from "@/lib/reportExporters";
 import { buildUserNameByEmail } from "@/lib/userDisplay";
+import { isCashOnly, hasNoInvoice, settlementLabel } from "@/lib/intercompanyTransferSettlement";
 
 // ── Intercompany Transfer Report ─────────────────────────────────────────────
 // Read-only operational / audit view of cross-LLC cash movement. Transfers are
@@ -258,7 +259,7 @@ export default function IntercompanyTransfersReport() {
       filename: `intercompany-transfers-${today}`,
       headers: [
         "Created", "From LLC", "From Account (last 4)", "To LLC", "To Account (last 4)", "Resident",
-        "Invoice #", "Amount", "Status",
+        "Invoice #", "Settlement", "Amount", "Status",
         "Transfer Started", "Confirmed", "Expected By", "Reference", "Reason Category", "Reason", "Created By",
       ],
       rows: filtered.map(t => [
@@ -268,7 +269,8 @@ export default function IntercompanyTransfersReport() {
         llcLegal(t.to_llc_id),
         bankLast4(t.to_bank_account_id),
         residentName(t.resident_id),
-        invoiceNumber(t.invoice_id),
+        hasNoInvoice(t) ? "No invoice" : invoiceNumber(t.invoice_id),
+        settlementLabel(t),
         Number(t.amount || 0).toFixed(2),
         STATUS_LABEL[t.status] || t.status || "",
         fmtDate(t.transfer_started_date),
@@ -516,7 +518,17 @@ export default function IntercompanyTransfersReport() {
                       <TableCell className="text-sm font-medium">{llcWithAccount(t.from_llc_id, t.from_bank_account_id)}</TableCell>
                       <TableCell className="text-sm font-medium">{llcWithAccount(t.to_llc_id, t.to_bank_account_id)}</TableCell>
                       <TableCell className="text-sm">{residentName(t.resident_id)}</TableCell>
-                      <TableCell className="font-mono text-xs">{invoiceNumber(t.invoice_id)}</TableCell>
+                      <TableCell className="font-mono text-xs">
+                        {hasNoInvoice(t) ? (
+                          <Badge
+                            variant="outline"
+                            title={isCashOnly(t) ? "Cash transfer only: no invoice, no payment" : "Legacy transfer with no invoice"}
+                            className={`font-sans text-[10px] font-medium ${isCashOnly(t) ? "bg-indigo-50 text-indigo-700 border-indigo-200" : "bg-amber-50 text-amber-700 border-amber-200"}`}
+                          >
+                            No invoice
+                          </Badge>
+                        ) : invoiceNumber(t.invoice_id)}
+                      </TableCell>
                       <TableCell className="text-right text-sm font-semibold">{fmt(t.amount)}</TableCell>
                       <TableCell>
                         <Badge className={`${STATUS_BADGE[t.status] || "bg-gray-100 text-gray-600"} border-0`}>
