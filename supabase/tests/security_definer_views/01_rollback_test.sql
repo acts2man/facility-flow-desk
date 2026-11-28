@@ -253,28 +253,33 @@ begin
   perform set_config('request.jwt.claims', '', true);
 
   -- 4. server paths that do not go through a login ------------------------------------------------------------------
+  -- The result is captured while switched to the other role; it is recorded only after `reset role`, because
+  -- service_role cannot write the temp report table.
+  res := null; p := null;
   begin
     perform set_config('role', 'service_role', true);
     res := public.ai_readonly_query('select count(*)::int as c from public.v_active_resident_holds');
-    perform pg_temp.sdv_ok(res::text like '%' || (tot->>'v_active_resident_holds') || '%' and res::text not ilike '%error%', 'ai_readonly_query reads v_active_resident_holds as ai_readonly_reader: ' || left(res::text, 120));
-  exception when others then
-    perform pg_temp.sdv_ok(false, 'ai_readonly_query on v_active_resident_holds raised ' || sqlstate || ' ' || sqlerrm);
+  exception when others then p := sqlstate || ' ' || sqlerrm;
   end;
   execute 'reset role';
+  perform pg_temp.sdv_ok(p is null and res::text like '%' || (tot->>'v_active_resident_holds') || '%' and res::text not ilike '%error%',
+    'ai_readonly_query reads v_active_resident_holds as ai_readonly_reader: ' || coalesce(p, left(res::text, 120)));
+  res := null; p := null;
   begin
     perform set_config('role', 'service_role', true);
     res := public.notify_delivery_queues(null, true);
-    perform pg_temp.sdv_ok(coalesce((res->>'items')::int, -1) = (tot->>'v_delivery_queue')::int, 'notify_delivery_queues(null, true) as service_role still counts the delivery queue: ' || left(res::text, 120));
-  exception when others then
-    perform pg_temp.sdv_ok(false, 'notify_delivery_queues raised ' || sqlstate || ' ' || sqlerrm);
+  exception when others then p := sqlstate || ' ' || sqlerrm;
   end;
   execute 'reset role';
+  perform pg_temp.sdv_ok(p is null and coalesce((res->>'items')::int, -1) = (tot->>'v_delivery_queue')::int,
+    'notify_delivery_queues(null, true) as service_role still counts the delivery queue: ' || coalesce(p, left(res::text, 120)));
+  res := null; p := null;
   begin
     res := public.notify_delivery_queues(null, true);
-    perform pg_temp.sdv_ok(coalesce((res->>'items')::int, -1) = (tot->>'v_delivery_queue')::int, 'notify_delivery_queues(null, true) as the owner (the cron path) still counts the delivery queue');
-  exception when others then
-    perform pg_temp.sdv_ok(false, 'notify_delivery_queues as owner raised ' || sqlstate || ' ' || sqlerrm);
+  exception when others then p := sqlstate || ' ' || sqlerrm;
   end;
+  perform pg_temp.sdv_ok(p is null and coalesce((res->>'items')::int, -1) = (tot->>'v_delivery_queue')::int,
+    'notify_delivery_queues(null, true) as the owner (the cron path) still counts the delivery queue: ' || coalesce(p, left(res::text, 120)));
 end $b$;
 
 -- ==== ROLLBACK GOES HERE ====
