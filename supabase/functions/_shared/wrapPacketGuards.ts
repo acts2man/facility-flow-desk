@@ -2,10 +2,11 @@
 //
 // RECIPIENT. The request body carries `recipient_override`, free text typed by whoever is calling. Before this the
 // function mailed a resident's documents (7-day signed links, Medi-Cal CIN, date of birth) to ANY address in it. Now an
-// override is accepted only when it EXACTLY equals (case-insensitive, trimmed - nothing else) one of:
+// override is accepted only when it EXACTLY equals (ASCII-case-insensitive, trimmed - nothing else) one of:
 //   - the wrap_packet_submission_email on the MasterCare Long-Term payer alias (the address the form pre-fills), or
 //   - the signed-in caller's own login email (how the owner tests: every past override on live was her own login).
-// No domain wildcards, no lists, no display names. To send somewhere new, change the alias in Payer Aliases.
+// No domain wildcards, no lists, no display names, no Unicode look-alikes. What is MAILED is the stored address, not the
+// typed spelling. To send somewhere new, change the alias in Payer Aliases.
 //
 // URLS. resident_document.file_url is data any signed-in login can write. The function turns it into a bucket + path and
 // has the service role sign it; the signed link is then HEAD-fetched here and fetched again by Resend. Before this a
@@ -19,21 +20,34 @@
 /** Buckets wrap-packet documents are stored in (every own-host wrap-packet row on live is in one of these). */
 export const WRAP_PACKET_BUCKETS: readonly string[] = ["resident-documents", "discharge-paperwork"];
 
-const normalizeEmail = (s: unknown): string => String(s ?? "").trim().toLowerCase();
+// ASCII-only case folding. toLowerCase() also folds some non-ASCII characters onto ASCII letters (the Kelvin sign U+212A
+// becomes "k"), which would let a look-alike address "equal" an allowed one.
+const asciiLower = (s: string): string => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
 
 // One plain address: no spaces, commas, semicolons, angle brackets, quotes or parentheses.
 const PLAIN_ADDRESS = /^[^\s@,;<>"()\[\]\\]+@[^\s@,;<>"()\[\]\\]+$/;
 
 /**
- * @param recipient       what the caller typed (already a non-empty string)
+ * The address that may actually be mailed for a typed override, or null. The result is the CANONICAL stored address (the
+ * alias address as stored on the payer alias, or the caller's own login email as stored on the login, both trimmed),
+ * never the typed spelling: what the caller typed only selects which allowed address is meant.
+ *
+ * @param recipient       what the caller typed
  * @param aliasEmail      wrap_packet_submission_email of the MasterCare Long-Term alias ("" when none)
  * @param callerEmail     the signed-in caller's own login email
  */
+export function approvedRecipient(recipient: unknown, aliasEmail: unknown, callerEmail: unknown): string | null {
+  const typed = asciiLower(String(recipient ?? "").trim());
+  if (!typed || !PLAIN_ADDRESS.test(typed)) return null;
+  for (const candidate of [aliasEmail, callerEmail]) {
+    const canonical = String(candidate ?? "").trim();
+    if (canonical && asciiLower(canonical) === typed) return canonical;
+  }
+  return null;
+}
+
 export function isRecipientAllowed(recipient: unknown, aliasEmail: unknown, callerEmail: unknown): boolean {
-  const r = normalizeEmail(recipient);
-  if (!r || !PLAIN_ADDRESS.test(r)) return false;
-  const allowed = [normalizeEmail(aliasEmail), normalizeEmail(callerEmail)].filter(Boolean);
-  return allowed.includes(r);
+  return approvedRecipient(recipient, aliasEmail, callerEmail) !== null;
 }
 
 /** The host of this project (SUPABASE_URL), or "" when it cannot be read (then nothing matches). */

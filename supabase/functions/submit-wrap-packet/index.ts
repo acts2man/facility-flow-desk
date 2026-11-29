@@ -54,7 +54,8 @@
  *   { success: false, error: "Not allowed. ..." } at HTTP 200 (the same shape
  *   every other business failure here uses). A `recipient_override` is honoured
  *   only when it exactly equals the MasterCare Long-Term alias address or the
- *   caller's own login email, and the function only ever signs, fetches or
+ *   caller's own login email (ASCII case-insensitive), and what is MAILED is that
+ *   stored address, not the typed spelling. The function only ever signs, fetches or
  *   attaches Storage objects on this project in the two wrap-packet buckets.
  *   Nothing else about the request, the email or the response changed.
  *
@@ -73,8 +74,8 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { authorizeWrapPacketCaller, NOT_ALLOWED_BODY } from "../_shared/wrapPacketAccess.ts";
 import {
+  approvedRecipient,
   isOwnSignedUrl,
-  isRecipientAllowed,
   ownStorageHost,
   parseOwnStorageObject,
 } from "../_shared/wrapPacketGuards.ts";
@@ -310,7 +311,7 @@ Deno.serve(async (req) => {
         (al.includes("mastercare") && al.includes("long"));
     });
     const aliasEmail = String(lt?.wrap_packet_submission_email || "").trim();
-    const recipient = recipientOverride || aliasEmail;
+    let recipient = recipientOverride || aliasEmail;
     if (!recipient) {
       return json({
         success: false,
@@ -318,13 +319,18 @@ Deno.serve(async (req) => {
           "No recipient on file. Provide a recipient, or set wrap_packet_submission_email on the MasterCare Long-Term payer alias.",
       });
     }
-    if (recipientOverride && !isRecipientAllowed(recipientOverride, aliasEmail, access.email)) {
-      console.warn(`[submit-wrap-packet] refused: recipient_override is not an approved address (caller ${access.userId})`);
-      return json({
-        success: false,
-        error:
-          "That recipient is not approved. Use the MasterCare Long-Term address on file, or your own login email.",
-      });
+    if (recipientOverride) {
+      // What is mailed is the CANONICAL allowed address, not the typed spelling.
+      const approved = approvedRecipient(recipientOverride, aliasEmail, access.email);
+      if (!approved) {
+        console.warn(`[submit-wrap-packet] refused: recipient_override is not an approved address (caller ${access.userId})`);
+        return json({
+          success: false,
+          error:
+            "That recipient is not approved. Use the MasterCare Long-Term address on file, or your own login email.",
+        });
+      }
+      recipient = approved;
     }
 
     // ── Enumerate the resident's wrap-packet documents ──────────────────────────

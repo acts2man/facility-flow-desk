@@ -25,7 +25,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
-  h, resetHarness, fakeFetch, fixtureRows, loginsFor, resendCalls, headCalls, doc,
+  h, resetHarness, fakeFetch, fixtureRows, loginsFor, resendCalls, headCalls, doc, SpyRequest,
   SERVICE_KEY, ANON_KEY, USER, OWN, SUPABASE_URL, RES, ALIAS_EMAIL, ALLOWED_ROLES, REFUSED_ROLES,
 } from "./helpers/wrapPacketHarness.ts";
 import { NOT_ALLOWED_BODY } from "../wrapPacketAccess.ts";
@@ -52,7 +52,7 @@ beforeAll(async () => {
 beforeEach(() => { resetHarness(); h.logins = loginsFor(); h.rows = fixtureRows(); });
 
 const call = async (fn: Handler, body: unknown, token?: string | null) => {
-  const res = await fn(new Request("https://x/functions/v1/submit-wrap-packet", {
+  const res = await fn(new SpyRequest("https://x/functions/v1/submit-wrap-packet", {
     method: "POST",
     headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify(body),
@@ -61,6 +61,9 @@ const call = async (fn: Handler, body: unknown, token?: string | null) => {
 };
 const serviceEvents = () => h.events.filter((e) => e.startsWith("service:") || e === "client:service");
 const nothingHappened = () => {
+  // The body is not even READ for a refused caller: the gate runs first. (A mutation that read it ahead of the gate left
+  // every other assertion here green, so this one is explicit.)
+  expect(h.events).not.toContain("body:read");
   expect(serviceEvents()).toEqual([]);
   expect(h.fetches).toEqual([]);
   expect(h.signed).toEqual([]);
@@ -148,6 +151,9 @@ describe("submit-wrap-packet: who gets in", () => {
     expect(i("caller:from:functional_assignment")).toBeGreaterThan(i("caller:from:user_profile"));
     expect(i("client:service")).toBeGreaterThan(i("caller:from:functional_assignment"));
     expect(i("service:from:resident")).toBeGreaterThan(i("client:service"));
+    // ... and the request body is read only AFTER the last caller check (it is read once, for an allowed caller)
+    expect(h.events.filter((e) => e === "body:read")).toHaveLength(1);
+    expect(i("body:read")).toBeGreaterThan(i("caller:from:functional_assignment"));
   });
   it("the caller's own client never signs, writes or reads a document", async () => {
     await call(handler, { resident_id: RES }, EXEC);
@@ -226,18 +232,39 @@ describe("submit-wrap-packet: recipient limits", () => {
   };
   const NOT_APPROVED = "That recipient is not approved. Use the MasterCare Long-Term address on file, or your own login email.";
 
-  it("the alias address is accepted, in any letter case and with stray spaces, and mailed exactly as typed", async () => {
-    for (const typed of [ALIAS_EMAIL, "Notification@MasterCarePlan.com", `  ${ALIAS_EMAIL} `]) {
+  it("the alias address is accepted in any letter case and with stray spaces, and the CANONICAL address is what is mailed", async () => {
+    for (const typed of [ALIAS_EMAIL, "Notification@MasterCarePlan.com", "NOTIFICATION@MASTERCAREPLAN.COM", `  ${ALIAS_EMAIL} `]) {
       resetHarness(); h.rows = fixtureRows();
-      expect((await sent(typed)).success).toBe(true);
-      expect(resendCalls()[0].body.to).toEqual([typed.trim()]);
+      const json = await sent(typed);
+      expect(json.success).toBe(true);
+      expect(resendCalls()[0].body.to).toEqual([ALIAS_EMAIL]);        // not the typed spelling
+      expect(json.sent_to).toBe(ALIAS_EMAIL);
+      expect(h.writes.find((w) => w.table === "system_alert")!.payload.description).toContain(`emailed to ${ALIAS_EMAIL} with`);
     }
   });
-  it("the caller's own login email is accepted (how the owner tests), in any letter case", async () => {
+  it("the caller's own login email is accepted (how the owner tests), in any letter case, and mailed as stored on the login", async () => {
     for (const typed of ["executive_director@example.com", "Executive_Director@EXAMPLE.com"]) {
       resetHarness(); h.rows = fixtureRows();
       expect((await sent(typed)).success).toBe(true);
+      expect(resendCalls()[0].body.to).toEqual(["executive_director@example.com"]);
     }
+  });
+  it("the alias is mailed exactly as stored (trimmed), whatever case the typed override used", async () => {
+    h.rows.payer_alias[1].wrap_packet_submission_email = "  Notification@MasterCarePlan.com ";
+    expect((await sent("notification@mastercareplan.com")).success).toBe(true);
+    expect(resendCalls()[0].body.to).toEqual(["Notification@MasterCarePlan.com"]);
+  });
+  it("a look-alike that only matches after Unicode case-folding is refused (the Kelvin sign U+212A lower-cases to k)", async () => {
+    h.rows.payer_alias[1].wrap_packet_submission_email = "kim@mastercareplan.com";
+    for (const typed of ["\u212Aim@mastercareplan.com", "\u212AIM@MASTERCAREPLAN.COM", "k\u0131m@mastercareplan.com", "\uFF4Bim@mastercareplan.com"]) {
+      resetHarness(); h.rows = fixtureRows(); h.rows.payer_alias[1].wrap_packet_submission_email = "kim@mastercareplan.com";
+      const json = await sent(typed);
+      expect([typed, json.success]).toEqual([typed, false]);
+      expect(resendCalls()).toEqual([]);
+    }
+    resetHarness(); h.rows = fixtureRows(); h.rows.payer_alias[1].wrap_packet_submission_email = "kim@mastercareplan.com";
+    expect((await sent("KIM@MasterCarePlan.com")).success).toBe(true);   // plain ASCII case still folds
+    expect(resendCalls()[0].body.to).toEqual(["kim@mastercareplan.com"]);
   });
   const REFUSED = [
     "attacker@evil.example",

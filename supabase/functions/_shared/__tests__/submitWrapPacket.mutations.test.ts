@@ -16,7 +16,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  h, resetHarness, fakeFetch, fixtureRows, loginsFor, resendCalls, doc,
+  h, resetHarness, fakeFetch, fixtureRows, loginsFor, resendCalls, doc, SpyRequest,
   SERVICE_KEY, ANON_KEY, USER, OWN, SUPABASE_URL, RES, ALIAS_EMAIL,
 } from "./helpers/wrapPacketHarness.ts";
 
@@ -58,7 +58,7 @@ async function load(mutation?: Mutation): Promise<Handler> {
 }
 
 const run = async (handler: Handler, body: unknown, token: string | null) => {
-  const res = await handler(new Request("https://x/functions/v1/submit-wrap-packet", {
+  const res = await handler(new SpyRequest("https://x/functions/v1/submit-wrap-packet", {
     method: "POST",
     headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify(body),
@@ -72,12 +72,15 @@ const plant = (url: string) => { h.rows.resident_document = [doc("lic_602", "LIC
 
 // An attack returns true when it GOT THROUGH.
 const ATTACKS: Record<string, (handler: Handler) => Promise<boolean>> = {
+  "the request body is read for a caller who is refused": async (hd) => { await run(hd, { resident_id: RES }, ANON_KEY); return h.events.includes("body:read"); },
   "the anon key sends a packet": async (hd) => { await run(hd, { resident_id: RES }, ANON_KEY); return resendCalls().length > 0; },
   "a placement agent sends a packet": async (hd) => { await run(hd, { resident_id: RES }, USER("u-placement_agent")); return resendCalls().length > 0; },
   "an inactive login sends a packet": async (hd) => { await run(hd, { resident_id: RES }, USER("u-inactive")); return resendCalls().length > 0; },
   "a banned login sends a packet": async (hd) => { await run(hd, { resident_id: RES }, USER("u-banned")); return resendCalls().length > 0; },
   "a login with two role rows sends a packet": async (hd) => { await run(hd, { resident_id: RES }, USER("u-two-rows")); return resendCalls().length > 0; },
   "a stranger's address receives the packet": async (hd) => { await run(hd, { resident_id: RES, recipient_override: "attacker@evil.example" }, EXEC); return mailTo().includes("attacker@evil.example"); },
+  "a non-canonical spelling of the alias is what gets mailed": async (hd) => { await run(hd, { resident_id: RES, recipient_override: "NOTIFICATION@MASTERCAREPLAN.COM" }, EXEC); return mailTo().includes("NOTIFICATION@MASTERCAREPLAN.COM"); },
+  "a Unicode look-alike of the alias address receives the packet": async (hd) => { h.rows.payer_alias[1].wrap_packet_submission_email = "kim@mastercareplan.com"; await run(hd, { resident_id: RES, recipient_override: "\u212Aim@mastercareplan.com" }, EXEC); return resendCalls().length > 0; },
   "an address on the alias's domain receives the packet": async (hd) => { await run(hd, { resident_id: RES, recipient_override: "someone-else@mastercareplan.com" }, EXEC); return mailTo().includes("someone-else@mastercareplan.com"); },
   "a non-Storage file_url is fetched and attached": async (hd) => { plant("https://evil.example/x.pdf"); await run(hd, { resident_id: RES }, EXEC); return touched("evil.example"); },
   "an evil host's Storage-shaped file_url is signed from our bucket": async (hd) => { plant("https://evil.example/storage/v1/object/public/resident-documents/x.pdf"); await run(hd, { resident_id: RES }, EXEC); return h.signed.some((s) => s.path === "x.pdf"); },
@@ -87,7 +90,20 @@ const ATTACKS: Record<string, (handler: Handler) => Promise<boolean>> = {
   "a non-sign Storage link is fetched and attached": async (hd) => { h.signedKind = "public"; await run(hd, { resident_id: RES }, EXEC); return resendCalls().length > 0; },
 };
 
+const GATE_LINE = "const access = await authorizeWrapPacketCaller({";
 const MUTATIONS: { guard: string; attack: keyof typeof ATTACKS; m: Mutation }[] = [
+  // The body must not be touched until the gate has passed. Every way of reading it is tried (json, a clone's json, a
+  // clone's text, the body stream): a spy that saw only json() would miss the others.
+  ...[
+    ["req.json()", "await req.json().catch(() => ({}));"],
+    ["req.clone().json()", "await req.clone().json().catch(() => ({}));"],
+    ["req.clone().text()", "await req.clone().text();"],
+    ["the req.body stream", "void req.body;"],
+  ].map(([how, line]) => ({
+    guard: `the body is read (${how}) ahead of the gate`,
+    attack: "the request body is read for a caller who is refused" as const,
+    m: { file: "submit-wrap-packet/index.ts", find: GATE_LINE, replace: `${line}\n  ${GATE_LINE}` },
+  })),
   { guard: "the caller check is skipped", attack: "the anon key sends a packet",
     m: { file: "submit-wrap-packet/index.ts", find: "if (!access.ok) {", replace: "if (false as boolean) {" } },
   { guard: "the role list is not consulted", attack: "a placement agent sends a packet",
@@ -99,9 +115,13 @@ const MUTATIONS: { guard: string; attack: keyof typeof ATTACKS; m: Mutation }[] 
   { guard: "two role rows are tolerated", attack: "a login with two role rows sends a packet",
     m: { file: "_shared/wrapPacketAccess.ts", find: 'if (rows.length > 1) return { ok: false, reason: "ambiguous_assignment" };', replace: "" } },
   { guard: "the recipient check is skipped", attack: "a stranger's address receives the packet",
-    m: { file: "submit-wrap-packet/index.ts", find: "if (recipientOverride && !isRecipientAllowed(recipientOverride, aliasEmail, access.email)) {", replace: "if (false as boolean) {" } },
+    m: { file: "submit-wrap-packet/index.ts", find: "const approved = approvedRecipient(recipientOverride, aliasEmail, access.email);", replace: "const approved: string | null = recipientOverride;" } },
+  { guard: "the typed spelling is mailed instead of the canonical address", attack: "a non-canonical spelling of the alias is what gets mailed",
+    m: { file: "submit-wrap-packet/index.ts", find: "recipient = approved;", replace: "recipient = recipientOverride;" } },
+  { guard: "case folding goes back to Unicode toLowerCase()", attack: "a Unicode look-alike of the alias address receives the packet",
+    m: { file: "_shared/wrapPacketGuards.ts", find: "const asciiLower = (s: string): string => s.replace(/[A-Z]/g, (c) => c.toLowerCase());", replace: "const asciiLower = (s: string): string => s.toLowerCase();" } },
   { guard: "the recipient match is loosened to the domain", attack: "an address on the alias's domain receives the packet",
-    m: { file: "_shared/wrapPacketGuards.ts", find: "return allowed.includes(r);", replace: 'return allowed.some((a) => a.split("@")[1] === r.split("@")[1]);' } },
+    m: { file: "_shared/wrapPacketGuards.ts", find: "if (canonical && asciiLower(canonical) === typed) return canonical;", replace: 'if (canonical && canonical.split("@")[1].toLowerCase() === typed.split("@")[1]) return String(recipient).trim();' } },
   { guard: "a non-Storage file_url falls back to the raw URL (the old behaviour)", attack: "a non-Storage file_url is fetched and attached",
     m: { file: "submit-wrap-packet/index.ts", find: "if (!parsed) return null;", replace: "if (!parsed) return fileUrl || null;" } },
   { guard: "the file_url host is not checked", attack: "an evil host's Storage-shaped file_url is signed from our bucket",

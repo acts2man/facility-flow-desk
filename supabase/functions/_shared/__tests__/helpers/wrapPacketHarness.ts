@@ -42,6 +42,20 @@ export const resetHarness = () => {
   h.contentLength = 1000; h.signedHost = OWN_HOST; h.signedKind = "sign"; h.missingObjects = new Set(); h.resendStatus = 200;
 };
 
+/**
+ * A real Request that records WHEN (or whether) the handler touches the request body: every way of reading it (json,
+ * text, arrayBuffer, blob, formData, the `body` stream) and every clone of it logs "body:read" in h.events.
+ */
+export class SpyRequest extends Request {
+  async json() { h.events.push("body:read"); return super.json(); }
+  async text() { h.events.push("body:read"); return super.text(); }
+  async arrayBuffer() { h.events.push("body:read"); return super.arrayBuffer(); }
+  async blob() { h.events.push("body:read"); return super.blob(); }
+  async formData() { h.events.push("body:read"); return super.formData(); }
+  get body() { h.events.push("body:read"); return super.body; }
+  clone() { const c = super.clone(); Object.setPrototypeOf(c, SpyRequest.prototype); return c as unknown as SpyRequest; }
+}
+
 export function createClient(_url: string, key: string, opts?: any) {
   const auth = opts?.global?.headers?.Authorization ?? null;
   const token = auth ? String(auth).replace(/^Bearer /, "") : null;

@@ -6,7 +6,7 @@ import {
   authorizeWrapPacketCaller, resolveRole, WRAP_PACKET_ROLES, type UserClient,
 } from "../wrapPacketAccess.ts";
 import {
-  isOwnSignedUrl, isRecipientAllowed, ownStorageHost, parseOwnStorageObject, WRAP_PACKET_BUCKETS,
+  approvedRecipient, isOwnSignedUrl, isRecipientAllowed, ownStorageHost, parseOwnStorageObject, WRAP_PACKET_BUCKETS,
 } from "../wrapPacketGuards.ts";
 
 const b64 = (o: unknown) => btoa(JSON.stringify(o)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -141,6 +141,27 @@ describe("isRecipientAllowed", () => {
     expect(isRecipientAllowed("a@b.co", "", "")).toBe(false);
     expect(isRecipientAllowed("", "", "")).toBe(false);
     expect(isRecipientAllowed("a@b.co", null, undefined)).toBe(false);
+  });
+});
+
+describe("approvedRecipient (what is actually mailed)", () => {
+  const ALIAS = "notification@mastercareplan.com";
+  it("returns the CANONICAL stored address, never the typed spelling", () => {
+    expect(approvedRecipient(" NOTIFICATION@MasterCarePlan.com ", ALIAS, "Nina@Example.com")).toBe(ALIAS);
+    expect(approvedRecipient("nina@example.com", ALIAS, " Nina@Example.com ")).toBe("Nina@Example.com");
+    expect(approvedRecipient("Notification@x.com", " Notification@X.com ", "")).toBe("Notification@X.com");
+  });
+  it("folds ASCII letters only: a Unicode look-alike for k, i, s, ... is not the same address", () => {
+    const alias = "kim@mastercareplan.com";
+    for (const typed of ["\u212Aim@mastercareplan.com", "k\u0131m@mastercareplan.com", "\uFF4Bim@mastercareplan.com", "kim@mastercareplan.com\u200b"]) {
+      expect([typed, approvedRecipient(typed, alias, "")]).toEqual([typed, null]);
+      expect(isRecipientAllowed(typed, alias, "")).toBe(false);
+    }
+    expect(approvedRecipient("KIM@MASTERCAREPLAN.COM", alias, "")).toBe(alias);
+  });
+  it("is null for anything not exactly one allowed address", () => {
+    for (const r of ["", null, undefined, 5, "a@b.co", `${ALIAS},a@b.co`, `Name <${ALIAS}>`]) expect(approvedRecipient(r, ALIAS, "x@y.co")).toBe(null);
+    expect(approvedRecipient("a@b.co", "", "")).toBe(null);
   });
 });
 
