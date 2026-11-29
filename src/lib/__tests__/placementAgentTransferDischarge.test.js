@@ -1,0 +1,120 @@
+// Owner decision 2026-11-28 (Troy): placement agents do NOT transfer or discharge residents at this time.
+//
+// transfer_resident() and discharge_resident() are SECURITY INVOKER: what they write (final invoices, ending billing
+// profiles) runs as the caller under row security. With placement_agent out of can_write_billing_data() (migration
+// 20261128024500) a placement agent's transfer would finish with no final invoice and a private-pay discharge would
+// leave the billing profile active (live dry run, supabase/tests/placement_agent_writes/05_live_dry_run_states_and_rpcs.sql).
+// So every control that reaches those RPCs is hidden or refused for placement_agent, and for NO other role.
+import { describe, it, expect } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  ROLE_NAV_ACCESS,
+  ROLE_PERMISSIONS,
+  TRANSFER_DISCHARGE_BLOCKED_ROLES,
+  canTransferOrDischargeResident,
+} from "@/lib/permissions";
+
+const root = path.resolve(__dirname, "../../..");
+const read = (p) => fs.readFileSync(path.join(root, p), "utf8");
+
+const walk = (dir) =>
+  fs.readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap((e) => {
+    const rel = path.join(dir, e.name);
+    if (e.isDirectory()) return e.name === "__tests__" ? [] : walk(rel);
+    return /\.(jsx?|tsx?)$/.test(e.name) ? [rel] : [];
+  });
+
+// Every role the app knows about, from both existing role tables, plus the shapes AuthContext can hand over.
+const KNOWN_ROLES = [
+  ...new Set([
+    ...Object.keys(ROLE_NAV_ACCESS),
+    ...Object.keys(ROLE_PERMISSIONS),
+    "app_manager", "executive_director", "office_manager", "compliance_manager", "it_department",
+    "accounting_manager", "resident_services_coordinator", "placement_agent", "home_director", "home_admin",
+    "caregiver", "care_home_director", "care_home_admin", "care_home_staff",
+  ]),
+];
+const SHAPES_WITHOUT_A_ROLE = [null, undefined, "", "some_future_role"];
+
+describe("canTransferOrDischargeResident: the role matrix", () => {
+  it("evaluates a real matrix (not a vacuous one)", () => {
+    expect(KNOWN_ROLES.length).toBeGreaterThanOrEqual(12);
+    for (const r of ["executive_director", "app_manager", "office_manager", "accounting_manager", "resident_services_coordinator", "compliance_manager", "home_director", "caregiver", "placement_agent"]) {
+      expect(KNOWN_ROLES).toContain(r);
+    }
+  });
+
+  it("is false for placement_agent and for NO other role", () => {
+    const blocked = KNOWN_ROLES.filter((r) => !canTransferOrDischargeResident(r));
+    expect(blocked).toEqual(["placement_agent"]);
+  });
+
+  it("is true for every role shape that carries no role at all (no behaviour change for them)", () => {
+    for (const r of SHAPES_WITHOUT_A_ROLE) expect(canTransferOrDischargeResident(r)).toBe(true);
+  });
+
+  it("the blocked list is exactly placement_agent (a second role cannot be added silently)", () => {
+    expect([...TRANSFER_DISCHARGE_BLOCKED_ROLES]).toEqual(["placement_agent"]);
+  });
+
+  it("every executive and finance seat keeps both controls", () => {
+    for (const r of ["executive_director", "app_manager", "office_manager", "compliance_manager", "accounting_manager", "resident_services_coordinator"]) {
+      expect(canTransferOrDischargeResident(r)).toBe(true);
+    }
+  });
+
+  it("did not move any route or permission table (the existing role matrix is untouched)", () => {
+    // The route list a placement agent has stays as it was: the controls are hidden inside the page, the page stays reachable.
+    expect(ROLE_NAV_ACCESS.placement_agent).toContain("/residents/:id");
+    expect(ROLE_NAV_ACCESS.executive_director).toBeDefined();
+  });
+});
+
+describe("every client path to transfer_resident / discharge_resident is guarded", () => {
+  const CALLS = /invoke\(\s*['"](transfer_resident|dischargeResident)['"]|\.rpc\(\s*['"](transfer_resident|discharge_resident)['"]/;
+
+  it("finds the three known call sites, and every file that makes such a call references the predicate", () => {
+    const files = walk("src").filter((f) => CALLS.test(read(f)));
+    expect(files.map((f) => f.replace(/\\/g, "/")).sort()).toEqual([
+      "src/components/residents/ResidentEditDialog.jsx",
+      "src/components/residents/TransferDialog.jsx",
+      "src/pages/ResidentDetail.jsx",
+    ]);
+    for (const f of files) expect(read(f)).toContain("canTransferOrDischargeResident");
+  });
+
+  it("no edge function in the repository calls either RPC", () => {
+    const hits = walk("supabase/functions").filter((f) => /transfer_resident|discharge_resident/.test(read(f)));
+    expect(hits).toEqual([]);
+  });
+
+  it("ResidentDetail: the Transfer button, sticky-header Transfer, Discharge button, both dialogs and the discharge mutation all use the gate", () => {
+    const src = read("src/pages/ResidentDetail.jsx");
+    expect(src).toMatch(/canTransferOrDischargeResident\(actualFunctionalRole\)/); // the real role, like canSeeBilling
+    expect(src).toMatch(/canTransfer=\{canTransferDischarge && !!activeAssignment && !isInactiveResident\(resident\.status\)\}/);
+    expect(src).toMatch(/\{canTransferDischarge && activeAssignment && !isInactiveResident\(resident\.status\) && \(\s*<Button[^>]*onClick=\{\(\) => setTransferOpen\(true\)\}/);
+    expect(src).toMatch(/\{canTransferDischarge && !isInactiveResident\(resident\.status\) && \(\s*<Button[^>]*onClick=\{\(\) => setDischargeOpen\(true\)\}/);
+    expect(src).toMatch(/open=\{canTransferDischarge && transferOpen\}/);
+    expect(src).toMatch(/<Dialog open=\{canTransferDischarge && dischargeOpen\}/);
+    expect(src).toMatch(/if \(!canTransferDischarge\) throw new Error\("Discharging a resident is not available for your role\."\)/);
+  });
+
+  it("ResidentEditDialog: Discharged / Deceased are not offered to a placement agent, and the save refuses", () => {
+    const src = read("src/components/residents/ResidentEditDialog.jsx");
+    expect(src).toMatch(/canTransferOrDischargeResident\(actualFunctionalRole\)/);
+    expect(src).toMatch(/\.filter\(s => canDischarge \|\| !DISCHARGE_STATUSES\.has\(s\.value\) \|\| s\.value === resident\?\.status\)/);
+    expect(src).toMatch(/if \(isDischarge && !canDischarge\) \{\s*throw new Error\("Discharging a resident is not available for your role\."\)/);
+  });
+
+  it("TransferDialog: the one call that runs transfer_resident refuses a placement agent", () => {
+    const src = read("src/components/residents/TransferDialog.jsx");
+    expect(src).toMatch(/useAuth\(\)/);
+    expect(src).toMatch(/mutationFn: async \(\) => \{\s*if \(!canTransferOrDischargeResident\(actualFunctionalRole\)\) \{\s*throw new Error\("Transferring a resident is not available for your role\."\)/);
+  });
+
+  it("the Residents quick-edit still cannot discharge for anyone (it refuses the transition), so it needs no gate", () => {
+    const src = read("src/pages/Residents.jsx");
+    expect(src).toMatch(/Discharge can't be done from this quick edit/);
+  });
+});

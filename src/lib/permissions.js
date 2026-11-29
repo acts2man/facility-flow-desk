@@ -1207,6 +1207,100 @@ export function canViewPayRates(functionalRole) {
 }
 
 /**
+ * The functional roles that may MODIFY billing and payment data.
+ *
+ * The SQL twin is public.can_write_billing_data(), which governs the write
+ * policies on billing_profile, payer_alias, accounting_invoice,
+ * accounting_payment, invoice_line_item, collection_case, collection_effort
+ * and intercompany_transfer. The database is the enforcement; this list exists
+ * so the UI does not offer an action the server will refuse, and
+ * placementAgentWrites.test.js fails if the two lists drift.
+ *
+ * placement_agent was REMOVED 2026-11-23 by owner decision: a placement agent
+ * may read billing status (can_read_billing_data() keeps it, and Pipeline reads
+ * billing_setup_complete) but may not adjust an invoice, raise a credit memo,
+ * split a payment, apply a deposit or post an intercompany transfer.
+ *
+ * NOTE: this is deliberately NOT the whole story on the server. A login that
+ * holds the `accounting` department passes has_finance_access() and therefore
+ * can_write_billing_data() whatever its functional role, so the server may
+ * allow a write this predicate does not.
+ *
+ * It is the SQL twin ONLY (the drift test compares the two lists). It does NOT
+ * decide who sees the Billing tab on a resident: that is
+ * canSeeResidentBillingTab() below, which hides the tab from placement_agent
+ * and from nobody else. Using this list for the tab would also have hidden it
+ * from a platform admin with no functional role and from anyone who reaches the
+ * page through an additional role or a tab grant, who see it today.
+ */
+export const BILLING_WRITE_ROLES = [
+  "executive_director",
+  "office_manager",
+  "compliance_manager",
+  "app_manager",
+  "accounting_manager",
+  "resident_services_coordinator",
+];
+
+/**
+ * Functional roles that may NOT transfer or discharge a resident.
+ *
+ * Owner decision 2026-11-28 (Troy): placement agents do not transfer or discharge residents at this time.
+ * transfer_resident() and discharge_resident() are SECURITY INVOKER, so everything they write (final invoices,
+ * ending billing profiles) runs as the caller under row security. With placement_agent out of
+ * can_write_billing_data() those writes are refused, and the result is worse than a refusal: a transfer
+ * completes with no final invoice, a discharge of a private-pay resident reports success and leaves the billing
+ * profile active (live dry run 2026-11-28, supabase/tests/placement_agent_writes/05_live_dry_run_states_and_rpcs.sql).
+ * So the controls are hidden for this role. This is a UI control, not a database one: the RPCs are still
+ * executable by any signed-in login. Every other role (and no role) is unaffected.
+ */
+export const TRANSFER_DISCHARGE_BLOCKED_ROLES = ["placement_agent"];
+
+/**
+ * Returns false only for a role in TRANSFER_DISCHARGE_BLOCKED_ROLES; true for every other value, including null.
+ * Read the REAL role (actualFunctionalRole), like canWriteBillingData: a permission check uses the real identity.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @returns {boolean}
+ */
+export function canTransferOrDischargeResident(functionalRole) {
+  return !TRANSFER_DISCHARGE_BLOCKED_ROLES.includes(functionalRole);
+}
+
+/**
+ * Returns true if the given functional role may modify billing/payment data.
+ *
+ * @param {string|null|undefined} functionalRole
+ * @returns {boolean}
+ */
+export function canWriteBillingData(functionalRole) {
+  return BILLING_WRITE_ROLES.includes(functionalRole);
+}
+
+/**
+ * Roles for which the Billing tab on /residents/:id is hidden. Exactly one: placement_agent (owner decision
+ * 2026-11-23: a placement agent may read billing status, not change money). It is a deny-list on purpose, so a role
+ * nobody has thought about yet keeps the tab it has today.
+ */
+export const BILLING_TAB_HIDDEN_ROLES = ["placement_agent"];
+
+/**
+ * Whether the Billing tab on a resident is shown. False ONLY when the PRIMARY functional role is placement_agent;
+ * true for every other value, including null / undefined / "" (a platform admin with no functional role).
+ *
+ * It takes ONE argument on purpose: additional roles and tab grants cannot change the answer, so someone who reaches
+ * the page that way sees exactly what they saw before. Call it with the REAL role (actualFunctionalRole): a permission
+ * check uses the real identity, and the database gate reads the real auth.uid(). UI control only; the database refuses
+ * a placement agent's billing writes through can_write_billing_data().
+ *
+ * @param {string|null|undefined} functionalRole
+ * @returns {boolean}
+ */
+export function canSeeResidentBillingTab(functionalRole) {
+  return !BILLING_TAB_HIDDEN_ROLES.includes(functionalRole);
+}
+
+/**
  * Returns true if the given functional role can access payroll data/pages.
  * Now an alias of the single canViewPayRates concept so the route gate, the
  * component guards, and the fetch-level strip can never diverge. (This drops
