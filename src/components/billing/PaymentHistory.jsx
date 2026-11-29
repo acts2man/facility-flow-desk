@@ -13,6 +13,7 @@ import { format, parseISO } from "date-fns";
 import { useToast } from "@/components/ui/use-toast";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { generatePaymentReceipt } from "@/lib/paymentReceipt";
+import { useCanGetPaymentReceipts } from "@/hooks/useCanGetPaymentReceipts";
 import EmailReceiptDialog from "./EmailReceiptDialog";
 import {
   displayReference,
@@ -77,6 +78,9 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
   const [receiptLoading, setReceiptLoading] = useState(null);
   // "Email Receipt" dialog target — { payment, groupByReference } or null.
   const [emailTarget, setEmailTarget] = useState(null);
+  // Receipts are for finance seats only (the function refuses everyone else), so the
+  // control is not offered to anyone else.
+  const canGetReceipts = useCanGetPaymentReceipts();
 
   const { data: payments = [], isLoading } = useQuery({
     queryKey: ["accounting-payments", "by-resident", residentId],
@@ -350,11 +354,13 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
                       })()}
                     </div>
                     <div className="shrink-0">
-                      <ReceiptButton
-                        loading={receiptLoading === item.payments[0].id}
-                        onView={() => handleReceipt(item.payments[0], true)}
-                        onEmail={() => setEmailTarget({ payment: item.payments[0], groupByReference: true })}
-                      />
+                      {canGetReceipts && (
+                        <ReceiptButton
+                          loading={receiptLoading === item.payments[0].id}
+                          onView={() => handleReceipt(item.payments[0], true)}
+                          onEmail={() => setEmailTarget({ payment: item.payments[0], groupByReference: true })}
+                        />
+                      )}
                     </div>
                   </div>
                   {/* Child rows — each still its own editable/voidable record. */}
@@ -443,11 +449,13 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
                       <div className="flex items-center gap-2 shrink-0">
                         {/* Labeled Receipt — soft-voided payments are already
                             filtered out of this list, so it shows for live rows only. */}
-                        <ReceiptButton
-                          loading={receiptLoading === p.id}
-                          onView={() => handleReceipt(p, false)}
-                          onEmail={() => setEmailTarget({ payment: p, groupByReference: false })}
-                        />
+                        {canGetReceipts && (
+                          <ReceiptButton
+                            loading={receiptLoading === p.id}
+                            onView={() => handleReceipt(p, false)}
+                            onEmail={() => setEmailTarget({ payment: p, groupByReference: false })}
+                          />
+                        )}
                         <EditVoidActions payment={p} onEdit={setEditPayment} onVoid={setVoidPayment} />
                       </div>
                     </div>
