@@ -391,6 +391,7 @@ export const ROLE_NAV_ACCESS = {
     "/residents/:id/face-sheet",
     "/roster",
     "/assignments",
+    "/residents-on-hold",
     "/occupancy",
     "/vacancy-tracker",
     "/facility-matching",
