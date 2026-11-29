@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Bot, GitPullRequest, Loader2, ShieldAlert, MessageCircleQuestion, FileText, ArrowRight } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
-import { SECTIONS, groupQueue, holdReason, testsText, policyText, sourceText, validateAssignment } from "@/lib/aiDeveloperQueue";
+import { SECTIONS, groupQueue, holdReason, ticketNextAction, REPORTER_REPLY_TEMPLATE, testsText, policyText, sourceText, validateAssignment } from "@/lib/aiDeveloperQueue";
 import { STATUS_TEXT } from "@/lib/aiDeveloperGithub";
 import EngineeringThreadPanel from "@/components/support/EngineeringThreadPanel";
 import { callHandoff } from "@/lib/aiDeveloperGithubApi";
@@ -46,6 +46,37 @@ function Row({ row, selected, onSelect, reason }) {
       </div>
     </div>
   );
+}
+
+function TicketNextAction({ row }) {
+  const action = ticketNextAction(row);
+  const [copied, setCopied] = useState(false);
+  if (!action) return null;
+
+  const copyReply = async () => {
+    try {
+      await navigator.clipboard.writeText(REPORTER_REPLY_TEMPLATE);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  };
+  return <div className="space-y-3 rounded-lg border border-slate-200 p-4 text-sm">
+    <div>
+      <h3 className="font-semibold">{action.title}</h3>
+      <p className="mt-1 text-muted-foreground">{action.detail}</p>
+    </div>
+    {row.ticket_id && <>
+      <Button asChild size="sm" variant={action.readyToClose ? "default" : "outline"}>
+        <Link to={`/support/${row.ticket_id}`}>Open support ticket</Link>
+      </Button>
+      {action.readyToClose && <div className="space-y-2">
+        <p className="text-xs font-medium">Reporter reply template. Replace the bracketed text before sending.</p>
+        <Textarea aria-label="Reporter reply template" value={REPORTER_REPLY_TEMPLATE} readOnly />
+        <Button size="sm" variant="outline" type="button" onClick={copyReply}>{copied ? "Copied" : "Copy reply template"}</Button>
+      </div>}
+    </>}
+  </div>;
 }
 
 export default function EngineeringQueue({ onHold = false }) {
@@ -88,7 +119,9 @@ export default function EngineeringQueue({ onHold = false }) {
     const own = byId.get(ticket.id);
     byId.set(ticket.id, { ...own, ...ticket, assessment: { ...ticket.assessment, ...own?.assessment } });
   }
-  const held = [...byId.values()].filter(holdReason);
+  const held = [...byId.values()].filter(row => holdReason(row) || (row.ticket_id && row.link?.release_state !== "deployed" &&
+    (row.link?.pr_merged || row.link?.release_state === "merged") && ticketNextAction(row)));
+  const closeout = ticketRows.filter(row => ticketNextAction(row)?.readyToClose);
   const chosen = byId.get(selected);
   const groups = groupQueue(rows.filter(row => !holdReason(byId.get(row.id))));
   if (onHold) return <Card className="border-[#dfe5ef] rounded-2xl shadow-none">
@@ -96,11 +129,18 @@ export default function EngineeringQueue({ onHold = false }) {
     <CardContent className="space-y-3" aria-busy={overview.isLoading || ticketProgress.isLoading}>
       {(overview.isError || ticketProgress.isError) &&
         <p role="alert" className="text-sm text-destructive">Some held work could not be loaded.</p>}
-      {!overview.isLoading && !ticketProgress.isLoading && !held.length && !overview.isError && !ticketProgress.isError &&
+      {!overview.isLoading && !ticketProgress.isLoading && !held.length && !closeout.length && !overview.isError && !ticketProgress.isError &&
         <p className="text-sm text-muted-foreground">Nothing needs a decision right now.</p>}
       {held.map(row => <Row key={row.id} row={row} selected={selected === row.id} onSelect={setSelected} reason={holdReason(row)} />)}
-      {chosen && <EngineeringThreadPanel key={chosen.id}
-        {...(rows.some(row => row.id === chosen.id) ? { threadId: chosen.id } : { ticketId: chosen.ticket_id })} />}
+      {closeout.length > 0 && <section className="space-y-2" aria-label="Ready to close">
+        <h3 className="text-sm font-semibold">Ready to close</h3>
+        {closeout.map(row => <Row key={row.id} row={row} selected={selected === row.id} onSelect={setSelected} reason="Deployment verified. Reply and resolve." />)}
+      </section>}
+      {chosen && <>
+        <TicketNextAction key={`next-${chosen.id}`} row={chosen} />
+        {!ticketNextAction(chosen)?.readyToClose && <EngineeringThreadPanel key={chosen.id}
+          {...(rows.some(row => row.id === chosen.id) ? { threadId: chosen.id } : { ticketId: chosen.ticket_id })} />}
+      </>}
     </CardContent>
   </Card>;
 
@@ -143,6 +183,7 @@ export default function EngineeringQueue({ onHold = false }) {
         ))}
       </div>
 
+      {chosen && <TicketNextAction key={chosen.id} row={chosen} />}
       {selected && <EngineeringThreadPanel threadId={selected} />}
     </div>
   );

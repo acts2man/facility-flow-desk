@@ -69,3 +69,43 @@ export function holdReason(row) {
   if (link?.status === "blocked" || link?.status === "failed") return "The latest assignment needs attention.";
   return null;
 }
+
+export function ticketNextAction(row) {
+  const link = row.link;
+  if (["resolved", "closed", "archived"].includes(row.ticket_status)) return null;
+  if (link?.release_state === "deployed") {
+    return row.ticket_id && row.ticket_status ? {
+      title: "Reply and resolve",
+      detail: "Open the support ticket, send a public reply explaining the change and where to find it, then select Mark Resolved.",
+      readyToClose: true,
+    } : null;
+  }
+  if (["deploy_failed", "health_failed"].includes(link?.release_state)) {
+    return { title: "Check the deployment", detail: "Open the pull request and review the deployment or health check failure. Keep the ticket open until the fix is live." };
+  }
+  if (link?.pr_merged || link?.release_state === "merged") {
+    return { title: "Confirm the production release", detail: "Check that the merged change is live before replying or resolving the ticket." };
+  }
+  if (link?.tests_state === "failed") {
+    return { title: "Review the failed checks", detail: "Open the pull request, review its checks, and ask the AI Developer in the engineering thread to address the failure." };
+  }
+  if (link?.pr_url || row.draft_pr_url) {
+    return { title: "Review the pull request", detail: "Open the linked pull request and review the change. Once it’s live, reply to the reporter and resolve the ticket." };
+  }
+  if (row.open_question || link?.status === "needs_info" || row.engineering_status === "needs_clarification") {
+    return { title: "Answer the AI Developer’s question", detail: "Open the engineering thread below and post the answer. If the reporter needs to clarify, ask using Reply to reporter in the support ticket." };
+  }
+  if (row.assessment?.questions?.length) {
+    return { title: "Clarify the request", detail: "Confirm the answer to the question above. Record the answer in the engineering thread, or include it in the reason when requesting reassessment." };
+  }
+  if (row.plan_awaiting_approval || link?.status === "plan_proposed") {
+    return { title: "Review the proposed plan", detail: "Open the GitHub issue or engineering thread. Confirm the proposed change or record what needs to change. Keep the support ticket open while the work is pending." };
+  }
+  if (holdReason(row)) {
+    return { title: "Record the next decision", detail: "Review the hold reason. Add the decision in the engineering thread, or request reassessment when new information changes the scope." };
+  }
+  return null;
+}
+
+export const REPORTER_REPLY_TEMPLATE =
+  "Thanks for reporting this. [What changed] is now live. To use it, open [where to find it] and choose [what to do]. Please reply if you still run into the issue.";
