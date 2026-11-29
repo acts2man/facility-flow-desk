@@ -1,0 +1,63 @@
+Rolled-back dry run of 20261128023000_definer_revoke_batch3_role_helpers.sql against production (project ntkmjjfjlipdqxkykrtw)
+Run: 2026-11-28 ~02:40 UTC, one statement (supabase/tests/definer_revoke_batch3/01_rollback_test.template.sql with the migration's
+do-block inlined), ends in RAISE EXCEPTION. The migration was NOT applied.
+
+RESULT pass=16 fail=0
+INFO signed-in probes compared: 368 across 8 active logins
+INFO signed-out answer from can_override_unavailability() BEFORE: ok:true  AFTER: err:42501:permission denied for function can_override_unavailability
+INFO other roles whose execute count on the nine changed (they relied on PUBLIC): ai_readonly_reader(9->0) authenticator(9->0) dashboard_user(9->0) pgbouncer(9->0) supabase_auth_admin(9->0) supabase_etl_admin(9->0) supabase_functions_admin(9->0) supabase_privileged_role(9->0) supabase_read_only_user(9->0) supabase_realtime_admin(9->0) supabase_replication_admin(9->0) supabase_storage_admin(9->0)
+INFO logins 8; "true" helper answers before 51; non-empty signed-in table reads 92; signed-out table reads that returned a row (expected 0) 0
+INFO service_role answer after / postgres: every helper answers (no error), same as before
+
+Live fingerprint (00_fingerprint.sql), read in separate statements BEFORE and AFTER the dry run - identical:
+  functions    6591ef8e4bd6cb2bbac83f2451e4e34f
+  policies     f48b2f9a5524f9369cbb9093db4566ab
+  table_grants f9cfb8dfb80cb777509796b8ba354d26
+  ledger_rows  528   ledger_max 20261127182000   signed_out_callable_definer_fns 20 (unchanged: the dry run rolled back)
+
+Note: the first run of this proof reported fail=1 because the signed-out table check counted a returned "0" from storage.objects
+(anon has the default SELECT grant there but no policy that shows it a row). The check was corrected to count rows, not a count
+result; nothing about the migration changed between the two runs.
+
+==== Re-run at the merged head (main @ 4ffac20 = #1236, #1240, #1241 merged in) - 2026-11-29 ====
+Same migration, byte-identical. Run as ONE statement, ends in RAISE EXCEPTION, nothing applied.
+COUNTS, so they are not mixed up:
+  - The COMMITTED proof (01_rollback_test.template.sql) has 16 checks. Re-run unchanged on 2026-11-29 against live as it
+    stood after #1236 / #1240 / #1241: RESULT pass=16 fail=0 (same 368 signed-in probes across the same 8 logins).
+  - The run below used a SCRATCH variant that is NOT committed: the committed template plus per-seat reporting, an
+    ai_readonly_reader probe block, one extra check ("ai_readonly_query reads succeed before the migration"), and one
+    regex widened so the 'ro:' probe keys are skipped in the before/after comparison. That variant has 17 checks.
+    No committed SQL was changed for it.
+
+RESULT pass=17 fail=0   (SCRATCH variant, 17 checks)
+signed-in probes compared: 368 across 8 active logins; every one identical before and after.
+
+Seats (functional role/platform role, id prefix). Probes in order: is_exec, finance, payout, exec_or_hd, acct_leader, override,
+fr(exec,app), fr(acct,hd,cm), fr(pa,om), kb[true/total], task[true/total], write_billing, suggest_rate, billing_money,
+payroll_adj, ach, assert_payout, assert_loan, missing_rates#, overlaps#  (T/F; E<sqlstate>; - = void). AFTER was identical on every seat.
+  accounting_manager/user 115f6bc1   | F T F F F F F T T [6/6] [60/60] T T T F F E42501 E42501 0 0 | tables 9828/0 -> 9828/0 | task update rows:1 -> rows:1 | ALL EQUAL
+  app_manager/admin 41e48971         | T T T T T T T F F [11/11] [60/60] T T T T T - - 0 4          | tables 10595/0 -> 10595/0 | rows:1 -> rows:1 | ALL EQUAL
+  compliance_manager/user 00e331ef   | F F F F T T F T F [4/4] [48/48] T F F F F E42501 E42501 0 0  | tables 71/0 -> 71/0 | rows:1 -> rows:1 | ALL EQUAL
+  compliance_manager/user 89ee67c1   | F F F F T T F T F [4/4] [51/51] T F F F F E42501 E42501 0 0  | tables 74/0 -> 74/0 | rows:1 -> rows:1 | ALL EQUAL
+  executive_director/admin 7c46209b  | T T T T T T T F F [11/11] [60/60] T T T T T - - 0 4          | tables 10595/0 -> 10595/0 | rows:1 -> rows:1 | ALL EQUAL
+  office_manager/user 4e2c7f9b       | F T T F F F F T T [6/6] [60/60] T T T T T - - 0 4            | tables 9468/0 -> 9468/0 | rows:1 -> rows:1 | ALL EQUAL
+  placement_agent/user 56359539      | F F F F F F F F T [3/3] [5/5] T F F F F E42501 E42501 0 0    | tables 19/0 -> 19/0 | rows:1 -> rows:1 | ALL EQUAL
+  placement_agent/user cef8117f      | F F F F F F F F T [3/3] [5/5] T F F F F E42501 E42501 0 0    | tables 19/0 -> 19/0 | rows:1 -> rows:1 | ALL EQUAL
+  (tables = sum of rows counted over 24 public tables whose row-security rules call the nine, plus storage.objects
+   limited to two buckets = 25 relations / how many errored)
+
+Signed out (anon), BEFORE -> AFTER: all 9 callable (ok:false; can_override_unavailability() ok:TRUE) -> "permission denied for function";
+the 11 ai_dev_* unchanged ("session/worker credential refused" both times).
+ai_readonly_reader (NOLOGIN, NOINHERIT, BYPASSRLS; reached only through ai_readonly_query -> ai_sandbox.run_readonly):
+  via ai_readonly_query as service_role: facility 48 -> 48, v_active_resident_holds 6 -> 6, billing_profile 562 -> 562, accounting_invoice 4216 -> 4216
+  the only change: it can no longer run one of the nine inside its query (select public.is_exec() was [{"x": false}], now permission denied)
+Roles whose execute count on the nine goes 9 -> 0 (PUBLIC-only access): ai_readonly_reader, authenticator, dashboard_user, pgbouncer,
+  supabase_auth_admin, supabase_etl_admin, supabase_functions_admin, supabase_privileged_role, supabase_read_only_user,
+  supabase_realtime_admin, supabase_replication_admin, supabase_storage_admin.
+
+Live fingerprint, separate statements, BEFORE and AFTER the dry run - identical:
+  functions    58cf7471f50da93eb1a0b99114418832
+  policies     a7dcf3073005c626d9fbe850f821a820
+  table_grants 9530268035335697a84f731dcddb5917
+  ledger_rows  530   ledger_max 20261128020000   20261128023000 rows 0   signed_out_callable_definer_fns 20
+(The first-run fingerprint above differs because #1236 and #1240 changed live in between.)

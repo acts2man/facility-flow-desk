@@ -29,6 +29,7 @@ import MedicalAssessmentGenerator from "@/components/documents/MedicalAssessment
 import MasterCareECMReferralGenerator from "@/components/documents/MasterCareECMReferralGenerator";
 import LetterheadGenerator from "@/components/documents/LetterheadGenerator";
 import CEPSDirectDepositGenerator from "@/components/documents/CEPSDirectDepositGenerator";
+import { openStorageFile } from "@/lib/storageUrls";
 
 const STORAGE_KEY = "saved_documents";
 
@@ -167,7 +168,7 @@ export default function Documents() {
 
   const handleDocumentDownload = (doc) => {
     if (doc.type === "uploaded" && doc.content?.startsWith("http")) {
-      window.open(doc.content, "_blank");
+      openStorageFile(doc.content);
     } else {
       const blob = new Blob([doc.content || ""], { type: "text/plain" });
       const url = URL.createObjectURL(blob);
@@ -442,7 +443,7 @@ export default function Documents() {
               {viewingDocument?.type === "uploaded" && viewingDocument.content?.startsWith("http") ? (
                 <div className="text-center space-y-4">
                   <p className="text-gray-500">This document is stored as an uploaded file.</p>
-                  <Button onClick={() => window.open(viewingDocument.content, "_blank")}>Open File</Button>
+                  <Button onClick={() => openStorageFile(viewingDocument.content)}>Open File</Button>
                 </div>
               ) : (
                 <pre className="whitespace-pre-wrap font-sans text-sm leading-relaxed">

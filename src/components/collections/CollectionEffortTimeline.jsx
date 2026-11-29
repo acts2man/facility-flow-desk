@@ -4,6 +4,8 @@ import { useQuery } from "@tanstack/react-query";
 import { format, parseISO } from "date-fns";
 import { Badge } from "@/components/ui/badge";
 import { Phone, Mail, MessageSquare, User, Paperclip, AlertCircle, FileText } from "lucide-react";
+import StorageLink from "@/components/ui/StorageLink";
+import { useCanReadBillingDocuments, openableAttachmentUrls } from "@/hooks/useCanReadBillingDocuments";
 
 const OUTCOME_LABELS = {
   no_answer:        "No answer",
@@ -55,6 +57,28 @@ function getFileName(url) {
     const last = url.split("/").pop() || "Attachment";
     return last.split("?")[0] || "Attachment";
   } catch { return "Attachment"; }
+}
+
+/**
+ * Evidence links on one collection effort (collection_effort.attachment_urls, billing-documents bucket). Each link is a
+ * StorageLink: signed at click time, the stored link as the fallback. A login that may not read billing-documents gets no
+ * row at all (src/lib/storageReadAccess.js), not a row of links that lead nowhere.
+ */
+export function EffortAttachments({ urls }) {
+  const canRead = useCanReadBillingDocuments();
+  const all = Array.isArray(urls) ? urls : [];
+  if (openableAttachmentUrls(all, canRead).length === 0) return null;
+  return (
+    <div className="flex flex-wrap gap-1.5 mt-1.5">
+      {all.map((url, i) => (
+        <StorageLink key={i} value={url}
+           className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-xs bg-muted/40 hover:bg-muted text-primary hover:underline">
+          <Paperclip className="w-3 h-3" />
+          <span className="truncate max-w-[160px]">{getFileName(url)}</span>
+        </StorageLink>
+      ))}
+    </div>
+  );
 }
 
 export default function CollectionEffortTimeline({ collectionCaseId }) {
@@ -123,18 +147,8 @@ export default function CollectionEffortTimeline({ collectionCaseId }) {
                 </p>
               )}
 
-              {/* Attachments — canonical pattern: direct <a href> to the public Supabase URL */}
-              {Array.isArray(e.attachment_urls) && e.attachment_urls.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 mt-1.5">
-                  {e.attachment_urls.map((url, i) => (
-                    <a key={i} href={url} target="_blank" rel="noopener noreferrer"
-                       className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-xs bg-muted/40 hover:bg-muted text-primary hover:underline">
-                      <Paperclip className="w-3 h-3" />
-                      <span className="truncate max-w-[160px]">{getFileName(url)}</span>
-                    </a>
-                  ))}
-                </div>
-              )}
+              {/* Attachments — stored billing-documents links, signed at click time (StorageLink) */}
+              <EffortAttachments urls={e.attachment_urls} />
             </div>
 
             <div className="text-right text-xs text-muted-foreground shrink-0">

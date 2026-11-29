@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { useActor } from "@/hooks/useActor";
 import { useToast } from "@/components/ui/use-toast";
+import StorageLink from "@/components/ui/StorageLink";
 
 const EDGE_FUNCTION = "generate-admission-document";
 
@@ -321,9 +322,9 @@ export default function AdmissionAgreement604Generator({ onBack }) {
                       )}
                     </span>
                     {r.status === "generated" && r.file_url && (
-                      <a href={r.file_url} target="_blank" rel="noopener noreferrer" className="text-xs text-purple-700 inline-flex items-center gap-1 shrink-0">
+                      <StorageLink value={r.file_url} target="_blank" rel="noopener noreferrer" className="text-xs text-purple-700 inline-flex items-center gap-1 shrink-0">
                         <ExternalLink className="w-3 h-3" /> Open
-                      </a>
+                      </StorageLink>
                     )}
                   </li>
                 ))}
@@ -349,9 +350,9 @@ export default function AdmissionAgreement604Generator({ onBack }) {
                 <li key={ef.form} className="flex items-center justify-between gap-3 px-3 py-2">
                   <span>{ef.label || FORM_LABEL[ef.form] || ef.form}</span>
                   {ef.file_url && (
-                    <a href={ef.file_url} target="_blank" rel="noopener noreferrer" className="text-xs text-blue-600 inline-flex items-center gap-1 shrink-0">
+                    <StorageLink value={ef.file_url} target="_blank" rel="noopener noreferrer" className="text-xs text-blue-600 inline-flex items-center gap-1 shrink-0">
                       <ExternalLink className="w-3 h-3" /> Current
-                    </a>
+                    </StorageLink>
                   )}
                 </li>
               ))}

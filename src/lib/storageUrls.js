@@ -32,6 +32,7 @@
 
 import { supabase } from '@/lib/supabaseClient';
 import { SUPABASE_URL } from '@/lib/supabaseConfig';
+import { toast } from '@/components/ui/use-toast';
 
 /**
  * Buckets whose links must be signed when read. A bucket is added here in the
@@ -46,10 +47,12 @@ import { SUPABASE_URL } from '@/lib/supabaseConfig';
  * before the migration lands without breaking anything.
  */
 export const SIGN_ON_READ_BUCKETS = new Set([
+  'billing-documents', // storage lockdown stage 2a
   'ivr-audio',
   'facility-images',
   'kb-images',
   'user-profile-photos',
+  'resident-documents', // storage lockdown stage 3a
 ]);
 
 /** Default lifetime of a link signed for display or a click. */
@@ -57,6 +60,26 @@ export const DEFAULT_SIGNED_URL_SECONDS = 60 * 60;
 
 /** A cached link is dropped this long before it really expires. */
 const REFRESH_MARGIN_MS = 60 * 1000;
+
+/**
+ * How long a request for a signed link may take before we give up on it and use the stored link instead. A hung Storage
+ * request must never leave a person staring at a blank tab or a missing picture: 8 seconds is longer than a normal signing
+ * round trip (well under 1 second) and short enough to be bearable.
+ */
+export const SIGN_TIMEOUT_MS = 8000;
+
+/** Shown when the browser refuses to open the new tab for a signed file. */
+export const POPUP_BLOCKED_MESSAGE = 'Your browser blocked the new tab. Allow pop-ups for this site, then click the link again.';
+
+/** Race a promise against a timer. A late result of the loser is ignored (and never an unhandled rejection). */
+function withTimeout(promise, ms, what) {
+  if (!(ms > 0) || !Number.isFinite(ms)) return promise;
+  let timer;
+  const timedOut = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms} ms`)), ms);
+  });
+  return Promise.race([promise, timedOut]).finally(() => clearTimeout(timer));
+}
 
 const OBJECT_MARKER = '/storage/v1/object/';
 
@@ -173,6 +196,7 @@ export async function resolveStorageUrl(value, opts = {}) {
     signBuckets = SIGN_ON_READ_BUCKETS,
     signer = defaultSigner,
     now = Date.now,
+    signTimeoutMs = SIGN_TIMEOUT_MS,
   } = opts;
 
   if (!needsSigning(value, { bucket, signBuckets })) return value ?? '';
@@ -185,7 +209,9 @@ export async function resolveStorageUrl(value, opts = {}) {
 
   const job = (async () => {
     try {
-      const url = await signer(ref.bucket, ref.path, expiresIn);
+      // Promise.resolve().then(...) so a signer that throws synchronously is handled like one that rejects. A timeout, an
+      // error, or an empty answer all land in the catch below and give back the STORED value (the fallback); none is cached.
+      const url = await withTimeout(Promise.resolve().then(() => signer(ref.bucket, ref.path, expiresIn)), signTimeoutMs, 'signing');
       if (!url) throw new Error('empty signed url');
       cache.set(key, { url, expiresAt: now() + expiresIn * 1000 });
       return url;
@@ -206,13 +232,42 @@ export async function resolveStorageUrl(value, opts = {}) {
  * click, so popup blockers allow it) and pointed at the link once it is signed.
  */
 export async function openStorageFile(value, opts = {}) {
-  if (!value) return;
+  if (!value) return 'none';
   if (!needsSigning(value, opts)) {
     window.open(value, '_blank', 'noopener,noreferrer');
-    return;
+    return 'opened';
   }
+  // The blank tab is opened INSIDE the click so popup blockers allow it; it is pointed at the signed link once we have it.
+  // (A tab opened with the 'noopener' feature cannot be navigated afterwards, so the opener link is cut by hand instead.)
   const tab = window.open('', '_blank');
-  const url = await resolveStorageUrl(value, opts);
-  if (tab && url) tab.location.href = url;
-  else if (tab) tab.close();
+  if (!tab) {
+    notifyPopupBlocked();
+    return 'blocked';
+  }
+  try {
+    tab.opener = null; // the file's tab must not be able to reach back into this one
+  } catch {
+    // some browsers refuse; the navigation below still works
+  }
+  try {
+    tab.document.title = 'Opening file…';
+    tab.document.body.textContent = 'Opening file…';
+  } catch {
+    // cross-origin or already navigated: a blank tab is acceptable
+  }
+  const url = await resolveStorageUrl(value, opts); // gives the STORED link if signing fails or times out
+  if (url) {
+    tab.location.href = url;
+    return 'opened';
+  }
+  tab.close();
+  return 'closed';
+}
+
+function notifyPopupBlocked() {
+  try {
+    toast({ title: 'Pop-up blocked', description: POPUP_BLOCKED_MESSAGE, variant: 'destructive' });
+  } catch {
+    console.warn(`[storageUrls] ${POPUP_BLOCKED_MESSAGE}`);
+  }
 }

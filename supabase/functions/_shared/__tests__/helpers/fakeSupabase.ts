@@ -2,6 +2,11 @@
 // the caller's own client vs the service client, an rpc, auth.getUser, and per-table failure injection. State is module-level
 // so a test file can set it before importing the handler.
 
+// The in-memory FakeDb used by the send-invoices / send-collections-reminders edge harness lives in fakeDb.ts
+// (restored verbatim from before c807129 replaced this file). Re-exported so `import { FakeDb, Row } from "./fakeSupabase.ts"` keeps working.
+export { FakeDb, evalCond } from "./fakeDb.ts";
+export type { Row, Op, Fault, UniqueIndex } from "./fakeDb.ts";
+
 export type Seat = {
   id: string; email: string; active: boolean;
   profileRole?: string | null; isAdmin?: boolean;

@@ -3,6 +3,7 @@ import { base44 } from "@/api/base44Client";
 import { useQuery } from "@tanstack/react-query";
 import { BadgeDollarSign, ChevronDown, ChevronUp, ExternalLink } from "lucide-react";
 import { formatDateTimePT } from "@/lib/timezone";
+import StorageLink from "@/components/ui/StorageLink";
 import {
   activeRateExceptionProfiles,
   formatApprovalDate,
@@ -92,14 +93,14 @@ function CustomRateRow({ profile }) {
           )}
           {profile.rate_exception_document_url && (
             <p>
-              <a
-                href={profile.rate_exception_document_url}
+              <StorageLink
+                value={profile.rate_exception_document_url}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 font-medium underline hover:opacity-80"
               >
                 <ExternalLink className="h-3 w-3" />Approval document
-              </a>
+              </StorageLink>
             </p>
           )}
           {(flaggedBy || flaggedAt) && (

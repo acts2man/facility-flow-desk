@@ -8,6 +8,7 @@ import { AlertTriangle, CheckCircle, Upload } from "lucide-react";
 import { format } from "date-fns";
 import { HOLD_REASON_LABELS, HOLD_DATE_FIELD_LABELS, isHoldFieldCorrection, isMasterCareRecuperative, isMasterCareLongTerm, computeDaysOut } from "@/lib/holdLogic";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
+import StorageLink from "@/components/ui/StorageLink";
 import HoldEventDialog from "./HoldEventDialog.jsx";
 
 function HoldStatusBadge({ event }) {
@@ -232,9 +233,9 @@ export default function HoldHistory({ residentId, resident, billingProfiles = []
                     <CheckCircle className="w-3 h-3" /> Discharge doc uploaded · {format(new Date(event.discharge_doc_uploaded_at), "MMM d, yyyy")}
                   </span>
                 )}
-                <a href={event.discharge_document_url} target="_blank" rel="noopener noreferrer" className="text-xs text-primary underline">
+                <StorageLink value={event.discharge_document_url} target="_blank" rel="noopener noreferrer" className="text-xs text-primary underline">
                   View Discharge Document
-                </a>
+                </StorageLink>
               </div>
             )}
 

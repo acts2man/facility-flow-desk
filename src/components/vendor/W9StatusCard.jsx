@@ -14,6 +14,8 @@ import { displayActor } from "@/lib/billingAudit";
 import { CheckCircle2, XCircle, AlertTriangle, FileUp, ExternalLink, RefreshCw, Lock, Eye } from "lucide-react";
 import { PIN_LENGTH, PIN_RE, pinDigits, PIN_WRONG_LENGTH_MESSAGE } from "@/lib/pinPolicy";
 import { describePinError } from "@/lib/pinLockedDocsApi";
+import { openStorageFile } from "@/lib/storageUrls";
+import { useCanOpenStoredFile } from "@/hooks/useCanOpenStoredFile";
 
 /**
  * Compute the auto-expiration for an EIN W-9: Jan 31 of the following
@@ -76,6 +78,8 @@ export default function W9StatusCard({ vendor, onUpdated, onDraftUpload }) {
   const [pinError, setPinError] = useState("");
   const [verifying, setVerifying] = useState(false);
 
+  // A W-9 stored in billing-documents can only be opened by logins that may read that bucket.
+  const canOpenW9 = useCanOpenStoredFile(vendor?.w9_url);
   const isEin = vendor?.tax_id_type === "ein";
   const status = isEin ? einStatus(vendor?.w9_url, vendor?.w9_expires_at) : null;
 
@@ -169,7 +173,8 @@ export default function W9StatusCard({ vendor, onUpdated, onDraftUpload }) {
         return;
       }
       // PIN correct — open the W-9 in a new tab.
-      window.open(vendor.w9_url, "_blank", "noopener,noreferrer");
+      // Signed at this moment if the bucket is private; while it is public this is the plain new-tab open it used to be.
+      await openStorageFile(vendor.w9_url);
       setPinOpen(false);
       setPin("");
     } catch (err) {
@@ -253,14 +258,16 @@ export default function W9StatusCard({ vendor, onUpdated, onDraftUpload }) {
                 W-9 document on file
                 {isDraft && " (will save with the new vendor)"}
               </span>
-              <button
-                type="button"
-                onClick={openPinPrompt}
-                className="ml-auto text-xs text-primary flex items-center gap-1 hover:underline"
-                title="PIN required — W-9 may contain a plaintext SSN"
-              >
-                <Lock className="w-3 h-3" /> View <ExternalLink className="w-3 h-3" />
-              </button>
+              {canOpenW9 && (
+                <button
+                  type="button"
+                  onClick={openPinPrompt}
+                  className="ml-auto text-xs text-primary flex items-center gap-1 hover:underline"
+                  title="PIN required — W-9 may contain a plaintext SSN"
+                >
+                  <Lock className="w-3 h-3" /> View <ExternalLink className="w-3 h-3" />
+                </button>
+              )}
             </div>
           </div>
         )}

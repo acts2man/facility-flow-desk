@@ -10,6 +10,8 @@ import MobileBottomSheet from "@/components/mobile/MobileBottomSheet";
 import { useToast } from "@/components/ui/use-toast";
 import CameraCapture from "@/components/billing/CameraCapture";
 import VendorCombobox from "@/components/finance/VendorCombobox";
+import SignedImage from "@/components/ui/SignedImage";
+import { useCanOpenStoredFile } from "@/hooks/useCanOpenStoredFile";
 import { facilityOptionsForTransaction } from "@/lib/codingSort";
 
 // Bottom sheet that codes a single BankTransaction with a single facility +
@@ -38,6 +40,9 @@ export default function CodeTransactionSheet({ open, onOpenChange, transaction }
   const [notes, setNotes] = useState("");
   const [receiptFile, setReceiptFile] = useState(null);
   const [receiptPreview, setReceiptPreview] = useState(null);
+  // A blob: preview of a freshly captured photo is always shown; a stored billing-documents receipt only to logins that
+  // may read that bucket (src/lib/storageReadAccess.js). Others see a plain "Receipt on file" note.
+  const canShowReceiptPreview = useCanOpenStoredFile(receiptPreview);
   const [cameraOpen, setCameraOpen] = useState(false);
 
   // Reset whenever a different transaction is opened.
@@ -285,11 +290,17 @@ export default function CodeTransactionSheet({ open, onOpenChange, transaction }
                   <p className="text-[11px] uppercase tracking-wider text-muted-foreground mb-1.5">Receipt</p>
                   {receiptPreview ? (
                     <div className="relative">
-                      <img
-                        src={receiptPreview}
-                        alt="Receipt preview"
-                        className="w-full max-h-64 object-contain rounded-md border border-border bg-muted"
-                      />
+                      {canShowReceiptPreview ? (
+                        <SignedImage
+                          src={receiptPreview}
+                          alt="Receipt preview"
+                          className="w-full max-h-64 object-contain rounded-md border border-border bg-muted"
+                        />
+                      ) : (
+                        <div className="w-full min-h-[64px] rounded-md border border-border bg-muted/40 inline-flex items-center justify-center text-sm text-muted-foreground">
+                          Receipt on file
+                        </div>
+                      )}
                       <button
                         type="button"
                         onClick={() => {

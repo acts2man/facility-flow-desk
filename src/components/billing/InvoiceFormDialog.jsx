@@ -33,6 +33,7 @@ import {
   pniPurchaseHandoffUrl,
 } from "@/lib/invoiceFormGuards";
 import PniCategoryNotice from "@/components/billing/PniCategoryNotice";
+import StorageLink from "@/components/ui/StorageLink";
 
 const CHARGE_TYPES = [
   { value: "care_service", label: "Care Service" },
@@ -1358,7 +1359,7 @@ export default function InvoiceFormDialog({ open, onOpenChange, residentId, resi
                 <div key={i} className="flex items-center gap-2 text-xs bg-muted/50 rounded-md px-2 py-1.5">
                   <Paperclip className="w-3 h-3 text-muted-foreground shrink-0" />
                   {a.url ? (
-                    <a href={a.url} target="_blank" rel="noreferrer" className="flex-1 truncate text-primary hover:underline">{a.name}</a>
+                    <StorageLink value={a.url} className="flex-1 truncate text-primary hover:underline">{a.name}</StorageLink>
                   ) : (
                     <span className="flex-1 truncate text-foreground">{a.name}</span>
                   )}
