@@ -1,9 +1,13 @@
-import React, { useRef, useCallback, useMemo } from "react";
+import React, { useRef, useMemo } from "react";
 import ReactQuill from "react-quill";
-import { uploadCommunicationAttachment } from "@/lib/supabaseStorageClient";
 
-// Quill toolbar configuration — full featured
-const TOOLBAR_OPTIONS = [
+// Inline images are OFF (owner decision 2026-11-28, storage lockdown stage 6). An image pasted into the body as
+// <img src="https://…/object/public/communication-attachments/…"> is a permanent public link inside a sent email, and
+// that bucket is going private; a signed link expires in an hour, long before a recipient opens the message. Attach
+// the image as a file instead (the paperclip / image buttons in the composer attach it as an attachment). To turn
+// inline images back on, give them their own public bucket or send them as cid: attachments first.
+// Quill toolbar configuration — full featured, minus "image"
+export const TOOLBAR_OPTIONS = [
   [{ header: [1, 2, 3, false] }],
   ["bold", "italic", "underline", "strike"],
   [{ color: [] }, { background: [] }],
@@ -11,60 +15,27 @@ const TOOLBAR_OPTIONS = [
   [{ indent: "-1" }, { indent: "+1" }],
   [{ align: [] }],
   ["blockquote", "code-block"],
-  ["link", "image"],
+  ["link"],
   ["clean"],
 ];
 
-const QUILL_FORMATS = [
+// No "image" format: Quill drops an image embed (pasted, dropped or typed as HTML) instead of keeping it.
+export const QUILL_FORMATS = [
   "header", "bold", "italic", "underline", "strike",
   "color", "background",
   "list", "bullet", "indent",
   "align",
   "blockquote", "code-block",
-  "link", "image",
+  "link",
 ];
 
 export default function RichEmailEditor({ value, onChange, placeholder = "Write your message..." }) {
   const quillRef = useRef(null);
 
-  // Custom image upload handler — uploads to Supabase/CDN via UploadFile integration
-  const imageHandler = useCallback(() => {
-    const input = document.createElement("input");
-    input.setAttribute("type", "file");
-    input.setAttribute("accept", "image/*");
-    input.click();
-
-    input.onchange = async () => {
-      const file = input.files[0];
-      if (!file) return;
-
-      const editor = quillRef.current?.getEditor();
-      if (!editor) return;
-
-      // Show a placeholder while uploading
-      const range = editor.getSelection(true);
-      editor.insertText(range.index, "Uploading image…", "italic", true);
-
-      try {
-        const { file_url } = await uploadCommunicationAttachment(file);
-        // Remove placeholder text and insert the image
-        editor.deleteText(range.index, "Uploading image…".length);
-        editor.insertEmbed(range.index, "image", file_url);
-        editor.setSelection(range.index + 1);
-      } catch (err) {
-        editor.deleteText(range.index, "Uploading image…".length);
-        console.error("Image upload failed:", err);
-      }
-    };
-  }, []);
-
   const modules = React.useMemo(() => ({
-    toolbar: {
-      container: TOOLBAR_OPTIONS,
-      handlers: { image: imageHandler },
-    },
+    toolbar: { container: TOOLBAR_OPTIONS },
     clipboard: { matchVisual: false },
-  }), [imageHandler]);
+  }), []);
 
   return (
     <div className="rich-email-editor">
