@@ -12,6 +12,9 @@ import StorageLink from "@/components/ui/StorageLink";
 // Click-to-open per seat type, the fallback to the stored link when signing fails, and the hide rule for
 // billing-documents. No database, no network: Storage and the login are mocked.
 
+// The gates enforced AS SHIPPED. Tests that need the other state change the set and afterEach puts it back.
+const SHIPPED_GATES = [...ENFORCED_READ_GATES];
+
 const auth = { current: null };
 vi.mock("@/lib/AuthContext", () => ({
   useAuth: () => {
@@ -87,7 +90,8 @@ beforeEach(() => {
   auth.current = null;
 });
 afterEach(async () => {
-  ENFORCED_READ_GATES.clear(); // every test starts from the shipped state: no gate enforced
+  ENFORCED_READ_GATES.clear(); // every test starts from the shipped state
+  SHIPPED_GATES.forEach((b) => ENFORCED_READ_GATES.add(b));
   for (const m of mounted) await act(async () => m.root.unmount());
   mounted = [];
   document.body.innerHTML = "";
@@ -113,13 +117,15 @@ describe("who may open a stored file (storageReadAccess)", () => {
     expect(Object.keys(READ_GATED_BUCKETS)).toEqual(["billing-documents"]);
   });
 
-  it("THE SWITCH IS OFF as shipped: no bucket is enforced", () => {
-    expect(ENFORCED_READ_GATES.size).toBe(0);
-    expect(isReadGateEnforced("billing-documents")).toBe(false);
+  it("THE SWITCH IS ON for billing-documents, and for nothing else, as shipped (stage 2b)", () => {
+    expect(SHIPPED_GATES).toEqual(["billing-documents"]);
+    expect(isReadGateEnforced("billing-documents")).toBe(true);
+    expect(isReadGateEnforced("resident-documents")).toBe(false);
   });
 
   for (const [name, s] of Object.entries(SEATS)) {
     it(`${name}: switch OFF => every seat opens billing-documents links (behavior-neutral)`, () => {
+      ENFORCED_READ_GATES.clear();
       const seat = {
         functionalRole: s.fr, platformRole: s.user.role, additionalRoles: s.add || [],
         tabAccess: s.user.tab_access || [], departments: s.user.departments || [], department: s.user.department || null,
@@ -168,6 +174,7 @@ describe("<StorageLink> click to open, per seat type", () => {
     });
 
     it(`${name}: switch OFF => a billing-documents link is shown`, async () => {
+      ENFORCED_READ_GATES.clear();
       loginAs(s);
       const host = await mount(<StorageLink value={BILLING}>Receipt</StorageLink>);
       expect(host.querySelector("a")).toBeTruthy();
@@ -255,6 +262,7 @@ describe("<StorageLink> click to open, per seat type", () => {
   });
 
   it("outside a login (no provider): switch OFF shows a billing-documents link", async () => {
+    ENFORCED_READ_GATES.clear();
     auth.current = null;
     expect((await mount(<StorageLink value={BILLING}>x</StorageLink>)).querySelector("a")).toBeTruthy();
   });
