@@ -15,6 +15,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/use-toast";
 import { byResidentName, byStaffName, byFacilityOrder, facilityOptionsForTransaction } from "@/lib/codingSort";
 import VendorCombobox from "@/components/finance/VendorCombobox";
+import ReceiptLink from "@/components/billing/ReceiptLink";
 import { isGiftCard1099Category, giftCardRowMissingWorker, allocationsHaveGiftCardWorkerGap } from "@/lib/contractorWelfare";
 
 function fmt(n) {
@@ -316,7 +317,7 @@ export default function EditCodingModal({ transaction, categories, facilities, r
                   <div className="flex items-center gap-2 flex-1">
                     <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 text-xs gap-1 flex-1 justify-start">
                       <FileText className="w-3 h-3" />
-                      <a href={receiptUrl} target="_blank" rel="noopener noreferrer" className="underline truncate">View Receipt</a>
+                      <ReceiptLink url={receiptUrl} className="underline truncate" fallback={<span className="truncate">Receipt on file</span>}>View Receipt</ReceiptLink>
                     </Badge>
                     <Button size="icon" variant="ghost" className="h-8 w-8 text-destructive" onClick={() => setReceiptUrl("")}>
                       <X className="w-3.5 h-3.5" />

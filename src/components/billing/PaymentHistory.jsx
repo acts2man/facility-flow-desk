@@ -4,7 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { DollarSign, Trash2, Plus, Paperclip, Pencil, Receipt, Loader2, FileText, ChevronDown, Eye, Mail } from "lucide-react";
+import { DollarSign, Trash2, Plus, Pencil, Receipt, Loader2, FileText, ChevronDown, Eye, Mail } from "lucide-react";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -22,7 +22,7 @@ import {
   resolvePosterName,
   groupAttachmentUrls,
 } from "@/lib/paymentDisplay";
-import { paymentAttachmentLabel } from "@/lib/paymentAttachmentLabel";
+import PaymentAttachmentLinks from "./PaymentAttachmentLinks";
 import PostPaymentSplitDialog from "./PostPaymentSplitDialog";
 import EditPaymentDialog from "./EditPaymentDialog";
 import VoidPaymentDialog from "./VoidPaymentDialog";
@@ -346,27 +346,7 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
                         // stamps the same attachment on every child row, so dedupe
                         // and show the check's proof of payment once, here.
                         const attachmentUrls = groupAttachmentUrls(item.payments);
-                        return attachmentUrls.length > 0 && (
-                          <div className="mt-1.5">
-                            <p className="text-xs text-muted-foreground font-medium mb-1 flex items-center gap-1">
-                              <Paperclip className="w-3 h-3" /> Attachments:
-                            </p>
-                            <div className="flex flex-wrap gap-1.5">
-                              {attachmentUrls.map((url, i) => (
-                                <a
-                                  key={i}
-                                  href={url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 hover:underline bg-blue-50 border border-blue-200 rounded px-2 py-0.5"
-                                >
-                                  <Paperclip className="w-3 h-3" />
-                                  {paymentAttachmentLabel(i, attachmentUrls.length)}
-                                </a>
-                              ))}
-                            </div>
-                          </div>
-                        );
+                        return <PaymentAttachmentLinks urls={attachmentUrls} />;
                       })()}
                     </div>
                     <div className="shrink-0">
@@ -458,27 +438,7 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
                           </p>
                         )}
                         {p.notes && <p className="text-xs text-muted-foreground mt-0.5 truncate">{p.notes}</p>}
-                        {p.attachment_urls?.length > 0 && (
-                          <div className="mt-1.5">
-                            <p className="text-xs text-muted-foreground font-medium mb-1 flex items-center gap-1">
-                              <Paperclip className="w-3 h-3" /> Attachments:
-                            </p>
-                            <div className="flex flex-wrap gap-1.5">
-                              {p.attachment_urls.map((url, i) => (
-                                <a
-                                  key={i}
-                                  href={url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 hover:underline bg-blue-50 border border-blue-200 rounded px-2 py-0.5"
-                                >
-                                  <Paperclip className="w-3 h-3" />
-                                  {paymentAttachmentLabel(i, p.attachment_urls.length)}
-                                </a>
-                              ))}
-                            </div>
-                          </div>
-                        )}
+                        <PaymentAttachmentLinks urls={p.attachment_urls} />
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         {/* Labeled Receipt — soft-voided payments are already

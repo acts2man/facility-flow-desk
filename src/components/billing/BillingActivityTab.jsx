@@ -27,8 +27,9 @@ import { filterAll } from "@/lib/paginatedFetch";
 import { format, parseISO } from "date-fns";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { FileText, DollarSign, AlertTriangle, TrendingUp, Paperclip, Building2 } from "lucide-react";
+import { FileText, DollarSign, AlertTriangle, TrendingUp, Building2 } from "lucide-react";
 import BillingFiltersBar from "./BillingFiltersBar";
+import PaymentPaperclip from "./PaymentPaperclip";
 import { isCarePayment } from "@/lib/paymentKind";
 
 const TYPE_COLORS = {
@@ -304,10 +305,7 @@ export default function BillingActivityTab({ residentId, payerFilter = "all", pa
                               <Badge className="text-[10px] border-0 bg-amber-100 text-amber-900 font-semibold tracking-wide shrink-0">QB LEGACY</Badge>
                             )}
                             {row.type === "payment" && row.raw?.attachment_urls?.length > 0 && (
-                              <a href={row.raw.attachment_urls[0]} target="_blank" rel="noopener noreferrer" title={`${row.raw.attachment_urls.length} attachment(s)`} className="shrink-0 inline-flex items-center gap-1 text-blue-600 hover:text-blue-800" onClick={e => e.stopPropagation()}>
-                                <Paperclip className="w-3.5 h-3.5" />
-                                <span className="text-xs font-medium">({row.raw.attachment_urls.length})</span>
-                              </a>
+                              <PaymentPaperclip urls={row.raw.attachment_urls} />
                             )}
                           </div>
                         </td>

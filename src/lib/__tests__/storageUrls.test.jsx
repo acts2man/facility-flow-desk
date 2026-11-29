@@ -12,13 +12,13 @@ import {
 import SignedImage from "@/components/ui/SignedImage";
 
 const BASE = "https://ntkmjjfjlipdqxkykrtw.supabase.co/storage/v1/object";
-const PUB = `${BASE}/public/resident-documents/abc/1700-My_File.pdf`;
+const PUB = `${BASE}/public/zz-test-bucket/abc/1700-My_File.pdf`;
 
 beforeEach(() => clearSignedUrlCache());
 
 describe("parseStorageUrl", () => {
   it("reads the public, sign and authenticated shapes", () => {
-    expect(parseStorageUrl(PUB)).toEqual({ bucket: "resident-documents", path: "abc/1700-My_File.pdf" });
+    expect(parseStorageUrl(PUB)).toEqual({ bucket: "zz-test-bucket", path: "abc/1700-My_File.pdf" });
     expect(parseStorageUrl(`${BASE}/sign/billing-documents/x/y.png?token=abc`)).toEqual({
       bucket: "billing-documents",
       path: "x/y.png",
@@ -30,7 +30,7 @@ describe("parseStorageUrl", () => {
   });
 
   it("decodes percent-escapes in the path", () => {
-    expect(parseStorageUrl(`${BASE}/public/resident-documents/a%20b/c%2B1.pdf`).path).toBe("a b/c+1.pdf");
+    expect(parseStorageUrl(`${BASE}/public/zz-test-bucket/a%20b/c%2B1.pdf`).path).toBe("a b/c+1.pdf");
   });
 
   it("returns null for anything that is not a storage object url", () => {
@@ -42,7 +42,7 @@ describe("parseStorageUrl", () => {
 
 describe("resolveStorageRef", () => {
   it("uses the url's own bucket, and a given bucket only for a bare path", () => {
-    expect(resolveStorageRef(PUB, "billing-documents").bucket).toBe("resident-documents");
+    expect(resolveStorageRef(PUB, "billing-documents").bucket).toBe("zz-test-bucket");
     expect(resolveStorageRef("/a/b.pdf", "billing-documents")).toEqual({ bucket: "billing-documents", path: "a/b.pdf" });
     expect(resolveStorageRef("a/b.pdf")).toBeNull();
     expect(resolveStorageRef("https://example.com/a.pdf", "billing-documents")).toBeNull();
@@ -51,28 +51,28 @@ describe("resolveStorageRef", () => {
 });
 
 describe("urls from another project", () => {
-  const OLD = "https://qepeuszaemuuurlpnjfl.supabase.co/storage/v1/object/public/resident-documents/r/f.pdf";
+  const OLD = "https://qepeuszaemuuurlpnjfl.supabase.co/storage/v1/object/public/zz-test-bucket/r/f.pdf";
 
   it("are not ours: no ref, no signing, returned unchanged even for a flipped bucket", async () => {
-    expect(resolveStorageRef(OLD, "resident-documents")).toBeNull();
-    expect(needsSigning(OLD, { signBuckets: new Set(["resident-documents"]) })).toBe(false);
+    expect(resolveStorageRef(OLD, "zz-test-bucket")).toBeNull();
+    expect(needsSigning(OLD, { signBuckets: new Set(["zz-test-bucket"]) })).toBe(false);
     const signer = vi.fn();
-    expect(await resolveStorageUrl(OLD, { signBuckets: new Set(["resident-documents"]), signer })).toBe(OLD);
+    expect(await resolveStorageUrl(OLD, { signBuckets: new Set(["zz-test-bucket"]), signer })).toBe(OLD);
     expect(signer).not.toHaveBeenCalled();
   });
 });
 
 describe("buckets that are not flipped are left alone", () => {
-  it("SIGN_ON_READ_BUCKETS lists exactly the buckets flipped so far (batch 1)", () => {
-    expect([...SIGN_ON_READ_BUCKETS].sort()).toEqual([
-      "facility-images", "ivr-audio", "kb-images", "user-profile-photos",
-    ]);
+  it("SIGN_ON_READ_BUCKETS includes the batch 1 buckets (later batches add their own; see storageLinkShared.test.jsx)", () => {
+    for (const b of ["facility-images", "ivr-audio", "kb-images", "user-profile-photos"]) {
+      expect(SIGN_ON_READ_BUCKETS.has(b)).toBe(true);
+    }
   });
 
   it("returns every value unchanged and never calls the signer", async () => {
     const signer = vi.fn();
-    for (const v of [PUB, `${BASE}/sign/billing-documents/x.png?token=t`, "https://example.com/x.pdf", "blob:abc", "", null, undefined]) {
-      expect(await resolveStorageUrl(v, { bucket: "billing-documents", signer })).toBe(v ?? "");
+    for (const v of [PUB, `${BASE}/sign/zz-unflipped-bucket/x.png?token=t`, "https://example.com/x.pdf", "blob:abc", "", null, undefined]) {
+      expect(await resolveStorageUrl(v, { bucket: "zz-unflipped-bucket", signer })).toBe(v ?? "");
     }
     expect(signer).not.toHaveBeenCalled();
     expect(needsSigning(PUB)).toBe(false);
@@ -80,26 +80,26 @@ describe("buckets that are not flipped are left alone", () => {
 });
 
 describe("once a bucket is flipped", () => {
-  const flipped = new Set(["resident-documents"]);
+  const flipped = new Set(["zz-test-bucket"]);
 
   it("signs legacy public urls and bare paths in that bucket only", async () => {
     const signer = vi.fn(async (b, p) => `https://signed/${b}/${p}?t=1`);
     expect(await resolveStorageUrl(PUB, { signBuckets: flipped, signer })).toBe(
-      "https://signed/resident-documents/abc/1700-My_File.pdf?t=1",
+      "https://signed/zz-test-bucket/abc/1700-My_File.pdf?t=1",
     );
-    expect(await resolveStorageUrl("q/r.pdf", { bucket: "resident-documents", signBuckets: flipped, signer })).toBe(
-      "https://signed/resident-documents/q/r.pdf?t=1",
+    expect(await resolveStorageUrl("q/r.pdf", { bucket: "zz-test-bucket", signBuckets: flipped, signer })).toBe(
+      "https://signed/zz-test-bucket/q/r.pdf?t=1",
     );
-    const other = `${BASE}/public/resident-photos/p/1.jpg`;
+    const other = `${BASE}/public/zz-other-bucket/p/1.jpg`;
     expect(await resolveStorageUrl(other, { signBuckets: flipped, signer })).toBe(other);
     expect(signer).toHaveBeenCalledTimes(2);
   });
 
   it("re-signs an old signed url from its path (the expired token is ignored)", async () => {
     const signer = vi.fn(async () => "https://signed/new");
-    const old = `${BASE}/sign/resident-documents/a/b.pdf?token=expired`;
+    const old = `${BASE}/sign/zz-test-bucket/a/b.pdf?token=expired`;
     expect(await resolveStorageUrl(old, { signBuckets: flipped, signer })).toBe("https://signed/new");
-    expect(signer).toHaveBeenCalledWith("resident-documents", "a/b.pdf", 3600);
+    expect(signer).toHaveBeenCalledWith("zz-test-bucket", "a/b.pdf", 3600);
   });
 
   it("caches, shares one in-flight request, and refreshes before expiry", async () => {

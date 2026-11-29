@@ -8,12 +8,17 @@ import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/use-toast";
 import { supabase } from "@/lib/supabaseClient";
 import { BUCKETS } from "@/lib/supabaseStorageClient";
+import StorageLink from "@/components/ui/StorageLink";
+import { useCanReadBillingDocuments } from "@/hooks/useCanReadBillingDocuments";
 
 export default function InvoiceAttachmentsButton({ invoice, residentId }) {
   const { toast } = useToast();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
+  // Logins outside the billing money seats cannot open (or, since storage stage 2, upload to) billing-documents:
+  // the whole paperclip is hidden for them rather than shown with a dead list.
+  const canReadBillingDocs = useCanReadBillingDocuments();
 
   const attachments = invoice.attachment_urls || [];
 
@@ -61,6 +66,8 @@ export default function InvoiceAttachmentsButton({ invoice, residentId }) {
     try { return decodeURIComponent(url.split("/").pop().split("?")[0]); } catch { return "File"; }
   };
 
+  if (!canReadBillingDocs) return null;
+
   return (
     <>
       <Button
@@ -89,9 +96,9 @@ export default function InvoiceAttachmentsButton({ invoice, residentId }) {
                 <div key={i} className="flex items-center gap-2 p-2 rounded-lg border text-xs">
                   <Paperclip className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
                   <span className="flex-1 truncate">{getFileName(url)}</span>
-                  <a href={url} target="_blank" rel="noreferrer" className="text-primary hover:underline">
+                  <StorageLink value={url} className="text-primary hover:underline">
                     <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
+                  </StorageLink>
                   <Button
                     variant="ghost"
                     size="icon"
