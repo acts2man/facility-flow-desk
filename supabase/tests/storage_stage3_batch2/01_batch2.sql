@@ -70,7 +70,7 @@ select case when (select v ->> 'billing-documents' from res where k = 'after:pla
   then 'PASS: placement agent, caregiver and no-role logins still read nothing in billing-documents (as before)' else 'FAIL: a non-finance seat can read billing-documents' end;
 -- 7. idempotent
 \i :mig
-select case when (select count(*) from storage.buckets where public) = 5 and (select count(*) from pg_policies where schemaname = 'storage' and tablename = 'objects') = (select count(*) from pre_pol)
+select case when (select count(*) from storage.buckets where public) = 4 and (select count(*) from pg_policies where schemaname = 'storage' and tablename = 'objects') = (select count(*) from pre_pol)
   then 'PASS: re-running changes nothing' else 'FAIL: not idempotent' end;
 -- 8. rollback restores today's state exactly
 \i :rb
