@@ -45,6 +45,19 @@
  * STANDARD_TYPES in sync): the 5 required wrap-packet types, most-recent row per
  * type, plus every `wrap_packet_other` supplement.
  *
+ * WHO MAY CALL (rules in ../_shared/wrapPacketAccess.ts and ../_shared/wrapPacketGuards.ts):
+ *   verify_jwt only proves SOME valid project JWT, and the public anon key is one,
+ *   so the handler checks the caller itself, BEFORE the body is read and BEFORE
+ *   the service-role client exists: a signed-in, active, un-banned login whose
+ *   primary role can open the resident Billing tab or the activation wizard
+ *   (the two screens with the Submit button). Anyone else gets
+ *   { success: false, error: "Not allowed. ..." } at HTTP 200 (the same shape
+ *   every other business failure here uses). A `recipient_override` is honoured
+ *   only when it exactly equals the MasterCare Long-Term alias address or the
+ *   caller's own login email, and the function only ever signs, fetches or
+ *   attaches Storage objects on this project in the two wrap-packet buckets.
+ *   Nothing else about the request, the email or the response changed.
+ *
  * Auth/secrets (Supabase Edge env):
  *   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY — auto-injected; service role is used
  *     for all DB + Storage access (read documents, mint signed URLs, stamp
@@ -58,6 +71,13 @@
  */
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
+import { authorizeWrapPacketCaller, NOT_ALLOWED_BODY } from "../_shared/wrapPacketAccess.ts";
+import {
+  isOwnSignedUrl,
+  isRecipientAllowed,
+  ownStorageHost,
+  parseOwnStorageObject,
+} from "../_shared/wrapPacketGuards.ts";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -150,47 +170,31 @@ const SIGNED_URL_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
 // known) we email signed download links instead of inline attachments.
 const SAFE_TOTAL_BYTES = 38 * 1024 * 1024;
 
-// Parse a Supabase Storage object URL into { bucket, path }. Handles the
-// public/, sign/, and authenticated/ URL shapes. Returns null for anything
-// that isn't a recognizable Storage object URL.
-function parseStorageObject(fileUrl: string): { bucket: string; path: string } | null {
-  const marker = "/storage/v1/object/";
-  const at = fileUrl.indexOf(marker);
-  if (at === -1) return null;
-  let rest = fileUrl.slice(at + marker.length).split("?")[0];
-  for (const prefix of ["public/", "sign/", "authenticated/"]) {
-    if (rest.startsWith(prefix)) {
-      rest = rest.slice(prefix.length);
-      break;
-    }
-  }
-  const slash = rest.indexOf("/");
-  if (slash <= 0) return null;
-  const bucket = decodeURIComponent(rest.slice(0, slash));
-  const path = rest.slice(slash + 1).split("/").map(decodeURIComponent).join("/");
-  return { bucket, path };
-}
-
 // Mint a short-lived signed URL the email provider can fetch directly — no bytes
-// pass through this function. Works for public AND private buckets. For a URL we
-// can't parse as a Storage object, fall back to the raw URL (Resend will fetch
-// it if it's publicly reachable).
+// pass through this function. Works for public AND private buckets. Only a
+// Storage object on THIS project, in one of the wrap-packet buckets, is ever
+// signed (parseOwnStorageObject); anything else — another host, another bucket,
+// a URL that is not a Storage object at all — is refused (null), where it used
+// to be used as-is or signed in any bucket. The signed link itself must be a
+// sign/ link on this project's host before it is fetched or handed to Resend.
 async function signedUrlForDocument(
   supabase: ReturnType<typeof createClient>,
   supabaseUrl: string,
   fileUrl: string,
 ): Promise<string | null> {
-  const parsed = parseStorageObject(fileUrl);
-  if (!parsed) return fileUrl || null;
+  const ownHost = ownStorageHost(supabaseUrl);
+  const parsed = parseOwnStorageObject(fileUrl, ownHost);
+  if (!parsed) return null;
   try {
     const { data, error } = await supabase.storage
       .from(parsed.bucket)
       .createSignedUrl(parsed.path, SIGNED_URL_TTL_SECONDS);
     if (error || !data?.signedUrl) return null;
     // supabase-js returns an absolute URL in v2; guard older/relative shapes.
-    return data.signedUrl.startsWith("http")
+    const signed = data.signedUrl.startsWith("http")
       ? data.signedUrl
       : `${supabaseUrl.replace(/\/$/, "")}${data.signedUrl.startsWith("/") ? "" : "/"}${data.signedUrl}`;
+    return isOwnSignedUrl(signed, ownHost) ? signed : null;
   } catch (_e) {
     return null;
   }
@@ -213,6 +217,25 @@ async function contentLength(url: string): Promise<number | null> {
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+
+  // ── Caller check. Runs BEFORE the body is read and BEFORE the service-role
+  //    client exists, on a client that carries only the caller's own token. It
+  //    never throws: every failure is a refusal. ────────────────────────────────
+  const access = await authorizeWrapPacketCaller({
+    authHeader: req.headers.get("Authorization"),
+    userClientFor: (token) => createClient(
+      Deno.env.get("SUPABASE_URL")!,
+      Deno.env.get("SUPABASE_ANON_KEY")!,
+      {
+        global: { headers: { Authorization: `Bearer ${token}` } },
+        auth: { persistSession: false, autoRefreshToken: false },
+      },
+    ) as any,
+  });
+  if (!access.ok) {
+    console.warn(`[submit-wrap-packet] refused: ${access.reason}`);
+    return json({ ...NOT_ALLOWED_BODY });
+  }
 
   try {
     const payload = await req.json().catch(() => ({}));
@@ -274,23 +297,33 @@ Deno.serve(async (req) => {
     }
 
     // ── Recipient: override else MasterCare Long-Term alias submission email ────
-    let recipient = recipientOverride;
-    if (!recipient) {
-      const { data: aliases, error: aErr } = await supabase.from("payer_alias").select("*");
-      if (aErr) throw aErr;
-      const lt = (aliases || []).find((a: Record<string, unknown>) => {
-        const c = String(a.canonical || "").toLowerCase();
-        const al = String(a.alias || "").toLowerCase();
-        return c.includes("long_term") || c.includes("long term") ||
-          (al.includes("mastercare") && al.includes("long"));
-      });
-      recipient = String(lt?.wrap_packet_submission_email || "").trim();
-    }
+    // The alias lookup now runs for an override too: the override is only honoured
+    // when it equals this address or the caller's own login email (see
+    // wrapPacketGuards.ts). Without an override the recipient is the alias address,
+    // exactly as before.
+    const { data: aliases, error: aErr } = await supabase.from("payer_alias").select("*");
+    if (aErr) throw aErr;
+    const lt = (aliases || []).find((a: Record<string, unknown>) => {
+      const c = String(a.canonical || "").toLowerCase();
+      const al = String(a.alias || "").toLowerCase();
+      return c.includes("long_term") || c.includes("long term") ||
+        (al.includes("mastercare") && al.includes("long"));
+    });
+    const aliasEmail = String(lt?.wrap_packet_submission_email || "").trim();
+    const recipient = recipientOverride || aliasEmail;
     if (!recipient) {
       return json({
         success: false,
         error:
           "No recipient on file. Provide a recipient, or set wrap_packet_submission_email on the MasterCare Long-Term payer alias.",
+      });
+    }
+    if (recipientOverride && !isRecipientAllowed(recipientOverride, aliasEmail, access.email)) {
+      console.warn(`[submit-wrap-packet] refused: recipient_override is not an approved address (caller ${access.userId})`);
+      return json({
+        success: false,
+        error:
+          "That recipient is not approved. Use the MasterCare Long-Term address on file, or your own login email.",
       });
     }
 
