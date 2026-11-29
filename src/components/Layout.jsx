@@ -5,6 +5,7 @@ import { AssistantProvider } from "@/components/assistant/AssistantContext";
 import DockedAssistant from "@/components/assistant/DockedAssistant";
 import { SupportNotificationsProvider, SupportNavBadge } from "@/components/support/SupportNotificationsProvider";
 import { SupportAdminNotificationsProvider, SupportAdminNavBadge } from "@/components/support/SupportAdminNotificationsProvider";
+import { NewEmailNotificationsProvider } from "@/components/communications/NewEmailNotificationsProvider";
 import {
   Menu, ChevronRight, Shield, LogOut, GraduationCap, Home, Search, LinkIcon,
 } from "lucide-react";
@@ -998,10 +999,16 @@ export default function Layout() {
   return (
     <SupportNotificationsProvider>
       <SupportAdminNotificationsProvider>
-        <AssistantProvider>
-          <LayoutShell />
-          <DockedAssistant />
-        </AssistantProvider>
+        {/* New inbound email: ONE app-wide Realtime subscription for the whole
+            session, so the alert reaches the user on any page (not just the
+            Emails page). Mounted here for the same reason the support
+            providers are. */}
+        <NewEmailNotificationsProvider>
+          <AssistantProvider>
+            <LayoutShell />
+            <DockedAssistant />
+          </AssistantProvider>
+        </NewEmailNotificationsProvider>
       </SupportAdminNotificationsProvider>
     </SupportNotificationsProvider>
   );

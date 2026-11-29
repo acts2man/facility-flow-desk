@@ -356,6 +356,12 @@ export const CARE_HOME_ROLES = new Set([
 
 export const GROUP_ORDER = [
   null,
+  // Communications is the FIRST collapsible group, directly above Alerts (owner
+  // decision 2026-11-24). The ungrouped items above it (Dashboard / Team Hub /
+  // Help & Support / Tasks / Links / Licensing) are the `null` slot and are not
+  // collapsible, so this is the top group a user opens. Its CONTENTS are
+  // unchanged — see the `group: "Communications"` entries in ALL_NAV_ITEMS.
+  "Communications",
   "Alerts",
   "Placement",
   "Residents",
@@ -371,7 +377,6 @@ export const GROUP_ORDER = [
   "Reports",
   "Setup",
   "Documents",
-  "Communications",
   "System",
   "System Settings",
 ];
