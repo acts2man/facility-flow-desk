@@ -48,10 +48,17 @@ describe("definer revoke batch 3 (role helpers)", () => {
     expect(code).not.toMatch(/create\s+(or\s+replace\s+)?function|create\s+policy|alter\s+table|drop\s+/i);
   });
 
-  it("version is later than the previous newest migration", () => {
-    const names = fs.readdirSync(path.join(ROOT, "supabase/migrations")).filter((n) => n.endsWith(".sql")).sort();
-    const prev = names.filter((n) => !n.startsWith(VER)).pop();
-    expect(Number(prev.slice(0, 14))).toBeLessThan(Number(VER));
+  // This used to assert that this migration was the NEWEST file in supabase/migrations. That could only hold on the day it was
+  // written: every later migration (20261128024500, 20261128131137, ...) made it fail on main although nothing about this file
+  // had changed. What the guard was really protecting is that the version cannot collide: two files sharing a 14-digit version
+  // fail the deploy on schema_migrations_pkey (CLAUDE.md section 0A, rule 2). So it now pins that, plus the file and its rollback.
+  it("its version is unique among migration files, the file exists, and its rollback sits outside supabase/migrations", () => {
+    expect(VER).toMatch(/^\d{14}$/);
+    const names = fs.readdirSync(path.join(ROOT, "supabase/migrations")).filter((n) => n.endsWith(".sql"));
+    expect(names.filter((n) => n.startsWith(`${VER}_`))).toEqual([`${VER}_definer_revoke_batch3_role_helpers.sql`]);
+    expect(fs.existsSync(path.join(ROOT, `supabase/migrations/${VER}_definer_revoke_batch3_role_helpers.sql`))).toBe(true);
+    expect(fs.existsSync(path.join(ROOT, `supabase/rollbacks/${VER}_rollback_definer_revoke_batch3_role_helpers.sql`))).toBe(true);
+    expect(names.some((n) => n.includes("_rollback_"))).toBe(false);
   });
 
   it("rollback restores the same nine to PUBLIC, anon, authenticated, service_role", () => {
