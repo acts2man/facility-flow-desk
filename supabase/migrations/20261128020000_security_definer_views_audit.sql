@@ -24,10 +24,12 @@
 --                                    now: primary role executive_director, office_manager, compliance_manager,
 --                                    app_manager, accounting_manager, resident_services_coordinator or placement_agent,
 --                                    a "Residents" tab grant, or a platform admin with no functional role
---                                    (public.can_view_resident_holds()). That is the rule canAccess applies to
---                                    /residents-on-hold PLUS placement_agent, added on the owner's instruction
---                                    (2026-11-28: Jose and Mike keep seeing who is on hold). The page route still refuses
---                                    placement_agent in src/lib/permissions.js; this migration does not change that.
+--                                    (public.can_view_resident_holds()). That is exactly the rule canAccess applies to
+--                                    /residents-on-hold. placement_agent is in it on the owner's instruction (2026-11-28:
+--                                    Jose and Mike keep seeing who is on hold); the same pull request adds
+--                                    "/residents-on-hold" to ROLE_NAV_ACCESS.placement_agent in src/lib/permissions.js
+--                                    (commit 3bc76a3), so the page route and this function agree. The route line is
+--                                    frontend only; it is not part of this migration.
 --                                    Also readable by service_role, postgres and ai_readonly_reader, which have no login:
 --                                    ai-help-assistant reads it with its service client and ai-triage-ticket through
 --                                    ai_readonly_query. security_invoker on, so it also follows the resident / hold tables
@@ -46,8 +48,9 @@
 --                                    are blanked on extra-day rows.
 --   The Supabase linter will keep flagging these six; the rollback test proves each one's gate per seat.
 --
--- No table, policy, row or data is touched. Frontend: nothing changes (no caller of v_delivery_queue,
--- legacy_import_drift_check or accounting_corrections_weekly exists; /residents-on-hold is reachable only by the seats above).
+-- No table, policy, row or data is touched. Frontend: one line, in src/lib/permissions.js, opens /residents-on-hold to
+-- placement_agent (see above); nothing else changes (no caller of v_delivery_queue, legacy_import_drift_check or
+-- accounting_corrections_weekly exists; /residents-on-hold is reachable only by the seats above).
 
 -- 1. The page rule for holds, as a function the invoker view can call (batch_c_seat itself is not granted to signed-in roles).
 create or replace function public.can_view_resident_holds()
