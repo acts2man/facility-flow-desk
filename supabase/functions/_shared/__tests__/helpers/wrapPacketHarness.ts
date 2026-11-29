@@ -170,10 +170,11 @@ const assigned = (id: string, email: string, role: string | null, platform = "us
   id, email, profile: { id, email, role: platform, is_active: true }, assignments: role ? [{ assigned_role: role }] : [],
 });
 export const ALLOWED_ROLES = [
-  "app_manager", "executive_director", "office_manager", "compliance_manager", "accounting_manager", "resident_services_coordinator",
+  "app_manager", "executive_director", "office_manager", "accounting_manager", "resident_services_coordinator",
 ];
 export const REFUSED_ROLES = [
-  "placement_agent", "it_department", "caregiver", "home_admin", "home_director",
+  // compliance_manager (Team Lead) can open both screens but is NOT allowed to send (leadership decision)
+  "compliance_manager", "placement_agent", "it_department", "caregiver", "home_admin", "home_director",
   "care_home_staff", "care_home_admin", "care_home_director", "made_up_role",
 ];
 export function loginsFor(): Record<string, Login> {

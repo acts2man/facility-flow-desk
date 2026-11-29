@@ -99,12 +99,18 @@ describe("authorizeWrapPacketCaller", () => {
     expect((await go({ profile: admin, rows: [] })).ok).toBe(true);
     expect((await go({ profile: admin, rows: [{ assigned_role: "placement_agent" }] })).ok).toBe(false);
   });
+  it("compliance_manager (Team Lead) is refused, by primary role, even as a platform admin", async () => {
+    expect(WRAP_PACKET_ROLES).not.toContain("compliance_manager");
+    expect(await go({ rows: [{ assigned_role: "compliance_manager" }] })).toEqual({ ok: false, reason: "role_not_allowed" });
+    const admin = { id: "u1", email: "a@x.com", role: "admin", is_active: true };
+    expect(await go({ profile: admin, rows: [{ assigned_role: "compliance_manager" }] })).toEqual({ ok: false, reason: "role_not_allowed" });
+  });
   it("legacy role names are normalised before the list is consulted", async () => {
     for (const r of ["care_home_admin", "care_home_director", "care_home_staff"]) expect((await go({ rows: [{ assigned_role: r }] })).ok).toBe(false);
   });
   it("every role on the list is allowed and every one off it is refused", async () => {
     for (const r of WRAP_PACKET_ROLES) expect((await go({ rows: [{ assigned_role: r }] })).ok).toBe(true);
-    for (const r of ["placement_agent", "it_department", "caregiver", "home_admin", "home_director", "made_up", "operations"]) {
+    for (const r of ["compliance_manager", "placement_agent", "it_department", "caregiver", "home_admin", "home_director", "made_up", "operations"]) {
       expect((await go({ rows: [{ assigned_role: r }] })).ok).toBe(false);
     }
   });

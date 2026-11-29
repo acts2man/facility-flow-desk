@@ -1,6 +1,6 @@
 // submit-wrap-packet: the server's list of roles that may submit a wrap packet
 // (WRAP_PACKET_ROLES, supabase/functions/_shared/wrapPacketAccess.ts) must be exactly the roles that can OPEN a screen
-// with the Submit button. Those two screens, and nothing else, call the function:
+// with the Submit button, MINUS the seats leadership has excluded (EXCLUDED_BY_DECISION below). Those two screens, and nothing else, call the function:
 //   1. the Billing tab of /residents/:id  (WrapPacketSection.jsx) - the tab is hidden for placement_agent
 //      (canSeeResidentBillingTab) and the limited care view never shows it (isLimitedResidentViewer);
 //   2. the activation wizard /activation/:residentId (ActivationSteps.jsx, Step6Summary).
@@ -11,6 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { canAccess, canSeeResidentBillingTab, ROLE_NAV_ACCESS } from "@/lib/permissions";
 import { isLimitedResidentViewer } from "@/lib/limitedResidentView";
+import { WRAP_PACKET_SEND_ROLES, canSendWrapPacket } from "@/lib/wrapPacketSendAccess";
 import {
   WRAP_PACKET_ROLES,
   resolveRole,
@@ -27,19 +28,32 @@ const canOpenBillingTab = (r) =>
   canAccess(r, "user", "/residents/abc", [], []) && !isLimitedResidentViewer(r, "user", [], []) && canSeeResidentBillingTab(r);
 const canOpenWizard = (r) => canAccess(r, "user", "/activation/abc", [], []);
 const uiAllows = (r) => canOpenBillingTab(r) || canOpenWizard(r);
+// Seats that can open a Submit screen but are NOT allowed to send (leadership decision: compliance_manager / Team Lead).
+// They keep the screens (uploads, the other wizard steps, "Mark as Submitted (outside CRM)"); only the send is refused,
+// and the send control is hidden for them (useCanSendWrapPacket) so they never meet an error toast.
+const EXCLUDED_BY_DECISION = ["compliance_manager"];
+const mayCallFunction = (r) => uiAllows(r) && !EXCLUDED_BY_DECISION.includes(r);
 
 describe("WRAP_PACKET_ROLES is exactly the set of primary roles that can open a Submit screen", () => {
   for (const r of ROLES) {
-    it(`${r}: server ${WRAP_PACKET_ROLES.includes(r) ? "allows" : "refuses"} = UI ${uiAllows(r) ? "allows" : "refuses"}`, () => {
-      expect(WRAP_PACKET_ROLES.includes(r)).toBe(uiAllows(r));
+    it(`${r}: server ${WRAP_PACKET_ROLES.includes(r) ? "allows" : "refuses"}; screen ${uiAllows(r) ? "opens" : "closed"}; send control ${canSendWrapPacket({ functionalRole: r }) ? "shown" : "hidden"}`, () => {
+      expect(WRAP_PACKET_ROLES.includes(r)).toBe(mayCallFunction(r));
+      // the client's "show the send control" rule is the SAME list as the server's gate
+      expect(canSendWrapPacket({ functionalRole: r })).toBe(WRAP_PACKET_ROLES.includes(r));
     });
   }
 
-  it("the allowed list is the six roles the owner was shown (no more, no fewer)", () => {
-    expect([...WRAP_PACKET_ROLES].sort()).toEqual([
-      "accounting_manager", "app_manager", "compliance_manager", "executive_director", "office_manager",
-      "resident_services_coordinator",
-    ]);
+  it("the allowed list is the five roles leadership approved (no more, no fewer); the client list is the same five", () => {
+    const five = ["accounting_manager", "app_manager", "executive_director", "office_manager", "resident_services_coordinator"];
+    expect([...WRAP_PACKET_ROLES].sort()).toEqual(five);
+    expect([...WRAP_PACKET_SEND_ROLES].sort()).toEqual(five);
+  });
+
+  it("compliance_manager (Team Lead) still opens BOTH screens, so the wizard's other steps keep working, but may not send", () => {
+    expect(canOpenBillingTab("compliance_manager")).toBe(true);
+    expect(canOpenWizard("compliance_manager")).toBe(true);
+    expect(WRAP_PACKET_ROLES.includes("compliance_manager")).toBe(false);
+    expect(canSendWrapPacket({ functionalRole: "compliance_manager" })).toBe(false);
   });
 
   it("placement_agent, it_department and every home-level seat are refused", () => {
@@ -52,6 +66,17 @@ describe("WRAP_PACKET_ROLES is exactly the set of primary roles that can open a 
   it("accounting_manager gets in through the Billing tab only (it has no wizard route)", () => {
     expect(canOpenBillingTab("accounting_manager")).toBe(true);
     expect(canOpenWizard("accounting_manager")).toBe(false);
+  });
+
+  it("the client rule fails closed, and a platform admin with no role resolves to app_manager like the server", () => {
+    expect(canSendWrapPacket()).toBe(false);
+    expect(canSendWrapPacket(null)).toBe(false);
+    expect(canSendWrapPacket({})).toBe(false);
+    expect(canSendWrapPacket({ functionalRole: null, platformRole: "user" })).toBe(false);
+    expect(canSendWrapPacket({ functionalRole: null, platformRole: "admin" })).toBe(true);
+    expect(canSendWrapPacket({ functionalRole: "placement_agent", platformRole: "admin" })).toBe(false);
+    expect(canSendWrapPacket({ functionalRole: "executive_director", additionalRoles: ["compliance_manager"] })).toBe(true);
+    expect(canSendWrapPacket({ functionalRole: "compliance_manager", additionalRoles: ["executive_director"], tabAccess: ["Finance"] })).toBe(false);
   });
 
   it("a platform admin with no role row is app_manager, as AuthContext does; a plain user with none is nobody", () => {
@@ -121,11 +146,17 @@ describe("who calls submit-wrap-packet (every caller was listed and checked befo
     expect(hits).toEqual([]);
   });
 
-  it("neither screen has a role gate of its own around the Submit button (the server is the only gate)", () => {
+  it("both screens offer the send control only through useCanSendWrapPacket (the same list as the server), and nothing else role-gates it", () => {
     for (const f of ["src/components/billing/WrapPacketSection.jsx", "src/components/activation/ActivationSteps.jsx"]) {
       const s = fs.readFileSync(path.join(root, f), "utf8");
+      expect(s, f).toMatch(/import \{ useCanSendWrapPacket \} from "@\/hooks\/useCanSendWrapPacket"/);
+      expect(s, f).toMatch(/const canSend = useCanSendWrapPacket\(\);/);
       const around = s.slice(Math.max(0, s.indexOf('invoke("submitWrapPacket"') - 1500), s.indexOf('invoke("submitWrapPacket"') + 200);
-      expect(around).not.toMatch(/functionalRole|canAccess\(|can[A-Z]\w+\(/);
+      expect(around, f).not.toMatch(/functionalRole|canAccess\(/);   // no ad-hoc role checks beside the call
     }
+    // the hook decides from the REAL login (actual*), never "view as"
+    const hook = fs.readFileSync(path.join(root, "src/hooks/useCanSendWrapPacket.js"), "utf8");
+    expect(hook).toContain("auth.actualFunctionalRole");
+    expect(hook).not.toMatch(/auth\.functionalRole|auth\.user\b/);
   });
 });

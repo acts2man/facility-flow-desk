@@ -9,8 +9,10 @@
 // THE RULE. A login may submit a wrap packet only if it could OPEN one of the two screens that have the Submit button:
 //   - the Billing tab of /residents/:id   (src/components/billing/WrapPacketSection.jsx)
 //   - the activation wizard               (/activation/:residentId, Step6Summary in ActivationSteps.jsx)
-// That is computed from src/lib/permissions.js (canAccess + canSeeResidentBillingTab + isLimitedResidentViewer), and
-// src/lib/__tests__/wrapPacketAccessMirror.test.js fails if WRAP_PACKET_ROLES ever differs from what those functions say.
+// AND is not one of the seats leadership has excluded (compliance_manager). The first part is computed from
+// src/lib/permissions.js (canAccess + canSeeResidentBillingTab + isLimitedResidentViewer), and
+// src/lib/__tests__/wrapPacketAccessMirror.test.js fails if WRAP_PACKET_ROLES ever differs from what those functions say
+// minus the exclusion list kept in that test.
 //
 // In order, every step fails closed (a lookup error counts as "no"):
 //   1. an Authorization bearer token exists and is a signed-in USER session (not the anon key, not an sb_publishable_ /
@@ -30,12 +32,16 @@
 
 import { extractBearer, looksLikeUserSessionJwt } from "./triageAccess.ts";
 
-/** Primary functional roles that can open a screen with the Submit button. Mirrored from permissions.js by a test. */
+/**
+ * Primary functional roles that may SEND a wrap packet. Every role here can open a screen with the Submit button
+ * (checked against permissions.js by a test), but not every role that can open one is here: compliance_manager (Team
+ * Lead) opens both screens and is deliberately NOT allowed to send (leadership decision). The client mirror that hides
+ * the send control is src/lib/wrapPacketSendAccess.js; a test fails if the two lists differ.
+ */
 export const WRAP_PACKET_ROLES: readonly string[] = [
   "app_manager",
   "executive_director",
   "office_manager",
-  "compliance_manager",
   "accounting_manager",
   "resident_services_coordinator",
 ];

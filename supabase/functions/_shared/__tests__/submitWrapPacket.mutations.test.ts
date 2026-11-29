@@ -74,6 +74,7 @@ const plant = (url: string) => { h.rows.resident_document = [doc("lic_602", "LIC
 const ATTACKS: Record<string, (handler: Handler) => Promise<boolean>> = {
   "the request body is read for a caller who is refused": async (hd) => { await run(hd, { resident_id: RES }, ANON_KEY); return h.events.includes("body:read"); },
   "the anon key sends a packet": async (hd) => { await run(hd, { resident_id: RES }, ANON_KEY); return resendCalls().length > 0; },
+  "a compliance manager (Team Lead) sends a packet": async (hd) => { await run(hd, { resident_id: RES }, USER("u-compliance_manager")); return resendCalls().length > 0; },
   "a placement agent sends a packet": async (hd) => { await run(hd, { resident_id: RES }, USER("u-placement_agent")); return resendCalls().length > 0; },
   "an inactive login sends a packet": async (hd) => { await run(hd, { resident_id: RES }, USER("u-inactive")); return resendCalls().length > 0; },
   "a banned login sends a packet": async (hd) => { await run(hd, { resident_id: RES }, USER("u-banned")); return resendCalls().length > 0; },
@@ -108,6 +109,8 @@ const MUTATIONS: { guard: string; attack: keyof typeof ATTACKS; m: Mutation }[] 
     m: { file: "submit-wrap-packet/index.ts", find: "if (!access.ok) {", replace: "if (false as boolean) {" } },
   { guard: "the role list is not consulted", attack: "a placement agent sends a packet",
     m: { file: "_shared/wrapPacketAccess.ts", find: 'if (!WRAP_PACKET_ROLES.includes(role)) return { ok: false, reason: "role_not_allowed" };', replace: "" } },
+  { guard: "compliance_manager is put back on the role list", attack: "a compliance manager (Team Lead) sends a packet",
+    m: { file: "_shared/wrapPacketAccess.ts", find: '  "office_manager",\n', replace: '  "office_manager",\n  "compliance_manager",\n' } },
   { guard: "an inactive profile is allowed", attack: "an inactive login sends a packet",
     m: { file: "_shared/wrapPacketAccess.ts", find: 'if (profile!.is_active !== true) return { ok: false, reason: "profile_inactive" };', replace: "" } },
   { guard: "a ban is ignored", attack: "a banned login sends a packet",
