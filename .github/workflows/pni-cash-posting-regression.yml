@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   pni-regression:
-    name: PNI cash: targeted regression + build
+    name: "PNI cash: targeted regression + build"
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
