@@ -125,7 +125,7 @@ thread has none.
 
 Eligibility for automatic dispatch: `status = 'open'`, **not protected**, at least one acceptance criterion, not already
 dispatched, nothing of the thread's in flight, the ticket still open, `followup_dispatch_enabled` **and**
-`implement_enabled` on, and within both daily caps (`followup_max_per_day`, default 2, and `implement_max_per_day`).
+`implement_enabled` on, and within its daily follow-up cap (`followup_max_per_day`, default 2).
 
 An assignment that already *finished* does not block follow-up work on that thread — otherwise residue could never be
 worked at all — but anything in flight does.

@@ -9,6 +9,8 @@ import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Download } from "lucide-react";
 import { safeFormat, exportToCSV } from "@/lib/financeUtils";
+import StorageLink from "@/components/ui/StorageLink";
+import { documentCell } from "@/lib/licReportExport";
 import {
   buildScopedLLCCodes,
   scopedLLCLabel,
@@ -147,7 +149,7 @@ export default function LIC625Report({
       resident_status: r.status || "—",
       expiration_date: rec?.expiration_date || "—",
       status: badgeFor(statusKey, rec, asOfDate).label,
-      document_url: rec?.document_url || "—",
+      document: documentCell(rec),
     })),
     buildReportFilename("lic625", { homeName, llcLabel, complianceStatus }),
   );
@@ -227,7 +229,7 @@ export default function LIC625Report({
                 </TableCell>
                 <TableCell className="text-xs">
                   {rec?.document_url ? (
-                    <a href={rec.document_url} target="_blank" rel="noreferrer" className="text-primary underline">View</a>
+                    <StorageLink value={rec.document_url} target="_blank" rel="noreferrer" className="text-primary underline">View</StorageLink>
                   ) : "—"}
                 </TableCell>
               </TableRow>

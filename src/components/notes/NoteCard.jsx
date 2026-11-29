@@ -11,6 +11,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { NOTE_TYPE_CONFIG } from "./noteTypeConfig";
 import { followUpAssigneeLabel, roleOptionLabel } from "@/lib/followUpAssignment";
 import { displayRoleFor } from "@/lib/permissions";
+import StorageLink from "@/components/ui/StorageLink";
 
 // `roleLabelFor(userId, role)` yields the DISPLAY-ONLY role label for a byline:
 // that user's per-user override when they have one, otherwise the normal role
@@ -213,10 +214,10 @@ export default function NoteCard({
           {Array.isArray(note.attachments) && note.attachments.length > 0 && (
             <div className="flex flex-wrap gap-2 mt-2">
               {note.attachments.map((url, i) => (
-                <a key={i} href={url} target="_blank" rel="noreferrer"
+                <StorageLink key={i} value={url} target="_blank" rel="noreferrer"
                    className="inline-flex items-center gap-1 text-xs text-primary hover:underline bg-muted rounded px-2 py-1">
                   <Paperclip className="w-3 h-3" /> Attachment {i + 1}
-                </a>
+                </StorageLink>
               ))}
             </div>
           )}

@@ -1,0 +1,1 @@
+storage lockdown canary. A harmless test file with no personal data. Safe to delete at any time.

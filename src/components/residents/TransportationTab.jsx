@@ -29,6 +29,7 @@ import {
 import PrescheduledPill from "@/components/residents/PrescheduledPill";
 import TransportRideDriverFields from "@/components/residents/TransportRideDriverFields";
 import TransportDriverRatesDialog from "@/components/residents/TransportDriverRatesDialog";
+import StorageLink from "@/components/ui/StorageLink";
 import {
   CATEGORY_MEDICAL, CATEGORY_OTHER, OTHER_SUBTYPES, EMPTY_RIDE_FORM, PAYOUT_STATUS_BADGE,
   rideCategoryLabel, rideDriverName, rideFormError, buildRidePayload, rideFormFromRecord, usesDriver, rideProvider,
@@ -790,9 +791,9 @@ export default function TransportationTab({ residentId, resident }) {
                 )}
 
                 {appt.pcs_required && appt.pcs_form_file_url && (
-                  <a href={appt.pcs_form_file_url} target="_blank" rel="noopener noreferrer" className="text-xs text-primary underline">
+                  <StorageLink value={appt.pcs_form_file_url} target="_blank" rel="noopener noreferrer" className="text-xs text-primary underline">
                     View attached PCS form
-                  </a>
+                  </StorageLink>
                 )}
 
                 {/* Read-only submission route reference — suppressed when a valid PCS is on file */}
@@ -1221,9 +1222,9 @@ export default function TransportationTab({ residentId, resident }) {
                           <Input type="file" className="hidden" onChange={handlePcsUpload} disabled={uploading} />
                         </Label>
                         {form.pcs_form_file_url && (
-                          <a href={form.pcs_form_file_url} target="_blank" rel="noopener noreferrer" className="text-xs text-primary underline">
+                          <StorageLink value={form.pcs_form_file_url} target="_blank" rel="noopener noreferrer" className="text-xs text-primary underline">
                             View uploaded
-                          </a>
+                          </StorageLink>
                         )}
                       </div>
                       <p className="text-[11px] text-muted-foreground mt-1">Max 25 MB. Mirrored to Documents tab.</p>

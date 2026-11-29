@@ -9,6 +9,7 @@ import { Brain, Camera, Loader2 } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
 import { BUCKETS } from "@/lib/supabaseStorageClient";
+import SignedImage from "@/components/ui/SignedImage";
 import { GeneratorHeader, PreviewDialog, PrintStyle, SectionCard, SummaryField, YesNoRadio, ImportantNotice, useGeneratorActions } from "./GeneratorShell";
 
 const ans = (v) => v === true ? "Yes" : v === false ? "No" : "[Not Answered]";
@@ -337,7 +338,7 @@ Submitted By: ${f.photo_submitted_by || "[Not Provided]"}`;
               <div className="border-2 border-dashed border-gray-300 rounded-lg p-6 text-center">
                 {f.photo_url ? (
                   <div className="space-y-3">
-                    <img src={f.photo_url} alt="Client" className="max-w-xs mx-auto rounded-lg shadow-md" />
+                    <SignedImage src={f.photo_url} alt="Client" className="max-w-xs mx-auto rounded-lg shadow-md" />
                     <p className="text-sm text-green-600 font-medium">Photo uploaded successfully</p>
                     <label className="cursor-pointer inline-block">
                       <Button variant="outline" size="sm" asChild><span>Change Photo</span></Button>

@@ -24,13 +24,17 @@ import MealsTab from "@/components/carehome/MealsTab";
 import BlankFormsTab from "@/components/carehome/BlankFormsTab";
 import ChecklistTab from "@/components/carehome/ChecklistTab";
 import ReportsTab from "@/components/carehome/ReportsTab";
+import { CARE_HOME_ROLES, CAREGIVER_SECTION_IDS } from "@/lib/navConfig";
 import CareHomeDocumentsTab from "@/components/carehome/CareHomeDocumentsTab";
 
 export default function CaregiverPortal() {
   const { allowedFacilityIds } = useFacilityAccess();
   const { actualFunctionalRole } = useAuth();
   const [searchParams] = useSearchParams();
-  const section = searchParams.get("section") || "overview";
+  const requestedSection = searchParams.get("section") || "overview";
+  // Caregiver / care-home staff: only the sections in CAREGIVER_NAV; a typed ?section=staff etc. falls back to overview.
+  const restricted = CARE_HOME_ROLES.has(actualFunctionalRole);
+  const section = restricted && !CAREGIVER_SECTION_IDS.includes(requestedSection) ? "overview" : requestedSection;
   // TODO: extract home_admin/home_director dashboard from CaregiverPortal.
   // The My Follow-ups widget is for home_admin/home_director only — never caregivers.
   const showFollowUps = actualFunctionalRole === "home_admin" || actualFunctionalRole === "home_director";

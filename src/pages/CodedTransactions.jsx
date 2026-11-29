@@ -19,6 +19,7 @@ import { useToast } from "@/components/ui/use-toast";
 import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import EditCodingModal from "@/components/transactions/EditCodingModal";
+import ReceiptLink from "@/components/billing/ReceiptLink";
 import { accountTypeOf, isDepositTransaction } from "@/lib/financeUtils";
 import { autoCodedRulePattern, autoCodedTransactionIds, isAutoCodedAllocation } from "@/lib/vendorRules";
 
@@ -92,9 +93,9 @@ function TransactionDetailsDialog({ transaction, allocations, categories, facili
             {transaction.vendor_name && <p className="text-xs mt-1"><span className="font-semibold">Vendor:</span> {transaction.vendor_name}</p>}
             {transaction.receipt_url && (
               <p className="text-xs mt-1">
-                <a href={transaction.receipt_url} target="_blank" rel="noopener noreferrer" className="text-primary underline">
+                <ReceiptLink url={transaction.receipt_url} className="text-primary underline" fallback={<span className="text-muted-foreground">Receipt on file</span>}>
                   View Receipt
-                </a>
+                </ReceiptLink>
               </p>
             )}
           </div>

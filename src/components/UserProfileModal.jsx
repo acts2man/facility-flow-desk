@@ -10,6 +10,7 @@ import { canAccessSSN } from "@/lib/permissions";
 import { supabase } from "@/lib/supabaseClient";
 import { PIN_LENGTH, PIN_RE, pinDigits, PIN_WRONG_LENGTH_MESSAGE, PIN_RULE_TEXT, PIN_TOO_SIMPLE_MESSAGE, isWeakPin } from "@/lib/pinPolicy";
 import { describePinError } from "@/lib/pinLockedDocsApi";
+import SignedImage from "@/components/ui/SignedImage";
 
 const PROFILE_PHOTO_BUCKET = "user-profile-photos";
 
@@ -186,7 +187,7 @@ export default function UserProfileModal({ open, onOpenChange, user, onProfileUp
           {/* Profile Picture Section */}
           <div className="flex flex-col items-center gap-4">
             {user.profile_picture_url ? (
-              <img
+              <SignedImage
                 src={user.profile_picture_url}
                 alt={user.full_name}
                 className="w-24 h-24 rounded-full object-cover"

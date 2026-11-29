@@ -64,7 +64,7 @@ function rankAndCap(items, query, getCandidates, getKey) {
  * pages, so navigating between the page and the search shares cache.
  */
 export function useGlobalSearch(query, { enabled = false } = {}) {
-  const { functionalRole, user: authUser, additionalRoles = [] } = useAuth();
+  const { functionalRole, user: authUser, additionalRoles = [], tabAccess = [] } = useAuth();
   const { allowedFacilityIds, isReady } = useFacilityAccess();
   // Don't search until auth bootstrap finished — otherwise facility-scoped
   // filtering runs against allowedFacilityIds=null and either over-shares (a
@@ -74,7 +74,7 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
 
   const platformRole = authUser?.role;
 
-  const canSearchEntity = (path) => canAccess(functionalRole, platformRole, path, additionalRoles);
+  const canSearchEntity = (path) => canAccess(functionalRole, platformRole, path, additionalRoles, tabAccess);
 
   const wantResidents = canSearchEntity("/residents");
   const wantFacilities = canSearchEntity("/facilities");
@@ -278,7 +278,7 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
     const pageMatches = [];
     for (const p of SEARCHABLE_PAGES) {
       const basePath = p.path.split("?")[0];
-      if (!canAccess(functionalRole, platformRole, basePath, additionalRoles)) continue;
+      if (!canAccess(functionalRole, platformRole, basePath, additionalRoles, tabAccess)) continue;
       const candidates = [p.label, p.section, ...(p.keywords || [])];
       const score = bestScore(q, candidates);
       if (score > 0) pageMatches.push({ page: p, score });
@@ -615,6 +615,7 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
     functionalRole,
     platformRole,
     additionalRoles,
+    tabAccess,
   ]);
 
   return { isLoading, groups, queryActive };
@@ -624,7 +625,7 @@ export function useGlobalSearch(query, { enabled = false } = {}) {
  * Quick-links shown in the empty state. Filtered by what the user can access.
  */
 export function useQuickLinks() {
-  const { functionalRole, user: authUser, additionalRoles = [] } = useAuth();
+  const { functionalRole, user: authUser, additionalRoles = [], tabAccess = [] } = useAuth();
   const platformRole = authUser?.role;
 
   const candidates = [
@@ -638,6 +639,6 @@ export function useQuickLinks() {
   ];
 
   return candidates
-    .filter((c) => canAccess(functionalRole, platformRole, c.path, additionalRoles))
+    .filter((c) => canAccess(functionalRole, platformRole, c.path, additionalRoles, tabAccess))
     .slice(0, 4);
 }

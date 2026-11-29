@@ -1,0 +1,22 @@
+Proof run on production (project ntkmjjfjlipdqxkykrtw) on 2026-11-26 ~01:28 UTC, as ONE rolled-back statement
+(supabase/tests/definer_revoke_batch1/build_proof_batch.sh). Nothing persisted: afterwards the signed-out-callable
+count was still 113 and the ledger had no row for this version.
+
+RESULT pass=161 fail=0
+INFO cron jobs calling the scheduler functions: 10
+INFO bulk_delete_threads_permanent reaches its body for a signed-in login and then fails with 42883 (existing defect, same before the migration)
+COUNTS signed-out-callable definer non-trigger functions: before 113 after 83 (drop 30); signed-in-callable: before 340 after 324 (drop 16)
+
+An earlier run of the same proof reported pass=159 fail=1: the one failure was bulk_delete_threads_permanent erroring
+"operator does not exist: text = uuid" for a signed-in login. A read-only check run BEFORE any migration (rolled back)
+showed the same error on production today, so it is an existing defect, not caused by this change. The proof now treats
+"reached the body" as the pass condition for that function.
+
+RESTAMPED 2026-11-26: the migration was renamed from 20261126014500 to 20261126015000 (the old stamp collided with the
+Storage stage 2 pull request). The proof does not contain the stamp; it was built again, found byte-identical, and re-run
+on production at ~01:36 UTC as one rolled-back statement:
+RESULT pass=161 fail=0 ; before 113 after 83 (drop 30); signed-in-callable before 340 after 324 (drop 16).
+
+RESTAMPED AGAIN 2026-11-26 (~03:15 UTC): 20261126015000 -> 20261126015400, because main merged an AI Developer migration that
+already uses 20261126015000 (it is in the live ledger). Only the file names and the stamp text inside the files changed; the
+grants, the lists and the proof text did not, so the live proof above was not re-run (a rename changes nothing the proof reads).

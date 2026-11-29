@@ -17,11 +17,8 @@ import { formatFacilityDisplayName } from "@/lib/facilityNames";
 import { CASHED_BY_OPTIONS, cashCustodyFromChoice, cashDispositionLabel, deriveCashedByChoice } from "@/lib/cashNotDeposited";
 import { createEnvelopePickupTasks, shouldCreatePickupTasks, writeThenPickup } from "@/lib/cashEnvelopePickup";
 import PaymentAllocationEditor from "@/components/billing/PaymentAllocationEditor";
+import ExistingAttachmentRow from "@/components/billing/ExistingAttachmentRow";
 import { Loader2, Pencil, AlertCircle, Paperclip, X, FileText, Wallet } from "lucide-react";
-
-// Attachment thumbnails treat these extensions as displayable images; anything
-// else (pdf, etc.) shows a generic file icon.
-const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|svg)(\?|$)/i;
 
 // Method options mirror PostPaymentDialog so the editable set matches what can
 // be posted.
@@ -635,17 +632,12 @@ export default function EditPaymentDialog({ open, onOpenChange, payment, residen
               <div className="mt-2 space-y-1.5">
                 {/* Already-uploaded attachments — open in a new tab, removable. */}
                 {existingUrls.map((url, idx) => (
-                  <div key={`u-${idx}`} className="flex items-center gap-2 p-2 bg-muted/40 rounded-md border text-xs">
-                    <a href={url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 flex-1 min-w-0 text-blue-600 hover:text-blue-800 hover:underline">
-                      {IMAGE_EXT.test(url)
-                        ? <img src={url} alt="attachment" className="w-8 h-8 object-cover rounded border" />
-                        : <FileText className="w-6 h-6 text-muted-foreground shrink-0" />}
-                      <span className="truncate">{paymentAttachmentLabel(idx, existingUrls.length)}</span>
-                    </a>
-                    <Button type="button" variant="ghost" size="icon" className="h-5 w-5" onClick={() => removeExistingUrl(idx)} title="Remove attachment">
-                      <X className="w-2.5 h-2.5" />
-                    </Button>
-                  </div>
+                  <ExistingAttachmentRow
+                    key={`u-${idx}`}
+                    url={url}
+                    label={paymentAttachmentLabel(idx, existingUrls.length)}
+                    onRemove={() => removeExistingUrl(idx)}
+                  />
                 ))}
                 {/* Pending (not-yet-uploaded) files — local preview, removable. */}
                 {newFiles.map((item, idx) => (

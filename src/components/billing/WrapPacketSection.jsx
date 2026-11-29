@@ -17,6 +17,7 @@ import {
 import { useToast } from "@/components/ui/use-toast";
 import { WRAP_PACKET_DOCS, resolveWrapPacketRecipient } from "@/lib/wrapPacket";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
+import StorageLink from "@/components/ui/StorageLink";
 
 // Direct Supabase Storage upload via the shared helper (the old base64 ->
 // base44.functions.invoke path is dead off-platform).
@@ -610,14 +611,14 @@ export default function WrapPacketSection({ resident, primaryAlias, primaryProfi
                     <div className="min-w-0">
                       <p className="text-sm font-medium truncate">{d.document_name}</p>
                       {d.file_url && (
-                        <a
-                          href={d.file_url}
+                        <StorageLink
+                          value={d.file_url}
                           target="_blank"
                           rel="noreferrer"
                           className="text-xs text-muted-foreground truncate underline"
                         >
                           View file
-                        </a>
+                        </StorageLink>
                       )}
                     </div>
                   </div>

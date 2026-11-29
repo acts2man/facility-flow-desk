@@ -4,7 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { DollarSign, Trash2, Plus, Paperclip, Pencil, Receipt, Loader2, FileText, ChevronDown, Eye, Mail } from "lucide-react";
+import { DollarSign, Trash2, Plus, Pencil, Receipt, Loader2, FileText, ChevronDown, Eye, Mail } from "lucide-react";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -13,6 +13,7 @@ import { format, parseISO } from "date-fns";
 import { useToast } from "@/components/ui/use-toast";
 import { logBillingAudit, displayActor, resolveCurrentActor } from "@/lib/billingAudit";
 import { generatePaymentReceipt } from "@/lib/paymentReceipt";
+import { useCanGetPaymentReceipts } from "@/hooks/useCanGetPaymentReceipts";
 import EmailReceiptDialog from "./EmailReceiptDialog";
 import {
   displayReference,
@@ -22,7 +23,7 @@ import {
   resolvePosterName,
   groupAttachmentUrls,
 } from "@/lib/paymentDisplay";
-import { paymentAttachmentLabel } from "@/lib/paymentAttachmentLabel";
+import PaymentAttachmentLinks from "./PaymentAttachmentLinks";
 import PostPaymentSplitDialog from "./PostPaymentSplitDialog";
 import EditPaymentDialog from "./EditPaymentDialog";
 import VoidPaymentDialog from "./VoidPaymentDialog";
@@ -77,6 +78,9 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
   const [receiptLoading, setReceiptLoading] = useState(null);
   // "Email Receipt" dialog target — { payment, groupByReference } or null.
   const [emailTarget, setEmailTarget] = useState(null);
+  // Receipts are for finance seats only (the function refuses everyone else), so the
+  // control is not offered to anyone else.
+  const canGetReceipts = useCanGetPaymentReceipts();
 
   const { data: payments = [], isLoading } = useQuery({
     queryKey: ["accounting-payments", "by-resident", residentId],
@@ -346,35 +350,17 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
                         // stamps the same attachment on every child row, so dedupe
                         // and show the check's proof of payment once, here.
                         const attachmentUrls = groupAttachmentUrls(item.payments);
-                        return attachmentUrls.length > 0 && (
-                          <div className="mt-1.5">
-                            <p className="text-xs text-muted-foreground font-medium mb-1 flex items-center gap-1">
-                              <Paperclip className="w-3 h-3" /> Attachments:
-                            </p>
-                            <div className="flex flex-wrap gap-1.5">
-                              {attachmentUrls.map((url, i) => (
-                                <a
-                                  key={i}
-                                  href={url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 hover:underline bg-blue-50 border border-blue-200 rounded px-2 py-0.5"
-                                >
-                                  <Paperclip className="w-3 h-3" />
-                                  {paymentAttachmentLabel(i, attachmentUrls.length)}
-                                </a>
-                              ))}
-                            </div>
-                          </div>
-                        );
+                        return <PaymentAttachmentLinks urls={attachmentUrls} />;
                       })()}
                     </div>
                     <div className="shrink-0">
-                      <ReceiptButton
-                        loading={receiptLoading === item.payments[0].id}
-                        onView={() => handleReceipt(item.payments[0], true)}
-                        onEmail={() => setEmailTarget({ payment: item.payments[0], groupByReference: true })}
-                      />
+                      {canGetReceipts && (
+                        <ReceiptButton
+                          loading={receiptLoading === item.payments[0].id}
+                          onView={() => handleReceipt(item.payments[0], true)}
+                          onEmail={() => setEmailTarget({ payment: item.payments[0], groupByReference: true })}
+                        />
+                      )}
                     </div>
                   </div>
                   {/* Child rows — each still its own editable/voidable record. */}
@@ -458,36 +444,18 @@ export default function PaymentHistory({ residentId, resident, invoices = [], fa
                           </p>
                         )}
                         {p.notes && <p className="text-xs text-muted-foreground mt-0.5 truncate">{p.notes}</p>}
-                        {p.attachment_urls?.length > 0 && (
-                          <div className="mt-1.5">
-                            <p className="text-xs text-muted-foreground font-medium mb-1 flex items-center gap-1">
-                              <Paperclip className="w-3 h-3" /> Attachments:
-                            </p>
-                            <div className="flex flex-wrap gap-1.5">
-                              {p.attachment_urls.map((url, i) => (
-                                <a
-                                  key={i}
-                                  href={url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 hover:underline bg-blue-50 border border-blue-200 rounded px-2 py-0.5"
-                                >
-                                  <Paperclip className="w-3 h-3" />
-                                  {paymentAttachmentLabel(i, p.attachment_urls.length)}
-                                </a>
-                              ))}
-                            </div>
-                          </div>
-                        )}
+                        <PaymentAttachmentLinks urls={p.attachment_urls} />
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         {/* Labeled Receipt — soft-voided payments are already
                             filtered out of this list, so it shows for live rows only. */}
-                        <ReceiptButton
-                          loading={receiptLoading === p.id}
-                          onView={() => handleReceipt(p, false)}
-                          onEmail={() => setEmailTarget({ payment: p, groupByReference: false })}
-                        />
+                        {canGetReceipts && (
+                          <ReceiptButton
+                            loading={receiptLoading === p.id}
+                            onView={() => handleReceipt(p, false)}
+                            onEmail={() => setEmailTarget({ payment: p, groupByReference: false })}
+                          />
+                        )}
                         <EditVoidActions payment={p} onEdit={setEditPayment} onVoid={setVoidPayment} />
                       </div>
                     </div>

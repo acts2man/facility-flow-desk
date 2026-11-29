@@ -70,7 +70,7 @@ export const HARD_DENY_GLOBS = [
   "src/lib/supabaseClient.js", "src/lib/supabaseConfig.js",
   // billing, payments, payouts, payroll, 1099
   "src/components/payments/**", "src/lib/payment*.js", "src/lib/payout*.js", "src/lib/payroll*.js", "src/lib/invoice*.js",
-  "src/lib/pni*.js", "src/lib/vendor1099.js",
+  "src/lib/vendor1099.js",
   "src/lib/transportPayouts.js", "src/lib/transportRidePricing.js", "src/lib/transportRides.js",
   "src/pages/Payments.jsx", "src/pages/CheckRegister.jsx", "src/pages/Form1099Report.jsx", "src/pages/PayoutRuns.jsx",
   "src/pages/PayoutPreview.jsx", "src/pages/PayoutStatements.jsx", "src/pages/TransportationPayouts.jsx",
@@ -83,6 +83,8 @@ export const HARD_DENY_GLOBS = [
   ".gitignore", ".gitattributes", ".dockerignore", "**/.gitattributes", "**/.gitignore", "**/.gitmodules", "**/.npmrc", "**/.dockerignore", "**/.git*",
   // application shell, routing and gating, impersonation, MFA, service worker and public assets
   "src/App.jsx", "src/AuthenticatedApp.jsx", "src/AuthenticatedRoutes.jsx", "src/main.jsx", "src/PreAuthBoot.jsx", "src/components/Layout.jsx", "src/lib/navConfig.js",
+  "src/pages/AIDeveloper.jsx", "src/pages/Login.jsx", "src/pages/ActivationWizard.jsx", "src/pages/*Mfa*.jsx",
+  "src/components/support/GithubHandoff*.jsx", "src/components/support/RunEligibleTickets.jsx", "src/components/support/EngineeringThreadPanel.jsx",
   "src/components/ViewAsPicker.jsx", "src/components/MfaEnrollment.jsx", "src/components/ImpersonationRouteLogger.jsx", "public/**",
   // secrets, keys, generated and vendored trees
   ".env*", "**/.env*", "**/*.sql", "**/*.pem", "**/*.key", "**/*.p12", "**/node_modules/**", "**/dist/**",
@@ -109,11 +111,25 @@ export const PROTECTED_TEST_GLOBS = [
 
 const HARD_DENY_LOWER = HARD_DENY_GLOBS.map((g) => g.toLowerCase());
 
+// These files participate in a deliberate payment-posting action. They can be
+// changed in a proposed PR and must be reviewed before release. The scheduled
+// engine, shared posting functions, and security controls remain protected.
+const MANUAL_BILLING_DRAFT_PATHS = new Set([
+  "src/components/billing/PostPaymentSplitDialog.jsx",
+  "src/lib/pniCashPosting.js",
+  "src/lib/__tests__/pniCashPosting.test.js",
+]);
+
+export const requiresManualBillingReview = (path) => MANUAL_BILLING_DRAFT_PATHS.has(path);
+const OTHER_PNI_PATHS = ["src/lib/pni*.js".toLowerCase()];
+
 /** Why a path may never be changed through the ordinary workflow, or null. Ordered: structural, hard list, directories, names. */
 export function protectedReason(path) {
   const odd = unusualPathReason(path);
   if (odd) return { rule: "unusual-path", why: odd };
   if (matchesAny(HARD_DENY_GLOBS, path) || matchesAny(HARD_DENY_LOWER, path.toLowerCase())) return { rule: "hard-deny", why: "protected path: never changed by the agent" };
+  if (requiresManualBillingReview(path)) return null;
+  if (matchesAny(OTHER_PNI_PATHS, path.toLowerCase())) return { rule: "hard-deny", why: "shared PNI code remains protected" };
   const segs = path.split("/");
   const dir = segs.slice(0, -1).find((sgm) => SENSITIVE_SEGMENT_REGEX.test(sgm));
   if (dir) return { rule: "sensitive-dir", why: `directory "${dir}" holds money, access or executive-only code` };

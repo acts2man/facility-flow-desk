@@ -16,17 +16,20 @@ export default function RunEligibleTickets() {
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
+  const [refreshError, setRefreshError] = useState("");
 
   const run = async () => {
     if (running) return;
-    setRunning(true); setResult(null); setError("");
+    setRunning(true); setResult(null); setError(""); setRefreshError("");
     try {
+      const { data: refresh, error: reassessmentError } = await supabase.rpc("ai_developer_refresh_ticket_assessments", { p_limit: 3 });
+      if (reassessmentError) setRefreshError(reassessmentError.message || "Could not refresh older assessments.");
       const { data, error: invokeError } = await supabase.functions.invoke("ai-dev-run-tickets", {
         body: { action: "run_eligible_tickets", assess_limit: 3, implement_limit: 2 },
       });
       if (invokeError) throw invokeError;
       if (!data || !data.assess || !data.implement) throw new Error("Dispatcher returned no usable report.");
-      setResult(data);
+      setResult({ ...data, refresh });
       await Promise.all([
         qc.invalidateQueries({ queryKey: ["ai-dev-overview"] }),
         qc.invalidateQueries({ queryKey: ["ai-dev-threads"] }),
@@ -51,7 +54,7 @@ export default function RunEligibleTickets() {
           <div>
             <h2 className="font-semibold">Run AI Developer on help tickets</h2>
             <p className="text-xs text-muted-foreground max-w-2xl">
-              Find available help tickets, start safe assessments, and send eligible approved implementation work to Claude Code.
+              Find available help tickets, refresh older protected assessments eligible for reconsideration, and send eligible work to Claude Code.
               Protected and incomplete requests are held for review. Results and PRs appear in the queue and activity log below.
             </p>
           </div>
@@ -61,6 +64,7 @@ export default function RunEligibleTickets() {
         </Button>
       </div>
       {error && <p role="alert" className="text-sm text-destructive">{error} Check AI Developer GitHub settings and function deployment.</p>}
+      {refreshError && <p role="alert" className="text-sm text-destructive">Older assessments: {refreshError}</p>}
       {result && <div className="rounded-md border bg-slate-50 p-3 space-y-2" role="status">
         <p className="text-sm font-medium">
           {dispatched > 0 ? `${dispatched} GitHub assignment(s) dispatched` : "No assignments dispatched"}
@@ -69,6 +73,11 @@ export default function RunEligibleTickets() {
           Assessment: {assess?.dispatched ?? 0} dispatched of {assess?.considered ?? 0} considered.
           Implementation: {implement?.dispatched ?? 0} dispatched of {implement?.considered ?? 0} considered.
         </p>
+        {result.refresh?.queued > 0 && <p className="text-xs text-slate-600">
+          {result.refresh.queued} older assessment(s) queued for a fresh decision. The scheduler will pick up any that remain queued.
+        </p>}
+        {result.refresh?.already_running && <p className="text-xs text-slate-600">Another refresh is already running.</p>}
+        {result.refresh?.skipped > 0 && <p className="text-xs text-slate-600">{result.refresh.skipped} ticket(s) changed during the refresh and were skipped.</p>}
         {assess?.reason && <p className="text-xs text-slate-600">Assessment: {assess.reason}</p>}
         {implement?.reason && <p className="text-xs text-slate-600">Implementation: {implement.reason}</p>}
         {needsAttention.length > 0 && <p className="text-xs text-amber-800">{needsAttention.length} ticket(s) need review or a retry; see results below.</p>}

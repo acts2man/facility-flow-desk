@@ -18,7 +18,10 @@ import { Button } from "@/components/ui/button";
  * - onChange: callback with updated contact info
  * - required: boolean
  */
-export default function BillingContactSelector({ value = {}, onChange, required = false }) {
+// canSaveToDirectory: whether this login may add a contact to the Billing Contact Directory (billing_contact is writable only by
+// finance seats). When false the "Save to Billing Contact Directory" checkbox is not rendered and saveToDirectory can never be
+// set. Defaults to false so a caller that forgets the prop fails closed; see src/lib/billingContactWriteAccess.js.
+export default function BillingContactSelector({ value = {}, onChange, required = false, canSaveToDirectory = false }) {
   const { toast } = useToast();
   
   // Normalize incoming value to use either 'id' or 'billing_contact_id' format
@@ -272,6 +275,8 @@ export default function BillingContactSelector({ value = {}, onChange, required 
             </div>
           </div>
 
+          {canSaveToDirectory && (
+            <>
           <div className="flex items-center gap-2 border-t border-border/50 pt-2 mt-2">
             <input
               type="checkbox"
@@ -293,6 +298,8 @@ export default function BillingContactSelector({ value = {}, onChange, required 
             <p className="text-xs text-muted-foreground italic">
               This contact will be reusable across all residents
             </p>
+          )}
+            </>
           )}
           {!saveToDirectory && (
             <p className="text-xs text-muted-foreground italic">

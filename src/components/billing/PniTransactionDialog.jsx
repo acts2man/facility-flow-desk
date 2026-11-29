@@ -19,6 +19,8 @@ import { format } from "date-fns";
 import { Loader2, X, FileText, Lock, Wallet, AlertTriangle } from "lucide-react";
 import AttachImageButtons from "./AttachImageButtons";
 import PaymentAllocationEditor from "@/components/billing/PaymentAllocationEditor";
+import StorageLink from "@/components/ui/StorageLink";
+import SignedImage from "@/components/ui/SignedImage";
 
 // Does this URL point at something the browser can render as a thumbnail? PDFs
 // and unknown extensions fall back to a file icon. Query strings (Supabase
@@ -184,9 +186,9 @@ export default function PniTransactionDialog({ open, onOpenChange, mode, residen
   const attachedPreview = (fallbackLabel) => (
     <div className="flex items-center gap-2 p-2 mt-1.5 bg-muted/40 rounded-md border text-xs">
       {receiptIsImage ? (
-        <a href={receiptUrl} target="_blank" rel="noopener noreferrer" className="shrink-0">
-          <img src={receiptUrl} alt="Attached" className="w-12 h-12 object-cover rounded border" />
-        </a>
+        <StorageLink value={receiptUrl} target="_blank" rel="noopener noreferrer" className="shrink-0">
+          <SignedImage src={receiptUrl} alt="Attached" className="w-12 h-12 object-cover rounded border" />
+        </StorageLink>
       ) : (
         <FileText className="w-4 h-4 text-muted-foreground shrink-0" />
       )}

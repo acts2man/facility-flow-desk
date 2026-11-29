@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import PageHeader from '@/components/PageHeader';
+import StorageLink from '@/components/ui/StorageLink';
 
 const ENTITY_TYPES = ['ComplianceTask', 'Resident', 'Staff', 'Activity', 'IncidentReport'];
 
@@ -45,9 +46,9 @@ function AttachmentRow({ attachment }) {
       <div className="flex items-center gap-2 shrink-0">
         <StatusBadge status={attachment.status} />
         {attachment.status === 'completed' && (
-          <a href={attachment.file_url} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline text-xs">
+          <StorageLink value={attachment.file_url} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline text-xs">
             View
-          </a>
+          </StorageLink>
         )}
       </div>
     </div>

@@ -179,7 +179,7 @@ export default function BillingContactDirectory() {
       setForm(empty);
       toast({ title: editing ? "Contact updated" : "Contact added" });
     },
-    onError: (err) => toast({ title: "Cannot Add Contact", description: err.message }),
+    onError: (err) => toast({ title: editing ? "Cannot Update Contact" : "Cannot Add Contact", description: err.message }),
   });
 
   const deleteMutation = useMutation({

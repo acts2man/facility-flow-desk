@@ -1,0 +1,37 @@
+-- Rollback for 20261125211500 (Batch C). Reopens the seven tables to every signed-in login. Not in supabase/migrations on purpose.
+drop policy if exists assessment_select on public.assessment;
+drop policy if exists assessment_insert on public.assessment;
+drop policy if exists assessment_update on public.assessment;
+drop policy if exists backfill_plan_select_signed_in on public.backfill_plan;
+drop policy if exists backfill_plan_insert on public.backfill_plan;
+drop policy if exists backfill_plan_update on public.backfill_plan;
+drop policy if exists coverage_lapse_event_select on public.coverage_lapse_event;
+drop policy if exists coverage_lapse_event_insert on public.coverage_lapse_event;
+drop policy if exists coverage_lapse_event_update on public.coverage_lapse_event;
+drop policy if exists insurance_workflow_select on public.insurance_workflow;
+drop policy if exists insurance_workflow_insert on public.insurance_workflow;
+drop policy if exists insurance_workflow_update on public.insurance_workflow;
+drop policy if exists insurance_workflow_activity_select on public.insurance_workflow_activity;
+drop policy if exists insurance_workflow_activity_insert on public.insurance_workflow_activity;
+drop policy if exists insurance_workflow_activity_update on public.insurance_workflow_activity;
+drop policy if exists move_history_select on public.move_history;
+drop policy if exists move_history_insert on public.move_history;
+drop policy if exists move_history_delete on public.move_history;
+drop policy if exists title22_condition_select_signed_in on public.title22_condition;
+alter table public.assessment                  disable row level security;
+alter table public.backfill_plan               disable row level security;
+alter table public.coverage_lapse_event        disable row level security;
+alter table public.insurance_workflow          disable row level security;
+alter table public.insurance_workflow_activity disable row level security;
+alter table public.move_history                disable row level security;
+alter table public.title22_condition           disable row level security;
+grant truncate, references, trigger on public.assessment, public.backfill_plan, public.coverage_lapse_event,
+  public.insurance_workflow, public.insurance_workflow_activity, public.move_history, public.title22_condition to authenticated;
+drop function if exists public.assessment_home_admin_ok(uuid);
+drop function if exists public.can_use_all_resident_assessments();
+drop function if exists public.can_purge_move_history();
+drop function if exists public.can_read_move_history();
+drop function if exists public.can_open_resident_records();
+drop function if exists public.can_use_backfill_plans();
+drop function if exists public.can_use_insurance_workflow();
+drop function if exists public.batch_c_seat(text[], text[]);

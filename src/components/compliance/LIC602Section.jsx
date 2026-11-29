@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { AlertTriangle, CheckCircle2, XCircle, Clock, Plus, RefreshCw, FileUp, ExternalLink } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
+import StorageLink from "@/components/ui/StorageLink";
 
 function getExpirationStatus(dateStr) {
   if (!dateStr) return null;
@@ -181,14 +182,14 @@ export default function LIC602Section({ residentId }) {
                   {latest.renewed_at && (
                     <span className="text-xs text-muted-foreground">· Uploaded {format(new Date(latest.renewed_at), "MMM d, yyyy")}</span>
                   )}
-                  <a
-                    href={latest.document_url}
+                  <StorageLink
+                    value={latest.document_url}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="ml-auto text-xs text-primary flex items-center gap-1 hover:underline"
                   >
                     View <ExternalLink className="w-3 h-3" />
-                  </a>
+                  </StorageLink>
                 </div>
               )}
 

@@ -14,6 +14,7 @@ import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { Upload, Ban } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
 import { canManageDoNotReadmit } from "@/lib/doNotReadmit";
+import { canTransferOrDischargeResident } from "@/lib/permissions";
 import { CODE_STATUS_OPTIONS, CODE_STATUS_NONE } from "@/lib/codeStatus";
 import { todayLA } from "@/lib/dateLA";
 import StopBedLeasePayoutPrompt from "@/components/residents/StopBedLeasePayoutPrompt";
@@ -29,6 +30,10 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
   const { toast } = useToast();
   const { actualFunctionalRole, actualUser } = useAuth();
   const canEditDnr = canManageDoNotReadmit(actualFunctionalRole, actualUser?.role);
+  // Picking Discharged / Deceased below runs discharge_resident. Placement agents do not discharge residents (owner
+  // decision 2026-11-28), so for that role those two options are not offered (a resident who is ALREADY discharged keeps
+  // showing it) and the save refuses. Every other role sees exactly the list it saw before.
+  const canDischarge = canTransferOrDischargeResident(actualFunctionalRole);
   const [form, setForm] = useState({});
   // Do-Not-Readmit is kept OUT of `form` on purpose: its columns are added by a
   // manual migration, so we only ever send them when the user actually changes
@@ -203,6 +208,9 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
     mutationFn: async (data) => {
       const prev = resident.status;
       const isDischarge = !DISCHARGE_STATUSES.has(prev) && DISCHARGE_STATUSES.has(data.status);
+      if (isDischarge && !canDischarge) {
+        throw new Error("Discharging a resident is not available for your role.");
+      }
       if (isDischarge && (!dischargeDate || !dischargeType)) {
         throw new Error("A discharge date and discharge type are required to discharge a resident.");
       }
@@ -489,7 +497,9 @@ export default function ResidentEditDialog({ open, onOpenChange, resident }) {
                 <Select value={form.status || "new"} onValueChange={v => setForm({ ...form, status: v })}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    {RESIDENT_STATUSES.map(s => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}
+                    {RESIDENT_STATUSES
+                      .filter(s => canDischarge || !DISCHARGE_STATUSES.has(s.value) || s.value === resident?.status)
+                      .map(s => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}
                   </SelectContent>
                 </Select>
               </div>

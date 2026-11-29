@@ -67,6 +67,7 @@ import {
   codeTransactionFromCheckRegister,
 } from "@/lib/expenseCodingGroups";
 import { ChevronDown, ChevronRight } from "lucide-react";
+import ReceiptLink from "@/components/billing/ReceiptLink";
 
 function fmt(n) {
   return "$" + Math.abs(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -1323,9 +1324,9 @@ function CodingModal({ transaction, categories, facilities, residents, staff, ll
                   <div className="flex items-center gap-2 flex-1">
                     <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 text-xs gap-1 flex-1 justify-start">
                       <FileText className="w-3 h-3" />
-                      <a href={receiptUrl} target="_blank" rel="noopener noreferrer" className="underline truncate">
+                      <ReceiptLink url={receiptUrl} className="underline truncate" fallback={<span className="truncate">Receipt on file</span>}>
                         View Receipt
-                      </a>
+                      </ReceiptLink>
                     </Badge>
                     <Button
                       size="icon"

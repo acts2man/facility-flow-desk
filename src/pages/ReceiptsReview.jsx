@@ -19,6 +19,7 @@ import PageHeader from "@/components/PageHeader";
 import EmptyState from "@/components/EmptyState";
 import { useActor } from "@/hooks/useActor";
 import { AllocationRow } from "@/pages/ExpenseCoding";
+import ReceiptLink from "@/components/billing/ReceiptLink";
 import { allocationsHaveGiftCardWorkerGap } from "@/lib/contractorWelfare";
 
 function fmt(n) {
@@ -304,7 +305,7 @@ function ApproveReceiptModal({ receipt, transaction, cardholder, categories, fac
                 {receiptUrl ? (
                   <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 text-xs gap-1 justify-start h-8 px-2">
                     <FileText className="w-3 h-3" />
-                    <a href={receiptUrl} target="_blank" rel="noopener noreferrer" className="underline truncate">View Receipt</a>
+                    <ReceiptLink url={receiptUrl} className="underline truncate" fallback={<span className="truncate">Receipt on file</span>}>View Receipt</ReceiptLink>
                   </Badge>
                 ) : (
                   <p className="text-xs text-muted-foreground h-8 flex items-center">No receipt file attached</p>
@@ -511,7 +512,7 @@ export default function ReceiptsReview() {
                       <TableCell className="text-right font-semibold">{fmt(r.amount)}</TableCell>
                       <TableCell>
                         {r.receipt_url ? (
-                          <a href={r.receipt_url} target="_blank" rel="noopener noreferrer" className="text-primary underline text-xs">View</a>
+                          <ReceiptLink url={r.receipt_url} className="text-primary underline text-xs" fallback={<span className="text-xs text-muted-foreground">On file</span>}>View</ReceiptLink>
                         ) : (
                           <span className="text-xs text-muted-foreground">—</span>
                         )}

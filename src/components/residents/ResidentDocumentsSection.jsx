@@ -5,12 +5,13 @@ import { FileText, Image, ExternalLink, AlertCircle, CheckCircle2 } from "lucide
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import EmptyState from "@/components/EmptyState";
+import StorageLink from "@/components/ui/StorageLink";
 
 function FileRow({ file }) {
   const isImage = file.file_type?.startsWith("image/");
   return (
-    <a
-      href={file.file_url}
+    <StorageLink
+      value={file.file_url}
       target="_blank"
       rel="noopener noreferrer"
       className="flex items-center gap-3 p-2 rounded-md hover:bg-accent group transition-colors"
@@ -30,7 +31,7 @@ function FileRow({ file }) {
           : <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" title="Classified" />}
         <ExternalLink className="w-3.5 h-3.5 text-muted-foreground opacity-0 group-hover:opacity-100" />
       </div>
-    </a>
+    </StorageLink>
   );
 }
 
