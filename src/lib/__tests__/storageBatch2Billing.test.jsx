@@ -655,18 +655,18 @@ describe("W9StatusCard (Vendors): the View button is PIN-gated, and opens throug
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
-// SWITCH OFF: the state this pull request ships in. Fully behavior-neutral: every seat sees every billing link, every
+// SWITCH OFF: the state before stage 2b (the code PR shipped in it). Fully behavior-neutral: every seat sees every billing link, every
 // whole-affordance (paperclip, count, "Attachments:" block, invoice button, W-9 View) is shown. Stage 2b adds
 // 'billing-documents' to ENFORCED_READ_GATES; nothing else changes the rule.
 // ---------------------------------------------------------------------------------------------------------------------
-describe("SWITCH OFF (as shipped): the hide does not apply to any seat", () => {
+describe("SWITCH OFF (the state before stage 2b): the hide does not apply to any seat", () => {
   beforeEach(() => {
     ENFORCED_READ_GATES.clear();
   });
 
-  it("the shipped source has no gate enforced", () => {
+  it("the shipped source enforces billing-documents (stage 2b) and nothing else", () => {
     const src = read("src/lib/storageReadAccess.js").split("\n").filter((l) => !l.trim().startsWith("*") && !l.trim().startsWith("//")).join("\n");
-    expect(src).toMatch(/export const ENFORCED_READ_GATES = new Set\(\[\]\);/);
+    expect(src).toMatch(/export const ENFORCED_READ_GATES = new Set\(\['billing-documents'\]\);/);
   });
 
   for (const [seatName, s] of Object.entries(SEATS)) {
