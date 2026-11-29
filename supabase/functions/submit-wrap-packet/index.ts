@@ -242,6 +242,9 @@ Deno.serve(async (req) => {
     const payload = await req.json().catch(() => ({}));
     const residentId = payload?.resident_id;
     const recipientOverride = (payload?.recipient_override || "").toString().trim();
+    // Who clicked submit, per the caller (name or email). Audit-stamped on the
+    // resident + alert; falls back to "submitWrapPacket" when the caller omits it.
+    const submittedBy = (payload?.submitted_by || "").toString().trim() || "submitWrapPacket";
 
     if (!residentId) return json({ success: false, error: "resident_id is required" });
 
@@ -395,7 +398,11 @@ Deno.serve(async (req) => {
     // provably over Resend's cap, email the signed links in the body instead.
     const residentName =
       `${resident.first_name || ""} ${resident.last_name || ""}`.trim() || "Resident";
-    const facilityName = String(careHome?.name || "").trim();
+    // Name/address resolve from care_home when present, else the facility row.
+    // Residents that link straight to the facility table have no care_home row,
+    // but facility.name / facility.address still carry the branding details.
+    const facilityName = String(careHome?.name || facility?.name || "").trim();
+    const facilityAddress = String(careHome?.address || facility?.address || "").trim();
     const subject = `Wrap Packet — ${residentName}`;
 
     const attachments = tooLargeToAttach
@@ -409,7 +416,7 @@ Deno.serve(async (req) => {
       detailLine("Date of Birth", formatLongDate(resident.date_of_birth)),
       detailLine("Move-In Date", formatLongDate(resident.move_in_date)),
       detailLine("Facility", facilityName),
-      detailLine("Address", careHome?.address),
+      detailLine("Address", facilityAddress),
       detailLine("Phone", facility?.facility_phone ?? facility?.phone),
       detailLine(
         "Facility License Number",
@@ -494,7 +501,7 @@ Deno.serve(async (req) => {
         .update({
           wrap_packet_submitted: true,
           wrap_packet_submitted_at: now,
-          wrap_packet_submitted_by: "submitWrapPacket",
+          wrap_packet_submitted_by: submittedBy,
         })
         .eq("id", residentId);
     } catch (stampErr) {
@@ -515,7 +522,8 @@ Deno.serve(async (req) => {
         triggered_by_action: "submitWrapPacket",
         title: `Wrap packet submitted — ${residentName}`,
         description: `Wrap packet emailed to ${recipient} with ${docRefs.length} document(s) ` +
-          `${tooLargeToAttach ? "as download links (too large to attach)" : "attached"}.`,
+          `${tooLargeToAttach ? "as download links (too large to attach)" : "attached"} ` +
+          `by ${submittedBy}.`,
         action_url: `/residents/${residentId}?tab=billing`,
         context_key: `wrap_packet_submitted_${residentId}`,
         resolved_at: now,

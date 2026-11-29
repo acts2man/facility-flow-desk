@@ -172,7 +172,11 @@ const observe = () => ({
   signed: h.signed.map((s) => `${s.bucket}/${s.path}`),
   // the resident stamp and the alert, compared in full except for the wall-clock timestamps (two runs never share a
   // millisecond, and comparing them made this test pass or fail by luck).
-  writes: normalizeTimestamps(h.writes),
+  // The ONLY intended difference from live v77 is the change already on main (commit 3): the alert ends
+  // "... attached by submitWrapPacket." instead of "... attached." - normalised here, pinned by its own test below.
+  writes: normalizeTimestamps(h.writes.map((w) => w.table === "system_alert"
+    ? { ...w, payload: { ...w.payload, description: String(w.payload.description).replace(/ by submitWrapPacket\.$/, ".") } }
+    : w)),
 });
 
 describe("submit-wrap-packet: a legitimate caller sees exactly what live v77 produced", () => {
@@ -222,6 +226,27 @@ describe("submit-wrap-packet: a legitimate caller sees exactly what live v77 pro
       expect(after.json).toEqual(before.json);
       expect(observe()).toEqual(beforeObs);
     }
+  });
+});
+
+describe("submit-wrap-packet: the changes already on main that live v77 never received (commit 3)", () => {
+  it("submitted_by is stamped on the resident and the alert; with none, it falls back to submitWrapPacket", async () => {
+    await call(handler, { resident_id: RES, submitted_by: "Nina Johnson" }, EXEC);
+    const stamp = h.writes.find((w) => w.table === "resident")!.payload;
+    expect(stamp.wrap_packet_submitted_by).toBe("Nina Johnson");
+    expect(h.writes.find((w) => w.table === "system_alert")!.payload.description).toMatch(/ attached by Nina Johnson\.$/);
+
+    resetHarness(); h.rows = fixtureRows();
+    await call(handler, { resident_id: RES }, EXEC);
+    expect(h.writes.find((w) => w.table === "resident")!.payload.wrap_packet_submitted_by).toBe("submitWrapPacket");
+  });
+  it("a resident with no care_home row still gets the facility's name and address in the email", async () => {
+    h.rows.care_home = [];
+    h.rows.facility = [{ id: "fac-1", name: "Oak House (facility row)", address: "9 Elm St", facility_phone: "916-555-0100" }];
+    await call(handler, { resident_id: RES }, EXEC);
+    const text: string = resendCalls()[0].body.text;
+    expect(text).toContain("- Facility: Oak House (facility row)");
+    expect(text).toContain("- Address: 9 Elm St");
   });
 });
 
