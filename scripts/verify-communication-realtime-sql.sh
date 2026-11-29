@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prove 20261125015823_communication_message_realtime.sql against a throwaway
+# Prove 20261129071710_communication_message_realtime.sql against a throwaway
 # PostgreSQL cluster. Nothing here touches the live database.
 #
 #   bash scripts/verify-communication-realtime-sql.sh
@@ -26,7 +26,7 @@ export PATH
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 T="$REPO/supabase/tests/communication_realtime"
-MIGRATION="$REPO/supabase/migrations/20261125015823_communication_message_realtime.sql"
+MIGRATION="$REPO/supabase/migrations/20261129071710_communication_message_realtime.sql"
 WORK="$(mktemp -d)"
 PORT="${PGPORT:-55473}"
 trap 'pg_ctl -D "$WORK/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
