@@ -92,19 +92,23 @@ begin
 --   * public.can_read_billing_data()   stops delegating to it and carries its OWN list, which still includes
 --     'placement_agent', so every READ is unchanged (Pipeline.jsx reads billing_profile.billing_setup_complete / status
 --     through it).
--- Policies live today that call can_write_billing_data(): accounting_invoice (insert/update/delete),
--- billing_profile (insert/update/delete), payer_alias (insert/update/delete); and can_read_billing_data():
--- billing_profile and payer_alias SELECT. [V: pg_policy; no function body in public references either gate.]
+-- Policies live today (re-read 2026-11-28, after #1240 was applied) that call can_write_billing_data(): accounting_invoice,
+-- billing_profile and payer_alias (insert/update/delete each), invoice_line_item (insert/update/delete) and the
+-- billing_audit_log insert; and can_read_billing_data(): billing_profile and payer_alias SELECT only.
+-- [V: pg_policy; no function body in public references either gate.]
 -- So the effective change is: a placement agent can no longer insert, change or delete an invoice header, a billing
--- profile or a payer alias, and keeps every read. #1240 reuses can_write_billing_data() for invoice_line_item and the
--- billing_audit_log insert, so once both merge, those follow this change with no further edit (and with no collision).
+-- profile, a payer alias or an invoice line, or insert a billing_audit_log row, and keeps every read. The invoice-line and
+-- audit-log policies are #1240's; they call can_write_billing_data(), so they follow this change with no further edit
+-- (and with no collision).
 --
 -- has_finance_access() is still the first arm of can_write_billing_data(), so a placement agent who also holds the
 -- accounting department keeps write access by that route, exactly as any other seat does.
 --
--- WHAT THIS DOES NOT DO: it does not restrict accounting_payment, collection_*, invoice_line_item or the other tables
--- #1240 covers. Until #1240 is applied those still carry authenticated_all on live, and a placement agent can write them
--- from the resident Billing tab unless the (separate, client-side) tab gate in this PR hides it. [V]
+-- WHAT THIS DOES NOT DO: it creates, changes or drops no policy, so it does not restrict any table by itself.
+-- #1240 is applied. accounting_payment, collection_case, collection_effort and intercompany_transfer are gated by
+-- can_use_billing_money_tables(), not by these two functions, and a placement agent is already refused writes on them
+-- (live 2026-11-28, before and after this change). Reads are unchanged: accounting_invoice, accounting_payment,
+-- invoice_line_item and billing_audit_log keep a select policy of true, so a placement agent still reads them. [V]
 --
 -- ORDER WITH #1240: #1240 (20261128010000) is merged and applied on live, and this file creates and drops no policy, so
 -- there is nothing left to collide with (both apply orders were proved on a throwaway cluster:
@@ -161,9 +165,10 @@ as $fn$
 $fn$;
 
 comment on function public.can_read_billing_data() is
-  'Read gate for billing_profile, payer_alias and accounting_invoice. Keeps '
-  'placement_agent, which needs billing_setup_complete on the pipeline board. '
-  'Deliberately a separate list from can_write_billing_data().';
+  'Read gate for the billing_profile and payer_alias SELECT policies only; '
+  'accounting_invoice and the other billing tables have their own select '
+  'policies. Keeps placement_agent, which needs billing_setup_complete on the '
+  'pipeline board. Deliberately a separate list from can_write_billing_data().';
 
 revoke all on function public.can_read_billing_data() from public, anon;
 grant execute on function public.can_read_billing_data() to authenticated, service_role;
