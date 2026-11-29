@@ -2,10 +2,10 @@
 --
 -- WHAT. billing-documents is a public bucket: anyone holding a file's URL can open it
 -- with no login. This makes it private. A file then opens only through a signed link, which the app
--- already asks for on screen (src/lib/storageUrls.js SIGN_ON_READ_BUCKETS, live since the code pull request) and which needs a
+-- already asks for on screen (src/lib/storageUrls.js SIGN_ON_READ_BUCKETS, added by code pull request #1238) and which needs a
 -- signed-in login whose Storage policy allows the read.
 --
--- LIVE FACTS (read 2026-11-28, re-read 2026-11-29 where stated in the pull request): 1,630 files, 248 MB (invoice-attachments 1,028, payment-proofs 563, receipts 31, collections 8).
+-- LIVE FACTS (read 2026-11-28; re-read 2026-11-29: bucket still public, file count and every stored-link row count below unchanged): 1,630 files, 248 MB (invoice-attachments 1,028, payment-proofs 563, receipts 31, collections 8).
 -- Stored public links: accounting_invoice.attachment_urls 922 rows (973 distinct links), accounting_payment.attachment_urls
 -- 617 rows (550 distinct), bank_transaction.receipt_url 22, collection_effort.attachment_urls 6, receipt_pending.receipt_url
 -- 7. Every distinct link points at a file that exists on this project. No stored row is rewritten: the app signs the old
