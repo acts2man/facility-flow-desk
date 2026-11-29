@@ -19,6 +19,8 @@ import PniTransactionDialog from "./PniTransactionDialog";
 import PniRemoveEntryDialog from "./PniRemoveEntryDialog";
 import { pniDepositBankState } from "@/lib/pniDepositState";
 import { isPniRemoved, computePniTotals } from "@/lib/pniStatement";
+import StorageLink from "@/components/ui/StorageLink";
+import { openStorageFile } from "@/lib/storageUrls";
 
 // A voided or soft-deleted entry is removed from the account entirely — it never
 // counts toward any balance/owed total or lands on a statement.
@@ -265,7 +267,7 @@ export default function PniTab({ residentId, resident }) {
       const currentOwed = computeCurrentOwed(txns);
       if (currentOwed <= 0) { toast({ title: "Nothing owed", description: "The PNI balance is not owing." }); return; }
       const pdf_url = await generateStatement(txns, currentOwed, "manual");
-      window.open(pdf_url, "_blank", "noopener,noreferrer");
+      openStorageFile(pdf_url);
       toast({ title: "PNI statement generated", description: `Resident owes ${USD.format(currentOwed)}.` });
     } catch (e) {
       toast({ title: "Error generating statement", description: e.message, variant: "destructive" });
@@ -292,7 +294,7 @@ export default function PniTab({ residentId, resident }) {
         recipientName: recipient.name,
       });
       const pdf_url = await uploadPniStatementPdf(blob, { residentId, resident, label: "Ledger" });
-      window.open(pdf_url, "_blank", "noopener,noreferrer");
+      openStorageFile(pdf_url);
       toast({ title: "PNI ledger generated", description: "Informational account ledger — no reimbursement record created." });
     } catch (e) {
       toast({ title: "Error generating ledger", description: e.message, variant: "destructive" });
@@ -475,9 +477,9 @@ export default function PniTab({ residentId, resident }) {
           </div>
           {readyStatement.pdf_url && (
             <Button asChild size="sm" variant="outline" className="border-amber-300 text-amber-800 hover:bg-amber-100">
-              <a href={readyStatement.pdf_url} target="_blank" rel="noopener noreferrer">
+              <StorageLink value={readyStatement.pdf_url} target="_blank" rel="noopener noreferrer">
                 <FileText className="w-3.5 h-3.5 mr-1.5" />View
-              </a>
+              </StorageLink>
             </Button>
           )}
         </div>
@@ -700,14 +702,14 @@ export default function PniTab({ residentId, resident }) {
                         </td>
                         <td className="py-2 pr-3">
                           {t.receipt_url ? (
-                            <a
-                              href={t.receipt_url}
+                            <StorageLink
+                              value={t.receipt_url}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="inline-flex items-center gap-1 text-primary hover:underline text-xs"
                             >
                               <ExternalLink className="w-3 h-3" />{isDeposit ? "Check" : "Receipt"}
-                            </a>
+                            </StorageLink>
                           ) : (
                             <span className="text-muted-foreground text-xs">—</span>
                           )}
@@ -798,9 +800,9 @@ export default function PniTab({ residentId, resident }) {
                         <td className="py-2 pr-3 text-muted-foreground">{s.recipient_email || "—"}</td>
                         <td className="py-2">
                           {s.pdf_url ? (
-                            <a href={s.pdf_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline text-xs">
+                            <StorageLink value={s.pdf_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline text-xs">
                               <ExternalLink className="w-3 h-3" />Download
-                            </a>
+                            </StorageLink>
                           ) : (
                             <span className="text-muted-foreground text-xs">—</span>
                           )}

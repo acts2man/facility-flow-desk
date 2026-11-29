@@ -9,6 +9,7 @@ import { Heart, Camera } from "lucide-react";
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
 import { BUCKETS } from "@/lib/supabaseStorageClient";
+import SignedImage from "@/components/ui/SignedImage";
 import { GeneratorHeader, PreviewDialog, PrintStyle, SectionCard, SummaryField, YesNoRadio, ImportantNotice, useGeneratorActions } from "./GeneratorShell";
 
 const ans = (v) => v === true ? "Yes" : v === false ? "No" : "[Not Answered]";
@@ -249,7 +250,7 @@ PHOTO: ${f.photo_url ? "Uploaded" : "[Not Provided]"} | Date: ${f.photo_date || 
             <SectionCard number="9" iconColor="bg-red-500" title="Photo Submission">
               <div className="border-2 border-dashed border-gray-300 rounded-lg p-6 text-center">
                 {f.photo_url ? (
-                  <div className="space-y-3"><img src={f.photo_url} alt="Client" className="max-w-xs mx-auto rounded-lg shadow-md" /><p className="text-sm text-green-600 font-medium">Photo uploaded</p><label className="cursor-pointer inline-block"><Button variant="outline" size="sm" asChild><span>Change Photo</span></Button><input type="file" accept="image/*" className="hidden" onChange={handlePhotoUpload} /></label></div>
+                  <div className="space-y-3"><SignedImage src={f.photo_url} alt="Client" className="max-w-xs mx-auto rounded-lg shadow-md" /><p className="text-sm text-green-600 font-medium">Photo uploaded</p><label className="cursor-pointer inline-block"><Button variant="outline" size="sm" asChild><span>Change Photo</span></Button><input type="file" accept="image/*" className="hidden" onChange={handlePhotoUpload} /></label></div>
                 ) : (
                   <label className="cursor-pointer block"><Camera className="w-12 h-12 mx-auto text-gray-400 mb-2" /><p className="text-sm text-gray-600 mb-2">Upload client photo and room photo</p><Button variant="outline" size="sm" asChild><span>{isUploadingPhoto?"Uploading...":"Upload Photo"}</span></Button><input type="file" accept="image/*" className="hidden" onChange={handlePhotoUpload} disabled={isUploadingPhoto} /></label>
                 )}

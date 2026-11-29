@@ -52,6 +52,7 @@ import { resolveContactForProfile } from "@/lib/billingContactSave";
 import { todayLA } from "@/lib/dateLA";
 import { CustomRateChip } from "@/components/residents/CustomRateBanner";
 import { BadgeDollarSign } from "lucide-react";
+import StorageLink from "@/components/ui/StorageLink";
 import {
   RATE_EXCEPTION_AUTHORIZERS,
   RATE_EXCEPTION_REASON_OPTIONS,
@@ -422,9 +423,9 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved, autoOp
               <span>Ref #: <strong className="font-mono">{profile.loa_reference_number}</strong></span>
             )}
             {profile.loa_document_url && (
-              <a href={profile.loa_document_url} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline hover:text-blue-900">
+              <StorageLink value={profile.loa_document_url} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline hover:text-blue-900">
                 Document
-              </a>
+              </StorageLink>
             )}
             {!profile.authorization_start_date && (!showExpiry || !profile.authorization_exp_date) && <span className="text-muted-foreground italic">No dates set — click Edit to add.</span>}
           </div>
@@ -450,9 +451,9 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved, autoOp
                       {typeof h.invoices_generated === "number" && <span>{h.invoices_generated} inv.</span>}
                       {h.archived_at && <span>archived {format(new Date(h.archived_at), "MMM d, yyyy")}</span>}
                       {h.document_url && (
-                        <a href={h.document_url} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline hover:text-blue-900">
+                        <StorageLink value={h.document_url} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline hover:text-blue-900">
                           View
-                        </a>
+                        </StorageLink>
                       )}
                     </li>
                   ))}

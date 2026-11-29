@@ -9,6 +9,7 @@ import { CheckCircle2, Circle, Upload, ExternalLink, X } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
 import { WRAP_PACKET_DOCS } from "@/lib/wrapPacket";
 import { useLeadDocuments } from "@/hooks/useLeadDocuments";
+import StorageLink from "@/components/ui/StorageLink";
 
 // DOCS uses { key, label } where key === canonical document_type. An item is
 // COMPLETE when a matching lead_document exists OR the manual WrapPacket boolean
@@ -106,15 +107,15 @@ export default function WrapPacketChecklist({ leadId }) {
               </div>
               {file && (
                 <div className="flex items-center justify-between gap-2 pl-6">
-                  <a
-                    href={file.file_url}
+                  <StorageLink
+                    value={file.file_url}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="text-xs text-primary hover:underline truncate inline-flex items-center gap-1 min-w-0"
                   >
                     <ExternalLink className="w-3 h-3 shrink-0" />
                     <span className="truncate">{file.document_name}</span>
-                  </a>
+                  </StorageLink>
                   <button
                     className="text-muted-foreground hover:text-destructive shrink-0"
                     title="Remove document"

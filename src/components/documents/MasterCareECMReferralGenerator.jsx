@@ -36,6 +36,7 @@ import {
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { useActor } from "@/hooks/useActor";
 import { useToast } from "@/components/ui/use-toast";
+import StorageLink from "@/components/ui/StorageLink";
 
 const EDGE_FUNCTION = "fill-mc-ecm-referral";
 const STATIC_KEYS = new Set(Object.keys(MC_STATIC));
@@ -391,9 +392,9 @@ export default function MasterCareECMReferralGenerator({ onBack, onSave }) {
                 {result.linked ? "It now appears on the resident's Documents tab." : "Stored in resident-documents. It isn't linked to a resident yet (pre-conversion lead) — that carryover comes in a later slice."}
               </p>
               <div className="flex items-center gap-3 mt-3">
-                <a href={result.file_url} target="_blank" rel="noopener noreferrer">
+                <StorageLink value={result.file_url} target="_blank" rel="noopener noreferrer">
                   <Button variant="outline" size="sm" className="text-emerald-700 border-emerald-300"><ExternalLink className="w-4 h-4 mr-1" /> Open PDF</Button>
-                </a>
+                </StorageLink>
                 <Button variant="ghost" size="sm" onClick={() => setResult(null)}>Generate again</Button>
               </div>
             </CardContent>

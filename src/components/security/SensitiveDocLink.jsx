@@ -8,13 +8,16 @@ import { Lock } from "lucide-react";
 import { isSensitiveDocType } from "@/lib/sensitiveDocTypes";
 import { PIN_LENGTH, PIN_RE, pinDigits, PIN_NOT_SET_MESSAGE, PIN_WRONG_LENGTH_MESSAGE } from "@/lib/pinPolicy";
 import { describePinError } from "@/lib/pinLockedDocsApi";
+import StorageLink from "@/components/ui/StorageLink";
+import { openStorageFile } from "@/lib/storageUrls";
 
 /**
  * SensitiveDocLink — drop-in replacement for an <a href={fileUrl} target="_blank">
  * that gates the open action behind the app's one PIN (pinPolicy.js) when the
  * document type is flagged as sensitive (isSensitiveDocType).
  *
- *   Non-sensitive type  → renders a plain anchor; opens like normal.
+ *   Non-sensitive type  → renders a StorageLink (an anchor that signs the link at click time once the file's
+ *                         bucket is private; identical to a plain anchor while it is public).
  *   Sensitive type      → renders a button; click triggers getSSNPinStatus
  *                         (role check + PIN status) then a PIN modal that
  *                         calls verifySSNPin({ pin, resident_id, document_id }).
@@ -45,9 +48,24 @@ export default function SensitiveDocLink({
   const sensitive = isSensitiveDocType(documentType);
 
   if (!sensitive) {
+    // No link stored: keep the old (inert) anchor so the row still renders exactly as before.
+    if (!fileUrl) {
+      return (
+        <a
+          href={fileUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={className}
+          title={title}
+          {...anchorProps}
+        >
+          {children}
+        </a>
+      );
+    }
     return (
-      <a
-        href={fileUrl}
+      <StorageLink
+        value={fileUrl}
         target="_blank"
         rel="noopener noreferrer"
         className={className}
@@ -55,7 +73,7 @@ export default function SensitiveDocLink({
         {...anchorProps}
       >
         {children}
-      </a>
+      </StorageLink>
     );
   }
 
@@ -111,7 +129,9 @@ export default function SensitiveDocLink({
         setPinError(describePinError(res.data));
         return;
       }
-      window.open(fileUrl, "_blank", "noopener,noreferrer");
+      // Same call as before while the bucket is public (window.open with noopener); signs the link first once the
+      // bucket is private. The PIN gate above is untouched.
+      openStorageFile(fileUrl);
       setOpen(false);
       setPin("");
     } catch (err) {
