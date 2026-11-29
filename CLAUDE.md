@@ -630,6 +630,14 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - Functions already on `main` are **not** failed: that is the measured backlog (`--all` reports 223 definitions without failing), and failing them would block every unrelated pull request.
 > - It reads **no database**, needs no credential, adds no workflow and no service - the `lint` job just gained `fetch-depth: 0` so it can see the base commit. Pinned by `src/lib/__tests__/definerGrantGuard.test.js` (10 cases, each running the real script over a throwaway git repo, including the exception file's own validation).
 
+### Signed-out callable owner-rights functions: 20 → 11 (batch 3, role helpers)
+
+> **Added 2026-11-28 (migration `20261128023000_definer_revoke_batch3_role_helpers.sql`, pending owner approval; not live until merged).** Batches 1 and 2 left 20 SECURITY DEFINER functions in `public` executable by `anon`/PUBLIC. Batch 3 takes PUBLIC and anon off the **nine yes/no role helpers** (`_has_functional_role`, `_is_accounting_exceptions_leadership`, `can_override_unavailability`, `can_run_payout`, `can_see_task`, `has_finance_access`, `is_exec`, `is_exec_or_home_director`, `kb_category_visible`); `authenticated`, `service_role` and `postgres` keep EXECUTE. Every policy that calls them is `TO authenticated` except `finance_access_grant.fag_admin_only` (PUBLIC), and anon has no table privilege there. `can_override_unavailability()` answered **true** to a signed-out caller (`auth.uid() is null` branch).
+>
+> - **The other 11 stay signed-out callable on purpose:** `ai_dev_session_*` / `ai_dev_worker_*` check a secret token inside, and `scripts/agent/lib/crmQueue.mjs` / `scripts/agent/ticket-session.mjs` call them with the PUBLIC anon key plus that token. Revoking anon would stop the Claude Code worker/session scripts; whether to move them to another credential is an owner decision.
+> - Proof: `supabase/tests/definer_revoke_batch3/` (rolled-back dry run, `PROOF_RESULT.txt`: the committed proof has 16 checks and gave 16 pass, 0 fail on live on 2026-11-29, live fingerprint identical before and after; the 17 in `PROOF_RESULT.txt` is an uncommitted scratch variant). Rollback: `supabase/rollbacks/20261128023000_rollback_definer_revoke_batch3_role_helpers.sql`.
+> - After merge verify in live: signed-out-callable owner-rights functions in `public` = 11 (the list above).
+
 ### Views that run with their creator's rights (audited 2026-11-28)
 
 > **Added 2026-11-28 (draft; pending owner approval; not live until merged).** Migration `20261128020000_security_definer_views_audit.sql`, rollback `supabase/rollbacks/20261128020000_rollback_security_definer_views_audit.sql`, proof `supabase/tests/security_definer_views/01_rollback_test.sql` (assembled by `assemble.sh`; one batch that ends in RAISE EXCEPTION), twin test `src/lib/__tests__/securityDefinerViewsAudit.test.js`.
