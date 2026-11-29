@@ -39,10 +39,11 @@ export const READ_GATED_BUCKETS = {
 
 /**
  * THE ONE-LINE SWITCH. A bucket listed here has its READ_GATED_BUCKETS rule enforced; a bucket not listed is open to every
- * login. EMPTY in the code PRs on purpose (fully behavior-neutral). Stage 2b adds 'billing-documents'.
+ * login. It was EMPTY in the code PR on purpose (fully behavior-neutral); stage 2b, which makes billing-documents private,
+ * is the change that lists it.
  * Do not mutate at run time; tests add and remove an entry to exercise both states.
  */
-export const ENFORCED_READ_GATES = new Set([]);
+export const ENFORCED_READ_GATES = new Set(['billing-documents']); // stage 2b: ON with the migration that makes the bucket private
 
 /** Is the read rule for this bucket switched on? */
 export function isReadGateEnforced(bucket) {
