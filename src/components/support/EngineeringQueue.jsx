@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Bot, GitPullRequest, Loader2, ShieldAlert, MessageCircleQuestion, FileText, ArrowRight } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
-import { SECTIONS, groupQueue, holdReason, testsText, policyText, sourceText, validateAssignment } from "@/lib/aiDeveloperQueue";
+import { SECTIONS, groupQueue, holdAction, holdReason, testsText, policyText, sourceText, validateAssignment } from "@/lib/aiDeveloperQueue";
 import { STATUS_TEXT } from "@/lib/aiDeveloperGithub";
 import EngineeringThreadPanel from "@/components/support/EngineeringThreadPanel";
 import { callHandoff } from "@/lib/aiDeveloperGithubApi";
@@ -19,7 +19,7 @@ import { syncOnce, SYNC_INTERVAL_MS } from "@/lib/aiDeveloperAutoSync";
 
 const rpc = async (fn, args) => { const { data, error } = await supabase.rpc(fn, args); if (error) throw error; return data; };
 
-function Row({ row, selected, onSelect, reason }) {
+function Row({ row, selected, onSelect, reason, action }) {
   const link = row.link;
   const tests = testsText(link); const policy = policyText(link);
   return (
@@ -39,7 +39,9 @@ function Row({ row, selected, onSelect, reason }) {
         {row.latest_finding && <p className="mt-1 text-slate-700 flex gap-1"><FileText className="w-3 h-3 mt-0.5 shrink-0" /><span className="line-clamp-2">{row.latest_finding}</span></p>}
         {(tests || policy) && <p className="mt-1 text-slate-700">{[tests, policy].filter(Boolean).join(" · ")} <span className="text-slate-400">(reported by GitHub Actions)</span></p>}
       </button>
-      <div className="mt-1 flex gap-3">
+      <div className="mt-1 flex flex-wrap items-center gap-3">
+        {action && <Button type="button" size="sm" variant="outline"
+          onClick={() => onSelect(row.id, action.target)}>{action.label}</Button>}
         {row.ticket_id && <Link to={`/support/${row.ticket_id}`} className="underline text-slate-500">Ticket →</Link>}
         {link?.issue_url && <a href={link.issue_url} target="_blank" rel="noopener noreferrer" className="underline text-slate-500">Issue #{link.issue_number}</a>}
         {(link?.pr_url || row.draft_pr_url) && <a href={link?.pr_url || row.draft_pr_url} target="_blank" rel="noopener noreferrer" className="underline text-indigo-700 inline-flex items-center gap-1"><GitPullRequest className="w-3 h-3" />{link?.pr_draft === false ? "Pull request" : "Draft PR"}</a>}
@@ -48,9 +50,14 @@ function Row({ row, selected, onSelect, reason }) {
   );
 }
 
-export default function EngineeringQueue({ onHold = false, assignmentDraft, onDraftLoaded }) {
+export default function EngineeringQueue({ onHold = false, assignmentDraft, onDraftLoaded, initialFocus }) {
   const qc = useQueryClient();
-  const [selected, setSelected] = useState(null);
+  const [selected, setSelected] = useState(initialFocus?.id ?? null);
+  const [target, setTarget] = useState(initialFocus?.target ?? "details");
+  const select = (id, nextTarget = "details") => {
+    setSelected(id);
+    setTarget(nextTarget);
+  };
   const [form, setForm] = useState({ title: "", request: "" });
   const [error, setError] = useState("");
   useEffect(() => {
@@ -96,6 +103,10 @@ export default function EngineeringQueue({ onHold = false, assignmentDraft, onDr
   }
   const held = [...byId.values()].filter(holdReason);
   const chosen = byId.get(selected);
+  const panel = chosen && <EngineeringThreadPanel key={chosen.id}
+    {...(rows.some(row => row.id === chosen.id) ? { threadId: chosen.id } : { ticketId: chosen.ticket_id })}
+    focusTarget={target} assessmentSummary={chosen.assessment}
+    openQuestion={chosen.open_question} supportTicketId={chosen.ticket_id} />;
   const groups = groupQueue(rows.filter(row => !holdReason(byId.get(row.id))));
   if (onHold) return <Card className="border-[#dfe5ef] rounded-2xl shadow-none">
     <CardHeader><CardTitle className="text-base">On hold</CardTitle></CardHeader>
@@ -104,9 +115,8 @@ export default function EngineeringQueue({ onHold = false, assignmentDraft, onDr
         <p role="alert" className="text-sm text-destructive">Some held work could not be loaded.</p>}
       {!overview.isLoading && !ticketProgress.isLoading && !held.length && !overview.isError && !ticketProgress.isError &&
         <p className="text-sm text-muted-foreground">Nothing needs a decision right now.</p>}
-      {held.map(row => <Row key={row.id} row={row} selected={selected === row.id} onSelect={setSelected} reason={holdReason(row)} />)}
-      {chosen && <EngineeringThreadPanel key={chosen.id}
-        {...(rows.some(row => row.id === chosen.id) ? { threadId: chosen.id } : { ticketId: chosen.ticket_id })} />}
+      {held.map(row => <Row key={row.id} row={row} selected={selected === row.id} onSelect={select} reason={holdReason(row)} action={holdAction(row)} />)}
+      {panel}
     </CardContent>
   </Card>;
 
@@ -143,13 +153,13 @@ export default function EngineeringQueue({ onHold = false, assignmentDraft, onDr
           <Card key={s.key} className="border-[#dfe5ef] rounded-2xl shadow-none">
             <CardHeader className="pb-2"><CardTitle className="text-sm flex items-center justify-between">{s.title}<Badge variant="secondary">{groups[s.key].length}</Badge></CardTitle></CardHeader>
             <CardContent className="space-y-2 pt-0">
-              {groups[s.key].length === 0 ? <p className="text-xs text-muted-foreground">{s.empty}</p> : groups[s.key].map((r) => <Row key={r.id} row={r} selected={selected === r.id} onSelect={setSelected} />)}
+              {groups[s.key].length === 0 ? <p className="text-xs text-muted-foreground">{s.empty}</p> : groups[s.key].map((r) => <Row key={r.id} row={r} selected={selected === r.id} onSelect={select} />)}
             </CardContent>
           </Card>
         ))}
       </div>
 
-      {selected && <EngineeringThreadPanel threadId={selected} />}
+      {panel}
     </div>
   );
 }
