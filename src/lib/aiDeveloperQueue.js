@@ -64,8 +64,23 @@ export function holdReason(row) {
   if (row.assessment?.questions?.length) return row.assessment.questions.join(" ");
   if (link?.tests_state === "failed") return "The latest checks failed.";
   if (["deploy_failed", "health_failed"].includes(link?.release_state)) return "Deployment needs attention.";
-  if (row.protected_review || row.assessment?.protected_area || link?.policy_state === "protected" ||
+  if (row.protected_review && (row.assessment?.classification || link?.kind !== "assess") ||
+      row.assessment?.protected_area || link?.policy_state === "protected" ||
       link?.release_state === "blocked") return "Review the protected change.";
   if (link?.status === "blocked" || link?.status === "failed") return "The latest assignment needs attention.";
   return null;
+}
+
+/** The action follows the recorded reason for a hold. */
+export function holdAction(row) {
+  if (!holdReason(row)) return null;
+  if (row.open_question || row.link?.status === "needs_info" || row.engineering_status === "needs_clarification") {
+    return { target: "questions", label: "See what information is needed" };
+  }
+  if (row.plan_awaiting_approval || row.link?.status === "plan_proposed") return { target: "plan", label: "Review proposed plan" };
+  if (row.assessment?.questions?.length) return { target: "questions", label: "See what information is needed" };
+  if (row.protected_review || row.assessment?.protected_area || row.link?.policy_state === "protected") {
+    return { target: "protection", label: "Review protection decision" };
+  }
+  return { target: "details", label: "Review blocker" };
 }
