@@ -10,7 +10,11 @@ import { pathToFileURL } from "node:url";
 
 export type Mutation = [find: string, replace: string];
 
-const DIR = join(process.cwd(), "node_modules", ".cache", "invoice-gate-mutants");
+// ONE DIRECTORY PER TEST FILE. Vitest runs test files in parallel workers and each file cleans up in afterAll; a shared
+// directory let one file delete (or fail to rmdir, ENOTEMPTY) another file's mutants mid-run, so the suite was flaky.
+// Each module instance (one per test file) gets its own unique directory and removes only that one.
+const DIR = join(process.cwd(), "node_modules", ".cache", "invoice-gate-mutants",
+  `${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`);
 let n = 0;
 
 export function mutateSource(srcPath: string, mutations: Mutation[]): string {
