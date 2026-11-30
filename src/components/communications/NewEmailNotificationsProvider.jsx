@@ -41,7 +41,7 @@ import {
   readInboxAlertPrefs, writeInboxAlertPrefs, setInboxAlertPref,
   accessibleInboxEntries, inboxAlertEnabled,
 } from "@/lib/newEmailAlerts";
-import { playChime, primeChime } from "@/lib/newEmailChime";
+import { playChimeUnlessMuted, installChimePriming } from "@/lib/newEmailChime";
 
 const Ctx = createContext(null);
 
@@ -194,16 +194,12 @@ export function NewEmailNotificationsProvider({ children }) {
   }, []);
 
   // Audio needs a user gesture before it may make a sound. Prime the context on
-  // the first one, after which chimes are audible.
+  // pointerdown / pointerup / touchend / click / keydown (Android Chrome only
+  // accepts the release, not pointerdown) and stop listening only once the audio
+  // context actually reports "running".
   useEffect(() => {
     if (typeof window === "undefined") return undefined;
-    const prime = () => primeChime();
-    window.addEventListener("pointerdown", prime, { once: true });
-    window.addEventListener("keydown", prime, { once: true });
-    return () => {
-      window.removeEventListener("pointerdown", prime);
-      window.removeEventListener("keydown", prime);
-    };
+    return installChimePriming(window);
   }, []);
 
   // Stable refs so the Realtime handler never forces a re-subscribe when a
@@ -288,7 +284,7 @@ export function NewEmailNotificationsProvider({ children }) {
       // One chime per TOAST, not per message: a burst that collapses into a
       // single toast must not machine-gun the room.
       const chimeWorthy = action.kind === "single" || action.firstOfBatch;
-      if (chimeWorthy && !mutedRef.current) playChime();
+      if (chimeWorthy) playChimeUnlessMuted(mutedRef.current);
 
       // Desktop popup: only when this person asked for it AND the browser
       // granted permission. Body text is deliberately not included.
