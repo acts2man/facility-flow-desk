@@ -128,3 +128,12 @@ begin
     'context', public.ai_developer_thread_context_raw(t.id, true),
     'answers', coalesce(r.reason, ''));
 end $function$;
+
+revoke all on function public.ai_developer_request_reassessment(uuid, integer, text, boolean) from public, anon, authenticated;
+grant execute on function public.ai_developer_request_reassessment(uuid, integer, text, boolean) to authenticated;
+
+revoke all on function public.ai_developer_ticket_reassessment_get(uuid) from public, anon, authenticated;
+grant execute on function public.ai_developer_ticket_reassessment_get(uuid) to authenticated;
+
+revoke all on function public.ai_dev_assess_prepare(uuid) from public, anon, authenticated;
+grant execute on function public.ai_dev_assess_prepare(uuid) to service_role;
