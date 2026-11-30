@@ -143,3 +143,42 @@ describe("who pays", () => {
     expect(ridesNeedingPayer([{ payout_status: "payer_not_set" }, { payout_status: "excluded" }])).toHaveLength(1);
   });
 });
+
+describe("Other rides through MotiveCare", () => {
+  const brokerRide = (patch = {}) => form({
+    appointment_category: "other", other_subtype: "dmv", transport_type: "motivecare",
+    ...patch,
+  });
+
+  it("requires an Other subtype and any written-in purpose without requiring a driver", () => {
+    expect(rideFormError(brokerRide(), null)).toBeNull();
+    expect(rideFormError(brokerRide({ other_subtype: "" }), null)).toMatch(/kind of appointment/);
+    expect(rideFormError(brokerRide({ other_subtype: "other" }), null)).toMatch(/Write in what/);
+  });
+
+  it("saves the subtype and clears stale private-driver data", () => {
+    const ride = brokerRide({
+      other_subtype: "other", other_subtype_text: "Document pickup", driver_id: "g",
+      total_hours: 4, extra_mileage: true, extra_mileage_amount: 15, wheelchair: true, override_on: true, override_total: 90,
+    });
+    expect(buildRidePayload(ride, gina)).toMatchObject({
+      appointment_category: "other", other_subtype: "other", other_subtype_text: "Document pickup",
+      driver_id: null, driver_other_name: null, driver_other_rate: null, total_hours: null,
+      extra_mileage: false, extra_mileage_amount: null, wheelchair: false, override_total: null,
+    });
+  });
+
+  it("reopens a saved Other MotiveCare ride with the same subtype", () => {
+    const original = brokerRide({ other_subtype: "dental" });
+    const saved = { transport_type: original.transport_type, ...buildRidePayload(original, null) };
+    const reopened = { ...saved, ...rideFormFromRecord(saved) };
+    expect(reopened).toMatchObject({ appointment_category: "other", other_subtype: "dental", transport_type: "motivecare" });
+    expect(rideFormError(reopened, null)).toBeNull();
+  });
+
+  it("still requires a driver for a private Other ride", () => {
+    const ride = brokerRide({ transport_type: "private" });
+    expect(rideFormError(ride, null)).toMatch(/driver/);
+    expect(rideFormError({ ...ride, driver_id: gina.id }, gina)).toBeNull();
+  });
+});

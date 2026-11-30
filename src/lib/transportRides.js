@@ -1,10 +1,9 @@
 // Ride helpers for the PCP & Transportation tab (resident_transportation rows).
 //
 // A "ride" is any resident_transportation row. Its category is Medical or
-// Other (Dental / DMV / Social Security Office / written-in). Medical rides
-// either go through MotiveCare (the existing PCP / PCS flow, transport_type
-// 'motivecare') or with one of our drivers (transport_type 'private'). Other
-// rides are always with one of our drivers.
+// Other (Dental / DMV / Social Security Office / written-in). Either category
+// can use MotiveCare (transport_type 'motivecare') or one of our drivers
+// (transport_type 'private').
 //
 // The DATABASE owns pricing, the paying LLC and the driver's vendor (trigger
 // transport_ride_before_write, migration 20261013171758). The form only sends
@@ -66,7 +65,7 @@ export function overtimeSummary(driver) {
 
 /** Whether this form state is a ride with one of our drivers. */
 export function usesDriver(form) {
-  return rideCategory(form) === CATEGORY_OTHER || transportType(form) === TRANSPORT_TYPE_PRIVATE;
+  return transportType(form) === TRANSPORT_TYPE_PRIVATE;
 }
 
 const blank = (v) => v === null || v === undefined || String(v).trim() === "";
@@ -100,7 +99,7 @@ export function rideFormError(form, driver) {
 
 /**
  * The ride columns to write for this form. Merged into the tab's existing
- * MotiveCare / private payload. A MotiveCare medical ride clears every driver
+ * MotiveCare / private payload. A MotiveCare ride clears every driver
  * field; a driver ride clears none of the MotiveCare logic (that payload is
  * built by the tab).
  *
