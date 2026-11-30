@@ -1,8 +1,9 @@
 // An independent (browser-free) observer for CRM engineering assignments.
 // It reconciles GitHub's verified facts back into the existing event reducer.
-// It NEVER opens an issue, restarts an agent, mutates a CRM ticket, or merges code.
+// It can retire the first unacknowledged assessment so the existing dispatcher retries it.
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
 import { installationToken, readIssueEvents, readIssueComments, readPullsForRef, readCheckRuns } from "../_shared/githubApp.ts";
+import { canRetryAssessment, retryAssessment } from "../_shared/assessmentRetry.ts";
 import { summarizeEvent, REPO } from "../_shared/githubHandoff.ts";
 
 const json = (status: number, body: unknown) =>
@@ -31,7 +32,7 @@ Deno.serve(async (req) => {
   };
 
   const { data: config, error: configError } = await db.from("ai_developer_github_config")
-    .select("enabled,agent_logins").limit(1).maybeSingle();
+    .select("enabled,assess_enabled,agent_logins").limit(1).maybeSingle();
   if (configError || !config?.enabled) return json(503, { error: "GitHub supervision disabled" });
   const allowed = new Set((Array.isArray(config.agent_logins) ? config.agent_logins : [])
     .filter((v: unknown) => typeof v === "string")
@@ -135,6 +136,21 @@ Deno.serve(async (req) => {
         }
       }
       if (changed) outcome = "reconciled";
+      if (!changed && config.assess_enabled && refData?.kind === "assess" && refData.seq === 1) {
+        const { data: latest, error } = await db.from("ai_developer_github_link")
+          .select("id,kind,status,sent_at,issue_number,pr_number")
+          .eq("thread_id", refData.thread_id).order("seq", { ascending: false }).limit(1).maybeSingle();
+        if (error) throw error;
+        if (latest?.id === link && canRetryAssessment(latest, Date.now() - 15 * 60_000)) {
+          const retired = await retryAssessment(fetch, token, issue, async actor => {
+            await rpc("ai_dev_gh_apply_event", {
+              p_delivery: `retry:close:${issue}`, p_event: "issues", p_action: "closed",
+              p_summary: { kind: "issue_closed", sender: actor, issue_number: issue },
+            });
+          });
+          if (retired) outcome = "reconciled";
+        }
+      }
     } catch (e) {
       // No resident or ticket text in logs.
       console.error("supervisor error", issue, String((e as Error)?.message ?? e).slice(0,90));
