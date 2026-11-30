@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activeTicketRows, PIPELINE_STEPS, ticketCompletion, ticketProgress } from "../aiDeveloperTicketProgress";
+import { activeTicketRows, PIPELINE_STEPS, ticketCompletion, ticketNextStep, ticketProgress } from "../aiDeveloperTicketProgress";
 
 const base = {
   id: "thread-1", ticket_id: "ticket-1", ticket_number: "TKT-01062",
@@ -72,5 +72,31 @@ describe("ticket completion estimate", () => {
     expect(ticketProgress(row)).toMatchObject({ complete: true, label: "Ticket resolved", blocked: false });
     expect(estimate(row)).toEqual({ percent: 100, moving: false });
     expect(activeTicketRows([row])).toEqual([row]);
+  });
+});
+
+describe("help-ticket recovery actions", () => {
+  const next = (row, at) => ticketNextStep(row, ticketProgress(row), Date.parse(base.link.last_event_at) + at);
+
+  it("offers retry only after an unacknowledged assessment goes quiet", () => {
+    expect(next(base, 899_999).target).toBe("details");
+    expect(next(base, 900_000).target).toBe("retry");
+    expect(next({ ...base, link: { ...base.link, status: "accepted" } }, 900_000).target).toBe("details");
+  });
+
+  it("routes training, questions and proposed plans to distinct actions", () => {
+    const assessed = { ...base, link: { ...base.link, status: "assessed" },
+      assessment: { classification: "training_request", recommendation: "training_reply" } };
+    expect(next(assessed, 900_000).target).toBe("reporter");
+    expect(next({ ...assessed, assessment: { ...assessed.assessment, questions: ["Which screen?"] } }, 900_000))
+      .toMatchObject({ target: "questions", reason: "Which screen?", tab: "holds" });
+    expect(next({ ...assessed, link: { ...base.link, status: "plan_proposed" } }, 900_000))
+      .toMatchObject({ target: "plan", tab: "holds" });
+  });
+
+  it("keeps a retired assessment visible while waiting for the dispatcher", () => {
+    const retired = { ...base, link: { ...base.link, status: "closed" } };
+    expect(activeTicketRows([retired])).toEqual([retired]);
+    expect(next(retired, 900_000).label).toBe("Check assessment dispatch");
   });
 });
