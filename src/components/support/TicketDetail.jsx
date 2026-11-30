@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef, useMemo } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Loader2, ArrowLeft, AlertTriangle, RefreshCw, Send, StickyNote, Lock,
   Bot, User as UserIcon, Headset, Archive,
@@ -120,6 +120,8 @@ function renderMessage(m, attachments) {
 export default function TicketDetail() {
   const { ticketId } = useParams();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const focusReply = searchParams.get("reply") === "1";
   const { toast } = useToast();
   const { user } = useAuth();
   const isAdmin = useSupportAdmin();
@@ -140,11 +142,36 @@ export default function TicketDetail() {
   const replyPickerRef = useRef(null);
   const [replyAttachCount, setReplyAttachCount] = useState(0);
 
-  // Populate the admin reply composer with the AI's drafted reply (admin edits
-  // before sending — never auto-sent). Focus + scroll so the edit is obvious.
+  // Admin internal note
+  const [note, setNote] = useState("");
+  const [postingNote, setPostingNote] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [t, msgs, atts] = await Promise.all([
+        fetchTicket(ticketId),
+        fetchTicketMessages(ticketId, { includeInternal: isAdmin }),
+        listTicketAttachments(ticketId),
+      ]);
+      setTicket(t);
+      setMessages(msgs);
+      setAttachments(atts);
+    } catch (err) {
+      setError(err?.message || "Failed to load this ticket.");
+    } finally {
+      setLoading(false);
+    }
+  }, [ticketId, isAdmin]);
+
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    if (focusReply && !loading && ticket?.id === ticketId) replyRef.current?.focus();
+  }, [focusReply, loading, ticket?.id, ticketId]);
 
   // Quiet refetch of ticket + thread — used after status/priority/assignment
   // changes and message posts so the auto-generated status_change lines and the
