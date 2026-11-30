@@ -15,6 +15,11 @@ import { LockKeyhole } from "lucide-react";
 export default function AIDeveloper() {
   const { actualUser, isImpersonating } = useAuth();
   const [tab, setTab] = useState("tickets");
+  const [ticketFocus, setTicketFocus] = useState(null);
+  const openTicketThread = (id, next) => {
+    setTicketFocus({ id, tab: next.tab, target: next.target });
+    setTab(next.tab);
+  };
   const [assignmentDraft, setAssignmentDraft] = useState(null);
   if (isImpersonating || actualUser?.role !== "admin") {
     return (
@@ -53,15 +58,15 @@ export default function AIDeveloper() {
 
         <TabsContent value="tickets" className="space-y-4">
           <RunEligibleTickets />
-          <LiveTicketProgress onOpenHolds={() => setTab("holds")} />
+          <LiveTicketProgress onOpenThread={openTicketThread} />
         </TabsContent>
 
         <TabsContent value="holds" className="space-y-4">
-          <EngineeringQueue onHold />
+          <EngineeringQueue onHold initialFocus={ticketFocus?.tab === "holds" ? ticketFocus : null} />
           <FollowupList />
         </TabsContent>
 
-        <TabsContent value="queue"><EngineeringQueue assignmentDraft={assignmentDraft} onDraftLoaded={() => setAssignmentDraft(null)} /></TabsContent>
+        <TabsContent value="queue"><EngineeringQueue initialFocus={ticketFocus?.tab === "queue" ? ticketFocus : null} assignmentDraft={assignmentDraft} onDraftLoaded={() => setAssignmentDraft(null)} /></TabsContent>
         <TabsContent value="activity"><ActivityLog /></TabsContent>
 
         <TabsContent value="settings" className="space-y-4">
