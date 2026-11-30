@@ -48,11 +48,17 @@ function Row({ row, selected, onSelect, reason }) {
   );
 }
 
-export default function EngineeringQueue({ onHold = false }) {
+export default function EngineeringQueue({ onHold = false, assignmentDraft, onDraftLoaded }) {
   const qc = useQueryClient();
   const [selected, setSelected] = useState(null);
   const [form, setForm] = useState({ title: "", request: "" });
   const [error, setError] = useState("");
+  useEffect(() => {
+    if (assignmentDraft) {
+      setForm(assignmentDraft);
+      onDraftLoaded?.();
+    }
+  }, [assignmentDraft, onDraftLoaded]);
 
   const overview = useQuery({
     queryKey: ["ai-dev-overview"], refetchInterval: 15000,
