@@ -1,15 +1,21 @@
 // The caller gate on the REAL send-invoices handler (FakeDb behind supabase-js, Resend and Stripe stubbed).
-// PROVEN WHEN: with a queued, due invoice in the database, a request from the anon key, from no credential, from an
-// inactive / banned / wrong-role login reaches no invoice (HTTP 401, ZERO Resend calls, ZERO database writes), while
-// the four legitimate callers still send exactly as before: the vault service_role JWT with the sweep token (cron job
-// 16), the function's own service key (send-collections-reminders), the sweep token, and a signed-in login in an
-// allowed role.
-// FakeDb does NOT model concurrency, real timeouts, or the real Resend. Nothing here can send mail.
+//
+// PROVEN WHEN: with a queued, due invoice in the database, a request from the anon key, from no credential, from the
+// forged unsigned alg:none service_role token, from the vault service_role JWT without the sweep token, or from an
+// inactive / banned / wrong-role login (compliance_manager included) reaches no invoice (HTTP 401, ZERO Resend calls,
+// ZERO database writes), while the kept callers still pass: the function's own service key (send-collections-reminders)
+// and a signed-in login in one of the five allowed roles. The sweep-token path is a blanket-sweep path; it is proven in
+// the pure decision tests (_shared/__tests__/invoiceSendAuth.test.ts), NOT here.
+//
+// SAFETY RULE FOR THIS FILE: every request below names ONE invoice (a real stubbed one, or the zero UUID that matches
+// nothing). No test here sends a blanket-sweep-shaped request, so none can start a sweep. FakeDb does NOT model
+// concurrency, real timeouts, or the real Resend, and Resend is stubbed: nothing here can send mail.
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from "vitest";
+import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { makeHarness, invoice, Harness, SVC, CRON } from "../../_shared/__tests__/helpers/edgeHarness.ts";
-import { cleanupMutants, writeMutant } from "../../_shared/__tests__/helpers/mutate.ts";
+import { cleanupMutants, writeMutant, type Mutation } from "../../_shared/__tests__/helpers/mutate.ts";
 
 vi.mock("https://esm.sh/@supabase/supabase-js@2.45.0", () => ({
   createClient: () => (globalThis as any).__fakeSupa,
@@ -20,6 +26,10 @@ const jwt = (p: Record<string, unknown>) => `${b64u({ alg: "HS256", typ: "JWT" }
 // Shaped like the real thing: the vault key is a service_role JWT that is NOT byte-equal to the function's env key (SVC).
 const VAULT_JWT = jwt({ iss: "supabase", ref: "ntkmjjfjlipdqxkykrtw", role: "service_role", exp: 4102444800 });
 const ANON_JWT = jwt({ iss: "supabase", ref: "ntkmjjfjlipdqxkykrtw", role: "anon", exp: 4102444800 });
+// The review's forged token: unsigned (alg none, empty signature) and claiming role service_role.
+const FORGED = `${b64u({ alg: "none", typ: "JWT" })}.${b64u({ role: "service_role", ref: "ntkmjjfjlipdqxkykrtw" })}.`;
+const ALLOWED = ["executive_director", "app_manager", "office_manager", "accounting_manager", "resident_services_coordinator"];
+const ZERO_UUID = "00000000-0000-0000-0000-000000000000";
 
 type Seat = { token: string; id: string; email: string; active?: boolean; roles: string[]; bannedUntil?: string | null };
 const seat = (name: string, roles: string[], over: Partial<Seat> = {}): Seat =>
@@ -49,7 +59,9 @@ const call = async (handler: (r: Request) => Promise<Response>, headers: Record<
   return { status: res.status, body: await res.json() };
 };
 const writes = () => h.db.log.filter((e: any) => e.op === "update" || e.op === "insert");
-const explicit = { invoice_id: "inv-1", force_real: true };
+const explicit = { invoice_id: "inv-1", force_real: true }; // one named (stubbed) invoice
+const probe = { invoice_id: ZERO_UUID };                    // matches nothing: the deploy probe body
+const warned = () => ((console.warn as any).mock.calls as unknown[][]).map((c) => String(c[0]));
 
 beforeEach(async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -82,8 +94,8 @@ describe("refused: nothing is read, claimed, written or emailed", () => {
   });
   it("no credential at all", async () => { await refuse({}); });
   it("a token Auth does not know", async () => { await refuse({ Authorization: `Bearer ${jwt({ sub: "ghost", role: "authenticated" })}` }); });
-  it("a wrong sweep token with the anon key", async () => {
-    await refuse({ Authorization: `Bearer ${ANON_JWT}` }, { cron_token: "wrong" });
+  it("a wrong sweep token with the anon key (single-invoice shape)", async () => {
+    await refuse({ Authorization: `Bearer ${ANON_JWT}` }, { cron_token: "wrong", ...probe });
   });
   it("a login whose profile is inactive", async () => {
     const s = seat("inactive", ["accounting_manager"], { active: false }); installSeats([s]);
@@ -93,7 +105,7 @@ describe("refused: nothing is read, claimed, written or emailed", () => {
     const s = seat("banned", ["app_manager"], { bannedUntil: "2126-01-01T00:00:00Z" }); installSeats([s]);
     await refuse({ Authorization: `Bearer ${s.token}` });
   });
-  for (const role of ["placement_agent", "it_department", "home_director", "caregiver"]) {
+  for (const role of ["compliance_manager", "placement_agent", "it_department", "home_director", "caregiver"]) {
     it(`a login whose primary role is ${role}`, async () => {
       const s = seat(role, [role]); installSeats([s]);
       await refuse({ Authorization: `Bearer ${s.token}` });
@@ -103,15 +115,40 @@ describe("refused: nothing is read, claimed, written or emailed", () => {
     const s = seat("norole", []); installSeats([s]);
     await refuse({ Authorization: `Bearer ${s.token}` });
   });
-  it("a login with two role rows (ambiguous)", async () => {
+  it("a login with two role rows (ambiguous), even when one is allowed", async () => {
     const s = seat("two", ["accounting_manager", "placement_agent"]); installSeats([s]);
+    await refuse({ Authorization: `Bearer ${s.token}` });
+  });
+  it("a login with compliance_manager AND an allowed role (ambiguous)", async () => {
+    const s = seat("cmplus", ["compliance_manager", "app_manager"]); installSeats([s]);
     await refuse({ Authorization: `Bearer ${s.token}` });
   });
 });
 
-describe("accepted: the legitimate callers still send, exactly as before", () => {
-  it("(d) each allowed role sends one invoice, once", async () => {
-    for (const role of ["executive_director", "app_manager", "office_manager", "compliance_manager", "accounting_manager", "resident_services_coordinator"]) {
+describe("the forged and the vault tokens are refused (no acceptance on an unverified claim)", () => {
+  it("the unsigned alg:none token claiming service_role is refused with 401 and the reason is invalid_token", async () => {
+    const r = await call(h.sendInvoices, { Authorization: `Bearer ${FORGED}` }, probe);
+    expect(r.status).toBe(401);
+    expect(r.body).toEqual({ ok: false, error: "not allowed", code: "not_allowed" });
+    expect(warned().some((w) => w.includes("invalid_token"))).toBe(true);
+    expect(h.resendCalls).toHaveLength(0);
+    expect(writes()).toEqual([]);
+  });
+  it("the vault service_role JWT WITHOUT the sweep token is refused (it used to be accepted by claim)", async () => {
+    const r = await call(h.sendInvoices, { Authorization: `Bearer ${VAULT_JWT}` }, probe);
+    expect(r.status).toBe(401);
+    expect(h.resendCalls).toHaveLength(0);
+  });
+  it("the sweep token on a request that NAMES an invoice is refused (a leaked token cannot force-send one)", async () => {
+    const r = await call(h.sendInvoices, { Authorization: `Bearer ${VAULT_JWT}` }, { cron_token: CRON, ...probe });
+    expect(r.status).toBe(401);
+    expect(h.resendCalls).toHaveLength(0);
+  });
+});
+
+describe("accepted: the kept callers still send, exactly as before", () => {
+  it("(3) each of the five allowed roles sends one invoice, once, labelled with the login", async () => {
+    for (const role of ALLOWED) {
       h.db.tables.accounting_invoice = [invoice(queued)];
       h.db.tables.invoice_delivery_log = []; // else the function's own repeat-send guard (409) correctly stops the 2nd role
       const before = h.resendCalls.length;
@@ -121,13 +158,12 @@ describe("accepted: the legitimate callers still send, exactly as before", () =>
       expect(r.body.ok, role).toBe(true);
       expect(r.body.sent, role).toBe(1);
       expect(h.resendCalls.length - before, role).toBe(1);
-      // the sender is still labelled with the login, exactly as before the gate
       expect(r.body.actor_source).toBe("user");
       expect(r.body.sent_by_email).toBe(s.email);
     }
   });
 
-  it("(c) the function's own service key (how send-collections-reminders calls it) sends and is labelled system_cron", async () => {
+  it("(2) the function's own service key (how send-collections-reminders calls it) sends and is labelled system_cron", async () => {
     const r = await call(h.sendInvoices, { Authorization: `Bearer ${SVC}` }, explicit);
     expect(r.status).toBe(200);
     expect(r.body.sent).toBe(1);
@@ -135,31 +171,7 @@ describe("accepted: the legitimate callers still send, exactly as before", () =>
     expect(h.resendCalls).toHaveLength(1);
   });
 
-  it("(a)+(b) the sweep: vault service_role JWT (NOT byte-equal to the env key) + cron token sends the queued invoice", async () => {
-    expect(VAULT_JWT).not.toBe(SVC);
-    const r = await call(h.sendInvoices, { Authorization: `Bearer ${VAULT_JWT}` }, { cron_token: CRON });
-    expect(r.status).toBe(200);
-    expect(r.body.sent).toBe(1);
-    expect(h.resendCalls).toHaveLength(1);
-    // labelled exactly as the live sweep is labelled today (the gate did not change the labelling)
-    expect(r.body.actor_source).toBe("unresolved");
-  });
-
-  it("(a) the sweep token alone sends the sweep too", async () => {
-    const r = await call(h.sendInvoices, {}, { cron_token: CRON });
-    expect(r.status).toBe(200);
-    expect(r.body.sent).toBe(1);
-  });
-
-  it("(b) the vault service_role JWT without the sweep token still cannot run a BLANKET sweep (existing check, unchanged)", async () => {
-    const r = await call(h.sendInvoices, { Authorization: `Bearer ${VAULT_JWT}` }, {});
-    expect(r.status).toBe(401);
-    expect(r.body.error).toBe("blanket sweep requires a valid cron_token");
-    expect(h.resendCalls).toHaveLength(0);
-  });
-
-  it("(c) send-collections-reminders reaches send-invoices through the gate (real handler, own service key)", async () => {
-    // Existing collections tests drive this whole path; here we only prove the hop is not refused.
+  it("(2) send-collections-reminders reaches send-invoices through the gate (reminder batch, own service key)", async () => {
     h.db.tables.accounting_invoice = [invoice({ ...queued, delivery_status: "sent", delivered_at: "2026-11-01T00:00:00Z", resend_id: "re_old" })];
     const r = await call(h.sendInvoices, { Authorization: `Bearer ${SVC}` }, { invoice_ids: ["inv-1"], force_real: true, reminder: true, days_until_due: 1 });
     expect(r.status).toBe(200);
@@ -167,43 +179,10 @@ describe("accepted: the legitimate callers still send, exactly as before", () =>
   });
 });
 
-describe("break the gate in the handler: the refusals above catch it", () => {
-  const SRC = resolve(__dirname, "../index.ts");
-  async function mutantHandler(find: string, replace: string, label: string) {
-    const file = writeMutant(SRC, [[find, replace]], label);
-    h = await makeHarness(() => import(/* @vite-ignore */ pathToFileURL(file).href), () => import("../../send-collections-reminders/index.ts"));
-    h.db.tables.accounting_invoice = [invoice(queued)];
-    h.db.tables.app_config = [{ key: "email_sandbox", value: "off" }];
-    installSeats([]);
-  }
-
-  it("remove the gate refusal: the anon key sends a real invoice (so the tests above would fail)", async () => {
-    await mutantHandler("if (!gate.ok) {", "if (false) {", "handler_no_refusal");
-    const r = await call(h.sendInvoices, { Authorization: `Bearer ${ANON_JWT}` }, { ...explicit, confirm_resend: true });
-    expect(r.status).toBe(200);
-    expect(h.resendCalls).toHaveLength(1); // the leak the real handler does not have
-  });
-
-  it("pass the wrong service key to the gate: the function's own service key is refused (would break collections)", async () => {
-    await mutantHandler("      serviceKey: SVC,\n", '      serviceKey: "x",\n', "handler_wrong_service_key");
-    const r = await call(h.sendInvoices, { Authorization: `Bearer ${SVC}` }, explicit);
-    expect(r.status).toBe(401);
-  });
-
-  it("pass the wrong sweep secret to the gate: the sweep token is refused (would break cron job 16's token)", async () => {
-    await mutantHandler('Deno.env.get("INVOICE_SWEEP_CRON_TOKEN") ?? "",\n      lookupUser', 'Deno.env.get("NOPE") ?? "",\n      lookupUser', "handler_wrong_sweep");
-    const r = await call(h.sendInvoices, {}, { cron_token: CRON });
-    expect(r.status).toBe(401);
-  });
-});
-
 // ════════════════════════════════════════════════════════════════════════════════════════════════════════════
-// Review follow-up (PR #1253): four checks the first version did not pin, plus the no-mail deploy probes.
-// Each check is a function over the module-level harness `h`, run on the REAL handler (must pass) and on a broken
-// copy of index.ts (must FAIL), so the check is shown to bite and not merely to exist.
+// Checks run on the REAL handler (must pass) and on a broken copy of the code (must FAIL), so each is shown to bite.
 // ════════════════════════════════════════════════════════════════════════════════════════════════════════════
 const TEST_ANON = "sb_publishable_test-anon-key-not-a-jwt"; // deliberately NOT jwt-shaped, so only the byte-equal check can catch it
-const ZERO_UUID = "00000000-0000-0000-0000-000000000000";
 // The harness env map has no SUPABASE_ANON_KEY (production has one). The handler reads env per request, so wrap it here
 // instead of editing the shared harness every other test file uses.
 function defineAnonKey() {
@@ -211,12 +190,11 @@ function defineAnonKey() {
   const orig = env.get;
   env.get = (k: string) => (k === "SUPABASE_ANON_KEY" ? TEST_ANON : orig(k));
 }
-const warned = () => ((console.warn as any).mock.calls as unknown[][]).map((c) => String(c[0]));
 const INVOICE_TABLES = ["accounting_invoice", "app_config", "invoice_delivery_log", "billing_profile", "resident", "payer_alias"];
 const invoiceReads = () => h.db.log.filter((e: any) => e.op === "select" && INVOICE_TABLES.includes(e.table));
 
-const followUps: Record<string, () => Promise<void>> = {
-  // 1. A login that Auth accepts, that has an ALLOWED role row, but no user_profile row, is refused (not treated as active).
+const checks: Record<string, () => Promise<void>> = {
+  // A login that Auth accepts, with an ALLOWED role row, but no user_profile row, is refused (not treated as active).
   async missingProfileRefused() {
     h.db.tables.user_profile = [];
     h.db.tables.functional_assignment = [{ user_email: "ghost@example.test", assigned_role: "app_manager" }];
@@ -226,18 +204,17 @@ const followUps: Record<string, () => Promise<void>> = {
     expect(h.resendCalls).toHaveLength(0);
     expect(warned().some((w) => w.includes("profile_inactive"))).toBe(true);
   },
-  // 2. The apikey header is wired: the service key there is accepted; any other value is refused.
-  async apikeyHeaderWiring() {
-    const ok = await call(h.sendInvoices, { apikey: SVC }, explicit);
-    expect(ok.status).toBe(200);
-    expect(ok.body.sent).toBe(1);
-    expect(h.resendCalls).toHaveLength(1);
-    const bad = await call(h.sendInvoices, { apikey: "not-the-service-key" }, explicit);
-    expect(bad.status).toBe(401);
-    expect(h.resendCalls).toHaveLength(1); // still one: the refused call sent nothing
+  // The `apikey` header is NOT a credential any more: the service key in it alone is refused; as a Bearer it is accepted.
+  async apikeyIsNotACredential() {
+    const viaApikey = await call(h.sendInvoices, { apikey: SVC }, probe);
+    expect(viaApikey.status).toBe(401);
+    expect(h.resendCalls).toHaveLength(0);
+    const viaBearer = await call(h.sendInvoices, { Authorization: `Bearer ${SVC}` }, probe);
+    expect(viaBearer.status).toBe(200);
+    expect(viaBearer.body.note).toBe("nothing to send");
+    expect(h.resendCalls).toHaveLength(0);
   },
-  // 3. With SUPABASE_ANON_KEY defined (as in production), the byte-equal anon key is refused even if Auth would accept ANY
-  //    token as an allowed, active login (the worst case). Not jwt-shaped, so the role-claim check cannot be what stops it.
+  // With SUPABASE_ANON_KEY defined (as in production), the byte-equal anon key is refused even if Auth would accept ANY token.
   async anonKeyByteEqual() {
     defineAnonKey();
     const s = seat("worstcase", ["app_manager"]);
@@ -248,7 +225,7 @@ const followUps: Record<string, () => Promise<void>> = {
     expect(h.resendCalls).toHaveLength(0);
     expect(warned().some((w) => w.includes("anon_key"))).toBe(true);
   },
-  // 4. A refusal reads no invoice (nor config, delivery log, profile, resident or payer): nothing past the gate ran.
+  // A refusal reads no invoice (nor config, delivery log, profile, resident or payer): nothing past the gate ran.
   async refusalReadsNoInvoice() {
     const placement = seat("pa", ["placement_agent"]);
     installSeats([placement]);
@@ -259,16 +236,37 @@ const followUps: Record<string, () => Promise<void>> = {
     expect(invoiceReads()).toEqual([]);
     expect(h.resendCalls).toHaveLength(0);
   },
+  // compliance_manager may NOT send or resend: a real single send is refused and nothing is emailed.
+  async complianceManagerRefused() {
+    const s = seat("cm", ["compliance_manager"]); installSeats([s]);
+    const r = await call(h.sendInvoices, { Authorization: `Bearer ${s.token}` }, { ...explicit, confirm_resend: true });
+    expect(r.status).toBe(401);
+    expect(h.resendCalls).toHaveLength(0);
+    expect(writes()).toEqual([]);
+    expect(warned().some((w) => w.includes("role_not_allowed"))).toBe(true);
+  },
+  // The sweep token does not open a request that names an invoice (zero UUID: a pass would only say "nothing to send").
+  async tokenDoesNotOpenNamedInvoice() {
+    const r = await call(h.sendInvoices, { Authorization: `Bearer ${VAULT_JWT}` }, { cron_token: CRON, ...probe });
+    expect(r.status).toBe(401);
+    expect(h.resendCalls).toHaveLength(0);
+  },
+  // The forged token is refused (nothing is accepted on a claim).
+  async forgedTokenRefused() {
+    const r = await call(h.sendInvoices, { Authorization: `Bearer ${FORGED}` }, probe);
+    expect(r.status).toBe(401);
+    expect(h.resendCalls).toHaveLength(0);
+  },
 };
 
-describe("review follow-up: the real handler passes each new check", () => {
-  for (const [name, fn] of Object.entries(followUps)) it(name, fn);
+describe("the real handler passes each check", () => {
+  for (const [name, fn] of Object.entries(checks)) it(name, fn);
 });
 
-describe("review follow-up: no-mail deploy probes (the zero-UUID invoice id matches nothing)", () => {
+describe("no-mail deploy probes (the zero UUID matches nothing, so even a failed deploy sends nothing)", () => {
   it("an allowed login's session posting only the zero UUID gets 200 'nothing to send' and nothing is emailed", async () => {
     const s = seat("allowed", ["accounting_manager"]); installSeats([s]);
-    const r = await call(h.sendInvoices, { Authorization: `Bearer ${s.token}` }, { invoice_id: ZERO_UUID });
+    const r = await call(h.sendInvoices, { Authorization: `Bearer ${s.token}` }, probe);
     expect(r.status).toBe(200);
     expect(r.body.note).toBe("nothing to send");
     expect(r.body.sent).toBe(0);
@@ -279,57 +277,91 @@ describe("review follow-up: no-mail deploy probes (the zero-UUID invoice id matc
   });
   it("a placement agent's session posting the same body gets 401", async () => {
     const s = seat("pa2", ["placement_agent"]); installSeats([s]);
-    const r = await call(h.sendInvoices, { Authorization: `Bearer ${s.token}` }, { invoice_id: ZERO_UUID });
+    const r = await call(h.sendInvoices, { Authorization: `Bearer ${s.token}` }, probe);
     expect(r.status).toBe(401);
     expect(r.body).toEqual({ ok: false, error: "not allowed", code: "not_allowed" });
     expect(h.resendCalls).toHaveLength(0);
   });
-  it("the vault service_role JWT posting only the zero UUID passes the gate and still emails nothing", async () => {
-    const r = await call(h.sendInvoices, { Authorization: `Bearer ${VAULT_JWT}` }, { invoice_id: ZERO_UUID });
+  it("a compliance manager's session posting the same body gets 401", async () => {
+    const s = seat("cm2", ["compliance_manager"]); installSeats([s]);
+    const r = await call(h.sendInvoices, { Authorization: `Bearer ${s.token}` }, probe);
+    expect(r.status).toBe(401);
+    expect(h.resendCalls).toHaveLength(0);
+  });
+  it("the function's own service key posting only the zero UUID gets 200 'nothing to send'", async () => {
+    const r = await call(h.sendInvoices, { Authorization: `Bearer ${SVC}` }, probe);
     expect(r.status).toBe(200);
     expect(r.body.note).toBe("nothing to send");
     expect(h.resendCalls).toHaveLength(0);
   });
 });
 
-describe("KNOWN DEPENDENCY on verify_jwt (not a fix): an unsigned token is accepted if the gateway does not stop it", () => {
-  it("an alg:none token claiming role service_role passes THIS gate, so the platform check (verify_jwt true) is what must refuse it", async () => {
-    const unsigned = `${b64u({ alg: "none", typ: "JWT" })}.${b64u({ role: "service_role", ref: "ntkmjjfjlipdqxkykrtw" })}.`;
-    const r = await call(h.sendInvoices, { Authorization: `Bearer ${unsigned}` }, { invoice_id: ZERO_UUID });
-    expect(r.status).toBe(200); // reached the function and was accepted: nothing in the function can tell it is forged
-    expect(r.body.note).toBe("nothing to send");
-  });
-});
-
-describe("review follow-up: each new check fails when its guard is broken", () => {
-  const SRC2 = resolve(__dirname, "../index.ts");
-  async function broken(label: string, find: string, replace: string) {
-    const file = writeMutant(SRC2, [[find, replace]], label);
+describe("each check fails when its guard is broken", () => {
+  const INDEX = resolve(__dirname, "../index.ts");
+  const SHARED = resolve(__dirname, "../../_shared/invoiceSendAuth.ts");
+  async function load(file: string) {
     h = await makeHarness(() => import(/* @vite-ignore */ pathToFileURL(file).href), () => import("../../send-collections-reminders/index.ts"));
     h.db.tables.accounting_invoice = [invoice(queued)];
     h.db.tables.app_config = [{ key: "email_sandbox", value: "off" }];
     installSeats([]);
   }
-  it("a missing profile treated as active is caught", async () => {
-    await broken("m_profile", "active: prof?.is_active === true", "active: prof?.is_active !== false");
-    await expect(followUps.missingProfileRefused()).rejects.toThrow();
+  const brokenIndex = (label: string, ...m: Mutation[]) => load(writeMutant(INDEX, m, label));
+  /** index.ts pointed at a MUTATED copy of invoiceSendAuth.ts (the shared decision), to break the seat list itself. */
+  async function brokenShared(label: string, ...m: Mutation[]) {
+    const shared = writeMutant(SHARED, m, label + "_shared");
+    await load(writeMutant(INDEX, [['from "../_shared/invoiceSendAuth.ts"', `from "${pathToFileURL(shared).href}"`]], label + "_index"));
+  }
+
+  it("remove the gate refusal: the anon key sends a real invoice", async () => {
+    await brokenIndex("h_no_refusal", ["    if (!gate.ok) {", "    if (false) {"]);
+    const r = await call(h.sendInvoices, { Authorization: `Bearer ${ANON_JWT}` }, { ...explicit, confirm_resend: true });
+    expect(r.status).toBe(200);
+    expect(h.resendCalls).toHaveLength(1); // the leak the real handler does not have
   });
-  it("an unwired apikey header is caught", async () => {
-    await broken("m_apikey", 'apikey: (req.headers.get("apikey") ?? "").trim(),', 'apikey: "",');
-    await expect(followUps.apikeyHeaderWiring()).rejects.toThrow();
+  it("pass the wrong service key to the gate: the function's own service key is refused (would break collections)", async () => {
+    await brokenIndex("h_wrong_svc", ["      serviceKey: SVC,\n", '      serviceKey: "x",\n']);
+    const r = await call(h.sendInvoices, { Authorization: `Bearer ${SVC}` }, explicit);
+    expect(r.status).toBe(401);
+  });
+  it("a missing profile treated as active is caught", async () => {
+    await brokenIndex("h_profile", ["active: prof?.is_active === true", "active: prof?.is_active !== false"]);
+    await expect(checks.missingProfileRefused()).rejects.toThrow();
+  });
+  it("accepting the apikey header as a bearer is caught", async () => {
+    await brokenIndex("h_apikey", ['bearer: bearerToken(req.headers.get("Authorization")),', 'bearer: bearerToken(req.headers.get("Authorization")) || (req.headers.get("apikey") ?? "").trim(),']);
+    await expect(checks.apikeyIsNotACredential()).rejects.toThrow();
   });
   it("an unwired SUPABASE_ANON_KEY is caught", async () => {
-    await broken("m_anon", 'anonKey: Deno.env.get("SUPABASE_ANON_KEY") ?? "",', 'anonKey: "",');
-    await expect(followUps.anonKeyByteEqual()).rejects.toThrow();
+    await brokenIndex("h_anon", ['anonKey: Deno.env.get("SUPABASE_ANON_KEY") ?? "",', 'anonKey: "",']);
+    await expect(checks.anonKeyByteEqual()).rejects.toThrow();
   });
   it("an invoice read placed before the refusal is caught", async () => {
-    await broken("m_read", "    if (!gate.ok) {", '    await supa.from("accounting_invoice").select("id").limit(1);\n    if (!gate.ok) {');
-    await expect(followUps.refusalReadsNoInvoice()).rejects.toThrow();
+    await brokenIndex("h_read", ["    if (!gate.ok) {", '    await supa.from("accounting_invoice").select("id").limit(1);\n    if (!gate.ok) {']);
+    await expect(checks.refusalReadsNoInvoice()).rejects.toThrow();
   });
-  it("the allowed-login probe is caught if a refusal replaces it (gate refusing everyone)", async () => {
-    await broken("m_all", "    if (!gate.ok) {", "    if (true) {");
+  it("treating every request as a blanket sweep (so the token opens a named invoice) is caught", async () => {
+    await brokenIndex("h_blanket", ["blanketSweep: isBlanketSweepRequest(body),", "blanketSweep: true,"]);
+    await expect(checks.tokenDoesNotOpenNamedInvoice()).rejects.toThrow();
+  });
+  it("the gate refusing everyone is caught by the allowed-login probe (200 expected)", async () => {
+    await brokenIndex("h_all", ["    if (!gate.ok) {", "    if (true) {"]);
     const s = seat("allowed", ["accounting_manager"]); installSeats([s]);
-    const r = await call(h.sendInvoices, { Authorization: `Bearer ${s.token}` }, { invoice_id: ZERO_UUID });
-    expect(r.status).toBe(401); // the mutant refuses an allowed login: the probe "200 nothing to send" would fail
+    const r = await call(h.sendInvoices, { Authorization: `Bearer ${s.token}` }, probe);
+    expect(r.status).toBe(401); // the mutant refuses an allowed login: the real probe's 200 would fail
+  });
+  it("ADDING compliance_manager to the seat list is caught (the break-it test for the role)", async () => {
+    await brokenShared("h_cm", [`  "resident_services_coordinator",\n] as const;`, `  "resident_services_coordinator",\n  "compliance_manager",\n] as const;`]);
+    await expect(checks.complianceManagerRefused()).rejects.toThrow();
+  });
+  it("accepting a service_role claim again is caught by the forged-token check", async () => {
+    await brokenShared("h_claim", [`  if (claim === "service_role") return { ok: false, reason: "invalid_token" };\n`, `  if (claim === "service_role") return { ok: true, via: "signed_in_user" };\n`]);
+    await expect(checks.forgedTokenRefused()).rejects.toThrow();
+  });
+});
+
+describe("the handler does not ask for the apikey header or accept a claim", () => {
+  it("index.ts never reads the apikey header into the gate", () => {
+    const src = readFileSync(resolve(__dirname, "../index.ts"), "utf8");
+    expect(src).not.toMatch(/apikey:\s*\(req\.headers/);
   });
 });

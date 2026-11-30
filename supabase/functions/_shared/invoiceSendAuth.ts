@@ -5,25 +5,28 @@
 // Resend. Before this file it never refused a caller: it asked Auth who the caller was only to LABEL the send. verify_jwt
 // = true only makes the gateway require SOME valid project JWT, and the public anon key is one (it ships in the web
 // app), so anyone holding it could post { invoice_id, force_real: true, confirm_resend: true } and send a real invoice.
-// The blanket sweep was the one exception: it already needed INVOICE_SWEEP_CRON_TOKEN, and that check is unchanged.
 //
-// WHAT IS ACCEPTED (owner decisions 2026-11-29), in this order, every step failing closed:
-//   (c) the function's own service key, as a Bearer token or in the `apikey` header. This is how
-//       send-collections-reminders calls it (Bearer ${SUPABASE_SERVICE_ROLE_KEY}).
-//   (a) the sweep token: body.cron_token equal to INVOICE_SWEEP_CRON_TOKEN (constant-time compare, an unset secret
-//       accepts nothing). The blanket-sweep branch in index.ts still re-checks it itself.
-//   (b) a Bearer JWT whose role claim is service_role. This is the vault `service_role_key` that cron job 16
-//       (invoice-resend-sweep) sends. It is a valid service-role JWT but NOT byte-equal to this function's
-//       SUPABASE_SERVICE_ROLE_KEY, so (c) cannot match it. THE CLAIM IS READ WITHOUT CHECKING THE SIGNATURE, which is safe
-//       only while the function is deployed with verify_jwt = true (the gateway has then already verified the signature).
-//       send-collections-reminders documents the same dependency. Never deploy send-invoices with --no-verify-jwt.
-//   (d) a signed-in login: Auth accepts the token, the profile is active, the login is not banned, and the PRIMARY
-//       functional role is one of INVOICE_SEND_ROLES.
-// REFUSED: no credential, the anon key (byte-equal OR a JWT whose role claim is anon), a token Auth does not know, an
-// inactive profile, a banned login, any other role, no role, and an ambiguous role (more than one assignment row).
+// WHAT IS ACCEPTED (Leadership decisions 2026-11-29 and 2026-11-30), in this order, every step failing closed. These
+// are the ONLY three:
+//   (1) the sweep token: body.cron_token equal to INVOICE_SWEEP_CRON_TOKEN (constant-time compare; an unset secret
+//       accepts nothing), AND the request is a blanket-sweep request (names no invoice, no force_real). It is what cron
+//       job 16 sends; a leaked token therefore cannot be used to send a named invoice. The blanket-sweep branch in
+//       index.ts still re-checks the token itself.
+//   (2) a Bearer token byte-equal to this function's own service key (how send-collections-reminders calls it).
+//   (3) a signed-in login: Auth accepts the token, the profile is active, the login is not banned, and the PRIMARY
+//       functional role is one of INVOICE_SEND_ROLES (exactly one role row).
+// REFUSED: no credential, the anon key (byte-equal OR a JWT whose role claim is anon), any JWT that merely CLAIMS
+// service_role, a token Auth does not know, an inactive or missing profile, a banned login, any other role
+// (compliance_manager included), no role, and an ambiguous role (more than one assignment row).
 //
-// INVOICE_SEND_ROLES is the owner-approved list of 2026-11-29 and equals BILLING_WRITE_ROLES in src/lib/permissions.js
-// (the SQL twin of can_write_billing_data()). invoiceSendAuth.test.ts fails if the two drift.
+// NOTHING IS ACCEPTED ON THE STRENGTH OF AN UNVERIFIED JWT CLAIM. The role claim is read in two places and both only
+// REFUSE. The earlier "service_role claim" path (the vault key cron job 16 sends) was removed on 2026-11-30: it trusted
+// a claim whose signature this code never checks, safe only while the gateway's verify_jwt stayed on. The `apikey`
+// header is not a credential either. verify_jwt should still stay true (defence in depth), but nothing here depends on it.
+//
+// INVOICE_SEND_ROLES is five roles, not the app's six-role billing-write list: compliance_manager is deliberately NOT
+// allowed to send or resend invoices (Leadership, 2026-11-30). invoiceSendAuth.test.ts fails if compliance_manager is
+// ever added, and checks the rest against BILLING_WRITE_ROLES in src/lib/permissions.js.
 
 import { bearerToken, safeEqual } from "./crmSendAuth.ts";
 import { unverifiedJwtRole } from "./collectionsReminderGuards.ts";
@@ -34,12 +37,11 @@ export const INVOICE_SEND_ROLES = [
   "executive_director",
   "app_manager",
   "office_manager",
-  "compliance_manager",
   "accounting_manager",
   "resident_services_coordinator",
 ] as const;
 
-export type CallerVia = "service_key" | "sweep_token" | "service_role_jwt" | "signed_in_user";
+export type CallerVia = "service_key" | "sweep_token" | "signed_in_user";
 export type RefuseReason =
   | "no_credentials"
   | "anon_key"
@@ -62,10 +64,10 @@ export interface CallerCheck {
 export interface CallerInput {
   /** The Authorization bearer token (already stripped of "Bearer "). */
   bearer: string;
-  /** The `apikey` request header (may be empty). Accepted ONLY when it equals the service key. */
-  apikey?: string;
   /** body.cron_token as received (any type). */
   bodyToken: unknown;
+  /** True when the request is a blanket sweep (see isBlanketSweepRequest). The sweep token opens nothing else. */
+  blanketSweep: boolean;
   anonKey: string;
   serviceKey: string;
   /** INVOICE_SWEEP_CRON_TOKEN. */
@@ -73,6 +75,22 @@ export interface CallerInput {
   /** Returns null when Auth does not accept the token. May throw (that is a refusal). */
   lookupUser: (jwt: string) => Promise<CallerCheck | null>;
   nowMs?: number;
+}
+
+/**
+ * Is this request body a blanket sweep? It MIRRORS index.ts exactly:
+ *   const forceReal = (body as any).force_real === true;
+ *   const singleId = (body as any).invoice_id ?? null;
+ *   const idList = Array.isArray((body as any).invoice_ids) ? (body as any).invoice_ids : null;
+ *   const isBlanketSweep = !forceReal && !singleId && !idList;
+ * invoiceSendAuth.test.ts fails if those four lines change in index.ts without this function changing with them.
+ */
+export function isBlanketSweepRequest(body: unknown): boolean {
+  const b = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
+  const forceReal = b.force_real === true;
+  const singleId = b.invoice_id ?? null;
+  const idList = Array.isArray(b.invoice_ids) ? b.invoice_ids : null;
+  return !forceReal && !singleId && !idList;
 }
 
 /** The primary role is the single assignment row. Zero rows or several rows are ambiguous, so they are not allowed. */
@@ -84,15 +102,14 @@ export function primaryRoleAllowed(roles: string[] | null | undefined): boolean 
 
 export async function decideInvoiceSendCaller(i: CallerInput): Promise<CallerDecision> {
   const bearer = i.bearer ?? "";
-  const apikey = i.apikey ?? "";
 
-  // (c) An unset service key accepts nothing (otherwise "" would match "").
-  if (i.serviceKey && ((bearer && safeEqual(bearer, i.serviceKey)) || (apikey && safeEqual(apikey, i.serviceKey)))) {
+  // (2) An unset service key accepts nothing (otherwise "" would match "").
+  if (i.serviceKey && bearer && safeEqual(bearer, i.serviceKey)) {
     return { ok: true, via: "service_key" };
   }
 
-  // (a) An unset or empty sweep token accepts nothing.
-  if (i.sweepToken && typeof i.bodyToken === "string" && i.bodyToken && safeEqual(i.bodyToken, i.sweepToken)) {
+  // (1) An unset or empty sweep token accepts nothing. Only a blanket-sweep request can use it.
+  if (i.blanketSweep && i.sweepToken && typeof i.bodyToken === "string" && i.bodyToken && safeEqual(i.bodyToken, i.sweepToken)) {
     return { ok: true, via: "sweep_token" };
   }
 
@@ -101,12 +118,14 @@ export async function decideInvoiceSendCaller(i: CallerInput): Promise<CallerDec
   // The anon key is itself a valid JWT, so name it and refuse it before asking Auth anything.
   if (i.anonKey && safeEqual(bearer, i.anonKey)) return { ok: false, reason: "anon_key" };
 
-  // (b) / anon by claim. Unverified read: see the header (verify_jwt must stay true).
+  // The role claim is read WITHOUT checking the signature, so it is only ever used to REFUSE, never to accept.
   const claim = unverifiedJwtRole(bearer);
-  if (claim === "service_role") return { ok: true, via: "service_role_jwt" };
   if (claim === "anon") return { ok: false, reason: "anon_key" };
+  // A token that merely CLAIMS service_role and is not the service key is not a login. (The vault key cron job 16 sends
+  // lands here; it is accepted only through the sweep token above.)
+  if (claim === "service_role") return { ok: false, reason: "invalid_token" };
 
-  // (d) a signed-in login.
+  // (3) a signed-in login.
   let user: CallerCheck | null;
   try {
     user = await i.lookupUser(bearer);

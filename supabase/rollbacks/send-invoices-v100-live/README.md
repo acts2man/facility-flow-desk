@@ -18,6 +18,21 @@ verification ON. Full steps: the PR description ("Hand-deploy plan" and "Rollbac
 | `_shared__resendOutcome.ts.txt` | `_shared/resendOutcome.ts` | `5cfa9c14b888cd1d31e32cf2ba369b0d81242ab339c0e0c030adf9830d035ddf` |
 | `_shared__billingAlerts.ts.txt` | `_shared/billingAlerts.ts` | `c6d3c993ff90334d0932fbbbdea114ae4aceb7a50bb81207c04180760368d5db` |
 
+## Re-verified 2026-11-30
+
+Live `send-invoices` was downloaded again on 2026-11-30 (`get_edge_function`): still **version 100**, `verify_jwt: true`,
+bundle digest `ezbr_sha256 = ee33ec7306ba0490468af5a0e793501b2b47b008924c2f319d7f68899cdf5b29` (unchanged). All six files
+above are **byte-identical** to this folder (sha256 compared file by file), so this copy is still the correct rollback.
+Re-do this comparison before any deploy; if live has moved, stop and refresh this folder first.
+
+## What the gated bundle adds, and what a rollback undoes
+
+The gated version (PR #1253) deploys these six files plus two NEW ones: `_shared/invoiceSendAuth.ts` and
+`_shared/crmSendAuth.ts` (imported, never edited). `collectionsReminderGuards.ts` is already in the live bundle.
+Rolling back to the files here removes the caller gate: the function goes back to accepting any caller that holds a valid
+project JWT, the anon key included. Do it only if the gated version is blocking a legitimate caller, and say so in the PR.
+After ANY deploy of this function, `list_edge_functions` must show `verify_jwt: true`.
+
 `send-invoices/index.ts` is byte-identical to `supabase/functions/send-invoices/index.ts` on `main` before this change
 (checked with `diff`). `resolveStripeKey.ts` and `invoiceArrears.ts` differ from `main` in comments, whitespace and braces
 only: both compile (esbuild parse + minify) to identical output. The other three `_shared` files are byte-identical.

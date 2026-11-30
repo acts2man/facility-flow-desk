@@ -51,7 +51,7 @@ import { loadArrearsBlock, arrearsBlockHtml } from "../_shared/invoiceArrears.ts
 import { isSendableEmail } from "../_shared/collectionsReminderGuards.ts";
 import { classifyResendReply, idempotencyKeyFor, pacificDate } from "../_shared/resendOutcome.ts";
 import { raiseOpenBillingAlert, reminderUnknownContextKey } from "../_shared/billingAlerts.ts";
-import { bearerToken, decideInvoiceSendCaller, NOT_ALLOWED_BODY, type CallerCheck } from "../_shared/invoiceSendAuth.ts";
+import { bearerToken, decideInvoiceSendCaller, isBlanketSweepRequest, NOT_ALLOWED_BODY, type CallerCheck } from "../_shared/invoiceSendAuth.ts";
 
 // A Resend call that takes longer than this is aborted and treated as
 // "outcome unknown" (never retried automatically).
@@ -170,14 +170,15 @@ Deno.serve(async (req) => {
     const supa = createClient(SUPA_URL, SVC);
 
     // ── CALLER GATE ────────────────────────────────────────────────────────────────────────────────────
-    // Enforced, no log-only mode (owner decision 2026-11-29). Nothing below this block runs for a refused caller: no
+    // Enforced, no log-only mode (Leadership decision 2026-11-29). Nothing below this block runs for a refused caller: no
     // read of an invoice, no claim, no email. Rules and the reason this exists: ../_shared/invoiceSendAuth.ts.
     // The actor labelling further down (actorSource) is deliberately left exactly as it was.
-    // verify_jwt MUST stay true for this function: the service_role claim is read without checking the signature.
+    // Three credentials only: the sweep token (blanket sweeps), a Bearer equal to SVC, an allowed signed-in login.
+    // No unverified JWT claim is ever accepted; verify_jwt should stay true as defence in depth.
     const gate = await decideInvoiceSendCaller({
       bearer: bearerToken(req.headers.get("Authorization")),
-      apikey: (req.headers.get("apikey") ?? "").trim(),
       bodyToken: (body as any)?.cron_token,
+      blanketSweep: isBlanketSweepRequest(body),
       anonKey: Deno.env.get("SUPABASE_ANON_KEY") ?? "",
       serviceKey: SVC,
       sweepToken: Deno.env.get("INVOICE_SWEEP_CRON_TOKEN") ?? "",
