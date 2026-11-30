@@ -24,6 +24,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { Info } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
+import { useCanSendWrapPacket } from "@/hooks/useCanSendWrapPacket";
 import { CANONICAL_TO_BILLING_TYPE } from "@/lib/billingProfileDefaults";
 import {
   isMCRecup,
@@ -1505,8 +1506,11 @@ export function Step5BDocuments({ resident, draft, onDraftChange, selectedAlias,
 // staff send it later from the resident's Billing tab (WrapPacketSection).
 // NOT auto-send — a button + recipient-confirm dialog, mirroring the
 // resident-detail flow and reusing the same recipient resolution + submit fn.
-function WizardWrapPacketSend({ resident, draft, selectedAlias }) {
+export function WizardWrapPacketSend({ resident, draft, selectedAlias }) {
   const { toast } = useToast();
+  // The submit-wrap-packet function refuses every seat outside its role list; do not offer the send to those seats
+  // (the rest of the wizard is unchanged for them).
+  const canSend = useCanSendWrapPacket();
   const [open, setOpen] = useState(false);
   const [recipient, setRecipient] = useState("");
   const [loadingRecipient, setLoadingRecipient] = useState(false);
@@ -1591,6 +1595,10 @@ function WizardWrapPacketSend({ resident, draft, selectedAlias }) {
             <CheckCircle2 className="w-4 h-4" />
             <span>Wrap packet already submitted{resident?.wrap_packet_submitted_at ? ` on ${safeFormat(resident.wrap_packet_submitted_at)}` : ""}.</span>
           </div>
+        ) : !canSend ? (
+          <p className="text-muted-foreground">
+            Sending the wrap packet from the CRM is not available for your role. Ask an administrator to send it.
+          </p>
         ) : (
           <>
             <p className="text-muted-foreground">
