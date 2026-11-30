@@ -57,7 +57,7 @@ export async function assemble(p: any, kind: AssignmentKind, reportText: string 
     protectedReview: !!p.thread?.protected_review || touchesProtectedModule(words, { assessedImplementation }),
     assessedImplementation,
     subject, report,
-    clarifications: kind === "followup" ? String(p.answers ?? "") : kind === "implement" ? String(p.answers ?? "") : undefined,
+    clarifications: kind === "initial" ? undefined : String(p.answers ?? ""),
     priorIssue: p.prior_issue ?? null,
     plan: kind === "implement" && p.plan ? { text: String(p.plan.text), sha256: String(p.plan.sha256) } : null,
     assessment: kind === "implement" && p.assessment && typeof p.assessment === "object" ? p.assessment : null,
