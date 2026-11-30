@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
+import { Button } from "@/components/ui/button";
+import { callHandoff } from "@/lib/aiDeveloperGithubApi";
 import { Card, CardContent } from "@/components/ui/card";
 import { supabase } from "@/lib/supabaseClient";
-import { activeTicketRows, PIPELINE_STEPS, ticketCompletion, ticketProgress } from "@/lib/aiDeveloperTicketProgress";
+import { activeTicketRows, PIPELINE_STEPS, ticketCompletion, ticketNextStep, ticketProgress } from "@/lib/aiDeveloperTicketProgress";
 import { supervisorStatus } from "@/lib/aiDeveloperSupervisorStatus";
 
-const STALE_MINUTES = 15;
 const formatAge = (stamp, now) => {
   if (!stamp) return "No event time";
   const minutes = Math.max(0, Math.floor((now - new Date(stamp).getTime()) / 60000));
@@ -13,7 +15,7 @@ const formatAge = (stamp, now) => {
   return minutes < 1 ? "Updated just now" : minutes < 60 ? `Updated ${minutes}m ago` : `Updated ${Math.floor(minutes / 60)}h ago`;
 };
 
-export default function LiveTicketProgress({ onOpenHolds }) {
+export default function LiveTicketProgress({ onOpenThread }) {
   const qc = useQueryClient();
   const [syncError, setSyncError] = useState("");
   const [now, setNow] = useState(Date.now);
@@ -40,6 +42,21 @@ export default function LiveTicketProgress({ onOpenHolds }) {
     },
     refetchInterval: 15000,
     refetchIntervalInBackground: false,
+  });
+  const [notices, setNotices] = useState({});
+  const recovery = useMutation({
+    mutationFn: ({ threadId, linkId, action }) => callHandoff({
+      action, thread_id: threadId, ...(linkId ? { link_id: linkId } : {}),
+    }),
+    onMutate: ({ threadId }) => setNotices(current => ({ ...current, [threadId]: null })),
+    onSuccess: async (result, { threadId, action }) => {
+      const message = action === "retry_assessment" ? result.message
+        : result.synced ? "GitHub checked. The latest updates are shown here." : "GitHub checked. No new activity was found.";
+      setNotices(current => ({ ...current, [threadId]: { message } }));
+      await Promise.all(["ai-dev-ticket-progress", "ai-dev-overview", "ai-dev-supervision", "gh-handoff-links"]
+        .map(key => qc.invalidateQueries({ queryKey: [key] })));
+    },
+    onError: (error, { threadId }) => setNotices(current => ({ ...current, [threadId]: { error: error.message } })),
   });
   const supervisionById = new Map(
     (Array.isArray(supervision.data) ? supervision.data : []).map(s => [s.link_id,s])
@@ -93,13 +110,15 @@ export default function LiveTicketProgress({ onOpenHolds }) {
       {rows.map(row => {
         const progress = ticketProgress(row);
         const completion = ticketCompletion(row, progress, now);
-        const stale = !progress.complete && progress.active && !progress.blocked && progress.status !== "assessed" &&
-          progress.lastEvent && now - new Date(progress.lastEvent).getTime() > STALE_MINUTES * 60000;
+        const next = ticketNextStep(row, progress, now);
+        const notice = notices[row.id];
         const steps = PIPELINE_STEPS.map((step,i) => ({ title: step, reached: i < progress.reached }));
         const completionLabel = progress.complete ? "Complete"
           : row.protected_review && progress.finishedAssessmentOnly ? "Review required"
           : progress.blocked ? "Needs attention"
-          : progress.finishedAssessmentOnly ? "Waiting for implementation"
+          : next?.target === "retry" ? "Awaiting pickup"
+          : next?.target === "reporter" ? "Reply needed"
+          : progress.finishedAssessmentOnly ? "Assessed"
           : completion.moving ? "Estimated" : "Waiting for update";
         const supervisor = supervisorStatus(row, supervisionById.get(row.link?.id));
         return <div key={row.id} className="rounded-lg border border-slate-200 p-3 space-y-2">
@@ -136,11 +155,21 @@ export default function LiveTicketProgress({ onOpenHolds }) {
             {progress.issueUrl && <a href={progress.issueUrl} target="_blank" rel="noopener noreferrer" className="underline">{progress.complete && row.link?.kind === "assess" ? "Assessment issue" : "GitHub issue"} #{row.link?.issue_number}</a>}
             {progress.prUrl && <a href={progress.prUrl} target="_blank" rel="noopener noreferrer" className="underline">Pull request</a>}
             {progress.testLabel && <span>{progress.testLabel}</span>}
-            {progress.blocked && (onOpenHolds ? <button type="button" onClick={onOpenHolds} className="font-semibold text-amber-800 underline">Review in On Hold</button> : <span className="font-semibold text-amber-800">Needs attention</span>)}
-            {stale && <span className="font-semibold text-amber-800">No new agent event for 15+ minutes</span>}
             {supervision.isError && <span className="font-semibold text-amber-800">Supervisor status unavailable</span>}
             {!progress.complete && supervisor.text && <span className={supervisor.kind === "checked" ? "text-slate-600" : "font-semibold text-amber-800"}>{supervisor.text}</span>}
           </div>
+          {next && <div className="space-y-1.5">
+            {next.reason && <p className="text-xs text-slate-700">{next.reason}</p>}
+            <div className="flex flex-wrap gap-2">
+              {next.target === "reporter" ? <Button asChild size="sm" variant="outline"><Link to={`/support/${row.ticket_id}`}>{next.label}</Link></Button>
+                : next.target === "retry" ? <Button size="sm" disabled={recovery.isPending}
+                  onClick={() => recovery.mutate({ threadId: row.id, linkId: row.link.id, action: "retry_assessment" })}>{next.label}</Button>
+                : <Button size="sm" variant="outline" onClick={() => onOpenThread?.(row.id, next)}>{next.label}</Button>}
+              {row.link?.issue_number && <Button size="sm" variant="ghost" disabled={recovery.isPending}
+                onClick={() => recovery.mutate({ threadId: row.id, action: "refresh" })}>Check GitHub now</Button>}
+            </div>
+          </div>}
+          {notice && <p className={notice.error ? "text-xs text-destructive" : "text-xs text-slate-700"} role={notice.error ? "alert" : "status"}>{notice.error || notice.message}</p>}
         </div>;
       })}
       <p className="text-xs text-muted-foreground">For open work, the five segments show recorded milestones through the draft PR.</p>

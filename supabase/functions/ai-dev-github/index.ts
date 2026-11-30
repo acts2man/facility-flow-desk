@@ -1,5 +1,5 @@
 // ai-dev-github - the administrator's side of the CRM -> GitHub engineering handoff.
-//   POST { action: "preview" | "send" | "refresh", thread_id, kind?, report_text?, approval_sha256? }
+//   POST { action: "preview" | "send" | "refresh" | "retry_assessment", thread_id, kind?, report_text?, approval_sha256? }
 //
 // Security shape (docs/agent/CLAUDE_CODE_SCHEDULED_TASK.md):
 //   * The caller's own Supabase session JWT is used for every authorisation question (the database proves "active platform administrator who owns
@@ -10,6 +10,7 @@
 //   * Secrets: GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID, GITHUB_APP_PRIVATE_KEY (PEM). SUPABASE_URL / SUPABASE_ANON_KEY / SUPABASE_SERVICE_ROLE_KEY are provided.
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import { canRetryAssessment, retryAssessment } from "../_shared/assessmentRetry.ts";
 import { handlePreview, handleSend, handleRefresh } from "../_shared/githubHandoffHandlers.ts";
 import { installationToken, ensureLabels, findIssueByRef, createIssue, readIssueEvents, readIssueComments, readPullsForRef, readCheckRuns } from "../_shared/githubApp.ts";
 
@@ -67,9 +68,33 @@ Deno.serve(async (req) => {
       return json(r.status, r.body);
     }
     if (input?.action === "refresh") { const r = await handleRefresh(refreshDeps, input); return json(r.status, r.body); }
-    return json(400, { error: "action must be preview, send or refresh" });
+    if (input?.action === "retry_assessment") {
+      const result = await handleRefresh(refreshDeps, input);
+      if (result.status !== 200) return json(result.status, result.body);
+      const links = await refreshDeps.status(input.thread_id);
+      const latest = Array.isArray(links) ? links[0] : null;
+      if (!latest || latest.id !== input.link_id || !canRetryAssessment(latest)) {
+        return json(409, { error: "The assignment changed or is no longer eligible for retry. Check its latest status." });
+      }
+      const { data: settings, error } = await svc.from("ai_developer_github_config").select("enabled,assess_enabled").single();
+      if (error || !settings?.enabled || !settings?.assess_enabled) {
+        return json(409, { error: "Enable GitHub handoff and ticket assessment in AI Developer settings before retrying." });
+      }
+      const retired = await retryAssessment(fetch, await gtoken(), latest.issue_number, actor =>
+        applyEvent(`retry:close:${latest.issue_number}`, "issues", "closed",
+          { kind: "issue_closed", sender: actor, issue_number: latest.issue_number }));
+      if (!retired) return json(409, { error: "The issue has activity or other labels. Check GitHub and review the engineering thread before retrying." });
+      const updated = await refreshDeps.status(input.thread_id);
+      const previous = Array.isArray(updated) && updated.find(l => l.id === latest.id);
+      if (previous?.status !== "closed") {
+        return json(409, { error: "The previous issue closed on GitHub but its CRM status changed. Review the engineering thread before retrying." });
+      }
+      return json(200, { message: "The previous assignment was closed. The next dispatcher pass can send a fresh assessment." });
+    }
+    return json(400, { error: "action must be preview, send, refresh or retry_assessment" });
   } catch (e) {
     console.error("ai-dev-github failed", String((e as Error)?.message ?? e).slice(0, 200));
-    return json(500, { error: "unexpected failure; nothing was sent" });
+    return json(500, { error: input?.action === "retry_assessment"
+      ? "Could not confirm the retry. Check GitHub before attempting it again." : "unexpected handoff failure" });
   }
 });
