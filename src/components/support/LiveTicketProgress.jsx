@@ -161,7 +161,7 @@ export default function LiveTicketProgress({ onOpenThread }) {
           {next && <div className="space-y-1.5">
             {next.reason && <p className="text-xs text-slate-700">{next.reason}</p>}
             <div className="flex flex-wrap gap-2">
-              {next.target === "reporter" ? <Button asChild size="sm" variant="outline"><Link to={`/support/${row.ticket_id}`}>{next.label}</Link></Button>
+              {next.target === "reporter" ? <Button asChild size="sm" variant="outline"><Link to={`/support/${row.ticket_id}?reply=1`}>{next.label}</Link></Button>
                 : next.target === "retry" ? <Button size="sm" disabled={recovery.isPending}
                   onClick={() => recovery.mutate({ threadId: row.id, linkId: row.link.id, action: "retry_assessment" })}>{next.label}</Button>
                 : <Button size="sm" variant="outline" onClick={() => onOpenThread?.(row.id, next)}>{next.label}</Button>}
