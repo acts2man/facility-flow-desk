@@ -20,7 +20,6 @@ import { formatTimestamp } from "@/lib/dates";
 import { fetchTicket, fetchTicketMessages, postReply, postStaffMessage, notifySupport, listTicketAttachments, uploadTicketAttachment } from "./supportApi";
 import { useSupportAdmin } from "./supportAdmin";
 import AdminControlBar from "./AdminControlBar";
-import AiTriagePanel from "./AiTriagePanel";
 import EngineeringThreadPanel from "./EngineeringThreadPanel";
 import AssessmentCard from "./AssessmentCard";
 import { useTicketAssessment } from "@/hooks/useTicketAssessment";
@@ -143,38 +142,6 @@ export default function TicketDetail() {
 
   // Populate the admin reply composer with the AI's drafted reply (admin edits
   // before sending — never auto-sent). Focus + scroll so the edit is obvious.
-  const handleUseDraftedReply = useCallback((text) => {
-    setReply(text || "");
-    requestAnimationFrame(() => {
-      const el = replyRef.current;
-      if (!el) return;
-      el.focus();
-      el.scrollIntoView({ behavior: "smooth", block: "center" });
-    });
-  }, []);
-  // Admin internal note
-  const [note, setNote] = useState("");
-  const [postingNote, setPostingNote] = useState(false);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [t, msgs, atts] = await Promise.all([
-        fetchTicket(ticketId),
-        fetchTicketMessages(ticketId, { includeInternal: isAdmin }),
-        listTicketAttachments(ticketId),
-      ]);
-      setTicket(t);
-      setMessages(msgs);
-      setAttachments(atts);
-    } catch (err) {
-      setError(err?.message || "Failed to load this ticket.");
-    } finally {
-      setLoading(false);
-    }
-  }, [ticketId, isAdmin]);
-
   useEffect(() => {
     load();
   }, [load]);
@@ -437,15 +404,7 @@ export default function TicketDetail() {
         </div>
       )}
 
-      {/* The AI Developer's assessment is the engineering evidence for this ticket when one exists; the triage below it is then
-          labelled as history (it was produced from the wording alone, before any code was read). Admin only. */}
       {isAdmin && <AssessmentCard assessment={assessment} />}
-
-      {/* AI triage review — admin only. Renders the diagnosis when present, or a
-          diagnosing placeholder / manual run fallback when not. */}
-      {isAdmin && (
-        <AiTriagePanel ticket={ticket} assessment={assessment} onRefetch={refresh} onUseReply={handleUseDraftedReply} />
-      )}
 
       {/* Engineering thread — persistent chat with the AI Developer, linked 1:1 to this ticket. Admin only. */}
       {isAdmin && <EngineeringThreadPanel ticketId={ticketId} />}
