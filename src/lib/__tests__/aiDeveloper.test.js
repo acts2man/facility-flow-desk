@@ -107,20 +107,24 @@ describe("worker token", () => {
   });
 });
 
-describe("the page changes nothing directly", () => {
+describe("the AI Developer dashboard", () => {
   const page = fs.readFileSync(path.join(ROOT, "src/pages/AIDeveloper.jsx"), "utf8");
-  it("writes jobs only through the reviewed functions, bound to what was shown", () => {
-    expect(page).not.toMatch(/\.update\(/);
-    expect(page).not.toMatch(/\.delete\(/);
-    expect(page).toMatch(/"ai_developer_approve_plan", \{ p_job_id: current\.id, p_task_sha256: current\.scoped_task_sha256 \}/);
-    expect(page).toMatch(/"ai_developer_approve_publish", \{ p_job_id: current\.id, p_tree_sha: current\.verified_tree_sha \}/);
+  it("uses the current ticket dispatcher and engineering queue", () => {
+    expect(page).toContain("<RunEligibleTickets");
+    expect(page).toContain("<LiveTicketProgress");
+    expect(page).toContain("<EngineeringQueue");
+    expect(page).not.toMatch(/ai_developer_job|ai_developer_approve_(plan|publish)|ai_developer_register_worker|ai_developer_register_session/);
+    expect(page).not.toMatch(/\.(insert|update|delete)\(/);
   });
-  it("never touches credentials beyond the one-time worker token", () => {
-    expect(page).not.toMatch(/service_role|ANTHROPIC|GITHUB_TOKEN|sk-ant-/);
-    expect(page).not.toMatch(/localStorage|sessionStorage/);
-    expect(page).toMatch(/p_token_sha256: await sha256Hex\(token\)/);
+  it("opens imported tracker context as an assignment draft", () => {
+    expect(page).toContain('setTab("queue")');
+    expect(page).toContain("assignmentDraft={assignmentDraft}");
+    expect(page).not.toMatch(/ai_developer_create_assignment|\.mutate\(/);
+  });
+  it("keeps credentials out of the dashboard", () => {
+    expect(page).not.toMatch(/service_role|ANTHROPIC|GITHUB_TOKEN|sk-ant-|p_token_sha256|localStorage|sessionStorage/);
   });
   it("blocks impersonation and non-admins", () => {
-    expect(page).toMatch(/const owner = !isImpersonating && actualUser\?\.role === "admin";/);
+    expect(page).toMatch(/if \(isImpersonating \|\| actualUser\?\.role !== "admin"\)/);
   });
 });
