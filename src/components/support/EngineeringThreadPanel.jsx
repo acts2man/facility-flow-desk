@@ -13,9 +13,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Bot, MessageSquare, ShieldAlert, Loader2, CircleDashed, CheckCircle2, GitPullRequest, Lock } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabaseClient";
-import { clearAssessBlock, fetchAssessment, fetchTicketReassessment, requestReassessment } from "@/lib/aiDeveloperAssessmentApi";
+import { clearAssessBlock, fetchAssessment, fetchTicketReassessment, fetchTicketProtectionReview, requestReassessment } from "@/lib/aiDeveloperAssessmentApi";
 import { formatTimestamp } from "@/lib/dates";
-import { useTicketAssessment } from "@/hooks/useTicketAssessment";
 import GithubHandoffPanel from "@/components/support/GithubHandoffPanel";
 
 const STATUS_LABELS = {
@@ -73,7 +72,11 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
       return data?.description;
     },
   });
-  const ticketProtectionAssessment = useTicketAssessment(reassessmentTicketId, { enabled: compactProtection });
+  const ticketProtection = useQuery({
+    queryKey: ["ticket-protection-review", reassessmentTicketId],
+    enabled: compactProtection && !!reassessmentTicketId,
+    queryFn: () => fetchTicketProtectionReview(reassessmentTicketId),
+  });
   const canRequestReassessment = thread?.source === "ticket_auto" && thread.engineering_status === "assessed" && thread.protected_review;
   const assessmentQ = useQuery({
     queryKey: ["eng-thread-assessment", thread?.id], enabled: !reassessmentTicketId && (canRequestReassessment || (compactProtection && !!thread?.id)),
@@ -114,6 +117,7 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
       qc.invalidateQueries({ queryKey: ["eng-thread", key] });
       qc.invalidateQueries({ queryKey: ["ai-dev-overview"] });
       qc.invalidateQueries({ queryKey: ["ai-dev-ticket-progress"] });
+      qc.invalidateQueries({ queryKey: ["ticket-protection-review", request.ticketId] });
     },
     onError: (e) => setError(e?.message || "Could not request a new assessment."),
   });
@@ -190,23 +194,25 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
   ].filter(Boolean))];
   const request = requestQ.data || thread?.request_text || assessmentSummary?.intent || requestTitle;
   if (compactProtection) {
-    const assessment = ticketProtectionAssessment ?? assessmentQ.data ?? assessmentSummary;
+    const assessment = ticketProtection.data ?? assessmentQ.data ?? assessmentSummary;
     const list = value => Array.isArray(value) ? value.filter(item => typeof item === "string" && item.trim()) : [];
     const needed = clarifying.length ? clarifying : list(assessment?.requirements);
     const impact = list(assessment?.cross_module_risks);
     const expected = list(assessment?.acceptance_criteria);
     const summary = assessment?.summary?.trim();
-    const reason = protectionLink?.policy_state === "protected"
+    const reason = assessment?.protection_finding ?? (protectionLink?.policy_state === "protected"
       ? "The code check found protected files in the proposed change."
       : assessment?.protected_area
         ? "The assessment found that the proposed change reaches a protected workflow."
-        : "A protected-code finding was recorded for this ticket.";
+        : "A protected-code finding was recorded for this ticket.");
     return (
       <section aria-label="Protected review" className="mt-3 space-y-3 border-t border-slate-200 pt-3 text-sm">
         <div>
           <p className="font-semibold">What the requester asked for</p>
           <p className="mt-1 whitespace-pre-wrap break-words">{request || "Request unavailable."}</p>
         </div>
+        {ticketProtection.fetchStatus === "fetching" && !ticketProtection.data ? <p role="status">Loading the recorded review…</p>
+          : ticketProtection.isError ? <p role="alert">The recorded review could not be loaded. <Button size="sm" variant="link" onClick={() => ticketProtection.refetch()}>Try again</Button></p> : <>
         <div>
           <p className="font-semibold">What the AI Developer needs</p>
           {needed.length ? <ul className="mt-1 list-disc space-y-1 pl-5">{needed.map((item, index) => <li key={index}>{item}</li>)}</ul>
@@ -214,8 +220,7 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
         </div>
         <div>
           <p className="font-semibold">Why this needs protected review</p>
-          <p className="mt-1">{reason}</p>
-          {summary && <p className="mt-1 whitespace-pre-wrap break-words">{summary}</p>}
+          <p className="mt-1 whitespace-pre-wrap break-words">{summary || reason}</p>
         </div>
         <div>
           <p className="font-semibold">What the change would affect</p>
@@ -223,6 +228,7 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
             {(impact.length ? impact : expected).map((item, index) => <li key={index}>{item}</li>)}
           </ul> : <p className="mt-1">No specific impact was recorded.</p>}
         </div>
+        </>}
         {reassessmentForm}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </section>
@@ -243,7 +249,7 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
           {clarifying.length ? <ul className="mt-1 list-disc space-y-1 pl-5">{clarifying.map(question => <li key={question}>{question}</li>)}</ul>
             : <p className="mt-1">Describe the screen, what you did, and what should happen.</p>}
         </div>
-        {reassessmentQueued ? <p role="status">Answer submitted. A fresh assessment is queued.</p>
+        {reassessmentQueued ? <p role="status">A fresh assessment is queued.</p>
           : answerSaved ? <>
               <p role="status">Answer saved.</p>
               {thread && <GithubHandoffPanel thread={thread} compactFollowup />}
@@ -265,9 +271,17 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
                 <Textarea className="mt-1" rows={3} value={reply} onChange={event => setReply(event.target.value)}
                   maxLength={reassessment?.revision ? 460 : 2000} />
               </label>
-              <Button type="submit" size="sm" disabled={!answer || reassess.isPending || post.isPending}>
-                {reassess.isPending || post.isPending ? "Submitting…" : "Submit answer"}
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button type="submit" size="sm" disabled={!answer || reassess.isPending || post.isPending}>
+                  {reassess.isPending || post.isPending ? "Submitting…" : "Submit answer"}
+                </Button>
+                {reassessment?.revision && <Button type="button" size="sm" variant="outline" disabled={reassess.isPending || post.isPending}
+                  onClick={() => reassess.mutate({ threadId: reassessment.thread_id, ticketId: reassessmentTicketId,
+                    revision: reassessment.revision, reconsiderProtection: false,
+                    reason: "Research the open questions using the ticket, linked context and relevant code. Report what is known and ask only for the smallest missing fact that the available evidence cannot establish." })}>
+                  Ask AI Developer to research again
+                </Button>}
+              </div>
             </form>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </section>
