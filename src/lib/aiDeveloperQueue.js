@@ -87,3 +87,13 @@ export function holdAction(row) {
 }
 
 export const holdReason = (row) => holdAction(row)?.reason ?? null;
+
+/** Both views combine the same assessment, release and engineering-thread signals. */
+export function mergeTicketQueueRows(ticketRows, engineeringRows) {
+  const byId = new Map((Array.isArray(engineeringRows) ? engineeringRows : []).map(row => [row.id, row]));
+  for (const ticket of Array.isArray(ticketRows) ? ticketRows : []) {
+    const engineering = byId.get(ticket.id);
+    byId.set(ticket.id, engineering ? { ...engineering, ...ticket, assessment: { ...ticket.assessment, ...engineering.assessment } } : ticket);
+  }
+  return byId;
+}
