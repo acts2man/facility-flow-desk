@@ -233,3 +233,12 @@ describe("long assessment webhook recovery", () => {
     expect(event.comment_text?.endsWith(nl + fence)).toBe(true);
   });
 });
+
+it("requires investigation and remaining options before asking for clarification", async () => {
+  for (const kind of ["assess", "initial"] as const) {
+    const assignment = await buildAssignment(input({ kind }));
+    expect(assignment.body).toContain("Investigate before asking");
+    expect(assignment.body).toContain("give the remaining plausible options");
+    expect(assignment.body).toContain("leave it out of the questions list");
+  }
+});

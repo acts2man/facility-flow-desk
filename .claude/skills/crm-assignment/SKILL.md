@@ -59,7 +59,7 @@ Use `--provenance assumption --how-to-verify "..."` when you believe it but did 
 Post a comment whose first line is exactly `<!-- care-hub:plan v1 ref=UUID -->`: Root cause or goal; Files to change (each with why; the protected ones marked); Tests; Risks; What a person must do. A proposed patch may be included as plain text. Add `care-hub:protected-review` (and `care-hub:plan-proposed`). Revert any file you changed. Stop.
 
 ## 6. Questions
-Only when essential information is missing or you are truly blocked: comment first line `<!-- care-hub:question v1 ref=UUID -->` with numbered, answerable questions. Add `care-hub:needs-info`. Stop; a follow-up issue arrives with the answers and the run continues autonomously.
+First turn each uncertainty into a research question. Read the ticket and redacted conversation, trace the relevant screen and alternate paths, and check the schema, tests and repository guidance. Use evidence to rule out possibilities and make reversible technical decisions. Keep questions only for essential facts or business decisions that cannot be established through that work. Include what you checked and the remaining plausible options. Then comment first line `<!-- care-hub:question v1 ref=UUID -->` with numbered, answerable questions. Add `care-hub:needs-info`. Stop; a follow-up issue arrives with the answers and the run continues autonomously.
 
 ## 7. Never
 Merge, mark ready, approve, deploy, run migrations, change CI or settings, create other issues, read secrets or `.env`, contact services other than GitHub, widen scope, or continue after the guard hook refuses an action (report it instead).

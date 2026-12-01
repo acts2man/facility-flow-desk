@@ -15,6 +15,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabaseClient";
 import { clearAssessBlock, fetchAssessment, fetchTicketReassessment, requestReassessment } from "@/lib/aiDeveloperAssessmentApi";
 import { formatTimestamp } from "@/lib/dates";
+import { useTicketAssessment } from "@/hooks/useTicketAssessment";
 import GithubHandoffPanel from "@/components/support/GithubHandoffPanel";
 
 const STATUS_LABELS = {
@@ -33,9 +34,10 @@ async function sha256Hex(text) {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export default function EngineeringThreadPanel({ ticketId, threadId, supportTicketId, focusTarget, assessmentSummary, openQuestion, compactClarification = false, requestTitle }) {
+export default function EngineeringThreadPanel({ ticketId, threadId, supportTicketId, focusTarget, assessmentSummary, openQuestion, compactClarification = false, compactProtection = false, protectionLink, requestTitle }) {
   const key = ticketId ?? threadId;
   const reassessmentTicketId = ticketId ?? supportTicketId;
+  const compact = compactClarification || compactProtection;
   const isAnswering = focusTarget === "questions" && !!assessmentSummary?.questions?.length;
   const detailsRef = useRef(null);
   const questionsRef = useRef(null);
@@ -63,7 +65,7 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
   const thread = threadQ.data;
   const requestQ = useQuery({
     queryKey: ["eng-ticket-request", reassessmentTicketId],
-    enabled: compactClarification && !!reassessmentTicketId,
+    enabled: compact && !!reassessmentTicketId,
     queryFn: async () => {
       const { data, error } = await supabase.from("support_ticket").select("description")
         .eq("id", reassessmentTicketId).maybeSingle();
@@ -71,9 +73,10 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
       return data?.description;
     },
   });
+  const ticketProtectionAssessment = useTicketAssessment(reassessmentTicketId, { enabled: compactProtection });
   const canRequestReassessment = thread?.source === "ticket_auto" && thread.engineering_status === "assessed" && thread.protected_review;
   const assessmentQ = useQuery({
-    queryKey: ["eng-thread-assessment", thread?.id], enabled: !reassessmentTicketId && canRequestReassessment,
+    queryKey: ["eng-thread-assessment", thread?.id], enabled: !reassessmentTicketId && (canRequestReassessment || (compactProtection && !!thread?.id)),
     queryFn: () => fetchAssessment(thread.id), refetchInterval: 15000,
   });
   const ticketReassessmentKey = ["ticket-reassessment", reassessmentTicketId];
@@ -84,7 +87,7 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
   const reassessment = reassessmentTicketId ? ticketReassessmentQ.data : (canRequestReassessment && assessmentQ.data
     ? { ...assessmentQ.data, thread_id: thread.id } : null);
   const messagesQ = useQuery({
-    queryKey: ["eng-thread-messages", thread?.id], enabled: !!thread?.id && !compactClarification, refetchInterval: 15000,
+    queryKey: ["eng-thread-messages", thread?.id], enabled: !!thread?.id && !compact, refetchInterval: 15000,
     queryFn: async () => {
       const { data, error: e } = await supabase.from("ai_developer_message")
         .select("id,author_kind,kind,body,created_at").eq("thread_id", thread.id).order("id", { ascending: true }).limit(200);
@@ -151,10 +154,10 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
   }, [messagesQ.data]);
 
   useEffect(() => {
-    if (compactClarification || !focusTarget || thread && messagesQ.isPending) return;
+    if (compact || !focusTarget || thread && messagesQ.isPending) return;
     const target = { questions: questionsRef, plan: planRef, protection: protectionRef }[focusTarget];
     (target?.current || detailsRef.current)?.focus();
-  }, [compactClarification, focusTarget, thread?.id, messagesQ.isPending, reassessment?.revision]);
+  }, [compact, focusTarget, thread?.id, messagesQ.isPending, reassessment?.revision]);
 
   const reassessmentQueued = reassessment?.reassessment_pending === true;
   const reassessmentForm = reassessment?.revision ? (
@@ -185,8 +188,47 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
     ...(Array.isArray(assessmentSummary?.questions) ? assessmentSummary.questions : []),
     openQuestion,
   ].filter(Boolean))];
+  const request = requestQ.data || thread?.request_text || assessmentSummary?.intent || requestTitle;
+  if (compactProtection) {
+    const assessment = ticketProtectionAssessment ?? assessmentQ.data ?? assessmentSummary;
+    const list = value => Array.isArray(value) ? value.filter(item => typeof item === "string" && item.trim()) : [];
+    const needed = clarifying.length ? clarifying : list(assessment?.requirements);
+    const impact = list(assessment?.cross_module_risks);
+    const expected = list(assessment?.acceptance_criteria);
+    const summary = assessment?.summary?.trim();
+    const reason = protectionLink?.policy_state === "protected"
+      ? "The code check found protected files in the proposed change."
+      : assessment?.protected_area
+        ? "The assessment found that the proposed change reaches a protected workflow."
+        : "A protected-code finding was recorded for this ticket.";
+    return (
+      <section aria-label="Protected review" className="mt-3 space-y-3 border-t border-slate-200 pt-3 text-sm">
+        <div>
+          <p className="font-semibold">What the requester asked for</p>
+          <p className="mt-1 whitespace-pre-wrap break-words">{request || "Request unavailable."}</p>
+        </div>
+        <div>
+          <p className="font-semibold">What the AI Developer needs</p>
+          {needed.length ? <ul className="mt-1 list-disc space-y-1 pl-5">{needed.map((item, index) => <li key={index}>{item}</li>)}</ul>
+            : <p className="mt-1">No specific information or decision was recorded.</p>}
+        </div>
+        <div>
+          <p className="font-semibold">Why this needs protected review</p>
+          <p className="mt-1">{reason}</p>
+          {summary && <p className="mt-1 whitespace-pre-wrap break-words">{summary}</p>}
+        </div>
+        <div>
+          <p className="font-semibold">What the change would affect</p>
+          {impact.length || expected.length ? <ul className="mt-1 list-disc space-y-1 pl-5">
+            {(impact.length ? impact : expected).map((item, index) => <li key={index}>{item}</li>)}
+          </ul> : <p className="mt-1">No specific impact was recorded.</p>}
+        </div>
+        {reassessmentForm}
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      </section>
+    );
+  }
   if (compactClarification) {
-    const request = requestQ.data || thread?.request_text || assessmentSummary?.intent || requestTitle;
     const waiting = reassessmentTicketId ? ticketReassessmentQ.isPending : threadQ.isPending;
     const readError = reassessmentTicketId ? ticketReassessmentQ.isError : threadQ.isError;
     const answer = reply.trim();
