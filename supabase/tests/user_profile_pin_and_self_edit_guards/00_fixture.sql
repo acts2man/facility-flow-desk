@@ -1,4 +1,4 @@
--- Throwaway model of public.user_profile exactly as live stands BEFORE 20261130235500 (read from live 2026-11-30):
+-- Throwaway model of public.user_profile exactly as live stands BEFORE 20261201054500 (read from live 2026-11-30):
 --   policy authenticated_all (FOR ALL, true/true), the three triggers, the two RPCs in their live (SECURITY INVOKER, no check) form.
 -- REAL files loaded, not re-typed: 20261009021721 (role/email guard + is_role_admin) and 20261009030049 (account-field guard +
 -- can_administer_user_accounts). NOT real: trg_user_profile_is_active_lock's function is a stub that logs that it fired (the real one needs
