@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { evaluatePatch, unusualPathReason, matchesGlob, HARD_DENY_GLOBS, matchesAny, protectedReason, requiresManualBillingReview } from "../../../../infra/agent/lib/policy.mjs";
+import { evaluatePatch, unusualPathReason, matchesGlob, HARD_DENY_GLOBS, matchesAny, protectedReason, requiresManualBillingReview, BILLING_DELIVERY_GLOBS } from "../../../../infra/agent/lib/policy.mjs";
 import { changedFiles, addedLinesByFile, parseRawZ } from "../../../../infra/agent/lib/changeSet.mjs";
 import { tempRepo, G, baseTask } from "./helpers.js";
 
@@ -104,6 +104,11 @@ describe("patch policy (pure)", () => {
     const WRITER = /(AccountingInvoice|AccountingPayment|BillingProfile|PniTransaction|PayerAlias)\.(create|update|delete)|claimInvoiceNumber|next_invoice_date\s*[:=]/;
     // Verified false positives: a label map, and prose listing function names.
     const FALSE_POSITIVES = new Set(["src/lib/auditHistory.js", "src/pages/CRMDocumentation.jsx"]);
+    // Writers that are deliberately ordinary work: they update an invoice ROW
+    // but no billing COLUMN (delivery status, attachments). Read the reasoning
+    // on BILLING_DELIVERY_GLOBS. The release gate checks their CONTENT instead,
+    // so one of them starting to write a total is caught there.
+    const DELIVERY_ONLY = new Set(BILLING_DELIVERY_GLOBS);
     const walk = (d, out = []) => {
       for (const e of fs.readdirSync(d, { withFileTypes: true })) {
         const full = path.join(d, e.name);
@@ -118,7 +123,8 @@ describe("patch policy (pure)", () => {
       .map((f) => f.split(path.sep).join("/"))
       .filter((f) => !FALSE_POSITIVES.has(f))
       // The owner-approved reviewed-draft scope is reachable under its own review.
-      .filter((f) => !requiresManualBillingReview(f));
+      .filter((f) => !requiresManualBillingReview(f))
+      .filter((f) => !DELIVERY_ONLY.has(f));
     expect(writers.length).toBeGreaterThan(20);
     const unprotected = writers.filter((f) => protectedReason(f) === null);
     expect(unprotected, `billing writers not covered by BILLING_CORE_GLOBS: ${unprotected.join(", ")}`).toEqual([]);

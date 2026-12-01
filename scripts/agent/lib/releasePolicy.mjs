@@ -9,7 +9,7 @@
 // Everything else (migrations, billing/payroll, auth/permissions, resident data, secrets, CI, agent config, dependencies, deployment config, any protected path,
 // deletions, renames, binaries, symlinks) is held for a person.
 
-import { protectedReason, reviewReason, requiresManualBillingReview, unusualPathReason, matchesAny, ALWAYS_FORBIDDEN_ADDED } from "../../../infra/agent/lib/policy.mjs";
+import { protectedReason, reviewReason, requiresManualBillingReview, unusualPathReason, matchesAny, ALWAYS_FORBIDDEN_ADDED, BILLING_DELIVERY_GLOBS } from "../../../infra/agent/lib/policy.mjs";
 import { scanText } from "../../../infra/agent/lib/secretScan.mjs";
 
 const REF_LINE = /(?:^|\n)care-hub-ref: ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})[ \t]*(?:\r?\n|$)/;
@@ -27,6 +27,17 @@ export const TEST_FORBIDDEN_ADDED = [
 ];
 /** The automatic engine remains protected even when a proposed call site is in routine application code. */
 const PROTECTED_AUTOMATIC_OPERATIONS = /\b(?:recurringBillingRun|sweepMissedAdmissionInvoices|autoStopRecuperativeBilling|claimInvoiceNumber|triggerCatchUpOnProfileCreate|computeAdmissionCatchUp|generate_invoices_for_profile|generate_admission_catchup_for_profile|compute_admission_catchup|activate_resident|next_invoice_date|invoice_schedule|billing_calculation_method|billing_period_direction)\b/i;
+
+// Writing one of these fields moves money or moves the billing schedule. It is
+// checked ONLY inside BILLING_DELIVERY_GLOBS - the files that write an invoice
+// row for delivery or document reasons and nothing else. Those files are
+// ordinary work precisely because they do not touch these; the moment a diff
+// starts setting one, the premise is gone and a person decides.
+//
+// Matched as an object key in an update payload (`total:`), which is how every
+// write in those files is shaped, so a mention in a comment or a variable name
+// does not trip it.
+const BILLING_FIELD_WRITE = /(?:^|[{,\s])(?:total|subtotal|balance|amount|amount_due|payments_applied|credits_applied|write_offs_applied|invoice_number|period_start|period_end|due_date|rate_amount|payer_alias_id|llc_id|resident_id|facility_id|status)\s*:/;
 
 const lines = (patch) => String(patch ?? "").split("\n");
 const addedLines = (patch) => lines(patch).filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1));
@@ -75,6 +86,9 @@ export function classifyChange(files, policy) {
     }
     if (allow.length && matchesAny(allow, name) && /\.(jsx?|css)$/.test(name)) {
       frontend++; totals.frontendFiles++; totals.frontendLines += changed;
+      if (matchesAny(BILLING_DELIVERY_GLOBS, name) && changedLines(f.patch).some((line) => BILLING_FIELD_WRITE.test(line))) {
+        add("AUTOMATIC_BILLING_REVIEW", `${name}: writes a billing field, so it is no longer delivery-only code`);
+      }
       if (changedLines(f.patch).some(line => PROTECTED_AUTOMATIC_OPERATIONS.test(line))) {
         add("AUTOMATIC_BILLING_REVIEW", `${name}: changes a reference to a protected automatic billing operation or setting`);
       }

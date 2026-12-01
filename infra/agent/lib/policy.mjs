@@ -200,10 +200,10 @@ export const BILLING_CORE_GLOBS = [
   "src/components/billing/BillingStartPanel.jsx", "src/components/billing/ChangePayerDialog.jsx",
   "src/components/billing/CreateLegacyInvoiceDialog.jsx", "src/components/billing/CreditMemoDialog.jsx",
   "src/components/billing/EditPaymentDialog.jsx", "src/components/billing/InvoiceFormDialog.jsx",
-  "src/components/billing/InvoiceAttachmentsButton.jsx", "src/components/billing/InvoiceList.jsx",
+  "src/components/billing/InvoiceList.jsx",
   "src/components/billing/PaymentHistory.jsx", "src/components/billing/PniTab.jsx",
   "src/components/billing/PniTransactionDialog.jsx",
-  "src/components/insurance/CoverageLapseDialog.jsx", "src/components/invoice/InvoiceDeliveryActions.jsx",
+  "src/components/insurance/CoverageLapseDialog.jsx",
   "src/components/payer/PayerAliasFormDialog.jsx", "src/components/residents/ReactivateResidentDialog.jsx",
   "src/components/transactions/ReportResultsTable.jsx",
   "src/lib/residentCleanup.js",
@@ -340,6 +340,38 @@ export function protectedReason(path) {
   if (matchesAny(PROTECTED_TEST_GLOBS, path)) return { rule: "protected-test", why: "this test guards security or the agent and is never edited" };
   return null;
 }
+
+/**
+ * Files that write an invoice row, but only for DELIVERY or DOCUMENT reasons
+ * (owner decision, 2026-12-01).
+ *
+ * BILLING_CORE_GLOBS is derived by finding everything that writes a billing
+ * entity. That catches the engine, but it is too coarse at the edges: it asks
+ * WHICH TABLE is written, not WHICH COLUMN. These two files call
+ * AccountingInvoice.update and write nothing that moves money:
+ *
+ *   InvoiceDeliveryActions.jsx  delivery_status, scheduled_send_at,
+ *                               delivered_at, delivered_by, delivery_method,
+ *                               last_edited_by_email, last_edited_at
+ *   InvoiceAttachmentsButton.jsx  attachment_urls
+ *
+ * No total, balance, status, period, rate or payer. Adding an email address to
+ * an invoice that already exists cannot start, stop or alter a resident's
+ * billing, so refusing it was association again, one level down: the right
+ * table, the wrong conclusion. TKT-01054 is the cost - the agent implemented
+ * and tested the feature, then reverted it and asked for approval, because the
+ * file it had to touch was on the list.
+ *
+ * They are ordinary work. What keeps that honest is a CONTENT check rather
+ * than a path one: the release gate refuses a change to one of these files
+ * that starts writing a billing field (releasePolicy.mjs,
+ * BILLING_FIELD_WRITE). The day one of them needs to set a total, it stops
+ * being delivery code and the gate says so.
+ */
+export const BILLING_DELIVERY_GLOBS = [
+  "src/components/invoice/InvoiceDeliveryActions.jsx",
+  "src/components/billing/InvoiceAttachmentsButton.jsx",
+];
 
 /**
  * TWO TIERS, not a wall (owner decision, 2026-12-01).
