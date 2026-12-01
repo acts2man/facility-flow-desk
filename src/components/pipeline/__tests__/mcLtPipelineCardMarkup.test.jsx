@@ -26,7 +26,7 @@
  * reviewer can read without running anything, and they are what actually
  * localises a failure.
  */
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
 import React from "react";
 import { renderToString } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
@@ -54,12 +54,21 @@ const LEADS = {
   placed:      { id: "l4", first_name: "ZZ", last_name: "Four",  status: "placed",      care_level: "low",      stage_entered_at: "2026-11-18T18:00:00+00:00", last_activity_at: "2026-11-18T18:00:00+00:00" },
 };
 
-// SHA-256 of the PRE-PR component's render, per lead above. See the header.
+// The card prints relative times ("2d ago") and the SLA state, both computed
+// from the clock. The original pins were taken at an unrecorded moment, so they
+// could never be reproduced and failed on every later day. The clock is now
+// frozen, so the hashes below are the PRE-PR component's render AT THIS INSTANT.
+const FROZEN_NOW = new Date("2026-11-19T20:00:00Z");
+beforeAll(() => { vi.useFakeTimers(); vi.setSystemTime(FROZEN_NOW); });
+afterAll(() => { vi.useRealTimers(); });
+
+// SHA-256 of the PRE-PR component's render, per lead above, with the clock at
+// FROZEN_NOW. See the header.
 const HASHES = {
-  careLevel:   "4c60922f74ae21564059af962453ee0685fdd235be6763a9b874c492fc4637ec",
-  noCareLevel: "fcc258725ef8578a399451dc4b641ed8650a084d663bece6870236adcac8984f",
-  sideLane:    "732714eed94065a1427cca3f5df9f018f617ca211234f9c1e13b19c91b471d3a",
-  placed:      "904e05ce068e09b6c7c352bfce73dd658e58a508735510f06c513e850292d360",
+  careLevel:   "6fdfabf46b6a633702ddaefdfda057d4b14611d9190812620abb8dd2f385ad92",
+  noCareLevel: "beff1d18e815ffbf6dd6c2c5bcda10c7473d1b2823fc1ac8873028bc7693d377",
+  sideLane:    "fa5727a242787355a9d4eff1b183beebfeadc260149cd603aa9e6dc0b1005a82",
+  placed:      "30af32f794b3552059a13b9c4e4e1079bb8e108fb13ab63216b9b5fd9064c460",
 };
 
 const render = (lead, props = {}) =>

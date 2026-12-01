@@ -440,7 +440,7 @@
         },
         {
           "path": "infra/agent/lib/policy.mjs",
-          "sha": "fb273b27869b25767b751f720b391b7ac92dd12b"
+          "sha": "a90bdae1083b896ded6f0085ec298475bba1d7d9"
         },
         {
           "path": "scripts/agent/lib/releasePolicy.mjs",
@@ -449,7 +449,7 @@
       ],
       "added_at": "2026-11-17",
       "added_by": "stage-a-seed",
-      "repinned_at": "2026-11-25"
+      "repinned_at": "2026-12-01"
     },
     {
       "id": "rls-is-not-the-authorization-layer",
