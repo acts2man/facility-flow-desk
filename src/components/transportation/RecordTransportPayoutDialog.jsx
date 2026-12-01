@@ -150,7 +150,7 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
 
   return (
     <Dialog open={open} onOpenChange={(v) => { if (!saving) onOpenChange(v); }}>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto overflow-x-hidden [&>*]:min-w-0">
         <DialogHeader>
           <DialogTitle>Record payment — {group.driver_name}</DialogTitle>
         </DialogHeader>
@@ -167,9 +167,9 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
           {rides.map((r) => (
             <label key={r.id} className="flex items-center gap-3 px-3 py-2 cursor-pointer">
               <Checkbox checked={selected.has(r.id)} onCheckedChange={() => toggle(r.id)} />
-              <span className="w-20 shrink-0">{r.appointment_date}</span>
+              <span className="w-20 shrink-0 text-xs sm:text-sm">{r.appointment_date}</span>
               <span className="flex-1 truncate">{residentName(r.resident_id)} · {rideCategoryLabel(r)}</span>
-              <span className="text-xs text-muted-foreground shrink-0">{payerLabel(r)}</span>
+              <span className="text-xs text-muted-foreground shrink min-w-0 max-w-[9rem] truncate">{payerLabel(r)}</span>
               <span className="w-20 text-right font-medium shrink-0">{USD.format(Number(r.ride_total || 0))}</span>
             </label>
           ))}
