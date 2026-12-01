@@ -179,9 +179,11 @@ describe("the migration: one new READ, nothing else touched", () => {
     const version = MIGRATION_FILE.slice(0, 14);
     expect(version).toMatch(/^\d{14}$/);
     expect(version > "20261118145747").toBe(true);
-    const files = fs.readdirSync(path.join(root, "supabase/migrations")).filter((f) => f.endsWith(".sql"));
-    // And it is the newest file in the repo, so nothing merges ahead of it.
-    expect(files.map((f) => f.slice(0, 14)).sort().at(-1)).toBe(version);
+    // The file exists. This used to also assert it was the NEWEST file in supabase/migrations, which failed for
+    // any later migration (e.g. 20261201060731) and so blocked unrelated PRs. Newest-ness is not this file's
+    // property; duplicate versions are caught by scripts/lint-migrations.mjs, and ordering against the live ledger
+    // is the merge-time check in CLAUDE.md section 0A rule 3.
+    expect(fs.existsSync(path.join(root, "supabase/migrations", MIGRATION_FILE))).toBe(true);
   });
 });
 
