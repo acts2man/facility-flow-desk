@@ -22,7 +22,7 @@ export const MY_HOMES_LABEL = "My Homes";
 // display-only relabel — see ROLE_LABELS in permissions.js). It is unscoped
 // (not in FACILITY_SCOPED_ROLES), so it also resolves allowedFacilityIds ===
 // null → all active care homes (bed_lease already excluded by resolveMyFacilities).
-export const MY_HOMES_ROLES = new Set(["home_admin", "home_director", "compliance_manager"]);
+export const MY_HOMES_ROLES = new Set(["home_admin", "home_director", "compliance_manager", "home_overseer"]);
 
 // Threshold above which the My Homes group shows a search/filter input. A
 // home_director can supervise ~47 homes; an unfiltered list that long is
@@ -99,4 +99,25 @@ export function filterFacilitiesByName(facilities, query) {
   const q = (query || "").trim().toLowerCase();
   if (!q) return facilities;
   return facilities.filter((f) => (f.name || "").toLowerCase().includes(q));
+}
+
+// Practice Home (My Homes overseer portal, CONTRACT section 8): a virtual entry, not a facility row. It is
+// offered only to an Administrator Overseer whose access says practice_access, and links to /care-home?practice=1.
+export const PRACTICE_HOME_LABEL = "Practice Home";
+export const PRACTICE_HOME_PATH = "/care-home?practice=1";
+
+export function showPracticeHome(functionalRole, access) {
+  return functionalRole === "home_overseer" && !!(access && access.practice_access);
+}
+
+// True when the current URL is the Practice Home page (to highlight the entry).
+export function isPracticeHomeActive(location) {
+  if (!location || location.pathname !== "/care-home") return false;
+  return new URLSearchParams(location.search || "").get("practice") === "1";
+}
+
+// Whether the My Homes group is shown. Existing roles: unchanged (role gate + at least one home).
+// The overseer also gets the group when her only entry is Practice Home.
+export function shouldShowMyHomes(functionalRole, homeCount, practiceHome = false) {
+  return canSeeMyHomes(functionalRole) && (homeCount > 0 || !!practiceHome);
 }

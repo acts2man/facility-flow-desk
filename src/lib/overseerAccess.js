@@ -1,4 +1,114 @@
-// STUB (integrator). The shell builder replaces this. Contract: docs/overseer-portal/CONTRACT.md section 1.
+// Access rules for the My Homes Administrator Overseer portal (shell side).
+// Contract: docs/overseer-portal/CONTRACT.md sections 1 and 8.
+//
+// Everything here is a pure function so it can be tested without a browser. The
+// database decides what a person may really do; these helpers only decide what
+// the screens show.
+
+export const OVERSEER_ROLE = "home_overseer";
+
+/** Tab ids the walkthrough builder's components are mounted under. */
+export const OVERSEER_TODAY_TAB = "overseer-today";
+export const OVERSEER_WALKTHROUGH_TAB = "overseer-walkthrough";
+export const OVERSEER_TAB_IDS = [OVERSEER_TODAY_TAB, OVERSEER_WALKTHROUGH_TAB];
+
+/** The only existing home-page tabs an Administrator Overseer sees (plus the two new ones). */
+export const OVERSEER_EXISTING_TAB_IDS = [
+  "overview", "residents", "schedule", "daily-ops", "photos", "todo", "training", "checklist",
+];
+
+/** The legacy tab id that stays for every role except the overseer. */
+export const LEGACY_WALKTHROUGH_TAB = "walkthrough";
+
+export const PRACTICE_BANNER_TEXT = "PRACTICE HOME - nothing here is real and nothing is sent to anyone";
+export const NOT_ASSIGNED_TEXT = "This home is not assigned to you.";
+export const NOT_OPEN_FALLBACK_TEXT = "Your portal is not open yet.";
+
+/** Who sees the two new tabs (client rule; the RPCs enforce the real one). */
 export function canSeeOverseerTabs(access) {
   return !!(access && (access.is_overseer || access.is_leadership || access.is_maintenance_member));
+}
+
+export function isOverseerRole(role) {
+  return role === OVERSEER_ROLE;
+}
+
+/** Ids of the homes the access object lists. */
+export function accessHomeIds(access) {
+  return Array.isArray(access?.homes) ? access.homes.map((h) => h.facility_id).filter(Boolean) : [];
+}
+
+/** "This portal opens on <date>." text for a real home before the portal opens. */
+export function portalOpensText(access) {
+  return access?.portal_opens_on
+    ? `This portal opens on ${access.portal_opens_on}.`
+    : "This portal is not open yet.";
+}
+
+/** Holding-page sentence for the dashboard (access may be null when the RPC is missing). */
+export function holdingMessage(access) {
+  return (access && access.holding_message) || NOT_OPEN_FALLBACK_TEXT;
+}
+
+/**
+ * Decide what the care-home page does for the current person.
+ *
+ * Only the Administrator Overseer is ever restricted. Every other role gets
+ * `{ restricted: false, allowed: true }` and keeps its current page.
+ *
+ * @param {object} p
+ * @param {string|null} p.role               effective functional role
+ * @param {object|null} p.access             overseer_portal_my_access() result, or null
+ * @param {boolean} [p.accessLoading]
+ * @param {string|null} [p.requestedFacilityId]  facility the URL / care-home row points at (null = not known yet)
+ * @param {boolean} [p.practice]             ?practice=1
+ * @returns {{restricted:boolean, allowed:boolean, loading?:boolean, practice:boolean, reason:string|null}}
+ */
+export function decideCareHomeAccess({ role, access, accessLoading = false, requestedFacilityId = null, practice = false }) {
+  if (!isOverseerRole(role)) {
+    return { restricted: false, allowed: true, practice: false, reason: null };
+  }
+  if (accessLoading) return { restricted: true, allowed: false, loading: true, practice: !!practice, reason: "loading" };
+  if (practice) {
+    if (access && access.practice_access) return { restricted: true, allowed: true, practice: true, reason: null };
+    return { restricted: true, allowed: false, practice: true, reason: "no_practice_access" };
+  }
+  if (!access) return { restricted: true, allowed: false, practice: false, reason: "not_available" };
+  if (!requestedFacilityId) return { restricted: true, allowed: false, practice: false, reason: "no_home" };
+  if (!accessHomeIds(access).includes(requestedFacilityId)) {
+    return { restricted: true, allowed: false, practice: false, reason: "not_assigned" };
+  }
+  return { restricted: true, allowed: true, practice: false, reason: null };
+}
+
+/**
+ * The ordered tab ids a person sees on the care-home page.
+ *
+ * @param {string[]} allTabIds  today's tab ids, in order, with the two overseer ids already in place
+ * @returns {string[]}
+ *
+ * - Overseer, practice home: only the two overseer tabs.
+ * - Overseer, real home: the fixed allow-list (the legacy walkthrough tab is hidden).
+ * - Everyone else: today's tabs, plus the two overseer tabs only when canSeeOverseerTabs(access).
+ */
+export function visibleCareHomeTabIds({ role, access, practice = false, allTabIds }) {
+  const all = Array.isArray(allTabIds) ? allTabIds : [];
+  if (isOverseerRole(role)) {
+    if (practice) return all.filter((id) => OVERSEER_TAB_IDS.includes(id));
+    const allow = new Set([...OVERSEER_EXISTING_TAB_IDS, ...OVERSEER_TAB_IDS]);
+    return all.filter((id) => allow.has(id));
+  }
+  const showNew = canSeeOverseerTabs(access);
+  return all.filter((id) => showNew || !OVERSEER_TAB_IDS.includes(id));
+}
+
+/** Maintenance panels (CONTRACT section 8). */
+export function canActOnRepairs(access) {
+  return !!(access && access.is_maintenance_member);
+}
+export function canSeeRepairQueue(access) {
+  return !!(access && (access.is_maintenance_member || access.is_leadership));
+}
+export function canSeeMaintenanceSettings(access) {
+  return !!(access && access.is_leadership);
 }

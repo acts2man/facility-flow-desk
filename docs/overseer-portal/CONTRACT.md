@@ -108,7 +108,7 @@ All take `p_` arguments; all return jsonb with `ok`.
 - `p_client_key` makes start idempotent: the same key returns the same walkthrough. Submit is idempotent: a second
   call returns `already_submitted: true` and creates nothing new.
 - `p_answers` is an array: `{ "item_id": "uuid", "status": "met|needs_attention|not_met|na", "note": "text",
-  "urgent": false, "photo_paths": ["walkthrough-photos/<walkthrough_id>/<uuid>.jpg"], "resident_label": "text|null" }`.
+  "urgent": false, "photo_paths": ["<walkthrough_id>/<uuid>.jpg"], "resident_label": "text|null" }`.
   A partial array merges by `item_id`.
 - Arrival and departure times come ONLY from the server. The client sends a photo path, never a time.
 - Practice (`p_facility_id` NULL): same RPCs; the rows carry `is_practice = true`; submit creates practice tasks
@@ -210,3 +210,15 @@ Nobody edits another builder's file. If you need a change there, say so in your 
   upload when the first folder is EITHER a walkthrough the caller owns OR the id of a walkthrough_item repair task the
   caller is allowed to close (an active Maintenance member). Files over 1 MB are refused.
 - Practice repairs (`is_practice`) never reach the Maintenance list.
+
+## 10. Clarifications from the walkthrough builder (v1.2)
+
+- Photo paths everywhere (`photo_paths`, the arrival and departure stamps, `walkthrough_photo_url`) are the BARE object
+  path `<walkthrough_id>/<uuid>.jpg`, WITHOUT the bucket name. The database validates that the first folder is a
+  walkthrough the caller owns (or a repair task, see section 9).
+- `walkthrough_photo_url(p_path)` is called once per thumbnail; it must be cheap and must refuse paths the caller may not
+  read. Reading is allowed for the walkthrough's overseer, leadership, and (for repair photos) Maintenance members.
+- With no homes returned and practice on, the client shows a placeholder "Practice Home" card with a start button.
+- `OverseerHomeTabs` renders the practice banner itself on the two overseer tabs; the shell must not add a second one.
+- The draft answers live in the browser (localStorage) until submit; the server holds saved answers via
+  `walkthrough_save_answers`. A page reload keeps the server copy, not the local draft.

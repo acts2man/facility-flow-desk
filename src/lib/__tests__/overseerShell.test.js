@@ -1,0 +1,180 @@
+import { describe, it, expect, vi } from "vitest";
+import {
+  ROLE_LABELS, FACILITY_SCOPED_ROLES, BILLING_TAB_HIDDEN_ROLES, NOTE_TYPE_MATRIX, ROLE_NAV_ACCESS,
+  canUseOverseerPortal, isOverseerLeadershipRole, canAccessNoteType, canSeeResidentBillingTab, roleDisplayName, canAccess,
+} from "@/lib/permissions";
+import {
+  canSeeOverseerTabs, decideCareHomeAccess, visibleCareHomeTabIds, holdingMessage, portalOpensText,
+  canActOnRepairs, canSeeRepairQueue, canSeeMaintenanceSettings,
+} from "@/lib/overseerAccess";
+import { MY_HOMES_ROLES, canSeeMyHomes, showPracticeHome, shouldShowMyHomes, isPracticeHomeActive } from "@/lib/myHomesNav";
+
+// The care-home page's tab list as it stood before the overseer work (byte for byte).
+const TODAY_TABS = [
+  "overview", "residents", "staff", "schedule", "daily-ops", "incidents", "photos", "timecards", "operations",
+  "facility-info", "todo", "maintenance", "appointments", "walkthrough", "licensing", "training", "meals",
+  "staff-association", "blank-forms", "checklist", "reports", "documents", "settings",
+];
+const WITH_NEW = [TODAY_TABS[0], "overseer-today", "overseer-walkthrough", ...TODAY_TABS.slice(1)];
+
+const HOME = { facility_id: "f-1", home_number: "6", name: "Home Six" };
+const overseer = (extra = {}) => ({
+  ok: true, is_overseer: true, is_leadership: false, is_maintenance_member: false, portal_open: true,
+  portal_opens_on: "2026-12-07", holding_message: "Your portal opens Monday Dec 7.", practice_access: true,
+  homes: [HOME], ...extra,
+});
+const none = { ok: true, is_overseer: false, is_leadership: false, is_maintenance_member: false, homes: [] };
+
+describe("role registration", () => {
+  it("registers home_overseer everywhere it must", () => {
+    expect(ROLE_LABELS.home_overseer).toBe("Administrator Overseer");
+    expect(roleDisplayName("home_overseer")).toBe("Administrator Overseer");
+    expect(FACILITY_SCOPED_ROLES.has("home_overseer")).toBe(true);
+    expect(BILLING_TAB_HIDDEN_ROLES).toContain("home_overseer");
+    expect(canSeeResidentBillingTab("home_overseer")).toBe(false);
+    expect(canSeeResidentBillingTab("home_admin")).toBe(true);
+    expect(ROLE_NAV_ACCESS.home_overseer).toEqual(["/", "/care-home"]);
+    expect(canUseOverseerPortal("home_overseer")).toBe(true);
+    expect(canUseOverseerPortal("home_admin")).toBe(false);
+  });
+  it("allows only the care note type", () => {
+    expect(NOTE_TYPE_MATRIX.home_overseer).toEqual(["care"]);
+    expect(canAccessNoteType("home_overseer", "care")).toBe(true);
+    for (const t of ["administrative", "clinical", "billing", "financial"]) {
+      expect(canAccessNoteType("home_overseer", t)).toBe(false);
+    }
+  });
+  it("leadership = executive_director, app_manager, home_director, compliance_manager", () => {
+    for (const r of ["executive_director", "app_manager", "home_director", "compliance_manager"]) expect(isOverseerLeadershipRole(r)).toBe(true);
+    for (const r of ["home_admin", "home_overseer", "caregiver", "office_manager", null]) expect(isOverseerLeadershipRole(r)).toBe(false);
+  });
+  it("opens only the dashboard and the care-home page", () => {
+    expect(canAccess("home_overseer", "user", "/", [])).toBe(true);
+    expect(canAccess("home_overseer", "user", "/care-home", [])).toBe(true);
+    expect(canAccess("home_overseer", "user", "/billing-profiles", [])).toBe(false);
+  });
+});
+
+describe("canSeeOverseerTabs", () => {
+  it("is true for overseer, leadership and maintenance members only", () => {
+    expect(canSeeOverseerTabs(overseer())).toBe(true);
+    expect(canSeeOverseerTabs({ ...none, is_leadership: true })).toBe(true);
+    expect(canSeeOverseerTabs({ ...none, is_maintenance_member: true })).toBe(true);
+    expect(canSeeOverseerTabs(none)).toBe(false);
+    expect(canSeeOverseerTabs(null)).toBe(false);
+  });
+});
+
+describe("decideCareHomeAccess (the page guard)", () => {
+  it("lets the overseer open her own home", () => {
+    const d = decideCareHomeAccess({ role: "home_overseer", access: overseer(), requestedFacilityId: "f-1" });
+    expect(d).toMatchObject({ restricted: true, allowed: true, practice: false });
+  });
+  it("refuses a home that is not hers, and an unknown home", () => {
+    expect(decideCareHomeAccess({ role: "home_overseer", access: overseer(), requestedFacilityId: "f-2" })).toMatchObject({ allowed: false, reason: "not_assigned" });
+    expect(decideCareHomeAccess({ role: "home_overseer", access: overseer(), requestedFacilityId: null })).toMatchObject({ allowed: false });
+  });
+  it("allows practice only with practice_access", () => {
+    expect(decideCareHomeAccess({ role: "home_overseer", access: overseer(), practice: true })).toMatchObject({ allowed: true, practice: true });
+    expect(decideCareHomeAccess({ role: "home_overseer", access: overseer({ practice_access: false }), practice: true })).toMatchObject({ allowed: false, reason: "no_practice_access" });
+    expect(decideCareHomeAccess({ role: "home_overseer", access: null, practice: true })).toMatchObject({ allowed: false });
+  });
+  it("refuses everything when the RPC is not available, and waits while loading", () => {
+    expect(decideCareHomeAccess({ role: "home_overseer", access: null, requestedFacilityId: "f-1" })).toMatchObject({ allowed: false, reason: "not_available" });
+    expect(decideCareHomeAccess({ role: "home_overseer", access: null, accessLoading: true, requestedFacilityId: "f-1" })).toMatchObject({ allowed: false, loading: true });
+  });
+  it("never restricts any other role", () => {
+    for (const role of ["home_admin", "home_director", "executive_director", "caregiver", "compliance_manager", null]) {
+      const d = decideCareHomeAccess({ role, access: null, requestedFacilityId: "f-9", practice: true });
+      expect(d).toMatchObject({ restricted: false, allowed: true, practice: false });
+    }
+  });
+});
+
+describe("visibleCareHomeTabIds", () => {
+  it("overseer on a real home: the fixed allow-list, no legacy walkthrough", () => {
+    const ids = visibleCareHomeTabIds({ role: "home_overseer", access: overseer(), allTabIds: WITH_NEW });
+    expect(ids).toEqual([
+      "overview", "overseer-today", "overseer-walkthrough", "residents", "schedule", "daily-ops", "photos", "todo", "training", "checklist",
+    ]);
+    expect(ids).not.toContain("walkthrough");
+    expect(ids).not.toContain("staff");
+    expect(ids).not.toContain("operations");
+  });
+  it("overseer on the practice home: only the two overseer tabs", () => {
+    expect(visibleCareHomeTabIds({ role: "home_overseer", access: overseer(), practice: true, allTabIds: WITH_NEW }))
+      .toEqual(["overseer-today", "overseer-walkthrough"]);
+  });
+  it("leadership and maintenance members gain the two tabs and lose nothing", () => {
+    for (const access of [{ ...none, is_leadership: true }, { ...none, is_maintenance_member: true }]) {
+      const ids = visibleCareHomeTabIds({ role: "executive_director", access, allTabIds: WITH_NEW });
+      expect(ids).toEqual(WITH_NEW);
+      for (const t of TODAY_TABS) expect(ids).toContain(t);
+      expect(ids).toContain("walkthrough");
+    }
+  });
+  it("any other role's tab list is byte-identical to today's", () => {
+    for (const role of ["home_admin", "home_director", "caregiver", "accounting_manager", "placement_agent", null]) {
+      for (const access of [null, none]) {
+        expect(visibleCareHomeTabIds({ role, access, allTabIds: WITH_NEW })).toEqual(TODAY_TABS);
+      }
+    }
+  });
+});
+
+describe("My Homes + practice entry", () => {
+  it("adds home_overseer to the My Homes roles and keeps the old ones", () => {
+    expect([...MY_HOMES_ROLES].sort()).toEqual(["compliance_manager", "home_admin", "home_director", "home_overseer"]);
+    expect(canSeeMyHomes("home_overseer")).toBe(true);
+  });
+  it("shows Practice Home only to an overseer with practice_access", () => {
+    expect(showPracticeHome("home_overseer", overseer())).toBe(true);
+    expect(showPracticeHome("home_overseer", overseer({ practice_access: false }))).toBe(false);
+    expect(showPracticeHome("home_overseer", null)).toBe(false);
+    expect(showPracticeHome("home_director", overseer())).toBe(false);
+  });
+  it("group visibility: unchanged for old roles, practice-only is enough for the overseer", () => {
+    expect(shouldShowMyHomes("home_director", 3, false)).toBe(true);
+    expect(shouldShowMyHomes("home_director", 0, false)).toBe(false);
+    expect(shouldShowMyHomes("home_director", 0, true)).toBe(true);
+    expect(shouldShowMyHomes("home_overseer", 0, true)).toBe(true);
+    expect(shouldShowMyHomes("home_overseer", 0, false)).toBe(false);
+    expect(shouldShowMyHomes("executive_director", 5, false)).toBe(false);
+  });
+  it("detects the practice URL", () => {
+    expect(isPracticeHomeActive({ pathname: "/care-home", search: "?practice=1" })).toBe(true);
+    expect(isPracticeHomeActive({ pathname: "/care-home", search: "?facility_id=x" })).toBe(false);
+  });
+});
+
+describe("messages and maintenance helpers", () => {
+  it("holding message falls back when access is null", () => {
+    expect(holdingMessage(null)).toBe("Your portal is not open yet.");
+    expect(holdingMessage(overseer())).toBe("Your portal opens Monday Dec 7.");
+    expect(portalOpensText(overseer())).toBe("This portal opens on 2026-12-07.");
+  });
+  it("maintenance panels", () => {
+    expect(canSeeRepairQueue({ ...none, is_leadership: true })).toBe(true);
+    expect(canActOnRepairs({ ...none, is_leadership: true })).toBe(false);
+    expect(canActOnRepairs({ ...none, is_maintenance_member: true })).toBe(true);
+    expect(canSeeMaintenanceSettings({ ...none, is_maintenance_member: true })).toBe(false);
+    expect(canSeeMaintenanceSettings({ ...none, is_leadership: true })).toBe(true);
+    expect(canSeeRepairQueue(overseer())).toBe(false);
+  });
+});
+
+describe("useOverseerAccess fetch", () => {
+  it("resolves to null (never throws) when the RPC errors or is missing", async () => {
+    vi.resetModules();
+    const rpc = vi.fn().mockResolvedValue({ data: null, error: { message: "function does not exist" } });
+    vi.doMock("@/lib/supabaseClient", () => ({ supabase: { rpc } }));
+    const { fetchOverseerAccess } = await import("@/hooks/useOverseerAccess");
+    expect(await fetchOverseerAccess()).toBeNull();
+    expect(rpc).toHaveBeenCalledWith("overseer_portal_my_access");
+    rpc.mockRejectedValueOnce(new Error("boom"));
+    expect(await fetchOverseerAccess()).toBeNull();
+    rpc.mockResolvedValueOnce({ data: overseer(), error: null });
+    expect((await fetchOverseerAccess()).is_overseer).toBe(true);
+    vi.doUnmock("@/lib/supabaseClient");
+  });
+});

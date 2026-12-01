@@ -32,9 +32,20 @@ import { operationsTabForEntityType } from "@/lib/facilityDocumentsData";
 import { useAuth } from "@/lib/AuthContext";
 import { canViewFacilityLicensing } from "@/lib/permissions";
 import SignedImage from "@/components/ui/SignedImage";
+import { useOverseerAccess } from "@/hooks/useOverseerAccess";
+import {
+  decideCareHomeAccess, visibleCareHomeTabIds, canSeeRepairQueue, canActOnRepairs, canSeeMaintenanceSettings,
+  portalOpensText, isOverseerRole, PRACTICE_BANNER_TEXT, NOT_ASSIGNED_TEXT,
+} from "@/lib/overseerAccess";
+import OverseerHomeTabs from "@/components/overseer/OverseerHomeTabs";
+import RepairQueue from "@/components/overseer/RepairQueue";
+import MaintenanceGroupSettings from "@/components/overseer/MaintenanceGroupSettings";
 
 const TABS = [
   { id: "overview",    label: "Overview" },
+  // My Homes overseer portal: shown only where canSeeOverseerTabs(access) (see visibleCareHomeTabIds).
+  { id: "overseer-today",       label: "Today" },
+  { id: "overseer-walkthrough", label: "Walkthrough" },
   { id: "residents",   label: "Residents" },
   { id: "staff",       label: "Staff" },
   { id: "schedule",    label: "Schedule" },
@@ -64,11 +75,15 @@ export default function CareHomeDetail() {
   const qc = useQueryClient();
   // The licensing chips read the care-home licensing tables, which only these
   // roles can read (public.is_facility_licensing_access()).
-  const { functionalRole } = useAuth();
+  const { functionalRole, user: authUser } = useAuth();
+  // Overseer portal access (the RPC answers for every login; it only changes the page for the overseer, leadership
+  // and maintenance members).
+  const { loading: overseerLoading, access: overseerAccess } = useOverseerAccess();
   const showLicensingChips = canViewFacilityLicensing(functionalRole);
   const params = new URLSearchParams(window.location.search);
   const careHomeId = params.get("id");
   const facilityId = params.get("facility_id");
+  const practiceRequested = params.get("practice") === "1";
   const [activeTab, setActiveTab] = useState("overview");
   const [operationsTab, setOperationsTab] = useState("utilities");
   // The record a cross-tab link asked Operations to open, e.g. clicking
@@ -113,9 +128,18 @@ export default function CareHomeDetail() {
     enabled: !!facilityId && !careHomeId,
   });
 
+  // An Administrator Overseer never reaches a home that is not hers, so the page must not create a care-home
+  // record for it either.
+  const earlyOverseerDecision = decideCareHomeAccess({
+    role: functionalRole, access: overseerAccess, accessLoading: overseerLoading,
+    requestedFacilityId: facilityId, practice: practiceRequested,
+  });
+  const overseerBlockedEarly = earlyOverseerDecision.restricted && !earlyOverseerDecision.allowed && !!facilityId;
+
   // Auto-create CareHome record if facility exists but no CareHome linked yet
   useEffect(() => {
     if (
+      !overseerBlockedEarly &&
       facilityId &&
       !careHomeId &&
       !loadingFacility &&
@@ -142,7 +166,7 @@ export default function CareHomeDetail() {
         setCreating(false);
       });
     }
-  }, [facilityId, careHomeId, loadingFacility, loadingLinked, facility, linkedCareHome, creating, qc]);
+  }, [overseerBlockedEarly, facilityId, careHomeId, loadingFacility, loadingLinked, facility, linkedCareHome, creating, qc]);
 
   const resolved = careHome || linkedCareHome;
 
@@ -219,6 +243,97 @@ export default function CareHomeDetail() {
     );
   }
 
+  // ── My Homes overseer portal: the Administrator Overseer is guarded here; every other role skips this block ──
+  const overseerDecision = decideCareHomeAccess({
+    role: functionalRole, access: overseerAccess, accessLoading: overseerLoading,
+    requestedFacilityId: facilityId || resolved?.facility_id || null, practice: practiceRequested,
+  });
+  if (overseerDecision.restricted) {
+    if (overseerDecision.loading) {
+      return (
+        <div className="flex justify-center py-24" role="status" aria-label="Loading">
+          <div className="w-7 h-7 border-4 border-primary border-t-transparent rounded-full animate-spin" />
+        </div>
+      );
+    }
+    if (!overseerDecision.allowed) {
+      return (
+        <div className="text-center py-24">
+          <Building2 className="w-12 h-12 text-muted-foreground/30 mx-auto mb-4" />
+          <p className="text-muted-foreground">
+            {overseerDecision.reason === "not_available" ? "Your portal is not open yet." : NOT_ASSIGNED_TEXT}
+          </p>
+        </div>
+      );
+    }
+  }
+  const practiceMode = overseerDecision.restricted && overseerDecision.practice;
+  const visibleTabIds = visibleCareHomeTabIds({
+    role: functionalRole, access: overseerAccess, practice: practiceMode, allTabIds: TABS.map(t => t.id),
+  });
+  const visibleTabs = TABS.filter(t => visibleTabIds.includes(t.id));
+  const currentTab = visibleTabIds.includes(activeTab) ? activeTab : visibleTabIds[0];
+  const portalClosedForOverseer = isOverseerRole(functionalRole) && !practiceMode && !overseerAccess?.portal_open;
+
+  const tabButtons = (
+    <div className="flex gap-1 flex-wrap mb-6 border-b border-border pb-0 overflow-x-auto">
+      {visibleTabs.map(t => (
+        <button
+          key={t.id}
+          onClick={() => setActiveTab(t.id)}
+          className={`px-3 py-2 text-sm font-medium whitespace-nowrap border-b-2 transition-colors -mb-px ${
+            currentTab === t.id
+              ? "border-primary text-primary"
+              : "border-transparent text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          {t.label}
+        </button>
+      ))}
+    </div>
+  );
+
+  const overseerTabContent = (tab, careHome, homeFacilityId, isPractice) => {
+    if (portalClosedForOverseer) {
+      return <p className="text-sm text-muted-foreground py-8 text-center">{portalOpensText(overseerAccess)}</p>;
+    }
+    return (
+      <>
+        <OverseerHomeTabs
+          facilityId={isPractice ? null : homeFacilityId}
+          isPractice={isPractice}
+          careHome={isPractice ? undefined : careHome}
+          tab={tab}
+        />
+        {/* Maintenance panels (CONTRACT section 8) sit under Today, real homes only. Nothing here for other roles. */}
+        {tab === "today" && !isPractice && canSeeRepairQueue(overseerAccess) && (
+          <div className="mt-6"><RepairQueue canAct={canActOnRepairs(overseerAccess)} /></div>
+        )}
+        {tab === "today" && !isPractice && canSeeMaintenanceSettings(overseerAccess) && (
+          <div className="mt-6">
+            <MaintenanceGroupSettings canEdit={authUser?.role === "admin" || functionalRole === "app_manager"} />
+          </div>
+        )}
+      </>
+    );
+  };
+
+  if (practiceMode) {
+    return (
+      <div>
+        <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-900" role="status">
+          {PRACTICE_BANNER_TEXT}
+        </div>
+        <h1 className="text-2xl font-semibold text-foreground tracking-tight mb-4">Practice Home</h1>
+        {tabButtons}
+        <div>
+          {currentTab === "overseer-today" && overseerTabContent("today", null, null, true)}
+          {currentTab === "overseer-walkthrough" && overseerTabContent("walkthrough", null, null, true)}
+        </div>
+      </div>
+    );
+  }
+
   if (!resolved) {
     return (
       <div className="text-center py-24">
@@ -271,33 +386,21 @@ export default function CareHomeDetail() {
       </div>
 
       {/* Tab Nav */}
-      <div className="flex gap-1 flex-wrap mb-6 border-b border-border pb-0 overflow-x-auto">
-        {TABS.map(t => (
-          <button
-            key={t.id}
-            onClick={() => setActiveTab(t.id)}
-            className={`px-3 py-2 text-sm font-medium whitespace-nowrap border-b-2 transition-colors -mb-px ${
-              activeTab === t.id
-                ? "border-primary text-primary"
-                : "border-transparent text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
+      {tabButtons}
 
       {/* Tab Content */}
       <div>
-        {activeTab === "overview"   && <OverviewTab careHome={resolved} facility={facility} onUpdate={handleUpdate} occupancyStats={occupancyStats} staffCount={staffAssignments.length} />}
-        {activeTab === "residents"  && <ResidentsTab careHome={resolved} residents={facilityResidents} beds={allBeds} rooms={rooms} assignments={activeAssignments} occupancyStats={occupancyStats} />}
-        {activeTab === "staff"      && <StaffTab careHome={resolved} canManage={true} />}
-        {activeTab === "schedule"   && <ScheduleTab careHome={resolved} />}
-        {activeTab === "daily-ops"  && <DailyOpsTab careHome={resolved} />}
-        {activeTab === "incidents"  && <IncidentsTab careHome={resolved} />}
-        {activeTab === "photos"     && <PhotosTab careHome={resolved} />}
-        {activeTab === "timecards"  && <TimeCardsTab careHome={resolved} />}
-        {activeTab === "operations"          && (
+        {currentTab === "overseer-today"       && overseerTabContent("today", resolved, resolvedFacilityId, false)}
+        {currentTab === "overseer-walkthrough" && overseerTabContent("walkthrough", resolved, resolvedFacilityId, false)}
+        {currentTab === "overview"   && <OverviewTab careHome={resolved} facility={facility} onUpdate={handleUpdate} occupancyStats={occupancyStats} staffCount={staffAssignments.length} />}
+        {currentTab === "residents"  && <ResidentsTab careHome={resolved} residents={facilityResidents} beds={allBeds} rooms={rooms} assignments={activeAssignments} occupancyStats={occupancyStats} />}
+        {currentTab === "staff"      && <StaffTab careHome={resolved} canManage={true} />}
+        {currentTab === "schedule"   && <ScheduleTab careHome={resolved} />}
+        {currentTab === "daily-ops"  && <DailyOpsTab careHome={resolved} />}
+        {currentTab === "incidents"  && <IncidentsTab careHome={resolved} />}
+        {currentTab === "photos"     && <PhotosTab careHome={resolved} />}
+        {currentTab === "timecards"  && <TimeCardsTab careHome={resolved} />}
+        {currentTab === "operations"          && (
           <OperationsTab
             facilityId={resolvedFacilityId}
             activeTab={operationsTab}
@@ -305,32 +408,32 @@ export default function CareHomeDetail() {
             focusId={operationsFocusId}
           />
         )}
-        {activeTab === "facility-info"       && (
+        {currentTab === "facility-info"       && (
           <FacilityInformationTab
             careHome={resolved}
             facilityId={resolvedFacilityId}
             onOpenDocuments={() => setActiveTab("documents")}
           />
         )}
-        {activeTab === "todo"                && <ToDoTab careHome={resolved} />}
-        {activeTab === "maintenance"         && <MaintenanceTab careHome={resolved} />}
-        {activeTab === "appointments"        && <AppointmentsTab careHome={resolved} />}
-        {activeTab === "walkthrough"         && <WeeklyWalkthroughTab careHome={resolved} />}
-        {activeTab === "licensing"           && <FacilityLicensingTab careHome={resolved} />}
-        {activeTab === "training"            && <TrainingTab careHome={resolved} />}
-        {activeTab === "meals"               && <MealsTab careHome={resolved} />}
-        {activeTab === "staff-association"   && <StaffAssociationTab careHome={resolved} />}
-        {activeTab === "blank-forms"         && <BlankFormsTab careHome={resolved} />}
-        {activeTab === "checklist"  && <ChecklistTab careHome={resolved} />}
-        {activeTab === "reports"    && <ReportsTab careHome={resolved} />}
-        {activeTab === "documents"  && (
+        {currentTab === "todo"                && <ToDoTab careHome={resolved} />}
+        {currentTab === "maintenance"         && <MaintenanceTab careHome={resolved} />}
+        {currentTab === "appointments"        && <AppointmentsTab careHome={resolved} />}
+        {currentTab === "walkthrough"         && <WeeklyWalkthroughTab careHome={resolved} />}
+        {currentTab === "licensing"           && <FacilityLicensingTab careHome={resolved} />}
+        {currentTab === "training"            && <TrainingTab careHome={resolved} />}
+        {currentTab === "meals"               && <MealsTab careHome={resolved} />}
+        {currentTab === "staff-association"   && <StaffAssociationTab careHome={resolved} />}
+        {currentTab === "blank-forms"         && <BlankFormsTab careHome={resolved} />}
+        {currentTab === "checklist"  && <ChecklistTab careHome={resolved} />}
+        {currentTab === "reports"    && <ReportsTab careHome={resolved} />}
+        {currentTab === "documents"  && (
           <CareHomeDocumentsTab
             careHome={resolved}
             facilityId={resolvedFacilityId}
             onOpenRecord={openOperationsRecord}
           />
         )}
-        {activeTab === "settings"   && (
+        {currentTab === "settings"   && (
           <div className="text-center py-16 text-muted-foreground">
             <p className="text-sm">Settings tab coming soon.</p>
           </div>
