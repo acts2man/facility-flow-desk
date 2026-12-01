@@ -227,6 +227,7 @@ export function eventHeading(event) {
     case "stage_change": return "Stage moved";
     case "navigator_captured": return "Navigator recorded";
     case "followup_attempt": return "Follow-up attempt";
+    case "referral_sent": return "Referral emailed";
     case "referral_accepted": return "Referral accepted";
     case "wrap_submitted": return "Wrap packet submitted";
     case "wrap_approved": return "Wrap approved";

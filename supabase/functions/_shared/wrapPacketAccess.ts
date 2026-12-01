@@ -103,6 +103,11 @@ export async function authorizeWrapPacketCaller(args: {
   authHeader: string | null | undefined;
   userClientFor: (token: string) => UserClient;
   nowMs?: number;
+  /**
+   * Roles that pass step 4. Defaults to WRAP_PACKET_ROLES, so submit-wrap-packet is unchanged. mc-referral-send passes
+   * its own list (the MasterCare Long-Term track roles) and reuses steps 1-3 exactly as they are.
+   */
+  roles?: readonly string[];
 }): Promise<Allowed | Refused> {
   const token = extractBearer(args.authHeader);
   if (!token) return { ok: false, reason: "no_credentials" };
@@ -144,7 +149,7 @@ export async function authorizeWrapPacketCaller(args: {
 
   const role = resolveRole(profile!.role, rows[0]?.assigned_role);
   if (!role) return { ok: false, reason: "no_role" };
-  if (!WRAP_PACKET_ROLES.includes(role)) return { ok: false, reason: "role_not_allowed" };
+  if (!(args.roles ?? WRAP_PACKET_ROLES).includes(role)) return { ok: false, reason: "role_not_allowed" };
 
   return { ok: true, userId, email, role };
 }

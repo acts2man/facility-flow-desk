@@ -108,7 +108,7 @@ const MUTATIONS: { guard: string; attack: keyof typeof ATTACKS; m: Mutation }[] 
   { guard: "the caller check is skipped", attack: "the anon key sends a packet",
     m: { file: "submit-wrap-packet/index.ts", find: "if (!access.ok) {", replace: "if (false as boolean) {" } },
   { guard: "the role list is not consulted", attack: "a placement agent sends a packet",
-    m: { file: "_shared/wrapPacketAccess.ts", find: 'if (!WRAP_PACKET_ROLES.includes(role)) return { ok: false, reason: "role_not_allowed" };', replace: "" } },
+    m: { file: "_shared/wrapPacketAccess.ts", find: 'if (!(args.roles ?? WRAP_PACKET_ROLES).includes(role)) return { ok: false, reason: "role_not_allowed" };', replace: "" } },
   { guard: "compliance_manager is put back on the role list", attack: "a compliance manager (Team Lead) sends a packet",
     m: { file: "_shared/wrapPacketAccess.ts", find: '  "office_manager",\n', replace: '  "office_manager",\n  "compliance_manager",\n' } },
   { guard: "an inactive profile is allowed", attack: "an inactive login sends a packet",
