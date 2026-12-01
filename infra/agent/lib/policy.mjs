@@ -113,6 +113,24 @@ export const HARD_DENY_GLOBS = [
   // than being folded into the billing globs: striking any line is a one-line
   // change, and `rule: "oversight-control"` says in the refusal which bucket
   // stopped the work.
+  // (2b) Dependencies and build configuration: BLOCKED, not review.
+  //
+  // The review tier works because a person reads the diff before the change
+  // takes effect. That is not true here: CI runs `npm ci` and the build on the
+  // pull request branch, so a dependency or a build-config change EXECUTES
+  // before anyone looks at it - an install script runs at install time, and a
+  // vite or eslint config runs at build time. "A person merges it" is not a
+  // control over code that has already run.
+  "package.json", "package-lock.json", "bun.lock", "bun.lockb", "pnpm-lock.yaml", "yarn.lock",
+  "vite.config.js", "vitest.config.js", "eslint.config.js", "jsconfig.json",
+  "tailwind.config.js", "postcss.config.js",
+  // Git plumbing, for the same reason one step further back: a .gitattributes
+  // can mark a path binary so its diff is not rendered, and a .gitignore can
+  // keep a file out of the change set entirely. Both defeat the review that the
+  // review tier depends on, so neither can be review tier itself.
+  "**/.gitattributes", "**/.gitignore", "**/.gitmodules", "**/.dockerignore", "**/.git*",
+  ".gitignore", ".gitattributes", ".dockerignore",
+  // Generated and vendored trees: nothing to review, and never the fix.
   "**/node_modules/**", "**/dist/**",
 ];
 
@@ -135,14 +153,9 @@ export const OVERSIGHT_CONTROL_GLOBS = [
   "src/lib/taskApprovals.js",
   // how every query is made, and what is served to every browser
   "src/api/**", "src/lib/supabaseClient.js", "src/lib/supabaseConfig.js", "public/**",
-  // Dependencies and build/deploy configuration. Same reason as public/**: they
-  // decide what actually ships to every browser, and a dependency added here
-  // runs on merge. Not a feature, and not something a ticket needs.
-  "package.json", "package-lock.json", "bun.lock", "bun.lockb", "pnpm-lock.yaml", "yarn.lock",
-  "vite.config.js", "vitest.config.js", "eslint.config.js", "jsconfig.json",
-  "tailwind.config.js", "postcss.config.js", "netlify.toml", "vercel.json", "index.html",
-  "**/.gitattributes", "**/.gitignore", "**/.gitmodules", "**/.dockerignore", "**/.git*",
-  ".gitignore", ".gitattributes", ".dockerignore",
+  // Deploy-time configuration: it changes what is served, but only once the
+  // change is merged, so a human merge is a real control here.
+  "netlify.toml", "vercel.json", "index.html",
 ];
 
 const OVERSIGHT_CONTROL_LOWER = OVERSIGHT_CONTROL_GLOBS.map((g) => g.toLowerCase());
@@ -318,9 +331,7 @@ export function protectedReason(path) {
   if (matchesAny(BILLING_CORE_GLOBS, path) || matchesAny(BILLING_CORE_GLOBS.map((g) => g.toLowerCase()), path.toLowerCase())) {
     return { rule: "billing-core", why: "this code directly drives resident billing (invoices, payments, billing profiles, payer rules, hold evaluation or schema); a person must make this change" };
   }
-  if (matchesAny(OVERSIGHT_CONTROL_GLOBS, path) || matchesAny(OVERSIGHT_CONTROL_LOWER, path.toLowerCase())) {
-    return { rule: "oversight-control", why: "this decides who may do what, who the caller is, or what every browser is served; a person must make this change" };
-  }
+
   const segs = path.split("/");
   const dir = segs.slice(0, -1).find((sgm) => SENSITIVE_SEGMENT_REGEX.test(sgm));
   if (dir) return { rule: "sensitive-dir", why: `directory "${dir}" holds money, access or executive-only code` };
@@ -328,6 +339,47 @@ export function protectedReason(path) {
   if (NAME_DENY_REGEX.test(base) || nameTokens(base).some((t) => DENY_TOKENS.has(t))) return { rule: "name-deny", why: "the file name suggests money, credentials or access control" };
   if (matchesAny(PROTECTED_TEST_GLOBS, path)) return { rule: "protected-test", why: "this test guards security or the agent and is never edited" };
   return null;
+}
+
+/**
+ * TWO TIERS, not a wall (owner decision, 2026-12-01).
+ *
+ * The old model had one question - may the agent touch this file? - and every
+ * answer but "yes" stopped the work and sent a decision back to the owner. That
+ * is what made the AI Developer feel like it needed a chaperone: it could not
+ * even draft a change to a permission map, so a ticket that needed one died as
+ * a question rather than arriving as a reviewable pull request.
+ *
+ * There are really two different questions, and they deserve different answers:
+ *
+ *   blocked - the agent must not change this at all. Resident billing (it can
+ *             halt someone's invoice), the agent's own rules and switches (it
+ *             could delete the billing stop before any human sees a diff), and
+ *             secrets (disclosed on push, merged or not).
+ *
+ *   review  - the agent MAY investigate, implement, test and open a pull
+ *             request. What it may not do is release it by itself: the gate
+ *             holds it for a human merge. Authorization, sign-in, MFA, "view
+ *             as", the data layer, resident SSNs, anything served to every
+ *             browser, and build and deploy configuration.
+ *
+ *   open    - full autonomy, through to production.
+ *
+ * The owner sees finished work on the review tier instead of a question, and
+ * sees nothing at all on the open tier.
+ */
+export function reviewReason(path) {
+  if (matchesAny(OVERSIGHT_CONTROL_GLOBS, path) || matchesAny(OVERSIGHT_CONTROL_LOWER, path.toLowerCase())) {
+    return { rule: "oversight-control", why: "the agent may implement this, but a person merges it: it decides who may do what, who the caller is, or what every browser is served" };
+  }
+  return null;
+}
+
+/** "blocked" | "review" | "open" for one path. */
+export function changeTier(path) {
+  if (protectedReason(path)) return "blocked";
+  if (reviewReason(path)) return "review";
+  return "open";
 }
 
 /** Added lines matching these are refused in every task. */

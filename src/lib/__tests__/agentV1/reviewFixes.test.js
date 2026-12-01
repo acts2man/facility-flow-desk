@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import http from "node:http";
 import { spawnSync } from "node:child_process";
-import { protectedReason, evaluatePatch, unusualPathReason } from "../../../../infra/agent/lib/policy.mjs";
+import { protectedReason, evaluatePatch, unusualPathReason, changeTier } from "../../../../infra/agent/lib/policy.mjs";
 import { validateTask } from "../../../../infra/agent/lib/task.mjs";
 import { countAssertions, countCases, evaluateTestChanges } from "../../../../infra/agent/lib/testPolicy.mjs";
 import { redOk, greenOk } from "../../../../infra/agent/lib/vitestJson.mjs";
@@ -23,9 +23,7 @@ describe("review #1: git attribute files cannot hide files from verification", (
   it("a task covering a directory still cannot add a nested .gitattributes", () => {
     const task = baseTask({ allowed_paths: ["src/components/residents/**"] });
     const r = evaluatePatch({ files: [f("src/components/residents/.gitattributes", { status: "added" })], task });
-    // Still refused; the rule is now oversight-control, since git plumbing and
-    // build config sit in that bucket rather than in the hard-deny list.
-    expect(r.violations.map((v) => v.rule)).toContain("oversight-control");
+    expect(r.violations.map((v) => v.rule)).toContain("hard-deny");
   });
   it("the verification archive must list exactly the tree's files (export-ignore is detected)", () => {
     const { dir, sha } = tempRepo({ "src/a.js": "a\n", "src/b.js": "b\n" });
@@ -76,12 +74,22 @@ describe("review #5: more money / access / shell code is protected", () => {
   // a real effect - the billing path, the pay portal, SSNs and PIN-locked
   // documents, the approval flow, impersonation, MFA, the app shell and
   // anything served to every browser.
+  // Blocked outright: the billing path and the pay portal.
   it.each([
     "src/lib/autoApplyFunds.js", "src/lib/payerCanonical.js", "src/lib/payPortalClient.js",
+  ])("refuses %s", (p) => { expect(protectedReason(p), p).not.toBeNull(); });
+
+  // Review tier: the agent implements them, a person merges them. Approvals,
+  // PIN-locked documents, SSNs, the app shell, impersonation, MFA and anything
+  // served to every browser.
+  it.each([
     "src/lib/taskApprovals.js", "src/lib/pinLockedDocsApi.js", "src/lib/ssn.js",
     "src/App.jsx", "src/components/ViewAsPicker.jsx", "src/components/MfaEnrollment.jsx",
     "public/sw.js", "public/anything.js",
-  ])("refuses %s", (p) => { expect(protectedReason(p), p).not.toBeNull(); });
+  ])("lets the agent implement %s, held for a person", (p) => {
+    expect(protectedReason(p), p).toBeNull();
+    expect(changeTier(p), p).toBe("review");
+  });
 
   // Refused before only because of a word in the name or folder. No billing
   // effect and no access decision: a price helper, a label, a row, a card, a

@@ -51,7 +51,11 @@ describe("protected and sensitive paths are never released automatically", () =>
     "src/components/MfaEnrollment.jsx", "src/components/ViewAsPicker.jsx", "public/sw.js"];
   for (const filename of paths) it(`${filename} -> held`, () => {
     const d = decideRelease(goodFacts({ files: [testFile(), testFile({ filename })] }), policy);
-    expect(d.action).toBe("hold"); expect(codes(d).some((c) => ["FILE_PROTECTED", "FILE_NOT_ELIGIBLE", "FILE_UNUSUAL_PATH"].includes(c))).toBe(true); expect(d.definitive).toBe(true);
+    // Held either because the agent may not touch it at all (FILE_PROTECTED), or
+    // because it may implement it but a person merges it (HUMAN_MERGE_REQUIRED).
+    expect(d.action).toBe("hold");
+    expect(codes(d).some((c) => ["FILE_PROTECTED", "HUMAN_MERGE_REQUIRED", "FILE_NOT_ELIGIBLE", "FILE_UNUSUAL_PATH"].includes(c))).toBe(true);
+    expect(d.definitive).toBe(true);
   });
   // Owner decision, 2026-12-01: "literally only billing stops it". These were
   // held before and are releasable now. They are features, access rules and
@@ -127,7 +131,6 @@ describe("routine CRM work", () => {
     "src/pages/AIDeveloper.jsx", "src/components/support/GithubHandoffSettings.jsx",
     "supabase/functions/triggerCatchUpOnProfileCreate/index.ts",
     "src/components/billing/ChangePayerDialog.jsx",
-    "src/lib/permissions.js", "src/pages/Login.jsx", "src/AuthenticatedRoutes.jsx",
   ])("holds established controls in %s", filename => {
     expect(codes(decide(filename, ["return null;"]))).toContain("FILE_PROTECTED");
   });
@@ -141,8 +144,10 @@ describe("routine CRM work", () => {
     for (const filename of ["src/pages/Payments.jsx", "src/pages/CheckRegister.jsx", "src/lib/payrollThing.js"]) {
       expect(codes(decide(filename, ["const x = 1;"])), filename).not.toContain("FILE_PROTECTED");
     }
-    // Authorization is still a control.
-    expect(codes(decide("src/lib/permissions.js", ["const x = 1;"]))).toContain("FILE_PROTECTED");
+    // Authorization moved to the review tier: the agent may implement it, and
+    // the gate holds the result for a person instead of releasing it.
+    expect(codes(decide("src/lib/permissions.js", ["const x = 1;"]))).toContain("HUMAN_MERGE_REQUIRED");
+    expect(codes(decide("src/lib/permissions.js", ["const x = 1;"]))).not.toContain("FILE_PROTECTED");
   });
   it("holds added and removed references to automatic billing from ordinary pages", () => {
     const file = "src/pages/Facilities.jsx";

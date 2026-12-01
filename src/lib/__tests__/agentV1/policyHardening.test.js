@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { evaluatePatch, protectedReason, ALWAYS_FORBIDDEN_ADDED } from "../../../../infra/agent/lib/policy.mjs";
+import { evaluatePatch, protectedReason, ALWAYS_FORBIDDEN_ADDED, changeTier, reviewReason } from "../../../../infra/agent/lib/policy.mjs";
 import { evaluateTestChanges, countAssertions, isTestFile } from "../../../../infra/agent/lib/testPolicy.mjs";
 import { judgeChange } from "../../../../infra/agent/lib/judge.mjs";
 import { tempRepo, G, baseTask } from "./helpers.js";
@@ -19,20 +19,29 @@ describe("H1: protected paths cover money, finance, payroll, authorization and s
   // screens, and refusing them by directory is what blocked ordinary work.
   // What is still refused is code that drives resident billing, the agent's own
   // rules, secrets, and the controls that decide whether any of it applies.
+  // BLOCKED: the agent may not change these at all.
   it.each([
-    // the controls that decide who may do what, and who the caller is
-    ["src/lib/AuthContext.jsx", "oversight-control"], ["src/lib/authorizationPolicy.js", "oversight-control"],
-    ["src/lib/financeAccess.js", "oversight-control"], ["src/lib/facilityAccess.js", "oversight-control"],
-    ["src/lib/tabAccessConfig.js", "oversight-control"], ["src/components/ProtectedRoute.jsx", "oversight-control"],
-    ["src/components/PayrollAccessGuard.jsx", "oversight-control"], ["src/components/security/Gate.jsx", "oversight-control"],
-    ["src/contexts/Anything.jsx", "oversight-control"], ["SRC/LIB/PERMISSIONS.JS", "oversight-control"],
-    ["Package.json", "oversight-control"], ["public/sw.js", "oversight-control"],
     // code that drives resident billing
     ["src/components/billing/InvoiceList.jsx", "billing-core"], ["src/lib/computeNextInvoiceDate.js", "billing-core"],
     ["src/components/payer/PayerAliasFormDialog.jsx", "billing-core"],
-    // the agent's own rules
+    // the agent's own rules, and config that EXECUTES in CI before anyone reads it
     [".GitHub/workflows/a.yml", "hard-deny"], ["CLAUDE.md", "hard-deny"],
+    ["Package.json", "hard-deny"], ["vite.config.js", "hard-deny"],
   ])("refuses %s (%s)", (p, rule) => { expect(protectedReason(p)?.rule).toBe(rule); });
+
+  // REVIEW: the agent MAY implement these; the release gate holds them for a
+  // person to merge. Before 2026-12-01 these stopped the work entirely, which
+  // is what turned a ticket needing a permission change into a question.
+  it.each([
+    "src/lib/AuthContext.jsx", "src/lib/authorizationPolicy.js", "src/lib/financeAccess.js",
+    "src/lib/facilityAccess.js", "src/lib/tabAccessConfig.js", "src/components/ProtectedRoute.jsx",
+    "src/components/PayrollAccessGuard.jsx", "src/components/security/Gate.jsx",
+    "src/contexts/Anything.jsx", "SRC/LIB/PERMISSIONS.JS", "public/sw.js",
+  ])("lets the agent implement %s, and holds it for a person", (p) => {
+    expect(protectedReason(p), p).toBeNull();
+    expect(reviewReason(p)?.rule, p).toBe("oversight-control");
+    expect(changeTier(p), p).toBe("review");
+  });
 
   // These were refused before purely because of a word in the path. They are
   // screens, helpers and labels with no billing effect, and they are the

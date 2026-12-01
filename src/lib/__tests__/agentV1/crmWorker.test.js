@@ -80,7 +80,7 @@ describe("investigation report -> implementation task", () => {
     expect(validateTask(r.task).ok).toBe(true);
   });
   it.each([
-    ["a protected file", { proposed_allowed_paths: ["src/lib/permissions.js", REQ] }, /protected|outside/],
+    ["a protected file", { proposed_allowed_paths: ["src/lib/computeNextInvoiceDate.js", REQ] }, /protected|outside/],
     ["another area's directory", { proposed_allowed_paths: ["src/components/residents/X.jsx", REQ] }, /outside the Tasks area/],
     ["a nested directory", { proposed_allowed_paths: ["src/components/tasks/deep/X.jsx", REQ] }, /outside/],
     ["a wildcard", { proposed_allowed_paths: ["src/components/tasks/*.jsx", REQ] }, /wildcard/],
