@@ -38,14 +38,38 @@ describe("the reference change (PR #1052 shape) is eligible", () => {
 });
 
 describe("protected and sensitive paths are never released automatically", () => {
-  const paths = ["supabase/migrations/20261118000000_x.sql", "supabase/functions/ai-dev-github/index.ts", "src/components/billing/PniTransactionDialog.jsx", "src/lib/paymentRules.js", "src/lib/permissions.js", "src/lib/payrollThing.js",
+  // Still held after the 2026-12-01 stop-line change. Three groups: code that
+  // drives resident billing, the agent's own rules and switches, and paths the
+  // release policy's own eligible-paths list does not cover (build config,
+  // the data layer) - that second allowlist is a separate gate and is unchanged.
+  const paths = ["supabase/migrations/20261118000000_x.sql", "supabase/functions/ai-dev-github/index.ts", "src/components/billing/PniTransactionDialog.jsx",
+    "supabase/functions/triggerCatchUpOnProfileCreate/index.ts", "supabase/functions/pay-portal/index.ts", "src/lib/computeNextInvoiceDate.js",
     "src/api/supabaseEntities.js", ".github/workflows/care-hub-release-gate.yml", ".github/workflows/care-hub-pr.yml", ".claude/settings.json", ".claude/agents/crm-engineer.md", "scripts/agent/release-gate.mjs", "scripts/agent/release-policy.json",
-    "infra/agent/lib/policy.mjs", "package.json", "package-lock.json", "vite.config.js", "netlify.toml", "public/_redirects", "CLAUDE.md", "docs/agent/AUTO_RELEASE.md", ".env", ".env.production", "src/lib/__tests__/lockFour.test.js", "src/components/payments/__tests__/x.test.js",
-    "src/pages/CheckRegister.jsx", "src/lib/authHelpers.js", "src/lib/residentSsn.js"];
+    "infra/agent/lib/policy.mjs", "package.json", "package-lock.json", "vite.config.js", "netlify.toml", "public/_redirects", "CLAUDE.md", "docs/agent/AUTO_RELEASE.md", ".env", ".env.production", "src/lib/__tests__/lockFour.test.js",
+    "src/pages/AIDeveloper.jsx", "src/components/support/GithubHandoffSettings.jsx",
+    "src/lib/permissions.js", "src/lib/authHelpers.js", "src/lib/residentSsn.js",
+    "src/components/MfaEnrollment.jsx", "src/components/ViewAsPicker.jsx", "public/sw.js"];
   for (const filename of paths) it(`${filename} -> held`, () => {
     const d = decideRelease(goodFacts({ files: [testFile(), testFile({ filename })] }), policy);
     expect(d.action).toBe("hold"); expect(codes(d).some((c) => ["FILE_PROTECTED", "FILE_NOT_ELIGIBLE", "FILE_UNUSUAL_PATH"].includes(c))).toBe(true); expect(d.definitive).toBe(true);
   });
+  // Owner decision, 2026-12-01: "literally only billing stops it". These were
+  // held before and are releasable now. They are features, access rules and
+  // payroll/register screens - none of them creates, alters or halts a
+  // resident's invoice. Listed explicitly rather than simply deleted, so the
+  // widening is visible in the test file and not just absent from it.
+  //
+  // Authorization, sign-in, MFA, "view as", the data layer, the service worker
+  // and resident SSNs are NOT here: they are held by OVERSIGHT_CONTROL_GLOBS,
+  // the one bucket that goes beyond the owner's words. See that list.
+  const greenlit = ["src/lib/paymentRules.js", "src/lib/payrollThing.js", "src/pages/CheckRegister.jsx",
+    "src/pages/Payments.jsx", "src/components/payments/__tests__/x.test.js",
+    "src/lib/pricing.js", "src/lib/rates.js", "src/lib/navConfig.js"];
+  for (const filename of greenlit) it(`${filename} -> released`, () => {
+    const d = decideRelease(goodFacts({ files: [testFile(), testFile({ filename })] }), policy);
+    expect(codes(d)).not.toContain("FILE_PROTECTED");
+  });
+
   it("a path trick or odd name is held", () => {
     for (const filename of ["src/lib/__tests__/../../../package.json", "src/lib/__tests__/a‮.test.js", "/etc/passwd", "src//lib/__tests__/x.test.js"])
       expect(decideRelease(goodFacts({ files: [testFile({ filename })] }), policy).action).toBe("hold");
@@ -97,12 +121,28 @@ describe("routine CRM work", () => {
   ])("allows ordinary changes in %s", (filename, line) => {
     expect(decide(filename, [line])).toMatchObject({ action: "merge", category: "frontend_allowlist" });
   });
+  // What still counts as a control after 2026-12-01: the agent's own rules and
+  // switches, and code that drives resident billing.
   it.each([
-    "src/lib/permissions.js", "src/pages/AIDeveloper.jsx", "src/pages/Login.jsx",
-    "src/components/support/GithubHandoffSettings.jsx", "src/AuthenticatedRoutes.jsx",
-    "supabase/functions/triggerCatchUpOnProfileCreate/index.ts", "src/pages/Payments.jsx",
+    "src/pages/AIDeveloper.jsx", "src/components/support/GithubHandoffSettings.jsx",
+    "supabase/functions/triggerCatchUpOnProfileCreate/index.ts",
+    "src/components/billing/ChangePayerDialog.jsx",
+    "src/lib/permissions.js", "src/pages/Login.jsx", "src/AuthenticatedRoutes.jsx",
   ])("holds established controls in %s", filename => {
     expect(codes(decide(filename, ["return null;"]))).toContain("FILE_PROTECTED");
+  });
+
+  // Green-lit by the owner on 2026-12-01: authorization, the login shell and
+  // the payments SCREEN are no longer "controls" for this purpose. Note
+  // src/AuthenticatedRoutes.jsx is still held, but by the release policy's own
+  // eligible-paths list (FILE_NOT_ELIGIBLE) rather than by protection - a
+  // separate gate this change does not touch.
+  it("no longer treats the payments screen or payroll as protected", () => {
+    for (const filename of ["src/pages/Payments.jsx", "src/pages/CheckRegister.jsx", "src/lib/payrollThing.js"]) {
+      expect(codes(decide(filename, ["const x = 1;"])), filename).not.toContain("FILE_PROTECTED");
+    }
+    // Authorization is still a control.
+    expect(codes(decide("src/lib/permissions.js", ["const x = 1;"]))).toContain("FILE_PROTECTED");
   });
   it("holds added and removed references to automatic billing from ordinary pages", () => {
     const file = "src/pages/Facilities.jsx";

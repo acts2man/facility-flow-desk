@@ -61,7 +61,7 @@ describe("guard hook decisions", () => {
     for (const c of bad) expect(decideBash({ command: c, branch: "claude/x", changedFiles: [], pushedFiles: [] }).allow, c).toBe(false);
   });
   it("bash: commit and push are refused while any changed file is protected", () => {
-    expect(decideBash({ command: "git commit -am x", branch: "claude/x", changedFiles: ["src/lib/ok.js", "src/lib/paymentRules.js"] }).allow).toBe(false);
+    expect(decideBash({ command: "git commit -am x", branch: "claude/x", changedFiles: ["src/lib/ok.js", "src/lib/invoiceBalance.js"] }).allow).toBe(false);
     expect(decideBash({ command: "git push -u origin HEAD", branch: "claude/x", pushedFiles: ["src/lib/ok.js", ".github/workflows/x.yml"] }).allow).toBe(false);
     expect(decideBash({ command: "git push -u origin HEAD", branch: "main", pushedFiles: [] }).allow).toBe(false);
   });
