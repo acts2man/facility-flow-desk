@@ -40,9 +40,18 @@ const COCKPIT = stripComments(read("src/components/leads/CockpitHeader.jsx"));
 const BANNER = stripComments(read("src/components/leads/NextBestActionBanner.jsx"));
 const MIGRATION = read("supabase/migrations/20261118145747_mc_lt_track_foundation.sql");
 
-const THE_SIX_RPCS = [
+// THE allow-list of RPCs the client may name. Adding one is a DELIBERATE act:
+// the test below fails until the name is added here, so a new door into the
+// track cannot appear by accident.
+//
+//   PR 2 (#1066) shipped six — the lead-page card's reads and writes.
+//   PR 3 adds the SEVENTH, mc_lt_track_list: the bulk READ behind the pipeline
+//   board and the Work list (migration 20261201040612). It is a read only — it
+//   takes no p_dry_run because it writes nothing.
+const THE_SEVEN_RPCS = [
   "mc_lt_track_get", "mc_lt_track_start", "mc_lt_track_advance",
   "mc_lt_record_navigator", "mc_lt_log_attempt", "mc_lt_record_decision",
+  "mc_lt_track_list",
 ];
 
 // Real alias rows (ids and canonicals read from live 2026-11-18).
@@ -68,11 +77,11 @@ const trackAt = (stage, extra = {}) => ({
 });
 
 describe("the API file is the only door, and it is RPC-only", () => {
-  it("names exactly the six RPCs and no other", () => {
+  it("names exactly the seven RPCs and no other", () => {
     const called = [...API_CODE.matchAll(/supabase\.rpc\(\s*"([a-z_]+)"/g)].map((m) => m[1]);
     const viaHelper = [...API_CODE.matchAll(/dryThenReal\(\s*"([a-z_]+)"/g)].map((m) => m[1]);
     const all = new Set([...called, ...viaHelper]);
-    expect([...all].sort()).toEqual([...THE_SIX_RPCS].sort());
+    expect([...all].sort()).toEqual([...THE_SEVEN_RPCS].sort());
   });
 
   it("never reads or writes a table, a view or storage", () => {
@@ -98,9 +107,13 @@ describe("the API file is the only door, and it is RPC-only", () => {
     for (const fn of ["mc_lt_track_start", "mc_lt_track_advance", "mc_lt_record_navigator", "mc_lt_log_attempt", "mc_lt_record_decision"]) {
       expect(API_CODE, fn).toContain(`dryThenReal("${fn}"`);
     }
-    // the only bare (non-dry-run-first) calls are the read and the explicit preview
+    // The only bare (non-dry-run-first) calls are the two reads and the explicit
+    // preview. mc_lt_track_list joins this list in PR 3: it is `stable`, writes
+    // nothing and has no p_dry_run to run first.
     const bare = [...API_CODE.matchAll(/supabase\.rpc\(\s*"([a-z_]+)"/g)].map((m) => m[1]);
-    expect([...new Set(bare)].sort()).toEqual(["mc_lt_track_advance", "mc_lt_track_get"]);
+    expect([...new Set(bare)].sort()).toEqual([
+      "mc_lt_track_advance", "mc_lt_track_get", "mc_lt_track_list",
+    ]);
     expect(API_CODE).toMatch(/export async function previewAdvance[\s\S]*?p_dry_run: true/);
   });
 
@@ -502,17 +515,28 @@ describe("nextBestAction: MC-LT leads change, every other lead does not", () => 
   });
 });
 
-describe("what PR 2 does NOT touch", () => {
+describe("what PR 2 and PR 3 do NOT touch", () => {
   const changed = [
     "src/lib/mcLongTermTrackApi.js", "src/lib/mcLongTermTrackView.js",
-    "src/hooks/useMcLtTrack.js", "src/hooks/useUserNamesById.js",
+    "src/hooks/useMcLtTrack.js", "src/hooks/useMcLtTrackList.js",
+    "src/hooks/useUserNamesById.js",
     "src/components/leads/MasterCareLongTermCard.jsx",
+    "src/components/pipeline/McLtStageChip.jsx",
   ];
 
-  it("adds no migration and no SQL file", () => {
+  it("the whole feature is still only TWO migrations: PR 1's, and PR 3's reader", () => {
+    // PR 2 added none. PR 3 adds exactly ONE — 20261201040612, the bulk reader
+    // mc_lt_track_list — and must not alter PR 1's file, which is already
+    // applied in live (ledger row created_by = null, 2026-11-18).
     const files = fs.readdirSync(path.join(root, "supabase/migrations")).filter((f) => f.endsWith(".sql"));
     expect(files.filter((f) => f.startsWith("20261118145747"))).toHaveLength(1); // PR 1's, unchanged
-    expect(files.filter((f) => /^2026111[89]/.test(f) && f.includes("mc_lt"))).toHaveLength(1);
+    // Narrowed to "mc_lt_track": an older, unrelated migration
+    // (20260914152106_ensure_mc_lt_billing_on_wrap.sql, a 2026-09 billing fix)
+    // also carries "mc_lt" in its name and has nothing to do with this track.
+    expect(files.filter((f) => f.includes("mc_lt_track")).sort()).toEqual([
+      "20261118145747_mc_lt_track_foundation.sql",
+      "20261201040612_mc_lt_track_list.sql",
+    ]);
   });
 
   it("no new file imports payerCanonical, permissions or the payout code directly", () => {
@@ -525,14 +549,17 @@ describe("what PR 2 does NOT touch", () => {
     }
   });
 
-  it("the mobile lead page and the pipeline board are not in this PR", () => {
-    // Stated plainly in the PR body: MobileLeadDetail, MobilePipeline and the
-    // desktop Work list rows keep today's behaviour. A bulk reader RPC does not
-    // exist yet (PR 1 shipped only mc_lt_track_get(lead_id)), so wiring a board
-    // row would be one request per row.
-    for (const f of ["src/pages/MobileLeadDetail.jsx", "src/pages/MobilePipeline.jsx",
-      "src/components/pipeline/PipelineWorkRow.jsx", "src/components/pipeline/PipelineWorkList.jsx",
-      "src/pages/Pipeline.jsx"]) {
+  it("the MOBILE pages are still not wired", () => {
+    // PR 2 left the desktop board and Work list alone too, because the only
+    // reader was mc_lt_track_get(lead_id) — one request per row. PR 3 adds the
+    // bulk reader and wires those desktop surfaces (pinned in the PR 3 block
+    // of mcLongTermTrackPipeline.test.js).
+    //
+    // The MOBILE pages are STILL out of scope and keep today's behaviour
+    // exactly: MobilePipeline shares no component with the desktop board (it is
+    // a standalone flat list with its own markup), and MobileLeadDetail does
+    // not render the card. Neither may name the track.
+    for (const f of ["src/pages/MobileLeadDetail.jsx", "src/pages/MobilePipeline.jsx"]) {
       expect(stripComments(read(f)), f).not.toMatch(/mcLt|mc_lt|MasterCareLongTerm/);
     }
   });
