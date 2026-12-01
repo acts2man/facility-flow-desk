@@ -1,0 +1,121 @@
+// The two-tier stop line (owner decision, 2026-12-01).
+//
+// Before this, protection asked one question - may the agent touch this file? -
+// and every answer but "yes" ended the work and sent a decision back to the
+// owner. A ticket that needed a permission change died as a question instead of
+// arriving as a reviewable pull request.
+//
+// Now there are three answers, and this file is the contract:
+//
+//   blocked - the agent must not write it at all
+//   review  - the agent writes it; the release gate holds it for a human merge
+//   open    - full autonomy, through to production
+//
+// Each case names WHY, because the line between blocked and review is not
+// "how scary is this file" - it is whether a human reading the diff before the
+// merge is actually a control. Where the change executes before anyone reads
+// it (CI installs and builds, git plumbing that hides a diff), a later merge
+// is no protection at all, so those are blocked rather than review.
+import { describe, it, expect } from "vitest";
+import { changeTier, protectedReason, reviewReason } from "../../../../infra/agent/lib/policy.mjs";
+import { classifyChange } from "../../../../scripts/agent/lib/releasePolicy.mjs";
+
+const BLOCKED = [
+  ["src/lib/computeNextInvoiceDate.js", "decides when a resident's next invoice falls due"],
+  ["src/components/billing/ChangePayerDialog.jsx", "changes which payer a resident is billed under"],
+  ["src/components/billing/InvoiceList.jsx", "updates and deletes invoices"],
+  ["supabase/migrations/20260101000000_x.sql", "schema can halt billing outright"],
+  ["supabase/functions/triggerCatchUpOnProfileCreate/index.ts", "fires catch-up invoicing"],
+  ["scripts/agent/hooks/guard.mjs", "the agent's own guard: it could delete the billing stop mid-run"],
+  [".github/workflows/care-hub-pr.yml", "the workflow that runs the checks"],
+  ["CLAUDE.md", "the rules the agent is told to follow"],
+  ["src/pages/AIDeveloper.jsx", "the agent's own switches"],
+  [".env.production", "a secret is disclosed on push, merged or not"],
+  ["deploy/key.pem", "same: disclosure is not undone by a revert"],
+  ["package.json", "npm ci runs install scripts on the PR branch, before anyone reads the diff"],
+  ["package-lock.json", "same"],
+  ["vite.config.js", "executes at build time in CI, before review"],
+  ["eslint.config.js", "same"],
+  ["src/lib/.gitattributes", "can mark a path binary so its diff is never rendered"],
+  ["a/b/.gitignore", "can keep a file out of the change set entirely"],
+];
+
+const REVIEW = [
+  ["src/lib/permissions.js", "who may do what"],
+  ["src/lib/authHelpers.js", "who the caller is"],
+  ["src/lib/AuthContext.jsx", "impersonation state"],
+  ["src/lib/financeAccess.js", "an access decision"],
+  ["src/pages/Login.jsx", "sign-in"],
+  ["src/AuthenticatedRoutes.jsx", "the route gate"],
+  ["src/components/MfaEnrollment.jsx", "MFA"],
+  ["src/components/ViewAsPicker.jsx", "view as"],
+  ["src/lib/residentSsn.js", "resident SSNs"],
+  ["src/lib/pinLockedDocsApi.js", "PIN-locked documents"],
+  ["src/api/supabaseEntities.js", "how every query is made"],
+  ["public/sw.js", "served to every browser"],
+  ["netlify.toml", "deploy-time config: takes effect only once merged"],
+];
+
+const OPEN = [
+  ["src/pages/Payments.jsx", "a screen"],
+  ["src/pages/CheckRegister.jsx", "a screen"],
+  ["src/components/finance/InsuranceReport.jsx", "a report"],
+  ["src/lib/insuranceCarrierFilter.js", "a filter helper"],
+  ["src/components/collections/Queue.jsx", "a queue screen"],
+  ["src/components/payroll/Run.jsx", "payroll is not resident billing"],
+  ["src/lib/invoiceFormatting.js", "formatting only"],
+  ["src/lib/pricing.js", "a money-ish NAME with no billing effect"],
+];
+
+describe("the two-tier stop line", () => {
+  it.each(BLOCKED)("blocks %s (%s)", (path) => {
+    expect(changeTier(path), path).toBe("blocked");
+    expect(protectedReason(path), path).not.toBeNull();
+  });
+
+  it.each(REVIEW)("lets the agent implement %s, held for a person (%s)", (path) => {
+    expect(changeTier(path), path).toBe("review");
+    expect(protectedReason(path), path).toBeNull();
+    expect(reviewReason(path)?.rule, path).toBe("oversight-control");
+  });
+
+  it.each(OPEN)("gives %s full autonomy (%s)", (path) => {
+    expect(changeTier(path), path).toBe("open");
+    expect(protectedReason(path), path).toBeNull();
+    expect(reviewReason(path), path).toBeNull();
+  });
+
+  it("a path is never both blocked and review, and the tier always agrees with the reasons", () => {
+    for (const [path] of [...BLOCKED, ...REVIEW, ...OPEN]) {
+      const blocked = !!protectedReason(path);
+      const review = !!reviewReason(path);
+      expect(blocked && review, `${path} is in both lists`).toBe(false);
+      expect(changeTier(path)).toBe(blocked ? "blocked" : review ? "review" : "open");
+    }
+  });
+});
+
+// The whole point: "the agent may write it" must not become "the agent may ship it".
+describe("the release gate enforces the tiers", () => {
+  const cfg = { frontend: { allowlist: ["src/**/*.jsx", "src/**/*.js"] } };
+  const file = (filename) => ({ filename, status: "modified", additions: 1, deletions: 0, patch: "+const x = 1;" });
+  const codes = (f) => classifyChange([file(f)], cfg).blockers.map((b) => b.code);
+
+  it("holds every review-tier file for a human merge, and says so", () => {
+    for (const [path] of REVIEW.filter(([p]) => /\.(js|jsx)$/.test(p))) {
+      expect(codes(path), path).toContain("HUMAN_MERGE_REQUIRED");
+      expect(codes(path), path).not.toContain("FILE_PROTECTED");
+    }
+  });
+
+  it("still refuses blocked files outright", () => {
+    expect(codes("src/lib/computeNextInvoiceDate.js")).toContain("FILE_PROTECTED");
+    expect(codes("src/lib/computeNextInvoiceDate.js")).not.toContain("HUMAN_MERGE_REQUIRED");
+  });
+
+  it("releases open work with no blocker at all", () => {
+    for (const [path] of OPEN.filter(([p]) => /\.(js|jsx)$/.test(p))) {
+      expect(codes(path), path).toEqual([]);
+    }
+  });
+});

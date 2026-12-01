@@ -108,7 +108,9 @@ describe("the gate's verdict comes from the diff", () => {
     [".github/workflows/care-hub-pr.yml", "the workflow that runs this very check"],
     ["scripts/agent/pr-policy-check.mjs", "the script that decides the check"],
     ["scripts/agent/release-policy.json", "the release gate's trusted policy"],
-    ["src/lib/permissions.js", "the permission map"],
+    ["src/lib/computeNextInvoiceDate.js", "when a resident's next invoice falls due"],
+    ["src/components/billing/ChangePayerDialog.jsx", "which payer a resident is billed under"],
+    ["src/components/billing/InvoiceList.jsx", "deletes invoices, despite reading as a list"],
     ["infra/agent/lib/policy.mjs", "the protected-path policy itself"],
     ["CLAUDE.md", "the project briefing"],
     ["docs/agent/NOTES.md", "the agent documentation"],
@@ -119,9 +121,10 @@ describe("the gate's verdict comes from the diff", () => {
 
   it("a protected change hidden among ordinary ones is still caught", () => {
     const { findings } = verdictOn("fix/mixed", {
-      "src/pages/Thing.jsx": "// a\n", "src/lib/harmless.js": "// b\n", "src/lib/permissions.js": "// the real payload\n",
+      "src/pages/Thing.jsx": "// a\n", "src/lib/harmless.js": "// b\n",
+      "src/lib/computeNextInvoiceDate.js": "// the real payload\n",
     });
-    expect(findings.map((f) => f.path)).toEqual(["src/lib/permissions.js"]);
+    expect(findings.map((f) => f.path)).toEqual(["src/lib/computeNextInvoiceDate.js"]);
   });
 
   it("deleting a file needs a person, whatever the file is", () => {

@@ -427,7 +427,7 @@
     {
       "id": "protected-paths-are-never-auto-released",
       "topic": "release",
-      "statement": "The independent release gate can merge eligible tests and routine application changes across the configured source areas. It holds changes to core access control, automatic billing operations and settings, manual money movement, migrations, edge functions, agent controls and deployment configuration. Use of an existing authorized save operation for a discharge comment is routine application work. Changes to the gate or its policy require review. Eligible workflows use the frontend_allowlist category. Test-only changes still use test_only and may not remove existing assertions. The named manual-posting files may be drafted and remain blocked for automatic release under MANUAL_BILLING_REVIEW.",
+      "statement": "The release gate merges eligible tests and routine application changes. Since 2026-12-01 paths fall in THREE tiers, not two. blocked: the agent must not write it - resident billing (the files that create or alter invoices, payments, billing profiles or payer rules, the engine, hold evaluation, migrations and the billing edge functions), the agent's own rules and switches (CLAUDE.md, docs/agent, .github, .claude, infra, scripts, the AI Developer pages), secrets, and anything that EXECUTES before a human reads the diff (package.json, lockfiles, vite/vitest/eslint config, git plumbing). review: the agent DOES implement it and opens a pull request, but the gate holds it with HUMAN_MERGE_REQUIRED - the permission map and access helpers, sign-in, the route gate, MFA, view-as, the data layer, resident SSNs, PIN-locked documents, public/, and deploy config. open: full autonomy to production. A money-ish name or folder protects nothing; effect does. Review-tier work still forces needs_elevated_review and must appear in proposed_allowed_paths, because the agent writes it.",
       "provenance": "verified_code",
       "domains": [
         "system-support"
@@ -440,11 +440,11 @@
         },
         {
           "path": "infra/agent/lib/policy.mjs",
-          "sha": "a90bdae1083b896ded6f0085ec298475bba1d7d9"
+          "sha": "f9e501bf5663b16f130f4ebf560927e62aeef5ee"
         },
         {
           "path": "scripts/agent/lib/releasePolicy.mjs",
-          "sha": "84e5876caa1f0a6cc8f43f874b09ecc50d3ca276"
+          "sha": "4106518933a19cbba6c1e12f18726c3595f7f621"
         }
       ],
       "added_at": "2026-11-17",
