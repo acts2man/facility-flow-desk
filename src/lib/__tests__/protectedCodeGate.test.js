@@ -146,3 +146,20 @@ describe("the gate's verdict comes from the diff", () => {
     expect(findings).toEqual([]);
   });
 });
+
+describe("finance report paths", () => {
+  it("allows the report work and keeps invoice and payment code protected", async () => {
+    const { protectedReason, requiresManualBillingReview } = await import("../../../infra/agent/lib/policy.mjs");
+    const { classifyChange } = await import("../../../scripts/agent/lib/releasePolicy.mjs");
+    for (const file of ["src/pages/FinanceReports.jsx", "src/components/finance/InsuranceReport.jsx",
+      "src/components/finance/ReportSmartFilter.jsx", "src/components/finance/__tests__/ReportSmartFilter.test.jsx"]) {
+      expect(protectedReason(file)).toBeNull();
+    }
+    expect(protectedReason("src/lib/invoiceDueDate.js")).not.toBeNull();
+    expect(requiresManualBillingReview("src/components/billing/PostPaymentSplitDialog.jsx")).toBe(true);
+    const config = { frontend: { allowlist: ["src/pages/**/*.jsx"] } };
+    const file = { filename: "src/pages/FinanceReports.jsx", status: "modified", additions: 1, deletions: 0 };
+    expect(classifyChange([{ ...file, patch: "+const filtered = rows.filter(matchesSearch);" }], config).category).toBe("frontend_allowlist");
+    expect(classifyChange([{ ...file, patch: "+row.next_invoice_date = next;" }], config).blockers.map(x => x.code)).toContain("AUTOMATIC_BILLING_REVIEW");
+  });
+});
