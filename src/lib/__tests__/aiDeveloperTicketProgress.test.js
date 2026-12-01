@@ -100,3 +100,12 @@ describe("help-ticket recovery actions", () => {
     expect(next(retired, 900_000).label).toBe("Check assessment dispatch");
   });
 });
+
+it("keeps a historical protection flag from blocking a training reply or disguising a question", () => {
+  const row = { ...base, protected_review: true, link: { ...base.link, status: "assessed" },
+    assessment: { classification: "training_request", recommendation: "training_reply", protected_area: true } };
+  expect(ticketNextStep(row, ticketProgress(row), Date.now()).target).toBe("reporter");
+  const question = { ...row, assessment: { ...row.assessment, questions: ["Which screen?"] } };
+  expect(ticketProgress(question).label).toBe("Waiting for clarification");
+  expect(ticketNextStep(question, ticketProgress(question), Date.now()).target).toBe("questions");
+});
