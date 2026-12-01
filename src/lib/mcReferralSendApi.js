@@ -18,6 +18,7 @@ function must(resp) {
   if (!data || data.success !== true) {
     const err = new Error(data?.error || "The referral email could not be prepared.");
     err.alreadySent = data?.already_sent === true;
+    err.inProgress = data?.in_progress === true;
     throw err;
   }
   return data;
@@ -39,10 +40,11 @@ export async function previewReferral({ leadId, note, testMode, documentId }) {
 }
 
 /**
- * Send it. `resend` must be true to send again after a real send. Resolves with the server's answer
- * ({ sent_to, cc, test_mode, record_error? ... }); throws with the server's sentence when it refuses.
+ * Send it. `resend` must be true to send again after a real send. `sendId` is the stable id of THIS send (newSendId(),
+ * made once per dialog opening): the same id retried can never email twice. Resolves with the server's answer
+ * ({ sent_to, cc, test_mode, already_recorded?, record_error? ... }); throws with the server's sentence when it refuses.
  */
-export async function sendReferral({ leadId, note, testMode, documentId, resend }) {
+export async function sendReferral({ leadId, note, testMode, documentId, resend, sendId }) {
   const resp = await base44.functions.invoke("mcReferralSend", {
     action: "send",
     lead_id: leadId,
@@ -50,6 +52,7 @@ export async function sendReferral({ leadId, note, testMode, documentId, resend 
     test_mode: !!testMode,
     document_id: documentId || undefined,
     resend: !!resend,
+    send_id: sendId,
   });
   return must(resp);
 }

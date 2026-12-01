@@ -180,8 +180,10 @@ describe("the migration: one new READ, nothing else touched", () => {
     expect(version).toMatch(/^\d{14}$/);
     expect(version > "20261118145747").toBe(true);
     const files = fs.readdirSync(path.join(root, "supabase/migrations")).filter((f) => f.endsWith(".sql"));
-    // And it is the newest file in the repo, so nothing merges ahead of it.
-    expect(files.map((f) => f.slice(0, 14)).sort().at(-1)).toBe(version);
+    // The file exists under exactly this version, and no other file shares it (a duplicate prefix fails the deploy).
+    // (This used to also assert it was the NEWEST file in the repo - true only until the next migration lands, so
+    // 20261201060500_mc_lt_referral_hardening.sql made it fail without anything being wrong here.)
+    expect(files.filter((f) => f.startsWith(version))).toHaveLength(1);
   });
 });
 

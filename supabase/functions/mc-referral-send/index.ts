@@ -44,9 +44,25 @@
  * is out; reporting failure would invite a duplicate) and the track is left unstamped; for an earlier email it is a
  * failure that says the email WAS sent and must not be repeated. The Resend message id goes to the function log.
  *
+ * THE ATTACHMENT MUST BE THIS LEAD'S OWN FILE (review of #1285). lead_document.file_url is client-written, so before
+ * anything is signed the object must be exactly resident-documents/<this lead's id>/<file> (isOwnLeadObject); anything
+ * else is refused in plain words. The database holds the same rule (lead_document_mc_referral_own_folder_check).
+ *
+ * ONE SEND AT A TIME PER LEAD. A "send" first takes the per-lead lock (mc_lt_send_lock_acquire, atomic) BEFORE it reads the
+ * send log, and releases it in `finally` on every path, so two requests cannot both pass the dry run. A lock a crashed
+ * run left behind expires after 10 minutes. If the lock cannot be taken or checked, nothing is sent.
+ *
+ * ONE SEND, ONE KEY. The dialog sends a stable `send_id` (new each time the dialog opens). It becomes the send group, and
+ * each email goes to Resend with Idempotency-Key = hash(lead, document(s), send id, email number). A retry of the same
+ * send therefore cannot email twice: if the log already holds that send complete the answer is "already recorded" and
+ * nothing is sent; if Resend already accepted that key (409 invalid_idempotent_request - our re-signed attachment link
+ * differs on every attempt, and Resend does not store failed requests) the email is NOT sent again and is recorded as
+ * sent without a message id; 409 concurrent_idempotent_requests means the first is still running, so we stop.
+ *
+ * WARNING, NOT A BLOCK: when the track already says "referral sent" but the send log has no real send (an older manual
+ * advance), the preview says so (referral_marked_sent). A stamp made only by an owner TEST send does not warn.
+ *
  * CONTRACT: every response is HTTP 200 { success, error?, ... } so the specific message reaches the toast.
- * Known limit: two clicks in the same instant could both pass the "already sent" check before either is recorded; the
- * dialog disables the button while a send is in flight.
  */
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { authorizeWrapPacketCaller } from "../_shared/wrapPacketAccess.ts";
@@ -57,11 +73,17 @@ import {
   cleanName,
   cleanNote,
   isOwner,
+  isOwnLeadObject,
   isPlainAddress,
   MC_LT_REFERRAL_ROLES,
   NOT_ALLOWED_BODY,
+  NOT_OWN_DOCUMENT_MESSAGE,
   partEmail,
   pickCurrentDoc,
+  SEND_ID_MISSING_MESSAGE,
+  SEND_IN_PROGRESS_MESSAGE,
+  SEND_LOCK_UNAVAILABLE_MESSAGE,
+  sendIdempotencyKey,
   stageAllowsSend,
 } from "../_shared/mcReferralSend.ts";
 import { partFailureMessage, planBatches, runParts, type BatchItem } from "../_shared/emailBatching.ts";
@@ -117,12 +139,17 @@ Deno.serve(async (req) => {
     return json({ ...NOT_ALLOWED_BODY });
   }
 
+  // The per-lead send lock: held from before the log is read until the answer is built; released in `finally`.
+  let lock: { client: any; leadId: string; sendId: string } | null = null;
   try {
     const payload = await req.json().catch(() => ({}));
     const action = String(payload?.action ?? "");
     if (action !== "preview" && action !== "send") return json({ success: false, error: "Unknown action." });
     const leadId = String(payload?.lead_id ?? "");
     if (!UUID.test(leadId)) return json({ success: false, error: "lead_id is required." });
+    // The stable id of THIS send (the dialog makes a new one each time it opens). Required for a send, unused by preview.
+    const sendId = String(payload?.send_id ?? "").toLowerCase();
+    if (action === "send" && !UUID.test(sendId)) return json({ success: false, error: SEND_ID_MISSING_MESSAGE });
     const wantTest = payload?.test_mode === true;
     if (wantTest && !isOwner(access.userId)) {
       console.warn(`[mc-referral-send] refused: test mode asked by a non-owner (${access.userId})`);
@@ -184,6 +211,11 @@ Deno.serve(async (req) => {
     for (const d of selected) {
       const parsed = parseOwnStorageObject(String(d.file_url), ownHost);
       if (!parsed) return json({ success: false, error: "Could not prepare the referral document. Re-upload it and try again." });
+      // Only THIS lead's own file is ever signed: bucket resident-documents, <lead id>/<file>. Nothing about the file is said.
+      if (!isOwnLeadObject(parsed, leadId)) {
+        console.warn(`[mc-referral-send] refused: the referral document is not under lead ${leadId}'s own folder (caller ${access.userId})`);
+        return json({ success: false, blocked: "not_lead_document", error: NOT_OWN_DOCUMENT_MESSAGE });
+      }
       const { data: signedData, error: sErr } = await supabase.storage
         .from(parsed.bucket).createSignedUrl(parsed.path, SIGNED_URL_TTL_SECONDS);
       const signedRaw = signedData?.signedUrl ?? "";
@@ -215,12 +247,33 @@ Deno.serve(async (req) => {
       return { part_no: i + 1, subject: m.subject, text: m.text, items: group };
     });
 
+    // ── A real send needs live sending switched on; refuse BEFORE taking the lock ─────────────────────────────────
+    if (action === "send" && !plan.test_mode && !liveEnabled) {
+      return json({
+        success: false,
+        error: "Live sending to MasterCare is not switched on yet. The owner approves the first real send; use the test send until then.",
+      });
+    }
+
+    // ── ONE SEND AT A TIME: take the lock BEFORE the log is read, so two requests cannot both pass the dry run ──
+    if (action === "send") {
+      const got = await supabase.rpc("mc_lt_send_lock_acquire", {
+        p_lead_id: leadId, p_actor: access.userId, p_send_group: sendId, p_test_mode: plan.test_mode,
+      });
+      if (got.error || !got.data?.ok) {
+        console.error(`[mc-referral-send] could not take the send lock: ${got.error?.message ?? "no answer"}`);
+        return json({ success: false, error: SEND_LOCK_UNAVAILABLE_MESSAGE });
+      }
+      if (!got.data.acquired) return json({ success: false, in_progress: true, error: SEND_IN_PROGRESS_MESSAGE });
+      lock = { client: supabase, leadId, sendId };
+    }
+
     // ── Earlier sends of this lead ────────────────────────────────────────────────────────────────────────────────
     // A send is COMPLETE when every one of its emails is logged. Only a complete real send counts as "already sent"; a
     // real send that stopped part-way is the one a new press of send RESUMES.
     const { data: priorRows, error: pErr } = await supabase
       .from("mc_lt_send_log")
-      .select("id, sent_at, sent_by, test_mode, send_group, part_no, part_count, document_ids")
+      .select("id, sent_at, sent_by, test_mode, send_group, part_no, part_count, document_ids, stamped_track")
       .eq("lead_id", leadId);
     if (pErr) throw pErr;
     const groups = new Map<string, Record<string, any>[]>();
@@ -240,19 +293,28 @@ Deno.serve(async (req) => {
       ? { sent_at: lastSent(lastComplete), sent_by: lastComplete[0].sent_by, part_count: Number(lastComplete[0].part_count) }
       : null;
 
+    // The track says "referral sent" but the log has no real send: an older manual advance. WARN only - never blocks. A
+    // stamp that only an owner TEST send made is not a warning.
+    const stampedByTestOnly = (priorRows ?? []).some((r: Record<string, any>) => r.test_mode === true && r.stamped_track === true);
+    const referralMarkedSent = track.referral_sent_at && !alreadySent && !stampedByTestOnly
+      ? { at: track.referral_sent_at }
+      : null;
+
     // Resume only a send whose logged emails are exactly what this plan would send for those emails.
+    const sameAsPlan = (rows: Record<string, any>[]) => {
+      const sorted = [...rows].sort((a, b) => Number(a.part_no) - Number(b.part_no));
+      return Number(sorted[0].part_count) === N && sorted.every((r, i) =>
+        Number(r.part_no) === i + 1 &&
+        JSON.stringify([...(r.document_ids ?? [])].sort()) === JSON.stringify(mails[i].items.map((it) => it.id).sort()));
+    };
     let resume: { send_group: string; done: number } | null = null;
     // An unfinished real send that CANNOT be continued (different documents or a different number of emails) does not
     // block anything - it is reported in the preview and a fresh send starts - but nobody is surprised by it.
     let staleUnfinished: { parts_done: number; part_count: number } | null = null;
     if (!plan.test_mode && incomplete.length > 0) {
       const [grp, rows] = incomplete[0];
-      const sorted = [...rows].sort((a, b) => Number(a.part_no) - Number(b.part_no));
-      const same = Number(sorted[0].part_count) === N && sorted.every((r, i) =>
-        Number(r.part_no) === i + 1 &&
-        JSON.stringify([...(r.document_ids ?? [])].sort()) === JSON.stringify(mails[i].items.map((it) => it.id).sort()));
-      if (same) resume = { send_group: grp, done: sorted.length };
-      else staleUnfinished = { parts_done: sorted.length, part_count: Number(sorted[0].part_count) };
+      if (sameAsPlan(rows)) resume = { send_group: grp, done: rows.length };
+      else staleUnfinished = { parts_done: rows.length, part_count: Number(rows[0].part_count) };
     }
 
     if (action === "preview") {
@@ -268,6 +330,7 @@ Deno.serve(async (req) => {
             attachments: m.items.map((it) => ({ document_id: it.id, name: it.name, size_bytes: it.bytes })),
           })),
           already_sent: alreadySent,
+          referral_marked_sent: referralMarkedSent,
           resume: resume ? { parts_done: resume.done, part_count: N } : null,
           stale_unfinished: staleUnfinished,
           live_enabled: liveEnabled, owner: isOwner(access.userId),
@@ -276,17 +339,37 @@ Deno.serve(async (req) => {
     }
 
     // ── SEND ──────────────────────────────────────────────────────────────────────────────────────────────────────
-    if (!plan.test_mode && !liveEnabled) {
-      return json({
-        success: false,
-        error: "Live sending to MasterCare is not switched on yet. The owner approves the first real send; use the test send until then.",
-      });
+    // (live sending was checked, and the lock taken, above)
+    // A RETRY of a send this dialog already made: the id is the send group. Complete -> say so and send nothing; unfinished
+    // -> continue exactly that send. This comes BEFORE "already sent", which the same send's own log rows would trip.
+    let continuingOwnSend = false;
+    const ownRows = (priorRows ?? []).filter((r: Record<string, any>) => String(r.send_group).toLowerCase() === sendId);
+    if (ownRows.length > 0) {
+      const ownTest = ownRows[0].test_mode === true;
+      const ownComplete = ownRows.length >= Number(ownRows[0].part_count);
+      if (ownTest !== plan.test_mode) {
+        return json({ success: false, error: "This send was started differently. Reload the page and open the send dialog again." });
+      }
+      if (ownComplete) {
+        return json({
+          success: true, already_recorded: true, sent_to: plan.to, cc: plan.cc, test_mode: plan.test_mode,
+          part_count: Number(ownRows[0].part_count),
+        });
+      }
+      if (ownTest) return json({ success: false, error: "That test send did not finish. Open the send dialog again for a new test." });
+      if (!sameAsPlan(ownRows)) {
+        return json({ success: false, error: "This send changed since it started. Reload the page and open the send dialog again." });
+      }
+      resume = { send_group: sendId, done: ownRows.length };
+      continuingOwnSend = true;
     }
-    if (!plan.test_mode && alreadySent && payload?.resend !== true) {
+    if (!plan.test_mode && alreadySent && !continuingOwnSend && payload?.resend !== true) {
       return json({ success: false, already_sent: true, error: "The referral was already sent. Confirm Resend to send it again." });
     }
 
-    const sendGroup = resume?.send_group ?? crypto.randomUUID();
+    // The send group IS the stable send id (so the log, the lock and the Resend key all name the same send); an earlier
+    // unfinished send of this lead keeps its own group.
+    const sendGroup = resume?.send_group ?? sendId;
     const argsFor = (k: number) => {
       const m = mails[k - 1];
       return {
@@ -310,15 +393,31 @@ Deno.serve(async (req) => {
       },
       send: async (k) => {
         const m = mails[k - 1];
+        const idempotencyKey = await sendIdempotencyKey({
+          leadId, documentIds: m.items.map((it) => it.id), sendGroup, partNo: k,
+        });
         const sendResp = await fetch("https://api.resend.com/emails", {
           method: "POST",
-          headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json" },
+          headers: { Authorization: `Bearer ${resendKey}`, "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
           body: JSON.stringify({
             from: plan.from, to: plan.to, ...(plan.cc.length ? { cc: plan.cc } : {}),
             reply_to: plan.reply_to, subject: m.subject, text: m.text,
             attachments: m.items.map((it) => ({ filename: it.name, path: signedById.get(it.id) })),
           }),
         });
+        if (sendResp.status === 409) {
+          const body409 = await sendResp.json().catch(() => ({} as Record<string, unknown>));
+          const name409 = String((body409 as Record<string, unknown>)?.name ?? "");
+          if (name409 === "invalid_idempotent_request") {
+            // Resend only stores a request it ACCEPTED, and the key is ours alone: this key was already accepted (our
+            // attachment link is re-signed per attempt, so the body differs). The email is out; do NOT send it again.
+            console.warn(`[mc-referral-send] email ${k} of ${N}: Resend already accepted this send's key; not sending again`);
+            return { ok: true, messageId: null };
+          }
+          if (name409 === "concurrent_idempotent_requests") {
+            return { ok: false, error: "the first attempt at this email is still being processed. Wait a minute, then check the Referral sends list before trying again." };
+          }
+        }
         if (!sendResp.ok) {
           const detail = await sendResp.text().catch(() => "");
           console.error(`[mc-referral-send] Resend failed on email ${k} of ${N}: ${sendResp.status}: ${detail}`);
@@ -355,5 +454,15 @@ Deno.serve(async (req) => {
   } catch (e) {
     console.error("[mc-referral-send] unhandled error:", e);
     return json({ success: false, error: (e as Error)?.message || String(e) });
+  } finally {
+    // Always let go of the lock, on every path (success, refusal, failure, exception).
+    if (lock) {
+      try {
+        const rel = await lock.client.rpc("mc_lt_send_lock_release", { p_lead_id: lock.leadId, p_send_group: lock.sendId });
+        if (rel?.error) console.error(`[mc-referral-send] could not release the send lock: ${rel.error.message}`);
+      } catch (e) {
+        console.error("[mc-referral-send] could not release the send lock:", e);
+      }
+    }
   }
 });
