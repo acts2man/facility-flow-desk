@@ -12,8 +12,15 @@ export const OVERSEER_TODAY_TAB = "overseer-today";
 export const OVERSEER_WALKTHROUGH_TAB = "overseer-walkthrough";
 export const OVERSEER_TAB_IDS = [OVERSEER_TODAY_TAB, OVERSEER_WALKTHROUGH_TAB];
 
-/** The only existing home-page tabs an Administrator Overseer sees (plus the two new ones). */
-export const OVERSEER_EXISTING_TAB_IDS = [
+/**
+ * Existing home-page tabs an Administrator Overseer may open, in ADDITION to the two new ones.
+ * EMPTY on purpose for the first release (secure by default): none of the tabs below has been traced end to end for
+ * pay, dollar amounts or edit buttons. Moving an id from the pending list to this list is a deliberate, reviewed edit.
+ */
+export const OVERSEER_EXISTING_TAB_IDS = [];
+
+/** Candidates the owner asked for, waiting for a tab-by-tab review (money, pay, edit and delete controls). */
+export const OVERSEER_EXISTING_TABS_PENDING_REVIEW = [
   "overview", "residents", "schedule", "daily-ops", "photos", "todo", "training", "checklist",
 ];
 

@@ -222,3 +222,10 @@ Nobody edits another builder's file. If you need a change there, say so in your 
 - `OverseerHomeTabs` renders the practice banner itself on the two overseer tabs; the shell must not add a second one.
 - The draft answers live in the browser (localStorage) until submit; the server holds saved answers via
   `walkthrough_save_answers`. A page reload keeps the server copy, not the local draft.
+
+## 11. Existing home-page tabs for overseers (integrator decision, secure by default)
+
+For the first release an Administrator Overseer sees ONLY the two new tabs (`overseer-today`, `overseer-walkthrough`).
+The existing tabs the owner asked for (Overview, Residents, Schedule, Daily Operations, Photos & Activities, To-Do,
+Training, Checklist) are listed in `OVERSEER_EXISTING_TABS_PENDING_REVIEW` and are moved into the open list one at a
+time after each is traced for pay, dollar amounts and edit/delete controls.

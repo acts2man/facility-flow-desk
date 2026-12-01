@@ -93,11 +93,9 @@ describe("decideCareHomeAccess (the page guard)", () => {
 });
 
 describe("visibleCareHomeTabIds", () => {
-  it("overseer on a real home: the fixed allow-list, no legacy walkthrough", () => {
+  it("overseer on a real home: ONLY the two new tabs until the existing tabs are reviewed, no legacy walkthrough", () => {
     const ids = visibleCareHomeTabIds({ role: "home_overseer", access: overseer(), allTabIds: WITH_NEW });
-    expect(ids).toEqual([
-      "overview", "overseer-today", "overseer-walkthrough", "residents", "schedule", "daily-ops", "photos", "todo", "training", "checklist",
-    ]);
+    expect(ids).toEqual(["overseer-today", "overseer-walkthrough"]);
     expect(ids).not.toContain("walkthrough");
     expect(ids).not.toContain("staff");
     expect(ids).not.toContain("operations");
