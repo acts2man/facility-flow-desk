@@ -28,7 +28,7 @@ function Row({ row, selected, onSelect, reason, action }) {
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-medium text-slate-900 truncate max-w-full">{row.title}</span>
           <Badge variant="outline" className="h-4 px-1 text-[10px]">{sourceText(row)}</Badge>
-          {row.protected_review && <Badge variant="outline" className="h-4 px-1 text-[10px] bg-rose-100 text-rose-900 border-rose-300"><ShieldAlert className="w-2.5 h-2.5 mr-0.5" />Protected</Badge>}
+          {action?.target === "protection" && <Badge variant="outline" className="h-4 px-1 text-[10px] bg-rose-100 text-rose-900 border-rose-300"><ShieldAlert className="w-2.5 h-2.5 mr-0.5" />Protected review</Badge>}
         </div>
         <p className="mt-0.5 text-slate-600">
           {link ? (STATUS_TEXT[link.status] || link.status) : "Not sent to GitHub yet"}

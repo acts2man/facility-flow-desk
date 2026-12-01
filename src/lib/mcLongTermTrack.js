@@ -63,7 +63,7 @@ export function canUseMcLtTrack(functionalRole) {
   return MC_LT_TRACK_ROLE_SET.has(functionalRole);
 }
 
-/** Twin of the mc_lt_track_event_type_check CHECK constraint. */
+/** Twin of the mc_lt_track_event_type_check CHECK constraint (as last replaced: 20261201012000). */
 export const EVENT_TYPES = Object.freeze([
   "stage_change",
   "navigator_captured",
@@ -72,6 +72,8 @@ export const EVENT_TYPES = Object.freeze([
   "wrap_submitted",
   "wrap_approved",
   "note",
+  // Added by 20261201012000_mc_lt_referral_send.sql (the referral email was sent from the CRM).
+  "referral_sent",
 ]);
 
 /** Twin of the p_kind values public.mc_lt_record_decision() accepts. */

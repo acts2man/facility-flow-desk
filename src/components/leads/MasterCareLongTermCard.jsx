@@ -13,6 +13,7 @@ import { telHref } from "@/lib/telHref";
 import { emailError, EMAIL_ERROR_MESSAGE } from "@/lib/emailValidation";
 import { useMcLtTrack, mcLtTrackQueryKey } from "@/hooks/useMcLtTrack";
 import { useUserNamesById } from "@/hooks/useUserNamesById";
+import MasterCareReferralBlock from "@/components/leads/MasterCareReferralBlock";
 import {
   startTrack, advanceStage, previewAdvance, recordNavigator, logAttempt, recordDecision,
 } from "@/lib/mcLongTermTrackApi";
@@ -230,6 +231,7 @@ export function MasterCareLongTermTrackView({
   exists, track, events = [], names = new Map(),
   isLoading = false, loadError = null, actionError = null, pending = null,
   confirmAdvance = null,
+  referralSlot = null,
   onStart, onRequestAdvance, onCancelAdvance, onConfirmAdvance,
   onSaveNavigator, onLogAttempt, onDecision,
 }) {
@@ -331,6 +333,9 @@ export function MasterCareLongTermTrackView({
           </div>
         ))}
       </div>
+
+      {/* the referral document, the send and its log (stage-gated inside the block) */}
+      {referralSlot}
 
       <NavigatorBlock
         track={track}
@@ -466,6 +471,7 @@ export default function MasterCareLongTermCard({ leadId, enabled }) {
       actionError={actionError}
       pending={pending}
       confirmAdvance={confirm}
+      referralSlot={exists ? <MasterCareReferralBlock leadId={leadId} track={track} names={names} /> : null}
       onStart={() => startM.mutate()}
       onRequestAdvance={requestAdvance}
       onCancelAdvance={() => setConfirm(null)}

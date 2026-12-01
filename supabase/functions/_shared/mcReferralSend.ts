@@ -1,0 +1,163 @@
+// What the MasterCare Long-Term referral email is, who may send it, and where it may go. Pure - unit-tested in
+// __tests__/mcReferralSend.test.ts; the handler (mc-referral-send/index.ts) is driven end to end in
+// __tests__/mcReferralSend.handler.test.ts.
+//
+// RECIPIENT. The request NEVER carries an address. The To address is read on the server from the MasterCare Long-Term
+// payer alias (payer_alias.wrap_packet_submission_email - the one MasterCare submission address on file; there is no
+// separate referral column). The two CC addresses are constants below. In a TEST send the only recipient is the
+// signed-in owner's own login email, read from user_profile - not from the request.
+//
+// WHO. The MasterCare Long-Term track roles (public.can_use_mc_lt_track()), PRIMARY functional role only - NOT the
+// billing / activation-wizard list submit-wrap-packet uses. src/lib/mcLongTermTrack.js MC_LT_TRACK_ROLES is the client
+// twin and src/lib/__tests__/mcReferralSend.test.js fails if the three lists (this one, that one, the SQL) differ.
+
+/** Primary functional roles that may send the referral. Twin of public.can_use_mc_lt_track() and MC_LT_TRACK_ROLES. */
+export const MC_LT_REFERRAL_ROLES: readonly string[] = [
+  "placement_agent",
+  "resident_services_coordinator",
+  "executive_director",
+  "app_manager",
+  "office_manager",
+];
+
+/** The one login that may use test mode (the owner, user_profile.id - CLAUDE.md section 10). */
+export const OWNER_USER_ID = "41e48971-5109-4b7f-b81c-02177f6cf06a";
+
+export const REFERRAL_DOC_TYPE = "mc_referral";
+
+/** The track stages in order (public.mc_lt_stages()). A send is allowed from referral_packet onward. */
+export const MC_LT_STAGES: readonly string[] = ["verify_eligibility", "referral_packet", "wrap_packet", "approved"];
+
+/** MasterCare's "Received" reply lands here: senioradvisors@ is routed to the placement inbox by resend-inbound. */
+export const REFERRAL_FROM = "Senior Advisors <senioradvisors@inbox.sacseniorcarecrm.com>";
+export const REFERRAL_REPLY_TO = "senioradvisors@inbox.sacseniorcarecrm.com";
+/** ALWAYS copied on a live send. Both addresses are on the Resend inbound domain and route to a department inbox. */
+export const REFERRAL_CC: readonly string[] = [
+  "senioradvisors@inbox.sacseniorcarecrm.com",
+  "residentservices@inbox.sacseniorcarecrm.com",
+];
+
+export const MAX_NOTE_CHARS = 2000;
+import { partSubject } from "./emailBatching.ts";
+
+// The per-email size limit and the splitting rules live in _shared/emailBatching.ts (shared with the Wrap packet).
+
+const PLAIN_ADDRESS = /^[^\s@,;<>"()\[\]\\]+@[^\s@,;<>"()\[\]\\]+$/;
+export const isPlainAddress = (s: unknown): boolean => typeof s === "string" && PLAIN_ADDRESS.test(s.trim());
+
+export function stageAllowsSend(stage: unknown): boolean {
+  const i = MC_LT_STAGES.indexOf(String(stage ?? ""));
+  return i >= MC_LT_STAGES.indexOf("referral_packet");
+}
+
+export const isOwner = (userId: unknown): boolean => userId === OWNER_USER_ID;
+
+// A name, flattened to one visible line: no CR/LF (header injection), no control characters, single spaces.
+export function cleanName(s: unknown): string {
+  return String(s ?? "").replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/** "MC REFERRAL PACKET - FIRST LAST" (upper case). */
+export function referralSubject(first: unknown, last: unknown): string {
+  const name = cleanName(`${cleanName(first)} ${cleanName(last)}`).toUpperCase();
+  return `MC REFERRAL PACKET - ${name || "UNKNOWN"}`;
+}
+
+/**
+ * The optional note the sender typed: plain text only, trimmed, CRLF folded to LF, control characters dropped, capped.
+ * Returns { note } or { error }.
+ */
+export function cleanNote(raw: unknown): { note: string } | { error: string } {
+  const s = String(raw ?? "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f\u2028\u2029]/g, "")
+    .trim();
+  if (s.length > MAX_NOTE_CHARS) return { error: `The note is too long (limit ${MAX_NOTE_CHARS} characters).` };
+  return { note: s };
+}
+
+/** "Hello, Please find the attached packet for processing. Thank you" + the sender's name + the optional note. */
+export function referralBody(args: { senderName: string; note: string; partNo?: number; partCount?: number }): string {
+  const lines = ["Hello,", "", "Please find the attached packet for processing."];
+  if ((args.partCount ?? 1) > 1) lines.push("", `This is email ${args.partNo} of ${args.partCount} for this packet.`);
+  if (args.note) lines.push("", args.note);
+  lines.push("", "Thank you,", cleanName(args.senderName) || "Senior Advisors");
+  return lines.join("\n");
+}
+
+/** Newest referral document wins; older rows stay as history. Rows without a file_url are ignored. */
+export function pickCurrentDoc<T extends Record<string, unknown>>(docs: T[] | null | undefined): T | null {
+  const usable = (docs ?? []).filter((d) => d && d.document_type === REFERRAL_DOC_TYPE && d.file_url);
+  if (usable.length === 0) return null;
+  const stamp = (d: T) => String(d.uploaded_at ?? d.created_at ?? "");
+  return usable.reduce((a, b) => (stamp(b) > stamp(a) ? b : a));
+}
+
+// A safe attachment filename from the stored document_name.
+export function attachmentName(doc: Record<string, unknown>): string {
+  const raw = String(doc.document_name || doc.document_type || "referral").trim();
+  const cleaned = raw.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "_").replace(/\s+/g, " ").slice(0, 180);
+  return cleaned || "referral";
+}
+
+/** The subject and text of email `partNo` of `partCount` (a single email is unchanged; the TEST banner is kept on every part). */
+export function partEmail(plan: EmailPlan, args: { senderName: string; note: string; partNo: number; partCount: number }):
+  { subject: string; text: string } {
+  const base = plan.test_mode ? plan.subject.replace(/^\[TEST\] /, "") : plan.subject;
+  const subject = (plan.test_mode ? "[TEST] " : "") + partSubject(base, args.partNo, args.partCount);
+  const body = referralBody(args);
+  return { subject, text: (plan.test_mode ? plan.banner : "") + body };
+}
+
+export type EmailPlan = {
+  from: string;
+  to: string[];
+  cc: string[];
+  reply_to: string;
+  subject: string;
+  text: string;
+  test_mode: boolean;
+  intended_to: string;
+  intended_cc: string[];
+  /** The TEST banner (empty for a live send), prepended to every part's body. */
+  banner: string;
+};
+
+/**
+ * The email exactly as it will be sent (and as the preview shows it).
+ *  - LIVE: To = the alias address, CC = the two inbox addresses.
+ *  - TEST: To = the owner's own login email ONLY, no CC, "[TEST]" subject and a banner saying nothing went to MasterCare.
+ */
+export function buildEmailPlan(args: {
+  aliasEmail: string;
+  ownerEmail: string;
+  testMode: boolean;
+  firstName: unknown;
+  lastName: unknown;
+  senderName: string;
+  note: string;
+}): EmailPlan {
+  const subject = referralSubject(args.firstName, args.lastName);
+  const body = referralBody({ senderName: args.senderName, note: args.note });
+  if (!args.testMode) {
+    return {
+      from: REFERRAL_FROM, to: [args.aliasEmail], cc: [...REFERRAL_CC], reply_to: REFERRAL_REPLY_TO,
+      subject, text: body, test_mode: false, intended_to: args.aliasEmail, intended_cc: [...REFERRAL_CC], banner: "",
+    };
+  }
+  const banner =
+    `*** TEST SEND - NOT SENT TO MASTERCARE ***\n` +
+    `A live send would go to ${args.aliasEmail}, with a copy to ${REFERRAL_CC.join(" and ")}.\n` +
+    `---\n\n`;
+  return {
+    from: REFERRAL_FROM, to: [args.ownerEmail], cc: [], reply_to: REFERRAL_REPLY_TO,
+    subject: `[TEST] ${subject}`, text: banner + body, test_mode: true,
+    intended_to: args.aliasEmail, intended_cc: [...REFERRAL_CC], banner,
+  };
+}
+
+/** Every refusal to a caller who is not one of the five roles is this one body (HTTP 200 + success:false). */
+export const NOT_ALLOWED_BODY = {
+  success: false,
+  error: "Not allowed. Your login cannot send the MasterCare Long-Term referral.",
+} as const;

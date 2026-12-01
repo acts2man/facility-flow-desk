@@ -523,6 +523,12 @@ const FUNCTION_ROUTES = {
   // mail — that was the staff-facing "Submission failed" error.)
   submitWrapPacket: { edge: "submit-wrap-packet" },
 
+  // MasterCare Long-Term REFERRAL email (lead card). Edge function for the same reason as submitWrapPacket: it
+  // attaches a file and sends through Resend. Payload { action: "preview"|"send", lead_id, document_id?, note?,
+  // test_mode?, resend? }; the recipient is NEVER in the payload (resolved server-side). Answers HTTP 200 with
+  // { success, error?, preview? ... }. Hand-deployed: not in supabase/config.toml.
+  mcReferralSend: { edge: "mc-referral-send" },
+
   // ── Stripe "Pay Online" payment links ─────────────────────────────────────
   // createInvoicePaymentLink — creates a one-off Stripe Payment Link for an
   // invoice's exact BALANCE (amount due), on that invoice's LLC connected
