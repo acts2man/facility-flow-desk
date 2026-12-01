@@ -33,7 +33,7 @@ async function sha256Hex(text) {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export default function EngineeringThreadPanel({ ticketId, threadId, supportTicketId, focusTarget, assessmentSummary, openQuestion }) {
+export default function EngineeringThreadPanel({ ticketId, threadId, supportTicketId, focusTarget, assessmentSummary, openQuestion, compactClarification = false, requestTitle }) {
   const key = ticketId ?? threadId;
   const reassessmentTicketId = ticketId ?? supportTicketId;
   const isAnswering = focusTarget === "questions" && !!assessmentSummary?.questions?.length;
@@ -45,6 +45,7 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
   const qc = useQueryClient();
   const [reply, setReply] = useState("");
   const [error, setError] = useState("");
+  const [answerSaved, setAnswerSaved] = useState(false);
   const [ack, setAck] = useState(false);
   const [reassessReason, setReassessReason] = useState("");
   const [reconsiderProtection, setReconsiderProtection] = useState(false);
@@ -53,13 +54,23 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
     queryKey: ["eng-thread", key], enabled: !!key,
     queryFn: async () => {
       const { data, error: e } = await supabase.from("ai_developer_thread")
-        .select("id,title,engineering_status,module_id,protected_review,approved_plan_sha256,approved_plan_message_id,draft_pr_url,clarifying_questions,assess_blocked_at,assess_blocked_reason,source,created_at,updated_at")
+        .select("id,title,request_text,engineering_status,module_id,protected_review,approved_plan_sha256,approved_plan_message_id,draft_pr_url,clarifying_questions,assess_blocked_at,assess_blocked_reason,source,created_at,updated_at")
         .eq(ticketId ? "ticket_id" : "id", key).maybeSingle();
       if (e && e.code !== "PGRST116") throw e;
       return data;
     },
   });
   const thread = threadQ.data;
+  const requestQ = useQuery({
+    queryKey: ["eng-ticket-request", reassessmentTicketId],
+    enabled: compactClarification && !!reassessmentTicketId,
+    queryFn: async () => {
+      const { data, error } = await supabase.from("support_ticket").select("description")
+        .eq("id", reassessmentTicketId).maybeSingle();
+      if (error) throw error;
+      return data?.description;
+    },
+  });
   const canRequestReassessment = thread?.source === "ticket_auto" && thread.engineering_status === "assessed" && thread.protected_review;
   const assessmentQ = useQuery({
     queryKey: ["eng-thread-assessment", thread?.id], enabled: !reassessmentTicketId && canRequestReassessment,
@@ -73,7 +84,7 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
   const reassessment = reassessmentTicketId ? ticketReassessmentQ.data : (canRequestReassessment && assessmentQ.data
     ? { ...assessmentQ.data, thread_id: thread.id } : null);
   const messagesQ = useQuery({
-    queryKey: ["eng-thread-messages", thread?.id], enabled: !!thread?.id, refetchInterval: 15000,
+    queryKey: ["eng-thread-messages", thread?.id], enabled: !!thread?.id && !compactClarification, refetchInterval: 15000,
     queryFn: async () => {
       const { data, error: e } = await supabase.from("ai_developer_message")
         .select("id,author_kind,kind,body,created_at").eq("thread_id", thread.id).order("id", { ascending: true }).limit(200);
@@ -118,7 +129,7 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
       const { error: e } = await supabase.rpc("ai_developer_post_message", { p_thread_id: thread.id, p_body: body });
       if (e) throw e;
     },
-    onSuccess: () => { setReply(""); setError(""); qc.invalidateQueries({ queryKey: ["eng-thread-messages", thread.id] }); qc.invalidateQueries({ queryKey: ["ai-dev-overview"] }); qc.invalidateQueries({ queryKey: ["eng-thread", key] }); },
+    onSuccess: () => { setReply(""); setError(""); setAnswerSaved(true); qc.invalidateQueries({ queryKey: ["eng-thread-messages", thread.id] }); qc.invalidateQueries({ queryKey: ["ai-dev-overview"] }); qc.invalidateQueries({ queryKey: ["eng-thread", key] }); },
     onError: (e) => setError(e?.message || "Could not post the message."),
   });
   const approve = useMutation({
@@ -140,10 +151,10 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
   }, [messagesQ.data]);
 
   useEffect(() => {
-    if (!focusTarget || thread && messagesQ.isPending) return;
+    if (compactClarification || !focusTarget || thread && messagesQ.isPending) return;
     const target = { questions: questionsRef, plan: planRef, protection: protectionRef }[focusTarget];
     (target?.current || detailsRef.current)?.focus();
-  }, [focusTarget, thread?.id, messagesQ.isPending, reassessment?.revision]);
+  }, [compactClarification, focusTarget, thread?.id, messagesQ.isPending, reassessment?.revision]);
 
   const reassessmentQueued = reassessment?.reassessment_pending === true;
   const reassessmentForm = reassessment?.revision ? (
@@ -169,6 +180,57 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
       </>}
     </form>
   ) : null;
+  const clarifying = [...new Set([
+    ...(thread?.engineering_status === "needs_clarification" && Array.isArray(thread.clarifying_questions) ? thread.clarifying_questions : []),
+    ...(Array.isArray(assessmentSummary?.questions) ? assessmentSummary.questions : []),
+    openQuestion,
+  ].filter(Boolean))];
+  if (compactClarification) {
+    const request = requestQ.data || thread?.request_text || assessmentSummary?.intent || requestTitle;
+    const waiting = reassessmentTicketId ? ticketReassessmentQ.isPending : threadQ.isPending;
+    const readError = reassessmentTicketId ? ticketReassessmentQ.isError : threadQ.isError;
+    const answer = reply.trim();
+    return (
+      <section aria-label="Information needed" className="mt-3 space-y-3 border-t border-slate-200 pt-3 text-sm">
+        <div>
+          <p className="font-semibold">What the requester asked for</p>
+          <p className="mt-1 whitespace-pre-wrap break-words">{request || "Request unavailable."}</p>
+        </div>
+        <div>
+          <p className="font-semibold">What the AI Developer needs</p>
+          {clarifying.length ? <ul className="mt-1 list-disc space-y-1 pl-5">{clarifying.map(question => <li key={question}>{question}</li>)}</ul>
+            : <p className="mt-1">Describe the screen, what you did, and what should happen.</p>}
+        </div>
+        {reassessmentQueued ? <p role="status">Answer submitted. A fresh assessment is queued.</p>
+          : answerSaved ? <>
+              <p role="status">Answer saved.</p>
+              {thread && <GithubHandoffPanel thread={thread} compactFollowup />}
+            </>
+          : waiting ? <p role="status">Loading the reply form…</p>
+          : readError || !reassessment?.revision && !thread ? <p role="alert">The reply form could not be loaded. Try reopening this section.</p>
+          : <form className="space-y-2" onSubmit={event => {
+              event.preventDefault();
+              if (!answer || reassess.isPending || post.isPending) return;
+              if (reassessment?.revision) {
+                reassess.mutate({ threadId: reassessment.thread_id, ticketId: reassessmentTicketId,
+                  revision: reassessment.revision, reason: `Answer to the ticket clarification: ${answer}`, reconsiderProtection: false });
+              } else {
+                post.mutate(answer);
+              }
+            }}>
+              <label className="block font-medium">
+                Your answer
+                <Textarea className="mt-1" rows={3} value={reply} onChange={event => setReply(event.target.value)}
+                  maxLength={reassessment?.revision ? 460 : 2000} />
+              </label>
+              <Button type="submit" size="sm" disabled={!answer || reassess.isPending || post.isPending}>
+                {reassess.isPending || post.isPending ? "Submitting…" : "Submit answer"}
+              </Button>
+            </form>}
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      </section>
+    );
+  }
   if (!thread && ticketId && (ticketReassessmentQ.isPending || threadQ.isPending)) return null;
   if (!thread && reassessmentForm) {
     return (
@@ -203,11 +265,6 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
 
   const status = STATUS_LABELS[thread.engineering_status] || { label: thread.engineering_status, icon: CircleDashed, cls: "bg-gray-100 text-gray-700 border-gray-200" };
   const StatusIcon = status.icon;
-  const clarifying = [...new Set([
-    ...(thread.engineering_status === "needs_clarification" && Array.isArray(thread.clarifying_questions) ? thread.clarifying_questions : []),
-    ...(Array.isArray(assessmentSummary?.questions) ? assessmentSummary.questions : []),
-    openQuestion,
-  ].filter(Boolean))];
 
   return (
     <Card className="mb-4 border-slate-200">
