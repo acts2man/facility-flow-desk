@@ -10,7 +10,7 @@
  *   • nextBestAction's output for every non-MC-LT lead is unchanged;
  *   • the card, the chip and the banner are all gated by the SAME flag.
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -404,6 +404,30 @@ describe("errors reach the person as sentences, never codes", () => {
 });
 
 describe("nextBestAction: MC-LT leads change, every other lead does not", () => {
+  // THE CLOCK IS FROZEN FOR THIS BLOCK, and it has to be.
+  //
+  // urgencyKey -> calcSlaStatus measures elapsed/remaining hours from the
+  // CURRENT time, so compareUrgency returns a float derived from the clock.
+  // "same inputs give the same answer" is therefore only true if the clock does
+  // not move between the two calls: a single millisecond tick changes the
+  // result by 1/3,600,000 h, which is the 2.78e-7 that made CI fail on #1127
+  // with "expected -23.99999972222222 to be -24". Measured on this tree, two
+  // adjacent compareUrgency calls disagree about 182 times in 200,000 - roughly
+  // 1 run in 1,100, i.e. a red build every few days for nobody's mistake.
+  //
+  // Only Date is faked (`toFake`), never setTimeout/setInterval: these are pure
+  // functions with no timers, and faking timers wholesale is how a suite starts
+  // hanging later. Nothing in the app changes - this is the test pinning its own
+  // inputs so the assertion means what it says.
+  const FROZEN = new Date("2026-11-25T18:00:00.000Z");
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(FROZEN);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   const leadAt = (status) => ({ id: "l", status, last_activity_at: new Date().toISOString() });
 
   it("one argument gives exactly the labels it always gave", () => {

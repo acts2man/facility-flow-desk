@@ -18,6 +18,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import { getSecondaryProfile, aliasForProfile, isCharity } from "@/lib/payerCanonical";
 import { getIncomeState } from "@/lib/incomeState";
+import StorageLink from "@/components/ui/StorageLink";
 
 // Income-setup status ladder. "established" is the terminal/done state; the
 // compliance checklist (computeIntakeChecklist) also treats submitted_to_payee
@@ -242,15 +243,15 @@ export default function IncomeSetupSection({ resident, profiles, payerAliases, o
           <div className="min-w-0">
             <p className="text-xs text-muted-foreground">Income Packet</p>
             {latestPacket ? (
-              <a
-                href={latestPacket.file_url}
+              <StorageLink
+                value={latestPacket.file_url}
                 target="_blank"
                 rel="noreferrer"
                 className="text-sm font-medium text-primary hover:underline flex items-center gap-1 truncate"
               >
                 <FileText className="w-3.5 h-3.5 shrink-0" />
                 {latestPacket.document_name || "Income Packet"}
-              </a>
+              </StorageLink>
             ) : (
               <p className="text-sm text-muted-foreground">No packet on file</p>
             )}

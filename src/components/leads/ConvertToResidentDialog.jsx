@@ -15,6 +15,8 @@ import { isDoNotReadmit } from "@/lib/doNotReadmit";
 import { useAuth } from "@/lib/AuthContext";
 import { canConvertToResident } from "@/lib/permissions";
 import DuplicatePersonStop, { DuplicateReactivateHost } from "@/components/duplicates/DuplicatePersonStop";
+import { returningResidentMatches, canConvertReturningResident, describeReturningMatch, explainReturningError } from "@/lib/returningResident";
+import { convertReturningResident } from "@/lib/returningResidentApi";
 import { useDuplicatePersonCheck } from "@/hooks/useDuplicatePersonCheck";
 import { isDuplicateError } from "@/lib/duplicateCheck";
 
@@ -25,6 +27,8 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
   const [moveInDate, setMoveInDate] = useState(format(new Date(), "yyyy-MM-dd"));
   const [done, setDone] = useState(false);
   const [dnrGuardOpen, setDnrGuardOpen] = useState(false);
+  // TKT-01067: when set, this conversion REACTIVATES that existing resident instead of creating one.
+  const [returningResidentId, setReturningResidentId] = useState("");
   const qc = useQueryClient();
   const { toast } = useToast();
   const navigate = useNavigate();
@@ -94,6 +98,18 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
   const selectedRoom = useMemo(() => rooms.find(r => r.id === roomId), [rooms, roomId]);
   const selectedFacility = useMemo(() => facilities.find(f => f.id === facilityId), [facilities, facilityId]);
 
+  // TKT-01067 — a former resident is not a duplicate to be overridden, they are a record to be reactivated. The strong
+  // matches the duplicate check already returns carry kind/status, so no extra lookup is needed. Both gates are required
+  // (convert AND reactivate), which cannot widen anybody's access; a seat that may convert but not reactivate is told to
+  // hand over. The database re-checks every one of these rules and is the authority.
+  const returningMatches = useMemo(
+    () => returningResidentMatches(dup.matches?.strong || []),
+    [dup.matches],
+  );
+  const mayConvertReturning = canConvertReturningResident(functionalRole, authUser?.role, authUser, additionalRoles, tabAccess);
+  const returningOffered = createsResident && returningMatches.length > 0 && mayConvertReturning;
+  const chosenReturning = returningMatches.find((m) => m.id === returningResidentId) || null;
+
   const handleFacilityChange = (v) => { setFacilityId(v); setRoomId(""); setBedId(""); };
   const handleRoomChange = (v) => { setRoomId(v); setBedId(""); };
 
@@ -106,6 +122,18 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
         throw new Error("Conversion is handled by Resident Services after approval.");
       }
       if (!bedId) throw new Error("Please select a bed.");
+
+      // TKT-01067 — THE RETURNING-RESIDENT ROUTE. One guarded call links this lead to the existing record and
+      // reactivates it; it inserts no resident, so guard_duplicate_person is never reached and no second override is
+      // asked for. It also does the assignment, the bed and the billing profiles (via reactivate_resident), so none of
+      // the steps below run - doing them twice would double-assign the bed.
+      if (returningResidentId) {
+        const res = await convertReturningResident({
+          leadId: lead.id, residentId: returningResidentId, moveInDate,
+          facilityId, bedId, profiles: [], notes: "Converted from lead as a returning resident",
+        });
+        return { id: returningResidentId, _returning: res };
+      }
 
       // Check if resident already exists (linked via lead.converted_resident_id)
       let resident = null;
@@ -191,7 +219,7 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
   });
 
   const handleClose = () => {
-    setFacilityId(""); setRoomId(""); setBedId(""); setDone(false);
+    setFacilityId(""); setRoomId(""); setBedId(""); setDone(false); setReturningResidentId("");
     setDnrGuardOpen(false);
     setMoveInDate(format(new Date(), "yyyy-MM-dd"));
     onOpenChange(false);
@@ -306,15 +334,49 @@ export default function ConvertToResidentDialog({ open, onOpenChange, lead }) {
               </div>
             </div>
 
-            {createsResident && <DuplicatePersonStop check={dup} />}
+            {returningOffered && (
+              <div className="rounded-md border border-sky-300 bg-sky-50 p-3 text-sm dark:border-sky-800 dark:bg-sky-950">
+                <p className="font-medium text-sky-900 dark:text-sky-100">This looks like a returning resident</p>
+                <p className="mt-1 text-sky-900/80 dark:text-sky-100/80">
+                  Reactivating the existing record keeps their history, stays and billing profiles, and needs no
+                  duplicate override. A second record would break placement and billing.
+                </p>
+                <div className="mt-2 space-y-1">
+                  {returningMatches.map((m) => (
+                    <label key={m.id} className="flex items-start gap-2">
+                      <input
+                        type="radio"
+                        name="returning-resident"
+                        className="mt-1"
+                        checked={returningResidentId === m.id}
+                        onChange={() => setReturningResidentId(m.id)}
+                      />
+                      <span>Reactivate {describeReturningMatch(m)}</span>
+                    </label>
+                  ))}
+                  <label className="flex items-start gap-2">
+                    <input
+                      type="radio"
+                      name="returning-resident"
+                      className="mt-1"
+                      checked={!returningResidentId}
+                      onChange={() => setReturningResidentId("")}
+                    />
+                    <span>This is a different person — create a new resident</span>
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {createsResident && !returningResidentId && <DuplicatePersonStop check={dup} />}
 
             <DialogFooter>
               <Button variant="outline" onClick={handleClose}>Cancel</Button>
               <Button
                 onClick={attemptConvert}
-                disabled={!bedId || !moveInDate || convertMutation.isPending || (createsResident && dup.saveBlocked)}
+                disabled={!bedId || !moveInDate || convertMutation.isPending || (createsResident && !returningResidentId && dup.saveBlocked)}
               >
-                {convertMutation.isPending ? "Converting..." : "Convert & Assign"}
+                {convertMutation.isPending ? "Converting..." : returningResidentId ? "Reactivate & Assign" : "Convert & Assign"}
               </Button>
             </DialogFooter>
           </>

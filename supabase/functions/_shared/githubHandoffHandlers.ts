@@ -45,14 +45,19 @@ export async function assemble(p: any, kind: AssignmentKind, reportText: string 
   const tk = p.context?.ticket ?? {};
   const subject = String(tk.subject ?? p.thread?.title ?? "Support ticket");
   const report = typeof reportText === "string" ? reportText : String(tk.description ?? "");
-  // Fail closed twice: the thread's stored module / flag AND the platform's own reading of the words (a direct assignment has no triage).
+  // Only a prepared implementation can use the database's assessed billing decision.
+  // A billing routing hint still protects direct assignments without an assessment.
   const words = { category: p.thread?.module_id ?? tk.category ?? null, subject, description: report };
   const moduleId = p.thread?.module_id ?? identifyModule(words).primary?.module.id ?? null;
+  const assessedImplementation = kind === "implement" && p.thread?.protected_review === false
+    && Array.isArray(p.assessment?.acceptance_criteria) && p.assessment.acceptance_criteria.length > 0;
   const input: AssignmentInput = {
     kind, ref, seq: Number(p.seq), ticketNumber: tk.ticket_number ?? null,
-    moduleId, classification: p.thread?.classification ?? null, protectedReview: !!p.thread?.protected_review || touchesProtectedModule(words),
+    moduleId, classification: p.thread?.classification ?? null,
+    protectedReview: !!p.thread?.protected_review || touchesProtectedModule(words, { assessedImplementation }),
+    assessedImplementation,
     subject, report,
-    clarifications: kind === "followup" ? String(p.answers ?? "") : kind === "implement" ? String(p.answers ?? "") : undefined,
+    clarifications: kind === "initial" ? undefined : String(p.answers ?? ""),
     priorIssue: p.prior_issue ?? null,
     plan: kind === "implement" && p.plan ? { text: String(p.plan.text), sha256: String(p.plan.sha256) } : null,
     assessment: kind === "implement" && p.assessment && typeof p.assessment === "object" ? p.assessment : null,
@@ -255,7 +260,8 @@ export async function handleAssess(d: AssessDeps, input: any): Promise<Res> {
  * criteria and evidence, becomes an engineering assignment without an administrator re-typing it.
  *
  * The eligibility rules are the database's (ai_dev_implement_candidates / _prepare / _reserve) - this only carries the text.
- * The assignment is a normal `implement` assignment, so every later safeguard still applies: the protected-path policy and
+ * The database records an implementation assignment and the runner receives an autonomous assignment backed by its assessment.
+ * Every later safeguard still applies: the protected-path policy and
  * the guard hook inside the run, the protected-code check on the pull request, human review, and the independent release gate
  * (which re-decides eligibility, the checks and the exact commit for itself even when the release tick is set).
  */

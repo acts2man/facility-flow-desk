@@ -9,6 +9,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useToast } from "@/components/ui/use-toast";
 import { CheckCircle2, BedDouble, ArrowRight, AlertTriangle } from "lucide-react";
 import { format, parseISO } from "date-fns";
+import { useAuth } from "@/lib/AuthContext";
+import { canTransferOrDischargeResident } from "@/lib/permissions";
 
 /**
  * TransferDialog — CLEAN ARCHITECTURE (April 2026 rewrite)
@@ -28,6 +30,9 @@ import { format, parseISO } from "date-fns";
  *   - No overlap, no gap.
  */
 export default function TransferDialog({ open, onOpenChange, resident, activeAssignment, activeBed, activeRoom, activeFacility }) {
+  // Placement agents do not transfer residents (owner decision 2026-11-28). The Transfer buttons are hidden for that
+  // role; this is the second lock on the one call that runs transfer_resident.
+  const { actualFunctionalRole } = useAuth();
   const [facilityId, setFacilityId] = useState("");
   const [roomId, setRoomId] = useState("");
   const [bedId, setBedId] = useState("");
@@ -82,6 +87,9 @@ export default function TransferDialog({ open, onOpenChange, resident, activeAss
 
   const transferMutation = useMutation({
     mutationFn: async () => {
+      if (!canTransferOrDischargeResident(actualFunctionalRole)) {
+        throw new Error("Transferring a resident is not available for your role.");
+      }
       // ── VALIDATIONS (destination-bed picker) ─────────────────────────────
       if (!bedId) throw new Error("Please select a destination bed.");
       if (!activeAssignment) throw new Error("No active assignment found.");

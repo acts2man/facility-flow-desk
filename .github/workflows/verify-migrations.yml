@@ -5,7 +5,10 @@ name: verify-migrations (pre-merge)
 #   1. lint (migration guards) — static, always runs, no database. Catches the
 #      two failure classes a superuser SQL reset structurally CANNOT: direct
 #      writes to a privileged catalog (pg_cron's cron.job) and duplicate
-#      migration version prefixes.
+#      migration version prefixes. It also carries the two security guards,
+#      which a passing SQL replay says nothing about: a new SECURITY DEFINER
+#      function left executable by anon, and anything new (table, storage
+#      bucket, edge function) left open to be locked later.
 #
 #   2. verify (SQL only — does NOT catch permission errors) — replays the repo's
 #      SQL proof suites against a throwaway PostgreSQL cluster running as a local
@@ -27,12 +30,28 @@ jobs:
     name: lint (migration guards)
     runs-on: ubuntu-latest
     steps:
+      # The definer-grant guard compares this pull request's migrations against the base branch, so it needs the
+      # base commit as well as this one. Nothing else in this job does, hence the shallow-but-not-single fetch.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
       - name: Migration guard (privileged catalog + version collisions)
         run: node scripts/lint-migrations.mjs
+      # A SECURITY DEFINER function runs as its owner and bypasses RLS, and PostgreSQL grants EXECUTE to PUBLIC by
+      # default, which Supabase's `anon` inherits. Found twice already (20261122042112, 20261123011500); this stops
+      # the third time. Reviewed exceptions: .github/public-definer-functions.txt
+      - name: Definer-grant guard (new SECURITY DEFINER functions are not anon-executable)
+        run: node scripts/lint-definer-grants.mjs --changed-since origin/${{ github.base_ref || 'main' }}
+      # Anything NEW is locked in the pull request that builds it (CLAUDE.md section 0B): row security on, nothing for
+      # anon/PUBLIC, TRUNCATE revoked from authenticated, no "any signed-in login can do anything" policy, no public
+      # storage bucket, and no edge function with verify_jwt = false. Only migrations stamped later than 20261124033500,
+      # so the ~112 already-open tables (docs/agent/SECURITY_REVIEW_BACKLOG.md) do not fail unrelated pull requests.
+      # Reviewed exceptions: .github/open-table-exceptions.txt, .github/public-edge-functions.txt
+      - name: Secure-by-default guard (new tables, buckets and edge functions are locked when they are built)
+        run: node scripts/lint-secure-by-default.mjs --changed-since origin/${{ github.base_ref || 'main' }}
 
   verify:
     name: verify (SQL only — does NOT catch permission errors)
@@ -140,6 +159,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash scripts/verify-lead-intake-required-sql.sh
 
+      - name: placement agents cannot modify billing (gate functions only - write predicate drops placement_agent while the read predicate keeps it; no policy created, so no collision with #1240 in either apply order) proofs
+        if: ${{ !cancelled() }}
+        run: bash scripts/verify-placement-agent-writes-sql.sh
+
       - name: AI Developer worker integration (token-gated worker RPCs, owner approvals bound to task hash / verified tree, lease expiry, cancel/retry, no browser status writes) proofs
         if: ${{ !cancelled() }}
         run: bash scripts/verify-ai-developer-worker-sql.sh
@@ -151,6 +174,10 @@ jobs:
       - name: AI Developer GitHub handoff (reservation idempotency, single live assignment, rate limits, service-only event intake, sender allow-list, out-of-order and duplicate delivery, marked plan import, PR / check facts, protected modules never implemented) proofs
         if: ${{ !cancelled() }}
         run: bash scripts/verify-ai-developer-github-sql.sh
+
+      - name: service commitment (record-only migration byte-identical to live, idempotent re-apply, existing rows untouched; gate refuses anon and non-payout roles, allows exec + payout tier, Pacific date) proofs
+        if: ${{ !cancelled() }}
+        run: bash scripts/verify-service-commitment-sql.sh
 
       - name: Reminder — blind spot
         if: always()

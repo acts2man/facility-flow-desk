@@ -94,7 +94,15 @@ describe('face-sheet route gating', () => {
   ];
 
   it('grants the face sheet to exactly the roles that can view the profile', () => {
+    // Care-home seats get only the LIMITED care profile (limitedResidentView.js): the printable PHI
+    // face sheet stays closed to them even though the profile route is open.
+    const LIMITED = new Set(['home_admin', 'caregiver']);
     for (const role of ROLES) {
+      if (LIMITED.has(role)) {
+        expect(canAccess(role, 'user', SHEET, [], []), `role=${role}`).toBe(false);
+        expect(canAccess(role, 'user', PROFILE, [], []), `role=${role}`).toBe(true);
+        continue;
+      }
       expect(canAccess(role, 'user', SHEET, [], []), `role=${role}`)
         .toBe(canAccess(role, 'user', PROFILE, [], []));
     }

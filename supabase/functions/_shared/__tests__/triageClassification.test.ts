@@ -80,3 +80,42 @@ describe("deterministicDiagnosis (no model)", () => {
     expect(String(r.diagnosis.root_cause)).toMatch(/does not identify/);
   });
 });
+
+describe("TKT-01069 transportation module routing", () => {
+  const original = {
+    category: "other",
+    subject: "Transporation drop down updates",
+    description: "ADD MODIVCARE as an option for OTHER because they do transportation for lots of things, not just medical",
+    page_context: { referrerPath: null },
+  };
+  const expanded = {
+    ...original,
+    description: 'Update the transportation scheduling form so Modivcare is available for appointments categorized as "Other," not just medical appointments. Currently, choosing "Other" automatically selects private transportation. Investigate the existing behavior and make the smallest safe change that supports Modivcare for nonmedical trips. Preserve existing medical transportation and private-driver workflows. Add regression tests. Do not modify resident records, billing, database schemas, or protected files.',
+  };
+  it("classifies the original help ticket as transportation without inferring billing", () => {
+    const id = identifyModule(original);
+    expect(id.primary?.module.id).toBe("transportation");
+    expect(id.primary?.module.files).toContain("src/components/residents/TransportationTab.jsx");
+    expect(touchesProtectedModule(original)).toBe(false);
+  });
+  it("does not let a negative instruction about billing hijack the transportation request", () => {
+    const id = identifyModule(expanded);
+    expect(id.primary?.module.id).toBe("transportation");
+    expect(touchesProtectedModule(expanded)).toBe(false);
+  });
+  it("still protects actual billing tickets with an explicit billing category", () => {
+    expect(touchesProtectedModule({
+      category: "billing_invoicing",
+      subject: "Invoice transportation charge incorrect",
+      description: "Correct the billing amount for the ride",
+    })).toBe(true);
+  });
+});
+
+describe("financial report routing", () => {
+  it("treats a report filter as routine while still flagging changes to the automatic invoice schedule", () => {
+    const ticket = { category: "billing_invoicing", subject: "Financial Reports search filter", description: "Filter the displayed insurance results." };
+    expect(__det(ticket).engineering.protected_review).toBe(false);
+    expect(__det({ ...ticket, description: "Change the recurring invoice schedule." }).engineering.protected_review).toBe(true);
+  });
+});

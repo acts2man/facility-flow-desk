@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Upload, FileText, ExternalLink, X } from "lucide-react";
 import { WRAP_PACKET_TYPES } from "@/lib/wrapPacket";
 import { useLeadDocuments } from "@/hooks/useLeadDocuments";
+import StorageLink from "@/components/ui/StorageLink";
 
 // Clinical / other lead documents (separate from the Wrap Packet items). These
 // are the docs the later follow-up step reads (H&P, med list, etc.).
@@ -62,15 +63,15 @@ export default function LeadDocumentsSection({ leadId }) {
             <div key={doc.id} className="flex items-center gap-2 py-1.5">
               <FileText className="w-4 h-4 text-muted-foreground shrink-0" />
               <div className="flex-1 min-w-0">
-                <a
-                  href={doc.file_url}
+                <StorageLink
+                  value={doc.file_url}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-sm text-foreground hover:text-primary hover:underline truncate inline-flex items-center gap-1"
                 >
                   <span className="truncate">{doc.document_name}</span>
                   <ExternalLink className="w-3 h-3 shrink-0" />
-                </a>
+                </StorageLink>
                 <p className="text-xs text-muted-foreground">{DOC_TYPE_LABELS[doc.document_type] || doc.document_type}</p>
               </div>
               <button

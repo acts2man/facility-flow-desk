@@ -16,6 +16,7 @@ import {
   StickyNote, UserCog, CheckCircle2, XCircle, Clock,
 } from "lucide-react";
 import { format } from "date-fns";
+import StorageLink from "@/components/ui/StorageLink";
 import {
   SETUP_STATUSES, RENEWAL_STATUSES, ACTIVITY_TYPE_META,
   statusLabel, relativeDays, TERMINAL_STATUSES,
@@ -558,7 +559,7 @@ export default function InsuranceWorkflowPanel({ workflow: workflowProp, policy,
                     </p>
                   )}
                   {a.attachment_url && (
-                    <a className="text-xs text-primary underline" href={a.attachment_url} target="_blank" rel="noreferrer">View attachment</a>
+                    <StorageLink className="text-xs text-primary underline" value={a.attachment_url} target="_blank" rel="noreferrer">View attachment</StorageLink>
                   )}
                 </div>
               </div>

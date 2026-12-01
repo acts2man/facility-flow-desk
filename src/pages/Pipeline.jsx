@@ -32,6 +32,7 @@ import { deletePendingActivationResident } from "@/lib/residentCleanup";
 import { useAuth } from "@/lib/AuthContext";
 import { isMCLongTermLead, canUseMcLtTrack } from "@/lib/mcLongTermTrack";
 import { useMcLtTrackList } from "@/hooks/useMcLtTrackList";
+import { getPendingActivationResidents } from "@/lib/pendingActivations";
 
 // The three pipeline views. Work list is the default; Board is the original
 // horizontal Kanban, preserved unchanged.
@@ -274,33 +275,38 @@ export default function Pipeline() {
     else handleMoveStage(lead, columnKey);
   };
 
-  // Pending Activation: residents with an active assignment but activation < 100%
-  // whose Activation Wizard hasn't been run yet.
+  // Pending Activation: membership comes from the SHARED predicate in
+  // src/lib/pendingActivations.js — the same source the Pending Activations page
+  // and the Resident Services Coordinator dashboard card use, so all three
+  // screens always list the same residents. This block used to carry its own
+  // copy of the check, which omitted the PRE_ACTIVATION_STATUSES gate and keyed
+  // the billing exclusion off `billing_setup_complete` instead of an active
+  // billing profile. Residents who had transferred from a bed-lease home into an
+  // in-house home therefore resurfaced here as "Pending Activation" with an
+  // Activate button, though they were active and already billing.
+  //
+  // Only the DISPLAY fields are resolved here: bed / room / facility come from
+  // the Assignment -> Bed -> Room -> Facility chain (the architectural source of
+  // truth for placement), which is what the card renders.
   const pendingActivationResidents = useMemo(() => {
     const bedMap = Object.fromEntries(beds.map((b) => [b.id, b]));
     const roomMap = Object.fromEntries(rooms.map((r) => [r.id, r]));
     const facilityMap = Object.fromEntries(facilities.map((f) => [f.id, f]));
-    return residents
+    return getPendingActivationResidents(residents, assignments, billingProfiles, facilities)
       .map((resident) => {
         const activeAssignment = assignments.find((a) => a.resident_id === resident.id && a.status === "active");
-        if (!activeAssignment) return null;
-        const hasBillingSetupComplete = billingProfiles.some(
-          (p) => p.resident_id === resident.id && p.billing_setup_complete === true,
-        );
-        if (hasBillingSetupComplete) return null;
         const bed = bedMap[activeAssignment.bed_id];
         const room = bed ? roomMap[bed.room_id] : null;
         const facility = room ? facilityMap[room.facility_id] : null;
-        // Bed-lease AND room-and-board residents are never pending activation.
-        // Prefer the facility resolved via the assignment->bed->room chain, but
-        // fall back to the denormalized resident.assigned_facility_id so the
-        // exclusion still fires when that chain is incomplete.
-        const resolvedFacility = facility || facilityMap[resident.assigned_facility_id];
-        if (resolvedFacility?.facility_type === "bed_lease" || resolvedFacility?.facility_type === "room_and_board") return null;
-        const activationScore = resident.activation_score ?? 0;
-        return { resident, assignment: activeAssignment, bed, room, facility, activationScore };
-      })
-      .filter((item) => item && item.activationScore < 100);
+        return {
+          resident,
+          assignment: activeAssignment,
+          bed,
+          room,
+          facility,
+          activationScore: resident.activation_score ?? 0,
+        };
+      });
   }, [residents, assignments, beds, rooms, facilities, billingProfiles]);
 
   // Reusable renderer for a Pending Activation card — identical wiring to the

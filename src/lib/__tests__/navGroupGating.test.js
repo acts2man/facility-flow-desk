@@ -29,7 +29,10 @@ describe("compliance_manager (Team Lead) sidebar is tab_access-gated (default de
 
   it("shows ONLY the groups granted by the 12 tokens", () => {
     // null = the ungrouped top-level cluster (Dashboard / Team Hub / Support / Tasks).
-    expect(labels).toEqual([null, "Residents", "Facilities", "Workforce", "Documents", "Communications"]);
+    // Communications leads the named groups: it is the first collapsible group
+    // in the sidebar as of 2026-11-24 (see communicationsNavOrder.test.js).
+    // The SET granted by the tokens is unchanged — only its position moved.
+    expect(labels).toEqual([null, "Communications", "Residents", "Facilities", "Workforce", "Documents"]);
   });
 
   it("does NOT render any of the previously-ungated finance/admin groups", () => {
@@ -85,6 +88,8 @@ describe("allow-list roles are unchanged by the default-deny group gate", () => 
 
   it("placement_agent keeps Placement/Residents/Facilities, gains nothing", () => {
     const labels = groupLabels(buildNavGroups("placement_agent", "user", [], []));
-    expect(labels).toEqual([null, "Placement", "Residents", "Facilities", "Reports", "Documents", "Communications"]);
+    // Same SET as before; Communications moved to the front of the named groups
+    // on 2026-11-24 (communicationsNavOrder.test.js pins the order itself).
+    expect(labels).toEqual([null, "Communications", "Placement", "Residents", "Facilities", "Reports", "Documents"]);
   });
 });

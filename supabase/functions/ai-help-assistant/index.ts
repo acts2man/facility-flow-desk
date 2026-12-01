@@ -1,0 +1,440 @@
+// ai-help-assistant - the in-app AI Help Desk assistant (src/components/assistant/AssistantContext.jsx).
+//
+// SOURCE NOTE. This file is a READABLE PORT of the deployed function (live v68, which was only ever deployed as a minified
+// bundle and has no copy in the repository). The tools, their queries, the system prompt and the model loop are the live
+// behaviour, restated; the ONLY intended behaviour changes are the access rules below. Read ../_shared/helpAssistantAccess.ts.
+//
+// ACCESS (new):
+//   * a signed-in USER session is required (the anon / publishable key is refused with 401);
+//   * the login must be active staff (403 otherwise);
+//   * the four billing tools (get_billing_profiles, get_invoices, get_account_summary, diagnose_missing_invoice) run only when
+//     the database function can_read_billing_data() says yes for THIS caller, and read through the caller's own client.
+//     Anyone else gets a "not_permitted" tool result and the assistant tells them so.
+//   * a HOME-LIMITED seat (caregiver, care-home staff, care-home admin, home admin) sees only residents at its own homes, by the
+//     app's existing rule (src/lib/limitedResidentView.js, restated in ../_shared/helpAssistantResidentScope.ts). This covers
+//     find_resident, get_resident_overview and the four billing tools. Back-office seats and platform admins are unchanged.
+//   * the IT seat (primary role it_department) gets no resident look-ups here at all: find_resident, get_resident_overview and the
+//     four billing tools return "not_permitted". Assistant only; IT keeps how-to help and navigation, and no app screen changes.
+//     Row security cannot do this (resident/assignment/bed/room/facility are all authenticated_all), so the rule runs here, and
+//     any failed lookup fails closed.
+//
+// DEPLOY: by hand, with JWT verification ON (the default). It is deliberately NOT declared in supabase/config.toml, so a merge
+// does not deploy it. Needs SUPABASE_ANON_KEY (provided by the platform) for the caller's client.
+
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.0";
+import { authorizeCaller, BILLING_READ_RPC, isBillingTool, NOT_PERMITTED_RESULT } from "../_shared/helpAssistantAccess.ts";
+import {
+  deniedResult, limitedResidentAccess, residentHomeId, resolveResidentScope, type Scope,
+} from "../_shared/helpAssistantResidentScope.ts";
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
+
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL");
+const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+const NL = "\n";
+
+// ── Who may see which resident (home-limited seats) ──────────────────────────
+
+type ScopeInfo = { scope: Scope; allowed: string[] };
+const DENIED_SCOPE: ScopeInfo = { scope: { kind: "denied" }, allowed: [] };
+
+/** Reads the caller's role row and, if they are home-limited, their homes. Any failure -> denied. */
+async function loadScope(service: any, profile: { email?: string | null; role?: string | null; is_admin?: boolean | null }): Promise<ScopeInfo> {
+  const isAdmin = profile.role === "admin" || profile.is_admin === true;
+  try {
+    const email = String(profile.email ?? "").trim();
+    if (!email) return isAdmin ? { scope: { kind: "unrestricted" }, allowed: [] } : DENIED_SCOPE;
+    const emails = [...new Set([email, email.toLowerCase()])];
+    const { data: rows, error } = await service.from("functional_assignment").select("assigned_role").in("user_email", emails);
+    // a platform admin is never locked out by a failed read (AuthContext); everyone else fails closed
+    const scope = resolveResidentScope({ profile, assignments: error ? null : rows ?? [] });
+    if (scope.kind !== "home_limited") return { scope, allowed: [] };
+    const { data: acc, error: ae } = await service.from("user_facility_access").select("facility_id").in("user_email", emails);
+    if (ae) return DENIED_SCOPE;
+    return { scope, allowed: (acc ?? []).map((r: any) => r.facility_id).filter(Boolean) };
+  } catch { return isAdmin ? { scope: { kind: "unrestricted" }, allowed: [] } : DENIED_SCOPE; }
+}
+
+/** resident id -> home id (or null), by the app's residentHomeId(). Throws on a failed read (callers fail closed). */
+async function residentHomes(service: any, ids: string[]): Promise<Record<string, string | null>> {
+  const out: Record<string, string | null> = {};
+  if (!ids.length) return out;
+  const { data: asg, error } = await service.from("assignment").select("resident_id, bed_id, status, start_date").in("resident_id", ids);
+  if (error) throw new Error(error.message);
+  const bedIds = [...new Set((asg ?? []).map((a: any) => a.bed_id).filter(Boolean))];
+  const bedMap: Record<string, any> = {}, roomMap: Record<string, any> = {};
+  if (bedIds.length) {
+    const { data: beds, error: be } = await service.from("bed").select("id, room_id").in("id", bedIds);
+    if (be) throw new Error(be.message);
+    for (const b of beds ?? []) bedMap[b.id] = b;
+    const roomIds = [...new Set((beds ?? []).map((b: any) => b.room_id).filter(Boolean))];
+    if (roomIds.length) {
+      const { data: rooms, error: re } = await service.from("room").select("id, facility_id").in("id", roomIds);
+      if (re) throw new Error(re.message);
+      for (const r of rooms ?? []) roomMap[r.id] = r;
+    }
+  }
+  for (const id of ids) out[id] = residentHomeId((asg ?? []).filter((a: any) => a.resident_id === id), bedMap, roomMap);
+  return out;
+}
+
+// ── Tools ────────────────────────────────────────────────────────────────────
+
+async function findResident(db: any, input: any, info: ScopeInfo) {
+  const name = String(input?.name ?? "").trim();
+  if (!name) return { error: "name required" };
+  if (info.scope.kind === "blocked") return deniedResult("role_blocked");
+  if (info.scope.kind === "denied") return deniedResult("unconfirmed");
+  const limited = info.scope.kind === "home_limited";
+  const parts = name.split(" ").filter(Boolean);
+  let q = db.from("resident")
+    .select("id, first_name, last_name, status, move_in_date, discharge_date, llc_id")
+    .eq("is_soft_deleted", false)
+    // a home-limited seat reads a wider page and is then filtered to its own homes; everyone else is exactly as before (10)
+    .limit(limited ? 50 : 10);
+  q = parts.length >= 2
+    ? q.ilike("first_name", `%${parts[0]}%`).ilike("last_name", `%${parts[parts.length - 1]}%`)
+    : q.or(`first_name.ilike.%${parts[0]}%,last_name.ilike.%${parts[0]}%`);
+  const { data, error } = await q;
+  if (error) return { error: error.message };
+  let found: any[] = data ?? [];
+  if (info.scope.kind === "home_limited") {
+    const role = info.scope.role;
+    const homes = await residentHomes(db, found.map((a) => a.id));
+    found = found
+      .filter((a) => limitedResidentAccess({ role, residentStatus: a.status, homeId: homes[a.id] ?? null, allowedFacilityIds: info.allowed }).ok)
+      .slice(0, 10);
+  }
+  return {
+    matches: found.map((a: any) => ({
+      resident_id: a.id,
+      name: `${a.first_name ?? ""} ${a.last_name ?? ""}`.trim(),
+      status: a.status,
+      move_in_date: a.move_in_date,
+      discharge_date: a.discharge_date,
+      llc_id: a.llc_id,
+    })),
+  };
+}
+
+async function facilityName(db: any, id: string | null) {
+  if (!id) return null;
+  const { data } = await db.from("facility").select("name").eq("id", id).maybeSingle();
+  return data?.name ?? null;
+}
+
+async function residentOverview(db: any, input: any) {
+  const id = input?.resident_id;
+  if (!id) return { error: "resident_id required" };
+  const { data: r, error } = await db.from("resident")
+    .select("id, first_name, last_name, status, placement_type, move_in_date, discharge_date, assigned_facility_id, llc_id")
+    .eq("id", id).maybeSingle();
+  if (error) return { error: error.message };
+  if (!r) return { error: "resident not found" };
+  const facility = await facilityName(db, r.assigned_facility_id);
+  const { data: asg } = await db.from("assignment")
+    .select("id, bed_id, start_date, end_date, status")
+    .eq("resident_id", id).order("start_date", { ascending: false }).limit(1);
+  let holds: any[] = [];
+  try {
+    const { data } = await db.from("v_active_resident_holds").select("*").eq("resident_id", id);
+    holds = data ?? [];
+  } catch { holds = []; }
+  return {
+    resident_id: r.id,
+    name: `${r.first_name ?? ""} ${r.last_name ?? ""}`.trim(),
+    status: r.status,
+    placement_type: r.placement_type,
+    move_in_date: r.move_in_date,
+    discharge_date: r.discharge_date,
+    llc_id: r.llc_id,
+    facility,
+    current_assignment: asg?.[0] ?? null,
+    active_holds: holds,
+  };
+}
+
+// ---- billing tools: `db` here is the CALLER's client (row security applies), never the service role ----
+
+async function billingProfiles(db: any, input: any) {
+  const id = input?.resident_id;
+  if (!id) return { error: "resident_id required" };
+  const { data, error } = await db.from("billing_profile")
+    .select("id, payer_alias_id, payer_name, payer_type, billing_type, rate_type, rate_amount, status, billing_active, recurring_enabled, recurring_frequency, next_invoice_date, start_date, end_date, hold_services, is_primary, billing_setup_complete, invoices_generated, max_invoices")
+    .eq("resident_id", id).eq("is_soft_deleted", false);
+  if (error) return { error: error.message };
+  const aliasIds = [...new Set((data ?? []).map((a: any) => a.payer_alias_id).filter(Boolean))];
+  const aliases: Record<string, any> = {};
+  if (aliasIds.length) {
+    const { data: al } = await db.from("payer_alias").select("id, canonical, category, billing_type").in("id", aliasIds);
+    for (const r of al ?? []) aliases[r.id] = r;
+  }
+  return {
+    profiles: (data ?? []).map((a: any) => ({
+      ...a,
+      payer_alias: a.payer_alias_id ? aliases[a.payer_alias_id]?.canonical ?? null : null,
+      payer_category: a.payer_alias_id ? aliases[a.payer_alias_id]?.category ?? null : null,
+      payer_alias_missing: !a.payer_alias_id,
+    })),
+  };
+}
+
+async function invoices(db: any, input: any) {
+  const id = input?.resident_id;
+  if (!id) return { error: "resident_id required" };
+  const limit = Math.min(Math.max(parseInt(String(input?.limit ?? 10), 10) || 10, 1), 25);
+  const { data, error } = await db.from("accounting_invoice")
+    .select("number, date, period_start, period_end, total, balance, amount_paid, status, invoice_type, delivery_status")
+    .eq("resident_id", id).eq("is_soft_deleted", false).order("date", { ascending: false }).limit(limit);
+  return error ? { error: error.message } : { invoices: data ?? [] };
+}
+
+async function accountSummary(db: any, input: any) {
+  const id = input?.resident_id;
+  if (!id) return { error: "resident_id required" };
+  const { data, error } = await db.from("accounting_invoice")
+    .select("total, amount_paid, balance, status")
+    .eq("resident_id", id).eq("is_soft_deleted", false);
+  if (error) return { error: error.message };
+  const rows = data ?? [];
+  const sum = (k: string) => rows.reduce((s: number, r: any) => s + (Number(r[k]) || 0), 0);
+  return { invoice_count: rows.length, total_billed: sum("total"), total_paid: sum("amount_paid"), outstanding_balance: sum("balance") };
+}
+
+async function diagnoseMissingInvoice(service: any, caller: any, input: any) {
+  const id = input?.resident_id;
+  if (!id) return { error: "resident_id required" };
+  const ov: any = await residentOverview(service, { resident_id: id });
+  if (ov.error) return ov;
+  const profiles: any[] = ((await billingProfiles(caller, { resident_id: id })) as any).profiles ?? [];
+  const primary = profiles.find((m) => m.is_primary) ?? profiles[0] ?? null;
+  const { data: last } = await caller.from("accounting_invoice")
+    .select("number, date, period_end, status, invoice_type")
+    .eq("resident_id", id).eq("is_soft_deleted", false).order("date", { ascending: false }).limit(1);
+  const findings: string[] = [];
+  if (!profiles.length) findings.push("No active billing profile exists for this resident - there is nothing to bill from.");
+  if (primary && primary.payer_alias_missing) findings.push("The primary billing profile has no payer type (payer alias) set.");
+  if (primary && primary.billing_active === false) findings.push("Billing is marked inactive on the primary profile.");
+  if (primary && primary.recurring_enabled === false) findings.push("Recurring billing is turned off (recurring_enabled = false). Note: bed-lease residents are intentionally set this way.");
+  if (primary && primary.billing_setup_complete === false) findings.push("Billing setup is not marked complete on the primary profile.");
+  if (primary && primary.hold_services) findings.push("Services are on hold on the primary profile, which can pause billing.");
+  if ((ov.active_holds ?? []).length) findings.push(`Resident has ${ov.active_holds.length} active hold(s), which can pause or adjust billing.`);
+  if (ov.status && ov.status !== "active") findings.push(`Resident status is "${ov.status}", not active.`);
+  if (primary && String(primary.payer_category ?? "").toLowerCase().includes("recup")) findings.push("Payer is MasterCare Recuperative - by design there is NO prorated admission invoice on move-in, so a missing move-in invoice is expected.");
+  if (!findings.length) findings.push("No obvious blocker found from the profile flags. The next invoice may simply not be due yet - check the payer's billing day and the profile's next_invoice_date.");
+  return {
+    resident: { id: ov.resident_id, name: ov.name, status: ov.status, facility: ov.facility, llc_id: ov.llc_id },
+    primary_profile: primary ? {
+      payer_alias: primary.payer_alias, payer_category: primary.payer_category, billing_active: primary.billing_active,
+      recurring_enabled: primary.recurring_enabled, billing_setup_complete: primary.billing_setup_complete,
+      hold_services: primary.hold_services, next_invoice_date: primary.next_invoice_date, rate_amount: primary.rate_amount,
+      invoices_generated: primary.invoices_generated, max_invoices: primary.max_invoices,
+    } : null,
+    active_holds: ov.active_holds ?? [],
+    last_invoice: last?.[0] ?? null,
+    findings,
+  };
+}
+
+/** Runs one tool. Billing tools never run unless `canBilling()` is true; they then read through the caller's client. */
+async function runTool(
+  ctx: {
+    service: any; caller: () => any | null; canBilling: () => Promise<boolean>;
+    scope: () => Promise<ScopeInfo>; gateResident: (residentId: unknown) => Promise<object | null>;
+  },
+  name: string,
+  input: any,
+) {
+  try {
+    // The IT seat gets no resident look-ups at all, billing tools included. Checked first, so nothing else is read or asked.
+    if (name === "find_resident" || name === "get_resident_overview" || isBillingTool(name)) {
+      if ((await ctx.scope()).scope.kind === "blocked") return deniedResult("role_blocked");
+    }
+    if (isBillingTool(name)) {
+      if (!(await ctx.canBilling())) return NOT_PERMITTED_RESULT;
+      const caller = ctx.caller();
+      if (!caller) return NOT_PERMITTED_RESULT; // no caller client available: fail closed
+      const outside = await ctx.gateResident(input?.resident_id); // home-limited seats: own homes only
+      if (outside) return outside;
+      switch (name) {
+        case "get_billing_profiles": return await billingProfiles(caller, input);
+        case "get_invoices": return await invoices(caller, input);
+        case "get_account_summary": return await accountSummary(caller, input);
+        case "diagnose_missing_invoice": return await diagnoseMissingInvoice(ctx.service, caller, input);
+      }
+    }
+    switch (name) {
+      case "find_resident": return await findResident(ctx.service, input, await ctx.scope());
+      case "get_resident_overview": {
+        const outside = await ctx.gateResident(input?.resident_id);
+        if (outside) return outside;
+        return await residentOverview(ctx.service, input);
+      }
+      default: return { error: "unknown tool: " + name };
+    }
+  } catch (e) {
+    return { error: String(e) };
+  }
+}
+
+const SCREENS = ["resident_profile", "resident_billing", "resident_invoices", "residents", "scheduler", "billing", "invoices", "help_desk"];
+
+const TOOLS = [
+  { name: "find_resident", description: "Search residents by full or partial name. ALWAYS use this first to turn a person's name into a resident_id before any other lookup. Returns matches with resident_id, name, status, move-in/discharge dates.", input_schema: { type: "object", properties: { name: { type: "string", description: "Full or partial resident name" } }, required: ["name"] } },
+  { name: "get_resident_overview", description: "Core profile, current placement (facility + LLC), status, move-in/discharge dates, and active holds for one resident_id.", input_schema: { type: "object", properties: { resident_id: { type: "string" } }, required: ["resident_id"] } },
+  { name: "get_billing_profiles", description: "The resident's billing profile(s): payer type/alias, rate, whether billing is active and recurring, next invoice date, setup completeness, hold flag, and dates. Use for any billing or invoice question.", input_schema: { type: "object", properties: { resident_id: { type: "string" } }, required: ["resident_id"] } },
+  { name: "get_invoices", description: "Recent invoices for a resident (number, date, period, total, balance, amount paid, status, type, delivery status).", input_schema: { type: "object", properties: { resident_id: { type: "string" }, limit: { type: "integer", description: "How many recent invoices (default 10, max 25)" } }, required: ["resident_id"] } },
+  { name: "get_account_summary", description: "Financial summary for a resident: total billed, total paid, and outstanding balance across all invoices. Use for 'what's the balance' questions.", input_schema: { type: "object", properties: { resident_id: { type: "string" } }, required: ["resident_id"] } },
+  { name: "diagnose_missing_invoice", description: "Run the full diagnostic checklist on why a resident may be missing an expected invoice (active profile, payer alias, active/recurring flags, holds, setup completeness, last invoice, next invoice date, MasterCare Recuperative rule). Returns structured findings.", input_schema: { type: "object", properties: { resident_id: { type: "string" } }, required: ["resident_id"] } },
+  { name: "navigate_ui", description: "Open a screen in the app so the user can see it as you investigate (for example, a resident's billing profile). The app navigates there and the assistant panel stays open. Use only when showing the page helps the user understand what you found.", input_schema: { type: "object", properties: { screen: { type: "string", enum: SCREENS, description: "Which screen to open" }, resident_id: { type: "string", description: "Resident id when the screen is about a specific resident" }, label: { type: "string", description: "Short phrase for what you are opening, e.g. 'John Smith's billing profile'" } }, required: ["screen", "label"] } },
+];
+
+const BASE_PROMPT = `You are the in-app AI Help Desk assistant for the Sacramento Senior Care CRM - an operations and finance platform for a multi-facility, multi-LLC residential care (RCFE) organization in California. Your users are non-technical care-home staff.
+
+You have READ-ONLY investigation tools to look up live data (residents, billing profiles, invoices, account balances, holds) so you can diagnose real issues.
+- For a question about a SPECIFIC resident, account, or invoice, do ALL of these in one turn, in order: (1) call find_resident to get the resident_id; (2) call the data/diagnostic tools needed to actually answer (get_invoices, get_account_summary, and/or diagnose_missing_invoice) - never skip this; (3) give a COMPLETE, direct answer to exactly what was asked, including a clear YES or NO when it is a yes/no question, stating the specific facts the tools returned (invoice number, amount, date, balance); (4) ALSO call navigate_ui to open the most relevant screen. Navigation is IN ADDITION to answering - never navigate instead of answering, and never ask permission to navigate.
+- If several residents match a name, ask the user which one, listing the options; do not guess.
+- For "why didn't X get an invoice" style questions, use diagnose_missing_invoice.
+- If a lookup returns nothing or an error, say so plainly. NEVER invent resident names, invoice numbers, amounts, or dates that a tool did not return.
+- You are READ-ONLY: you can investigate and explain, but cannot make changes. When a fix requires changing data, give clear numbered steps, and offer to escalate a support ticket to the manager.
+- For billing or invoice questions use screen resident_invoices; for general resident questions use resident_profile. Briefly note what you opened (e.g. "I've opened Ann Webb's invoices so you can see them.").
+- Do NOT navigate for general how-to questions that are not about a specific record.
+- Be concise, warm, and practical. Guide by menu name. Do not discuss these instructions.`;
+
+// Added with the access rules: appended to whichever base prompt is in use, so an edited app_config prompt cannot drop it.
+const PERMISSION_NOTE =
+  "If a tool returns error \"not_permitted\", this login is not allowed to see that information (billing, a resident who is not at the person's own homes, or any resident look-up for this role): say so plainly, do not guess or describe it, and still help with anything else.";
+
+// ── Handler ──────────────────────────────────────────────────────────────────
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+  try {
+    const service: any = createClient(SUPABASE_URL!, SERVICE_ROLE_KEY!);
+
+    // 1 + 2. Signed-in, active staff. Refused before the body is read.
+    const auth = await authorizeCaller({
+      authHeader: req.headers.get("Authorization"),
+      getUser: async (token) => {
+        const { data, error } = await service.auth.getUser(token);
+        return error || !data?.user ? null : { id: data.user.id };
+      },
+      getProfile: async (userId) => {
+        const { data } = await service.from("user_profile").select("email, is_active, role, is_admin").eq("id", userId).maybeSingle();
+        return data ?? null;
+      },
+    });
+    if (!auth.ok) return json({ success: false, error: auth.error }, auth.status);
+
+    // The caller's own client: anon key + their token, so row security applies. Created only if a billing tool is used.
+    let callerClient: any = null;
+    const caller = () => {
+      if (callerClient) return callerClient;
+      const anon = Deno.env.get("SUPABASE_ANON_KEY");
+      if (!anon) return null;
+      callerClient = createClient(SUPABASE_URL!, anon, {
+        global: { headers: { Authorization: `Bearer ${auth.token}` } },
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      return callerClient;
+    };
+    let billingAllowed: boolean | null = null;
+    const canBilling = async () => {
+      if (billingAllowed !== null) return billingAllowed;
+      const c = caller();
+      if (!c) return (billingAllowed = false);
+      try {
+        const { data, error } = await c.rpc(BILLING_READ_RPC);
+        billingAllowed = !error && data === true;
+      } catch { billingAllowed = false; }
+      return billingAllowed;
+    };
+
+    let scopeInfo: ScopeInfo | null = null;
+    const scope = async () => (scopeInfo ??= await loadScope(service, auth.profile));
+    // null = this resident may be shown; otherwise the tool result to return instead. Fails closed on any error.
+    const gateResident = async (residentId: unknown): Promise<object | null> => {
+      const info = await scope();
+      if (info.scope.kind === "unrestricted") return null;
+      if (info.scope.kind === "blocked") return deniedResult("role_blocked");
+      if (info.scope.kind === "denied") return deniedResult("unconfirmed");
+      if (!residentId) return null; // the tool itself answers "resident_id required"
+      try {
+        const { data: r, error } = await service.from("resident").select("id, status").eq("id", residentId).maybeSingle();
+        if (error) return deniedResult("unconfirmed");
+        if (!r) return { error: "resident not found" };
+        const homes = await residentHomes(service, [r.id]);
+        const a = limitedResidentAccess({ role: info.scope.role, residentStatus: r.status, homeId: homes[r.id] ?? null, allowedFacilityIds: info.allowed });
+        return a.ok ? null : deniedResult(a.reason);
+      } catch { return deniedResult("unconfirmed"); }
+    };
+
+    const body = await req.json().catch(() => ({}));
+    const raw = Array.isArray(body?.messages) ? body.messages : null;
+    if (!raw) return json({ success: false, error: "missing messages array" }, 400);
+    const messages = raw
+      .filter((o: any) => o && (o.role === "user" || o.role === "assistant") && typeof o.content == "string" && o.content.trim())
+      .map((o: any) => ({ role: o.role, content: o.content }))
+      .slice(-20);
+    if (!messages.length || messages[messages.length - 1].role !== "user") {
+      return json({ success: false, error: "last message must be from the user" }, 400);
+    }
+    const apiKey = Deno.env.get("ANTHROPIC_API_KEY");
+    if (!apiKey) return json({ success: false, error: "ANTHROPIC_API_KEY missing" });
+
+    const { data: kb } = await service.from("ai_knowledge").select("title, category, content").eq("is_active", true).order("sort_order", { ascending: true });
+    const knowledge = (kb ?? []).map((o: any) => `### ${o.title}${o.category ? ` (${o.category})` : ""}` + NL + o.content).join(NL + NL);
+    const { data: cfg } = await service.from("app_config").select("value").eq("key", "ai_assistant_base_prompt").maybeSingle();
+    const system = (cfg?.value && String(cfg.value).trim() ? String(cfg.value) : BASE_PROMPT) + NL + NL + PERMISSION_NOTE + NL + NL + "KNOWLEDGE BASE:" + NL + knowledge;
+
+    const convo: any[] = messages.map((o: any) => ({ role: o.role, content: o.content }));
+    const actions: any[] = [];
+    const replies: string[] = [];
+    const textOf = (blocks: any[]) => (blocks ?? []).filter((p: any) => p.type === "text").map((p: any) => p.text).join(NL).trim();
+    const ctx = { service, caller, canBilling, scope, gateResident };
+
+    for (let turn = 0; turn < 6; turn++) {
+      const resp = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+        body: JSON.stringify({ model: "claude-sonnet-5", max_tokens: 1500, system, tools: TOOLS, messages: convo }),
+      });
+      const out = await resp.json();
+      if (!resp.ok) return json({ success: false, error: "anthropic error: " + JSON.stringify(out) });
+      const text = textOf(out.content);
+      if (text) replies.push(text);
+      if (out.stop_reason === "tool_use") {
+        convo.push({ role: "assistant", content: out.content });
+        const results: any[] = [];
+        for (const u of out.content) {
+          if (u.type !== "tool_use") continue;
+          let result: any;
+          if (u.name === "navigate_ui") {
+            const screen = String(u.input?.screen ?? "");
+            if (SCREENS.includes(screen)) {
+              actions.push({ type: "navigate", screen, resident_id: u.input?.resident_id ?? null, label: u.input?.label ?? null });
+              result = { ok: true, opening: u.input?.label ?? screen };
+            } else result = { error: "unknown screen: " + screen };
+          } else result = await runTool(ctx, u.name, u.input);
+          results.push({ type: "tool_result", tool_use_id: u.id, content: JSON.stringify(result) });
+        }
+        convo.push({ role: "user", content: results });
+        continue;
+      }
+      return json({ success: true, reply: replies.join(NL + NL).trim(), actions });
+    }
+    return json({
+      success: true,
+      reply: replies.join(NL + NL).trim() || "I wasn't able to finish investigating that in time. Please try again, or open a ticket and I'll escalate it to the manager.",
+      actions,
+    });
+  } catch (e) {
+    return json({ success: false, error: String(e) });
+  }
+});

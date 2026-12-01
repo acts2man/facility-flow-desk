@@ -13,6 +13,7 @@ import { resolveThreadContactName } from "@/lib/contactResolution";
 import DraftsList from "@/components/communications/workspace/DraftsList";
 import { useThreadReadState } from "@/hooks/useThreadReadState";
 import { filterSentThreads } from "@/lib/sentThreads";
+import NewEmailAlertControls from "@/components/communications/NewEmailAlertControls";
 
 function formatTime(dateStr) {
   if (!dateStr) return "";
@@ -407,6 +408,9 @@ export default function GHLInboxPanel({
             )}
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
+            {/* Mute the new-email chime / turn on desktop popups. Per person,
+                remembered in localStorage — see NewEmailAlertControls. */}
+            <NewEmailAlertControls />
             {onOpenSignature && (
               <button
                 onClick={onOpenSignature}

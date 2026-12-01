@@ -65,6 +65,8 @@
 import React, { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/lib/AuthContext';
+import { canViewPayRates } from '@/lib/permissions';
+import RideChargeRecodeSuggestion from '@/components/finance/RideChargeRecodeSuggestion';
 import { useToast } from '@/components/ui/use-toast';
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
@@ -131,11 +133,13 @@ const modeMeta = adj.modeByKey;
  * @param {function} onSaved
  */
 export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
-  const { actualUser, isReadOnly } = useAuth();
+  const { actualUser, isReadOnly, functionalRole } = useAuth();
   const { toast } = useToast();
   const qc = useQueryClient();
 
   const staffId = row?.staffId || null;
+  // Seats without pay-rate visibility read adjustments through the limited view (see getOutstandingAdjustments).
+  const floorView = !canViewPayRates(functionalRole);
 
   const [mode, setMode] = useState('deduction');
   const [amount, setAmount] = useState('');
@@ -213,8 +217,8 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
   const llcOptions = llcQ.data || [];
 
   const outstandingQ = useQuery({
-    queryKey: ['adjustment-outstanding', staffId],
-    queryFn: () => adj.getOutstandingAdjustments(staffId),
+    queryKey: ['adjustment-outstanding', staffId, floorView],
+    queryFn: () => adj.getOutstandingAdjustments(staffId, { floorView }),
     enabled: !!staffId,
   });
   const outstanding = outstandingQ.data || [];
@@ -514,7 +518,7 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
                   {/* Company BY NAME. A bare LLC-0007 makes the reader translate
                       a database key before they can act on it. */}
                   <span className="shrink-0 opacity-70">{llcNameFor(a.llc_id)}</span>
-                  <span className="break-words">{a.description}</span>
+                  <span className="break-words">{a.description ?? (adj.isDaysBased(a) ? 'Extra Days payout' : '')}</span>
                 </li>
               ))}
             </ul>
@@ -523,6 +527,15 @@ export default function PayrollAdjustmentDialog({ row, onClose, onSaved }) {
             </p>
           </div>
         )}
+
+        {/* Ride advances, reverse direction. A Lyft/Uber deduction sitting here
+            usually has a card charge already imported — and that charge is
+            normally coded to Transportation, leaving the home carrying an
+            expense it is being repaid for. This names it and links to Expense
+            Coding; it writes nothing and changes no payroll row. */}
+        {outstanding.map(a => (
+          <RideChargeRecodeSuggestion key={`ride-${a.id}`} deduction={a} />
+        ))}
 
         <div className="space-y-3">
           <div>

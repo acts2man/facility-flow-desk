@@ -17,6 +17,8 @@ import { useRef } from "react";
 import FinanceAccessSection from "@/components/admin/FinanceAccessSection";
 import { useAuth } from "@/lib/AuthContext";
 import { canEditUserRoles, canAdministerUserAccounts } from "@/lib/permissions";
+import { applyActiveChange, setLoginActive, sweepPendingLocks, retryAllFromClick, listPendingLocks } from "@/lib/userLockClient";
+import SignedImage from "@/components/ui/SignedImage";
 import {
   AVAILABLE_TABS,
   TAB_DESCRIPTIONS,
@@ -61,6 +63,10 @@ export default function UserManagement() {
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState({ message: "", type: "" });
   const photoInputRef = useRef();
+  // Leaver-lock: login (Auth) lock/unlock requests an earlier attempt left open.
+  const [pendingLocks, setPendingLocks] = useState([]);
+  const [lockingIds, setLockingIds] = useState(() => new Set());
+  const [retrying, setRetrying] = useState(false);
 
   useEffect(() => {
     const loadData = async () => {
@@ -81,14 +87,58 @@ export default function UserManagement() {
     loadData();
   }, []);
 
-  const handleToggleActive = async (userRecord, value) => {
+  // Retry-on-open is the only retry mechanism (no scheduler): anything a past
+  // lock/unlock left pending or failed is re-run once when an administrator
+  // opens this page, and whatever is still open is shown below.
+  useEffect(() => {
+    if (!mayAdminAccounts) return undefined;
+    let live = true;
+    sweepPendingLocks().then((open) => { if (live) setPendingLocks(open); }).catch(() => {});
+    return () => { live = false; };
+  }, [mayAdminAccounts]);
+
+  // After a PARTLY applied change the screen could disagree with the database,
+  // so re-read both what is still queued and the user list itself.
+  const refreshAfterPartial = async () => {
     try {
-      await base44.entities.User.update(userRecord.id, { is_active: value });
+      setPendingLocks(await listPendingLocks());
+      const res = await base44.functions.invoke('listAllUsers', {});
+      setUsers(res?.data?.users || []);
+    } catch (e) {
+      console.error("Could not refresh after a partial lock change", e);
+    }
+  };
+
+  // The Retry button is an administrator's click, so a FAILED unlock may be
+  // re-run from here. The page-load sweep above never unlocks anything.
+  const handleRetryLocks = async () => {
+    if (retrying) return;
+    setRetrying(true);
+    try {
+      setPendingLocks(await retryAllFromClick(pendingLocks));
+    } finally {
+      setRetrying(false);
+    }
+  };
+
+  // is_active is changed ONLY through the set-user-lock function, which also
+  // bans / un-bans the Auth login. The switch moves only after the function
+  // confirms; on any failure the list is returned unchanged (the switch reverts).
+  const handleToggleActive = async (userRecord, value) => {
+    setLockingIds(prev => new Set(prev).add(userRecord.id));
+    try {
+      const r = await applyActiveChange({ users, userId: userRecord.id, active: value });
+      if (!r.ok) {
+        setFeedback({ message: r.message, type: "error" });
+        if (r.partial) await refreshAfterPartial();
+        return;
+      }
+      // Functional update: another row's confirmed change must not be overwritten.
       setUsers(prev => prev.map(u => u.id === userRecord.id ? { ...u, is_active: value } : u));
       setFeedback({ message: `✓ ${userRecord.first_name} ${userRecord.last_name} access ${value ? "enabled" : "disabled"}`, type: "success" });
       setTimeout(() => setFeedback({ message: "", type: "" }), 3000);
-    } catch (error) {
-      setFeedback({ message: `Error: ${error.message}`, type: "error" });
+    } finally {
+      setLockingIds(prev => { const n = new Set(prev); n.delete(userRecord.id); return n; });
     }
   };
 
@@ -182,6 +232,23 @@ export default function UserManagement() {
 
     setSaving(true);
     try {
+      // App Access goes through set-user-lock (is_active + Auth ban + sessions),
+      // never through User.update. It runs FIRST, so a refusal saves nothing.
+      // Compare with the LATEST value in the list (a row toggle may have moved it
+      // while this dialog was open), not the value the dialog opened with.
+      const currentActive = users.find(u => u.id === editingUser.id)?.is_active === true;
+      if (mayAdminAccounts && editForm.is_active !== currentActive) {
+        const lock = await setLoginActive({ userId: editingUser.id, active: editForm.is_active });
+        if (!lock.ok) {
+          setEditForm(prev => ({ ...prev, is_active: currentActive }));
+          setFeedback({ message: lock.message, type: "error" });
+          if (lock.partial) await refreshAfterPartial();
+          return;
+        }
+        setUsers(prev => prev.map(u => u.id === editingUser.id ? { ...u, is_active: editForm.is_active } : u));
+        setEditingUser(prev => ({ ...prev, is_active: editForm.is_active }));
+      }
+
       // Update name
       await base44.functions.invoke("updateUserName", {
         userId: editingUser.id,
@@ -203,7 +270,6 @@ export default function UserManagement() {
           inbox_email: editForm.inbox_email,
           departments: depts,
           department: depts[0] || null,
-          is_active: editForm.is_active,
           tab_access: editForm.tab_access || [],
         });
       }
@@ -252,6 +318,23 @@ export default function UserManagement() {
         description="View and edit user profiles, identity, and permissions."
       />
 
+      {mayAdminAccounts && pendingLocks.length > 0 && (
+        <Alert className="mb-4 border-amber-300 bg-amber-50">
+          <AlertDescription className="flex items-center justify-between gap-3 text-amber-900">
+            <span>
+              {pendingLocks.filter(r => r.action === "lock").length > 0 && (
+                <>{pendingLocks.filter(r => r.action === "lock").length} login(s) deactivated but not locked yet. </>
+              )}
+              {pendingLocks.filter(r => r.action === "unlock").length > 0 && (
+                <>{pendingLocks.filter(r => r.action === "unlock").length} unlock(s) failed: Retry will unlock those accounts.</>
+              )}
+            </span>
+            <Button size="sm" variant="outline" onClick={handleRetryLocks} disabled={retrying}>
+              {retrying ? "Retrying…" : "Retry"}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
       {feedback.message && (
         <Alert className={`mb-6 ${feedback.type === "success" ? "bg-green-50 border-green-200" : "bg-red-50 border-red-200"}`}>
           <AlertDescription className={feedback.type === "success" ? "text-green-800" : "text-red-800"}>
@@ -289,7 +372,7 @@ export default function UserManagement() {
                       <TableCell>
                         <div className="flex items-center gap-3">
                           {u.profile_picture_url ? (
-                            <img src={u.profile_picture_url} alt="" className="w-8 h-8 rounded-full object-cover shrink-0 border border-border" />
+                            <SignedImage src={u.profile_picture_url} alt="" className="w-8 h-8 rounded-full object-cover shrink-0 border border-border" />
                           ) : (
                             <div className="w-8 h-8 rounded-full bg-muted flex items-center justify-center text-xs font-bold text-muted-foreground shrink-0">
                               {(u.first_name?.[0] || u.email?.[0] || "?").toUpperCase()}
@@ -320,7 +403,7 @@ export default function UserManagement() {
                           <Switch
                             checked={u.is_active === true}
                             onCheckedChange={(val) => handleToggleActive(u, val)}
-                            disabled={!mayAdminAccounts}
+                            disabled={!mayAdminAccounts || lockingIds.has(u.id)}
                             title={mayAdminAccounts ? undefined : "Only an administrator can turn access on or off"}
                           />
                         )}
@@ -365,7 +448,7 @@ export default function UserManagement() {
               <div className="flex justify-center">
                 <div className="relative group cursor-pointer" onClick={() => photoInputRef.current?.click()}>
                   {editForm.profile_picture_url ? (
-                    <img src={editForm.profile_picture_url} alt="" className="w-20 h-20 rounded-full object-cover border-2 border-border" />
+                    <SignedImage src={editForm.profile_picture_url} alt="" className="w-20 h-20 rounded-full object-cover border-2 border-border" />
                   ) : (
                     <div className="w-20 h-20 rounded-full bg-muted flex items-center justify-center text-2xl font-bold text-muted-foreground border-2 border-border">
                       {(editForm.firstName?.[0] || editingUser.email?.[0] || "?").toUpperCase()}

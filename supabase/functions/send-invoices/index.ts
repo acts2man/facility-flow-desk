@@ -51,6 +51,7 @@ import { loadArrearsBlock, arrearsBlockHtml } from "../_shared/invoiceArrears.ts
 import { isSendableEmail } from "../_shared/collectionsReminderGuards.ts";
 import { classifyResendReply, idempotencyKeyFor, pacificDate } from "../_shared/resendOutcome.ts";
 import { raiseOpenBillingAlert, reminderUnknownContextKey } from "../_shared/billingAlerts.ts";
+import { bearerToken, decideInvoiceSendCaller, isBlanketSweepRequest, NOT_ALLOWED_BODY, type CallerCheck } from "../_shared/invoiceSendAuth.ts";
 
 // A Resend call that takes longer than this is aborted and treated as
 // "outcome unknown" (never retried automatically).
@@ -167,6 +168,43 @@ Deno.serve(async (req) => {
     if (!RESEND) return json({ ok: false, error: "Resend key missing" }, 500);
 
     const supa = createClient(SUPA_URL, SVC);
+
+    // ── CALLER GATE ────────────────────────────────────────────────────────────────────────────────────
+    // Enforced, no log-only mode (Leadership decision 2026-11-29). Nothing below this block runs for a refused caller: no
+    // read of an invoice, no claim, no email. Rules and the reason this exists: ../_shared/invoiceSendAuth.ts.
+    // The actor labelling further down (actorSource) is deliberately left exactly as it was.
+    // Three credentials only: the sweep token (blanket sweeps), a Bearer equal to SVC, an allowed signed-in login.
+    // No unverified JWT claim is ever accepted; verify_jwt should stay true as defence in depth.
+    const gate = await decideInvoiceSendCaller({
+      bearer: bearerToken(req.headers.get("Authorization")),
+      bodyToken: (body as any)?.cron_token,
+      blanketSweep: isBlanketSweepRequest(body),
+      anonKey: Deno.env.get("SUPABASE_ANON_KEY") ?? "",
+      serviceKey: SVC,
+      sweepToken: Deno.env.get("INVOICE_SWEEP_CRON_TOKEN") ?? "",
+      lookupUser: async (jwt: string): Promise<CallerCheck | null> => {
+        const { data: u, error: uErr } = await supa.auth.getUser(jwt);
+        if (uErr || !u?.user) return null;
+        const { data: prof, error: pErr } = await supa.from("user_profile").select("is_active,email").eq("id", u.user.id).maybeSingle();
+        if (pErr) throw new Error("profile lookup failed");
+        const email = String(prof?.email ?? u.user.email ?? "").trim();
+        let roles: string[] = [];
+        if (email) {
+          // functional_assignment is keyed by email and is not guaranteed unique: read every row (the gate refuses more than one).
+          const { data: rows, error: rErr } = await supa.from("functional_assignment").select("assigned_role")
+            .in("user_email", [...new Set([email, email.toLowerCase()])]);
+          if (rErr) throw new Error("role lookup failed");
+          roles = (rows ?? []).map((r: any) => String(r?.assigned_role ?? "")).filter(Boolean);
+        }
+        // The ban date comes from the login lookup itself; no Auth admin call (only set-user-lock may use that API).
+        return { active: prof?.is_active === true, bannedUntil: (u.user as { banned_until?: string | null }).banned_until ?? null, roles };
+      },
+    });
+    if (!gate.ok) {
+      // The reason only: never a token, an address or an invoice id.
+      console.warn(`[send-invoices] REFUSED caller: ${gate.reason}`);
+      return json(NOT_ALLOWED_BODY, 401);
+    }
 
     const isReminder = (body as any).reminder === true;
     const daysUntilDue = Number.isFinite(Number((body as any).days_until_due))

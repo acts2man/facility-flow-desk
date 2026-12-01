@@ -7,7 +7,9 @@
 //   - list / filter / bulkCreate -> Array
 //   - get                        -> single record object (or null)
 //   - create / update            -> the affected record object
-//   - delete                     -> { success: true }
+//   - delete                     -> { success: true } (see delete() for the one
+//                                   addition: { success: true, alreadyGone: true }
+//                                   when there was no row left to delete)
 //   - schema                     -> throws (not supported here)
 //
 // Only tables in KNOWN_TABLES are backed by Supabase. Any entity whose table
@@ -15,6 +17,7 @@
 // boundary of the migration is explicit and loud rather than silent.
 
 import { stripPayFields, stripPayList } from "@/lib/payRateVisibility";
+import { readTableFor, writeTableFor, sanitizeWritePayload } from "@/lib/staffTables";
 
 // Entity name -> table name: insert "_" on lower->upper boundaries and
 // lowercase. Pure-acronym names (e.g. "LLC") have no lower->upper boundary
@@ -164,6 +167,10 @@ const KNOWN_TABLES = new Set([
   "billing_contact",
   "billing_entity",
   "billing_profile",
+  // Read-only limited-data view over billing_profile: the eight
+  // non-sensitive fields Dashboard / SystemHealth need for their alerts.
+  // See src/lib/billingProfileOperational.js and migration 20261123034500.
+  "billing_profile_operational",
   "facility",
   "invoice_line_item",
   "invoice_sequence",
@@ -726,6 +733,47 @@ function applyLimit(builder, limit, offset) {
   return builder;
 }
 
+// "BillingProfile" -> "billing profile"; "ResidentHoldEvent" -> "resident hold
+// event". A name that is all capitals is an acronym and is left alone, so "LLC"
+// does not become "l l c". Used only to word an error a care-home user reads.
+export function humanEntityLabel(name) {
+  if (!name || typeof name !== "string") return "record";
+  if (/^[A-Z0-9]+$/.test(name)) return name;
+  return name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
+}
+
+// A delete that Postgres ACCEPTED as a statement but that removed NO row, with
+// the row still readable afterwards.
+//
+// Row-level security cancels a delete SILENTLY: the row simply stops matching,
+// and "zero rows matched" is not an error in SQL, so PostgREST reports no error
+// at all. A BEFORE DELETE trigger that returns NULL does the same. Before this
+// class existed, delete() returned { success: true } in both cases, the UI
+// toasted "Deleted", and the row reappeared on the next refetch.
+//
+// `confirmed` says how sure we are:
+//   true  - the row was re-read afterwards and is still there, so it was
+//           definitely not deleted.
+//   false - the confirming read itself failed, so neither outcome is proven.
+export class DeleteBlockedError extends Error {
+  constructor({ entity, table, id, confirmed = true } = {}) {
+    const label = humanEntityLabel(entity);
+    super(
+      confirmed
+        ? `This ${label} was not deleted. The database refused it \u2014 you may not have ` +
+          `permission to remove this record, or a rule is protecting it. Nothing was changed.`
+        : `This ${label} may not have been deleted, and the check that would confirm it ` +
+          `also failed. Refresh the page and look before trying again.`,
+    );
+    this.name = "DeleteBlockedError";
+    this.code = "DELETE_BLOCKED";
+    this.entity = entity;
+    this.table = table;
+    this.recordId = id;
+    this.confirmed = confirmed;
+  }
+}
+
 function makeEntity(supabase, name) {
   const table = tableFor(name);
   const isMigrated = KNOWN_TABLES.has(table);
@@ -745,7 +793,7 @@ function makeEntity(supabase, name) {
     // is respected as-is.
     async list(sort, limit, offset) {
       if (!isMigrated) return [];
-      let query = supabase.from(table).select("*");
+      let query = supabase.from(readTableFor(table)).select("*");
       query = applySort(query, sort);
       if (!sort && typeof offset === "number") {
         query = query.order("id", { ascending: true });
@@ -772,7 +820,7 @@ function makeEntity(supabase, name) {
     // .range() pages could otherwise duplicate or skip rows.
     async filter(query, sort, limit, offset) {
       if (!isMigrated) return [];
-      let q = supabase.from(table).select("*");
+      let q = supabase.from(readTableFor(table)).select("*");
       q = applyFilters(q, query);
       q = applySort(q, sort);
       if (typeof offset === "number") {
@@ -792,7 +840,7 @@ function makeEntity(supabase, name) {
     // Paginate it with paginate(entity, "filterColumns", [columns, query, sort]).
     async filterColumns(columns, query, sort, limit, offset) {
       if (!isMigrated) return [];
-      let q = supabase.from(table).select(columns || "id");
+      let q = supabase.from(readTableFor(table)).select(columns || "id");
       q = applyFilters(q, query);
       q = applySort(q, sort);
       if (typeof offset === "number") {
@@ -810,7 +858,7 @@ function makeEntity(supabase, name) {
     // again. -> Number
     async count(query) {
       if (!isMigrated) return 0;
-      let q = supabase.from(table).select("id", { count: "exact", head: true });
+      let q = supabase.from(readTableFor(table)).select("id", { count: "exact", head: true });
       q = applyFilters(q, query);
       const { count: total, error } = await q;
       if (error) throw error;
@@ -821,7 +869,7 @@ function makeEntity(supabase, name) {
     async get(id) {
       if (!isMigrated) return null;
       const { data, error } = await supabase
-        .from(table)
+        .from(readTableFor(table))
         .select("*")
         .eq("id", id)
         .maybeSingle();
@@ -833,8 +881,8 @@ function makeEntity(supabase, name) {
     async create(data) {
       if (!isMigrated) refuseWrite();
       const { data: created, error } = await supabase
-        .from(table)
-        .insert(mapEntityWrite(table, data))
+        .from(writeTableFor(table))
+        .insert(sanitizeWritePayload(table, mapEntityWrite(table, data)))
         .select()
         .single();
       if (error) throw error;
@@ -845,8 +893,8 @@ function makeEntity(supabase, name) {
     async update(id, data) {
       if (!isMigrated) refuseWrite();
       const { data: updated, error } = await supabase
-        .from(table)
-        .update(mapEntityWrite(table, data))
+        .from(writeTableFor(table))
+        .update(sanitizeWritePayload(table, mapEntityWrite(table, data)))
         .eq("id", id)
         .select()
         .single();
@@ -854,20 +902,56 @@ function makeEntity(supabase, name) {
       return mapEntityRead(table, updated);
     },
 
-    // -> { success: true }
+    // -> { success: true }                     this call removed the row
+    //    { success: true, alreadyGone: true }   there was no row left to remove
+    // Throws DeleteBlockedError when the statement removed nothing AND the row
+    // is still readable, i.e. the database refused the delete.
+    //
+    // WHY THERE IS A SECOND QUERY HERE. A delete blocked by row-level security
+    // and a delete of an already-deleted row look IDENTICAL at the wire: zero
+    // rows, no error. They need opposite handling - one is a failure the user
+    // must see, the other is normal for a retry, a cascade or a second tab - so
+    // when nothing comes back we ask the one question that separates them: is
+    // the row still there? Still there -> refused, throw. Gone -> the row is no
+    // longer in the way, which is all any caller of delete() ever wanted.
+    //
+    // That split is what keeps the error-tolerant callers working unchanged:
+    // src/lib/residentCleanup.js documents its steps as safe to re-run, and the
+    // rollback paths in PostPaymentSplitDialog, DepositMatching and BedReset
+    // delete rows that may already be gone. None of them sees a new error.
+    //
+    // LIMIT, stated plainly: if the signed-in user cannot SELECT the row either,
+    // a refused delete looks "already gone" and is still reported as success.
+    // That needs a table whose read policy hides a row the UI listed a moment
+    // earlier. On the tables this bug was found on (billing_profile,
+    // accounting_invoice, payer_alias - migration 20261123033000) reads are open
+    // and only writes are gated, which is exactly the case this catches.
     async delete(id) {
       if (!isMigrated) refuseWrite();
-      const { error } = await supabase.from(table).delete().eq("id", id);
+      const { data: removed, error } = await supabase
+        .from(writeTableFor(table))
+        .delete()
+        .eq("id", id)
+        .select("id");
       if (error) throw error;
-      return { success: true };
+      if (Array.isArray(removed) && removed.length > 0) return { success: true };
+
+      const { data: survivor, error: readError } = await supabase
+        .from(readTableFor(table))
+        .select("id")
+        .eq("id", id)
+        .maybeSingle();
+      if (readError) throw new DeleteBlockedError({ entity: name, table, id, confirmed: false });
+      if (survivor) throw new DeleteBlockedError({ entity: name, table, id, confirmed: true });
+      return { success: true, alreadyGone: true };
     },
 
     // -> Array of created records
     async bulkCreate(rows) {
       if (!isMigrated) refuseWrite();
-      const mapped = (rows || []).map((r) => mapEntityWrite(table, r));
+      const mapped = (rows || []).map((r) => sanitizeWritePayload(table, mapEntityWrite(table, r)));
       const { data: created, error } = await supabase
-        .from(table)
+        .from(writeTableFor(table))
         .insert(mapped)
         .select();
       if (error) throw error;
@@ -879,8 +963,8 @@ function makeEntity(supabase, name) {
     // "staff_id,facility_id,staff_role"). -> Array of upserted records.
     async upsert(rows, { onConflict } = {}) {
       if (!isMigrated) refuseWrite();
-      const mapped = (rows || []).map((r) => mapEntityWrite(table, r));
-      let q = supabase.from(table).upsert(mapped, onConflict ? { onConflict } : undefined);
+      const mapped = (rows || []).map((r) => sanitizeWritePayload(table, mapEntityWrite(table, r)));
+      let q = supabase.from(writeTableFor(table)).upsert(mapped, onConflict ? { onConflict } : undefined);
       const { data: saved, error } = await q.select();
       if (error) throw error;
       return mapReadList(table, saved);

@@ -47,9 +47,12 @@ import {
 import { uploadFileToSupabase } from "@/lib/supabaseStorageClient";
 import ValidatedDateInput from "@/components/ui/ValidatedDateInput";
 import { useAuth } from "@/lib/AuthContext";
+import { canWriteBillingContacts } from "@/lib/billingContactWriteAccess";
+import { resolveContactForProfile } from "@/lib/billingContactSave";
 import { todayLA } from "@/lib/dateLA";
 import { CustomRateChip } from "@/components/residents/CustomRateBanner";
 import { BadgeDollarSign } from "lucide-react";
+import StorageLink from "@/components/ui/StorageLink";
 import {
   RATE_EXCEPTION_AUTHORIZERS,
   RATE_EXCEPTION_REASON_OPTIONS,
@@ -420,9 +423,9 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved, autoOp
               <span>Ref #: <strong className="font-mono">{profile.loa_reference_number}</strong></span>
             )}
             {profile.loa_document_url && (
-              <a href={profile.loa_document_url} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline hover:text-blue-900">
+              <StorageLink value={profile.loa_document_url} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline hover:text-blue-900">
                 Document
-              </a>
+              </StorageLink>
             )}
             {!profile.authorization_start_date && (!showExpiry || !profile.authorization_exp_date) && <span className="text-muted-foreground italic">No dates set — click Edit to add.</span>}
           </div>
@@ -448,9 +451,9 @@ function AuthorizationSection({ profile, resident, payerAliases, onSaved, autoOp
                       {typeof h.invoices_generated === "number" && <span>{h.invoices_generated} inv.</span>}
                       {h.archived_at && <span>archived {format(new Date(h.archived_at), "MMM d, yyyy")}</span>}
                       {h.document_url && (
-                        <a href={h.document_url} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline hover:text-blue-900">
+                        <StorageLink value={h.document_url} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline hover:text-blue-900">
                           View
-                        </a>
+                        </StorageLink>
                       )}
                     </li>
                   ))}
@@ -582,7 +585,19 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
   const { toast } = useToast();
   // user.id is the current user's user_profile id — stamped onto
   // rate_exception_set_by when a custom rate flag is saved.
-  const { user } = useAuth();
+  const { user, actualUser, actualFunctionalRole, actualAdditionalRoles } = useAuth();
+  // Whether THIS login can add a contact to the Billing Contact Directory. Decides only whether the "Save to Billing Contact
+  // Directory" checkbox is shown; the database decides what is allowed and resolveContactForProfile() copes if it says no.
+  const canSaveToDirectory = canWriteBillingContacts({
+    functionalRole: actualFunctionalRole,
+    platformRole: actualUser?.role,
+    additionalRoles: actualAdditionalRoles,
+    tabAccess: actualUser?.tab_access,
+    departments: actualUser?.departments,
+    department: actualUser?.department,
+  });
+  // Set by the save when the directory step failed; read once by onSuccess so the message appears AFTER the profile saved.
+  const directoryNoticeRef = useRef(null);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(empty);
@@ -715,55 +730,31 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
         }
       }
 
-      // Auto-create BillingContact only if user checked "Save to Directory"
-      let contactId = data.billing_contact_id;
-      const attemptedEmail = (data.billing_contact_email || "").toLowerCase().trim();
-      console.log("[BillingProfileSection] saveToDirectory:", saveToDirectory, "name:", data.billing_contact_name, "email:", attemptedEmail);
-
-      if (data.billing_contact_name && !data.billing_contact_id && saveToDirectory) {
-        // Always fetch fresh contacts list for duplicate check
-        const allContacts = await base44.entities.BillingContact.list();
-        const normalizedName = data.billing_contact_name.trim().toLowerCase();
-        const contactType = data.billing_contact_type || "other";
-
-        // Hard duplicate check 1: exact email match
-        let existingContact = null;
-        if (attemptedEmail) {
-          existingContact = allContacts.find(c =>
-            c.email && c.email.toLowerCase().trim() === attemptedEmail
-          );
-        }
-
-        // Hard duplicate check 2: same name + same type
-        if (!existingContact) {
-          existingContact = allContacts.find(c =>
-            c.type === contactType &&
-            c.name && c.name.trim().toLowerCase() === normalizedName
-          );
-        }
-
-        if (existingContact) {
-          console.log("[BillingProfileSection] [Duplicate Blocked] Using existing contact:", existingContact.id, existingContact.name);
-          contactId = existingContact.id;
-          toast({
-            title: "Contact already exists",
-            description: `Using existing contact: ${existingContact.name}`,
-          });
-        } else {
-          const createPayload = {
-            name: data.billing_contact_name.trim(),
-            type: contactType,
-            email: attemptedEmail || undefined,
-            phone: (data.billing_contact_phone || "").trim() || undefined,
-            status: "active",
-          };
-          console.log("[BillingProfileSection] Creating new BillingContact:", createPayload);
-          const newContact = await base44.entities.BillingContact.create(createPayload);
-          console.log("[BillingProfileSection] ✓ BillingContact created, id:", newContact.id, "name:", newContact.name);
-          contactId = newContact.id;
-        }
-
-        // Invalidate directory queries to refresh all dropdowns
+      // "Save to Directory" is a convenience, never a reason to lose the profile. resolveContactForProfile() reuses a matching
+      // directory contact, creates one, or - if the database refuses (a login that may not write billing_contact), or anything
+      // else goes wrong - returns no contact link plus a notice. The profile below is then saved with the typed name, email,
+      // type and phone and billing_contact_id null, and the notice is shown after it has saved (see onSuccess).
+      directoryNoticeRef.current = null;
+      const contactResult = await resolveContactForProfile({
+        data,
+        saveToDirectory,
+        contactApi: {
+          list: () => base44.entities.BillingContact.list(),
+          create: (payload) => base44.entities.BillingContact.create(payload),
+        },
+      });
+      const contactId = contactResult.contactId;
+      if (contactResult.reusedExisting) {
+        toast({
+          title: "Contact already exists",
+          description: `Using existing contact: ${contactResult.reusedExisting.name}`,
+        });
+      }
+      if (contactResult.notice) {
+        console.warn("[BillingProfileSection] Billing contact not saved to the directory; saving the profile without a link:", contactResult.error);
+        directoryNoticeRef.current = contactResult.notice;
+      } else if (contactResult.attempted) {
+        // Refresh the directory queries so every dropdown shows the new / reused contact.
         qc.invalidateQueries({ queryKey: ["billing-contacts"] });
         qc.invalidateQueries({ queryKey: ["BillingContact"] });
       }
@@ -973,8 +964,15 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
       setContactEmailError(null);
       setBlankEmailWarning(false);
       toast({ title: editing ? "Profile updated" : "Profile added" });
+      if (directoryNoticeRef.current) {
+        toast({ title: directoryNoticeRef.current.title, description: directoryNoticeRef.current.description });
+        directoryNoticeRef.current = null;
+      }
     },
-    onError: (err) => toast({ title: "Error", description: err.message, variant: "destructive" }),
+    onError: (err) => {
+      directoryNoticeRef.current = null;
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    },
   });
 
   // Save gate. Two UI-only checks run before the mutation:
@@ -1796,6 +1794,7 @@ export default function BillingProfileSection({ residentId, resident, focusTarge
               <>
                 {/* Billing Contact Selector */}
                 <BillingContactSelector
+                  canSaveToDirectory={canSaveToDirectory}
                   value={{ id: form.billing_contact_id, name: form.billing_contact_name, email: form.billing_contact_email, type: form.billing_contact_type, phone: form.billing_contact_phone }}
                   onChange={(contact) => {
                     setContactEmailError(null);

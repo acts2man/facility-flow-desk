@@ -12,7 +12,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { TICKET_CATEGORIES, TICKET_PRIORITIES } from "./supportConstants";
-import { createTicket, notifySupport, triggerAiTriage, uploadTicketAttachment } from "./supportApi";
+import { createTicket, notifySupport, uploadTicketAttachment } from "./supportApi";
 import AttachmentPicker from "./AttachmentPicker";
 import ComposeToolbar from "./ComposeToolbar";
 
@@ -55,7 +55,7 @@ export default function NewTicketForm() {
 
       // Upload any pending attachments onto the new ticket (opening files —
       // message_id null). A failed upload never blocks ticket creation; we just
-      // surface a small non-blocking warning. Done BEFORE triggerAiTriage.
+      // surface a small non-blocking warning.
       const pendingFiles = pickerRef.current?.getFiles?.() || [];
       let attachFailures = 0;
       for (const file of pendingFiles) {
@@ -72,12 +72,6 @@ export default function NewTicketForm() {
           variant: "destructive",
         });
       }
-
-      // Fire-and-forget: kick off AI triage on the new ticket. Runs ~15-40s
-      // server-side and writes ai_diagnosis. Deliberately NOT awaited and fully
-      // swallowed (triggerAiTriage never throws) — the ticket save is already
-      // done and must complete regardless of triage outcome.
-      triggerAiTriage(ticket.id);
 
       if (openingMessageError) {
         // Ticket was created; the thread's first message failed. Let the user

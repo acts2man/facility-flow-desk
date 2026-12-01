@@ -94,6 +94,26 @@ export async function readIssue(f: F, token: string, n: number): Promise<{ state
   return { state: String(r.json.state), labels: (r.json.labels ?? []).map((l: any) => String(l.name)) };
 }
 
+/**
+ * Withdraw the launch label first so a delayed routine has no authorization to start.
+ * Recheck after withdrawing it to avoid closing work that was just acknowledged.
+ */
+export async function retireUnclaimedIssue(f: F, token: string, n: number): Promise<string | null> {
+  const path = `/repos/${REPO}/issues/${n}`;
+  const removed = await gh(f, token, "DELETE", `${path}/labels/${encodeURIComponent("care-hub:approved")}`);
+  if (!removed.ok && removed.status !== 404) throw new Error(`Could not withdraw the assignment (${removed.status}).`);
+  const latest = await gh(f, token, "GET", path);
+  if (!latest.ok) throw new Error(`Could not recheck the assignment (${latest.status}).`);
+  if (latest.json?.comments !== 0 || !Array.isArray(latest.json?.labels) || latest.json.labels.length) return null;
+  if (latest.json?.state === "closed") return latest.json?.closed_by?.login ?? null;
+  if (latest.json?.state !== "open") return null;
+  const closed = await gh(f, token, "PATCH", path, { state: "closed", state_reason: "not_planned" });
+  if (!closed.ok || closed.json?.state !== "closed" || !closed.json?.closed_by?.login) {
+    throw new Error(`Could not close the previous assignment (${closed.status}).`);
+  }
+  return closed.json.closed_by.login;
+}
+
 /** Read-only replay source: who did what on the issue (the same facts a webhook would have delivered). */
 export async function readIssueEvents(f: F, token: string, n: number): Promise<Array<{ id: number; event: string; actor: string; label: string | null }>> {
   const r = await gh(f, token, "GET", `/repos/${REPO}/issues/${n}/events?per_page=100`);

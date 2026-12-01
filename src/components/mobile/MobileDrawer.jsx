@@ -18,7 +18,8 @@ import {
   hideNavPath,
   isItemActive,
 } from "@/lib/navConfig";
-import { WEEKLY_INSURANCE_CHECK_PATH } from "@/lib/permissions";
+import { WEEKLY_INSURANCE_CHECK_PATH, SECURITY_POLICIES_PATH } from "@/lib/permissions";
+import { useSecurityPolicyAccess } from "@/hooks/useSecurityPolicyAccess";
 import { useWeeklyInsuranceCheckVisibility } from "@/hooks/useWeeklyInsuranceCheckVisibility";
 import { displayRoleFor } from "@/lib/permissions";
 import { useFacility } from "@/lib/FacilityContext";
@@ -32,6 +33,7 @@ import {
 } from "@/lib/myHomesNav";
 import { useMobileDrawer } from "@/contexts/MobileDrawerContext";
 import { usePWAInstall } from "@/contexts/PWAInstallContext";
+import SignedImage from "@/components/ui/SignedImage";
 
 // Sliding nav drawer for the mobile shell.
 // Mounted by Layout in the mobile branch. Opens from the left at 85vw width
@@ -75,10 +77,13 @@ export default function MobileDrawer() {
   const { myFacilities } = useFacility();
   // Weekly Insurance Check launch switch (UI only) — same rule as the desktop sidebar.
   const { visible: weeklyInsuranceVisible } = useWeeklyInsuranceCheckVisibility();
+  // Security > Policies: shown only to a login the database says can see at least one document.
+  const { showMenu: securityPoliciesVisible } = useSecurityPolicyAccess();
   const baseNavGroups = useMemo(() => {
     const groups = buildNavGroups(functionalRole, authUser?.role, additionalRoles, tabAccess);
-    return weeklyInsuranceVisible ? groups : hideNavPath(groups, WEEKLY_INSURANCE_CHECK_PATH);
-  }, [functionalRole, authUser?.role, additionalRoles, tabAccess, weeklyInsuranceVisible]);
+    const withInsurance = weeklyInsuranceVisible ? groups : hideNavPath(groups, WEEKLY_INSURANCE_CHECK_PATH);
+    return securityPoliciesVisible ? withInsurance : hideNavPath(withInsurance, SECURITY_POLICIES_PATH);
+  }, [functionalRole, authUser?.role, additionalRoles, tabAccess, weeklyInsuranceVisible, securityPoliciesVisible]);
   // Inject the data-driven "My Homes" group under Facilities — gated to
   // home_admin / home_director, then scope-driven. Mirrors the desktop sidebar.
   const showMyHomes = canSeeMyHomes(functionalRole) && myFacilities.length > 0;
@@ -142,7 +147,7 @@ export default function MobileDrawer() {
         {/* Header: user identity + facility access summary */}
         <div className="px-4 py-4 border-b border-border flex items-center gap-3">
           {displayUser?.profile_picture_url ? (
-            <img
+            <SignedImage
               src={displayUser.profile_picture_url}
               alt={fullName}
               className="w-11 h-11 rounded-full object-cover shrink-0"

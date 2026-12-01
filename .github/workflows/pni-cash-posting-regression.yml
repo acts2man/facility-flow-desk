@@ -1,0 +1,38 @@
+name: PNI cash posting regression
+
+# Independent, no-secret verification for mixed invoice/PNI cash controls.
+# Runs for proposed code changes, not against live resident or payment records.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/components/billing/PostPaymentSplitDialog.jsx"
+      - "src/lib/pniCashPosting.js"
+      - "src/lib/__tests__/pniCashPosting.test.js"
+      - "src/lib/checkGroupPosting.js"
+      - "src/lib/__tests__/checkGroupPosting.test.js"
+      - ".github/workflows/pni-cash-posting-regression.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  pni-regression:
+    name: "PNI cash: targeted regression + build"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install pinned dependencies
+        run: npm ci
+      - name: Mixed-check cash and arithmetic regression tests
+        run: npx vitest run src/lib/__tests__/pniCashPosting.test.js src/lib/__tests__/checkGroupPosting.test.js
+      - name: Lint changed payment controls and regression tests
+        run: npx eslint src/components/billing/PostPaymentSplitDialog.jsx src/lib/pniCashPosting.js src/lib/__tests__/pniCashPosting.test.js --quiet
+      - name: Production frontend build
+        run: npm run build

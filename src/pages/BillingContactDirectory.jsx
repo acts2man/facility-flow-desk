@@ -1,15 +1,27 @@
-import React, { useState } from "react";
+import React, { useState, useRef, useLayoutEffect, useMemo } from "react";
 import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/use-toast";
 import { Badge } from "@/components/ui/badge";
-import { Plus, Pencil, Trash2, Mail, Phone } from "lucide-react";
+import { Plus, Pencil, Trash2, Mail, Phone, Download, Building2 } from "lucide-react";
+import { listAll } from "@/lib/paginatedFetch";
+import ContactResidents from "@/components/billing/ContactResidents";
+import HomesByContactDialog from "@/components/billing/HomesByContactDialog";
+import { exportCSV } from "@/lib/reportExporters";
+import {
+  CSV_HEADERS,
+  buildResidentsByContact,
+  csvRowsForAllPayeeServices,
+  homesByContact,
+  visibleRows,
+} from "@/lib/billingContactResidents";
 
 const CONTACT_TYPES = [
   { value: "payee_service", label: "Payee Service" },
@@ -33,7 +45,44 @@ const empty = {
   email: "",
   phone: "",
   status: "active",
+  notes: "",
 };
+
+// Blank notes are stored as NULL (same as a contact that never had notes).
+const notesForSave = (notes) => (notes && notes.trim() ? notes : null);
+
+// Card notes: wrapped, small gray text, ~6 lines, then a "Show more" toggle.
+function ContactNotes({ notes }) {
+  const ref = useRef(null);
+  const [expanded, setExpanded] = useState(false);
+  const [overflows, setOverflows] = useState(false);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el && !expanded) setOverflows(el.scrollHeight > el.clientHeight + 1);
+  }, [notes, expanded]);
+
+  if (!notes || !notes.trim()) return null;
+  return (
+    <div className="pt-1">
+      <p
+        ref={ref}
+        className={`text-xs text-gray-500 whitespace-pre-wrap break-words ${expanded ? "" : "line-clamp-6"}`}
+      >
+        {notes}
+      </p>
+      {(overflows || expanded) && (
+        <button
+          type="button"
+          onClick={() => setExpanded(v => !v)}
+          className="text-xs text-primary hover:underline mt-0.5"
+        >
+          {expanded ? "Show less" : "Show more"}
+        </button>
+      )}
+    </div>
+  );
+}
 
 export default function BillingContactDirectory() {
   const qc = useQueryClient();
@@ -46,6 +95,56 @@ export default function BillingContactDirectory() {
     queryKey: ["billing-contacts"],
     queryFn: () => base44.entities.BillingContact.list("name"),
   });
+
+  // Which residents bill to each contact. Read-only: these three fetches feed
+  // the "Residents (N)" block and the exports, and nothing else on the page.
+  // listAll() pages past the silent 1,000-row PostgREST cap (CLAUDE.md §15) and
+  // returns [] when an entity doesn't resolve, so a card still renders if one
+  // of them fails.
+  const { data: billingProfiles = [] } = useQuery({
+    queryKey: ["billing-profiles", "for-contact-directory"],
+    queryFn: () => listAll("BillingProfile"),
+  });
+  const { data: residents = [] } = useQuery({
+    queryKey: ["residents", "for-contact-directory"],
+    queryFn: () => listAll("Resident"),
+  });
+  const { data: facilities = [] } = useQuery({
+    queryKey: ["facilities", "for-contact-directory"],
+    queryFn: () => listAll("Facility"),
+  });
+
+  // One page-level toggle, so every card's N, the Homes line and all three
+  // exports agree about which residents are in scope.
+  const [showPast, setShowPast] = useState(false);
+
+  const residentsByContact = useMemo(
+    () => buildResidentsByContact({ billingProfiles, residents, facilities }),
+    [billingProfiles, residents, facilities],
+  );
+
+  const [homesOpen, setHomesOpen] = useState(false);
+  const homeGroups = useMemo(
+    () => homesByContact(contacts, residentsByContact, showPast),
+    [contacts, residentsByContact, showPast],
+  );
+  const payeeServiceCount = contacts.filter(c => c.type === "payee_service").length;
+
+  const copyText = async (text) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast({ title: "Copied" });
+    } catch {
+      toast({ title: "Could not copy", description: "Your browser blocked clipboard access." });
+    }
+  };
+
+  const downloadAllPayeeServices = () =>
+    exportCSV({
+      filename: "payee-service-residents",
+      headers: CSV_HEADERS,
+      rows: csvRowsForAllPayeeServices(contacts, residentsByContact, showPast),
+    });
 
   const saveMutation = useMutation({
     mutationFn: async (data) => {
@@ -68,9 +167,10 @@ export default function BillingContactDirectory() {
           throw new Error(`A contact named "${nameDupe.name}" (${nameDupe.type}) already exists in the directory.`);
         }
       }
+      const payload = { ...data, name: data.name.trim(), email: (data.email || "").toLowerCase().trim() || undefined, notes: notesForSave(data.notes) };
       return editing
-        ? base44.entities.BillingContact.update(editing.id, { ...data, name: data.name.trim(), email: (data.email || "").toLowerCase().trim() || undefined })
-        : base44.entities.BillingContact.create({ ...data, name: data.name.trim(), email: (data.email || "").toLowerCase().trim() || undefined });
+        ? base44.entities.BillingContact.update(editing.id, payload)
+        : base44.entities.BillingContact.create(payload);
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["billing-contacts"] });
@@ -79,7 +179,7 @@ export default function BillingContactDirectory() {
       setForm(empty);
       toast({ title: editing ? "Contact updated" : "Contact added" });
     },
-    onError: (err) => toast({ title: "Cannot Add Contact", description: err.message }),
+    onError: (err) => toast({ title: editing ? "Cannot Update Contact" : "Cannot Add Contact", description: err.message }),
   });
 
   const deleteMutation = useMutation({
@@ -105,6 +205,7 @@ export default function BillingContactDirectory() {
       email: contact.email || "",
       phone: contact.phone || "",
       status: contact.status || "active",
+      notes: contact.notes || "",
     });
     setOpen(true);
   };
@@ -123,6 +224,34 @@ export default function BillingContactDirectory() {
             <Plus className="w-4 h-4 mr-2" />
             Add Contact
           </Button>
+        </div>
+
+        {/* Scope + payee service exports. Display only — nothing here writes. */}
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-2 text-sm cursor-pointer">
+            <input
+              type="checkbox"
+              checked={showPast}
+              onChange={e => setShowPast(e.target.checked)}
+              className="h-4 w-4 rounded border-input"
+            />
+            Show discharged/deceased
+          </label>
+          <div className="flex flex-wrap gap-2 ml-auto">
+            <Button variant="outline" size="sm" onClick={() => setHomesOpen(true)}>
+              <Building2 className="w-3.5 h-3.5 mr-2" />
+              Homes by contact
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={downloadAllPayeeServices}
+              disabled={payeeServiceCount === 0}
+            >
+              <Download className="w-3.5 h-3.5 mr-2" />
+              Download all payee services
+            </Button>
+          </div>
         </div>
 
         {isLoading ? (
@@ -172,12 +301,20 @@ export default function BillingContactDirectory() {
                             </a>
                           </div>
                         )}
+                        <ContactNotes notes={contact.notes} />
                       </div>
+                      <ContactResidents
+                        contact={contact}
+                        rows={visibleRows(residentsByContact[contact.id], showPast)}
+                        showPast={showPast}
+                        onCopy={copyText}
+                      />
                     </div>
                     <div className="flex gap-2 shrink-0">
                       <Button
                         variant="outline"
                         size="icon"
+                        aria-label={`Edit ${contact.name}`}
                         onClick={() => openEdit(contact)}
                         className="h-8 w-8"
                       >
@@ -186,6 +323,7 @@ export default function BillingContactDirectory() {
                       <Button
                         variant="ghost"
                         size="icon"
+                        aria-label={`Delete ${contact.name}`}
                         onClick={() => {
                           if (window.confirm(`Delete "${contact.name}"?`)) {
                             deleteMutation.mutate(contact.id);
@@ -203,6 +341,14 @@ export default function BillingContactDirectory() {
           </div>
         )}
       </div>
+
+      <HomesByContactDialog
+        open={homesOpen}
+        onOpenChange={setHomesOpen}
+        groups={homeGroups}
+        showPast={showPast}
+        onCopy={copyText}
+      />
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-md">
@@ -249,6 +395,16 @@ export default function BillingContactDirectory() {
                 value={form.phone}
                 onChange={e => setForm({ ...form, phone: e.target.value })}
                 placeholder="+1-555-0000"
+                className="mt-1"
+              />
+            </div>
+            <div>
+              <Label>Notes</Label>
+              <Textarea
+                value={form.notes}
+                onChange={e => setForm({ ...form, notes: e.target.value })}
+                placeholder="Optional"
+                rows={4}
                 className="mt-1"
               />
             </div>

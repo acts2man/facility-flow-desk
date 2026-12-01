@@ -67,6 +67,7 @@
 import { base44 } from "@/api/base44Client";
 import { supabase } from "@/lib/supabaseClient";
 import { emailsTeamLeads } from "@/lib/attendanceAlertSections";
+import { readTableFor, filterHasPayRate } from "@/lib/staffTables";
 
 // The Team Leads. Internal office recipients — the caregiver is NEVER copied.
 export const TEAM_LEAD_EMAILS = [
@@ -211,7 +212,7 @@ async function resolveFacts(alert) {
   if (assignment?.staff_id) {
     try {
       const { data } = await supabase
-        .from("staff")
+        .from(readTableFor("staff"))
         .select("id,first_name,last_name,contact_phone")
         .eq("id", assignment.staff_id)
         .maybeSingle();

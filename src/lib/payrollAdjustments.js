@@ -453,8 +453,28 @@ export async function getWorkedLlcOptions(staffId, range = {}) {
  * Deliberately NOT filtered by period: an unapplied adjustment from a closed
  * period is still outstanding — the calc rolls it forward until it is taken.
  */
-export async function getOutstandingAdjustments(staffId) {
+export async function getOutstandingAdjustments(staffId, { floorView = false } = {}) {
   if (!staffId) return [];
+  if (floorView) {
+    // A seat that cannot see pay rates (home_director / compliance_manager) reads the
+    // limited view: Extra Days rows are listed, with amount and description NULL, so the
+    // duplicate guard still works without exposing a daily rate or the typed note. The
+    // table itself only returns that seat's dollar rows (migration 20261124033500).
+    const { data, error } = await supabase
+      .from('staff_payroll_adjustment_floor')
+      .select('*')
+      .eq('staff_id', staffId)
+      .eq('applied', false)
+      .order('created_at', { ascending: false })
+      .limit(200);
+    if (!error) return data || [];
+    // Deploy window only: the frontend can ship before the migration. The table read below
+    // is what this seat always had, so the dialog still opens (it just lacks Extra Days rows).
+    if (!/does not exist|could not find the table|schema cache/i.test(`${error.message || ''} ${error.details || ''}`)
+        && !['PGRST205', 'PGRST202', '42P01'].includes(String(error.code))) {
+      throw error;
+    }
+  }
   const rows = await base44.entities.StaffPayrollAdjustment.filter(
     { staff_id: staffId, applied: false }, '-created_at', 200,
   );

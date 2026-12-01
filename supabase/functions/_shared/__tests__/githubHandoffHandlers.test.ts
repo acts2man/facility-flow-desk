@@ -1,6 +1,6 @@
 // The edge-function handlers with every side effect faked: what is sent, what is refused, and what is never attempted.
 import { describe, it, expect, vi } from "vitest";
-import { handlePreview, handleSend, handleRefresh, handleWebhook, assemble, type SendDeps } from "../githubHandoffHandlers.ts";
+import { handlePreview, handleSend, handleRefresh, handleWebhook, handleImplementDispatch, assemble, type SendDeps } from "../githubHandoffHandlers.ts";
 import { sha256Hex, REPO, parseMarker, markerMatchesBody, CHECK_TESTS } from "../githubHandoff.ts";
 
 const T = "11111111-1111-4111-8111-111111111111";
@@ -24,6 +24,41 @@ function deps(over: Partial<SendDeps> = {}, p = prepared()) {
   return { d, calls, setStatus: (s: string) => { status = s; } };
 }
 const approval = async (p = prepared()) => (await assemble(p, "initial", undefined, "00000000-0000-0000-0000-000000000000")).bodySha256;
+
+describe("automatic implementation from a recorded assessment", () => {
+  const assessment = { acceptance_criteria: ["The display label changes and the stored field value stays the same."] };
+  const p = { seq: 2, prior_issue: 39, thread: { id: T, title: "Clarify a display label", module_id: "dashboard", protected_review: false }, assessment };
+  function dispatcher(input = p) {
+    const { d } = deps();
+    return {
+      ...d, candidates: async () => ({ candidates: [{ thread_id: T, ticket_number: "TKT-09001" }] }),
+      prepare: async () => input, block: vi.fn(async () => {}),
+      reserve: vi.fn(async (_threadId: string, _bodyHash: string) => ({ link_id: "l1", ref: REF, seq: 2, reused: false })),
+    };
+  }
+  it("sends an autonomous issue with the reserved assessment scope and a valid body digest", async () => {
+    const d = dispatcher();
+    const result = await handleImplementDispatch(d, { limit: 1 });
+    expect(result.body).toMatchObject({ dispatched: 1 });
+    const [, body] = vi.mocked(d.gh.createIssue).mock.calls[0];
+    const marker = parseMarker(body);
+    expect(marker).toMatchObject({ ref: REF, mode: "autonomous", protectedReview: false });
+    const preview = await assemble(p, "implement", undefined, "00000000-0000-0000-0000-000000000000");
+    expect(d.reserve.mock.calls[0][1]).toBe(preview.bodySha256);
+    expect(body.slice(0, body.lastIndexOf("\n\n<!-- care-hub:v1 ")).replaceAll(REF, "00000000-0000-0000-0000-000000000000"))
+      .toBe(preview.body.slice(0, preview.body.lastIndexOf("\n\n<!-- care-hub:v1 ")));
+    expect(await markerMatchesBody(body)).toBe(true);
+    expect(body).toContain(assessment.acceptance_criteria[0]);
+    expect(body).not.toContain("## Approved plan");
+  });
+  it("will not reserve an implementation for a protected assessment", async () => {
+    const d = dispatcher({ ...p, thread: { ...p.thread, protected_review: true } });
+    const result = await handleImplementDispatch(d, { limit: 1 });
+    expect(result.body).toMatchObject({ dispatched: 0 });
+    expect(d.reserve).not.toHaveBeenCalled();
+    expect(d.gh.createIssue).not.toHaveBeenCalled();
+  });
+});
 
 describe("preview", () => {
   it("shows the exact text, its approval hash and whether it may be sent", async () => {
