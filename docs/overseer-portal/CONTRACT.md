@@ -198,3 +198,15 @@ Nobody edits another builder's file. If you need a change there, say so in your 
 - Maintenance panels: `RepairQueue` props `{ canAct: boolean }`; `MaintenanceGroupSettings` props `{ canEdit: boolean }`.
   The shell mounts `RepairQueue` for Maintenance members and leadership on the Today tab area of the dashboard, and
   `MaintenanceGroupSettings` for leadership/administrators only.
+
+## 9. Clarifications from the maintenance builder (v1.1)
+
+- `maintenance_close_photo_setting()` returns `{ok:true, setting:"optional"|"required"}`. On failure the client treats it as
+  optional, but the DATABASE still refuses a close that needs a photo.
+- `maintenance_repair_list(p_status)` accepts `'open'`, `'closed'` and `'all'`.
+- `maintenance_member_remove` is enforced in the database: removing the Primary, or the last active member, is refused with
+  `{ok:false, error:"This person is the Primary. Make someone else the Primary first, then remove them."}`.
+- Closing photos upload to the same private bucket under `<task_id>/<uuid>.jpg`. The storage policy therefore allows an
+  upload when the first folder is EITHER a walkthrough the caller owns OR the id of a walkthrough_item repair task the
+  caller is allowed to close (an active Maintenance member). Files over 1 MB are refused.
+- Practice repairs (`is_practice`) never reach the Maintenance list.
