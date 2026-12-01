@@ -181,3 +181,20 @@ Maintenance Primary.
 | Integrator (main session) | everything under `supabase/`, this file, `docs/`, commits, pushes |
 
 Nobody edits another builder's file. If you need a change there, say so in your report.
+
+## 8. Practice Home (virtual) and tab ids
+
+- Practice Home is NOT a facility row. It appears in "My Homes" only when `access.practice_access` is true, linking to
+  `/care-home?practice=1`. On that route the page shows a fixed banner "PRACTICE HOME - nothing here is real and
+  nothing is sent to anyone" and only the two overseer tabs. Walkthrough RPCs are called with `p_facility_id = null`.
+- Before `portal_open`, an overseer's real homes show "This portal opens on <portal_opens_on>." and only Practice Home
+  works. After `portal_open`, real homes work and Practice Home stays available.
+- New home-page tab ids are `overseer-today` ("Today") and `overseer-walkthrough` ("Walkthrough"). The legacy tab id
+  `walkthrough` ("Weekly Walkthrough") stays for every role EXCEPT `home_overseer`, for whom it is hidden.
+- `OverseerHomeTabs` props: `{ facilityId: string|null, isPractice: boolean, careHome?: object, tab: "today"|"walkthrough" }`.
+  The shell mounts it for those two tab ids. `OverseerToday` props: `{ facilityId: string|null, isPractice: boolean }`.
+- The shell builds the dashboard page `OverseerDashboard` that shows the holding message while `!portal_open`, and
+  `<OverseerToday facilityId={null} isPractice={false} />` (all homes) once open.
+- Maintenance panels: `RepairQueue` props `{ canAct: boolean }`; `MaintenanceGroupSettings` props `{ canEdit: boolean }`.
+  The shell mounts `RepairQueue` for Maintenance members and leadership on the Today tab area of the dashboard, and
+  `MaintenanceGroupSettings` for leadership/administrators only.
