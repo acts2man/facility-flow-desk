@@ -62,6 +62,7 @@ export function holdReason(row) {
   }
   if (row.plan_awaiting_approval || link?.status === "plan_proposed") return "Review the proposed plan.";
   if (row.assessment?.questions?.length) return row.assessment.questions.join(" ");
+  if (link?.kind === "assess" && row.assessment?.recommendation === "training_reply" && !link.pr_number) return null;
   if (link?.tests_state === "failed") return "The latest checks failed.";
   if (["deploy_failed", "health_failed"].includes(link?.release_state)) return "Deployment needs attention.";
   if (row.protected_review && (row.assessment?.classification || link?.kind !== "assess") ||
