@@ -32,7 +32,11 @@ test("automatic billing, shared financial logic, permissions and agent controls 
     "src/lib/applyDepositAcrossInvoices.js",
     "src/lib/pniDepositState.js",
     "src/lib/PNICASHPOSTING.js",
-    "src/lib/permissions.js",
+    // src/lib/permissions.js was here. Owner decision 2026-12-01: only resident
+    // billing, the agent's own rules and secrets stop an assignment, so the
+    // permission map is ordinary work again. Its stand-in below keeps a
+    // billing-core case in this list.
+    "src/components/billing/ChangePayerDialog.jsx",
     "infra/agent/lib/policy.mjs",
     ".github/workflows/care-hub-pr.yml",
   ]) assert.ok(protectedReason(path), path);

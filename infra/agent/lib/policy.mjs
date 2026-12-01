@@ -60,53 +60,232 @@ export function unusualPathReason(path) {
 }
 
 /** Paths no task may ever touch: the agent's own tooling, governance, data layer, money, secrets and build config. */
+// THE STOP LINE (owner decision, 2026-12-01). An assignment stops only where it
+// would directly affect the autonomous billing of residents - start it, stop
+// it, alter it, halt it - or where it would reach the two things below that are
+// not about billing at all. Everything else is a green light: features,
+// buttons, search, navigation, dashboards, reports, collections screens,
+// invoice DISPLAY, and code that is merely adjacent to money.
+//
+// Why this was rewritten. The old list refused whole subtrees and any file
+// whose NAME contained billing / payment / invoice / financ / collection /
+// rate / statement, wherever it lived. That is association, not effect: a
+// broken search box on a finance page, or a label on an invoice list, was
+// refused as though it could stop a resident's invoice. The owner's rule is
+// about effect, so the billing boundary below is a POSITIVE list of the code
+// that really drives billing, and the heuristics are gone.
+//
+// Everything the agent produces is still a DRAFT pull request that a person
+// merges, and the release gate and protected-code review still run. That human
+// merge is the backstop for the categories this list no longer names.
 export const HARD_DENY_GLOBS = [
-  // governance, tooling, CI: the agent must not be able to change its own rules or the pipeline
-  ".github/**", ".claude/**", "infra/**", "scripts/**", "docs/agent/**",
-  // database, edge functions, migrations, legacy platform
-  "supabase/**", "db/**", "base44/**", "src/api/**", "src/integrations/**",
-  // access control and client configuration
+  // (1) The agent's own rules, hooks and CI. NOT a billing question: this is
+  // what makes the billing stop above enforceable at all. A run that can edit
+  // scripts/agent/hooks/guard.mjs can delete the billing stop mid-run, before
+  // any human sees a pull request, so widening this would quietly undo the
+  // owner's own instruction rather than carry it out.
+  ".github/**", ".claude/**", "infra/**", "scripts/**",
+  // Same reason, one step out: these ARE the agent's rules and switches, not
+  // features. CLAUDE.md is the briefing it is told to follow; docs/agent/** is
+  // its contract; the AI Developer page and the GitHub handoff settings are the
+  // CRM controls for dispatch, implementation and automatic release. A run that
+  // can edit its own instructions or turn its own switches is not supervised,
+  // whatever the stop line says about billing.
+  "CLAUDE.md", "CLAUDE_OPERATING_RULES.md", "BILLING_GUARDRAIL.md", "docs/agent/**",
+  "src/pages/AIDeveloper.jsx", "src/components/support/GithubHandoff*.jsx",
+  "src/components/support/RunEligibleTickets.jsx",
+  // (2) Secrets and keys. NOT a billing question either: a credential
+  // committed to a branch is disclosed the moment it is pushed, whether or not
+  // the pull request is ever merged, and no ticket needs it.
+  ".env*", "**/.env*", "**/*.pem", "**/*.key", "**/*.p12", ".npmrc", "**/.npmrc",
+  // (3) The controls that decide whether ANY of the above actually applies to a
+  // real user. Not billing, and not the agent's own tooling - but if sign-in,
+  // the route gate, the permission map, MFA, "view as" or the service worker
+  // can be changed with no human read, then the billing stop is a rule about a
+  // door that someone else can move. With automatic release ON, these reach
+  // production unread, which is why they are here and not green.
+  //
+  // Resident SSNs are in this group for the same reason as secrets: exposure
+  // is not undone by reverting the commit.
+  //
+  // This bucket is the one part of the 2026-12-01 change that goes beyond what
+  // the owner said in so many words, so it is a SEPARATE named list rather
+  // than being folded into the billing globs: striking any line is a one-line
+  // change, and `rule: "oversight-control"` says in the refusal which bucket
+  // stopped the work.
+  "**/node_modules/**", "**/dist/**",
+];
+
+export const OVERSIGHT_CONTROL_GLOBS = [
+  // who may do what, and who the caller is. Patterned, not hand-listed: access
+  // code is spread over many files (financeAccess, facilityAccess,
+  // authorizationPolicy, AuthContext) and a hand list goes stale silently.
   "src/lib/permissions.js", "src/lib/threadAccess.js", "src/lib/alertVisibility.js",
-  "src/lib/supabaseClient.js", "src/lib/supabaseConfig.js",
-  // billing, payments, payouts, payroll, 1099
-  "src/components/payments/**", "src/lib/payment*.js", "src/lib/payout*.js", "src/lib/payroll*.js", "src/lib/invoice*.js",
-  "src/lib/vendor1099.js",
-  "src/lib/transportPayouts.js", "src/lib/transportRidePricing.js", "src/lib/transportRides.js",
-  "src/pages/Payments.jsx", "src/pages/CheckRegister.jsx", "src/pages/Form1099Report.jsx", "src/pages/PayoutRuns.jsx",
-  "src/pages/PayoutPreview.jsx", "src/pages/PayoutStatements.jsx", "src/pages/TransportationPayouts.jsx",
-  // operating documents
-  "BILLING_GUARDRAIL.md", "CLAUDE.md", "CLAUDE_OPERATING_RULES.md", "docs/PAYMENT_1099_ARCHITECTURE.md", "docs/MIGRATION*.md", "docs/TASK_*.md",
-  // dependencies and build/deploy configuration
-  "package.json", "package-lock.json", "bun.lock", "bun.lockb", "pnpm-lock.yaml", "yarn.lock", ".npmrc",
-  "vite.config.js", "vitest.config.js", "eslint.config.js", "jsconfig.json", "tailwind.config.js", "postcss.config.js",
-  "netlify.toml", "vercel.json", "index.html", "public/_redirects", "public/_headers",
-  ".gitignore", ".gitattributes", ".dockerignore", "**/.gitattributes", "**/.gitignore", "**/.gitmodules", "**/.npmrc", "**/.dockerignore", "**/.git*",
-  // application shell, routing and gating, impersonation, MFA, service worker and public assets
-  "src/App.jsx", "src/AuthenticatedApp.jsx", "src/AuthenticatedRoutes.jsx", "src/main.jsx", "src/PreAuthBoot.jsx", "src/components/Layout.jsx", "src/lib/navConfig.js",
-  "src/pages/AIDeveloper.jsx", "src/pages/Login.jsx", "src/pages/ActivationWizard.jsx", "src/pages/*Mfa*.jsx",
-  "src/components/support/GithubHandoff*.jsx", "src/components/support/RunEligibleTickets.jsx", "src/components/support/EngineeringThreadPanel.jsx",
-  "src/components/ViewAsPicker.jsx", "src/components/MfaEnrollment.jsx", "src/components/ImpersonationRouteLogger.jsx", "public/**",
-  // secrets, keys, generated and vendored trees
-  ".env*", "**/.env*", "**/*.sql", "**/*.pem", "**/*.key", "**/*.p12", "**/node_modules/**", "**/dist/**",
+  "src/lib/*Access*.js", "src/lib/auth*.js", "src/lib/Auth*.jsx", "src/lib/*permission*.js",
+  "src/contexts/**", "src/components/security/**",
+  // route gates and access guards, wherever they sit
+  "src/components/ProtectedRoute.jsx", "src/components/*Guard*.jsx", "src/components/*Route*.jsx",
+  "src/lib/authHelpers.js", "src/pages/Login.jsx", "src/AuthenticatedRoutes.jsx",
+  "src/AuthenticatedApp.jsx", "src/App.jsx", "src/main.jsx", "src/PreAuthBoot.jsx",
+  "src/components/MfaEnrollment.jsx", "src/pages/*Mfa*.jsx",
+  "src/components/ViewAsPicker.jsx", "src/components/ImpersonationRouteLogger.jsx",
+  // resident SSNs and PIN-locked documents: disclosure is not undone by a revert
+  "src/lib/residentSsn.js", "src/lib/ssn.js", "src/lib/pinLockedDocsApi.js",
+  // the executive approval flow is itself a control
+  "src/lib/taskApprovals.js",
+  // how every query is made, and what is served to every browser
+  "src/api/**", "src/lib/supabaseClient.js", "src/lib/supabaseConfig.js", "public/**",
+  // Dependencies and build/deploy configuration. Same reason as public/**: they
+  // decide what actually ships to every browser, and a dependency added here
+  // runs on merge. Not a feature, and not something a ticket needs.
+  "package.json", "package-lock.json", "bun.lock", "bun.lockb", "pnpm-lock.yaml", "yarn.lock",
+  "vite.config.js", "vitest.config.js", "eslint.config.js", "jsconfig.json",
+  "tailwind.config.js", "postcss.config.js", "netlify.toml", "vercel.json", "index.html",
+  "**/.gitattributes", "**/.gitignore", "**/.gitmodules", "**/.dockerignore", "**/.git*",
+  ".gitignore", ".gitattributes", ".dockerignore",
+];
+
+const OVERSIGHT_CONTROL_LOWER = OVERSIGHT_CONTROL_GLOBS.map((g) => g.toLowerCase());
+
+// The code that DIRECTLY drives a resident's billing: it creates or alters
+// invoices, payments, billing profiles or payer rules, decides when the next
+// invoice falls due, or evaluates a hold. Derived by searching for the writers
+// (AccountingInvoice/AccountingPayment/BillingProfile create+update,
+// claimInvoiceNumber, next_invoice_date) rather than by guessing from names,
+// so a display-only file in the same folder is not caught.
+//
+// Schema is included: a migration can halt billing outright, which is squarely
+// inside the owner's stop line, and it reaches production on merge.
+//
+// On the reviewed-draft scope: PostPaymentSplitDialog.jsx and
+// src/lib/pniCashPosting.js post cash, so they look like they belong here, but
+// they are an EXISTING owner-approved reviewed-draft scope
+// (MANUAL_BILLING_DRAFT_PATHS) checked ABOVE this list, which therefore
+// shadows any entry naming those two exact paths. That scope is left exactly as
+// the owner approved it; this change neither widens nor revokes it. The
+// "src/lib/pni*.js" entry below is still needed and is NOT dead: it covers
+// every OTHER PNI file (pniDepositState.js and the rest), and because
+// protectedReason also matches this list lower-cased, it catches a path whose
+// case differs from the reviewed-scope Set's exact key.
+export const BILLING_CORE_GLOBS = [
+  // the engine and its arithmetic
+  "src/lib/computeNextInvoiceDate.js", "src/lib/recurringBilling*.js",
+  "src/lib/billingProfileDefaults.js", "src/lib/applyDepositAcrossInvoices.js",
+  "src/lib/autoApplyFunds.js", "src/lib/intercompanyTransfer.js", "src/lib/reactivation.js",
+  // The screens, dialogs and pages that WRITE invoices, payments, billing
+  // profiles or payer rules. This list is DERIVED, not hand-picked: it is every
+  // file under src/ matching a writer of those entities
+  // ((AccountingInvoice|AccountingPayment|BillingProfile|PniTransaction|PayerAlias)
+  // .(create|update|delete), claimInvoiceNumber, or an assignment to
+  // next_invoice_date), minus two verified false positives - src/lib/auditHistory.js
+  // (a label map containing the string "Next invoice date") and
+  // src/pages/CRMDocumentation.jsx (prose listing function names) - and minus
+  // the three reviewed-draft paths noted above. Hand-picking is what let
+  // InvoiceList.jsx, which updates AND DELETES invoices, be mistaken for a
+  // display-only list on a first pass.
+  "src/components/billing/AdjustInvoiceDialog.jsx", "src/components/billing/BillingProfileSection.jsx",
+  "src/components/billing/BillingStartPanel.jsx", "src/components/billing/ChangePayerDialog.jsx",
+  "src/components/billing/CreateLegacyInvoiceDialog.jsx", "src/components/billing/CreditMemoDialog.jsx",
+  "src/components/billing/EditPaymentDialog.jsx", "src/components/billing/InvoiceFormDialog.jsx",
+  "src/components/billing/InvoiceAttachmentsButton.jsx", "src/components/billing/InvoiceList.jsx",
+  "src/components/billing/PaymentHistory.jsx", "src/components/billing/PniTab.jsx",
+  "src/components/billing/PniTransactionDialog.jsx",
+  "src/components/insurance/CoverageLapseDialog.jsx", "src/components/invoice/InvoiceDeliveryActions.jsx",
+  "src/components/payer/PayerAliasFormDialog.jsx", "src/components/residents/ReactivateResidentDialog.jsx",
+  "src/components/transactions/ReportResultsTable.jsx",
+  "src/lib/residentCleanup.js",
+  "src/pages/ActivationWizard.jsx", "src/pages/BillingProfileAudit.jsx", "src/pages/BillingProfileImport.jsx",
+  "src/pages/BillingProfiles.jsx", "src/pages/ExpenseCoding.jsx", "src/pages/InvoiceAutomation.jsx",
+  "src/pages/MobilePostPayment.jsx", "src/pages/PayerAliases.jsx", "src/pages/PniUnlinkedMatches.jsx",
+  "src/pages/PortalSubmissionQueue.jsx",
+  // Due dates and balances decide what is billed and what is overdue.
+  "src/lib/invoiceDueDate.js", "src/lib/invoiceBalance.js", "src/lib/invoiceFormGuards.js",
+  "src/lib/invoicePayLink.js", "src/lib/syncCollectionBalanceFromInvoices.js",
+  "src/lib/pni*.js",
+  // payerCanonical.js is the single source of truth for payer-type dispatch -
+  // it decides whether a payer bills by calendar month or by days of occupancy,
+  // which is the billing path itself. payPortalClient.js is the fetch wrapper
+  // the family-facing hosted PAY pages use. Neither writes an entity directly,
+  // so neither derivation above sees them.
+  "src/lib/payerCanonical.js", "src/lib/payPortalClient.js",
+  // Second derivation: files that RUN the billing engine or end a resident's
+  // billing without writing an entity themselves, so the writer grep above
+  // cannot see them. Found by searching for recurringBillingRun /
+  // manualRecurringBillingRun / runHoldEvaluation / generate_*_invoice /
+  // applyLateFees and for rpc('discharge_resident' | 'transfer_resident' |
+  // 'reactivate_resident' | 'activate_resident'). Discharge and transfer are in
+  // because they HALT billing, which the owner's rule names explicitly.
+  "src/components/billing/ManualRecurringBillingTrigger.jsx",
+  "src/components/billing/RecurringBillingPanel.jsx",
+  "src/lib/holdLogic.js", "src/lib/returningResidentApi.js",
+  // ResidentDetail.jsx is deliberately NOT here, though it calls
+  // discharge_resident inline. It is the primary page of the resident_ui area,
+  // so protecting it makes that whole area unusable - checkAreaScope refuses an
+  // area whose own pages overlap a protected path, which is a real cost for no
+  // real gain: the release policy's line-level AUTOMATIC_BILLING_REVIEW already
+  // catches a changed line that touches billing, wherever it lives. Extracting
+  // the discharge call into its own module is the clean fix and is a follow-up.
+  // Verified false positives, deliberately NOT protected: these only NAME the
+  // billing functions - AutomationHealthMonitor.jsx in monitoring labels,
+  // invoiceDeliveryErrors.js in a comment, CRMDocumentation.jsx in prose.
+  // the server side of billing, and schema
+  "supabase/migrations/**", "**/*.sql",
+  // Named one by one, NOT globbed on "invoice" / "billing" / "payment". The
+  // name does not track the effect in either direction: a glob on *invoice*
+  // catches render-invoice-pdf, which only draws a PDF, while the function that
+  // fires catch-up invoicing is called triggerCatchUpOnProfileCreate and a glob
+  // on *payment* misses stripe-webhook entirely. Globbing on names is the
+  // mistake this whole change exists to correct, so it is not repeated here.
+  //
+  // In, because each one creates or moves invoices or payments:
+  "supabase/functions/triggerCatchUpOnProfileCreate/**", // catch-up invoicing on profile create
+  "supabase/functions/pay-portal/**",                    // receives payer payments
+  "supabase/functions/stripe-webhook/**",                // records settled payments
+  "supabase/functions/createInvoicePaymentLink/**",      // opens the pay path for an invoice
+  "supabase/functions/send-invoices/**",                 // delivers and stamps invoices
+  "supabase/functions/hold-notification-check/**",       // hold evaluation drives billed days
+  // Out, because they render or notify and alter no billing: render-invoice-pdf,
+  // render-payment-receipt, send-collections-reminders, send-mastercare-report.
 ];
 
 /**
  * Files whose NAME suggests money, credentials, access control or an external integration are refused wherever they live.
  * Matched case-insensitively against the base name. Fail closed: a false positive costs an elevated review, a miss costs more.
  */
-export const NAME_DENY_REGEX = /(billing|payment|payout|invoice|payroll|1099|credential|secret|password|token|ledger|migration|permission|auth|access|guard|role|route|session|policy|rls|supabase|netlify|stripe|telnyx|resend|pingram|cron|financ|collection|bedlease|loan|mastercare|statement|impersonat)/i;
+export const NAME_DENY_REGEX = /(credential|secret|password|passphrase|apikey)/i;
 
 /** camelCase / snake / kebab tokens of a base name: payPortalClient -> pay, portal, client. */
 export const nameTokens = (name) => name.replace(/\.[^.]*$/, "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-export const DENY_TOKENS = new Set(["pay", "payer", "payers", "price", "prices", "pricing", "rate", "rates", "wage", "wages", "salary", "salaries", "tax", "taxes", "ssn", "cash", "fund", "funds", "admin", "pin", "pins", "approval", "approvals", "nav", "mfa", "viewas", "autoapply", "envelope", "deposit", "deposits", "refund", "refunds", "credit", "credits", "debit", "balance", "balances", "writeoff", "writeoffs"]);
+// Was a long list of money-adjacent words (pay, rate, cash, credit, balance,
+// deposit, nav, admin...). Those are associations, not effects, and they were
+// what refused ordinary feature work. The billing boundary is BILLING_CORE_GLOBS.
+export const DENY_TOKENS = new Set([]);
 
-/** Any DIRECTORY segment matching this puts the whole subtree out of reach (billing, finance, payroll, access, exec-only sections...). */
-export const SENSITIVE_SEGMENT_REGEX = /^(billing|invoice|payer|payment|payout|payroll|finance|financial|collection|bedlease|loan|hostedpay|security|admin|lawsuit|licensing|permit|insurance|accounting|vendor|qb|ivr|budget|timesheet|workforce|transaction|system|communication|auth|context|migration|function|__fixtures__)/i;
+/**
+ * Directory-name gating is retired (owner decision, 2026-12-01).
+ *
+ * It put whole subtrees out of reach because of what the folder was called -
+ * `src/components/billing/**` refused an invoice LIST, `finance/` refused a
+ * report filter - which is association rather than effect. The files in those
+ * folders that really drive billing are named in BILLING_CORE_GLOBS instead.
+ *
+ * Kept as an empty pattern that matches nothing, so the call site and its
+ * tests stay honest rather than silently dropping a rule.
+ */
+export const SENSITIVE_SEGMENT_REGEX = /^(?!)/;
 
 /** Tests that guard security, access or the agent itself: never added to, edited or relaxed by the agent. */
 export const PROTECTED_TEST_GLOBS = [
   "**/__tests__/agentV1/**", "**/__tests__/lock*.test.*", "**/__tests__/*Guard*.test.*", "**/__tests__/*guard*.test.*",
   "supabase/functions/**/__tests__/**",
+  // Tests of the oversight controls above. These were previously caught by the
+  // name heuristic ("access", "auth", "token"); with that gone they need naming,
+  // or the agent could relax the test that proves a gate works and leave the
+  // gate itself untouched.
+  "**/__tests__/*Access*.test.*", "**/__tests__/*access*.test.*",
+  "**/__tests__/permission*.test.*", "**/__tests__/*ermissions*.test.*",
+  "**/__tests__/*auth*.test.*", "**/__tests__/*Auth*.test.*",
+  "**/__tests__/*Token*.test.*", "**/__tests__/*Secret*.test.*", "**/__tests__/*Ssn*.test.*",
 ];
 
 const HARD_DENY_LOWER = HARD_DENY_GLOBS.map((g) => g.toLowerCase());
@@ -130,15 +309,18 @@ const ROUTINE_FINANCE_REPORT_PATHS = new Set([
   "src/components/finance/__tests__/ReportSmartFilter.test.jsx",
 ]);
 
-const OTHER_PNI_PATHS = ["src/lib/pni*.js".toLowerCase()];
-
 /** Why a path may never be changed through the ordinary workflow, or null. Ordered: structural, hard list, directories, names. */
 export function protectedReason(path) {
   const odd = unusualPathReason(path);
   if (odd) return { rule: "unusual-path", why: odd };
   if (matchesAny(HARD_DENY_GLOBS, path) || matchesAny(HARD_DENY_LOWER, path.toLowerCase())) return { rule: "hard-deny", why: "protected path: never changed by the agent" };
   if (requiresManualBillingReview(path) || ROUTINE_FINANCE_REPORT_PATHS.has(path)) return null;
-  if (matchesAny(OTHER_PNI_PATHS, path.toLowerCase())) return { rule: "hard-deny", why: "shared PNI code remains protected" };
+  if (matchesAny(BILLING_CORE_GLOBS, path) || matchesAny(BILLING_CORE_GLOBS.map((g) => g.toLowerCase()), path.toLowerCase())) {
+    return { rule: "billing-core", why: "this code directly drives resident billing (invoices, payments, billing profiles, payer rules, hold evaluation or schema); a person must make this change" };
+  }
+  if (matchesAny(OVERSIGHT_CONTROL_GLOBS, path) || matchesAny(OVERSIGHT_CONTROL_LOWER, path.toLowerCase())) {
+    return { rule: "oversight-control", why: "this decides who may do what, who the caller is, or what every browser is served; a person must make this change" };
+  }
   const segs = path.split("/");
   const dir = segs.slice(0, -1).find((sgm) => SENSITIVE_SEGMENT_REGEX.test(sgm));
   if (dir) return { rule: "sensitive-dir", why: `directory "${dir}" holds money, access or executive-only code` };

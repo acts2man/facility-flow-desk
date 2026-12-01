@@ -427,7 +427,7 @@
     {
       "id": "protected-paths-are-never-auto-released",
       "topic": "release",
-      "statement": "The independent release gate can merge eligible tests and routine application changes across the configured source areas. It holds changes to core access control, automatic billing operations and settings, manual money movement, migrations, edge functions, agent controls and deployment configuration. Use of an existing authorized save operation for a discharge comment is routine application work. Changes to the gate or its policy require review. Eligible workflows use the frontend_allowlist category. Test-only changes still use test_only and may not remove existing assertions. The named manual-posting files may be drafted and remain blocked for automatic release under MANUAL_BILLING_REVIEW.",
+      "statement": "The release gate merges eligible tests and routine application changes. Since 2026-12-01 a file is NOT held for sitting in a money-named folder or having a money-ish name: billing, finance, payroll, collections, timesheets and workforce screens, and helpers named pricing/rates/wage/tax, are ordinary work. Held instead: (a) billing-core, the code that creates or alters invoices, payments, billing profiles or payer rules, plus the engine, hold evaluation, migrations and the billing edge functions; (b) oversight-control, the permission map and access helpers, sign-in, the route gate, MFA, view-as, the data layer, resident SSNs, PIN-locked documents, public/, and build and deploy configuration; (c) hard-deny, the agent's own rules, hooks, CI, CLAUDE.md, docs/agent, the AI Developer settings pages, and secrets. Tests of the oversight controls are protected too. A changed LINE touching billing is still caught by AUTOMATIC_BILLING_REVIEW wherever it lives.",
       "provenance": "verified_code",
       "domains": [
         "system-support"
@@ -440,7 +440,7 @@
         },
         {
           "path": "infra/agent/lib/policy.mjs",
-          "sha": "a90bdae1083b896ded6f0085ec298475bba1d7d9"
+          "sha": "6bbe0d07281a7c7cf7f0558b90fd6a14d53efdc5"
         },
         {
           "path": "scripts/agent/lib/releasePolicy.mjs",

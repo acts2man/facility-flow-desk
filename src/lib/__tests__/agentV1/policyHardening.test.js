@@ -13,22 +13,46 @@ const rules = (r) => r.violations.map((v) => v.rule);
 const T = (over = {}) => baseTask({ allowed_paths: ["src/lib/thing.js", "src/lib/__tests__/thing.test.js", "src/lib/__tests__/old.test.js"], ...over });
 
 describe("H1: protected paths cover money, finance, payroll, authorization and security code", () => {
+  // Rewritten for the 2026-12-01 stop line. A folder's NAME no longer protects
+  // anything: billing/, finance/, payroll/, collections/, bedlease/,
+  // timesheets/, workforce/, communications/ and lawsuits/ hold ordinary
+  // screens, and refusing them by directory is what blocked ordinary work.
+  // What is still refused is code that drives resident billing, the agent's own
+  // rules, secrets, and the controls that decide whether any of it applies.
   it.each([
-    ["src/components/billing/InvoiceTable.jsx", "sensitive-dir"], ["src/components/finance/Report.jsx", "sensitive-dir"], ["src/components/payroll/Run.jsx", "sensitive-dir"],
-    ["src/components/collections/Queue.jsx", "sensitive-dir"], ["src/components/bedlease/Row.jsx", "sensitive-dir"], ["src/components/security/Gate.jsx", "sensitive-dir"],
-    ["src/components/communications/Inbox.jsx", "sensitive-dir"], ["src/components/lawsuits/Case.jsx", "sensitive-dir"], ["src/contexts/Anything.jsx", "sensitive-dir"],
-    ["src/components/timesheets/Grid.jsx", "sensitive-dir"], ["src/components/workforce/Pay.jsx", "sensitive-dir"],
-    ["src/lib/AuthContext.jsx", "name-deny"], ["src/lib/authorizationPolicy.js", "name-deny"], ["src/lib/financeAccess.js", "name-deny"], ["src/lib/facilityAccess.js", "name-deny"],
-    ["src/lib/tabAccessConfig.js", "name-deny"], ["src/components/ProtectedRoute.jsx", "name-deny"], ["src/components/PayrollAccessGuard.jsx", "name-deny"],
-    ["src/hooks/useRoleLabelOverrides.js", "name-deny"], ["src/lib/financeUtils.js", "name-deny"], ["src/lib/bedLeaseLedger.js", "name-deny"], ["src/lib/collectionsAging.js", "name-deny"],
-    ["src/lib/statementDisplay.js", "name-deny"], ["src/lib/mastercareThing.js", "name-deny"], ["SRC/LIB/PERMISSIONS.JS", "hard-deny"], ["Package.json", "hard-deny"], [".GitHub/workflows/a.yml", "hard-deny"],
+    // the controls that decide who may do what, and who the caller is
+    ["src/lib/AuthContext.jsx", "oversight-control"], ["src/lib/authorizationPolicy.js", "oversight-control"],
+    ["src/lib/financeAccess.js", "oversight-control"], ["src/lib/facilityAccess.js", "oversight-control"],
+    ["src/lib/tabAccessConfig.js", "oversight-control"], ["src/components/ProtectedRoute.jsx", "oversight-control"],
+    ["src/components/PayrollAccessGuard.jsx", "oversight-control"], ["src/components/security/Gate.jsx", "oversight-control"],
+    ["src/contexts/Anything.jsx", "oversight-control"], ["SRC/LIB/PERMISSIONS.JS", "oversight-control"],
+    ["Package.json", "oversight-control"], ["public/sw.js", "oversight-control"],
+    // code that drives resident billing
+    ["src/components/billing/InvoiceList.jsx", "billing-core"], ["src/lib/computeNextInvoiceDate.js", "billing-core"],
+    ["src/components/payer/PayerAliasFormDialog.jsx", "billing-core"],
+    // the agent's own rules
+    [".GitHub/workflows/a.yml", "hard-deny"], ["CLAUDE.md", "hard-deny"],
   ])("refuses %s (%s)", (p, rule) => { expect(protectedReason(p)?.rule).toBe(rule); });
+
+  // These were refused before purely because of a word in the path. They are
+  // screens, helpers and labels with no billing effect, and they are the
+  // ordinary work the owner wanted unblocked.
+  it.each([
+    "src/components/billing/InvoiceTable.jsx", "src/components/finance/Report.jsx",
+    "src/components/payroll/Run.jsx", "src/components/collections/Queue.jsx",
+    "src/components/bedlease/Row.jsx", "src/components/communications/Inbox.jsx",
+    "src/components/lawsuits/Case.jsx", "src/components/timesheets/Grid.jsx",
+    "src/components/workforce/Pay.jsx", "src/hooks/useRoleLabelOverrides.js",
+    "src/lib/financeUtils.js", "src/lib/bedLeaseLedger.js", "src/lib/collectionsAging.js",
+    "src/lib/statementDisplay.js", "src/lib/mastercareThing.js",
+  ])("allows %s, which only has a money-ish name", (p) => { expect(protectedReason(p), p).toBeNull(); });
+
   it("leaves ordinary UI code alone, including the pilot's files", () => {
     for (const p of ["src/components/residents/TransportationTab.jsx", "src/lib/transportRidesCsvModel.js", "src/lib/__tests__/transportRidesCsvModel.test.js", "src/components/transportation/RideCard.jsx"]) expect(protectedReason(p)).toBeNull();
   });
   it("evaluatePatch reports them with the right rule", () => {
-    const r = evaluatePatch({ files: [f("src/components/billing/X.jsx"), newTest], task: baseTask({ allowed_paths: ["src/components/billing/X.jsx", "src/lib/__tests__/thing.test.js"] }) });
-    expect(rules(r)).toContain("sensitive-dir");
+    const r = evaluatePatch({ files: [f("src/components/billing/InvoiceList.jsx"), newTest], task: baseTask({ allowed_paths: ["src/components/billing/InvoiceList.jsx", "src/lib/__tests__/thing.test.js"] }) });
+    expect(rules(r)).toContain("billing-core");
   });
 });
 

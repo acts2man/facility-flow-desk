@@ -106,7 +106,9 @@ describe("investigation report -> implementation task", () => {
   it("checkAreaScope allows only the area's files, src/lib modules and their tests", () => {
     expect(checkAreaScope({ allowed_paths: ["src/pages/Tasks.jsx", "src/components/tasks/__tests__/a.test.jsx", "src/lib/x.js"] }, "task_ui").ok).toBe(true);
     expect(checkAreaScope({ allowed_paths: ["src/pages/Dashboard.jsx"] }, "task_ui").ok).toBe(false);
-    expect(checkAreaScope({ allowed_paths: ["src/lib/billingThing.js"] }, "task_ui").ok).toBe(false);
+    // A real billing module, not a name-based stand-in: since 2026-12-01 the
+    // name "billingThing" protects nothing, the effect does.
+    expect(checkAreaScope({ allowed_paths: ["src/lib/computeNextInvoiceDate.js"] }, "task_ui").ok).toBe(false);
     expect(checkAreaScope({ allowed_paths: ["src/lib/x.js"] }, "nope").ok).toBe(false);
   });
 });

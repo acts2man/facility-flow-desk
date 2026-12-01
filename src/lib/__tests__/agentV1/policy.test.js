@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { evaluatePatch, unusualPathReason, matchesGlob, HARD_DENY_GLOBS, matchesAny } from "../../../../infra/agent/lib/policy.mjs";
+import { evaluatePatch, unusualPathReason, matchesGlob, HARD_DENY_GLOBS, matchesAny, protectedReason, requiresManualBillingReview } from "../../../../infra/agent/lib/policy.mjs";
 import { changedFiles, addedLinesByFile, parseRawZ } from "../../../../infra/agent/lib/changeSet.mjs";
 import { tempRepo, G, baseTask } from "./helpers.js";
 
@@ -14,10 +14,21 @@ describe("patch policy (pure)", () => {
     expect(evaluatePatch({ files: [f("src/lib/thing.js"), f("src/lib/__tests__/thing.test.js", { status: "added", old_mode: "000000" })], task, testContents: { "src/lib/__tests__/thing.test.js": { old: "", next: "it('x',()=>{expect(1).toBe(1)})" } } }).ok).toBe(true);
   });
   it("refuses an empty patch", () => { expect(rules(evaluatePatch({ files: [], task }))).toContain("empty"); });
+  // The stop line, as the owner set it on 2026-12-01: resident billing, the
+  // agent's own rules, and secrets. Each case names the rule that refuses it,
+  // so a change of rule shows up here instead of passing quietly.
   it.each([
-    [".github/workflows/ci.yml", "hard-deny"], ["supabase/migrations/20261105000000_x.sql", "hard-deny"], ["package.json", "hard-deny"],
-    ["src/lib/payoutThing.js", "hard-deny"], ["src/lib/permissions.js", "hard-deny"], ["infra/agent/lib/policy.mjs", "hard-deny"], ["scripts/agent/publish.mjs", "hard-deny"],
-    ["src/components/payments/X.jsx", "hard-deny"], [".env.local", "hard-deny"], ["src/lib/thing/token.js", "name-deny"],
+    // the agent's own rules, hooks and CI - what makes the billing stop enforceable
+    [".github/workflows/ci.yml", "hard-deny"], ["infra/agent/lib/policy.mjs", "hard-deny"], ["scripts/agent/publish.mjs", "hard-deny"],
+    [".claude/skills/crm-assignment/SKILL.md", "hard-deny"],
+    // secrets: disclosed on push, before any human sees the pull request
+    [".env.local", "hard-deny"], ["deploy/key.pem", "hard-deny"],
+    // code that directly drives resident billing
+    ["supabase/migrations/20261105000000_x.sql", "billing-core"], ["src/lib/computeNextInvoiceDate.js", "billing-core"],
+    ["src/components/billing/ChangePayerDialog.jsx", "billing-core"], ["src/components/billing/AdjustInvoiceDialog.jsx", "billing-core"],
+    ["src/pages/InvoiceAutomation.jsx", "billing-core"],
+    // dependencies and build config are not in any task allowlist
+    ["package.json", "not-allowed"],
   ])("refuses %s (%s)", (p, rule) => {
     const t = baseTask({ allowed_paths: [p.includes("/") ? p : "src/lib/x.js"] });
     expect(rules(evaluatePatch({ files: [f(p)], task: t }))).toContain(rule);
@@ -49,9 +60,70 @@ describe("patch policy (pure)", () => {
     expect(rules(r)).toContain("secret");
     expect(JSON.stringify(r)).not.toContain("sk-ant-api03");
   });
-  it("hard-deny list covers the sensitive areas named in the brief", () => {
-    for (const p of ["supabase/migrations/x.sql", ".github/workflows/a.yml", "src/lib/payments.js", "src/lib/payrollRun.js", "src/pages/Payments.jsx", "src/lib/permissions.js", "src/api/supabaseEntities.js", "CLAUDE.md", "package-lock.json", "netlify.toml", "a/b/c.sql", "x/node_modules/y.js"]) expect(matchesAny(HARD_DENY_GLOBS, p), p).toBe(true);
+  it("the hard-deny list is now only self-oversight and secrets", () => {
+    for (const p of [".github/workflows/a.yml", ".claude/agents/crm-engineer.md", "infra/agent/lib/policy.mjs",
+      "scripts/agent/hooks/guard.mjs", ".env", "src/.env.production", "a/b/key.pem", "x/node_modules/y.js",
+      // Its own rules and its own switches are self-oversight, not features.
+      "CLAUDE.md", "docs/agent/AUTO_RELEASE.md", "src/pages/AIDeveloper.jsx",
+      "src/components/support/GithubHandoffSettings.jsx"]) {
+      expect(matchesAny(HARD_DENY_GLOBS, p), p).toBe(true);
+    }
+    // Deliberately NOT hard-denied any more (owner decision 2026-12-01): these
+    // are features, access rules and documents, not the billing engine. They
+    // still reach production only through a draft pull request a person merges.
+    for (const p of ["src/lib/permissions.js", "src/pages/Payments.jsx", "src/lib/payrollRun.js",
+      "src/api/supabaseEntities.js", "src/components/payments/PaymentRow.jsx", "src/pages/Login.jsx"]) {
+      expect(matchesAny(HARD_DENY_GLOBS, p), p).toBe(false);
+    }
   });
+
+  it("billing code is refused by effect, and its neighbours are not refused by association", () => {
+    // Writes invoices, payments, profiles, payer rules, the due date, or schema.
+    for (const p of ["src/lib/computeNextInvoiceDate.js", "src/lib/autoApplyFunds.js", "src/lib/applyDepositAcrossInvoices.js",
+      "src/components/billing/CreditMemoDialog.jsx", "src/components/billing/BillingProfileSection.jsx",
+      "src/components/insurance/CoverageLapseDialog.jsx", "supabase/migrations/x.sql", "a/b/c.sql"]) {
+      expect(protectedReason(p)?.rule, p).toBe("billing-core");
+    }
+    // Same folders and the same "invoice" prefix, but no billing effect:
+    // formatting, PDF drawing, delivery error text, a sort score, a report
+    // filter. NOTE: InvoiceList.jsx is deliberately NOT in this list - it
+    // updates and DELETES invoices, so it is billing-core. It was in an earlier
+    // draft of this very test as a "display-only" example, which is what
+    // deriving the list from the writers caught.
+    for (const p of ["src/lib/invoiceFormatting.js", "src/lib/invoicePdfGenerator.js",
+      "src/lib/invoiceDeliveryErrors.js", "src/lib/invoiceCandidateScore.js",
+      "src/components/finance/InsuranceReport.jsx", "src/lib/insuranceCarrierFilter.js"]) {
+      expect(protectedReason(p), p).toBeNull();
+    }
+  });
+  // The list is only as good as its derivation, so re-run the derivation here.
+  // Every file under src/ that writes an invoice, a payment, a billing profile
+  // or a payer rule must be refused. If someone adds a new writer and does not
+  // add it to BILLING_CORE_GLOBS, this fails and names the file.
+  it("every file that writes billing data is refused (derivation, not a copy of the list)", () => {
+    const WRITER = /(AccountingInvoice|AccountingPayment|BillingProfile|PniTransaction|PayerAlias)\.(create|update|delete)|claimInvoiceNumber|next_invoice_date\s*[:=]/;
+    // Verified false positives: a label map, and prose listing function names.
+    const FALSE_POSITIVES = new Set(["src/lib/auditHistory.js", "src/pages/CRMDocumentation.jsx"]);
+    const walk = (d, out = []) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        const full = path.join(d, e.name);
+        if (e.isDirectory()) { if (e.name !== "__tests__") walk(full, out); }
+        else if (/\.(js|jsx)$/.test(e.name)) out.push(full);
+      }
+      return out;
+    };
+    const roots = ["src/lib", "src/components", "src/pages"].filter((r) => fs.existsSync(r));
+    const writers = walk(roots[0]).concat(...roots.slice(1).map((r) => walk(r)))
+      .filter((f) => WRITER.test(fs.readFileSync(f, "utf8")))
+      .map((f) => f.split(path.sep).join("/"))
+      .filter((f) => !FALSE_POSITIVES.has(f))
+      // The owner-approved reviewed-draft scope is reachable under its own review.
+      .filter((f) => !requiresManualBillingReview(f));
+    expect(writers.length).toBeGreaterThan(20);
+    const unprotected = writers.filter((f) => protectedReason(f) === null);
+    expect(unprotected, `billing writers not covered by BILLING_CORE_GLOBS: ${unprotected.join(", ")}`).toEqual([]);
+  });
+
   it("globs: ** crosses directories, * does not, regex metacharacters are literal", () => {
     expect(matchesGlob("src/lib/**", "src/lib/a/b.js")).toBe(true);
     expect(matchesGlob("src/lib/*.js", "src/lib/a/b.js")).toBe(false);
@@ -98,7 +170,9 @@ describe("change set from real git repos", () => {
     const files = changedFiles({ cwd: dir, base: sha, head: "INDEX" });
     const added = addedLinesByFile({ cwd: dir, base: sha, head: "INDEX", files });
     expect(added["src/lib/a.js"]).toEqual([{ line: 2, text: "two" }]);
-    expect(rules(evaluatePatch({ files, task, added }))).toEqual(expect.arrayContaining(["hard-deny", "not-allowed"]));
+    // The migration is refused as billing-core now rather than hard-deny: a
+    // migration can halt billing outright, so it is inside the stop line.
+    expect(rules(evaluatePatch({ files, task, added }))).toEqual(expect.arrayContaining(["billing-core", "not-allowed"]));
   });
   it("rejects malformed raw output", () => {
     expect(() => parseRawZ("garbage\0")).toThrow();

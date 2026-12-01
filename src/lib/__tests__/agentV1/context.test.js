@@ -28,7 +28,7 @@ describe("architecture index", () => {
     expect(idx.files["src/lib/thingModel.js"].exports).toEqual(expect.arrayContaining(["buildThing", "default"]));
     expect(idx.tests["src/lib/thingModel.js"]).toEqual(["src/lib/__tests__/thingModel.test.js"]);
     expect(idx.routes).toEqual([{ path: "/things", component: "ThingTab", file: "src/AuthenticatedRoutes.jsx" }]);
-    expect(idx.files["src/api/base44Client.js"].protected).toBe("hard-deny");
+    expect(idx.files["src/api/base44Client.js"].protected).toBe("oversight-control");
     expect(idx.docs[0]).toMatchObject({ path: "docs/THINGS.md", title: "Things" });
     expect(idx.tree_sha).toMatch(/^[0-9a-f]{40}$/);
   });
@@ -96,7 +96,7 @@ describe("investigation report: the model proposes, the harness decides", () => 
   });
   it("a protected file that must change forces elevated review, whatever the model claims", () => {
     const r = good(); r.affected.push({ path: "src/api/base44Client.js", reason: "needs a new call" }); r.needs_elevated_review = false;
-    const v = run(r); expect(v.ok).toBe(true); expect(v.report.status).toBe("needs_elevated_review"); expect(v.report.computed.protected_hits[0]).toMatchObject({ path: "src/api/base44Client.js", rule: "hard-deny" });
+    const v = run(r); expect(v.ok).toBe(true); expect(v.report.status).toBe("needs_elevated_review"); expect(v.report.computed.protected_hits[0]).toMatchObject({ path: "src/api/base44Client.js", rule: "oversight-control" });
     expect(investigationCoversTask({ report: v.report, task, sourceSha: v.report.source_sha })).toMatchObject({ ok: false });
   });
   it("a model that asks for elevated review is honoured", () => {

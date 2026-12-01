@@ -68,12 +68,16 @@ describe("TKT-01067: a ticket is not a how-to question because its author lacked
 });
 
 describe("a protected billing change: investigate yes, edit no, release no", () => {
-  it("the billing files such a fix would need are protected, by directory and by name", () => {
-    expect(protectedReason("src/components/billing/InvoiceForm.jsx")?.rule).toBe("sensitive-dir");
-    expect(protectedReason("src/lib/permissions.js")?.rule).toBe("hard-deny");
-    expect(protectedReason("supabase/migrations/20260101000000_anything.sql")?.rule).toBe("hard-deny");
-    for (const f of ["src/lib/payrollTotals.js", "src/lib/invoiceBalance.js", "src/components/payouts/PayoutRun.jsx"]) {
-      expect(protectedReason(f), f).not.toBeNull();
+  it("the billing files such a fix would need are protected, by effect", () => {
+    // Since 2026-12-01 the reason is the file's effect, not its folder or name.
+    expect(protectedReason("src/components/billing/InvoiceFormDialog.jsx")?.rule).toBe("billing-core");
+    expect(protectedReason("src/lib/invoiceBalance.js")?.rule).toBe("billing-core");
+    expect(protectedReason("supabase/migrations/20260101000000_anything.sql")?.rule).toBe("billing-core");
+    expect(protectedReason("src/lib/permissions.js")?.rule).toBe("oversight-control");
+    // And a payroll total or a payout screen is ordinary work now: neither
+    // creates, alters or halts a resident's invoice.
+    for (const f of ["src/lib/payrollTotals.js", "src/components/payouts/PayoutRun.jsx"]) {
+      expect(protectedReason(f), f).toBeNull();
     }
   });
 
