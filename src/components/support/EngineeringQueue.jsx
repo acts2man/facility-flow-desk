@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Bot, GitPullRequest, Loader2, ShieldAlert, MessageCircleQuestion, FileText, ArrowRight } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
-import { SECTIONS, groupQueue, holdAction, holdReason, testsText, policyText, sourceText, validateAssignment } from "@/lib/aiDeveloperQueue";
+import { SECTIONS, groupQueue, holdAction, holdReason, mergeTicketQueueRows, testsText, policyText, sourceText, validateAssignment } from "@/lib/aiDeveloperQueue";
 import { STATUS_TEXT } from "@/lib/aiDeveloperGithub";
 import EngineeringThreadPanel from "@/components/support/EngineeringThreadPanel";
 import { callHandoff } from "@/lib/aiDeveloperGithubApi";
@@ -95,12 +95,7 @@ export default function EngineeringQueue({ onHold = false, assignmentDraft, onDr
     const first = setTimeout(run, 4000); const t = setInterval(run, SYNC_INTERVAL_MS);
     return () => { stop = true; clearTimeout(first); clearInterval(t); };
   }, [qc]);
-  const ticketRows = Array.isArray(ticketProgress.data) ? ticketProgress.data : [];
-  const byId = new Map(rows.map(row => [row.id, row]));
-  for (const ticket of ticketRows) {
-    const own = byId.get(ticket.id);
-    byId.set(ticket.id, { ...own, ...ticket, assessment: { ...ticket.assessment, ...own?.assessment } });
-  }
+  const byId = mergeTicketQueueRows(ticketProgress.data, rows);
   const held = [...byId.values()].filter(holdReason);
   const chosen = byId.get(selected);
   const panel = chosen && <EngineeringThreadPanel key={chosen.id}

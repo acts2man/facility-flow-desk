@@ -1,4 +1,4 @@
-import { holdAction, holdReason } from "./aiDeveloperQueue";
+import { holdAction, mergeTicketQueueRows } from "./aiDeveloperQueue";
 
 // Honest, evidence-based milestone display for ticket runs.
 // Milestones come from recorded events. The percentage estimates progress within a stage.
@@ -109,11 +109,15 @@ export function ticketCompletion(row, progress, now) {
   };
 }
 
-export function activeTicketRows(rows) {
+export function activeTicketRows(rows, engineeringRows) {
+  const merged = mergeTicketQueueRows(rows, engineeringRows);
   return (Array.isArray(rows) ? rows : [])
-    .filter(r => !!r?.ticket_id && !!r?.link && (
-      ticketProgress(r).complete || ticketProgress(r).active || !!r?.link?.pr_url
-    ))
+    .map(row => merged.get(row.id))
+    .filter(row => {
+      if (!row.ticket_id || !row.link) return false;
+      const progress = ticketProgress(row);
+      return progress.complete || (!holdAction(row) && (progress.active || !!row.link.pr_url));
+    })
     .sort((a,b) => new Date(b.link?.last_event_at || b.updated_at || 0) - new Date(a.link?.last_event_at || a.updated_at || 0))
     .slice(0,25);
 }
@@ -121,7 +125,7 @@ export function activeTicketRows(rows) {
 export function ticketNextStep(row, progress, now) {
   if (progress.complete) return null;
   const hold = holdAction(row);
-  if (hold) return { ...hold, reason: holdReason(row), tab: "holds" };
+  if (hold) return { ...hold, tab: "holds" };
   if (progress.finishedAssessmentOnly && row.assessment?.recommendation === "training_reply") {
     return { target: "reporter", label: "Open ticket to reply", reason: "The assessment recommends a reply to the requester." };
   }
