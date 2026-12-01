@@ -1,4 +1,4 @@
--- ROLLBACK for supabase/migrations/20261201054500_facility_lease_payment_payout_seats_only.sql. Emergency undo; not applied.
+-- ROLLBACK for supabase/migrations/20261201060731_facility_lease_payment_payout_seats_only.sql. Emergency undo; not applied.
 --
 -- This file lives in supabase/rollbacks/ (NOT supabase/migrations, on purpose) (the production applier runs every pending
 -- file in supabase/migrations on merge). To use it: copy it to supabase/migrations/ under a version LATER than max(version)

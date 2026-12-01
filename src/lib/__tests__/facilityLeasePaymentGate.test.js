@@ -1,4 +1,4 @@
-// facility_lease_payment (migration 20261201054500): the open policy (any signed-in login, every command) is replaced by four per-command
+// facility_lease_payment (migration 20261201060731): the open policy (any signed-in login, every command) is replaced by four per-command
 // policies gated on can_run_payout(). Pins the migration's safety properties, that the rollback restores exactly the live policy, that the
 // proof files are wired to the committed files, and the "nothing reads this table" fact the migration header relies on.
 // Reads files only; no database. The behaviour itself is proved by scripts/verify-facility-lease-payment-gate-sql.sh.
@@ -31,8 +31,8 @@ function walk(dir, out = []) {
 }
 
 describe("migration identity", () => {
-  it("is stamped after the live ledger's newest version when drafted (20261201012000)", () => {
-    expect(MIG_FILE.slice(0, 14) > "20261201012000").toBe(true);
+  it("is stamped after the live ledger's newest version and after every version in an open PR when re-stamped (20261201054500)", () => {
+    expect(MIG_FILE.slice(0, 14) > "20261201054500").toBe(true);
   });
   it("has a one-step rollback outside the migrations folder, with the same stamp", () => {
     expect(RB).toMatch(/NOT supabase\/migrations, on purpose/);

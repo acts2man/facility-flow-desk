@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prove 20261201054500_facility_lease_payment_payout_seats_only (and its rollback) on a throwaway PostgreSQL cluster. Nothing touches live.
+# Prove 20261201060731_facility_lease_payment_payout_seats_only (and its rollback) on a throwaway PostgreSQL cluster. Nothing touches live.
 #   ./scripts/verify-facility-lease-payment-gate-sql.sh     (as root it re-runs itself as `nobody`: PostgreSQL refuses root)
 set -euo pipefail
 REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)}"
@@ -22,8 +22,8 @@ run -d t -q -f "$T/00_fixture.sql" >/dev/null
 # The proof reads the migration and the rollback itself (\i), so what is tested is the committed files.
 # MIG / RB may be overridden to prove the proof itself fails on a broken migration (mutation check)
 set +e
-run -d t -v mig="${MIG:-$REPO/supabase/migrations/20261201054500_facility_lease_payment_payout_seats_only.sql}" \
-         -v rb="${RB:-$REPO/supabase/rollbacks/20261201054500_rollback_facility_lease_payment_payout_seats_only.sql}" \
+run -d t -v mig="${MIG:-$REPO/supabase/migrations/20261201060731_facility_lease_payment_payout_seats_only.sql}" \
+         -v rb="${RB:-$REPO/supabase/rollbacks/20261201060731_rollback_facility_lease_payment_payout_seats_only.sql}" \
          -f "$T/01_proof.sql" > "$WORK/raw.txt" 2>&1
 RC=$?
 set -e
