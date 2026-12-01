@@ -234,11 +234,22 @@ describe("long assessment webhook recovery", () => {
   });
 });
 
-it("requires investigation and remaining options before asking for clarification", async () => {
+// TKT-01055 is why this is worded the way it is. "Track old 604 vs new 604"
+// never defined what a "new 604" is, so the run asked - although a 604 is an
+// ordinary resident document, every upload already creates a row with
+// uploaded_at, and "the latest is current, earlier ones are superseded" was
+// buildable from what exists. A vague ticket is not a blocked ticket: the
+// reporter is a care-home employee describing a problem, not writing a spec.
+it("tells the run to build the smallest useful reading instead of asking", async () => {
   for (const kind of ["assess", "initial"] as const) {
     const assignment = await buildAssignment(input({ kind }));
     expect(assignment.body).toContain("Investigate before asking");
-    expect(assignment.body).toContain("give the remaining plausible options");
+    expect(assignment.body).toContain("A VAGUE TICKET IS NOT A BLOCKED TICKET");
+    expect(assignment.body).toContain("what would I build if nobody replied?");
+    // the only three reasons left to ask
+    expect(assignment.body).toContain("UNSAFE, IRREVERSIBLE, or would waste the work");
+    // and asking costs you a sentence explaining why you did not just build it
+    expect(assignment.body).toContain("what you would have built and why you judged it too risky to guess");
     expect(assignment.body).toContain("leave it out of the questions list");
   }
 });
