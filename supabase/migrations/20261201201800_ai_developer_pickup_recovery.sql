@@ -234,6 +234,15 @@ grant execute on function public.ai_dev_pickup_recovery_candidates(integer) to s
 -- ai_dev_implement_candidates specifically excludes a thread while any
 -- implement link is NOT 'failed'. A 'closed' link would therefore block the
 -- very re-dispatch this function exists to cause.
+--
+-- Retiring the link is NOT enough on its own, which a live attempt on issue
+-- #1283 proved on 2026-12-01: dispatching an implementation moves the thread's
+-- engineering_status to 'in_progress', nothing moves it back when the
+-- assignment fails, and ai_dev_implement_candidates requires 'assessed'. The
+-- link was retired and the ticket STILL was not offered again. So a failed
+-- implementation stranded its ticket for good - no recovery, automatic or
+-- manual, could reach it. A retry therefore also returns the thread to
+-- 'assessed', and only when no live link remains for it.
 create or replace function public.ai_dev_pickup_recovery_record(
   p_link_id uuid, p_outcome text, p_detail text default null)
 returns jsonb
@@ -267,11 +276,25 @@ begin
            failure = 'Not picked up by the Claude Code scheduled task. The issue was closed and the ticket will be offered again (attempt '
                      || v_next || ' of ' || c.pickup_max_attempts || ').'
      where id = l.id;
+    -- Hand the ticket back to the dispatcher. Without this the thread stays at
+    -- 'in_progress' and ai_dev_implement_candidates will never offer it again.
+    -- Guarded on no live link remaining, so this can never reopen a ticket that
+    -- another assignment is working.
+    update public.ai_developer_thread t
+       set engineering_status = 'assessed', updated_at = now()
+     where t.id = l.thread_id
+       and t.engineering_status = 'in_progress'
+       and not exists (select 1 from public.ai_developer_github_link x
+                        where x.thread_id = t.id
+                          and x.status in ('reserved', 'sent', 'accepted', 'investigating',
+                                           'needs_info', 'in_progress', 'pr_ready'));
     insert into public.ai_developer_message (thread_id, author_kind, kind, body)
     values (l.thread_id, 'system', 'status',
             'GitHub: issue #' || l.issue_number || ' was not picked up, so it was closed and the ticket will be raised again (attempt '
             || v_next || ' of ' || c.pickup_max_attempts || ').');
-    return jsonb_build_object('applied', true, 'attempts', v_next);
+    return jsonb_build_object('applied', true, 'attempts', v_next,
+                              'thread_reoffered', (select engineering_status = 'assessed'
+                                                     from public.ai_developer_thread where id = l.thread_id));
   end if;
 
   -- exhausted: say what is wrong AND what a person should do about it.

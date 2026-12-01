@@ -100,6 +100,35 @@ select pg_temp.ck('the retired link is no longer a candidate',
   (select count(*) = 0 from jsonb_array_elements(public.ai_dev_pickup_recovery_candidates(20)->'candidates') e
     where (e->>'issue_number')::int = 1282));
 
+-- A live attempt on issue #1283 showed that retiring the link is not enough:
+-- the implement dispatch had moved the thread to 'in_progress', and
+-- ai_dev_implement_candidates requires 'assessed', so the ticket was never
+-- offered again. A retry must hand the ticket back.
+do $$
+declare t uuid; v_id uuid;
+begin
+  insert into public.ai_developer_thread (id, engineering_status) values (gen_random_uuid(), 'in_progress') returning id into t;
+  insert into public.ai_developer_github_link (thread_id, seq, kind, status, issue_number, sent_at)
+  values (t, 2, 'implement', 'sent', 9300, now() - interval '20 hours') returning id into v_id;
+  perform public.ai_dev_pickup_recovery_record(v_id, 'retried');
+  perform pg_temp.ck('an implement retry returns the thread to assessed, so it is offered again',
+    (select engineering_status = 'assessed' from public.ai_developer_thread where id = t));
+end $$;
+
+-- ...but never while another assignment for that ticket is still live.
+do $$
+declare t uuid; v_id uuid;
+begin
+  insert into public.ai_developer_thread (id, engineering_status) values (gen_random_uuid(), 'in_progress') returning id into t;
+  insert into public.ai_developer_github_link (thread_id, seq, kind, status, issue_number, sent_at)
+  values (t, 1, 'implement', 'sent', 9310, now() - interval '20 hours') returning id into v_id;
+  insert into public.ai_developer_github_link (thread_id, seq, kind, status, issue_number, sent_at)
+  values (t, 2, 'implement', 'in_progress', 9311, now());
+  perform public.ai_dev_pickup_recovery_record(v_id, 'retried');
+  perform pg_temp.ck('a live sibling assignment keeps the thread as it is',
+    (select engineering_status = 'in_progress' from public.ai_developer_thread where id = t));
+end $$;
+
 -- The bound is per TICKET: the replacement link inherits the count, which is
 -- what makes pickup_max_attempts reachable at all.
 do $$

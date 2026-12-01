@@ -17,5 +17,5 @@ run -d t -q -f "$T/00_fixture.sql" >/dev/null
 run -d t -q -f "$REPO"/supabase/migrations/*_ai_developer_pickup_recovery.sql >/dev/null
 run -d t -f "$T/01_proof.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee "$WORK/out.txt"
 ! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
-[ "$(grep -c PASS "$WORK/out.txt")" -ge 25 ] || { echo "FAIL: fewer than 25 PASS lines"; exit 1; }
+[ "$(grep -c PASS "$WORK/out.txt")" -ge 27 ] || { echo "FAIL: fewer than 27 PASS lines"; exit 1; }
 echo "ALL PROOFS PASSED"
