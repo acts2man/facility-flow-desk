@@ -121,6 +121,15 @@ const MANUAL_BILLING_DRAFT_PATHS = new Set([
 ]);
 
 export const requiresManualBillingReview = (path) => MANUAL_BILLING_DRAFT_PATHS.has(path);
+// Verified report UI entry points. Directory names alone do not make these
+// part of automatic billing. The release gate still checks the changed lines.
+const ROUTINE_FINANCE_REPORT_PATHS = new Set([
+  "src/pages/FinanceReports.jsx",
+  "src/components/finance/ReportSmartFilter.jsx",
+  "src/components/finance/InsuranceReport.jsx",
+  "src/components/finance/__tests__/ReportSmartFilter.test.jsx",
+]);
+
 const OTHER_PNI_PATHS = ["src/lib/pni*.js".toLowerCase()];
 
 /** Why a path may never be changed through the ordinary workflow, or null. Ordered: structural, hard list, directories, names. */
@@ -128,7 +137,7 @@ export function protectedReason(path) {
   const odd = unusualPathReason(path);
   if (odd) return { rule: "unusual-path", why: odd };
   if (matchesAny(HARD_DENY_GLOBS, path) || matchesAny(HARD_DENY_LOWER, path.toLowerCase())) return { rule: "hard-deny", why: "protected path: never changed by the agent" };
-  if (requiresManualBillingReview(path)) return null;
+  if (requiresManualBillingReview(path) || ROUTINE_FINANCE_REPORT_PATHS.has(path)) return null;
   if (matchesAny(OTHER_PNI_PATHS, path.toLowerCase())) return { rule: "hard-deny", why: "shared PNI code remains protected" };
   const segs = path.split("/");
   const dir = segs.slice(0, -1).find((sgm) => SENSITIVE_SEGMENT_REGEX.test(sgm));

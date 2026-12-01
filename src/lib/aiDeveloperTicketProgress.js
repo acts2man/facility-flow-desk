@@ -25,14 +25,18 @@ export function ticketProgress(row) {
   if (implementing || hasPr) reached = Math.max(reached,4);
   if (hasPr) reached = 5;
 
-  const blocked = STALLED.has(status) || !!holdReason(row);
+  const hold = holdAction(row);
+  const blocked = STALLED.has(status) || !!hold;
   const finishedAssessmentOnly = kind === "assess" && (status === "assessed" || hasAssessment) && !implementing && !hasPr;
   const dispatchAgain = kind === "assess" && status === "closed" && !hasAssessment && !hasPr;
   const complete = ["resolved", "closed"].includes(row?.ticket_status) || link.release_state === "deployed";
   const label = complete ? (link.release_state === "deployed" ? "Deployment verified" : "Ticket resolved")
     : hasPr
     ? link.pr_merged ? "PR merged — deployment not confirmed here" : "Draft PR opened — tests and release still require verification"
-    : blocked ? row?.protected_review && hasAssessment ? "Assessment returned — protected change requires review" : row?.plan_awaiting_approval ? "Plan waiting for review" : "Blocked or needs input"
+    : blocked ? hold?.target === "questions" ? "Waiting for clarification"
+      : hold?.target === "plan" ? "Plan waiting for review"
+      : hold?.target === "protection" ? "Protected change requires review"
+      : "Blocked or needs input"
     : implementing ? "Claude Code implementing"
     : finishedAssessmentOnly ? assessment?.recommendation === "training_reply" ? "Assessment returned — guidance to send" : "Assessment returned"
     : dispatchAgain ? "Previous assessment assignment closed"
