@@ -31,7 +31,9 @@ export default function LeadDocumentsSection({ leadId }) {
   }, [open]);
 
   // Only show non-wrap-packet docs here; packet docs live in the Wrap Packet card.
-  const otherDocs = documents.filter(d => !WRAP_PACKET_TYPES.includes(d.document_type));
+  // MasterCare referral documents are managed on the MasterCare Long-Term card (replacing keeps history), so they are
+  // not listed here, where a row can be deleted.
+  const otherDocs = documents.filter(d => !WRAP_PACKET_TYPES.includes(d.document_type) && d.document_type !== "mc_referral");
 
   const handleSave = () => {
     uploadMutation.mutate(
