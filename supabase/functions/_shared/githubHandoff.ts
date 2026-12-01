@@ -7,7 +7,7 @@
 //
 // Nothing here holds or needs an Anthropic credential. The only credentials involved are GitHub's (App private key, webhook secret).
 
-import { CRM_MODULES, CLASSIFICATION_LABELS, type Classification } from "./triageClassification.ts";
+import { CRM_MODULES, CLASSIFICATION_LABELS, isRoutineBillingReport, type Classification } from "./triageClassification.ts";
 
 export const REPO = "acts2man/facility-flow-desk";
 
@@ -158,7 +158,8 @@ export async function buildAssignment(i: AssignmentInput): Promise<{ title: stri
   const mod = CRM_MODULES.find((m) => m.id === i.moduleId) ?? null;
   const cls = (i.classification && (CLASSIFICATION_LABELS as Record<string, string>)[i.classification]) || "Not classified";
   const assessedBilling = i.kind === "implement" && i.assessedImplementation === true && mod?.id === "billing_invoicing";
-  const protectedHere = i.protectedReview || (!!mod?.protectedReview && !assessedBilling);
+  const routineReport = mod?.id === "billing_invoicing" && isRoutineBillingReport(i.subject, i.report);
+  const protectedHere = i.protectedReview || (!!mod?.protectedReview && !assessedBilling && !routineReport);
   const fromAssessment = i.kind === "implement" && i.assessedImplementation === true && !i.plan
     && Array.isArray(i.assessment?.acceptance_criteria) && i.assessment.acceptance_criteria.length > 0;
   if (i.kind === "implement") {
