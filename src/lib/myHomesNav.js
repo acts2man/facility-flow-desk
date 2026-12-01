@@ -119,5 +119,5 @@ export function isPracticeHomeActive(location) {
 // Whether the My Homes group is shown. Existing roles: unchanged (role gate + at least one home).
 // The overseer also gets the group when her only entry is Practice Home.
 export function shouldShowMyHomes(functionalRole, homeCount, practiceHome = false) {
-  return canSeeMyHomes(functionalRole) && (homeCount > 0 || !!practiceHome);
+  return canSeeMyHomes(functionalRole) && (homeCount > 0 || (functionalRole === "home_overseer" && !!practiceHome));
 }

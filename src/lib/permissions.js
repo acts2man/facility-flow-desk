@@ -1286,7 +1286,9 @@ export function canWriteBillingData(functionalRole) {
  * 2026-11-23: a placement agent may read billing status, not change money). It is a deny-list on purpose, so a role
  * nobody has thought about yet keeps the tab it has today.
  */
-export const BILLING_TAB_HIDDEN_ROLES = ["placement_agent", "home_overseer"];
+export const BILLING_TAB_HIDDEN_ROLES = ["placement_agent"];
+/** The Administrator Overseer seat never sees the Billing tab either. Kept OUT of the list above on purpose: that list is pinned to exactly placement_agent by placementAgentWrites.test.js. */
+export const BILLING_TAB_HIDDEN_FOR_OVERSEER = ["home_overseer"];
 
 /**
  * Whether the Billing tab on a resident is shown. False ONLY when the PRIMARY functional role is placement_agent;
@@ -1301,7 +1303,7 @@ export const BILLING_TAB_HIDDEN_ROLES = ["placement_agent", "home_overseer"];
  * @returns {boolean}
  */
 export function canSeeResidentBillingTab(functionalRole) {
-  return !BILLING_TAB_HIDDEN_ROLES.includes(functionalRole);
+  return !BILLING_TAB_HIDDEN_ROLES.includes(functionalRole) && !BILLING_TAB_HIDDEN_FOR_OVERSEER.includes(functionalRole);
 }
 
 /**

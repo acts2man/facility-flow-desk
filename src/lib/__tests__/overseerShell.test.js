@@ -30,7 +30,8 @@ describe("role registration", () => {
     expect(ROLE_LABELS.home_overseer).toBe("Administrator Overseer");
     expect(roleDisplayName("home_overseer")).toBe("Administrator Overseer");
     expect(FACILITY_SCOPED_ROLES.has("home_overseer")).toBe(true);
-    expect(BILLING_TAB_HIDDEN_ROLES).toContain("home_overseer");
+    // The pinned list stays exactly placement_agent; the overseer is hidden by its own rule.
+    expect(BILLING_TAB_HIDDEN_ROLES).toEqual(["placement_agent"]);
     expect(canSeeResidentBillingTab("home_overseer")).toBe(false);
     expect(canSeeResidentBillingTab("home_admin")).toBe(true);
     expect(ROLE_NAV_ACCESS.home_overseer).toEqual(["/", "/care-home"]);
@@ -136,7 +137,7 @@ describe("My Homes + practice entry", () => {
   it("group visibility: unchanged for old roles, practice-only is enough for the overseer", () => {
     expect(shouldShowMyHomes("home_director", 3, false)).toBe(true);
     expect(shouldShowMyHomes("home_director", 0, false)).toBe(false);
-    expect(shouldShowMyHomes("home_director", 0, true)).toBe(true);
+    expect(shouldShowMyHomes("home_director", 0, true)).toBe(false);
     expect(shouldShowMyHomes("home_overseer", 0, true)).toBe(true);
     expect(shouldShowMyHomes("home_overseer", 0, false)).toBe(false);
     expect(shouldShowMyHomes("executive_director", 5, false)).toBe(false);

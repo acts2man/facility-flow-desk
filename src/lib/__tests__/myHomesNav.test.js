@@ -106,8 +106,8 @@ describe("canSeeMyHomes — role gate (home_admin / home_director / compliance_m
     expect(canSeeMyHomes("accounting_manager")).toBe(false);
   });
 
-  it("MY_HOMES_ROLES is exactly {home_admin, home_director, compliance_manager}", () => {
-    expect([...MY_HOMES_ROLES].sort()).toEqual(["compliance_manager", "home_admin", "home_director"]);
+  it("MY_HOMES_ROLES is exactly {home_admin, home_director, compliance_manager, home_overseer}", () => {
+    expect([...MY_HOMES_ROLES].sort()).toEqual(["compliance_manager", "home_admin", "home_director", "home_overseer"]);
   });
 });
 

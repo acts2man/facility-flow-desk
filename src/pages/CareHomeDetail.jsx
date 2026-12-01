@@ -35,7 +35,7 @@ import SignedImage from "@/components/ui/SignedImage";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import {
   decideCareHomeAccess, visibleCareHomeTabIds, canSeeRepairQueue, canActOnRepairs, canSeeMaintenanceSettings,
-  portalOpensText, isOverseerRole, PRACTICE_BANNER_TEXT, NOT_ASSIGNED_TEXT,
+  portalOpensText, isOverseerRole, NOT_ASSIGNED_TEXT,
 } from "@/lib/overseerAccess";
 import OverseerHomeTabs from "@/components/overseer/OverseerHomeTabs";
 import RepairQueue from "@/components/overseer/RepairQueue";
@@ -321,9 +321,7 @@ export default function CareHomeDetail() {
   if (practiceMode) {
     return (
       <div>
-        <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-900" role="status">
-          {PRACTICE_BANNER_TEXT}
-        </div>
+        {/* OverseerHomeTabs renders its own practice banner on the two overseer tabs (CONTRACT v1.2 section 10). */}
         <h1 className="text-2xl font-semibold text-foreground tracking-tight mb-4">Practice Home</h1>
         {tabButtons}
         <div>

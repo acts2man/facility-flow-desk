@@ -22,7 +22,7 @@ import { Building2, Users, DollarSign, UserCog, AlertTriangle, AlertCircle, Cloc
 import InsuranceAlertsBanner from "@/components/dashboard/InsuranceAlertsBanner";
 import TaskDashboardCards from "@/components/dashboard/TaskDashboardCards";
 import LIC602AlertsBanner from "@/components/dashboard/LIC602AlertsBanner";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import PageHeader from "@/components/PageHeader";
 import { formatDateOnly } from "@/lib/timezone";
