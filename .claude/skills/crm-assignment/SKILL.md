@@ -59,7 +59,13 @@ Use `--provenance assumption --how-to-verify "..."` when you believe it but did 
 Post a comment whose first line is exactly `<!-- care-hub:plan v1 ref=UUID -->`: Root cause or goal; Files to change (each with why; the protected ones marked); Tests; Risks; What a person must do. A proposed patch may be included as plain text. Add `care-hub:protected-review` (and `care-hub:plan-proposed`). Revert any file you changed. Stop.
 
 ## 6. Questions
-First turn each uncertainty into a research question. Read the ticket and redacted conversation, trace the relevant screen and alternate paths, and check the schema, tests and repository guidance. Use evidence to rule out possibilities and make reversible technical decisions. Keep questions only for essential facts or business decisions that cannot be established through that work. Include what you checked and the remaining plausible options. Then comment first line `<!-- care-hub:question v1 ref=UUID -->` with numbered, answerable questions. Add `care-hub:needs-info`. Stop; a follow-up issue arrives with the answers and the run continues autonomously.
+First turn each uncertainty into a research question. Read the ticket and redacted conversation, trace the relevant screen and alternate paths, and check the schema, tests and repository guidance. Use evidence to rule out possibilities and make reversible technical decisions.
+
+**A vague ticket is not a blocked ticket.** The reporter is a care-home employee describing a problem in their words; they are not writing a specification, and they will not enjoy being asked to. When a request can be read more than one way, pick the SMALLEST reading that is clearly useful and buildable from what already exists, build THAT, and record the assumption and what you deliberately left out. Shipping the useful half of an ambiguous request beats asking which half they meant.
+
+**Before you ask anything, answer this: what would I build if nobody replied?** If there is a defensible answer, build it. Ask only when choosing wrong would be UNSAFE, IRREVERSIBLE, or would waste the work because the two readings produce genuinely different systems. "I would rather be told" is not one of those, and neither is "the ticket did not define the term".
+
+If you do ask, say in the same breath what you would have built and why you judged it too risky to guess. A question without that sentence is a question you should not be asking. Include what you checked and the remaining plausible options. Then comment first line `<!-- care-hub:question v1 ref=UUID -->` with numbered, answerable questions. Add `care-hub:needs-info`. Stop; a follow-up issue arrives with the answers and the run continues autonomously.
 
 ## 7. Never
 Merge, mark ready, approve, deploy, run migrations, change CI or settings, create other issues, read secrets or `.env`, contact services other than GitHub, widen scope, or continue after the guard hook refuses an action (report it instead).

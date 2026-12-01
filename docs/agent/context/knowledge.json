@@ -427,7 +427,7 @@
     {
       "id": "protected-paths-are-never-auto-released",
       "topic": "release",
-      "statement": "The release gate merges eligible tests and routine application changes. Since 2026-12-01 paths fall in THREE tiers, not two. blocked: the agent must not write it - resident billing (the files that create or alter invoices, payments, billing profiles or payer rules, the engine, hold evaluation, migrations and the billing edge functions), the agent's own rules and switches (CLAUDE.md, docs/agent, .github, .claude, infra, scripts, the AI Developer pages), secrets, and anything that EXECUTES before a human reads the diff (package.json, lockfiles, vite/vitest/eslint config, git plumbing). review: the agent DOES implement it and opens a pull request, but the gate holds it with HUMAN_MERGE_REQUIRED - the permission map and access helpers, sign-in, the route gate, MFA, view-as, the data layer, resident SSNs, PIN-locked documents, public/, and deploy config. open: full autonomy to production. A money-ish name or folder protects nothing; effect does. Review-tier work still forces needs_elevated_review and must appear in proposed_allowed_paths, because the agent writes it.",
+      "statement": "The release gate merges eligible tests and routine application changes. Since 2026-12-01 paths fall in THREE tiers. blocked: the agent must not write it - resident billing (the files that create or alter invoices, payments, billing profiles or payer rules, the engine, hold evaluation, migrations and the billing edge functions), the agent's own rules and switches, secrets, and anything that EXECUTES before a human reads the diff (package.json, lockfiles, vite/vitest/eslint config, git plumbing). review: the agent DOES implement it and opens a pull request, but the gate holds it with HUMAN_MERGE_REQUIRED - authorization and access helpers, sign-in, the route gate, MFA, view-as, the data layer, resident SSNs, PIN-locked documents, public/, deploy config. open: full autonomy to production. A money-ish name or folder protects nothing; effect does. Writing an invoice ROW is not enough either: BILLING_DELIVERY_GLOBS (InvoiceDeliveryActions, InvoiceAttachmentsButton) write delivery and attachment columns only and are open, with the gate checking their CONTENT instead (BILLING_FIELD_WRITE). Review-tier work still forces needs_elevated_review and must appear in proposed_allowed_paths.",
       "provenance": "verified_code",
       "domains": [
         "system-support"
@@ -440,11 +440,11 @@
         },
         {
           "path": "infra/agent/lib/policy.mjs",
-          "sha": "f9e501bf5663b16f130f4ebf560927e62aeef5ee"
+          "sha": "555db0085f4cd79532d3f461763eda69b8e00a30"
         },
         {
           "path": "scripts/agent/lib/releasePolicy.mjs",
-          "sha": "4106518933a19cbba6c1e12f18726c3595f7f621"
+          "sha": "fb527efae68b8995702027b7b39f1144563c036d"
         }
       ],
       "added_at": "2026-11-17",
