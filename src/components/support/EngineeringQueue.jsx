@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Bot, GitPullRequest, Loader2, ShieldAlert, MessageCircleQuestion, FileText, ArrowRight } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
-import { SECTIONS, groupQueue, holdAction, holdReason, mergeTicketQueueRows, testsText, policyText, sourceText, validateAssignment } from "@/lib/aiDeveloperQueue";
+import { SECTIONS, compactPanelProps, groupQueue, holdAction, holdReason, mergeTicketQueueRows, testsText, policyText, sourceText, validateAssignment } from "@/lib/aiDeveloperQueue";
 import { STATUS_TEXT } from "@/lib/aiDeveloperGithub";
 import EngineeringThreadPanel from "@/components/support/EngineeringThreadPanel";
 import { callHandoff } from "@/lib/aiDeveloperGithubApi";
@@ -101,12 +101,21 @@ export default function EngineeringQueue({ onHold = false, assignmentDraft, onDr
     return () => { stop = true; clearTimeout(first); clearInterval(t); };
   }, [qc]);
   const byId = mergeTicketQueueRows(ticketProgress.data, rows);
-  const inlineReview = onHold && ["questions", "protection"].includes(target);
+  // Every hold shows its decision inline, under its own ticket. Before this only
+  // "questions" and "protection" did; a proposed plan or a failed check fell
+  // through to the full thread panel rendered after the whole list, which put
+  // the thing you had just clicked at the bottom of the page.
+  //
+  // `target` always holds a value ("details" when nothing more specific was
+  // asked for), so on the hold page this is simply on, and the trailing panel
+  // that used to render below every row is gone rather than left unreachable.
+  const inlineReview = onHold;
   const held = [...byId.values()].filter(row => holdReason(row) || (inlineReview && row.id === selected));
   const chosen = byId.get(selected);
   const panel = chosen && <EngineeringThreadPanel key={chosen.id}
     {...(rows.some(row => row.id === chosen.id) ? { threadId: chosen.id } : { ticketId: chosen.ticket_id })}
-    focusTarget={target} compactClarification={inlineReview && target === "questions"} compactProtection={inlineReview && target === "protection"}
+    focusTarget={target}
+    {...(inlineReview ? compactPanelProps(target) : {})}
     protectionLink={chosen.link} requestTitle={chosen.title} assessmentSummary={chosen.assessment}
     openQuestion={chosen.open_question} supportTicketId={chosen.ticket_id} />;
   const groups = groupQueue(rows.filter(row => !holdReason(byId.get(row.id))));
@@ -118,8 +127,7 @@ export default function EngineeringQueue({ onHold = false, assignmentDraft, onDr
       {!overview.isLoading && !ticketProgress.isLoading && !held.length && !overview.isError && !ticketProgress.isError &&
         <p className="text-sm text-muted-foreground">Nothing needs a decision right now.</p>}
       {held.map(row => <Row key={row.id} row={row} selected={selected === row.id} onSelect={select}
-        reason={holdReason(row)} action={holdAction(row)} inlinePanel={inlineReview && selected === row.id ? panel : null} />)}
-      {!inlineReview && panel}
+        reason={holdReason(row)} action={holdAction(row)} inlinePanel={selected === row.id ? panel : null} />)}
     </CardContent>
   </Card>;
 

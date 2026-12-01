@@ -33,10 +33,10 @@ async function sha256Hex(text) {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export default function EngineeringThreadPanel({ ticketId, threadId, supportTicketId, focusTarget, assessmentSummary, openQuestion, compactClarification = false, compactProtection = false, protectionLink, requestTitle }) {
+export default function EngineeringThreadPanel({ ticketId, threadId, supportTicketId, focusTarget, assessmentSummary, openQuestion, compactClarification = false, compactProtection = false, compactPlan = false, compactDetails = false, protectionLink, requestTitle }) {
   const key = ticketId ?? threadId;
   const reassessmentTicketId = ticketId ?? supportTicketId;
-  const compact = compactClarification || compactProtection;
+  const compact = compactClarification || compactProtection || compactPlan || compactDetails;
   const isAnswering = focusTarget === "questions" && !!assessmentSummary?.questions?.length;
   const detailsRef = useRef(null);
   const questionsRef = useRef(null);
@@ -90,7 +90,9 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
   const reassessment = reassessmentTicketId ? ticketReassessmentQ.data : (canRequestReassessment && assessmentQ.data
     ? { ...assessmentQ.data, thread_id: thread.id } : null);
   const messagesQ = useQuery({
-    queryKey: ["eng-thread-messages", thread?.id], enabled: !!thread?.id && !compact, refetchInterval: 15000,
+    // compactPlan reads the proposed plan out of the message list, so it is the
+    // one compact mode that still needs the messages.
+    queryKey: ["eng-thread-messages", thread?.id], enabled: !!thread?.id && (!compact || compactPlan), refetchInterval: 15000,
     queryFn: async () => {
       const { data, error: e } = await supabase.from("ai_developer_message")
         .select("id,author_kind,kind,body,created_at").eq("thread_id", thread.id).order("id", { ascending: true }).limit(200);
@@ -193,6 +195,75 @@ export default function EngineeringThreadPanel({ ticketId, threadId, supportTick
     openQuestion,
   ].filter(Boolean))];
   const request = requestQ.data || thread?.request_text || assessmentSummary?.intent || requestTitle;
+  // Same concise shape as the clarification view: what was asked, what the AI
+  // Developer wants, and the decision - directly under the ticket instead of a
+  // full thread at the bottom of the page.
+  if (compactPlan) {
+    const planText = latestPlan?.body?.trim();
+    const canApprove = !!latestPlan && thread?.engineering_status === "plan_proposed"
+      && thread?.approved_plan_message_id !== latestPlan.id;
+    return (
+      <section aria-label="Proposed plan" className="mt-3 space-y-3 border-t border-slate-200 pt-3 text-sm">
+        <div>
+          <p className="font-semibold">What the requester asked for</p>
+          <p className="mt-1 whitespace-pre-wrap break-words">{request || "Request unavailable."}</p>
+        </div>
+        <div>
+          <p className="font-semibold">What the AI Developer proposes</p>
+          {messagesQ.isPending ? <p className="mt-1" role="status">Loading the plan…</p>
+            : messagesQ.isError ? <p className="mt-1" role="alert">The plan could not be loaded. Try reopening this section.</p>
+            : planText ? <p className="mt-1 whitespace-pre-wrap break-words">{planText}</p>
+            : <p className="mt-1" role="status">No plan text is recorded yet. Check GitHub for the latest updates.</p>}
+        </div>
+        {thread?.approved_plan_message_id && latestPlan && thread.approved_plan_message_id === latestPlan.id
+          ? <p role="status" className="font-medium text-emerald-700">This plan is approved.</p>
+          : canApprove && <div className="space-y-2">
+              {thread.protected_review && (
+                <label className="flex items-start gap-2 text-xs text-rose-900">
+                  <input type="checkbox" checked={ack} onChange={event => setAck(event.target.checked)} className="mt-0.5" />
+                  <span>I understand this plan touches protected billing / payroll / access code. I have read it in full and I take responsibility for the merged pull request.</span>
+                </label>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" onClick={() => approve.mutate(latestPlan)}
+                  disabled={approve.isPending || (thread.protected_review && !ack)}>
+                  {approve.isPending ? <><Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />Approving…</> : "Approve this plan"}
+                </Button>
+              </div>
+            </div>}
+        {error && <p role="alert" className="text-destructive">{error}</p>}
+      </section>
+    );
+  }
+
+  // Failed checks, a deployment problem or another blocker. The row above
+  // already states the reason, so this adds the request and the evidence.
+  if (compactDetails) {
+    const link = protectionLink || {};
+    const facts = [
+      link.tests_state === "passed" ? "Tests passed" : link.tests_state === "failed" ? "Tests FAILED" : null,
+      link.policy_state === "protected" ? "Protected files changed" : null,
+      link.release_state ? `Release: ${String(link.release_state).replace(/_/g, " ")}` : null,
+      link.status ? `Assignment: ${String(link.status).replace(/_/g, " ")}` : null,
+    ].filter(Boolean);
+    return (
+      <section aria-label="What needs attention" className="mt-3 space-y-3 border-t border-slate-200 pt-3 text-sm">
+        <div>
+          <p className="font-semibold">What the requester asked for</p>
+          <p className="mt-1 whitespace-pre-wrap break-words">{request || "Request unavailable."}</p>
+        </div>
+        {!!facts.length && <div>
+          <p className="font-semibold">What is recorded</p>
+          <ul className="mt-1 list-disc space-y-1 pl-5">{facts.map(fact => <li key={fact}>{fact}</li>)}</ul>
+        </div>}
+        {(link.issue_url || link.pr_url) && <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+          {link.issue_url && <a href={link.issue_url} target="_blank" rel="noopener noreferrer" className="underline">GitHub issue{link.issue_number ? ` #${link.issue_number}` : ""}</a>}
+          {link.pr_url && <a href={link.pr_url} target="_blank" rel="noopener noreferrer" className="underline">Pull request{link.pr_number ? ` #${link.pr_number}` : ""}</a>}
+        </div>}
+      </section>
+    );
+  }
+
   if (compactProtection) {
     const assessment = ticketProtection.data ?? assessmentQ.data ?? assessmentSummary;
     const list = value => Array.isArray(value) ? value.filter(item => typeof item === "string" && item.trim()) : [];
