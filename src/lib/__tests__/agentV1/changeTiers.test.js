@@ -65,6 +65,12 @@ const OPEN = [
   ["src/components/payroll/Run.jsx", "payroll is not resident billing"],
   ["src/lib/invoiceFormatting.js", "formatting only"],
   ["src/lib/pricing.js", "a money-ish NAME with no billing effect"],
+  // Writes an invoice ROW, but no billing COLUMN. TKT-01054 is why: the agent
+  // implemented "add a billing email to an existing invoice", then reverted it
+  // and asked for approval, because the file was on the list. Adding an email
+  // to an invoice that already exists cannot start, stop or alter billing.
+  ["src/components/invoice/InvoiceDeliveryActions.jsx", "writes delivery_status and delivered_at, never a total"],
+  ["src/components/billing/InvoiceAttachmentsButton.jsx", "writes attachment_urls only"],
 ];
 
 describe("the two-tier stop line", () => {
@@ -111,6 +117,19 @@ describe("the release gate enforces the tiers", () => {
   it("still refuses blocked files outright", () => {
     expect(codes("src/lib/computeNextInvoiceDate.js")).toContain("FILE_PROTECTED");
     expect(codes("src/lib/computeNextInvoiceDate.js")).not.toContain("HUMAN_MERGE_REQUIRED");
+  });
+
+  // The carve-out is only safe because the gate checks what the diff WRITES.
+  it("holds a delivery-only file the moment it starts writing a billing field", () => {
+    const D = "src/components/invoice/InvoiceDeliveryActions.jsx";
+    const patched = (patch) => classifyChange([{ filename: D, status: "modified", additions: 1, deletions: 0, patch }], cfg)
+      .blockers.map((b) => b.code);
+    // the TKT-01054 change itself: delivery fields only
+    expect(patched("+        delivery_email: email,\n+        last_edited_at: now,")).toEqual([]);
+    // and the thing that would make it billing code
+    for (const field of ["total", "balance", "amount_due", "period_start", "rate_amount", "invoice_number"]) {
+      expect(patched(`+        ${field}: value,`), field).toContain("AUTOMATIC_BILLING_REVIEW");
+    }
   });
 
   it("releases open work with no blocker at all", () => {
