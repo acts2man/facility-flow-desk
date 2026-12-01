@@ -114,7 +114,7 @@ export default function LiveTicketProgress({ onOpenThread }) {
         const notice = notices[row.id];
         const steps = PIPELINE_STEPS.map((step,i) => ({ title: step, reached: i < progress.reached }));
         const completionLabel = progress.complete ? "Complete"
-          : row.protected_review && progress.finishedAssessmentOnly ? "Review required"
+          : next?.target === "protection" ? "Review required"
           : progress.blocked ? "Needs attention"
           : next?.target === "retry" ? "Awaiting pickup"
           : next?.target === "reporter" ? "Reply needed"
