@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { sectionOf, groupQueue, testsText, policyText, sourceText, validateAssignment, SECTIONS } from "../aiDeveloperQueue.js";
+import { sectionOf, groupQueue, holdAction, testsText, policyText, sourceText, validateAssignment, SECTIONS } from "../aiDeveloperQueue.js";
 import { STATUS_TEXT } from "../aiDeveloperGithub.js";
 
 const row = (o = {}) => ({ id: "t", title: "x", source: "ticket", engineering_status: "discussing", unsent: false, plan_awaiting_approval: false, open_question: null, latest_finding: null, link: null, ...o });
@@ -42,5 +42,22 @@ describe("wording never invents a result", () => {
     expect(validateAssignment({ title: "A title", request: "short" })).toMatch(/Describe/);
     expect(validateAssignment({ title: "A title", request: "x".repeat(4001) })).toMatch(/4000/);
     expect(validateAssignment({ title: "A title", request: "A request that is long enough." })).toBeNull();
+  });
+});
+
+describe("active hold reasons", () => {
+  const assessment = { classification: "missing_feature", recommendation: "code_change" };
+  const protectedRow = { protected_review: true, assessment, link: { kind: "assess", status: "assessed" } };
+
+  it("prioritizes the recorded clarification over a historical protection flag", () => {
+    expect(holdAction({ ...protectedRow, engineering_status: "needs_clarification",
+      assessment: { ...assessment, questions: ["Which screen needs the change?"] } }))
+      .toMatchObject({ target: "questions", reason: "Which screen needs the change?" });
+  });
+
+  it("preserves genuine protection decisions and identifies other blockers correctly", () => {
+    expect(holdAction(protectedRow)?.target).toBe("protection");
+    expect(holdAction({ ...protectedRow, link: { ...protectedRow.link, tests_state: "failed" } })?.target).toBe("details");
+    expect(holdAction({ link: { release_state: "blocked" } })?.label).toBe("Review release blocker");
   });
 });
