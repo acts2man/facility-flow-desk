@@ -440,11 +440,11 @@
         },
         {
           "path": "infra/agent/lib/policy.mjs",
-          "sha": "6bbe0d07281a7c7cf7f0558b90fd6a14d53efdc5"
+          "sha": "f9e501bf5663b16f130f4ebf560927e62aeef5ee"
         },
         {
           "path": "scripts/agent/lib/releasePolicy.mjs",
-          "sha": "84e5876caa1f0a6cc8f43f874b09ecc50d3ca276"
+          "sha": "4106518933a19cbba6c1e12f18726c3595f7f621"
         }
       ],
       "added_at": "2026-11-17",
