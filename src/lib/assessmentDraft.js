@@ -68,6 +68,19 @@ export function clearDraft(leadId, { storage = defaultStorage() } = {}) {
   try { storage.removeItem(draftKey(leadId)); } catch { /* nothing to do */ }
 }
 
+// Logout / session end: remove EVERY draft this module stored (all leads).
+export function clearAllDrafts({ storage = defaultStorage() } = {}) {
+  if (!storage) return;
+  try {
+    const keys = [];
+    for (let i = 0; i < storage.length; i += 1) {
+      const k = storage.key(i);
+      if (k && k.startsWith(DRAFT_KEY_PREFIX)) keys.push(k);
+    }
+    keys.forEach((k) => storage.removeItem(k));
+  } catch { /* storage blocked: nothing was stored */ }
+}
+
 // ── Steps ───────────────────────────────────────────────────────────────────
 // The 12 form sections keep their order; the Review & Sign-off step follows.
 export const REVIEW_STEP_NAME = "Review & Sign-off";
