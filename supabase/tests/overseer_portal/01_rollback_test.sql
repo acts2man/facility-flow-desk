@@ -11,14 +11,18 @@ end $$;
 do $test$
 declare
   res text[] := '{}';
-  ids uuid[]; ems text[]; u_a uuid; u_b uuid; u_lead uuid; u_pio uuid; u_mark uuid; u_out uuid;
+  ids uuid[]; ems text[]; u_adm uuid; u_a uuid; u_b uuid; u_lead uuid; u_pio uuid; u_mark uuid; u_out uuid;
   f1 uuid; f2 uuid; hn1 text;
   i_rep uuid; i_shop uuid; i_clean uuid; i_mar uuid; i_safe uuid;
-  wid uuid; wid2 uuid; wp uuid; r jsonb; r2 jsonb; n int; t_rep uuid; t_shop uuid; t_mar uuid;
+  wid uuid; wid2 uuid; wd uuid; wp uuid; r jsonb; r2 jsonb; n int; t_rep uuid; t_shop uuid; t_mar uuid;
   k uuid := gen_random_uuid(); pth text; v_due date; v_thu date;
 begin
   select array_agg(id), array_agg(email) into ids, ems from (
-    select id, email from public.user_profile where coalesce(is_active, false) and email is not null order by created_at limit 6) s;
+    select id, email from public.user_profile
+     where coalesce(is_active, false) and email is not null and role is distinct from 'admin'
+       and lower(email) not in (select lower(user_email) from public.functional_assignment where assigned_role = 'app_manager')
+     order by created_at limit 6) s;
+  select id into u_adm from public.user_profile where coalesce(is_active, false) and role = 'admin' order by created_at limit 1;
   u_a := ids[1]; u_b := ids[2]; u_lead := ids[3]; u_pio := ids[4]; u_mark := ids[5]; u_out := ids[6];
   delete from public.functional_assignment where lower(user_email) = any (select lower(x) from unnest(ems) x);
   insert into public.functional_assignment (user_email, assigned_role) values
@@ -111,16 +115,16 @@ begin
 
   -- isolation: B cannot see or start on A's home
   perform pg_temp.as_user(u_b);
-  begin perform public.walkthrough_get(wid); res := res || 'FAIL B read A walkthrough'; exception when others then res := res || ('PASS B read A walkthrough refused ' || sqlstate); end;
-  begin perform public.walkthrough_start(f1, current_date, gen_random_uuid()); res := res || 'FAIL B started on A home'; exception when others then res := res || ('PASS B start on A home refused ' || sqlstate); end;
-  begin perform public.walkthrough_list_for_home(f1); res := res || 'FAIL B listed A home'; exception when others then res := res || ('PASS B list A home refused ' || sqlstate); end;
+  begin perform public.walkthrough_get(wid); res := res || 'FAIL B read A walkthrough'::text; exception when others then res := res || ('PASS B read A walkthrough refused ' || sqlstate); end;
+  begin perform public.walkthrough_start(f1, current_date, gen_random_uuid()); res := res || 'FAIL B started on A home'::text; exception when others then res := res || ('PASS B start on A home refused ' || sqlstate); end;
+  begin perform public.walkthrough_list_for_home(f1); res := res || 'FAIL B listed A home'::text; exception when others then res := res || ('PASS B list A home refused ' || sqlstate); end;
   r := public.overseer_today(null);
   res := res || ('B today: homes=' || jsonb_array_length(r->'homes') || ' tasks=' || jsonb_array_length(r->'tasks'));
   reset role;
   perform pg_temp.as_user(u_out);
-  begin perform public.overseer_today(null); res := res || 'FAIL outsider opened today'; exception when others then res := res || ('PASS outsider today refused ' || sqlstate); end;
-  begin perform public.walkthrough_items_list(); res := res || 'FAIL outsider read items'; exception when others then res := res || ('PASS outsider items refused ' || sqlstate); end;
-  begin perform public.maintenance_repair_list('open'); res := res || 'FAIL outsider read repairs'; exception when others then res := res || ('PASS outsider repairs refused ' || sqlstate); end;
+  begin perform public.overseer_today(null); res := res || 'FAIL outsider opened today'::text; exception when others then res := res || ('PASS outsider today refused ' || sqlstate); end;
+  begin perform public.walkthrough_items_list(); res := res || 'FAIL outsider read items'::text; exception when others then res := res || ('PASS outsider items refused ' || sqlstate); end;
+  begin perform public.maintenance_repair_list('open'); res := res || 'FAIL outsider read repairs'::text; exception when others then res := res || ('PASS outsider repairs refused ' || sqlstate); end;
   reset role;
 
   -- leadership sees, cannot edit
@@ -129,20 +133,20 @@ begin
   res := res || ('lead today: homes=' || jsonb_array_length(r->'homes') || ' tasks=' || jsonb_array_length(r->'tasks'));
   r := public.walkthrough_get(wid); res := res || ('lead can read walkthrough: ' || (r->>'ok'));
   begin update public.task set status = 'approved' where id = t_rep; get diagnostics n = row_count; res := res || ('lead direct task update rows=' || n); exception when others then res := res || ('PASS lead direct task edit refused ' || sqlstate); end;
-  begin perform public.maintenance_close(t_rep, 'x'); res := res || 'FAIL lead closed repair'; exception when others then res := res || ('PASS lead close repair refused ' || sqlstate); end;
+  begin perform public.maintenance_close(t_rep, 'x'); res := res || 'FAIL lead closed repair'::text; exception when others then res := res || ('PASS lead close repair refused ' || sqlstate); end;
   reset role;
   -- direct table access refused
   perform pg_temp.as_user(u_a);
-  begin perform 1 from public.walkthrough limit 1; res := res || 'FAIL A read walkthrough table'; exception when others then res := res || ('PASS A direct table read refused ' || sqlstate); end;
-  begin insert into public.task (title, task_type, assigned_to) values ('x', 'walkthrough_item', u_a); res := res || 'FAIL A inserted walkthrough task'; exception when others then res := res || ('PASS A direct task insert refused ' || sqlstate); end;
-  begin perform public.overseer_portal_set_setting('route_to_home_admin_enabled', 'true'); res := res || 'FAIL A changed setting'; exception when others then res := res || ('PASS A setting change refused ' || sqlstate); end;
+  begin perform 1 from public.walkthrough limit 1; res := res || 'FAIL A read walkthrough table'::text; exception when others then res := res || ('PASS A direct table read refused ' || sqlstate); end;
+  begin insert into public.task (title, task_type, assigned_to) values ('x', 'walkthrough_item', u_a); res := res || 'FAIL A inserted walkthrough task'::text; exception when others then res := res || ('PASS A direct task insert refused ' || sqlstate); end;
+  begin perform public.overseer_portal_set_setting('route_to_home_admin_enabled', 'true'); res := res || 'FAIL A changed setting'::text; exception when others then res := res || ('PASS A setting change refused ' || sqlstate); end;
   reset role;
 
   -- A closes her own non-repair task (allowed: she is the assignee)
   perform pg_temp.as_user(u_a);
   update public.task set status = 'submitted' where id = t_mar;
   get diagnostics n = row_count; res := res || ('A updates her own MAR task status: rows=' || n);
-  begin update public.task set assigned_to = u_b where id = t_mar; res := res || 'FAIL A reassigned task'; exception when others then res := res || ('PASS A reassign refused ' || sqlstate); end;
+  begin update public.task set assigned_to = u_b where id = t_mar; res := res || 'FAIL A reassigned task'::text; exception when others then res := res || ('PASS A reassign refused ' || sqlstate); end;
   begin update public.task set status = 'approved' where id = t_rep; get diagnostics n = row_count; res := res || ('A edit of the repair task rows=' || n || ' (0 expected: not hers)'); exception when others then res := res || ('PASS A edit of repair refused ' || sqlstate); end;
   reset role;
 
@@ -161,7 +165,7 @@ begin
   -- a second repair, to test the photo-required refusal
   insert into public.task (task_type, title, acceptance_criteria, assigned_to, priority, source, status, facility_id, due_date)
     values ('walkthrough_item', 'Second repair', 'x', u_pio, 'normal', 'auto', 'pending', f1, current_date + 3) returning id into t_shop;
-  insert into public.walkthrough_answer (walkthrough_id, item_id, status, task_id) values (wid, i_rep, 'not_met', t_shop) on conflict do nothing;
+  insert into public.walkthrough_answer (walkthrough_id, item_id, status, task_id, resident_label) values (wid, i_rep, 'not_met', t_shop, 'second');
   insert into public.overseer_repair_state (task_id, answer_id) select t_shop, id from public.walkthrough_answer where task_id = t_shop;
   perform pg_temp.as_user(u_pio);
   r := public.maintenance_close(t_shop, 'done'); res := res || ('close w/o photo when required: ok=' || (r->>'ok') || ' ' || coalesce(r->>'error', ''));
@@ -191,14 +195,57 @@ begin
   reset role;
   res := res || ('walkthrough tasks before/after practice: ' || n || '/' || (select count(*) from public.task where task_type = 'walkthrough_item'));
   perform pg_temp.as_user(u_b);
-  begin perform public.walkthrough_start(null, current_date, gen_random_uuid()); res := res || 'FAIL B practised without access'; exception when others then res := res || ('PASS B practice refused ' || sqlstate); end;
-  begin perform public.walkthrough_get(wp); res := res || 'FAIL B read practice'; exception when others then res := res || ('PASS B read practice refused ' || sqlstate); end;
+  begin perform public.walkthrough_start(null, current_date, gen_random_uuid()); res := res || 'FAIL B practised without access'::text; exception when others then res := res || ('PASS B practice refused ' || sqlstate); end;
+  begin perform public.walkthrough_get(wp); res := res || 'FAIL B read practice'::text; exception when others then res := res || ('PASS B read practice refused ' || sqlstate); end;
   reset role;
   perform pg_temp.as_user(u_lead);
-  begin perform public.walkthrough_get(wp); res := res || 'FAIL lead read practice'; exception when others then res := res || ('PASS lead read practice refused ' || sqlstate); end;
+  begin perform public.walkthrough_get(wp); res := res || 'FAIL lead read practice'::text; exception when others then res := res || ('PASS lead read practice refused ' || sqlstate); end;
   reset role;
 
   -- grants
+  -- a real platform admin may change a setting; a non-admin was refused above with 42501
+  perform pg_temp.as_user(u_adm);
+  r := public.overseer_portal_set_setting('route_to_home_admin_enabled', 'false'); res := res || ('admin changes a setting: ok=' || (r->>'ok'));
+  reset role;
+  perform pg_temp.as_user(u_a);
+  begin perform public.overseer_portal_set_setting('route_to_home_admin_enabled', 'true'); res := res || 'FAIL non-admin changed setting'::text;
+  exception when others then get stacked diagnostics pth = message_text; res := res || ('PASS non-admin refused: ' || sqlstate || ' / ' || pth); end;
+  reset role;
+
+  -- storage policies (insert into storage.objects as each real role)
+  perform pg_temp.as_user(u_a); r := public.walkthrough_start(null, current_date, gen_random_uuid()); wd := (r->'walkthrough'->>'id')::uuid; reset role;
+  perform pg_temp.as_user(u_a);
+  begin insert into storage.objects (bucket_id, name) values ('walkthrough-photos', wid || '/' || gen_random_uuid() || '.jpg'); res := res || 'FAIL A uploaded after submit'::text;
+  exception when others then res := res || ('PASS A upload into a SUBMITTED walkthrough refused ' || sqlstate); end;
+  reset role;
+  perform pg_temp.as_user(u_a);
+  begin insert into storage.objects (bucket_id, name) values ('walkthrough-photos', wd || '/' || gen_random_uuid() || '.jpg'); res := res || 'PASS overseer A uploads into her own walkthrough'::text;
+  exception when others then res := res || ('FAIL A own upload refused ' || sqlstate || ' ' || sqlerrm); end;
+  reset role;
+  perform pg_temp.as_user(u_b);
+  begin insert into storage.objects (bucket_id, name) values ('walkthrough-photos', wd || '/' || gen_random_uuid() || '.jpg'); res := res || 'FAIL B uploaded into A walkthrough'::text;
+  exception when others then res := res || ('PASS B upload into A walkthrough refused ' || sqlstate); end;
+  reset role;
+  perform pg_temp.as_user(u_lead);
+  begin insert into storage.objects (bucket_id, name) values ('walkthrough-photos', wd || '/' || gen_random_uuid() || '.jpg'); res := res || 'FAIL lead uploaded into A walkthrough'::text;
+  exception when others then res := res || ('PASS lead upload refused ' || sqlstate); end;
+  reset role;
+  perform pg_temp.as_user(u_out);
+  begin insert into storage.objects (bucket_id, name) values ('walkthrough-photos', t_shop || '/' || gen_random_uuid() || '.jpg'); res := res || 'FAIL outsider uploaded to a repair'::text;
+  exception when others then res := res || ('PASS outsider upload to repair refused ' || sqlstate); end;
+  reset role;
+  perform pg_temp.as_user(u_mark);
+  begin insert into storage.objects (bucket_id, name) values ('walkthrough-photos', t_shop || '/' || gen_random_uuid() || '.jpg'); res := res || 'PASS Maintenance member uploads a repair photo'::text;
+  exception when others then res := res || ('FAIL Maintenance upload refused ' || sqlstate || ' ' || sqlerrm); end;
+  begin insert into storage.objects (bucket_id, name) values ('walkthrough-photos', wid || '/' || gen_random_uuid() || '.jpg'); res := res || 'FAIL Maintenance uploaded into a walkthrough'::text;
+  exception when others then res := res || ('PASS Maintenance upload into a walkthrough folder refused ' || sqlstate); end;
+  reset role;
+  perform pg_temp.as_user(u_a); select count(*) into n from storage.objects where bucket_id = 'walkthrough-photos'; reset role; res := res || ('A reads photos: ' || n);
+  perform pg_temp.as_user(u_b); select count(*) into n from storage.objects where bucket_id = 'walkthrough-photos'; reset role; res := res || ('B reads photos (expect 0): ' || n);
+  perform pg_temp.as_user(u_out); select count(*) into n from storage.objects where bucket_id = 'walkthrough-photos'; reset role; res := res || ('outsider reads photos (expect 0): ' || n);
+  perform pg_temp.as_user(u_lead); select count(*) into n from storage.objects where bucket_id = 'walkthrough-photos'; reset role; res := res || ('leadership reads photos: ' || n);
+  perform pg_temp.as_user(u_mark); select count(*) into n from storage.objects where bucket_id = 'walkthrough-photos'; reset role; res := res || ('Maintenance reads photos: ' || n);
+
   res := res || ('anon can run walkthrough_submit: ' || has_function_privilege('anon', 'public.walkthrough_submit(uuid)', 'execute'));
   res := res || ('anon can run overseer_today: ' || has_function_privilege('anon', 'public.overseer_today(uuid)', 'execute'));
   res := res || ('authenticated can run overseer__role (internal): ' || has_function_privilege('authenticated', 'public.overseer__role()', 'execute'));
