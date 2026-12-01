@@ -19,6 +19,10 @@ const ALL_STAGES = [...MAIN_STAGES, ...SIDE_LANES];
 const HIDDEN_FROM_ACTIVE = new Set(["placed", "closed_lost"]);
 const isActiveStage = (statusKey) => !HIDDEN_FROM_ACTIVE.has(statusKey);
 
+// Module-level, so the defaults are stable identities across renders.
+const EMPTY_SET = new Set();
+const EMPTY_MAP = new Map();
+
 // Vertical "Work list" — the new default pipeline view. One lead per row, grows
 // downward, never scrolls sideways. Filtering + sorting live here; the row and
 // all write logic are reused from PipelineWorkRow / the parent's mutations.
@@ -26,6 +30,11 @@ const isActiveStage = (statusKey) => !HIDDEN_FROM_ACTIVE.has(statusKey);
 // Pending Activation records are RESIDENTS, not leads (per the Board). They are
 // surfaced in their own collapsible section via `pendingActivationNode` rather
 // than mixed into the lead rows — kept visible and reachable exactly as today.
+// The MasterCare Long-Term chip inputs (PR 3) are passed straight through to
+// the row: `mcLtLeadIdSet` says which leads are on that payer, `mcLtByLead` is
+// the ONE page-level track read, indexed by lead id. Both default to empty, so
+// filtering and sorting here never trigger a fetch and any other caller of this
+// list is unchanged.
 export default function PipelineWorkList({
   leads,
   laneReasonByLead,
@@ -33,6 +42,8 @@ export default function PipelineWorkList({
   onMoveLane,
   pendingActivationNode,
   pendingCount = 0,
+  mcLtLeadIdSet = EMPTY_SET,
+  mcLtByLead = EMPTY_MAP,
 }) {
   const [nameFilter, setNameFilter] = useState("");
   // Default to "active": show in-flight work only (lead → decision + on-hold),
@@ -148,6 +159,8 @@ export default function PipelineWorkList({
               key={lead.id}
               lead={lead}
               laneReason={laneReasonByLead[lead.id]}
+              isMcLt={mcLtLeadIdSet.has(lead.id)}
+              mcLtEntry={mcLtByLead.get(lead.id)}
               onMoveStage={onMoveStage}
               onMoveLane={onMoveLane}
             />
