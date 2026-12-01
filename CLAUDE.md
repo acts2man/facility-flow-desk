@@ -742,6 +742,14 @@ All addresses `*@inbox.sacseniorcarecrm.com` are automatically caught. No additi
 > - **How records appear:** AFTER triggers on `resident` and `lead` (they only WARN on failure, so a conversion always saves) plus the page-open sync inside `placement_payout_overview()`. Both act ONLY on residents created on/after `placement_payout_go_live()` (2026-11-17 PT). Older placements need the owner-approved `placement_payout_backfill(lead_ids, false)`; its default is a dry run. No cron job.
 > - **Access:** all five tables are RLS-on with no policy and no grant to any client role; every entry point is SECURITY DEFINER and refuses anyone failing `can_run_payout()` (42501).
 
+### Facility lease installments (`facility_lease_payment`): payout seats only
+
+> **Added 2026-12-01 (draft; pending owner approval; not live until merged).** Migration `20261201054500_facility_lease_payment_payout_seats_only.sql`, rollback `supabase/rollbacks/20261201054500_rollback_facility_lease_payment_payout_seats_only.sql`, proof `bash scripts/verify-facility-lease-payment-gate-sql.sh` (throwaway PostgreSQL, real `can_run_payout()` / `_has_functional_role()` bodies md5-pinned to live; BEFORE / AFTER / rollback / re-apply, 10 simulated logins + anon) and `src/lib/__tests__/facilityLeasePaymentGate.test.js`.
+>
+> The table (33 rows: installment amounts, due days, autopay, bank memo, paying-bank label) carried one policy, `authenticated_all` (FOR ALL, true / true). Nothing in `src/`, no edge function, view, cron job or SQL function reads or writes it. Now one policy per command, each `TO authenticated` and gated on `public.can_run_payout()`: **read and write = primary role `app_manager`, `executive_director` or `office_manager`** (DELETE kept for the same seats). Everyone else reads zero rows, an INSERT is refused (42501), an UPDATE / DELETE matches nothing. service_role and postgres are unaffected.
+> - **`can_run_payout()` is wider than "primary role only":** it goes through `_has_functional_role()`, which also counts `functional_assignment.additional_roles`, and it does **not** check `user_profile.is_active`. A caregiver with additional role `office_manager` passes (the proof shows it); a platform admin with no functional role does not. Changing that predicate would change who may run payouts everywhere, so it is not done here.
+> - A screen for lease installments added later must widen this by its own migration; do not reuse an open policy.
+
 ### Edit how a payment was paid (Payments -> History -> Edit)
 
 > **Added 2026-11-24 (pending owner approval; not live until merged and the migration is applied).** Migration `20261125001000_edit_contractor_payment.sql`, proof `supabase/tests/edit_contractor_payment/01_rollback_test.sql` (live, ends in RAISE EXCEPTION; 0 failed checks on 2026-11-24, nothing persisted).
