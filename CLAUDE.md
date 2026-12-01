@@ -1081,7 +1081,7 @@ sits on `/leads/:id` under the Next Best Action banner.
   left exactly as it was — a test pins both.
 
 **The pipeline board and the Work list (PR 3).** Migration
-`20261119015200_mc_lt_track_list.sql` adds **one SECURITY DEFINER READ** and
+`20261201040612_mc_lt_track_list.sql` adds **one SECURITY DEFINER READ** and
 nothing else — no table, no trigger, no policy, no cron job, no `DROP`. Proof
 `supabase/tests/mc_lt_track/02_pr3_track_list_rollback_test.sql` (run on live
 inside a transaction that ends in RAISE EXCEPTION: **31 PASS, 0 FAIL**, nothing

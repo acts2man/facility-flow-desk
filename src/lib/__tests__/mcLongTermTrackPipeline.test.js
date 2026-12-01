@@ -31,7 +31,7 @@ const stripComments = (s) => s
   .replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, "")
   .replace(/(^|[^:])\/\/.*$/gm, "$1");
 
-const MIGRATION_FILE = "20261119015200_mc_lt_track_list.sql";
+const MIGRATION_FILE = "20261201040612_mc_lt_track_list.sql";
 const MIGRATION = read(`supabase/migrations/${MIGRATION_FILE}`);
 const PR1_MIGRATION = read("supabase/migrations/20261118145747_mc_lt_track_foundation.sql");
 const PROOF = read("supabase/tests/mc_lt_track/02_pr3_track_list_rollback_test.sql");

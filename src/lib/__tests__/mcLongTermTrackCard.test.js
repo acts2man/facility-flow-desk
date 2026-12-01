@@ -46,7 +46,7 @@ const MIGRATION = read("supabase/migrations/20261118145747_mc_lt_track_foundatio
 //
 //   PR 2 (#1066) shipped six — the lead-page card's reads and writes.
 //   PR 3 adds the SEVENTH, mc_lt_track_list: the bulk READ behind the pipeline
-//   board and the Work list (migration 20261119015200). It is a read only — it
+//   board and the Work list (migration 20261201040612). It is a read only — it
 //   takes no p_dry_run because it writes nothing.
 const THE_SEVEN_RPCS = [
   "mc_lt_track_get", "mc_lt_track_start", "mc_lt_track_advance",
@@ -525,7 +525,7 @@ describe("what PR 2 and PR 3 do NOT touch", () => {
   ];
 
   it("the whole feature is still only TWO migrations: PR 1's, and PR 3's reader", () => {
-    // PR 2 added none. PR 3 adds exactly ONE — 20261119015200, the bulk reader
+    // PR 2 added none. PR 3 adds exactly ONE — 20261201040612, the bulk reader
     // mc_lt_track_list — and must not alter PR 1's file, which is already
     // applied in live (ledger row created_by = null, 2026-11-18).
     const files = fs.readdirSync(path.join(root, "supabase/migrations")).filter((f) => f.endsWith(".sql"));
@@ -535,7 +535,7 @@ describe("what PR 2 and PR 3 do NOT touch", () => {
     // also carries "mc_lt" in its name and has nothing to do with this track.
     expect(files.filter((f) => f.includes("mc_lt_track")).sort()).toEqual([
       "20261118145747_mc_lt_track_foundation.sql",
-      "20261119015200_mc_lt_track_list.sql",
+      "20261201040612_mc_lt_track_list.sql",
     ]);
   });
 

@@ -47,7 +47,7 @@ export async function fetchTrack(leadId) {
 
 /**
  * The stage of MANY leads in ONE request — the pipeline board and the Work
- * list (PR 3, migration 20261119015200). Returns an array of
+ * list (PR 3, migration 20261201040612). Returns an array of
  * `{ lead_id, stage, stage_label, navigator_known_at, wrap_submitted_at,
  *    wrap_approved_at, referral_sent_at, last_attempt_at, stage_entered_at }`.
  *

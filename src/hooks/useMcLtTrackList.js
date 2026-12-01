@@ -4,7 +4,7 @@
  * The lead page's hook (useMcLtTrack) reads one lead. The pipeline board and
  * the Work list show every open lead at once, so they use this instead: hand it
  * the lead ids on screen and it makes exactly ONE request, whatever the list
- * length, through public.mc_lt_track_list (migration 20261119015200).
+ * length, through public.mc_lt_track_list (migration 20261201040612).
  *
  * `enabled` is the caller's gate, the same one the lead page computes:
  * `canUseMcLtTrack(functionalRole)`. With it false NOTHING is requested — no
