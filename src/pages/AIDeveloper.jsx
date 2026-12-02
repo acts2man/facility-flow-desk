@@ -3,6 +3,7 @@ import EngineeringQueue from "@/components/support/EngineeringQueue";
 import RunEligibleTickets from "@/components/support/RunEligibleTickets";
 import LiveTicketProgress from "@/components/support/LiveTicketProgress";
 import ClaudeChatTrackerImport from "@/components/support/ClaudeChatTrackerImport";
+import ChatTrackerSection from "@/components/support/ChatTrackerSection";
 import { draftAssignmentFromChatTracker } from "@/lib/claudeChatTrackerIntake";
 import ActivityLog from "@/components/support/ActivityLog";
 import FollowupList from "@/components/support/FollowupList";
@@ -52,6 +53,7 @@ export default function AIDeveloper() {
           <TabsTrigger value="tickets">Help Tickets</TabsTrigger>
           <TabsTrigger value="holds">On Hold</TabsTrigger>
           <TabsTrigger value="queue">Engineering Queue</TabsTrigger>
+          <TabsTrigger value="chats">Chat Tracker</TabsTrigger>
           <TabsTrigger value="activity">Engineering Activity</TabsTrigger>
           <TabsTrigger value="settings">Settings</TabsTrigger>
         </TabsList>
@@ -67,6 +69,7 @@ export default function AIDeveloper() {
         </TabsContent>
 
         <TabsContent value="queue"><EngineeringQueue initialFocus={ticketFocus?.tab === "queue" ? ticketFocus : null} assignmentDraft={assignmentDraft} onDraftLoaded={() => setAssignmentDraft(null)} /></TabsContent>
+        <TabsContent value="chats"><ChatTrackerSection /></TabsContent>
         <TabsContent value="activity"><ActivityLog /></TabsContent>
 
         <TabsContent value="settings" className="space-y-4">
