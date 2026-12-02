@@ -12,6 +12,7 @@ import {
   medFieldsErrors,
   medFieldsFromRow,
   normalizeTime,
+  omitMedExtras,
 } from "@/lib/medicationFields";
 
 const migration = fs.readFileSync(path.resolve(process.cwd(), "supabase/migrations/20261204010000_medication_pharmacy_fields.sql"), "utf8");
@@ -82,23 +83,96 @@ describe("defaults and blank handling", () => {
     });
   });
 
-  it("an all-blank form saves every new column as null / empty / false (nothing becomes an empty string)", () => {
-    expect(buildMedFieldsPayload(MED_EXTRA_DEFAULTS)).toEqual({
-      prescription_number: null, refills: null, pharmacy: null, date_filled: null, expiration_date: null, quantity: null, control_custody: null,
-      administration_times: [], instructions: null, prn: false, prn_indication: null,
+  it("an all-blank form sends NONE of the new columns", () => {
+    expect(buildMedFieldsPayload(MED_EXTRA_DEFAULTS)).toEqual({});
+  });
+
+  it("whitespace-only text is blank (not sent), text is trimmed", () => {
+    const p = buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, pharmacy: "   ", prescription_number: "  RX-9  ", quantity: "\t30 tabs\n" });
+    expect(p).toEqual({ prescription_number: "RX-9", quantity: "30 tabs" });
+  });
+
+  it("a missing or null form does not throw and sends nothing", () => {
+    expect(buildMedFieldsPayload(undefined)).toEqual({});
+    expect(buildMedFieldsPayload(null, null)).toEqual({});
+    expect(medFieldsFromRow(null)).toEqual(MED_EXTRA_DEFAULTS);
+    expect(medDetailRows(undefined)).toEqual([]);
+  });
+});
+
+describe("DEPLOY ORDER: a save that touches none of the new fields names none of the new columns", () => {
+  const OLD_FIELDS = { medication_name: "Lisinopril", dosage: "10mg", frequency: "Daily", route: "oral", prescribing_physician: "", start_date: "2026-01-05", end_date: "", status: "active" };
+  const NULL_ROW = Object.fromEntries(MED_EXTRA_KEYS.map((k) => [k, null])); // a row read AFTER the migration, before anyone edits it
+  const NO_COLUMN_ROW = { id: "m1", medication_name: "Lisinopril" }; // a row read BEFORE the migration: the keys do not exist at all
+
+  it("Add: omitMedExtras removes all 11 keys from the form and keeps every old key", () => {
+    const form = { ...OLD_FIELDS, ...MED_EXTRA_DEFAULTS, pharmacy: "typed" };
+    const rest = omitMedExtras(form);
+    for (const k of MED_EXTRA_KEYS) expect(rest, k).not.toHaveProperty(k);
+    expect(rest).toEqual(OLD_FIELDS);
+    expect(form).toHaveProperty("pharmacy"); // the input is not changed
+    expect(omitMedExtras(undefined)).toEqual({});
+  });
+
+  it("Add: Add with only the old fields is { ...old fields } and nothing else", () => {
+    const form = { ...OLD_FIELDS, ...MED_EXTRA_DEFAULTS };
+    expect({ ...omitMedExtras(form), ...buildMedFieldsPayload(form) }).toEqual(OLD_FIELDS);
+  });
+
+  it("Add: only the keys that carry a value are sent", () => {
+    expect(buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, pharmacy: "Corner" })).toEqual({ pharmacy: "Corner" });
+    expect(buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, prn: true })).toEqual({ prn: true });
+    expect(buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, administration_times: ["08:00"] })).toEqual({ administration_times: ["08:00"] });
+    expect(buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, date_filled: "2026-12-01" })).toEqual({ date_filled: "2026-12-01" });
+  });
+
+  it("0 refills is a value and is sent", () => {
+    expect(buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, refills: "0" })).toEqual({ refills: 0 });
+  });
+
+  it("PRN unticked and nothing else typed sends neither prn nor the indication (the database default supplies false)", () => {
+    expect(buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, prn: false, prn_indication: "stale text" })).toEqual({});
+  });
+
+  it("Edit: a row read after the migration (all NULL) saved untouched sends nothing new, so it stays NULL (unknown)", () => {
+    expect(buildMedFieldsPayload(medFieldsFromRow(NULL_ROW), NULL_ROW)).toEqual({});
+  });
+
+  it("Edit: a row read BEFORE the migration (no such keys) saved untouched sends nothing new", () => {
+    expect(buildMedFieldsPayload(medFieldsFromRow(NO_COLUMN_ROW), NO_COLUMN_ROW)).toEqual({});
+    expect(buildMedFieldsPayload(medFieldsFromRow(NO_COLUMN_ROW), undefined)).toEqual({});
+  });
+
+  it("Edit: a row that held a value and is blanked still sends the clear (null / [] / false), and ONLY for that key", () => {
+    const row = { ...NULL_ROW, pharmacy: "Corner", refills: 0, administration_times: ["08:00:00"], instructions: "x" };
+    const blank = { ...medFieldsFromRow(row), pharmacy: "", refills: "", administration_times: [], instructions: "" };
+    expect(buildMedFieldsPayload(blank, row)).toEqual({ pharmacy: null, refills: null, administration_times: [], instructions: null });
+  });
+
+  it("Edit: unticking PRN on a PRN row clears prn and its indication together (the CHECK needs both)", () => {
+    const row = { ...NULL_ROW, prn: true, prn_indication: "pain" };
+    const form = { ...medFieldsFromRow(row), prn: false };
+    expect(buildMedFieldsPayload(form, row)).toEqual({ prn: false, prn_indication: null });
+  });
+
+  it("Edit: a new row left at prn false stays out of the payload", () => {
+    const row = { ...NULL_ROW, prn: false, administration_times: [] };
+    expect(buildMedFieldsPayload(medFieldsFromRow(row), row)).toEqual({});
+  });
+
+  it("Edit: ticking PRN on a NULL row sends prn true", () => {
+    expect(buildMedFieldsPayload({ ...medFieldsFromRow(NULL_ROW), prn: true }, NULL_ROW)).toEqual({ prn: true });
+  });
+
+  it("Edit: a row with values, left untouched, sends those same values back (harmless: the columns exist because the row carries them)", () => {
+    const row = { ...NULL_ROW, pharmacy: "Corner", refills: 2, date_filled: "2026-11-01", administration_times: ["20:30:00"], prn: true, prn_indication: "pain" };
+    expect(buildMedFieldsPayload(medFieldsFromRow(row), row)).toEqual({
+      pharmacy: "Corner", refills: 2, date_filled: "2026-11-01", administration_times: ["20:30"], prn: true, prn_indication: "pain",
     });
   });
 
-  it("whitespace-only text is blank, text is trimmed", () => {
-    const p = buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, pharmacy: "   ", prescription_number: "  RX-9  ", quantity: "\t30 tabs\n" });
-    expect(p).toMatchObject({ pharmacy: null, prescription_number: "RX-9", quantity: "30 tabs" });
-  });
-
-  it("a missing or null form does not throw and gives the blank payload", () => {
-    expect(buildMedFieldsPayload(undefined)).toMatchObject({ prn: false, refills: null, administration_times: [] });
-    expect(buildMedFieldsPayload(null).pharmacy).toBeNull();
-    expect(medFieldsFromRow(null)).toEqual(MED_EXTRA_DEFAULTS);
-    expect(medDetailRows(undefined)).toEqual([]);
+  it("an invalid form still throws, whatever the original row held", () => {
+    expect(() => buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, refills: "-1" }, NULL_ROW)).toThrow(/Refills/);
   });
 });
 
@@ -156,29 +230,40 @@ describe("administration times", () => {
     expect(() => buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, administration_times: ["08:00", "99:99"] })).toThrow(/valid time of day/);
   });
 
-  it("clearing every time saves an empty list (not null), so Edit really clears them", () => {
-    expect(buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, administration_times: [] }).administration_times).toEqual([]);
+  it("clearing every time on a row that had times saves an empty list (not null), so Edit really clears them", () => {
+    const row = { administration_times: ["08:00:00"] };
+    expect(buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, administration_times: [] }, row)).toEqual({ administration_times: [] });
+  });
+
+  it("no times on a row that never had any sends nothing", () => {
+    expect(buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, administration_times: ["", "  "] })).toEqual({});
   });
 });
 
 describe("PRN", () => {
   it("the indication is kept only when PRN is on", () => {
-    expect(buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, prn: true, prn_indication: " pain " })).toMatchObject({ prn: true, prn_indication: "pain" });
-    expect(buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, prn: true, prn_indication: "  " })).toMatchObject({ prn: true, prn_indication: null });
+    expect(buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, prn: true, prn_indication: " pain " })).toEqual({ prn: true, prn_indication: "pain" });
+    expect(buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, prn: true, prn_indication: "  " })).toEqual({ prn: true });
   });
 
-  it("unchecking PRN clears a typed indication, which the database CHECK would otherwise refuse", () => {
-    expect(buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, prn: false, prn_indication: "pain" })).toMatchObject({ prn: false, prn_indication: null });
+  it("unticking PRN clears a typed indication, which the database CHECK would otherwise refuse", () => {
+    const row = { prn: true, prn_indication: "pain" };
+    expect(buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, prn: false, prn_indication: "pain" }, row)).toEqual({ prn: false, prn_indication: null });
   });
 
   it("only a literal true turns PRN on", () => {
-    for (const v of ["true", 1, "on", undefined, null]) expect(buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, prn: v }).prn, String(v)).toBe(false);
+    for (const v of ["true", 1, "on", undefined, null]) expect(buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, prn: v }), String(v)).toEqual({});
+    expect(buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, prn: true })).toEqual({ prn: true });
   });
 });
 
 describe("dates", () => {
-  it("fill and expiration dates pass through as YYYY-MM-DD, blank is null", () => {
-    expect(buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, date_filled: "2026-11-01", expiration_date: "" })).toMatchObject({ date_filled: "2026-11-01", expiration_date: null });
+  it("fill and expiration dates pass through as YYYY-MM-DD, blank is not sent", () => {
+    expect(buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, date_filled: "2026-11-01", expiration_date: "" })).toEqual({ date_filled: "2026-11-01" });
+  });
+
+  it("clearing a date on a row that had one sends null", () => {
+    expect(buildMedFieldsPayload({ ...MED_EXTRA_DEFAULTS, date_filled: "" }, { date_filled: "2026-11-01" })).toEqual({ date_filled: null });
   });
 
   it("a refill overwrites: the payload carries ONE value per date, never a list", () => {
@@ -213,7 +298,7 @@ describe("medFieldsFromRow (Edit pre-fill)", () => {
   it("form -> payload -> row -> form is stable", () => {
     const form = { ...MED_EXTRA_DEFAULTS, prescription_number: "RX7", refills: "4", pharmacy: "Main St", date_filled: "2026-10-10", expiration_date: "2027-10-10",
       quantity: "60", control_custody: "Locked", administration_times: ["06:00", "18:00"], instructions: "Take with water", prn: true, prn_indication: "nausea" };
-    expect(medFieldsFromRow({ ...buildMedFieldsPayload(form), refills: buildMedFieldsPayload(form).refills })).toEqual(form);
+    expect(medFieldsFromRow(buildMedFieldsPayload(form))).toEqual(form);
   });
 });
 

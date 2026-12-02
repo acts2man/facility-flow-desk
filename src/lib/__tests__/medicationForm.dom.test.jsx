@@ -144,7 +144,7 @@ describe("Add Medication: the new fields reach Medication.create", () => {
     for (const k of ALL_KEYS) expect(sent, k).toHaveProperty(k);
   });
 
-  it("a form with only the old fields sends the new ones as null / [] / false, never as empty strings", async () => {
+  it("a form with only the old fields sends NONE of the 11 new keys (so the save does not depend on the migration)", async () => {
     await mount();
     await openAdd();
     const d = dialog();
@@ -152,11 +152,8 @@ describe("Add Medication: the new fields reach Medication.create", () => {
     await click(buttonByText(d, "Add Medication"));
     await vi.waitFor(() => expect(h.create).toHaveBeenCalledTimes(1));
     const sent = h.create.mock.calls[0][0];
-    expect(sent).toMatchObject({
-      prescription_number: null, refills: null, pharmacy: null, date_filled: null, expiration_date: null, quantity: null, control_custody: null,
-      administration_times: [], instructions: null, prn: false, prn_indication: null,
-    });
-    expect(ALL_KEYS.filter((k) => sent[k] === "")).toEqual([]); // the 11 new columns only; prescribing_physician has always sent "" when blank
+    expect(ALL_KEYS.filter((k) => k in sent)).toEqual([]);
+    expect(sent).toMatchObject({ resident_id: "res-1", medication_name: "Metformin", dosage: "500mg", frequency: "Twice daily", route: "oral", start_date: "2026-12-01", end_date: null });
   });
 
   it("the PRN indication box appears only while PRN is ticked, and unticking clears what was typed", async () => {
@@ -171,7 +168,9 @@ describe("Add Medication: the new fields reach Medication.create", () => {
     expect([...d.querySelectorAll("label")].some((l) => l.textContent.includes("PRN Indication"))).toBe(false);
     await click(buttonByText(d, "Add Medication"));
     await vi.waitFor(() => expect(h.create).toHaveBeenCalledTimes(1));
-    expect(h.create.mock.calls[0][0]).toMatchObject({ prn: false, prn_indication: null });
+    const sent = h.create.mock.calls[0][0];
+    expect(sent).not.toHaveProperty("prn");
+    expect(sent).not.toHaveProperty("prn_indication");
   });
 
   it("an invalid refills value shows a message and nothing is sent", async () => {
@@ -227,7 +226,7 @@ describe("Edit Medication: the new fields are pre-filled and saved explicitly", 
     expect(fieldByLabel(d, "PRN Indication").value).toBe("Breakthrough pain");
   });
 
-  it("saving a changed pharmacy and a refill sends ALL 11 columns to Medication.update, with the edits applied", async () => {
+  it("saving a changed pharmacy and refill sends every new field the row already held (all 11 here), with the edits applied", async () => {
     h.rows = [FULL_ROW];
     const d = await openEdit();
     await type(fieldByLabel(d, "Pharmacy"), "New Pharmacy");
@@ -265,7 +264,7 @@ describe("Edit Medication: the new fields are pre-filled and saved explicitly", 
     });
   });
 
-  it("an OLD row (all NULL) opens blank, and an untouched save writes blank values, not strings", async () => {
+  it("an OLD row (all NULL) opens blank, and an untouched save sends none of the new keys, so it stays NULL (unknown)", async () => {
     h.rows = [OLD_ROW];
     const d = await openEdit();
     expect(fieldByLabel(d, "Rx Number").value).toBe("");
@@ -275,9 +274,8 @@ describe("Edit Medication: the new fields are pre-filled and saved explicitly", 
     await click(buttonByText(d, "Save Changes"));
     await vi.waitFor(() => expect(h.update).toHaveBeenCalledTimes(1));
     const sent = h.update.mock.calls[0][1];
-    expect(sent).toMatchObject({ prescription_number: null, refills: null, pharmacy: null, date_filled: null, expiration_date: null, quantity: null,
-      control_custody: null, administration_times: [], instructions: null, prn: false, prn_indication: null });
-    expect(ALL_KEYS.filter((k) => sent[k] === "")).toEqual([]); // the 11 new columns only; prescribing_physician has always sent "" when blank
+    expect(ALL_KEYS.filter((k) => k in sent)).toEqual([]);
+    expect(sent).toMatchObject({ medication_name: "Lisinopril", dosage: "10mg", frequency: "Daily", route: "oral", status: "active", start_date: "2026-01-05", end_date: null });
   });
 
   it("an invalid value blocks the save", async () => {
@@ -313,5 +311,85 @@ describe("the medication row display", () => {
     await flush();
     expect(document.querySelector('[data-testid="med-extra-details"]')).toBeNull();
     expect(container.textContent).toContain("No administration logs yet.");
+  });
+});
+
+// DEPLOY ORDER. The website can go live before the migration is applied (CLAUDE.md section 11), and PostgREST rejects a whole write
+// that names a column that does not exist ("Could not find the 'x' column of 'medication' in the schema cache"; see the notes in
+// src/api/supabaseEntities.js). These tests stand in for that database: any write that names one of the 11 columns is refused.
+describe("before the migration is applied (the 11 columns do not exist yet)", () => {
+  const NO_COLUMN_ROW = {
+    id: "med-pre", resident_id: "res-1", medication_name: "Lisinopril", dosage: "10mg", frequency: "Daily", route: "oral",
+    prescribing_physician: null, start_date: "2026-01-05", end_date: null, status: "active", // a read BEFORE the migration: no new keys at all
+  };
+  const refuseUnknownColumns = (kind) => async (...args) => {
+    const payload = args[args.length - 1];
+    const bad = ALL_KEYS.find((k) => k in payload);
+    if (bad) throw new Error(`Could not find the '${bad}' column of 'medication' in the schema cache`);
+    return kind === "create" ? { id: "new", ...payload } : { id: args[0], ...payload };
+  };
+  beforeEach(() => {
+    h.create.mockReset().mockImplementation(refuseUnknownColumns("create"));
+    h.update.mockReset().mockImplementation(refuseUnknownColumns("update"));
+  });
+
+  it("Add Medication with only the old fields still saves, and the dialog closes", async () => {
+    await mount();
+    await openAdd();
+    const d = dialog();
+    await fillBase(d);
+    await click(buttonByText(d, "Add Medication"));
+    await vi.waitFor(() => expect(h.create).toHaveBeenCalledTimes(1));
+    await flush();
+    expect(h.create).toHaveReturned();
+    expect(dialog()).toBeNull(); // onSuccess closed it: the save was accepted
+  });
+
+  it("Edit on a row with no new columns still saves a changed dose, and the dialog closes", async () => {
+    h.rows = [NO_COLUMN_ROW];
+    await mount();
+    await click(document.querySelector('button[title="Edit medication"]'));
+    await flush();
+    const d = dialog();
+    await type(fieldByLabel(d, "Dosage"), "20mg");
+    await click(buttonByText(d, "Save Changes"));
+    await vi.waitFor(() => expect(h.update).toHaveBeenCalledTimes(1));
+    await flush();
+    const [id, sent] = h.update.mock.calls[0];
+    expect(id).toBe("med-pre");
+    expect(sent).toMatchObject({ dosage: "20mg" });
+    expect(ALL_KEYS.filter((k) => k in sent)).toEqual([]);
+    expect(dialog()).toBeNull();
+  });
+
+  it("Edit on a row read after the migration (the keys exist, all NULL) also names none of the columns", async () => {
+    h.rows = [OLD_ROW];
+    await mount();
+    await click(document.querySelector('button[title="Edit medication"]'));
+    await flush();
+    const d = dialog();
+    await type(fieldByLabel(d, "Frequency"), "Twice daily");
+    await click(buttonByText(d, "Save Changes"));
+    await vi.waitFor(() => expect(h.update).toHaveBeenCalledTimes(1));
+    expect(ALL_KEYS.filter((k) => k in h.update.mock.calls[0][1])).toEqual([]);
+  });
+
+  it("typing a value into a new field before the migration is refused by the database, the dialog stays open, and nothing else is sent", async () => {
+    await mount();
+    await openAdd();
+    const d = dialog();
+    await fillBase(d);
+    await type(fieldByLabel(d, "Pharmacy"), "Corner Pharmacy");
+    await click(buttonByText(d, "Add Medication"));
+    await vi.waitFor(() => expect(h.create).toHaveBeenCalledTimes(1));
+    await flush();
+    expect(h.create.mock.calls[0][0]).toMatchObject({ pharmacy: "Corner Pharmacy" });
+    expect(h.create.mock.calls[0][0]).not.toHaveProperty("refills"); // only the typed field, not all 11
+    expect(dialog()).not.toBeNull(); // the user still has their entry on screen
+  });
+
+  it("the stand-in itself refuses any write that names a new column and accepts one that names none (so the tests above are not vacuous)", async () => {
+    await expect(refuseUnknownColumns("create")({ medication_name: "x", refills: null })).rejects.toThrow(/schema cache/);
+    await expect(refuseUnknownColumns("update")("id", { dosage: "1mg" })).resolves.toMatchObject({ dosage: "1mg" });
   });
 });

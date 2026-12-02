@@ -2,7 +2,15 @@
 // Pure: the Add and Edit forms in MARTab.jsx use these helpers so the field list lives in ONE place and MARTab.jsx stays small.
 //
 // NULL means "unknown" in the database. In the FORM a blank box is "" (text/date), an empty list (times) and unchecked (PRN).
-// buildMedFieldsPayload turns blanks back into NULL, so a blank never reaches Postgres as "" (a date column rejects "").
+//
+// DEPLOY ORDER: this screen can go live BEFORE the migration that adds the columns (CLAUDE.md section 11: "the frontend can be live
+// before or after the migration lands"), and PostgREST rejects a whole write that names a column that does not exist. So the payload
+// carries a new key ONLY when it has something to say:
+//   - the form has a value for it (text, a number, a date, a time list, PRN ticked), OR
+//   - the row ALREADY held a value for it (so the user can still clear it: that key is sent as null / [] / false).
+// A blank box on a row that never had a value sends nothing. A medication saved with only the old fields therefore writes exactly the
+// columns it wrote before this change, and an old row (NULL, or no such column yet) stays NULL (unknown) instead of being stamped.
+// Typing a value into a new field before the migration is applied still fails, with the database's own message.
 //
 // Edit lists its fields explicitly (see MedicationEditDialog), so a new column is saved ONLY if it appears in MED_EXTRA_KEYS here:
 // medicationFields.test.js fails if this list and the migration's column list drift apart.
@@ -99,12 +107,28 @@ export function medFieldsErrors(form) {
   return [...new Set(errors)];
 }
 
+// A value worth writing: not null/undefined/blank, not false, not an empty list. (0 refills IS a value.)
+function present(v) {
+  if (v === null || v === undefined || v === "" || v === false) return false;
+  if (Array.isArray(v)) return v.length > 0;
+  return true;
+}
+
+/** `form` without the 11 new keys. Add spreads the whole form into the insert, so this keeps the blank new keys out of it. */
+export function omitMedExtras(form) {
+  const out = { ...(form || {}) };
+  for (const k of MED_EXTRA_KEYS) delete out[k];
+  return out;
+}
+
 /**
- * The columns to send to Medication.create / Medication.update for the new fields. ALL 11 keys are always present, blanks as null,
- * so an Edit that clears a box really clears it. Throws an Error with the plain-words message when the form is not acceptable
- * (the callers' mutations already show an Error's message in a toast).
+ * The new-field columns to send to Medication.create / Medication.update. Only keys that have a value, or that the row already held
+ * (`original`, the medication row Edit opened; omit it on Add), are present, so a save that touches none of the new fields names none
+ * of the new columns (see DEPLOY ORDER above). Values are normalised: blanks are null, times are sorted and unique, an unticked PRN
+ * clears its indication. Throws an Error with a plain-words message when the form is not acceptable (the callers' mutations already
+ * show an Error's message in a toast).
  */
-export function buildMedFieldsPayload(form) {
+export function buildMedFieldsPayload(form, original) {
   const errors = medFieldsErrors(form);
   if (errors.length) throw new Error(errors.join(" "));
   const f = form || {};
@@ -114,14 +138,19 @@ export function buildMedFieldsPayload(form) {
   };
   const refills = text(f.refills);
   const prn = f.prn === true;
-  const out = {};
-  for (const k of TEXT_KEYS) out[k] = text(f[k]);
-  out.refills = refills === null ? null : Number(refills);
-  for (const k of DATE_KEYS) out[k] = f[k] ? f[k] : null;
-  out.administration_times = cleanTimes(f.administration_times);
-  out.prn = prn;
+  const full = {};
+  for (const k of TEXT_KEYS) full[k] = text(f[k]);
+  full.refills = refills === null ? null : Number(refills);
+  for (const k of DATE_KEYS) full[k] = f[k] ? f[k] : null;
+  full.administration_times = cleanTimes(f.administration_times);
+  full.prn = prn;
   // The database allows an indication only when prn is true, so an unchecked PRN always clears it.
-  out.prn_indication = prn ? text(f.prn_indication) : null;
+  full.prn_indication = prn ? text(f.prn_indication) : null;
+
+  const out = {};
+  for (const k of MED_EXTRA_KEYS) {
+    if (present(full[k]) || present(original ? original[k] : undefined)) out[k] = full[k];
+  }
   return out;
 }
 

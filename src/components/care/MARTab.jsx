@@ -14,7 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useToast } from "@/components/ui/use-toast";
 import { format } from "date-fns";
 import { MedicationExtraFields, MedicationExtraDetails } from "@/components/care/MedicationExtraFields";
-import { MED_EXTRA_DEFAULTS, medFieldsFromRow, buildMedFieldsPayload } from "@/lib/medicationFields";
+import { MED_EXTRA_DEFAULTS, medFieldsFromRow, buildMedFieldsPayload, omitMedExtras } from "@/lib/medicationFields";
 
 const LOG_STATUS = {
   given:   { label: "Given",   color: "bg-emerald-50 text-emerald-700 border-emerald-200", icon: CheckCircle2 },
@@ -173,7 +173,7 @@ function MedicationEditDialog({ open, onOpenChange, med, residentId }) {
       // Blank dates must be null, not "" — a Postgres date column rejects "".
       start_date: form.start_date || null,
       end_date: form.end_date || null,
-      ...buildMedFieldsPayload(form),
+      ...buildMedFieldsPayload(form, med),
     }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["medications", residentId] });
@@ -350,7 +350,7 @@ export default function MARTab({ residentId }) {
 
   const addMutation = useMutation({
     mutationFn: () => base44.entities.Medication.create({
-      ...form,
+      ...omitMedExtras(form),
       resident_id: residentId,
       // Blank dates must be null, not "" — a Postgres date column rejects "".
       // end_date blank = ongoing medication. start_date is required by the
