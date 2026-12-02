@@ -1,5 +1,5 @@
 -- Locks proof, part 1 (runs AFTER core + migration 2, BEFORE migration 3): twelve seats, their real roles, and what each can read now.
-create function pg_temp.as_user(u uuid) returns void language plpgsql as $$
+create or replace function pg_temp.as_user(u uuid) returns void language plpgsql as $$
 begin
   perform set_config('request.jwt.claims', json_build_object('sub', u, 'role', 'authenticated')::text, true);
   set local role authenticated;
@@ -15,6 +15,7 @@ begin
     select id, email from public.user_profile where coalesce(is_active, false) and email is not null and role is distinct from 'admin'
       and lower(email) not in (select lower(user_email) from public.functional_assignment where assigned_role = 'app_manager')
     order by created_at limit 12) s;
+  update public.user_profile set tab_access = '[]'::jsonb where id = any (ids);
   delete from public.functional_assignment where lower(user_email) = any (select lower(x) from unnest(ems) x);
   for i in 1..12 loop
     insert into public.functional_assignment (user_email, assigned_role) values (ems[i], roles[i]);

@@ -14,7 +14,7 @@ begin
   select v into i_rep from tmeta where k='i_rep'; select v into i_shop from tmeta where k='i_shop'; select v into i_clean from tmeta where k='i_clean'; select v into i_mar from tmeta where k='i_mar'; select v into i_safe from tmeta where k='i_safe';
   -- every test user's real role
   for lbl, v1 in select t.label, coalesce((select string_agg(fa.assigned_role, ',') from public.functional_assignment fa where lower(fa.user_email)=lower(t.email)), 'none (platform admin account)') from tu t order by 1 loop
-    res := res || ('TEST USER ' || lbl || ': functional role=' || v1 || '; platform role=' || coalesce((select role from public.user_profile where id=(select uid from tu where label=lbl)), '?'));
+    res := res || ('TEST USER ' || lbl || ': functional role=' || v1 || '; platform role=' || coalesce((select role from public.user_profile where id=(select uid from tu where label=lbl)), '?') || '; tab grants=' || coalesce((select jsonb_array_length(tab_access) from public.user_profile where id=(select uid from tu where label=lbl)), 0));
   end loop;
   perform pg_temp.as_user(u_a); r := public.overseer_portal_my_access(); reset role;
   res := res || ('access A: overseer=' || (r->>'is_overseer') || ' homes=' || jsonb_array_length(r->'homes') || ' open=' || (r->>'portal_open'));
@@ -286,11 +286,12 @@ begin
   ms := (extract(epoch from clock_timestamp() - t0) * 1000)::int; reset role;
   res := res || ('300 caregiver medication saves, audit OFF (as before): ' || ms || ' ms');
   alter table public.medication enable trigger trg_medication_audit_write;
+  cnt := (select count(*) from public.medication_audit where resident_id = r1);
   perform pg_temp.as_user(u_out); t0 := clock_timestamp();
   for n in 1..300 loop insert into public.medication (resident_id) values (r1); end loop;
   ms := (extract(epoch from clock_timestamp() - t0) * 1000)::int; reset role;
   res := res || ('300 caregiver medication saves, audit ON: ' || ms || ' ms');
-  res := res || ('audit rows written by that last batch: ' || (select count(*) from public.medication_audit where resident_id = r1 and acted_at >= t0));
+  res := res || ('audit rows written by that last batch: ' || ((select count(*) from public.medication_audit where resident_id = r1) - cnt) || ' (expect 300)');
 
   res := res || ('anon can run walkthrough_submit: ' || has_function_privilege('anon', 'public.walkthrough_submit(uuid)', 'execute'));
   res := res || ('anon can run overseer_today: ' || has_function_privilege('anon', 'public.overseer_today(uuid)', 'execute'));
@@ -299,5 +300,5 @@ begin
   res := res || ('anon select on walkthrough_answer: ' || has_table_privilege('anon', 'public.walkthrough_answer', 'select'));
   res := res || ('bucket public flag: ' || (select public::text from storage.buckets where id = 'walkthrough-photos'));
 
-  raise exception E'RESULTS\n%', array_to_string(res, E'\n');
+  insert into tt values ('res1', array_to_string(res, E'\n'));
 end $test$;

@@ -2,7 +2,7 @@
 -- supabase/migrations/20261201140500_overseer_portal_core.sql (same call). It always ends in RAISE EXCEPTION, so nothing persists.
 -- It borrows real login rows, gives them test roles INSIDE the transaction, and acts through the real `authenticated` role.
 
-create function pg_temp.as_user(u uuid) returns void language plpgsql as $$
+create or replace function pg_temp.as_user(u uuid) returns void language plpgsql as $$
 begin
   perform set_config('request.jwt.claims', json_build_object('sub', u, 'role', 'authenticated')::text, true);
   set local role authenticated;
@@ -25,6 +25,7 @@ begin
        and lower(email) not in (select lower(user_email) from public.functional_assignment where assigned_role = 'app_manager')
      order by created_at limit 7) s;
   select id into u_adm from public.user_profile where coalesce(is_active, false) and role = 'admin' order by created_at limit 1;
+  update public.user_profile set tab_access = '[]'::jsonb where id = any (ids);   -- test users hold ONLY the role given below, no borrowed tab grants
   u_a := ids[1]; u_b := ids[2]; u_lead := ids[3]; u_pio := ids[4]; u_mark := ids[5]; u_out := ids[6]; u_comp := ids[7];
   delete from public.functional_assignment where lower(user_email) = any (select lower(x) from unnest(ems) x);
   insert into public.functional_assignment (user_email, assigned_role) values
