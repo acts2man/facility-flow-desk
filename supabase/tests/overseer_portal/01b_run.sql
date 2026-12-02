@@ -5,7 +5,7 @@ declare
   f1 uuid; f2 uuid; r1 uuid; r2 uuid;
   i_rep uuid; i_shop uuid; i_clean uuid; i_mar uuid; i_safe uuid;
   wid uuid; wd uuid; wp uuid; r jsonb; r2j jsonb; n int; t_rep uuid; t_shop uuid; t_mar uuid; ncontact uuid;
-  k uuid := gen_random_uuid(); pth text; v_thu date; v1 text; v2 text; lbl text; u uuid; cnt bigint; ms int; t0 timestamptz;
+  k uuid := gen_random_uuid(); pth text; v_thu date; v1 text; v2 text; lbl2 text; c1 bigint; c2 bigint; c3 bigint; lbl text; u uuid; cnt bigint; ms int; t0 timestamptz;
 begin
   select uid into u_adm from tu where label='adm'; select uid into u_a from tu where label='A'; select uid into u_b from tu where label='B';
   select uid into u_lead from tu where label='lead'; select uid into u_pio from tu where label='pio'; select uid into u_mark from tu where label='mark';
@@ -217,11 +217,11 @@ begin
   -- ===================== migration 2: home-scoped resident access =====================
   foreach lbl in array array['lead','comp','out','A','B'] loop
     select uid into u from tu where label = lbl;
+    v1 := (select v from tt where k='before.'||lbl||'.contacts'); v2 := (select v from tt where k='before.'||lbl||'.transport'); lbl2 := (select v from tt where k='before.'||lbl||'.lic602');
     perform pg_temp.as_user(u);
-    res := res || ('READABLE after migration 2, seat ' || lbl || ': contacts before=' || (select v from tt where k='before.'||lbl||'.contacts') || ' after=' || (select count(*) from public.resident_contact)
-      || ' | transport before=' || (select v from tt where k='before.'||lbl||'.transport') || ' after=' || (select count(*) from public.resident_transportation)
-      || ' | lic602 before=' || (select v from tt where k='before.'||lbl||'.lic602') || ' after=' || (select count(*) from public.lic602_record));
+    c1 := (select count(*) from public.resident_contact); c2 := (select count(*) from public.resident_transportation); c3 := (select count(*) from public.lic602_record);
     reset role;
+    res := res || ('READABLE after migration 2, seat ' || lbl || ': contacts before=' || v1 || ' after=' || c1 || ' | transport before=' || v2 || ' after=' || c2 || ' | lic602 before=' || lbl2 || ' after=' || c3);
   end loop;
   -- A adds and edits for a resident in her own home; cannot delete
   perform pg_temp.as_user(u_a);

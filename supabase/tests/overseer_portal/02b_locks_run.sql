@@ -9,24 +9,24 @@ begin
   end loop;
   -- ten seats that are NOT overseers must read exactly what they read before
   for r in select * from lu where label not in ('A','B') order by label loop
-    perform pg_temp.as_user(r.uid);
     foreach tbl in array array['resident','resident_note','assignment','medication','medication_log','resident_document','resident_alert','resident_health_flag','resident_hold_event','resident_billing_flag','insurance_policy','bed','room','accounting_invoice'] loop
-      execute format('select count(*) from public.%I', tbl) into n;
       select v into v_before from lt where k = 'before.' || r.label || '.' || tbl;
+      perform pg_temp.as_user(r.uid);
+      execute format('select count(*) from public.%I', tbl) into n;
+      reset role;
       if v_before = n::text then ok := ok + 1; else bad := bad + 1; res := res || ('MISMATCH seat ' || r.label || ' table ' || tbl || ' before=' || v_before || ' after=' || n); end if;
     end loop;
-    reset role;
   end loop;
   res := res || ('NON-OVERSEER seats x tables compared: ' || (ok + bad) || ', identical: ' || ok || ', different: ' || bad);
   -- the overseers: before and after, and the leak test
   for r in select * from lu where label in ('A','B') order by label loop
-    perform pg_temp.as_user(r.uid);
     foreach tbl in array array['resident','resident_note','assignment','medication','medication_log','resident_document','resident_alert','resident_health_flag','resident_hold_event','resident_billing_flag','insurance_policy','bed','room','accounting_invoice'] loop
-      execute format('select count(*) from public.%I', tbl) into n;
       select v into v_before from lt where k = 'before.' || r.label || '.' || tbl;
+      perform pg_temp.as_user(r.uid);
+      execute format('select count(*) from public.%I', tbl) into n;
+      reset role;
       res := res || ('OVERSEER ' || r.label || ' ' || tbl || ': before=' || v_before || ' after=' || n);
     end loop;
-    reset role;
   end loop;
   -- every resident row an overseer can still read has an active assignment in one of her homes; and the two never overlap
   perform pg_temp.as_user((select uid from lu where label='A'));

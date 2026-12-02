@@ -9,7 +9,7 @@ create temp table lt (k text primary key, v text);
 do $s$
 declare ids uuid[]; ems text[]; roles text[] := array['home_overseer','home_overseer','executive_director','compliance_manager','accounting_manager','placement_agent','home_director','resident_services_coordinator','office_manager','home_admin','caregiver','it_department'];
         labels text[] := array['A','B','exec','comp','acct','placement','homedir','rsc','office','homeadmin','caregiver','it'];
-        i int; f1 uuid; f2 uuid; tbl text; u uuid;
+        i int; f1 uuid; f2 uuid; tbl text; u uuid; n bigint;
 begin
   select array_agg(id), array_agg(email) into ids, ems from (
     select id, email from public.user_profile where coalesce(is_active, false) and email is not null and role is distinct from 'admin'
@@ -26,10 +26,11 @@ begin
   insert into public.user_facility_access (user_id, user_email, facility_id) values (ids[1], ems[1], f1), (ids[2], ems[2], f2);
   insert into lt values ('f1', f1::text), ('f2', f2::text);
   for i in 1..12 loop
-    perform pg_temp.as_user(ids[i]);
     foreach tbl in array array['resident','resident_note','assignment','medication','medication_log','resident_document','resident_alert','resident_health_flag','resident_hold_event','resident_billing_flag','insurance_policy','bed','room','accounting_invoice'] loop
-      execute format('insert into lt select %L, count(*)::text from public.%I', 'before.' || labels[i] || '.' || tbl, tbl);
+      perform pg_temp.as_user(ids[i]);
+      execute format('select count(*) from public.%I', tbl) into n;
+      reset role;
+      insert into lt values ('before.' || labels[i] || '.' || tbl, n::text);
     end loop;
-    reset role;
   end loop;
 end $s$;

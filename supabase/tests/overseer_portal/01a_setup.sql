@@ -17,7 +17,7 @@ declare
   res text[] := '{}';
   ids uuid[]; ems text[]; u_adm uuid; u_a uuid; u_b uuid; u_lead uuid; u_pio uuid; u_mark uuid; u_out uuid; u_comp uuid;
   f1 uuid; f2 uuid; hn1 text;
-  i_rep uuid; i_shop uuid; i_clean uuid; i_mar uuid; i_safe uuid; n bigint; lbl text; u uuid;
+  i_rep uuid; i_shop uuid; i_clean uuid; i_mar uuid; i_safe uuid; n bigint; lbl text; u uuid; c1 bigint; c2 bigint; c3 bigint;
 begin
   select array_agg(id), array_agg(email) into ids, ems from (
     select id, email from public.user_profile
@@ -60,9 +60,8 @@ begin
   foreach lbl in array array['lead','comp','out','A','B'] loop
     select uid into u from tu where label = lbl;
     perform pg_temp.as_user(u);
-    insert into tt select 'before.'||lbl||'.contacts', (select count(*) from public.resident_contact)::text;
-    insert into tt select 'before.'||lbl||'.transport', (select count(*) from public.resident_transportation)::text;
-    insert into tt select 'before.'||lbl||'.lic602', (select count(*) from public.lic602_record)::text;
+    c1 := (select count(*) from public.resident_contact); c2 := (select count(*) from public.resident_transportation); c3 := (select count(*) from public.lic602_record);
     reset role;
+    insert into tt values ('before.'||lbl||'.contacts', c1::text), ('before.'||lbl||'.transport', c2::text), ('before.'||lbl||'.lic602', c3::text);
   end loop;
 end $setup$;
