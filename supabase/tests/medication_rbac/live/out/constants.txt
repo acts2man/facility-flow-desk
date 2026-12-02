@@ -1,0 +1,18 @@
+# constants for the live dry-run batch (built 2026-12-02T04:38:30Z, repo commit 6354d444)
+# key | bytes | md5 | sha256
+1_ovr_core_helpers.sql | 1468 | 04b6dca041dceb173a6bbc83c88ef84b | e6122763268ba1f4bcb899f6271f1f8d6d3307a8e147652c060604c8ab1f500b
+2_ovr_m2_access_fn.sql | 985 | 5eea7fe0965cae1246a8080d33cfcc07 | 4140e209ecca218ca930106b4f31fb0faee60cda56bb68c83d94321152709ba8
+3_ovr_m2_audit.sql | 5280 | e377c58ec599d25967d097bc4c037be1 | 2a40fa1ef358065cb136c075a4c9ed95623017adc3ff134139fa63e8d7abef59
+4_ovr_m3_wrappers.sql | 1880 | 72aa159b19f53532a25c1c2705317350 | 244976e5f0cbb6046599427408ec31bcddf04e12a9afb9a4a84b0cda21dde070
+5_ovr_m3_lock_medication_only.sql | 715 | 6d755aac9513e30039fa7d24d591132c | 86ce656d67e12ff415217f703704a7dcaf0df57bb6c302c3f4ee863cea73490f
+6_mine.sql | 7735 | 87337ef36b6b79b399a7808bfe1392fd | 8754a2e3f676c0b26ec006baf3d550526b2e3a47f1d99acb8bde77e401d8f35d
+WHOLE BATCH FILE medication_rbac_live_batch.sql | 57380 | 74bbafee2d8babd4ab39cfb62ffd2d25 | d48fdd26f19cafc52d204e6add782fe6f8f04220f4281115970c36d6f28fb2b8
+
+# Recompute them YOURSELF (no script of mine involved). Run from the repository root:
+md5sum    supabase/migrations/20261204000000_medication_rbac_policies.sql ; sha256sum supabase/migrations/20261204000000_medication_rbac_policies.sql     # must equal 6_mine.sql
+awk '/^create or replace function public\.(overseer__role|overseer__is_overseer|overseer__my_homes|overseer__home_ok)\(/{p=1} p{print} p&&/^\$\$;/{p=0}' supabase/migrations/*_overseer_portal_core.sql > /tmp/f1.sql; echo 'revoke all on function public.overseer__role(), public.overseer__is_overseer(), public.overseer__my_homes(), public.overseer__home_ok(uuid) from public;' >> /tmp/f1.sql; md5sum /tmp/f1.sql; sha256sum /tmp/f1.sql     # 1_ovr_core_helpers
+awk '/^-- ── 1\./{p=1} /^-- ── 2\./{p=0} p' supabase/migrations/*_overseer_portal_resident_access.sql | tee /tmp/f2.sql | md5sum; sha256sum /tmp/f2.sql     # 2_ovr_m2_access_fn
+awk '/^-- ── 3\./{p=1} /^notify pgrst/{p=0} p' supabase/migrations/*_overseer_portal_resident_access.sql | tee /tmp/f3.sql | md5sum; sha256sum /tmp/f3.sql     # 3_ovr_m2_audit
+awk '/^-- Granted wrappers/{p=1} /^-- Tables keyed by resident_id/{p=0} p' supabase/migrations/*_overseer_portal_database_locks.sql | tee /tmp/f4.sql | md5sum; sha256sum /tmp/f4.sql     # 4_ovr_m3_wrappers
+awk '/^-- Tables keyed by resident_id/{p=1} p{print} p&&/^end \$lock\$;/{p=0}' supabase/migrations/*_overseer_portal_database_locks.sql | perl -0pe "s/array\['resident_note',.*?'insurance_policy'\]/array['medication', 'medication_log']/s" | tee /tmp/f5.sql | md5sum; sha256sum /tmp/f5.sql     # 5_ovr_m3_lock_medication_only
+md5sum supabase/tests/medication_rbac/live/out/medication_rbac_live_batch.sql ; sha256sum supabase/tests/medication_rbac/live/out/medication_rbac_live_batch.sql     # the whole batch file

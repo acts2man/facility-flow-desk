@@ -1,0 +1,316 @@
+# Local rehearsal of the live dry-run batch, run on a THROWAWAY cluster (nothing touched Supabase). Built from repo commit 6354d444.
+# Part 1: the rehearsal script's own checks
+baseline state hash: b2f7a3a72a09516f59517e16f5115eba
+
+=== 1. THE REAL BATCH, run as one simple query (how the Supabase tool sends it)
+CREATE TABLE
+CREATE FUNCTION
+...
+   FINISHED CORRECTLY lines: 1   END OF REPORT lines: 1   ERROR lines: 1
+   state hash after the run: b2f7a3a72a09516f59517e16f5115eba  (UNCHANGED)
+
+=== 2. every matrix cell vs the earlier proof (S0 and S2, the 20 shared seats x the 21 shared cases)
+   seats compared: 20   cells compared: 840   differing cells: 0
+   seats only in the new run: []  only in the old: ['padmin', 'inactive']
+
+=== 3. the report the batch prints (everything but the matrices)
+CREATE TABLE
+CREATE FUNCTION
+CREATE TRIGGER
+INSERT 0 1
+SET
+SET
+CREATE TABLE
+CREATE TABLE
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+DO
+CREATE SCHEMA
+GRANT
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+NOTICE:  policy "medication_audit_select" for relation "public.medication_audit" does not exist, skipping
+CREATE FUNCTION
+NOTICE:  policy "medication_audit_failure_select" for relation "public.medication_audit_failure" does not exist, skipping
+NOTICE:  trigger "trg_medication_audit_write" for relation "public.medication" does not exist, skipping
+NOTICE:  trigger "trg_medication_log_audit_write" for relation "public.medication_log" does not exist, skipping
+NOTICE:  trigger "trg_medication_audit_append_only" for relation "public.medication_audit" does not exist, skipping
+NOTICE:  policy "medication_overseer_home_lock" for relation "public.medication" does not exist, skipping
+NOTICE:  policy "medication_log_overseer_home_lock" for relation "public.medication_log" does not exist, skipping
+NOTICE:  policy "medication_select" for relation "public.medication" does not exist, skipping
+NOTICE:  policy "medication_insert" for relation "public.medication" does not exist, skipping
+NOTICE:  policy "medication_update" for relation "public.medication" does not exist, skipping
+NOTICE:  policy "medication_log_select" for relation "public.medication_log" does not exist, skipping
+NOTICE:  policy "medication_log_insert" for relation "public.medication_log" does not exist, skipping
+NOTICE:  policy "medication_log_update" for relation "public.medication_log" does not exist, skipping
+CREATE FUNCTION
+ERROR:  MEDICATION-RBAC LIVE DRY RUN FINISHED CORRECTLY (rolled back, nothing persisted)
+
+== PRE-FLIGHT AND HASHES
+text ovr_core_helpers: 1468 bytes  md5 04b6dca041dceb173a6bbc83c88ef84b  sha256 e6122763268ba1f4bcb899f6271f1f8d6d3307a8e147652c060604c8ab1f500b
+text ovr_m2_access_fn: 985 bytes  md5 5eea7fe0965cae1246a8080d33cfcc07  sha256 4140e209ecca218ca930106b4f31fb0faee60cda56bb68c83d94321152709ba8
+text ovr_m2_audit: 5280 bytes  md5 e377c58ec599d25967d097bc4c037be1  sha256 2a40fa1ef358065cb136c075a4c9ed95623017adc3ff134139fa63e8d7abef59
+text ovr_m3_wrappers: 1880 bytes  md5 72aa159b19f53532a25c1c2705317350  sha256 244976e5f0cbb6046599427408ec31bcddf04e12a9afb9a4a84b0cda21dde070
+text ovr_m3_lock_medication_only: 715 bytes  md5 6d755aac9513e30039fa7d24d591132c  sha256 86ce656d67e12ff415217f703704a7dcaf0df57bb6c302c3f4ee863cea73490f
+text mine: 7735 bytes  md5 87337ef36b6b79b399a7808bfe1392fd  sha256 8754a2e3f676c0b26ec006baf3d550526b2e3a47f1d99acb8bde77e401d8f35d
+current_user / session_user: postgres / postgres
+other sessions holding or waiting for locks on medication, medication_log, functional_assignment: 0
+medication rows: 0
+medication_log rows: 1
+ledger max / my stamp: 20261202090000 / 20261204000000
+borrowable logins (pool): 8
+real homes with an active resident: 5
+pool size / login seats / passes: 8 / 18 / 3
+homes used (home numbers, not names): 1 and 11
+unplaced resident r3: real resident with no active assignment
+REAL functional_assignment rows of the borrowed logins, before any change (removed inside the transaction, restored by the rollback): 8
+REAL user_facility_access rows of the borrowed logins, before any change: 1
+user_profile rows written: 0 (never touched)
+executed ovr_core_helpers: hash re-checked, ok
+executed ovr_m2_access_fn: hash re-checked, ok
+executed ovr_m2_audit: hash re-checked, ok
+executed ovr_m3_wrappers: hash re-checked, ok
+executed ovr_m3_lock_medication_only: hash re-checked, ok
+executed mine: hash re-checked, ok
+
+== WHAT THE SETUP WROTE, SUMMED OVER ALL 7 RELABELS (3 passes x 2 states + the audit seats; later relabels delete the earlier TEST rows; all rolled back)
+functional_assignment rows deleted (real rows of the borrowed logins): 42
+user_facility_access rows deleted: 5
+functional_assignment rows inserted (test roles): 36
+user_facility_access rows inserted (overseers): 5
+
+== MATRIX S0_live_today  (rN = N rows seen, ok = insert allowed, nK = K rows touched, X = refused 42501)
+
+== MATRIX S2_with_pr_c
+
+== CHANGES S0 -> S2 (CHG = at least one case in that table/command differs)
+seats=20  (seat,table,command) pairs=160  pairs changed=106  cases compared=420  cases changed=259
+pairs changed by command: DELETE=36  INSERT=28  SELECT=14  UPDATE=28
+seat          M.SEL   M.INS   M.UPD   M.DEL   L.SEL   L.INS   L.UPD   L.DEL    changed
+exec          .       .       .       CHG     .       CHG     CHG     CHG      4
+appmgr        .       .       .       CHG     .       CHG     CHG     CHG      4
+
+=== 4. BREAK THE BATCH SEVEN WAYS. Each must stop with its own message and leave the database exactly as it was.
+[N1 one byte of my migration changed (constants untouched)]
+ERROR:  MEDICATION-RBAC STOP: HASH MISMATCH, nothing executed:
+   -> state: UNCHANGED
+[N2 sha256 constant wrong, md5 right]
+ERROR:  MEDICATION-RBAC STOP: HASH MISMATCH, nothing executed:
+   -> state: UNCHANGED
+[N2b md5 constant wrong, sha256 right]
+ERROR:  MEDICATION-RBAC STOP: HASH MISMATCH, nothing executed:
+   -> state: UNCHANGED
+[N3 another session has medication locked]
+ERROR:  MEDICATION-RBAC STOP: 1 other session(s) hold or wait for locks on medication, medication_log or functional_assignment; nothing was changed
+   -> state: UNCHANGED
+[N4 only 3 borrowable logins]
+ERROR:  MEDICATION-RBAC STOP: only 3 borrowable logins; need at least 5
+   -> state: UNCHANGED
+[N5 overseer__role() already exists]
+ERROR:  MEDICATION-RBAC STOP: these functions already exist: public.overseer__role()
+   -> state: UNCHANGED
+[N6 ledger already holds a later version]
+ERROR:  MEDICATION-RBAC STOP: the ledger max 20261204000001 is not earlier than my stamp 20261204000000
+   -> state: UNCHANGED
+[N7 final RAISE removed (simulates a cut-off send)]
+   planned-raise lines left: 0
+ERROR:  COMMIT BLOCKED: the planned final error never ran, so nothing was allowed to commit
+   -> state: UNCHANGED
+
+REHEARSAL DONE
+
+# Part 2: the full text the batch ended with (the planned error), matrices included
+CREATE TABLE
+CREATE FUNCTION
+CREATE TRIGGER
+INSERT 0 1
+SET
+SET
+CREATE TABLE
+CREATE TABLE
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+DO
+CREATE SCHEMA
+GRANT
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+CREATE TABLE
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+NOTICE:  policy "medication_audit_select" for relation "public.medication_audit" does not exist, skipping
+CREATE FUNCTION
+NOTICE:  policy "medication_audit_failure_select" for relation "public.medication_audit_failure" does not exist, skipping
+NOTICE:  trigger "trg_medication_audit_write" for relation "public.medication" does not exist, skipping
+NOTICE:  trigger "trg_medication_log_audit_write" for relation "public.medication_log" does not exist, skipping
+NOTICE:  trigger "trg_medication_audit_append_only" for relation "public.medication_audit" does not exist, skipping
+NOTICE:  policy "medication_overseer_home_lock" for relation "public.medication" does not exist, skipping
+NOTICE:  policy "medication_log_overseer_home_lock" for relation "public.medication_log" does not exist, skipping
+NOTICE:  policy "medication_select" for relation "public.medication" does not exist, skipping
+NOTICE:  policy "medication_insert" for relation "public.medication" does not exist, skipping
+NOTICE:  policy "medication_update" for relation "public.medication" does not exist, skipping
+NOTICE:  policy "medication_log_select" for relation "public.medication_log" does not exist, skipping
+NOTICE:  policy "medication_log_insert" for relation "public.medication_log" does not exist, skipping
+NOTICE:  policy "medication_log_update" for relation "public.medication_log" does not exist, skipping
+CREATE FUNCTION
+ERROR:  MEDICATION-RBAC LIVE DRY RUN FINISHED CORRECTLY (rolled back, nothing persisted)
+
+== PRE-FLIGHT AND HASHES
+text ovr_core_helpers: 1468 bytes  md5 04b6dca041dceb173a6bbc83c88ef84b  sha256 e6122763268ba1f4bcb899f6271f1f8d6d3307a8e147652c060604c8ab1f500b
+text ovr_m2_access_fn: 985 bytes  md5 5eea7fe0965cae1246a8080d33cfcc07  sha256 4140e209ecca218ca930106b4f31fb0faee60cda56bb68c83d94321152709ba8
+text ovr_m2_audit: 5280 bytes  md5 e377c58ec599d25967d097bc4c037be1  sha256 2a40fa1ef358065cb136c075a4c9ed95623017adc3ff134139fa63e8d7abef59
+text ovr_m3_wrappers: 1880 bytes  md5 72aa159b19f53532a25c1c2705317350  sha256 244976e5f0cbb6046599427408ec31bcddf04e12a9afb9a4a84b0cda21dde070
+text ovr_m3_lock_medication_only: 715 bytes  md5 6d755aac9513e30039fa7d24d591132c  sha256 86ce656d67e12ff415217f703704a7dcaf0df57bb6c302c3f4ee863cea73490f
+text mine: 7735 bytes  md5 87337ef36b6b79b399a7808bfe1392fd  sha256 8754a2e3f676c0b26ec006baf3d550526b2e3a47f1d99acb8bde77e401d8f35d
+current_user / session_user: postgres / postgres
+other sessions holding or waiting for locks on medication, medication_log, functional_assignment: 0
+medication rows: 0
+medication_log rows: 1
+ledger max / my stamp: 20261202090000 / 20261204000000
+borrowable logins (pool): 8
+real homes with an active resident: 5
+pool size / login seats / passes: 8 / 18 / 3
+homes used (home numbers, not names): 1 and 11
+unplaced resident r3: real resident with no active assignment
+REAL functional_assignment rows of the borrowed logins, before any change (removed inside the transaction, restored by the rollback): 8
+REAL user_facility_access rows of the borrowed logins, before any change: 1
+user_profile rows written: 0 (never touched)
+executed ovr_core_helpers: hash re-checked, ok
+executed ovr_m2_access_fn: hash re-checked, ok
+executed ovr_m2_audit: hash re-checked, ok
+executed ovr_m3_wrappers: hash re-checked, ok
+executed ovr_m3_lock_medication_only: hash re-checked, ok
+executed mine: hash re-checked, ok
+
+== WHAT THE SETUP WROTE, SUMMED OVER ALL 7 RELABELS (3 passes x 2 states + the audit seats; later relabels delete the earlier TEST rows; all rolled back)
+functional_assignment rows deleted (real rows of the borrowed logins): 42
+user_facility_access rows deleted: 5
+functional_assignment rows inserted (test roles): 36
+user_facility_access rows inserted (overseers): 5
+
+== MATRIX S0_live_today  (rN = N rows seen, ok = insert allowed, nK = K rows touched, X = refused 42501)
+ord seat         | M.sel    M.ins_r1 M.ins_r2 M.ins_r3 M.upd_r1 M.upd_r2 M.stop_r1M.move_r1_r2M.del_r1 M.del_r2 L.sel    L.ins_r1 L.ins_r2 L.ins_mismL.ins_orphL.upd_r1 L.upd_r2 L.upd_orphL.move_mismL.del_r1 L.del_r2 L.sel_all
+1   exec         | r3       ok       ok       ok       n1       n1       n1       n1       n1       n1       r3       ok       ok       ok       ok       n1       n1       n1       n1       n1       n1       r4       
+2   appmgr       | r3       ok       ok       ok       n1       n1       n1       n1       n1       n1       r3       ok       ok       ok       ok       n1       n1       n1       n1       n1       n1       r4       
+3   homedir      | r3       ok       ok       ok       n1       n1       n1       n1       n1       n1       r3       ok       ok       ok       ok       n1       n1       n1       n1       n1       n1       r4       
+4   teamlead     | r3       ok       ok       ok       n1       n1       n1       n1       n1       n1       r3       ok       ok       ok       ok       n1       n1       n1       n1       n1       n1       r4       
+5   rsc          | r3       ok       ok       ok       n1       n1       n1       n1       n1       n1       r3       ok       ok       ok       ok       n1       n1       n1       n1       n1       n1       r4       
+6   office       | r3       ok       ok       ok       n1       n1       n1       n1       n1       n1       r3       ok       ok       ok       ok       n1       n1       n1       n1       n1       n1       r4       
+7   overseerA    | r3       ok       ok       ok       n1       n1       n1       n1       n1       n1       r3       ok       ok       ok       ok       n1       n1       n1       n1       n1       n1       r4       
+8   overseerB    | r3       ok       ok       ok       n1       n1       n1       n1       n1       n1       r3       ok       ok       ok       ok       n1       n1       n1       n1       n1       n1       r4       
+9   homeadmin    | r3       ok       ok       ok       n1       n1       n1       n1       n1       n1       r3       ok       ok       ok       ok       n1       n1       n1       n1       n1       n1       r4       
+10  caregiver    | r3       ok       ok       ok       n1       n1       n1       n1       n1       n1       r3       ok       ok       ok       ok       n1       n1       n1       n1       n1       n1       r4       
+11  placement    | r3       ok       ok       ok       n1       n1       n1       n1       n1       n1       r3       ok       ok       ok       ok       n1       n1       n1       n1       n1       n1       r4       
+12  acctmgr      | r3       ok       ok       ok       n1       n1       n1       n1       n1       n1       r3       ok       ok       ok       ok       n1       n1       n1       n1       n1       n1       r4       
+13  it           | r3       ok       ok       ok       n1       n1       n1       n1       n1       n1       r3       ok       ok       ok       ok       n1       n1       n1       n1       n1       n1       r4       
+14  nofunc       | r3       ok       ok       ok       n1       n1       n1       n1       n1       n1       r3       ok       ok       ok       ok       n1       n1       n1       n1       n1       n1       r4       
+15  borrow_view  | r3       ok       ok       ok       n1       n1       n1       n1       n1       n1       r3       ok       ok       ok       ok       n1       n1       n1       n1       n1       n1       r4       
+16  borrow_edit  | r3       ok       ok       ok       n1       n1       n1       n1       n1       n1       r3       ok       ok       ok       ok       n1       n1       n1       n1       n1       n1       r4       
+17  mixed        | r3       ok       ok       ok       n1       n1       n1       n1       n1       n1       r3       ok       ok       ok       ok       n1       n1       n1       n1       n1       n1       r4       
+18  legacy       | r3       ok       ok       ok       n1       n1       n1       n1       n1       n1       r3       ok       ok       ok       ok       n1       n1       n1       n1       n1       n1       r4       
+19  anon         | X        X        X        X        X        X        X        X        X        X        X        X        X        X        X        X        X        X        X        X        X        X        
+20  service_role | r3       ok       ok       ok       n1       n1       n1       n1       n1       n1       r3       ok       ok       ok       ok       n1       n1       n1       n1       n1       n1       r4       
+
+== MATRIX S2_with_pr_c
+ord seat         | M.sel    M.ins_r1 M.ins_r2 M.ins_r3 M.upd_r1 M.upd_r2 M.stop_r1M.move_r1_r2M.del_r1 M.del_r2 L.sel    L.ins_r1 L.ins_r2 L.ins_mismL.ins_orphL.upd_r1 L.upd_r2 L.upd_orphL.move_mismL.del_r1 L.del_r2 L.sel_all
+1   exec         | r3       ok       ok       ok       n1       n1       n1       n1       X        X        r3       ok       ok       X        X        n1       n1       X        X        X        X        r4       
+2   appmgr       | r3       ok       ok       ok       n1       n1       n1       n1       X        X        r3       ok       ok       X        X        n1       n1       X        X        X        X        r4       
+3   homedir      | r3       ok       ok       ok       n1       n1       n1       n1       X        X        r3       ok       ok       X        X        n1       n1       X        X        X        X        r4       
+4   teamlead     | r3       ok       ok       ok       n1       n1       n1       n1       X        X        r3       ok       ok       X        X        n1       n1       X        X        X        X        r4       
+5   rsc          | r3       ok       ok       ok       n1       n1       n1       n1       X        X        r3       ok       ok       X        X        n1       n1       X        X        X        X        r4       
+6   office       | r3       ok       ok       ok       n1       n1       n1       n1       X        X        r3       ok       ok       X        X        n1       n1       X        X        X        X        r4       
+7   overseerA    | r1       ok       X        X        n1       n0       n1       X        X        X        r2       ok       X        X        X        n1       n0       X        X        X        X        r3       
+8   overseerB    | r1       X        ok       X        n0       n1       n0       n0       X        X        r1       X        ok       X        X        n0       n1       n0       n0       X        X        r1       
+9   homeadmin    | r3       X        X        X        n0       n0       n0       n0       X        X        r3       X        X        X        X        n0       n0       n0       n0       X        X        r4       
+10  caregiver    | r3       X        X        X        n0       n0       n0       n0       X        X        r3       X        X        X        X        n0       n0       n0       n0       X        X        r4       
+11  placement    | r0       X        X        X        n0       n0       n0       n0       X        X        r0       X        X        X        X        n0       n0       n0       n0       X        X        r0       
+12  acctmgr      | r0       X        X        X        n0       n0       n0       n0       X        X        r0       X        X        X        X        n0       n0       n0       n0       X        X        r0       
+13  it           | r0       X        X        X        n0       n0       n0       n0       X        X        r0       X        X        X        X        n0       n0       n0       n0       X        X        r0       
+14  nofunc       | r0       X        X        X        n0       n0       n0       n0       X        X        r0       X        X        X        X        n0       n0       n0       n0       X        X        r0       
+15  borrow_view  | r3       X        X        X        n0       n0       n0       n0       X        X        r3       X        X        X        X        n0       n0       n0       n0       X        X        r4       
+16  borrow_edit  | r3       ok       ok       ok       n1       n1       n1       n1       X        X        r3       ok       ok       X        X        n1       n1       X        X        X        X        r4       
+17  mixed        | r3       ok       ok       ok       n1       n1       n1       n1       X        X        r3       ok       ok       X        X        n1       n1       X        X        X        X        r4       
+18  legacy       | r0       X        X        X        n0       n0       n0       n0       X        X        r0       X        X        X        X        n0       n0       n0       n0       X        X        r0       
+19  anon         | X        X        X        X        X        X        X        X        X        X        X        X        X        X        X        X        X        X        X        X        X        X        
+20  service_role | r3       ok       ok       ok       n1       n1       n1       n1       n1       n1       r3       ok       ok       ok       ok       n1       n1       n1       n1       n1       n1       r4       
+
+== CHANGES S0 -> S2 (CHG = at least one case in that table/command differs)
+seats=20  (seat,table,command) pairs=160  pairs changed=106  cases compared=420  cases changed=259
+pairs changed by command: DELETE=36  INSERT=28  SELECT=14  UPDATE=28
+seat          M.SEL   M.INS   M.UPD   M.DEL   L.SEL   L.INS   L.UPD   L.DEL    changed
+exec          .       .       .       CHG     .       CHG     CHG     CHG      4
+appmgr        .       .       .       CHG     .       CHG     CHG     CHG      4
+homedir       .       .       .       CHG     .       CHG     CHG     CHG      4
+teamlead      .       .       .       CHG     .       CHG     CHG     CHG      4
+rsc           .       .       .       CHG     .       CHG     CHG     CHG      4
+office        .       .       .       CHG     .       CHG     CHG     CHG      4
+overseerA     CHG     CHG     CHG     CHG     CHG     CHG     CHG     CHG      8
+overseerB     CHG     CHG     CHG     CHG     CHG     CHG     CHG     CHG      8
+homeadmin     .       CHG     CHG     CHG     .       CHG     CHG     CHG      6
+caregiver     .       CHG     CHG     CHG     .       CHG     CHG     CHG      6
+placement     CHG     CHG     CHG     CHG     CHG     CHG     CHG     CHG      8
+acctmgr       CHG     CHG     CHG     CHG     CHG     CHG     CHG     CHG      8
+it            CHG     CHG     CHG     CHG     CHG     CHG     CHG     CHG      8
+nofunc        CHG     CHG     CHG     CHG     CHG     CHG     CHG     CHG      8
+borrow_view   .       CHG     CHG     CHG     .       CHG     CHG     CHG      6
+borrow_edit   .       .       .       CHG     .       CHG     CHG     CHG      4
+mixed         .       .       .       CHG     .       CHG     CHG     CHG      4
+legacy        CHG     CHG     CHG     CHG     CHG     CHG     CHG     CHG      8
+anon          .       .       .       .       .       .       .       .        0
+service_role  .       .       .       .       .       .       .       .        0
+
+== MAR AUDIT RE-CHECK (S2)
+AUDIT: rows in medication_audit before these writes = 0
+AUDIT: executive delete attempt -> refused(42501) ; audit rows before=6 after=6 (no row written)
+AUDIT: medication      delete  rows=2  by_exec=0  by_overseerA=0  no_login=2
+AUDIT: medication      insert  rows=2  by_exec=1  by_overseerA=1  no_login=0
+AUDIT: medication      update  rows=1  by_exec=1  by_overseerA=0  no_login=0
+AUDIT: medication_log  delete  rows=2  by_exec=0  by_overseerA=0  no_login=2
+AUDIT: medication_log  insert  rows=2  by_exec=1  by_overseerA=1  no_login=0
+AUDIT: medication_log  update  rows=1  by_exec=1  by_overseerA=0  no_login=0
+AUDIT: total rows now = 10 ; audit write failures recorded = 0
+AUDIT: update of audit rows by the owner -> refused(42501)
+AUDIT: delete of audit rows by a signed-in login -> refused(42501)
+AUDIT: audit triggers present on the two tables = 2
+
+== CATALOGUE IN S2
+medication | medication_insert | INSERT | permissive
+medication | medication_overseer_home_lock | ALL | RESTRICTIVE
+medication | medication_select | SELECT | permissive
+medication | medication_update | UPDATE | permissive
+medication_log | medication_log_insert | INSERT | permissive
+medication_log | medication_log_overseer_home_lock | ALL | RESTRICTIVE
+medication_log | medication_log_select | SELECT | permissive
+medication_log | medication_log_update | UPDATE | permissive
+authenticated privileges: medication=INSERT,SELECT,UPDATE medication_log=INSERT,SELECT,UPDATE ; delete allowed? medication=f medication_log=f ; anon select? f
+medication_access_level() executable by: anon=f authenticated=t service_role=t public=f
+
+END OF REPORT. If you can read this line, the planned error ran and the whole batch was rolled back.
+CONTEXT:  PL/pgSQL function inline_code_block line 139 at RAISE
