@@ -55,8 +55,8 @@ describe("TKT-01067: a ticket is not a how-to question because its author lacked
     // and it deliberately changes neither of the two files the complete fix would
     // otherwise want: the migration is blocked outright, and the permission map
     // is review-tier (the agent may write it, a person merges it).
-    expect(protectedReason("supabase/migrations/20261029132630_duplicate_person_check.sql")).not.toBeNull();
-    expect(changeTier("supabase/migrations/20261029132630_duplicate_person_check.sql")).toBe("blocked");
+    // A migration is review tier now: the agent may write it, a person merges it.
+    expect(changeTier("supabase/migrations/20261029132630_duplicate_person_check.sql")).toBe("review");
     expect(changeTier("src/lib/permissions.js")).toBe("review");
     expect(read("supabase/migrations/20261029132630_duplicate_person_check.sql")).toMatch(/hint\s*=\s*'duplicate_person'/);
   });
@@ -74,7 +74,7 @@ describe("a protected billing change: investigate yes, edit no, release no", () 
     // Since 2026-12-01 the reason is the file's effect, not its folder or name.
     expect(protectedReason("src/components/billing/InvoiceFormDialog.jsx")?.rule).toBe("billing-core");
     expect(protectedReason("src/lib/invoiceBalance.js")?.rule).toBe("billing-core");
-    expect(protectedReason("supabase/migrations/20260101000000_anything.sql")?.rule).toBe("billing-core");
+    expect(changeTier("supabase/migrations/20260101000000_anything.sql")).toBe("review");
     expect(reviewReason("src/lib/permissions.js")?.rule).toBe("oversight-control");
     expect(protectedReason("src/lib/permissions.js")).toBeNull();
     // And a payroll total or a payout screen is ordinary work now: neither

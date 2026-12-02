@@ -44,7 +44,7 @@ describe("guard hook decisions", () => {
     expect(decideWrite({ filePath: "src/lib/baaStatus.js", ...onBranch("claude/x") }).allow).toBe(true);
   });
   it("refuses protected, outside, .git and unusual paths even on a claude/ branch; allows temp files", () => {
-    for (const f of ["src/components/billing/PniTransactionDialog.jsx", ".github/workflows/a.yml", ".claude/settings.json", "scripts/agent/hooks/guard.mjs", "supabase/migrations/x.sql", "package.json", "CLAUDE.md", "../etc/passwd", "/etc/passwd", ".git/config"])
+    for (const f of ["src/components/billing/PniTransactionDialog.jsx", ".github/workflows/a.yml", ".claude/settings.json", "scripts/agent/hooks/guard.mjs", "package.json", "CLAUDE.md", "../etc/passwd", "/etc/passwd", ".git/config"])
       expect(decideWrite({ filePath: f, ...onBranch("claude/x") }).allow, f).toBe(false);
     expect(decideWrite({ filePath: path.join(os.tmpdir(), "scratch.txt"), ...onBranch("main") }).allow).toBe(true);
   });

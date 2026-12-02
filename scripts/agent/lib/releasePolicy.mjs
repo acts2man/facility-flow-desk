@@ -9,7 +9,7 @@
 // Everything else (migrations, billing/payroll, auth/permissions, resident data, secrets, CI, agent config, dependencies, deployment config, any protected path,
 // deletions, renames, binaries, symlinks) is held for a person.
 
-import { protectedReason, reviewReason, requiresManualBillingReview, unusualPathReason, matchesAny, ALWAYS_FORBIDDEN_ADDED, BILLING_DELIVERY_GLOBS } from "../../../infra/agent/lib/policy.mjs";
+import { protectedReason, reviewReason, requiresManualBillingReview, unusualPathReason, matchesAny, ALWAYS_FORBIDDEN_ADDED, BILLING_DELIVERY_GLOBS, MIGRATION_REVIEW_GLOBS } from "../../../infra/agent/lib/policy.mjs";
 import { scanText } from "../../../infra/agent/lib/secretScan.mjs";
 
 const REF_LINE = /(?:^|\n)care-hub-ref: ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})[ \t]*(?:\r?\n|$)/;
@@ -51,6 +51,15 @@ const PROTECTED_AUTOMATIC_OPERATIONS = /\b(?:recurringBillingRun|sweepMissedAdmi
 // only a bare `status:`.
 const BILLING_FIELD_WRITE = /(?:^|[{,\s])(?:total|subtotal|balance|amount|amount_due|payments_applied|credits_applied|write_offs_applied|invoice_number|period_start|period_end|due_date|rate_amount|payer_alias_id|llc_id|status)\s*:/;
 
+// A migration is review tier (the agent writes it, a person merges it) UNLESS
+// it touches resident billing, which stays blocked. A path cannot tell those
+// apart, so this reads the migration's own text: the billing tables, the
+// billing engine's functions, and the columns that move money or the schedule.
+//
+// Deliberately matched on the OBJECT name, not on a loose word: "billing" in a
+// comment does not trip it, `accounting_invoice` does.
+const MIGRATION_BILLING_OBJECT = /\b(?:accounting_invoice|accounting_payment|billing_profile|payer_alias|invoice_line_item|billing_audit_log|collection_case|collection_effort|intercompany_transfer|recurring_billing|generate_[a-z_]*invoice|claim_invoice_number|next_invoice_date|run_late_fees|recuperative|hold_notification|billing_calculation_method|billing_period_direction)\b/i;
+
 const lines = (patch) => String(patch ?? "").split("\n");
 const addedLines = (patch) => lines(patch).filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1));
 const changedLines = (patch) => lines(patch).filter(l => /^[+-]/.test(l) && !/^(?:\+\+\+|---) /.test(l)).map(l => l.slice(1));
@@ -77,7 +86,18 @@ export function classifyChange(files, policy) {
     // automatically. This blocker is what keeps "the agent may implement it"
     // from silently becoming "the agent may ship it".
     const rev = reviewReason(name);
-    if (rev) { add("HUMAN_MERGE_REQUIRED", `${name} (${rev.rule}): implemented by the agent, merged by a person`); continue; }
+    if (rev) {
+      // A migration that names a billing object is not review tier: it is the
+      // one kind of schema change that can start, stop or alter a resident's
+      // billing, so it is held as protected rather than merely human-merged.
+      if (rev.rule === "schema-change" && MIGRATION_BILLING_OBJECT.test(String(f.patch ?? ""))) {
+        const hit = MIGRATION_BILLING_OBJECT.exec(String(f.patch ?? ""))?.[0];
+        add("FILE_PROTECTED", `${name} (billing-core): the migration touches ${hit}`);
+        continue;
+      }
+      add("HUMAN_MERGE_REQUIRED", `${name} (${rev.rule}): implemented by the agent, merged by a person`);
+      continue;
+    }
     if (requiresManualBillingReview(name)) { add("MANUAL_BILLING_REVIEW", `${name} requires review before release`); continue; }
     if (f.status !== "added" && f.status !== "modified") { add("FILE_STATUS", `${name} is ${f.status} (only added or modified files can be released automatically)`); continue; }
     if (f.previous_filename) { add("FILE_STATUS", `${name} was renamed`); continue; }
