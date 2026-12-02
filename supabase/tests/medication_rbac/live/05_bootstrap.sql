@@ -1,5 +1,5 @@
 -- LIVE DRY RUN, part 1.5 of 4: the BOOTSTRAP. It is the only code in this batch that is not hash-checked by something else, so it is kept small.
--- It (1) proves part 0 really took effect (a typo there must STOP the batch, not weaken it), (2) verifies EVERY embedded text: the six migration texts AND
+-- It (1) proves part 0 really took effect (a typo there must STOP the batch, not weaken it), (2) verifies EVERY embedded text: the one migration text AND
 -- the three harness files (pre-flight, scaffold, run), md5 and sha256, and (3) only then runs the harness from the verified, stored text.
 -- Everything runs inside THIS one DO block, so the 50 s statement_timeout from part 0 covers the whole run.
 do $boot$
@@ -12,7 +12,7 @@ begin
      or (select count(*) from commit_guard) <> 1 then
     raise exception 'MEDICATION-RBAC STOP: the commit guard is not in force'; end if;
   select count(*) filter (where kind = 'ddl'), count(*) filter (where kind = 'harness') into n, n2 from rbac_texts;
-  if n <> 6 or n2 <> 3 then raise exception 'MEDICATION-RBAC STOP: expected 6 migration texts and 3 harness texts, found % and % (nothing executed)', n, n2; end if;
+  if n <> 1 or n2 <> 3 then raise exception 'MEDICATION-RBAC STOP: expected 1 migration text and 3 harness texts, found % and % (nothing executed)', n, n2; end if;
   for rec in select * from rbac_texts order by ord loop
     v_md5 := md5(rec.body); v_sha := encode(sha256(convert_to(rec.body, 'UTF8')), 'hex');
     if v_md5 <> rec.want_md5 or v_sha <> rec.want_sha256 then

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prove the medication RBAC migration on a THROWAWAY PostgreSQL cluster. Nothing touches the live database.
 #   ./scripts/verify-medication-rbac-sql.sh        (PostgreSQL refuses to run as root; as root this re-runs itself as `nobody`)
-# Three states, same 22 seats x 21 cases each:
+# Three states, same 25 seats x 27 cases each (the live dry run uses 23 seats and the first 25 cases):
 #   S0_live_today     = what production is right now (one open policy per table)
 #   S1_overseer_only  = after the overseer portal migrations 2 and 3 (the REAL files, unedited) and the four helper functions from migration 1
 #   S2_with_pr_c      = after 20261204000000_medication_rbac_policies.sql
@@ -42,6 +42,7 @@ run -q -f "$T/00_fixture.sql" >/dev/null
 run -q -f "$T/10_seats_and_data.sql" >/dev/null
 run -q -f "$T/20_battery.sql" >/dev/null
 run -q -f "$T/30_audit_and_report.sql" >/dev/null
+run -q -f "$T/40_extra_checks.sql" >/dev/null
 
 say "=== S0_live_today (fixture = production as read on 2026-12-02: one open policy per table)"
 q "select 'cases run: ' || rbac_t.run_state('S0_live_today')"
@@ -57,9 +58,13 @@ say "=== S2_with_pr_c (20261204000000_medication_rbac_policies.sql applied)"
 q "select 'cases run: ' || rbac_t.run_state('S2_with_pr_c')"
 
 for s in S0_live_today S1_overseer_only S2_with_pr_c; do
-  say ""; say "##### MATRIX $s   legend: rN = N rows visible | ok = insert allowed | nK = K rows touched | X = refused(42501) | X<code> = other refusal"
+  say ""; say "##### MATRIX $s   legend: rN = N rows visible | ok = insert allowed | nK = K rows touched | X = refused(42501) | B = refused(23001: medication has logs) | X<code> = other refusal"
   q "select * from rbac_t.matrix('$s')"
 done
+say ""; say "##### CASES: $(run -At -c "select string_agg(case_ord || '=' || case_name, '  ' order by case_ord) from rbac_t.cases()")"
+say ""; say "##### EXPECTATIONS (written from the rules, not copied from a run) vs the S2 matrix"
+EXP="$(run -At -c "select * from rbac_t.check_expected('S2_with_pr_c')")"; say "$EXP"
+echo "$EXP" | grep -q " 0 mismatches" || { say "FAIL: the S2 matrix does not match the expectations"; exit 1; }
 say ""; say "##### POLICIES AND GRANTS IN S2"
 q "select polrelid::regclass || ' | ' || polname || ' | ' || case polcmd when 'r' then 'SELECT' when 'a' then 'INSERT' when 'w' then 'UPDATE' when 'd' then 'DELETE' else 'ALL' end || ' | ' || case when polpermissive then 'permissive' else 'RESTRICTIVE' end from pg_policy where polrelid in ('public.medication'::regclass, 'public.medication_log'::regclass) order by 1"
 q "select 'grant ' || table_name || ' ' || grantee || ': ' || string_agg(privilege_type, ',' order by privilege_type) from information_schema.role_table_grants where table_schema='public' and table_name in ('medication','medication_log') and grantee in ('authenticated','anon','service_role') group by table_name, grantee order by 1"
@@ -70,6 +75,18 @@ say ""; say "##### CHANGES S1_overseer_only -> S2_with_pr_c (what THIS migration
 q "select * from rbac_t.totals('S1_overseer_only','S2_with_pr_c')"
 q "select * from rbac_t.diff_pairs('S1_overseer_only','S2_with_pr_c')"
 say ""; say "##### AUDIT RE-CHECK (S2)"
-q "select * from rbac_t.audit_check()"
+AUD="$(run -At -c "select * from rbac_t.audit_check()")"; say "$AUD"
+! echo "$AUD" | grep -q '^AUDIT FAIL' || { say "FAIL: an audit check failed"; exit 1; }
+say ""; say "##### EXTRA CHECKS (exact error text, privileges, grants, triggers, the screen's home rules)"
+XC="$(run -At -c "select * from rbac_t.extra_checks()")"; say "$XC"
+! echo "$XC" | grep -q '^FAIL' || { say "FAIL: an extra check failed"; exit 1; }
+say "extra checks: $(echo "$XC" | grep -c '^PASS') PASS, $(echo "$XC" | grep -c '^FAIL' || true) FAIL"
+say ""; say "##### ROLLBACK: the rollback file applied after the migration must put the tables back exactly where the overseer migrations alone leave them (S1)"
+run -q -f "$REPO/supabase/rollbacks/20261204000000_rollback_medication_rbac_policies.sql" >/dev/null
+q "select 'S3_after_rollback cases run: ' || rbac_t.run_state('S3_after_rollback')"
+RBD="$(run -At -c "select count(*) from rbac_t.diff_cases('S1_overseer_only','S3_after_rollback')")"; say "cases that differ S1_overseer_only -> S3_after_rollback: $RBD (must be 0)"
+RBL="$(run -At -c "select (select count(*) from pg_proc where pronamespace = 'public'::regnamespace and proname like 'medication%' and proname not like 'medication_audit%') || ' functions, ' || (select count(*) from pg_trigger t where not t.tgisinternal and t.tgrelid in ('public.medication'::regclass, 'public.medication_log'::regclass) and t.tgname not like '%audit%') || ' non-audit triggers, policies: ' || (select string_agg(polrelid::regclass || ':' || polname, ' ' order by polrelid::regclass::text, polname) from pg_policy where polrelid in ('public.medication'::regclass, 'public.medication_log'::regclass))")"; say "left behind after the rollback: $RBL"
+[ "$RBD" = 0 ] && echo "$RBL" | grep -q '^0 functions, 0 non-audit triggers, policies: medication:authenticated_all medication:medication_overseer_home_lock medication_log:authenticated_all medication_log:medication_log_overseer_home_lock$' || { say "FAIL: the rollback does not restore S1"; exit 1; }
+say "PASS: the rollback restores S1 exactly (0 differing cases, 0 functions and triggers left, the two open policies and the two overseer locks back)"
 say ""; say "##### EVERY CASE THAT DIFFERS S0 -> S2 (seat | table | command | case | before -> after)"
 q "select * from rbac_t.diff_cases('S0_live_today','S2_with_pr_c')"

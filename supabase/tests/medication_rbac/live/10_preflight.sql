@@ -1,21 +1,23 @@
 -- LIVE DRY RUN, part 1 of 4: pre-flight. READ-ONLY. Every failure here is a planned STOP that happens before any write.
 -- Every message that starts "MEDICATION-RBAC STOP:" means the batch refused to go on and changed nothing.
+-- This batch is for the state AFTER the overseer portal (PR A, PR B and B2) is applied: it checks that state, then runs ONLY the medication RBAC migration.
 do $pf$
 declare
   rec record; v_md5 text; v_sha text; bad text := ''; n bigint; v_max text; v_obj text; v_role text; v_pool int; v_homes int;
   c_my_stamp constant text := '20261204000000';
+  c_required constant text[] := array['20261203040000', '20261203040100', '20261203120000', '20261203120100', '20261203150000'];   -- overseer portal A, B, B2
 begin
   -- 1. The embedded texts are exactly the ones whose hashes were written down (md5 AND sha256), before anything else.
   select count(*) filter (where kind = 'ddl'), count(*) filter (where kind = 'harness') into n, v_homes from rbac_texts;
-  if n <> 6 or v_homes <> 3 then raise exception 'MEDICATION-RBAC STOP: expected 6 migration texts and 3 harness texts, found % and % (nothing executed)', n, v_homes; end if;
+  if n <> 1 or v_homes <> 3 then raise exception 'MEDICATION-RBAC STOP: expected 1 migration text and 3 harness texts, found % and % (nothing executed)', n, v_homes; end if;
   for rec in select * from rbac_texts order by ord loop
     v_md5 := md5(rec.body); v_sha := encode(sha256(convert_to(rec.body, 'UTF8')), 'hex');
     if v_md5 <> rec.want_md5 or v_sha <> rec.want_sha256 then
       bad := bad || format(E'\n  %s: md5 got %s want %s | sha256 got %s want %s', rec.k, v_md5, rec.want_md5, v_sha, rec.want_sha256);
     end if;
-    insert into pf_echo (k, v) values ('text ' || rec.k, format('%s B  md5 %s  sha256 %s (full values compared, ok)', octet_length(convert_to(rec.body, 'UTF8')), left(v_md5, 12), left(v_sha, 12)));
   end loop;
   if bad <> '' then raise exception 'MEDICATION-RBAC STOP: HASH MISMATCH, nothing executed:%', bad; end if;
+  insert into pf_echo (k, v) select 'texts hashed (md5 + sha256 both compared in full, ok)', string_agg(k || ' ' || octet_length(convert_to(body, 'UTF8')) || ' B md5 ' || left(md5(body), 8), ' ; ' order by ord) from rbac_texts;
 
   -- 2. The session is the owner role, and it can step into the three roles the proof acts as.
   insert into pf_echo (k, v) values ('current_user / session_user', current_user || ' / ' || session_user);
@@ -31,39 +33,52 @@ begin
   -- 3. Nobody else has the three tables open. (Counts any other session that holds or waits for a lock on them.)
   select count(distinct l.pid) into n from pg_locks l
    where l.pid <> pg_backend_pid()
-     and l.relation in (to_regclass('public.medication'), to_regclass('public.medication_log'), to_regclass('public.functional_assignment'));
-  insert into pf_echo (k, v) values ('other sessions holding or waiting for locks on medication, medication_log, functional_assignment', n::text);
-  if n > 0 then raise exception 'MEDICATION-RBAC STOP: % other session(s) hold or wait for locks on medication, medication_log or functional_assignment; nothing was changed', n; end if;
+     and l.relation in (to_regclass('public.medication'), to_regclass('public.medication_log'), to_regclass('public.functional_assignment'), to_regclass('public.user_facility_access'));
+  insert into pf_echo (k, v) values ('other sessions holding or waiting for locks on medication, medication_log, functional_assignment, user_facility_access', n::text);
+  if n > 0 then raise exception 'MEDICATION-RBAC STOP: % other session(s) hold or wait for locks on medication, medication_log, functional_assignment or user_facility_access; nothing was changed', n; end if;
 
-  -- 4. None of the things this batch creates exists yet (otherwise the overseer work is live, or an earlier run leaked).
+  -- 4. The overseer portal IS applied (the objects this migration depends on exist); none of the objects THIS migration creates exists yet.
   select string_agg(o, ', ') into v_obj from unnest(array['public.overseer_can_access_resident(text)', 'public.overseer__is_overseer()', 'public.overseer__role()',
       'public.overseer__my_homes()', 'public.overseer__home_ok(uuid)', 'public.overseer_lock_applies()', 'public.overseer_home_facility_ok(uuid)',
-      'public.overseer_home_room_ok(uuid)', 'public.medication_access_level()']) o where to_regprocedure(o) is not null;
-  if v_obj is not null then raise exception 'MEDICATION-RBAC STOP: these functions already exist: %', v_obj; end if;
-  select string_agg(o, ', ') into v_obj from unnest(array['public.medication_audit', 'public.medication_audit_failure', 'rbac_t']) o where to_regclass(o) is not null or to_regnamespace(o) is not null;
-  if v_obj is not null then raise exception 'MEDICATION-RBAC STOP: these objects already exist: %', v_obj; end if;
+      'public.overseer_home_room_ok(uuid)', 'public.medication_audit_write()', 'public.medication_audit_append_only()']) o where to_regprocedure(o) is null;
+  if v_obj is not null then raise exception 'MEDICATION-RBAC STOP: the overseer portal is not applied; these functions are missing: %', v_obj; end if;
+  select string_agg(o, ', ') into v_obj from unnest(array['public.medication_audit', 'public.medication_audit_failure']) o where to_regclass(o) is null;
+  if v_obj is not null then raise exception 'MEDICATION-RBAC STOP: the overseer portal is not applied; these tables are missing: %', v_obj; end if;
+  select string_agg(o, ', ') into v_obj from unnest(array['public.medication_access_level()', 'public.medication__primary_role()', 'public.medication__resident_home_ok(uuid)',
+      'public.medication__resident_left(uuid)', 'public.medication_can_log(uuid)', 'public.medication_can_manage(uuid)', 'public.medication_delete_gate()',
+      'public.medication_delete_block_logs()']) o where to_regprocedure(o) is not null;
+  if v_obj is not null then raise exception 'MEDICATION-RBAC STOP: this migration is already (partly) applied; these functions exist: %', v_obj; end if;
+  if to_regnamespace('rbac_t') is not null then raise exception 'MEDICATION-RBAC STOP: schema rbac_t already exists (an earlier run leaked)'; end if;
 
-  -- 5. The two tables are exactly what was read on 2026-12-02: one open policy each, no triggers, DELETE granted, 0 and 1 rows.
-  select count(*) into n from pg_policy p where p.polrelid in ('public.medication'::regclass, 'public.medication_log'::regclass)
-     and p.polname = 'authenticated_all' and p.polcmd = '*' and p.polpermissive and pg_get_expr(p.polqual, p.polrelid) = 'true' and pg_get_expr(p.polwithcheck, p.polrelid) = 'true';
-  if n <> 2 or (select count(*) from pg_policy where polrelid in ('public.medication'::regclass, 'public.medication_log'::regclass)) <> 2 then
-    raise exception 'MEDICATION-RBAC STOP: the policies on medication / medication_log are not exactly the two open authenticated_all policies read earlier'; end if;
-  select count(*) into n from pg_trigger t where not t.tgisinternal and t.tgrelid in ('public.medication'::regclass, 'public.medication_log'::regclass);
-  if n <> 0 then raise exception 'MEDICATION-RBAC STOP: % trigger(s) exist on medication / medication_log; expected none', n; end if;
+  -- 5. The two tables are exactly what the overseer portal leaves: the open authenticated_all policy and the restrictive overseer lock, the two audit
+  --    triggers and nothing else, DELETE granted. (Row counts are reported, not required: the MAR may have been used since 2026-12-02.)
+  select string_agg(c.relname || ':' || p.polname || ':' || p.polcmd::text || ':' || case when p.polpermissive then 'P' else 'R' end, ' ' order by c.relname, p.polname) into v_obj
+    from pg_policy p join pg_class c on c.oid = p.polrelid where p.polrelid in ('public.medication'::regclass, 'public.medication_log'::regclass);
+  insert into pf_echo (k, v) values ('policies on the two tables', v_obj);
+  if v_obj is distinct from 'medication:authenticated_all:*:P medication:medication_overseer_home_lock:*:R medication_log:authenticated_all:*:P medication_log:medication_log_overseer_home_lock:*:R' then
+    raise exception 'MEDICATION-RBAC STOP: the policies on medication / medication_log are not exactly authenticated_all + the overseer lock (found: %)', v_obj; end if;
+  select count(*) into n from pg_policy p where p.polrelid in ('public.medication'::regclass, 'public.medication_log'::regclass) and p.polname = 'authenticated_all'
+     and pg_get_expr(p.polqual, p.polrelid) = 'true' and pg_get_expr(p.polwithcheck, p.polrelid) = 'true';
+  if n <> 2 then raise exception 'MEDICATION-RBAC STOP: authenticated_all is not the open true/true policy on both tables'; end if;
+  select string_agg(t.tgname, ' ' order by t.tgname) into v_obj from pg_trigger t where not t.tgisinternal and t.tgrelid in ('public.medication'::regclass, 'public.medication_log'::regclass);
+  insert into pf_echo (k, v) values ('triggers on the two tables', v_obj);
+  if v_obj is distinct from 'trg_medication_audit_write trg_medication_log_audit_write' then raise exception 'MEDICATION-RBAC STOP: the triggers on medication / medication_log are not exactly the two audit triggers (found: %)', v_obj; end if;
   if not (has_table_privilege('authenticated', 'public.medication', 'DELETE') and has_table_privilege('authenticated', 'public.medication_log', 'DELETE'))
      or has_table_privilege('anon', 'public.medication', 'SELECT') or has_table_privilege('anon', 'public.medication_log', 'SELECT') then
-    raise exception 'MEDICATION-RBAC STOP: the table privileges are not the ones read earlier (authenticated has DELETE, anon has nothing)'; end if;
+    raise exception 'MEDICATION-RBAC STOP: the table privileges are not the expected ones (authenticated has DELETE, anon has nothing)'; end if;
+  insert into pf_echo (k, v) values ('authenticated TRUNCATE / REFERENCES / TRIGGER on medication (the migration revokes these)',
+    has_table_privilege('authenticated', 'public.medication', 'TRUNCATE')::text || ' / ' || has_table_privilege('authenticated', 'public.medication', 'REFERENCES')::text || ' / ' || has_table_privilege('authenticated', 'public.medication', 'TRIGGER')::text);
   select count(*) into n from public.medication;     insert into pf_echo (k, v) values ('medication rows', n::text);
-  if n <> 0 then raise exception 'MEDICATION-RBAC STOP: medication has % rows; expected 0', n; end if;
   select count(*) into n from public.medication_log; insert into pf_echo (k, v) values ('medication_log rows', n::text);
-  if n <> 1 then raise exception 'MEDICATION-RBAC STOP: medication_log has % rows; expected 1', n; end if;
 
-  -- 6. The migration stamp is still later than everything applied (CLAUDE.md section 0A rule 3).
+  -- 6. The ledger holds the overseer portal versions, and my stamp is still later than everything applied (CLAUDE.md section 0A rule 3).
+  select string_agg(r, ', ') into v_obj from unnest(c_required) r where not exists (select 1 from supabase_migrations.schema_migrations s where s.version = r);
+  if v_obj is not null then raise exception 'MEDICATION-RBAC STOP: these overseer portal versions are not in the ledger: %', v_obj; end if;
   select max(version) into v_max from supabase_migrations.schema_migrations;
   insert into pf_echo (k, v) values ('ledger max / my stamp', v_max || ' / ' || c_my_stamp);
   if v_max >= c_my_stamp then raise exception 'MEDICATION-RBAC STOP: the ledger max % is not earlier than my stamp %', v_max, c_my_stamp; end if;
 
-  -- 7. There are enough real logins to borrow and two real homes to act in. (Same rule the run uses; the 7 no-role staff logins are never in it.)
+  -- 7. There are enough real logins to borrow and two real homes to act in. (Same rule the run uses; the logins with no functional role are never in it.)
   select count(*) into v_pool from public.user_profile up
    where coalesce(up.is_active, false) and up.email is not null and up.role is distinct from 'admin' and up.id <> '41e48971-5109-4b7f-b81c-02177f6cf06a'
      and exists (select 1 from public.functional_assignment f where lower(f.user_email) = lower(up.email) and f.assigned_role is not null)

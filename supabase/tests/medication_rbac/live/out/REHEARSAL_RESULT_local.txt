@@ -1,124 +1,122 @@
-# Local rehearsal of the v2 live dry-run batch (throwaway cluster; nothing touched Supabase). Repo commit at build: 7c39892d + the v2 edits committed next.
-# Part 1: the rehearsal script's own checks
-baseline state hash: 8b32335d5474a44955bcb8155ed0614c
+baseline state hash: 742e20a76860bcf715f7159c3fb3dbfd
 
 === 1. THE REAL BATCH, run as one simple query (how the Supabase tool sends it)
    FINISHED CORRECTLY lines: 1   END OF REPORT lines: 1   ERROR lines: 1
-   state hash after the run: 8b32335d5474a44955bcb8155ed0614c  (UNCHANGED)
-   file md5 886389bc74858966495b13a3ebc69c53
-   delivered WHOLE : 64431 chars, md5 886389bc74858966495b13a3ebc69c53
-   delivered CORE  : 64431 chars, md5 886389bc74858966495b13a3ebc69c53
+   state hash after the run: 742e20a76860bcf715f7159c3fb3dbfd  (UNCHANGED)
+   file md5 1ce0d5fc8ae94764d7a32ec0bd8548bc
+   delivered WHOLE : 78578 chars, md5 1ce0d5fc8ae94764d7a32ec0bd8548bc
+   delivered CORE  : 78578 chars, md5 1ce0d5fc8ae94764d7a32ec0bd8548bc
    chars before/after the core: 0 /  // 0 / 
    part-0 span md5 : b3b988827190909792945447f1372563 (file b3b988827190909792945447f1372563)
-   bootstrap span  : 039ea41b28186599724cab2db618835f (file 039ea41b28186599724cab2db618835f)
-   elapsed (the batch's own clock): 0.5 s
-   the report is 6935 bytes; everything the tool would return (all notices, message, context) is 8563 bytes; lines after END OF REPORT: 2
+   bootstrap span  : 141215fe0b74988dc9eaeb31e2d1be8d (file 141215fe0b74988dc9eaeb31e2d1be8d)
+   elapsed (the batch's own clock): 0.9 s
+   the report is 8419 bytes; everything the tool would return (all notices, message, context) is 9734 bytes; lines after END OF REPORT: 2
 
-=== 2. every matrix cell vs the earlier proof (S0 and S2, the 20 shared seats x the 21 shared cases)
-   seats compared: 20   cells compared: 840   differing cells: 0
-   seats only in the new run: []  only in the old: ['padmin', 'inactive']
+=== 2. every matrix cell vs the local proof (live S0 = local S1_overseer_only, live S2 = local S2_with_pr_c; shared seats x cases 1-25, case 22 counts every log row and depends on the data)
+   expectations line: EXPECTATIONS in S2_with_pr_c: 552 cells asserted, 0 mismatches
+   audit line: AUDIT CHECKS: 5 passed, 0 failed
+   seats compared: 23   cells compared: 1104   differing cells: 0
+   seats only in the live run: []  only in the local proof: ['padmin', 'inactive']
+   shared harness functions, live scaffold vs local proof files (must be identical):
+   10 functions compared, 0 differ
 
 === 3. the whole report exactly as the batch prints it
 ERROR:  MEDICATION-RBAC LIVE DRY RUN FINISHED CORRECTLY (rolled back, nothing persisted)
 
+== 0. EXPECTATIONS (written from the rules, not copied from this run) vs the S2 matrix
+EXPECTATIONS in S2_with_pr_c: 552 cells asserted, 0 mismatches
+
 == 1. CHANGES S0 -> S2 (CHG = at least one case in that table/command differs)
-seats=20  (seat,table,command) pairs=160  pairs changed=106  cases compared=420  cases changed=259
-pairs changed by command: DELETE=36  INSERT=28  SELECT=14  UPDATE=28
+seats=23  (seat,table,command) pairs=184  pairs changed=107  cases compared=552  cases changed=311
+pairs changed by command: DELETE=34  INSERT=32  SELECT=10  UPDATE=31
 M.SEL  M.INS  M.UPD  M.DEL  L.SEL  L.INS  L.UPD  L.DEL   n <= seats
-.      .      .      CHG    .      CHG    CHG    CHG     4 <= exec, appmgr, homedir, teamlead, rsc, office, borrow_edit, mixed
-CHG    CHG    CHG    CHG    CHG    CHG    CHG    CHG     8 <= overseerA, overseerB, placement, acctmgr, it, nofunc, legacy
-.      CHG    CHG    CHG    .      CHG    CHG    CHG     6 <= homeadmin, caregiver, borrow_view
+.      .      .      CHG    .      CHG    CHG    .       3 <= exec, appmgr, homedir, teamlead, rsc, office, borrow_edit, mixed
+.      .      .      CHG    .      CHG    CHG    CHG     4 <= overseerA
+.      .      .      CHG    .      CHG    .      CHG     3 <= overseerB
+.      CHG    CHG    CHG    .      CHG    CHG    CHG     6 <= homeadminA, homeadminB, caregiverA, caregiverB, caregiver_nohome, borrow_view
+CHG    CHG    CHG    CHG    CHG    CHG    CHG    CHG     8 <= placement, acctmgr, it, nofunc, legacy
 .      .      .      .      .      .      .      .       0 <= anon, service_role
 
-== 2. MATRIX S2_with_pr_c (after the overseer fragments and my migration)
-1  2  3  4  5  6  7  8  9  10 11 12 13 14 15 16 17 18 19 20 21 22  <= seats
-r3 ok ok ok n1 n1 n1 n1 X  X  r3 ok ok X  X  n1 n1 X  X  X  X  r4  <= exec, appmgr, homedir, teamlead, rsc, office, borrow_edit, mixed
-r1 ok X  X  n1 n0 n1 X  X  X  r2 ok X  X  X  n1 n0 X  X  X  X  r3  <= overseerA
-r1 X  ok X  n0 n1 n0 n0 X  X  r1 X  ok X  X  n0 n1 n0 n0 X  X  r1  <= overseerB
-r3 X  X  X  n0 n0 n0 n0 X  X  r3 X  X  X  X  n0 n0 n0 n0 X  X  r4  <= homeadmin, caregiver, borrow_view
-r0 X  X  X  n0 n0 n0 n0 X  X  r0 X  X  X  X  n0 n0 n0 n0 X  X  r0  <= placement, acctmgr, it, nofunc, legacy
-X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X   <= anon
-r3 ok ok ok n1 n1 n1 n1 n1 n1 r3 ok ok ok ok n1 n1 n1 n1 n1 n1 r4  <= service_role
+== 2. MATRIX S2_with_pr_c (after my migration)
+1   2   3   4   5   6   7   8   9   10  11  12  13  14  15  16  17  18  19  20  21  22  23  24  25   <= seats
+r5  ok  ok  ok  n1  n1  n1  n1  B   B   r3  ok  ok  X   X   n1  n1  X   X   n1  n1  r4  n1  X   ok   <= exec, appmgr, homedir, teamlead, rsc, office, borrow_edit, mixed
+r3  ok  X   X   n1  n0  n1  X   X   X   r2  ok  X   X   X   n1  n0  X   X   X   X   r3  X   X   ok   <= overseerA
+r1  X   ok  X   n0  n1  n0  n0  X   X   r1  X   ok  X   X   n0  n1  n0  n0  X   X   r1  X   X   X    <= overseerB
+r5  ok  X   X   n1  n0  n1  X   X   X   r3  ok  X   X   X   n0  n0  n0  n0  X   X   r4  X   X   ok   <= homeadminA
+r5  X   ok  X   n0  n1  n0  n0  X   X   r3  X   ok  X   X   n0  n0  n0  n0  X   X   r4  X   X   X    <= homeadminB
+r5  X   X   X   n0  n0  n0  n0  X   X   r3  ok  X   X   X   n0  n0  n0  n0  X   X   r4  X   X   ok   <= caregiverA
+r5  X   X   X   n0  n0  n0  n0  X   X   r3  X   ok  X   X   n0  n0  n0  n0  X   X   r4  X   X   X    <= caregiverB
+r5  X   X   X   n0  n0  n0  n0  X   X   r3  X   X   X   X   n0  n0  n0  n0  X   X   r4  X   X   X    <= caregiver_nohome, borrow_view
+r0  X   X   X   n0  n0  n0  n0  X   X   r0  X   X   X   X   n0  n0  n0  n0  X   X   r0  X   X   X    <= placement, acctmgr, it, nofunc, legacy
+X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X    <= anon
+r5  ok  ok  ok  n1  n1  n1  n1  n1  n1  r3  ok  ok  ok  ok  n1  n1  n1  n1  n1  n1  r4  n1  ok  ok   <= service_role
 cases: 1=M.sel  2=M.ins_r1  3=M.ins_r2  4=M.ins_r3  5=M.upd_r1  6=M.upd_r2  7=M.stop_r1  8=M.move_r1_r2  9=M.del_r1  10=M.del_r2  11=L.sel  12=L.ins_r1  13=L.ins_r2  14=L.ins_mism  15=L.ins_orph  16=L
-cells: rN = N rows seen, ok = insert allowed, nK = K rows touched, X = refused 42501
+cells: rN = N rows seen, ok = insert allowed, nK = K rows touched, X = refused 42501, B = refused 23001 (medication has logs)
 
 == 3. MAR AUDIT RE-CHECK (S2)
-AUDIT: rows in medication_audit before these writes = 0
-AUDIT: executive delete attempt -> refused(42501) ; audit rows before=6 after=6 (no row written)
-AUDIT: medication      delete  rows=2  by_exec=0  by_overseerA=0  no_login=2
-AUDIT: medication      insert  rows=2  by_exec=1  by_overseerA=1  no_login=0
-AUDIT: medication      update  rows=1  by_exec=1  by_overseerA=0  no_login=0
-AUDIT: medication_log  delete  rows=2  by_exec=0  by_overseerA=0  no_login=2
-AUDIT: medication_log  insert  rows=2  by_exec=1  by_overseerA=1  no_login=0
-AUDIT: medication_log  update  rows=1  by_exec=1  by_overseerA=0  no_login=0
-AUDIT: total rows now = 10 ; audit write failures recorded = 0
-AUDIT: update of audit rows by the owner -> refused(42501)
-AUDIT: delete of audit rows by a signed-in login -> refused(42501)
-AUDIT: audit triggers present on the two tables = 2
+AUDIT: refused deletes -> overseer A: refused(42501) ; caregiver: refused(42501) ; executive (medication has a log): refused(23001) ; audit rows before=9 after=9 (no row written)
+AUDIT PASS: the three refusals have the expected codes and wrote nothing
+AUDIT: rows of this check by action: insert=6 update=3 delete=6 ; by real login: exec=10 overseerA=2 caregiverA=1 homeadminA=2 none=0
+AUDIT PASS: all 6 deletes carry the executive's real login (and the old row)
+AUDIT PASS: every delete stored the old row
+AUDIT PASS: the caregiver's log insert and the home admin's insert + update carry their own logins
+AUDIT PASS: an owner-side delete is recorded with no login
+AUDIT: audit rows are append-only: update by owner -> refused(42501)
+AUDIT: audit rows cannot be deleted by a signed-in login -> refused(42501)
+AUDIT: audit write failures recorded = 0
+AUDIT: triggers present on medication tables = 2
+AUDIT CHECKS: 5 passed, 0 failed
 
-== 4. CATALOGUE IN S2
-medication | medication_insert | INSERT | permissive
-medication | medication_overseer_home_lock | ALL | RESTRICTIVE
-medication | medication_select | SELECT | permissive
-medication | medication_update | UPDATE | permissive
-medication_log | medication_log_insert | INSERT | permissive
-medication_log | medication_log_overseer_home_lock | ALL | RESTRICTIVE
-medication_log | medication_log_select | SELECT | permissive
-medication_log | medication_log_update | UPDATE | permissive
-authenticated privileges: medication=INSERT,SELECT,UPDATE medication_log=INSERT,SELECT,UPDATE ; delete allowed? medication=f medication_log=f ; anon select? f
-medication_access_level() executable by: anon=f authenticated=t service_role=t public=f
+== 4. THE DELETE ERROR TEXT AS A SIGNED-IN LOGIN GETS IT (S2)
+caregiver A deleting a medication: 42501|Only an Executive Director, App Manager, Home Director, Team Lead, Resident Services Coordinator or Office Manager can delete a medication or an administration
+executive deleting a medication that has a log: 23001|This medication has administration logs, so it cannot be deleted. Set its status to Discontinued to stop it.
+executive deleting a medication with no logs: ok n=1
 
-== 5. MATRIX S0_live_today (production as it is now; same cases and legend as section 2)
-1  2  3  4  5  6  7  8  9  10 11 12 13 14 15 16 17 18 19 20 21 22  <= seats
-r3 ok ok ok n1 n1 n1 n1 n1 n1 r3 ok ok ok ok n1 n1 n1 n1 n1 n1 r4  <= exec, appmgr, homedir, teamlead, rsc, office, overseerA, overseerB, homeadmin, caregiver, placement, acctmgr, it, nofunc, borrow_v
-X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X   <= anon
+== 5. CATALOGUE IN S2
+policies: medication: delete, insert, overseer_home_lock(RESTRICTIVE), select, update ; medication_log: delete, insert, overseer_home_lock(RESTRICTIVE), select, update
+triggers: medication.audit_write(row), medication.delete_block_logs(row), medication.delete_gate(statement), medication_log.audit_write(row), medication_log.delete_gate(statement)
+authenticated privileges: medication=DELETE,INSERT,SELECT,UPDATE medication_log=DELETE,INSERT,SELECT,UPDATE ; anon select? f
+EXECUTE (anon/authenticated/service_role/public; t=yes f=no): _primary_role() f/f/f/f ; _resident_home_ok(uuid) f/f/f/f ; _resident_left(uuid) f/f/f/f ; access_level() f/t/t/f ; can_log(uuid) f/t/t/f 
 
-== 6. PRE-FLIGHT, HASHES AND THE DELIVERED TEXT
-text ovr_core_helpers: 1468 B  md5 04b6dca041dc  sha256 e6122763268b (full values compared, ok)
-text ovr_m2_access_fn: 985 B  md5 5eea7fe0965c  sha256 4140e209ecca (full values compared, ok)
-text ovr_m2_audit: 5280 B  md5 e377c58ec599  sha256 2a40fa1ef358 (full values compared, ok)
-text ovr_m3_wrappers: 1880 B  md5 72aa159b19f5  sha256 244976e5f0cb (full values compared, ok)
-text ovr_m3_lock_medication_only: 715 B  md5 6d755aac9513  sha256 86ce656d67e1 (full values compared, ok)
-text mine: 7735 B  md5 87337ef36b6b  sha256 8754a2e3f676 (full values compared, ok)
-text preflight: 7762 B  md5 6b032a8bbb51  sha256 4c2d20da381a (full values compared, ok)
-text scaffold: 16068 B  md5 0faf4c2a1aef  sha256 e519c09d38fb (full values compared, ok)
-text run: 16946 B  md5 2d466679581f  sha256 08c4efaf8650 (full values compared, ok)
+== 6. MATRIX S0_live_now (production as it is now, before this migration; same cases and legend as section 2)
+1   2   3   4   5   6   7   8   9   10  11  12  13  14  15  16  17  18  19  20  21  22  23  24  25   <= seats
+r5  ok  ok  ok  n1  n1  n1  n1  n1  n1  r3  ok  ok  ok  ok  n1  n1  n1  n1  n1  n1  r4  n1  ok  ok   <= exec, appmgr, homedir, teamlead, rsc, office, homeadminA, homeadminB, caregiverA, caregiverB, ca
+r3  ok  X   X   n1  n0  n1  X   n1  n0  r2  ok  X   X   ok  n1  n0  n1  X   n1  n0  r3  n0  ok  ok   <= overseerA
+r1  X   ok  X   n0  n1  n0  n0  n0  n1  r1  X   ok  ok  X   n0  n1  n0  n0  n0  n1  r1  n0  X   X    <= overseerB
+X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X   X    <= anon
+
+== 7. PRE-FLIGHT, HASHES AND THE DELIVERED TEXT
+texts hashed (md5 + sha256 both compared in full, ok): mine 17811 B md5 f0865a68 ; preflight 10455 B md5 392ded36 ; scaffold 25944 B md5 06f20438 ; run 19642 B md5 a9020ea1
 current_user / session_user: postgres / postgres
-other sessions holding or waiting for locks on medication, medication_log, functional_assignment: 0
+other sessions holding or waiting for locks on medication, medication_log, functional_assignment, user_facility_access: 0
+policies on the two tables: medication:authenticated_all:*:P medication:medication_overseer_home_lock:*:R medication_log:authenticated_all:*:P medication_log:medication_log_overseer_home_lock:*:R
+triggers on the two tables: trg_medication_audit_write trg_medication_log_audit_write
+authenticated TRUNCATE / REFERENCES / TRIGGER on medication (the migration revokes these): true / true / true
 medication rows: 0
 medication_log rows: 1
-ledger max / my stamp: 20261202090000 / 20261204000000
+ledger max / my stamp: 20261203150000 / 20261204000000
 borrowable logins (pool): 8
 real homes with an active resident: 5
-pool size / login seats / passes: 8 / 18 / 3
+pool size / login seats / passes: 8 / 21 / 3
 homes used (home numbers, not names): 1 and 11
-unplaced resident r3: real resident with no active assignment
+unplaced resident r3: real resident with no assignment at all
 REAL functional_assignment rows of the borrowed logins, before any change (removed inside the transaction, restored by the rollback): 8
 REAL user_facility_access rows of the borrowed logins, before any change: 1
 user_profile rows written: 0 (never touched)
-executed ovr_core_helpers: hash re-checked, ok
-executed ovr_m2_access_fn: hash re-checked, ok
-executed ovr_m2_audit: hash re-checked, ok
-executed ovr_m3_wrappers: hash re-checked, ok
-executed ovr_m3_lock_medication_only: hash re-checked, ok
 executed mine: hash re-checked, ok
-elapsed seconds since the batch started: 0.5
-delivered WHOLE: 64431 chars, md5 886389bc74858966495b13a3ebc69c53
-delivered CORE (first marker .. end of bootstrap): 64431 chars, md5 886389bc74858966495b13a3ebc69c53
+elapsed seconds since the batch started: 0.9
+delivered WHOLE: 78578 chars, md5 1ce0d5fc8ae94764d7a32ec0bd8548bc
+delivered CORE (first marker .. end of bootstrap): 78578 chars, md5 1ce0d5fc8ae94764d7a32ec0bd8548bc
 delivered chars BEFORE the core / first 100: 0 / 
 delivered chars AFTER the core / first 100: 0 / 
 delivered PART 0 md5 (= 00_guard.sql): b3b988827190909792945447f1372563
-delivered BOOTSTRAP md5 (= 05_bootstrap.sql minus last newline): 039ea41b28186599724cab2db618835f
+delivered BOOTSTRAP md5 (= 05_bootstrap.sql minus last newline): 141215fe0b74988dc9eaeb31e2d1be8d
 
-== 7. WHAT THE SETUP WROTE, SUMMED OVER ALL 7 RELABELS (3 passes x 2 states + the audit seats; all rolled back)
-functional_assignment rows deleted (real rows of the borrowed logins): 42
-user_facility_access rows deleted: 5
-functional_assignment rows inserted (test roles): 36
-user_facility_access rows inserted (overseers): 5
+== 8. WHAT THE SETUP WROTE, SUMMED OVER ALL RELABELS (all rolled back): functional_assignment rows deleted 48; user_facility_access rows deleted 17; functional_assignment rows inserted 44; user_facili
 
 END OF REPORT. If you can read this line, the planned error ran and the whole batch was rolled back.
 
-=== 4. BREAK THE BATCH FIFTEEN WAYS (N1-N11, with N2b, N8a-c and N9b). Each must stop with its own message and leave the database exactly as it was.
+=== 4. BREAK THE BATCH NINETEEN WAYS (N1-N11, with N2b, N5b-d, N6b, N8a-c and N9b). Each must stop with its own message and leave the database exactly as it was.
 [N1 one byte of my migration changed (constants untouched)]
 ERROR:  MEDICATION-RBAC STOP: HASH MISMATCH (a harness or migration text differs from the one hashed), nothing executed:
    -> state: UNCHANGED
@@ -129,16 +127,28 @@ ERROR:  MEDICATION-RBAC STOP: HASH MISMATCH (a harness or migration text differs
 ERROR:  MEDICATION-RBAC STOP: HASH MISMATCH (a harness or migration text differs from the one hashed), nothing executed:
    -> state: UNCHANGED
 [N3 another session has medication locked]
-ERROR:  MEDICATION-RBAC STOP: 1 other session(s) hold or wait for locks on medication, medication_log or functional_assignment; nothing was changed
+ERROR:  MEDICATION-RBAC STOP: 1 other session(s) hold or wait for locks on medication, medication_log, functional_assignment or user_facility_access; nothing was changed
    -> state: UNCHANGED
 [N4 only 3 borrowable logins]
 ERROR:  MEDICATION-RBAC STOP: only 3 borrowable logins; need at least 5
    -> state: UNCHANGED
-[N5 overseer__role() already exists]
-ERROR:  MEDICATION-RBAC STOP: these functions already exist: public.overseer__role()
+[N5 the overseer portal is not applied (overseer_lock_applies() is missing)]
+ERROR:  MEDICATION-RBAC STOP: the overseer portal is not applied; these functions are missing: public.overseer_lock_applies()
+   -> state: UNCHANGED
+[N5b medication_access_level() already exists (this migration is already applied)]
+ERROR:  MEDICATION-RBAC STOP: this migration is already (partly) applied; these functions exist: public.medication_access_level()
+   -> state: UNCHANGED
+[N5c an audit trigger is missing]
+ERROR:  MEDICATION-RBAC STOP: the triggers on medication / medication_log are not exactly the two audit triggers (found: trg_medication_log_audit_write)
+   -> state: UNCHANGED
+[N5d an extra policy exists on medication]
+ERROR:  MEDICATION-RBAC STOP: the policies on medication / medication_log are not exactly authenticated_all + the overseer lock (found: medication:authenticated_all:*:P medication:medication_overseer_home_lock:*:R medication:zz_extra:r:P medication_log:authent
    -> state: UNCHANGED
 [N6 ledger already holds a later version]
 ERROR:  MEDICATION-RBAC STOP: the ledger max 20261204000001 is not earlier than my stamp 20261204000000
+   -> state: UNCHANGED
+[N6b an overseer portal version (B2) is missing from the ledger]
+ERROR:  MEDICATION-RBAC STOP: these overseer portal versions are not in the ledger: 20261203150000
    -> state: UNCHANGED
 [N7 planned final RAISE missing (the batch runs to the end and then tries to commit)]
    raise lines left: 0
@@ -166,7 +176,7 @@ ERROR:  MEDICATION-RBAC STOP: statement_timeout is 2min, expected 50s
 ERROR:  MEDICATION-RBAC STOP: the commit guard is not in force
    -> state: UNCHANGED
 [N11 soft deadline reached (variant with a 0 s limit)]
-ERROR:  MEDICATION-RBAC STOP: deadline - 0.0 s elapsed at "after S0 pass 1" (soft limit 40 s; hard statement cap 50 s; the tool gives up at 60 s)
+ERROR:  MEDICATION-RBAC STOP: deadline - 0.1 s elapsed at "after S0 pass 1" (soft limit 40 s; hard statement cap 50 s; the tool gives up at 60 s)
    -> state: UNCHANGED
 [N12 statement_timeout semantics on this server: 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)]
 three 0.6 s statements = 1.8 s finished under a 1 s statement_timeout
@@ -174,135 +184,3 @@ ERROR:  canceling statement due to statement timeout
    nested DO with a 5 s sleep stopped after 2.0 s under a 2 s statement_timeout
 
 REHEARSAL DONE
-
-# Part 2: the full text the batch ended with (the planned error)
-CREATE TABLE
-CREATE FUNCTION
-CREATE TRIGGER
-INSERT 0 1
-SET
-SET
-SELECT 1
-CREATE TABLE
-CREATE TABLE
-INSERT 0 1
-INSERT 0 1
-INSERT 0 1
-INSERT 0 1
-INSERT 0 1
-INSERT 0 1
-INSERT 0 1
-INSERT 0 1
-NOTICE:  policy "medication_audit_select" for relation "public.medication_audit" does not exist, skipping
-NOTICE:  policy "medication_audit_failure_select" for relation "public.medication_audit_failure" does not exist, skipping
-NOTICE:  trigger "trg_medication_audit_write" for relation "public.medication" does not exist, skipping
-NOTICE:  trigger "trg_medication_log_audit_write" for relation "public.medication_log" does not exist, skipping
-NOTICE:  trigger "trg_medication_audit_append_only" for relation "public.medication_audit" does not exist, skipping
-NOTICE:  policy "medication_overseer_home_lock" for relation "public.medication" does not exist, skipping
-NOTICE:  policy "medication_log_overseer_home_lock" for relation "public.medication_log" does not exist, skipping
-NOTICE:  policy "medication_select" for relation "public.medication" does not exist, skipping
-NOTICE:  policy "medication_insert" for relation "public.medication" does not exist, skipping
-NOTICE:  policy "medication_update" for relation "public.medication" does not exist, skipping
-NOTICE:  policy "medication_log_select" for relation "public.medication_log" does not exist, skipping
-NOTICE:  policy "medication_log_insert" for relation "public.medication_log" does not exist, skipping
-NOTICE:  policy "medication_log_update" for relation "public.medication_log" does not exist, skipping
-INSERT 0 1
-ERROR:  MEDICATION-RBAC LIVE DRY RUN FINISHED CORRECTLY (rolled back, nothing persisted)
-
-== 1. CHANGES S0 -> S2 (CHG = at least one case in that table/command differs)
-seats=20  (seat,table,command) pairs=160  pairs changed=106  cases compared=420  cases changed=259
-pairs changed by command: DELETE=36  INSERT=28  SELECT=14  UPDATE=28
-M.SEL  M.INS  M.UPD  M.DEL  L.SEL  L.INS  L.UPD  L.DEL   n <= seats
-.      .      .      CHG    .      CHG    CHG    CHG     4 <= exec, appmgr, homedir, teamlead, rsc, office, borrow_edit, mixed
-CHG    CHG    CHG    CHG    CHG    CHG    CHG    CHG     8 <= overseerA, overseerB, placement, acctmgr, it, nofunc, legacy
-.      CHG    CHG    CHG    .      CHG    CHG    CHG     6 <= homeadmin, caregiver, borrow_view
-.      .      .      .      .      .      .      .       0 <= anon, service_role
-
-== 2. MATRIX S2_with_pr_c (after the overseer fragments and my migration)
-1  2  3  4  5  6  7  8  9  10 11 12 13 14 15 16 17 18 19 20 21 22  <= seats
-r3 ok ok ok n1 n1 n1 n1 X  X  r3 ok ok X  X  n1 n1 X  X  X  X  r4  <= exec, appmgr, homedir, teamlead, rsc, office, borrow_edit, mixed
-r1 ok X  X  n1 n0 n1 X  X  X  r2 ok X  X  X  n1 n0 X  X  X  X  r3  <= overseerA
-r1 X  ok X  n0 n1 n0 n0 X  X  r1 X  ok X  X  n0 n1 n0 n0 X  X  r1  <= overseerB
-r3 X  X  X  n0 n0 n0 n0 X  X  r3 X  X  X  X  n0 n0 n0 n0 X  X  r4  <= homeadmin, caregiver, borrow_view
-r0 X  X  X  n0 n0 n0 n0 X  X  r0 X  X  X  X  n0 n0 n0 n0 X  X  r0  <= placement, acctmgr, it, nofunc, legacy
-X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X   <= anon
-r3 ok ok ok n1 n1 n1 n1 n1 n1 r3 ok ok ok ok n1 n1 n1 n1 n1 n1 r4  <= service_role
-cases: 1=M.sel  2=M.ins_r1  3=M.ins_r2  4=M.ins_r3  5=M.upd_r1  6=M.upd_r2  7=M.stop_r1  8=M.move_r1_r2  9=M.del_r1  10=M.del_r2  11=L.sel  12=L.ins_r1  13=L.ins_r2  14=L.ins_mism  15=L.ins_orph  16=L.upd_r1  17=L.upd_r2  18=L.upd_orph  19=L.move_mism  20=L.del_r1  21=L.del_r2  22=L.sel_all
-cells: rN = N rows seen, ok = insert allowed, nK = K rows touched, X = refused 42501
-
-== 3. MAR AUDIT RE-CHECK (S2)
-AUDIT: rows in medication_audit before these writes = 0
-AUDIT: executive delete attempt -> refused(42501) ; audit rows before=6 after=6 (no row written)
-AUDIT: medication      delete  rows=2  by_exec=0  by_overseerA=0  no_login=2
-AUDIT: medication      insert  rows=2  by_exec=1  by_overseerA=1  no_login=0
-AUDIT: medication      update  rows=1  by_exec=1  by_overseerA=0  no_login=0
-AUDIT: medication_log  delete  rows=2  by_exec=0  by_overseerA=0  no_login=2
-AUDIT: medication_log  insert  rows=2  by_exec=1  by_overseerA=1  no_login=0
-AUDIT: medication_log  update  rows=1  by_exec=1  by_overseerA=0  no_login=0
-AUDIT: total rows now = 10 ; audit write failures recorded = 0
-AUDIT: update of audit rows by the owner -> refused(42501)
-AUDIT: delete of audit rows by a signed-in login -> refused(42501)
-AUDIT: audit triggers present on the two tables = 2
-
-== 4. CATALOGUE IN S2
-medication | medication_insert | INSERT | permissive
-medication | medication_overseer_home_lock | ALL | RESTRICTIVE
-medication | medication_select | SELECT | permissive
-medication | medication_update | UPDATE | permissive
-medication_log | medication_log_insert | INSERT | permissive
-medication_log | medication_log_overseer_home_lock | ALL | RESTRICTIVE
-medication_log | medication_log_select | SELECT | permissive
-medication_log | medication_log_update | UPDATE | permissive
-authenticated privileges: medication=INSERT,SELECT,UPDATE medication_log=INSERT,SELECT,UPDATE ; delete allowed? medication=f medication_log=f ; anon select? f
-medication_access_level() executable by: anon=f authenticated=t service_role=t public=f
-
-== 5. MATRIX S0_live_today (production as it is now; same cases and legend as section 2)
-1  2  3  4  5  6  7  8  9  10 11 12 13 14 15 16 17 18 19 20 21 22  <= seats
-r3 ok ok ok n1 n1 n1 n1 n1 n1 r3 ok ok ok ok n1 n1 n1 n1 n1 n1 r4  <= exec, appmgr, homedir, teamlead, rsc, office, overseerA, overseerB, homeadmin, caregiver, placement, acctmgr, it, nofunc, borrow_view, borrow_edit, mixed, legacy, service_role
-X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X  X   <= anon
-
-== 6. PRE-FLIGHT, HASHES AND THE DELIVERED TEXT
-text ovr_core_helpers: 1468 B  md5 04b6dca041dc  sha256 e6122763268b (full values compared, ok)
-text ovr_m2_access_fn: 985 B  md5 5eea7fe0965c  sha256 4140e209ecca (full values compared, ok)
-text ovr_m2_audit: 5280 B  md5 e377c58ec599  sha256 2a40fa1ef358 (full values compared, ok)
-text ovr_m3_wrappers: 1880 B  md5 72aa159b19f5  sha256 244976e5f0cb (full values compared, ok)
-text ovr_m3_lock_medication_only: 715 B  md5 6d755aac9513  sha256 86ce656d67e1 (full values compared, ok)
-text mine: 7735 B  md5 87337ef36b6b  sha256 8754a2e3f676 (full values compared, ok)
-text preflight: 7762 B  md5 6b032a8bbb51  sha256 4c2d20da381a (full values compared, ok)
-text scaffold: 16068 B  md5 0faf4c2a1aef  sha256 e519c09d38fb (full values compared, ok)
-text run: 16946 B  md5 2d466679581f  sha256 08c4efaf8650 (full values compared, ok)
-current_user / session_user: postgres / postgres
-other sessions holding or waiting for locks on medication, medication_log, functional_assignment: 0
-medication rows: 0
-medication_log rows: 1
-ledger max / my stamp: 20261202090000 / 20261204000000
-borrowable logins (pool): 8
-real homes with an active resident: 5
-pool size / login seats / passes: 8 / 18 / 3
-homes used (home numbers, not names): 1 and 11
-unplaced resident r3: real resident with no active assignment
-REAL functional_assignment rows of the borrowed logins, before any change (removed inside the transaction, restored by the rollback): 8
-REAL user_facility_access rows of the borrowed logins, before any change: 1
-user_profile rows written: 0 (never touched)
-executed ovr_core_helpers: hash re-checked, ok
-executed ovr_m2_access_fn: hash re-checked, ok
-executed ovr_m2_audit: hash re-checked, ok
-executed ovr_m3_wrappers: hash re-checked, ok
-executed ovr_m3_lock_medication_only: hash re-checked, ok
-executed mine: hash re-checked, ok
-elapsed seconds since the batch started: 0.5
-delivered WHOLE: 64431 chars, md5 886389bc74858966495b13a3ebc69c53
-delivered CORE (first marker .. end of bootstrap): 64431 chars, md5 886389bc74858966495b13a3ebc69c53
-delivered chars BEFORE the core / first 100: 0 / 
-delivered chars AFTER the core / first 100: 0 / 
-delivered PART 0 md5 (= 00_guard.sql): b3b988827190909792945447f1372563
-delivered BOOTSTRAP md5 (= 05_bootstrap.sql minus last newline): 039ea41b28186599724cab2db618835f
-
-== 7. WHAT THE SETUP WROTE, SUMMED OVER ALL 7 RELABELS (3 passes x 2 states + the audit seats; all rolled back)
-functional_assignment rows deleted (real rows of the borrowed logins): 42
-user_facility_access rows deleted: 5
-functional_assignment rows inserted (test roles): 36
-user_facility_access rows inserted (overseers): 5
-
-END OF REPORT. If you can read this line, the planned error ran and the whole batch was rolled back.
-CONTEXT:  PL/pgSQL function inline_code_block line 23 at RAISE

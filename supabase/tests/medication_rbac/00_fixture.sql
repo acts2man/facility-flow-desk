@@ -19,7 +19,7 @@ create table public.facility (id uuid primary key, facility_type text, status te
 create table public.room (id uuid primary key, facility_id uuid);
 create table public.bed (id uuid primary key, room_id uuid);
 create table public.resident (id uuid primary key, status text, is_soft_deleted boolean);
-create table public.assignment (id uuid primary key default gen_random_uuid(), resident_id uuid, bed_id uuid, status text);
+create table public.assignment (id uuid primary key default gen_random_uuid(), resident_id uuid, bed_id uuid, status text, start_date date);
 create table public.user_facility_access (id uuid default gen_random_uuid(), user_id uuid, user_email text, facility_id uuid);
 
 create table public.medication (
@@ -32,7 +32,9 @@ alter table public.medication enable row level security;
 alter table public.medication_log enable row level security;
 create policy authenticated_all on public.medication as permissive for all to authenticated using (true) with check (true);
 create policy authenticated_all on public.medication_log as permissive for all to authenticated using (true) with check (true);
-grant select, insert, update, delete on public.medication, public.medication_log to authenticated;
+-- Supabase's default privileges give authenticated EVERY table privilege (TRUNCATE, REFERENCES and TRIGGER included); the live grants for those three were not
+-- read, so the fixture models the worst case and the migration's revoke has something to do.
+grant all on public.medication, public.medication_log to authenticated;
 grant all on public.medication, public.medication_log to service_role;
 
 -- Stubs for the other tables the real overseer migrations 2 and 3 create policies on.
@@ -43,6 +45,7 @@ do $s$ declare t text; begin
   end loop;
 end $s$;
 create table public.accounting_invoice (id uuid primary key default gen_random_uuid());
+create table public.care_home_file (id uuid primary key default gen_random_uuid(), primary_entity_type text);   -- the lock migration puts a restrictive policy on it
 create table public.billing_profile (id uuid primary key default gen_random_uuid(), resident_id uuid, status text, billing_active boolean, billing_type text,
   start_date date, recoup_start_date date, recoup_override boolean, is_soft_deleted boolean);
 
