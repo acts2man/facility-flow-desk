@@ -10,7 +10,7 @@ import { Loader2, Github, RefreshCw, ShieldAlert, ExternalLink } from "lucide-re
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/lib/supabaseClient";
 import { callHandoff } from "@/lib/aiDeveloperGithubApi";
-import { describeLink, availableKinds, KIND_TEXT } from "@/lib/aiDeveloperGithub";
+import { describeLink, availableKinds, KIND_TEXT, ABANDONABLE } from "@/lib/aiDeveloperGithub";
 import { formatTimestamp } from "@/lib/dates";
 
 const TONE = { rose: "bg-rose-100 text-rose-900 border-rose-300", emerald: "bg-emerald-50 text-emerald-800 border-emerald-200", amber: "bg-amber-50 text-amber-800 border-amber-200", slate: "bg-slate-100 text-slate-700 border-slate-200" };
@@ -70,7 +70,7 @@ export default function GithubHandoffPanel({ thread, compactFollowup = false }) 
               <Badge variant="outline" className="text-xs">{d.headline}</Badge>
               {l.issue_url && <a href={l.issue_url} target="_blank" rel="noopener noreferrer" className="text-xs text-indigo-700 hover:underline inline-flex items-center gap-0.5">Issue #{l.issue_number}<ExternalLink className="w-3 h-3" /></a>}
               {l.pr_url && <a href={l.pr_url} target="_blank" rel="noopener noreferrer" className="text-xs text-indigo-700 hover:underline inline-flex items-center gap-0.5">{l.pr_draft ? "Draft PR" : "PR"} #{l.pr_number}<ExternalLink className="w-3 h-3" /></a>}
-              {["reserved", "sent", "accepted", "investigating", "in_progress"].includes(l.status) && <button className="text-[11px] text-slate-500 underline ml-auto" onClick={() => { if (window.confirm("Mark this assignment as abandoned? It does not cancel anything on GitHub.")) abandon.mutate(l.id); }}>mark abandoned</button>}
+              {ABANDONABLE.includes(l.status) && <button className="text-[11px] text-slate-500 underline ml-auto" onClick={() => { if (window.confirm("Mark this assignment as abandoned? It does not cancel anything on GitHub.")) abandon.mutate(l.id); }}>mark abandoned</button>}
             </div>
             <div className="flex items-center gap-1.5 flex-wrap">
               {d.chips.map((c, i) => <Badge key={i} variant="outline" className={`text-[11px] ${TONE[c.tone] || TONE.slate}`} title={c.source}>{c.text}</Badge>)}
