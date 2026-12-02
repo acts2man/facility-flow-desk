@@ -1000,7 +1000,7 @@ export const FACILITY_LEASE_READ_ROLES = new Set([
   ...FACILITY_LEASE_WRITE_ROLES, "accounting_manager", "resident_services_coordinator",
 ]);
 
-/** Whether this seat may see lease records (and rent in the Reserve Planning figures). Twin of public.can_read_facility_lease(). */
+/** Whether this seat may see lease records and the Reserve Planning section (get_reserve_targets loses homes without lease access). Twin of public.can_read_facility_lease(). */
 export function canViewFacilityLease(functionalRole) {
   return FACILITY_LEASE_READ_ROLES.has(functionalRole);
 }

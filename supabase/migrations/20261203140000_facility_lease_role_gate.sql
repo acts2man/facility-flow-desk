@@ -38,22 +38,26 @@
 --   * public.facility_lease_payment: gated by its own change (#1288).
 --   * facility_document rows with entity_type 'lease' (the lease documents) and their storage objects keep their own access rules.
 --   * Row security is row-level: a seat allowed to read a lease receives every column, including the portal login email and notes.
---   * get_reserve_targets() for a seat that cannot read leases: lease rent is null; where a home has category-510 bank history the function
---     falls back to that bank-history estimate and adds it into the total (status 'bank_history'); and a home known ONLY through its lease row
---     (no payroll, utility account or coded spend) drops out of the result. The Reserve Planning screen says so (floor figures, notice).
---     Making the function itself role-aware is a separate change.
+--   * get_reserve_targets() for a seat that cannot read leases. It is SECURITY INVOKER and lists a home as "operating" when a lease, payroll,
+--     utility or coded-spend row is visible to the caller. Measured on live with a rolled-back dry run (2026-12-02): a compliance_manager got
+--     29 homes before this lock (each listed because its lease row is visible; payroll and the rest were already hidden by other policies) and
+--     1 home after it. So a locked-out role would have seen 1 home instead of 29, with rent missing, and nothing on screen would have said so.
+--     This is not an edge case: it is 28 of the 29 homes. The five lease seats get identical results before and after (41 homes).
+--     The Reserve Planning screen therefore shows a locked-out role nothing but "Reserve planning is not available for your role." and does
+--     not request the function for it. Making the function itself role-aware is a separate change.
 --
 -- SCREENS THAT DEPEND ON THIS (changed in the same pull request, so no screen shows a wrong "No lease" to a seat the database refuses):
 --   * Operations -> Lease tab (LeaseTab.jsx): hidden for seats that cannot read; read-only seats get no Add / Edit.
---   * Reserve Planning (get_reserve_targets is SECURITY INVOKER and reads facility_lease for rent): a seat that cannot read leases now sees
---     "Rent not available for your role" and every figure marked as a floor, instead of rent silently missing.
+--   * Reserve Planning (get_reserve_targets is SECURITY INVOKER and reads facility_lease): a seat that cannot read leases now sees only
+--     "Reserve planning is not available for your role." - no list, no figure - instead of a list that has lost 28 of its 29 homes.
 --
 -- INDEPENDENT REVIEWER: this is money and landlord data; an independent second-agent review of this file and of its rolled-back proof is
 -- requested before merge.
 --
--- Ledger: 20261203140000 is later than the live ledger max (20261202080000, read 2026-12-02), later than the newest file on main
--- (20261202080000_recover_stalled_runs.sql) and later than the migration version in every open PR (highest 20261203130000, #1274), and it
--- is unique. Re-stamped once already (20261203130000 was taken by #1274 while this was in review). Re-check before merge (CLAUDE.md 0A rule 3).
+-- Ledger (re-read 2026-12-02 after the review fix): 20261203140000 is later than the live ledger max (20261202090000), later than the
+-- newest file on main (20261202090000_reserve_honours_released_links.sql) and later than the migration version in every other open PR
+-- (highest 20261203120100, #1290), and it is unique. It was re-stamped once during review (an earlier pick, 20261203130000, was taken by
+-- another open PR). The ledger and main move every day: re-check before merge (CLAUDE.md 0A rule 3).
 -- Idempotent: functions are create-or-replace, every policy is dropped if present and recreated, so a re-run (or a re-apply after the
 -- rollback) ends in the same state.
 

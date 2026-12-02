@@ -20,15 +20,12 @@ import { canViewFacilityLease } from "@/lib/permissions";
 // "Insufficient data" or "≥ $X (incomplete)" accordingly, and NEVER a bare $0
 // that would read as "this home costs nothing."
 //
-// RENT AND ROLE: get_reserve_targets is SECURITY INVOKER and reads facility_lease, which is now limited to
-// the owner / executive / office seats plus accounting and resident services (migration
-// 20261203140000_facility_lease_role_gate.sql). For any other seat the database returns NO lease rows, so the
-// RPC's lease rent is silently null, and where the home has category-510 bank history the RPC falls back to that
-// bank-history estimate (status 'bank_history') and adds it into the total. That must never look like "no lease on
-// file" or a finished number: for such a seat this UI says "Rent not available for your role" (lease rent), says
-// that any rent in the figures is a bank-history estimate or missing, drops rent from the completeness count, and
-// shows every figure as a floor (≥). A home known ONLY through its lease row (no payroll, utility or coded spend)
-// is dropped from the RPC result for such a seat and cannot be shown; the notice says so.
+// ROLE: get_reserve_targets is SECURITY INVOKER and reads facility_lease, which is limited to the owner / executive /
+// office seats plus accounting and resident services (migration 20261203140000_facility_lease_role_gate.sql). Measured
+// on live with a rolled-back dry run (2026-12-02): for a role that cannot read leases the function does not just lose
+// the rent figure, it loses the homes - a compliance_manager got 29 homes before the lock (each listed only because its
+// lease row exists) and 1 home after. Any list such a role gets back is partial, so for that role this component shows
+// NOTHING but "Reserve planning is not available for your role." and does not call the RPC at all.
 
 const money = (n) =>
   n == null ? "—" : `$${Number(n).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
@@ -66,10 +63,11 @@ const STATUS_LABEL = {
 export default function ReservePlanningSection({ facilityId = "all" }) {
   const [trailing, setTrailing] = useState("3");
   const { functionalRole } = useAuth();
-  const rentHidden = !canViewFacilityLease(functionalRole);
+  const available = canViewFacilityLease(functionalRole);
 
   const { data, isPending, error } = useQuery({
     queryKey: ["reserve-targets", trailing],
+    enabled: available,
     queryFn: async () => {
       const { data, error } = await supabase.rpc("get_reserve_targets", {
         p_trailing_months: Number(trailing),
@@ -79,6 +77,25 @@ export default function ReservePlanningSection({ facilityId = "all" }) {
     },
   });
 
+  if (!available) {
+    return (
+      <Card className="mb-8 border-primary/20" data-testid="reserve-planning-unavailable">
+        <CardHeader>
+          <CardTitle className="text-lg flex items-center gap-2">
+            <Shield className="w-5 h-5 text-primary" />
+            Reserve Planning — 3-Month Cash Reserve Target
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Lock className="w-4 h-4 shrink-0" />
+            <p>Reserve planning is not available for your role.</p>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
+
   const allFacilities = data?.facilities || [];
   const llcs = data?.llcs || [];
   const isFiltered = facilityId !== "all";
@@ -86,14 +103,7 @@ export default function ReservePlanningSection({ facilityId = "all" }) {
     ? allFacilities.filter((f) => f.facility_id === facilityId)
     : allFacilities;
 
-  // Rent is not part of the completeness count for a seat that cannot read leases.
-  const missingFor = (f) => (f.missing || []).filter((m) => !(rentHidden && m === "rent"));
-  const homeComplete = (f) => (rentHidden ? missingFor(f).length === 0 : !!f.is_complete);
-  // The LLC row's own homes_incomplete counts rent; for a seat without lease access count the other components only.
-  const incompleteHomes = (l) => (rentHidden
-    ? allFacilities.filter((f) => f.llc_id === l.llc_id && missingFor(f).length > 0).length
-    : (l.homes_incomplete || 0));
-  const completeCount = facilities.filter(homeComplete).length;
+  const completeCount = facilities.filter((f) => f.is_complete).length;
   const incompleteCount = facilities.length - completeCount;
 
   return (
@@ -136,24 +146,6 @@ export default function ReservePlanningSection({ facilityId = "all" }) {
           <EmptyState title="No operating homes" description="No facilities with payroll or cost data found." />
         ) : (
           <>
-            {/* Rent is not available for this role: said once, up front, never as a silent gap. */}
-            {rentHidden && (
-              <div
-                className="flex items-start gap-2 p-3 mb-4 rounded-lg border border-slate-300 bg-slate-50 text-slate-900"
-                data-testid="rent-not-available"
-              >
-                <Lock className="w-4 h-4 mt-0.5 shrink-0" />
-                <p className="text-sm">
-                  <span className="font-semibold">Rent not available for your role.</span> Lease records are limited to
-                  the owner, executive and office seats, accounting and resident services. Rent from lease records is
-                  not in the figures below: any rent that is included is an estimate from bank history, and otherwise
-                  it is missing. Each reserve, target and coverage ratio is therefore a{" "}
-                  <span className="font-semibold">floor (≥)</span>, not a final number, and a home known only from its
-                  lease may not be listed.
-                </p>
-              </div>
-            )}
-
             {/* Data-completeness banner — the honest headline. */}
             {incompleteCount > 0 && (
               <div className="flex items-start gap-2 p-3 mb-4 rounded-lg border border-amber-300 bg-amber-50 text-amber-900">
@@ -191,10 +183,8 @@ export default function ReservePlanningSection({ facilityId = "all" }) {
                   {facilities.map((f) => {
                     const noData = f.monthly_reserve == null;
                     const bankHistoryKeys = ["payroll", "rent", "insurance", "utilities", "opex"].filter(
-                      (k) => !(rentHidden && k === "rent") && f.components?.[k]?.status === "bank_history"
+                      (k) => f.components?.[k]?.status === "bank_history"
                     );
-                    const isFloor = !f.is_complete || rentHidden;
-                    const missingShown = missingFor(f);
                     return (
                       <tr key={f.facility_id} className="border-b hover:bg-muted/30 transition-colors">
                         <td className="py-2 px-3 font-medium text-foreground">
@@ -205,28 +195,15 @@ export default function ReservePlanningSection({ facilityId = "all" }) {
                           {noData ? (
                             <span className="text-red-600 font-medium">Insufficient data</span>
                           ) : (
-                            <>{isFloor && <span className="text-muted-foreground">≥ </span>}{money(f.monthly_reserve)}</>
+                            <>{!f.is_complete && <span className="text-muted-foreground">≥ </span>}{money(f.monthly_reserve)}</>
                           )}
                         </td>
                         <td className="text-right py-2 px-3 font-bold whitespace-nowrap">
-                          {noData ? "—" : (<>{isFloor && <span className="text-muted-foreground font-normal">≥ </span>}{money(f.reserve_target)}</>)}
+                          {noData ? "—" : (<>{!f.is_complete && <span className="text-muted-foreground font-normal">≥ </span>}{money(f.reserve_target)}</>)}
                         </td>
                         <td className="py-2 px-3">
                           <div className="flex items-center gap-2 flex-wrap">
                             {["payroll", "rent", "insurance", "utilities", "opex"].map((k) => {
-                              if (rentHidden && k === "rent") {
-                                return (
-                                  <span
-                                    key={k}
-                                    className="inline-flex items-center gap-1 text-xs text-muted-foreground"
-                                    title="Rent from the lease: not available for your role"
-                                  >
-                                    <StatusDot status="n/a" />
-                                    {COMPONENT_LABEL[k]}
-                                    <span className="italic">(not available for your role)</span>
-                                  </span>
-                                );
-                              }
                               const status = f.components?.[k]?.status;
                               const label = STATUS_LABEL[status] || status;
                               return (
@@ -244,12 +221,7 @@ export default function ReservePlanningSection({ facilityId = "all" }) {
                           </div>
                         </td>
                         <td className="py-2 px-3">
-                          {rentHidden && !noData ? (
-                            <Badge className="bg-slate-100 text-slate-700">
-                              Lease rent not available for your role
-                              {missingShown.length > 0 && ` · Missing: ${missingShown.map((m) => COMPONENT_LABEL[m] || m).join(", ")}`}
-                            </Badge>
-                          ) : f.is_complete ? (
+                          {f.is_complete ? (
                             bankHistoryKeys.length > 0 ? (
                               <Badge className="bg-blue-100 text-blue-700">
                                 Complete (from bank history: {bankHistoryKeys.map((k) => COMPONENT_LABEL[k]).join(", ")})
@@ -308,12 +280,12 @@ export default function ReservePlanningSection({ facilityId = "all" }) {
                           {l.llc_id}{l.llc_name ? <span className="text-muted-foreground font-normal"> · {l.llc_name}</span> : ""}
                         </td>
                         <td className="text-right py-2 px-3 text-muted-foreground">
-                          {l.homes}{incompleteHomes(l) > 0 && <span className="text-amber-600"> ({incompleteHomes(l)} incomplete)</span>}
+                          {l.homes}{l.homes_incomplete > 0 && <span className="text-amber-600"> ({l.homes_incomplete} incomplete)</span>}
                         </td>
                         <td className="text-right py-2 px-3 text-muted-foreground">{money(l.corporate_monthly)}</td>
                         <td className="text-right py-2 px-3 text-muted-foreground">{l.bed_lease?.amount != null ? money(l.bed_lease.amount) : "—"}</td>
                         <td className="text-right py-2 px-3 font-bold whitespace-nowrap">
-                          {(!l.is_complete || rentHidden) && <span className="text-muted-foreground font-normal">≥ </span>}{money(l.reserve_target)}
+                          {!l.is_complete && <span className="text-muted-foreground font-normal">≥ </span>}{money(l.reserve_target)}
                         </td>
                         <td className="text-right py-2 px-3 whitespace-nowrap">
                           {cashPresent ? money(l.cash.closing_balance) : <span className="text-muted-foreground italic">not entered</span>}
@@ -325,7 +297,7 @@ export default function ReservePlanningSection({ facilityId = "all" }) {
                             <span className="text-xs text-muted-foreground">—</span>
                           ) : (
                             <Badge className={ratio >= 1 ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}>
-                              {Math.round(ratio * 100)}%{!l.is_complete || rentHidden ? " (of floor)" : ""}
+                              {Math.round(ratio * 100)}%{!l.is_complete ? " (of floor)" : ""}
                             </Badge>
                           )}
                         </td>

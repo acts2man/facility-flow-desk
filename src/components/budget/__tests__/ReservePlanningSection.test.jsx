@@ -52,12 +52,13 @@ const llcs = ["LLC-0001", "LLC-0002", "LLC-0003"].map((id) => ({
 }));
 
 vi.mock("@/lib/supabaseClient", () => ({ supabase: { rpc: vi.fn() } }));
-// The seat looking at the page. Lease records are limited to five roles (migration 20261203140000); every test below this
-// block's first describe runs as a seat that can read them, exactly as before the change.
+// The seat looking at the page. Lease records are limited to five roles (migration 20261203140000); the first describes run as a seat that can read them,
+// exactly as before the change.
 const seat = vi.hoisted(() => ({ functionalRole: "executive_director" }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ functionalRole: seat.functionalRole }) }));
+const queryOptions = vi.hoisted(() => []);
 vi.mock("@tanstack/react-query", () => ({
-  useQuery: () => ({ data: { facilities: homes, llcs }, isPending: false, error: null }),
+  useQuery: (opts) => { queryOptions.push(opts); return { data: { facilities: homes, llcs }, isPending: false, error: null }; },
 }));
 
 const { default: ReservePlanningSection } = await import("../ReservePlanningSection.jsx");
@@ -94,76 +95,49 @@ describe("ReservePlanningSection facility filter", () => {
   });
 });
 
-// ── Rent and role ─────────────────────────────────────────────────────────────────────────────────────────────────────────
-// get_reserve_targets is SECURITY INVOKER and reads facility_lease. For a seat that cannot read leases it returns no rent (null, or a
-// bank-history guess), which must never look like "no lease on file" or a finished number.
-describe("ReservePlanningSection: rent for a seat that cannot read leases", () => {
+// ── Role ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+// get_reserve_targets is SECURITY INVOKER and reads facility_lease. Measured on live (rolled-back dry run, 2026-12-02): for a role
+// that cannot read leases it returned 1 home instead of 29, so any list it gives such a role is partial. Those roles get one
+// sentence and nothing else, and the RPC is never requested.
+describe("ReservePlanningSection: a role that cannot read leases", () => {
   const READERS = ["app_manager", "executive_director", "office_manager", "accounting_manager", "resident_services_coordinator"];
-  const BLIND = ["compliance_manager", "home_director", "placement_agent", "home_admin", "caregiver", "it_department", null, undefined];
-  const as = (role, props = {}) => { seat.functionalRole = role; return render(props); };
+  const BLIND = ["compliance_manager", "home_director", "placement_agent", "home_admin", "caregiver", "it_department", null, undefined, "not_a_role"];
+  const as = (role, props = {}) => { seat.functionalRole = role; queryOptions.length = 0; return render(props); };
 
-  it("a seat that can read leases sees exactly what it saw before: no rent notice, '≥' only where a home is incomplete", () => {
+  it("a seat that can read leases sees exactly what it saw before and the query runs", () => {
     for (const r of READERS) {
       const html = as(r);
-      expect(html).not.toContain("Rent not available for your role");
-      expect(html).not.toContain("not available for your role");
+      expect(html, r).not.toContain("not available for your role");
+      expect(homeRowCount(html)).toBe(29);
       expect(html).toContain("28 of 29 homes");
       expect(html).toContain("LLC Roll-Up");
+      expect(queryOptions[0].enabled).toBe(true);
     }
   });
 
-  it("every other seat is told, once and clearly, that rent is not available for its role", () => {
+  it("every other seat gets the one sentence, no home, no LLC row, no table, no figure and no selector", () => {
     for (const r of BLIND) {
       const html = as(r);
-      expect(html, String(r)).toContain("Rent not available for your role.");
-      expect((html.match(/Rent not available for your role\./g) || []).length).toBe(1);
-      expect(html).toContain('data-testid="rent-not-available"');
+      expect(html, String(r)).toContain("Reserve planning is not available for your role.");
+      expect(html).toContain('data-testid="reserve-planning-unavailable"');
+      expect(homeRowCount(html)).toBe(0);
+      for (const text of ["LLC Roll-Up", "Monthly reserve", "3-month target", "Trailing", "<table", "$", "incomplete", "Insufficient data"]) {
+        expect(html, `${r}: ${text}`).not.toContain(text);
+      }
+      for (const l of llcs) expect(html).not.toContain(l.llc_id);
     }
   });
 
-  it("the Rent component on every home reads 'not available for your role', never 'bank history' or 'missing'", () => {
-    const html = as("compliance_manager");
-    expect((html.match(/<span class="italic">\(not available for your role\)<\/span>/g) || []).length).toBe(29);
-    // the payload gives every home rent AND utilities "from bank history": a reader sees both labels, a seat without lease access only utilities
-    expect((html.match(/\(from bank history\)/g) || []).length).toBe(29);
-    expect((as("executive_director").match(/\(from bank history\)/g) || []).length).toBe(58);
-    expect(html).not.toMatch(/Missing:[^<]*Rent/);
+  it("the query is DISABLED for those seats, so the partial answer is never requested", () => {
+    for (const r of BLIND) {
+      as(r);
+      expect(queryOptions[0].enabled, String(r)).toBe(false);
+    }
   });
 
-  it("every per-home and LLC figure is marked as a floor (≥), including the one 'complete' home", () => {
-    const html = as("compliance_manager");
-    // the 28 incomplete homes were already floors; the complete home (#1) now is too
-    expect(html).toContain("Lease rent not available for your role");
-    const floorHomes = (html.match(/Lease rent not available for your role/g) || []).length;
-    expect(floorHomes).toBe(29);
-    // LLC roll-up: all three LLCs are floors
-    expect((html.match(/<span class="text-muted-foreground font-normal">≥ <\/span>/g) || []).length).toBeGreaterThanOrEqual(29 + 3);
-  });
-
-  it("does not claim rent is excluded: the RPC may still include a bank-history rent estimate, and the notice says so", () => {
-    const html = as("compliance_manager");
-    expect(html).not.toMatch(/leaves rent out|Every figure below leaves rent/i);
-    expect(html).toContain("estimate from bank history");
-    expect(html).toContain("a home known only from its lease may not be listed");
-  });
-
-  it("the LLC roll-up still reports incomplete homes for the other components (insurance), not hidden and not counting rent", () => {
-    // payload: homes 2..29 are missing only insurance; LLC of home i = (i % 3) + 1 (0-based i): 10 / 10 / 9 homes, home #1 (i=0) complete
-    const html = as("compliance_manager");
-    expect(html).toMatch(/LLC-0001[\s\S]*?\(9 incomplete\)/);
-    expect(html).toMatch(/\(10 incomplete\)/);
-  });
-
-  it("rent is not counted as a missing component: a home missing only rent is complete apart from rent", () => {
-    const html = as("compliance_manager");
-    // payload: homes 2..29 are missing only insurance -> still 28 incomplete; home #1 (complete) stays complete
-    expect(html).toContain("28 of 29 homes");
-    expect(html).toContain("Missing: Insurance");
-  });
-
-  it("the facility filter still works for a blind seat, and the notice stays", () => {
+  it("the facility filter does not bring the section back for a locked-out seat", () => {
     const html = as("placement_agent", { facilityId: ABUNDANT_PEACE_ID });
-    expect(homeRowCount(html)).toBe(1);
-    expect(html).toContain("Rent not available for your role.");
+    expect(html).toContain("Reserve planning is not available for your role.");
+    expect(homeRowCount(html)).toBe(0);
   });
 });

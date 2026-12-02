@@ -257,16 +257,16 @@ describe("who sees the Lease tab and who can change it", () => {
     expect(canAccess("home_director", "user", "/care-home", [], CARE_HOME_GRANT)).toBe(true);
     expect(canAccess("home_director", "user", "/care-home", [], [])).toBe(false);
   });
-  it("live logins: who reaches Reserve Planning (/finance-dashboard) and whether rent is shown or marked unavailable", () => {
+  it("live logins: who reaches Reserve Planning (/finance-dashboard) and whether they get the section or the not-available sentence", () => {
     const out = {};
     for (const x of LIVE_SHAPES) {
       const reaches = canAccess(x.role, x.platform, "/finance-dashboard", [], x.tabs);
-      out[x.role || "(none)"] = reaches ? (canViewFacilityLease(x.role) ? "rent shown" : "RENT NOT AVAILABLE notice") : "never reached the page";
+      out[x.role || "(none)"] = reaches ? (canViewFacilityLease(x.role) ? "section shown" : "NOT AVAILABLE sentence") : "never reached the page";
     }
     expect(out).toEqual({
-      app_manager: "rent shown", executive_director: "rent shown", office_manager: "rent shown",
-      accounting_manager: "rent shown", resident_services_coordinator: "rent shown",
-      compliance_manager: "RENT NOT AVAILABLE notice",
+      app_manager: "section shown", executive_director: "section shown", office_manager: "section shown",
+      accounting_manager: "section shown", resident_services_coordinator: "section shown",
+      compliance_manager: "NOT AVAILABLE sentence",
       home_director: "never reached the page", home_admin: "never reached the page",
       placement_agent: "never reached the page", "(none)": "never reached the page",
     });
@@ -295,6 +295,7 @@ describe("the Lease tab is the only writer of facility_lease, and it goes throug
     expect(callers).toEqual(["src/components/budget/ReservePlanningSection.jsx"]);
     const sec = fs.readFileSync(path.join(ROOT, callers[0]), "utf8");
     expect(sec).toMatch(/canViewFacilityLease/);
-    expect(sec).toMatch(/Rent not available for your role/);
+    expect(sec).toMatch(/Reserve planning is not available for your role\./);
+    expect(sec).toMatch(/enabled: available/);
   });
 });
