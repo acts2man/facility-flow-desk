@@ -240,6 +240,28 @@ describe("long assessment webhook recovery", () => {
 // uploaded_at, and "the latest is current, earlier ones are superseded" was
 // buildable from what exists. A vague ticket is not a blocked ticket: the
 // reporter is a care-home employee describing a problem, not writing a spec.
+// #1313 split protection into three tiers, but the brief still ran the old
+// binary model: it told the run to STOP on any protected path. So a review-tier
+// file - authorization, MFA, the data layer - produced a plan and a
+// care-hub:protected-review label instead of a pull request, which is most of
+// why the dashboard filled up with work waiting on a person.
+it("tells an implementing run to IMPLEMENT review-tier files rather than stop at a plan", async () => {
+  const assignment = await buildAssignment(input({ kind: "initial" }));
+  expect(assignment.body).toContain("THREE TIERS, NOT TWO");
+  // it must ask the harness, not guess from the folder name
+  expect(assignment.body).toContain("arch.mjs protected <path>");
+  // and the label is reserved for work a person must authorise at all
+  expect(assignment.body).toContain("Do not add `care-hub:protected-review` for a `review`-tier file");
+});
+
+// The assessment side has to agree, or it flags work as protected that the
+// implementing run would have been allowed to write.
+it("tells an assessing run that protected_area means the blocked tier only", async () => {
+  const assignment = await buildAssignment(input({ kind: "assess" }));
+  expect(assignment.body).toContain("ONLY for the `blocked` tier");
+  expect(assignment.body).toContain("is NOT protected_area");
+});
+
 it("tells the run to build the smallest useful reading instead of asking", async () => {
   for (const kind of ["assess", "initial"] as const) {
     const assignment = await buildAssignment(input({ kind }));

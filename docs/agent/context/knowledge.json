@@ -444,7 +444,7 @@
         },
         {
           "path": "scripts/agent/lib/releasePolicy.mjs",
-          "sha": "fb527efae68b8995702027b7b39f1144563c036d"
+          "sha": "07db563d2e81d5301645417cafde032cd1726d55"
         }
       ],
       "added_at": "2026-11-17",
