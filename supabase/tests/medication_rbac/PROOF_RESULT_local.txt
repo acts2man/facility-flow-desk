@@ -1,0 +1,762 @@
+=== S0_live_today (fixture = production as read on 2026-12-02: one open policy per table)
+cases run: 462
+=== S1_overseer_only (overseer migrations 2 and 3 applied, files unedited)
+cases run: 462
+=== S2_with_pr_c (20261202120000_medication_rbac_policies.sql applied)
+cases run: 462
+
+##### MATRIX S0_live_today   legend: rN = N rows visible | ok = insert allowed | nK = K rows touched | X = refused(42501) | X<code> = other refusal
+ord seat          | M.sel   M.ins_r1M.ins_r2M.ins_r3M.upd_r1M.upd_r2M.stop_r1M.move_r1_r2M.del_r1M.del_r2L.sel   L.ins_r1L.ins_r2L.ins_mismL.ins_orphL.upd_r1L.upd_r2L.upd_orphL.move_mismL.del_r1L.del_r2
+1   exec          | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+2   appmgr        | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+3   homedir       | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+4   teamlead      | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+5   rsc           | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+6   office        | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+7   overseerA     | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+8   overseerB     | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+9   homeadmin     | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+10  caregiver     | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+11  placement     | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+12  acctmgr       | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+13  it            | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+14  nofunc        | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+15  padmin        | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+16  borrow_view   | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+17  borrow_edit   | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+18  mixed         | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+19  inactive      | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+20  legacy        | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+21  anon          | X       X       X       X       X       X       X       X       X       X       X       X       X       X       X       X       X       X       X       X       X       
+22  service_role  | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+
+##### MATRIX S1_overseer_only   legend: rN = N rows visible | ok = insert allowed | nK = K rows touched | X = refused(42501) | X<code> = other refusal
+ord seat          | M.sel   M.ins_r1M.ins_r2M.ins_r3M.upd_r1M.upd_r2M.stop_r1M.move_r1_r2M.del_r1M.del_r2L.sel   L.ins_r1L.ins_r2L.ins_mismL.ins_orphL.upd_r1L.upd_r2L.upd_orphL.move_mismL.del_r1L.del_r2
+1   exec          | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+2   appmgr        | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+3   homedir       | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+4   teamlead      | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+5   rsc           | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+6   office        | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+7   overseerA     | r1      ok      X       X       n1      n0      n1      X       n1      n0      r2      ok      X       X       ok      n1      n0      n1      X       n1      n0      
+8   overseerB     | r1      X       ok      X       n0      n1      n0      n0      n0      n1      r1      X       ok      ok      X       n0      n1      n0      n0      n0      n1      
+9   homeadmin     | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+10  caregiver     | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+11  placement     | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+12  acctmgr       | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+13  it            | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+14  nofunc        | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+15  padmin        | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+16  borrow_view   | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+17  borrow_edit   | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+18  mixed         | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+19  inactive      | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+20  legacy        | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+21  anon          | X       X       X       X       X       X       X       X       X       X       X       X       X       X       X       X       X       X       X       X       X       
+22  service_role  | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+
+##### MATRIX S2_with_pr_c   legend: rN = N rows visible | ok = insert allowed | nK = K rows touched | X = refused(42501) | X<code> = other refusal
+ord seat          | M.sel   M.ins_r1M.ins_r2M.ins_r3M.upd_r1M.upd_r2M.stop_r1M.move_r1_r2M.del_r1M.del_r2L.sel   L.ins_r1L.ins_r2L.ins_mismL.ins_orphL.upd_r1L.upd_r2L.upd_orphL.move_mismL.del_r1L.del_r2
+1   exec          | r3      ok      ok      ok      n1      n1      n1      n1      X       X       r3      ok      ok      X       X       n1      n1      X       X       X       X       
+2   appmgr        | r3      ok      ok      ok      n1      n1      n1      n1      X       X       r3      ok      ok      X       X       n1      n1      X       X       X       X       
+3   homedir       | r3      ok      ok      ok      n1      n1      n1      n1      X       X       r3      ok      ok      X       X       n1      n1      X       X       X       X       
+4   teamlead      | r3      ok      ok      ok      n1      n1      n1      n1      X       X       r3      ok      ok      X       X       n1      n1      X       X       X       X       
+5   rsc           | r3      ok      ok      ok      n1      n1      n1      n1      X       X       r3      ok      ok      X       X       n1      n1      X       X       X       X       
+6   office        | r3      ok      ok      ok      n1      n1      n1      n1      X       X       r3      ok      ok      X       X       n1      n1      X       X       X       X       
+7   overseerA     | r1      ok      X       X       n1      n0      n1      X       X       X       r2      ok      X       X       X       n1      n0      X       X       X       X       
+8   overseerB     | r1      X       ok      X       n0      n1      n0      n0      X       X       r1      X       ok      X       X       n0      n1      n0      n0      X       X       
+9   homeadmin     | r3      X       X       X       n0      n0      n0      n0      X       X       r3      X       X       X       X       n0      n0      n0      n0      X       X       
+10  caregiver     | r3      X       X       X       n0      n0      n0      n0      X       X       r3      X       X       X       X       n0      n0      n0      n0      X       X       
+11  placement     | r0      X       X       X       n0      n0      n0      n0      X       X       r0      X       X       X       X       n0      n0      n0      n0      X       X       
+12  acctmgr       | r0      X       X       X       n0      n0      n0      n0      X       X       r0      X       X       X       X       n0      n0      n0      n0      X       X       
+13  it            | r0      X       X       X       n0      n0      n0      n0      X       X       r0      X       X       X       X       n0      n0      n0      n0      X       X       
+14  nofunc        | r0      X       X       X       n0      n0      n0      n0      X       X       r0      X       X       X       X       n0      n0      n0      n0      X       X       
+15  padmin        | r3      ok      ok      ok      n1      n1      n1      n1      X       X       r3      ok      ok      X       X       n1      n1      X       X       X       X       
+16  borrow_view   | r3      X       X       X       n0      n0      n0      n0      X       X       r3      X       X       X       X       n0      n0      n0      n0      X       X       
+17  borrow_edit   | r3      ok      ok      ok      n1      n1      n1      n1      X       X       r3      ok      ok      X       X       n1      n1      X       X       X       X       
+18  mixed         | r3      ok      ok      ok      n1      n1      n1      n1      X       X       r3      ok      ok      X       X       n1      n1      X       X       X       X       
+19  inactive      | r0      X       X       X       n0      n0      n0      n0      X       X       r0      X       X       X       X       n0      n0      n0      n0      X       X       
+20  legacy        | r0      X       X       X       n0      n0      n0      n0      X       X       r0      X       X       X       X       n0      n0      n0      n0      X       X       
+21  anon          | X       X       X       X       X       X       X       X       X       X       X       X       X       X       X       X       X       X       X       X       X       
+22  service_role  | r3      ok      ok      ok      n1      n1      n1      n1      n1      n1      r3      ok      ok      ok      ok      n1      n1      n1      n1      n1      n1      
+
+##### POLICIES AND GRANTS IN S2
+medication | medication_insert | INSERT | permissive
+medication | medication_overseer_home_lock | ALL | RESTRICTIVE
+medication | medication_select | SELECT | permissive
+medication | medication_update | UPDATE | permissive
+medication_log | medication_log_insert | INSERT | permissive
+medication_log | medication_log_overseer_home_lock | ALL | RESTRICTIVE
+medication_log | medication_log_select | SELECT | permissive
+medication_log | medication_log_update | UPDATE | permissive
+grant medication authenticated: INSERT,SELECT,UPDATE
+grant medication service_role: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE
+grant medication_log authenticated: INSERT,SELECT,UPDATE
+grant medication_log service_role: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE
+
+##### CHANGES S0_live_today -> S2_with_pr_c (what production sees once the overseer migrations and this one are both applied)
+seats=22  cases per state=462  cases changed=288  (seat,table,command) pairs=176  pairs changed=118
+pairs changed by command: DELETE=40  INSERT=31  SELECT=16  UPDATE=31
+seats with at least one changed pair: 20 of 22
+exec          medication     SELECT  unchanged
+exec          medication     INSERT  unchanged
+exec          medication     UPDATE  unchanged
+exec          medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+exec          medication_log SELECT  unchanged
+exec          medication_log INSERT  CHANGES   L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+exec          medication_log UPDATE  CHANGES   L.upd_orph n=1 -> refused(42501) ; L.move_mism n=1 -> refused(42501)
+exec          medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+appmgr        medication     SELECT  unchanged
+appmgr        medication     INSERT  unchanged
+appmgr        medication     UPDATE  unchanged
+appmgr        medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+appmgr        medication_log SELECT  unchanged
+appmgr        medication_log INSERT  CHANGES   L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+appmgr        medication_log UPDATE  CHANGES   L.upd_orph n=1 -> refused(42501) ; L.move_mism n=1 -> refused(42501)
+appmgr        medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+homedir       medication     SELECT  unchanged
+homedir       medication     INSERT  unchanged
+homedir       medication     UPDATE  unchanged
+homedir       medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+homedir       medication_log SELECT  unchanged
+homedir       medication_log INSERT  CHANGES   L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+homedir       medication_log UPDATE  CHANGES   L.upd_orph n=1 -> refused(42501) ; L.move_mism n=1 -> refused(42501)
+homedir       medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+teamlead      medication     SELECT  unchanged
+teamlead      medication     INSERT  unchanged
+teamlead      medication     UPDATE  unchanged
+teamlead      medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+teamlead      medication_log SELECT  unchanged
+teamlead      medication_log INSERT  CHANGES   L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+teamlead      medication_log UPDATE  CHANGES   L.upd_orph n=1 -> refused(42501) ; L.move_mism n=1 -> refused(42501)
+teamlead      medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+rsc           medication     SELECT  unchanged
+rsc           medication     INSERT  unchanged
+rsc           medication     UPDATE  unchanged
+rsc           medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+rsc           medication_log SELECT  unchanged
+rsc           medication_log INSERT  CHANGES   L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+rsc           medication_log UPDATE  CHANGES   L.upd_orph n=1 -> refused(42501) ; L.move_mism n=1 -> refused(42501)
+rsc           medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+office        medication     SELECT  unchanged
+office        medication     INSERT  unchanged
+office        medication     UPDATE  unchanged
+office        medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+office        medication_log SELECT  unchanged
+office        medication_log INSERT  CHANGES   L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+office        medication_log UPDATE  CHANGES   L.upd_orph n=1 -> refused(42501) ; L.move_mism n=1 -> refused(42501)
+office        medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+overseerA     medication     SELECT  CHANGES   M.sel rows=3 -> rows=1
+overseerA     medication     INSERT  CHANGES   M.ins_r2 ok -> refused(42501) ; M.ins_r3 ok -> refused(42501)
+overseerA     medication     UPDATE  CHANGES   M.upd_r2 n=1 -> n=0 ; M.move_r1_r2 n=1 -> refused(42501)
+overseerA     medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+overseerA     medication_log SELECT  CHANGES   L.sel rows=3 -> rows=2
+overseerA     medication_log INSERT  CHANGES   L.ins_r2 ok -> refused(42501) ; L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+overseerA     medication_log UPDATE  CHANGES   L.upd_r2 n=1 -> n=0 ; L.upd_orph n=1 -> refused(42501) ; L.move_mism n=1 -> refused(42501)
+overseerA     medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+overseerB     medication     SELECT  CHANGES   M.sel rows=3 -> rows=1
+overseerB     medication     INSERT  CHANGES   M.ins_r1 ok -> refused(42501) ; M.ins_r3 ok -> refused(42501)
+overseerB     medication     UPDATE  CHANGES   M.upd_r1 n=1 -> n=0 ; M.stop_r1 n=1 -> n=0 ; M.move_r1_r2 n=1 -> n=0
+overseerB     medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+overseerB     medication_log SELECT  CHANGES   L.sel rows=3 -> rows=1
+overseerB     medication_log INSERT  CHANGES   L.ins_r1 ok -> refused(42501) ; L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+overseerB     medication_log UPDATE  CHANGES   L.upd_r1 n=1 -> n=0 ; L.upd_orph n=1 -> n=0 ; L.move_mism n=1 -> n=0
+overseerB     medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+homeadmin     medication     SELECT  unchanged
+homeadmin     medication     INSERT  CHANGES   M.ins_r1 ok -> refused(42501) ; M.ins_r2 ok -> refused(42501) ; M.ins_r3 ok -> refused(42501)
+homeadmin     medication     UPDATE  CHANGES   M.upd_r1 n=1 -> n=0 ; M.upd_r2 n=1 -> n=0 ; M.stop_r1 n=1 -> n=0 ; M.move_r1_r2 n=1 -> n=0
+homeadmin     medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+homeadmin     medication_log SELECT  unchanged
+homeadmin     medication_log INSERT  CHANGES   L.ins_r1 ok -> refused(42501) ; L.ins_r2 ok -> refused(42501) ; L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+homeadmin     medication_log UPDATE  CHANGES   L.upd_r1 n=1 -> n=0 ; L.upd_r2 n=1 -> n=0 ; L.upd_orph n=1 -> n=0 ; L.move_mism n=1 -> n=0
+homeadmin     medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+caregiver     medication     SELECT  unchanged
+caregiver     medication     INSERT  CHANGES   M.ins_r1 ok -> refused(42501) ; M.ins_r2 ok -> refused(42501) ; M.ins_r3 ok -> refused(42501)
+caregiver     medication     UPDATE  CHANGES   M.upd_r1 n=1 -> n=0 ; M.upd_r2 n=1 -> n=0 ; M.stop_r1 n=1 -> n=0 ; M.move_r1_r2 n=1 -> n=0
+caregiver     medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+caregiver     medication_log SELECT  unchanged
+caregiver     medication_log INSERT  CHANGES   L.ins_r1 ok -> refused(42501) ; L.ins_r2 ok -> refused(42501) ; L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+caregiver     medication_log UPDATE  CHANGES   L.upd_r1 n=1 -> n=0 ; L.upd_r2 n=1 -> n=0 ; L.upd_orph n=1 -> n=0 ; L.move_mism n=1 -> n=0
+caregiver     medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+placement     medication     SELECT  CHANGES   M.sel rows=3 -> rows=0
+placement     medication     INSERT  CHANGES   M.ins_r1 ok -> refused(42501) ; M.ins_r2 ok -> refused(42501) ; M.ins_r3 ok -> refused(42501)
+placement     medication     UPDATE  CHANGES   M.upd_r1 n=1 -> n=0 ; M.upd_r2 n=1 -> n=0 ; M.stop_r1 n=1 -> n=0 ; M.move_r1_r2 n=1 -> n=0
+placement     medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+placement     medication_log SELECT  CHANGES   L.sel rows=3 -> rows=0
+placement     medication_log INSERT  CHANGES   L.ins_r1 ok -> refused(42501) ; L.ins_r2 ok -> refused(42501) ; L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+placement     medication_log UPDATE  CHANGES   L.upd_r1 n=1 -> n=0 ; L.upd_r2 n=1 -> n=0 ; L.upd_orph n=1 -> n=0 ; L.move_mism n=1 -> n=0
+placement     medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+acctmgr       medication     SELECT  CHANGES   M.sel rows=3 -> rows=0
+acctmgr       medication     INSERT  CHANGES   M.ins_r1 ok -> refused(42501) ; M.ins_r2 ok -> refused(42501) ; M.ins_r3 ok -> refused(42501)
+acctmgr       medication     UPDATE  CHANGES   M.upd_r1 n=1 -> n=0 ; M.upd_r2 n=1 -> n=0 ; M.stop_r1 n=1 -> n=0 ; M.move_r1_r2 n=1 -> n=0
+acctmgr       medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+acctmgr       medication_log SELECT  CHANGES   L.sel rows=3 -> rows=0
+acctmgr       medication_log INSERT  CHANGES   L.ins_r1 ok -> refused(42501) ; L.ins_r2 ok -> refused(42501) ; L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+acctmgr       medication_log UPDATE  CHANGES   L.upd_r1 n=1 -> n=0 ; L.upd_r2 n=1 -> n=0 ; L.upd_orph n=1 -> n=0 ; L.move_mism n=1 -> n=0
+acctmgr       medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+it            medication     SELECT  CHANGES   M.sel rows=3 -> rows=0
+it            medication     INSERT  CHANGES   M.ins_r1 ok -> refused(42501) ; M.ins_r2 ok -> refused(42501) ; M.ins_r3 ok -> refused(42501)
+it            medication     UPDATE  CHANGES   M.upd_r1 n=1 -> n=0 ; M.upd_r2 n=1 -> n=0 ; M.stop_r1 n=1 -> n=0 ; M.move_r1_r2 n=1 -> n=0
+it            medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+it            medication_log SELECT  CHANGES   L.sel rows=3 -> rows=0
+it            medication_log INSERT  CHANGES   L.ins_r1 ok -> refused(42501) ; L.ins_r2 ok -> refused(42501) ; L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+it            medication_log UPDATE  CHANGES   L.upd_r1 n=1 -> n=0 ; L.upd_r2 n=1 -> n=0 ; L.upd_orph n=1 -> n=0 ; L.move_mism n=1 -> n=0
+it            medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+nofunc        medication     SELECT  CHANGES   M.sel rows=3 -> rows=0
+nofunc        medication     INSERT  CHANGES   M.ins_r1 ok -> refused(42501) ; M.ins_r2 ok -> refused(42501) ; M.ins_r3 ok -> refused(42501)
+nofunc        medication     UPDATE  CHANGES   M.upd_r1 n=1 -> n=0 ; M.upd_r2 n=1 -> n=0 ; M.stop_r1 n=1 -> n=0 ; M.move_r1_r2 n=1 -> n=0
+nofunc        medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+nofunc        medication_log SELECT  CHANGES   L.sel rows=3 -> rows=0
+nofunc        medication_log INSERT  CHANGES   L.ins_r1 ok -> refused(42501) ; L.ins_r2 ok -> refused(42501) ; L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+nofunc        medication_log UPDATE  CHANGES   L.upd_r1 n=1 -> n=0 ; L.upd_r2 n=1 -> n=0 ; L.upd_orph n=1 -> n=0 ; L.move_mism n=1 -> n=0
+nofunc        medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+padmin        medication     SELECT  unchanged
+padmin        medication     INSERT  unchanged
+padmin        medication     UPDATE  unchanged
+padmin        medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+padmin        medication_log SELECT  unchanged
+padmin        medication_log INSERT  CHANGES   L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+padmin        medication_log UPDATE  CHANGES   L.upd_orph n=1 -> refused(42501) ; L.move_mism n=1 -> refused(42501)
+padmin        medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+borrow_view   medication     SELECT  unchanged
+borrow_view   medication     INSERT  CHANGES   M.ins_r1 ok -> refused(42501) ; M.ins_r2 ok -> refused(42501) ; M.ins_r3 ok -> refused(42501)
+borrow_view   medication     UPDATE  CHANGES   M.upd_r1 n=1 -> n=0 ; M.upd_r2 n=1 -> n=0 ; M.stop_r1 n=1 -> n=0 ; M.move_r1_r2 n=1 -> n=0
+borrow_view   medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+borrow_view   medication_log SELECT  unchanged
+borrow_view   medication_log INSERT  CHANGES   L.ins_r1 ok -> refused(42501) ; L.ins_r2 ok -> refused(42501) ; L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+borrow_view   medication_log UPDATE  CHANGES   L.upd_r1 n=1 -> n=0 ; L.upd_r2 n=1 -> n=0 ; L.upd_orph n=1 -> n=0 ; L.move_mism n=1 -> n=0
+borrow_view   medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+borrow_edit   medication     SELECT  unchanged
+borrow_edit   medication     INSERT  unchanged
+borrow_edit   medication     UPDATE  unchanged
+borrow_edit   medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+borrow_edit   medication_log SELECT  unchanged
+borrow_edit   medication_log INSERT  CHANGES   L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+borrow_edit   medication_log UPDATE  CHANGES   L.upd_orph n=1 -> refused(42501) ; L.move_mism n=1 -> refused(42501)
+borrow_edit   medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+mixed         medication     SELECT  unchanged
+mixed         medication     INSERT  unchanged
+mixed         medication     UPDATE  unchanged
+mixed         medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+mixed         medication_log SELECT  unchanged
+mixed         medication_log INSERT  CHANGES   L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+mixed         medication_log UPDATE  CHANGES   L.upd_orph n=1 -> refused(42501) ; L.move_mism n=1 -> refused(42501)
+mixed         medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+inactive      medication     SELECT  CHANGES   M.sel rows=3 -> rows=0
+inactive      medication     INSERT  CHANGES   M.ins_r1 ok -> refused(42501) ; M.ins_r2 ok -> refused(42501) ; M.ins_r3 ok -> refused(42501)
+inactive      medication     UPDATE  CHANGES   M.upd_r1 n=1 -> n=0 ; M.upd_r2 n=1 -> n=0 ; M.stop_r1 n=1 -> n=0 ; M.move_r1_r2 n=1 -> n=0
+inactive      medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+inactive      medication_log SELECT  CHANGES   L.sel rows=3 -> rows=0
+inactive      medication_log INSERT  CHANGES   L.ins_r1 ok -> refused(42501) ; L.ins_r2 ok -> refused(42501) ; L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+inactive      medication_log UPDATE  CHANGES   L.upd_r1 n=1 -> n=0 ; L.upd_r2 n=1 -> n=0 ; L.upd_orph n=1 -> n=0 ; L.move_mism n=1 -> n=0
+inactive      medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+legacy        medication     SELECT  CHANGES   M.sel rows=3 -> rows=0
+legacy        medication     INSERT  CHANGES   M.ins_r1 ok -> refused(42501) ; M.ins_r2 ok -> refused(42501) ; M.ins_r3 ok -> refused(42501)
+legacy        medication     UPDATE  CHANGES   M.upd_r1 n=1 -> n=0 ; M.upd_r2 n=1 -> n=0 ; M.stop_r1 n=1 -> n=0 ; M.move_r1_r2 n=1 -> n=0
+legacy        medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+legacy        medication_log SELECT  CHANGES   L.sel rows=3 -> rows=0
+legacy        medication_log INSERT  CHANGES   L.ins_r1 ok -> refused(42501) ; L.ins_r2 ok -> refused(42501) ; L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+legacy        medication_log UPDATE  CHANGES   L.upd_r1 n=1 -> n=0 ; L.upd_r2 n=1 -> n=0 ; L.upd_orph n=1 -> n=0 ; L.move_mism n=1 -> n=0
+legacy        medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+anon          medication     SELECT  unchanged
+anon          medication     INSERT  unchanged
+anon          medication     UPDATE  unchanged
+anon          medication     DELETE  unchanged
+anon          medication_log SELECT  unchanged
+anon          medication_log INSERT  unchanged
+anon          medication_log UPDATE  unchanged
+anon          medication_log DELETE  unchanged
+service_role  medication     SELECT  unchanged
+service_role  medication     INSERT  unchanged
+service_role  medication     UPDATE  unchanged
+service_role  medication     DELETE  unchanged
+service_role  medication_log SELECT  unchanged
+service_role  medication_log INSERT  unchanged
+service_role  medication_log UPDATE  unchanged
+service_role  medication_log DELETE  unchanged
+
+##### CHANGES S1_overseer_only -> S2_with_pr_c (what THIS migration alone changes)
+seats=22  cases per state=462  cases changed=266  (seat,table,command) pairs=176  pairs changed=109
+pairs changed by command: DELETE=40  INSERT=29  SELECT=12  UPDATE=28
+seats with at least one changed pair: 20 of 22
+exec          medication     SELECT  unchanged
+exec          medication     INSERT  unchanged
+exec          medication     UPDATE  unchanged
+exec          medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+exec          medication_log SELECT  unchanged
+exec          medication_log INSERT  CHANGES   L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+exec          medication_log UPDATE  CHANGES   L.upd_orph n=1 -> refused(42501) ; L.move_mism n=1 -> refused(42501)
+exec          medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+appmgr        medication     SELECT  unchanged
+appmgr        medication     INSERT  unchanged
+appmgr        medication     UPDATE  unchanged
+appmgr        medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+appmgr        medication_log SELECT  unchanged
+appmgr        medication_log INSERT  CHANGES   L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+appmgr        medication_log UPDATE  CHANGES   L.upd_orph n=1 -> refused(42501) ; L.move_mism n=1 -> refused(42501)
+appmgr        medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+homedir       medication     SELECT  unchanged
+homedir       medication     INSERT  unchanged
+homedir       medication     UPDATE  unchanged
+homedir       medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+homedir       medication_log SELECT  unchanged
+homedir       medication_log INSERT  CHANGES   L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+homedir       medication_log UPDATE  CHANGES   L.upd_orph n=1 -> refused(42501) ; L.move_mism n=1 -> refused(42501)
+homedir       medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+teamlead      medication     SELECT  unchanged
+teamlead      medication     INSERT  unchanged
+teamlead      medication     UPDATE  unchanged
+teamlead      medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+teamlead      medication_log SELECT  unchanged
+teamlead      medication_log INSERT  CHANGES   L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+teamlead      medication_log UPDATE  CHANGES   L.upd_orph n=1 -> refused(42501) ; L.move_mism n=1 -> refused(42501)
+teamlead      medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+rsc           medication     SELECT  unchanged
+rsc           medication     INSERT  unchanged
+rsc           medication     UPDATE  unchanged
+rsc           medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+rsc           medication_log SELECT  unchanged
+rsc           medication_log INSERT  CHANGES   L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+rsc           medication_log UPDATE  CHANGES   L.upd_orph n=1 -> refused(42501) ; L.move_mism n=1 -> refused(42501)
+rsc           medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+office        medication     SELECT  unchanged
+office        medication     INSERT  unchanged
+office        medication     UPDATE  unchanged
+office        medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+office        medication_log SELECT  unchanged
+office        medication_log INSERT  CHANGES   L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+office        medication_log UPDATE  CHANGES   L.upd_orph n=1 -> refused(42501) ; L.move_mism n=1 -> refused(42501)
+office        medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+overseerA     medication     SELECT  unchanged
+overseerA     medication     INSERT  unchanged
+overseerA     medication     UPDATE  unchanged
+overseerA     medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=0 -> refused(42501)
+overseerA     medication_log SELECT  unchanged
+overseerA     medication_log INSERT  CHANGES   L.ins_orph ok -> refused(42501)
+overseerA     medication_log UPDATE  CHANGES   L.upd_orph n=1 -> refused(42501)
+overseerA     medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=0 -> refused(42501)
+overseerB     medication     SELECT  unchanged
+overseerB     medication     INSERT  unchanged
+overseerB     medication     UPDATE  unchanged
+overseerB     medication     DELETE  CHANGES   M.del_r1 n=0 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+overseerB     medication_log SELECT  unchanged
+overseerB     medication_log INSERT  CHANGES   L.ins_mism ok -> refused(42501)
+overseerB     medication_log UPDATE  unchanged
+overseerB     medication_log DELETE  CHANGES   L.del_r1 n=0 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+homeadmin     medication     SELECT  unchanged
+homeadmin     medication     INSERT  CHANGES   M.ins_r1 ok -> refused(42501) ; M.ins_r2 ok -> refused(42501) ; M.ins_r3 ok -> refused(42501)
+homeadmin     medication     UPDATE  CHANGES   M.upd_r1 n=1 -> n=0 ; M.upd_r2 n=1 -> n=0 ; M.stop_r1 n=1 -> n=0 ; M.move_r1_r2 n=1 -> n=0
+homeadmin     medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+homeadmin     medication_log SELECT  unchanged
+homeadmin     medication_log INSERT  CHANGES   L.ins_r1 ok -> refused(42501) ; L.ins_r2 ok -> refused(42501) ; L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+homeadmin     medication_log UPDATE  CHANGES   L.upd_r1 n=1 -> n=0 ; L.upd_r2 n=1 -> n=0 ; L.upd_orph n=1 -> n=0 ; L.move_mism n=1 -> n=0
+homeadmin     medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+caregiver     medication     SELECT  unchanged
+caregiver     medication     INSERT  CHANGES   M.ins_r1 ok -> refused(42501) ; M.ins_r2 ok -> refused(42501) ; M.ins_r3 ok -> refused(42501)
+caregiver     medication     UPDATE  CHANGES   M.upd_r1 n=1 -> n=0 ; M.upd_r2 n=1 -> n=0 ; M.stop_r1 n=1 -> n=0 ; M.move_r1_r2 n=1 -> n=0
+caregiver     medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+caregiver     medication_log SELECT  unchanged
+caregiver     medication_log INSERT  CHANGES   L.ins_r1 ok -> refused(42501) ; L.ins_r2 ok -> refused(42501) ; L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+caregiver     medication_log UPDATE  CHANGES   L.upd_r1 n=1 -> n=0 ; L.upd_r2 n=1 -> n=0 ; L.upd_orph n=1 -> n=0 ; L.move_mism n=1 -> n=0
+caregiver     medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+placement     medication     SELECT  CHANGES   M.sel rows=3 -> rows=0
+placement     medication     INSERT  CHANGES   M.ins_r1 ok -> refused(42501) ; M.ins_r2 ok -> refused(42501) ; M.ins_r3 ok -> refused(42501)
+placement     medication     UPDATE  CHANGES   M.upd_r1 n=1 -> n=0 ; M.upd_r2 n=1 -> n=0 ; M.stop_r1 n=1 -> n=0 ; M.move_r1_r2 n=1 -> n=0
+placement     medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+placement     medication_log SELECT  CHANGES   L.sel rows=3 -> rows=0
+placement     medication_log INSERT  CHANGES   L.ins_r1 ok -> refused(42501) ; L.ins_r2 ok -> refused(42501) ; L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+placement     medication_log UPDATE  CHANGES   L.upd_r1 n=1 -> n=0 ; L.upd_r2 n=1 -> n=0 ; L.upd_orph n=1 -> n=0 ; L.move_mism n=1 -> n=0
+placement     medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+acctmgr       medication     SELECT  CHANGES   M.sel rows=3 -> rows=0
+acctmgr       medication     INSERT  CHANGES   M.ins_r1 ok -> refused(42501) ; M.ins_r2 ok -> refused(42501) ; M.ins_r3 ok -> refused(42501)
+acctmgr       medication     UPDATE  CHANGES   M.upd_r1 n=1 -> n=0 ; M.upd_r2 n=1 -> n=0 ; M.stop_r1 n=1 -> n=0 ; M.move_r1_r2 n=1 -> n=0
+acctmgr       medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+acctmgr       medication_log SELECT  CHANGES   L.sel rows=3 -> rows=0
+acctmgr       medication_log INSERT  CHANGES   L.ins_r1 ok -> refused(42501) ; L.ins_r2 ok -> refused(42501) ; L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+acctmgr       medication_log UPDATE  CHANGES   L.upd_r1 n=1 -> n=0 ; L.upd_r2 n=1 -> n=0 ; L.upd_orph n=1 -> n=0 ; L.move_mism n=1 -> n=0
+acctmgr       medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+it            medication     SELECT  CHANGES   M.sel rows=3 -> rows=0
+it            medication     INSERT  CHANGES   M.ins_r1 ok -> refused(42501) ; M.ins_r2 ok -> refused(42501) ; M.ins_r3 ok -> refused(42501)
+it            medication     UPDATE  CHANGES   M.upd_r1 n=1 -> n=0 ; M.upd_r2 n=1 -> n=0 ; M.stop_r1 n=1 -> n=0 ; M.move_r1_r2 n=1 -> n=0
+it            medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+it            medication_log SELECT  CHANGES   L.sel rows=3 -> rows=0
+it            medication_log INSERT  CHANGES   L.ins_r1 ok -> refused(42501) ; L.ins_r2 ok -> refused(42501) ; L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+it            medication_log UPDATE  CHANGES   L.upd_r1 n=1 -> n=0 ; L.upd_r2 n=1 -> n=0 ; L.upd_orph n=1 -> n=0 ; L.move_mism n=1 -> n=0
+it            medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+nofunc        medication     SELECT  CHANGES   M.sel rows=3 -> rows=0
+nofunc        medication     INSERT  CHANGES   M.ins_r1 ok -> refused(42501) ; M.ins_r2 ok -> refused(42501) ; M.ins_r3 ok -> refused(42501)
+nofunc        medication     UPDATE  CHANGES   M.upd_r1 n=1 -> n=0 ; M.upd_r2 n=1 -> n=0 ; M.stop_r1 n=1 -> n=0 ; M.move_r1_r2 n=1 -> n=0
+nofunc        medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+nofunc        medication_log SELECT  CHANGES   L.sel rows=3 -> rows=0
+nofunc        medication_log INSERT  CHANGES   L.ins_r1 ok -> refused(42501) ; L.ins_r2 ok -> refused(42501) ; L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+nofunc        medication_log UPDATE  CHANGES   L.upd_r1 n=1 -> n=0 ; L.upd_r2 n=1 -> n=0 ; L.upd_orph n=1 -> n=0 ; L.move_mism n=1 -> n=0
+nofunc        medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+padmin        medication     SELECT  unchanged
+padmin        medication     INSERT  unchanged
+padmin        medication     UPDATE  unchanged
+padmin        medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+padmin        medication_log SELECT  unchanged
+padmin        medication_log INSERT  CHANGES   L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+padmin        medication_log UPDATE  CHANGES   L.upd_orph n=1 -> refused(42501) ; L.move_mism n=1 -> refused(42501)
+padmin        medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+borrow_view   medication     SELECT  unchanged
+borrow_view   medication     INSERT  CHANGES   M.ins_r1 ok -> refused(42501) ; M.ins_r2 ok -> refused(42501) ; M.ins_r3 ok -> refused(42501)
+borrow_view   medication     UPDATE  CHANGES   M.upd_r1 n=1 -> n=0 ; M.upd_r2 n=1 -> n=0 ; M.stop_r1 n=1 -> n=0 ; M.move_r1_r2 n=1 -> n=0
+borrow_view   medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+borrow_view   medication_log SELECT  unchanged
+borrow_view   medication_log INSERT  CHANGES   L.ins_r1 ok -> refused(42501) ; L.ins_r2 ok -> refused(42501) ; L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+borrow_view   medication_log UPDATE  CHANGES   L.upd_r1 n=1 -> n=0 ; L.upd_r2 n=1 -> n=0 ; L.upd_orph n=1 -> n=0 ; L.move_mism n=1 -> n=0
+borrow_view   medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+borrow_edit   medication     SELECT  unchanged
+borrow_edit   medication     INSERT  unchanged
+borrow_edit   medication     UPDATE  unchanged
+borrow_edit   medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+borrow_edit   medication_log SELECT  unchanged
+borrow_edit   medication_log INSERT  CHANGES   L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+borrow_edit   medication_log UPDATE  CHANGES   L.upd_orph n=1 -> refused(42501) ; L.move_mism n=1 -> refused(42501)
+borrow_edit   medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+mixed         medication     SELECT  unchanged
+mixed         medication     INSERT  unchanged
+mixed         medication     UPDATE  unchanged
+mixed         medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+mixed         medication_log SELECT  unchanged
+mixed         medication_log INSERT  CHANGES   L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+mixed         medication_log UPDATE  CHANGES   L.upd_orph n=1 -> refused(42501) ; L.move_mism n=1 -> refused(42501)
+mixed         medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+inactive      medication     SELECT  CHANGES   M.sel rows=3 -> rows=0
+inactive      medication     INSERT  CHANGES   M.ins_r1 ok -> refused(42501) ; M.ins_r2 ok -> refused(42501) ; M.ins_r3 ok -> refused(42501)
+inactive      medication     UPDATE  CHANGES   M.upd_r1 n=1 -> n=0 ; M.upd_r2 n=1 -> n=0 ; M.stop_r1 n=1 -> n=0 ; M.move_r1_r2 n=1 -> n=0
+inactive      medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+inactive      medication_log SELECT  CHANGES   L.sel rows=3 -> rows=0
+inactive      medication_log INSERT  CHANGES   L.ins_r1 ok -> refused(42501) ; L.ins_r2 ok -> refused(42501) ; L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+inactive      medication_log UPDATE  CHANGES   L.upd_r1 n=1 -> n=0 ; L.upd_r2 n=1 -> n=0 ; L.upd_orph n=1 -> n=0 ; L.move_mism n=1 -> n=0
+inactive      medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+legacy        medication     SELECT  CHANGES   M.sel rows=3 -> rows=0
+legacy        medication     INSERT  CHANGES   M.ins_r1 ok -> refused(42501) ; M.ins_r2 ok -> refused(42501) ; M.ins_r3 ok -> refused(42501)
+legacy        medication     UPDATE  CHANGES   M.upd_r1 n=1 -> n=0 ; M.upd_r2 n=1 -> n=0 ; M.stop_r1 n=1 -> n=0 ; M.move_r1_r2 n=1 -> n=0
+legacy        medication     DELETE  CHANGES   M.del_r1 n=1 -> refused(42501) ; M.del_r2 n=1 -> refused(42501)
+legacy        medication_log SELECT  CHANGES   L.sel rows=3 -> rows=0
+legacy        medication_log INSERT  CHANGES   L.ins_r1 ok -> refused(42501) ; L.ins_r2 ok -> refused(42501) ; L.ins_mism ok -> refused(42501) ; L.ins_orph ok -> refused(42501)
+legacy        medication_log UPDATE  CHANGES   L.upd_r1 n=1 -> n=0 ; L.upd_r2 n=1 -> n=0 ; L.upd_orph n=1 -> n=0 ; L.move_mism n=1 -> n=0
+legacy        medication_log DELETE  CHANGES   L.del_r1 n=1 -> refused(42501) ; L.del_r2 n=1 -> refused(42501)
+anon          medication     SELECT  unchanged
+anon          medication     INSERT  unchanged
+anon          medication     UPDATE  unchanged
+anon          medication     DELETE  unchanged
+anon          medication_log SELECT  unchanged
+anon          medication_log INSERT  unchanged
+anon          medication_log UPDATE  unchanged
+anon          medication_log DELETE  unchanged
+service_role  medication     SELECT  unchanged
+service_role  medication     INSERT  unchanged
+service_role  medication     UPDATE  unchanged
+service_role  medication     DELETE  unchanged
+service_role  medication_log SELECT  unchanged
+service_role  medication_log INSERT  unchanged
+service_role  medication_log UPDATE  unchanged
+service_role  medication_log DELETE  unchanged
+
+##### AUDIT RE-CHECK (S2)
+AUDIT: rows in medication_audit before these writes = 0
+AUDIT: executive delete attempt -> refused(42501) ; audit rows before=6 after=6 (no row written)
+AUDIT: medication      delete  rows=2  by_exec=0  by_overseerA=0  no_login=2
+AUDIT: medication      insert  rows=2  by_exec=1  by_overseerA=1  no_login=0
+AUDIT: medication      update  rows=1  by_exec=1  by_overseerA=0  no_login=0
+AUDIT: medication_log  delete  rows=2  by_exec=0  by_overseerA=0  no_login=2
+AUDIT: medication_log  insert  rows=2  by_exec=1  by_overseerA=1  no_login=0
+AUDIT: medication_log  update  rows=1  by_exec=1  by_overseerA=0  no_login=0
+AUDIT: total rows now = 10
+AUDIT: audit rows are append-only: update by owner -> refused(42501)
+AUDIT: audit rows cannot be deleted by a signed-in login -> refused(42501)
+AUDIT: audit write failures recorded = 0
+AUDIT: triggers present on medication tables = 2
+
+##### EVERY CASE THAT DIFFERS S0 -> S2 (seat | table | command | case | before -> after)
+exec          medication     DELETE    M.del_r1       n=1                      -> refused(42501)          
+exec          medication     DELETE    M.del_r2       n=1                      -> refused(42501)          
+exec          medication_log INSERT    L.ins_mism     ok                       -> refused(42501)          
+exec          medication_log INSERT    L.ins_orph     ok                       -> refused(42501)          
+exec          medication_log UPDATE    L.upd_orph     n=1                      -> refused(42501)          
+exec          medication_log UPDATE    L.move_mism    n=1                      -> refused(42501)          
+exec          medication_log DELETE    L.del_r1       n=1                      -> refused(42501)          
+exec          medication_log DELETE    L.del_r2       n=1                      -> refused(42501)          
+appmgr        medication     DELETE    M.del_r1       n=1                      -> refused(42501)          
+appmgr        medication     DELETE    M.del_r2       n=1                      -> refused(42501)          
+appmgr        medication_log INSERT    L.ins_mism     ok                       -> refused(42501)          
+appmgr        medication_log INSERT    L.ins_orph     ok                       -> refused(42501)          
+appmgr        medication_log UPDATE    L.upd_orph     n=1                      -> refused(42501)          
+appmgr        medication_log UPDATE    L.move_mism    n=1                      -> refused(42501)          
+appmgr        medication_log DELETE    L.del_r1       n=1                      -> refused(42501)          
+appmgr        medication_log DELETE    L.del_r2       n=1                      -> refused(42501)          
+homedir       medication     DELETE    M.del_r1       n=1                      -> refused(42501)          
+homedir       medication     DELETE    M.del_r2       n=1                      -> refused(42501)          
+homedir       medication_log INSERT    L.ins_mism     ok                       -> refused(42501)          
+homedir       medication_log INSERT    L.ins_orph     ok                       -> refused(42501)          
+homedir       medication_log UPDATE    L.upd_orph     n=1                      -> refused(42501)          
+homedir       medication_log UPDATE    L.move_mism    n=1                      -> refused(42501)          
+homedir       medication_log DELETE    L.del_r1       n=1                      -> refused(42501)          
+homedir       medication_log DELETE    L.del_r2       n=1                      -> refused(42501)          
+teamlead      medication     DELETE    M.del_r1       n=1                      -> refused(42501)          
+teamlead      medication     DELETE    M.del_r2       n=1                      -> refused(42501)          
+teamlead      medication_log INSERT    L.ins_mism     ok                       -> refused(42501)          
+teamlead      medication_log INSERT    L.ins_orph     ok                       -> refused(42501)          
+teamlead      medication_log UPDATE    L.upd_orph     n=1                      -> refused(42501)          
+teamlead      medication_log UPDATE    L.move_mism    n=1                      -> refused(42501)          
+teamlead      medication_log DELETE    L.del_r1       n=1                      -> refused(42501)          
+teamlead      medication_log DELETE    L.del_r2       n=1                      -> refused(42501)          
+rsc           medication     DELETE    M.del_r1       n=1                      -> refused(42501)          
+rsc           medication     DELETE    M.del_r2       n=1                      -> refused(42501)          
+rsc           medication_log INSERT    L.ins_mism     ok                       -> refused(42501)          
+rsc           medication_log INSERT    L.ins_orph     ok                       -> refused(42501)          
+rsc           medication_log UPDATE    L.upd_orph     n=1                      -> refused(42501)          
+rsc           medication_log UPDATE    L.move_mism    n=1                      -> refused(42501)          
+rsc           medication_log DELETE    L.del_r1       n=1                      -> refused(42501)          
+rsc           medication_log DELETE    L.del_r2       n=1                      -> refused(42501)          
+office        medication     DELETE    M.del_r1       n=1                      -> refused(42501)          
+office        medication     DELETE    M.del_r2       n=1                      -> refused(42501)          
+office        medication_log INSERT    L.ins_mism     ok                       -> refused(42501)          
+office        medication_log INSERT    L.ins_orph     ok                       -> refused(42501)          
+office        medication_log UPDATE    L.upd_orph     n=1                      -> refused(42501)          
+office        medication_log UPDATE    L.move_mism    n=1                      -> refused(42501)          
+office        medication_log DELETE    L.del_r1       n=1                      -> refused(42501)          
+office        medication_log DELETE    L.del_r2       n=1                      -> refused(42501)          
+overseerA     medication     SELECT    M.sel          rows=3                   -> rows=1                  
+overseerA     medication     INSERT    M.ins_r2       ok                       -> refused(42501)          
+overseerA     medication     INSERT    M.ins_r3       ok                       -> refused(42501)          
+overseerA     medication     UPDATE    M.upd_r2       n=1                      -> n=0                     
+overseerA     medication     UPDATE    M.move_r1_r2   n=1                      -> refused(42501)          
+overseerA     medication     DELETE    M.del_r1       n=1                      -> refused(42501)          
+overseerA     medication     DELETE    M.del_r2       n=1                      -> refused(42501)          
+overseerA     medication_log SELECT    L.sel          rows=3                   -> rows=2                  
+overseerA     medication_log INSERT    L.ins_r2       ok                       -> refused(42501)          
+overseerA     medication_log INSERT    L.ins_mism     ok                       -> refused(42501)          
+overseerA     medication_log INSERT    L.ins_orph     ok                       -> refused(42501)          
+overseerA     medication_log UPDATE    L.upd_r2       n=1                      -> n=0                     
+overseerA     medication_log UPDATE    L.upd_orph     n=1                      -> refused(42501)          
+overseerA     medication_log UPDATE    L.move_mism    n=1                      -> refused(42501)          
+overseerA     medication_log DELETE    L.del_r1       n=1                      -> refused(42501)          
+overseerA     medication_log DELETE    L.del_r2       n=1                      -> refused(42501)          
+overseerB     medication     SELECT    M.sel          rows=3                   -> rows=1                  
+overseerB     medication     INSERT    M.ins_r1       ok                       -> refused(42501)          
+overseerB     medication     INSERT    M.ins_r3       ok                       -> refused(42501)          
+overseerB     medication     UPDATE    M.upd_r1       n=1                      -> n=0                     
+overseerB     medication     UPDATE    M.stop_r1      n=1                      -> n=0                     
+overseerB     medication     UPDATE    M.move_r1_r2   n=1                      -> n=0                     
+overseerB     medication     DELETE    M.del_r1       n=1                      -> refused(42501)          
+overseerB     medication     DELETE    M.del_r2       n=1                      -> refused(42501)          
+overseerB     medication_log SELECT    L.sel          rows=3                   -> rows=1                  
+overseerB     medication_log INSERT    L.ins_r1       ok                       -> refused(42501)          
+overseerB     medication_log INSERT    L.ins_mism     ok                       -> refused(42501)          
+overseerB     medication_log INSERT    L.ins_orph     ok                       -> refused(42501)          
+overseerB     medication_log UPDATE    L.upd_r1       n=1                      -> n=0                     
+overseerB     medication_log UPDATE    L.upd_orph     n=1                      -> n=0                     
+overseerB     medication_log UPDATE    L.move_mism    n=1                      -> n=0                     
+overseerB     medication_log DELETE    L.del_r1       n=1                      -> refused(42501)          
+overseerB     medication_log DELETE    L.del_r2       n=1                      -> refused(42501)          
+homeadmin     medication     INSERT    M.ins_r1       ok                       -> refused(42501)          
+homeadmin     medication     INSERT    M.ins_r2       ok                       -> refused(42501)          
+homeadmin     medication     INSERT    M.ins_r3       ok                       -> refused(42501)          
+homeadmin     medication     UPDATE    M.upd_r1       n=1                      -> n=0                     
+homeadmin     medication     UPDATE    M.upd_r2       n=1                      -> n=0                     
+homeadmin     medication     UPDATE    M.stop_r1      n=1                      -> n=0                     
+homeadmin     medication     UPDATE    M.move_r1_r2   n=1                      -> n=0                     
+homeadmin     medication     DELETE    M.del_r1       n=1                      -> refused(42501)          
+homeadmin     medication     DELETE    M.del_r2       n=1                      -> refused(42501)          
+homeadmin     medication_log INSERT    L.ins_r1       ok                       -> refused(42501)          
+homeadmin     medication_log INSERT    L.ins_r2       ok                       -> refused(42501)          
+homeadmin     medication_log INSERT    L.ins_mism     ok                       -> refused(42501)          
+homeadmin     medication_log INSERT    L.ins_orph     ok                       -> refused(42501)          
+homeadmin     medication_log UPDATE    L.upd_r1       n=1                      -> n=0                     
+homeadmin     medication_log UPDATE    L.upd_r2       n=1                      -> n=0                     
+homeadmin     medication_log UPDATE    L.upd_orph     n=1                      -> n=0                     
+homeadmin     medication_log UPDATE    L.move_mism    n=1                      -> n=0                     
+homeadmin     medication_log DELETE    L.del_r1       n=1                      -> refused(42501)          
+homeadmin     medication_log DELETE    L.del_r2       n=1                      -> refused(42501)          
+caregiver     medication     INSERT    M.ins_r1       ok                       -> refused(42501)          
+caregiver     medication     INSERT    M.ins_r2       ok                       -> refused(42501)          
+caregiver     medication     INSERT    M.ins_r3       ok                       -> refused(42501)          
+caregiver     medication     UPDATE    M.upd_r1       n=1                      -> n=0                     
+caregiver     medication     UPDATE    M.upd_r2       n=1                      -> n=0                     
+caregiver     medication     UPDATE    M.stop_r1      n=1                      -> n=0                     
+caregiver     medication     UPDATE    M.move_r1_r2   n=1                      -> n=0                     
+caregiver     medication     DELETE    M.del_r1       n=1                      -> refused(42501)          
+caregiver     medication     DELETE    M.del_r2       n=1                      -> refused(42501)          
+caregiver     medication_log INSERT    L.ins_r1       ok                       -> refused(42501)          
+caregiver     medication_log INSERT    L.ins_r2       ok                       -> refused(42501)          
+caregiver     medication_log INSERT    L.ins_mism     ok                       -> refused(42501)          
+caregiver     medication_log INSERT    L.ins_orph     ok                       -> refused(42501)          
+caregiver     medication_log UPDATE    L.upd_r1       n=1                      -> n=0                     
+caregiver     medication_log UPDATE    L.upd_r2       n=1                      -> n=0                     
+caregiver     medication_log UPDATE    L.upd_orph     n=1                      -> n=0                     
+caregiver     medication_log UPDATE    L.move_mism    n=1                      -> n=0                     
+caregiver     medication_log DELETE    L.del_r1       n=1                      -> refused(42501)          
+caregiver     medication_log DELETE    L.del_r2       n=1                      -> refused(42501)          
+placement     medication     SELECT    M.sel          rows=3                   -> rows=0                  
+placement     medication     INSERT    M.ins_r1       ok                       -> refused(42501)          
+placement     medication     INSERT    M.ins_r2       ok                       -> refused(42501)          
+placement     medication     INSERT    M.ins_r3       ok                       -> refused(42501)          
+placement     medication     UPDATE    M.upd_r1       n=1                      -> n=0                     
+placement     medication     UPDATE    M.upd_r2       n=1                      -> n=0                     
+placement     medication     UPDATE    M.stop_r1      n=1                      -> n=0                     
+placement     medication     UPDATE    M.move_r1_r2   n=1                      -> n=0                     
+placement     medication     DELETE    M.del_r1       n=1                      -> refused(42501)          
+placement     medication     DELETE    M.del_r2       n=1                      -> refused(42501)          
+placement     medication_log SELECT    L.sel          rows=3                   -> rows=0                  
+placement     medication_log INSERT    L.ins_r1       ok                       -> refused(42501)          
+placement     medication_log INSERT    L.ins_r2       ok                       -> refused(42501)          
+placement     medication_log INSERT    L.ins_mism     ok                       -> refused(42501)          
+placement     medication_log INSERT    L.ins_orph     ok                       -> refused(42501)          
+placement     medication_log UPDATE    L.upd_r1       n=1                      -> n=0                     
+placement     medication_log UPDATE    L.upd_r2       n=1                      -> n=0                     
+placement     medication_log UPDATE    L.upd_orph     n=1                      -> n=0                     
+placement     medication_log UPDATE    L.move_mism    n=1                      -> n=0                     
+placement     medication_log DELETE    L.del_r1       n=1                      -> refused(42501)          
+placement     medication_log DELETE    L.del_r2       n=1                      -> refused(42501)          
+acctmgr       medication     SELECT    M.sel          rows=3                   -> rows=0                  
+acctmgr       medication     INSERT    M.ins_r1       ok                       -> refused(42501)          
+acctmgr       medication     INSERT    M.ins_r2       ok                       -> refused(42501)          
+acctmgr       medication     INSERT    M.ins_r3       ok                       -> refused(42501)          
+acctmgr       medication     UPDATE    M.upd_r1       n=1                      -> n=0                     
+acctmgr       medication     UPDATE    M.upd_r2       n=1                      -> n=0                     
+acctmgr       medication     UPDATE    M.stop_r1      n=1                      -> n=0                     
+acctmgr       medication     UPDATE    M.move_r1_r2   n=1                      -> n=0                     
+acctmgr       medication     DELETE    M.del_r1       n=1                      -> refused(42501)          
+acctmgr       medication     DELETE    M.del_r2       n=1                      -> refused(42501)          
+acctmgr       medication_log SELECT    L.sel          rows=3                   -> rows=0                  
+acctmgr       medication_log INSERT    L.ins_r1       ok                       -> refused(42501)          
+acctmgr       medication_log INSERT    L.ins_r2       ok                       -> refused(42501)          
+acctmgr       medication_log INSERT    L.ins_mism     ok                       -> refused(42501)          
+acctmgr       medication_log INSERT    L.ins_orph     ok                       -> refused(42501)          
+acctmgr       medication_log UPDATE    L.upd_r1       n=1                      -> n=0                     
+acctmgr       medication_log UPDATE    L.upd_r2       n=1                      -> n=0                     
+acctmgr       medication_log UPDATE    L.upd_orph     n=1                      -> n=0                     
+acctmgr       medication_log UPDATE    L.move_mism    n=1                      -> n=0                     
+acctmgr       medication_log DELETE    L.del_r1       n=1                      -> refused(42501)          
+acctmgr       medication_log DELETE    L.del_r2       n=1                      -> refused(42501)          
+it            medication     SELECT    M.sel          rows=3                   -> rows=0                  
+it            medication     INSERT    M.ins_r1       ok                       -> refused(42501)          
+it            medication     INSERT    M.ins_r2       ok                       -> refused(42501)          
+it            medication     INSERT    M.ins_r3       ok                       -> refused(42501)          
+it            medication     UPDATE    M.upd_r1       n=1                      -> n=0                     
+it            medication     UPDATE    M.upd_r2       n=1                      -> n=0                     
+it            medication     UPDATE    M.stop_r1      n=1                      -> n=0                     
+it            medication     UPDATE    M.move_r1_r2   n=1                      -> n=0                     
+it            medication     DELETE    M.del_r1       n=1                      -> refused(42501)          
+it            medication     DELETE    M.del_r2       n=1                      -> refused(42501)          
+it            medication_log SELECT    L.sel          rows=3                   -> rows=0                  
+it            medication_log INSERT    L.ins_r1       ok                       -> refused(42501)          
+it            medication_log INSERT    L.ins_r2       ok                       -> refused(42501)          
+it            medication_log INSERT    L.ins_mism     ok                       -> refused(42501)          
+it            medication_log INSERT    L.ins_orph     ok                       -> refused(42501)          
+it            medication_log UPDATE    L.upd_r1       n=1                      -> n=0                     
+it            medication_log UPDATE    L.upd_r2       n=1                      -> n=0                     
+it            medication_log UPDATE    L.upd_orph     n=1                      -> n=0                     
+it            medication_log UPDATE    L.move_mism    n=1                      -> n=0                     
+it            medication_log DELETE    L.del_r1       n=1                      -> refused(42501)          
+it            medication_log DELETE    L.del_r2       n=1                      -> refused(42501)          
+nofunc        medication     SELECT    M.sel          rows=3                   -> rows=0                  
+nofunc        medication     INSERT    M.ins_r1       ok                       -> refused(42501)          
+nofunc        medication     INSERT    M.ins_r2       ok                       -> refused(42501)          
+nofunc        medication     INSERT    M.ins_r3       ok                       -> refused(42501)          
+nofunc        medication     UPDATE    M.upd_r1       n=1                      -> n=0                     
+nofunc        medication     UPDATE    M.upd_r2       n=1                      -> n=0                     
+nofunc        medication     UPDATE    M.stop_r1      n=1                      -> n=0                     
+nofunc        medication     UPDATE    M.move_r1_r2   n=1                      -> n=0                     
+nofunc        medication     DELETE    M.del_r1       n=1                      -> refused(42501)          
+nofunc        medication     DELETE    M.del_r2       n=1                      -> refused(42501)          
+nofunc        medication_log SELECT    L.sel          rows=3                   -> rows=0                  
+nofunc        medication_log INSERT    L.ins_r1       ok                       -> refused(42501)          
+nofunc        medication_log INSERT    L.ins_r2       ok                       -> refused(42501)          
+nofunc        medication_log INSERT    L.ins_mism     ok                       -> refused(42501)          
+nofunc        medication_log INSERT    L.ins_orph     ok                       -> refused(42501)          
+nofunc        medication_log UPDATE    L.upd_r1       n=1                      -> n=0                     
+nofunc        medication_log UPDATE    L.upd_r2       n=1                      -> n=0                     
+nofunc        medication_log UPDATE    L.upd_orph     n=1                      -> n=0                     
+nofunc        medication_log UPDATE    L.move_mism    n=1                      -> n=0                     
+nofunc        medication_log DELETE    L.del_r1       n=1                      -> refused(42501)          
+nofunc        medication_log DELETE    L.del_r2       n=1                      -> refused(42501)          
+padmin        medication     DELETE    M.del_r1       n=1                      -> refused(42501)          
+padmin        medication     DELETE    M.del_r2       n=1                      -> refused(42501)          
+padmin        medication_log INSERT    L.ins_mism     ok                       -> refused(42501)          
+padmin        medication_log INSERT    L.ins_orph     ok                       -> refused(42501)          
+padmin        medication_log UPDATE    L.upd_orph     n=1                      -> refused(42501)          
+padmin        medication_log UPDATE    L.move_mism    n=1                      -> refused(42501)          
+padmin        medication_log DELETE    L.del_r1       n=1                      -> refused(42501)          
+padmin        medication_log DELETE    L.del_r2       n=1                      -> refused(42501)          
+borrow_view   medication     INSERT    M.ins_r1       ok                       -> refused(42501)          
+borrow_view   medication     INSERT    M.ins_r2       ok                       -> refused(42501)          
+borrow_view   medication     INSERT    M.ins_r3       ok                       -> refused(42501)          
+borrow_view   medication     UPDATE    M.upd_r1       n=1                      -> n=0                     
+borrow_view   medication     UPDATE    M.upd_r2       n=1                      -> n=0                     
+borrow_view   medication     UPDATE    M.stop_r1      n=1                      -> n=0                     
+borrow_view   medication     UPDATE    M.move_r1_r2   n=1                      -> n=0                     
+borrow_view   medication     DELETE    M.del_r1       n=1                      -> refused(42501)          
+borrow_view   medication     DELETE    M.del_r2       n=1                      -> refused(42501)          
+borrow_view   medication_log INSERT    L.ins_r1       ok                       -> refused(42501)          
+borrow_view   medication_log INSERT    L.ins_r2       ok                       -> refused(42501)          
+borrow_view   medication_log INSERT    L.ins_mism     ok                       -> refused(42501)          
+borrow_view   medication_log INSERT    L.ins_orph     ok                       -> refused(42501)          
+borrow_view   medication_log UPDATE    L.upd_r1       n=1                      -> n=0                     
+borrow_view   medication_log UPDATE    L.upd_r2       n=1                      -> n=0                     
+borrow_view   medication_log UPDATE    L.upd_orph     n=1                      -> n=0                     
+borrow_view   medication_log UPDATE    L.move_mism    n=1                      -> n=0                     
+borrow_view   medication_log DELETE    L.del_r1       n=1                      -> refused(42501)          
+borrow_view   medication_log DELETE    L.del_r2       n=1                      -> refused(42501)          
+borrow_edit   medication     DELETE    M.del_r1       n=1                      -> refused(42501)          
+borrow_edit   medication     DELETE    M.del_r2       n=1                      -> refused(42501)          
+borrow_edit   medication_log INSERT    L.ins_mism     ok                       -> refused(42501)          
+borrow_edit   medication_log INSERT    L.ins_orph     ok                       -> refused(42501)          
+borrow_edit   medication_log UPDATE    L.upd_orph     n=1                      -> refused(42501)          
+borrow_edit   medication_log UPDATE    L.move_mism    n=1                      -> refused(42501)          
+borrow_edit   medication_log DELETE    L.del_r1       n=1                      -> refused(42501)          
+borrow_edit   medication_log DELETE    L.del_r2       n=1                      -> refused(42501)          
+mixed         medication     DELETE    M.del_r1       n=1                      -> refused(42501)          
+mixed         medication     DELETE    M.del_r2       n=1                      -> refused(42501)          
+mixed         medication_log INSERT    L.ins_mism     ok                       -> refused(42501)          
+mixed         medication_log INSERT    L.ins_orph     ok                       -> refused(42501)          
+mixed         medication_log UPDATE    L.upd_orph     n=1                      -> refused(42501)          
+mixed         medication_log UPDATE    L.move_mism    n=1                      -> refused(42501)          
+mixed         medication_log DELETE    L.del_r1       n=1                      -> refused(42501)          
+mixed         medication_log DELETE    L.del_r2       n=1                      -> refused(42501)          
+inactive      medication     SELECT    M.sel          rows=3                   -> rows=0                  
+inactive      medication     INSERT    M.ins_r1       ok                       -> refused(42501)          
+inactive      medication     INSERT    M.ins_r2       ok                       -> refused(42501)          
+inactive      medication     INSERT    M.ins_r3       ok                       -> refused(42501)          
+inactive      medication     UPDATE    M.upd_r1       n=1                      -> n=0                     
+inactive      medication     UPDATE    M.upd_r2       n=1                      -> n=0                     
+inactive      medication     UPDATE    M.stop_r1      n=1                      -> n=0                     
+inactive      medication     UPDATE    M.move_r1_r2   n=1                      -> n=0                     
+inactive      medication     DELETE    M.del_r1       n=1                      -> refused(42501)          
+inactive      medication     DELETE    M.del_r2       n=1                      -> refused(42501)          
+inactive      medication_log SELECT    L.sel          rows=3                   -> rows=0                  
+inactive      medication_log INSERT    L.ins_r1       ok                       -> refused(42501)          
+inactive      medication_log INSERT    L.ins_r2       ok                       -> refused(42501)          
+inactive      medication_log INSERT    L.ins_mism     ok                       -> refused(42501)          
+inactive      medication_log INSERT    L.ins_orph     ok                       -> refused(42501)          
+inactive      medication_log UPDATE    L.upd_r1       n=1                      -> n=0                     
+inactive      medication_log UPDATE    L.upd_r2       n=1                      -> n=0                     
+inactive      medication_log UPDATE    L.upd_orph     n=1                      -> n=0                     
+inactive      medication_log UPDATE    L.move_mism    n=1                      -> n=0                     
+inactive      medication_log DELETE    L.del_r1       n=1                      -> refused(42501)          
+inactive      medication_log DELETE    L.del_r2       n=1                      -> refused(42501)          
+legacy        medication     SELECT    M.sel          rows=3                   -> rows=0                  
+legacy        medication     INSERT    M.ins_r1       ok                       -> refused(42501)          
+legacy        medication     INSERT    M.ins_r2       ok                       -> refused(42501)          
+legacy        medication     INSERT    M.ins_r3       ok                       -> refused(42501)          
+legacy        medication     UPDATE    M.upd_r1       n=1                      -> n=0                     
+legacy        medication     UPDATE    M.upd_r2       n=1                      -> n=0                     
+legacy        medication     UPDATE    M.stop_r1      n=1                      -> n=0                     
+legacy        medication     UPDATE    M.move_r1_r2   n=1                      -> n=0                     
+legacy        medication     DELETE    M.del_r1       n=1                      -> refused(42501)          
+legacy        medication     DELETE    M.del_r2       n=1                      -> refused(42501)          
+legacy        medication_log SELECT    L.sel          rows=3                   -> rows=0                  
+legacy        medication_log INSERT    L.ins_r1       ok                       -> refused(42501)          
+legacy        medication_log INSERT    L.ins_r2       ok                       -> refused(42501)          
+legacy        medication_log INSERT    L.ins_mism     ok                       -> refused(42501)          
+legacy        medication_log INSERT    L.ins_orph     ok                       -> refused(42501)          
+legacy        medication_log UPDATE    L.upd_r1       n=1                      -> n=0                     
+legacy        medication_log UPDATE    L.upd_r2       n=1                      -> n=0                     
+legacy        medication_log UPDATE    L.upd_orph     n=1                      -> n=0                     
+legacy        medication_log UPDATE    L.move_mism    n=1                      -> n=0                     
+legacy        medication_log DELETE    L.del_r1       n=1                      -> refused(42501)          
+legacy        medication_log DELETE    L.del_r2       n=1                      -> refused(42501)          
