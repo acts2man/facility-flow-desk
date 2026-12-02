@@ -2,7 +2,7 @@
 cases run: 462
 === S1_overseer_only (overseer migrations 2 and 3 applied, files unedited)
 cases run: 462
-=== S2_with_pr_c (20261202120000_medication_rbac_policies.sql applied)
+=== S2_with_pr_c (20261204000000_medication_rbac_policies.sql applied)
 cases run: 462
 
 ##### MATRIX S0_live_today   legend: rN = N rows visible | ok = insert allowed | nK = K rows touched | X = refused(42501) | X<code> = other refusal

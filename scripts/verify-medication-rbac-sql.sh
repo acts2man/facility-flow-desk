@@ -16,6 +16,8 @@ for d in /usr/lib/postgresql/*/bin; do [ -x "$d/initdb" ] && PATH="$d:$PATH"; do
 export PATH
 REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)}"
 T="$REPO/supabase/tests/medication_rbac"; M="$REPO/supabase/migrations"
+# The overseer migrations are found by NAME (their stamps have already been re-chosen once); exactly one file must match.
+one() { local m; m=$(ls "$M"/*_"$1".sql 2>/dev/null); [ -n "$m" ] && [ "$(printf '%s\n' "$m" | wc -l)" = 1 ] || { echo "FAIL: expected exactly one migration named *_$1.sql" >&2; exit 1; }; printf '%s' "$m"; }
 OUT="${OUT:-/dev/null}"
 WORK="$(mktemp -d)"; PORT="${PGPORT:-55531}"
 trap 'pg_ctl -D "$WORK/data" stop -m immediate >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
@@ -29,7 +31,7 @@ say() { printf '%s\n' "$*" | tee -a "$OUT"; }
 q() { run -At -c "$1" | tee -a "$OUT"; }
 
 # The four overseer helper functions, taken from the REAL migration 1 by name (not retyped), granted the way migration 1 grants them (none to clients).
-CORE="$M/20261201140500_overseer_portal_core.sql"
+CORE="$(one overseer_portal_core)"
 awk '/^create or replace function public\.(overseer__role|overseer__is_overseer|overseer__my_homes|overseer__home_ok)\(/{p=1} p{print} p&&/^\$\$;/{p=0}' "$CORE" > "$WORK/core_helpers.sql"
 [ "$(grep -c '^create or replace function' "$WORK/core_helpers.sql")" = 4 ] || { echo "FAIL: expected 4 helper functions from migration 1"; exit 1; }
 cat >> "$WORK/core_helpers.sql" <<'SQL'
@@ -45,8 +47,8 @@ say "=== S0_live_today (fixture = production as read on 2026-12-02: one open pol
 q "select 'cases run: ' || rbac_t.run_state('S0_live_today')"
 
 run -q -f "$WORK/core_helpers.sql" >/dev/null
-run -q -f "$M/20261201193000_overseer_portal_resident_access.sql" >/dev/null
-run -q -f "$M/20261201200000_overseer_portal_database_locks.sql" >/dev/null
+run -q -f "$(one overseer_portal_resident_access)" >/dev/null
+run -q -f "$(one overseer_portal_database_locks)" >/dev/null
 say "=== S1_overseer_only (overseer migrations 2 and 3 applied, files unedited)"
 q "select 'cases run: ' || rbac_t.run_state('S1_overseer_only')"
 
