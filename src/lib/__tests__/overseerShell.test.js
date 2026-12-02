@@ -6,6 +6,7 @@ import {
 import {
   canSeeOverseerTabs, decideCareHomeAccess, visibleCareHomeTabIds, holdingMessage, portalOpensText,
   canActOnRepairs, canSeeRepairQueue, canSeeMaintenanceSettings, OVERSEER_EXISTING_TAB_IDS, OVERSEER_HIDDEN_TAB_IDS, overseerHomeLinks,
+  OVERSEER_RESIDENT_DATA_TAB_IDS,
 } from "@/lib/overseerAccess";
 import { buildNavGroups } from "@/lib/navConfig";
 import { MY_HOMES_ROLES, canSeeMyHomes, showPracticeHome, shouldShowMyHomes, isPracticeHomeActive } from "@/lib/myHomesNav";
@@ -94,12 +95,40 @@ describe("decideCareHomeAccess (the page guard)", () => {
 });
 
 describe("visibleCareHomeTabIds", () => {
-  it("overseer on a real home: exactly the allow-list plus the two new tabs, in page order, nothing hidden", () => {
-    const ids = visibleCareHomeTabIds({ role: "home_overseer", access: overseer(), allTabIds: WITH_NEW });
+  it("overseer on a real home, resident pages OPEN: exactly the allow-list plus the two new tabs, in page order, nothing hidden", () => {
+    const ids = visibleCareHomeTabIds({ role: "home_overseer", access: overseer({ resident_pages_open: true }), allTabIds: WITH_NEW });
     expect(ids).toEqual([
       "overview", "overseer-today", "overseer-walkthrough", "residents", "schedule", "daily-ops", "photos", "todo",
       "appointments", "training", "meals", "blank-forms", "checklist", "reports",
     ]);
+  });
+  it("overseer on a real home, resident pages CLOSED (the shipped default, a missing flag, or no access answer): Residents and Appointments are hidden, nothing else changes", () => {
+    const open = visibleCareHomeTabIds({ role: "home_overseer", access: overseer({ resident_pages_open: true }), allTabIds: WITH_NEW });
+    const expected = open.filter((id) => id !== "residents" && id !== "appointments");
+    for (const access of [overseer({ resident_pages_open: false }), overseer(), overseer({ resident_pages_open: "true" })]) {
+      const ids = visibleCareHomeTabIds({ role: "home_overseer", access, allTabIds: WITH_NEW });
+      expect(ids).toEqual(expected);
+      expect(ids).not.toContain("residents");
+      expect(ids).not.toContain("appointments");
+    }
+    expect(OVERSEER_RESIDENT_DATA_TAB_IDS).toEqual(["residents", "appointments"]);
+  });
+  it("closed resident pages: the first tab is still Overview, and a bookmarked ?tab=residents falls back to it", () => {
+    const ids = visibleCareHomeTabIds({ role: "home_overseer", access: overseer({ resident_pages_open: false }), allTabIds: WITH_NEW });
+    expect(ids[0]).toBe("overview");
+    const activeTab = "residents";
+    expect(ids.includes(activeTab) ? activeTab : ids[0]).toBe("overview");
+  });
+  it("no other role's tab list depends on resident_pages_open", () => {
+    for (const role of ["executive_director", "home_director", "home_admin", "caregiver", null]) {
+      for (const flag of [true, false, undefined]) {
+        const a = visibleCareHomeTabIds({ role, access: { ...none, is_leadership: true, resident_pages_open: flag }, allTabIds: WITH_NEW });
+        const b = visibleCareHomeTabIds({ role, access: { ...none, is_leadership: true }, allTabIds: WITH_NEW });
+        expect(a).toEqual(b);
+        expect(a).toContain("residents");
+        expect(a).toContain("appointments");
+      }
+    }
   });
   it("a hidden tab id can never appear for her, and a brand-new tab id is hidden by default", () => {
     const ids = visibleCareHomeTabIds({ role: "home_overseer", access: overseer(), allTabIds: [...WITH_NEW, "brand-new-tab"] });

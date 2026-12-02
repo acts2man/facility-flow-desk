@@ -33,6 +33,13 @@ export const OVERSEER_HIDDEN_TAB_IDS = [
   "settings", "incidents", "maintenance", "walkthrough",
 ];
 
+/**
+ * Allow-listed tabs that show per-resident data (names, photos, diagnosis, appointments). They are hidden for the overseer
+ * while the database setting resident_pages_open is not true (the shipped default), exactly like her resident list and
+ * resident pages, and they come back when an administrator turns the setting on. A missing or failed access answer counts as closed.
+ */
+export const OVERSEER_RESIDENT_DATA_TAB_IDS = ["residents", "appointments"];
+
 /** The legacy tab id that stays for every role except the overseer. */
 export const LEGACY_WALKTHROUGH_TAB = "walkthrough";
 
@@ -126,6 +133,9 @@ export function visibleCareHomeTabIds({ role, access, practice = false, allTabId
   if (isOverseerRole(role)) {
     if (practice) return all.filter((id) => OVERSEER_TAB_IDS.includes(id));
     const allow = new Set([...OVERSEER_EXISTING_TAB_IDS, ...OVERSEER_TAB_IDS]);
+    if (!access || access.resident_pages_open !== true) {
+      for (const id of OVERSEER_RESIDENT_DATA_TAB_IDS) allow.delete(id);
+    }
     return all.filter((id) => allow.has(id));
   }
   const showNew = canSeeOverseerTabs(access);
