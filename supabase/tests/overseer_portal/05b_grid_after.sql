@@ -1,4 +1,4 @@
--- PR B WRITE GRID, part 2 (runs right AFTER migration 3). Same function, same data; then compares every cell and raises the report.
+-- PR B WRITE GRID, part 2 (runs right AFTER migration 3). Same function, same data; then compares every cell and STORES the report in gridreport (printed by 07b).
 do $g$ begin perform pg_temp.grid_run('after'); end $g$;
 
 do $r$
@@ -15,7 +15,7 @@ begin
   end loop;
   select string_agg(ord || ' ' || tbl || ': ' || (select count(*) from gr g where g.phase = 'before' and substr(g.codes, ord, 1) = '-')::text || ' cells had no row', E'\n' order by ord) into rowsum
     from gtables where exists (select 1 from gr g where g.phase = 'before' and substr(g.codes, ord, 1) = '-');
-  raise exception E'PR B WRITE GRID (rolled back). Tables, in column order: %\nLegend: S worked, 0 ran with 0 rows, X refused 42501, u unique, n not-null, f foreign key, c check, ? other, - no row to test\n\nSEAT x COMMAND (10 seats x 3 commands x 16 tables = 480 cells):\n%\nCELLS compared: %  identical: %  DIFFERENT: %\n%\nTABLES WITH NO ROW TO TEST (cells shown as -):\n%\nOTHER ERRORS (?), by seat/cmd, before: %',
+  insert into gridreport values (format(E'PR B WRITE GRID (rolled back). Tables, in column order: %\nLegend: S worked, 0 ran with 0 rows, X refused 42501, u unique, n not-null, f foreign key, c check, ? other, - no row to test\n\nSEAT x COMMAND (10 seats x 3 commands x 16 tables = 480 cells):\n%\nCELLS compared: %  identical: %  DIFFERENT: %\n%\nTABLES WITH NO ROW TO TEST (cells shown as -):\n%\nOTHER ERRORS (?), by seat/cmd, before: %',
     tl, lines, same + diff, same, diff, coalesce(nullif(difflines, ''), 'No differing cell.' || E'\n'), coalesce(rowsum, 'none'),
-    (select coalesce(string_agg(seat || '/' || cmd || ': ' || odd, ' | '), 'none') from gr where phase = 'before' and odd <> '');
+    (select coalesce(string_agg(seat || '/' || cmd || ': ' || odd, ' | '), 'none') from gr where phase = 'before' and odd <> '')));
 end $r$;

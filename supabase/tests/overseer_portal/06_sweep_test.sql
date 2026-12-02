@@ -1,6 +1,7 @@
 -- SWEEP TEST (runs after core + 02a seats). overseer_repair_escalation_sweep must be callable ONLY by the scheduled job / service role.
 -- Layer 1: no signed-in role has EXECUTE (anon, authenticated). Layer 2: even with EXECUTE (run here as the database owner with a signed-in
 -- login's claim attached), the body refuses everyone who is not an administrator. Layer 3: with no login at all (cron / service role) it runs.
+create temp table if not exists tt (k text primary key, v text);
 do $s$
 declare res text[] := '{}'; r record; adm uuid; n int; msg text; j jsonb; sig text := 'public.overseer_repair_escalation_sweep(boolean,timestamptz)';
 begin
@@ -31,5 +32,5 @@ begin
   begin j := public.overseer_repair_escalation_sweep(true, now()); res := res || ('PASS service_role, no login, dry run: ok=' || (j->>'ok') || ' dry_run=' || (j->>'dry_run') || ' repairs_escalated=' || (j->>'repairs_escalated'));
   exception when others then res := res || ('FAIL service_role refused ' || sqlstate || ' ' || sqlerrm); end;
   reset role;
-  raise exception E'SWEEP TEST (rolled back)\n%', array_to_string(res, E'\n');
+  insert into tt values ('sweep', array_to_string(res, E'\n'));
 end $s$;

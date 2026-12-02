@@ -6,6 +6,7 @@
 --   - = the table has no row to test with.
 -- The same function runs again after migration 3 (05b). A seat that is not an overseer must show the SAME letter in both runs, every cell.
 create temp table gr (phase text, seat text, cmd text, codes text, odd text);
+create temp table gridreport (v text);
 create temp table gtables (ord int primary key, tbl text);
 insert into gtables values (1,'resident'),(2,'resident_note'),(3,'assignment'),(4,'medication'),(5,'medication_log'),(6,'resident_document'),
   (7,'resident_alert'),(8,'resident_health_flag'),(9,'resident_hold_event'),(10,'resident_billing_flag'),(11,'insurance_policy'),(12,'bed'),
