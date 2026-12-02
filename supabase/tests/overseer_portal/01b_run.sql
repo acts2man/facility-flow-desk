@@ -152,7 +152,7 @@ begin
   reset role;
 
   -- practice: no tasks, no alerts, only the author
-  select count(*) into n from public.task where task_type = 'walkthrough_item'; v_due := null;
+  select count(*) into n from public.task where task_type = 'walkthrough_item';
   perform pg_temp.as_user(u_a);
   r := public.walkthrough_start(null, current_date, gen_random_uuid()); wp := (r->'walkthrough'->>'id')::uuid;
   res := res || ('practice start: ok=' || (r->>'ok'));
