@@ -180,10 +180,15 @@ describe("the migration: one new READ, nothing else touched", () => {
     expect(version).toMatch(/^\d{14}$/);
     expect(version > "20261118145747").toBe(true);
     const files = fs.readdirSync(path.join(root, "supabase/migrations")).filter((f) => f.endsWith(".sql"));
-    // The file exists under exactly this version, and no other file shares it (a duplicate prefix fails the deploy).
-    // (This used to also assert it was the NEWEST file in the repo - true only until the next migration lands, so
-    // 20261201060500_mc_lt_referral_hardening.sql made it fail without anything being wrong here.)
-    expect(files.filter((f) => f.startsWith(version))).toHaveLength(1);
+    // This used to also assert the file was the NEWEST in the repository, to
+    // stop a later migration merging ahead of it and leaving this one older
+    // than the ledger max (which `db push` refuses). That has done its job and
+    // cannot hold any longer: this version IS the live ledger max (read
+    // 2026-12-01), so it is applied and nothing can merge ahead of it, while
+    // the assertion would fail for every migration added after it. What rule 3
+    // actually requires is the comparison on the line above. Kept here: the
+    // version is unique, which lint-migrations.mjs also enforces repo-wide.
+    expect(files.filter((f) => f.slice(0, 14) === version)).toHaveLength(1);
   });
 });
 

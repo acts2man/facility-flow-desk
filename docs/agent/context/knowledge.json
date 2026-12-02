@@ -427,7 +427,7 @@
     {
       "id": "protected-paths-are-never-auto-released",
       "topic": "release",
-      "statement": "The independent release gate can merge eligible tests and routine application changes across the configured source areas. It holds changes to core access control, automatic billing operations and settings, manual money movement, migrations, edge functions, agent controls and deployment configuration. Use of an existing authorized save operation for a discharge comment is routine application work. Changes to the gate or its policy require review. Eligible workflows use the frontend_allowlist category. Test-only changes still use test_only and may not remove existing assertions. The named manual-posting files may be drafted and remain blocked for automatic release under MANUAL_BILLING_REVIEW.",
+      "statement": "The release gate merges eligible tests and routine application changes. Since 2026-12-01 paths fall in THREE tiers. blocked: the agent must not write it - resident billing (the files that create or alter invoices, payments, billing profiles or payer rules, the engine, hold evaluation, the billing edge functions, and any non-migration .sql such as a function snapshot), the agent's own rules and switches, secrets, and anything that EXECUTES before a human reads the diff (package.json, lockfiles, vite/vitest/eslint config, git plumbing). review: the agent DOES implement it and opens a pull request, held with HUMAN_MERGE_REQUIRED - authorization and access helpers, sign-in, the route gate, MFA, view-as, the data layer, resident SSNs, public/, deploy config, AND migrations plus their proofs (schema reaches production on merge, so that merge is the gate). A migration whose TEXT names a billing object is held as protected instead. open: full autonomy. A money-ish name or folder protects nothing; effect does. Writing an invoice ROW is not enough either: BILLING_DELIVERY_GLOBS write delivery columns only and are open, checked by content.",
       "provenance": "verified_code",
       "domains": [
         "system-support"
@@ -440,11 +440,11 @@
         },
         {
           "path": "infra/agent/lib/policy.mjs",
-          "sha": "a90bdae1083b896ded6f0085ec298475bba1d7d9"
+          "sha": "6899b242031a59c3627b877ad28a0404c4294efe"
         },
         {
           "path": "scripts/agent/lib/releasePolicy.mjs",
-          "sha": "84e5876caa1f0a6cc8f43f874b09ecc50d3ca276"
+          "sha": "cdddfd8066d5d57f94bc0314891b695e422c1d63"
         }
       ],
       "added_at": "2026-11-17",

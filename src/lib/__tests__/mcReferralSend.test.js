@@ -375,7 +375,7 @@ describe("where the pieces are mounted", () => {
 
 
 // ══ Follow-up to #1285: attachment bound to the lead, one send at a time, one email per send ═══════════════════════════
-const HARDENING = "supabase/migrations/20261201060500_mc_lt_referral_hardening.sql";
+const HARDENING = "supabase/migrations/20261202062000_mc_lt_referral_hardening.sql";
 const hsql = read(HARDENING);
 
 describe("the send id (one per opening of the dialog)", () => {
@@ -440,7 +440,7 @@ describe("the function applies the review's fixes in the right order", () => {
   });
 });
 
-describe("migration 20261201060500: the same rules held in the database", () => {
+describe("migration 20261202062000: the same rules held in the database", () => {
   it("lead_document: an mc_referral row must sit in resident-documents under its OWN lead id (and nothing else is constrained)", () => {
     expect(hsql).toMatch(/add constraint lead_document_mc_referral_own_folder_check/);
     expect(hsql).toMatch(/document_type is distinct from 'mc_referral'\s*\n\s*or \(/);                 // every other type passes

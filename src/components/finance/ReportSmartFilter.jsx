@@ -16,6 +16,8 @@ export default function ReportSmartFilter({
   payerAliases = [],
   llcs = [],
   onFilterChange,
+  onTextChange,
+  textHint = "",
 }) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
@@ -121,6 +123,7 @@ export default function ReportSmartFilter({
     setActiveFilters(next);
     setQuery("");
     setOpen(false);
+    onTextChange?.("");
 
     // Merge all filter values and notify parent
     const merged = {};
@@ -139,6 +142,7 @@ export default function ReportSmartFilter({
   const clearAll = () => {
     setActiveFilters([]);
     setQuery("");
+    onTextChange?.("");
     onFilterChange(null);
   };
 
@@ -165,14 +169,23 @@ export default function ReportSmartFilter({
           ref={inputRef}
           placeholder="Search by resident, facility, invoice #, or payer…"
           value={query}
-          onChange={e => { setQuery(e.target.value); setOpen(true); }}
+          onChange={e => { setQuery(e.target.value); setOpen(true); onTextChange?.(e.target.value); }}
           onFocus={() => query && setOpen(true)}
           className="pl-8 h-8 text-xs"
         />
         {query && (
-          <button className="absolute right-2 top-2 text-muted-foreground hover:text-foreground" onClick={() => { setQuery(""); setOpen(false); }}>
+          <button className="absolute right-2 top-2 text-muted-foreground hover:text-foreground" onClick={() => { setQuery(""); setOpen(false); onTextChange?.(""); }}>
             <X className="w-3.5 h-3.5" />
           </button>
+        )}
+
+        {query.trim() && filtered.length === 0 && (
+          <p className="mt-1 text-xs text-muted-foreground" role="status">
+            No matches for “{query.trim()}”.
+          </p>
+        )}
+        {query.trim() && filtered.length > 0 && textHint && (
+          <p className="mt-1 text-xs text-muted-foreground">{textHint}</p>
         )}
 
         {/* Dropdown results */}

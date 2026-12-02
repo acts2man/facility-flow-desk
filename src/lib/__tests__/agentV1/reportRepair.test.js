@@ -71,14 +71,22 @@ describe("the second live run's three failures, reproduced with the real task an
     r = GOOD(); r.proposed_allowed_paths = [r.proposed_allowed_paths[0]]; expect(validate(r).errors.join("\n")).toMatch(/does not cover affected file src\/lib\/transportRidesCsvModel\.js[\s\S]*does not cover new test/);
   });
   it("PROTECTION IS NOT RELAXED: a protected file stays out of the allow-list, forces elevated review, and cannot be 'repaired' into approval", () => {
-    let r = GOOD(); r.affected.push({ path: "src/lib/transportRides.js", reason: "needs a field" });
-    let v = validate(r); expect(v.ok).toBe(true); expect(v.report.status).toBe("needs_elevated_review"); expect(v.report.computed.protected_hits[0]).toMatchObject({ path: "src/lib/transportRides.js", rule: "hard-deny" });
-    r.proposed_allowed_paths.push("src/lib/transportRides.js"); v = validate(r); expect(v.ok).toBe(false); expect(v.errors.join("\n")).toMatch(/proposed task shape: .*protected/);
-    r = GOOD(); r.proposed_allowed_paths.push("src/components/billing/Foo.jsx"); expect(validate(r).ok).toBe(false);
+    // src/lib/transportRides.js is no longer protected (ride pricing feeds
+    // transport payouts, not a resident's invoice), so the protected file here
+    // is one with a real effect: the permission map.
+    let r = GOOD(); r.affected.push({ path: "src/lib/computeNextInvoiceDate.js", reason: "needs a field" });
+    let v = validate(r); expect(v.ok).toBe(true); expect(v.report.status).toBe("needs_elevated_review"); expect(v.report.computed.protected_hits[0]).toMatchObject({ path: "src/lib/computeNextInvoiceDate.js", rule: "billing-core" });
+    r.proposed_allowed_paths.push("src/lib/computeNextInvoiceDate.js"); v = validate(r); expect(v.ok).toBe(false); expect(v.errors.join("\n")).toMatch(/proposed task shape: .*protected/);
+    r = GOOD(); r.proposed_allowed_paths.push("src/components/billing/InvoiceList.jsx"); expect(validate(r).ok).toBe(false);
     r = GOOD(); r.proposed_modifiable_tests = ["src/lib/__tests__/lockFourFunctions.test.js"]; expect(validate(r).ok).toBe(false);
   });
   it("host-side validation still has no 'trust me' path: forged status/computed fields are ignored", () => {
-    const r = GOOD(); r.status = "ready"; r.computed = { protected_hits: [] }; r.affected.push({ path: "src/api/base44Client.js", reason: "x" }); expect(validate(r).report.status).toBe("needs_elevated_review");
+    const r = GOOD(); r.status = "ready"; r.computed = { protected_hits: [] };
+    // review tier: the agent may write it, so it is listed - and the status is
+    // STILL forced to elevated review, whatever the model claims.
+    r.affected.push({ path: "src/api/base44Client.js", reason: "x" });
+    r.proposed_allowed_paths.push("src/api/base44Client.js");
+    expect(validate(r).report.status).toBe("needs_elevated_review");
   });
 });
 
@@ -143,7 +151,7 @@ const replies = JSON.parse(fs.readFileSync(path.join(d, "replies.json"), "utf8")
   });
   it("repair cannot weaken protection: a corrected report that lists a protected file is still sent to elevated review, never ready", async () => {
     const fx = fixture(); const bad = JSON.parse(JSON.stringify(EXAMPLE.report)); bad.proposed_modifiable_tests = ["nope.test.js"];
-    const fixed = JSON.parse(JSON.stringify(EXAMPLE.report)); fixed.affected.push({ path: "src/lib/payments.js", reason: "needs a field" });
+    const fixed = JSON.parse(JSON.stringify(EXAMPLE.report)); fixed.affected.push({ path: "src/lib/computeNextInvoiceDate.js", reason: "needs a field" });
     const { r, o } = await run(fx, [fence(bad), fence(fixed)]); expect(r.status).toBe("passed");   // structurally valid
     const raw = JSON.parse(fs.readFileSync(path.join(o, "investigation-raw.json"), "utf8")); const host = validateInvestigation({ raw, task: fx.task, index: fx.index, root: fx.dir, sourceSha: fx.sha });
     expect(host.report.status).toBe("needs_elevated_review");
@@ -159,7 +167,10 @@ describe("the in-sandbox self-check tool uses the same validator", () => {
     const f = fx(); const ok = cli(f, JSON.stringify(EXAMPLE.report)); expect(ok.status).toBe(0); expect(ok.stdout.trim()).toBe("OK");
     const bad = JSON.parse(JSON.stringify(EXAMPLE.report)); bad.proposed_modifiable_tests = ["src/lib/tests/widgetCsv.test.js"]; const r = cli(f, "```json\n" + JSON.stringify(bad) + "\n```");
     expect(r.status).toBe(1); expect(r.stdout).toContain("ERRORS"); expect(r.stdout).toContain("bad modifiable test"); expect(r.stdout).toMatch(/NEW test goes in new_tests_needed/);
-    const prot = JSON.parse(JSON.stringify(EXAMPLE.report)); prot.affected.push({ path: "src/api/base44Client.js", reason: "x" }); const p = cli(f, JSON.stringify(prot)); expect(p.status).toBe(3); expect(p.stdout).toMatch(/needs_elevated_review/); expect(p.stdout.trim()).not.toBe("OK");
+    const prot = JSON.parse(JSON.stringify(EXAMPLE.report));
+    prot.affected.push({ path: "src/api/base44Client.js", reason: "x" });
+    prot.proposed_allowed_paths.push("src/api/base44Client.js");
+    const p = cli(f, JSON.stringify(prot)); expect(p.status).toBe(3); expect(p.stdout).toMatch(/needs_elevated_review/); expect(p.stdout.trim()).not.toBe("OK");
     expect(cli(f, "not json").status).toBe(1);
   });
   it("is read-only: it writes nothing into the repository", () => {
