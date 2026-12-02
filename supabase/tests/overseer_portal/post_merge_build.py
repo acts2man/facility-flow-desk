@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Builds the READ-ONLY post-merge check for PR A or PR B (nothing here talks to a database).
-usage: post_merge_build.py a|b|b2 OUT.sql
+usage: post_merge_build.py a|b|b2|b3 OUT.sql
 Run the generated file in the Supabase SQL editor / MCP AFTER the merge's deploy has finished. It changes nothing (transaction_read_only is ON, 3 s lock timeout,
 20 s statement cap) and returns ONE row: how many checks passed, every failing check by name, and a per-category count.
 Expected values come from the migration FILES in this tree (function-body md5s are computed from the files, the same way guard_build.py does), so the
@@ -12,7 +12,8 @@ part = sys.argv[1].lower(); out = sys.argv[2]
 F = {"core": "20261203040000_overseer_portal_core.sql", "m2": "20261203040100_overseer_portal_resident_access.sql",
      "m3": "20261203120000_overseer_portal_database_locks.sql", "m4": "20261203120100_overseer_portal_storage_locks.sql"}
 F["b2"] = "20261203150000_overseer_resident_document_readonly.sql"
-files = {"a": [F["core"], F["m2"]], "b": [F["m3"], F["m4"]], "b2": [F["b2"]]}[part]
+F["b3"] = "20261203155000_overseer_home_scope_facility_tables.sql"
+files = {"a": [F["core"], F["m2"]], "b": [F["m3"], F["m4"]], "b2": [F["b2"]], "b3": [F["b3"]]}[part]
 paths = [os.path.join(mig, f) for f in files]
 bodies = gb.function_bodies(paths)
 core = open(os.path.join(mig, F["core"])).read()
@@ -66,6 +67,17 @@ elif part == "b2":
     add("PR B is in place", "overseer_lock_applies and overseer_visible_doc_types exist", "(select count(*) from pg_proc where pronamespace='public'::regnamespace and proname in ('overseer_lock_applies','overseer_visible_doc_types'))=2")
     add("PIN-locked guard untouched", "trigger guard_pin_locked_resident_document still on resident_document", "exists (select 1 from pg_trigger where tgname='guard_pin_locked_resident_document' and tgrelid='public.resident_document'::regclass and not tgisinternal and tgenabled='O')")
     ledger = ["20261203150000"]
+elif part == "b3":
+    b3sql = "\n".join(l for l in open(os.path.join(mig, F["b3"])).read().split("\n") if not l.strip().startswith("--"))
+    names = []
+    for n_, sch, tb, cmd in re.findall(r"create policy (\w+) on (public|storage)\.(\w+) as restrictive for (\w+) to authenticated", b3sql):
+        pol.append((sch, tb, n_, "RESTRICTIVE", cmd.upper())); names.append(n_)
+    for tb in ["resident_contact", "resident_transportation", "resident_transportation_profile", "lic602_record", "lic603_record", "lic625_record", "resident_stay", "move_history"]:
+        pol.append(("public", tb, f"{tb}_overseer_home_lock", "RESTRICTIVE", "ALL")); names.append(f"{tb}_overseer_home_lock")
+    add("policy count", f"B3 restrictive policies by name = {len(names)}", "(select count(*) from pg_policies where permissive='RESTRICTIVE' and policyname in (" + ",".join(q(x) for x in names) + f"))={len(names)}")
+    add("PR A, B and B2 are in place", "overseer_lock_applies, overseer_can_access_resident, overseer_visible_doc_types exist", "(select count(*) from pg_proc where pronamespace='public'::regnamespace and proname in ('overseer_lock_applies','overseer_can_access_resident','overseer_visible_doc_types'))=3")
+    add("B3 leaves user_facility_access reads alone", "no restrictive SELECT/ALL policy named *overseer* on user_facility_access", "not exists (select 1 from pg_policies where tablename='user_facility_access' and permissive='RESTRICTIVE' and cmd in ('SELECT','ALL') and policyname ilike '%overseer%')")
+    ledger = ["20261203155000"]
 else:
     locked = ["resident_note", "assignment", "medication", "medication_log", "resident_document", "resident_alert", "resident_health_flag", "resident_hold_event", "resident_billing_flag", "insurance_policy", "resident", "room", "bed"]
     for t in locked: pol.append(("public", t, f"{t}_overseer_home_lock", "RESTRICTIVE", "ALL"))

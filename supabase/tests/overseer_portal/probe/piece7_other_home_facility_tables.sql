@@ -5,7 +5,7 @@
 -- Tags: [PASS] closed to her, [FINDING] she reaches another home's data, [INFO] her own home for contrast, [CHECK] could not be tested.
 do $probe$
 declare
-  res text[] := '{}'; uA uuid; f1 uuid; f2 uuid; n bigint; m bigint; c text; t text; cols text[]; ch2 uuid[];
+  res text[] := '{}'; uA uuid; f1 uuid; f2 uuid; n bigint; m bigint; c text; t text; cols text[]; ch2 text[]; ch1 text[]; ow bigint;
   tests text[][] := array[
     ['care_home', 'facility_id'], ['facility', 'id'], ['facility_document', 'facility_id'], ['facility_license', 'facility_id'],
     ['facility_licensing_visit', 'facility_id'], ['user_facility_access', 'facility_id'], ['room', 'facility_id']];
@@ -20,6 +20,8 @@ begin
     if reg is null then res := res || format('[CHECK] %s: table does not exist here', t); continue; end if;
     if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = t and column_name = col) then
       res := res || format('[CHECK] %s: no column %s', t, col); continue; end if;
+    -- how many rows the table really holds for the other home (as the owner): a 0 on an empty table proves nothing
+    execute format('select count(*) from public.%I where %I = $1', t, col) into ow using f2;
     -- READ, other home and her own home
     perform pg_temp.as_user(uA);
     begin
@@ -27,7 +29,7 @@ begin
       execute format('select count(*) from public.%I where %I = $1', t, col) into m using f1;
     exception when others then n := -1; m := -1; end;
     reset role;
-    res := res || format('[%s] READ %s of the OTHER home: %s rows (her own home: %s)', case when n = 0 then 'PASS' when n < 0 then 'CHECK' else 'FINDING' end, t, n, m);
+    res := res || format('[%s] READ %s of the OTHER home: %s rows (her own home: %s; the table holds %s for that home)', case when n = 0 and ow = 0 then 'CHECK' when n = 0 then 'PASS' when n < 0 then 'CHECK' else 'FINDING' end, t, n, m, ow);
     -- WRITE one row of the other home, forced to roll back
     perform pg_temp.as_user(uA);
     begin
@@ -40,16 +42,20 @@ begin
       end;
     end;
     reset role;
-    res := res || format('[%s] WRITE (update one row) %s of the OTHER home: %s', case when c like 'rows=%' then 'FINDING' else 'PASS' end, t, c);
+    res := res || format('[%s] WRITE (update one row) %s of the OTHER home: %s%s', case when c like 'rows=%' then 'FINDING' when ow = 0 then 'CHECK' else 'PASS' end, t, c, case when ow = 0 then ' (no rows for that home to test with)' else '' end);
   end loop;
   -- staff roles of the other home: functional_assignment rows keyed by that home's care_home id
   if to_regclass('public.care_home') is not null and to_regclass('public.functional_assignment') is not null
      and exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'functional_assignment' and column_name = 'care_home_id') then
-    select coalesce(array_agg(id), '{}') into ch2 from public.care_home where facility_id = f2;
+    -- functional_assignment.care_home_id is TEXT on live (care_home.id is uuid), so compare as text
+    select coalesce(array_agg(id::text), '{}') into ch2 from public.care_home where facility_id = f2;
+    select coalesce(array_agg(id::text), '{}') into ch1 from public.care_home where facility_id = f1;
+    select count(*) into m from public.functional_assignment where care_home_id = any (ch2);
     perform pg_temp.as_user(uA);
     begin select count(*) into n from public.functional_assignment where care_home_id = any (ch2); exception when others then n := -1; end;
+    begin select count(*) into c from public.functional_assignment where care_home_id = any (ch1); exception when others then c := 'err ' || sqlstate; end;
     reset role;
-    res := res || format('[%s] READ functional_assignment (staff and roles) of the OTHER home: %s rows', case when n = 0 then 'PASS' when n < 0 then 'CHECK' else 'FINDING' end, n);
+    res := res || format('[%s] READ functional_assignment (staff and roles) of the OTHER home: %s rows (the table holds %s for that home; her own home: %s)', case when n = 0 and m = 0 then 'CHECK' when n = 0 then 'PASS' when n < 0 then 'CHECK' else 'FINDING' end, n, m, c);
   end if;
   -- files: the facility-documents bucket, folder = the other home's id
   perform pg_temp.as_user(uA);
@@ -58,7 +64,8 @@ begin
     select count(*) into m from storage.objects where bucket_id = 'facility-documents' and name like f1::text || '/%';
   exception when others then n := -1; m := -1; end;
   reset role;
-  res := res || format('[%s] STORAGE facility-documents files in the OTHER home''s folder she can list: %s (her own home''s folder: %s)', case when n = 0 then 'PASS' when n < 0 then 'CHECK' else 'FINDING' end, n, m);
+  select count(*) into ow from storage.objects where bucket_id = 'facility-documents' and name like f2::text || '/%';
+  res := res || format('[%s] STORAGE facility-documents files in the OTHER home''s folder she can list: %s (her own home''s folder: %s; the bucket holds %s there)', case when n = 0 and ow = 0 then 'CHECK' when n = 0 then 'PASS' when n < 0 then 'CHECK' else 'FINDING' end, n, m, ow);
   -- the lists the Tasks page loads (all users, all staff roles, all facilities): what does the database return to A?
   perform pg_temp.as_user(uA);
   begin
