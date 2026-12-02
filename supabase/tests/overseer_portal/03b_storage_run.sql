@@ -49,8 +49,31 @@ begin
   exception when others then res := res || ('FAIL A upload for her resident refused ' || sqlstate || ' ' || sqlerrm); end;
   begin insert into storage.objects (bucket_id, name) values ('resident-documents', r2::text || '/test-' || gen_random_uuid() || '.pdf'); res := res || 'FAIL A uploaded for a resident in ANOTHER home'::text;
   exception when others then res := res || ('PASS A upload for another home refused ' || sqlstate); end;
-  begin insert into storage.objects (bucket_id, name) values ('discharge-paperwork', 'misc/test-' || gen_random_uuid() || '.pdf'); res := res || 'PASS A uploads discharge paperwork'::text;
-  exception when others then res := res || ('FAIL A discharge upload refused ' || sqlstate || ' ' || sqlerrm); end;
+  -- Owner decision 2026-12-02: an overseer may add files ONLY to the private resident-documents folder of her own residents
+  -- (and to walkthrough-photos, which has its own policy). Every other bucket, including the public discharge-paperwork, is refused.
+  begin insert into storage.objects (bucket_id, name) values ('discharge-paperwork', 'misc/test-' || gen_random_uuid() || '.pdf'); res := res || 'FAIL A uploaded into the PUBLIC discharge-paperwork bucket'::text;
+  exception when others then res := res || ('PASS A upload into discharge-paperwork refused ' || sqlstate); end;
+  begin insert into storage.objects (bucket_id, name) values ('resident-photos', r1::text || '/test-' || gen_random_uuid() || '.jpg'); res := res || 'FAIL A uploaded into resident-photos'::text;
+  exception when others then res := res || ('PASS A upload into resident-photos refused ' || sqlstate); end;
+  begin insert into storage.objects (bucket_id, name) values ('care-home-files', 'misc/test-' || gen_random_uuid() || '.pdf'); res := res || 'FAIL A uploaded into care-home-files'::text;
+  exception when others then res := res || ('PASS A upload into care-home-files refused ' || sqlstate); end;
+  begin insert into storage.objects (bucket_id, name) values ('facility-documents', 'misc/test-' || gen_random_uuid() || '.pdf'); res := res || 'FAIL A uploaded into facility-documents'::text;
+  exception when others then res := res || ('PASS A upload into facility-documents refused ' || sqlstate); end;
+  declare wpr uuid; begin
+    wpr := (public.walkthrough_start(null, current_date, gen_random_uuid())->'walkthrough'->>'id')::uuid;
+    begin insert into storage.objects (bucket_id, name) values ('walkthrough-photos', wpr || '/' || gen_random_uuid() || '.jpg'); res := res || 'PASS A still uploads into her own walkthrough draft after migration 4'::text;
+    exception when others then res := res || ('FAIL A walkthrough upload refused after migration 4 ' || sqlstate); end;
+    reset role;
+    perform pg_temp.as_user((select uid from lu where label = 'B'));
+    begin insert into storage.objects (bucket_id, name) values ('walkthrough-photos', wpr || '/' || gen_random_uuid() || '.jpg'); res := res || 'FAIL B uploaded into A walkthrough after migration 4'::text;
+    exception when others then res := res || ('PASS B walkthrough upload into A draft refused ' || sqlstate); end;
+    reset role;
+    perform pg_temp.as_user((select uid from lu where label = 'exec'));
+    begin insert into storage.objects (bucket_id, name) values ('discharge-paperwork', 'misc/test-' || gen_random_uuid() || '.pdf'); res := res || 'PASS executive_director still uploads into discharge-paperwork (unchanged)'::text;
+    exception when others then res := res || ('FAIL executive_director discharge upload refused ' || sqlstate); end;
+    reset role;
+    perform pg_temp.as_user((select uid from lu where label = 'A'));
+  end;
   select count(*) into n from storage.objects where bucket_id = 'discharge-paperwork'; res := res || ('A can read discharge-paperwork files (expect 0): ' || n);
   begin delete from storage.objects where bucket_id = 'resident-documents' and name = (select name from storage.objects where bucket_id = 'resident-documents' limit 1); get diagnostics n = row_count; res := res || ('A deletes a resident file: rows=' || n || ' (0 expected)'); exception when others then res := res || ('PASS A delete refused ' || sqlstate); end;
   begin update storage.objects set name = name where bucket_id = 'resident-documents' and name = (select name from storage.objects where bucket_id = 'resident-documents' limit 1); get diagnostics n = row_count; res := res || ('A replaces a resident file: rows=' || n || ' (0 expected)'); exception when others then res := res || ('PASS A replace refused ' || sqlstate); end;

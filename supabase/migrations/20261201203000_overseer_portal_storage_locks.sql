@@ -7,7 +7,8 @@
 --   * resident-documents: READ only a file whose folder is a resident with an active assignment in her homes AND which is recorded in
 --     resident_document with a type on her visible list (the same 26 types as src/lib/overseerDocumentRules.js; a file with no matching
 --     record, or any hidden type, is refused). ADD a file only under such a resident's folder. Never replace or delete.
---   * resident-photos: read and add only for residents in her homes. discharge-paperwork: add only, never read.
+--   * resident-photos: read only for residents in her homes (she cannot add). discharge-paperwork: never read, never add.
+--   * ADD is refused in every bucket except her own residents' resident-documents folders and walkthrough-photos (see overseer_can_add_object).
 --   * Not touched here (still open to every signed-in login; see the report): care-home-files, facility-documents, facility-images,
 --     care-home-activity, resident-consent, ivr-audio, call-recordings, and the four PUBLIC buckets (care-home-files,
 --     communication-attachments, discharge-paperwork, resident-photos), which anyone with a file's URL can fetch without signing in.
@@ -51,11 +52,15 @@ language sql stable security definer set search_path = public as $$
     else true end
 $$;
 
+-- ADD: an overseer may add a file ONLY (a) under the folder of a resident in her homes in the PRIVATE resident-documents bucket, or
+-- (b) to walkthrough-photos, where the permissive policy walkthrough_photos_insert still decides (this restrictive rule only lets it through).
+-- Every other bucket is refused, including the PUBLIC discharge-paperwork bucket (owner decision 2026-12-02). Other roles are unaffected.
 create or replace function public.overseer_can_add_object(p_bucket text, p_name text) returns boolean
 language sql stable security definer set search_path = public as $$
   select case
-    when p_bucket in ('resident-documents', 'resident-photos') then public.overseer_can_access_resident(split_part(p_name, '/', 1))
-    else true end
+    when p_bucket = 'resident-documents' then public.overseer_can_access_resident(split_part(p_name, '/', 1))
+    when p_bucket = 'walkthrough-photos' then true
+    else false end
 $$;
 
 create or replace function public.overseer_can_change_object(p_bucket text) returns boolean
