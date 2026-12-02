@@ -98,10 +98,12 @@ export function holdingMessage(access) {
  * @param {object|null} p.access             overseer_portal_my_access() result, or null
  * @param {boolean} [p.accessLoading]
  * @param {string|null} [p.requestedFacilityId]  facility the URL / care-home row points at (null = not known yet)
+ * @param {string|null|undefined} [p.resolvedFacilityId]  facility_id of the care-home RECORD the page resolved and will show (undefined = none yet,
+ *                                           null = a record with no facility). When given it decides, and it must equal requestedFacilityId.
  * @param {boolean} [p.practice]             ?practice=1
  * @returns {{restricted:boolean, allowed:boolean, loading?:boolean, practice:boolean, reason:string|null}}
  */
-export function decideCareHomeAccess({ role, access, accessLoading = false, requestedFacilityId = null, practice = false }) {
+export function decideCareHomeAccess({ role, access, accessLoading = false, requestedFacilityId = null, resolvedFacilityId, practice = false }) {
   if (!isOverseerRole(role)) {
     return { restricted: false, allowed: true, practice: false, reason: null };
   }
@@ -111,8 +113,17 @@ export function decideCareHomeAccess({ role, access, accessLoading = false, requ
     return { restricted: true, allowed: false, practice: true, reason: "no_practice_access" };
   }
   if (!access) return { restricted: true, allowed: false, practice: false, reason: "not_available" };
-  if (!requestedFacilityId) return { restricted: true, allowed: false, practice: false, reason: "no_home" };
-  if (!accessHomeIds(access).includes(requestedFacilityId)) {
+  // resolvedFacilityId: undefined = no care-home record was resolved yet (decide on the request alone);
+  // null = a record was resolved and it has no facility (never hers); a uuid = the facility of the record the page will SHOW.
+  // The home that is checked must be the home that is shown, so when a record exists its facility decides, and when the request
+  // also named a facility (?facility_id=) the two must be the same home.
+  const recordResolved = resolvedFacilityId !== undefined;
+  const checked = recordResolved ? resolvedFacilityId : requestedFacilityId;
+  if (!checked) return { restricted: true, allowed: false, practice: false, reason: "no_home" };
+  if (recordResolved && requestedFacilityId && requestedFacilityId !== resolvedFacilityId) {
+    return { restricted: true, allowed: false, practice: false, reason: "not_assigned" };
+  }
+  if (!accessHomeIds(access).includes(checked)) {
     return { restricted: true, allowed: false, practice: false, reason: "not_assigned" };
   }
   return { restricted: true, allowed: true, practice: false, reason: null };

@@ -170,6 +170,19 @@ export default function CareHomeDetail() {
 
   const resolved = careHome || linkedCareHome;
 
+  // ── My Homes overseer portal: the Administrator Overseer is guarded here; every other role skips this block ──
+  // The home that is CHECKED must be the home that is SHOWN: the check uses the facility_id of the care-home record this page resolved
+  // (from ?id= or from ?facility_id=), and when ?facility_id= was also given it must be the same home (a reviewer found that
+  // ?facility_id=<hers>&id=<another home's care_home id> used to pass the check and render the other home).
+  const overseerDecision = decideCareHomeAccess({
+    role: functionalRole, access: overseerAccess, accessLoading: overseerLoading,
+    requestedFacilityId: facilityId || null,
+    resolvedFacilityId: resolved ? (resolved.facility_id || null) : undefined,
+    practice: practiceRequested,
+  });
+  // While she is not allowed in (or the answer is still loading) nothing about the home is fetched for her.
+  const overseerBlocksLoad = overseerDecision.restricted && !overseerDecision.allowed;
+
   const updateMutation = useMutation({
     mutationFn: (data) => base44.entities.CareHome.update(resolved.id, data),
     onSuccess: () => {
@@ -196,7 +209,7 @@ export default function CareHomeDetail() {
   const { data: rooms = [] } = useQuery({
     queryKey: ["facility-rooms", resolvedFacilityId],
     queryFn: () => base44.entities.Room.filter({ facility_id: resolvedFacilityId }),
-    enabled: !!resolvedFacilityId,
+    enabled: !!resolvedFacilityId && !overseerBlocksLoad,
   });
 
   const { data: allBeds = [] } = useQuery({
@@ -208,18 +221,19 @@ export default function CareHomeDetail() {
   const { data: activeAssignments = [] } = useQuery({
     queryKey: ["active-assignments"],
     queryFn: () => base44.entities.Assignment.filter({ status: "active" }),
+    enabled: !overseerBlocksLoad,
   });
 
   const { data: facilityResidents = [] } = useQuery({
     queryKey: ["facility-residents", resolvedFacilityId],
     queryFn: () => base44.entities.Resident.filter({ assigned_facility_id: resolvedFacilityId }),
-    enabled: !!resolvedFacilityId,
+    enabled: !!resolvedFacilityId && !overseerBlocksLoad,
   });
 
   const { data: staffAssignments = [] } = useQuery({
     queryKey: ["functional-assignments", resolved?.id],
     queryFn: () => base44.entities.FunctionalAssignment.filter({ care_home_id: resolved?.id }),
-    enabled: !!resolved?.id,
+    enabled: !!resolved?.id && !overseerBlocksLoad,
   });
 
   const occupancyStats = useMemo(() => {
@@ -243,11 +257,6 @@ export default function CareHomeDetail() {
     );
   }
 
-  // ── My Homes overseer portal: the Administrator Overseer is guarded here; every other role skips this block ──
-  const overseerDecision = decideCareHomeAccess({
-    role: functionalRole, access: overseerAccess, accessLoading: overseerLoading,
-    requestedFacilityId: facilityId || resolved?.facility_id || null, practice: practiceRequested,
-  });
   if (overseerDecision.restricted) {
     if (overseerDecision.loading) {
       return (
