@@ -57,11 +57,13 @@ test("the real diff admits a new scoped migration for a draft and requests revie
   git("commit", "-m", "scoped change");
   const diff = { cwd, base: "main", head: "HEAD" };
   assert.deepEqual(checkChange({ ...diff, draftScope }).findings, []);
-  // A migration is REVIEW tier since 2026-12-02: the agent may write it, and a
-  // person merges it. So it is no longer a protected FINDING - it is reported
-  // as human-merge work instead, and the release gate still holds it.
+  // A migration is OPEN tier since 2026-12-02 (owner decision: adding a feature
+  // normally needs schema, so a migration is not a reason to stop or to ask).
+  // So it is neither a protected finding NOR review work - the agent simply
+  // writes it. What still holds it is the release gate below, and the fact that
+  // schema only reaches production when a person merges.
   assert.deepEqual(checkChange(diff).findings, []);
-  assert.deepEqual(checkChange(diff).review.map(({ path }) => path).sort(), [migration]);
+  assert.deepEqual(checkChange(diff).review.map(({ path }) => path).sort(), []);
   const result = classifyChange([{ filename: banner, status: "modified" }, { filename: migration, status: "added" }], { frontend: { allowlist: [banner] } });
   assert.equal(result.category, null);
   const testOnly = classifyChange([{ filename: bannerTest, status: "added", patch: "+test(\"edit\", () => expect(true).toBe(true));" }], {});
