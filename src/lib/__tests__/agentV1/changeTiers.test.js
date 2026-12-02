@@ -130,6 +130,16 @@ describe("the release gate enforces the tiers", () => {
     for (const field of ["total", "balance", "amount_due", "period_start", "rate_amount", "invoice_number"]) {
       expect(patched(`+        ${field}: value,`), field).toContain("AUTOMATIC_BILLING_REVIEW");
     }
+
+    // ...but an id passed BY NAME into an audit or query call is a read, not a
+    // write. The first real change through this guard was refused because
+    // logBillingAudit takes `resident_id: invoice.resident_id`; a guard that
+    // fires on reading an id teaches people to ignore it.
+    expect(patched("+        resident_id: invoice.resident_id,")).toEqual([]);
+    expect(patched("+        entity_id: invoice.id, facility_id: invoice.facility_id,")).toEqual([]);
+    // delivery_status is not status
+    expect(patched("+        delivery_status: 'not_sent',")).toEqual([]);
+    expect(patched("+        status: 'paid',")).toContain("AUTOMATIC_BILLING_REVIEW");
   });
 
   it("releases open work with no blocker at all", () => {

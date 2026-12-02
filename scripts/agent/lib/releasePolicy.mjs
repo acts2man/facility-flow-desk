@@ -37,7 +37,19 @@ const PROTECTED_AUTOMATIC_OPERATIONS = /\b(?:recurringBillingRun|sweepMissedAdmi
 // Matched as an object key in an update payload (`total:`), which is how every
 // write in those files is shaped, so a mention in a comment or a variable name
 // does not trip it.
-const BILLING_FIELD_WRITE = /(?:^|[{,\s])(?:total|subtotal|balance|amount|amount_due|payments_applied|credits_applied|write_offs_applied|invoice_number|period_start|period_end|due_date|rate_amount|payer_alias_id|llc_id|resident_id|facility_id|status)\s*:/;
+//
+// resident_id and facility_id were in this list and are NOT any more. They are
+// identity REFERENCES, passed by name into audit and query calls far more often
+// than they are written - the first real change through this guard, the
+// TKT-01054 delivery-email control, was refused because its logBillingAudit
+// call passes `resident_id: invoice.resident_id`. A guard that fires on
+// reading an id teaches people to ignore it. Re-pointing an invoice at another
+// resident is caught by the path rules instead: the files that write those
+// columns are billing-core, and these two delivery files cannot reach them.
+//
+// `status` stays: the delimiter means `delivery_status:` does not match it,
+// only a bare `status:`.
+const BILLING_FIELD_WRITE = /(?:^|[{,\s])(?:total|subtotal|balance|amount|amount_due|payments_applied|credits_applied|write_offs_applied|invoice_number|period_start|period_end|due_date|rate_amount|payer_alias_id|llc_id|status)\s*:/;
 
 const lines = (patch) => String(patch ?? "").split("\n");
 const addedLines = (patch) => lines(patch).filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1));
