@@ -9,7 +9,7 @@
 // Everything else (migrations, billing/payroll, auth/permissions, resident data, secrets, CI, agent config, dependencies, deployment config, any protected path,
 // deletions, renames, binaries, symlinks) is held for a person.
 
-import { protectedReason, reviewReason, requiresManualBillingReview, unusualPathReason, matchesAny, ALWAYS_FORBIDDEN_ADDED, BILLING_DELIVERY_GLOBS, MIGRATION_REVIEW_GLOBS } from "../../../infra/agent/lib/policy.mjs";
+import { protectedReason, reviewReason, requiresManualBillingReview, unusualPathReason, matchesAny, ALWAYS_FORBIDDEN_ADDED, BILLING_DELIVERY_GLOBS, MIGRATION_PATH_GLOBS } from "../../../infra/agent/lib/policy.mjs";
 import { scanText } from "../../../infra/agent/lib/secretScan.mjs";
 
 const REF_LINE = /(?:^|\n)care-hub-ref: ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})[ \t]*(?:\r?\n|$)/;
@@ -60,6 +60,27 @@ const BILLING_FIELD_WRITE = /(?:^|[{,\s])(?:total|subtotal|balance|amount|amount
 // comment does not trip it, `accounting_invoice` does.
 const MIGRATION_BILLING_OBJECT = /\b(?:accounting_invoice|accounting_payment|billing_profile|payer_alias|invoice_line_item|billing_audit_log|collection_case|collection_effort|intercompany_transfer|recurring_billing|generate_[a-z_]*invoice|claim_invoice_number|next_invoice_date|run_late_fees|recuperative|hold_notification|billing_calculation_method|billing_period_direction)\b/i;
 
+// Adding a feature needs a column, a table or a function. DESTROYING one is a
+// different act, and until 2026-12-02 nothing checked for it: a migration was
+// held only for being a migration, so when migrations became open tier (owner
+// decision: a feature should not need approval just because it needs schema)
+// this became the guard that has to exist instead.
+//
+// Read from added lines only, so DELETING a line that contains "drop table"
+// does not trip it. `drop ... if exists` on a function or policy the same
+// migration recreates is ordinary, so only the destructive-to-DATA forms are
+// listed: tables, columns, schemas, types, and row deletion.
+const DESTRUCTIVE_DDL = [
+  { label: "DROP TABLE", re: /\bdrop\s+table\b/i },
+  { label: "DROP SCHEMA", re: /\bdrop\s+schema\b/i },
+  { label: "DROP COLUMN", re: /\bdrop\s+column\b/i },
+  { label: "DROP TYPE", re: /\bdrop\s+type\b/i },
+  { label: "DROP DATABASE", re: /\bdrop\s+database\b/i },
+  { label: "TRUNCATE", re: /\btruncate\b/i },
+  { label: "DELETE FROM", re: /\bdelete\s+from\b/i },
+  { label: "ALTER COLUMN ... TYPE", re: /\balter\s+column\b[\s\S]{0,60}\btype\b/i },
+];
+
 const lines = (patch) => String(patch ?? "").split("\n");
 const addedLines = (patch) => lines(patch).filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1));
 const changedLines = (patch) => lines(patch).filter(l => /^[+-]/.test(l) && !/^(?:\+\+\+|---) /.test(l)).map(l => l.slice(1));
@@ -85,16 +106,35 @@ export function classifyChange(files, policy) {
     // pull request instead of a question - but it is never released
     // automatically. This blocker is what keeps "the agent may implement it"
     // from silently becoming "the agent may ship it".
-    const rev = reviewReason(name);
-    if (rev) {
-      // A migration that names a billing object is not review tier: it is the
-      // one kind of schema change that can start, stop or alter a resident's
-      // billing, so it is held as protected rather than merely human-merged.
-      if (rev.rule === "schema-change" && MIGRATION_BILLING_OBJECT.test(String(f.patch ?? ""))) {
-        const hit = MIGRATION_BILLING_OBJECT.exec(String(f.patch ?? ""))?.[0];
+    // ── Migrations ─────────────────────────────────────────────────────────
+    // Open tier since 2026-12-02, so the agent writes them. What HOLDS one is
+    // read from its own text, and this must key on the PATH: it used to hang
+    // off `reviewReason(name).rule === "schema-change"`, and once migrations
+    // stopped being review tier that condition would never be true again --
+    // which would have silently un-held billing migrations, the exact opposite
+    // of the intent.
+    if (matchesAny(MIGRATION_PATH_GLOBS, name)) {
+      const patch = String(f.patch ?? "");
+      if (MIGRATION_BILLING_OBJECT.test(patch)) {
+        const hit = MIGRATION_BILLING_OBJECT.exec(patch)?.[0];
         add("FILE_PROTECTED", `${name} (billing-core): the migration touches ${hit}`);
         continue;
       }
+      const addedSql = addedLines(patch).join("\n");
+      const destructive = DESTRUCTIVE_DDL.find((d) => d.re.test(addedSql));
+      if (destructive) {
+        add("DESTRUCTIVE_SCHEMA_CHANGE", `${name}: adds ${destructive.label}; destroying schema or rows is not an additive feature change`);
+        continue;
+      }
+      // Nothing here can auto-release schema: it reaches production only when a
+      // person merges (CLAUDE.md section 0A). Said plainly, rather than letting
+      // it fall through to "not a test file and not on the frontend allowlist".
+      add("HUMAN_MERGE_REQUIRED", `${name}: the agent wrote this migration; schema reaches production when you merge`);
+      continue;
+    }
+
+    const rev = reviewReason(name);
+    if (rev) {
       add("HUMAN_MERGE_REQUIRED", `${name} (${rev.rule}): implemented by the agent, merged by a person`);
       continue;
     }
