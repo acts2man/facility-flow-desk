@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Sparkles, Send, Loader2, Bot, User as UserIcon, X, ChevronRight } from "lucide-react";
+import { Sparkles, Send, Loader2, Bot, User as UserIcon, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import MarkdownView from "@/components/teamhub/MarkdownView";
 import { useAssistant } from "./AssistantContext";
+import { BUBBLE } from "@/lib/assistantPresence";
 
 function TypingIndicator() {
   return (
@@ -66,7 +67,7 @@ function MessageRow({ message }) {
 }
 
 export default function DockedAssistant() {
-  const { messages, isOpen, isSending, close, open, sendMessage } = useAssistant();
+  const { messages, presence, isOpen, isSending, close, open, dismiss, sendMessage } = useAssistant();
   const [input, setInput] = useState("");
   const bottomRef = useRef(null);
 
@@ -88,7 +89,35 @@ export default function DockedAssistant() {
     }
   };
 
-  // Collapsed → thin vertical tab pinned to the right edge that reopens.
+  // First visit → a floating invitation at the bottom right. Its X sends the
+  // assistant to the edge tab for good; it never re-invites itself.
+  if (presence === BUBBLE) {
+    return (
+      <div className="fixed bottom-4 right-4 z-[60] flex items-center gap-1 rounded-full bg-background border border-border shadow-lg pl-1 pr-1 py-1">
+        <button
+          type="button"
+          onClick={open}
+          aria-label="Open help assistant"
+          className="flex items-center gap-2 rounded-full bg-primary text-primary-foreground pl-3 pr-4 py-2 hover:opacity-95"
+        >
+          <Sparkles className="w-4 h-4 shrink-0" />
+          <span className="text-sm font-medium whitespace-nowrap">Have a question?</span>
+        </button>
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={dismiss}
+          title="Hide"
+          aria-label="Hide help assistant"
+          className="h-7 w-7 rounded-full shrink-0"
+        >
+          <X className="w-3.5 h-3.5" />
+        </Button>
+      </div>
+    );
+  }
+
+  // Dismissed or closed → thin vertical tab pinned to the right edge.
   if (!isOpen) {
     return (
       <button
@@ -105,8 +134,10 @@ export default function DockedAssistant() {
     );
   }
 
+  // Open → a hovering panel anchored bottom right, not a full-height drawer,
+  // so it covers as little of the screen as possible while you work.
   return (
-    <div className="fixed right-0 top-0 bottom-0 z-[60] w-full sm:w-[400px] max-w-full bg-background border-l border-border shadow-2xl flex flex-col">
+    <div className="fixed z-[60] inset-0 sm:inset-auto sm:bottom-4 sm:right-4 sm:w-[400px] sm:h-[min(600px,calc(100vh-2rem))] max-w-full bg-background border border-border sm:rounded-xl shadow-2xl flex flex-col overflow-hidden">
       {/* Header */}
       <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-border shrink-0">
         <div className="flex items-center gap-2 min-w-0">
@@ -119,10 +150,13 @@ export default function DockedAssistant() {
           </div>
         </div>
         <div className="flex items-center gap-1 shrink-0">
-          <Button variant="ghost" size="icon" onClick={close} title="Collapse" aria-label="Collapse assistant">
-            <ChevronRight className="w-4 h-4" />
-          </Button>
-          <Button variant="ghost" size="icon" onClick={close} title="Close" aria-label="Close assistant">
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={close}
+            title="Close (stays on the right edge)"
+            aria-label="Close assistant"
+          >
             <X className="w-4 h-4" />
           </Button>
         </div>
