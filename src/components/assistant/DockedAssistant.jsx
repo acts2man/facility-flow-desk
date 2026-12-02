@@ -1,10 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Sparkles, Send, Loader2, Bot, User as UserIcon, X } from "lucide-react";
+import { Sparkles, Send, Loader2, Bot, User as UserIcon, X, MessageCircleQuestion } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import MarkdownView from "@/components/teamhub/MarkdownView";
 import { useAssistant } from "./AssistantContext";
 import { BUBBLE } from "@/lib/assistantPresence";
+import { useAuth } from "@/lib/AuthContext";
+import { useToast } from "@/components/ui/use-toast";
+import { useMyOpenQuestion } from "@/hooks/useMyOpenQuestion";
+import { answerOpenQuestion } from "@/lib/aiDeveloperQuestionApi";
+import { promptHeadline, questionThread, validateAnswer } from "@/lib/aiDeveloperQuestion";
 
 function TypingIndicator() {
   return (
@@ -66,8 +71,102 @@ function MessageRow({ message }) {
   );
 }
 
+
+// The AI Developer asked this person something and is waiting. Answering writes
+// an ordinary ticket reply, which is what resumes the engineering work
+// (trg_ai_dev_reporter_reply_resumes_work, migration 20261202100000) - there is
+// no second write path.
+function OpenQuestionCard({ question, otherCount, onAnswered }) {
+  const { user } = useAuth();
+  const { toast } = useToast();
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [showProblem, setShowProblem] = useState(false);
+
+  const check = validateAnswer(text);
+
+  const send = async () => {
+    if (!check.ok) {
+      setShowProblem(true);
+      return;
+    }
+    setSending(true);
+    try {
+      await answerOpenQuestion({ ticketId: question.ticketId, user, text });
+      setText("");
+      setShowProblem(false);
+      toast({
+        title: "Answer sent",
+        description: "The AI developer picks this up and carries on from here.",
+      });
+      onAnswered?.();
+    } catch (err) {
+      toast({
+        title: "Couldn't send that",
+        description: err?.message || "Please try again, or reply on the ticket itself.",
+        variant: "destructive",
+      });
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const [turn] = questionThread(question);
+
+  return (
+    <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-2.5">
+      <div className="flex items-start gap-2">
+        <MessageCircleQuestion className="w-4 h-4 mt-0.5 shrink-0 text-amber-700" />
+        <div className="min-w-0">
+          <p className="text-sm font-semibold text-amber-900">{promptHeadline(question)}</p>
+          <p className="text-xs text-amber-800">
+            It is waiting on your answer before it can carry on.
+            {otherCount > 0 && ` ${otherCount} more ${otherCount === 1 ? "ticket" : "tickets"} also waiting.`}
+          </p>
+        </div>
+      </div>
+
+      <div className="text-sm text-amber-950 [&>*:first-child]:mt-0 [&>*:last-child]:mb-0">
+        <MarkdownView>{turn.content}</MarkdownView>
+      </div>
+
+      <Textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            send();
+          }
+        }}
+        placeholder="Answer in your own words…"
+        rows={3}
+        disabled={sending}
+        className="bg-background"
+      />
+      {showProblem && check.problem && <p className="text-xs text-destructive">{check.problem}</p>}
+
+      <div className="flex items-center justify-between gap-2">
+        <a
+          href={`/support/${question.ticketId}`}
+          target="_blank"
+          rel="noreferrer"
+          className="text-xs underline text-amber-900 hover:opacity-80"
+        >
+          Open the ticket instead
+        </a>
+        <Button size="sm" onClick={send} disabled={sending}>
+          {sending ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Send className="w-4 h-4 mr-2" />}
+          Send answer
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export default function DockedAssistant() {
   const { messages, presence, isOpen, isSending, close, open, dismiss, sendMessage } = useAssistant();
+  const { question, otherCount, refetch } = useMyOpenQuestion();
   const [input, setInput] = useState("");
   const bottomRef = useRef(null);
 
@@ -100,8 +199,14 @@ export default function DockedAssistant() {
           aria-label="Open help assistant"
           className="flex items-center gap-2 rounded-full bg-primary text-primary-foreground pl-3 pr-4 py-2 hover:opacity-95"
         >
-          <Sparkles className="w-4 h-4 shrink-0" />
-          <span className="text-sm font-medium whitespace-nowrap">Have a question?</span>
+          {question ? (
+            <MessageCircleQuestion className="w-4 h-4 shrink-0" />
+          ) : (
+            <Sparkles className="w-4 h-4 shrink-0" />
+          )}
+          <span className="text-sm font-medium whitespace-nowrap">
+            {question ? "The AI developer has a question" : "Have a question?"}
+          </span>
         </button>
         <Button
           variant="ghost"
@@ -126,9 +231,16 @@ export default function DockedAssistant() {
         aria-label="Open help assistant"
         className="fixed right-0 top-1/2 -translate-y-1/2 z-[60] flex flex-col items-center gap-1.5 rounded-l-lg bg-primary text-primary-foreground px-2 py-3 shadow-lg hover:opacity-95"
       >
-        <Sparkles className="w-4 h-4" />
+        {question ? (
+          <span className="relative">
+            <MessageCircleQuestion className="w-4 h-4" />
+            <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-amber-400 ring-2 ring-primary" />
+          </span>
+        ) : (
+          <Sparkles className="w-4 h-4" />
+        )}
         <span className="text-[11px] font-medium [writing-mode:vertical-rl] rotate-180 tracking-wide">
-          Ask AI
+          {question ? "1 question" : "Ask AI"}
         </span>
       </button>
     );
@@ -164,6 +276,9 @@ export default function DockedAssistant() {
 
       {/* Thread */}
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
+        {question && (
+          <OpenQuestionCard question={question} otherCount={otherCount} onAnswered={refetch} />
+        )}
         {messages.map((m, i) => (
           <MessageRow key={i} message={m} />
         ))}
