@@ -1,5 +1,10 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { bearerToken, decideCrmSendAuth, type UserCheck } from "../_shared/crmSendAuth.ts";
+import {
+  resolveSmsProvider,
+  resolveSmsDestination,
+  sandboxPrefixSms,
+} from "../_shared/smsProvider.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -87,7 +92,77 @@ Deno.serve(async (req) => {
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
     );
 
-    if (p.type === "sms") return json({ error: "sms_not_enabled" });
+    // ── SMS ────────────────────────────────────────────────────────────────
+    // Built for TKT-01060 (text an invoice's pay link) and INERT until a
+    // provider credential exists. resolveSmsProvider fails CLOSED, so with no
+    // secrets configured this returns `sms_provider_not_configured` with a
+    // sentence a person can act on -- a world away from the dead end this
+    // branch used to be, which nobody could do anything about.
+    //
+    // Connecting it is configuration, not code: register A2P 10DLC, set the
+    // secrets, deploy this function BY HAND (it is not declared in
+    // supabase/config.toml, so merging never deploys it), then flip
+    // SMS_FEATURE_ENABLED in src/lib/invoiceSms.js.
+    //
+    // The email path below is untouched: this branch returns before reaching it.
+    if (p.type === "sms") {
+      const resolution = resolveSmsProvider((k) => Deno.env.get(k));
+      if (!resolution.configured) {
+        return json({ error: resolution.error, detail: resolution.detail });
+      }
+
+      // A text costs money and reaches a phone, so it honours the same armed
+      // sandbox the email path does, with its own redirect number.
+      const dest = resolveSmsDestination(
+        p.to_phone ?? "",
+        SANDBOX,
+        Deno.env.get("SANDBOX_REDIRECT_PHONE") ?? "",
+      );
+      if (!dest.ok) return json({ error: dest.error, detail: dest.detail });
+
+      const smsText = typeof p.text === "string" ? p.text.trim() : "";
+      if (!smsText) return json({ error: "sms_empty_text" });
+
+      const outgoing = dest.redirected ? sandboxPrefixSms(smsText, dest.realTo) : smsText;
+      const result = await resolution.provider.send(dest.to, outgoing);
+      if (!result.ok) return json({ error: result.error, detail: result.detail });
+
+      const smsThreadId = p.thread_id ?? p.conversation_id ?? null;
+      if (smsThreadId) {
+        // communication_message has no phone column, so the number lives in
+        // raw_payload_json and the provider id in message_id. No migration.
+        await supabase.from("communication_message").insert({
+          thread_id: smsThreadId,
+          channel: "sms",
+          direction: "outbound",
+          body_text: outgoing,
+          message_id: result.id,
+          raw_payload_json: {
+            provider: resolution.provider.name,
+            to_phone: dest.realTo,
+            sent_to: dest.to,
+            redirected: dest.redirected,
+            context: p.context ?? null,
+          },
+        });
+        const { data: st } = await supabase
+          .from("communication_thread").select("message_count").eq("id", smsThreadId).single();
+        await supabase.from("communication_thread")
+          .update({ message_count: (st?.message_count ?? 0) + 1, last_message_at: new Date().toISOString() })
+          .eq("id", smsThreadId);
+      }
+
+      // `message_id` is one of the id keys src/lib/crmSendResult.js already
+      // accepts as positive proof of a send, so assertCrmSendOk works on this
+      // response with no change.
+      return json({
+        ok: true,
+        message_id: result.id,
+        provider: resolution.provider.name,
+        sandbox: SANDBOX,
+        redirected: dest.redirected,
+      });
+    }
 
     const realTo = p.to_email ?? "";
     const split = (s?: string) =>
