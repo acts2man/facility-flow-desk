@@ -83,7 +83,13 @@ export function capturePageContext({ role, lastRoute } = {}) {
 // `user` is the effective auth user ({ id, email, full_name, ... }).
 // Returns the inserted support_ticket row (including trigger-assigned
 // ticket_number).
-export async function createTicket({ user, category, subject, description, priority, role, lastRoute }) {
+// `intake` is the structured intake record from src/lib/ticketIntake.js. It is
+// stored under the existing client-owned `page_context.intake` rather than in a
+// column of its own: the AI Developer's assessment reads
+// `support_ticket.description` (via ai_developer_thread_context_raw), and the
+// rendered answers are already in there, so the structured copy is for later
+// analysis and needs no schema change or deploy ordering.
+export async function createTicket({ user, category, subject, description, priority, role, lastRoute, intake }) {
   const reporterName =
     user?.full_name ||
     [user?.first_name, user?.last_name].filter(Boolean).join(" ") ||
@@ -101,7 +107,7 @@ export async function createTicket({ user, category, subject, description, prior
     // status defaults to 'open' at the DB level; set explicitly for clarity.
     status: "open",
     environment: captureEnvironment(),
-    page_context: capturePageContext({ role, lastRoute }),
+    page_context: { ...capturePageContext({ role, lastRoute }), ...(intake ? { intake } : {}) },
   };
 
   const { data: ticket, error } = await supabase
