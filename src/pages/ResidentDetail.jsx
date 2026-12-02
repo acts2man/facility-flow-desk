@@ -52,6 +52,7 @@ import LimitedResidentView from "@/components/residents/LimitedResidentView";
 import { isLimitedResidentViewer } from "@/lib/limitedResidentView";
 import { DISCHARGE_TYPES, statusForDischargeType } from "@/lib/dischargeTypes";
 import { todayLA } from "@/lib/dateLA";
+import { resolveAssignmentHomes } from "@/lib/homeSince";
 import { canReactivateResident } from "@/lib/permissions";
 import { fetchProfilesForDischargeAudit, logDischargeAudit } from "@/lib/dischargeAudit";
 import { displayActor } from "@/lib/billingAudit";
@@ -174,6 +175,7 @@ function FullResidentDetail() {
   const roomMap     = useMemo(() => Object.fromEntries(rooms.map(r => [r.id, r])),     [rooms]);
   const facilityMap = useMemo(() => Object.fromEntries(facilities.map(f => [f.id, f])), [facilities]);
 
+  const assignmentHistory = useMemo(() => resolveAssignmentHomes(allAssignments, bedMap, roomMap), [allAssignments, bedMap, roomMap]);
   const activeAssignment  = useMemo(() => allAssignments.find(a => a.status === "active"), [allAssignments]);
   const activeBed         = activeAssignment ? bedMap[activeAssignment.bed_id] : null;
   const activeRoom        = activeBed ? roomMap[activeBed.room_id] : null;
@@ -509,6 +511,7 @@ function FullResidentDetail() {
           activeRoom={activeRoom}
           activeBed={activeBed}
           activeAssignment={activeAssignment}
+          assignmentHistory={assignmentHistory}
           activeBillingProfile={activeBillingProfile}
           identityEndRef={identityEndRef}
         />

@@ -13,6 +13,8 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
 import { format } from "date-fns";
+import { MedicationExtraFields, MedicationExtraDetails } from "@/components/care/MedicationExtraFields";
+import { MED_EXTRA_DEFAULTS, medFieldsFromRow, buildMedFieldsPayload, omitMedExtras } from "@/lib/medicationFields";
 
 const LOG_STATUS = {
   given:   { label: "Given",   color: "bg-emerald-50 text-emerald-700 border-emerald-200", icon: CheckCircle2 },
@@ -20,7 +22,7 @@ const LOG_STATUS = {
   refused: { label: "Refused", color: "bg-red-50 text-red-700 border-red-200",             icon: XCircle },
 };
 
-const emptyMed = { medication_name: "", dosage: "", frequency: "", route: "oral", prescribing_physician: "", start_date: "", end_date: "", status: "active" };
+const emptyMed = { medication_name: "", dosage: "", frequency: "", route: "oral", prescribing_physician: "", start_date: "", end_date: "", status: "active", ...MED_EXTRA_DEFAULTS };
 const emptyLog = { administered_by: "", administered_at: "", status: "given", notes: "" };
 
 function LogAdminDialog({ open, onOpenChange, medicationId, residentId }) {
@@ -120,6 +122,7 @@ function MedicationFormFields({ form, setForm, showStatus = false }) {
         <div><Label>Start Date *</Label><Input type="date" value={form.start_date} onChange={f("start_date")} /></div>
         <div><Label>End Date</Label><Input type="date" value={form.end_date} onChange={f("end_date")} /></div>
       </div>
+      <MedicationExtraFields form={form} setForm={setForm} />
       {showStatus && (
         <div>
           <Label>Status</Label>
@@ -154,6 +157,7 @@ function MedicationEditDialog({ open, onOpenChange, med, residentId }) {
         start_date: med.start_date || "",
         end_date: med.end_date || "",
         status: med.status || "active",
+        ...medFieldsFromRow(med),
       });
     }
   }, [med]);
@@ -169,6 +173,7 @@ function MedicationEditDialog({ open, onOpenChange, med, residentId }) {
       // Blank dates must be null, not "" — a Postgres date column rejects "".
       start_date: form.start_date || null,
       end_date: form.end_date || null,
+      ...buildMedFieldsPayload(form, med),
     }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["medications", residentId] });
@@ -282,6 +287,7 @@ function MedicationRow({ med, residentId, canManage }) {
             Started: {med.start_date ? format(new Date(med.start_date), "MMM d, yyyy") : "—"}
             {med.end_date && ` · Ends: ${format(new Date(med.end_date), "MMM d, yyyy")}`}
           </div>
+          <MedicationExtraDetails med={med} />
           <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Recent Logs</p>
           {logs.length === 0 ? (
             <p className="text-xs text-muted-foreground italic">No administration logs yet.</p>
@@ -344,13 +350,14 @@ export default function MARTab({ residentId }) {
 
   const addMutation = useMutation({
     mutationFn: () => base44.entities.Medication.create({
-      ...form,
+      ...omitMedExtras(form),
       resident_id: residentId,
       // Blank dates must be null, not "" — a Postgres date column rejects "".
       // end_date blank = ongoing medication. start_date is required by the
       // Save guard, but null-guard it defensively too.
       start_date: form.start_date || null,
       end_date: form.end_date || null,
+      ...buildMedFieldsPayload(form),
     }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["medications", residentId] });
