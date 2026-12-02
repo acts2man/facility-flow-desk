@@ -1,4 +1,4 @@
--- Rollback for 20261203130000_facility_lease_role_gate.sql. NOT in supabase/migrations on purpose: a merge must never apply it.
+-- Rollback for 20261203140000_facility_lease_role_gate.sql. NOT in supabase/migrations on purpose: a merge must never apply it.
 -- Restores facility_lease to exactly what live had on 2026-12-02: ONE policy `facility_lease_authenticated_all`,
 -- FOR ALL TO authenticated, USING (true) WITH CHECK (true), PERMISSIVE - and removes the two gate functions.
 -- Run it by hand (SQL editor or a reviewed one-off) only if the role gate has to be undone. Idempotent.

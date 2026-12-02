@@ -33,7 +33,7 @@ describe("care-home licensing access (client)", () => {
     }
   });
 
-  // Lease is gated too, by its OWN rule (facility_lease row security, migration 20261203130000; see facilityLeaseGate.test.js).
+  // Lease is gated too, by its OWN rule (facility_lease row security, migration 20261203140000; see facilityLeaseGate.test.js).
   it("only Licenses, Licensing and Lease are gated; every other Operations sub-tab is unchanged for every role", () => {
     expect(OPERATIONS_TAB_IDS).toEqual(
       ["utilities", "lease", "licenses", "associations", "services", "maintenance", "insurance", "licensing"],

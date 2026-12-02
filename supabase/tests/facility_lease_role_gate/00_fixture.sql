@@ -1,4 +1,4 @@
--- Throwaway model of public.facility_lease exactly as live stands BEFORE 20261203130000 (read from live 2026-12-02, read-only selects):
+-- Throwaway model of public.facility_lease exactly as live stands BEFORE 20261203140000 (read from live 2026-12-02, read-only selects):
 --   26 columns with their live types / defaults / NOT NULLs, PK, FK to facility ON DELETE CASCADE, the two live indexes, the BEFORE UPDATE
 --   set_updated_at trigger (stub body: the real one just stamps updated_at), CHECKs status / payment_method, RLS on, ONE policy
 --   facility_lease_authenticated_all (FOR ALL TO authenticated, true / true), grants authenticated=arwd, service_role=arwdDxtm, anon/PUBLIC none.
@@ -134,6 +134,10 @@ grant execute on function public.rent_slice_probe() to anon, authenticated, serv
 -- 14 home_director whose additional_roles holds accounting_manager  (nothing: the read-only seats are matched on the PRIMARY role only)
 -- 15 platform admin, no functional role                         (nothing)
 -- 16 caregiver whose additional_roles holds resident_services_coordinator (nothing, same reason as 14)
+-- 17 office_manager whose user_profile.is_active is NULL          (nothing: NULL is not active)
+-- 18 accounting_manager whose functional_assignment.user_email differs from user_profile.email only in CASE (nothing: the join is exact,
+--    like _has_functional_role(); documented so a change shows up)
+create or replace function pg_temp.mk_id(p_n int) returns uuid language sql as $$ select ('00000000-0000-0000-0000-0000000000' || lpad(p_n::text, 2, '0'))::uuid $$;
 create or replace function pg_temp.mk(p_n int, p_email text, p_role text, p_active boolean default true, p_platform text default 'user', p_addl jsonb default null) returns void language plpgsql as $$
 declare v_id uuid := ('00000000-0000-0000-0000-0000000000' || lpad(p_n::text, 2, '0'))::uuid;
 begin
@@ -156,3 +160,6 @@ select pg_temp.mk(13, 'cg-addl-om@x.test',  'caregiver', true, 'user', '["office
 select pg_temp.mk(14, 'hd-addl-am@x.test',  'home_director', true, 'user', '["accounting_manager"]'::jsonb);
 select pg_temp.mk(15, 'platadmin@x.test',   null, true, 'admin');
 select pg_temp.mk(16, 'cg-addl-rsc@x.test', 'caregiver', true, 'user', '["resident_services_coordinator"]'::jsonb);
+select pg_temp.mk(17, 'nullactive-om@x.test', 'office_manager', null);
+insert into public.user_profile(id, email, is_active, role) values (pg_temp.mk_id(18), 'mixedcase-am@x.test', true, 'user');
+insert into public.functional_assignment(user_email, assigned_role) values ('MixedCase-AM@x.test', 'accounting_manager');

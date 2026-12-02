@@ -52,7 +52,7 @@ const llcs = ["LLC-0001", "LLC-0002", "LLC-0003"].map((id) => ({
 }));
 
 vi.mock("@/lib/supabaseClient", () => ({ supabase: { rpc: vi.fn() } }));
-// The seat looking at the page. Lease records are limited to five roles (migration 20261203130000); every test below this
+// The seat looking at the page. Lease records are limited to five roles (migration 20261203140000); every test below this
 // block's first describe runs as a seat that can read them, exactly as before the change.
 const seat = vi.hoisted(() => ({ functionalRole: "executive_director" }));
 vi.mock("@/lib/AuthContext", () => ({ useAuth: () => ({ functionalRole: seat.functionalRole }) }));
@@ -133,11 +133,25 @@ describe("ReservePlanningSection: rent for a seat that cannot read leases", () =
   it("every per-home and LLC figure is marked as a floor (≥), including the one 'complete' home", () => {
     const html = as("compliance_manager");
     // the 28 incomplete homes were already floors; the complete home (#1) now is too
-    expect(html).toContain("Excludes rent (not available for your role)");
-    const floorHomes = (html.match(/Excludes rent \(not available for your role\)/g) || []).length;
+    expect(html).toContain("Lease rent not available for your role");
+    const floorHomes = (html.match(/Lease rent not available for your role/g) || []).length;
     expect(floorHomes).toBe(29);
     // LLC roll-up: all three LLCs are floors
     expect((html.match(/<span class="text-muted-foreground font-normal">≥ <\/span>/g) || []).length).toBeGreaterThanOrEqual(29 + 3);
+  });
+
+  it("does not claim rent is excluded: the RPC may still include a bank-history rent estimate, and the notice says so", () => {
+    const html = as("compliance_manager");
+    expect(html).not.toMatch(/leaves rent out|Every figure below leaves rent/i);
+    expect(html).toContain("estimate from bank history");
+    expect(html).toContain("a home known only from its lease may not be listed");
+  });
+
+  it("the LLC roll-up still reports incomplete homes for the other components (insurance), not hidden and not counting rent", () => {
+    // payload: homes 2..29 are missing only insurance; LLC of home i = (i % 3) + 1 (0-based i): 10 / 10 / 9 homes, home #1 (i=0) complete
+    const html = as("compliance_manager");
+    expect(html).toMatch(/LLC-0001[\s\S]*?\(9 incomplete\)/);
+    expect(html).toMatch(/\(10 incomplete\)/);
   });
 
   it("rent is not counted as a missing component: a home missing only rent is complete apart from rent", () => {

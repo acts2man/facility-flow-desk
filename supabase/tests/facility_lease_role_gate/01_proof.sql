@@ -1,4 +1,4 @@
--- Proof for 20261203130000_facility_lease_role_gate.sql and its rollback. Run AFTER 00_fixture.sql.
+-- Proof for 20261203140000_facility_lease_role_gate.sql and its rollback. Run AFTER 00_fixture.sql.
 -- One transaction that ends in ROLLBACK. Every attempt runs FOR REAL as the simulated role (SET ROLE + auth.uid() from test.uid) inside a
 -- subtransaction undone by a sentinel: 'OK' = permitted, 'OK n' = a read returned n / a value, 'refused <sqlstate>' = the real error,
 -- 'blocked' = ran and matched 0 rows (how row security refuses an UPDATE / DELETE).
@@ -55,7 +55,7 @@ create or replace function pg_temp.cls(p_seat int) returns text language sql as 
 create or replace function pg_temp.matrix(p_stage text, p_gated boolean) returns void language plpgsql as $$
 declare s int; r text; sel text; rent text; ins text; upd text; del text; c text;
 begin
-  for s in select * from generate_series(0, 16) loop
+  for s in select * from generate_series(0, 18) loop
     r := case when s = 0 then 'anon' else 'authenticated' end;
     sel := pg_temp.cell(s, r, 'sel'); rent := pg_temp.cell(s, r, 'rent');
     ins := pg_temp.cell(s, r, 'ins'); upd := pg_temp.cell(s, r, 'upd'); del := pg_temp.cell(s, r, 'del');
@@ -150,7 +150,7 @@ select pg_temp.ck(pg_temp.t(0, 'anon', 'select public.can_read_facility_lease()'
 do $$
 declare s int; w text; r text;
 begin
-  for s in select * from generate_series(1, 16) loop
+  for s in select * from generate_series(1, 18) loop
     w := pg_temp.t(s, 'authenticated', 'select public.can_write_facility_lease()');
     r := pg_temp.t(s, 'authenticated', 'select public.can_read_facility_lease()');
     perform pg_temp.ck(w || ' / ' || r = case pg_temp.cls(s) when 'W' then 'OK true / OK true' when 'R' then 'OK false / OK true' else 'OK false / OK false' end,
@@ -164,6 +164,12 @@ select pg_temp.ck(pg_temp.t(10, 'authenticated', 'select public.can_run_payout()
 select pg_temp.ck(pg_temp.t(13, 'authenticated', 'select public.can_run_payout()') = 'OK true'
   and pg_temp.t(13, 'authenticated', 'select public.can_write_facility_lease()') = 'OK true',
   'DOCUMENTED: a caregiver with additional_roles office_manager passes the write gate (can_run_payout() counts additional_roles)');
+select pg_temp.ck(pg_temp.t(17, 'authenticated', 'select public.can_run_payout()') = 'OK true'
+  and pg_temp.t(17, 'authenticated', 'select public.can_write_facility_lease()') = 'OK false'
+  and pg_temp.t(17, 'authenticated', 'select public.can_read_facility_lease()') = 'OK false',
+  'DESIGN: an office_manager whose is_active is NULL passes can_run_payout() but is refused by both new gates (NULL is not active)');
+select pg_temp.ck(pg_temp.t(18, 'authenticated', 'select public.can_read_facility_lease()') = 'OK false',
+  'DOCUMENTED: the join is on the exact email, like _has_functional_role(): an accounting_manager whose assignment email differs only in case is refused');
 select pg_temp.ck(pg_temp.t(14, 'authenticated', 'select public.can_read_facility_lease()') = 'OK false'
   and pg_temp.t(16, 'authenticated', 'select public.can_read_facility_lease()') = 'OK false',
   'DESIGN: an additional_roles entry of accounting_manager / resident_services_coordinator grants NO read (read-only seats are PRIMARY role only)');

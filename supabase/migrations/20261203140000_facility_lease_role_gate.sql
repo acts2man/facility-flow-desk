@@ -1,6 +1,6 @@
 -- facility_lease: replace the open policy (any signed-in login, every command) with a role gate.
 -- Proof (throwaway PostgreSQL 16, nothing touches live): bash scripts/verify-facility-lease-role-gate-sql.sh
--- One-step undo (outside this folder so a merge never applies it): supabase/rollbacks/20261203130000_rollback_facility_lease_role_gate.sql
+-- One-step undo (outside this folder so a merge never applies it): supabase/rollbacks/20261203140000_rollback_facility_lease_role_gate.sql
 --
 -- BEFORE (read from live 2026-12-02, selects only): RLS on, ONE policy `facility_lease_authenticated_all`, FOR ALL TO authenticated,
 -- USING (true) WITH CHECK (true). `authenticated` holds SELECT/INSERT/UPDATE/DELETE (arwd); anon and PUBLIC hold nothing; no TRUNCATE,
@@ -38,6 +38,10 @@
 --   * public.facility_lease_payment: gated by its own change (#1288).
 --   * facility_document rows with entity_type 'lease' (the lease documents) and their storage objects keep their own access rules.
 --   * Row security is row-level: a seat allowed to read a lease receives every column, including the portal login email and notes.
+--   * get_reserve_targets() for a seat that cannot read leases: lease rent is null; where a home has category-510 bank history the function
+--     falls back to that bank-history estimate and adds it into the total (status 'bank_history'); and a home known ONLY through its lease row
+--     (no payroll, utility account or coded spend) drops out of the result. The Reserve Planning screen says so (floor figures, notice).
+--     Making the function itself role-aware is a separate change.
 --
 -- SCREENS THAT DEPEND ON THIS (changed in the same pull request, so no screen shows a wrong "No lease" to a seat the database refuses):
 --   * Operations -> Lease tab (LeaseTab.jsx): hidden for seats that cannot read; read-only seats get no Add / Edit.
@@ -47,9 +51,9 @@
 -- INDEPENDENT REVIEWER: this is money and landlord data; an independent second-agent review of this file and of its rolled-back proof is
 -- requested before merge.
 --
--- Ledger: 20261203130000 is later than the live ledger max (20261202070000, read 2026-12-02), later than the newest file on main
--- (20261202070000_send_training_reply.sql) and later than the migration version in every open PR (highest 20261203120100, #1290), and it
--- is unique. Re-check before merge (CLAUDE.md 0A rule 3).
+-- Ledger: 20261203140000 is later than the live ledger max (20261202080000, read 2026-12-02), later than the newest file on main
+-- (20261202080000_recover_stalled_runs.sql) and later than the migration version in every open PR (highest 20261203130000, #1274), and it
+-- is unique. Re-stamped once already (20261203130000 was taken by #1274 while this was in review). Re-check before merge (CLAUDE.md 0A rule 3).
 -- Idempotent: functions are create-or-replace, every policy is dropped if present and recreated, so a re-run (or a re-apply after the
 -- rollback) ends in the same state.
 

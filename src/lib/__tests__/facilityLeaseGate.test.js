@@ -1,4 +1,4 @@
-// facility_lease (migration 20261203130000_facility_lease_role_gate): the open policy (any signed-in login, every command) is replaced by
+// facility_lease (migration 20261203140000_facility_lease_role_gate): the open policy (any signed-in login, every command) is replaced by
 // four per-command policies behind two gate functions. This pins (1) the migration's safety properties, (2) that the rollback restores
 // exactly the live policy, (3) that the client role lists are the SQL twins, (4) who keeps / loses what on the care-home Lease tab,
 // (5) that the proof files are wired to the committed files and that the tab is the table's only writer.
@@ -40,8 +40,8 @@ function walk(dir, out = []) {
 }
 
 describe("migration identity", () => {
-  it("is stamped after the live ledger max (20261202070000), main's newest file and the highest open-PR version (20261203120100)", () => {
-    expect(MIG_FILE.slice(0, 14) > "20261203120100").toBe(true);
+  it("is stamped after the live ledger max (20261202080000), main's newest file and the highest open-PR version (20261203130000, #1274)", () => {
+    expect(MIG_FILE.slice(0, 14) > "20261203130000").toBe(true);
   });
   it("shares its 14-digit version with no other migration", () => {
     const v = MIG_FILE.slice(0, 14);

@@ -22,10 +22,13 @@ import { canViewFacilityLease } from "@/lib/permissions";
 //
 // RENT AND ROLE: get_reserve_targets is SECURITY INVOKER and reads facility_lease, which is now limited to
 // the owner / executive / office seats plus accounting and resident services (migration
-// 20261203130000_facility_lease_role_gate.sql). For any other seat the database returns NO lease rows, so the
-// RPC's rent figure is silently null or a bank-history guess. That must never look like "no lease on file" or a
-// finished number: for such a seat this UI says "Rent not available for your role", drops rent from the
-// completeness count, and shows every figure as a floor (≥) that leaves rent out.
+// 20261203140000_facility_lease_role_gate.sql). For any other seat the database returns NO lease rows, so the
+// RPC's lease rent is silently null, and where the home has category-510 bank history the RPC falls back to that
+// bank-history estimate (status 'bank_history') and adds it into the total. That must never look like "no lease on
+// file" or a finished number: for such a seat this UI says "Rent not available for your role" (lease rent), says
+// that any rent in the figures is a bank-history estimate or missing, drops rent from the completeness count, and
+// shows every figure as a floor (≥). A home known ONLY through its lease row (no payroll, utility or coded spend)
+// is dropped from the RPC result for such a seat and cannot be shown; the notice says so.
 
 const money = (n) =>
   n == null ? "—" : `$${Number(n).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
@@ -86,6 +89,10 @@ export default function ReservePlanningSection({ facilityId = "all" }) {
   // Rent is not part of the completeness count for a seat that cannot read leases.
   const missingFor = (f) => (f.missing || []).filter((m) => !(rentHidden && m === "rent"));
   const homeComplete = (f) => (rentHidden ? missingFor(f).length === 0 : !!f.is_complete);
+  // The LLC row's own homes_incomplete counts rent; for a seat without lease access count the other components only.
+  const incompleteHomes = (l) => (rentHidden
+    ? allFacilities.filter((f) => f.llc_id === l.llc_id && missingFor(f).length > 0).length
+    : (l.homes_incomplete || 0));
   const completeCount = facilities.filter(homeComplete).length;
   const incompleteCount = facilities.length - completeCount;
 
@@ -138,9 +145,11 @@ export default function ReservePlanningSection({ facilityId = "all" }) {
                 <Lock className="w-4 h-4 mt-0.5 shrink-0" />
                 <p className="text-sm">
                   <span className="font-semibold">Rent not available for your role.</span> Lease records are limited to
-                  the owner, executive and office seats, accounting and resident services. Every figure below leaves rent
-                  out, so each reserve, target and coverage ratio is a <span className="font-semibold">floor (≥)</span>,
-                  not a final number.
+                  the owner, executive and office seats, accounting and resident services. Rent from lease records is
+                  not in the figures below: any rent that is included is an estimate from bank history, and otherwise
+                  it is missing. Each reserve, target and coverage ratio is therefore a{" "}
+                  <span className="font-semibold">floor (≥)</span>, not a final number, and a home known only from its
+                  lease may not be listed.
                 </p>
               </div>
             )}
@@ -210,7 +219,7 @@ export default function ReservePlanningSection({ facilityId = "all" }) {
                                   <span
                                     key={k}
                                     className="inline-flex items-center gap-1 text-xs text-muted-foreground"
-                                    title="Rent: not available for your role"
+                                    title="Rent from the lease: not available for your role"
                                   >
                                     <StatusDot status="n/a" />
                                     {COMPONENT_LABEL[k]}
@@ -237,7 +246,7 @@ export default function ReservePlanningSection({ facilityId = "all" }) {
                         <td className="py-2 px-3">
                           {rentHidden && !noData ? (
                             <Badge className="bg-slate-100 text-slate-700">
-                              Excludes rent (not available for your role)
+                              Lease rent not available for your role
                               {missingShown.length > 0 && ` · Missing: ${missingShown.map((m) => COMPONENT_LABEL[m] || m).join(", ")}`}
                             </Badge>
                           ) : f.is_complete ? (
@@ -299,7 +308,7 @@ export default function ReservePlanningSection({ facilityId = "all" }) {
                           {l.llc_id}{l.llc_name ? <span className="text-muted-foreground font-normal"> · {l.llc_name}</span> : ""}
                         </td>
                         <td className="text-right py-2 px-3 text-muted-foreground">
-                          {l.homes}{!rentHidden && l.homes_incomplete > 0 && <span className="text-amber-600"> ({l.homes_incomplete} incomplete)</span>}
+                          {l.homes}{incompleteHomes(l) > 0 && <span className="text-amber-600"> ({incompleteHomes(l)} incomplete)</span>}
                         </td>
                         <td className="text-right py-2 px-3 text-muted-foreground">{money(l.corporate_monthly)}</td>
                         <td className="text-right py-2 px-3 text-muted-foreground">{l.bed_lease?.amount != null ? money(l.bed_lease.amount) : "—"}</td>
