@@ -5,7 +5,7 @@ declare
   f1 uuid; f2 uuid; r1 uuid; r2 uuid;
   i_rep uuid; i_shop uuid; i_clean uuid; i_mar uuid; i_safe uuid;
   wid uuid; wd uuid; wp uuid; r jsonb; r2j jsonb; n int; t_rep uuid; t_shop uuid; t_mar uuid; ncontact uuid;
-  k uuid := gen_random_uuid(); pth text; v_thu date; v1 text; v2 text; lbl2 text; c1 bigint; c2 bigint; c3 bigint; lbl text; u uuid; cnt bigint; ms int; t0 timestamptz;
+  wkey uuid := gen_random_uuid(); pth text; v_thu date; v1 text; v2 text; lbl2 text; c1 bigint; c2 bigint; c3 bigint; lbl text; u uuid; cnt bigint; ms int; t0 timestamptz;
 begin
   select uid into u_adm from tu where label='adm'; select uid into u_a from tu where label='A'; select uid into u_b from tu where label='B';
   select uid into u_lead from tu where label='lead'; select uid into u_pio from tu where label='pio'; select uid into u_mark from tu where label='mark';
@@ -25,8 +25,8 @@ begin
 
   -- A starts a walkthrough; the same key returns the same one
   perform pg_temp.as_user(u_a);
-  r := public.walkthrough_start(f1, current_date, k); wid := (r->'walkthrough'->>'id')::uuid;
-  r2j := public.walkthrough_start(f1, current_date, k);
+  r := public.walkthrough_start(f1, current_date, wkey); wid := (r->'walkthrough'->>'id')::uuid;
+  r2j := public.walkthrough_start(f1, current_date, wkey);
   res := res || ('start: same id on repeat=' || ((r2j->'walkthrough'->>'id')::uuid = wid));
   r2j := public.walkthrough_start(f1, current_date, gen_random_uuid());
   res := res || ('start: second walkthrough same week returns first=' || ((r2j->'walkthrough'->>'id')::uuid = wid));
