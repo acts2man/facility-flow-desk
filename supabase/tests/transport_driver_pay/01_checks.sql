@@ -109,5 +109,14 @@ begin
     has_function_privilege('anon', 'public.transport_payout_allocations(uuid[],text)', 'execute'),
     has_function_privilege('anon', 'public.transport_payout_history(integer)', 'execute'), E'\n');
 
+  -- C11 an in-house ride with no payer still reads payer_not_set
+  begin
+    update public.resident_transportation set who_pays = null, resident_pay_method = null, driver_pay_amount = 0 where id = v_pio;
+    select payout_status into s from public.resident_transportation where id = v_pio;
+    res := res || format('C11 in-house ride, no payer: status=%s (want payer_not_set)%s', s, E'\n');
+  exception when others then
+    res := res || format('C11 could not set no-payer state (%s %s)%s', sqlstate, left(sqlerrm, 80), E'\n');
+  end;
+
   raise exception E'DRY RUN RESULT (rolled back, nothing saved):\n%', res;
 end $t$;

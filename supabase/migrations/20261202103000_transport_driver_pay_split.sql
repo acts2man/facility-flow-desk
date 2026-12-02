@@ -51,14 +51,14 @@ comment on column public.resident_transportation.payout_amount is
   'Generated: the amount a driver payout pays for this ride = coalesce(driver_pay_amount, ride_total).';
 
 -- payout_status: an explicit $0 driver pay is never payable. Order matters: after
--- paid / cancelled, before payer_not_set. Everything else is as it was.
+-- paid / cancelled / payer_not_set (a ride with no payer still shows the red warning). Everything else is as it was.
 alter table public.resident_transportation
   alter column payout_status set expression as (
     case
       when contractor_payment_id is not null then 'paid'::text
       when status = 'cancelled'::text then 'excluded'::text
-      when driver_pay_amount = 0 then 'excluded'::text
       when who_pays is null then 'payer_not_set'::text
+      when driver_pay_amount = 0 then 'excluded'::text
       when who_pays = 'llc'::text then 'unpaid'::text
       when who_pays = 'resident_rp'::text and resident_pay_method = 'backbill'::text then 'unpaid'::text
       else 'excluded'::text
