@@ -218,8 +218,10 @@ describe("Billing tab on a resident: hidden for primary role placement_agent ONL
     }
   });
 
-  it("is hidden for placement_agent and for NO other known role", () => {
-    expect(KNOWN_ROLES.filter((r) => !canSeeResidentBillingTab(r))).toEqual(["placement_agent"]);
+  it("is hidden for placement_agent and home_overseer, and for NO other known role", () => {
+    // home_overseer (Administrator Overseer, My Homes portal) is hidden by its own rule, BILLING_TAB_HIDDEN_FOR_OVERSEER,
+    // so the placement-agent list below stays exactly as the owner decided. Adding a role here is a deliberate edit.
+    expect(KNOWN_ROLES.filter((r) => !canSeeResidentBillingTab(r)).sort()).toEqual(["home_overseer", "placement_agent"]);
   });
 
   it("the hidden list is exactly placement_agent (a second role cannot be added silently)", () => {
@@ -233,7 +235,7 @@ describe("Billing tab on a resident: hidden for primary role placement_agent ONL
   });
 
   it("the roles outside BILLING_WRITE_ROLES that reach the page keep the tab (the exact case the write-role list got wrong)", () => {
-    const outsideWriteList = KNOWN_ROLES.filter((r) => !canWriteBillingData(r) && r !== "placement_agent");
+    const outsideWriteList = KNOWN_ROLES.filter((r) => !canWriteBillingData(r) && r !== "placement_agent" && r !== "home_overseer");
     expect(outsideWriteList.length).toBeGreaterThan(0);
     for (const r of outsideWriteList) expect(canSeeResidentBillingTab(r)).toBe(true);
   });

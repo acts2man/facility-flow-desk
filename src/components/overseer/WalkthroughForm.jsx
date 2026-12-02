@@ -1,0 +1,241 @@
+import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { ChevronDown, ChevronRight, Loader2, CheckCircle2 } from "lucide-react";
+import { todayLA } from "@/lib/dateLA";
+import { useOverseerAccess } from "@/hooks/useOverseerAccess";
+import PracticeBanner from "./PracticeBanner";
+import PhotoCapture from "./PhotoCapture";
+import WalkthroughItemRow from "./WalkthroughItemRow";
+import {
+  walkthroughItemsList, walkthroughStart, stampArrival, stampDeparture, saveAnswers, submitWalkthrough, newClientKey,
+} from "@/lib/overseerPortalApi";
+import {
+  submitGate, facilityArg, mergeAnswer, answersToArray, groupSections, sectionProgress, reviewCounts, firstBlocker,
+  saveDraft, loadDraft, clearDraft, submitSummary, NOT_AVAILABLE,
+} from "@/lib/overseerWalkthroughLogic";
+
+const SAVE_DELAY_MS = 800;
+
+function fmtTime(iso) {
+  if (!iso) return "";
+  try { return new Date(iso).toLocaleString("en-US", { timeZone: "America/Los_Angeles", dateStyle: "medium", timeStyle: "short" }); } catch { return ""; }
+}
+function storage() { try { return window.localStorage; } catch { return null; } }
+
+/** Props: facilityId (string|null), isPractice, careHome?, onDone?() */
+export default function WalkthroughForm({ facilityId = null, isPractice = false, careHome, onDone }) {
+  const { loading: accessLoading, access } = useOverseerAccess();
+  const gate = submitGate({ isPractice, access: accessLoading ? null : access });
+  const [clientKey] = useState(() => newClientKey()); // generated once, kept in state
+  const [items, setItems] = useState(null);
+  const [loadError, setLoadError] = useState("");
+  const [date, setDate] = useState(todayLA());
+  const [wt, setWt] = useState(null);
+  const [answers, setAnswers] = useState({});
+  const [open, setOpen] = useState({});
+  const [step, setStep] = useState("start"); // start | arrival | items | departure | review | done
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [arrivalPhoto, setArrivalPhoto] = useState([]);
+  const [departurePhoto, setDeparturePhoto] = useState([]);
+  const [result, setResult] = useState(null);
+  const [saveState, setSaveState] = useState("");
+  const timer = useRef(null);
+  const dirty = useRef({});
+  const submitting = useRef(false);
+
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      const r = await walkthroughItemsList();
+      if (!live) return;
+      if (r?.ok) setItems(r.items || []); else { setItems([]); setLoadError(r?.error || NOT_AVAILABLE); }
+    })();
+    return () => { live = false; };
+  }, []);
+
+  useEffect(() => {
+    const d = loadDraft(storage(), clientKey);
+    if (d?.answers) setAnswers(d.answers);
+  }, [clientKey]);
+
+  const sections = useMemo(() => groupSections(items), [items]);
+  const counts = useMemo(() => reviewCounts(items, answers), [items, answers]);
+  const blocker = useMemo(() => firstBlocker(items, answers), [items, answers]);
+
+  const flush = useCallback(async (id) => {
+    const patch = answersToArray(dirty.current);
+    if (!id || !patch.length) return true;
+    setSaveState("Saving...");
+    const r = await saveAnswers(id, patch);
+    if (r?.ok) { dirty.current = {}; setSaveState("Saved"); return true; }
+    setSaveState("Saved on this phone. Will retry.");
+    return false;
+  }, []);
+
+  function change(itemId, patch) {
+    setAnswers((prev) => {
+      const next = mergeAnswer(prev, itemId, patch);
+      saveDraft(storage(), clientKey, { answers: next });
+      return next;
+    });
+    dirty.current = mergeAnswer(dirty.current, itemId, patch);
+    if (timer.current) clearTimeout(timer.current);
+    const id = wt?.id;
+    timer.current = setTimeout(() => flush(id), SAVE_DELAY_MS);
+  }
+  useEffect(() => () => timer.current && clearTimeout(timer.current), []);
+
+  async function start() {
+    setBusy(true); setError("");
+    const r = await walkthroughStart(facilityArg(isPractice, facilityId), date, clientKey);
+    setBusy(false);
+    if (!r?.ok) { setError(r?.error || NOT_AVAILABLE); return; }
+    setWt(r.walkthrough);
+    setStep(r.walkthrough.arrival_at ? "items" : "arrival");
+  }
+  async function arrive() {
+    setBusy(true); setError("");
+    const r = await stampArrival(wt.id, arrivalPhoto[0]);
+    setBusy(false);
+    if (!r?.ok) { setError(r?.error || NOT_AVAILABLE); return; }
+    setWt((w) => ({ ...w, arrival_at: r.arrival_at }));
+  }
+  async function depart() {
+    setBusy(true); setError("");
+    if (!(await flush(wt.id)) ) { setBusy(false); setError("Your answers could not be saved yet. Check your signal and try again."); return; }
+    const r = await stampDeparture(wt.id, departurePhoto[0]);
+    setBusy(false);
+    if (!r?.ok) { setError(r?.error || NOT_AVAILABLE); return; }
+    setWt((w) => ({ ...w, departure_at: r.departure_at }));
+  }
+  async function submit() {
+    if (submitting.current || gate.locked) return;
+    submitting.current = true;
+    setBusy(true); setError("");
+    try {
+      if (!(await flush(wt.id))) { setError("Your answers could not be saved yet. Check your signal and try again."); submitting.current = false; return; }
+      const r = await submitWalkthrough(wt.id);
+      if (!r?.ok) { setError(r?.error || NOT_AVAILABLE); submitting.current = false; return; }
+      clearDraft(storage(), clientKey);
+      setResult(r); setStep("done");
+    } finally { setBusy(false); }
+  }
+
+  const banner = isPractice ? <PracticeBanner /> : null;
+  const homeName = careHome?.name ? `${careHome.home_number ? `#${careHome.home_number} ` : ""}${careHome.name}` : isPractice ? "Practice Home" : "This home";
+
+  if (items === null) return <div className="p-4 text-sm text-muted-foreground flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Loading...</div>;
+  if (loadError) return <div className="p-4 space-y-2">{banner}<p className="text-sm text-muted-foreground">{loadError}</p></div>;
+
+  if (step === "done") {
+    return (
+      <div className="space-y-3 p-4">
+        {banner}
+        <div className="flex items-center gap-2 text-green-700 font-semibold"><CheckCircle2 className="h-5 w-5" /> Walkthrough submitted</div>
+        <p className="text-sm">{submitSummary(result)}</p>
+        {isPractice && <p className="text-sm text-amber-700">This was practice. Nothing was sent to anyone.</p>}
+        {onDone && <Button onClick={onDone}>Back to Today</Button>}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4 p-1">
+      {banner}
+      <div className="text-sm text-muted-foreground">{homeName}{isPractice ? " (practice)" : ""}{wt?.arrival_at ? ` - arrived ${fmtTime(wt.arrival_at)}` : ""}</div>
+      {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
+
+      {step === "start" && (
+        <div className="space-y-3">
+          <label className="text-sm font-medium block">Walkthrough date</label>
+          <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="max-w-[12rem]" />
+          <p className="text-xs text-muted-foreground">Today is {todayLA()}. Times are recorded by the system, not by your phone.</p>
+          <Button onClick={start} disabled={busy || !date}>{busy ? "Starting..." : "Start"}</Button>
+        </div>
+      )}
+
+      {step === "arrival" && (
+        <div className="space-y-3">
+          <h3 className="font-semibold">Arrival photo</h3>
+          <p className="text-sm">Take a photo at the front of the home when you arrive.</p>
+          <PhotoCapture walkthroughId={wt.id} paths={arrivalPhoto} onChange={setArrivalPhoto} multiple={false} label="Take arrival photo" disabled={!!wt.arrival_at} />
+          {wt.arrival_at ? (
+            <>
+              <p className="text-sm text-green-700">Arrival recorded: {fmtTime(wt.arrival_at)}</p>
+              <Button onClick={() => setStep("items")}>Continue</Button>
+            </>
+          ) : (
+            <Button onClick={arrive} disabled={busy || !arrivalPhoto.length}>{busy ? "Saving..." : "Record arrival"}</Button>
+          )}
+        </div>
+      )}
+
+      {step === "items" && (
+        <div className="space-y-3">
+          {sections.map((s) => {
+            const p = sectionProgress(s.items, answers);
+            const isOpen = open[s.section] !== false;
+            return (
+              <div key={s.section} className="rounded-lg border">
+                <button type="button" className="w-full flex items-center justify-between p-3 text-left font-semibold" onClick={() => setOpen((o) => ({ ...o, [s.section]: !isOpen }))}>
+                  <span className="flex items-center gap-1">{isOpen ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}{s.label}</span>
+                  <span className="text-xs font-normal text-muted-foreground">{p.done} of {p.total}</span>
+                </button>
+                {isOpen && (
+                  <div className="p-3 pt-0 space-y-3">
+                    {s.items.map((it) => (
+                      <WalkthroughItemRow key={it.id} item={it} answer={answers[it.id]} walkthroughId={wt.id} onChange={(patch) => change(it.id, patch)} />
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          <p className="text-xs text-muted-foreground">{saveState}</p>
+          {blocker && <p role="alert" className="text-sm text-red-600">{blocker.message} ({blocker.item.label})</p>}
+          {gate.locked && <p data-testid="submit-locked" className="text-sm text-amber-700">{gate.message}</p>}
+          <Button onClick={() => setStep("departure")} disabled={!!blocker}>Continue to departure</Button>
+        </div>
+      )}
+
+      {step === "departure" && (
+        <div className="space-y-3">
+          <h3 className="font-semibold">Departure photo</h3>
+          <p className="text-sm">Take a photo as you leave.</p>
+          <PhotoCapture walkthroughId={wt.id} paths={departurePhoto} onChange={setDeparturePhoto} multiple={false} label="Take departure photo" disabled={!!wt.departure_at} />
+          {wt.departure_at ? (
+            <>
+              <p className="text-sm text-green-700">Departure recorded: {fmtTime(wt.departure_at)}</p>
+              <Button onClick={() => setStep("review")}>Review</Button>
+            </>
+          ) : (
+            <Button onClick={depart} disabled={busy || !departurePhoto.length}>{busy ? "Saving..." : "Record departure"}</Button>
+          )}
+          <Button variant="ghost" onClick={() => setStep("items")}>Back to items</Button>
+        </div>
+      )}
+
+      {step === "review" && (
+        <div className="space-y-3">
+          <h3 className="font-semibold">Review</h3>
+          <ul className="text-sm space-y-1">
+            <li>Met: {counts.met}</li>
+            <li>Needs attention: {counts.needs_attention}</li>
+            <li>Not met: {counts.not_met}</li>
+            <li>N/A: {counts.na}</li>
+            <li>Not answered: {counts.unanswered}</li>
+            <li>Marked unsafe right now: {counts.urgent}</li>
+          </ul>
+          {counts.unanswered > 0 && <p className="text-sm text-amber-700">Some items are not answered. You can still submit.</p>}
+          <div className="flex gap-2">
+            <Button variant="outline" onClick={() => setStep("items")} disabled={busy}>Back to items</Button>
+            <Button onClick={submit} disabled={busy || !!blocker || gate.locked}>{busy ? "Sending..." : "Submit"}</Button>
+          </div>
+          {gate.locked && <p data-testid="submit-locked" className="text-sm text-amber-700">{gate.message}</p>}
+        </div>
+      )}
+    </div>
+  );
+}

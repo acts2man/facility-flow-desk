@@ -1,0 +1,88 @@
+// Resident pages for the Administrator Overseer seat (primary functional role `home_overseer`).
+// Contract: docs/overseer-portal/CONTRACT_RESIDENT.md.
+//
+// Everything here is a pure rule so it can be tested without a browser. These are SCREEN rules: the database still decides
+// what a login can really read or write (see the header of src/lib/limitedResidentView.js for the same caveat).
+import { limitedResidentAccess, LIMITED_DENIED_TEXT } from "@/lib/limitedResidentView";
+
+export const OVERSEER_RESIDENT_ROLE = "home_overseer";
+
+/** True for the overseer seat. Takes the primary functional role only: additional roles and tab grants never widen it. */
+export function isOverseerResidentViewer(functionalRole) {
+  return functionalRole === OVERSEER_RESIDENT_ROLE;
+}
+
+// Order is the order on screen.
+export const OVERSEER_RESIDENT_TABS = [
+  "notes", "mar", "assessments", "compliance", "documents", "contacts", "alerts", "tasks", "insurance", "transportation", "history",
+];
+
+// Tabs that must be impossible to reach, including by ?tab= deep link.
+export const OVERSEER_BLOCKED_TABS = ["billing", "income", "communications"];
+
+export const OVERSEER_TAB_LABELS = {
+  notes: "Notes", mar: "MAR", assessments: "Assessments", compliance: "Compliance", documents: "Documents",
+  contacts: "Contacts", alerts: "Alerts", tasks: "Tasks", insurance: "Insurance",
+  transportation: "PCP & Transportation", history: "Assignment History",
+};
+
+/** Any tab id that is not in the allowed list (billing, income, communications, junk) falls back to the first tab. */
+export function overseerTabOrDefault(tab) {
+  return OVERSEER_RESIDENT_TABS.includes(tab) ? tab : OVERSEER_RESIDENT_TABS[0];
+}
+
+/** Notes: the only type she may list or create. */
+export const OVERSEER_NOTE_TYPE = "care";
+export function overseerNoteTypes(types = []) {
+  return types.filter((t) => t === OVERSEER_NOTE_TYPE);
+}
+
+/** The overview card: what she may edit and what is shown read-only. */
+export const OVERSEER_OVERVIEW_EDITABLE = ["responsible_party", "care_navigator", "case_worker", "health_flags"];
+export const OVERSEER_OVERVIEW_READONLY = ["medi_cal_cin", "billing_flags"];
+
+/** Her homes' active assignment only (a former or ended assignment never counts as "her home"). */
+export function overseerResidentHomeId(assignments = [], bedMap = {}, roomMap = {}) {
+  const active = assignments.find((a) => a.status === "active");
+  return roomMap[bedMap[active?.bed_id]?.room_id]?.facility_id || null;
+}
+
+/**
+ * Whether she may open this resident: the resident must be active in one of her homes.
+ * Returns { ok: true } or { ok: false, reason } (same reasons and texts as the limited view).
+ */
+export function overseerResidentAccess({ resident, assignments, bedMap, roomMap, allowedFacilityIds }) {
+  const homeId = overseerResidentHomeId(assignments, bedMap, roomMap);
+  return limitedResidentAccess({ functionalRole: OVERSEER_RESIDENT_ROLE, resident, homeId, allowedFacilityIds });
+}
+export const OVERSEER_DENIED_TEXT = LIMITED_DENIED_TEXT;
+
+/**
+ * Residents list: only residents who are current AND have an active assignment in one of her homes.
+ * `facilityIdOf(residentId)` returns the facility id of the resident's active assignment (or null).
+ */
+export function filterResidentsForOverseer(residents = [], facilityIdOf, allowedFacilityIds) {
+  if (!Array.isArray(allowedFacilityIds) || allowedFacilityIds.length === 0) return [];
+  const allowed = new Set(allowedFacilityIds);
+  return residents.filter((r) => {
+    const fid = facilityIdOf(r.id);
+    if (!fid || !allowed.has(fid)) return false;
+    return limitedResidentAccess({ functionalRole: OVERSEER_RESIDENT_ROLE, resident: r, homeId: fid, allowedFacilityIds }).ok;
+  });
+}
+
+/**
+ * Insurance: a WHITELIST of columns. ssn_encrypted, ssn_last4 and everything else are dropped here, so the screen cannot
+ * show them even if the row carries them.
+ */
+export const OVERSEER_INSURANCE_FIELDS = [
+  "policy_name", "insurance_start_date", "insurance_expiration_date", "is_primary", "status",
+  "policy_number", "case_number", "mailing_address",
+];
+export function overseerInsuranceRows(policies = []) {
+  return policies.map((p) => {
+    const row = { id: p.id };
+    for (const f of OVERSEER_INSURANCE_FIELDS) row[f] = p[f] ?? null;
+    return row;
+  });
+}

@@ -6,6 +6,7 @@ import { useAuth } from "@/lib/AuthContext";
 import { useToast } from "@/components/ui/use-toast";
 import MobileEmptyState from "@/components/mobile/MobileEmptyState";
 import MobileListSkeleton from "@/components/mobile/MobileListSkeleton";
+import { MAR_LOG_BUTTONS_ENABLED } from "@/lib/marPhase";
 
 // Resident MAR — mobile.
 // MAR is implemented as `Medication` (active prescription rows) + `MedicationLog`
@@ -33,7 +34,9 @@ export default function MARTab({ resident }) {
   const residentId = resident?.id;
   const qc = useQueryClient();
   const { toast } = useToast();
-  const { user } = useAuth();
+  const { user, actualFunctionalRole } = useAuth();
+  // Phase 1 (owner decision 2026-12-02): paper is the record. The Record button is hidden for every role, and the overseer never has it.
+  const isOverseer = actualFunctionalRole === "home_overseer";
   const [logFor, setLogFor] = useState(null);
   const [draft, setDraft] = useState({ status: "given", notes: "" });
 
@@ -142,15 +145,17 @@ export default function MARTab({ resident }) {
                 </div>
               </div>
 
-              <div className="mt-3 flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => { setLogFor(med); setDraft({ status: "given", notes: "" }); }}
-                  className="flex-1 min-h-[44px] rounded-md bg-primary text-primary-foreground text-xs font-medium"
-                >
-                  Record administration
-                </button>
-              </div>
+              {MAR_LOG_BUTTONS_ENABLED && !isOverseer ? (
+                <div className="mt-3 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => { setLogFor(med); setDraft({ status: "given", notes: "" }); }}
+                    className="flex-1 min-h-[44px] rounded-md bg-primary text-primary-foreground text-xs font-medium"
+                  >
+                    Record administration
+                  </button>
+                </div>
+              ) : null}
             </li>
           );
         })}

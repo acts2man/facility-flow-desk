@@ -50,6 +50,8 @@ import ReactivateResidentDialog from "@/components/residents/ReactivateResidentD
 import { isInactiveResident } from "@/lib/residentStatus";
 import LimitedResidentView from "@/components/residents/LimitedResidentView";
 import { isLimitedResidentViewer } from "@/lib/limitedResidentView";
+import OverseerResidentView from "@/components/residents/OverseerResidentView";
+import { isOverseerResidentViewer } from "@/lib/overseerResident";
 import { DISCHARGE_TYPES, statusForDischargeType } from "@/lib/dischargeTypes";
 import { todayLA } from "@/lib/dateLA";
 import { canReactivateResident } from "@/lib/permissions";
@@ -769,6 +771,8 @@ function FullResidentDetail() {
 // Hooks run in the same order on every render; only the component rendered below differs.
 export default function ResidentDetail() {
   const { functionalRole, user, additionalRoles = [], tabAccess = [] } = useAuth();
+  // Administrator Overseer: her own resident page (own homes only, no billing / income / communications).
+  if (isOverseerResidentViewer(functionalRole)) return <OverseerResidentView />;
   if (isLimitedResidentViewer(functionalRole, user?.role, additionalRoles, tabAccess)) return <LimitedResidentView />;
   return <FullResidentDetail />;
 }
