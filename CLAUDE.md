@@ -67,6 +67,30 @@ The following described the retired Base44 backend. Kept for historical context;
 
    **Don't assume ledger versions from MCP applies are UTC.** MCP stamped `20260930152034` (15:20:34) for an apply logged at **22:20:34 UTC**, which is Pacific daylight time, 7 hours behind UTC. Read a version as an ordering key, not a UTC timestamp. Name new files from current UTC (rule 3), which always sorts after a Pacific stamp from the same moment.
 
+**Who may WRITE a migration (owner decision 2026-12-02).** The AI developer writes migrations itself: `supabase/migrations/**` and
+`supabase/tests/**` are **`open`** tier in `infra/agent/lib/policy.mjs`, not `review`. Adding a feature normally needs a column, a table
+or a function, and holding every one of those for a person's approval stopped most tickets from ever being finished - TKT-01027, 01039,
+01056 and 01060 all stalled on exactly that. None of the rules above changed: a migration still reaches production **only** when a person
+merges it to `main`, the version must still be later than the live ledger max, and `apply_migration` over MCP is still forbidden.
+
+Two things still hold a migration, and both are read from the migration's own **text** at the release gate
+(`scripts/agent/lib/releasePolicy.mjs`), never from the agent's judgement:
+
+- it names a **billing object** (`accounting_invoice`, `accounting_payment`, `billing_profile`, `payer_alias`, `invoice_line_item`,
+  `collection_case`, `intercompany_transfer`, the engine's `generate_*invoice` / `claim_invoice_number` / `next_invoice_date` /
+  `run_late_fees`, recuperative or hold-notification objects) -> `FILE_PROTECTED`;
+- it is **destructive** (`drop table`, `drop schema`, `drop column`, `drop type`, `drop database`, `truncate`, `delete from`, or retyping
+  a column with `alter column ... type`) -> `DESTRUCTIVE_SCHEMA_CHANGE`. Adding is feature work; destroying is not, and before this
+  decision **nothing checked for it at all** - the blanket review tier was doing that job by accident.
+
+The billing check deliberately keys on the **path**, not on the review rule. It used to hang off
+`reviewReason(name).rule === "schema-change"`; once migrations left the review tier that condition could never be true again, which
+would have silently un-held every billing migration. `src/lib/__tests__/agentV1/changeTiers.test.js` pins that, and the destructive list,
+and that a migration is `open`.
+
+`scripts/lint-secure-by-default.mjs` and `scripts/lint-definer-grants.mjs` still run on every migration, and both live on paths the agent
+cannot edit, so a new table that is left open or a new definer function that `anon` can call still fails CI.
+
 Full record + the remaining held-PR sequence: [`docs/MIGRATION_CUTOVER_PLAN.md`](docs/MIGRATION_CUTOVER_PLAN.md). ([`docs/MIGRATION_CI_GATE.md`](docs/MIGRATION_CI_GATE.md) is **historical only** — the `apply-prod` design it describes was never used and has been removed.)
 
 **Keep this current:** if a PR changes how migrations or deploys work and this section doesn't mention it, the PR isn't finished.

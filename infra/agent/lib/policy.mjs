@@ -331,11 +331,12 @@ export function protectedReason(path) {
   if (odd) return { rule: "unusual-path", why: odd };
   if (matchesAny(HARD_DENY_GLOBS, path) || matchesAny(HARD_DENY_LOWER, path.toLowerCase())) return { rule: "hard-deny", why: "protected path: never changed by the agent" };
   if (requiresManualBillingReview(path) || ROUTINE_FINANCE_REPORT_PATHS.has(path)) return null;
-  // A migration is review tier, decided in reviewReason. It must not be caught
+  // A migration is OPEN tier (see MIGRATION_PATH_GLOBS). It must not be caught
   // by the blanket "**/*.sql" rule below, which exists for function snapshots.
-  // A migration that touches BILLING is still held, from its text, by the
-  // release gate (MIGRATION_BILLING_OBJECT) - a path cannot tell them apart.
-  if (matchesAny(MIGRATION_REVIEW_GLOBS, path)) return null;
+  // What a migration DOES is still held, from its own text, at the release gate:
+  // a billing object makes it FILE_PROTECTED, destructive DDL makes it
+  // DESTRUCTIVE_SCHEMA_CHANGE. A path cannot tell any of that apart.
+  if (matchesAny(MIGRATION_PATH_GLOBS, path)) return null;
   if (matchesAny(BILLING_CORE_GLOBS, path) || matchesAny(BILLING_CORE_GLOBS.map((g) => g.toLowerCase()), path.toLowerCase())) {
     return { rule: "billing-core", why: "this code directly drives resident billing (invoices, payments, billing profiles, payer rules, hold evaluation or schema); a person must make this change" };
   }
@@ -400,9 +401,26 @@ export function protectedReason(path) {
  * functions, is held exactly as before.
  */
 // supabase/tests/** is here too: a migration is expected to arrive with its
-// rolled-back proof (section 0A), and blocking the proof while allowing the
+// rolled-back proof (section 0A), and holding the proof while allowing the
 // migration would mean the agent could change schema but not evidence it.
-export const MIGRATION_REVIEW_GLOBS = ["supabase/migrations/**", "supabase/tests/**"];
+//
+// OWNER DECISION 2026-12-02: a migration no longer needs a person just for
+// being a migration. Adding a feature usually needs a column, a table or a
+// function, and holding every one of those for approval stopped most tickets
+// from ever being finished (TKT-01027, 01039, 01056 and 01060 all stalled on
+// exactly this). What still holds a migration is what it DOES, read from its
+// own text at the release gate:
+//   - it names a billing object  -> FILE_PROTECTED (resident billing)
+//   - it is destructive          -> DESTRUCTIVE_SCHEMA_CHANGE
+// and schema still only reaches production when a person merges the pull
+// request (CLAUDE.md section 0A), which no tier here can change. The
+// secure-by-default and definer-grant CI guards still run on every migration,
+// and both live on protected paths the agent cannot edit.
+export const MIGRATION_PATH_GLOBS = ["supabase/migrations/**", "supabase/tests/**"];
+
+// Kept so an older import keeps resolving. The name is a lie now -- a migration
+// is OPEN tier -- so new code should use MIGRATION_PATH_GLOBS.
+export const MIGRATION_REVIEW_GLOBS = MIGRATION_PATH_GLOBS;
 
 export const BILLING_DELIVERY_GLOBS = [
   "src/components/invoice/InvoiceDeliveryActions.jsx",
@@ -439,9 +457,6 @@ export const BILLING_DELIVERY_GLOBS = [
 export function reviewReason(path) {
   if (matchesAny(OVERSIGHT_CONTROL_GLOBS, path) || matchesAny(OVERSIGHT_CONTROL_LOWER, path.toLowerCase())) {
     return { rule: "oversight-control", why: "the agent may implement this, but a person merges it: it decides who may do what, who the caller is, or what every browser is served" };
-  }
-  if (matchesAny(MIGRATION_REVIEW_GLOBS, path)) {
-    return { rule: "schema-change", why: "the agent may write this migration, but a person merges it: schema reaches production on merge. A migration touching billing objects is held by content instead." };
   }
   return null;
 }
