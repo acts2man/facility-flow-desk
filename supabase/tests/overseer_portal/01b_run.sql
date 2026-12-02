@@ -278,6 +278,7 @@ begin
   begin insert into public.medication (resident_id) values (r1); res := res || 'PASS caregiver medication save succeeded while the audit write was failing (a warning was raised)'::text;
   exception when others then res := res || ('FAIL a failing audit blocked the save ' || sqlstate); end;
   reset role;
+  res := res || ('failed audit writes recorded in medication_audit_failure (expect 1): ' || (select count(*) from public.medication_audit_failure) || ' | last: ' || coalesce((select to_char(failed_at, 'HH24:MI:SS') || ' ' || error_state || ' ' || left(error_message, 70) from public.medication_audit_failure order by failed_at desc limit 1), 'none'));
   alter table public.medication_audit drop constraint force_fail;
   -- (b) timing: 300 caregiver saves with the audit trigger off, then on
   alter table public.medication disable trigger trg_medication_audit_write;

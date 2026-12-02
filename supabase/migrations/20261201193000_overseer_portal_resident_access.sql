@@ -68,6 +68,28 @@ drop policy if exists medication_audit_select on public.medication_audit;
 create policy medication_audit_select on public.medication_audit for select to authenticated
   using ((select public.can_open_resident_records()));
 
+-- Every audit write that FAILS is counted here (when, which row, what error), so a silent gap in the history can be seen.
+-- Read it with: select count(*), max(failed_at) from public.medication_audit_failure;
+create table if not exists public.medication_audit_failure (
+  id uuid primary key default gen_random_uuid(),
+  failed_at timestamptz not null default clock_timestamp(),
+  table_name text,
+  action text,
+  row_id uuid,
+  resident_id uuid,
+  actor_id uuid,
+  error_state text,
+  error_message text
+);
+alter table public.medication_audit_failure enable row level security;
+revoke all on public.medication_audit_failure from anon;
+revoke all on public.medication_audit_failure from public;
+revoke all on public.medication_audit_failure from authenticated;
+grant select on public.medication_audit_failure to authenticated;
+drop policy if exists medication_audit_failure_select on public.medication_audit_failure;
+create policy medication_audit_failure_select on public.medication_audit_failure for select to authenticated
+  using ((select public.is_exec()));
+
 create or replace function public.medication_audit_write() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
@@ -82,6 +104,15 @@ begin
             case when tg_op in ('INSERT', 'UPDATE') then to_jsonb(new) end);
   exception when others then
     raise warning 'medication_audit write failed (%): %', sqlstate, sqlerrm;
+    begin
+      insert into public.medication_audit_failure (table_name, action, row_id, resident_id, actor_id, error_state, error_message)
+      values (tg_table_name, lower(tg_op),
+              coalesce((case when tg_op = 'DELETE' then to_jsonb(old) else to_jsonb(new) end)->>'id', null)::uuid,
+              coalesce((case when tg_op = 'DELETE' then to_jsonb(old) else to_jsonb(new) end)->>'resident_id', null)::uuid,
+              public.effective_actor_uuid(auth.uid()), sqlstate, sqlerrm);
+    exception when others then
+      raise warning 'medication_audit_failure write also failed (%): %', sqlstate, sqlerrm;
+    end;
   end;
   return coalesce(new, old);
 end $$;

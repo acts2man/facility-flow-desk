@@ -54,5 +54,5 @@ begin
   t0 := clock_timestamp(); for r in select generate_series(1,100) loop perform count(*) from public.resident; end loop;
   ms_a := (extract(epoch from clock_timestamp() - t0) * 1000)::int; reset role;
   res := res || ('100 resident-table reads by an executive_director, after migration 3: ' || ms_a || ' ms');
-  raise exception E'PART 1 - WALKTHROUGH, STORAGE, MIGRATION 2, MAR AUDIT (rolled back)\n%\n\nPART 2 - DATABASE LOCKS (rolled back)\n%', (select v from tt where k = 'res1'), array_to_string(res, E'\n');
+  insert into tt values ('res2', array_to_string(res, E'\n'));
 end $t$;
