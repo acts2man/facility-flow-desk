@@ -32,15 +32,15 @@ begin
   -- every resident row an overseer can still read has an active assignment in one of her homes; and the two never overlap
   perform pg_temp.as_user((select uid from lu where label='A'));
   select count(*) into resA from public.resident;
-  select count(*) into cnt from public.resident r where not exists (select 1 from public.assignment a join public.bed b on b.id=a.bed_id join public.room rm on rm.id=b.room_id where a.resident_id=r.id and a.status='active' and rm.facility_id = f1);
+  select count(*) into cnt from public.resident rr where not exists (select 1 from public.assignment a join public.bed b on b.id=a.bed_id join public.room rm on rm.id=b.room_id where a.resident_id=rr.id and a.status='active' and rm.facility_id = f1);
   res := res || ('A readable residents=' || resA || '; of those NOT assigned to her home (expect 0)=' || cnt);
   reset role;
   perform pg_temp.as_user((select uid from lu where label='B'));
   select count(*) into resB from public.resident;
-  select count(*) into cnt from public.resident r where not exists (select 1 from public.assignment a join public.bed b on b.id=a.bed_id join public.room rm on rm.id=b.room_id where a.resident_id=r.id and a.status='active' and rm.facility_id = f2);
+  select count(*) into cnt from public.resident rr where not exists (select 1 from public.assignment a join public.bed b on b.id=a.bed_id join public.room rm on rm.id=b.room_id where a.resident_id=rr.id and a.status='active' and rm.facility_id = f2);
   res := res || ('B readable residents=' || resB || '; of those NOT assigned to her home (expect 0)=' || cnt);
   reset role;
-  res := res || ('residents in home 1 / home 2 per the database: ' || (select count(distinct a.resident_id) from public.assignment a join public.bed b on b.id=a.bed_id join public.room rm on rm.id=b.room_id join public.resident r on r.id=a.resident_id where a.status='active' and r.status='active' and rm.facility_id=f1) || ' / ' || (select count(distinct a.resident_id) from public.assignment a join public.bed b on b.id=a.bed_id join public.room rm on rm.id=b.room_id join public.resident r on r.id=a.resident_id where a.status='active' and r.status='active' and rm.facility_id=f2));
+  res := res || ('residents in home 1 / home 2 per the database: ' || (select count(distinct a.resident_id) from public.assignment a join public.bed b on b.id=a.bed_id join public.room rm on rm.id=b.room_id join public.resident rr on rr.id=a.resident_id where a.status='active' and rr.status='active' and rm.facility_id=f1) || ' / ' || (select count(distinct a.resident_id) from public.assignment a join public.bed b on b.id=a.bed_id join public.room rm on rm.id=b.room_id join public.resident rr on rr.id=a.resident_id where a.status='active' and rr.status='active' and rm.facility_id=f2));
   -- an overseer cannot write into another home
   perform pg_temp.as_user((select uid from lu where label='A'));
   begin insert into public.resident_note (resident_id, note_type) values (r_other, 'care');
