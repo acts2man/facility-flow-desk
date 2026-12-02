@@ -13,6 +13,41 @@ export const OVERSEER_WALKTHROUGH_TAB = "overseer-walkthrough";
 export const OVERSEER_TAB_IDS = [OVERSEER_TODAY_TAB, OVERSEER_WALKTHROUGH_TAB];
 
 /**
+ * Slice 2 pages (SLICE2 contract v1.3 section 7). Each is gated by the database setting page_open.<page> and, on top of that, by
+ * who the person is. They are deliberately NOT in OVERSEER_TAB_IDS, so canSeeOverseerTabs() (which also admits leadership and
+ * the maintenance group) never shows them.
+ *   scorecard, mar_check: the overseer on her own home, or Practice. Nobody else.
+ *   report: a section inside the existing Reports tab, for leadership only. Never for the overseer.
+ */
+export const OVERSEER_SCORECARD_TAB = "overseer-scorecard";
+export const OVERSEER_MAR_CHECK_TAB = "overseer-mar-check";
+export const OVERSEER_REPORT_SECTION = "overseer-report";
+export const OVERSEER_SLICE2_TAB_PAGES = {
+  [OVERSEER_SCORECARD_TAB]: "scorecard",
+  [OVERSEER_MAR_CHECK_TAB]: "mar_check",
+};
+export const OVERSEER_SLICE2_TAB_IDS = Object.keys(OVERSEER_SLICE2_TAB_PAGES);
+
+/**
+ * Is the page switch on? `rules` is the `rules` object of overseer_rules_public(). The switch is true only for the boolean true or the
+ * string "true" (the shipped default is 'false'); a missing rules object, a missing key or any other value is closed. Both the flat key
+ * ("page_open.scorecard") and a nested object ({ page_open: { scorecard } }) are read, because the contract lists the keys as
+ * page_open.<page> without fixing the JSON shape of the answer.
+ */
+export function pageOpen(rules, page) {
+  if (!rules || typeof rules !== "object" || !page) return false;
+  const flat = rules[`page_open.${page}`];
+  const nested = rules.page_open && typeof rules.page_open === "object" ? rules.page_open[page] : undefined;
+  const v = flat !== undefined ? flat : nested;
+  return v === true || v === "true";
+}
+
+/** Leadership's report section inside Reports: switch on AND leadership AND not the overseer. */
+export function canSeeLeadershipReport({ role, access, rules }) {
+  return pageOpen(rules, "report") && !!(access && access.is_leadership) && !isOverseerRole(role);
+}
+
+/**
  * Existing home-page tabs an Administrator Overseer may open, in ADDITION to the two new ones.
  * This is an ALLOW-LIST: a tab that is not listed here is hidden for her, including any tab added to the care-home page
  * later. Each id was traced for money, pay rates and edit/delete controls (see the notes in the build report; the
@@ -137,20 +172,24 @@ export function decideCareHomeAccess({ role, access, accessLoading = false, requ
  *
  * - Overseer, practice home: only the two overseer tabs.
  * - Overseer, real home: the fixed allow-list (the legacy walkthrough tab is hidden).
- * - Everyone else: today's tabs, plus the two overseer tabs only when canSeeOverseerTabs(access).
+ * - Everyone else: today's tabs, plus the two overseer tabs only when canSeeOverseerTabs(access). The Slice 2 tabs never show for them.
+ * - `rules` (optional): the overseer_rules_public() rules; without it, or with a page switch not 'true', no Slice 2 tab appears for anyone.
  */
-export function visibleCareHomeTabIds({ role, access, practice = false, allTabIds }) {
+export function visibleCareHomeTabIds({ role, access, practice = false, allTabIds, rules = null }) {
   const all = Array.isArray(allTabIds) ? allTabIds : [];
   if (isOverseerRole(role)) {
-    if (practice) return all.filter((id) => OVERSEER_TAB_IDS.includes(id));
-    const allow = new Set([...OVERSEER_EXISTING_TAB_IDS, ...OVERSEER_TAB_IDS]);
+    // Slice 2 tabs: only for the overseer, only when the page switch is 'true'. The page has already refused a home that is not hers
+    // (decideCareHomeAccess), so on a real home this list is only reached for one of her own; practice needs practice_access, decided there too.
+    const slice2 = OVERSEER_SLICE2_TAB_IDS.filter((id) => pageOpen(rules, OVERSEER_SLICE2_TAB_PAGES[id]));
+    if (practice) return all.filter((id) => OVERSEER_TAB_IDS.includes(id) || slice2.includes(id));
+    const allow = new Set([...OVERSEER_EXISTING_TAB_IDS, ...OVERSEER_TAB_IDS, ...slice2]);
     if (!access || access.resident_pages_open !== true) {
       for (const id of OVERSEER_RESIDENT_DATA_TAB_IDS) allow.delete(id);
     }
     return all.filter((id) => allow.has(id));
   }
   const showNew = canSeeOverseerTabs(access);
-  return all.filter((id) => showNew || !OVERSEER_TAB_IDS.includes(id));
+  return all.filter((id) => !OVERSEER_SLICE2_TAB_IDS.includes(id) && (showNew || !OVERSEER_TAB_IDS.includes(id)));
 }
 
 /** Maintenance panels (CONTRACT section 8). */

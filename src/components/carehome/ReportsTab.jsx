@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { LeadershipReportMount } from "@/components/overseer/Slice2Mounts";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 const REPORTS = [
@@ -32,7 +33,11 @@ function applyQuickRange(val, setFrom, setTo) {
   else if (val === "last30") { setFrom(format(subDays(today, 30), "yyyy-MM-dd")); setTo(format(today, "yyyy-MM-dd")); }
 }
 
-export default function ReportsTab({ careHome }) {
+/**
+ * Props: { careHome, showLeadershipReport }. showLeadershipReport is decided by the page (page_open.report 'true' AND leadership AND not the
+ * overseer); it is false by default, so every existing caller renders exactly what it did before. The section is read-only.
+ */
+export default function ReportsTab({ careHome, showLeadershipReport = false }) {
   const [fromDate, setFromDate] = useState(format(subDays(new Date(), 7), "yyyy-MM-dd"));
   const [toDate, setToDate] = useState(format(new Date(), "yyyy-MM-dd"));
   const [generating, setGenerating] = useState({});
@@ -54,6 +59,11 @@ export default function ReportsTab({ careHome }) {
 
   return (
     <div className="space-y-6">
+      {showLeadershipReport && (
+        <section data-testid="overseer-report-section" aria-label="Overseer report">
+          <LeadershipReportMount />
+        </section>
+      )}
       {/* Date controls */}
       <Card>
         <CardContent className="p-4">

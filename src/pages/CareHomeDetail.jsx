@@ -33,9 +33,12 @@ import { useAuth } from "@/lib/AuthContext";
 import { canViewFacilityLicensing } from "@/lib/permissions";
 import SignedImage from "@/components/ui/SignedImage";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
+import { useOverseerRules } from "@/hooks/useOverseerRules";
+import { ScorecardMount, MarCheckMount } from "@/components/overseer/Slice2Mounts";
 import {
   decideCareHomeAccess, visibleCareHomeTabIds, canSeeRepairQueue, canActOnRepairs, canSeeMaintenanceSettings,
   portalOpensText, isOverseerRole, NOT_ASSIGNED_TEXT, OVERSEER_READ_ONLY_TAB_IDS,
+  OVERSEER_SCORECARD_TAB, OVERSEER_MAR_CHECK_TAB, canSeeLeadershipReport,
 } from "@/lib/overseerAccess";
 import OverseerHomeTabs from "@/components/overseer/OverseerHomeTabs";
 import RepairQueue from "@/components/overseer/RepairQueue";
@@ -46,6 +49,9 @@ const TABS = [
   // My Homes overseer portal: shown only where canSeeOverseerTabs(access) (see visibleCareHomeTabIds).
   { id: "overseer-today",       label: "Today" },
   { id: "overseer-walkthrough", label: "Walkthrough" },
+  // Slice 2: shown only for the overseer on her own home or Practice, and only while page_open.<page> is 'true' (see visibleCareHomeTabIds).
+  { id: "overseer-scorecard",   label: "Scorecard" },
+  { id: "overseer-mar-check",   label: "MAR Check" },
   { id: "residents",   label: "Residents" },
   { id: "staff",       label: "Staff" },
   { id: "schedule",    label: "Schedule" },
@@ -79,6 +85,9 @@ export default function CareHomeDetail() {
   // Overseer portal access (the RPC answers for every login; it only changes the page for the overseer, leadership
   // and maintenance members).
   const { loading: overseerLoading, access: overseerAccess } = useOverseerAccess();
+  // Slice 2 page switches (overseer_rules_public). Asked only for the overseer and for leadership; every other role makes no request.
+  // A failed or missing answer is null, and null keeps every Slice 2 screen closed.
+  const { rules: overseerRules } = useOverseerRules({ enabled: isOverseerRole(functionalRole) || !!overseerAccess?.is_leadership });
   const showLicensingChips = canViewFacilityLicensing(functionalRole);
   const params = new URLSearchParams(window.location.search);
   const careHomeId = params.get("id");
@@ -278,7 +287,7 @@ export default function CareHomeDetail() {
   }
   const practiceMode = overseerDecision.restricted && overseerDecision.practice;
   const visibleTabIds = visibleCareHomeTabIds({
-    role: functionalRole, access: overseerAccess, practice: practiceMode, allTabIds: TABS.map(t => t.id),
+    role: functionalRole, access: overseerAccess, practice: practiceMode, allTabIds: TABS.map(t => t.id), rules: overseerRules,
   });
   const visibleTabs = TABS.filter(t => visibleTabIds.includes(t.id));
   const currentTab = visibleTabIds.includes(activeTab) ? activeTab : visibleTabIds[0];
@@ -330,6 +339,18 @@ export default function CareHomeDetail() {
     );
   };
 
+  // Slice 2 screens. The tab list above already hides them unless the switch is 'true' and the person is allowed; the gate is repeated here
+  // so a screen cannot mount from a stale tab id.
+  const slice2Screen = (tab, isPractice, homeFacilityId) => {
+    if (!visibleTabIds.includes(tab)) return null;
+    if (portalClosedForOverseer) return <p className="text-sm text-muted-foreground py-8 text-center">{portalOpensText(overseerAccess)}</p>;
+    const fid = isPractice ? null : homeFacilityId;
+    return tab === OVERSEER_SCORECARD_TAB
+      ? <ScorecardMount facilityId={fid} isPractice={isPractice} />
+      : <MarCheckMount facilityId={fid} isPractice={isPractice} />;
+  };
+  const showLeadershipReport = canSeeLeadershipReport({ role: functionalRole, access: overseerAccess, rules: overseerRules });
+
   if (practiceMode) {
     return (
       <div>
@@ -339,6 +360,7 @@ export default function CareHomeDetail() {
         <div>
           {currentTab === "overseer-today" && overseerTabContent("today", null, null, true)}
           {currentTab === "overseer-walkthrough" && overseerTabContent("walkthrough", null, null, true)}
+          {(currentTab === OVERSEER_SCORECARD_TAB || currentTab === OVERSEER_MAR_CHECK_TAB) && slice2Screen(currentTab, true, null)}
         </div>
       </div>
     );
@@ -402,6 +424,7 @@ export default function CareHomeDetail() {
       <div>
         {currentTab === "overseer-today"       && overseerTabContent("today", resolved, resolvedFacilityId, false)}
         {currentTab === "overseer-walkthrough" && overseerTabContent("walkthrough", resolved, resolvedFacilityId, false)}
+        {(currentTab === OVERSEER_SCORECARD_TAB || currentTab === OVERSEER_MAR_CHECK_TAB) && slice2Screen(currentTab, false, resolvedFacilityId)}
         {currentTab === "overview"   && <OverviewTab careHome={resolved} facility={facility} onUpdate={overviewReadOnly ? undefined : handleUpdate} occupancyStats={occupancyStats} staffCount={staffAssignments.length} />}
         {currentTab === "residents"  && <ResidentsTab careHome={resolved} residents={facilityResidents} beds={allBeds} rooms={rooms} assignments={activeAssignments} occupancyStats={occupancyStats} />}
         {currentTab === "staff"      && <StaffTab careHome={resolved} canManage={true} />}
@@ -435,7 +458,7 @@ export default function CareHomeDetail() {
         {currentTab === "staff-association"   && <StaffAssociationTab careHome={resolved} />}
         {currentTab === "blank-forms"         && <BlankFormsTab careHome={resolved} />}
         {currentTab === "checklist"  && <ChecklistTab careHome={resolved} />}
-        {currentTab === "reports"    && <ReportsTab careHome={resolved} />}
+        {currentTab === "reports"    && <ReportsTab careHome={resolved} showLeadershipReport={showLeadershipReport} />}
         {currentTab === "documents"  && (
           <CareHomeDocumentsTab
             careHome={resolved}
