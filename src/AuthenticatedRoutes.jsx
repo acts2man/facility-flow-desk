@@ -357,11 +357,11 @@ export default function AuthenticatedRoutes() {
         <Route path="/rooms/:id" element={<RoomDetail />} />
         <Route
           path="/residents"
-          element={<ResponsiveContainer mobileView={<MobileResidents />} desktopView={<Residents />} />}
+          element={<ResponsiveContainer mobileView={actualFunctionalRole === 'home_overseer' ? <Residents /> : <MobileResidents />} desktopView={<Residents />} />}
         />
         <Route
           path="/residents/:id"
-          element={<ResponsiveContainer mobileView={<MobileResidentDetail />} desktopView={<ResidentDetail />} />}
+          element={<ResponsiveContainer mobileView={actualFunctionalRole === 'home_overseer' ? <ResidentDetail /> : <MobileResidentDetail />} desktopView={<ResidentDetail />} />}
         />
         {/* Printable face sheet. Same single layout on mobile and desktop (it is
             a document, not a screen), and gated by the same role check as the
