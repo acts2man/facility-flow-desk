@@ -1,4 +1,4 @@
--- Proof for 20261202061000_user_profile_pin_and_self_edit_guards.sql. Run AFTER 00_fixture.sql. Everything is one transaction that ends in
+-- Proof for 20261203130000_user_profile_pin_and_self_edit_guards.sql. Run AFTER 00_fixture.sql. Everything is one transaction that ends in
 -- ROLLBACK. Each attempt runs FOR REAL as the simulated role (SET ROLE + auth.uid() from test.uid) inside a subtransaction undone by a
 -- sentinel: 'OK' = permitted, 'refused <sqlstate>' = the real error, 'blocked' = ran and matched 0 rows.
 --   :mig = the migration, :rb = the rollback (passed by scripts/verify-user-profile-pin-and-self-edit-guards-sql.sh)
@@ -40,6 +40,20 @@ create temp table fn_before as
  select proname, md5(prosrc) m from pg_proc where pronamespace = 'public'::regnamespace and proname in ('update_user_name','update_user_profile_picture');
 select pg_temp.ck((select count(*) from fp_before) = 3, 'before: user_profile has exactly the 3 existing triggers (role_email, account_fields, is_active_lock)');
 
+-- 0a. THE FIXTURE IS THE LIVE RULE -------------------------------------------------------------------------------------------
+-- md5(prosrc) values READ FROM LIVE on 2026-12-02 (project ntkmjjfjlipdqxkykrtw). Live bodies have no carriage returns, so raw = LF-normalised.
+-- guard_user_profile_account_fields here comes from 20261124013238 (the version live runs now), NOT from the older 20261009030049.
+select pg_temp.ck((select md5(prosrc) from pg_proc where pronamespace='public'::regnamespace and proname='guard_user_profile_account_fields') = 'bcce7fffff2f259072dbd4ef08d3cfd0',
+  'fixture = live: guard_user_profile_account_fields is the 20261124013238 version (md5 bcce7fff… read from live 2026-12-02)');
+select pg_temp.ck((select md5(prosrc) from pg_proc where pronamespace='public'::regnamespace and proname='guard_user_profile_role_email') = '0905310bafe537e50b96e386ebee8b18',
+  'fixture = live: guard_user_profile_role_email (md5 0905310b… read from live 2026-12-02)');
+select pg_temp.ck((select md5(prosrc) from pg_proc where pronamespace='public'::regnamespace and proname='can_administer_user_accounts') = '8207f0900b3866d599d7db2ebd113ce4',
+  'fixture = live: can_administer_user_accounts (md5 8207f090… read from live 2026-12-02)');
+select pg_temp.ck((select md5(prosrc) from pg_proc where pronamespace='public'::regnamespace and proname='is_role_admin') = '439032f2476017fdcdaed2c55c9e94cf',
+  'fixture = live: is_role_admin (md5 439032f2… read from live 2026-12-02)');
+select pg_temp.ck((select column_default from information_schema.columns where table_schema='public' and table_name='user_profile' and column_name='mfa_required') = 'true',
+  'fixture = live: mfa_required defaults to true (set by 20261124013238, not by the fixture table)');
+
 -- 0. BEFORE: the defects ----------------------------------------------------------------------------------------------------
 select pg_temp.ck(pg_temp.t(3,'authenticated',$q$update public.user_profile set ssn_pin_hash = 'planted' where id = pg_temp.id(4)$q$) = 'OK',
   'BEFORE: a caregiver can plant a PIN hash on another person');
@@ -63,7 +77,7 @@ select pg_temp.ck(not exists (select 1 from fp_before b left join (
 select pg_temp.ck((select tgenabled from pg_trigger where tgname='trg_user_profile_guard_ssn_pin') = 'O', 'after: new trigger is enabled');
 select pg_temp.ck(not exists (select 1 from pg_policy where polrelid='public.user_profile'::regclass and polname <> 'authenticated_all')
                   and (select count(*) from pg_policy where polrelid='public.user_profile'::regclass) = 1, 'after: the single policy authenticated_all is untouched, none added');
-select pg_temp.ck((select count(*) from information_schema.columns where table_name='user_profile' and table_schema='public') = 22, 'after: no column added or dropped (22)');
+select pg_temp.ck((select count(*) from information_schema.columns where table_name='user_profile' and table_schema='public') = 26, 'after: no column added or dropped (26, as live)');
 select pg_temp.ck(has_function_privilege('anon','public.update_user_name(uuid,text,text,text)','execute')
                   and has_function_privilege('authenticated','public.update_user_name(uuid,text,text,text)','execute'), 'after: RPC grants unchanged (anon + authenticated keep EXECUTE; the check refuses anon at run time)');
 select pg_temp.ck((select not prosecdef from pg_proc where proname='update_user_name') and (select not prosecdef from pg_proc where proname='update_user_profile_picture'), 'after: both RPCs are still SECURITY INVOKER');
@@ -96,6 +110,9 @@ grant execute on function pg_temp.ins(text) to authenticated;
 select pg_temp.ck(pg_temp.ins($q$insert into public.user_profile(id,email,role) values ('00000000-0000-0000-0000-0000000000aa','new@x.test','staff')$q$) = 'OK', 'first-login self-provisioning insert (PIN columns at defaults) still works');
 select pg_temp.ck(pg_temp.ins($q$insert into public.user_profile(id,email,role,ssn_pin_hash) values ('00000000-0000-0000-0000-0000000000aa','new@x.test','staff','planted')$q$) = 'refused 42501', 'self-provisioning insert carrying a PIN hash is refused');
 select pg_temp.ck(pg_temp.ins($q$insert into public.user_profile(id,email,role,ssn_pin_attempts) values ('00000000-0000-0000-0000-0000000000aa','new@x.test','staff',5)$q$) = 'refused 42501', 'self-provisioning insert with attempts <> 0 is refused');
+-- the LIVE account-field guard (20261124013238) requires mfa_required = true on a first-login insert; the OLD guard required false.
+-- This case fails under the old guard, so it proves the live one is what is loaded and still in force.
+select pg_temp.ck(pg_temp.ins($q$insert into public.user_profile(id,email,role,mfa_required) values ('00000000-0000-0000-0000-0000000000aa','new@x.test','staff',false)$q$) = 'refused 42501', 'live guard: a self-provisioning insert that switches mfa_required OFF is refused');
 
 -- 3. PIN columns: who still can ---------------------------------------------------------------------------------------------
 select pg_temp.ck(pg_temp.t(1,'authenticated',$q$update public.user_profile set ssn_pin_hash = null, ssn_pin_attempts = 0, ssn_pin_locked_until = null where id = pg_temp.id(4)$q$) = 'OK', 'app_manager (account administrator) can reset another person''s PIN columns');
@@ -140,6 +157,39 @@ select pg_temp.ck(pg_temp.t(2,'authenticated',$q$select public.update_user_name(
 select pg_temp.ck(pg_temp.t(1,'authenticated',$q$select public.update_user_name(pg_temp.id(1),'First1','Last1')$q$) like 'OK%', 'seat app_manager editing THEIR OWN name works');
 select pg_temp.ck(pg_temp.t(1,'authenticated',$q$update public.user_profile set role='user', departments='["billing"]'::jsonb, tab_access='[]'::jsonb, inbox_email='a@x.test' where id=pg_temp.id(4)$q$) = 'OK', 'seat app_manager: the rest of the same Save (role / departments / tab_access / inbox_email patch) is unaffected');
 select pg_temp.ck(pg_temp.t(1,'authenticated',$q$update public.user_profile set is_active=false where id=pg_temp.id(4)$q$) = 'OK', 'seat app_manager: is_active change still works');
+
+-- 5b. THE LIVE RULE, SEAT BY SEAT ---------------------------------------------------------------------------------------------
+-- Today (live, read 2026-12-02) exactly four logins pass can_administer_user_accounts(): the app_manager seat (seat 1 / 2 above cover the
+-- two arms separately) and Nina, Mark and Javier, each an ACTIVE login with platform role 'admin' + functional role 'executive_director'.
+-- They pass through the PLATFORM-ROLE arm; none holds functional app_manager. Seats 8, 9, 10 have that exact shape.
+do $$
+declare s int; nm text;
+begin
+  for s, nm in select * from (values (8, 'Nina'), (9, 'Mark'), (10, 'Javier')) v(s, nm) loop
+    perform pg_temp.ck((select role = 'admin' and is_active from public.user_profile where id = pg_temp.id(s))
+      and exists (select 1 from public.functional_assignment fa join public.user_profile up on lower(fa.user_email) = lower(up.email) where up.id = pg_temp.id(s) and fa.assigned_role = 'executive_director')
+      and not exists (select 1 from public.functional_assignment fa join public.user_profile up on lower(fa.user_email) = lower(up.email) where up.id = pg_temp.id(s) and fa.assigned_role = 'app_manager'),
+      nm || '-shaped seat is active, platform role admin, executive_director, NOT app_manager (passes through the platform-role arm)');
+    perform pg_temp.ck(pg_temp.t(s,'authenticated',$q$select public.can_administer_user_accounts()$q$) = 'OK true', nm || ': can_administer_user_accounts() is true');
+    perform pg_temp.ck(pg_temp.t(s,'authenticated',$q$select public.is_role_admin()$q$) = 'OK true', nm || ': is_role_admin() is true');
+    perform pg_temp.ck(pg_temp.t(s,'authenticated',$q$select public.update_user_name(pg_temp.id(4),'Admin','Edit')$q$) = 'OK {"success": true}', nm || ' passes: can rename another person');
+    perform pg_temp.ck(pg_temp.t(s,'authenticated',$q$select public.update_user_profile_picture(pg_temp.id(4),'http://x/y.png')$q$) = 'OK {"success": true}', nm || ' passes: can change another person''s photo');
+    perform pg_temp.ck(pg_temp.t(s,'authenticated',$q$update public.user_profile set ssn_pin_hash = null, ssn_pin_attempts = 0, ssn_pin_locked_until = null where id = pg_temp.id(4)$q$) = 'OK', nm || ' passes: can reset another person''s PIN columns');
+    perform pg_temp.ck(pg_temp.t(s,'authenticated',$q$update public.user_profile set departments = '["billing"]'::jsonb, mfa_required = true where id = pg_temp.id(4)$q$) = 'OK', nm || ' passes: the LIVE account-field guard lets an account administrator change access fields');
+  end loop;
+end $$;
+-- Seats that reach /user-management (every FULL_ACCESS role: executive_director, office_manager, compliance_manager, app_manager) but are NOT
+-- account administrators today are refused. Live 2026-12-02: 2 active compliance_manager logins and 1 active office_manager login are in this
+-- position. Pinned here so the effect is a stated fact, not a surprise.
+select pg_temp.ck(pg_temp.t(5,'authenticated',$q$select public.can_administer_user_accounts()$q$) = 'OK false', 'office_manager: not an account administrator');
+select pg_temp.ck(pg_temp.t(11,'authenticated',$q$select public.can_administer_user_accounts()$q$) = 'OK false', 'compliance_manager: not an account administrator');
+select pg_temp.ck(pg_temp.t(11,'authenticated',$q$select public.update_user_name(pg_temp.id(4),'X','Y')$q$) = 'refused 42501', 'compliance_manager: cannot rename ANOTHER person (reaches the route, refused by the check)');
+select pg_temp.ck(pg_temp.t(11,'authenticated',$q$select public.update_user_profile_picture(pg_temp.id(4),'http://x/y.png')$q$) = 'refused 42501', 'compliance_manager: cannot change ANOTHER person''s photo');
+select pg_temp.ck(pg_temp.t(11,'authenticated',$q$update public.user_profile set ssn_pin_hash = 'planted' where id = pg_temp.id(4)$q$) = 'refused 42501', 'compliance_manager: cannot change PIN columns');
+select pg_temp.ck(pg_temp.t(11,'authenticated',$q$select public.update_user_name(pg_temp.id(11),'Self','Edit')$q$) = 'OK {"success": true}', 'compliance_manager: can still rename THEMSELF');
+-- the rule is the platform-role arm or functional app_manager, NOT "any executive seat"
+select pg_temp.ck(pg_temp.t(12,'authenticated',$q$select public.can_administer_user_accounts()$q$) = 'OK false', 'executive_director WITHOUT platform role admin: not an account administrator (the functional role alone is not the rule)');
+select pg_temp.ck(pg_temp.t(12,'authenticated',$q$select public.update_user_name(pg_temp.id(4),'X','Y')$q$) = 'refused 42501', 'executive_director without platform admin: cannot rename another person');
 
 -- 6. the 3 existing triggers STILL FIRE -------------------------------------------------------------------------------------
 select pg_temp.ck(pg_temp.t(3,'authenticated',$q$update public.user_profile set role='admin' where id=pg_temp.id(3)$q$) = 'refused 42501', 'role_email guard fires: caregiver cannot make themself platform admin');

@@ -23,16 +23,22 @@
 --
 --  2. update_user_name / update_user_profile_picture accepted ANY p_user_id from ANY caller (both are
 --     SECURITY INVOKER with no check, executable by authenticated and anon), so a login could rename
---     or re-photo someone else. Each now refuses unless the caller is the target user or passes
---     can_administer_user_accounts(); refusal raises 42501. Callers that are not an API role
+--     or re-photo someone else. Each call is now refused unless it is the person themself or an account
+--     administrator (can_administer_user_accounts); the refusal raises 42501. Callers that are not an API role
 --     (service_role, postgres) are not checked, like the triggers. Signature, return shape
 --     ({success:true} / {error:'user_not_found'}), SECURITY INVOKER, grants and the update itself
 --     are unchanged; the only edits are the check and schema-qualifying user_profile.
---     Only /user-management calls them (src/pages/UserManagement.jsx), and that route is reachable by
---     app_manager / platform admin, both of whom pass can_administer_user_accounts().
+--     Only /user-management calls them (src/pages/UserManagement.jsx). That route is reachable by more than
+--     app_manager / platform admin: executive_director, office_manager and compliance_manager reach it too (all four
+--     are FULL_ACCESS_ROLES in src/lib/permissions.js). Reaching the route is not what passes the check; only an
+--     account administrator does. Today (live, read 2026-12-02) can_administer_user_accounts() is: an ACTIVE login
+--     whose platform role is 'admin', or an active login whose functional role is app_manager. That is four logins:
+--     the app_manager seat and three executive_director seats that hold platform role 'admin'. An office_manager or
+--     compliance_manager login that holds neither is refused when it renames or re-photos ANOTHER person (its own
+--     name and photo still work). The rule itself is not changed here.
 --
 -- No policy, grant, column, read rule or existing trigger is changed.
--- Rollback (not in supabase/migrations on purpose): supabase/rollbacks/20261202061000_rollback_user_profile_pin_and_self_edit_guards.sql
+-- Rollback (not in supabase/migrations on purpose): supabase/rollbacks/20261203130000_rollback_user_profile_pin_and_self_edit_guards.sql
 -- ─────────────────────────────────────────────────────────────────────────────
 
 create or replace function public.guard_user_profile_ssn_pin_fields()
