@@ -1,6 +1,6 @@
 -- facility_lease_payment: replace the open policy (any signed-in login, every command) with the three payout seats.
 -- Proof (throwaway PostgreSQL, nothing touches live): bash scripts/verify-facility-lease-payment-gate-sql.sh
--- One-step undo (outside this folder so a merge never applies it): supabase/rollbacks/20261201060731_rollback_facility_lease_payment_payout_seats_only.sql
+-- One-step undo (outside this folder so a merge never applies it): supabase/rollbacks/20261202064219_rollback_facility_lease_payment_payout_seats_only.sql
 --
 -- BEFORE (read from live 2026-12-01): RLS on, ONE policy `facility_lease_payment_authenticated_all`, FOR ALL TO authenticated,
 -- USING (true) WITH CHECK (true). `authenticated` holds SELECT/INSERT/UPDATE/DELETE (arwd); anon and PUBLIC hold nothing; no TRUNCATE,
@@ -30,9 +30,10 @@
 -- INDEPENDENT REVIEWER: this is money data (installment amounts, autopay, bank memo), so an independent second-agent review of this file and of
 -- its rolled-back proof is requested before merge.
 --
--- Ledger: version re-checked on 2026-12-01 against live (max 20261201040612), the newest file on main (20261201040612) and the migration
--- versions in every open PR (highest was 20261201054500, used by both #1274 and this file's first stamp); this stamp is later than all of
--- them and unique. Re-check again right before merge (CLAUDE.md 0A rule 3).
+-- Ledger: re-stamped 2026-12-02 after two clashes. Checked against live (max 20261202050000), the newest file on main
+-- (20261202050000_remove_daily_dispatch_caps.sql) and the migration versions in every open PR (highest 20261202060000, #1338). The earlier
+-- stamps 20261201054500 (also used by #1274) and 20261201060731 (now behind the ledger) are retired. This stamp is later than all of them
+-- and unique. Re-check again right before merge (CLAUDE.md 0A rule 3).
 -- Idempotent: every policy is dropped if present and recreated, so a re-run (or a re-apply after the rollback) ends in the same state.
 
 alter table public.facility_lease_payment enable row level security;
