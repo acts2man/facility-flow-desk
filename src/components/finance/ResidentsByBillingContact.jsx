@@ -1,4 +1,5 @@
 import { listAll } from "@/lib/paginatedFetch";
+import { isCollectibleInvoice } from "@/lib/collectionsPredicate";
 import React, { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
@@ -80,9 +81,8 @@ export default function ResidentsByBillingContact({ scopeLLCIds }) {
   const balanceByProfile = useMemo(() => {
     const m = {};
     for (const inv of invoices) {
-      if (!["open", "overdue"].includes(inv.status)) continue;
-      if ((inv.balance || 0) <= 0) continue;
-      if (inv.invoice_type === "credit_memo") continue;
+      // Held invoices (intercompany transfer in transit) are not collectible.
+      if (!isCollectibleInvoice(inv)) continue;
       if (!inv.billing_profile_id) continue;
       m[inv.billing_profile_id] = (m[inv.billing_profile_id] || 0) + (inv.balance || 0);
     }
