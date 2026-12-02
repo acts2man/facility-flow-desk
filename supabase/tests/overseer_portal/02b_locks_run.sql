@@ -10,7 +10,7 @@ begin
   end loop;
   -- ten seats that are NOT overseers must read exactly what they read before
   for r in select * from lu where label not in ('A','B') order by label loop
-    foreach tbl in array array['resident','resident_note','assignment','medication','medication_log','resident_document','resident_alert','resident_health_flag','resident_hold_event','resident_billing_flag','insurance_policy','bed','room','accounting_invoice','billing_profile_operational'] loop
+    foreach tbl in array array['resident','resident_note','assignment','medication','medication_log','resident_document','resident_alert','resident_health_flag','resident_hold_event','resident_billing_flag','insurance_policy','bed','room','accounting_invoice','billing_profile_operational','care_home_file'] loop
       select v into v_before from lt where k = 'before.' || r.label || '.' || tbl;
       perform pg_temp.as_user(r.uid);
       execute format('select count(*) from public.%I', tbl) into n;
@@ -21,7 +21,7 @@ begin
   res := res || ('NON-OVERSEER seats x tables compared: ' || (ok + bad) || ', identical: ' || ok || ', different: ' || bad);
   -- the overseers: before and after, and the leak test
   for r in select * from lu where label in ('A','B') order by label loop
-    foreach tbl in array array['resident','resident_note','assignment','medication','medication_log','resident_document','resident_alert','resident_health_flag','resident_hold_event','resident_billing_flag','insurance_policy','bed','room','accounting_invoice','billing_profile_operational'] loop
+    foreach tbl in array array['resident','resident_note','assignment','medication','medication_log','resident_document','resident_alert','resident_health_flag','resident_hold_event','resident_billing_flag','insurance_policy','bed','room','accounting_invoice','billing_profile_operational','care_home_file'] loop
       select v into v_before from lt where k = 'before.' || r.label || '.' || tbl;
       perform pg_temp.as_user(r.uid);
       execute format('select count(*) from public.%I', tbl) into n;
@@ -50,6 +50,19 @@ begin
   exception when others then res := res || ('PASS A update of another home refused ' || sqlstate); end;
   reset role;
   -- timing: an exec reads the resident table 100 times
+  -- care_home_file: staff-document rows are hidden from, and not writable by, an overseer; every other row type is unchanged
+  perform pg_temp.as_user((select uid from lu where label='A'));
+  select count(*) into n from public.care_home_file where primary_entity_type = 'staff';
+  select count(*) into cnt from public.care_home_file where primary_entity_type is distinct from 'staff';
+  res := res || ('A reads care_home_file: staff rows=' || n || ' (expect 0); other rows=' || cnt);
+  begin insert into public.care_home_file (primary_entity_type, primary_entity_name) values ('staff', 'test'); res := res || 'FAIL A inserted a staff document row'::text;
+  exception when others then res := res || ((case when sqlstate = '42501' then 'PASS' else 'CHECK (refused for another reason)' end) || ' A insert of a staff document row refused ' || sqlstate || ' ' || left(sqlerrm, 80)); end;
+  reset role;
+  perform pg_temp.as_user((select uid from lu where label='exec'));
+  select count(*) into n from public.care_home_file where primary_entity_type = 'staff';
+  res := res || ('executive_director reads care_home_file staff rows (unchanged, see before/after above): ' || n);
+  reset role;
+  res := res || ('care_home_file rows by type in the database (staff / other): ' || (select count(*) from public.care_home_file where primary_entity_type = 'staff') || ' / ' || (select count(*) from public.care_home_file where primary_entity_type is distinct from 'staff'));
   perform pg_temp.as_user((select uid from lu where label='exec'));
   t0 := clock_timestamp(); for r in select generate_series(1,100) loop perform count(*) from public.resident; end loop;
   ms_a := (extract(epoch from clock_timestamp() - t0) * 1000)::int; reset role;

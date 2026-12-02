@@ -5,7 +5,7 @@
 -- An Administrator Overseer (primary functional role home_overseer) can then reach only rows of residents who have an active
 -- assignment in her own homes, only rooms and beds of her own homes, and no invoices at all.
 --
--- TABLES: billing_profile_operational (view), resident, resident_note, assignment, medication, medication_log, resident_document, resident_alert,
+-- TABLES: care_home_file (staff rows only), billing_profile_operational (view), resident, resident_note, assignment, medication, medication_log, resident_document, resident_alert,
 --         resident_health_flag, resident_hold_event, resident_billing_flag, insurance_policy, bed, room, accounting_invoice.
 -- NOT LOCKED HERE (listed so nobody assumes): facility, facility_document, the private storage bucket for resident documents (separate policies), and any table not listed.
 -- WHO ELSE READS THESE TABLES: anon has no privilege on them. The edge functions that touch them use the service-role key, which
@@ -75,6 +75,13 @@ create policy bed_overseer_home_lock on public.bed as restrictive for all to aut
   with check (not (select public.overseer_lock_applies()) or public.overseer_home_room_ok(room_id));
 
 -- Invoices: an overseer reads none (no overseer screen uses them), and writes none.
+-- care_home_file: the 163 staff-document rows (primary_entity_type = 'staff') are hidden from, and cannot be written by, an overseer
+-- (owner decision 2026-12-02, Option 1). Every other row type is unchanged, and the policy is TRUE for every login that is not an overseer.
+drop policy if exists care_home_file_overseer_lock on public.care_home_file;
+create policy care_home_file_overseer_lock on public.care_home_file as restrictive for all to authenticated
+  using (not (select public.overseer_lock_applies()) or primary_entity_type is distinct from 'staff')
+  with check (not (select public.overseer_lock_applies()) or primary_entity_type is distinct from 'staff');
+
 drop policy if exists accounting_invoice_overseer_lock on public.accounting_invoice;
 create policy accounting_invoice_overseer_lock on public.accounting_invoice as restrictive for all to authenticated
   using (not (select public.overseer_lock_applies()))

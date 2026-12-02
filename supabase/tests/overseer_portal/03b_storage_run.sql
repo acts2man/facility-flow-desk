@@ -74,6 +74,13 @@ begin
     reset role;
     perform pg_temp.as_user((select uid from lu where label = 'A'));
   end;
+  reset role;
+  perform pg_temp.as_user((select uid from lu where label = 'exec'));
+  begin insert into storage.objects (bucket_id, name) values ('care-home-files', 'misc/test-' || gen_random_uuid() || '.pdf'); res := res || 'PASS executive_director still uploads into care-home-files (unchanged; this is what the To-Do and Checklist tabs do)'::text;
+  exception when others then res := res || ('FAIL executive_director care-home-files upload refused ' || sqlstate); end;
+  reset role;
+  perform pg_temp.as_user((select uid from lu where label = 'A'));
+  select count(*) into n from storage.objects where bucket_id = 'care-home-files'; res := res || ('A can list care-home-files (expect 0): ' || n);
   select count(*) into n from storage.objects where bucket_id = 'discharge-paperwork'; res := res || ('A can read discharge-paperwork files (expect 0): ' || n);
   begin delete from storage.objects where bucket_id = 'resident-documents' and name = (select name from storage.objects where bucket_id = 'resident-documents' limit 1); get diagnostics n = row_count; res := res || ('A deletes a resident file: rows=' || n || ' (0 expected)'); exception when others then res := res || ('PASS A delete refused ' || sqlstate); end;
   begin update storage.objects set name = name where bucket_id = 'resident-documents' and name = (select name from storage.objects where bucket_id = 'resident-documents' limit 1); get diagnostics n = row_count; res := res || ('A replaces a resident file: rows=' || n || ' (0 expected)'); exception when others then res := res || ('PASS A replace refused ' || sqlstate); end;

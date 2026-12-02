@@ -9,9 +9,11 @@
 --     record, or any hidden type, is refused). ADD a file only under such a resident's folder. Never replace or delete.
 --   * resident-photos: read only for residents in her homes (she cannot add). discharge-paperwork: never read, never add.
 --   * ADD is refused in every bucket except her own residents' resident-documents folders and walkthrough-photos (see overseer_can_add_object).
---   * Not touched here (still open to every signed-in login; see the report): care-home-files, facility-documents, facility-images,
---     care-home-activity, resident-consent, ivr-audio, call-recordings, and the four PUBLIC buckets (care-home-files,
---     communication-attachments, discharge-paperwork, resident-photos), which anyone with a file's URL can fetch without signing in.
+--   * care-home-files (staff documents): an overseer can neither list nor read it (owner decision 2026-12-02). The public URL of a file in it
+--     still works for anyone who holds the link; that is unchanged for now.
+--   * Not touched here (still open to every signed-in login; see the report): facility-documents, facility-images,
+--     care-home-activity, resident-consent, ivr-audio, call-recordings, and the PUBLIC buckets (communication-attachments, and
+--     the public links of care-home-files, discharge-paperwork, resident-photos), which anyone with a file's URL can fetch without signing in.
 -- ROLLBACK: supabase/rollbacks/20261203120100_rollback_overseer_portal_storage_locks.sql
 -- PROOF: supabase/tests/overseer_portal/03_storage_lock_test.sql
 
@@ -49,6 +51,7 @@ language sql stable security definer set search_path = public as $$
                     and public.overseer_url_decode(split_part(split_part(d.file_url, '/resident-documents/', 2), '?', 1)) = p_name)
     when p_bucket = 'resident-photos' then public.overseer_can_access_resident(split_part(p_name, '/', 1))
     when p_bucket = 'discharge-paperwork' then false
+    when p_bucket = 'care-home-files' then false   -- staff documents live here (owner decision 2026-12-02, Option 1): an overseer cannot list or read this bucket
     else true end
 $$;
 

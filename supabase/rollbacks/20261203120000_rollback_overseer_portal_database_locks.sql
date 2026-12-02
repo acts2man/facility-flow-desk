@@ -10,6 +10,7 @@ drop policy if exists resident_overseer_home_lock on public.resident;
 drop policy if exists room_overseer_home_lock on public.room;
 drop policy if exists bed_overseer_home_lock on public.bed;
 drop policy if exists accounting_invoice_overseer_lock on public.accounting_invoice;
+drop policy if exists care_home_file_overseer_lock on public.care_home_file;
 -- Put the nine-column view back exactly as it was before the lock (same columns, same order, no row filter), BEFORE the helper it calls is dropped.
 create or replace view public.billing_profile_operational as
   select bp.id, bp.resident_id, bp.status, bp.billing_active, bp.billing_type, bp.start_date, bp.recoup_start_date, bp.recoup_override, bp.is_soft_deleted
