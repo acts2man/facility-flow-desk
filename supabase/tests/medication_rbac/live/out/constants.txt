@@ -1,4 +1,4 @@
-# constants for the live dry-run batch (built 2026-12-02T04:38:30Z, repo commit 6354d444)
+# constants for the live dry-run batch (built 2026-12-02T05:08:30Z, repo commit ad63d2a5)
 # key | bytes | md5 | sha256
 1_ovr_core_helpers.sql | 1468 | 04b6dca041dceb173a6bbc83c88ef84b | e6122763268ba1f4bcb899f6271f1f8d6d3307a8e147652c060604c8ab1f500b
 2_ovr_m2_access_fn.sql | 985 | 5eea7fe0965cae1246a8080d33cfcc07 | 4140e209ecca218ca930106b4f31fb0faee60cda56bb68c83d94321152709ba8
@@ -6,7 +6,12 @@
 4_ovr_m3_wrappers.sql | 1880 | 72aa159b19f53532a25c1c2705317350 | 244976e5f0cbb6046599427408ec31bcddf04e12a9afb9a4a84b0cda21dde070
 5_ovr_m3_lock_medication_only.sql | 715 | 6d755aac9513e30039fa7d24d591132c | 86ce656d67e12ff415217f703704a7dcaf0df57bb6c302c3f4ee863cea73490f
 6_mine.sql | 7735 | 87337ef36b6b79b399a7808bfe1392fd | 8754a2e3f676c0b26ec006baf3d550526b2e3a47f1d99acb8bde77e401d8f35d
-WHOLE BATCH FILE medication_rbac_live_batch.sql | 57380 | 74bbafee2d8babd4ab39cfb62ffd2d25 | d48fdd26f19cafc52d204e6add782fe6f8f04220f4281115970c36d6f28fb2b8
+HARNESS 10_preflight.sql (hash-checked inside the batch) | 7719 | 798f75b20737c8abed417ce43074c292 | 49557cd3e5a300fa618da7c6657f755608379d51e7b811a5c75d3dda2c1acb9f
+HARNESS 20_scaffold.sql (hash-checked inside the batch) | 15522 | 6d3ea8853f52371a374f94a17621c40d | dfbb9c4d4256e1479ede81b6b2c93d122d2afd52c1ef375ebd582db15f067c8c
+HARNESS 30_run.sql (hash-checked inside the batch) | 15414 | 32f4b873e5b43b8cbb63c1df9b0f2872 | 24a437a049a6103df99655b1f4cdbb13c508e0e351b7537abc500674aeda9307
+NOT HASH-CHECKED INSIDE (self-checked, see README) 00_guard.sql | 1255 | b3b988827190909792945447f1372563 | deabdf163d73cdc291912280d2ebfaf244a9977c530b8048417134e3e323bcbe
+NOT HASH-CHECKED INSIDE (self-checked, see README) 05_bootstrap.sql | 2424 | 76316f9bb6d99aeba703c0cf37eb8083 | 18770ec09acae28e0707ea39b8842dae429d5ebdb52e6932f3c4c0c56df66b73
+WHOLE BATCH FILE medication_rbac_live_batch.sql | 62190 | cd4aa266982315187186c95302db1df9 | 05c704515ec4d8d18af0eb086c8dac3041c54535f1559ea15b39ae907a52d6c5
 
 # Recompute them YOURSELF (no script of mine involved). Run from the repository root:
 md5sum    supabase/migrations/20261204000000_medication_rbac_policies.sql ; sha256sum supabase/migrations/20261204000000_medication_rbac_policies.sql     # must equal 6_mine.sql
@@ -15,4 +20,5 @@ awk '/^-- ── 1\./{p=1} /^-- ── 2\./{p=0} p' supabase/migrations/*_overse
 awk '/^-- ── 3\./{p=1} /^notify pgrst/{p=0} p' supabase/migrations/*_overseer_portal_resident_access.sql | tee /tmp/f3.sql | md5sum; sha256sum /tmp/f3.sql     # 3_ovr_m2_audit
 awk '/^-- Granted wrappers/{p=1} /^-- Tables keyed by resident_id/{p=0} p' supabase/migrations/*_overseer_portal_database_locks.sql | tee /tmp/f4.sql | md5sum; sha256sum /tmp/f4.sql     # 4_ovr_m3_wrappers
 awk '/^-- Tables keyed by resident_id/{p=1} p{print} p&&/^end \$lock\$;/{p=0}' supabase/migrations/*_overseer_portal_database_locks.sql | perl -0pe "s/array\['resident_note',.*?'insurance_policy'\]/array['medication', 'medication_log']/s" | tee /tmp/f5.sql | md5sum; sha256sum /tmp/f5.sql     # 5_ovr_m3_lock_medication_only
+for f in 10_preflight 20_scaffold 30_run 00_guard 05_bootstrap; do md5sum supabase/tests/medication_rbac/live/$f.sql; sha256sum supabase/tests/medication_rbac/live/$f.sql; done     # the three HARNESS texts, and the two unhashed parts
 md5sum supabase/tests/medication_rbac/live/out/medication_rbac_live_batch.sql ; sha256sum supabase/tests/medication_rbac/live/out/medication_rbac_live_batch.sql     # the whole batch file

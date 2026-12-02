@@ -8,6 +8,14 @@ create table rbac_t.seat (ord int primary key, label text unique not null, dbrol
 create table rbac_t.res (state text, ord int, label text, case_ord int, case_name text, outcome text, primary key (state, ord, case_ord));
 create table rbac_t.log (ord serial, what text, n bigint);
 
+-- A SOFT deadline well inside the hard caps (statement_timeout 50 s; the tool gives up at 60 s): stop cleanly instead of being cut off.
+create function rbac_t.check_deadline(p_where text) returns void language plpgsql as $$
+declare started timestamptz := (select t0 from pg_temp.batch_clock); secs numeric;
+begin
+  secs := extract(epoch from clock_timestamp() - started);
+  if secs > 40 then raise exception 'MEDICATION-RBAC STOP: deadline - % s elapsed at "%" (soft limit 40 s; hard statement cap 50 s; the tool gives up at 60 s)', round(secs, 1), p_where; end if;
+end $$;
+
 create function rbac_t.m(p_k text) returns text language sql stable as $$ select v from rbac_t.meta where k = p_k $$;
 
 -- Runs ONE statement as the CURRENT role, reports what happened, and always undoes it.

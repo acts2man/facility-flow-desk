@@ -6,8 +6,8 @@ declare
   c_my_stamp constant text := '20261204000000';
 begin
   -- 1. The embedded texts are exactly the ones whose hashes were written down (md5 AND sha256), before anything else.
-  select count(*) into n from rbac_texts;
-  if n <> 6 then raise exception 'MEDICATION-RBAC STOP: expected 6 embedded texts, found % (nothing executed)', n; end if;
+  select count(*) filter (where kind = 'ddl'), count(*) filter (where kind = 'harness') into n, v_homes from rbac_texts;
+  if n <> 6 or v_homes <> 3 then raise exception 'MEDICATION-RBAC STOP: expected 6 migration texts and 3 harness texts, found % and % (nothing executed)', n, v_homes; end if;
   for rec in select * from rbac_texts order by ord loop
     v_md5 := md5(rec.body); v_sha := encode(sha256(convert_to(rec.body, 'UTF8')), 'hex');
     if v_md5 <> rec.want_md5 or v_sha <> rec.want_sha256 then

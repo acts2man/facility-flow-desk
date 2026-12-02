@@ -92,10 +92,12 @@ begin
   for p in 1..npass loop
     v := rbac_t.relabel(array(select label from rbac_t.seat where pass = p));
     nrun := rbac_t.run_state('S0_live_today', p);
+    perform rbac_t.check_deadline('after S0 pass ' || p);
   end loop;
+  perform rbac_t.check_deadline('before the DDL');
 
   -- E. The DDL: five overseer fragments cut from the real files, then my migration, each re-hashed right before it runs.
-  for rec in select * from rbac_texts order by ord loop
+  for rec in select * from rbac_texts where kind = 'ddl' order by ord loop
     if md5(rec.body) <> rec.want_md5 or encode(sha256(convert_to(rec.body, 'UTF8')), 'hex') <> rec.want_sha256 then
       raise exception 'MEDICATION-RBAC STOP: HASH MISMATCH at execution time for % (nothing from it was executed)', rec.k; end if;
     execute rec.body;
@@ -106,6 +108,7 @@ begin
   for p in 1..npass loop
     v := rbac_t.relabel(array(select label from rbac_t.seat where pass = p));
     nrun := rbac_t.run_state('S2_with_pr_c', p);
+    perform rbac_t.check_deadline('after S2 pass ' || p);
   end loop;
 
   -- G. MAR audit re-check (needs the exec and overseer A seats at the same time).
@@ -113,7 +116,11 @@ begin
   update rbac_t.seat set uid = pool_ids[2], email = pool_em[2] where label = 'overseerA';
   v := rbac_t.relabel(array['exec', 'overseerA']);
 
+  perform rbac_t.check_deadline('before the report');
   -- H. The report.
+  insert into pf_echo (k, v) values ('delivered batch text, as the server received it (compare with the whole-batch hash in constants.txt)',
+    format('%s chars, md5 %s, sha256 %s', length(current_query()), md5(current_query()), encode(sha256(convert_to(current_query(), 'UTF8')), 'hex')));
+  insert into pf_echo (k, v) values ('elapsed seconds since the batch started', round(extract(epoch from clock_timestamp() - (select t0 from pg_temp.batch_clock)), 1)::text);
   rep := E'MEDICATION-RBAC LIVE DRY RUN FINISHED CORRECTLY (rolled back, nothing persisted)\n';
   rep := rep || E'\n== PRE-FLIGHT AND HASHES\n';
   for rec in select * from pf_echo order by ord loop rep := rep || rec.k || ': ' || rec.v || E'\n'; end loop;

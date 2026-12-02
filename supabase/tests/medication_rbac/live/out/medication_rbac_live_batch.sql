@@ -5,12 +5,15 @@ create function pg_temp.no_commit() returns trigger language plpgsql as $$
 begin raise exception 'COMMIT BLOCKED: the planned final error never ran, so nothing was allowed to commit'; end $$;
 create constraint trigger no_commit after insert on commit_guard deferrable initially deferred for each row execute function pg_temp.no_commit();
 insert into commit_guard values (1);
--- Fail fast instead of queuing behind someone else's lock (and blocking everyone queued behind us).
+-- Fail fast instead of queuing behind someone else's lock (and blocking everyone queued behind us), and never outlive the tool (it gives up at 60 s).
+-- NOTE statement_timeout applies to EACH statement of a multi-statement query separately (proved locally on PostgreSQL 16), so the whole run is executed
+-- from inside ONE DO block (part 1.5): the DO block is one statement, and this cap then covers all of it.
 set local lock_timeout = '3s';
-set local statement_timeout = '120s';
+set local statement_timeout = '50s';
+create temp table batch_clock as select clock_timestamp() as t0;
 create temp table pf_echo (ord serial, k text, v text);
-create temp table rbac_texts (k text primary key, ord int not null, body text not null, want_md5 text not null, want_sha256 text not null);
-insert into rbac_texts values ('ovr_core_helpers', 1, $rbac_t$create or replace function public.overseer__role() returns text
+create temp table rbac_texts (k text primary key, ord int not null, kind text not null, body text not null, want_md5 text not null, want_sha256 text not null);
+insert into rbac_texts values ('ovr_core_helpers', 1, 'ddl', $rbac_t$create or replace function public.overseer__role() returns text
 language sql stable security definer set search_path = public as $$
   select public.normalize_role(fa.assigned_role)
   from public.user_profile up
@@ -36,7 +39,7 @@ language sql stable security definer set search_path = public as $$
 $$;
 revoke all on function public.overseer__role(), public.overseer__is_overseer(), public.overseer__my_homes(), public.overseer__home_ok(uuid) from public;
 $rbac_t$, '04b6dca041dceb173a6bbc83c88ef84b', 'e6122763268ba1f4bcb899f6271f1f8d6d3307a8e147652c060604c8ab1f500b');
-insert into rbac_texts values ('ovr_m2_access_fn', 2, $rbac_t$-- ── 1. one home-scoped question, asked by every new policy ───────────────────
+insert into rbac_texts values ('ovr_m2_access_fn', 2, 'ddl', $rbac_t$-- ── 1. one home-scoped question, asked by every new policy ───────────────────
 create or replace function public.overseer_can_access_resident(p_resident text) returns boolean
 language sql stable security definer set search_path = public as $$
   select public.overseer__is_overseer() and exists (
@@ -55,7 +58,7 @@ revoke all on function public.overseer_can_access_resident(text) from anon;
 grant execute on function public.overseer_can_access_resident(text) to authenticated, service_role;
 
 $rbac_t$, '5eea7fe0965cae1246a8080d33cfcc07', '4140e209ecca218ca930106b4f31fb0faee60cda56bb68c83d94321152709ba8');
-insert into rbac_texts values ('ovr_m2_audit', 3, $rbac_t$-- ── 3. MAR audit: who changed what, and when (for every role) ────────────────
+insert into rbac_texts values ('ovr_m2_audit', 3, 'ddl', $rbac_t$-- ── 3. MAR audit: who changed what, and when (for every role) ────────────────
 create table if not exists public.medication_audit (
   id uuid primary key default gen_random_uuid(),
   acted_at timestamptz not null default now(),
@@ -149,7 +152,7 @@ create trigger trg_medication_audit_append_only before update or delete on publi
   for each row execute function public.medication_audit_append_only();
 
 $rbac_t$, 'e377c58ec599d25967d097bc4c037be1', '2a40fa1ef358065cb136c075a4c9ed95623017adc3ff134139fa63e8d7abef59');
-insert into rbac_texts values ('ovr_m3_wrappers', 4, $rbac_t$-- Granted wrappers: a policy expression runs with the CALLER's privileges, so it can only call functions the caller may execute.
+insert into rbac_texts values ('ovr_m3_wrappers', 4, 'ddl', $rbac_t$-- Granted wrappers: a policy expression runs with the CALLER's privileges, so it can only call functions the caller may execute.
 create or replace function public.overseer_lock_applies() returns boolean
 language sql stable security definer set search_path = public as $$ select public.overseer__is_overseer() $$;
 
@@ -182,7 +185,7 @@ grant execute on function public.overseer_home_room_ok(uuid) to authenticated, s
 
 
 $rbac_t$, '72aa159b19f53532a25c1c2705317350', '244976e5f0cbb6046599427408ec31bcddf04e12a9afb9a4a84b0cda21dde070');
-insert into rbac_texts values ('ovr_m3_lock_medication_only', 5, $rbac_t$-- Tables keyed by resident_id (uuid): the row is visible only if the caller is not an overseer, or the resident is in her homes.
+insert into rbac_texts values ('ovr_m3_lock_medication_only', 5, 'ddl', $rbac_t$-- Tables keyed by resident_id (uuid): the row is visible only if the caller is not an overseer, or the resident is in her homes.
 do $lock$
 declare t text;
 begin
@@ -195,7 +198,7 @@ begin
   end loop;
 end $lock$;
 $rbac_t$, '6d755aac9513e30039fa7d24d591132c', '86ce656d67e12ff415217f703704a7dcaf0df57bb6c302c3f4ee863cea73490f');
-insert into rbac_texts values ('mine', 6, $rbac_t$-- Medication RBAC (PR C): lock public.medication and public.medication_log. DRAFT, pending owner approval; not live until merged.
+insert into rbac_texts values ('mine', 6, 'ddl', $rbac_t$-- Medication RBAC (PR C): lock public.medication and public.medication_log. DRAFT, pending owner approval; not live until merged.
 --
 -- BEFORE: each table had ONE policy, authenticated_all (FOR ALL, USING true, WITH CHECK true), plus DELETE/INSERT/SELECT/UPDATE
 -- granted to authenticated. Any signed-in login could read, change and delete every resident's medications and administration log.
@@ -307,7 +310,7 @@ revoke delete on public.medication_log from authenticated;
 
 notify pgrst, 'reload schema';
 $rbac_t$, '87337ef36b6b79b399a7808bfe1392fd', '8754a2e3f676c0b26ec006baf3d550526b2e3a47f1d99acb8bde77e401d8f35d');
--- LIVE DRY RUN, part 1 of 4: pre-flight. READ-ONLY. Every failure here is a planned STOP that happens before any write.
+insert into rbac_texts values ('preflight', 7, 'harness', $rbac_t$-- LIVE DRY RUN, part 1 of 4: pre-flight. READ-ONLY. Every failure here is a planned STOP that happens before any write.
 -- Every message that starts "MEDICATION-RBAC STOP:" means the batch refused to go on and changed nothing.
 do $pf$
 declare
@@ -315,8 +318,8 @@ declare
   c_my_stamp constant text := '20261204000000';
 begin
   -- 1. The embedded texts are exactly the ones whose hashes were written down (md5 AND sha256), before anything else.
-  select count(*) into n from rbac_texts;
-  if n <> 6 then raise exception 'MEDICATION-RBAC STOP: expected 6 embedded texts, found % (nothing executed)', n; end if;
+  select count(*) filter (where kind = 'ddl'), count(*) filter (where kind = 'harness') into n, v_homes from rbac_texts;
+  if n <> 6 or v_homes <> 3 then raise exception 'MEDICATION-RBAC STOP: expected 6 migration texts and 3 harness texts, found % and % (nothing executed)', n, v_homes; end if;
   for rec in select * from rbac_texts order by ord loop
     v_md5 := md5(rec.body); v_sha := encode(sha256(convert_to(rec.body, 'UTF8')), 'hex');
     if v_md5 <> rec.want_md5 or v_sha <> rec.want_sha256 then
@@ -386,7 +389,8 @@ begin
   insert into pf_echo (k, v) values ('real homes with an active resident', v_homes::text);
   if v_homes < 2 then raise exception 'MEDICATION-RBAC STOP: only % real home(s) with an active resident; need 2', v_homes; end if;
 end $pf$;
--- LIVE DRY RUN, part 2 of 4: scaffolding. Creates ONLY new objects in a new schema (rbac_t); rolled back with everything else.
+$rbac_t$, '798f75b20737c8abed417ce43074c292', '49557cd3e5a300fa618da7c6657f755608379d51e7b811a5c75d3dda2c1acb9f');
+insert into rbac_texts values ('scaffold', 8, 'harness', $rbac_t$-- LIVE DRY RUN, part 2 of 4: scaffolding. Creates ONLY new objects in a new schema (rbac_t); rolled back with everything else.
 -- Same battery as supabase/tests/medication_rbac/20_battery.sql (22 cases per seat), but every id comes from rbac_t.meta, so it acts on REAL residents.
 create schema rbac_t;
 grant usage on schema rbac_t to public;
@@ -395,6 +399,14 @@ create table rbac_t.pool (ord int primary key, uid uuid not null, email text not
 create table rbac_t.seat (ord int primary key, label text unique not null, dbrole text not null, prim text, adds jsonb, pass int, uid uuid, email text, note text);
 create table rbac_t.res (state text, ord int, label text, case_ord int, case_name text, outcome text, primary key (state, ord, case_ord));
 create table rbac_t.log (ord serial, what text, n bigint);
+
+-- A SOFT deadline well inside the hard caps (statement_timeout 50 s; the tool gives up at 60 s): stop cleanly instead of being cut off.
+create function rbac_t.check_deadline(p_where text) returns void language plpgsql as $$
+declare started timestamptz := (select t0 from pg_temp.batch_clock); secs numeric;
+begin
+  secs := extract(epoch from clock_timestamp() - started);
+  if secs > 40 then raise exception 'MEDICATION-RBAC STOP: deadline - % s elapsed at "%" (soft limit 40 s; hard statement cap 50 s; the tool gives up at 60 s)', round(secs, 1), p_where; end if;
+end $$;
 
 create function rbac_t.m(p_k text) returns text language sql stable as $$ select v from rbac_t.meta where k = p_k $$;
 
@@ -578,7 +590,8 @@ begin
   return next format('AUDIT: audit triggers present on the two tables = %s', (select count(*) from pg_trigger t join pg_class c on c.oid = t.tgrelid
      where not t.tgisinternal and c.relname in ('medication', 'medication_log') and t.tgname like 'trg_%audit_write'));
 end $$;
--- LIVE DRY RUN, part 3 of 4: the run. Always ends in ONE planned error (SQLSTATE P0777) whose text starts
+$rbac_t$, '6d3ea8853f52371a374f94a17621c40d', 'dfbb9c4d4256e1479ede81b6b2c93d122d2afd52c1ef375ebd582db15f067c8c');
+insert into rbac_texts values ('run', 9, 'harness', $rbac_t$-- LIVE DRY RUN, part 3 of 4: the run. Always ends in ONE planned error (SQLSTATE P0777) whose text starts
 --   "MEDICATION-RBAC LIVE DRY RUN FINISHED CORRECTLY (rolled back, nothing persisted)".
 -- Any other ending means something stopped it; every ending rolls the whole batch back (see the commit guard in part 0).
 do $run$
@@ -672,10 +685,12 @@ begin
   for p in 1..npass loop
     v := rbac_t.relabel(array(select label from rbac_t.seat where pass = p));
     nrun := rbac_t.run_state('S0_live_today', p);
+    perform rbac_t.check_deadline('after S0 pass ' || p);
   end loop;
+  perform rbac_t.check_deadline('before the DDL');
 
   -- E. The DDL: five overseer fragments cut from the real files, then my migration, each re-hashed right before it runs.
-  for rec in select * from rbac_texts order by ord loop
+  for rec in select * from rbac_texts where kind = 'ddl' order by ord loop
     if md5(rec.body) <> rec.want_md5 or encode(sha256(convert_to(rec.body, 'UTF8')), 'hex') <> rec.want_sha256 then
       raise exception 'MEDICATION-RBAC STOP: HASH MISMATCH at execution time for % (nothing from it was executed)', rec.k; end if;
     execute rec.body;
@@ -686,6 +701,7 @@ begin
   for p in 1..npass loop
     v := rbac_t.relabel(array(select label from rbac_t.seat where pass = p));
     nrun := rbac_t.run_state('S2_with_pr_c', p);
+    perform rbac_t.check_deadline('after S2 pass ' || p);
   end loop;
 
   -- G. MAR audit re-check (needs the exec and overseer A seats at the same time).
@@ -693,7 +709,11 @@ begin
   update rbac_t.seat set uid = pool_ids[2], email = pool_em[2] where label = 'overseerA';
   v := rbac_t.relabel(array['exec', 'overseerA']);
 
+  perform rbac_t.check_deadline('before the report');
   -- H. The report.
+  insert into pf_echo (k, v) values ('delivered batch text, as the server received it (compare with the whole-batch hash in constants.txt)',
+    format('%s chars, md5 %s, sha256 %s', length(current_query()), md5(current_query()), encode(sha256(convert_to(current_query(), 'UTF8')), 'hex')));
+  insert into pf_echo (k, v) values ('elapsed seconds since the batch started', round(extract(epoch from clock_timestamp() - (select t0 from pg_temp.batch_clock)), 1)::text);
   rep := E'MEDICATION-RBAC LIVE DRY RUN FINISHED CORRECTLY (rolled back, nothing persisted)\n';
   rep := rep || E'\n== PRE-FLIGHT AND HASHES\n';
   for rec in select * from pf_echo order by ord loop rep := rep || rec.k || ': ' || rec.v || E'\n'; end loop;
@@ -721,3 +741,30 @@ begin
   rep := rep || E'\nEND OF REPORT. If you can read this line, the planned error ran and the whole batch was rolled back.';
   raise exception '%', rep using errcode = 'P0777';
 end $run$;
+$rbac_t$, '32f4b873e5b43b8cbb63c1df9b0f2872', '24a437a049a6103df99655b1f4cdbb13c508e0e351b7537abc500674aeda9307');
+-- LIVE DRY RUN, part 1.5 of 4: the BOOTSTRAP. It is the only code in this batch that is not hash-checked by something else, so it is kept small.
+-- It (1) proves part 0 really took effect (a typo there must STOP the batch, not weaken it), (2) verifies EVERY embedded text: the six migration texts AND
+-- the three harness files (pre-flight, scaffold, run), md5 and sha256, and (3) only then runs the harness from the verified, stored text.
+-- Everything runs inside THIS one DO block, so the 50 s statement_timeout from part 0 covers the whole run.
+do $boot$
+declare rec record; bad text := ''; n int; n2 int; v_md5 text; v_sha text;
+begin
+  if current_setting('lock_timeout') <> '3s' then raise exception 'MEDICATION-RBAC STOP: lock_timeout is %, expected 3s', current_setting('lock_timeout'); end if;
+  if current_setting('statement_timeout') <> '50s' then raise exception 'MEDICATION-RBAC STOP: statement_timeout is %, expected 50s', current_setting('statement_timeout'); end if;
+  if current_setting('server_version_num')::int >= 170000 then execute 'set local transaction_timeout = ''50s'''; end if;   -- PostgreSQL 17+ only; an extra cap, not relied on
+  if not exists (select 1 from pg_trigger t where t.tgname = 'no_commit' and t.tgrelid = 'pg_temp.commit_guard'::regclass and t.tgdeferrable and t.tginitdeferred and t.tgenabled = 'O')
+     or (select count(*) from commit_guard) <> 1 then
+    raise exception 'MEDICATION-RBAC STOP: the commit guard is not in force'; end if;
+  select count(*) filter (where kind = 'ddl'), count(*) filter (where kind = 'harness') into n, n2 from rbac_texts;
+  if n <> 6 or n2 <> 3 then raise exception 'MEDICATION-RBAC STOP: expected 6 migration texts and 3 harness texts, found % and % (nothing executed)', n, n2; end if;
+  for rec in select * from rbac_texts order by ord loop
+    v_md5 := md5(rec.body); v_sha := encode(sha256(convert_to(rec.body, 'UTF8')), 'hex');
+    if v_md5 <> rec.want_md5 or v_sha <> rec.want_sha256 then
+      bad := bad || format(E'\n  %s: md5 got %s want %s | sha256 got %s want %s', rec.k, v_md5, rec.want_md5, v_sha, rec.want_sha256);
+    end if;
+  end loop;
+  if bad <> '' then raise exception 'MEDICATION-RBAC STOP: HASH MISMATCH (a harness or migration text differs from the one hashed), nothing executed:%', bad; end if;
+  for rec in select * from rbac_texts where kind = 'harness' order by ord loop
+    execute rec.body;
+  end loop;
+end $boot$;
