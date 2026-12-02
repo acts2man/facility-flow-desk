@@ -1,4 +1,4 @@
--- Proof for 20261203130000_user_profile_pin_and_self_edit_guards.sql. Run AFTER 00_fixture.sql. Everything is one transaction that ends in
+-- Proof for 20261202093000_user_profile_pin_and_self_edit_guards.sql. Run AFTER 00_fixture.sql. Everything is one transaction that ends in
 -- ROLLBACK. Each attempt runs FOR REAL as the simulated role (SET ROLE + auth.uid() from test.uid) inside a subtransaction undone by a
 -- sentinel: 'OK' = permitted, 'refused <sqlstate>' = the real error, 'blocked' = ran and matched 0 rows.
 --   :mig = the migration, :rb = the rollback (passed by scripts/verify-user-profile-pin-and-self-edit-guards-sql.sh)

@@ -38,7 +38,7 @@
 --     name and photo still work). The rule itself is not changed here.
 --
 -- No policy, grant, column, read rule or existing trigger is changed.
--- Rollback (not in supabase/migrations on purpose): supabase/rollbacks/20261203130000_rollback_user_profile_pin_and_self_edit_guards.sql
+-- Rollback (not in supabase/migrations on purpose): supabase/rollbacks/20261202093000_rollback_user_profile_pin_and_self_edit_guards.sql
 -- ─────────────────────────────────────────────────────────────────────────────
 
 create or replace function public.guard_user_profile_ssn_pin_fields()

@@ -1,4 +1,4 @@
--- ROLLBACK for supabase/migrations/20261203130000_user_profile_pin_and_self_edit_guards.sql. Emergency undo; not applied.
+-- ROLLBACK for supabase/migrations/20261202093000_user_profile_pin_and_self_edit_guards.sql. Emergency undo; not applied.
 --
 -- This file lives in supabase/rollbacks/, NOT supabase/migrations/, on purpose (the production applier runs every pending
 -- file in supabase/migrations on merge). To use it: copy it to supabase/migrations/ under a version LATER than max(version)
