@@ -34,6 +34,7 @@ begin
   select id into f2 from public.facility where facility_type = 'main' and status = 'active' and home_number ~ '^\d+$' order by home_number::int desc limit 1;
   delete from public.user_facility_access where user_id = any (ids) or lower(coalesce(user_email, '')) = any (select lower(x) from unnest(ems) x);
   insert into public.user_facility_access (user_id, user_email, facility_id) values (u_a, ems[1], f1), (u_b, ems[2], f2);
+  insert into tt values ('live.opens_on', (select value from public.overseer_portal_settings where key = 'portal_opens_on'));
   update public.overseer_portal_settings set value = to_char(public.overseer__today(), 'YYYY-MM-DD') where key = 'portal_opens_on';
   insert into public.maintenance_group_member (user_id, is_primary) values (u_pio, true), (u_mark, false);
   insert into public.overseer_practice_access (user_id) values (u_a);

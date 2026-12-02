@@ -16,6 +16,7 @@ begin
   for lbl, v1 in select t.label, coalesce((select string_agg(fa.assigned_role, ',') from public.functional_assignment fa where lower(fa.user_email)=lower(t.email)), 'none (platform admin account)') from tu t order by 1 loop
     res := res || ('TEST USER ' || lbl || ': functional role=' || v1 || '; platform role=' || coalesce((select role from public.user_profile where id=(select uid from tu where label=lbl)), '?') || '; tab grants=' || coalesce((select jsonb_array_length(tab_access) from public.user_profile where id=(select uid from tu where label=lbl)), 0));
   end loop;
+  res := res || ('LIVE setting portal_opens_on = ' || (select v from tt where k='live.opens_on') || ' -> the Submit-closed message would read: Submit opens ' || to_char((select v from tt where k='live.opens_on')::date, 'FMDay Mon FMDD') || '. Your answers are saved as a draft.');
   perform pg_temp.as_user(u_a); r := public.overseer_portal_my_access(); reset role;
   res := res || ('access A: overseer=' || (r->>'is_overseer') || ' homes=' || jsonb_array_length(r->'homes') || ' open=' || (r->>'portal_open'));
   perform pg_temp.as_user(u_lead); r := public.overseer_portal_my_access(); reset role;
@@ -78,6 +79,7 @@ begin
   select count(*) into n from public.overseer_urgent_outbox;
   select string_agg(distinct recipient_user_id::text, ',') into pth from public.overseer_urgent_outbox;
   res := res || ('urgent outbox rows: ' || n || ' distinct people: ' || (select count(distinct recipient_user_id) from public.overseer_urgent_outbox) || ' Pio rows: ' || (select count(*) from public.overseer_urgent_outbox where recipient_user_id = u_pio));
+  for lbl in select 'OUTBOX recipient: ' || coalesce((select 'test user ' || t.label from tu t where t.uid = o.recipient_user_id), (select btrim(coalesce(up.first_name,'') || ' ' || coalesce(up.last_name,'')) from public.user_profile up where up.id = o.recipient_user_id)) || ' | their role in this run: ' || coalesce((select string_agg(fa.assigned_role, ',') from public.functional_assignment fa join public.user_profile up on lower(up.email) = lower(fa.user_email) where up.id = o.recipient_user_id), 'none') || ' | Maintenance member: ' || exists (select 1 from public.maintenance_group_member m where m.user_id = o.recipient_user_id) from public.overseer_urgent_outbox o order by 1 loop res := res || lbl; end loop;
   select count(*) into n from public.overseer_urgent_outbox where body ~* '(R\.S\.|resident)';
   res := res || ('outbox bodies mentioning a resident (expect 0): ' || n);
 

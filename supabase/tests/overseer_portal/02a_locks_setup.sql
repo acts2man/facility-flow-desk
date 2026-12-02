@@ -27,7 +27,7 @@ begin
   insert into public.user_facility_access (user_id, user_email, facility_id) values (ids[1], ems[1], f1), (ids[2], ems[2], f2);
   insert into lt values ('f1', f1::text), ('f2', f2::text);
   for i in 1..12 loop
-    foreach tbl in array array['resident','resident_note','assignment','medication','medication_log','resident_document','resident_alert','resident_health_flag','resident_hold_event','resident_billing_flag','insurance_policy','bed','room','accounting_invoice'] loop
+    foreach tbl in array array['resident','resident_note','assignment','medication','medication_log','resident_document','resident_alert','resident_health_flag','resident_hold_event','resident_billing_flag','insurance_policy','bed','room','accounting_invoice','billing_profile_operational'] loop
       perform pg_temp.as_user(ids[i]);
       execute format('select count(*) from public.%I', tbl) into n;
       reset role;

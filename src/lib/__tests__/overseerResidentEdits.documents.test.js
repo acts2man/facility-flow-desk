@@ -66,8 +66,8 @@ describe("overseer document types", () => {
       "admission_agreement_addendum", "after_visit_summary", "conservatorship_packet", "discharge_paperwork",
       "drivers_license", "face_sheet", "form_603", "form_604", "house_rules", "insurance_card", "lic_601", "lic_602",
       "lic_603", "lic_603_personal_rights", "lic_603_preplacement", "lic_604a", "lic_621_personal_property",
-      "lic_625", "lic_627_emergency_consent", "lic_9158_telecommunications", "loa", "mc_scorecard",
-      "medication_list", "move_out_form", "other", "pcs_form", "recuperative_agreement", "tb_test",
+      "lic_625", "lic_627_emergency_consent", "lic_9158_telecommunications", "mc_scorecard",
+      "medication_list", "move_out_form", "pcs_form", "recuperative_agreement", "tb_test",
     ].sort());
   });
 
@@ -90,12 +90,12 @@ describe("filterOverseerDocuments", () => {
   it("drops hidden and unknown ResidentDocument rows, keeps visible ones", () => {
     const { residentDocs } = filterOverseerDocuments({
       residentDocs: [rd(1, "lic_602"), rd(2, "ach_cc_form"), rd(3, "rate_justification"), rd(4, "poi_charity_letter"),
-        rd(5, "payee_application"), rd(6, "social_security_card"), rd(7, "mystery"), rd(8, "tb_test"), rd(9, "other")],
+        rd(5, "payee_application"), rd(6, "social_security_card"), rd(7, "mystery"), rd(8, "tb_test"), rd(9, "house_rules")],
     });
     expect(residentDocs.map((d) => d.id)).toEqual([1, 8, 9]);
   });
   it("drops a visible-type row whose own name says it is a hidden kind", () => {
-    const { residentDocs } = filterOverseerDocuments({ residentDocs: [rd(1, "other", "SSA application 2026.pdf"), rd(2, "other", "Rate Justification Letter.pdf"), rd(3, "other", "POI.pdf"), rd(4, "other", "Care plan.pdf")] });
+    const { residentDocs } = filterOverseerDocuments({ residentDocs: [rd(1, "house_rules", "SSA application 2026.pdf"), rd(2, "house_rules", "Rate Justification Letter.pdf"), rd(3, "house_rules", "POI.pdf"), rd(4, "house_rules", "Care plan.pdf")] });
     expect(residentDocs.map((d) => d.id)).toEqual([4]);
   });
   it("filters migrated files by name and section", () => {

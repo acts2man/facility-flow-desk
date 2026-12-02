@@ -5,7 +5,7 @@
 -- WHAT IT DOES: restrictive policies on storage.objects, written to be TRUE for every login that is not an Administrator Overseer, so
 -- every other role keeps exactly what it has. An Administrator Overseer can then:
 --   * resident-documents: READ only a file whose folder is a resident with an active assignment in her homes AND which is recorded in
---     resident_document with a type on her visible list (the same 28 types as src/lib/overseerDocumentRules.js; a file with no matching
+--     resident_document with a type on her visible list (the same 26 types as src/lib/overseerDocumentRules.js; a file with no matching
 --     record, or any hidden type, is refused). ADD a file only under such a resident's folder. Never replace or delete.
 --   * resident-photos: read and add only for residents in her homes. discharge-paperwork: add only, never read.
 --   * Not touched here (still open to every signed-in login; see the report): care-home-files, facility-documents, facility-images,
@@ -17,9 +17,9 @@
 create or replace function public.overseer_visible_doc_types() returns text[]
 language sql immutable as $$
   select array['lic_601','lic_602','lic_603','lic_625','lic_603_preplacement','lic_604a','insurance_card','tb_test','house_rules',
-    'admission_agreement_addendum','form_603','form_604','mc_scorecard','discharge_paperwork','loa','recuperative_agreement','face_sheet',
+    'admission_agreement_addendum','form_603','form_604','mc_scorecard','discharge_paperwork','recuperative_agreement','face_sheet',
     'lic_603_personal_rights','lic_621_personal_property','lic_9158_telecommunications','lic_627_emergency_consent','drivers_license',
-    'conservatorship_packet','medication_list','after_visit_summary','pcs_form','move_out_form','other']::text[]
+    'conservatorship_packet','medication_list','after_visit_summary','pcs_form','move_out_form']::text[]
 $$;
 
 create or replace function public.overseer_url_decode(t text) returns text

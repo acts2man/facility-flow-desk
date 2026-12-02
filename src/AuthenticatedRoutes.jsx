@@ -14,6 +14,7 @@ import Residents from '@/pages/Residents';
 import ResidentDetail from '@/pages/ResidentDetail';
 import ResidentFaceSheet from '@/pages/ResidentFaceSheet';
 import ResidentsOnHold from '@/pages/ResidentsOnHold';
+import OverseerPagesGate from '@/components/residents/OverseerPagesGate';
 import MobileResidents from '@/pages/MobileResidents';
 import MobileResidentDetail from '@/pages/MobileResidentDetail';
 import Assignments from '@/pages/Assignments';
@@ -357,16 +358,16 @@ export default function AuthenticatedRoutes() {
         <Route path="/rooms/:id" element={<RoomDetail />} />
         <Route
           path="/residents"
-          element={<ResponsiveContainer mobileView={actualFunctionalRole === 'home_overseer' ? <Residents /> : <MobileResidents />} desktopView={<Residents />} />}
+          element={actualFunctionalRole === 'home_overseer' ? <OverseerPagesGate><Residents /></OverseerPagesGate> : <ResponsiveContainer mobileView={<MobileResidents />} desktopView={<Residents />} />}
         />
         <Route
           path="/residents/:id"
-          element={<ResponsiveContainer mobileView={actualFunctionalRole === 'home_overseer' ? <ResidentDetail /> : <MobileResidentDetail />} desktopView={<ResidentDetail />} />}
+          element={actualFunctionalRole === 'home_overseer' ? <OverseerPagesGate><ResidentDetail /></OverseerPagesGate> : <ResponsiveContainer mobileView={<MobileResidentDetail />} desktopView={<ResidentDetail />} />}
         />
         {/* Printable face sheet. Same single layout on mobile and desktop (it is
             a document, not a screen), and gated by the same role check as the
             resident profile — see ROLE_NAV_ACCESS in src/lib/permissions.js. */}
-        <Route path="/residents/:residentId/face-sheet" element={<ResidentFaceSheet />} />
+        <Route path="/residents/:residentId/face-sheet" element={actualFunctionalRole === 'home_overseer' ? <OverseerPagesGate><ResidentFaceSheet /></OverseerPagesGate> : <ResidentFaceSheet />} />
         <Route path="/assignments" element={<Assignments />} />
         <Route path="/residents-on-hold" element={<ResidentsOnHold />} />
         <Route path="/roster" element={<Roster />} />

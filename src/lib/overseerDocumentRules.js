@@ -20,6 +20,8 @@ export const OVERSEER_HIDDEN_BY_DECISION = Object.freeze([
   "poi_charity_letter",
   "payee_application",
   "income_packet",
+  "loa",
+  "other",
 ]);
 export const OVERSEER_HIDDEN_MONEY = Object.freeze([
   "sba",
@@ -55,7 +57,6 @@ export const OVERSEER_VISIBLE_DOC_LABELS = Object.freeze({
   form_604: "Form 604",
   mc_scorecard: "MC Scorecard",
   discharge_paperwork: "Hospital/ER Discharge Paperwork",
-  loa: "LOA / Authorization",
   recuperative_agreement: "Recuperative Agreement",
   face_sheet: "Face Sheet",
   lic_603_personal_rights: "LIC 603 Personal Rights",
@@ -68,7 +69,6 @@ export const OVERSEER_VISIBLE_DOC_LABELS = Object.freeze({
   after_visit_summary: "After Visit Summary",
   pcs_form: "PCS Form",
   move_out_form: "Move-Out Form (Self-Discharge)",
-  other: "Other",
 });
 
 export const OVERSEER_VISIBLE_DOC_TYPES = new Set(Object.keys(OVERSEER_VISIBLE_DOC_LABELS));

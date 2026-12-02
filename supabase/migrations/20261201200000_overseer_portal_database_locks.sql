@@ -5,10 +5,9 @@
 -- An Administrator Overseer (primary functional role home_overseer) can then reach only rows of residents who have an active
 -- assignment in her own homes, only rooms and beds of her own homes, and no invoices at all.
 --
--- TABLES: resident, resident_note, assignment, medication, medication_log, resident_document, resident_alert,
+-- TABLES: billing_profile_operational (view), resident, resident_note, assignment, medication, medication_log, resident_document, resident_alert,
 --         resident_health_flag, resident_hold_event, resident_billing_flag, insurance_policy, bed, room, accounting_invoice.
--- NOT LOCKED HERE (listed so nobody assumes): facility, facility_document, billing_profile_operational (a nine-column projection
---   with no money or names), the private storage bucket for resident documents (separate policies), and any table not listed.
+-- NOT LOCKED HERE (listed so nobody assumes): facility, facility_document, the private storage bucket for resident documents (separate policies), and any table not listed.
 -- WHO ELSE READS THESE TABLES: anon has no privilege on them. The edge functions that touch them use the service-role key, which
 --   bypasses row security. So only signed-in logins are affected, and only overseers change.
 -- ROLLBACK: supabase/rollbacks/20261201200000_rollback_overseer_portal_database_locks.sql drops the 14 policies and the 3 helpers.
@@ -70,5 +69,12 @@ drop policy if exists accounting_invoice_overseer_lock on public.accounting_invo
 create policy accounting_invoice_overseer_lock on public.accounting_invoice as restrictive for all to authenticated
   using (not (select public.overseer_lock_applies()))
   with check (not (select public.overseer_lock_applies()));
+
+-- billing_profile_operational: a nine-column projection (no money) that every signed-in login reads. For an overseer it now returns only
+-- residents in her homes. Same columns, same order, same grants; every other login gets every row, as before.
+create or replace view public.billing_profile_operational as
+  select bp.id, bp.resident_id, bp.status, bp.billing_active, bp.billing_type, bp.start_date, bp.recoup_start_date, bp.recoup_override, bp.is_soft_deleted
+  from public.billing_profile bp
+  where not (select public.overseer_lock_applies()) or public.overseer_can_access_resident(bp.resident_id::text);
 
 notify pgrst, 'reload schema';

@@ -32,7 +32,8 @@ insert into public.overseer_portal_settings (key, value) values
   ('portal_opens_on', '2026-12-07'),
   ('holding_message', 'Your portal opens Monday Dec 7.'),
   ('route_to_home_admin_enabled', 'false'),
-  ('urgent_email_enabled', 'false')
+  ('urgent_email_enabled', 'false'),
+  ('resident_pages_open', 'false')   -- the overseer's resident list and resident pages stay closed until an administrator turns this on, after the lock proofs pass
 on conflict (key) do nothing;
 
 -- ── 2. who is on the Maintenance list, who may practise ─────────────────────
@@ -261,10 +262,10 @@ create or replace function public.overseer_portal_set_setting(p_key text, p_valu
 language plpgsql security definer set search_path = public as $$
 begin
   if not public.is_role_admin() then raise exception 'Only an administrator can change this.' using errcode = '42501'; end if;
-  if p_key not in ('portal_opens_on', 'holding_message', 'route_to_home_admin_enabled', 'urgent_email_enabled') then
+  if p_key not in ('portal_opens_on', 'holding_message', 'route_to_home_admin_enabled', 'urgent_email_enabled', 'resident_pages_open') then
     return jsonb_build_object('ok', false, 'error', 'Unknown setting.');
   end if;
-  if p_key in ('route_to_home_admin_enabled', 'urgent_email_enabled') and p_value not in ('true', 'false') then
+  if p_key in ('route_to_home_admin_enabled', 'urgent_email_enabled', 'resident_pages_open') and p_value not in ('true', 'false') then
     return jsonb_build_object('ok', false, 'error', 'That setting must be true or false.');
   end if;
   if p_key = 'portal_opens_on' and p_value !~ '^\d{4}-\d{2}-\d{2}$' then
@@ -315,6 +316,7 @@ begin
     'portal_opens_on', public.overseer__setting('portal_opens_on'),
     'holding_message', public.overseer__setting('holding_message'),
     'practice_access', v_over and public.overseer__practice_ok(),
+    'resident_pages_open', coalesce(public.overseer__setting('resident_pages_open'), 'false') = 'true',
     'homes', v_homes,
     'settings', jsonb_build_object('route_to_home_admin_enabled', coalesce(public.overseer__setting('route_to_home_admin_enabled'), 'false') = 'true'));
 end $$;
