@@ -35,7 +35,7 @@ const resident = { id: "res-1", first_name: "Test", last_name: "Resident" };
 const fut = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); }; // eslint-disable-line no-restricted-syntax
 
 describe("OverseerDocumentsTab", () => {
-  it("lists visible documents and never a locked or hidden one, and offers Upload", () => {
+  it("lists visible documents and never a locked or hidden one, and offers no Upload (B2: read-only)", () => {
     DATA.byKey = {
       "resident-docs": [
         { id: 1, document_type: "lic_602", document_name: "Physician report visible.pdf", file_url: "https://x/a.pdf" },
@@ -59,7 +59,7 @@ describe("OverseerDocumentsTab", () => {
     for (const bad of ["SECRET-ACH", "RATELETTER", "POILETTER", "SSAAPP", "SSNCARD", "CHEEMA", "Rate Justification", "POI / Charity", "ACH / Credit", "Locked", "Social Security"]) {
       expect(html, bad).not.toContain(bad);
     }
-    expect(html).toContain("Upload");
+    expect(html).not.toMatch(/<\/svg>Upload/);
     expect(html).not.toMatch(/\$\d/);
   });
   it("shows an empty state when everything is hidden", () => {

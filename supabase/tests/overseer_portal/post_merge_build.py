@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Builds the READ-ONLY post-merge check for PR A or PR B (nothing here talks to a database).
-usage: post_merge_build.py a|b OUT.sql
+usage: post_merge_build.py a|b|b2 OUT.sql
 Run the generated file in the Supabase SQL editor / MCP AFTER the merge's deploy has finished. It changes nothing (transaction_read_only is ON, 3 s lock timeout,
 20 s statement cap) and returns ONE row: how many checks passed, every failing check by name, and a per-category count.
 Expected values come from the migration FILES in this tree (function-body md5s are computed from the files, the same way guard_build.py does), so the
@@ -11,7 +11,8 @@ spec = importlib.util.spec_from_file_location("gb", os.path.join(here, "guard_bu
 part = sys.argv[1].lower(); out = sys.argv[2]
 F = {"core": "20261203040000_overseer_portal_core.sql", "m2": "20261203040100_overseer_portal_resident_access.sql",
      "m3": "20261203120000_overseer_portal_database_locks.sql", "m4": "20261203120100_overseer_portal_storage_locks.sql"}
-files = [F["core"], F["m2"]] if part == "a" else [F["m3"], F["m4"]]
+F["b2"] = "20261203150000_overseer_resident_document_readonly.sql"
+files = {"a": [F["core"], F["m2"]], "b": [F["m3"], F["m4"]], "b2": [F["b2"]]}[part]
 paths = [os.path.join(mig, f) for f in files]
 bodies = gb.function_bodies(paths)
 core = open(os.path.join(mig, F["core"])).read()
@@ -58,6 +59,13 @@ if part == "a":
     add("no scheduled job was added", "cron jobs naming overseer/walkthrough", "(select count(*) from cron.job where command ilike '%overseer%' or command ilike '%walkthrough%' or jobname ilike '%overseer%' or jobname ilike '%walkthrough%')=0")
     add("policy count", "permissive policies named *overseer* = 18", "(select count(*) from pg_policies where schemaname='public' and permissive='PERMISSIVE' and policyname ilike '%overseer%')=18")
     ledger = ["20261203040000", "20261203040100"]
+elif part == "b2":
+    for c, cmd in [("visible_types", "select"), ("no_insert", "insert"), ("no_update", "update"), ("no_delete", "delete")]:
+        pol.append(("public", "resident_document", "resident_document_overseer_" + c, "RESTRICTIVE", cmd.upper()))
+    add("policy count", "B2 restrictive policies on resident_document (the four by name) = 4", "(select count(*) from pg_policies where tablename='resident_document' and permissive='RESTRICTIVE' and policyname in ('resident_document_overseer_visible_types','resident_document_overseer_no_insert','resident_document_overseer_no_update','resident_document_overseer_no_delete'))=4")
+    add("PR B is in place", "overseer_lock_applies and overseer_visible_doc_types exist", "(select count(*) from pg_proc where pronamespace='public'::regnamespace and proname in ('overseer_lock_applies','overseer_visible_doc_types'))=2")
+    add("PIN-locked guard untouched", "trigger guard_pin_locked_resident_document still on resident_document", "exists (select 1 from pg_trigger where tgname='guard_pin_locked_resident_document' and tgrelid='public.resident_document'::regclass and not tgisinternal and tgenabled='O')")
+    ledger = ["20261203150000"]
 else:
     locked = ["resident_note", "assignment", "medication", "medication_log", "resident_document", "resident_alert", "resident_health_flag", "resident_hold_event", "resident_billing_flag", "insurance_policy", "resident", "room", "bed"]
     for t in locked: pol.append(("public", t, f"{t}_overseer_home_lock", "RESTRICTIVE", "ALL"))
@@ -65,7 +73,7 @@ else:
     for c in ["select", "insert", "update", "delete"]: pol.append(("storage", "objects", f"overseer_files_lock_{c}", "RESTRICTIVE", c.upper()))
     add("view", "billing_profile_operational has exactly the nine columns, in order", "(select string_agg(column_name, ',' order by ordinal_position) from information_schema.columns where table_schema='public' and table_name='billing_profile_operational') = 'id,resident_id,status,billing_active,billing_type,start_date,recoup_start_date,recoup_override,is_soft_deleted'")
     add("view", "billing_profile_operational definition uses overseer_lock_applies", "pg_get_viewdef('public.billing_profile_operational'::regclass) ilike '%overseer_lock_applies%'")
-    add("policy count", "restrictive policies named *overseer* = 19", "(select count(*) from pg_policies where permissive='RESTRICTIVE' and policyname ilike '%overseer%')=19")
+    add("policy count", "restrictive policies named *overseer* (PR B's own, B2's four not counted) = 19", "(select count(*) from pg_policies where permissive='RESTRICTIVE' and policyname ilike '%overseer%' and policyname not in ('resident_document_overseer_visible_types','resident_document_overseer_no_insert','resident_document_overseer_no_update','resident_document_overseer_no_delete'))=19")
     add("PR A is in place", "overseer_can_access_resident exists (B depends on it)", "exists (select 1 from pg_proc where pronamespace='public'::regnamespace and proname='overseer_can_access_resident')")
     ledger = ["20261203120000", "20261203120100"]
 for s, t, n, perm, cmd in pol:
