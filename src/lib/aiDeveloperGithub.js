@@ -27,6 +27,27 @@ export const SOURCE_TEXT = {
 
 export const LIVE = ["reserved", "sent", "accepted", "investigating", "needs_info", "plan_proposed", "in_progress", "pr_ready"];
 
+// The statuses public.ai_developer_github_abandon will actually supersede
+// (20261109214500_ai_developer_github_handoff.sql):
+//
+//   where status in ('reserved', 'sent', 'accepted', 'investigating',
+//                    'needs_info', 'plan_proposed', 'in_progress', 'pr_ready')
+//
+// which is exactly LIVE. It is aliased rather than re-listed so the button and
+// the RPC cannot drift.
+//
+// WHY THIS EXISTS: GithubHandoffPanel hard-coded a SHORTER list that left out
+// `plan_proposed`, `needs_info` and `pr_ready`, so "mark abandoned" was hidden
+// at precisely the statuses where a run gets stuck. On 2026-12-02 TKT-01027,
+// TKT-01039 and TKT-01056 each sat on a `plan_proposed` implementation link
+// whose original reason to stop had since been fixed, and there was no way
+// forward from any surface: `ai_dev_implement_candidates` skips a thread that
+// already has an implement link, `ai_developer_request_reassessment` refuses a
+// thread with no protection and no open questions ("only idle assessments with
+// protection or open questions can be reassessed"), and the one control that
+// would have released them was not rendered.
+export const ABANDONABLE = LIVE;
+
 /** What the panel shows for one assignment. Tests / policy appear ONLY when GitHub Actions reported them. */
 export function describeLink(link) {
   const chips = [];

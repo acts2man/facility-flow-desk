@@ -67,6 +67,30 @@ The following described the retired Base44 backend. Kept for historical context;
 
    **Don't assume ledger versions from MCP applies are UTC.** MCP stamped `20260930152034` (15:20:34) for an apply logged at **22:20:34 UTC**, which is Pacific daylight time, 7 hours behind UTC. Read a version as an ordering key, not a UTC timestamp. Name new files from current UTC (rule 3), which always sorts after a Pacific stamp from the same moment.
 
+**Who may WRITE a migration (owner decision 2026-12-02).** The AI developer writes migrations itself: `supabase/migrations/**` and
+`supabase/tests/**` are **`open`** tier in `infra/agent/lib/policy.mjs`, not `review`. Adding a feature normally needs a column, a table
+or a function, and holding every one of those for a person's approval stopped most tickets from ever being finished - TKT-01027, 01039,
+01056 and 01060 all stalled on exactly that. None of the rules above changed: a migration still reaches production **only** when a person
+merges it to `main`, the version must still be later than the live ledger max, and `apply_migration` over MCP is still forbidden.
+
+Two things still hold a migration, and both are read from the migration's own **text** at the release gate
+(`scripts/agent/lib/releasePolicy.mjs`), never from the agent's judgement:
+
+- it names a **billing object** (`accounting_invoice`, `accounting_payment`, `billing_profile`, `payer_alias`, `invoice_line_item`,
+  `collection_case`, `intercompany_transfer`, the engine's `generate_*invoice` / `claim_invoice_number` / `next_invoice_date` /
+  `run_late_fees`, recuperative or hold-notification objects) -> `FILE_PROTECTED`;
+- it is **destructive** (`drop table`, `drop schema`, `drop column`, `drop type`, `drop database`, `truncate`, `delete from`, or retyping
+  a column with `alter column ... type`) -> `DESTRUCTIVE_SCHEMA_CHANGE`. Adding is feature work; destroying is not, and before this
+  decision **nothing checked for it at all** - the blanket review tier was doing that job by accident.
+
+The billing check deliberately keys on the **path**, not on the review rule. It used to hang off
+`reviewReason(name).rule === "schema-change"`; once migrations left the review tier that condition could never be true again, which
+would have silently un-held every billing migration. `src/lib/__tests__/agentV1/changeTiers.test.js` pins that, and the destructive list,
+and that a migration is `open`.
+
+`scripts/lint-secure-by-default.mjs` and `scripts/lint-definer-grants.mjs` still run on every migration, and both live on paths the agent
+cannot edit, so a new table that is left open or a new definer function that `anon` can call still fails CI.
+
 Full record + the remaining held-PR sequence: [`docs/MIGRATION_CUTOVER_PLAN.md`](docs/MIGRATION_CUTOVER_PLAN.md). ([`docs/MIGRATION_CI_GATE.md`](docs/MIGRATION_CI_GATE.md) is **historical only** — the `apply-prod` design it describes was never used and has been removed.)
 
 **Keep this current:** if a PR changes how migrations or deploys work and this section doesn't mention it, the PR isn't finished.
@@ -973,7 +997,7 @@ lead-detail stepper, the mobile views and `nextBestAction` all follow.
 - **Lead-card fields (added 2026-10-12, pipeline revamp build 1).** `lead` gained `target_facility_id`, `is_transition` / `transition_from` / `transition_to`, `secondary_payer_alias_id`, `payer_notes`, `source_other`, `using_agent`, `agent_payment_type`, `agent_payment_amount`, and `lead_source_check` now also allows the four new Source names. They are display/record only. The allowed transition pairs and Source list live in `src/lib/leadCardFields.js`, mirrored by the migration's CHECKs, and a test fails if the two drift. **The `agent_payment_*` / `using_agent` fields are intentional groundwork:** Troy plans to connect them to agent payouts in a later build, once agent contracts are collected. Until that build, nothing may calculate or pay from them.
 - **Tentative hold (added 2026-10-12, pipeline revamp build 2).** `lead.target_room_id` / `target_bed_id` (NULL = room-only hold) / `expected_move_in_date`. It is a **note on the lead only**: it never creates an Assignment, never writes `bed.status`, and never feeds occupancy counts, billing, bookable openings or the room Mismatch flag (do NOT reuse the ReserveBedSheet pattern, which creates a `reserved` Assignment). The Vacancy Tracker shows each hold as **its own Tentative card** in the room's bed grid (sky blue `#e0f2fe`, dashed `#0284c7`, TENTATIVE pill, initials, name, status pill, "Move-in: <date>" or "Move-in date: not set"); bed tiles keep their real colors and the header shows "Tentative move-ins N" (cards on the board) separately from Occupied/Vacant. Shown while the lead is open, and hides it when `lead.status` is `placed` / `closed_lost` (derived, no cleanup job). CHECKs: bed requires room, room requires target home; trigger `lead_tentative_hold_validate` keeps the bed in the room and the room in the target home; trigger `lead_tentative_hold_audit` writes one `audit_log` row per set / changed / cleared. Pure helpers: `src/lib/tentativeHold.js`; the only write: `saveTentativeHold()` / the lead form (`Lead.update`). **Status (added 2026-10-13):** `lead.tentative_status` (8 values, CHECK `lead_tentative_status_check`, labels in `public.lead_tentative_status_label()`) and `tentative_status_other` (required non-blank only for `other`, NULL otherwise); a status needs a target room. The values and labels live in `TENTATIVE_STATUSES` in `src/lib/tentativeHold.js`; `tentativeHold.test.js` fails if the JS list, the CHECK and the label function drift. A status change lands in the same single audit row as the other hold fields.
 
-### MasterCare Long-Term lead track (added 2026-11-18; PR 1 data + rules, PR 2 the card)
+### MasterCare Long-Term lead track (added 2026-11-18; PR 1 data + rules, PR 2 the card, PR 3 the pipeline)
 
 > Migration `20261118145747_mc_lt_track_foundation.sql` (merged as #1065; live
 > objects verified 2026-11-18, ledger row `created_by = null`). Proof
@@ -1072,13 +1096,118 @@ sits on `/leads/:id` under the Next Best Action banner.
   **optional second argument** to `nextBestAction(lead, mcLt)` so an MC-LT lead's
   next step comes from the TRACK's stage. Called with one argument — which is
   every other call site — the output is byte-identical (tested across all eight
-  lead statuses). **The pipeline board and Work list are NOT wired**: PR 1
-  shipped only `mc_lt_track_get(lead_id)`, so a board row would cost one request
-  per row. A bulk reader is PR 3. `MobileLeadDetail` / `MobilePipeline` are also
-  not covered.
+  lead statuses). **The pipeline board and Work list were NOT wired by PR 2**:
+  PR 1 shipped only `mc_lt_track_get(lead_id)`, so a board row would have cost
+  one request per row. **PR 3 (below) adds the bulk reader and wires them.**
+  `MobileLeadDetail` / `MobilePipeline` are still not covered.
 - The card never writes `lead.status`, and `LeadDetail`'s old `StageActions`
   switch (which still branches on the retired `pre_assess_scheduled` codes) was
   left exactly as it was — a test pins both.
+
+**The pipeline board and the Work list (PR 3).** Migration
+`20261201040612_mc_lt_track_list.sql` adds **one SECURITY DEFINER READ** and
+nothing else — no table, no trigger, no policy, no cron job, no `DROP`. Proof
+`supabase/tests/mc_lt_track/02_pr3_track_list_rollback_test.sql` (run on live
+inside a transaction that ends in RAISE EXCEPTION: **31 PASS, 0 FAIL**, nothing
+persisted — the function, the four test leads and the forced track rows were all
+rolled back). Ledger max at the time: `20261118145747`.
+
+- **`public.mc_lt_track_list(p_lead_ids uuid[])`** answers a whole screen in ONE
+  call. It returns a row only for a lead that is MasterCare Long-Term
+  (`is_mc_lt_lead`, by CANONICAL — the check is never restated in this function)
+  **and** already has a track row, so a Recuperative, private-pay or no-payer id
+  in the array is simply **absent** rather than an error. That is what lets the
+  caller hand over every lead on screen.
+  - Columns: `lead_id`, `stage`, `stage_label`, `navigator_known_at`,
+    `wrap_submitted_at`, `wrap_approved_at`, `referral_sent_at`,
+    `last_attempt_at` (newest `followup_attempt` in `mc_lt_track_event`),
+    `stage_entered_at`. **No notes text and no navigator name, phone or email** —
+    a board chip needs the stage, not the payer's staff contact. A test pins the
+    signature, and the proof asserts those four names are absent from it.
+  - It is `stable`, takes **no `p_dry_run`** (there is nothing to dry-run), and
+    never mentions `public.lead`. **`lead.status` is not read or written**, and
+    `lead_status_check` and every `lead` trigger are untouched.
+  - **Access is the role half of `mc_lt_assert_access()`, word for word** — same
+    sentence, same `42501`, on the REAL `auth.uid()` (never
+    `effective_actor_uuid()`, which is for "who did it"). The per-lead half of
+    that helper cannot be used here because it RAISES for a non-MC-LT lead.
+    `revoke … from public, anon`; **execute for `authenticated` only**.
+  - Refuses a **null array** and **more than 500 ids** (both `22023`) — loudly,
+    never silently truncated. An empty array is allowed and returns nothing.
+  - PR 1's three tables keep their RLS, their (absent) policies and their
+    (absent) client grants exactly as they were; the proof re-checks all three.
+
+- **Front end.** `mcLtTrackList()` joins `src/lib/mcLongTermTrackApi.js` as the
+  **seventh** named RPC — `mcLongTermTrackCard.test.js`'s allow-list was edited
+  deliberately, so a new door cannot appear by accident. The hook is
+  [`src/hooks/useMcLtTrackList.js`](src/hooks/useMcLtTrackList.js); the chip is
+  [`src/components/pipeline/McLtStageChip.jsx`](src/components/pipeline/McLtStageChip.jsx),
+  painting the pure rule `pipelineChip()` in `mcLongTermTrackView.js`. The stage
+  list is **not** redefined anywhere here — it still comes from
+  `mcLongTermStages.js` (and `mc_lt_stage_label()` on the SQL side).
+- **One gate, the same one `LeadDetail` computes:** `canUseMcLtTrack()` on the
+  effective (impersonation-aware) PRIMARY functional role from `useAuth()`, plus
+  `isMCLongTermLead(lead, payerAliases)` per lead. Outside the five roles the
+  pipeline makes **no `mc_lt` request and not even the payer-alias read** (that
+  query is gated too), so such a login's page is exactly as it was. The RPC
+  enforces the same rules itself; the client gate only decides what is shown.
+- **ONE request per screen, however many leads.** `Pipeline.jsx` calls the hook
+  **once**, over its FULL lead set, and hands the result to the Board, the Work
+  list and Focus. The hook keys on the normalised id list (falsy dropped,
+  de-duplicated, **sorted**), so the Work list's name filter, stage filter and
+  sort — which only narrow or re-order rows already fetched — cannot cause a
+  second fetch. No MC-LT lead on the page means **no request at all**. The
+  per-lead reader `mc_lt_track_get` is never used on a list screen.
+- **The chip:** teal "MasterCare Long-Term: `<stage>`" when the track is
+  running; a quieter grey **"MC-LT: not started"** when the lead is on MasterCare
+  Long-Term but nobody has started its track (that is itself the thing to do);
+  **nothing at all** for any other payer. On a Work-list row it sits NEXT TO the
+  pipeline stage pill and never replaces it. Hover text adds how long the Wrap
+  packet has been with MasterCare and when it was last chased — never a
+  navigator or a note.
+- **"Not started" is suppressed on a FINISHED lead** (review fix, 2026-11-19).
+  `lead.status` `placed` or `closed_lost` **with no track** shows **no chip** —
+  there is nothing left to start, so the prompt would be noise. Still open (any
+  other status, **`on_hold_recheck` included** — a lead on hold is live work)
+  keeps the grey chip, and a lead that **has** a track keeps its stage chip
+  whatever its status, so a placed or closed lead that ran the track keeps its
+  history on screen. The rule is `pipelineChip({ isMcLt, entry, leadStatus })`
+  in `mcLongTermTrackView.js`; the suppressed set
+  (`CHIP_SUPPRESSED_LEAD_STATUSES`) is **derived** from `assessmentPipeline`'s
+  own `MAIN_STAGES` terminal flag plus the one `closed_lost` key (both side lanes
+  share `sideLane: true`, so that one cannot be derived), and the status is
+  normalised with `normalizeStatus`, so a retired legacy code is never read as
+  finished. `lead.status` is READ here and nowhere written. **Where it shows:**
+  a placed lead never reaches `PipelineCard` (the Board's Placed column renders
+  `PlacedCard`) and is excluded from Focus by `isFocusable`, so this matters on
+  the Board's Closed – Lost lane and in the Work list when someone picks Placed
+  or Closed – Lost in the stage dropdown.
+- **A non-MC-LT card is byte-identical to before this PR** (review fix,
+  2026-11-19). `PipelineCard` adds its flex wrapper **only** when `isMcLt` is
+  true; the care-level `Badge` is defined once (`careLevelBadge`) and rendered
+  bare otherwise. `PipelineWorkRow` adds no wrapper at all (the chip returns
+  null, so a suppressed chip leaves no empty element). Pinned by
+  `src/components/pipeline/__tests__/mcLtPipelineCardMarkup.test.jsx`, which
+  compares the SHA-256 of the whole rendered card against the **pre-PR
+  component's** render (baselines taken from merge-base `ba73691`; the file's
+  header has the command to regenerate them after an intentional change).
+- **Not changed:** `lead.status`, the board's columns, side lanes, drag-drop,
+  `MoveToMenu`, the SLA chip and the urgency sort, `StageActions`, the conversion
+  dialog, billing, payouts, any edge function. No cron job, task or email (those
+  are PR 4). **No new dependency.**
+- **Still out of scope:** `MobilePipeline` (a standalone flat list sharing no
+  component with the desktop board) and `MobileLeadDetail`. A test pins that
+  neither names the track.
+- Proofs: `src/lib/__tests__/mcLongTermTrackPipeline.test.js` (59 checks, each
+  rule pinned against the migration's own text),
+  `src/components/pipeline/__tests__/mcLtPipelineCardMarkup.test.jsx` (23
+  checks: the byte-identical baseline hashes, and all four chip cases on both
+  the card and the row) and
+  `src/components/__tests__/mcLtPipelineGate.client.test.jsx` (23 checks) — the
+  latter mounts the **real `/pipeline` page** in jsdom and counts requests,
+  because a server render proves nothing about fetching (React Query never
+  subscribes under `renderToString`, measured in PR 2). Breaking the gate fails
+  8 of those checks.
 
 **Sending the referral email from the card (added 2026-12-01; pending owner approval; not live until merged, the migration applied and the edge function deployed BY HAND).**
 Migration `20261201012000_mc_lt_referral_send.sql`, edge function `supabase/functions/mc-referral-send` (**not** in `config.toml`, so a merge does not deploy it; deploy with the default JWT check ON), shared rules `supabase/functions/_shared/mcReferralSend.ts` and `_shared/emailBatching.ts`, proof `supabase/tests/mc_lt_referral_send/01_rollback_test.sql` (BEGIN ... always RAISE; the migration text goes first in the same call).

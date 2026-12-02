@@ -33,6 +33,14 @@ export default function LiveTicketProgress({ onOpenThread }) {
     refetchInterval: 10000,
     refetchIntervalInBackground: false,
   });
+  const engineering = useQuery({
+    queryKey: ["ai-dev-overview"], refetchInterval: 15000,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("ai_developer_engineering_overview", {});
+      if (error) throw error;
+      return data || [];
+    },
+  });
   const supervision = useQuery({
     queryKey: ["ai-dev-supervision"],
     queryFn: async () => {
@@ -61,7 +69,7 @@ export default function LiveTicketProgress({ onOpenThread }) {
   const supervisionById = new Map(
     (Array.isArray(supervision.data) ? supervision.data : []).map(s => [s.link_id,s])
   );
-  const rows = activeTicketRows(data);
+  const rows = engineering.isSuccess ? activeTicketRows(data, engineering.data) : [];
   const pendingIds = rows
     .filter(row => row.link?.kind === "assess" &&
       ["sent", "accepted", "investigating"].includes(row.link.status) &&
@@ -105,8 +113,9 @@ export default function LiveTicketProgress({ onOpenThread }) {
         </span>
       </div>
       {error && <p className="text-sm text-destructive" role="alert">Ticket progress unavailable: {error.message}</p>}
+      {engineering.isError && <p className="text-sm text-destructive" role="alert">Could not load the current hold decisions.</p>}
       {syncError && <p className="text-xs text-amber-800" role="alert">GitHub synchronization needs attention: {syncError}. The ticket list will continue refreshing.</p>}
-      {!isLoading && !error && !rows.length && <p className="text-sm text-muted-foreground">No currently tracked help-ticket runs.</p>}
+      {!isLoading && engineering.isSuccess && !error && !rows.length && <p className="text-sm text-muted-foreground">No active help-ticket runs. Tickets waiting for a decision are in On Hold.</p>}
       {rows.map(row => {
         const progress = ticketProgress(row);
         const completion = ticketCompletion(row, progress, now);

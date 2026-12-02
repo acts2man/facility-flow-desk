@@ -8,7 +8,7 @@
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
-import { protectedReason, PROTECTED_TEST_GLOBS } from "../../../infra/agent/lib/policy.mjs";
+import { protectedReason, PROTECTED_TEST_GLOBS, changeTier, reviewReason } from "../../../infra/agent/lib/policy.mjs";
 
 const ROOT = path.resolve(__dirname, "../../..");
 const read = (f) => fs.readFileSync(path.join(ROOT, f), "utf8");
@@ -52,10 +52,13 @@ describe("TKT-01067: a ticket is not a how-to question because its author lacked
       "src/lib/__tests__/duplicateCheck.test.js",
     ];
     for (const f of changed) expect(protectedReason(f), f).toBeNull();
-    // and it deliberately changes NEITHER of the two protected files the complete fix would otherwise want
-    for (const f of ["supabase/migrations/20261029132630_duplicate_person_check.sql", "src/lib/permissions.js"]) {
-      expect(protectedReason(f), f).not.toBeNull();
-    }
+    // The permission map is still review tier: the agent may write it, a person
+    // merges it. The migration is OPEN tier since 2026-12-02 -- additive schema
+    // is ordinary feature work -- but THIS migration would still be held, by
+    // its own text, because it changes resident data handling; see the
+    // release-gate cases in agentV1/changeTiers.test.js.
+    expect(changeTier("supabase/migrations/20261029132630_duplicate_person_check.sql")).toBe("open");
+    expect(changeTier("src/lib/permissions.js")).toBe("review");
     expect(read("supabase/migrations/20261029132630_duplicate_person_check.sql")).toMatch(/hint\s*=\s*'duplicate_person'/);
   });
 
@@ -68,12 +71,19 @@ describe("TKT-01067: a ticket is not a how-to question because its author lacked
 });
 
 describe("a protected billing change: investigate yes, edit no, release no", () => {
-  it("the billing files such a fix would need are protected, by directory and by name", () => {
-    expect(protectedReason("src/components/billing/InvoiceForm.jsx")?.rule).toBe("sensitive-dir");
-    expect(protectedReason("src/lib/permissions.js")?.rule).toBe("hard-deny");
-    expect(protectedReason("supabase/migrations/20260101000000_anything.sql")?.rule).toBe("hard-deny");
-    for (const f of ["src/lib/payrollTotals.js", "src/lib/invoiceBalance.js", "src/components/payouts/PayoutRun.jsx"]) {
-      expect(protectedReason(f), f).not.toBeNull();
+  it("the billing files such a fix would need are protected, by effect", () => {
+    // Since 2026-12-01 the reason is the file's effect, not its folder or name.
+    expect(protectedReason("src/components/billing/InvoiceFormDialog.jsx")?.rule).toBe("billing-core");
+    expect(protectedReason("src/lib/invoiceBalance.js")?.rule).toBe("billing-core");
+    // A migration is open tier; what holds one is its TEXT, checked at the
+    // release gate (a billing object, or destructive DDL), not its path.
+    expect(changeTier("supabase/migrations/20260101000000_anything.sql")).toBe("open");
+    expect(reviewReason("src/lib/permissions.js")?.rule).toBe("oversight-control");
+    expect(protectedReason("src/lib/permissions.js")).toBeNull();
+    // And a payroll total or a payout screen is ordinary work now: neither
+    // creates, alters or halts a resident's invoice.
+    for (const f of ["src/lib/payrollTotals.js", "src/components/payouts/PayoutRun.jsx"]) {
+      expect(protectedReason(f), f).toBeNull();
     }
   });
 

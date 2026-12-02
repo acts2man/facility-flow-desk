@@ -50,6 +50,36 @@ export const MAX_FILES = 15;
 const PUSH_OK = /^git\s+push(?:\s+(?:-u|--set-upstream))?\s+origin\s+(?:HEAD|claude\/[A-Za-z0-9._\/-]+)\s*$/;
 const GH_OK = /^gh\s+(?:issue\s+(?:view|comment|edit|list)|pr\s+(?:view|list|diff|checks|create|comment)|run\s+(?:list|view)|repo\s+view)\b/;
 
+// REST on this repository's issues and pull requests.
+//
+// WHY THIS EXISTS (2026-12-01). GitHub answers every `gh` porcelain call for
+// issues and pull requests with a GraphQL 403 for Claude Code sessions ("GitHub
+// GraphQL is not available from Claude Code sessions; use the REST API"). Until
+// now this guard allowed ONLY that porcelain and explicitly denied `gh api`, so
+// from 2026-11-30 there was no route to reading an issue at all: the porcelain
+// was permitted here but refused by GitHub, and REST worked at GitHub but was
+// refused here. Seven assignments were lost to it. The run on issue #1297 tried
+// `gh api`, was denied, fell back to `gh issue view`, got the 403, and stopped
+// without doing anything - which was the correct behaviour and is why the
+// failure was silent.
+//
+// The allowance is deliberately shaped, not a blanket `gh api`:
+//   * this repository only;
+//   * only the endpoints an assignment needs - read an issue, its comments or
+//     its events, list pull requests, add a label, post a comment, open a
+//     draft pull request;
+//   * GET and POST only, which is what keeps closing, re-opening, editing a
+//     body, removing a label, merging and deleting out of reach without having
+//     to enumerate them;
+//   * the path must be LITERAL. This hook only ever sees the unexpanded command
+//     text, so `repos/$R/issues/$N` cannot be checked and is refused.
+const GH_API_REPO = "repos/acts2man/facility-flow-desk";
+const GH_API_OK = new RegExp(
+  "^gh\\s+api\\s+(?:(?:-X|--method)\\s+(?:GET|POST)\\s+)?[\"']?" +
+  GH_API_REPO.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") +
+  "/(?:issues/\\d+(?:/(?:comments|labels|events))?|pulls)(?:\\?[^\"'\\s]*)?[\"']?(?:\\s|$)",
+);
+
 export function decideBash({ command, branch, changedFiles = [], pushedFiles = [] }) {
   const raw = String(command ?? "");
   const draftScope = reviewedDraftScope(branch);
@@ -80,10 +110,17 @@ export function decideBash({ command, branch, changedFiles = [], pushedFiles = [
       if (bad) return deny(`${bad} is protected; revert it before committing`);
     }
     if (/^git\s+checkout\s+(-B|-b)\b/.test(words) && !/^git\s+checkout\s+(-B|-b)\s+claude\/[A-Za-z0-9._\/-]+(\s+\S+)?\s*$/.test(words)) return deny("create only claude/ branches");
-    if (/^gh\b/.test(words) && !GH_OK.test(words)) return deny("that gh command is not allowed (comments, labels, issue/pr views and `gh pr create --draft` only)");
-    if (/^gh\s+pr\s+create\b/.test(words) && !/--draft\b/.test(words)) return deny("pull requests must be drafts");
-    if (/^gh\s+issue\s+edit\b/.test(words) && !/^gh\s+issue\s+edit\s+\d+\s+(?:--add-label\s+\S+\s*)+$/.test(words)) return deny("issue edit may only add labels");
-    if (/\bgh\s+(pr\s+(merge|ready|review|close|edit)|api|secret|workflow|auth|release|repo\s+(delete|edit|fork))\b/.test(words)) return deny("that gh command is not allowed");
+    if (/^gh\s+api\b/.test(words)) {
+      if (!GH_API_OK.test(words)) return deny("gh api is limited to this repository's issues and pull requests, with the path written out in full (no shell variables): read an issue, its comments or events, list pulls, add a label, post a comment, or open a draft pull request");
+      if (/(?:^|\s)(?:-X|--method)\s+(?!GET\b|POST\b)/i.test(words)) return deny("gh api may only GET or POST: closing, editing, removing a label, merging and deleting are not available through the API");
+      if (/\/(?:merge|ccr)\b|\bgraphql\b|\/(?:secrets|actions|hooks|collaborators|branches|protection)\b/.test(words)) return deny("that gh api endpoint is not allowed");
+      if (/\/pulls\b/.test(words) && /(?:^|\s)-[fF]\s/.test(words) && !/draft=true/.test(words)) return deny("pull requests must be drafts");
+    } else {
+      if (/^gh\b/.test(words) && !GH_OK.test(words)) return deny("that gh command is not allowed (REST reads, labels and comments go through `gh api`; otherwise issue/pr views and `gh pr create --draft`)");
+      if (/^gh\s+pr\s+create\b/.test(words) && !/--draft\b/.test(words)) return deny("pull requests must be drafts");
+      if (/^gh\s+issue\s+edit\b/.test(words) && !/^gh\s+issue\s+edit\s+\d+\s+(?:--add-label\s+\S+\s*)+$/.test(words)) return deny("issue edit may only add labels");
+      if (/\bgh\s+(pr\s+(merge|ready|review|close|edit)|secret|workflow|auth|release|repo\s+(delete|edit|fork))\b/.test(words)) return deny("that gh command is not allowed");
+    }
   }
   return ok;
 }

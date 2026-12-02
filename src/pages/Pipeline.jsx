@@ -29,6 +29,9 @@ import {
 } from "@/components/ui/alert-dialog";
 import { canSkipToPlaced } from "@/lib/permissions";
 import { deletePendingActivationResident } from "@/lib/residentCleanup";
+import { useAuth } from "@/lib/AuthContext";
+import { isMCLongTermLead, canUseMcLtTrack } from "@/lib/mcLongTermTrack";
+import { useMcLtTrackList } from "@/hooks/useMcLtTrackList";
 import { getPendingActivationResidents } from "@/lib/pendingActivations";
 
 // The three pipeline views. Work list is the default; Board is the original
@@ -96,6 +99,40 @@ export default function Pipeline() {
   const { data: beds = [] } = useQuery({ queryKey: ["beds"], queryFn: () => base44.entities.Bed.list() });
   const { data: rooms = [] } = useQuery({ queryKey: ["rooms"], queryFn: () => base44.entities.Room.list() });
   const { data: facilities = [] } = useQuery({ queryKey: ["facilities"], queryFn: () => base44.entities.Facility.list() });
+
+  // ----- MasterCare Long-Term track (PR 3) -----------------------------------
+  //
+  // The SAME gate the lead page computes (src/pages/LeadDetail.jsx): the
+  // effective, impersonation-aware PRIMARY functional role from useAuth(), run
+  // through canUseMcLtTrack(), and isMCLongTermLead() per lead. Both halves must
+  // hold, exactly as on the card.
+  //
+  // A login outside the five roles makes NO request here — not the track read,
+  // and not even the payer-alias list, which is only needed to tell which leads
+  // are MasterCare Long-Term. For an allowed login the alias list is the query
+  // key the lead page already uses, so it is normally served from cache.
+  //
+  // The track itself is read ONCE for the whole page, over every lead, and the
+  // result is handed to the Board, the Work list and Focus. Filtering and
+  // sorting happen downstream of it, so they never cause a second request.
+  const { functionalRole: mcLtFunctionalRole } = useAuth();
+  const mcLtRoleOk = canUseMcLtTrack(mcLtFunctionalRole);
+
+  const { data: payerAliases = [] } = useQuery({
+    queryKey: ["payer-aliases"],
+    queryFn: () => base44.entities.PayerAlias.list(),
+    enabled: mcLtRoleOk,
+  });
+
+  // Every MasterCare Long-Term lead on the page, whether or not it has a track.
+  // Sorted and joined so the memo (and therefore the query key) is stable.
+  const mcLtLeadIds = useMemo(() => {
+    if (!mcLtRoleOk || payerAliases.length === 0) return [];
+    return leads.filter((l) => isMCLongTermLead(l, payerAliases)).map((l) => l.id).sort();
+  }, [mcLtRoleOk, leads, payerAliases]);
+
+  const mcLtLeadIdSet = useMemo(() => new Set(mcLtLeadIds), [mcLtLeadIds]);
+  const { byLead: mcLtByLead } = useMcLtTrackList(mcLtLeadIds, mcLtRoleOk);
 
   // Latest working_update per lead, and latest hold/closed reason per lead.
   // leadEvents is sorted newest-first, so the first hit per lead is the latest.
@@ -321,6 +358,8 @@ export default function Pipeline() {
       lead={lead}
       latestUpdate={latestUpdateByLead[lead.id]}
       laneReason={laneReasonByLead[lead.id]}
+      isMcLt={mcLtLeadIdSet.has(lead.id)}
+      mcLtEntry={mcLtByLead.get(lead.id)}
       onWorkingUpdate={setUpdateLead}
       onMoveStage={handleMoveStage}
       onMoveLane={handleMoveLane}
@@ -382,6 +421,8 @@ export default function Pipeline() {
         <PipelineWorkList
           leads={leads}
           laneReasonByLead={laneReasonByLead}
+          mcLtLeadIdSet={mcLtLeadIdSet}
+          mcLtByLead={mcLtByLead}
           onMoveStage={handleMoveStage}
           onMoveLane={handleMoveLane}
           pendingCount={pendingActivationResidents.length}
@@ -397,6 +438,8 @@ export default function Pipeline() {
         <PipelineFocus
           leads={leads}
           laneReasonByLead={laneReasonByLead}
+          mcLtLeadIdSet={mcLtLeadIdSet}
+          mcLtByLead={mcLtByLead}
           onMoveStage={handleMoveStage}
           onMoveLane={handleMoveLane}
         />

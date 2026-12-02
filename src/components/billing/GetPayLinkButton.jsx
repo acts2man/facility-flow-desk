@@ -4,10 +4,15 @@
  * pay/<token>) so it can be read to a family over the phone or pasted into a
  * message somebody writes themselves.
  *
- * COPY-ONLY, and that is the whole point of it existing separately from the
- * "Send Now" action next to it: this button emails nobody, texts nobody, and
- * does not touch the invoice row. It replaces hand-written INSERTs into
- * invoice_pay_link.
+ * EMAILS NOBODY, and that is the whole point of it existing separately from the
+ * "Send Now" action next to it: this button does not touch the invoice row. It
+ * replaces hand-written INSERTs into invoice_pay_link.
+ *
+ * It was copy-only until TKT-01060 asked for invoices to be textable. The
+ * "Text this link" section (<TextPayLinkPanel>) is mounted below the copy row
+ * and texts the SAME token rather than minting a second one. It renders nothing
+ * until an SMS provider is configured, so for now this really is still
+ * copy-only on screen.
  *
  * ONE COMPONENT, TWO SURFACES. Rendered in the invoice list row action cluster
  * (compact icon+label, `variant="row"`) and in the invoice detail drawer
@@ -30,6 +35,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { useToast } from "@/components/ui/use-toast";
 import { useAuth } from "@/lib/AuthContext";
+import TextPayLinkPanel from "@/components/billing/TextPayLinkPanel";
 import {
   canGeneratePayLink,
   getPayLinkEligibility,
@@ -210,6 +216,21 @@ export default function GetPayLinkButton({ invoice, variant = "row" }) {
                 Copy-only — nothing was emailed. This link stays valid until the
                 invoice is paid.
               </p>
+
+              {/*
+                TKT-01060: texting the SAME token this panel just minted, rather
+                than a second link for one debt. Renders nothing until an SMS
+                provider exists (SMS_FEATURE_ENABLED in src/lib/invoiceSms.js),
+                so today this changes no screen.
+              */}
+              <TextPayLinkPanel
+                invoice={invoice}
+                url={result.url}
+                allowed={allowed}
+                eligible={eligible}
+                eligibilityReason={reason}
+                isInsurance={result.isInsurance}
+              />
             </>
           )}
         </div>

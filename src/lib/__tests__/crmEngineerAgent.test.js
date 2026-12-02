@@ -44,7 +44,7 @@ describe("guard hook decisions", () => {
     expect(decideWrite({ filePath: "src/lib/baaStatus.js", ...onBranch("claude/x") }).allow).toBe(true);
   });
   it("refuses protected, outside, .git and unusual paths even on a claude/ branch; allows temp files", () => {
-    for (const f of ["src/components/billing/PniTransactionDialog.jsx", ".github/workflows/a.yml", ".claude/settings.json", "scripts/agent/hooks/guard.mjs", "supabase/migrations/x.sql", "package.json", "CLAUDE.md", "../etc/passwd", "/etc/passwd", ".git/config"])
+    for (const f of ["src/components/billing/PniTransactionDialog.jsx", ".github/workflows/a.yml", ".claude/settings.json", "scripts/agent/hooks/guard.mjs", "package.json", "CLAUDE.md", "../etc/passwd", "/etc/passwd", ".git/config"])
       expect(decideWrite({ filePath: f, ...onBranch("claude/x") }).allow, f).toBe(false);
     expect(decideWrite({ filePath: path.join(os.tmpdir(), "scratch.txt"), ...onBranch("main") }).allow).toBe(true);
   });
@@ -61,7 +61,7 @@ describe("guard hook decisions", () => {
     for (const c of bad) expect(decideBash({ command: c, branch: "claude/x", changedFiles: [], pushedFiles: [] }).allow, c).toBe(false);
   });
   it("bash: commit and push are refused while any changed file is protected", () => {
-    expect(decideBash({ command: "git commit -am x", branch: "claude/x", changedFiles: ["src/lib/ok.js", "src/lib/paymentRules.js"] }).allow).toBe(false);
+    expect(decideBash({ command: "git commit -am x", branch: "claude/x", changedFiles: ["src/lib/ok.js", "src/lib/invoiceBalance.js"] }).allow).toBe(false);
     expect(decideBash({ command: "git push -u origin HEAD", branch: "claude/x", pushedFiles: ["src/lib/ok.js", ".github/workflows/x.yml"] }).allow).toBe(false);
     expect(decideBash({ command: "git push -u origin HEAD", branch: "main", pushedFiles: [] }).allow).toBe(false);
   });
