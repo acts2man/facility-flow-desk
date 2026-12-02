@@ -2,6 +2,12 @@ import React, { createContext, useContext, useState, useCallback, useRef } from 
 import { useNavigate } from "react-router-dom";
 import { supabase } from "@/lib/supabaseClient";
 import { resolveScreenPath } from "./screenRoutes";
+import {
+  OPEN,
+  loadPresence,
+  nextPresence,
+  savePresence,
+} from "@/lib/assistantPresence";
 
 // Display-only welcome. Marked with `welcome: true` so it is rendered in the
 // thread but NEVER sent to the stateless edge function.
@@ -36,7 +42,12 @@ function toOutgoing(messages) {
 export function AssistantProvider({ children }) {
   const navigate = useNavigate();
   const [messages, setMessages] = useState([WELCOME_MESSAGE]);
-  const [isOpen, setIsOpen] = useState(false);
+  // Where the assistant sits: "bubble" | "open" | "docked". Read once, lazily,
+  // so a blocked or empty localStorage just yields the first-visit bubble.
+  const [presence, setPresenceState] = useState(() =>
+    loadPresence(typeof window === "undefined" ? null : window.localStorage)
+  );
+  const isOpen = presence === OPEN;
   const [isSending, setIsSending] = useState(false);
   // Guard against overlapping sends.
   const sendingRef = useRef(false);
@@ -53,9 +64,26 @@ export function AssistantProvider({ children }) {
     });
   }, []);
 
-  const open = useCallback(() => setIsOpen(true), []);
-  const close = useCallback(() => setIsOpen(false), []);
-  const toggle = useCallback(() => setIsOpen((v) => !v), []);
+  // One writer for the state, so remembering it can never be forgotten at a
+  // call site. Closing and dismissing both land on the edge tab, and that
+  // choice is sticky: nothing here ever returns to the bubble.
+  const applyPresence = useCallback((action) => {
+    setPresenceState((current) => {
+      const next = nextPresence(current, action);
+      if (next !== current) {
+        savePresence(typeof window === "undefined" ? null : window.localStorage, next);
+      }
+      return next;
+    });
+  }, []);
+
+  const open = useCallback(() => applyPresence("open"), [applyPresence]);
+  const close = useCallback(() => applyPresence("close"), [applyPresence]);
+  const dismiss = useCallback(() => applyPresence("dismiss"), [applyPresence]);
+  const toggle = useCallback(
+    () => applyPresence(isOpen ? "close" : "open"),
+    [applyPresence, isOpen]
+  );
 
   // Co-navigation: for each navigate action, jump to the mapped route (panel
   // stays open) and drop a subtle system chip into the thread. Unmappable
@@ -110,10 +138,12 @@ export function AssistantProvider({ children }) {
 
   const value = {
     messages,
+    presence,
     isOpen,
     isSending,
     open,
     close,
+    dismiss,
     toggle,
     sendMessage,
   };

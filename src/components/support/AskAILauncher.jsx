@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React from "react";
 import { Sparkles, PanelRightOpen } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -6,14 +6,15 @@ import { useAssistant } from "@/components/assistant/AssistantContext";
 
 // Launcher for the docked AI assistant. The chat itself lives in the
 // layout-level DockedAssistant (so it persists across routes and can
-// co-navigate); this tab just opens it. Auto-opens the panel when the user
-// lands on the "Ask AI" tab.
+// co-navigate); this tab just opens it.
+//
+// It deliberately does NOT open the panel by itself. It used to call open()
+// in an unconditional effect, so landing on this tab once pinned the panel
+// over every page in the CRM until it was closed by hand. Opening the
+// assistant is the user's choice: the button below, the bottom-right bubble,
+// or the right-edge tab.
 export default function AskAILauncher() {
   const { open, isOpen } = useAssistant();
-
-  useEffect(() => {
-    open();
-  }, [open]);
 
   return (
     <Card className="max-w-2xl">
