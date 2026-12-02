@@ -33,7 +33,6 @@ begin
   select count(*) into resA from public.resident;
   select count(*) into cnt from public.resident r where not exists (select 1 from public.assignment a join public.bed b on b.id=a.bed_id join public.room rm on rm.id=b.room_id where a.resident_id=r.id and a.status='active' and rm.facility_id = f1);
   res := res || ('A readable residents=' || resA || '; of those NOT assigned to her home (expect 0)=' || cnt);
-  begin update public.resident set updated_at = now() where id not in (select id from public.resident where true) ; exception when others then null; end;
   reset role;
   perform pg_temp.as_user((select uid from lu where label='B'));
   select count(*) into resB from public.resident;
