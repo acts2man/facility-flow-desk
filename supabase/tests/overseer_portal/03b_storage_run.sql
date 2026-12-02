@@ -85,9 +85,5 @@ begin
   begin delete from storage.objects where bucket_id = 'resident-documents' and name = (select name from storage.objects where bucket_id = 'resident-documents' limit 1); get diagnostics n = row_count; res := res || ('A deletes a resident file: rows=' || n || ' (0 expected)'); exception when others then res := res || ('PASS A delete refused ' || sqlstate); end;
   begin update storage.objects set name = name where bucket_id = 'resident-documents' and name = (select name from storage.objects where bucket_id = 'resident-documents' limit 1); get diagnostics n = row_count; res := res || ('A replaces a resident file: rows=' || n || ' (0 expected)'); exception when others then res := res || ('PASS A replace refused ' || sqlstate); end;
   reset role;
-  -- PASS lines are shortened so the whole report fits in one tool answer; every other line (FAIL, MISMATCH, counts) is shown in full.
-  raise exception E'PART 1 - WALKTHROUGH, STORAGE, MIGRATION 2, MAR AUDIT (rolled back; PASS lines shortened)\n%\n\nPART 2 - DATABASE LOCKS (rolled back)\n%\n\nPART 3 - FILE STORAGE LOCKS (rolled back; PASS lines shortened)\n%',
-    (select string_agg(case when l like 'PASS%' then left(l, 58) else left(l, 230) end, E'\n' order by i) from unnest(string_to_array((select v from tt where k = 'res1'), E'\n')) with ordinality as x(l, i)),
-    (select v from tt where k = 'res2'),
-    (select string_agg(case when l like 'PASS%' then left(l, 58) else left(l, 230) end, E'\n' order by i) from unnest(res) with ordinality as x(l, i));
+  insert into tt values ('res3', array_to_string(res, E'\n'));
 end $t$;
