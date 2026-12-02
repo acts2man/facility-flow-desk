@@ -40,8 +40,8 @@ function walk(dir, out = []) {
 }
 
 describe("migration identity", () => {
-  it("is stamped after the live ledger max (20261202080000), main's newest file and the highest open-PR version (20261203130000, #1274)", () => {
-    expect(MIG_FILE.slice(0, 14) > "20261203130000").toBe(true);
+  it("is stamped after the live ledger max (20261202100000), main's newest file and the highest other open-PR version (20261203120100, #1290)", () => {
+    expect(MIG_FILE.slice(0, 14) > "20261203120100").toBe(true);
   });
   it("shares its 14-digit version with no other migration", () => {
     const v = MIG_FILE.slice(0, 14);
