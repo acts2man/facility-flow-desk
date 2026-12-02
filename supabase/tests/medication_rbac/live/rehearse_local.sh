@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # LOCAL REHEARSAL of the live dry-run batch on a THROWAWAY cluster. Nothing touches Supabase.
 #   bash supabase/tests/medication_rbac/live/rehearse_local.sh        (as root it re-runs itself as `nobody`)
-# 1. builds the batch, 2. runs it exactly as the Supabase tool would (ONE simple query), 3. checks it ended in the planned error and
-# changed NOTHING, 4. compares every matrix cell with the earlier proof, 5. breaks the batch seven ways and checks each stop.
+# 1. builds the batch, 2. runs it exactly as the Supabase tool would (ONE simple query), 3. checks it ended in the planned error, changed
+# NOTHING, and that the report is small enough to come back whole, 4. compares every matrix cell with the earlier proof,
+# 5. breaks the batch fifteen ways (N1-N11, with N2b, N8a-c and N9b) and checks each stop.
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/../../../.." && pwd)"; L="$REPO/supabase/tests/medication_rbac/live"; T="$REPO/supabase/tests/medication_rbac"
 if [ "$(id -u)" = 0 ]; then
   OUTD="${OUTD:-/tmp/rbac-live-out}"; rm -rf "$OUTD"; mkdir -p "$OUTD"; bash "$L/build_live_batch.sh" "$OUTD" > "$OUTD/build.log"
-  # VARIANT 1: the soft deadline set to 0 s. VARIANT 2: the planned final error removed from the run text. Both are rebuilt WITH matching hashes.
-  for v in deadline0 noraise; do rm -rf "$OUTD/src_$v"; mkdir -p "$OUTD/src_$v"; cp "$L"/*.sql "$OUTD/src_$v/"; done
+  # VARIANT: the soft deadline set to 0 s, rebuilt WITH matching hashes (so only the deadline is "wrong")
+  rm -rf "$OUTD/src_deadline0"; mkdir -p "$OUTD/src_deadline0"; cp "$L"/*.sql "$OUTD/src_deadline0/"
   sed -i 's/if secs > 40 then/if secs > 0 then/' "$OUTD/src_deadline0/20_scaffold.sql"
-  grep -v "raise exception '%', rep using errcode = 'P0777';" "$L/30_run.sql" > "$OUTD/src_noraise/30_run.sql"
-  for v in deadline0 noraise; do LIVE_SRC="$OUTD/src_$v" bash "$L/build_live_batch.sh" "$OUTD/variant_$v" > "$OUTD/variant_$v.log"; done
+  LIVE_SRC="$OUTD/src_deadline0" bash "$L/build_live_batch.sh" "$OUTD/variant_deadline0" > "$OUTD/variant_deadline0.log"
   chmod -R a+rwX "$OUTD"
   exec su -s /bin/bash nobody -c "REPO='$REPO' OUTD='$OUTD' bash '$L/rehearse_local.sh'"
 fi
@@ -34,33 +34,50 @@ snap() { q -c "select md5(coalesce((select string_agg(x, '|' order by x) from (
     union all select 'trg:' || tgname from pg_trigger where not tgisinternal and tgrelid in ('public.medication'::regclass, 'public.medication_log'::regclass)
     union all select 'priv:' || has_table_privilege('authenticated', 'public.medication', 'DELETE')::text) s), ''))"; }
 BASE="$(snap)"; echo "baseline state hash: $BASE"
-run() { q -c "$(cat "$1")" 2>&1 | grep -E '^ERROR' | head -1 | cut -c1-400 || true; }
+run() { { q -c "$(cat "$1")" 2>&1 || true; } | { grep -m1 -E '^ERROR' || true; } | cut -c1-400; }
 fullrun() { q -c "$(cat "$1")" > "$2" 2>&1 || true; }
 
 echo; echo "=== 1. THE REAL BATCH, run as one simple query (how the Supabase tool sends it)"
 fullrun "$B" "$OUTD/result.txt"
-head -c 200 "$OUTD/result.txt" | head -2; echo "..."
 echo "   FINISHED CORRECTLY lines: $(grep -c 'FINISHED CORRECTLY' "$OUTD/result.txt" || true)   END OF REPORT lines: $(grep -c 'END OF REPORT' "$OUTD/result.txt" || true)   ERROR lines: $(grep -c '^ERROR' "$OUTD/result.txt" || true)"
 echo "   state hash after the run: $(snap)  ($( [ "$(snap)" = "$BASE" ] && echo UNCHANGED || echo '*** CHANGED ***'))"
+FM="$(md5sum "$B" | cut -d' ' -f1)"; G0="$(md5sum "$L/00_guard.sql" | cut -d' ' -f1)"; BS="$(perl -0pe 's/\n+\z//' "$L/05_bootstrap.sql" | md5sum | cut -d' ' -f1)"
+getv() { { grep -m1 -F "$1" "$OUTD/result.txt" || true; } | sed 's/^[^:]*: //'; }
+echo "   file md5 $FM"
+echo "   delivered WHOLE : $(getv 'delivered WHOLE')"
+echo "   delivered CORE  : $(getv 'delivered CORE')"
+echo "   chars before/after the core: $(getv 'delivered chars BEFORE') // $(getv 'delivered chars AFTER')"
+echo "   part-0 span md5 : $(getv 'delivered PART 0 md5') (file $G0)"
+echo "   bootstrap span  : $(getv 'delivered BOOTSTRAP md5') (file $BS)"
+echo "   elapsed (the batch's own clock): $(getv 'elapsed seconds since the batch started') s"
+RB="$(sed -n '/^ERROR:  MEDICATION-RBAC LIVE DRY RUN FINISHED/,/^END OF REPORT/p' "$OUTD/result.txt" | wc -c)"
+echo "   the report is $RB bytes; everything the tool would return (all notices, message, context) is $(wc -c < "$OUTD/result.txt") bytes; lines after END OF REPORT: $(sed -n '/^END OF REPORT/,$p' "$OUTD/result.txt" | wc -l)"
 
-echo "   delivered text, as the server received it: $(grep -o 'delivered batch text[^:]*: [0-9]* chars, md5 [0-9a-f]*' "$OUTD/result.txt" | sed 's/.*chars, //')   file md5: $(md5sum "$B" | cut -d' ' -f1)   -> $( [ "$(grep -o 'chars, md5 [0-9a-f]*' "$OUTD/result.txt" | head -1 | sed 's/.*md5 //')" = "$(md5sum "$B" | cut -d' ' -f1)" ] && echo 'IDENTICAL' || echo '*** DIFFERENT ***')"
-echo "   elapsed (from the batch's own clock): $(grep -o 'elapsed seconds since the batch started: [0-9.]*' "$OUTD/result.txt" | sed 's/.*: //') s"
 echo; echo "=== 2. every matrix cell vs the earlier proof (S0 and S2, the 20 shared seats x the 21 shared cases)"
 python3 - "$OUTD/result.txt" "$T/PROOF_RESULT_local.txt" <<'PY'
 import re,sys
 new=open(sys.argv[1]).read().split('\n'); old=open(sys.argv[2]).read().split('\n')
-def mat(lines,start_pat,width,ncol,stop_pat=None):
-    i=next(k for k,l in enumerate(lines) if re.search(start_pat,l)); out={}
-    for l in lines[i+2:]:
+def mat_new(pat):
+    i=next(k for k,l in enumerate(new) if re.search(pat,l)); out={}
+    for l in new[i+2:]:
+        m=re.match(r'^(.*) <= (.*)$',l)
+        if not m:
+            if out: break
+            continue
+        cells=[c.strip() for c in re.findall('.{3}',m.group(1).ljust(3*22))]
+        for seat in [x.strip() for x in m.group(2).split(',')]: out[seat]=cells
+    return out
+def mat_old(pat):
+    i=next(k for k,l in enumerate(old) if re.search(pat,l)); out={}
+    for l in old[i+2:]:
         m=re.match(r'^(\d+)\s+(\S+)\s*\| (.*)$',l)
         if not m:
             if out: break
             continue
-        cells=[l2.strip() for l2 in re.findall('.{%d}'%width, m.group(3).ljust(width*ncol))]
-        out[m.group(2)]=cells
+        out[m.group(2)]=[c.strip() for c in re.findall('.{8}',m.group(3).ljust(8*21))]
     return out
-n0=mat(new,r'^== MATRIX S0_live_today',9,22); n2=mat(new,r'^== MATRIX S2_with_pr_c',9,22)
-o0=mat(old,r'^##### MATRIX S0_live_today',8,21); o2=mat(old,r'^##### MATRIX S2_with_pr_c',8,21)
+n0=mat_new(r'^== 5\. MATRIX S0_live_today'); n2=mat_new(r'^== 2\. MATRIX S2_with_pr_c')
+o0=mat_old(r'^##### MATRIX S0_live_today'); o2=mat_old(r'^##### MATRIX S2_with_pr_c')
 bad=0; tot=0
 for name,(a,b) in {'S0':(n0,o0),'S2':(n2,o2)}.items():
     for seat in a:
@@ -72,15 +89,13 @@ print(f'   seats compared: {len([s for s in n0 if s in o0])}   cells compared: {
 print('   seats only in the new run:',[s for s in n0 if s not in o0],' only in the old:',[s for s in o0 if s not in n0])
 PY
 
-echo; echo "=== 3. the report the batch prints (everything but the matrices)"
-grep -v -E '^[0-9]+ +[a-zA-Z_]+ +\| ' "$OUTD/result.txt" | grep -v '^ord ' | head -90
+echo; echo "=== 3. the whole report exactly as the batch prints it"
+sed -n '/^ERROR:  MEDICATION-RBAC LIVE DRY RUN FINISHED/,/^END OF REPORT/p' "$OUTD/result.txt" | cut -c1-200
 
 echo; echo "=== 4. BREAK THE BATCH FIFTEEN WAYS (N1-N11, with N2b, N8a-c and N9b). Each must stop with its own message and leave the database exactly as it was."
 chk() { echo "   -> state: $([ "$(snap)" = "$BASE" ] && echo UNCHANGED || echo '*** CHANGED ***')"; }
 neg() { echo "[$1]"; }
-# N1 text altered but constants left alone
 neg "N1 one byte of my migration changed (constants untouched)"; sed 's/medication_select/medication_selecT/' "$B" > "$W/n1.sql"; run "$W/n1.sql" | cut -c1-260; chk
-# N2 only the sha256 constant is wrong (md5 still right)
 neg "N2 sha256 constant wrong, md5 right"; python3 - "$B" "$W/n2.sql" <<'PY'
 import re,sys
 s=open(sys.argv[1]).read(); ms=list(re.finditer(r"\$rbac_t\$, '([0-9a-f]{32})', '([0-9a-f]{64})'\);",s)); m=ms[-1]
@@ -88,41 +103,33 @@ bad=('0' if m.group(2)[0]!='0' else '1')+m.group(2)[1:]
 open(sys.argv[2],'w').write(s[:m.start(2)]+bad+s[m.end(2):])
 PY
 run "$W/n2.sql" | cut -c1-300; chk
-neg "N2b md5 constant wrong, sha256 right"; python3 - "$B" "$W/n2b.sql" <<'PY2'
+neg "N2b md5 constant wrong, sha256 right"; python3 - "$B" "$W/n2b.sql" <<'PY'
 import re,sys
 s=open(sys.argv[1]).read(); ms=list(re.finditer(r"\$rbac_t\$, '([0-9a-f]{32})', '([0-9a-f]{64})'\);",s)); m=ms[-1]
 bad=('0' if m.group(1)[0]!='0' else '1')+m.group(1)[1:]
 open(sys.argv[2],'w').write(s[:m.start(1)]+bad+s[m.end(1):])
-PY2
+PY
 run "$W/n2b.sql" | cut -c1-200; chk
-# N3 another session holds a lock on medication
 neg "N3 another session has medication locked"; (psql -h "$W/run" -p "$P" -U postgres -d t -X -q -c "begin; lock table public.medication in access share mode; select pg_sleep(8); commit;" >/dev/null 2>&1 &) ; sleep 2
 run "$B" | cut -c1-260; sleep 7; chk
-# N4 too few borrowable logins
 neg "N4 only 3 borrowable logins"; q -c "update public.user_profile set is_active = false where email in ('pool1@rehearsal.test','pool2@rehearsal.test','pool3@rehearsal.test','pool4@rehearsal.test','pool5@rehearsal.test')" >/dev/null
 run "$B" | cut -c1-260; q -c "update public.user_profile set is_active = true where email like 'pool%@rehearsal.test'" >/dev/null; chk
-# N5 an overseer function already exists
 neg "N5 overseer__role() already exists"; q -c "create function public.overseer__role() returns text language sql as 'select 1::text'" >/dev/null
 run "$B" | cut -c1-260; q -c "drop function public.overseer__role()" >/dev/null; chk
-# N6 ledger max not earlier than my stamp
 neg "N6 ledger already holds a later version"; q -c "insert into supabase_migrations.schema_migrations values ('20261204000001','later',null)" >/dev/null
 run "$B" | cut -c1-260; q -c "delete from supabase_migrations.schema_migrations where version = '20261204000001'" >/dev/null; chk
-# N7 the planned final error is MISSING from a text whose hash is consistent (a batch that finishes without erroring): must NOT commit
-neg "N7 planned final RAISE missing, hashes consistent (the batch runs to the end and then tries to commit)"; run "$OUTD/variant_noraise/medication_rbac_live_batch.sql" | cut -c1-260; chk
-# N8 a typo inside each HARNESS file, constants untouched: must be caught by the hash check, which must NAME the file
+# N7 the planned final error is MISSING from the (unhashed) bootstrap: the batch runs to the end and then tries to commit. Must NOT commit.
+neg "N7 planned final RAISE missing (the batch runs to the end and then tries to commit)"; grep -v "using errcode = 'P0777'" "$B" > "$W/n7.sql"; echo "   raise lines left: $(grep -c "using errcode = 'P0777'" "$W/n7.sql" || true)"; run "$W/n7.sql" | cut -c1-260; chk
 for spec in "a:scaffold:s/rollback this attempt/rollback this attemp/" "b:run:s/FINISHED CORRECTLY (rolled back/FINISHED CORRECTLY (rolled bak/" "c:preflight:s/need at least 5/need at least 4/"; do
   id="${spec%%:*}"; rest="${spec#*:}"; want="${rest%%:*}"; expr="${rest#*:}"
   neg "N8$id typo inside the $want text"; sed "$expr" "$B" > "$W/n8$id.sql"
   q -c "$(cat "$W/n8$id.sql")" > "$W/n8$id.out" 2>&1 || true
   { grep -m1 -E '^ERROR' "$W/n8$id.out" | cut -c1-120; } || true; echo "   texts named by the check: $({ grep -E '^  (preflight|scaffold|run|mine|ovr_[a-z0-9_]+):' "$W/n8$id.out" || true; } | cut -d: -f1 | tr -d ' ' | tr '\n' ' ')(expected: $want)"; chk
 done
-# N9 a typo in part 0 that weakens the lock timeout, and N10 a guard that was never armed: the BOOTSTRAP must notice (part 0 itself is not hashed)
 neg "N9 lock_timeout typo in part 0 (9s instead of 3s)"; sed "s/set local lock_timeout = '3s';/set local lock_timeout = '9s';/" "$B" > "$W/n9.sql"; run "$W/n9.sql" | cut -c1-200; chk
 neg "N9b statement_timeout typo in part 0 (120s instead of 50s)"; sed "s/set local statement_timeout = '50s';/set local statement_timeout = '120s';/" "$B" > "$W/n9b.sql"; run "$W/n9b.sql" | cut -c1-200; chk
 neg "N10 commit guard never armed (the insert that arms it is missing)"; sed 's/^insert into commit_guard values (1);$//' "$B" > "$W/n10.sql"; run "$W/n10.sql" | cut -c1-200; chk
-# N11 the soft deadline (variant built with a 0 s limit, hashes consistent)
 neg "N11 soft deadline reached (variant with a 0 s limit)"; run "$OUTD/variant_deadline0/medication_rbac_live_batch.sql" | cut -c1-260; chk
-# N12 the claim the design rests on: statement_timeout is per statement, but a DO block is ONE statement
 echo "[N12 statement_timeout semantics on this server: $(q -c 'show server_version')]"
 q -c "set local statement_timeout = '1s'; select pg_sleep(0.6); select pg_sleep(0.6); select pg_sleep(0.6); select 'three 0.6 s statements = 1.8 s finished under a 1 s statement_timeout'" 2>&1 | tail -1 || true
 t1=$(date +%s.%N); { q -c "set local statement_timeout = '2s'; do \$a\$ begin execute 'do \$b\$ begin perform pg_sleep(5); end \$b\$'; end \$a\$;" 2>&1 || true; } | grep -m1 ERROR | cut -c1-120; t2=$(date +%s.%N); echo "   nested DO with a 5 s sleep stopped after $(python3 -c "print(round($t2-$t1,1))") s under a 2 s statement_timeout"

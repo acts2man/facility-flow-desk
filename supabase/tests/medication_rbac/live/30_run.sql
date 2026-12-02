@@ -1,11 +1,12 @@
 -- LIVE DRY RUN, part 3 of 4: the run. Always ends in ONE planned error (SQLSTATE P0777) whose text starts
 --   "MEDICATION-RBAC LIVE DRY RUN FINISHED CORRECTLY (rolled back, nothing persisted)".
+-- This text does NOT raise the error itself: it stores the report in rbac_report and the bootstrap raises it (a short error context).
 -- Any other ending means something stopped it; every ending rolls the whole batch back (see the commit guard in part 0).
 do $run$
 declare
   pool_ids uuid[]; pool_em text[]; npool int; nlogin int; npass int; i int; p int; nrun int; rec record;
   f1 uuid; f2 uuid; hn1 text; hn2 text; r1 uuid; r2 uuid; r3 uuid; r3_kind text;
-  rep text := ''; v text;
+  rep text := ''; v text; q text; rq text; qs int; qe int; p15 int; ln int;
 begin
   -- A. Read-only: who to borrow, which two homes, which residents. (The 7 logins with no functional role are NOT in the pool.)
   select array_agg(id order by created_at, id), array_agg(email order by created_at, id) into pool_ids, pool_em from (
@@ -117,21 +118,27 @@ begin
   v := rbac_t.relabel(array['exec', 'overseerA']);
 
   perform rbac_t.check_deadline('before the report');
-  -- H. The report.
-  insert into pf_echo (k, v) values ('delivered batch text, as the server received it (compare with the whole-batch hash in constants.txt)',
-    format('%s chars, md5 %s, sha256 %s', length(current_query()), md5(current_query()), encode(sha256(convert_to(current_query(), 'UTF8')), 'hex')));
+  -- H. The report. Stored here, raised by the bootstrap. Order: the answers first (changes, S2, audit, catalogue), the context last.
   insert into pf_echo (k, v) values ('elapsed seconds since the batch started', round(extract(epoch from clock_timestamp() - (select t0 from pg_temp.batch_clock)), 1)::text);
+  -- the end markers also appear inside this very code, so they are searched from the END of the delivered text (reverse + strpos)
+  q := current_query(); rq := reverse(q); ln := length(q);
+  qs := strpos(q, '-- LIVE DRY RUN, part 0 of 4');
+  qe := ln - strpos(rq, reverse('end $boot$;')) - length('end $boot$;') + 2 + length('end $boot$;') - 1;
+  p15 := ln - strpos(rq, reverse('-- LIVE DRY RUN, part 1.5 of 4')) - length('-- LIVE DRY RUN, part 1.5 of 4') + 2;
+  insert into pf_echo (k, v) values
+    ('delivered WHOLE', format('%s chars, md5 %s', ln, md5(q))),
+    ('delivered CORE (first marker .. end of bootstrap)', case when qs > 0 and qe > qs then format('%s chars, md5 %s', qe - qs + 1, md5(substr(q, qs, qe - qs + 1))) else 'markers not found' end),
+    ('delivered chars BEFORE the core / first 100', format('%s / %s', greatest(qs - 1, 0), replace(left(q, least(greatest(qs - 1, 0), 100)), E'\n', '~'))),
+    ('delivered chars AFTER the core / first 100', format('%s / %s', greatest(ln - qe, 0), replace(left(substr(q, qe + 1), 100), E'\n', '~'))),
+    ('delivered PART 0 md5 (= 00_guard.sql)', case when qs > 0 then md5(substr(q, qs, strpos(q, 'create temp table rbac_texts') - qs)) else 'n/a' end),
+    ('delivered BOOTSTRAP md5 (= 05_bootstrap.sql minus last newline)', case when p15 > 0 and qe > p15 then md5(substr(q, p15, qe - p15 + 1)) else 'n/a' end);
   rep := E'MEDICATION-RBAC LIVE DRY RUN FINISHED CORRECTLY (rolled back, nothing persisted)\n';
-  rep := rep || E'\n== PRE-FLIGHT AND HASHES\n';
-  for rec in select * from pf_echo order by ord loop rep := rep || rec.k || ': ' || rec.v || E'\n'; end loop;
-  rep := rep || E'\n== WHAT THE SETUP WROTE, SUMMED OVER ALL 7 RELABELS (3 passes x 2 states + the audit seats; later relabels delete the earlier TEST rows; all rolled back)\n';
-  for rec in select what, sum(n) s, min(ord) mo from rbac_t.log group by what order by min(ord) loop rep := rep || rec.what || ': ' || rec.s || E'\n'; end loop;
-  rep := rep || E'\n== MATRIX S0_live_today  (rN = N rows seen, ok = insert allowed, nK = K rows touched, X = refused 42501)\n' || array_to_string(array(select * from rbac_t.matrix('S0_live_today')), E'\n');
-  rep := rep || E'\n\n== MATRIX S2_with_pr_c\n' || array_to_string(array(select * from rbac_t.matrix('S2_with_pr_c')), E'\n');
-  rep := rep || E'\n\n== CHANGES S0 -> S2 (CHG = at least one case in that table/command differs)\n' || array_to_string(array(select * from rbac_t.totals('S0_live_today', 'S2_with_pr_c')), E'\n')
+  rep := rep || E'\n== 1. CHANGES S0 -> S2 (CHG = at least one case in that table/command differs)\n' || array_to_string(array(select * from rbac_t.totals('S0_live_today', 'S2_with_pr_c')), E'\n')
               || E'\n' || array_to_string(array(select * from rbac_t.grid('S0_live_today', 'S2_with_pr_c')), E'\n');
-  rep := rep || E'\n\n== MAR AUDIT RE-CHECK (S2)\n' || array_to_string(array(select * from rbac_t.audit_check()), E'\n');
-  rep := rep || E'\n\n== CATALOGUE IN S2\n';
+  rep := rep || E'\n\n== 2. MATRIX S2_with_pr_c (after the overseer fragments and my migration)\n' || array_to_string(array(select * from rbac_t.matrix('S2_with_pr_c')), E'\n')
+              || E'\ncases: ' || rbac_t.legend() || E'\ncells: rN = N rows seen, ok = insert allowed, nK = K rows touched, X = refused 42501';
+  rep := rep || E'\n\n== 3. MAR AUDIT RE-CHECK (S2)\n' || array_to_string(array(select * from rbac_t.audit_check()), E'\n');
+  rep := rep || E'\n\n== 4. CATALOGUE IN S2\n';
   for rec in select c.relname || ' | ' || p.polname || ' | ' || case p.polcmd when 'r' then 'SELECT' when 'a' then 'INSERT' when 'w' then 'UPDATE' when 'd' then 'DELETE' else 'ALL' end
                   || ' | ' || case when p.polpermissive then 'permissive' else 'RESTRICTIVE' end as l
            from pg_policy p join pg_class c on c.oid = p.polrelid where p.polrelid in ('public.medication'::regclass, 'public.medication_log'::regclass) order by 1 loop
@@ -145,6 +152,11 @@ begin
   rep := rep || format(E'medication_access_level() executable by: anon=%s authenticated=%s service_role=%s public=%s\n',
       has_function_privilege('anon', 'public.medication_access_level()', 'EXECUTE'), has_function_privilege('authenticated', 'public.medication_access_level()', 'EXECUTE'),
       has_function_privilege('service_role', 'public.medication_access_level()', 'EXECUTE'), has_function_privilege('public', 'public.medication_access_level()', 'EXECUTE'));
+  rep := rep || E'\n== 5. MATRIX S0_live_today (production as it is now; same cases and legend as section 2)\n' || array_to_string(array(select * from rbac_t.matrix('S0_live_today')), E'\n');
+  rep := rep || E'\n\n== 6. PRE-FLIGHT, HASHES AND THE DELIVERED TEXT\n';
+  for rec in select * from pf_echo order by ord loop rep := rep || rec.k || ': ' || rec.v || E'\n'; end loop;
+  rep := rep || E'\n== 7. WHAT THE SETUP WROTE, SUMMED OVER ALL 7 RELABELS (3 passes x 2 states + the audit seats; all rolled back)\n';
+  for rec in select what, sum(n) s, min(ord) mo from rbac_t.log group by what order by min(ord) loop rep := rep || rec.what || ': ' || rec.s || E'\n'; end loop;
   rep := rep || E'\nEND OF REPORT. If you can read this line, the planned error ran and the whole batch was rolled back.';
-  raise exception '%', rep using errcode = 'P0777';
+  insert into rbac_report values (rep);
 end $run$;

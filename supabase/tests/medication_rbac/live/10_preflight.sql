@@ -13,7 +13,7 @@ begin
     if v_md5 <> rec.want_md5 or v_sha <> rec.want_sha256 then
       bad := bad || format(E'\n  %s: md5 got %s want %s | sha256 got %s want %s', rec.k, v_md5, rec.want_md5, v_sha, rec.want_sha256);
     end if;
-    insert into pf_echo (k, v) values ('text ' || rec.k, format('%s bytes  md5 %s  sha256 %s', octet_length(convert_to(rec.body, 'UTF8')), v_md5, v_sha));
+    insert into pf_echo (k, v) values ('text ' || rec.k, format('%s B  md5 %s  sha256 %s (full values compared, ok)', octet_length(convert_to(rec.body, 'UTF8')), left(v_md5, 12), left(v_sha, 12)));
   end loop;
   if bad <> '' then raise exception 'MEDICATION-RBAC STOP: HASH MISMATCH, nothing executed:%', bad; end if;
 

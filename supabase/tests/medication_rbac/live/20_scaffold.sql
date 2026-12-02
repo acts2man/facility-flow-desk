@@ -7,6 +7,8 @@ create table rbac_t.pool (ord int primary key, uid uuid not null, email text not
 create table rbac_t.seat (ord int primary key, label text unique not null, dbrole text not null, prim text, adds jsonb, pass int, uid uuid, email text, note text);
 create table rbac_t.res (state text, ord int, label text, case_ord int, case_name text, outcome text, primary key (state, ord, case_ord));
 create table rbac_t.log (ord serial, what text, n bigint);
+-- The run stores its report here; the BOOTSTRAP raises it from the top level, so the error carries no copy of the statement that produced it.
+create temp table rbac_report (txt text);
 
 -- A SOFT deadline well inside the hard caps (statement_timeout 50 s; the tool gives up at 60 s): stop cleanly instead of being cut off.
 create function rbac_t.check_deadline(p_where text) returns void language plpgsql as $$
@@ -109,35 +111,40 @@ end $$;
 
 create function rbac_t.matrix(p_state text) returns setof text language sql stable as $$
   with abbr as (
-    select ord, label, case_ord, case_name,
+    select ord, label, case_ord,
            case when outcome like 'refused(42501)' then 'X' when outcome like 'refused(%' then 'X' || substr(outcome, 9, 5)
                 when outcome like 'rows=%' then 'r' || substr(outcome, 6) when outcome like 'n=%' then 'n' || substr(outcome, 3) else outcome end as a
-    from rbac_t.res where state = p_state)
+    from rbac_t.res where state = p_state),
+  rws as (select ord, label, string_agg(format('%-3s', a), '' order by case_ord) r from abbr group by ord, label)
   select line from (
-    select 0 as k, format('%-3s %-13s| %s', 'ord', 'seat', string_agg(format('%-9s', case_name), '' order by case_ord)) as line from (select distinct case_ord, case_name from abbr) h
+    select 0 as k, format('%s <= seats', string_agg(format('%-3s', case_ord), '' order by case_ord)) as line from (select distinct case_ord from abbr) h
     union all
-    select ord, format('%-3s %-13s| %s', ord, label, string_agg(format('%-9s', a), '' order by case_ord)) from abbr group by ord, label
+    select min(ord), format('%s <= %s', r, string_agg(label, ', ' order by ord)) from rws group by r
   ) m order by k
 $$;
+
+create function rbac_t.legend() returns text language sql stable as $$
+  select string_agg(case_ord || '=' || case_name, '  ' order by case_ord) from (select distinct case_ord, case_name from rbac_t.res) x $$;
 
 create function rbac_t.cmd_of(p_case text) returns text language sql immutable as $$
   select case when p_case ~ '\.sel' then 'SELECT' when p_case ~ '\.ins' then 'INSERT' when p_case ~ '\.del' then 'DELETE' else 'UPDATE' end $$;
 
--- One line per seat: for each (table, command) pair, CHG when ANY of its cases differs between the two states. (L.sel_all is shown in the matrix only.)
+-- Seats with the same pattern share one line. For each (table, command) pair: CHG when ANY of its cases differs between the two states. (L.sel_all is shown in the matrix only.)
 create function rbac_t.grid(p_a text, p_b text) returns setof text language sql stable as $$
   with j as (
     select a.ord, a.label, case when a.case_name like 'M.%' then 'M' else 'L' end || '.' || rbac_t.cmd_of(a.case_name) g, (a.outcome is distinct from b.outcome) ch
     from rbac_t.res a join rbac_t.res b on b.state = p_b and b.ord = a.ord and b.case_ord = a.case_ord where a.state = p_a and a.case_name <> 'L.sel_all'),
-  p as (select ord, label, g, bool_or(ch) ch from j group by 1, 2, 3)
-  select line from (
-    select 0 as k, format('%-13s %-8s%-8s%-8s%-8s%-8s%-8s%-8s%-8s %s', 'seat', 'M.SEL', 'M.INS', 'M.UPD', 'M.DEL', 'L.SEL', 'L.INS', 'L.UPD', 'L.DEL', 'changed') as line
-    union all
-    select ord, format('%-13s %-8s%-8s%-8s%-8s%-8s%-8s%-8s%-8s %s', label,
+  p as (select ord, label, g, bool_or(ch) ch from j group by 1, 2, 3),
+  pat as (select ord, label, format('%-7s%-7s%-7s%-7s%-7s%-7s%-7s%-7s %s',
       max(case when g = 'M.SELECT' then case when ch then 'CHG' else '.' end end), max(case when g = 'M.INSERT' then case when ch then 'CHG' else '.' end end),
       max(case when g = 'M.UPDATE' then case when ch then 'CHG' else '.' end end), max(case when g = 'M.DELETE' then case when ch then 'CHG' else '.' end end),
       max(case when g = 'L.SELECT' then case when ch then 'CHG' else '.' end end), max(case when g = 'L.INSERT' then case when ch then 'CHG' else '.' end end),
       max(case when g = 'L.UPDATE' then case when ch then 'CHG' else '.' end end), max(case when g = 'L.DELETE' then case when ch then 'CHG' else '.' end end),
-      count(*) filter (where ch)) from p group by ord, label
+      count(*) filter (where ch)) r from p group by ord, label)
+  select line from (
+    select 0 as k, format('%-7s%-7s%-7s%-7s%-7s%-7s%-7s%-7s %s', 'M.SEL', 'M.INS', 'M.UPD', 'M.DEL', 'L.SEL', 'L.INS', 'L.UPD', 'L.DEL', 'n <= seats') as line
+    union all
+    select min(ord), r || ' <= ' || string_agg(label, ', ' order by ord) from pat group by r
   ) x order by k
 $$;
 

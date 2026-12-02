@@ -66,6 +66,7 @@ C="$OUT/constants.txt"
   for f in "$F"/[1-6]_*.sql; do printf '%s | %s | %s | %s\n' "$(basename "$f")" "$(wc -c < "$f")" "$(md5sum "$f" | cut -d' ' -f1)" "$(sha256sum "$f" | cut -d' ' -f1)"; done
   for h in 10_preflight 20_scaffold 30_run; do printf 'HARNESS %s.sql (hash-checked inside the batch) | %s | %s | %s\n' "$h" "$(wc -c < "$L/$h.sql")" "$(md5sum "$L/$h.sql" | cut -d' ' -f1)" "$(sha256sum "$L/$h.sql" | cut -d' ' -f1)"; done
   for h in 00_guard 05_bootstrap; do printf 'NOT HASH-CHECKED INSIDE (self-checked, see README) %s.sql | %s | %s | %s\n' "$h" "$(wc -c < "$L/$h.sql")" "$(md5sum "$L/$h.sql" | cut -d' ' -f1)" "$(sha256sum "$L/$h.sql" | cut -d' ' -f1)"; done
+  printf 'BOOTSTRAP AS IT APPEARS IN THE BATCH (05_bootstrap.sql minus its last newline) | %s | %s | %s\n' "$(perl -0pe 's/\n+\z//' "$L/05_bootstrap.sql" | wc -c)" "$(perl -0pe 's/\n+\z//' "$L/05_bootstrap.sql" | md5sum | cut -d' ' -f1)" "$(perl -0pe 's/\n+\z//' "$L/05_bootstrap.sql" | sha256sum | cut -d' ' -f1)"
   printf 'WHOLE BATCH FILE %s | %s | %s | %s\n' "$(basename "$B")" "$(wc -c < "$B")" "$(md5sum "$B" | cut -d' ' -f1)" "$(sha256sum "$B" | cut -d' ' -f1)"
   echo
   echo "# Recompute them YOURSELF (no script of mine involved). Run from the repository root:"
@@ -76,6 +77,7 @@ C="$OUT/constants.txt"
   echo "awk '/^-- Granted wrappers/{p=1} /^-- Tables keyed by resident_id/{p=0} p' supabase/migrations/*_overseer_portal_database_locks.sql | tee /tmp/f4.sql | md5sum; sha256sum /tmp/f4.sql     # 4_ovr_m3_wrappers"
   echo "awk '/^-- Tables keyed by resident_id/{p=1} p{print} p&&/^end \\\$lock\\\$;/{p=0}' supabase/migrations/*_overseer_portal_database_locks.sql | perl -0pe \"s/array\\['resident_note',.*?'insurance_policy'\\]/array['medication', 'medication_log']/s\" | tee /tmp/f5.sql | md5sum; sha256sum /tmp/f5.sql     # 5_ovr_m3_lock_medication_only"
   echo "for f in 10_preflight 20_scaffold 30_run 00_guard 05_bootstrap; do md5sum supabase/tests/medication_rbac/live/\$f.sql; sha256sum supabase/tests/medication_rbac/live/\$f.sql; done     # the three HARNESS texts, and the two unhashed parts"
+  echo "perl -0pe 's/\\n+\\z//' supabase/tests/medication_rbac/live/05_bootstrap.sql | tee /tmp/f6.sql | md5sum; sha256sum /tmp/f6.sql     # the bootstrap as it appears in the batch (minus its last newline)"
   echo "md5sum $(realpath --relative-to="$REPO" "$B") ; sha256sum $(realpath --relative-to="$REPO" "$B")     # the whole batch file"
 } > "$C"
 cat "$C"

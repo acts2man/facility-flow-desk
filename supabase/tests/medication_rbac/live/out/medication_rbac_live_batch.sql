@@ -325,7 +325,7 @@ begin
     if v_md5 <> rec.want_md5 or v_sha <> rec.want_sha256 then
       bad := bad || format(E'\n  %s: md5 got %s want %s | sha256 got %s want %s', rec.k, v_md5, rec.want_md5, v_sha, rec.want_sha256);
     end if;
-    insert into pf_echo (k, v) values ('text ' || rec.k, format('%s bytes  md5 %s  sha256 %s', octet_length(convert_to(rec.body, 'UTF8')), v_md5, v_sha));
+    insert into pf_echo (k, v) values ('text ' || rec.k, format('%s B  md5 %s  sha256 %s (full values compared, ok)', octet_length(convert_to(rec.body, 'UTF8')), left(v_md5, 12), left(v_sha, 12)));
   end loop;
   if bad <> '' then raise exception 'MEDICATION-RBAC STOP: HASH MISMATCH, nothing executed:%', bad; end if;
 
@@ -389,7 +389,7 @@ begin
   insert into pf_echo (k, v) values ('real homes with an active resident', v_homes::text);
   if v_homes < 2 then raise exception 'MEDICATION-RBAC STOP: only % real home(s) with an active resident; need 2', v_homes; end if;
 end $pf$;
-$rbac_t$, '798f75b20737c8abed417ce43074c292', '49557cd3e5a300fa618da7c6657f755608379d51e7b811a5c75d3dda2c1acb9f');
+$rbac_t$, '6b032a8bbb51c338460655565240bebd', '4c2d20da381a8a390f9cb3cb788353f1bf83e6a9332bec5afe98763c3c94de22');
 insert into rbac_texts values ('scaffold', 8, 'harness', $rbac_t$-- LIVE DRY RUN, part 2 of 4: scaffolding. Creates ONLY new objects in a new schema (rbac_t); rolled back with everything else.
 -- Same battery as supabase/tests/medication_rbac/20_battery.sql (22 cases per seat), but every id comes from rbac_t.meta, so it acts on REAL residents.
 create schema rbac_t;
@@ -399,6 +399,8 @@ create table rbac_t.pool (ord int primary key, uid uuid not null, email text not
 create table rbac_t.seat (ord int primary key, label text unique not null, dbrole text not null, prim text, adds jsonb, pass int, uid uuid, email text, note text);
 create table rbac_t.res (state text, ord int, label text, case_ord int, case_name text, outcome text, primary key (state, ord, case_ord));
 create table rbac_t.log (ord serial, what text, n bigint);
+-- The run stores its report here; the BOOTSTRAP raises it from the top level, so the error carries no copy of the statement that produced it.
+create temp table rbac_report (txt text);
 
 -- A SOFT deadline well inside the hard caps (statement_timeout 50 s; the tool gives up at 60 s): stop cleanly instead of being cut off.
 create function rbac_t.check_deadline(p_where text) returns void language plpgsql as $$
@@ -501,35 +503,40 @@ end $$;
 
 create function rbac_t.matrix(p_state text) returns setof text language sql stable as $$
   with abbr as (
-    select ord, label, case_ord, case_name,
+    select ord, label, case_ord,
            case when outcome like 'refused(42501)' then 'X' when outcome like 'refused(%' then 'X' || substr(outcome, 9, 5)
                 when outcome like 'rows=%' then 'r' || substr(outcome, 6) when outcome like 'n=%' then 'n' || substr(outcome, 3) else outcome end as a
-    from rbac_t.res where state = p_state)
+    from rbac_t.res where state = p_state),
+  rws as (select ord, label, string_agg(format('%-3s', a), '' order by case_ord) r from abbr group by ord, label)
   select line from (
-    select 0 as k, format('%-3s %-13s| %s', 'ord', 'seat', string_agg(format('%-9s', case_name), '' order by case_ord)) as line from (select distinct case_ord, case_name from abbr) h
+    select 0 as k, format('%s <= seats', string_agg(format('%-3s', case_ord), '' order by case_ord)) as line from (select distinct case_ord from abbr) h
     union all
-    select ord, format('%-3s %-13s| %s', ord, label, string_agg(format('%-9s', a), '' order by case_ord)) from abbr group by ord, label
+    select min(ord), format('%s <= %s', r, string_agg(label, ', ' order by ord)) from rws group by r
   ) m order by k
 $$;
+
+create function rbac_t.legend() returns text language sql stable as $$
+  select string_agg(case_ord || '=' || case_name, '  ' order by case_ord) from (select distinct case_ord, case_name from rbac_t.res) x $$;
 
 create function rbac_t.cmd_of(p_case text) returns text language sql immutable as $$
   select case when p_case ~ '\.sel' then 'SELECT' when p_case ~ '\.ins' then 'INSERT' when p_case ~ '\.del' then 'DELETE' else 'UPDATE' end $$;
 
--- One line per seat: for each (table, command) pair, CHG when ANY of its cases differs between the two states. (L.sel_all is shown in the matrix only.)
+-- Seats with the same pattern share one line. For each (table, command) pair: CHG when ANY of its cases differs between the two states. (L.sel_all is shown in the matrix only.)
 create function rbac_t.grid(p_a text, p_b text) returns setof text language sql stable as $$
   with j as (
     select a.ord, a.label, case when a.case_name like 'M.%' then 'M' else 'L' end || '.' || rbac_t.cmd_of(a.case_name) g, (a.outcome is distinct from b.outcome) ch
     from rbac_t.res a join rbac_t.res b on b.state = p_b and b.ord = a.ord and b.case_ord = a.case_ord where a.state = p_a and a.case_name <> 'L.sel_all'),
-  p as (select ord, label, g, bool_or(ch) ch from j group by 1, 2, 3)
-  select line from (
-    select 0 as k, format('%-13s %-8s%-8s%-8s%-8s%-8s%-8s%-8s%-8s %s', 'seat', 'M.SEL', 'M.INS', 'M.UPD', 'M.DEL', 'L.SEL', 'L.INS', 'L.UPD', 'L.DEL', 'changed') as line
-    union all
-    select ord, format('%-13s %-8s%-8s%-8s%-8s%-8s%-8s%-8s%-8s %s', label,
+  p as (select ord, label, g, bool_or(ch) ch from j group by 1, 2, 3),
+  pat as (select ord, label, format('%-7s%-7s%-7s%-7s%-7s%-7s%-7s%-7s %s',
       max(case when g = 'M.SELECT' then case when ch then 'CHG' else '.' end end), max(case when g = 'M.INSERT' then case when ch then 'CHG' else '.' end end),
       max(case when g = 'M.UPDATE' then case when ch then 'CHG' else '.' end end), max(case when g = 'M.DELETE' then case when ch then 'CHG' else '.' end end),
       max(case when g = 'L.SELECT' then case when ch then 'CHG' else '.' end end), max(case when g = 'L.INSERT' then case when ch then 'CHG' else '.' end end),
       max(case when g = 'L.UPDATE' then case when ch then 'CHG' else '.' end end), max(case when g = 'L.DELETE' then case when ch then 'CHG' else '.' end end),
-      count(*) filter (where ch)) from p group by ord, label
+      count(*) filter (where ch)) r from p group by ord, label)
+  select line from (
+    select 0 as k, format('%-7s%-7s%-7s%-7s%-7s%-7s%-7s%-7s %s', 'M.SEL', 'M.INS', 'M.UPD', 'M.DEL', 'L.SEL', 'L.INS', 'L.UPD', 'L.DEL', 'n <= seats') as line
+    union all
+    select min(ord), r || ' <= ' || string_agg(label, ', ' order by ord) from pat group by r
   ) x order by k
 $$;
 
@@ -590,15 +597,16 @@ begin
   return next format('AUDIT: audit triggers present on the two tables = %s', (select count(*) from pg_trigger t join pg_class c on c.oid = t.tgrelid
      where not t.tgisinternal and c.relname in ('medication', 'medication_log') and t.tgname like 'trg_%audit_write'));
 end $$;
-$rbac_t$, '6d3ea8853f52371a374f94a17621c40d', 'dfbb9c4d4256e1479ede81b6b2c93d122d2afd52c1ef375ebd582db15f067c8c');
+$rbac_t$, '0faf4c2a1aefba345be49b02c9df08b2', 'e519c09d38fb1bd3bd68c9274b7f2180de5a6ee834a65d49e11cd4eee6193d2d');
 insert into rbac_texts values ('run', 9, 'harness', $rbac_t$-- LIVE DRY RUN, part 3 of 4: the run. Always ends in ONE planned error (SQLSTATE P0777) whose text starts
 --   "MEDICATION-RBAC LIVE DRY RUN FINISHED CORRECTLY (rolled back, nothing persisted)".
+-- This text does NOT raise the error itself: it stores the report in rbac_report and the bootstrap raises it (a short error context).
 -- Any other ending means something stopped it; every ending rolls the whole batch back (see the commit guard in part 0).
 do $run$
 declare
   pool_ids uuid[]; pool_em text[]; npool int; nlogin int; npass int; i int; p int; nrun int; rec record;
   f1 uuid; f2 uuid; hn1 text; hn2 text; r1 uuid; r2 uuid; r3 uuid; r3_kind text;
-  rep text := ''; v text;
+  rep text := ''; v text; q text; rq text; qs int; qe int; p15 int; ln int;
 begin
   -- A. Read-only: who to borrow, which two homes, which residents. (The 7 logins with no functional role are NOT in the pool.)
   select array_agg(id order by created_at, id), array_agg(email order by created_at, id) into pool_ids, pool_em from (
@@ -710,21 +718,27 @@ begin
   v := rbac_t.relabel(array['exec', 'overseerA']);
 
   perform rbac_t.check_deadline('before the report');
-  -- H. The report.
-  insert into pf_echo (k, v) values ('delivered batch text, as the server received it (compare with the whole-batch hash in constants.txt)',
-    format('%s chars, md5 %s, sha256 %s', length(current_query()), md5(current_query()), encode(sha256(convert_to(current_query(), 'UTF8')), 'hex')));
+  -- H. The report. Stored here, raised by the bootstrap. Order: the answers first (changes, S2, audit, catalogue), the context last.
   insert into pf_echo (k, v) values ('elapsed seconds since the batch started', round(extract(epoch from clock_timestamp() - (select t0 from pg_temp.batch_clock)), 1)::text);
+  -- the end markers also appear inside this very code, so they are searched from the END of the delivered text (reverse + strpos)
+  q := current_query(); rq := reverse(q); ln := length(q);
+  qs := strpos(q, '-- LIVE DRY RUN, part 0 of 4');
+  qe := ln - strpos(rq, reverse('end $boot$;')) - length('end $boot$;') + 2 + length('end $boot$;') - 1;
+  p15 := ln - strpos(rq, reverse('-- LIVE DRY RUN, part 1.5 of 4')) - length('-- LIVE DRY RUN, part 1.5 of 4') + 2;
+  insert into pf_echo (k, v) values
+    ('delivered WHOLE', format('%s chars, md5 %s', ln, md5(q))),
+    ('delivered CORE (first marker .. end of bootstrap)', case when qs > 0 and qe > qs then format('%s chars, md5 %s', qe - qs + 1, md5(substr(q, qs, qe - qs + 1))) else 'markers not found' end),
+    ('delivered chars BEFORE the core / first 100', format('%s / %s', greatest(qs - 1, 0), replace(left(q, least(greatest(qs - 1, 0), 100)), E'\n', '~'))),
+    ('delivered chars AFTER the core / first 100', format('%s / %s', greatest(ln - qe, 0), replace(left(substr(q, qe + 1), 100), E'\n', '~'))),
+    ('delivered PART 0 md5 (= 00_guard.sql)', case when qs > 0 then md5(substr(q, qs, strpos(q, 'create temp table rbac_texts') - qs)) else 'n/a' end),
+    ('delivered BOOTSTRAP md5 (= 05_bootstrap.sql minus last newline)', case when p15 > 0 and qe > p15 then md5(substr(q, p15, qe - p15 + 1)) else 'n/a' end);
   rep := E'MEDICATION-RBAC LIVE DRY RUN FINISHED CORRECTLY (rolled back, nothing persisted)\n';
-  rep := rep || E'\n== PRE-FLIGHT AND HASHES\n';
-  for rec in select * from pf_echo order by ord loop rep := rep || rec.k || ': ' || rec.v || E'\n'; end loop;
-  rep := rep || E'\n== WHAT THE SETUP WROTE, SUMMED OVER ALL 7 RELABELS (3 passes x 2 states + the audit seats; later relabels delete the earlier TEST rows; all rolled back)\n';
-  for rec in select what, sum(n) s, min(ord) mo from rbac_t.log group by what order by min(ord) loop rep := rep || rec.what || ': ' || rec.s || E'\n'; end loop;
-  rep := rep || E'\n== MATRIX S0_live_today  (rN = N rows seen, ok = insert allowed, nK = K rows touched, X = refused 42501)\n' || array_to_string(array(select * from rbac_t.matrix('S0_live_today')), E'\n');
-  rep := rep || E'\n\n== MATRIX S2_with_pr_c\n' || array_to_string(array(select * from rbac_t.matrix('S2_with_pr_c')), E'\n');
-  rep := rep || E'\n\n== CHANGES S0 -> S2 (CHG = at least one case in that table/command differs)\n' || array_to_string(array(select * from rbac_t.totals('S0_live_today', 'S2_with_pr_c')), E'\n')
+  rep := rep || E'\n== 1. CHANGES S0 -> S2 (CHG = at least one case in that table/command differs)\n' || array_to_string(array(select * from rbac_t.totals('S0_live_today', 'S2_with_pr_c')), E'\n')
               || E'\n' || array_to_string(array(select * from rbac_t.grid('S0_live_today', 'S2_with_pr_c')), E'\n');
-  rep := rep || E'\n\n== MAR AUDIT RE-CHECK (S2)\n' || array_to_string(array(select * from rbac_t.audit_check()), E'\n');
-  rep := rep || E'\n\n== CATALOGUE IN S2\n';
+  rep := rep || E'\n\n== 2. MATRIX S2_with_pr_c (after the overseer fragments and my migration)\n' || array_to_string(array(select * from rbac_t.matrix('S2_with_pr_c')), E'\n')
+              || E'\ncases: ' || rbac_t.legend() || E'\ncells: rN = N rows seen, ok = insert allowed, nK = K rows touched, X = refused 42501';
+  rep := rep || E'\n\n== 3. MAR AUDIT RE-CHECK (S2)\n' || array_to_string(array(select * from rbac_t.audit_check()), E'\n');
+  rep := rep || E'\n\n== 4. CATALOGUE IN S2\n';
   for rec in select c.relname || ' | ' || p.polname || ' | ' || case p.polcmd when 'r' then 'SELECT' when 'a' then 'INSERT' when 'w' then 'UPDATE' when 'd' then 'DELETE' else 'ALL' end
                   || ' | ' || case when p.polpermissive then 'permissive' else 'RESTRICTIVE' end as l
            from pg_policy p join pg_class c on c.oid = p.polrelid where p.polrelid in ('public.medication'::regclass, 'public.medication_log'::regclass) order by 1 loop
@@ -738,10 +752,15 @@ begin
   rep := rep || format(E'medication_access_level() executable by: anon=%s authenticated=%s service_role=%s public=%s\n',
       has_function_privilege('anon', 'public.medication_access_level()', 'EXECUTE'), has_function_privilege('authenticated', 'public.medication_access_level()', 'EXECUTE'),
       has_function_privilege('service_role', 'public.medication_access_level()', 'EXECUTE'), has_function_privilege('public', 'public.medication_access_level()', 'EXECUTE'));
+  rep := rep || E'\n== 5. MATRIX S0_live_today (production as it is now; same cases and legend as section 2)\n' || array_to_string(array(select * from rbac_t.matrix('S0_live_today')), E'\n');
+  rep := rep || E'\n\n== 6. PRE-FLIGHT, HASHES AND THE DELIVERED TEXT\n';
+  for rec in select * from pf_echo order by ord loop rep := rep || rec.k || ': ' || rec.v || E'\n'; end loop;
+  rep := rep || E'\n== 7. WHAT THE SETUP WROTE, SUMMED OVER ALL 7 RELABELS (3 passes x 2 states + the audit seats; all rolled back)\n';
+  for rec in select what, sum(n) s, min(ord) mo from rbac_t.log group by what order by min(ord) loop rep := rep || rec.what || ': ' || rec.s || E'\n'; end loop;
   rep := rep || E'\nEND OF REPORT. If you can read this line, the planned error ran and the whole batch was rolled back.';
-  raise exception '%', rep using errcode = 'P0777';
+  insert into rbac_report values (rep);
 end $run$;
-$rbac_t$, '32f4b873e5b43b8cbb63c1df9b0f2872', '24a437a049a6103df99655b1f4cdbb13c508e0e351b7537abc500674aeda9307');
+$rbac_t$, '2d466679581f7bca4e92e59309a1fd9c', '08c4efaf8650107cbe80b837b88a1fa671c0c12d177aa0804b8c195b0cc6f7f0');
 -- LIVE DRY RUN, part 1.5 of 4: the BOOTSTRAP. It is the only code in this batch that is not hash-checked by something else, so it is kept small.
 -- It (1) proves part 0 really took effect (a typo there must STOP the batch, not weaken it), (2) verifies EVERY embedded text: the six migration texts AND
 -- the three harness files (pre-flight, scaffold, run), md5 and sha256, and (3) only then runs the harness from the verified, stored text.
@@ -767,4 +786,6 @@ begin
   for rec in select * from rbac_texts where kind = 'harness' order by ord loop
     execute rec.body;
   end loop;
+  if not exists (select 1 from rbac_report) then raise exception 'MEDICATION-RBAC STOP: the harness finished without a report'; end if;
+  raise exception '%', (select txt from rbac_report limit 1) using errcode = 'P0777';
 end $boot$;

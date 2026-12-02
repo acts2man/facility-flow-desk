@@ -23,4 +23,6 @@ begin
   for rec in select * from rbac_texts where kind = 'harness' order by ord loop
     execute rec.body;
   end loop;
+  if not exists (select 1 from rbac_report) then raise exception 'MEDICATION-RBAC STOP: the harness finished without a report'; end if;
+  raise exception '%', (select txt from rbac_report limit 1) using errcode = 'P0777';
 end $boot$;
