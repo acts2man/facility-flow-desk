@@ -67,7 +67,7 @@ describe("the gate's verdict comes from the diff", () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "protected-gate-"));
     git("init", "-q", "-b", "main");
     // A baseline containing one file in each place the policy cares about.
-    for (const f of ["src/pages/Thing.jsx", "supabase/migrations/20200101000000_x.sql", ".github/workflows/care-hub-pr.yml",
+    for (const f of ["src/pages/Thing.jsx", "src/lib/computeNextInvoiceDate.js", ".github/workflows/care-hub-pr.yml",
                      "scripts/agent/pr-policy-check.mjs", "scripts/agent/release-policy.json", "src/lib/permissions.js",
                      "infra/agent/lib/policy.mjs", "CLAUDE.md", "docs/agent/NOTES.md", "src/lib/harmless.js"]) {
       fs.mkdirSync(path.join(dir, path.dirname(f)), { recursive: true });
@@ -95,7 +95,7 @@ describe("the gate's verdict comes from the diff", () => {
   });
 
   it("the SAME protected change is caught from every branch name", () => {
-    const edit = { "supabase/migrations/20200101000000_x.sql": "-- changed\n" };
+    const edit = { "src/lib/computeNextInvoiceDate.js": "-- changed\n" };
     const names = ["claude/with-the-blessed-prefix", "fix/the-convention-claude-md-documents", "feature/x", "audit/x", "whatever"];
     const verdicts = names.map((n) => verdictOn(n, edit).findings.map((f) => `${f.path}:${f.rule}`).sort());
     // identical, non-empty, for all of them - the branch name contributes nothing
@@ -104,7 +104,6 @@ describe("the gate's verdict comes from the diff", () => {
   });
 
   it.each([
-    ["supabase/migrations/20200101000000_x.sql", "a migration"],
     [".github/workflows/care-hub-pr.yml", "the workflow that runs this very check"],
     ["scripts/agent/pr-policy-check.mjs", "the script that decides the check"],
     ["scripts/agent/release-policy.json", "the release gate's trusted policy"],

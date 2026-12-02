@@ -57,12 +57,16 @@ test("the real diff admits a new scoped migration for a draft and requests revie
   git("commit", "-m", "scoped change");
   const diff = { cwd, base: "main", head: "HEAD" };
   assert.deepEqual(checkChange({ ...diff, draftScope }).findings, []);
-  assert.deepEqual(checkChange(diff).findings.map(({ path }) => path).sort(), [migration]);
+  // A migration is REVIEW tier since 2026-12-02: the agent may write it, and a
+  // person merges it. So it is no longer a protected FINDING - it is reported
+  // as human-merge work instead, and the release gate still holds it.
+  assert.deepEqual(checkChange(diff).findings, []);
+  assert.deepEqual(checkChange(diff).review.map(({ path }) => path).sort(), [migration]);
   const result = classifyChange([{ filename: banner, status: "modified" }, { filename: migration, status: "added" }], { frontend: { allowlist: [banner] } });
   assert.equal(result.category, null);
   const testOnly = classifyChange([{ filename: bannerTest, status: "added", patch: "+test(\"edit\", () => expect(true).toBe(true));" }], {});
   assert.equal(testOnly.category, "test_only");
-  assert.deepEqual(result.blockers.map(({ code }) => code), ["PATCH_MISSING", "FILE_PROTECTED"]);
+  assert.deepEqual(result.blockers.map(({ code }) => code), ["PATCH_MISSING", "HUMAN_MERGE_REQUIRED"]);
 
   write(existing, "select 2;\n");
   write("supabase/migrations/20261125221501_another_discharge_comment.sql", "select 1;\n");

@@ -24,7 +24,6 @@ const BLOCKED = [
   ["src/lib/computeNextInvoiceDate.js", "decides when a resident's next invoice falls due"],
   ["src/components/billing/ChangePayerDialog.jsx", "changes which payer a resident is billed under"],
   ["src/components/billing/InvoiceList.jsx", "updates and deletes invoices"],
-  ["supabase/migrations/20260101000000_x.sql", "schema can halt billing outright"],
   ["supabase/functions/triggerCatchUpOnProfileCreate/index.ts", "fires catch-up invoicing"],
   ["scripts/agent/hooks/guard.mjs", "the agent's own guard: it could delete the billing stop mid-run"],
   [".github/workflows/care-hub-pr.yml", "the workflow that runs the checks"],
@@ -54,6 +53,10 @@ const REVIEW = [
   ["src/api/supabaseEntities.js", "how every query is made"],
   ["public/sw.js", "served to every browser"],
   ["netlify.toml", "deploy-time config: takes effect only once merged"],
+  // Schema is review, not blocked: it reaches production on merge, so the human
+  // merge IS the gate. A migration touching billing is held by CONTENT instead
+  // - see the release-gate case below.
+  ["supabase/migrations/20260101000000_x.sql", "a migration: the agent writes it, a person merges it"],
 ];
 
 const OPEN = [
@@ -82,7 +85,13 @@ describe("the two-tier stop line", () => {
   it.each(REVIEW)("lets the agent implement %s, held for a person (%s)", (path) => {
     expect(changeTier(path), path).toBe("review");
     expect(protectedReason(path), path).toBeNull();
-    expect(reviewReason(path)?.rule, path).toBe("oversight-control");
+    // two review rules: the oversight controls, and schema
+    expect(["oversight-control", "schema-change"], path).toContain(reviewReason(path)?.rule);
+  });
+
+  it("names the review rule it used, so a refusal says which bucket", () => {
+    expect(reviewReason("src/lib/permissions.js")?.rule).toBe("oversight-control");
+    expect(reviewReason("supabase/migrations/20260101000000_x.sql")?.rule).toBe("schema-change");
   });
 
   it.each(OPEN)("gives %s full autonomy (%s)", (path) => {
@@ -112,6 +121,21 @@ describe("the release gate enforces the tiers", () => {
       expect(codes(path), path).toContain("HUMAN_MERGE_REQUIRED");
       expect(codes(path), path).not.toContain("FILE_PROTECTED");
     }
+  });
+
+  // The one migration that is NOT review tier, decided from its text because a
+  // path cannot tell. This is what keeps "only billing stops it" true now that
+  // the agent may write schema.
+  it("holds a migration that touches billing, and releases one that does not", () => {
+    const mig = (patch) => classifyChange([{ filename: "supabase/migrations/20261202060000_x.sql",
+      status: "added", additions: 3, deletions: 0, patch }], cfg).blockers.map((b) => b.code);
+    expect(mig("+alter table public.resident add column nickname text;")).toContain("HUMAN_MERGE_REQUIRED");
+    for (const obj of ["accounting_invoice", "accounting_payment", "billing_profile", "payer_alias",
+      "next_invoice_date", "claim_invoice_number"]) {
+      expect(mig(`+alter table public.${obj} add column x text;`), obj).toContain("FILE_PROTECTED");
+    }
+    // the word alone is not the object
+    expect(mig("+-- nothing to do with billing here\n+create table public.note (id int);")).toContain("HUMAN_MERGE_REQUIRED");
   });
 
   it("still refuses blocked files outright", () => {

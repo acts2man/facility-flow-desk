@@ -241,8 +241,11 @@ export const BILLING_CORE_GLOBS = [
   // Verified false positives, deliberately NOT protected: these only NAME the
   // billing functions - AutomationHealthMonitor.jsx in monitoring labels,
   // invoiceDeliveryErrors.js in a comment, CRMDocumentation.jsx in prose.
-  // the server side of billing, and schema
-  "supabase/migrations/**", "**/*.sql",
+  // A .sql file that is NOT a migration is a function snapshot - including
+  // supabase/functions-snapshot/run_recurring_billing.sql, the engine itself.
+  // Migrations are handled before this in protectedReason, so this does not
+  // catch them; everything else .sql stays blocked.
+  "**/*.sql",
   // Named one by one, NOT globbed on "invoice" / "billing" / "payment". The
   // name does not track the effect in either direction: a glob on *invoice*
   // catches render-invoice-pdf, which only draws a PDF, while the function that
@@ -328,6 +331,11 @@ export function protectedReason(path) {
   if (odd) return { rule: "unusual-path", why: odd };
   if (matchesAny(HARD_DENY_GLOBS, path) || matchesAny(HARD_DENY_LOWER, path.toLowerCase())) return { rule: "hard-deny", why: "protected path: never changed by the agent" };
   if (requiresManualBillingReview(path) || ROUTINE_FINANCE_REPORT_PATHS.has(path)) return null;
+  // A migration is review tier, decided in reviewReason. It must not be caught
+  // by the blanket "**/*.sql" rule below, which exists for function snapshots.
+  // A migration that touches BILLING is still held, from its text, by the
+  // release gate (MIGRATION_BILLING_OBJECT) - a path cannot tell them apart.
+  if (matchesAny(MIGRATION_REVIEW_GLOBS, path)) return null;
   if (matchesAny(BILLING_CORE_GLOBS, path) || matchesAny(BILLING_CORE_GLOBS.map((g) => g.toLowerCase()), path.toLowerCase())) {
     return { rule: "billing-core", why: "this code directly drives resident billing (invoices, payments, billing profiles, payer rules, hold evaluation or schema); a person must make this change" };
   }
@@ -368,6 +376,34 @@ export function protectedReason(path) {
  * BILLING_FIELD_WRITE). The day one of them needs to set a total, it stops
  * being delivery code and the gate says so.
  */
+/**
+ * Migrations are REVIEW tier, not blocked (owner decision, 2026-12-02).
+ *
+ * Every migration used to be blocked, which sounded prudent and in practice
+ * meant the agent could never finish anything. Measured on the live queue:
+ * TKT-01027 and TKT-01039 were both re-assessed under the current rules, both
+ * correctly found that nothing they touch reaches invoice generation, and both
+ * still stopped - because each needs a column or a database function, and
+ * schema was blocked outright. Most real features need schema. "Blocked on all
+ * migrations" is "blocked on most work".
+ *
+ * A migration is not billing. It is, however, the one kind of change that
+ * reaches production on merge (section 0A), so the human merge is a real gate -
+ * which is exactly what review tier means. CI already runs lint-migrations,
+ * lint-secure-by-default and lint-definer-grants on the pull request before
+ * anyone reads it.
+ *
+ * What stays BLOCKED is a migration that touches resident billing. A path
+ * cannot tell, so the release gate decides it from CONTENT
+ * (MIGRATION_BILLING_OBJECT in releasePolicy.mjs): a migration naming an
+ * invoice, payment, billing-profile or payer object, or the billing engine's
+ * functions, is held exactly as before.
+ */
+// supabase/tests/** is here too: a migration is expected to arrive with its
+// rolled-back proof (section 0A), and blocking the proof while allowing the
+// migration would mean the agent could change schema but not evidence it.
+export const MIGRATION_REVIEW_GLOBS = ["supabase/migrations/**", "supabase/tests/**"];
+
 export const BILLING_DELIVERY_GLOBS = [
   "src/components/invoice/InvoiceDeliveryActions.jsx",
   "src/components/billing/InvoiceAttachmentsButton.jsx",
@@ -403,6 +439,9 @@ export const BILLING_DELIVERY_GLOBS = [
 export function reviewReason(path) {
   if (matchesAny(OVERSIGHT_CONTROL_GLOBS, path) || matchesAny(OVERSIGHT_CONTROL_LOWER, path.toLowerCase())) {
     return { rule: "oversight-control", why: "the agent may implement this, but a person merges it: it decides who may do what, who the caller is, or what every browser is served" };
+  }
+  if (matchesAny(MIGRATION_REVIEW_GLOBS, path)) {
+    return { rule: "schema-change", why: "the agent may write this migration, but a person merges it: schema reaches production on merge. A migration touching billing objects is held by content instead." };
   }
   return null;
 }
