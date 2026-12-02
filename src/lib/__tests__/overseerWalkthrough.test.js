@@ -4,7 +4,7 @@ import {
 } from "@/lib/photoShrink";
 import {
   STATUS_LABELS, statusLabel, mergeAnswer, mergeAnswers, answersToArray, itemBlocker, firstBlocker, facilityArg,
-  once, saveDraft, loadDraft, reviewCounts, groupSections, submitSummary, showsHint,
+  once, formatOpensOn, submitLockedMessage, submitGate, saveDraft, loadDraft, reviewCounts, groupSections, submitSummary, showsHint,
 } from "@/lib/overseerWalkthroughLogic";
 
 describe("photoShrink sizing", () => {
@@ -88,5 +88,35 @@ describe("walkthrough logic", () => {
     expect(groupSections(items)[0].items.map((i) => i.id)).toEqual(["b", "a"]);
     expect(submitSummary({ ok: true, tasks_created: 1, urgent_alerts: 0 })).toBe("1 task was created. No urgent alerts were sent.");
     expect(submitSummary({ ok: true, already_submitted: true })).toMatch(/already submitted/);
+  });
+});
+
+describe("submit gate before the portal opens", () => {
+  const closed = { portal_open: false, portal_opens_on: "2026-12-07" };
+  it("formats the opening date from the data", () => {
+    expect(formatOpensOn("2026-12-07")).toBe("Monday Dec 7");
+    expect(formatOpensOn("2026-12-14")).toBe("Monday Dec 14");
+    expect(formatOpensOn("nope")).toBe("");
+    expect(formatOpensOn("2026-02-31")).toBe("");
+  });
+  it("shows the exact message and locks Submit on a real home", () => {
+    const g = submitGate({ isPractice: false, access: closed });
+    expect(g.locked).toBe(true);
+    expect(g.message).toBe("Submit opens Monday Dec 7. Your answers are saved as a draft.");
+  });
+  it("uses the date it is given, not a fixed one", () => {
+    expect(submitLockedMessage("2026-12-14")).toBe("Submit opens Monday Dec 14. Your answers are saved as a draft.");
+    expect(submitLockedMessage(null)).toMatch(/saved as a draft/);
+  });
+  it("a missing or failed access answer still locks a real home", () => {
+    expect(submitGate({ isPractice: false, access: null }).locked).toBe(true);
+    expect(submitGate({ isPractice: false, access: { portal_open: undefined } }).locked).toBe(true);
+  });
+  it("unlocks once the portal is open", () => {
+    expect(submitGate({ isPractice: false, access: { portal_open: true } })).toEqual({ locked: false, message: "" });
+  });
+  it("Practice Home is never locked", () => {
+    expect(submitGate({ isPractice: true, access: closed }).locked).toBe(false);
+    expect(submitGate({ isPractice: true, access: null }).locked).toBe(false);
   });
 });

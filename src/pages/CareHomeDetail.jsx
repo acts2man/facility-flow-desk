@@ -35,7 +35,7 @@ import SignedImage from "@/components/ui/SignedImage";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import {
   decideCareHomeAccess, visibleCareHomeTabIds, canSeeRepairQueue, canActOnRepairs, canSeeMaintenanceSettings,
-  portalOpensText, isOverseerRole, NOT_ASSIGNED_TEXT,
+  portalOpensText, isOverseerRole, NOT_ASSIGNED_TEXT, OVERSEER_READ_ONLY_TAB_IDS,
 } from "@/lib/overseerAccess";
 import OverseerHomeTabs from "@/components/overseer/OverseerHomeTabs";
 import RepairQueue from "@/components/overseer/RepairQueue";
@@ -274,6 +274,8 @@ export default function CareHomeDetail() {
   const visibleTabs = TABS.filter(t => visibleTabIds.includes(t.id));
   const currentTab = visibleTabIds.includes(activeTab) ? activeTab : visibleTabIds[0];
   const portalClosedForOverseer = isOverseerRole(functionalRole) && !practiceMode && !overseerAccess?.portal_open;
+  // The overseer sees the Overview as read-only: no onUpdate means no editable fields and no Save button.
+  const overviewReadOnly = isOverseerRole(functionalRole) && OVERSEER_READ_ONLY_TAB_IDS.includes("overview");
 
   const tabButtons = (
     <div className="flex gap-1 flex-wrap mb-6 border-b border-border pb-0 overflow-x-auto">
@@ -294,7 +296,8 @@ export default function CareHomeDetail() {
   );
 
   const overseerTabContent = (tab, careHome, homeFacilityId, isPractice) => {
-    if (portalClosedForOverseer) {
+    // Before the portal opens only the Walkthrough is usable (drafts; Submit stays off inside the form).
+    if (portalClosedForOverseer && tab !== "walkthrough") {
       return <p className="text-sm text-muted-foreground py-8 text-center">{portalOpensText(overseerAccess)}</p>;
     }
     return (
@@ -390,7 +393,7 @@ export default function CareHomeDetail() {
       <div>
         {currentTab === "overseer-today"       && overseerTabContent("today", resolved, resolvedFacilityId, false)}
         {currentTab === "overseer-walkthrough" && overseerTabContent("walkthrough", resolved, resolvedFacilityId, false)}
-        {currentTab === "overview"   && <OverviewTab careHome={resolved} facility={facility} onUpdate={handleUpdate} occupancyStats={occupancyStats} staffCount={staffAssignments.length} />}
+        {currentTab === "overview"   && <OverviewTab careHome={resolved} facility={facility} onUpdate={overviewReadOnly ? undefined : handleUpdate} occupancyStats={occupancyStats} staffCount={staffAssignments.length} />}
         {currentTab === "residents"  && <ResidentsTab careHome={resolved} residents={facilityResidents} beds={allBeds} rooms={rooms} assignments={activeAssignments} occupancyStats={occupancyStats} />}
         {currentTab === "staff"      && <StaffTab careHome={resolved} canManage={true} />}
         {currentTab === "schedule"   && <ScheduleTab careHome={resolved} />}

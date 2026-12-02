@@ -105,3 +105,34 @@ export function submitSummary(res) {
   const alerts = u === 0 ? "No urgent alerts were sent." : `${u} urgent ${u === 1 ? "alert was" : "alerts were"} sent.`;
   return res.already_submitted ? "This walkthrough was already submitted. Nothing new was created." : `${tasks}. ${alerts}`;
 }
+
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "2026-12-07" -> "Monday Dec 7" (calendar math only, no time zone involved). Anything else -> "". */
+export function formatOpensOn(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ""));
+  if (!m) return "";
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  if (Number.isNaN(d.getTime()) || d.getUTCMonth() !== Number(m[2]) - 1) return "";
+  return `${WEEKDAYS[d.getUTCDay()]} ${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+}
+
+/** The sentence shown while Submit is switched off. Date comes from portal_opens_on, never hard-coded. */
+export function submitLockedMessage(opensOn) {
+  const when = formatOpensOn(opensOn);
+  return when
+    ? `Submit opens ${when}. Your answers are saved as a draft.`
+    : "Submit opens when your portal opens. Your answers are saved as a draft.";
+}
+
+/**
+ * Is Submit switched off? Practice is never locked. A real home is locked unless the access answer says the portal
+ * is open (a missing answer counts as closed, so a failed lookup can never unlock Submit).
+ * @returns {{locked:boolean, message:string}}
+ */
+export function submitGate({ isPractice = false, access = null } = {}) {
+  if (isPractice) return { locked: false, message: "" };
+  if (access && access.portal_open === true) return { locked: false, message: "" };
+  return { locked: true, message: submitLockedMessage(access?.portal_opens_on) };
+}

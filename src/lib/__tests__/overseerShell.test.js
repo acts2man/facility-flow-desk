@@ -5,8 +5,9 @@ import {
 } from "@/lib/permissions";
 import {
   canSeeOverseerTabs, decideCareHomeAccess, visibleCareHomeTabIds, holdingMessage, portalOpensText,
-  canActOnRepairs, canSeeRepairQueue, canSeeMaintenanceSettings,
+  canActOnRepairs, canSeeRepairQueue, canSeeMaintenanceSettings, OVERSEER_EXISTING_TAB_IDS, OVERSEER_HIDDEN_TAB_IDS, overseerHomeLinks,
 } from "@/lib/overseerAccess";
+import { buildNavGroups } from "@/lib/navConfig";
 import { MY_HOMES_ROLES, canSeeMyHomes, showPracticeHome, shouldShowMyHomes, isPracticeHomeActive } from "@/lib/myHomesNav";
 
 // The care-home page's tab list as it stood before the overseer work (byte for byte).
@@ -93,12 +94,22 @@ describe("decideCareHomeAccess (the page guard)", () => {
 });
 
 describe("visibleCareHomeTabIds", () => {
-  it("overseer on a real home: ONLY the two new tabs until the existing tabs are reviewed, no legacy walkthrough", () => {
+  it("overseer on a real home: exactly the allow-list plus the two new tabs, in page order, nothing hidden", () => {
     const ids = visibleCareHomeTabIds({ role: "home_overseer", access: overseer(), allTabIds: WITH_NEW });
-    expect(ids).toEqual(["overseer-today", "overseer-walkthrough"]);
-    expect(ids).not.toContain("walkthrough");
-    expect(ids).not.toContain("staff");
-    expect(ids).not.toContain("operations");
+    expect(ids).toEqual([
+      "overview", "overseer-today", "overseer-walkthrough", "residents", "schedule", "daily-ops", "photos", "todo",
+      "appointments", "training", "meals", "blank-forms", "checklist", "reports",
+    ]);
+  });
+  it("a hidden tab id can never appear for her, and a brand-new tab id is hidden by default", () => {
+    const ids = visibleCareHomeTabIds({ role: "home_overseer", access: overseer(), allTabIds: [...WITH_NEW, "brand-new-tab"] });
+    for (const hidden of OVERSEER_HIDDEN_TAB_IDS) expect(ids).not.toContain(hidden);
+    expect(ids).not.toContain("brand-new-tab");
+    for (const hidden of OVERSEER_HIDDEN_TAB_IDS) expect(OVERSEER_EXISTING_TAB_IDS).not.toContain(hidden);
+    expect(OVERSEER_HIDDEN_TAB_IDS).toEqual(expect.arrayContaining(["staff", "timecards", "operations", "facility-info", "licensing", "staff-association", "documents", "settings", "incidents", "maintenance"]));
+  });
+  it("every allow-listed id is a real care-home tab", () => {
+    for (const id of OVERSEER_EXISTING_TAB_IDS) expect(TODAY_TABS).toContain(id);
   });
   it("overseer on the practice home: only the two overseer tabs", () => {
     expect(visibleCareHomeTabIds({ role: "home_overseer", access: overseer(), practice: true, allTabIds: WITH_NEW }))
@@ -175,5 +186,18 @@ describe("useOverseerAccess fetch", () => {
     rpc.mockResolvedValueOnce({ data: overseer(), error: null });
     expect((await fetchOverseerAccess()).is_overseer).toBe(true);
     vi.doUnmock("@/lib/supabaseClient");
+  });
+});
+
+describe("overseer landing and sidebar", () => {
+  it("lists her homes as links to the home page", () => {
+    expect(overseerHomeLinks(overseer())).toEqual([{ facility_id: "f-1", label: "#6 Home Six", to: "/care-home?facility_id=f-1" }]);
+    expect(overseerHomeLinks(null)).toEqual([]);
+  });
+  it("sidebar: dashboard shows, Resident Directory follows the route gate, no money or staff pages", () => {
+    const paths = buildNavGroups("home_overseer", "user", [], []).flatMap((g) => g.items.map((i) => i.path));
+    expect(paths).toContain("/");
+    expect(paths.includes("/residents")).toBe(canAccess("home_overseer", "user", "/residents", []));
+    for (const p of ["/billing-profiles", "/staff", "/timesheets", "/payout-runs", "/facilities"]) expect(paths).not.toContain(p);
   });
 });

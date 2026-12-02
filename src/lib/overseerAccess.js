@@ -14,14 +14,23 @@ export const OVERSEER_TAB_IDS = [OVERSEER_TODAY_TAB, OVERSEER_WALKTHROUGH_TAB];
 
 /**
  * Existing home-page tabs an Administrator Overseer may open, in ADDITION to the two new ones.
- * EMPTY on purpose for the first release (secure by default): none of the tabs below has been traced end to end for
- * pay, dollar amounts or edit buttons. Moving an id from the pending list to this list is a deliberate, reviewed edit.
+ * This is an ALLOW-LIST: a tab that is not listed here is hidden for her, including any tab added to the care-home page
+ * later. Each id was traced for money, pay rates and edit/delete controls (see the notes in the build report; the
+ * Overview edit fields are switched to read-only for her in CareHomeDetail).
+ *
+ * Owner names -> tab ids: Overview=overview, Residents=residents, Schedule=schedule, Daily Operations=daily-ops,
+ * Photos & Activities=photos, To-Do=todo, Training=training, Checklist=checklist, Appointments=appointments,
+ * Meals=meals, Blank Forms=blank-forms, Reports=reports.
  */
-export const OVERSEER_EXISTING_TAB_IDS = [];
-
-/** Candidates the owner asked for, waiting for a tab-by-tab review (money, pay, edit and delete controls). */
-export const OVERSEER_EXISTING_TABS_PENDING_REVIEW = [
+export const OVERSEER_EXISTING_TAB_IDS = [
   "overview", "residents", "schedule", "daily-ops", "photos", "todo", "training", "checklist",
+  "appointments", "meals", "blank-forms", "reports",
+];
+
+/** Tabs that must NEVER appear for her (pinned by a test, so a hidden id cannot slip into the allow-list). */
+export const OVERSEER_HIDDEN_TAB_IDS = [
+  "staff", "timecards", "operations", "facility-info", "licensing", "staff-association", "documents",
+  "settings", "incidents", "maintenance", "walkthrough",
 ];
 
 /** The legacy tab id that stays for every role except the overseer. */
@@ -30,6 +39,20 @@ export const LEGACY_WALKTHROUGH_TAB = "walkthrough";
 export const PRACTICE_BANNER_TEXT = "PRACTICE HOME - nothing here is real and nothing is sent to anyone";
 export const NOT_ASSIGNED_TEXT = "This home is not assigned to you.";
 export const NOT_OPEN_FALLBACK_TEXT = "Your portal is not open yet.";
+
+/** Existing tabs where the overseer sees a read-only copy (no save controls). */
+export const OVERSEER_READ_ONLY_TAB_IDS = ["overview"];
+
+/** Links the holding page shows so she can reach her homes (and the Walkthrough draft) before the portal opens. */
+export function overseerHomeLinks(access) {
+  return (Array.isArray(access?.homes) ? access.homes : [])
+    .filter((h) => h && h.facility_id)
+    .map((h) => ({
+      facility_id: h.facility_id,
+      label: `${h.home_number ? `#${h.home_number} ` : ""}${h.name || "Home"}`,
+      to: `/care-home?facility_id=${encodeURIComponent(h.facility_id)}`,
+    }));
+}
 
 /** Who sees the two new tabs (client rule; the RPCs enforce the real one). */
 export function canSeeOverseerTabs(access) {

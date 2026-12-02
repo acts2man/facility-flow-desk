@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ChevronDown, ChevronRight, Loader2, CheckCircle2 } from "lucide-react";
 import { todayLA } from "@/lib/dateLA";
+import { useOverseerAccess } from "@/hooks/useOverseerAccess";
 import PracticeBanner from "./PracticeBanner";
 import PhotoCapture from "./PhotoCapture";
 import WalkthroughItemRow from "./WalkthroughItemRow";
@@ -10,7 +11,7 @@ import {
   walkthroughItemsList, walkthroughStart, stampArrival, stampDeparture, saveAnswers, submitWalkthrough, newClientKey,
 } from "@/lib/overseerPortalApi";
 import {
-  facilityArg, mergeAnswer, answersToArray, groupSections, sectionProgress, reviewCounts, firstBlocker,
+  submitGate, facilityArg, mergeAnswer, answersToArray, groupSections, sectionProgress, reviewCounts, firstBlocker,
   saveDraft, loadDraft, clearDraft, submitSummary, NOT_AVAILABLE,
 } from "@/lib/overseerWalkthroughLogic";
 
@@ -24,6 +25,8 @@ function storage() { try { return window.localStorage; } catch { return null; } 
 
 /** Props: facilityId (string|null), isPractice, careHome?, onDone?() */
 export default function WalkthroughForm({ facilityId = null, isPractice = false, careHome, onDone }) {
+  const { loading: accessLoading, access } = useOverseerAccess();
+  const gate = submitGate({ isPractice, access: accessLoading ? null : access });
   const [clientKey] = useState(() => newClientKey()); // generated once, kept in state
   const [items, setItems] = useState(null);
   const [loadError, setLoadError] = useState("");
@@ -108,7 +111,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
     setWt((w) => ({ ...w, departure_at: r.departure_at }));
   }
   async function submit() {
-    if (submitting.current) return;
+    if (submitting.current || gate.locked) return;
     submitting.current = true;
     setBusy(true); setError("");
     try {
@@ -192,6 +195,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
           })}
           <p className="text-xs text-muted-foreground">{saveState}</p>
           {blocker && <p role="alert" className="text-sm text-red-600">{blocker.message} ({blocker.item.label})</p>}
+          {gate.locked && <p data-testid="submit-locked" className="text-sm text-amber-700">{gate.message}</p>}
           <Button onClick={() => setStep("departure")} disabled={!!blocker}>Continue to departure</Button>
         </div>
       )}
@@ -227,8 +231,9 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
           {counts.unanswered > 0 && <p className="text-sm text-amber-700">Some items are not answered. You can still submit.</p>}
           <div className="flex gap-2">
             <Button variant="outline" onClick={() => setStep("items")} disabled={busy}>Back to items</Button>
-            <Button onClick={submit} disabled={busy || !!blocker}>{busy ? "Sending..." : "Submit"}</Button>
+            <Button onClick={submit} disabled={busy || !!blocker || gate.locked}>{busy ? "Sending..." : "Submit"}</Button>
           </div>
+          {gate.locked && <p data-testid="submit-locked" className="text-sm text-amber-700">{gate.message}</p>}
         </div>
       )}
     </div>

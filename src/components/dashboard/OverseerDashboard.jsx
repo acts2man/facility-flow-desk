@@ -6,7 +6,8 @@
 import React from "react";
 import { Clock } from "lucide-react";
 import { useOverseerAccess } from "@/hooks/useOverseerAccess";
-import { holdingMessage } from "@/lib/overseerAccess";
+import { Link } from "react-router-dom";
+import { holdingMessage, overseerHomeLinks } from "@/lib/overseerAccess";
 import OverseerToday from "@/components/overseer/OverseerToday";
 
 export default function OverseerDashboard() {
@@ -26,6 +27,18 @@ export default function OverseerDashboard() {
         <Clock className="w-10 h-10 text-muted-foreground/40 mx-auto mb-4" />
         <h1 className="text-xl font-semibold text-foreground mb-2">My Homes</h1>
         <p className="text-sm text-muted-foreground">{holdingMessage(access)}</p>
+        {overseerHomeLinks(access).length > 0 && (
+          <div className="mt-6 text-left space-y-2">
+            <p className="text-xs text-muted-foreground">
+              You can fill in this week's Walkthrough now. It is saved as a draft until your portal opens.
+            </p>
+            {overseerHomeLinks(access).map((h) => (
+              <Link key={h.facility_id} to={h.to} className="block rounded-lg border p-3 text-sm font-medium hover:bg-muted/50">
+                {h.label}
+              </Link>
+            ))}
+          </div>
+        )}
         {access?.practice_access && (
           <p className="text-xs text-muted-foreground mt-4">
             You can try the Practice Home from the My Homes menu while you wait.
