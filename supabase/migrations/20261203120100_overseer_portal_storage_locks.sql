@@ -63,8 +63,10 @@ language sql stable security definer set search_path = public as $$
     else false end
 $$;
 
+-- REPLACE and DELETE: an overseer never replaces or deletes a stored file in ANY bucket (owner decision 2026-12-02; independent review found the
+-- earlier rule still let her replace or delete files in care-home-files, facility-documents and five other buckets). She only adds.
 create or replace function public.overseer_can_change_object(p_bucket text) returns boolean
-language sql immutable as $$ select p_bucket not in ('resident-documents', 'resident-photos', 'discharge-paperwork') $$;
+language sql immutable as $$ select false $$;
 
 do $g$
 declare f text;
