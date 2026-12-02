@@ -11,6 +11,7 @@ import { calcAge } from "@/lib/residentStatus";
 import { format, parseISO } from "date-fns";
 import { User, Phone, Mail, Calendar, Building2, Tag, Pencil, CreditCard, AlertTriangle, StickyNote } from "lucide-react";
 import { codeStatusLabel } from "@/lib/codeStatus";
+import { currentHomeStart } from "@/lib/homeSince";
 import { telHref } from "@/lib/telHref";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -50,7 +51,18 @@ function InfoRow({ icon: IconComponent, label, value }) {
   );
 }
 
-export default function ResidentOverviewCard({ resident, activeFacility, activeRoom, activeBed, activeAssignment, activeBillingProfile, identityEndRef }) {
+export default function ResidentOverviewCard({ resident, activeFacility, activeRoom, activeBed, activeAssignment, activeBillingProfile, identityEndRef, assignmentHistory }) {
+  // "At This Home Since" comes from the shared helper (src/lib/homeSince.js); never recompute it here.
+  // No home on the active row: keep the old behavior and show that row's own start. No active row: hide the line.
+  // Without the history prop (a caller that does not pass it), fall back to the active row's start, as before.
+  const homeSince = assignmentHistory ? currentHomeStart(assignmentHistory) : null;
+  const atHomeSince = !homeSince
+    ? activeAssignment?.start_date
+    : homeSince.reason === "ok"
+      ? homeSince.date
+      : homeSince.reason === "active_assignment_has_no_home"
+        ? homeSince.active_start
+        : null;
   const [editRPOpen, setEditRPOpen] = useState(false);
   const [editCINOpen, setEditCINOpen] = useState(false);
   const [cinValue, setCINValue] = useState(resident.medi_cal_cin || "");
@@ -209,8 +221,8 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
           <InfoRow icon={Calendar} label="Move-In Date" value={resident.move_in_date ? format(parseISO(resident.move_in_date), "MMM d, yyyy") : null} />
           <InfoRow icon={Tag} label="LLC ID" value={resident.llc_id || null} />
           <InfoRow icon={Calendar} label="Date of Birth" value={resident.date_of_birth ? format(parseISO(resident.date_of_birth), "MMM d, yyyy") : null} />
-          {activeAssignment?.start_date && (
-            <InfoRow icon={Calendar} label="At This Home Since" value={format(parseISO(activeAssignment.start_date), "MMM d, yyyy")} />
+          {atHomeSince && (
+            <InfoRow icon={Calendar} label="At This Home Since" value={format(parseISO(atHomeSince), "MMM d, yyyy")} />
           )}
           {resident.primary_diagnosis && (
             <div className="sm:col-span-2">
