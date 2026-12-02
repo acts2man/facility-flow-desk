@@ -177,7 +177,9 @@ export const ROLE_NAV_ACCESS = {
   // Administrator Overseer (My Homes overseer portal): the dashboard and the care-home page only.
   // The tabs inside a home are narrowed in CareHomeDetail (src/lib/overseerAccess.js); the database
   // enforces what she may really read or write.
-  home_overseer: ["/", "/care-home"],
+  // Resident pages (CONTRACT_RESIDENT.md): the list, one profile and its face sheet. ResidentDetail / Residents /
+  // ResidentFaceSheet narrow every one of them to her own homes (src/lib/overseerResident.js).
+  home_overseer: ["/", "/care-home", "/residents", "/residents/:id", "/residents/:id/face-sheet"],
   // Home Directors manage their own staff's training. Training is a Workforce
   // page (compliance/training hours), gated by the standard route ACL — NOT
   // pay data (canViewPayRates is unchanged; no payroll access granted).

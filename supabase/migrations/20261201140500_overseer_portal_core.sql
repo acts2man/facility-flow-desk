@@ -348,9 +348,7 @@ begin
   if p_facility_id is null then
     if not public.overseer__practice_ok() then raise exception 'You do not have access to this.' using errcode = '42501'; end if;
   else
-    if not public.overseer__portal_open() then
-      return jsonb_build_object('ok', false, 'error', 'This portal opens on ' || public.overseer__setting('portal_opens_on') || '. Use Practice Home until then.');
-    end if;
+    -- Drafts on a real home are allowed before the portal opens; only Submit waits (see walkthrough_submit).
     if not public.overseer__home_ok(p_facility_id) then raise exception 'This home is not assigned to you.' using errcode = '42501'; end if;
     select * into w from public.walkthrough
       where overseer_id = v_uid and facility_id = p_facility_id and week_start = public.overseer__week_start(v_date) and status <> 'cancelled';
@@ -499,6 +497,9 @@ begin
   end if;
 
   if not public.overseer__home_ok(w.facility_id) then raise exception 'This home is not assigned to you.' using errcode = '42501'; end if;
+  if not public.overseer__portal_open() then
+    return jsonb_build_object('ok', false, 'error', 'Submit opens ' || to_char(public.overseer__setting('portal_opens_on')::date, 'FMDay Mon FMDD') || '. Your answers are saved as a draft.');
+  end if;
   v_due := public.overseer__thursday(w.walkthrough_date);
   v_repair_owner := public.overseer__repair_owner();
   select f.home_number into v_home from public.facility f where f.id = w.facility_id;
