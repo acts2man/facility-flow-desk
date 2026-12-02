@@ -142,6 +142,7 @@ begin
   reset role;
 
   -- 24 hour escalation (dry run, then real, then repeat)
+  perform set_config('request.jwt.claims', '', true);   -- the scheduled job / service role has NO signed-in user; the last as_user claim must not leak into this call
   r := public.overseer_repair_escalation_sweep(true, now() + interval '25 hours'); res := res || ('escalation dry run: ' || (r->>'repairs_escalated'));
   r := public.overseer_repair_escalation_sweep(false, now() + interval '25 hours'); res := res || ('escalation real: ' || (r->>'repairs_escalated'));
   r2j := public.overseer_repair_escalation_sweep(false, now() + interval '26 hours'); res := res || ('escalation again (idempotent, expect 0): ' || (r2j->>'repairs_escalated'));
