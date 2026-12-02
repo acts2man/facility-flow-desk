@@ -1,5 +1,5 @@
 -- Overseer portal Slice 1: rolled-back proof. Run as ONE batch directly AFTER the text of
--- supabase/migrations/20261201140500_overseer_portal_core.sql (same call). It always ends in RAISE EXCEPTION, so nothing persists.
+-- supabase/migrations/20261203040000_overseer_portal_core.sql (same call). It always ends in RAISE EXCEPTION, so nothing persists.
 -- It borrows real login rows, gives them test roles INSIDE the transaction, and acts through the real `authenticated` role.
 
 create or replace function pg_temp.as_user(u uuid) returns void language plpgsql as $$

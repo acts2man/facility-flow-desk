@@ -67,7 +67,7 @@ describe("routes", () => {
 
 describe("migration default", () => {
   it("resident_pages_open is inserted as 'false' and nothing in the migrations sets it to 'true'", () => {
-    const core = fs.readFileSync("supabase/migrations/20261201140500_overseer_portal_core.sql", "utf8");
+    const core = fs.readFileSync("supabase/migrations/20261203040000_overseer_portal_core.sql", "utf8");
     expect(core).toMatch(/\('resident_pages_open',\s*'false'\)/);
     for (const f of fs.readdirSync("supabase/migrations").filter((n) => n.startsWith("202612"))) {
       const text = fs.readFileSync(`supabase/migrations/${f}`, "utf8");

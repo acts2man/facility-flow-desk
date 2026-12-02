@@ -12,7 +12,7 @@
 --   * Not touched here (still open to every signed-in login; see the report): care-home-files, facility-documents, facility-images,
 --     care-home-activity, resident-consent, ivr-audio, call-recordings, and the four PUBLIC buckets (care-home-files,
 --     communication-attachments, discharge-paperwork, resident-photos), which anyone with a file's URL can fetch without signing in.
--- ROLLBACK: supabase/rollbacks/20261201203000_rollback_overseer_portal_storage_locks.sql
+-- ROLLBACK: supabase/rollbacks/20261203120100_rollback_overseer_portal_storage_locks.sql
 -- PROOF: supabase/tests/overseer_portal/03_storage_lock_test.sql
 
 create or replace function public.overseer_visible_doc_types() returns text[]
@@ -75,6 +75,13 @@ begin
     execute format('grant execute on function public.%s to authenticated, service_role', f);
   end loop;
 end $g$;
+
+-- Literal copies of the revokes in the loop above, for the definer-grant guard.
+revoke all on function public.overseer_can_read_object(text,text) from public, anon;
+grant execute on function public.overseer_can_read_object(text,text) to authenticated, service_role;
+revoke all on function public.overseer_can_add_object(text,text) from public, anon;
+grant execute on function public.overseer_can_add_object(text,text) to authenticated, service_role;
+
 
 drop policy if exists overseer_files_lock_select on storage.objects;
 create policy overseer_files_lock_select on storage.objects as restrictive for select to authenticated

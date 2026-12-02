@@ -7,4 +7,4 @@ case "$1" in
   1b) last="$d/01d_mar_audit_run.sql";;
   *) echo "usage: $0 1a|1b" >&2; exit 2;;
 esac
-cat "$m/20261201140500_overseer_portal_core.sql" "$d/01a_setup.sql" "$m/20261201193000_overseer_portal_resident_access.sql" "$last"
+cat "$m/20261203040000_overseer_portal_core.sql" "$d/01a_setup.sql" "$m/20261203040100_overseer_portal_resident_access.sql" "$last"

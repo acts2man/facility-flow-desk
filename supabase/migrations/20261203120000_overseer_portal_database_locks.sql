@@ -10,7 +10,7 @@
 -- NOT LOCKED HERE (listed so nobody assumes): facility, facility_document, the private storage bucket for resident documents (separate policies), and any table not listed.
 -- WHO ELSE READS THESE TABLES: anon has no privilege on them. The edge functions that touch them use the service-role key, which
 --   bypasses row security. So only signed-in logins are affected, and only overseers change.
--- ROLLBACK: supabase/rollbacks/20261201200000_rollback_overseer_portal_database_locks.sql drops the 14 policies and the 3 helpers.
+-- ROLLBACK: supabase/rollbacks/20261203120000_rollback_overseer_portal_database_locks.sql drops the 14 policies and the 3 helpers.
 -- PROOF: supabase/tests/overseer_portal/02_locks_rollback_test.sql (before/after counts for 12 seats, plus two overseers).
 
 -- Granted wrappers: a policy expression runs with the CALLER's privileges, so it can only call functions the caller may execute.
@@ -34,6 +34,16 @@ begin
     execute format('grant execute on function public.%s to authenticated, service_role', f);
   end loop;
 end $grants$;
+
+-- The same revokes written out function by function (the loop above does the same work; these literal lines are what the
+-- definer-grant guard reads).
+revoke all on function public.overseer_lock_applies() from public, anon;
+grant execute on function public.overseer_lock_applies() to authenticated, service_role;
+revoke all on function public.overseer_home_facility_ok(uuid) from public, anon;
+grant execute on function public.overseer_home_facility_ok(uuid) to authenticated, service_role;
+revoke all on function public.overseer_home_room_ok(uuid) from public, anon;
+grant execute on function public.overseer_home_room_ok(uuid) to authenticated, service_role;
+
 
 -- Tables keyed by resident_id (uuid): the row is visible only if the caller is not an overseer, or the resident is in her homes.
 do $lock$

@@ -162,6 +162,28 @@ begin
   end loop;
 end $lock$;
 
+-- The same lock written out table by table (the loop above does the same work; these literal lines are what the secure-by-default
+-- guard reads). Every table: row security ON, no policy, no privilege for anon / PUBLIC / signed-in logins. Only functions and the service role touch them.
+alter table public.overseer_portal_settings enable row level security;
+revoke all on public.overseer_portal_settings from public, anon, authenticated;
+alter table public.maintenance_group_member enable row level security;
+revoke all on public.maintenance_group_member from public, anon, authenticated;
+alter table public.overseer_practice_access enable row level security;
+revoke all on public.overseer_practice_access from public, anon, authenticated;
+alter table public.task_type_setting enable row level security;
+revoke all on public.task_type_setting from public, anon, authenticated;
+alter table public.walkthrough_item enable row level security;
+revoke all on public.walkthrough_item from public, anon, authenticated;
+alter table public.walkthrough enable row level security;
+revoke all on public.walkthrough from public, anon, authenticated;
+alter table public.walkthrough_answer enable row level security;
+revoke all on public.walkthrough_answer from public, anon, authenticated;
+alter table public.overseer_repair_state enable row level security;
+revoke all on public.overseer_repair_state from public, anon, authenticated;
+alter table public.overseer_urgent_outbox enable row level security;
+revoke all on public.overseer_urgent_outbox from public, anon, authenticated;
+
+
 -- ── 5. internal helpers (no grant to any client role) ───────────────────────
 create or replace function public.overseer__role() returns text
 language sql stable security definer set search_path = public as $$

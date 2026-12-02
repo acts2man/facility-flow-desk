@@ -1,4 +1,4 @@
--- Rollback for 20261201200000_overseer_portal_database_locks.sql. Not a migration (kept outside supabase/migrations on purpose).
+-- Rollback for 20261203120000_overseer_portal_database_locks.sql. Not a migration (kept outside supabase/migrations on purpose).
 do $r$
 declare t text;
 begin
