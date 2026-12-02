@@ -9,7 +9,7 @@
 // Everything else (migrations, billing/payroll, auth/permissions, resident data, secrets, CI, agent config, dependencies, deployment config, any protected path,
 // deletions, renames, binaries, symlinks) is held for a person.
 
-import { protectedReason, requiresManualBillingReview, unusualPathReason, matchesAny, ALWAYS_FORBIDDEN_ADDED } from "../../../infra/agent/lib/policy.mjs";
+import { protectedReason, reviewReason, requiresManualBillingReview, unusualPathReason, matchesAny, ALWAYS_FORBIDDEN_ADDED, BILLING_DELIVERY_GLOBS, MIGRATION_REVIEW_GLOBS } from "../../../infra/agent/lib/policy.mjs";
 import { scanText } from "../../../infra/agent/lib/secretScan.mjs";
 
 const REF_LINE = /(?:^|\n)care-hub-ref: ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})[ \t]*(?:\r?\n|$)/;
@@ -27,6 +27,38 @@ export const TEST_FORBIDDEN_ADDED = [
 ];
 /** The automatic engine remains protected even when a proposed call site is in routine application code. */
 const PROTECTED_AUTOMATIC_OPERATIONS = /\b(?:recurringBillingRun|sweepMissedAdmissionInvoices|autoStopRecuperativeBilling|claimInvoiceNumber|triggerCatchUpOnProfileCreate|computeAdmissionCatchUp|generate_invoices_for_profile|generate_admission_catchup_for_profile|compute_admission_catchup|activate_resident|next_invoice_date|invoice_schedule|billing_calculation_method|billing_period_direction)\b/i;
+
+// Writing one of these fields moves money or moves the billing schedule. It is
+// checked ONLY inside BILLING_DELIVERY_GLOBS - the files that write an invoice
+// row for delivery or document reasons and nothing else. Those files are
+// ordinary work precisely because they do not touch these; the moment a diff
+// starts setting one, the premise is gone and a person decides.
+//
+// Matched as an object key in an update payload (`total:`), which is how every
+// write in those files is shaped, so a mention in a comment or a variable name
+// does not trip it.
+//
+// resident_id and facility_id were in this list and are NOT any more. They are
+// identity REFERENCES, passed by name into audit and query calls far more often
+// than they are written - the first real change through this guard, the
+// TKT-01054 delivery-email control, was refused because its logBillingAudit
+// call passes `resident_id: invoice.resident_id`. A guard that fires on
+// reading an id teaches people to ignore it. Re-pointing an invoice at another
+// resident is caught by the path rules instead: the files that write those
+// columns are billing-core, and these two delivery files cannot reach them.
+//
+// `status` stays: the delimiter means `delivery_status:` does not match it,
+// only a bare `status:`.
+const BILLING_FIELD_WRITE = /(?:^|[{,\s])(?:total|subtotal|balance|amount|amount_due|payments_applied|credits_applied|write_offs_applied|invoice_number|period_start|period_end|due_date|rate_amount|payer_alias_id|llc_id|status)\s*:/;
+
+// A migration is review tier (the agent writes it, a person merges it) UNLESS
+// it touches resident billing, which stays blocked. A path cannot tell those
+// apart, so this reads the migration's own text: the billing tables, the
+// billing engine's functions, and the columns that move money or the schedule.
+//
+// Deliberately matched on the OBJECT name, not on a loose word: "billing" in a
+// comment does not trip it, `accounting_invoice` does.
+const MIGRATION_BILLING_OBJECT = /\b(?:accounting_invoice|accounting_payment|billing_profile|payer_alias|invoice_line_item|billing_audit_log|collection_case|collection_effort|intercompany_transfer|recurring_billing|generate_[a-z_]*invoice|claim_invoice_number|next_invoice_date|run_late_fees|recuperative|hold_notification|billing_calculation_method|billing_period_direction)\b/i;
 
 const lines = (patch) => String(patch ?? "").split("\n");
 const addedLines = (patch) => lines(patch).filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1));
@@ -49,6 +81,23 @@ export function classifyChange(files, policy) {
     if (odd) { add("FILE_UNUSUAL_PATH", `${JSON.stringify(name)}: ${odd}`); continue; }
     const prot = protectedReason(name);
     if (prot) { add("FILE_PROTECTED", `${name} (${prot.rule})`); continue; }
+    // Review tier: the agent was allowed to WRITE this, so it arrives as a real
+    // pull request instead of a question - but it is never released
+    // automatically. This blocker is what keeps "the agent may implement it"
+    // from silently becoming "the agent may ship it".
+    const rev = reviewReason(name);
+    if (rev) {
+      // A migration that names a billing object is not review tier: it is the
+      // one kind of schema change that can start, stop or alter a resident's
+      // billing, so it is held as protected rather than merely human-merged.
+      if (rev.rule === "schema-change" && MIGRATION_BILLING_OBJECT.test(String(f.patch ?? ""))) {
+        const hit = MIGRATION_BILLING_OBJECT.exec(String(f.patch ?? ""))?.[0];
+        add("FILE_PROTECTED", `${name} (billing-core): the migration touches ${hit}`);
+        continue;
+      }
+      add("HUMAN_MERGE_REQUIRED", `${name} (${rev.rule}): implemented by the agent, merged by a person`);
+      continue;
+    }
     if (requiresManualBillingReview(name)) { add("MANUAL_BILLING_REVIEW", `${name} requires review before release`); continue; }
     if (f.status !== "added" && f.status !== "modified") { add("FILE_STATUS", `${name} is ${f.status} (only added or modified files can be released automatically)`); continue; }
     if (f.previous_filename) { add("FILE_STATUS", `${name} was renamed`); continue; }
@@ -69,6 +118,9 @@ export function classifyChange(files, policy) {
     }
     if (allow.length && matchesAny(allow, name) && /\.(jsx?|css)$/.test(name)) {
       frontend++; totals.frontendFiles++; totals.frontendLines += changed;
+      if (matchesAny(BILLING_DELIVERY_GLOBS, name) && changedLines(f.patch).some((line) => BILLING_FIELD_WRITE.test(line))) {
+        add("AUTOMATIC_BILLING_REVIEW", `${name}: writes a billing field, so it is no longer delivery-only code`);
+      }
       if (changedLines(f.patch).some(line => PROTECTED_AUTOMATIC_OPERATIONS.test(line))) {
         add("AUTOMATIC_BILLING_REVIEW", `${name}: changes a reference to a protected automatic billing operation or setting`);
       }

@@ -752,6 +752,8 @@ function FinanceReportsInner() {
   const isLIC602Report       = reportType === "lic_602_compliance";
   const isLIC603Report       = reportType === "lic_603_compliance";
   const isLIC625Report       = reportType === "lic_625_compliance";
+  // Reports whose component narrows its rows by the typed `search` text.
+  const isResidentSearchReport = isInsuranceReport || isTransportationReport || isResidentsByPayerType || isRevenueAtRisk || isLIC602Report || isLIC603Report || isLIC625Report;
   const isResidentDataReport = isInsuranceReport || isTransportationReport || isLIC602Report || isLIC603Report || isLIC625Report || isBillingContactReport;
   // LIC compliance reports take the Status filter.
   const isLICComplianceReport = isLIC602Report || isLIC603Report || isLIC625Report;
@@ -965,6 +967,8 @@ function FinanceReportsInner() {
                 payerAliases={payerAliases}
                 llcs={allLLCs}
                 onFilterChange={handleSmartFilter}
+                onTextChange={setSearch}
+                textHint={isResidentSearchReport ? "" : "Pick a suggestion to filter this report."}
               />
             </div>
 

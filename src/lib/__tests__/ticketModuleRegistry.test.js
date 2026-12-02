@@ -21,16 +21,23 @@ describe("CRM module registry", () => {
       if (m.protectedReview) expect(m.area, m.id).toBeNull();
     }
   });
-  it("keeps the shared ride helper readable for investigation and blocked for edits", () => {
+  it("keeps the shared ride helper in the module, and editable under the ordinary rules", () => {
     const module = CRM_MODULES.find((entry) => entry.id === "transportation");
     expect(module.files).toContain(transportationReadOnlyHint);
     expect(module.protectedReview).toBe(false);
+    // Owner decision 2026-12-01: only resident billing stops an assignment.
+    // Ride pricing feeds transport PAYOUTS, not a resident's invoice, so this
+    // helper is no longer protected.
+    expect(protectedReason(transportationReadOnlyHint)).toBeNull();
     const result = evaluatePatch({
       files: [{ filename: transportationReadOnlyHint, status: "modified" }],
       task: { allowed_paths: [transportationReadOnlyHint] },
     });
+    // Still not ok - but now because a patch must carry a new test, which is
+    // the ordinary rule for any file, not because the path is protected.
     expect(result.ok).toBe(false);
-    expect(result.violations).toContainEqual(expect.objectContaining({ rule: "hard-deny" }));
+    expect(result.violations.map((v) => v.rule)).toContain("no-new-test");
+    expect(result.violations.map((v) => v.rule)).not.toContain("hard-deny");
   });
   it("every module area is a real AI Developer area", () => {
     for (const m of CRM_MODULES) if (m.area) expect(Object.keys(AREA_SCOPES)).toContain(m.area);

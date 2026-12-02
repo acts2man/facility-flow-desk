@@ -86,4 +86,31 @@ export function holdAction(row) {
   return null;
 }
 
+/** Every target holdAction can return. Each one must have a concise inline panel. */
+export const HOLD_TARGETS = ["questions", "plan", "protection", "details"];
+
+/**
+ * Which compact view the thread panel shows for a hold, so a held ticket states
+ * its decision under its own row instead of opening the full thread at the
+ * bottom of the page. Exactly one is true for every target in HOLD_TARGETS.
+ */
+export function compactPanelProps(target) {
+  return {
+    compactClarification: target === "questions",
+    compactProtection: target === "protection",
+    compactPlan: target === "plan",
+    compactDetails: target === "details",
+  };
+}
+
 export const holdReason = (row) => holdAction(row)?.reason ?? null;
+
+/** Both views combine the same assessment, release and engineering-thread signals. */
+export function mergeTicketQueueRows(ticketRows, engineeringRows) {
+  const byId = new Map((Array.isArray(engineeringRows) ? engineeringRows : []).map(row => [row.id, row]));
+  for (const ticket of Array.isArray(ticketRows) ? ticketRows : []) {
+    const engineering = byId.get(ticket.id);
+    byId.set(ticket.id, engineering ? { ...engineering, ...ticket, assessment: { ...ticket.assessment, ...engineering.assessment } } : ticket);
+  }
+  return byId;
+}

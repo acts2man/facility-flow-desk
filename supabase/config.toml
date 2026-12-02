@@ -25,3 +25,18 @@ verify_jwt = true
 # administrator. Do not add --no-verify-jwt anywhere for it.
 [functions.set-user-lock]
 verify_jwt = true
+
+# ai-dev-github: the CRM's bridge to GitHub. It builds the assignment brief the
+# engineering run reads (supabase/functions/_shared/githubHandoff.ts), so a
+# change to that brief only takes effect once this function is deployed.
+#
+# Declared on 2026-12-02 because it was NOT declared, and that silently cost a
+# day: #1316 changed the brief, merged to main, and changed nothing in
+# production - the live function (version 22) still served the old text. Every
+# other file it bundles was byte-identical to main, so the drift was invisible
+# until someone diffed live against the repository.
+#
+# verify_jwt stays ON: it matches version 22's setting, and the function is
+# called by the CRM with a signed-in user's token.
+[functions.ai-dev-github]
+verify_jwt = true

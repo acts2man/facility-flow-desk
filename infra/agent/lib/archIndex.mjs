@@ -7,7 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { protectedReason, matchesGlob } from "./policy.mjs";
+import { protectedReason, reviewReason, changeTier, matchesGlob } from "./policy.mjs";
 import { isTestFile } from "./testPolicy.mjs";
 import { gitSafeEnv } from "./gitEnv.mjs";
 
@@ -87,8 +87,10 @@ export function buildIndex({ root, domains = loadDomains(root) }) {
     let text = ""; try { const buf = fs.readFileSync(path.join(root, f.path)); if (buf.length <= MAX_BYTES) text = buf.toString("utf8"); } catch { /* unreadable */ }
     const a = analyseSource(f.path, text, fileSet);
     for (const r of a.routes) routes.push({ ...r, file: f.path });
-    const prot = protectedReason(f.path);
-    files[f.path] = { sha: f.sha, kind: kindOf(f.path), imports: a.imports, importedBy: [], exports: a.exports, entities: a.entities, gates: a.gates, protected: prot ? prot.rule : null, domain: domains.find((d) => (d.globs ?? []).some((g) => matchesGlob(g, f.path)))?.id ?? null };
+    // The agent needs the TIER, not just a yes/no: "review" means implement it
+    // and expect a person to merge, which is a different plan from "blocked".
+    const prot = protectedReason(f.path) ?? reviewReason(f.path);
+    files[f.path] = { sha: f.sha, kind: kindOf(f.path), imports: a.imports, importedBy: [], exports: a.exports, entities: a.entities, gates: a.gates, protected: prot ? prot.rule : null, tier: changeTier(f.path), domain: domains.find((d) => (d.globs ?? []).some((g) => matchesGlob(g, f.path)))?.id ?? null };
   }
   const tests = {};
   for (const [p, f] of Object.entries(files)) for (const t of f.imports) if (files[t]) {
