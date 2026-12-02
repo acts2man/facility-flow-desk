@@ -12,7 +12,7 @@ import { BankAccountField } from "@/components/payments/BankAccountField";
 import { getBankAccounts, getAchEnrollment } from "@/lib/paymentsData";
 import { defaultBankAccount, payeeNotice } from "@/lib/paymentDecisions";
 import { PayeeNoticeBox } from "@/components/payments/PaymentContextNotes";
-import { PAYOUT_METHODS, payoutCategorySplit } from "@/lib/transportPayouts";
+import { PAYOUT_METHODS, payoutCategorySplit, ridePayAmount } from "@/lib/transportPayouts";
 import { rideCategoryLabel, payerLabel } from "@/lib/transportRides";
 import { fetchVendor1099Ytd, projectVendor1099, yearOf } from "@/lib/vendor1099";
 import { todayLA } from "@/lib/dateLA";
@@ -100,7 +100,7 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
     : null;
 
   const chosen = rides.filter((r) => selected.has(r.id));
-  const total = money(chosen.reduce((s, r) => s + Number(r.ride_total || 0), 0));
+  const total = money(chosen.reduce((s, r) => s + ridePayAmount(r), 0));
   const split = payoutCategorySplit(chosen);
   const ytd = payYear && ytdQ.isSuccess ? projectVendor1099(ytdQ.data?.[group?.vendor_id] || null, total, payYear) : null;
   useEffect(() => { if (!amountTouched) setAmount(total ? total.toFixed(2) : ""); }, [total, amountTouched]);
@@ -170,7 +170,7 @@ export default function RecordTransportPayoutDialog({ open, onOpenChange, group,
               <span className="w-20 shrink-0 text-xs sm:text-sm">{r.appointment_date}</span>
               <span className="flex-1 truncate">{residentName(r.resident_id)} · {rideCategoryLabel(r)}</span>
               <span className="text-xs text-muted-foreground shrink min-w-0 max-w-[9rem] truncate">{payerLabel(r)}</span>
-              <span className="w-20 text-right font-medium shrink-0">{USD.format(Number(r.ride_total || 0))}</span>
+              <span className="w-20 text-right font-medium shrink-0">{USD.format(ridePayAmount(r))}</span>
             </label>
           ))}
         </div>

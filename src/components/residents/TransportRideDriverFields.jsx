@@ -4,7 +4,7 @@ import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { calcRideTotalForDriver } from "@/lib/transportRidePricing";
-import { driverRateSummary, overtimeSummary } from "@/lib/transportRides";
+import { driverRateSummary, overtimeSummary, DRIVER_PAY_OUTSIDE, DRIVER_PAY_OVERSEER, DRIVER_PAY_INHOUSE } from "@/lib/transportRides";
 
 const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 
@@ -32,6 +32,8 @@ export default function TransportRideDriverFields({ form, setForm, drivers, driv
               wheelchair: next?.wheelchair_addon != null ? form.wheelchair : false,
               driver_other_name: next?.is_write_in ? form.driver_other_name : "",
               driver_other_rate: next?.is_write_in ? form.driver_other_rate : "",
+              driver_pay_mode: next?.is_write_in ? form.driver_pay_mode : DRIVER_PAY_OUTSIDE,
+              driver_pay_amount: next?.is_write_in ? form.driver_pay_amount : "",
             });
           }}>
           <SelectTrigger className="mt-1"><SelectValue placeholder="Select driver..." /></SelectTrigger>
@@ -48,17 +50,42 @@ export default function TransportRideDriverFields({ form, setForm, drivers, driv
       </div>
 
       {driver?.is_write_in && (
-        <div className="grid grid-cols-2 gap-3">
+        <div className="space-y-3">
           <div>
-            <Label>Driver name *</Label>
-            <Input className="mt-1" value={form.driver_other_name}
-              onChange={e => set({ driver_other_name: e.target.value })} placeholder="Full name or company" />
+            <Label>Who drove? *</Label>
+            <div className="mt-1 space-y-1.5">
+              {[
+                [DRIVER_PAY_OUTSIDE, "An outside company or driver", "We pay them the agreed amount."],
+                [DRIVER_PAY_OVERSEER, "Our overseer or staff member", "We pay them an amount you set (paid as 1099)."],
+                [DRIVER_PAY_INHOUSE, "Family or in-house, no extra pay", "Nobody is paid. The resident is still charged."],
+              ].map(([val, label, hint]) => (
+                <label key={val} className="flex items-start gap-2 text-sm cursor-pointer">
+                  <input type="radio" name="driver-pay-mode" className="mt-1" checked={form.driver_pay_mode === val}
+                    onChange={() => set({ driver_pay_mode: val, driver_pay_amount: val === DRIVER_PAY_OVERSEER ? form.driver_pay_amount : "" })} />
+                  <span>{label}<span className="block text-[11px] text-muted-foreground">{hint}</span></span>
+                </label>
+              ))}
+            </div>
           </div>
-          <div>
-            <Label>Agreed amount *</Label>
-            <Input className="mt-1" type="number" min="0" step="0.01" value={form.driver_other_rate}
-              onChange={e => set({ driver_other_rate: e.target.value })} placeholder="0.00" />
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <Label>{form.driver_pay_mode === DRIVER_PAY_INHOUSE ? "Who drove (name) *" : "Driver name *"}</Label>
+              <Input className="mt-1" value={form.driver_other_name}
+                onChange={e => set({ driver_other_name: e.target.value })} placeholder="Full name or company" />
+            </div>
+            <div>
+              <Label>{form.driver_pay_mode === DRIVER_PAY_OUTSIDE ? "Agreed amount *" : "Amount resident is charged *"}</Label>
+              <Input className="mt-1" type="number" min="0" step="0.01" value={form.driver_other_rate}
+                onChange={e => set({ driver_other_rate: e.target.value })} placeholder="0.00" />
+            </div>
           </div>
+          {form.driver_pay_mode === DRIVER_PAY_OVERSEER && (
+            <div>
+              <Label>Amount we pay them *</Label>
+              <Input className="mt-1 w-40" type="number" min="0" step="0.01" value={form.driver_pay_amount}
+                onChange={e => set({ driver_pay_amount: e.target.value })} placeholder="0.00" />
+            </div>
+          )}
         </div>
       )}
 

@@ -98,7 +98,7 @@ export function buildPayoutPreview(rides = [], today, driverName = () => "", pay
     // company or driver with nothing unpaid is never created.
     if (r.payout_status !== "unpaid") continue;
     if (!r.appointment_date) continue;
-    const amt = Number(r.ride_total || 0);
+    const amt = ridePayAmount(r);
 
     if (r.appointment_date > today) {
       upcoming.count += 1; upcoming.total = money(upcoming.total + amt);
@@ -139,10 +139,15 @@ export function buildPayoutPreview(rides = [], today, driverName = () => "", pay
 export function payoutCategorySplit(rides = []) {
   let llc = 0, backbill = 0;
   for (const r of rides) {
-    if (r.who_pays === "llc") llc += Number(r.ride_total || 0);
-    else backbill += Number(r.ride_total || 0);
+    if (r.who_pays === "llc") llc += ridePayAmount(r);
+    else backbill += ridePayAmount(r);
   }
   return { llc: money(llc), backbill: money(backbill) };
+}
+
+/** What the DRIVER is paid for a ride: payout_amount (driver pay, else the ride total). Falls back to ride_total for rows read before the column existed. */
+export function ridePayAmount(r) {
+  return Number((r?.payout_amount ?? r?.ride_total) || 0);
 }
 
 export const PAYOUT_METHODS = [

@@ -182,3 +182,30 @@ describe("Other rides through MotiveCare", () => {
     expect(rideFormError({ ...ride, driver_id: gina.id }, gina)).toBeNull();
   });
 });
+
+describe("driver pay split (who drove)", () => {
+  const writeIn = { id: "w", is_write_in: true };
+  const base = { ...form({}), appointment_category: "medical", driver_id: "w", driver_other_name: "Sam", driver_other_rate: "150" };
+  it("outside driver: driver pay stays empty (paid the ride total)", () => {
+    expect(buildRidePayload({ ...base }, writeIn).driver_pay_amount).toBeNull();
+  });
+  it("overseer: driver pay is the typed amount, resident charge is the agreed amount", () => {
+    const p = buildRidePayload({ ...base, driver_pay_mode: "overseer", driver_pay_amount: "50" }, writeIn);
+    expect(p.driver_pay_amount).toBe(50);
+    expect(p.driver_other_rate).toBe(150);
+  });
+  it("family / in-house: driver pay 0 and the charge is kept", () => {
+    const p = buildRidePayload({ ...base, driver_pay_mode: "inhouse" }, writeIn);
+    expect(p.driver_pay_amount).toBe(0);
+    expect(p.driver_other_rate).toBe(150);
+  });
+  it("overseer needs an amount", () => {
+    expect(rideFormError({ ...base, driver_pay_mode: "overseer" }, writeIn)).toMatch(/what we pay/);
+  });
+  it("round-trips a saved ride and a non write-in driver never carries driver pay", () => {
+    expect(rideFormFromRecord({ driver_pay_amount: 0 }).driver_pay_mode).toBe("inhouse");
+    expect(rideFormFromRecord({ driver_pay_amount: 50 }).driver_pay_mode).toBe("overseer");
+    expect(rideFormFromRecord({}).driver_pay_mode).toBe("outside");
+    expect(buildRidePayload({ ...base, driver_pay_mode: "inhouse" }, { id: "x", is_write_in: false }).driver_pay_amount).toBeNull();
+  });
+});
