@@ -7,12 +7,15 @@ import { Textarea } from "@/components/ui/textarea";
 import ProofPicker from "@/components/insurancecheck/ProofPicker";
 import ProofViewer from "@/components/insurancecheck/ProofViewer";
 import {
-  buildProofPath, explainCheckError, saveBlocker, LAPSED_MESSAGE,
+  buildProofPath, explainCheckError, saveBlocker, LAPSED_NOTE,
   OUTCOME_LABELS, STATUS_LABELS, RECUPERATIVE_ONLY_SOURCE,
   REQUIRED_BOXES, PCP_ANSWERS, PCP_ANSWER_LABELS, residentTabHref,
   formatDob, crmCoverageText, crmPcpText, pcpAnswerHint, pcpFollowupNotNeededText,
 } from "@/lib/weeklyInsuranceCheck";
-import { uploadProof, recordCheck } from "@/lib/weeklyInsuranceCheckApi";
+import { uploadProof, recordCheck, recordLapsedCheck } from "@/lib/weeklyInsuranceCheckApi";
+import { todayLA } from "@/lib/dateLA";
+import { useAuth } from "@/lib/AuthContext";
+import { Input } from "@/components/ui/input";
 
 const OUTCOMES = [
   { value: "active", label: "Active" },
@@ -56,18 +59,21 @@ function ResidentTabLink({ residentId, tab, children, className, testId }) {
  * "Verified active" stays disabled until every required box is ticked and a
  * PCP answer is chosen (the database refuses it otherwise too).
  */
-export default function CheckRow({ row, check, names, onSaved }) {
+export default function CheckRow({ row, check, names, lapseDates, onSaved }) {
+  const lapseDate = check?.lapse_event_id ? lapseDates?.[check.lapse_event_id] : null;
   const [outcome, setOutcome] = useState("active");
   const [file, setFile] = useState(null);
   const [note, setNote] = useState("");
   const [boxes, setBoxes] = useState(NO_BOXES);
   const [pcpAnswer, setPcpAnswer] = useState(null);
   const [pcpNote, setPcpNote] = useState("");
+  const [lapseStartDate, setLapseStartDate] = useState(() => todayLA());
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
+  const { user } = useAuth();
 
   const done = row.week_status === "done";
-  const blocker = saveBlocker({ outcome, hasScreenshot: !!file, note, boxes, pcpAnswer, pcpNote });
+  const blocker = saveBlocker({ outcome, hasScreenshot: !!file, note, boxes, pcpAnswer, pcpNote, lapseStartDate });
   const pcpChoice = PCP_ANSWERS.find((a) => a.value === pcpAnswer);
 
   const reset = () => {
@@ -77,6 +83,7 @@ export default function CheckRow({ row, check, names, onSaved }) {
     setBoxes(NO_BOXES);
     setPcpAnswer(null);
     setPcpNote("");
+    setLapseStartDate(todayLA());
   };
 
   const save = async () => {
@@ -89,9 +96,15 @@ export default function CheckRow({ row, check, names, onSaved }) {
       });
       if (!path) throw new Error("Only PNG, JPEG or WebP images can be attached.");
       await uploadProof(path, file);
-      await recordCheck({
-        residentId: row.resident_id, outcome, screenshotPath: path, note: note.trim(), boxes, pcpAnswer, pcpNote,
-      });
+      if (outcome === "lapsed") {
+        await recordLapsedCheck({
+          residentId: row.resident_id, screenshotPath: path, note: note.trim(), lapseStartDate, userEmail: user?.email,
+        });
+      } else {
+        await recordCheck({
+          residentId: row.resident_id, outcome, screenshotPath: path, note: note.trim(), boxes, pcpAnswer, pcpNote,
+        });
+      }
       reset();
       onSaved?.();
     } catch (e) {
@@ -155,6 +168,9 @@ export default function CheckRow({ row, check, names, onSaved }) {
           <span className="text-muted-foreground">
             Checked by {names?.[check.checked_by] || "a staff member"} on {formatPacific(check.checked_at)}
           </span>
+          {check.outcome === "lapsed" && lapseDate && (
+            <span data-testid="wic-lapse-start">Lapsed since {formatDob(lapseDate)}</span>
+          )}
           {check.screenshot_path && <ProofViewer path={check.screenshot_path} title={`${row.resident_name}: screenshot`} />}
           {check.pcp_answer && (
             <span className="w-full text-muted-foreground">
@@ -256,19 +272,31 @@ export default function CheckRow({ row, check, names, onSaved }) {
               disabled={saving}
             />
           )}
-          {outcome === "lapsed" ? (
-            <p className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
-              <Info className="mt-0.5 w-4 h-4 shrink-0" /> {LAPSED_MESSAGE}
-            </p>
-          ) : (
-            <div className="flex flex-wrap items-center gap-3">
-              <Button type="button" onClick={save} disabled={!!blocker || saving} data-testid="wic-save">
-                {saving && <Loader2 className="w-4 h-4 mr-1 animate-spin" />}
-                {outcome === "active" ? "Verified active as of today" : "Save: unable to verify"}
-              </Button>
-              {blocker && !saving && <span className="text-xs text-muted-foreground">{blocker}</span>}
+          {outcome === "lapsed" && (
+            <div className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+              <label className="flex flex-wrap items-center gap-2">
+                <span>Coverage lapsed on</span>
+                <Input
+                  type="date"
+                  value={lapseStartDate}
+                  onChange={(e) => setLapseStartDate(e.target.value)}
+                  className="w-auto bg-background"
+                  disabled={saving}
+                  data-testid="wic-lapse-date"
+                />
+              </label>
+              <p className="flex items-start gap-2">
+                <Info className="mt-0.5 w-4 h-4 shrink-0" /> {LAPSED_NOTE}
+              </p>
             </div>
           )}
+          <div className="flex flex-wrap items-center gap-3">
+            <Button type="button" onClick={save} disabled={!!blocker || saving} data-testid="wic-save">
+              {saving && <Loader2 className="w-4 h-4 mr-1 animate-spin" />}
+              {outcome === "active" ? "Verified active as of today" : outcome === "lapsed" ? "Save: coverage lapsed" : "Save: unable to verify"}
+            </Button>
+            {blocker && !saving && <span className="text-xs text-muted-foreground">{blocker}</span>}
+          </div>
           {error && <p className="text-sm text-red-600" role="alert">{error}</p>}
         </div>
       )}

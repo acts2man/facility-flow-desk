@@ -7,7 +7,7 @@ import {
 import { buildNavGroups, hideNavPath } from "@/lib/navConfig";
 import {
   isWeeklyInsuranceCheckVisible, DEFAULT_VISIBLE_TO, filterWorklist, worklistCounts, worklistWeek,
-  buildProofPath, proofExtension, saveBlocker, explainCheckError, LAPSED_MESSAGE, RECUPERATIVE_ONLY_SOURCE,
+  buildProofPath, proofExtension, saveBlocker, explainCheckError, LAPSED_NOTE, RECUPERATIVE_ONLY_SOURCE,
   REQUIRED_BOXES, PCP_ANSWERS, missingBoxes, residentTabHref, RESIDENT_TABS, crmCoverageText, crmPcpText, formatDob,
   PCP_FOLLOWUP_NOT_NEEDED_STATUSES, pcpFollowupNotNeeded, pcpFollowupNotNeededText, pcpAnswerHint,
 } from "@/lib/weeklyInsuranceCheck";
@@ -173,10 +173,13 @@ describe("Save button rules", () => {
     expect(saveBlocker({ outcome: "unable_to_verify", hasScreenshot: false, note: "portal down" })).toMatch(/screenshot/i);
     expect(saveBlocker({ outcome: "unable_to_verify", hasScreenshot: true, note: "portal down" })).toBeNull();
   });
-  it("Lapsed never saves from this page", () => {
-    expect(saveBlocker({ outcome: "lapsed", hasScreenshot: true, note: "x" })).toBe("lapsed");
-    expect(LAPSED_MESSAGE).toMatch(/Insurance tab/);
-    expect(LAPSED_MESSAGE).toMatch(/Mark Coverage Lapsed/);
+  it("Lapsed needs a screenshot and a lapse start date", () => {
+    expect(saveBlocker({ outcome: "lapsed", hasScreenshot: false, lapseStartDate: "2026-12-01" })).toMatch(/screenshot/i);
+    expect(saveBlocker({ outcome: "lapsed", hasScreenshot: true, lapseStartDate: "" })).toMatch(/date/i);
+    expect(saveBlocker({ outcome: "lapsed", hasScreenshot: true, lapseStartDate: "12/01/2026" })).toMatch(/date/i);
+    expect(saveBlocker({ outcome: "lapsed", hasScreenshot: true, lapseStartDate: "2026-12-01" })).toBeNull();
+    expect(LAPSED_NOTE).toMatch(/does not pause billing/);
+    expect(LAPSED_NOTE).toMatch(/Mark Coverage Lapsed/);
   });
   it("there is no member ID box", () => {
     expect(REQUIRED_BOXES.map((b) => b.key).join(" ")).not.toMatch(/member/i);
@@ -332,9 +335,9 @@ describe("guard rails in the source", () => {
   const row = read("src/components/insurancecheck/CheckRow.jsx");
   const api = read("src/lib/weeklyInsuranceCheckApi.js");
 
-  it("Lapsed never opens the lapse dialog or writes a lapse from this page", () => {
+  it("Lapsed never opens the lapse dialog and never touches billing from this page", () => {
     for (const src of [page, row, api]) {
-      expect(src).not.toMatch(/CoverageLapseDialog|CoverageLapseEvent|coverage_lapse_event|billing_profile/);
+      expect(src).not.toMatch(/CoverageLapseDialog|BillingProfile|billing_profile/);
     }
   });
 
