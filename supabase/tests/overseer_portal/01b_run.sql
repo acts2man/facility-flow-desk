@@ -1,53 +1,21 @@
--- Overseer portal Slice 1: rolled-back proof. Run as ONE batch directly AFTER the text of
--- supabase/migrations/20261201140500_overseer_portal_core.sql (same call). It always ends in RAISE EXCEPTION, so nothing persists.
--- It borrows real login rows, gives them test roles INSIDE the transaction, and acts through the real `authenticated` role.
-
-create function pg_temp.as_user(u uuid) returns void language plpgsql as $$
-begin
-  perform set_config('request.jwt.claims', json_build_object('sub', u, 'role', 'authenticated')::text, true);
-  set local role authenticated;
-end $$;
-
 do $test$
 declare
   res text[] := '{}';
-  ids uuid[]; ems text[]; u_adm uuid; u_a uuid; u_b uuid; u_lead uuid; u_pio uuid; u_mark uuid; u_out uuid;
-  f1 uuid; f2 uuid; hn1 text;
+  u_adm uuid; u_a uuid; u_b uuid; u_lead uuid; u_pio uuid; u_mark uuid; u_out uuid; u_comp uuid;
+  f1 uuid; f2 uuid; r1 uuid; r2 uuid;
   i_rep uuid; i_shop uuid; i_clean uuid; i_mar uuid; i_safe uuid;
-  wid uuid; wid2 uuid; wd uuid; wp uuid; r jsonb; r2 jsonb; n int; t_rep uuid; t_shop uuid; t_mar uuid;
-  k uuid := gen_random_uuid(); pth text; v_due date; v_thu date;
+  wid uuid; wd uuid; wp uuid; r jsonb; r2j jsonb; n int; t_rep uuid; t_shop uuid; t_mar uuid; ncontact uuid;
+  k uuid := gen_random_uuid(); pth text; v_thu date; v1 text; v2 text; lbl text; u uuid; cnt bigint; ms int; t0 timestamptz;
 begin
-  select array_agg(id), array_agg(email) into ids, ems from (
-    select id, email from public.user_profile
-     where coalesce(is_active, false) and email is not null and role is distinct from 'admin'
-       and lower(email) not in (select lower(user_email) from public.functional_assignment where assigned_role = 'app_manager')
-     order by created_at limit 6) s;
-  select id into u_adm from public.user_profile where coalesce(is_active, false) and role = 'admin' order by created_at limit 1;
-  u_a := ids[1]; u_b := ids[2]; u_lead := ids[3]; u_pio := ids[4]; u_mark := ids[5]; u_out := ids[6];
-  delete from public.functional_assignment where lower(user_email) = any (select lower(x) from unnest(ems) x);
-  insert into public.functional_assignment (user_email, assigned_role) values
-    (ems[1], 'home_overseer'), (ems[2], 'home_overseer'), (ems[3], 'executive_director'), (ems[4], 'caregiver'), (ems[5], 'caregiver'), (ems[6], 'caregiver');
-  select id into f1 from public.facility where facility_type = 'main' and status = 'active' and home_number ~ '^\d+$' order by home_number::int limit 1;
-  select id into f2 from public.facility where facility_type = 'main' and status = 'active' and home_number ~ '^\d+$' order by home_number::int desc limit 1;
-  delete from public.user_facility_access where user_id = any (ids) or lower(coalesce(user_email, '')) = any (select lower(x) from unnest(ems) x);
-  insert into public.user_facility_access (user_id, user_email, facility_id) values (u_a, ems[1], f1), (u_b, ems[2], f2);
-  update public.overseer_portal_settings set value = to_char(public.overseer__today(), 'YYYY-MM-DD') where key = 'portal_opens_on';
-  insert into public.maintenance_group_member (user_id, is_primary) values (u_pio, true), (u_mark, false);
-  insert into public.overseer_practice_access (user_id) values (u_a);
-
-  insert into public.walkthrough_item (code, section, section_label, sort, label, category, ask_urgent, find_it_first) values
-    ('T01', 'physical_plant', 'Physical plant', 1, 'Test leaking faucet', 'maintenance', true, false),
-    ('T02', 'physical_plant', 'Physical plant', 2, 'Test shower chair', 'shopping', false, true),
-    ('T03', 'physical_plant', 'Physical plant', 3, 'Test dirty fridge', 'cleaning', false, false),
-    ('T04', 'forms', 'Forms', 4, 'Test MAR entry missing', 'medications', false, false),
-    ('T05', 'physical_plant', 'Physical plant', 5, 'Test smoke detector ok', 'safety', false, false);
-  select id into i_rep from public.walkthrough_item where code = 'T01';
-  select id into i_shop from public.walkthrough_item where code = 'T02';
-  select id into i_clean from public.walkthrough_item where code = 'T03';
-  select id into i_mar from public.walkthrough_item where code = 'T04';
-  select id into i_safe from public.walkthrough_item where code = 'T05';
-
-  -- access answers
+  select uid into u_adm from tu where label='adm'; select uid into u_a from tu where label='A'; select uid into u_b from tu where label='B';
+  select uid into u_lead from tu where label='lead'; select uid into u_pio from tu where label='pio'; select uid into u_mark from tu where label='mark';
+  select uid into u_out from tu where label='out'; select uid into u_comp from tu where label='comp';
+  select v into f1 from tmeta where k='f1'; select v into f2 from tmeta where k='f2'; select v into r1 from tmeta where k='r1'; select v into r2 from tmeta where k='r2';
+  select v into i_rep from tmeta where k='i_rep'; select v into i_shop from tmeta where k='i_shop'; select v into i_clean from tmeta where k='i_clean'; select v into i_mar from tmeta where k='i_mar'; select v into i_safe from tmeta where k='i_safe';
+  -- every test user's real role
+  for lbl, v1 in select t.label, coalesce((select string_agg(fa.assigned_role, ',') from public.functional_assignment fa where lower(fa.user_email)=lower(t.email)), 'none (platform admin account)') from tu t order by 1 loop
+    res := res || ('TEST USER ' || lbl || ': functional role=' || v1 || '; platform role=' || coalesce((select role from public.user_profile where id=(select uid from tu where label=lbl)), '?'));
+  end loop;
   perform pg_temp.as_user(u_a); r := public.overseer_portal_my_access(); reset role;
   res := res || ('access A: overseer=' || (r->>'is_overseer') || ' homes=' || jsonb_array_length(r->'homes') || ' open=' || (r->>'portal_open'));
   perform pg_temp.as_user(u_lead); r := public.overseer_portal_my_access(); reset role;
@@ -58,18 +26,18 @@ begin
   -- A starts a walkthrough; the same key returns the same one
   perform pg_temp.as_user(u_a);
   r := public.walkthrough_start(f1, current_date, k); wid := (r->'walkthrough'->>'id')::uuid;
-  r2 := public.walkthrough_start(f1, current_date, k);
-  res := res || ('start: same id on repeat=' || ((r2->'walkthrough'->>'id')::uuid = wid));
-  r2 := public.walkthrough_start(f1, current_date, gen_random_uuid());
-  res := res || ('start: second walkthrough same week returns first=' || ((r2->'walkthrough'->>'id')::uuid = wid));
+  r2j := public.walkthrough_start(f1, current_date, k);
+  res := res || ('start: same id on repeat=' || ((r2j->'walkthrough'->>'id')::uuid = wid));
+  r2j := public.walkthrough_start(f1, current_date, gen_random_uuid());
+  res := res || ('start: second walkthrough same week returns first=' || ((r2j->'walkthrough'->>'id')::uuid = wid));
   -- submit before arrival is refused
-  r2 := public.walkthrough_submit(wid);
-  res := res || ('submit before arrival: ok=' || (r2->>'ok') || ' ' || coalesce(r2->>'error', ''));
+  r2j := public.walkthrough_submit(wid);
+  res := res || ('submit before arrival: ok=' || (r2j->>'ok') || ' ' || coalesce(r2j->>'error', ''));
   pth := wid || '/' || gen_random_uuid() || '.jpg';
   r := public.walkthrough_stamp_arrival(wid, pth);
   res := res || ('arrival stamped by server clock: ' || (r->>'arrival_at') || ' ok=' || (r->>'ok'));
-  r2 := public.walkthrough_stamp_arrival(wid, wid || '/' || gen_random_uuid() || '.jpg');
-  res := res || ('arrival second stamp keeps first: ' || ((r2->>'arrival_at') = (r->>'arrival_at')));
+  r2j := public.walkthrough_stamp_arrival(wid, wid || '/' || gen_random_uuid() || '.jpg');
+  res := res || ('arrival second stamp keeps first: ' || ((r2j->>'arrival_at') = (r->>'arrival_at')));
   r := public.walkthrough_stamp_departure(wid, wid || '/' || gen_random_uuid() || '.jpg');
   res := res || ('departure stamped: ' || (r->>'departure_at'));
   r := public.walkthrough_save_answers(wid, jsonb_build_array(
@@ -101,8 +69,8 @@ begin
   select priority || '/' || source || '/' || status || '/' || task_type into pth from public.task where id = t_rep;
   res := res || ('repair task fields: ' || pth);
   perform pg_temp.as_user(u_a);
-  r2 := public.walkthrough_submit(wid); reset role;
-  res := res || ('submit again: already=' || (r2->>'already_submitted') || ' new tasks=' || (r2->>'tasks_created'));
+  r2j := public.walkthrough_submit(wid); reset role;
+  res := res || ('submit again: already=' || (r2j->>'already_submitted') || ' new tasks=' || (r2j->>'tasks_created'));
   select count(*) into n from public.task where task_type = 'walkthrough_item';
   res := res || ('walkthrough tasks total after double submit (expect 4): ' || n);
   select count(*) into n from public.system_alert where alert_type = 'walkthrough_urgent' and resolved_at is null;
@@ -174,7 +142,7 @@ begin
   -- 24 hour escalation (dry run, then real, then repeat)
   r := public.overseer_repair_escalation_sweep(true, now() + interval '25 hours'); res := res || ('escalation dry run: ' || (r->>'repairs_escalated'));
   r := public.overseer_repair_escalation_sweep(false, now() + interval '25 hours'); res := res || ('escalation real: ' || (r->>'repairs_escalated'));
-  r2 := public.overseer_repair_escalation_sweep(false, now() + interval '26 hours'); res := res || ('escalation again (idempotent, expect 0): ' || (r2->>'repairs_escalated'));
+  r2j := public.overseer_repair_escalation_sweep(false, now() + interval '26 hours'); res := res || ('escalation again (idempotent, expect 0): ' || (r2j->>'repairs_escalated'));
   select count(*) into n from public.system_alert where alert_type = 'walkthrough_repair_unacknowledged';
   res := res || ('unacknowledged alerts: ' || n);
 
@@ -245,6 +213,84 @@ begin
   perform pg_temp.as_user(u_out); select count(*) into n from storage.objects where bucket_id = 'walkthrough-photos'; reset role; res := res || ('outsider reads photos (expect 0): ' || n);
   perform pg_temp.as_user(u_lead); select count(*) into n from storage.objects where bucket_id = 'walkthrough-photos'; reset role; res := res || ('leadership reads photos: ' || n);
   perform pg_temp.as_user(u_mark); select count(*) into n from storage.objects where bucket_id = 'walkthrough-photos'; reset role; res := res || ('Maintenance reads photos: ' || n);
+
+  -- ===================== migration 2: home-scoped resident access =====================
+  foreach lbl in array array['lead','comp','out','A','B'] loop
+    select uid into u from tu where label = lbl;
+    perform pg_temp.as_user(u);
+    res := res || ('READABLE after migration 2, seat ' || lbl || ': contacts before=' || (select v from tt where k='before.'||lbl||'.contacts') || ' after=' || (select count(*) from public.resident_contact)
+      || ' | transport before=' || (select v from tt where k='before.'||lbl||'.transport') || ' after=' || (select count(*) from public.resident_transportation)
+      || ' | lic602 before=' || (select v from tt where k='before.'||lbl||'.lic602') || ' after=' || (select count(*) from public.lic602_record));
+    reset role;
+  end loop;
+  -- A adds and edits for a resident in her own home; cannot delete
+  perform pg_temp.as_user(u_a);
+  begin insert into public.resident_contact (resident_id) values (r1) returning id into ncontact; res := res || 'PASS A adds a contact for a resident in her home'::text;
+  exception when others then res := res || ('FAIL A add contact ' || sqlstate || ' ' || sqlerrm); end;
+  begin update public.resident_contact set resident_id = r1 where id = ncontact; get diagnostics n = row_count; res := res || ('A edits that contact: rows=' || n);
+  exception when others then res := res || ('FAIL A edit contact ' || sqlstate); end;
+  begin delete from public.resident_contact where id = ncontact; get diagnostics n = row_count; res := res || ('A deletes that contact: rows deleted=' || n || ' (0 expected: no delete policy)');
+  exception when others then res := res || ('PASS A delete refused ' || sqlstate); end;
+  begin insert into public.lic602_record (resident_id, expiration_date) values (r1::text, current_date + 365); res := res || 'PASS A adds a LIC 602 record for her resident'::text;
+  exception when others then res := res || ('FAIL A add lic602 ' || sqlstate || ' ' || sqlerrm); end;
+  begin insert into public.resident_transportation (resident_id) values (r1); res := res || 'PASS A adds a transportation row for her resident'::text;
+  exception when others then res := res || ('FAIL A add transport ' || sqlstate || ' ' || sqlerrm); end;
+  begin insert into public.resident_contact (resident_id) values (r2); res := res || 'FAIL A added a contact for a resident in ANOTHER home'::text;
+  exception when others then res := res || ('PASS A add contact for another home refused ' || sqlstate); end;
+  reset role;
+  select count(*) into cnt from public.resident_contact where id = ncontact;
+  res := res || ('contact still exists after the overseer delete attempt (expect 1): ' || cnt);
+  -- second overseer B cannot see or touch A's resident
+  perform pg_temp.as_user(u_b);
+  res := res || ('B reads contacts of A''s resident (expect 0): ' || (select count(*) from public.resident_contact where resident_id = r1));
+  res := res || ('B reads lic602 of A''s resident (expect 0): ' || (select count(*) from public.lic602_record where resident_id = r1::text));
+  res := res || ('B reads transportation of A''s resident (expect 0): ' || (select count(*) from public.resident_transportation where resident_id = r1));
+  begin insert into public.resident_contact (resident_id) values (r1); res := res || 'FAIL B added a contact in A home'::text;
+  exception when others then res := res || ('PASS B add contact in A home refused ' || sqlstate); end;
+  begin update public.lic602_record set expiration_date = current_date where resident_id = r1::text; get diagnostics n = row_count; res := res || ('B updates A''s lic602: rows=' || n || ' (0 expected)');
+  exception when others then res := res || ('PASS B update refused ' || sqlstate); end;
+  reset role;
+  -- the caregiver and leadership seats see exactly what they saw before (compared in the READABLE lines above)
+  perform pg_temp.as_user(u_out);
+  begin insert into public.resident_contact (resident_id) values (r1); res := res || 'FAIL caregiver added a contact (was refused before)'::text;
+  exception when others then res := res || ('PASS caregiver add contact still refused ' || sqlstate); end;
+  reset role;
+
+  -- ===================== MAR audit =====================
+  perform pg_temp.as_user(u_out);   -- a caregiver saves a medication and a dose
+  insert into public.medication (resident_id) values (r1);
+  update public.medication set resident_id = r1 where resident_id = r1;
+  reset role;
+  perform pg_temp.as_user(u_a);     -- an overseer edits a medication
+  update public.medication set resident_id = r1 where resident_id = r1;
+  reset role;
+  res := res || ('MAR audit rows for r1 so far: ' || (select count(*) from public.medication_audit where resident_id = r1));
+  for lbl in select 'AUDIT ' || a.action || ' on ' || a.table_name || ' by effective=' || coalesce((select label from tu where uid = a.actor_id), a.actor_id::text, 'null') || ' real=' || coalesce((select label from tu where uid = a.real_actor_id), a.real_actor_id::text, 'null') || ' at ' || to_char(a.acted_at, 'HH24:MI:SS') from public.medication_audit a where a.resident_id = r1 order by a.acted_at, a.action loop res := res || lbl; end loop;
+  perform pg_temp.as_user(u_out); res := res || ('caregiver can read the audit (expect 0 rows): ' || (select count(*) from public.medication_audit)); reset role;
+  perform pg_temp.as_user(u_comp); res := res || ('compliance_manager can read the audit: ' || (select count(*) from public.medication_audit)); reset role;
+  perform pg_temp.as_user(u_out);
+  begin update public.medication_audit set action = 'update'; res := res || 'FAIL caregiver changed the audit'::text; exception when others then res := res || ('PASS caregiver cannot change the audit ' || sqlstate); end;
+  reset role;
+  begin update public.medication_audit set action = 'update'; res := res || 'FAIL table owner changed the audit'::text; exception when others then res := res || ('PASS even the owner cannot change the audit ' || sqlstate); end;
+  -- (a) an audit failure must not block a save
+  alter table public.medication_audit add constraint force_fail check (false) not valid;
+  perform pg_temp.as_user(u_out);
+  begin insert into public.medication (resident_id) values (r1); res := res || 'PASS caregiver medication save succeeded while the audit write was failing (a warning was raised)'::text;
+  exception when others then res := res || ('FAIL a failing audit blocked the save ' || sqlstate); end;
+  reset role;
+  alter table public.medication_audit drop constraint force_fail;
+  -- (b) timing: 300 caregiver saves with the audit trigger off, then on
+  alter table public.medication disable trigger trg_medication_audit_write;
+  perform pg_temp.as_user(u_out); t0 := clock_timestamp();
+  for n in 1..300 loop insert into public.medication (resident_id) values (r1); end loop;
+  ms := (extract(epoch from clock_timestamp() - t0) * 1000)::int; reset role;
+  res := res || ('300 caregiver medication saves, audit OFF (as before): ' || ms || ' ms');
+  alter table public.medication enable trigger trg_medication_audit_write;
+  perform pg_temp.as_user(u_out); t0 := clock_timestamp();
+  for n in 1..300 loop insert into public.medication (resident_id) values (r1); end loop;
+  ms := (extract(epoch from clock_timestamp() - t0) * 1000)::int; reset role;
+  res := res || ('300 caregiver medication saves, audit ON: ' || ms || ' ms');
+  res := res || ('audit rows written by that last batch: ' || (select count(*) from public.medication_audit where resident_id = r1 and acted_at >= t0));
 
   res := res || ('anon can run walkthrough_submit: ' || has_function_privilege('anon', 'public.walkthrough_submit(uuid)', 'execute'));
   res := res || ('anon can run overseer_today: ' || has_function_privilege('anon', 'public.overseer_today(uuid)', 'execute'));
