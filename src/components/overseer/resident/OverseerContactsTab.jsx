@@ -6,5 +6,5 @@ import ResidentContactsSection from "@/components/residents/ResidentContactsSect
 
 export default function OverseerContactsTab({ resident }) {
   if (!resident?.id) return null;
-  return <ResidentContactsSection residentId={resident.id} />;
+  return <ResidentContactsSection residentId={resident.id} allowDelete={false} />;
 }

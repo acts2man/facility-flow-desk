@@ -54,7 +54,7 @@ describe("hidden money controls", () => {
   const tab = src("src/components/overseer/resident/OverseerTransportTab.jsx");
   const code = tab.replace(/\/\*[\s\S]*?\*\//g, "").split("\n").filter((l) => !l.trim().startsWith("//")).join("\n");
   it("does not import the components or helpers that carry them", () => {
-    for (const bad of ["TransportPayerDialog", "TransportDriverRatesDialog", "TransportRideDriverFields", "transportRides", "TransportationTab", "DentistSection", "RideDestinationFields", "PrescheduledPill"]) {
+    for (const bad of ["TransportPayerDialog", "TransportDriverRatesDialog", "TransportRideDriverFields", "transportRides", "TransportationTab", "RideDestinationFields", "PrescheduledPill"]) {
       expect(code, bad).not.toContain(bad);
     }
   });

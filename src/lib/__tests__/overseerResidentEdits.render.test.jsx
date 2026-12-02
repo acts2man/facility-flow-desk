@@ -116,7 +116,7 @@ describe("OverseerTransportTab", () => {
     expect(html).toContain("Clinic B");
     expect(html).toContain("Add Appointment");
     expect(html).toContain("Ride with our driver");
-    for (const bad of ["123.45", "$", "Driver rates", "Set payer", "Payer", "Paid by", "payout", "Owed", "Dentist"]) expect(html, bad).not.toContain(bad);
+    for (const bad of ["123.45", "$", "Driver rates", "Set payer", "Payer", "Paid by", "payout", "Owed"]) expect(html, bad).not.toContain(bad);
   });
   it("PCP view: Edit shown only when an edit handler is given; Medicare and bypass render", () => {
     expect(renderToString(<OverseerPcpView resident={{ pcp_status: "medicare_no_pcp" }} />)).not.toContain("Edit");

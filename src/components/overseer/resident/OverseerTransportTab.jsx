@@ -14,12 +14,13 @@
 //   - private-company / driver appointments cannot be edited here at all (their form is the driver/payer form)
 //   - PNI charge refresh (pni-transactions / pni-outstanding-row queries) - only exists for payer / backbill rides
 //   - PCS form file upload + the ResidentDocument "pcs_form" mirror (document upload stays on the Documents tab)
-//   - DentistSection (not part of this tab for the overseer)
+//   (DentistSection IS shown for the overseer, view and edit: dentist name, phone, address; no money fields.)
 import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format, addDays } from "date-fns";
 import { base44 } from "@/api/base44Client";
 import { Pencil, Plus, Stethoscope, Ambulance } from "lucide-react";
+import DentistSection from "@/components/residents/DentistSection";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -270,6 +271,8 @@ export default function OverseerTransportTab({ resident }) {
   return (
     <div className="space-y-4">
       <PcpBlock resident={resident} />
+
+      <DentistSection resident={resident} forceCanEdit onUpdated={() => qc.invalidateQueries({ queryKey: ["residents"] })} />
 
       <Card className="border-sky-200 bg-sky-50/40">
         <CardContent className="pt-4">

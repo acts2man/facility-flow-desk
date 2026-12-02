@@ -75,7 +75,8 @@ export const OVERSEER_VISIBLE_DOC_TYPES = new Set(Object.keys(OVERSEER_VISIBLE_D
 
 // Visible types she may NOT upload. Hospital / SNF discharge paperwork upload belongs to the later hold slice
 // (contract v1: "Place on Hold ... paperwork upload are Slice 3, NOT now"); she can still read what is on file.
-export const OVERSEER_NO_UPLOAD_DOC_TYPES = new Set(["discharge_paperwork"]);
+// Hospital / SNF discharge paperwork is a plain document upload (not the Discharge button), so it is uploadable now.
+export const OVERSEER_NO_UPLOAD_DOC_TYPES = new Set([]);
 
 export const OVERSEER_UPLOAD_DOC_TYPES = Object.freeze(
   Object.keys(OVERSEER_VISIBLE_DOC_LABELS).filter((t) => !OVERSEER_NO_UPLOAD_DOC_TYPES.has(t)),

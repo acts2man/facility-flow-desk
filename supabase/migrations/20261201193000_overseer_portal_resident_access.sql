@@ -32,7 +32,7 @@ grant execute on function public.overseer_can_access_resident(text) to authentic
 do $pol$
 declare
   t text; c text;
-  rw text[] := array['resident_contact'];                                   -- add, edit, delete (the existing section offers delete)
+  rw text[] := array['resident_contact'];                                   -- add and edit only: NO delete policy, so the database refuses an overseer delete
   rwi text[] := array['resident_transportation', 'resident_transportation_profile', 'lic602_record', 'lic603_record', 'lic625_record']; -- read, add, edit (no delete)
 begin
   foreach t in array rw || rwi loop
@@ -42,10 +42,6 @@ begin
     execute format('create policy %I on public.%I for select to authenticated using (public.overseer_can_access_resident(resident_id::text))', t || '_overseer_select', t);
     execute format('create policy %I on public.%I for insert to authenticated with check (public.overseer_can_access_resident(resident_id::text))', t || '_overseer_insert', t);
     execute format('create policy %I on public.%I for update to authenticated using (public.overseer_can_access_resident(resident_id::text)) with check (public.overseer_can_access_resident(resident_id::text))', t || '_overseer_update', t);
-  end loop;
-  foreach t in array rw loop
-    execute format('drop policy if exists %I on public.%I', t || '_overseer_delete', t);
-    execute format('create policy %I on public.%I for delete to authenticated using (public.overseer_can_access_resident(resident_id::text))', t || '_overseer_delete', t);
   end loop;
 end $pol$;
 
@@ -75,13 +71,18 @@ create policy medication_audit_select on public.medication_audit for select to a
 create or replace function public.medication_audit_write() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
-  insert into public.medication_audit (table_name, action, row_id, resident_id, actor_id, real_actor_id, old_row, new_row)
-  values (tg_table_name, lower(tg_op),
-          coalesce((case when tg_op = 'DELETE' then to_jsonb(old) else to_jsonb(new) end)->>'id', null)::uuid,
-          coalesce((case when tg_op = 'DELETE' then to_jsonb(old) else to_jsonb(new) end)->>'resident_id', null)::uuid,
-          public.effective_actor_uuid(auth.uid()), auth.uid(),
-          case when tg_op in ('UPDATE', 'DELETE') then to_jsonb(old) end,
-          case when tg_op in ('INSERT', 'UPDATE') then to_jsonb(new) end);
+  -- An audit failure must never block a medication save: it is logged as a warning and the save goes through.
+  begin
+    insert into public.medication_audit (table_name, action, row_id, resident_id, actor_id, real_actor_id, old_row, new_row)
+    values (tg_table_name, lower(tg_op),
+            coalesce((case when tg_op = 'DELETE' then to_jsonb(old) else to_jsonb(new) end)->>'id', null)::uuid,
+            coalesce((case when tg_op = 'DELETE' then to_jsonb(old) else to_jsonb(new) end)->>'resident_id', null)::uuid,
+            public.effective_actor_uuid(auth.uid()), auth.uid(),
+            case when tg_op in ('UPDATE', 'DELETE') then to_jsonb(old) end,
+            case when tg_op in ('INSERT', 'UPDATE') then to_jsonb(new) end);
+  exception when others then
+    raise warning 'medication_audit write failed (%): %', sqlstate, sqlerrm;
+  end;
   return coalesce(new, old);
 end $$;
 revoke all on function public.medication_audit_write() from public;

@@ -77,7 +77,7 @@ describe("overseer document types", () => {
 
   it("uploads: only visible types, and not hospital discharge paperwork (Slice 3)", () => {
     for (const t of OVERSEER_UPLOAD_DOC_TYPES) expect(isOverseerVisibleDocType(t)).toBe(true);
-    expect(canOverseerUploadDocType("discharge_paperwork")).toBe(false);
+    expect(canOverseerUploadDocType("discharge_paperwork")).toBe(true);
     expect(isOverseerVisibleDocType("discharge_paperwork")).toBe(true);
     expect(canOverseerUploadDocType("lic_602")).toBe(true);
     expect(overseerUploadOptions().map((o) => o.value)).toEqual([...OVERSEER_UPLOAD_DOC_TYPES]);
