@@ -57,7 +57,7 @@ export default function TransportRideDriverFields({ form, setForm, drivers, driv
               {[
                 [DRIVER_PAY_OUTSIDE, "An outside company or driver", "We pay them the agreed amount."],
                 [DRIVER_PAY_OVERSEER, "Our overseer or staff member", "We pay them an amount you set (paid as 1099)."],
-                [DRIVER_PAY_INHOUSE, "Family or in-house, no extra pay", "Nobody is paid. The resident is still charged."],
+                [DRIVER_PAY_INHOUSE, "Family or in-house, no extra pay", "Nobody is paid. The resident is still charged if the ride is billed back to them."],
               ].map(([val, label, hint]) => (
                 <label key={val} className="flex items-start gap-2 text-sm cursor-pointer">
                   <input type="radio" name="driver-pay-mode" className="mt-1" checked={form.driver_pay_mode === val}
