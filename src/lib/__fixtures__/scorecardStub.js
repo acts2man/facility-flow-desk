@@ -1,0 +1,134 @@
+// Contract-shaped stand-in for the scorecard functions, for tests only. Production code must never import it.
+// Labels and source text are placeholders: the real wording lives in the database seed, which was not available when this was written.
+// The scoring here is a minimal imitation of the contract's RULES block, only so a test can see a server answer come back.
+
+export const STUB_RULES = {
+  score_points: { met: 10, needs_attention: 5, not_met: 1 },
+  item_bands: { met: [8, 10], needs_attention: [3, 7], not_met: [1, 2] },
+  min_reason_chars: 10,
+  gap_flag_threshold: 3,
+  item_gap_chip_threshold: 3,
+  combine_rule: "worst",
+  carry_reason_min_chars: 5,
+  basis_label_monday: "Based on Monday's answers",
+  page_open: { scorecard: true },
+};
+
+const SHAPE = {
+  resident: { prefix: "RES", count: 7, ratingOnly: ["RES-7"] },
+  facility: { prefix: "FAC", count: 6, ratingOnly: ["FAC-6"] },
+  staff: { prefix: "STF", count: 8, ratingOnly: ["STF-8"], startsNa: ["STF-3"] },
+};
+const CYCLE = ["met", "needs_attention", "not_met"];
+
+export function stubItems() {
+  const items = [];
+  for (const [scorecard, s] of Object.entries(SHAPE)) {
+    for (let i = 1; i <= s.count; i++) {
+      const code = `${s.prefix}-${i}`;
+      const second = i % 3 === 0;
+      items.push({
+        code, scorecard, sort: i, label: `STUB LABEL ${code}`,
+        kind: s.ratingOnly.includes(code) ? "rating_only" : "rated",
+        starts_na: (s.startsNa || []).includes(code),
+        sources: second ? [`W-${code}-a`, `W-${code}-b`] : [`W-${code}-a`],
+      });
+    }
+  }
+  return items;
+}
+
+/**
+ * opts: { rules, noWalkthrough, basis, startStatus, submitted, blockOnSubmit }
+ * Returns a transport (name, args) => Promise<jsonb> with .calls (every call, in order).
+ */
+export function createScorecardStub(opts = {}) {
+  const rules = opts.rules || STUB_RULES;
+  const basis = opts.basis === undefined ? "monday" : opts.basis;
+  const all = stubItems();
+  const saved = {};
+  const calls = [];
+  const state = { status: opts.startStatus || "draft" };
+  const band = (st) => rules.item_bands[st];
+
+  function blockersFor(kind) {
+    const out = [];
+    for (const it of all.filter((i) => i.scorecard === kind)) {
+      const a = saved[it.code] || {};
+      if (it.kind === "rating_only") { if (a.rating == null) out.push({ item_code: it.code, code: "answer_missing" }); continue; }
+      if (a.status === "na") continue;
+      if (a.rating == null || !a.status) { out.push({ item_code: it.code, code: "answer_missing" }); continue; }
+      if (a.rating < 1 || a.rating > 10) { out.push({ item_code: it.code, code: "rating_out_of_range" }); continue; }
+      const [lo, hi] = band(a.status);
+      if (a.rating < lo || a.rating > hi) {
+        if (!a.reason) out.push({ item_code: it.code, code: "rating_status_disagree" });
+        else if (a.reason.length < rules.min_reason_chars) out.push({ item_code: it.code, code: "reason_too_short" });
+      }
+    }
+    return out;
+  }
+
+  const transport = async (name, args) => {
+    calls.push({ name, args });
+    switch (name) {
+      case "overseer_rules_public": return { ok: true, rules };
+      case "scorecard_items_list": {
+        const items = all.filter((i) => !args.p_kind || i.scorecard === args.p_kind);
+        return { ok: true, items };
+      }
+      case "scorecard_start": {
+        const items = all.filter((i) => i.scorecard === args.p_kind);
+        const prefill = items.map((it, idx) => {
+          const st = opts.noWalkthrough || it.starts_na ? null : CYCLE[idx % 3];
+          return {
+            item_code: it.code, computed_status: st, computed_points: st ? rules.score_points[st] : null,
+            source_codes: it.sources, source_labels: it.sources.map((s) => `STUB QUESTION ${s}`),
+            basis: opts.noWalkthrough ? null : basis,
+          };
+        });
+        return {
+          ok: true,
+          scorecard: {
+            id: `sc-${args.p_kind}`, status: state.status, kind: args.p_kind, facility_id: args.p_facility_id,
+            is_practice: args.p_facility_id == null, week_start: args.p_week_start, due_date: args.p_week_start, late_work_days: 0,
+          },
+          no_walkthrough: !!opts.noWalkthrough,
+          prefill,
+        };
+      }
+      case "scorecard_save": {
+        const warnings = [];
+        for (const a of args.p_answers) {
+          saved[a.item_code] = a;
+          const it = all.find((i) => i.code === a.item_code);
+          if (it && it.kind === "rated" && a.status && a.status !== "na" && a.rating != null) {
+            const [lo, hi] = band(a.status);
+            if (a.rating < lo || a.rating > hi) {
+              warnings.push({ item_code: a.item_code, code: "rating_status_disagree", message: `SERVER: rating ${a.rating} does not fit ${a.status}.` });
+            }
+          }
+        }
+        return { ok: true, saved: args.p_answers.length, warnings };
+      }
+      case "scorecard_submit": {
+        const kind = args.p_scorecard_id.replace("sc-", "");
+        if (state.status === "submitted") return { ok: true, already_submitted: true, scores: opts.scores || stubScores(basis, opts.noWalkthrough) };
+        const blockers = opts.blockOnSubmit === false ? [] : blockersFor(kind);
+        if (blockers.length) return { ok: false, code: "blockers", blockers };
+        state.status = "submitted";
+        return { ok: true, already_submitted: false, scores: opts.scores || stubScores(basis, opts.noWalkthrough) };
+      }
+      default: return { ok: false, error: "Not available yet." };
+    }
+  };
+  transport.calls = calls;
+  transport.saved = saved;
+  return transport;
+}
+
+export function stubScores(basis, noWalkthrough) {
+  return {
+    computed: noWalkthrough ? null : 6.4, overseer: 7.25, gap: noWalkthrough ? null : 0.85, gap_flag: false,
+    counted_items: 6, basis: noWalkthrough ? null : basis, rating_only: [{ item_code: "RES-7", rating: 8 }],
+  };
+}
