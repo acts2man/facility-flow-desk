@@ -24,7 +24,7 @@
 -- The MAR audit triggers (trg_medication_audit_write, trg_medication_log_audit_write) are not touched; deletes can no longer reach them
 -- from a signed-in login.
 --
--- ROLLBACK: supabase/rollbacks/20261202120000_rollback_medication_rbac_policies.sql
+-- ROLLBACK: supabase/rollbacks/20261204000000_rollback_medication_rbac_policies.sql
 -- PROOF: scripts/verify-medication-rbac-sql.sh (throwaway cluster) and supabase/tests/medication_rbac/ (rolled-back live batch).
 
 do $pre$

@@ -4,7 +4,7 @@
 # Three states, same 22 seats x 21 cases each:
 #   S0_live_today     = what production is right now (one open policy per table)
 #   S1_overseer_only  = after the overseer portal migrations 2 and 3 (the REAL files, unedited) and the four helper functions from migration 1
-#   S2_with_pr_c      = after 20261202120000_medication_rbac_policies.sql
+#   S2_with_pr_c      = after 20261204000000_medication_rbac_policies.sql
 # Output goes to $OUT (default: a file next to the repo's scratch dir) as well as the terminal.
 set -euo pipefail
 if [ "$(id -u)" = 0 ]; then
@@ -50,8 +50,8 @@ run -q -f "$M/20261201200000_overseer_portal_database_locks.sql" >/dev/null
 say "=== S1_overseer_only (overseer migrations 2 and 3 applied, files unedited)"
 q "select 'cases run: ' || rbac_t.run_state('S1_overseer_only')"
 
-run -q -f "$M/20261202120000_medication_rbac_policies.sql" >/dev/null
-say "=== S2_with_pr_c (20261202120000_medication_rbac_policies.sql applied)"
+run -q -f "$M/20261204000000_medication_rbac_policies.sql" >/dev/null
+say "=== S2_with_pr_c (20261204000000_medication_rbac_policies.sql applied)"
 q "select 'cases run: ' || rbac_t.run_state('S2_with_pr_c')"
 
 for s in S0_live_today S1_overseer_only S2_with_pr_c; do
