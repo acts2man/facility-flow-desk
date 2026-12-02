@@ -33,10 +33,11 @@ begin
         insj := case when idv ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then jsonb_set(rowj, '{id}', to_jsonb(gen_random_uuid()::text)) else rowj - 'id' end;
         perform set_config('grid.id', coalesce(idv, ''), true);
         perform set_config('grid.ins', insj::text, true);
+        -- use the primary-key index when the id is a uuid (a cast on the column forces a full scan with row security checked on every row: that is what made the first run take over a minute)
         stmt := case cmd
           when 'insert' then format('insert into public.%I (%s) select %s from jsonb_populate_record(null::public.%I, current_setting(''grid.ins'')::jsonb)', t.tbl, cols, cols, t.tbl)
-          when 'update' then format('update public.%I set id = id where id::text = current_setting(''grid.id'')', t.tbl)
-          else format('delete from public.%I where id::text = current_setting(''grid.id'')', t.tbl) end;
+          when 'update' then format('update public.%I set id = id where %s', t.tbl, case when idv ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then 'id = current_setting(''grid.id'')::uuid' else 'id::text = current_setting(''grid.id'')' end)
+          else format('delete from public.%I where %s', t.tbl, case when idv ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then 'id = current_setting(''grid.id'')::uuid' else 'id::text = current_setting(''grid.id'')' end) end;
         perform pg_temp.as_user(s.uid);
         n := 0;
         begin

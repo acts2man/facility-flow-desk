@@ -28,6 +28,9 @@ def build(pairs):
     out = []
     out.append("create temp table src (seq int primary key, name text not null, body text not null, expected_md5 text not null, expected_bytes int not null);\n")
     out.append("create temp table guardlog (v text);\n")
+    # SAFETY: a batch that creates policies and triggers holds table locks on live tables until it ends. Never queue behind someone else's lock
+    # for more than 3 seconds (a waiting lock request blocks everyone behind it), and never run longer than 50 seconds in total.
+    out.append("set local lock_timeout = '3s';\nset local statement_timeout = '50s';\n")
     out.append("insert into src values\n")
     vals = []
     for i, name, path, text, md5, n, tag in segs:
