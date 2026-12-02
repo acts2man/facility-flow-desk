@@ -3,6 +3,7 @@ import { base44 } from "@/api/base44Client";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/lib/AuthContext";
 import { canManageSensitiveResidentData } from "@/lib/permissions";
+import { MAR_LOG_BUTTONS_ENABLED, canOverseerEditMar } from "@/lib/marPhase";
 import { Plus, ChevronDown, ChevronUp, CheckCircle2, XCircle, AlertCircle, Pencil, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -247,7 +248,7 @@ function MedicationRow({ med, residentId, canManage, canEditMed }) {
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            {med.status === "active" && (
+            {MAR_LOG_BUTTONS_ENABLED && med.status === "active" && (
               <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setLogOpen(true)}>
                 <Plus className="w-3 h-3 mr-1" />Log
               </Button>
@@ -333,7 +334,10 @@ export default function MARTab({ residentId }) {
   const { actualUser, actualFunctionalRole } = useAuth();
   const canManage = canManageSensitiveResidentData(actualFunctionalRole, actualUser?.role);
   // Administrator Overseer may edit a medication (the database records who and when) but never delete.
-  const canEditMed = canManage || actualFunctionalRole === "home_overseer";
+  // Phase 1 (owner decision 2026-12-02): the overseer's MAR tab is view-only until the medication tables are locked (PR C).
+  const isOverseer = actualFunctionalRole === "home_overseer";
+  const canEditMed = canManage || (isOverseer && canOverseerEditMar());
+  const canAddMed = !isOverseer || canOverseerEditMar();
   const [addOpen, setAddOpen] = useState(false);
   const [form, setForm] = useState(emptyMed);
   const [showDiscontinued, setShowDiscontinued] = useState(false);
@@ -370,9 +374,11 @@ export default function MARTab({ residentId }) {
     <div className="space-y-4">
       <div className="flex items-center gap-2">
         <span className="text-sm text-muted-foreground">{active.length} active medication{active.length !== 1 ? "s" : ""}</span>
-        <Button size="sm" className="ml-auto" onClick={() => setAddOpen(true)}>
-          <Plus className="w-3.5 h-3.5 mr-1.5" />Add Medication
-        </Button>
+        {canAddMed && (
+          <Button size="sm" className="ml-auto" onClick={() => setAddOpen(true)}>
+            <Plus className="w-3.5 h-3.5 mr-1.5" />Add Medication
+          </Button>
+        )}
       </div>
 
       {isLoading ? (

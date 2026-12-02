@@ -757,7 +757,10 @@ create or replace function public.overseer_repair_escalation_sweep(p_dry_run boo
 language plpgsql security definer set search_path = public as $$
 declare r record; v_n int := 0; v_home text; v_label text;
 begin
-  if current_user in ('authenticated', 'anon') and not public.is_role_admin() then
+  -- current_user inside a SECURITY DEFINER function is the function OWNER, never 'authenticated', so a check on it can never fire.
+  -- Use the caller's own login instead: any signed-in login (auth.uid() is not null) must be an administrator. The scheduler and the
+  -- service role carry no login, so they pass. This function is also NOT granted to signed-in logins at all (see the grants block).
+  if auth.uid() is not null and not public.is_role_admin() then
     raise exception 'Only an administrator can run this.' using errcode = '42501';
   end if;
   for r in
@@ -896,9 +899,9 @@ declare
     'walkthrough_get', 'walkthrough_list_for_home', 'walkthrough_submit', 'overseer_today', 'maintenance_members_list',
     'maintenance_member_add', 'maintenance_member_set_primary', 'maintenance_member_remove', 'maintenance_repair_list',
     'maintenance_mark_on_it', 'maintenance_take_over', 'maintenance_close_photo_setting', 'maintenance_close',
-    'overseer_find_it_not_found', 'overseer_route_repair_to_home_admin', 'overseer_can_upload_photo', 'overseer_can_read_photo',
-    'overseer_repair_escalation_sweep'];
+    'overseer_find_it_not_found', 'overseer_route_repair_to_home_admin', 'overseer_can_upload_photo', 'overseer_can_read_photo'];
   v_internal text[] := array[
+    'overseer_repair_escalation_sweep',
     'overseer__role', 'overseer__is_leadership', 'overseer__is_overseer', 'overseer__is_member', 'overseer__setting',
     'overseer__today', 'overseer__portal_open', 'overseer__week_start', 'overseer__thursday', 'overseer__my_homes',
     'overseer__home_ok', 'overseer__practice_ok', 'overseer__photo_ok', 'overseer__repair_owner', 'overseer__wt_json',
