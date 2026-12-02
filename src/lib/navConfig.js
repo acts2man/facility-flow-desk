@@ -218,6 +218,7 @@ export const ALL_NAV_ITEMS = [
   { group: "Setup", label: "Bank Accounts",      path: "/bank-accounts",      icon: CreditCard },
   { group: "Setup", label: "Bank Connections",   path: "/bank-connections",   icon: LinkIcon },
   { group: "Setup", label: "Card Holders",       path: "/cardholders",        icon: CreditCard },
+  { group: "Setup", label: "Card Checkout",      path: "/card-checkout",      icon: CreditCard },
   { group: "Setup", label: "Expense Categories", path: "/expense-categories", icon: DollarSign },
   { group: "Setup", label: "Billing Flags",      path: "/settings/billing-flags", icon: Tag },
   { group: "Setup", label: "Income Pathways",    path: "/settings/income-pathways", icon: ClipboardList },
