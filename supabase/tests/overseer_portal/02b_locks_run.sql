@@ -1,8 +1,9 @@
 -- Locks proof, part 2 (runs AFTER migration 3): after-counts, comparison for ten non-overseer seats, and the two overseers.
 do $t$
 declare res text[] := '{}'; r record; tbl text; n bigint; v_before text; f1 uuid; f2 uuid; bad int := 0; ok int := 0;
-        t0 timestamptz; ms_a int; u uuid; lbl text; cnt bigint; resA int; resB int;
+        t0 timestamptz; ms_a int; r_other uuid; u uuid; lbl text; cnt bigint; resA int; resB int;
 begin
+  select a.resident_id into r_other from public.assignment a join public.bed b on b.id=a.bed_id join public.room rm on rm.id=b.room_id where a.status='active' and rm.facility_id = (select v::uuid from lt where k='f2') limit 1;
   select v::uuid into f1 from lt where k='f1'; select v::uuid into f2 from lt where k='f2';
   for r in select * from lu order by label loop
     res := res || ('SEAT ' || r.label || ': functional role=' || r.role || '; platform role=' || coalesce((select role from public.user_profile where id=r.uid), '?'));
@@ -42,9 +43,11 @@ begin
   res := res || ('residents in home 1 / home 2 per the database: ' || (select count(distinct a.resident_id) from public.assignment a join public.bed b on b.id=a.bed_id join public.room rm on rm.id=b.room_id join public.resident r on r.id=a.resident_id where a.status='active' and r.status='active' and rm.facility_id=f1) || ' / ' || (select count(distinct a.resident_id) from public.assignment a join public.bed b on b.id=a.bed_id join public.room rm on rm.id=b.room_id join public.resident r on r.id=a.resident_id where a.status='active' and r.status='active' and rm.facility_id=f2));
   -- an overseer cannot write into another home
   perform pg_temp.as_user((select uid from lu where label='A'));
-  begin insert into public.resident_note (resident_id, note_type) select a.resident_id, 'care' from public.assignment a join public.bed b on b.id=a.bed_id join public.room rm on rm.id=b.room_id where a.status='active' and rm.facility_id = f2 limit 1;
+  begin insert into public.resident_note (resident_id, note_type) values (r_other, 'care');
     res := res || 'FAIL A wrote a note into another home'::text;
   exception when others then res := res || ('PASS A note for another home refused ' || sqlstate); end;
+  begin update public.resident set updated_at = now() where id = r_other; get diagnostics n = row_count; res := res || ('A updates a resident of another home: rows=' || n || ' (0 expected)');
+  exception when others then res := res || ('PASS A update of another home refused ' || sqlstate); end;
   reset role;
   -- timing: an exec reads the resident table 100 times
   perform pg_temp.as_user((select uid from lu where label='exec'));
