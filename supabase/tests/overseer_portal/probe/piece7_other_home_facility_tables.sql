@@ -59,6 +59,25 @@ begin
   exception when others then n := -1; m := -1; end;
   reset role;
   res := res || format('[%s] STORAGE facility-documents files in the OTHER home''s folder she can list: %s (her own home''s folder: %s)', case when n = 0 then 'PASS' when n < 0 then 'CHECK' else 'FINDING' end, n, m);
+  -- the lists the Tasks page loads (all users, all staff roles, all facilities): what does the database return to A?
+  perform pg_temp.as_user(uA);
+  begin
+    select count(*) into n from public.user_profile; select count(*) into m from public.user_profile where coalesce(is_active, false);
+    res := res || format('[INFO] TASKS PAGE as A: user_profile rows she can read=%s (active %s)', n, m);
+  exception when others then res := res || format('[INFO] TASKS PAGE as A: user_profile read refused %s', sqlstate); end;
+  begin
+    select count(*) into n from public.functional_assignment;
+    res := res || format('[INFO] TASKS PAGE as A: functional_assignment rows she can read=%s (staff names and roles across all homes)', n);
+  exception when others then res := res || format('[INFO] TASKS PAGE as A: functional_assignment read refused %s', sqlstate); end;
+  begin
+    select count(*) into n from public.facility; select count(*) into m from public.facility where id = f1;
+    res := res || format('[INFO] TASKS PAGE as A: facility rows she can read=%s (her own: %s)', n, m);
+  exception when others then res := res || format('[INFO] TASKS PAGE as A: facility read refused %s', sqlstate); end;
+  begin
+    select count(*) into n from public.task;
+    res := res || format('[INFO] TASKS PAGE as A: task rows she can read=%s (a person-scoped rule should show only tasks she is a party to)', n);
+  exception when others then res := res || format('[INFO] TASKS PAGE as A: task read refused %s', sqlstate); end;
+  reset role;
   res := res || format('[INFO] probe ran %s ms', (extract(epoch from clock_timestamp() - t0) * 1000)::int);
   raise exception E'REVIEW PROBE RESULTS (piece 7)\n%', array_to_string(res, E'\n');
 end $probe$;
