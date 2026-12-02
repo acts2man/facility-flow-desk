@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prove 20261201054500_user_profile_pin_and_self_edit_guards (and its rollback) on a throwaway PostgreSQL cluster. Nothing touches live.
+# Prove 20261202061000_user_profile_pin_and_self_edit_guards (and its rollback) on a throwaway PostgreSQL cluster. Nothing touches live.
 #   ./scripts/verify-user-profile-pin-and-self-edit-guards-sql.sh     (as root it re-runs itself as `nobody`: PostgreSQL refuses root)
 set -euo pipefail
 REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)}"
@@ -21,7 +21,7 @@ createdb -h "$WORK/run" -p "$PORT" -U postgres t
 M="$REPO/supabase/migrations"
 run -d t -q -v mig_roleemail="$M/20261009021721_guard_role_and_email_edits.sql" -v mig_account="$M/20261009030049_guard_user_account_fields.sql" -f "$T/00_fixture.sql" >/dev/null
 # The proof reads the migration and the rollback itself (\i), so what is tested is the committed files.
-run -d t -v mig="$M/20261201054500_user_profile_pin_and_self_edit_guards.sql" -v rb="$REPO/supabase/rollbacks/20261201054500_rollback_user_profile_pin_and_self_edit_guards.sql" -f "$T/01_proof.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee "$WORK/out.txt"
+run -d t -v mig="$M/20261202061000_user_profile_pin_and_self_edit_guards.sql" -v rb="$REPO/supabase/rollbacks/20261202061000_rollback_user_profile_pin_and_self_edit_guards.sql" -f "$T/01_proof.sql" 2>&1 | grep -E 'PASS|FAIL|ERROR' | tee "$WORK/out.txt"
 ! grep -qE 'FAIL|ERROR' "$WORK/out.txt" || { echo "FAIL found"; exit 1; }
 [ "$(grep -c PASS "$WORK/out.txt")" -ge 70 ] || { echo "FAIL: fewer than 70 PASS lines ($(grep -c PASS "$WORK/out.txt"))"; exit 1; }
 echo "ALL PROOFS PASSED ($(grep -c PASS "$WORK/out.txt") checks)"

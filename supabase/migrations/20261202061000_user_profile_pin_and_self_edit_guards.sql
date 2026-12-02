@@ -32,7 +32,7 @@
 --     app_manager / platform admin, both of whom pass can_administer_user_accounts().
 --
 -- No policy, grant, column, read rule or existing trigger is changed.
--- Rollback (not in supabase/migrations on purpose): supabase/rollbacks/20261201054500_rollback_user_profile_pin_and_self_edit_guards.sql
+-- Rollback (not in supabase/migrations on purpose): supabase/rollbacks/20261202061000_rollback_user_profile_pin_and_self_edit_guards.sql
 -- ─────────────────────────────────────────────────────────────────────────────
 
 create or replace function public.guard_user_profile_ssn_pin_fields()
