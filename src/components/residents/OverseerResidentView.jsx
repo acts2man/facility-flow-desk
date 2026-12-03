@@ -23,7 +23,7 @@ import AssignmentHistory from "@/components/residents/AssignmentHistory";
 import OverseerComplianceTab from "@/components/overseer/resident/OverseerComplianceTab";
 import OverseerDocumentsTab from "@/components/overseer/resident/OverseerDocumentsTab";
 import OverseerContactsTab from "@/components/overseer/resident/OverseerContactsTab";
-import OverseerTransportTab from "@/components/overseer/resident/OverseerTransportTab";
+import TransportationTab from "@/components/residents/TransportationTab";
 import HoldEventDialog from "@/components/billing/HoldEventDialog.jsx";
 import {
   OVERSEER_RESIDENT_TABS, OVERSEER_TAB_LABELS, OVERSEER_NOTE_TYPE, OVERSEER_DENIED_TEXT,
@@ -222,7 +222,7 @@ export default function OverseerResidentView() {
         <TabsContent value="alerts"><ReadOnly><ResidentAlertsTab residentId={id} residentName={name} /></ReadOnly></TabsContent>
         <TabsContent value="tasks"><ReadOnly><ResidentTasksTab residentId={id} /></ReadOnly></TabsContent>
         <TabsContent value="insurance"><OverseerInsuranceView residentId={id} /></TabsContent>
-        <TabsContent value="transportation"><OverseerTransportTab resident={resident} /></TabsContent>
+        <TabsContent value="transportation"><TransportationTab residentId={resident.id} resident={resident} /></TabsContent>
         <TabsContent value="history">
           <AssignmentHistory assignments={assignments} bedMap={bedMap} roomMap={roomMap} facilityMap={facilityMap} />
         </TabsContent>

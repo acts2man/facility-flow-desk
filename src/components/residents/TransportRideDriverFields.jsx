@@ -15,7 +15,7 @@ const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" 
  * same formula the database uses (transportRidePricing.js); the database
  * computes the stored total on save.
  */
-export default function TransportRideDriverFields({ form, setForm, drivers, driver }) {
+export default function TransportRideDriverFields({ form, setForm, drivers, driver, showMoney = true }) {
   const set = (patch) => setForm(f => ({ ...f, ...patch }));
   const preview = calcRideTotalForDriver(driver, form);
 
@@ -39,7 +39,7 @@ export default function TransportRideDriverFields({ form, setForm, drivers, driv
             {drivers.map(d => <SelectItem key={d.id} value={d.id}>{d.display_name}</SelectItem>)}
           </SelectContent>
         </Select>
-        {driver && (
+        {driver && showMoney && (
           <p className="text-[11px] text-muted-foreground mt-1">
             {driverRateSummary(driver)}
             {driver.notes && !driver.is_write_in && /unsure|confirm/i.test(driver.notes) ? " (rate to be confirmed)" : ""}
@@ -76,7 +76,7 @@ export default function TransportRideDriverFields({ form, setForm, drivers, driv
                 <Checkbox id="ride-wheelchair" checked={!!form.wheelchair}
                   onCheckedChange={v => set({ wheelchair: !!v })} />
                 <Label htmlFor="ride-wheelchair" className="text-sm font-normal leading-tight">
-                  Wheelchair (+{USD.format(Number(driver.wheelchair_addon))})
+                  Wheelchair{showMoney ? ` (+${USD.format(Number(driver.wheelchair_addon))})` : ""}
                 </Label>
               </div>
             )}
@@ -97,6 +97,7 @@ export default function TransportRideDriverFields({ form, setForm, drivers, driv
             )}
           </div>
 
+          {showMoney && (
           <div className="rounded border bg-white p-2 space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-sm text-muted-foreground">Calculated total</span>
@@ -114,6 +115,7 @@ export default function TransportRideDriverFields({ form, setForm, drivers, driv
               )}
             </div>
           </div>
+          )}
         </>
       )}
     </div>

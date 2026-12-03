@@ -28,12 +28,12 @@ import { saveDialogPcp } from "@/lib/pcpSave";
  *   resident   — the resident record
  *   onUpdated  — optional callback fired after a successful save (parent refetch)
  */
-export default function PCPSection({ resident, onUpdated }) {
+export default function PCPSection({ resident, onUpdated, forceCanEdit = false }) {
   // Permission gate uses the REAL identity, never the impersonated one.
   // Editing PCP status/appointment/override is admin/management-only (incl.
   // RSC); the read-only PCP display stays visible to everyone.
   const { actualUser, actualFunctionalRole } = useAuth();
-  const canManage = canEditPCP(actualFunctionalRole, actualUser?.role);
+  const canManage = forceCanEdit || canEditPCP(actualFunctionalRole, actualUser?.role);
   const qc = useQueryClient();
   const [editPCPOpen, setEditPCPOpen] = useState(false);
   const [savingPCP, setSavingPCP] = useState(false);

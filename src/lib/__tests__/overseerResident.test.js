@@ -77,9 +77,12 @@ describe("tabs", () => {
   });
   it("the Face Sheet button shows", () => { expect(view).toContain("Face Sheet"); expect(view).toContain("/face-sheet"); });
   it("placeholder tabs come from Builder C's components", () => {
-    for (const c of ["OverseerComplianceTab", "OverseerDocumentsTab", "OverseerContactsTab", "OverseerTransportTab"]) {
+    for (const c of ["OverseerComplianceTab", "OverseerDocumentsTab", "OverseerContactsTab"]) {
       expect(view).toContain(`@/components/overseer/resident/${c}`);
     }
+    // PR A (Troy 2026-12-03): the PCP & Transportation tab is the staff tab, not a second copy.
+    expect(view).toContain("@/components/residents/TransportationTab");
+    expect(view).not.toContain("OverseerTransportTab");
   });
   it("assessments, alerts and tasks are wrapped read-only", () => {
     expect(view).toContain("<ReadOnly><AssessmentsTab");
