@@ -26,7 +26,7 @@ vi.mock("@/components/overseer/PhotoCapture", () => ({
   default: ({ onChange, label, disabled }) => <button type="button" disabled={disabled} onClick={() => onChange(["w/p.jpg"])}>{label}</button>,
 }));
 vi.mock("@/lib/overseerPortalApi", () => {
-  const log = (name, args) => rpc.calls.push({ name, args });
+  const log = (name, args) => rpc.calls.push({ name, args, seq: __mock.tick() });
   const fail = (name) => { if (rpc.failNext !== name) return null; const error = rpc.failMessage || "Not available yet."; rpc.failNext = null; rpc.failMessage = null; return { ok: false, error }; };
   return {
     newClientKey: () => "client-key-1",
@@ -72,6 +72,8 @@ vi.mock("@/lib/overseerPortalApi", () => {
 });
 
 import GuidedVisit from "@/components/overseer/visit/GuidedVisit";
+import * as portalApi from "@/lib/overseerPortalApi";
+import { bridgeStampApi } from "./stampApiBridge";
 import { __mock } from "@/lib/visitApi";
 
 const FA = "11111111-1111-4111-8111-111111111111";
@@ -108,7 +110,9 @@ beforeEach(() => {
   __mock.reset();
   window.localStorage.clear();
 });
-afterEach(() => { vi.useRealTimers(); document.body.innerHTML = ""; });
+let restoreStampApi;
+beforeEach(() => { restoreStampApi = bridgeStampApi(portalApi); });
+afterEach(() => { restoreStampApi(); vi.useRealTimers(); document.body.innerHTML = ""; });
 
 
 const nameBox = (h, n = 1) => h.querySelector(`input[aria-label="First name or room (person ${n})"]`);

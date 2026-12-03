@@ -29,7 +29,7 @@ vi.mock("@/components/overseer/WalkthroughItemRow", () => ({
   default: ({ item, onChange }) => <button type="button" data-testid={`item-${item.id}`} onClick={() => onChange({ status: "met" })}>{item.label}</button>,
 }));
 vi.mock("@/lib/overseerPortalApi", () => {
-  const log = (name, args) => rpc.calls.push({ name, args });
+  const log = (name, args) => rpc.calls.push({ name, args, seq: __mock.tick() });
   const fail = (name) => { if (rpc.failNext !== name) return null; const error = rpc.failMessage || "Not available yet."; rpc.failNext = null; rpc.failMessage = null; return { ok: false, error }; };
   return {
     newClientKey: () => "client-key-1",
@@ -72,6 +72,8 @@ vi.mock("@/lib/overseerPortalApi", () => {
 });
 
 import GuidedVisit from "@/components/overseer/visit/GuidedVisit";
+import * as portalApi from "@/lib/overseerPortalApi";
+import { bridgeStampApi } from "./stampApiBridge";
 import { __mock, MOCK_STEPS } from "@/lib/visitApi";
 import { CLOSE_STEP_TASKS_ON_NEXT } from "@/lib/visitLogic";
 
@@ -122,7 +124,9 @@ beforeEach(() => {
   __mock.reset();
   window.localStorage.clear();
 });
-afterEach(() => { vi.useRealTimers(); document.body.innerHTML = ""; });
+let restoreStampApi;
+beforeEach(() => { restoreStampApi = bridgeStampApi(portalApi); });
+afterEach(() => { restoreStampApi(); vi.useRealTimers(); document.body.innerHTML = ""; });
 
 describe("allowed time and step guides", () => {
   it("3 homes: allowed 120, guides 10/45/30/20/15", async () => {
@@ -523,6 +527,74 @@ describe("reason: the SERVER decides, and it is saved BEFORE the departure is st
       expect(rpc.reasonCallsAtStamp).toBe(1);
       r.unmount();
     });
+  });
+});
+
+describe("check-out order: the answers are saved FIRST, then the reason, then the departure stamp", () => {
+  // The over-run visit: 3 homes (120 allowed), 126 minutes in. An item is answered on step 2; its autosave is made to FAIL, so the answer is still
+  // waiting when she reaches check-out and the departure path has real work for flush to do.
+  async function toCheckoutWithUnsavedAnswer() {
+    __mock.setHomeCount(3);
+    const r = await realVisitToVisitPhase();
+    await click(r.host, "Next step"); // step 2: the items
+    rpc.failNext = "saveAnswers";
+    await act(async () => { byTid(r.host, "item-i1").click(); }); await flush();
+    await realWait(900); // the autosave runs and fails: the answer stays queued
+    expect(rpc.calls.filter((c) => c.name === "saveAnswers")).toHaveLength(1);
+    await advance(126);
+    for (let i = 0; i < 3; i++) await click(r.host, "Next step"); // step 2 -> step 5
+    await click(r.host, "Next step: check-out");
+    await act(async () => { r.host.querySelector('input[value="staff_shortage"]').click(); }); await flush();
+    await click(r.host, "Take departure photo");
+    return r;
+  }
+  const seqOf = (name) => {
+    const all = [...rpc.calls.map((c) => ({ ...c })), ...__mock.calls()];
+    return all.filter((c) => c.name === name).map((c) => c.seq);
+  };
+  it("flush runs BEFORE the reason is saved and BEFORE the departure is stamped", async () => {
+    const r = await toCheckoutWithUnsavedAnswer();
+    await click(r.host, "Record departure");
+    const saves = seqOf("saveAnswers"), reason = seqOf("visitSetOverReason"), stamp = seqOf("stampDeparture");
+    expect(saves).toHaveLength(2); // the failed autosave, then the retry made by the departure path
+    expect(reason).toHaveLength(1); expect(stamp).toHaveLength(1);
+    expect(saves[1]).toBeLessThan(reason[0]);
+    expect(reason[0]).toBeLessThan(stamp[0]);
+    r.unmount();
+  });
+  it("flush fails: the reason is NOT saved and the departure is NOT stamped, her answers message is shown, and the retry then goes through in order", async () => {
+    const r = await toCheckoutWithUnsavedAnswer();
+    rpc.failNext = "saveAnswers"; // the departure path's own flush fails too
+    await click(r.host, "Record departure");
+    expect(visitCalls("visitSetOverReason")).toHaveLength(0);
+    expect(rpc.calls.filter((c) => c.name === "stampDeparture")).toHaveLength(0);
+    expect(text(r.host)).toContain("Your answers could not be saved yet. Check your signal and try again.");
+    expect(byTid(r.host, "visit-clock").textContent).not.toContain("Clock stopped");
+    await click(r.host, "Record departure"); // signal is back
+    const saves = seqOf("saveAnswers"), reason = seqOf("visitSetOverReason"), stamp = seqOf("stampDeparture");
+    expect(saves).toHaveLength(3);
+    expect(saves[2]).toBeLessThan(reason[0]);
+    expect(reason[0]).toBeLessThan(stamp[0]);
+    expect(byTid(r.host, "visit-clock").textContent).toContain("Clock stopped");
+    r.unmount();
+  });
+  it("a visit that is not over (no reason needed): flush still runs before the stamp, and if it fails the stamp is not called", async () => {
+    __mock.setHomeCount(3);
+    const r = await realVisitToVisitPhase();
+    await click(r.host, "Next step");
+    rpc.failNext = "saveAnswers";
+    await act(async () => { byTid(r.host, "item-i1").click(); }); await flush();
+    await realWait(900);
+    for (let i = 0; i < 3; i++) await click(r.host, "Next step"); // step 2 -> step 5
+    await click(r.host, "Next step: check-out");
+    await click(r.host, "Take departure photo");
+    rpc.failNext = "saveAnswers";
+    await click(r.host, "Record departure");
+    expect(rpc.calls.filter((c) => c.name === "stampDeparture")).toHaveLength(0);
+    expect(visitCalls("visitSetOverReason")).toHaveLength(0);
+    await click(r.host, "Record departure");
+    expect(seqOf("saveAnswers").at(-1)).toBeLessThan(seqOf("stampDeparture")[0]);
+    r.unmount();
   });
 });
 

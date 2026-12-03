@@ -45,6 +45,7 @@ export const __mock = {
   failAlways(name, on = true) { if (on) state.failAlways.add(name); else state.failAlways.delete(name); }, // every call to `name` fails until turned off
   markPractice(id) { state.practiceIds.add(id); }, // this walkthrough id is a Practice walkthrough (walkthrough_start with no facility)
   hangNext(name) { state.hangNext = name; }, // the next call to `name` never answers (a call with no signal that never times out)
+  tick() { return ++seqNo; }, // a shared clock so a test can order these calls against its other mocks'
   calls: () => state.calls.slice(),
   stepRows: () => structuredClone(state.steps),
   storedReason: () => (state.reason ? { ...state.reason } : null),
@@ -76,7 +77,8 @@ function isOver(endMs) {
   return Math.max(0, endMs - state.arrivalMs) * homes() > (360 + state.snap.grace * homes()) * 60000;
 }
 
-function record(name, args) { state.calls.push({ name, args }); }
+let seqNo = 0;
+function record(name, args) { state.calls.push({ name, args, seq: ++seqNo }); }
 function maybeFail(name) {
   if (state.failAlways.has(name)) return { ok: false, code: "unavailable", error: "Not available yet." };
   if (state.failNext === name) { state.failNext = null; return { ok: false, code: "unavailable", error: "Not available yet." }; }

@@ -32,7 +32,7 @@ vi.mock("@/components/overseer/WalkthroughItemRow", () => ({
   default: ({ item, onChange }) => <button type="button" data-testid={`item-${item.id}`} onClick={() => onChange({ status: "met" })}>{item.label}</button>,
 }));
 vi.mock("@/lib/overseerPortalApi", () => {
-  const log = (name, args) => rpc.calls.push({ name, args });
+  const log = (name, args) => rpc.calls.push({ name, args, seq: __mock.tick() });
   const fail = (name) => { if (rpc.failNext !== name) return null; const error = rpc.failMessage || "Not available yet."; rpc.failNext = null; rpc.failMessage = null; return { ok: false, error }; };
   return {
     newClientKey: () => "client-key-1",
@@ -72,6 +72,8 @@ vi.mock("@/lib/overseerPortalApi", () => {
 vi.mock("@/lib/visitLogic", async (orig) => ({ ...(await orig()), CLOSE_STEP_TASKS_ON_NEXT: true }));
 
 import GuidedVisit from "@/components/overseer/visit/GuidedVisit";
+import * as portalApi from "@/lib/overseerPortalApi";
+import { bridgeStampApi } from "./stampApiBridge";
 import { __mock } from "@/lib/visitApi";
 import { CLOSE_STEP_TASKS_ON_NEXT } from "@/lib/visitLogic";
 
@@ -110,7 +112,9 @@ beforeEach(() => {
   __mock.reset();
   window.localStorage.clear();
 });
-afterEach(() => { vi.useRealTimers(); document.body.innerHTML = ""; });
+let restoreStampApi;
+beforeEach(() => { restoreStampApi = bridgeStampApi(portalApi); });
+afterEach(() => { restoreStampApi(); vi.useRealTimers(); document.body.innerHTML = ""; });
 
 
 describe("dormant: CLOSE_STEP_TASKS_ON_NEXT forced on", () => {
