@@ -8,6 +8,7 @@ import { useWalkthroughAnswers } from "@/hooks/useWalkthroughAnswers";
 import PracticeBanner from "./PracticeBanner";
 import StampPanel from "./StampPanel";
 import WalkthroughItemRow from "./WalkthroughItemRow";
+import PinnedActionBar from "./PinnedActionBar";
 import {
   walkthroughItemsList, walkthroughStart, saveAnswers, submitWalkthrough, newClientKey,
 } from "@/lib/overseerPortalApi";
@@ -112,13 +113,13 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
         <div className="flex items-center gap-2 text-green-700 font-semibold"><CheckCircle2 className="h-5 w-5" /> Walkthrough submitted</div>
         <p className="text-sm">{submitSummary(result)}</p>
         {isPractice && <p className="text-sm text-amber-700">This was practice. Nothing was sent to anyone.</p>}
-        {onDone && <Button onClick={onDone}>Back to Today</Button>}
+        {onDone && <Button onClick={onDone} className="h-12 text-base">Back to Today</Button>}
       </div>
     );
   }
 
   return (
-    <div className="space-y-4 p-1">
+    <div className="space-y-4 p-1 pb-4">
       {banner}
       <div className="text-sm text-muted-foreground">{homeName}{isPractice ? " (practice)" : ""}{wt?.arrival_at ? ` - arrived ${fmtTime(wt.arrival_at)}` : ""}</div>
       {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
@@ -128,7 +129,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
           <label className="text-sm font-medium block">Walkthrough date</label>
           <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="max-w-[12rem]" />
           <p className="text-xs text-muted-foreground">Today is {todayLA()}. Times are recorded by the system, not by your phone.</p>
-          <Button onClick={start} disabled={busy || !date}>{busy ? "Starting..." : "Start"}</Button>
+          <Button onClick={start} disabled={busy || !date} className="h-12 text-base">{busy ? "Starting..." : "Start"}</Button>
         </div>
       )}
 
@@ -138,7 +139,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
           <p className="text-sm">Take a photo at the front of the home when you arrive.</p>
           <StampPanel kind="arrival" walkthroughId={wt.id} isPractice={isPractice} guided={guided} value={stampValue}
             onChange={(next) => onStampChange("arrival", next)} onError={setError} />
-          {wt.arrival_at && <Button onClick={() => setStep("items")}>Continue</Button>}
+          {wt.arrival_at && <Button onClick={() => setStep("items")} className="h-12 text-base">Continue</Button>}
         </div>
       )}
 
@@ -179,7 +180,6 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
           <p className="text-xs text-muted-foreground">{saveState}</p>
           {blocker && <p role="alert" className="text-sm text-red-600">{blocker.message} ({blocker.item.label})</p>}
           {gate.locked && <p data-testid="submit-locked" className="text-sm text-amber-700">{gate.message}</p>}
-          <Button onClick={() => { commitPendingNames(); setStep("departure"); }} disabled={!!blocker}>Continue to departure</Button>
         </div>
       )}
 
@@ -189,8 +189,8 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
           <p className="text-sm">Take a photo as you leave.</p>
           <StampPanel kind="departure" walkthroughId={wt.id} isPractice={isPractice} guided={guided} value={stampValue}
             onChange={(next) => onStampChange("departure", next)} beforeStamp={beforeDepart} onError={setError} />
-          {wt.departure_at && <Button onClick={() => setStep("review")}>Review</Button>}
-          <Button variant="ghost" onClick={() => setStep("items")}>Back to items</Button>
+          {wt.departure_at && <Button onClick={() => setStep("review")} className="h-12 text-base">Review</Button>}
+          <Button variant="ghost" onClick={() => setStep("items")} className="h-12 text-base">Back to items</Button>
         </div>
       )}
 
@@ -206,12 +206,20 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
             <li>Marked unsafe right now: {counts.urgent}</li>
           </ul>
           {counts.unanswered > 0 && <p className="text-sm text-amber-700">Some items are not answered. You can still submit.</p>}
-          <div className="flex gap-2">
-            <Button variant="outline" onClick={() => setStep("items")} disabled={busy}>Back to items</Button>
-            <Button onClick={submit} disabled={busy || !!blocker || gate.locked}>{busy ? "Sending..." : "Submit"}</Button>
-          </div>
           {gate.locked && <p data-testid="submit-locked" className="text-sm text-amber-700">{gate.message}</p>}
         </div>
+      )}
+
+      {step === "items" && (
+        <PinnedActionBar label="Continue to departure">
+          <Button onClick={() => { commitPendingNames(); setStep("departure"); }} disabled={!!blocker}>Continue to departure</Button>
+        </PinnedActionBar>
+      )}
+      {step === "review" && (
+        <PinnedActionBar label="Review actions">
+          <Button variant="outline" onClick={() => setStep("items")} disabled={busy}>Back to items</Button>
+          <Button onClick={submit} disabled={busy || !!blocker || gate.locked}>{busy ? "Sending..." : "Submit"}</Button>
+        </PinnedActionBar>
       )}
     </div>
   );

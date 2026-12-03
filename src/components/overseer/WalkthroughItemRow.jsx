@@ -59,6 +59,7 @@ export function AnswerFields({ item, answer = {}, walkthroughId, onChange, disab
 
       <PhotoCapture
         walkthroughId={walkthroughId}
+        size="large"
         paths={photos}
         disabled={disabled}
         onChange={(p) => onChange({ photo_paths: p })}
