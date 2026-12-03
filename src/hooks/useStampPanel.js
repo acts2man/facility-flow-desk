@@ -15,6 +15,10 @@
 //     onError         optional (message) => void. When given, errors go there and the panel draws none (the form keeps its single error line
 //                     at the top, as before). ADDED by the Stamp chat.
 //
+// TYPED SKIP REASON (phone rules, Troy 2026-12-03): while a guided, non-Practice panel has a skip reason typed, it is kept in localStorage under
+// one key per walkthrough id and kind, restored (with the skip box open) when the page is opened again, and removed once the skip is saved,
+// when "Take a photo instead" is pressed, when a photo is taken, or when the side is already stamped. Practice and unguided store nothing.
+//
 // PRACTICE (Troy, 2026-12-03, second answer): the normal stamp (with a photo) and the real skip functions are called. In Practice the skip
 // functions stamp the walkthrough's own times, store no skip, reason or location, and answer practice true. Only the LOCATION call is skipped:
 // the phone is still asked, nothing is saved.
@@ -22,6 +26,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { stampApi } from "@/lib/stampApi";
 import {
   emptySide, emptyStamps, withSide, skipReasonOk, readLocation, locationLine, STAMP_PHOTO_NOTE, locationStatusText, fmtStampTime,
+  skipReasonStorageKey, readStoredSkipReason, writeStoredSkipReason, clearStoredSkipReason,
 } from "@/lib/stampLogic";
 
 const NOT_AVAILABLE = "Not available yet.";
@@ -31,7 +36,7 @@ export default function useStampPanel({
 }) {
   const [paths, setPathsState] = useState([]);
   const [skipping, setSkipping] = useState(false);
-  const [reason, setReason] = useState("");
+  const [reason, setReasonState] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [locPending, setLocPending] = useState(false);
@@ -52,6 +57,20 @@ export default function useStampPanel({
   const recorded = !!side.at;
   const skipMode = guided && skipping;
   const reasonOk = skipReasonOk(reason);
+  const storageKey = skipReasonStorageKey({ walkthroughId, kind, isPractice, guided });
+
+  const setReason = useCallback((text) => {
+    setReasonState(text);
+    writeStoredSkipReason(storageKey, text);
+  }, [storageKey]);
+
+  // Reopening the page: bring back what was typed, with the skip box open. A side that is already stamped has nothing to restore.
+  useEffect(() => {
+    if (!storageKey) return;
+    if (recorded) { clearStoredSkipReason(storageKey); return; }
+    const saved = readStoredSkipReason(storageKey);
+    if (saved) { setReasonState((cur) => cur || saved); setSkipping(true); }
+  }, [storageKey, recorded]);
   const canRecord = !busy && !recorded && (skipMode ? reasonOk : paths.length > 0);
 
   const commit = useCallback((patch) => {
@@ -66,10 +85,10 @@ export default function useStampPanel({
 
   const setPaths = useCallback((next) => {
     setPathsState(next);
-    if (next.length) setSkipping(false); // taking a photo cancels a skip
-  }, []);
+    if (next.length) { setSkipping(false); clearStoredSkipReason(storageKey); } // taking a photo cancels a skip
+  }, [storageKey]);
   const startSkip = useCallback(() => { if (guided && !paths.length) setSkipping(true); }, [guided, paths.length]);
-  const cancelSkip = useCallback(() => { setSkipping(false); setReason(""); }, []);
+  const cancelSkip = useCallback(() => { setSkipping(false); setReasonState(""); clearStoredSkipReason(storageKey); }, [storageKey]);
 
   async function settleLocation(asked) {
     const loc = await asked;
@@ -109,6 +128,7 @@ export default function useStampPanel({
       }
       if (!res?.ok) { fail(res?.error || NOT_AVAILABLE); return; }
       commit({ at: res.at ?? null, photo: skipMode ? "skipped" : "saved", location: null });
+      if (skipMode) clearStoredSkipReason(storageKey); // saved: the typed reason is no longer needed on this phone
       if (asked) {
         if (!isPractice && mounted.current) setLocPending(true);
         settleLocation(asked).finally(() => { if (mounted.current) setLocPending(false); });

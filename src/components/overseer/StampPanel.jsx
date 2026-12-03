@@ -15,6 +15,9 @@ import {
  *   kind 'arrival'|'departure', walkthroughId, isPractice, guided (default false), value, onChange,
  *   beforeStamp? (async () => string|null), onError? (message) => void   <- the last two were added by the Stamp chat
  *
+ * Phone rules (guided only): Record is 48px tall (h-12), "Skip the photo" and "Take a photo instead" are at least 44px (min-h-11), and the photo
+ * button, Retake and Remove come from PhotoCapture size="large". Unguided keeps today's sizes so the baseline comparison still holds.
+ *
  * guided false or absent: renders exactly what WalkthroughForm's arrival and departure steps drew before this panel existed
  * (walkthroughForm.stampBlocks.dom.test.jsx compares the HTML). guided true adds the photo note, the location line, the skip control and
  * the location result.
@@ -36,13 +39,14 @@ export default function StampPanel(props) {
           label={text.photoLabel}
           disabled={s.recorded}
           {...(s.noteText ? { note: s.noteText } : {})}
+          {...(s.guided ? { size: "large" } : {})}
         />
       )}
 
       {s.locationLine && <p data-testid={`stamp-location-line-${s.kind}`} className="text-xs text-muted-foreground">{s.locationLine}</p>}
 
       {s.guided && !s.recorded && !s.skipping && !s.paths.length && (
-        <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={s.startSkip}>{SKIP_LABEL}</Button>
+        <Button type="button" variant="link" size="sm" className="h-auto min-h-11 p-0" onClick={s.startSkip}>{SKIP_LABEL}</Button>
       )}
 
       {s.skipping && !s.recorded && (
@@ -57,7 +61,7 @@ export default function StampPanel(props) {
             disabled={s.busy}
           />
           <p className="text-xs text-muted-foreground">At least {MIN_SKIP_REASON_CHARS} characters. {SKIP_FLAGGED_NOTE}</p>
-          <Button type="button" variant="ghost" size="sm" onClick={s.cancelSkip} disabled={s.busy}>{TAKE_PHOTO_INSTEAD}</Button>
+          <Button type="button" variant="ghost" size="sm" className="min-h-11" onClick={s.cancelSkip} disabled={s.busy}>{TAKE_PHOTO_INSTEAD}</Button>
         </div>
       )}
 
@@ -68,7 +72,7 @@ export default function StampPanel(props) {
           {s.locationStatus && <p data-testid={`stamp-location-status-${s.kind}`} className="text-xs text-muted-foreground">{s.locationStatus}</p>}
         </>
       ) : (
-        <Button onClick={s.record} disabled={!s.canRecord}>{s.busy ? "Saving..." : (s.skipping ? text.recordSkipped : text.record)}</Button>
+        <Button className={s.guided ? "h-12 text-base" : undefined} onClick={s.record} disabled={!s.canRecord}>{s.busy ? "Saving..." : (s.skipping ? text.recordSkipped : text.record)}</Button>
       )}
 
       {s.error && <p role="alert" className="text-sm text-red-600">{s.error}</p>}

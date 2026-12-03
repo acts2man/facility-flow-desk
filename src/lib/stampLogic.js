@@ -68,6 +68,40 @@ export function locationStatusText(side, { pending = false, storeFailed = false 
   return null;
 }
 
+// ---- Typed skip reason that survives a closed tab (phone rules, 2026-12-03) ----------------------------------------------------------
+// One localStorage entry per walkthrough id AND kind. Never used in Practice and never used when the panel is not guided (the hook passes a
+// null key then). Every call is wrapped: a phone in private mode, a full store or a blocked store must never break the panel.
+export const SKIP_REASON_STORAGE_PREFIX = "stamp-skip-reason:";
+
+/** The storage key, or null when nothing may be stored (no walkthrough yet, Practice, or not guided). */
+export function skipReasonStorageKey({ walkthroughId, kind, isPractice, guided }) {
+  if (!guided || isPractice || !walkthroughId || (kind !== "arrival" && kind !== "departure")) return null;
+  return `${SKIP_REASON_STORAGE_PREFIX}${walkthroughId}:${kind}`;
+}
+function store() {
+  try { return typeof window !== "undefined" ? window.localStorage || null : null; } catch { return null; }
+}
+export function readStoredSkipReason(key) {
+  if (!key) return "";
+  try {
+    const v = store()?.getItem(key);
+    return typeof v === "string" ? v.slice(0, MAX_SKIP_REASON_CHARS) : "";
+  } catch { return ""; }
+}
+/** A blank text removes the entry instead of saving blanks. */
+export function writeStoredSkipReason(key, text) {
+  if (!key) return;
+  try {
+    const t = String(text ?? "");
+    if (!t.trim()) store()?.removeItem(key);
+    else store()?.setItem(key, t.slice(0, MAX_SKIP_REASON_CHARS));
+  } catch { /* storage unavailable: the typed text still works for this visit */ }
+}
+export function clearStoredSkipReason(key) {
+  if (!key) return;
+  try { store()?.removeItem(key); } catch { /* nothing to do */ }
+}
+
 export const LOCATION_TIMEOUT_MS = 8000;
 
 /**
