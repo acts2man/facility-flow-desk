@@ -32,6 +32,7 @@ export function PersonRows({
                 disabled={disabled || !!row.saved}
                 readOnly={!!row.saved}
                 maxLength={LABEL_MAX}
+                className="h-11 text-base md:text-base" // 44px tall, 16px text (also stops iOS zooming in)
                 placeholder={namePlaceholder}
                 aria-label={`${namePlaceholder} (person ${i + 1})`}
                 onChange={(e) => onChangeName(row.key, e.target.value)}
@@ -46,7 +47,7 @@ export function PersonRows({
               disabled={disabled}
               aria-label={`Remove ${row.resident_label || `person ${i + 1}`}`}
               onClick={() => onRemove(row.key)}
-              className="h-10"
+              className="h-11"
             >
               <X className="h-4 w-4" /> Remove
             </Button>
@@ -54,7 +55,7 @@ export function PersonRows({
           {renderFields(row)}
         </div>
       ))}
-      <Button type="button" variant="outline" disabled={disabled} onClick={onAdd} className="h-11">
+      <Button type="button" variant="outline" disabled={disabled} onClick={onAdd} className="h-12">
         <Plus className="h-4 w-4 mr-1" /> {addLabel}
       </Button>
     </div>

@@ -59,6 +59,7 @@ export function AnswerFields({ item, answer = {}, walkthroughId, onChange, disab
 
       <PhotoCapture
         walkthroughId={walkthroughId}
+        size="large"
         paths={photos}
         disabled={disabled}
         onChange={(p) => onChange({ photo_paths: p })}
@@ -66,9 +67,10 @@ export function AnswerFields({ item, answer = {}, walkthroughId, onChange, disab
       />
       {blocker && <p role="alert" className="text-xs font-medium text-red-600">{blocker}</p>}
 
-      <label className={`flex items-center gap-2 text-sm rounded px-2 py-1 ${item.ask_urgent ? "bg-red-50 border border-red-200" : ""}`}>
+      <label className={`flex items-center gap-2 text-sm rounded px-2 min-h-[44px] ${item.ask_urgent ? "bg-red-50 border border-red-200" : ""}`}>
         <input
           type="checkbox"
+          className="h-5 w-5"
           checked={!!urgentOn}
           disabled={disabled}
           onChange={(e) => onChange({ urgent: e.target.checked })}
