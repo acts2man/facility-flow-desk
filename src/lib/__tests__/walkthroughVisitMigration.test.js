@@ -37,7 +37,7 @@ describe("walkthrough visit migration: files", () => {
       `supabase/migrations/${MIG_NAME}`, `supabase/rollbacks/${ROLLBACK_NAME}`, "scripts/verify-walkthrough-visit-sql.sh",
       "supabase/tests/visit/00_local_fixture.sql", "supabase/tests/visit/01_proof.sql", "supabase/tests/visit/02_live_rolled_back_proof.sql",
       "supabase/tests/visit/03_live_shape_fixture.sql", "supabase/tests/visit/04_live_fixture.sql", "supabase/tests/visit/05_live_sim_seed.sql",
-      "supabase/tests/visit/assemble_live_batch.sh", "supabase/tests/visit/06_live_baseline.sql",
+      "supabase/tests/visit/assemble_live_batch.sh", "supabase/tests/visit/06_live_baseline.sql", "supabase/tests/visit/07_rollback_snapshot.sql",
     ];
     for (const f of files) expect(read(f).match(/(?<!\d)\d{14}(?!\d)/g), f).toBeNull();
   });
@@ -221,5 +221,45 @@ describe("walkthrough visit migration: step texts and rollback", () => {
     for (const n of [...SQL.matchAll(/create or replace function public\.(walkthrough_visit__\w+)\(/g)].map((m) => m[1]))
       expect(ROLLBACK, n).toMatch(new RegExp(`drop function if exists public\\.${n}\\(`));
     for (const trg of [...SQL.matchAll(/create trigger (\w+)/g)].map((m) => m[1])) expect(ROLLBACK, trg).toContain(`drop trigger if exists ${trg} on`);
+  });
+
+  // Order pins. A table cannot be dropped while a function takes its row type, and the tables' CHECKs call __blank / __trim, so the
+  // order is part of the rollback. The real proof is scripts/verify-walkthrough-visit-sql.sh (rollback once in one transaction, catalog
+  // equal to the pre-migration catalog); these cases keep the order from being edited back without anyone noticing.
+  const at = (re) => { const m = ROLLBACK.match(re); expect(m, String(re)).not.toBeNull(); return m.index; };
+  const firstTable = Math.min(...TABLES.map((t) => at(new RegExp(`drop table if exists public\\.${t};`))));
+  const lastTable = Math.max(...TABLES.map((t) => at(new RegExp(`drop table if exists public\\.${t};`))));
+
+  it("rollback order: every function that takes or returns the table's row type is dropped BEFORE the tables", () => {
+    // walkthrough_visit__json takes public.walkthrough_visit. Find every function in the migration whose signature names a table of
+    // this migration as a type, so a future one cannot be missed.
+    const sigs = [...SQL.matchAll(/create or replace function public\.(\w+)\(([^)]*)\)(?:\s+returns\s+([\w.]+))?/g)]
+      .filter((m) => TABLES.some((t) => new RegExp(`public\\.${t}(?![\\w])`).test(m[2] + " " + (m[3] || ""))))
+      .map((m) => m[1]);
+    expect(sigs).toContain("walkthrough_visit__json");
+    for (const n of sigs) expect(at(new RegExp(`drop function if exists public\\.${n}\\(`)), n).toBeLessThan(firstTable);
+  });
+
+  it("rollback order: __trim, __blank and __pacific_date are dropped AFTER the tables (the CHECKs call them)", () => {
+    for (const n of ["walkthrough_visit__trim", "walkthrough_visit__blank", "walkthrough_visit__pacific_date"])
+      expect(at(new RegExp(`drop function if exists public\\.${n}\\(`)), n).toBeGreaterThan(lastTable);
+    // and the migration really does call __blank and __trim from table CHECKs, so this order is not decoration
+    expect(SQL).toMatch(/check \(reason_code is distinct from 'other' or not public\.walkthrough_visit__blank/);
+    expect(SQL).toMatch(/public\.walkthrough_visit__trim\(arrival_skip_reason\)/);
+  });
+
+  it("rollback order: triggers and the seven screen functions go before the tables; the file ends by reloading the API schema", () => {
+    for (const trg of [...SQL.matchAll(/create trigger (\w+)/g)].map((m) => m[1]))
+      expect(at(new RegExp(`drop trigger if exists ${trg} on`)), trg).toBeLessThan(firstTable);
+    for (const [name] of SEVEN) expect(at(new RegExp(`drop function if exists public\\.${name}\\(`)), name).toBeLessThan(firstTable);
+    expect(ROLLBACK.trim().split("\n").pop()).toBe("notify pgrst, 'reload schema';");
+  });
+
+  it("the throwaway-cluster script runs the rollback once in one transaction and compares the catalog to the pre-migration one", () => {
+    const sh = read("scripts/verify-walkthrough-visit-sql.sh");
+    expect(sh).toMatch(/rb -q -v ON_ERROR_STOP=1 -1 -f "\$ROLLBACK_FILE"/);
+    expect(sh).toContain("snap_before");
+    expect(sh).toContain("snap_after");
+    expect(sh).toMatch(/\[ "\$ROLLBACK_DIFF" = "0" \]/);
   });
 });
