@@ -43,7 +43,14 @@ export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayM
   useEffect(() => {
     if (!draftOn.current) return;
     const d = loadDraft(storage(), clientKey);
-    if (d?.answers) { answersRef.current = d.answers; setAnswers(d.answers); }
+    if (d?.answers) {
+      answersRef.current = d.answers;
+      setAnswers(d.answers);
+      // The draft does not say which rows reached the server (an autosave may have failed, or the tab closed inside the delay), so every
+      // restored row is queued as unsent: the next flush (a change, the departure stamp, submit) sends it. The server upserts by item and
+      // name, so re-sending a row it already has changes nothing. Rows with no status or a name still being typed are skipped by answersToArray.
+      dirty.current = { ...d.answers, ...dirty.current };
+    }
   }, [clientKey]);
 
   // dirty holds the WHOLE newest row for every key changed since the last save (a person row is sent with its name, status, note and photos).
