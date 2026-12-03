@@ -104,6 +104,44 @@ describe("(a) week overview", () => {
   });
 });
 
+describe("Monday basis label: only with a computed score", () => {
+  const LABEL = "Based on Monday's answers";
+  it("draft with no computed score: hidden (even though the database says basis is monday)", async () => {
+    const ov = variantOverview();
+    const draft = ov.homes.find((h) => h.home_number === "14").kinds.staff;
+    expect(draft.status).toBe("draft");
+    expect(draft.scores.basis).toBe("monday");
+    expect(draft.scores.computed).toBeNull();
+    setReportTransport(makeStubTransport({ overview: ov }));
+    await render();
+    const row = q('[data-testid="home-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"] [data-testid="kind-staff"]');
+    expect(row.textContent).not.toContain(LABEL);
+    expect(row.querySelector('[data-testid="no-walkthrough"]')).toBeNull();
+  });
+  it("submitted with no walkthrough: label hidden, calm no-walkthrough notice shown", async () => {
+    const ov = variantOverview();
+    const card = ov.homes.find((h) => h.home_number === "12").kinds.staff;
+    expect(card.status).toBe("submitted");
+    expect(card.scores.basis).toBe("monday");
+    expect(card.scores.computed).toBeNull();
+    setReportTransport(makeStubTransport({ overview: ov }));
+    await render();
+    const row = q('[data-testid="home-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"] [data-testid="kind-staff"]');
+    expect(row.textContent).not.toContain(LABEL);
+    expect(row.querySelector('[data-testid="no-walkthrough"]').textContent).toContain("No walkthrough was submitted");
+  });
+  it("submitted with a computed score: label shown", async () => {
+    setReportTransport(makeStubTransport({ overview: variantOverview() }));
+    await render();
+    const row = q('[data-testid="home-680bcbeb-a037-46c5-b3b7-3697ede7a6b1"] [data-testid="kind-resident"]');
+    expect(row.textContent).toContain(LABEL);
+    const twelve = q('[data-testid="home-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"]');
+    expect(twelve.querySelector('[data-testid="kind-resident"]').textContent).toContain(LABEL); // flagged, computed 8.1
+    expect(twelve.querySelector('[data-testid="kind-facility"]').textContent).toContain(LABEL); // late, computed 5.4
+    expect(twelve.querySelector('[data-testid="kind-staff"]').textContent).not.toContain(LABEL); // computed null
+  });
+});
+
 describe("(b) expanded item table", () => {
   it("shows computed, rating, status, the FULL reason and the notes box", async () => {
     const t = stubWithDetails();

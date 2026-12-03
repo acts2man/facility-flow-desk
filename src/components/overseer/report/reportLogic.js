@@ -104,7 +104,8 @@ export function describeKind(card) {
     overseer: scores.overseer ?? null,
     gap: scores.gap ?? null,
     flagged: scores.gap_flag === true,
-    mondayBasis: scores.basis === "monday",
+    // The database defaults basis to 'monday' even for a draft or a card with no walkthrough, so the label needs a computed score behind it.
+    mondayBasis: scores.basis === "monday" && scores.computed !== null && scores.computed !== undefined,
     // A submitted card with no computed score means the home had no submitted walkthrough that week.
     noWalkthrough: submitted && (scores.computed === null || scores.computed === undefined),
     late: lateText(card.late_work_days),
