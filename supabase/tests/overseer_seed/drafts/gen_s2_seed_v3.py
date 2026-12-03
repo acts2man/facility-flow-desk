@@ -309,3 +309,59 @@ print("mapping rows:", sum(len(v) for v in MAP.values()))
 print("scorecard items with a source:", sum(1 for v in MAP.values() if v), "| without:", [k for k, v in MAP.items() if not v])
 used = Counter(c for v in MAP.values() for c in v)
 print("walkthrough items feeding >1 scorecard item:", {c: n for c, n in used.items() if n > 1})
+
+# ---- v3: owner review list (markdown, no SQL), built from the same rows so it cannot drift from the seed ----
+NOTES = {
+ "P01": "Citation blanked. Is license posting 87113 or 87115? Not checked.",
+ "P02": "Citation blanked. Is the hospice waiver 87632 or 87716? Not checked.",
+ "P03": "Citation blanked. 87405 and 87406 cover the certificate; I did not find the posting rule.",
+ "P05": "Citation blanked. LIC 500 section not found.",
+ "P06": "Citation blanked (your decision 2026-12-03). It is a labor-law poster, not Title 22, so the bucket is Other under your rule; move it to Licensing and compliance if you prefer.",
+ "P07": "Citation blanked. Resident council rights are in the Health and Safety Code; section not found.",
+ "P12": "Citation blanked. 87555 is food service; the posting rule was not found.",
+ "P14": "Health and safety because the phone is named in 87758 (the part of the list I could see).",
+ "P18": "Citation blanked.", "P19": "Citation blanked.",
+ "P21": "Health and safety because hot water is in 87758. Pass line 105 to 120 is from your list.",
+ "P22": "The 40 F fridge and 0 F freezer pass lines are yours; the rule number comes from a summary.",
+ "P23": "May belong in Health and safety: 87758 item 10 (food storage) was not visible to me. Dating and rotating is a house standard.",
+ "P24": "Your urgent 'locked away' is stricter than 87309, which says 'reasonable steps'. Locking is a house standard.",
+ "P25": "May belong in Health and safety once the full 87758 list is read (food storage).",
+ "P26": "May belong in Health and safety once the full 87758 list is read.",
+ "P28": "'Locked' is a house standard for everything except razors and other sharps.",
+ "P29": "Citation blanked. A summary pointed to 87203; not checked.",
+ "P30": "Citation blanked.", "P32": "Citation blanked (subsection not found).",
+ "P33": "Citation blanked. A summary pointed to 87203; not checked.",
+ "P35": "Closets and the 8 cubic feet come from a summary of 87307(a)(3)(E), not the official text. The drawer sizes in the example are my numbers, chosen to match your 8.3 figure.",
+ "P38": "Citation blanked.",
+ "P40": "The wording, the urgent flag, the Health and safety bucket and the 'smell gas, call 911' line are mine, not yours. Citation blanked.",
+ "F01": "Label no longer says 'up to 6' (your decision). The form shows one row per person only after the per-person rows work lands.",
+ "F02": "Staff on duty plus 2 random others; LIC 308 added; use the first name.",
+ "C05": "Citation blanked. Incontinence-care section not found.",
+ "C06": "Health and safety because it is urgent; rule number is from a summary.",
+ "R03": "Citation blanked. Incontinence-care section not found. Health and safety because it is urgent.",
+ "R06": "Always urgent. Leadership decides about an incident report; the one-click report comes after Dec 11.",
+ "R07": "Always urgent. Leadership decides about an incident report; names never go in emails.",
+}
+BKT = {"health_safety": "Health and safety", "licensing_compliance": "Licensing and compliance", "other": "Other"}
+def cite_cell(code):
+    st = CITE_STATUS[code]
+    if st == "blank": return "blank"
+    if st == "house standard": return "house standard"
+    t = CITE[code].replace(UNCHECKED, "").replace("Rule: ", "").rstrip(".")
+    return "unchecked: " + t
+md = []
+secs = [("physical_plant", "A. Physical Plant"), ("forms", "B. Forms"), ("resident_care", "C. Resident Care"), ("resident_check", "D. Resident Check")]
+for sec, title in secs:
+    md.append("\n### %s\n" % title)
+    md.append("| Code | Question as shown | Bucket | Urgent | Hint (what to check) | Citation | Needs a human check |")
+    md.append("|---|---|---|---|---|---|---|")
+    for r in rows:
+        code, s_, sl, sort, label, cat, urg, find, per, force, looks, check, then, bucket = r
+        if s_ != sec: continue
+        u = "Always" if force else ("Yes" if urg else "No")
+        md.append("| %s | %s | %s | %s | %s | %s | %s |" % (code, label, BKT[bucket], u, PLAIN[code], cite_cell(code), NOTES.get(code, "-")))
+    if sec == "physical_plant":
+        md.append("| P39 (optional, S2c) | Has the landscaper been onsite within the last week? | Other | No | Ask staff or check the landscaper's visit record. | house standard | Label is yours; the hint, the code and the sort number are mine. Separate file; you accept or reject it. |")
+with open(os.path.join(OUT, "S2_hints_review_list_v3.md"), "w") as f:
+    f.write("\n".join(md) + "\n")
+print("review rows:", sum(1 for l in md if l.startswith("| ") and not l.startswith("| Code")), "| citation status:", dict(Counter(CITE_STATUS.values())))
