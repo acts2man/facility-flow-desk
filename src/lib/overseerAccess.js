@@ -70,6 +70,17 @@ export function isOverseerRole(role) {
   return role === OVERSEER_ROLE;
 }
 
+/**
+ * The care-home page's back button. The Administrator Overseer may not open /facilities (it is not on her route list),
+ * so hers goes to /care-home ("My Homes"). Every other role keeps exactly what it had.
+ * @returns {{to:string, label:string}}
+ */
+export function careHomeBackLink(role) {
+  return isOverseerRole(role)
+    ? { to: "/care-home", label: "Back to My Homes" }
+    : { to: "/facilities", label: "Back to Facilities" };
+}
+
 /** Ids of the homes the access object lists. */
 export function accessHomeIds(access) {
   return Array.isArray(access?.homes) ? access.homes.map((h) => h.facility_id).filter(Boolean) : [];

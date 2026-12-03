@@ -81,15 +81,68 @@ export function groupSections(items) {
   return out;
 }
 
-export const draftKey = (clientKey) => `overseer-walkthrough-draft:${clientKey}`;
-export function saveDraft(storage, clientKey, state) {
-  try { storage?.setItem(draftKey(clientKey), JSON.stringify(state)); } catch { /* ignore */ }
+/** Storage key for one draft. `id` is the string from walkthroughDraftId() (or any test string). */
+export const draftKey = (id) => `overseer-walkthrough-draft:${id}`;
+export function saveDraft(storage, id, state) {
+  try { storage?.setItem(draftKey(id), JSON.stringify(state)); } catch { /* ignore */ }
 }
-export function loadDraft(storage, clientKey) {
-  try { const raw = storage?.getItem(draftKey(clientKey)); return raw ? JSON.parse(raw) : null; } catch { return null; }
+export function loadDraft(storage, id) {
+  try { const raw = storage?.getItem(draftKey(id)); return raw ? JSON.parse(raw) : null; } catch { return null; }
 }
-export function clearDraft(storage, clientKey) {
-  try { storage?.removeItem(draftKey(clientKey)); } catch { /* ignore */ }
+export function clearDraft(storage, id) {
+  try { storage?.removeItem(draftKey(id)); } catch { /* ignore */ }
+}
+
+/**
+ * Monday of the week holding `ymd` (a "YYYY-MM-DD" calendar date, already in Pacific time, e.g. from todayLA()).
+ * Same rule as the database's overseer__week_start(): ISO weeks, Monday first. Pure date arithmetic in UTC, so the
+ * phone's own time zone never moves the answer. Returns null for anything that is not a real date.
+ */
+export function weekStartOf(ymd) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || ""));
+  if (!m) return null;
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  if (Number.isNaN(d.getTime()) || d.getUTCDate() !== +m[3]) return null;
+  const isoDow = d.getUTCDay() === 0 ? 7 : d.getUTCDay(); // Monday 1 ... Sunday 7
+  d.setUTCDate(d.getUTCDate() - (isoDow - 1));
+  return d.toISOString().slice(0, 10); // a UTC-built calendar date, not "today"
+}
+
+/** One draft per person, per home, per week: the same key every time the screen opens for that walkthrough. */
+export function walkthroughDraftId({ userId, facilityId, isPractice, weekStart }) {
+  const home = isPractice ? "practice" : facilityId || "none";
+  return `${userId || "unknown"}:${home}:${weekStart || "none"}`;
+}
+
+/** Mondays to look in when the screen opens: this week, then the two before (the server accepts dates up to 14 days back). */
+export function draftLookupWeeks(todayYmd) {
+  const w = weekStartOf(todayYmd);
+  if (!w) return [];
+  const out = [w];
+  for (const back of [7, 14]) {
+    const d = new Date(`${w}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() - back);
+    out.push(d.toISOString().slice(0, 10)); // UTC-built calendar date
+  }
+  return out;
+}
+
+/** The newest draft for this person and home among the weeks above, with the key it was found under, or null. */
+export function findWalkthroughDraft(storage, { userId, facilityId, isPractice, todayYmd }) {
+  for (const weekStart of draftLookupWeeks(todayYmd)) {
+    const id = walkthroughDraftId({ userId, facilityId, isPractice, weekStart });
+    const d = loadDraft(storage, id);
+    if (d && typeof d === "object") return { id, weekStart, draft: d };
+  }
+  return null;
+}
+
+/** Which screen to reopen on, from what the server says was already stamped. */
+export function resumeStep(wt) {
+  if (!wt) return "start";
+  if (wt.departure_at) return "review";
+  if (wt.arrival_at) return "items";
+  return "arrival";
 }
 
 /** Wrap an async fn so concurrent/repeat calls run it only once. */
