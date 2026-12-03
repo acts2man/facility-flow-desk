@@ -18,18 +18,20 @@ import { act } from "react-dom/test-utils";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
+// The two Slice 1 stamp functions are reached through stampApi's own supabase.rpc (the seam), so they are stood in for here by api.stampArrival /
+// api.stampDeparture behind the mocked rpc. api.visitGet is what the guided form reads on resume.
 const api = vi.hoisted(() => ({
-  stampArrival: null, stampDeparture: null,
+  stampArrival: null, stampDeparture: null, walkthroughStart: null, visitGet: null, rpc: null,
 }));
+vi.mock("@/lib/supabaseClient", () => ({ supabase: { rpc: (...a) => api.rpc(...a) } }));
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: false, access: { ok: true, is_overseer: true } }) }));
 vi.mock("@/lib/overseerPortalApi", () => {
   api.stampArrival = vi.fn(async () => ({ ok: true, arrival_at: "2026-12-07T17:05:00Z" }));
   api.stampDeparture = vi.fn(async () => ({ ok: true, departure_at: "2026-12-07T19:40:00Z" }));
+  api.walkthroughStart = vi.fn(async () => ({ ok: true, walkthrough: { id: "wt-1", status: "draft", arrival_at: null, departure_at: null } }));
   return {
     walkthroughItemsList: vi.fn(async () => ({ ok: true, items: [] })),
-    walkthroughStart: vi.fn(async () => ({ ok: true, walkthrough: { id: "wt-1", status: "draft", arrival_at: null, departure_at: null } })),
-    stampArrival: (...a) => api.stampArrival(...a),
-    stampDeparture: (...a) => api.stampDeparture(...a),
+    walkthroughStart: (...a) => api.walkthroughStart(...a),
     saveAnswers: vi.fn(async () => ({ ok: true })),
     submitWalkthrough: vi.fn(async () => ({ ok: true })),
     newClientKey: () => "client-key-1",
@@ -70,6 +72,13 @@ beforeEach(() => {
   api.stampArrival.mockClear(); api.stampDeparture.mockClear();
   api.stampArrival.mockImplementation(async () => ({ ok: true, arrival_at: "2026-12-07T17:05:00Z" }));
   api.stampDeparture.mockImplementation(async () => ({ ok: true, departure_at: "2026-12-07T19:40:00Z" }));
+  api.visitGet = vi.fn(async () => ({ ok: false, code: "no_visit", error: "There is no visit yet." }));
+  api.rpc = vi.fn(async (name, args) => {
+    if (name === "walkthrough_stamp_arrival") return { data: await api.stampArrival(args.p_walkthrough_id, args.p_photo_path), error: null };
+    if (name === "walkthrough_stamp_departure") return { data: await api.stampDeparture(args.p_walkthrough_id, args.p_photo_path), error: null };
+    if (name === "visit_get") return { data: await api.visitGet(args.p_walkthrough_id), error: null };
+    return { data: null, error: { code: "42883", message: "does not exist" } };
+  });
 });
 afterEach(() => {
   if (root) act(() => root.unmount()); if (host) host.remove(); root = host = null;
@@ -212,5 +221,71 @@ describe("WalkthroughForm with guided true (the new controls are there, and onSt
     await click("Record departure");
     const alerts = [...host.querySelectorAll('[role="alert"]')].map((a) => a.textContent);
     expect(alerts).toEqual(["Give the reason this visit ran over."]);
+  });
+});
+
+describe("resume: a guided form that opens a walkthrough already stamped reads how it was stamped (visit_get)", () => {
+  const stamped = (extra = {}) => ({ ok: true, walkthrough: { id: "wt-1", status: "draft", arrival_at: "2026-12-07T17:05:00Z", departure_at: null, ...extra } });
+  const visit = (v) => ({ ok: true, practice: false, visit: v });
+  beforeEach(() => {
+    Object.defineProperty(globalThis.navigator, "geolocation", { value: undefined, configurable: true });
+  });
+
+  it("guided: photo and location come from visit_get, not null", async () => {
+    if (process.env.STAMP_CAPTURE) return;
+    api.walkthroughStart.mockResolvedValueOnce(stamped());
+    api.visitGet.mockResolvedValueOnce(visit({
+      arrival_at: "2026-12-07T17:05:00Z", arrival_skipped: true, arrival_location: { result: "location_off" },
+      departure_at: null, departure_skipped: false, departure_location: null,
+    }));
+    const onStateChange = vi.fn();
+    await mount({ guided: true, onStateChange });
+    await click("Start");
+    await act(async () => {});
+    expect(api.rpc).toHaveBeenCalledWith("visit_get", { p_walkthrough_id: "wt-1" });
+    expect(onStateChange.mock.lastCall[0].arrival).toEqual({ at: "2026-12-07T17:05:00Z", photo: "skipped", location: "location_off" });
+    expect(onStateChange.mock.lastCall[0].departure).toEqual({ at: null, photo: null, location: null });
+  });
+
+  it("guided, a photo stamp with a saved location resumes as saved / saved", async () => {
+    if (process.env.STAMP_CAPTURE) return;
+    api.walkthroughStart.mockResolvedValueOnce(stamped());
+    api.visitGet.mockResolvedValueOnce(visit({
+      arrival_at: "2026-12-07T17:05:00Z", arrival_skipped: false, arrival_location: { result: "saved", lat: 1, lng: 2, accuracy_m: 5 },
+    }));
+    const onStateChange = vi.fn();
+    await mount({ guided: true, onStateChange });
+    await click("Start");
+    await act(async () => {});
+    expect(onStateChange.mock.lastCall[0].arrival).toEqual({ at: "2026-12-07T17:05:00Z", photo: "saved", location: "saved" });
+  });
+
+  it("guided, but visit_get has nothing to say (Practice, an old walkthrough, a failed read): the form still opens and photo/location stay null", async () => {
+    if (process.env.STAMP_CAPTURE) return;
+    api.walkthroughStart.mockResolvedValueOnce(stamped());
+    api.visitGet.mockResolvedValueOnce({ ok: true, practice: true });
+    const onStateChange = vi.fn();
+    await mount({ guided: true, onStateChange });
+    await click("Start");
+    await act(async () => {});
+    expect(onStateChange.mock.lastCall[0].arrival).toEqual({ at: "2026-12-07T17:05:00Z", photo: null, location: null });
+    expect(host.textContent).toContain("arrived");
+  });
+
+  it("guided, a walkthrough with nothing stamped yet makes no visit_get call", async () => {
+    if (process.env.STAMP_CAPTURE) return;
+    await mount({ guided: true });
+    await click("Start");
+    expect(api.rpc).not.toHaveBeenCalledWith("visit_get", expect.anything());
+  });
+
+  it("NOT guided: the same resumed walkthrough makes no visit_get call at all, and renders as today", async () => {
+    if (process.env.STAMP_CAPTURE) return;
+    api.walkthroughStart.mockResolvedValueOnce(stamped());
+    await mount();
+    await click("Start");
+    await act(async () => {});
+    expect(api.rpc).not.toHaveBeenCalledWith("visit_get", expect.anything());
+    expect(host.innerHTML).not.toMatch(/skip/i);
   });
 });
