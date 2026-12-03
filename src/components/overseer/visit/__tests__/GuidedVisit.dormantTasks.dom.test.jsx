@@ -24,6 +24,8 @@ const rpc = vi.hoisted(() => ({
   failMessage: null, // the error text the next failing call returns
 }));
 
+// The real visitApi talks to Supabase; these tests use the test-only stand-in for the database (visitApiMock.js).
+vi.mock("@/lib/visitApi", () => import("./visitApiMock"));
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: false, access: rpc.access }) }));
 vi.mock("@/components/overseer/PhotoCapture", () => ({
   default: ({ onChange, label, disabled }) => <button type="button" disabled={disabled} onClick={() => onChange(["w/p.jpg"])}>{label}</button>,
@@ -74,7 +76,7 @@ vi.mock("@/lib/visitLogic", async (orig) => ({ ...(await orig()), CLOSE_STEP_TAS
 import GuidedVisit from "@/components/overseer/visit/GuidedVisit";
 import * as portalApi from "@/lib/overseerPortalApi";
 import { bridgeStampApi } from "./stampApiBridge";
-import { __mock } from "@/lib/visitApi";
+import { __mock } from "./visitApiMock";
 import { CLOSE_STEP_TASKS_ON_NEXT } from "@/lib/visitLogic";
 
 const FA = "11111111-1111-4111-8111-111111111111";

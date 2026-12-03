@@ -5,7 +5,7 @@
 import { __setStampApiForTests } from "@/lib/stampApi";
 
 /** @param {{stampArrival: Function, stampDeparture: Function}} portal the (mocked) overseerPortalApi module. Returns the restore function. */
-export function bridgeStampApi(portal, { onLocation } = {}) {
+export function bridgeStampApi(portal, { onLocation, loadStampState } = {}) {
   return __setStampApiForTests({
     stampWithPhoto: async (kind, walkthroughId, photoPath) => {
       const call = kind === "departure" ? portal.stampDeparture : portal.stampArrival;
@@ -15,6 +15,6 @@ export function bridgeStampApi(portal, { onLocation } = {}) {
     },
     skipStamp: async () => ({ ok: true, at: new Date().toISOString() }),
     saveLocation: async (...a) => { if (onLocation) onLocation(...a); return { ok: true }; },
-    loadStampState: async () => ({ ok: true, sides: null }),
+    loadStampState: loadStampState || (async () => ({ ok: true, sides: null })),
   });
 }

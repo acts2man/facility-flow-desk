@@ -3,7 +3,7 @@ import {
   allowedMinutes, parseVisit, parsePractice, resumeStepIndex, isLaterPacificDay, reasonNeeded, reasonBlocker, CLOSE_STEP_TASKS_ON_NEXT, OVERRUN_GRACE_MINUTES, stepGuides, elapsedMinutes, toMs, formatClock, clockOffsetMs, serverNowMs, visitState, stepState, reasonRequired, reasonComplete, checkoutBlocker,
   nextStepClosesTask, nextStepIndex, hintFor, minutesLabel, OVERRUN_REASONS, STEPS, WALKTHROUGH_STEP, sessionKey, saveSession, loadSession, clearSession,
 } from "@/lib/visitLogic";
-import { MOCK_STEPS } from "@/lib/visitApi";
+import { MOCK_STEPS } from "@/components/overseer/visit/__tests__/visitApiMock";
 
 describe("allowedMinutes = 360 / active main homes", () => {
   it("1..6 homes", () => {

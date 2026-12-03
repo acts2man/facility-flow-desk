@@ -1,186 +1,115 @@
 // Guided visit data calls: the ONE seam between GuidedVisit and the database (SLICE2 contract v1.5 section 10).
 //
-// *** THIS FILE IS STILL A MOCK. *** No function here talks to Supabase. Names, arguments and answer shapes follow Visit-DB's interface block
-// (with its "changes made after the block" list, which wins): visit_get, visit_steps_get, visit_step_mark, visit_set_over_reason. To go live,
-// replace the bodies with rpc() calls (p_walkthrough_id etc.) and keep the exports and the { ok, ... } / { ok:false, code, error } shape.
-// `VISIT_API_IS_MOCK` flips to false then.
+// Real calls to Visit-DB's functions, names and arguments exactly as in supabase/migrations/20261203165000_walkthrough_visit.sql (PR #1390):
+//   visit_get(p_walkthrough_id uuid)                                                                        returns jsonb
+//   visit_steps_get()                                                                                       returns jsonb
+//   visit_step_mark(p_walkthrough_id uuid, p_step_no integer, p_action text, p_client_time timestamptz default null,
+//                   p_queued boolean default false)                                                         returns jsonb
+//   visit_set_over_reason(p_walkthrough_id uuid, p_reason_code text, p_reason_text text default null)       returns jsonb
 //
-// NOT here on purpose: visit_skip_arrival, visit_skip_departure and visit_set_location. StampPanel (the Stamp chat) owns those.
-// Practice (no walkthrough) never calls the writers. Readers are fine in practice.
+// STATUS: that migration is NOT applied live. Until it is, every call here answers "Not available yet." and nothing is faked. There is NO mock in
+// this file: the test-only stand-in lives in the visit component's __tests__ folder and is swapped in by tests with vi.mock.
+//
+// NOT here on purpose: visit_skip_arrival, visit_skip_departure and visit_set_location. StampPanel's stampApi.js owns those.
+// Practice (no real walkthrough) never calls the writers. The database answers a Practice walkthrough { ok:true, practice:true } at the top level.
+//
+// Answer shape for every export: { ok:true, ... } or { ok:false, code?, error } where `error` is a plain sentence the screen can show as it is.
+import { supabase } from "@/lib/supabaseClient";
 
-export const VISIT_API_IS_MOCK = true;
+export const NOT_AVAILABLE = "Not available yet.";
+export const NO_ACCESS = "You do not have access to this.";
 
-// Placeholder tip texts (the real texts come from visit_steps_get; the five texts of contract V2 are seeded by Visit-DB's migration).
-// Step 4 says "your allowed time" and never a number, because the allowed time differs per overseer.
-const MOCK_STEP_ROWS = [
-  { step_no: 1, key: "greeting", title: "Greeting", hint_text: "Greet the caregivers and residents. Say why you are here today.", sort: 1 },
-  { step_no: 2, key: "walkthrough", title: "Walkthrough", hint_text: "Walk the whole home with the checklist. Photos show rooms and supplies, never a resident.", sort: 2 },
-  { step_no: 3, key: "caregiver_huddle", title: "Caregiver huddle", hint_text: "Huddle with the caregivers on shift. Keep it short and ask what they need.", sort: 3 },
-  { step_no: 4, key: "encourage_and_train", title: "Encourage and train", hint_text: "Encourage and train on what you saw. Stay within your allowed time.", sort: 4 },
-  { step_no: 5, key: "write_and_send", title: "Write it down and send", hint_text: "Write it down and send it before you leave. Your notes help the next visit.", sort: 5 },
-];
-export const MOCK_STEPS = MOCK_STEP_ROWS;
-
-const PICKER_CODES = ["licensing_visit", "resident_emergency_awol", "staff_shortage", "other"];
-const isBlank = (t) => /^[\s ]*$/.test(String(t ?? "")); // the database counts U+00A0 as blank too
-const PACIFIC = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit" });
-const pacificDate = (ms) => PACIFIC.format(new Date(ms));
-
-const fresh = () => ({
-  homeCount: 3, grace: 5, enforce: true, skewMs: 0,
-  arrivalMs: null, departureMs: null, reason: null, forceOver: null, lateReason: false, snap: null,
-  steps: {}, calls: [], failNext: null, failAlways: new Set(), hangNext: null, practiceIds: new Set(),
-});
-const state = fresh();
-
-/** Test helpers (mock only): they stand in for the database. */
-export const __mock = {
-  reset() { Object.assign(state, fresh()); },
-  setHomeCount(n) { state.homeCount = n; },
-  setGrace(n) { state.grace = n; },
-  setEnforce(b) { state.enforce = b; },
-  setSkewMs(n) { state.skewMs = n; }, // server clock minus device clock
-  forceOver(v) { state.forceOver = v; }, // true / false overrides the server's own over answer; null = compute it
-  failNext(name) { state.failNext = name; },
-  failAlways(name, on = true) { if (on) state.failAlways.add(name); else state.failAlways.delete(name); }, // every call to `name` fails until turned off
-  markPractice(id) { state.practiceIds.add(id); }, // this walkthrough id is a Practice walkthrough (walkthrough_start with no facility)
-  hangNext(name) { state.hangNext = name; }, // the next call to `name` never answers (a call with no signal that never times out)
-  tick() { return ++seqNo; }, // a shared clock so a test can order these calls against its other mocks'
-  calls: () => state.calls.slice(),
-  stepRows: () => structuredClone(state.steps),
-  storedReason: () => (state.reason ? { ...state.reason } : null),
-  visitFacts: () => ({ lateReason: state.lateReason, departureMs: state.departureMs }),
-  /** The arrival stamp created the visit (trg_walkthrough_visit_arrival). */
-  // Home count, grace and the guide switch are snapshotted here and never rewritten (the database freezes them), so a later change moves nothing.
-  onArrival(ms) { if (state.arrivalMs == null) { state.arrivalMs = ms; state.snap = { homeCount: state.homeCount, grace: state.grace, enforce: state.enforce }; } },
-  /**
-   * The departure stamp (trg_walkthrough_visit_departure). Returns the trigger's message when it refuses (22023), or null after it has stamped the
-   * visit. Late check-out (a later Pacific date) sets forgot_to_check_out itself and never refuses.
-   */
-  onDeparture(ms) {
-    if (state.arrivalMs == null) return null;
-    if (pacificDate(ms) > pacificDate(state.arrivalMs)) { state.departureMs = ms; state.lateReason = true; state.reason = { code: "forgot_to_check_out", text: state.reason?.text ?? null }; return null; }
-    if (state.snap.enforce && isOver(ms)) {
-      if (!state.reason) return "Choose a reason before you check out. You are over your allowed time.";
-      if (state.reason.code === "other" && isBlank(state.reason.text)) return "Add a few words for “other” before you check out.";
-    }
-    state.departureMs = ms;
-    return null;
-  },
+// The database's own `code` values, each with the plain sentence this screen shows. The text is ours, not the database's, so a wording change in
+// SQL cannot change what she reads. A code that is not listed keeps the database's `error` text.
+export const CODE_MESSAGES = {
+  reason_text_required: "Add a few words for “other”.",
+  no_arrival: "Record your arrival first.",
+  no_visit: "This visit has not started. Record your arrival first.",
+  already_checked_out: "You have already checked out.",
+  step_not_started: "Start this step before you end it.",
+  cancelled: "This walkthrough was cancelled.",
+  already_submitted: "This walkthrough is already submitted.",
+  invalid_value: "That is not a valid choice.",
 };
 
-const serverNow = () => Date.now() + state.skewMs;
-const homes = () => Math.max(1, Math.floor(Number(state.snap?.homeCount ?? state.homeCount) || 0)); // a count of 0 is treated as 1
-// The server's integer rule: elapsed * homes > (360 + grace * homes) minutes, with no division.
-function isOver(endMs) {
-  if (state.forceOver != null) return state.forceOver;
-  return Math.max(0, endMs - state.arrivalMs) * homes() > (360 + state.snap.grace * homes()) * 60000;
+function failure(error, code) {
+  return { ok: false, ...(code ? { code } : {}), error };
 }
 
-let seqNo = 0;
-function record(name, args) { state.calls.push({ name, args, seq: ++seqNo }); }
-function maybeFail(name) {
-  if (state.failAlways.has(name)) return { ok: false, code: "unavailable", error: "Not available yet." };
-  if (state.failNext === name) { state.failNext = null; return { ok: false, code: "unavailable", error: "Not available yet." }; }
-  return null;
-}
-function maybeHang(name) {
-  if (state.hangNext === name) { state.hangNext = null; return new Promise(() => {}); }
-  return null;
-}
-const noVisit = { ok: false, code: "no_visit", error: "There is no visit for this walkthrough yet." };
-
-/**
- * visit_get(p_walkthrough_id). One visit row per REAL walkthrough, created by the arrival stamp, so before the arrival the answer is no_visit.
- * Returns { ok, practice:false, visit:{ id, walkthrough_id, arrival_at, server_now, home_count, allowed_minutes, grace_minutes, enforce,
- * minutes_so_far, actual_minutes, elapsed_microseconds, over, closed, no_checkout, late_checkout, minutes_reliable, reason_code, reason_text,
- * arrival_skipped, departure_skipped, arrival_location, departure_location, steps } }. over = live against server_now while open, stored once closed.
- * A PRACTICE walkthrough answers { ok, practice:true, home_count, allowed_minutes, grace_minutes, enforce, server_now } at the top level and stores nothing.
- */
-export async function visitGet({ walkthroughId }) {
-  record("visitGet", { walkthroughId });
-  const h = maybeHang("visitGet"); if (h) return h;
-  const f = maybeFail("visitGet"); if (f) return f;
-  if (state.practiceIds.has(walkthroughId)) {
-    // Practice walkthrough: the real counts, nothing stored (no id, no over, no steps). Home count, allowed time and grace are the overseer's real ones.
-    return { ok: true, practice: true, home_count: state.homeCount, allowed_minutes: 360 / Math.max(1, Math.floor(Number(state.homeCount) || 0)), grace_minutes: state.grace, enforce: state.enforce, server_now: new Date(serverNow()).toISOString() };
+// A thrown / returned PostgREST error. 42501 = the database refused the caller. A missing function (not applied yet) reads "Not available yet.".
+export function normalizeError(error) {
+  if (!error) return failure(NOT_AVAILABLE);
+  if (error.code === "42501") return failure(NO_ACCESS, "forbidden");
+  const msg = String(error.message || "");
+  if (error.code === "42883" || error.code === "PGRST202" || /could not find the function|does not exist/i.test(msg)) {
+    return failure(NOT_AVAILABLE, "unavailable");
   }
-  if (state.arrivalMs == null) return { ...noVisit };
-  const closed = state.departureMs != null;
-  const now = serverNow();
-  const end = closed ? state.departureMs : now;
-  const elapsedMs = Math.max(0, end - state.arrivalMs);
-  const late = closed && pacificDate(state.departureMs) > pacificDate(state.arrivalMs);
-  return {
-    ok: true, practice: false,
-    visit: {
-      id: `mock-visit-${walkthroughId}`, walkthrough_id: walkthroughId,
-      arrival_at: new Date(state.arrivalMs).toISOString(), server_now: new Date(now).toISOString(),
-      home_count: state.snap.homeCount, allowed_minutes: 360 / homes(), grace_minutes: state.snap.grace, enforce: state.snap.enforce,
-      minutes_so_far: elapsedMs / 60000, actual_minutes: closed ? elapsedMs / 60000 : null, elapsed_microseconds: closed ? elapsedMs * 1000 : null,
-      over: isOver(end), closed, no_checkout: !closed && pacificDate(now) > pacificDate(state.arrivalMs), late_checkout: late, minutes_reliable: !late,
-      reason_code: state.reason?.code ?? null, reason_text: state.reason?.text ?? null,
-      arrival_skipped: false, departure_skipped: false,
-      arrival_location: { result: null, lat: null, lng: null, accuracy_m: null, at: null }, departure_location: { result: null, lat: null, lng: null, accuracy_m: null, at: null },
-      steps: Object.values(state.steps),
-    },
-  };
+  return failure(msg || "Something went wrong. Please try again.");
 }
 
-/** visit_steps_get(): { ok, steps:[{ step_no, key, title, hint_text, sort }] }. Callers: overseers and leadership. */
-export async function visitStepsGet() {
-  record("visitStepsGet", {});
-  const f = maybeFail("visitStepsGet"); if (f) return f;
-  return { ok: true, steps: MOCK_STEP_ROWS.map((r) => ({ ...r })) };
+// Maps the database's own { ok:false, code, error } to the plain sentence for that code.
+function plain(r) {
+  if (r && r.ok === false) return failure(CODE_MESSAGES[r.code] || r.error || NOT_AVAILABLE, r.code);
+  return r;
+}
+
+async function rpc(name, args) {
+  try {
+    const { data, error } = await supabase.rpc(name, args);
+    if (error) return normalizeError(error);
+    if (data && typeof data === "object") return plain(data);
+    return failure(NOT_AVAILABLE, "unavailable");
+  } catch (e) {
+    return normalizeError(e);
+  }
 }
 
 /**
- * visit_step_mark(p_walkthrough_id, p_step_no 1..5, p_action 'start'|'end', p_client_time, p_queued). Server time is stored, first stamp wins.
- * This screen never queues, so p_queued is never sent (the database default, false, applies).
- * codes: no_visit, invalid_value, step_not_started, already_submitted, cancelled.
+ * visit_get(p_walkthrough_id). A REAL walkthrough answers { ok, practice:false, visit:{ id, walkthrough_id, arrival_at, server_now, home_count,
+ * allowed_minutes, grace_minutes, enforce, minutes_so_far, actual_minutes, elapsed_microseconds, over, closed, no_checkout, late_checkout,
+ * minutes_reliable, reason_code, reason_text, arrival_skipped, departure_skipped, arrival_location, departure_location, steps } } or, before the
+ * arrival created the visit row, { ok:false, code:'no_visit' }. A PRACTICE walkthrough answers { ok, practice:true, home_count, allowed_minutes,
+ * grace_minutes, enforce, server_now } at the top level and stores nothing.
  */
-export async function visitStepMark({ walkthroughId, stepNo, action, clientTimeMs }) {
-  record("visitStepMark", { walkthroughId, stepNo, action, clientTimeMs });
-  const h = maybeHang("visitStepMark"); if (h) return h;
-  const f = maybeFail("visitStepMark"); if (f) return f;
-  if (state.arrivalMs == null) return { ...noVisit };
-  if (!Number.isInteger(stepNo) || stepNo < 1 || stepNo > 5 || !["start", "end"].includes(action)) return { ok: false, code: "invalid_value", error: "That step or action is not valid." };
-  const row = state.steps[stepNo] || (state.steps[stepNo] = { step_no: stepNo, started_at: null, ended_at: null, started_synced_late: false, ended_synced_late: false });
-  if (action === "start") { row.started_at ??= new Date(serverNow()).toISOString(); }
-  else {
-    if (!row.started_at) return { ok: false, code: "step_not_started", error: "Start this step before you end it." };
-    row.ended_at ??= new Date(serverNow()).toISOString();
-  }
-  return { ok: true, step: { ...row } };
+export function visitGet({ walkthroughId }) {
+  return rpc("visit_get", { p_walkthrough_id: walkthroughId });
+}
+
+/** visit_steps_get(): { ok, steps:[{ step_no, key, title, hint_text, sort }] }. 42501 for anyone who is not an overseer or leadership. */
+export function visitStepsGet() {
+  return rpc("visit_steps_get", {});
+}
+
+/**
+ * visit_step_mark(p_walkthrough_id, p_step_no 1..5, p_action 'start'|'end', p_client_time). Server time is stored, first stamp wins; the device time
+ * is only kept beside it. This screen never queues, so p_queued is not sent (the database default, false, applies).
+ * Answers { ok, step:{ step_no, started_at, ended_at, started_synced_late, ended_synced_late } }; Practice { ok, practice:true }.
+ * codes: cancelled, already_submitted, invalid_value, no_visit, step_not_started.
+ */
+export function visitStepMark({ walkthroughId, stepNo, action, clientTimeMs }) {
+  const args = { p_walkthrough_id: walkthroughId, p_step_no: stepNo, p_action: action };
+  if (Number.isFinite(clientTimeMs)) args.p_client_time = new Date(clientTimeMs).toISOString();
+  return rpc("visit_step_mark", args);
 }
 
 /**
  * visit_set_over_reason(p_walkthrough_id, p_reason_code, p_reason_text). Four picker codes only; call it BEFORE the departure is stamped.
- * codes: invalid_value, reason_text_required, no_arrival, already_checked_out, no_visit.
+ * Answers { ok:true } (Practice { ok:true, practice:true }).
+ * codes: invalid_value, reason_text_required, no_arrival, no_visit, already_checked_out.
  */
-export async function visitSetOverReason({ walkthroughId, reasonCode, reasonText = null }) {
-  record("visitSetOverReason", { walkthroughId, reasonCode, reasonText });
-  const f = maybeFail("visitSetOverReason"); if (f) return f;
-  if (state.arrivalMs == null) return { ...noVisit };
-  if (state.departureMs != null) return { ok: false, code: "already_checked_out", error: "This visit is already checked out." };
-  if (!PICKER_CODES.includes(reasonCode)) return { ok: false, code: "invalid_value", error: "Choose one of the listed reasons." };
-  if (reasonCode === "other" && isBlank(reasonText)) return { ok: false, code: "reason_text_required", error: "Add a few words for “other”." };
-  state.reason = { code: reasonCode, text: reasonText };
-  return { ok: true };
+export function visitSetOverReason({ walkthroughId, reasonCode, reasonText = null }) {
+  return rpc("visit_set_over_reason", { p_walkthrough_id: walkthroughId, p_reason_code: reasonCode, p_reason_text: reasonText });
 }
 
-// ---- DORMANT: no counterpart in Visit-DB's block ("NOT IN THIS MIGRATION: step tasks"). Kept behind CLOSE_STEP_TASKS_ON_NEXT (visitLogic.js). ----
+// ---- DORMANT: Visit-DB has no counterpart ("NOT IN THIS MIGRATION: step tasks"). Gated by CLOSE_STEP_TASKS_ON_NEXT (visitLogic.js), which is false. ----
+// They make no database call and never pretend to succeed: if the switch were turned on today they would say "Not available yet.".
 
-/** Closes one step's task. `step` is 1-based. Never called for the walkthrough step by "Next step". */
-export async function visitCloseStepTask({ visitId, step }) {
-  record("visitCloseStepTask", { visitId, step });
-  const f = maybeFail("visitCloseStepTask"); if (f) return f;
-  return { ok: true, step };
+/** Would close one step's task (`step` is 1-based). No database function exists for it. */
+export async function visitCloseStepTask() {
+  return failure(NOT_AVAILABLE, "unavailable");
 }
 
-/** Closes the walkthrough step's task. Called only after the walkthrough is submitted. */
-export async function visitCloseWalkthroughTask({ visitId }) {
-  record("visitCloseWalkthroughTask", { visitId });
-  const f = maybeFail("visitCloseWalkthroughTask"); if (f) return f;
-  return { ok: true, step: 2 };
+/** Would close the walkthrough step's task. No database function exists for it. */
+export async function visitCloseWalkthroughTask() {
+  return failure(NOT_AVAILABLE, "unavailable");
 }

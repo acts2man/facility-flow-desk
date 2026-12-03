@@ -21,6 +21,8 @@ const rpc = vi.hoisted(() => ({
   failMessage: null, // the error text the next failing call returns
 }));
 
+// The real visitApi talks to Supabase; these tests use the test-only stand-in for the database (visitApiMock.js).
+vi.mock("@/lib/visitApi", () => import("./visitApiMock"));
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: false, access: rpc.access }) }));
 vi.mock("@/components/overseer/PhotoCapture", () => ({
   default: ({ onChange, label, disabled }) => <button type="button" disabled={disabled} onClick={() => onChange(["w/p.jpg"])}>{label}</button>,
@@ -74,8 +76,9 @@ vi.mock("@/lib/overseerPortalApi", () => {
 import GuidedVisit from "@/components/overseer/visit/GuidedVisit";
 import * as portalApi from "@/lib/overseerPortalApi";
 import { bridgeStampApi } from "./stampApiBridge";
-import { __mock, MOCK_STEPS } from "@/lib/visitApi";
+import { __mock, MOCK_STEPS } from "./visitApiMock";
 import { CLOSE_STEP_TASKS_ON_NEXT } from "@/lib/visitLogic";
+import { FAILED_SAVE_TEXT, FAILED_SAVE_TEXT_NO_DRAFT } from "@/hooks/useWalkthroughAnswers";
 
 const FA = "11111111-1111-4111-8111-111111111111";
 const names = () => rpc.calls.map((c) => c.name);
@@ -258,7 +261,8 @@ describe("answers: the save message is true", () => {
     await act(async () => { byTid(r.host, "item-i1").click(); }); await flush();
     await realWait(900); // past the 800 ms autosave delay (setTimeout is not faked in this file)
     expect(rpc.calls.filter((c) => c.name === "saveAnswers")).toHaveLength(1);
-    expect(text(r.host)).toContain("Saved on this phone. Will retry.");
+    expect(text(r.host)).toContain(FAILED_SAVE_TEXT);
+    expect(text(r.host)).not.toContain(FAILED_SAVE_TEXT_NO_DRAFT);
     expect(text(r.host)).not.toContain("Not saved yet");
     expect(Object.keys(window.localStorage).some((k) => /draft/i.test(k))).toBe(true); // the draft is on the phone
     r.unmount();
@@ -769,6 +773,63 @@ describe("resume: a reload mid-visit shows the first step with no recorded end",
     expect(stepNo(r)).toContain("Step 1 of 5");
     __mock.failAlways("visitGet", false);
     r.unmount();
+  });
+  describe("resume calls StampPanel's own resume entry, loadStampState(walkthroughId), so photo and location markers come back", () => {
+    const SIDES = { arrival: { photo: "saved", location: "saved" }, departure: { photo: "skipped", location: "location_off" } };
+    function useLoad(fn) { restoreStampApi(); restoreStampApi = bridgeStampApi(portalApi, { loadStampState: fn }); }
+    it("a reload after check-out: loadStampState is called once with the walkthrough id, and the departure shows 'Photo skipped.' and 'Location off.' from the database", async () => {
+      await runTo(1);
+      const load = vi.fn(async () => ({ ok: true, sides: SIDES }));
+      useLoad(load);
+      rpc.startDeparture = new Date(T0 + 30 * 60000).toISOString();
+      const r = await reopen({ keepPhone: false }); await flush();
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(load).toHaveBeenCalledWith("w1");
+      expect(text(r.host)).toContain("Photo skipped.");
+      expect(text(byTid(r.host, "stamp-location-status-departure"))).toBe("Location off.");
+      r.unmount();
+    });
+    it("mid-visit (arrival stamped, no departure) it is also called once, with the same id", async () => {
+      await runTo(1);
+      const load = vi.fn(async () => ({ ok: true, sides: SIDES }));
+      useLoad(load);
+      const r = await reopen({ keepPhone: false }); await flush();
+      expect(load.mock.calls).toEqual([["w1"]]);
+      r.unmount();
+    });
+    it("an answer that arrives late still fills a marker that is empty (it never overwrites one that is set: fillStampSides)", async () => {
+      await runTo(1);
+      let release;
+      const load = vi.fn(() => new Promise((res) => { release = () => res({ ok: true, sides: { arrival: { photo: "saved", location: null }, departure: { photo: "saved", location: "location_off" } } }); }));
+      useLoad(load);
+      rpc.startDeparture = new Date(T0 + 30 * 60000).toISOString();
+      const r = await reopen({ keepPhone: false });
+      await act(async () => { release(); }); await flush();
+      expect(text(byTid(r.host, "stamp-location-status-departure"))).toBe("Location off.");
+      r.unmount();
+    });
+    it("a fresh walkthrough (no arrival yet) does not call it", async () => {
+      const load = vi.fn(async () => ({ ok: true, sides: SIDES }));
+      useLoad(load);
+      const r = await mount(); await click(r.host, "Start visit"); await flush();
+      expect(load).not.toHaveBeenCalled();
+      r.unmount();
+    });
+    it("Practice does not call it", async () => {
+      const load = vi.fn(async () => ({ ok: true, sides: SIDES }));
+      useLoad(load);
+      const r = await mount({ facilityId: null, isPractice: true });
+      await click(r.host, "Start visit"); await flush();
+      expect(load).not.toHaveBeenCalled();
+      r.unmount();
+    });
+    it("a failed or rejected lookup changes nothing and the visit still opens", async () => {
+      await runTo(1);
+      useLoad(vi.fn(async () => { throw new Error("no signal"); }));
+      const r = await reopen({ keepPhone: false }); await flush();
+      expect(stepNo(r)).toContain("Step 2 of 5");
+      r.unmount();
+    });
   });
   it("the departure is already recorded: check-out, as before", async () => {
     await runTo(1);

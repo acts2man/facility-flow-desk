@@ -8,7 +8,8 @@ import PracticeBanner from "../PracticeBanner";
 import StampPanel from "../StampPanel";
 import WalkthroughItemRow from "../WalkthroughItemRow";
 import { useWalkthroughAnswers } from "@/hooks/useWalkthroughAnswers";
-import { emptyStamps } from "@/lib/stampLogic";
+import { emptyStamps, fillStampSides } from "@/lib/stampLogic";
+import { loadStampState } from "@/lib/stampApi";
 import {
   walkthroughItemsList, walkthroughStart, saveAnswers, submitWalkthrough, newClientKey,
 } from "@/lib/overseerPortalApi";
@@ -74,17 +75,14 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const startedSteps = useRef(new Set());
 
   // The answers, their on-phone draft and their save queue live in useWalkthroughAnswers (Rows chat). This screen only supplies the save call:
-  // Practice saves nothing to the server, a real visit saves through saveAnswers.
+  // Practice saves nothing to the server, a real visit saves through saveAnswers. persistDraft is false in Practice: the hook then never reads,
+  // writes or deletes the on-phone draft, so Practice leaves nothing on the phone.
   const saveFn = useCallback((id, patch) => (isPractice ? Promise.resolve({ ok: true }) : saveAnswers(id, patch)), [isPractice]);
   const {
     answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, discardDraft,
-  } = useWalkthroughAnswers({ walkthroughId: wt?.id, clientKey, saveFn });
-  const discardRef = useRef(discardDraft);
-  discardRef.current = discardDraft;
+  } = useWalkthroughAnswers({ walkthroughId: wt?.id, clientKey, saveFn, persistDraft: !isPractice });
   const reasonRef = useRef(reason);
   reasonRef.current = reason;
-  // Practice keeps nothing on the phone: its draft goes when the screen closes.
-  useEffect(() => () => { if (isPractice) discardRef.current(); }, [isPractice]);
 
   // ---- load: items and the five steps' tip texts (readers only, safe in practice) ----------------------------------------------------------
   useEffect(() => {
@@ -173,6 +171,9 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     if (isPractice) { await loadVisit(w.id); setBusy(false); setPhase("arrival"); return; }
     persist({});
     if (!w.arrival_at) { setBusy(false); setPhase("arrival"); return; }
+    // Resuming a stamped walkthrough: how each stamp was made (photo or skipped) and where the phone was come from the database through StampPanel's
+    // own resume call, loadStampState(walkthroughId). It only fills photo and location that are still null, so it never overwrites a stamp made since.
+    loadStampState(w.id).then((st) => { if (st?.ok && st.sides) setStamps((prev) => fillStampSides(prev, st.sides)); }).catch(() => {});
     // Reload or second device: the clock is the server's arrival time, never a restart.
     const arrMs = toMs(w.arrival_at);
     const dep = toMs(w.departure_at);
@@ -346,7 +347,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     submitting.current = true;
     setBusy(true); setError("");
     try {
-      if (isPractice) { discardDraft(); setResult({ ok: true, practice: true, tasks_created: 0, urgent_alerts: 0 }); setPhase("done"); return; }
+      if (isPractice) { setResult({ ok: true, practice: true, tasks_created: 0, urgent_alerts: 0 }); setPhase("done"); return; }
       if (!(await flush(wt.id))) { setError("Your answers could not be saved yet. Check your signal and try again."); return; }
       const r = await submitWalkthrough(wt.id);
       if (!r?.ok) { setError(r?.error || NOT_AVAILABLE); return; }
