@@ -12,6 +12,11 @@
 #   fn_check    md5 of every public function body in the three migrations vs md5(prosrc) in the database
 #   fixture     04_live_fixture.sql
 #   proof       02_live_rolled_back_proof.sql (ends in RAISE EXCEPTION, which rolls everything back)
+# ASCII ONLY: the batch is sent by retyping it through a connector, and a character that is not plain ASCII (the box-drawing U+2500 in
+# comments, a literal U+00A0) is where a retype goes wrong. The visit migration and the two test files are ASCII in the repository. Slice 1
+# core and S1 come from other commits and still carry U+2500 in their comments, so each is run through ascii_fold.py, which replaces only
+# U+2500 with '-' and REFUSES (exit 1, nothing built) unless the file with its SQL comments stripped is byte-identical before and after.
+# The finished batch is then scanned: any non-ASCII byte anywhere stops the build.
 set -euo pipefail
 : "${GUARD_BUILD:?set GUARD_BUILD to the path of guard_build.py}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -24,8 +29,18 @@ W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
 g() { git -c safe.directory="$REPO" -C "$REPO" "$@"; }
 core_path="$(g ls-tree -r --name-only "$CORE_COMMIT" supabase/migrations | grep '_overseer_portal_core\.sql$' | head -1)"
 s1_path="$(g ls-tree -r --name-only "$S1_RULES_COMMIT" supabase/migrations | grep '_overseer_rules\.sql$' | head -1)"
-g show "$CORE_COMMIT:$core_path" > "$W/core.sql"
-g show "$S1_RULES_COMMIT:$s1_path" > "$W/s1_rules.sql"
+g show "$CORE_COMMIT:$core_path" > "$W/core_raw.sql"
+g show "$S1_RULES_COMMIT:$s1_path" > "$W/s1_rules_raw.sql"
+echo "core raw  sha256 $(sha256sum "$W/core_raw.sql" | cut -d' ' -f1)  (git show $CORE_COMMIT)"
+echo "s1 raw    sha256 $(sha256sum "$W/s1_rules_raw.sql" | cut -d' ' -f1)  (git show $S1_RULES_COMMIT)"
+python3 "$T/ascii_fold.py" fold "$W/core_raw.sql" "$W/core.sql"
+python3 "$T/ascii_fold.py" fold "$W/s1_rules_raw.sql" "$W/s1_rules.sql"
 VISIT="$(ls "$REPO"/supabase/migrations/*_walkthrough_visit.sql | head -1)"
 python3 "$GUARD_BUILD" "$OUT" core="$W/core.sql" s1_rules="$W/s1_rules.sql" visit="$VISIT" \
   fn_check="@functions:$W/core.sql,$W/s1_rules.sql,$VISIT" fixture="$T/04_live_fixture.sql" proof="$T/02_live_rolled_back_proof.sql" "${EMIT[@]}"
+if LC_ALL=C grep -q -P '[^\x00-\x7F]' "$OUT"; then
+  echo "assemble_live_batch: the batch still holds a non-ASCII byte, so it is not a usable batch:" >&2
+  LC_ALL=C grep -n -o -P '.{0,30}[^\x00-\x7F].{0,10}' "$OUT" | head -5 >&2
+  rm -f "$OUT"; exit 1
+fi
+echo "non-ASCII bytes in the batch: 0 ($(LC_ALL=C tr -d '\000-\177' < "$OUT" | wc -c) counted)"

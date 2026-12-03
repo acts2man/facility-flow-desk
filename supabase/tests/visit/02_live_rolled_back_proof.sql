@@ -81,7 +81,7 @@ create function proof_t.dep(p_w uuid, p_ts timestamptz) returns void language sq
 create function proof_t.v(p_w uuid) returns public.walkthrough_visit language sql volatile as $$ select * from public.walkthrough_visit where walkthrough_id = p_w $$;
 create function proof_t.us(p_n bigint) returns interval language sql immutable as $$ select (p_n / 1000000) * interval '1 second' + (p_n % 1000000) * interval '1 microsecond' $$;
 
--- ── setup: one real overseer with a real active main home ────────────────────────────────────────────────────────
+-- -- setup: one real overseer with a real active main home --------------------------------------------------------
 insert into proof_t.pick (uid, email, fac, n_homes)
 select up.id, up.email,
        (select f.id from public.user_facility_access u join public.facility f on f.id = u.facility_id and f.facility_type = 'main' and f.status = 'active'
@@ -103,7 +103,7 @@ select proof_t.rule('page_open.visit_guide', '"true"'::jsonb);
 select proof_t.rule('visit_grace_minutes', '5'::jsonb);
 insert into public.overseer_practice_access (user_id) select uid from proof_t.pick on conflict (user_id) do nothing;
 
--- ── 1. objects and locks ─────────────────────────────────────────────────────────────────────────────────────────
+-- -- 1. objects and locks -----------------------------------------------------------------------------------------
 do $$
 declare t text; f text; o oid;
   v_seven text[] := array['visit_get(uuid)', 'visit_steps_get()', 'visit_step_mark(uuid,integer,text,timestamptz,boolean)', 'visit_skip_arrival(uuid,text)',
@@ -132,7 +132,7 @@ begin
     to_regprocedure('public.walkthrough_submit(uuid)') is not null and to_regprocedure('public.walkthrough_stamp_arrival(uuid,text)') is not null);
 end $$;
 
--- ── 2. step texts equal the contract ─────────────────────────────────────────────────────────────────────────────
+-- -- 2. step texts equal the contract -----------------------------------------------------------------------------
 do $$
 declare e record;
 begin
@@ -141,7 +141,7 @@ begin
   end loop;
 end $$;
 
--- ── 3. arrival snapshot, reasons, late, the line, skips, locations, Practice, frozen ─────────────────────────────
+-- -- 3. arrival snapshot, reasons, late, the line, skips, locations, Practice, frozen -----------------------------
 do $$
 declare p record; w uuid; r jsonb; vv public.walkthrough_visit; c text; b text; n int; f bigint; arr timestamptz := proof_t.a0(); line_us numeric;
 begin
@@ -178,7 +178,7 @@ begin
     perform proof_t.dep(w, arr + proof_t.us(f + 1));
     perform proof_t.ok('3 over + ' || c || ' + no text: check-out passes', (r->>'ok')::boolean and (proof_t.v(w)).reason_code = c and (proof_t.v(w)).reason_text is null);
   end loop;
-  foreach b in array array['', ' ', E'\t', E'\n', E' ', E' \t\n  '] loop
+  foreach b in array array['', ' ', E'\t', E'\n', chr(160), E' \t\n' || chr(160) || ' '] loop
     w := proof_t.mk(arr);
     perform proof_t.as_user(p.uid);
     r := proof_t.c(format('select public.visit_set_over_reason(%L, %L, %L)', w, 'other', b));
@@ -258,7 +258,7 @@ begin
   perform proof_t.ok('3 the owner reads her visit, with allowed_minutes, grace, enforce, server_now and minutes_so_far', (r->>'ok')::boolean and r->'visit' ?& array['allowed_minutes', 'grace_minutes', 'enforce', 'server_now', 'minutes_so_far', 'over', 'home_count']);
 end $$;
 
--- ── report ───────────────────────────────────────────────────────────────────────────────────────────────────────
+-- -- report -------------------------------------------------------------------------------------------------------
 do $$
 declare v_pass int; v_fail int; v_lines text;
 begin

@@ -33,7 +33,7 @@
 -- DEPENDS ON: Slice 1 core (walkthrough, overseer__* helpers) and the S1 rules file (overseer_rule), applied first.
 -- Rollback: supabase/rollbacks/ (outside migrations on purpose). No cron job, no email.
 
--- ── 1. internal helpers the table CHECKs and the functions share (no grants to client roles) ──────────────────────
+-- -- 1. internal helpers the table CHECKs and the functions share (no grants to client roles) ----------------------
 create or replace function public.walkthrough_visit__blank(p_text text) returns boolean
 language sql immutable set search_path = public as $$
   select coalesce(regexp_replace(p_text, '[\s\u00a0]', '', 'g'), '') = ''
@@ -65,7 +65,7 @@ language sql stable security definer set search_path = public as $$
   select coalesce((select r.value #>> '{}' from public.overseer_rule r where r.key = 'page_open.visit_guide') = 'true', false)
 $$;
 
--- ── 2. tables ─────────────────────────────────────────────────────────────────────────────────────────────────────
+-- -- 2. tables -----------------------------------------------------------------------------------------------------
 create table if not exists public.overseer_visit_step (
   step_no   integer primary key check (step_no between 1 and 5),
   key       text not null unique,
@@ -160,7 +160,7 @@ revoke all on public.walkthrough_visit from public, anon, authenticated;
 alter table public.walkthrough_visit_step enable row level security;
 revoke all on public.walkthrough_visit_step from public, anon, authenticated;
 
--- ── 3. the five step hints (contract V2, verbatim) ───────────────────────────────────────────────────────────────
+-- -- 3. the five step hints (contract V2, verbatim) ---------------------------------------------------------------
 insert into public.overseer_visit_step (step_no, key, title, hint_text, sort) values
   (1, 'greeting', 'Greeting', $hint$Spend about 10 minutes greeting residents and caregivers. Make people feel seen and welcomed. Tell them you're about to focus on the walkthrough and make time to connect afterward. This builds relationships and protects quiet time to observe carefully.$hint$, 1),
   (2, 'walkthrough', 'Walkthrough', $hint$Do the full weekly walkthrough (about 45 minutes). Check the physical plant and safety, resident files, and staff files. Save the medication audit for Tuesday or Wednesday. Write down what you actually see, what's missing or pending, and where training would help. Rank the findings before you sit down with the caregiver.$hint$, 2),
@@ -169,7 +169,7 @@ insert into public.overseer_visit_step (step_no, key, title, hint_text, sort) va
   (5, 'write_and_send', 'Write it down and send it', $hint$On the walkthrough or a separate sheet, list the caregiver's priorities and your own. Give the caregiver their list in writing. Record what you discussed and trained on, who owns each next step, when it is due, and how you'll follow up. Send the walkthrough and priorities to the approved group before leaving.$hint$, 5)
 on conflict (step_no) do nothing;
 
--- ── 4. internal functions ─────────────────────────────────────────────────────────────────────────────────────────
+-- -- 4. internal functions -----------------------------------------------------------------------------------------
 -- the caller's own walkthrough, or 42501 (may-they = the REAL auth.uid(), contract section 0)
 create or replace function public.walkthrough_visit__owned(p_id uuid, p_lock boolean default false) returns public.walkthrough
 language plpgsql security definer set search_path = public as $$
@@ -229,7 +229,7 @@ begin
     'steps', v_steps);
 end $$;
 
--- ── 5. triggers on walkthrough ───────────────────────────────────────────────────────────────────────────────────
+-- -- 5. triggers on walkthrough -----------------------------------------------------------------------------------
 create or replace function public.walkthrough_visit__on_arrival() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
@@ -297,7 +297,7 @@ drop trigger if exists trg_walkthrough_visit_frozen on public.walkthrough_visit;
 create trigger trg_walkthrough_visit_frozen before update on public.walkthrough_visit
   for each row execute function public.walkthrough_visit__frozen();
 
--- ── 6. functions the screens call ────────────────────────────────────────────────────────────────────────────────
+-- -- 6. functions the screens call --------------------------------------------------------------------------------
 create or replace function public.visit_get(p_walkthrough_id uuid) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare w public.walkthrough; v public.walkthrough_visit; v_n integer;
@@ -481,7 +481,7 @@ begin
   return jsonb_build_object('ok', true);
 end $$;
 
--- ── 7. grants: nothing for PUBLIC or anon; the seven screen functions go to authenticated only ────────────────────
+-- -- 7. grants: nothing for PUBLIC or anon; the seven screen functions go to authenticated only --------------------
 revoke all on function public.walkthrough_visit__blank(text) from public, anon, authenticated;
 revoke all on function public.walkthrough_visit__trim(text) from public, anon, authenticated;
 revoke all on function public.walkthrough_visit__pacific_date(timestamptz) from public, anon, authenticated;

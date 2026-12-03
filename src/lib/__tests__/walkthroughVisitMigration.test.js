@@ -3,7 +3,9 @@
 // database: the secure-by-default shape, the interface names the Visit-UI chat wires to, the text rules, and the contract rule that
 // no Slice 2 file spells a 14-digit stamp (stamps live in file names only).
 import { describe, it, expect } from "vitest";
-import { readFileSync, readdirSync, existsSync } from "node:fs";
+import { readFileSync, readdirSync, existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const root = process.cwd();
@@ -38,6 +40,7 @@ describe("walkthrough visit migration: files", () => {
       "supabase/tests/visit/00_local_fixture.sql", "supabase/tests/visit/01_proof.sql", "supabase/tests/visit/02_live_rolled_back_proof.sql",
       "supabase/tests/visit/03_live_shape_fixture.sql", "supabase/tests/visit/04_live_fixture.sql", "supabase/tests/visit/05_live_sim_seed.sql",
       "supabase/tests/visit/assemble_live_batch.sh", "supabase/tests/visit/06_live_baseline.sql", "supabase/tests/visit/07_rollback_snapshot.sql",
+      "supabase/tests/visit/ascii_fold.py",
     ];
     for (const f of files) expect(read(f).match(/(?<!\d)\d{14}(?!\d)/g), f).toBeNull();
   });
@@ -85,6 +88,53 @@ describe("walkthrough visit migration: the live batch files", () => {
     expect(ASSEMBLER).toMatch(/g show "\$S1_RULES_COMMIT:\$s1_path"/);
     for (const seg of ["core=", "s1_rules=", "visit=", "fn_check=", "fixture=", "proof="]) expect(ASSEMBLER).toContain(seg);
     expect(ASSEMBLER).not.toMatch(/\b(curl|psql|supabase|apply_migration)\b.*\b(http|db push)\b/);
+  });
+});
+
+describe("walkthrough visit migration: the live batch is ASCII only", () => {
+  // The batch is sent by retyping it through a connector; every non-ASCII character (U+2500 in comments, a literal U+00A0) is a place a
+  // retype goes wrong. The visit migration and the proof/fixture are ASCII in the repository; Slice 1 core and S1 (other commits) are folded
+  // by ascii_fold.py inside the assembler, which refuses unless only comments changed and then scans the whole batch.
+  const nonAscii = (t) => [...t].filter((ch) => ch.codePointAt(0) > 127).map((ch) => "U+" + ch.codePointAt(0).toString(16).toUpperCase().padStart(4, "0"));
+
+  it("the visit migration, the live proof and the live fixture contain zero non-ASCII characters", () => {
+    for (const f of [`supabase/migrations/${MIG_NAME}`, "supabase/tests/visit/02_live_rolled_back_proof.sql", "supabase/tests/visit/04_live_fixture.sql"])
+      expect(nonAscii(read(f)), f).toEqual([]);
+  });
+
+  it("the live proof tests the same blank rule with chr(160), not a literal U+00A0", () => {
+    const proof = read("supabase/tests/visit/02_live_rolled_back_proof.sql");
+    expect(proof).toContain("foreach b in array array['', ' ', E'\\t', E'\\n', chr(160), E' \\t\\n' || chr(160) || ' '] loop");
+  });
+
+  it("the assembler folds core and S1 with ascii_fold.py and refuses a batch with any non-ASCII byte", () => {
+    const a = read("supabase/tests/visit/assemble_live_batch.sh");
+    expect(a).toMatch(/ascii_fold\.py" fold "\$W\/core_raw\.sql" "\$W\/core\.sql"/);
+    expect(a).toMatch(/ascii_fold\.py" fold "\$W\/s1_rules_raw\.sql" "\$W\/s1_rules\.sql"/);
+    expect(a).toMatch(/grep -q -P '\[\^\\x00-\\x7F\]' "\$OUT"/);
+  });
+
+  // When LIVE_BATCH_PATH points at an assembled batch (built with GUARD_BUILD; the commits it reads are not in every clone), it must be pure ASCII.
+  const BATCH = process.env.LIVE_BATCH_PATH;
+  it.skipIf(!BATCH || !existsSync(BATCH))("an assembled batch (LIVE_BATCH_PATH) has zero non-ASCII bytes", () => {
+    const bytes = readFileSync(BATCH);
+    expect([...bytes].filter((b) => b > 127).length).toBe(0);
+  });
+
+  // ascii_fold.py itself: it must refuse a U+2500 that is not inside a comment. Needs python3; skipped when it is not installed.
+  const py = spawnSync("python3", ["--version"]);
+  const FOLD = join(root, "supabase/tests/visit/ascii_fold.py");
+  const fold = (text) => {
+    const dir = mkdtempSync(join(tmpdir(), "fold-"));
+    writeFileSync(join(dir, "in.sql"), text, "utf8");
+    return spawnSync("python3", [FOLD, "fold", join(dir, "in.sql"), join(dir, "out.sql")]).status;
+  };
+  it.skipIf(py.error || py.status !== 0)("ascii_fold.py accepts U+2500 in a comment and refuses it in a string, in code and in a hint text", () => {
+    expect(fold("select 1; -- a \u2500\u2500 b\n")).toBe(0);
+    expect(fold("select 'a\u2500b';\n")).toBe(1);
+    expect(fold("select 1 \u2500 2;\n")).toBe(1);
+    expect(fold("select $hint$ -- \u2500 $hint$;\n")).toBe(1);
+    expect(fold("select 1; -- \u00a0\n")).toBe(1);
   });
 });
 
