@@ -3,7 +3,7 @@ import React, { useCallback, useMemo, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
-import { seesAllTasks, canSeeTask, isOwnTask } from "@/lib/taskVisibility";
+import { seesAllTasks, canSeeTask, isOwnTask, isCreatedByMe } from "@/lib/taskVisibility";
 import { useSearchParams, Link } from "react-router-dom";
 import { format } from "date-fns";
 import {
@@ -720,6 +720,11 @@ export default function Tasks() {
       ? tasks
       : tasks.filter((t) => isOwnTask(t, user?.id, coveredIds))),
     [tasks, canSeeAllTasks, user?.id, coveredIds],
+  );
+  // "Created by me": tasks the effective user assigned (even to someone else).
+  const createdByMeTasks = useMemo(
+    () => tasks.filter((t) => isCreatedByMe(t, user?.id)),
+    [tasks, user?.id],
   );
   // Per-person performance rollup: an exec sees everyone; a regular staffer sees
   // ONLY their own row. Restrict the v_task_metrics rows to the viewer's own
@@ -2801,6 +2806,9 @@ export default function Tasks() {
               )}
             </TabsTrigger>
           )}
+          <TabsTrigger value="created" className="gap-1.5">
+            <ListChecks className="w-4 h-4" /> Created by me
+          </TabsTrigger>
           <TabsTrigger value="all" className="gap-1.5">
             <ListChecks className="w-4 h-4" /> All Tasks
           </TabsTrigger>
@@ -2961,6 +2969,24 @@ export default function Tasks() {
             />
           </TabsContent>
         )}
+
+        {/* ── Created by me ────────────────────────────────────────────────── */}
+        <TabsContent value="created" className="mt-4">
+          <AllTasksTable
+            tasks={createdByMeTasks}
+            activeUsers={allTasksAssignees}
+            nameFor={nameFor}
+            residentNameFor={residentNameFor}
+            metrics={visibleMetrics}
+            focusTaskId={focusTaskId}
+            daysSinceActivityByTask={daysSinceActivityByTask}
+            reassignRequests={reassignRequests}
+            onOpen={(id) => setDetailTaskId(id)}
+            showSnoozed={showSnoozed}
+            onShowSnoozedChange={setShowSnoozed}
+            mayCloseErrors={mayCloseErrors}
+          />
+        </TabsContent>
 
         {/* ── All Tasks ────────────────────────────────────────────────────── */}
         <TabsContent value="all" className="mt-4">
