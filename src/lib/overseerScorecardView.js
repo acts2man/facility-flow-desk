@@ -75,6 +75,7 @@ export const basisLabel = (rules, basis) => (basis === "monday" ? rules?.basis_l
 /** "Computed from: <source_labels> <computed_status> (<points>)" */
 export function computedLine(row) {
   const labels = (row?.source_labels || []).join("; ");
+  if (!labels) return "Computed from: no walkthrough question";
   if (!row || row.computed_status == null) return `Computed from: ${labels} (no answer to compare)`;
   return `Computed from: ${labels} ${statusText(row.computed_status)} (${row.computed_points})`;
 }

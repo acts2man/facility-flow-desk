@@ -62,6 +62,8 @@ describe("(a) three kinds render", () => {
     const rows = qa('[data-testid^="row-"]');
     expect(rows).toHaveLength(21);
     for (const r of rows) expect(r.textContent).toContain("Computed from:");
+    // a rating-only row has no sources (S3a's sample) and still shows a line
+    expect(q('[data-testid="computed-RES-7"]').textContent).toBe("Computed from: no walkthrough question");
     expect(q('[data-testid="computed-RES-1"]').textContent).toBe("Computed from: STUB QUESTION W-RES-1-a Met (10)");
     // the notes box is on each kind
     expect(qa('[data-testid^="notes-"]')).toHaveLength(3);

@@ -27,11 +27,13 @@ export function stubItems() {
     for (let i = 1; i <= s.count; i++) {
       const code = `${s.prefix}-${i}`;
       const second = i % 3 === 0;
+      const ratingOnly = s.ratingOnly.includes(code);
       items.push({
         code, scorecard, sort: i, label: `STUB LABEL ${code}`,
-        kind: s.ratingOnly.includes(code) ? "rating_only" : "rated",
+        kind: ratingOnly ? "rating_only" : "rated",
         starts_na: (s.startsNa || []).includes(code),
-        sources: second ? [`W-${code}-a`, `W-${code}-b`] : [`W-${code}-a`],
+        // S3a's sample: a rating-only item has no sources at all.
+        sources: ratingOnly ? [] : second ? [`W-${code}-a`, `W-${code}-b`] : [`W-${code}-a`],
       });
     }
   }
@@ -83,7 +85,8 @@ export function createScorecardStub(opts = {}) {
           return {
             item_code: it.code, computed_status: st, computed_points: st ? rules.score_points[st] : null,
             source_codes: it.sources, source_labels: it.sources.map((s) => `STUB QUESTION ${s}`),
-            basis: opts.noWalkthrough ? null : basis,
+            // S3a's sample: basis is null on a row with nothing computed.
+            basis: st ? basis : null,
           };
         });
         return {

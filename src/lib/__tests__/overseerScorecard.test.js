@@ -39,6 +39,10 @@ describe("view helpers read the rules object", () => {
   it("computed line", () => {
     expect(computedLine({ source_labels: ["Q one", "Q two"], computed_status: "met", computed_points: 10 })).toBe("Computed from: Q one; Q two Met (10)");
     expect(computedLine({ source_labels: ["Q one"], computed_status: null })).toContain("Q one");
+    // S3a's sample: a rating-only item has empty source_codes and source_labels and nothing computed.
+    expect(computedLine({ source_codes: [], source_labels: [], computed_status: null, computed_points: null, basis: null }))
+      .toBe("Computed from: no walkthrough question");
+    expect(computedLine(undefined)).toBe("Computed from: no walkthrough question");
   });
   it("starts_na opens as N/A and rating-only rows never send a status", () => {
     const items = stubItems().filter((i) => i.scorecard === "staff");
