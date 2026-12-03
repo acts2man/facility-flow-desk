@@ -1351,3 +1351,119 @@ describe("phone rules: sizes, the pinned bar, the saved reason", () => {
     });
   });
 });
+
+// Practice asks the phone's location when Start / Stop practice clock is pressed (contract section 10, decision 6), and throws the answer away.
+describe("practice asks the phone where it is, once per button, and never waits for it", () => {
+  const writers = ["stampArrival", "stampDeparture", "saveAnswers", "submitWalkthrough"];
+  const visitWrites = ["visitStepMark", "visitSetOverReason", "visitCloseStepTask", "visitCloseWalkthroughTask"];
+  let asked;
+  function phone(behaviour) {
+    asked = 0;
+    Object.defineProperty(navigator, "geolocation", {
+      configurable: true,
+      value: { getCurrentPosition: (ok, fail) => { asked += 1; behaviour(ok, fail); } },
+    });
+  }
+  afterEach(() => { delete navigator.geolocation; });
+  async function toCheckout(r) { for (let i = 0; i < 5; i++) await click(r.host, "Next step"); }
+  const noWrites = () => {
+    expect(names().filter((n) => writers.includes(n))).toEqual([]);
+    expect(visitWrites.flatMap(visitCalls)).toEqual([]);
+    expect(window.localStorage.length).toBe(0);
+  };
+
+  it("Start and Stop each ask the phone once (and not before they are pressed)", async () => {
+    phone(() => {}); // the phone never answers
+    const r = await mount({ facilityId: null, isPractice: true });
+    await click(r.host, "Start visit");
+    expect(asked).toBe(0);
+    await click(r.host, "Start practice clock");
+    expect(asked).toBe(1);
+    await toCheckout(r);
+    await click(r.host, "Stop practice clock");
+    expect(asked).toBe(2);
+    expect(button(r.host, "Finish visit")).toBeTruthy();
+    expect(asked).toBe(2);
+    noWrites();
+    r.unmount();
+  });
+
+  it("a phone that never answers does not delay the clock: it starts, runs, and stops without the answer", async () => {
+    phone(() => {});
+    const r = await mount({ facilityId: null, isPractice: true });
+    await click(r.host, "Start visit");
+    await click(r.host, "Start practice clock");
+    expect(byTid(r.host, "clock-face")).toBeTruthy();
+    await advance(3);
+    expect(text(byTid(r.host, "clock-face"))).toBe("3:00");
+    await toCheckout(r);
+    await click(r.host, "Stop practice clock");
+    expect(button(r.host, "Stop practice clock")).toBeUndefined();
+    noWrites();
+    r.unmount();
+  });
+
+  it("a refused location (permission denied) does not block the clock or show an error", async () => {
+    phone((ok, fail) => fail({ code: 1, message: "User denied Geolocation" }));
+    const r = await mount({ facilityId: null, isPractice: true });
+    await click(r.host, "Start visit");
+    await click(r.host, "Start practice clock");
+    expect(byTid(r.host, "clock-face")).toBeTruthy();
+    expect(r.host.querySelector('[role="alert"]')).toBeNull();
+    await toCheckout(r);
+    await click(r.host, "Stop practice clock");
+    expect(r.host.querySelector('[role="alert"]')).toBeNull();
+    expect(asked).toBe(2);
+    noWrites();
+    r.unmount();
+  });
+
+  it("a phone that throws when asked, and a phone with no location at all, do not block the clock", async () => {
+    asked = 0;
+    Object.defineProperty(navigator, "geolocation", { configurable: true, value: { getCurrentPosition: () => { asked += 1; throw new Error("boom"); } } });
+    let r = await mount({ facilityId: null, isPractice: true });
+    await click(r.host, "Start visit");
+    await click(r.host, "Start practice clock");
+    expect(byTid(r.host, "clock-face")).toBeTruthy();
+    await toCheckout(r);
+    await click(r.host, "Stop practice clock");
+    expect(asked).toBe(2);
+    r.unmount();
+    document.body.innerHTML = ""; __mock.reset(); window.localStorage.clear();
+    delete navigator.geolocation; // no location support
+    r = await mount({ facilityId: null, isPractice: true });
+    await click(r.host, "Start visit");
+    await click(r.host, "Start practice clock");
+    expect(byTid(r.host, "clock-face")).toBeTruthy();
+    await toCheckout(r);
+    await click(r.host, "Stop practice clock");
+    noWrites();
+    r.unmount();
+  });
+
+  it("a location the phone does give is thrown away: not shown, not stored, not sent", async () => {
+    phone((ok) => ok({ coords: { latitude: 38.5816, longitude: -121.4944, accuracy: 12 } }));
+    const r = await mount({ facilityId: null, isPractice: true });
+    await click(r.host, "Start visit");
+    await click(r.host, "Start practice clock");
+    await toCheckout(r);
+    await click(r.host, "Stop practice clock");
+    await flush();
+    expect(text(r.host)).not.toMatch(/38\.58|121\.49/);
+    expect(JSON.stringify(rpc.calls)).not.toMatch(/38\.58|121\.49/);
+    expect(JSON.stringify(__mock.calls())).not.toMatch(/38\.58|121\.49/);
+    expect(asked).toBe(2);
+    noWrites();
+    r.unmount();
+  });
+
+  it("Practice still mounts no StampPanel (no photo, no skip) and the real home is unchanged: Start practice is not offered", async () => {
+    phone(() => {});
+    const r = await mount({ facilityId: null, isPractice: true });
+    await click(r.host, "Start visit");
+    expect(button(r.host, "Skip the photo")).toBeUndefined();
+    expect(button(r.host, "Take arrival photo")).toBeUndefined();
+    expect(asked).toBe(0);
+    r.unmount();
+  });
+});

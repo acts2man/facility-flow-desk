@@ -8,7 +8,7 @@ import PracticeBanner from "../PracticeBanner";
 import StampPanel from "../StampPanel";
 import WalkthroughItemRow from "../WalkthroughItemRow";
 import { useWalkthroughAnswers } from "@/hooks/useWalkthroughAnswers";
-import { emptyStamps, fillStampSides } from "@/lib/stampLogic";
+import { emptyStamps, fillStampSides, readLocation } from "@/lib/stampLogic";
 import PinnedActionBar from "@/components/overseer/PinnedActionBar";
 import { loadStampState } from "@/lib/stampApi";
 import {
@@ -247,7 +247,15 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   }, [phase]);
 
   // Practice has no photo: its clock starts and stops on a local button and nothing is stored.
-  function arrivePractice() { enterVisit(Date.now()); }
+  // Practice asks the phone where it is, once per button press, so she meets the real permission question. The answer is thrown away: it is never
+  // awaited (the clock moves first), never stored, never sent. readLocation never rejects and gives up by itself if the phone never answers.
+  function askPhoneLocationAndForget() {
+    try {
+      const geo = typeof navigator !== "undefined" ? navigator.geolocation : null;
+      readLocation(geo).catch(() => {});
+    } catch { /* location is never allowed to hold up the clock */ }
+  }
+  function arrivePractice() { enterVisit(Date.now()); askPhoneLocationAndForget(); }
 
   // StampPanel owns the arrival and departure photo (with skip and location). It reports each side through onChange; this screen reacts to the
   // moment `at` appears. `at` is the SERVER's stamp time. The panel can call onChange twice for one record (stamp, then the location answer).
@@ -361,7 +369,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     setError(message);
     if (message && wt?.id) loadVisit(wt.id); // the server may now say a reason is needed: show the picker
   }
-  function departPractice() { setDepartureMs(Date.now()); }
+  function departPractice() { setDepartureMs(Date.now()); askPhoneLocationAndForget(); }
 
   // Real visit: the server's answer. Practice has no stored visit, so it alone calculates it here.
   // Practice's visit_get has no "over", so Practice alone works it out here (still only when the guide switch is on).
