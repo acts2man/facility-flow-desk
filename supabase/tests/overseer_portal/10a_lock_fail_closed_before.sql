@@ -27,8 +27,9 @@ insert into dr_target select 'task', 'task', t.id, to_jsonb(t) || jsonb_build_ob
 insert into dr_obj select 'resident-documents', id, bucket_id, name from storage.objects where bucket_id = 'resident-documents' order by id limit 1;
 insert into dr_obj select 'facility-documents', id, bucket_id, name from storage.objects where bucket_id = 'facility-documents' order by id limit 1;
 insert into dr_obj select 'care-home-files', id, bucket_id, name from storage.objects where bucket_id = 'care-home-files' order by id limit 1;
+create function pg_temp.lfc_n(j jsonb, k text) returns bigint language sql immutable as $n$ select case when j ->> k ~ '^[0-9]+$' then (j ->> k)::bigint end $n$;
 
-do $chk$
+create function pg_temp.dr_check(p_phase text) returns void language plpgsql as $chk$
 declare s record; t text; n bigint; v text; acc jsonb; tg record; undo boolean; j jsonb; tgs jsonb; objs jsonb; ob record; res_folder uuid; fac_folder uuid;
 begin
   select jsonb_agg(jsonb_build_object('label', label, 'tbl', tbl, 'id', id, 'newrow', newrow) order by label) into tgs from dr_target;
@@ -121,7 +122,9 @@ begin
       execute 'reset role';
       acc := acc || jsonb_build_object('_seat_error', sqlstate || ' ' || sqlerrm);
     end;
-    insert into dr_result (phase, seat, checks) values ('before', s.label, acc);
+    insert into dr_result (phase, seat, checks) values (p_phase, s.label, acc);
   end loop;
-end $chk$;
+end;
+$chk$;
 
+select pg_temp.dr_check('before');
