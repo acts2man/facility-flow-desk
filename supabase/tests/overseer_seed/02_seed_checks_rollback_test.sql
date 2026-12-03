@@ -4,7 +4,7 @@
 do $proof$
 declare
   res text[] := '{}';
-  v_fac uuid; v_user uuid; v_w uuid; v_a uuid; ok boolean; s text;
+  v_fac uuid; v_user uuid; v_w uuid; v_a uuid; ok boolean; s text; v_force uuid; v_plain uuid; n bigint;
 begin
   -- check(name, condition)
   -- 1 counts
@@ -51,7 +51,10 @@ begin
   res := res || (case when ok then 'PASS' else 'FAIL' end || '|the 17 blanked items carry no citation text');
   select count(*) = 0 into ok from public.walkthrough_item where check_text ~ 'to be (confirmed|checked)';
   res := res || (case when ok then 'PASS' else 'FAIL' end || '|no "to be confirmed / checked" text anywhere');
-  -- 4 scorecard
+  -- 4 scorecard (only when the S3a tables are in the batch: batch A has none, batch B has them)
+  if to_regclass('public.scorecard_item') is null then
+    res := res || 'SKIP|scorecard checks: S3a tables not in this batch'::text;
+  else
   select count(*) = 21 into ok from public.scorecard_item;
   res := res || (case when ok then 'PASS' else 'FAIL' end || '|scorecard_item = 21: ' || (select count(*) from public.scorecard_item));
   select count(*) filter (where scorecard = 'resident') = 7 and count(*) filter (where scorecard = 'facility') = 6 and count(*) filter (where scorecard = 'staff') = 8 into ok from public.scorecard_item;
@@ -70,6 +73,8 @@ begin
   res := res || (case when ok then 'PASS' else 'FAIL' end || '|every mapped walkthrough code exists');
   select count(*) = 0 into ok from public.scorecard_item where not active;
   res := res || (case when ok then 'PASS' else 'FAIL' end || '|every scorecard item active');
+
+  end if;
 
   -- 5 the trigger against the REAL seed rows
   select id into v_fac from public.facility order by 1 limit 1;
@@ -93,6 +98,37 @@ begin
   select not urgent into ok from public.walkthrough_answer where id = v_a;
   res := res || (case when ok then 'PASS' else 'FAIL' end || '|P21 (ask_urgent, not forced) not_met -> not urgent');
 
+
+  -- 6 guards: no user trigger on the three item tables (live read-only found none; this repeats it inside the batch)
+  select count(*) into n from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_namespace ns on ns.oid = c.relnamespace
+   where ns.nspname = 'public' and c.relname in ('walkthrough_item', 'scorecard_item', 'scorecard_item_source') and not t.tgisinternal;
+  res := res || (case when n = 0 then 'PASS' else 'FAIL' end || '|no user trigger on walkthrough_item, scorecard_item, scorecard_item_source: ' || n);
+
+  -- 7 the force_urgent trigger again, on throwaway items (same behaviours as 01_force_urgent_rollback_test.sql)
+  insert into public.walkthrough_item (code, section, section_label, sort, label, category, force_urgent) values ('ZZ_FORCE', 'resident_care', 'Test', 9990, 'test force', 'safety', true) returning id into v_force;
+  insert into public.walkthrough_item (code, section, section_label, sort, label, category) values ('ZZ_PLAIN', 'resident_care', 'Test', 9991, 'test plain', 'safety') returning id into v_plain;
+  select not force_urgent into ok from public.walkthrough_item where id = v_plain;
+  res := res || (case when ok then 'PASS' else 'FAIL' end || '|force_urgent defaults to false');
+  insert into public.walkthrough_answer (walkthrough_id, item_id, status, resident_label) values (v_w, v_force, 'needs_attention', 'a') returning id into v_a;
+  select urgent into ok from public.walkthrough_answer where id = v_a;
+  res := res || (case when ok then 'PASS' else 'FAIL' end || '|forced item + needs_attention -> urgent');
+  insert into public.walkthrough_answer (walkthrough_id, item_id, status, resident_label) values (v_w, v_force, 'not_met', 'b') returning id into v_a;
+  select urgent into ok from public.walkthrough_answer where id = v_a;
+  res := res || (case when ok then 'PASS' else 'FAIL' end || '|forced item + not_met -> urgent');
+  insert into public.walkthrough_answer (walkthrough_id, item_id, status, resident_label) values (v_w, v_force, 'na', 'd') returning id into v_a;
+  select not urgent into ok from public.walkthrough_answer where id = v_a;
+  res := res || (case when ok then 'PASS' else 'FAIL' end || '|forced item + na -> not urgent');
+  update public.walkthrough_answer set status = 'not_met' where id = v_a;
+  select urgent into ok from public.walkthrough_answer where id = v_a;
+  res := res || (case when ok then 'PASS' else 'FAIL' end || '|update na -> not_met sets urgent');
+  insert into public.walkthrough_answer (walkthrough_id, item_id, status) values (v_w, v_plain, 'not_met') returning id into v_a;
+  select not urgent into ok from public.walkthrough_answer where id = v_a;
+  res := res || (case when ok then 'PASS' else 'FAIL' end || '|unflagged item + not_met -> not urgent');
+  insert into public.walkthrough_answer (walkthrough_id, item_id, status, urgent, resident_label) values (v_w, v_force, 'met', true, 'e') returning id into v_a;
+  select urgent into ok from public.walkthrough_answer where id = v_a;
+  res := res || (case when ok then 'PASS' else 'FAIL' end || '|the trigger never clears urgent');
+  select not has_function_privilege('anon', 'public.walkthrough_answer_force_urgent()', 'execute') into ok;
+  res := res || (case when ok then 'PASS' else 'FAIL' end || '|anon cannot execute the trigger function');
 
   raise exception E'S2 SEED CHECKS (rolled back)\n%', array_to_string(res, E'\n');
 end $proof$;
