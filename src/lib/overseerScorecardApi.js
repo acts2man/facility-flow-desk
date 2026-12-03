@@ -44,8 +44,14 @@ export const rulesPublic = () => rpc("overseer_rules_public", {});
 export const scorecardItemsList = (kind = null) => rpc("scorecard_items_list", { p_kind: kind });
 export const scorecardStart = (facilityId, kind, weekStart, clientKey) =>
   rpc("scorecard_start", { p_facility_id: facilityId || null, p_kind: kind, p_week_start: weekStart, p_client_key: clientKey });
-export const scorecardSave = (scorecardId, answers) =>
-  rpc("scorecard_save", { p_scorecard_id: scorecardId, p_answers: answers });
+// p_notes is optional on the server: left out (or null) it leaves the saved notes alone, '' clears them.
+// It is only put on the call when there is something to say about the notes.
+export const scorecardSave = (scorecardId, answers, notes) => {
+  const args = { p_scorecard_id: scorecardId, p_answers: answers };
+  if (typeof notes === "string") args.p_notes = notes;
+  return rpc("scorecard_save", args);
+};
+export const scorecardGet = (scorecardId) => rpc("scorecard_get", { p_scorecard_id: scorecardId });
 export const scorecardSubmit = (scorecardId) => rpc("scorecard_submit", { p_scorecard_id: scorecardId });
 
 function newId() {

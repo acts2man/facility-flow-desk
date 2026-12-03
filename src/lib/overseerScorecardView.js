@@ -107,11 +107,29 @@ export function answersToArray(items, map, codes = null) {
   });
 }
 
+export const GENERAL = "_general"; // warnings that belong to no item (the notes box)
+export const NOTES_LABEL = "Notes and potential fires";
+
+/**
+ * What to put in p_notes for this save: undefined = leave it off the call, a string = send it.
+ * Nothing is sent unless the notes changed since the last good save. An emptied box sends '' (which clears
+ * the saved notes) only when the server may hold some; an empty box over empty notes sends nothing.
+ */
+export function notesArg({ dirty, text, serverNotes }) {
+  if (!dirty) return undefined;
+  const t = String(text ?? "");
+  if (t.trim() === "") return serverNotes === "" ? undefined : "";
+  return t;
+}
+
 /** Warnings from a save, keyed by item code. Replaces the earlier warnings for the codes just sent. */
 export function mergeWarnings(prev, sentCodes, warnings) {
   const next = { ...prev };
   for (const c of sentCodes || []) delete next[c];
-  for (const w of warnings || []) (next[w.item_code] = next[w.item_code] || []).push(w);
+  for (const w of warnings || []) {
+    const k = w.item_code == null ? GENERAL : w.item_code;
+    (next[k] = next[k] || []).push(w);
+  }
   return next;
 }
 
@@ -145,6 +163,9 @@ export function getClientKey(storage, scope, kind, week, make) {
     return fresh;
   } catch { return make(); }
 }
+/** The notes the box should open with: unsent text on this phone wins, otherwise what the server holds. */
+export const openingNotes = (draft, serverNotes) => (draft?.notesDirty ? String(draft.notes ?? "") : String(serverNotes ?? draft?.notes ?? ""));
+
 export function saveDraft(storage, scope, kind, week, draft) {
   try { storage?.setItem(keyOf(scope, kind, week) + ":draft", JSON.stringify(draft)); } catch { /* no storage */ }
 }

@@ -166,3 +166,137 @@ describe("(d) basis label and the server's scores", () => {
     expect(host.textContent.toLowerCase()).toContain("practice");
   });
 });
+
+// ---- the notes box: "Notes and potential fires" ----
+const saves = (stub) => stub.calls.filter((c) => c.name === "scorecard_save");
+const NOTES = "Furnace is making a noise. Possible fire risk near the kitchen.";
+
+describe("notes box reaches the call", () => {
+  it("is labelled, and typed text goes out as p_notes on the debounced save (no answers needed)", async () => {
+    const stub = createScorecardStub();
+    await mount(stub);
+    expect(q('label[for="notes-resident"]').textContent).toBe("Notes and potential fires");
+    await typeInto('[data-testid="notes-resident"]', NOTES);
+    expect(saves(stub)).toHaveLength(0);
+    await tick(900);
+    expect(saves(stub)).toHaveLength(1);
+    expect(saves(stub)[0].args).toEqual({ p_scorecard_id: "sc-resident", p_answers: [], p_notes: NOTES });
+    expect(stub.state.notes).toBe(NOTES);
+  });
+  it("answers and notes together are one call; later answer-only saves leave p_notes off", async () => {
+    const stub = createScorecardStub();
+    await mount(stub);
+    await click('[data-testid="status-RES-1-met"]');
+    await typeInto('[data-testid="notes-resident"]', NOTES);
+    await tick(900);
+    expect(saves(stub)).toHaveLength(1);
+    expect(saves(stub)[0].args.p_notes).toBe(NOTES);
+    expect(saves(stub)[0].args.p_answers.map((a) => a.item_code)).toEqual(["RES-1"]);
+    await click('[data-testid="rating-RES-1-9"]');
+    await tick(900);
+    expect(saves(stub)).toHaveLength(2);
+    expect("p_notes" in saves(stub)[1].args).toBe(false);
+  });
+  it("untouched notes: no save call carries p_notes at all", async () => {
+    const stub = createScorecardStub();
+    await mount(stub);
+    await click('[data-testid="status-RES-1-met"]');
+    await tick(900);
+    expect(saves(stub)).toHaveLength(1);
+    expect("p_notes" in saves(stub)[0].args).toBe(false);
+  });
+  it("Submit saves the notes first, in the same breath, even when the debounce has not fired", async () => {
+    const stub = createScorecardStub();
+    await mount(stub);
+    await typeInto('[data-testid="notes-resident"]', NOTES);
+    await click('[data-testid="submit-resident"]');
+    await tick(); await tick();
+    const names = stub.calls.map((c) => c.name);
+    const iSave = names.lastIndexOf("scorecard_save");
+    const iSubmit = names.indexOf("scorecard_submit");
+    expect(iSave).toBeGreaterThan(-1);
+    expect(iSave).toBeLessThan(iSubmit);
+    expect(stub.calls[iSave].args.p_notes).toBe(NOTES);
+    expect(stub.state.notes).toBe(NOTES);
+  });
+  it("sent once: after a good save the same text is not sent again", async () => {
+    const stub = createScorecardStub();
+    await mount(stub);
+    await typeInto('[data-testid="notes-resident"]', NOTES);
+    await tick(900);
+    await click('[data-testid="submit-resident"]');
+    await tick(); await tick();
+    expect(saves(stub)).toHaveLength(1);
+  });
+});
+
+describe("notes load back on reopen", () => {
+  it("another phone (nothing stored locally) shows what the server holds, read through scorecard_get", async () => {
+    const stub = createScorecardStub({ initialNotes: "Saved earlier from the office." });
+    await mount(stub);
+    expect(stub.calls.filter((c) => c.name === "scorecard_get")).toHaveLength(1);
+    expect(q('[data-testid="notes-resident"]').value).toBe("Saved earlier from the office.");
+    // and viewing them sends nothing back
+    await tick(900);
+    expect(saves(stub)).toHaveLength(0);
+  });
+  it("save, close, reopen the same scorecard: the box comes back filled", async () => {
+    const stub = createScorecardStub();
+    await mount(stub);
+    await typeInto('[data-testid="notes-resident"]', NOTES);
+    await tick(900);
+    await act(async () => root.unmount()); host.remove();
+    window.localStorage.clear();
+    await mount(stub);
+    expect(q('[data-testid="notes-resident"]').value).toBe(NOTES);
+  });
+  it("text typed but not yet sent survives a reload and wins over the server's older text", async () => {
+    const stub = createScorecardStub({ initialNotes: "Old server text" });
+    await mount(stub);
+    await typeInto('[data-testid="notes-resident"]', "Newer, never sent");
+    await act(async () => root.unmount()); host.remove(); // closed before the debounce fired
+    expect(saves(stub)).toHaveLength(0);
+    await mount(stub);
+    expect(q('[data-testid="notes-resident"]').value).toBe("Newer, never sent");
+    await tick(900);
+    expect(saves(stub)).toHaveLength(0); // restored text is not auto-sent until she changes it or submits
+    await click('[data-testid="submit-resident"]');
+    await tick(); await tick();
+    expect(saves(stub).pop().args.p_notes).toBe("Newer, never sent");
+  });
+});
+
+describe("clearing the box", () => {
+  it("emptying notes the server holds sends '' so they clear; emptying a box that was always empty sends nothing", async () => {
+    const stub = createScorecardStub({ initialNotes: "Something" });
+    await mount(stub);
+    await typeInto('[data-testid="notes-resident"]', "");
+    await tick(900);
+    expect(saves(stub)).toHaveLength(1);
+    expect(saves(stub)[0].args.p_notes).toBe("");
+    expect(stub.state.notes).toBeNull();
+    await act(async () => root.unmount()); host.remove(); window.localStorage.clear();
+
+    const empty = createScorecardStub();
+    await mount(empty);
+    await typeInto('[data-testid="notes-resident"]', "x");
+    await typeInto('[data-testid="notes-resident"]', "");
+    await tick(900);
+    expect(saves(empty)).toHaveLength(0); // the server holds nothing, so there is nothing to clear and nothing is sent
+  });
+  it("a server warning about the notes shows under the box and does not mark them saved", async () => {
+    const stub = createScorecardStub();
+    const wrapped = async (name, args) => {
+      if (name === "scorecard_save" && args.p_notes) { stub.calls.push({ name, args }); return { ok: true, saved: 0, warnings: [{ item_code: null, code: "invalid_value", message: "The notes are longer than 2000 characters, so they were not saved." }] }; }
+      return stub(name, args);
+    };
+    wrapped.calls = stub.calls;
+    await mount(wrapped);
+    await typeInto('[data-testid="notes-resident"]', NOTES);
+    await tick(900);
+    expect(q('[data-testid="notes-warning-resident"]').textContent).toContain("not saved");
+    await click('[data-testid="submit-resident"]');
+    await tick(); await tick();
+    expect(saves(wrapped).filter((c) => c.args.p_notes === NOTES).length).toBeGreaterThan(1); // still dirty, sent again
+  });
+});

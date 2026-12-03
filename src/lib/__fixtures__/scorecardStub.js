@@ -48,7 +48,7 @@ export function createScorecardStub(opts = {}) {
   const all = stubItems();
   const saved = {};
   const calls = [];
-  const state = { status: opts.startStatus || "draft" };
+  const state = { status: opts.startStatus || "draft", notes: opts.initialNotes ?? null };
   const band = (st) => rules.item_bands[st];
 
   function blockersFor(kind) {
@@ -108,7 +108,22 @@ export function createScorecardStub(opts = {}) {
             }
           }
         }
+        // Imitates S3a: p_notes absent or null leaves the notes alone; '' clears; over 2000 characters warns and saves nothing.
+        if (args.p_notes != null) {
+          const txt = String(args.p_notes).trim();
+          if (txt.length > 2000) warnings.push({ item_code: null, code: "invalid_value", message: "The notes are longer than 2000 characters, so they were not saved." });
+          else state.notes = txt === "" ? null : txt;
+        }
         return { ok: true, saved: args.p_answers.length, warnings };
+      }
+      case "scorecard_get": {
+        const kind = args.p_scorecard_id.replace("sc-", "");
+        return {
+          ok: true,
+          scorecard: { id: args.p_scorecard_id, kind, status: state.status, notes: state.notes, submitted_at: null, basis, week_start: null, facility_id: null, is_practice: false, due_date: null, late_work_days: 0 },
+          scores: stubScores(basis, opts.noWalkthrough),
+          answers: [],
+        };
       }
       case "scorecard_submit": {
         const kind = args.p_scorecard_id.replace("sc-", "");
@@ -123,6 +138,7 @@ export function createScorecardStub(opts = {}) {
   };
   transport.calls = calls;
   transport.saved = saved;
+  transport.state = state;
   return transport;
 }
 

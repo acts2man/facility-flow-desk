@@ -3,11 +3,11 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Loader2 } from "lucide-react";
 import {
-  scorecardItemsList, scorecardStart, scorecardSave, scorecardSubmit, newScorecardClientKey,
+  scorecardItemsList, scorecardStart, scorecardSave, scorecardSubmit, scorecardGet, newScorecardClientKey,
 } from "@/lib/overseerScorecardApi";
 import {
   NOTES_MAX, NOT_AVAILABLE, NO_WALKTHROUGH_NOTICE, initialAnswers, mergeAnswer, answersToArray, mergeWarnings, blockersByItem,
-  basisLabel, getClientKey, saveDraft, loadDraft, clearDraft,
+  basisLabel, getClientKey, saveDraft, loadDraft, clearDraft, GENERAL, NOTES_LABEL, notesArg, openingNotes,
 } from "@/lib/overseerScorecardView";
 import ScorecardItemRow from "./ScorecardItemRow";
 import ScoreResult from "./ScoreResult";
@@ -32,6 +32,9 @@ export default function KindScorecard({ kind, facilityId = null, isPractice = fa
   const [saveState, setSaveState] = useState("");
   const [busy, setBusy] = useState(false);
   const dirty = useRef(new Set());
+  const notesDirty = useRef(false); // typed since the last good save
+  const notesText = useRef("");
+  const serverNotes = useRef(null); // what the server last held; null = unknown
   const latest = useRef({});
   const timer = useRef(null);
   const submitting = useRef(false);
@@ -54,8 +57,18 @@ export default function KindScorecard({ kind, facilityId = null, isPractice = fa
       setNoWalkthrough(!!st.no_walkthrough);
       setCard(st.scorecard);
       const draft = loadDraft(storage(), scope, kind, weekStart);
+      let held = null;
+      if (st.scorecard?.status === "draft") {
+        const g = await scorecardGet(st.scorecard.id); // the notes come back on reopen
+        if (!live) return;
+        if (g?.ok) held = String(g.scorecard?.notes ?? "");
+      }
+      serverNotes.current = held;
+      notesDirty.current = !!draft?.notesDirty;
+      const opening = openingNotes(draft, held);
+      notesText.current = opening;
       setAnswers({ ...initialAnswers(list), ...(draft?.answers || {}) });
-      setNotes(draft?.notes || "");
+      setNotes(opening);
       if (st.scorecard?.status === "submitted") {
         const r = await scorecardSubmit(st.scorecard.id);
         if (live && r?.ok) setResult(r);
@@ -66,25 +79,40 @@ export default function KindScorecard({ kind, facilityId = null, isPractice = fa
 
   useEffect(() => () => timer.current && clearTimeout(timer.current), []);
 
+  const persist = useCallback((patch = {}) => {
+    saveDraft(storage(), scope, kind, weekStart, {
+      answers: latest.current, notes: notesText.current, notesDirty: notesDirty.current, ...patch,
+    });
+  }, [scope, kind, weekStart]);
+
   const flush = useCallback(async (id) => {
     const codes = [...dirty.current];
-    if (!id || !codes.length) return true;
+    const sentText = notesText.current;
+    const arg = notesArg({ dirty: notesDirty.current, text: sentText, serverNotes: serverNotes.current });
+    if (!notesDirty.current || arg === undefined) { if (notesDirty.current) { notesDirty.current = false; persist(); } }
+    if (!id || (!codes.length && arg === undefined)) return true;
     setSaveState("Saving...");
-    const r = await scorecardSave(id, answersToArray(items, latest.current, codes));
+    const r = await scorecardSave(id, answersToArray(items, latest.current, codes), arg);
     if (r?.ok) {
       codes.forEach((c) => dirty.current.delete(c));
-      setWarnings((w) => mergeWarnings(w, codes, r.warnings));
+      const notesRefused = arg !== undefined && (r.warnings || []).some((w) => w.item_code == null);
+      if (arg !== undefined && !notesRefused) {
+        serverNotes.current = arg.trim();
+        if (notesText.current === sentText) { notesDirty.current = false; persist(); }
+      }
+      setWarnings((w) => mergeWarnings(w, [...codes, GENERAL], r.warnings));
       setSaveState("Saved");
       return true;
     }
     setSaveState("Saved on this phone. Will retry.");
     return false;
-  }, [items]);
+  }, [items, persist]);
 
   function change(code, patch) {
     setAnswers((prev) => {
       const next = mergeAnswer(prev, code, patch);
-      saveDraft(storage(), scope, kind, weekStart, { answers: next, notes });
+      latest.current = next;
+      persist();
       return next;
     });
     dirty.current.add(code);
@@ -95,7 +123,12 @@ export default function KindScorecard({ kind, facilityId = null, isPractice = fa
 
   function changeNotes(text) {
     setNotes(text);
-    saveDraft(storage(), scope, kind, weekStart, { answers: latest.current, notes: text });
+    notesText.current = text;
+    notesDirty.current = true;
+    persist();
+    if (timer.current) clearTimeout(timer.current);
+    const id = card?.id;
+    timer.current = setTimeout(() => flush(id), SAVE_DELAY_MS);
   }
 
   async function submit() {
@@ -138,8 +171,9 @@ export default function KindScorecard({ kind, facilityId = null, isPractice = fa
         />
       ))}
       <div className="space-y-1">
-        <label className="text-sm font-medium" htmlFor={`notes-${kind}`}>Notes</label>
+        <label className="text-sm font-medium" htmlFor={`notes-${kind}`}>{NOTES_LABEL}</label>
         <Textarea id={`notes-${kind}`} data-testid={`notes-${kind}`} rows={3} maxLength={NOTES_MAX} value={notes} onChange={(e) => changeNotes(e.target.value)} />
+        {(warnings[GENERAL] || []).map((w, i) => <p key={i} data-testid={`notes-warning-${kind}`} className="text-xs text-amber-700">{w.message}</p>)}
       </div>
       <p className="text-xs text-muted-foreground">{saveState}</p>
       {error && <p role="alert" data-testid="submit-error" className="text-sm text-red-600">{error}</p>}
