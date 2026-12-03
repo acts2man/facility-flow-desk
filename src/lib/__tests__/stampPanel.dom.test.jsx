@@ -9,17 +9,13 @@ import { act } from "react-dom/test-utils";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-const portal = vi.hoisted(() => ({ stampArrival: null, stampDeparture: null }));
-vi.mock("@/lib/overseerPortalApi", () => {
-  portal.stampArrival = vi.fn();
-  portal.stampDeparture = vi.fn();
-  return {
-    stampArrival: (...a) => portal.stampArrival(...a),
-    stampDeparture: (...a) => portal.stampDeparture(...a),
-    photoUrl: vi.fn(async () => ({ ok: false })),
-    uploadWalkthroughPhoto: vi.fn(async () => ({ ok: true, path: "wt-1/photo-1.jpg" })),
-  };
-});
+// The two Slice 1 stamp functions are reached through the seam's own supabase.rpc; portal.stampArrival / stampDeparture stand in for them.
+const portal = vi.hoisted(() => ({ stampArrival: null, stampDeparture: null, rpc: null }));
+vi.mock("@/lib/supabaseClient", () => ({ supabase: { rpc: (...a) => portal.rpc(...a) } }));
+vi.mock("@/lib/overseerPortalApi", () => ({
+  photoUrl: vi.fn(async () => ({ ok: false })),
+  uploadWalkthroughPhoto: vi.fn(async () => ({ ok: true, path: "wt-1/photo-1.jpg" })),
+}));
 
 import StampPanel from "@/components/overseer/StampPanel";
 import PhotoCapture from "@/components/overseer/PhotoCapture";
@@ -78,8 +74,13 @@ const last = () => calls[calls.length - 1];
 
 beforeEach(() => {
   calls = [];
-  portal.stampArrival.mockReset().mockResolvedValue({ ok: true, arrival_at: AT_A });
-  portal.stampDeparture.mockReset().mockResolvedValue({ ok: true, departure_at: AT_D });
+  portal.stampArrival = vi.fn().mockResolvedValue({ ok: true, arrival_at: AT_A });
+  portal.stampDeparture = vi.fn().mockResolvedValue({ ok: true, departure_at: AT_D });
+  portal.rpc = vi.fn(async (name, args) => {
+    if (name === "walkthrough_stamp_arrival") return { data: await portal.stampArrival(args.p_walkthrough_id, args.p_photo_path), error: null };
+    if (name === "walkthrough_stamp_departure") return { data: await portal.stampDeparture(args.p_walkthrough_id, args.p_photo_path), error: null };
+    return { data: null, error: { code: "42883", message: "does not exist" } };
+  });
   skipSpy = vi.fn(async () => ({ ok: true, at: AT_A }));
   locSpy = vi.fn(async () => ({ ok: true }));
   restore = __setStampApiForTests({ skipStamp: skipSpy, saveLocation: locSpy });
@@ -243,6 +244,13 @@ describe("guided: skipping the photo", () => {
     expect(text()).toContain("Photo skipped.");
     expect(text()).toContain("Arrival recorded:");
   });
+  it("the reason box holds at most 500 characters", async () => {
+    await mount({ geolocation: geo("ok") });
+    await click("Skip the photo");
+    expect(q("textarea").getAttribute("maxlength")).toBe("500");
+    await type("x".repeat(501));
+    expect(button("Record arrival without photo").disabled).toBe(true);
+  });
   it("works for departure too", async () => {
     await mount({ kind: "departure", geolocation: geo("ok") });
     await click("Skip the photo");
@@ -301,7 +309,7 @@ describe("Practice", () => {
     expect(last().arrival).toEqual({ at: AT_A, photo: "saved", location: null });
     expect(q('[data-testid="stamp-location-status-arrival"]')).toBeNull();
   });
-  it("a skip shows, needs the same reason, calls nothing, and keeps the Practice line", async () => {
+  it("a skip shows, needs the same reason, calls the real skip function, never the location, and keeps the Practice line", async () => {
     const g = geo("ok");
     await mount({ isPractice: true, geolocation: g });
     await click("Skip the photo");
@@ -310,13 +318,20 @@ describe("Practice", () => {
     expect(button("Record arrival without photo").disabled).toBe(true);
     await type("practising the skip");
     await click("Record arrival without photo");
-    expect(skipSpy).not.toHaveBeenCalled();
+    expect(skipSpy).toHaveBeenCalledWith("arrival", "wt-1", "practising the skip");
     expect(locSpy).not.toHaveBeenCalled();
     expect(portal.stampArrival).not.toHaveBeenCalled();
     expect(g.getCurrentPosition).toHaveBeenCalledTimes(1);
-    expect(last().arrival.photo).toBe("skipped");
-    expect(last().arrival.location).toBeNull();
-    expect(typeof last().arrival.at).toBe("string"); // the phone's clock, display only
+    expect(last().arrival).toEqual({ at: AT_A, photo: "skipped", location: null });
+  });
+  it("a Practice skip the database refuses (reason too short) shows its sentence and records nothing", async () => {
+    skipSpy.mockResolvedValueOnce({ ok: false, code: "reason_too_short", error: "Write at least 10 characters." });
+    await mount({ isPractice: true, geolocation: geo("ok") });
+    await click("Skip the photo");
+    await type("practising the skip");
+    await click("Record arrival without photo");
+    expect(q('[role="alert"]').textContent).toBe("Write at least 10 characters.");
+    expect(calls).toHaveLength(0);
   });
 });
 

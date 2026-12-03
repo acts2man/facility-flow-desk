@@ -10,7 +10,8 @@ import WalkthroughItemRow from "./WalkthroughItemRow";
 import {
   walkthroughItemsList, walkthroughStart, saveAnswers, submitWalkthrough, newClientKey,
 } from "@/lib/overseerPortalApi";
-import { emptyStamps } from "@/lib/stampLogic";
+import { emptyStamps, fillStampSides } from "@/lib/stampLogic";
+import { loadStampState } from "@/lib/stampApi";
 import {
   submitGate, facilityArg, mergeAnswer, answersToArray, groupSections, sectionProgress, reviewCounts, firstBlocker,
   saveDraft, loadDraft, clearDraft, submitSummary, NOT_AVAILABLE,
@@ -98,6 +99,10 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
     if (!r?.ok) { setError(r?.error || NOT_AVAILABLE); return; }
     setWt(r.walkthrough);
     setStep(r.walkthrough.arrival_at ? "items" : "arrival");
+    // Resuming a stamped walkthrough (guided only): how each stamp was made, and where the phone was, come from the database, not from null.
+    if (guided && (r.walkthrough.arrival_at || r.walkthrough.departure_at)) {
+      loadStampState(r.walkthrough.id).then((s) => { if (s?.ok && s.sides) setStamps((prev) => fillStampSides(prev, s.sides)); }).catch(() => {});
+    }
   }
   // Arrival and departure stamps live in StampPanel. `at` stays mirrored on `wt` because the header line and the step jumps read it from there.
   const stampValue = useMemo(() => ({

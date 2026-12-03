@@ -15,9 +15,9 @@
 //     onError         optional (message) => void. When given, errors go there and the panel draws none (the form keeps its single error line
 //                     at the top, as before). ADDED by the Stamp chat.
 //
-// PRACTICE (Troy, 2026-12-03): the phone is still asked for location, but no store call is made and nothing is saved. A skip stores nothing:
-// the panel marks it locally and uses the PHONE's clock for `at` (display only). INFERRED consequence, reported in the PR: a Practice
-// walkthrough whose arrival was skipped has no arrival_at on the server, and walkthrough_submit tests that arrival_at exists.
+// PRACTICE (Troy, 2026-12-03, second answer): the normal stamp (with a photo) and the real skip functions are called. In Practice the skip
+// functions stamp the walkthrough's own times, store no skip, reason or location, and answer practice true. Only the LOCATION call is skipped:
+// the phone is still asked, nothing is saved.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { stampApi } from "@/lib/stampApi";
 import {
@@ -103,7 +103,7 @@ export default function useStampPanel({
 
       let res;
       if (skipMode) {
-        res = isPractice ? { ok: true, at: new Date().toISOString() } : await stampApi.skipStamp(kind, walkthroughId, reason.trim());
+        res = await stampApi.skipStamp(kind, walkthroughId, reason.trim());
       } else {
         res = await stampApi.stampWithPhoto(kind, walkthroughId, paths[0]);
       }
