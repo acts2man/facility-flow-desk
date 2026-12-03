@@ -10,7 +10,8 @@ mkdir -p "$out"
 # files are found by name, not by stamp (no stamp text may appear in an S2 file)
 one() { set -- "$m"/*_"$1".sql; [ -f "$1" ] && [ -z "$2" ] || { echo "need exactly one *_$1.sql"; exit 1; }; echo "$1"; }
 core="$(one overseer_portal_core)"; c1="$(one walkthrough_item_force_urgent)"
-c2="$(one walkthrough_item_seed)"; c3="$(one scorecard_item_seed)"; proof="$d/02_seed_checks_rollback_test.sql"
+c2="$(one walkthrough_item_seed)"; set -- "$m"/*_scorecard_item_seed.sql; c3=""; [ -f "$1" ] && c3="$1"  # the scorecard seed ships in the scorecard core PR; optional here
+proof="$d/02_seed_checks_rollback_test.sql"
 { echo "begin;"; cat "$core" "$c1" "$c2" "$proof"; printf '\nrollback;\n'; } > "$out/batch_A.sql"
-{ echo "begin;"; cat "$core" "$s1" "$c1" "$c2" "$s3" "$c3" "$proof"; printf '\nrollback;\n'; } > "$out/batch_B.sql"
+{ echo "begin;"; cat "$core" "$s1" "$c1" "$c2" "$s3" ${c3:+"$c3"} "$proof"; printf '\nrollback;\n'; } > "$out/batch_B.sql"
 for f in A B; do echo "batch_$f.sql $(wc -c < "$out/batch_$f.sql") bytes $(sha256sum "$out/batch_$f.sql" | cut -c1-64)"; done

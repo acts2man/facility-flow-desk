@@ -12,7 +12,8 @@ const ROLL = join(root, "supabase", "rollbacks");
 const TESTS = join(root, "supabase", "tests", "overseer_seed");
 
 // Files S2 owns (by name, without the placeholder stamp).
-const OWNED = ["walkthrough_item_force_urgent", "walkthrough_item_seed", "scorecard_item_seed"];
+const OWNED = ["walkthrough_item_force_urgent", "walkthrough_item_seed"];
+// The scorecard seed moved to the scorecard core PR; its file checks live in supabase/tests/scorecard/.
 const owned = (dir) => readdirSync(dir).filter((f) => OWNED.some((n) => f.includes(n)));
 
 test("no 14-digit stamp appears inside any file S2 owns (a stamp lives only in a file name)", () => {
@@ -21,7 +22,7 @@ test("no 14-digit stamp appears inside any file S2 owns (a stamp lives only in a
     ...owned(ROLL).map((f) => join(ROLL, f)),
     ...readdirSync(TESTS, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath ?? e.path, e.name)),
   ];
-  assert.ok(files.length >= 3);
+  assert.ok(files.length >= 2);
   for (const f of files) {
     assert.doesNotMatch(readFileSync(f, "utf8"), /(?<!\d)\d{14}(?!\d)/, f);
   }
@@ -70,25 +71,14 @@ test("walkthrough seed = the S2a v3 draft, byte for byte, followed by S2c part 1
   assert.equal(mig("walkthrough_item_seed"), a + "\n" + part1);
 });
 
-test("scorecard seed = the S2b v3 draft, byte for byte, followed by S2c part 2 (FAC-1 -> P39)", () => {
-  const b = draft("S2b_scorecard_items_seed_DRAFT_v3.sql");
-  const c = draft("S2c_optional_yard_item_DRAFT_v3.sql");
-  assert.equal(mig("scorecard_item_seed"), b + "\n" + c.slice(c.indexOf("-- PART 2")));
-});
-
-test("seed row counts in the files: 63 + P39 walkthrough rows, 21 scorecard rows, 25 + 1 source rows", () => {
+test("seed row counts in the files: 63 + P39 walkthrough rows", () => {
   const w = mig("walkthrough_item_seed");
   assert.equal((w.match(/^  \('[PFCR]\d\d', /gm) || []).length, 64);
   assert.match(w, /on conflict \(code\) do nothing/);
-  const s = mig("scorecard_item_seed");
-  assert.equal((s.match(/^  \('(RES|FAC|STF)-\d', '(resident|facility|staff)', /gm) || []).length, 21);
-  assert.equal((s.match(/^  \('(RES|FAC|STF)-\d', '[PFCR]\d\d'\)/gm) || []).length, 25);
-  assert.equal((s.match(/\('FAC-1', 'P39'\)/g) || []).length, 1);
-  assert.match(s, /on conflict \(code\) do nothing/);
 });
 
 test("seeds touch no schema and no other table", () => {
-  for (const part of ["walkthrough_item_seed", "scorecard_item_seed"]) {
+  for (const part of ["walkthrough_item_seed"]) {
     const sql = mig(part).replace(/^--.*$/gm, "").replace(/'(?:[^']|'')*'/g, "''");
     assert.doesNotMatch(sql, /\b(create|alter|drop|truncate|grant|revoke|update|delete)\b/i, part);
   }
@@ -96,8 +86,5 @@ test("seeds touch no schema and no other table", () => {
 
 test("seed rollbacks name only the seeded codes", () => {
   const w = readFileSync(join(ROLL, owned(ROLL).find((n) => n.includes("walkthrough_item_seed"))), "utf8");
-  const s = readFileSync(join(ROLL, owned(ROLL).find((n) => n.includes("scorecard_item_seed"))), "utf8");
   assert.match(w, /delete from public\.walkthrough_item where code ~/);
-  assert.match(s, /delete from public\.scorecard_item_source/);
-  assert.match(s, /delete from public\.scorecard_item where code ~ '\^\(RES\|FAC\|STF\)-\[0-9\]\+\$'/);
 });
