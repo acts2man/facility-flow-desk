@@ -6,6 +6,10 @@
 alter table public.walkthrough_item
   add column if not exists force_urgent boolean not null default false;
 
+-- Contract v1.4/v1.5 section 3: one bucket per item (the later priority-home ranking reads it). Null until the seed sets it.
+alter table public.walkthrough_item
+  add column if not exists bucket text check (bucket in ('health_safety', 'licensing_compliance', 'other'));
+
 create or replace function public.walkthrough_answer_force_urgent() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin

@@ -19,7 +19,7 @@ test("no 14-digit stamp appears inside any file S2 owns (a stamp lives only in a
   const files = [
     ...owned(MIG).map((f) => join(MIG, f)),
     ...owned(ROLL).map((f) => join(ROLL, f)),
-    ...readdirSync(TESTS).map((f) => join(TESTS, f)),
+    ...readdirSync(TESTS, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath ?? e.path, e.name)),
   ];
   assert.ok(files.length >= 3);
   for (const f of files) {
@@ -46,4 +46,58 @@ test("force_urgent rollback undoes exactly what the migration did", () => {
   assert.match(sql, /drop trigger if exists trg_walkthrough_answer_force_urgent/);
   assert.match(sql, /drop function if exists public\.walkthrough_answer_force_urgent\(\)/);
   assert.match(sql, /drop column if exists force_urgent/);
+});
+
+// ── seeds (migrations 2 and 3) against the v3 drafts kept in drafts/ ──
+const DRAFTS = join(TESTS, "drafts");
+const draft = (n) => readFileSync(join(DRAFTS, n), "utf8");
+const mig = (part) => {
+  const f = owned(MIG).find((n) => n.includes(part));
+  assert.ok(f, part + " migration exists");
+  return readFileSync(join(MIG, f), "utf8");
+};
+
+test("force_urgent migration also adds the bucket column with its three values (contract section 3)", () => {
+  const sql = mig("force_urgent");
+  assert.match(sql, /add column if not exists bucket text check \(bucket in \('health_safety', 'licensing_compliance', 'other'\)\)/);
+  assert.match(readFileSync(join(ROLL, owned(ROLL).find((n) => n.includes("force_urgent"))), "utf8"), /drop column if exists bucket/);
+});
+
+test("walkthrough seed = the S2a v3 draft, byte for byte, followed by S2c part 1 (P39)", () => {
+  const a = draft("S2a_walkthrough_items_seed_DRAFT_v3.sql");
+  const c = draft("S2c_optional_yard_item_DRAFT_v3.sql");
+  const part1 = c.slice(c.indexOf("-- PART 1"), c.indexOf("-- PART 2")).replace(/\n+$/, "\n");
+  assert.equal(mig("walkthrough_item_seed"), a + "\n" + part1);
+});
+
+test("scorecard seed = the S2b v3 draft, byte for byte, followed by S2c part 2 (FAC-1 -> P39)", () => {
+  const b = draft("S2b_scorecard_items_seed_DRAFT_v3.sql");
+  const c = draft("S2c_optional_yard_item_DRAFT_v3.sql");
+  assert.equal(mig("scorecard_item_seed"), b + "\n" + c.slice(c.indexOf("-- PART 2")));
+});
+
+test("seed row counts in the files: 63 + P39 walkthrough rows, 21 scorecard rows, 25 + 1 source rows", () => {
+  const w = mig("walkthrough_item_seed");
+  assert.equal((w.match(/^  \('[PFCR]\d\d', /gm) || []).length, 64);
+  assert.match(w, /on conflict \(code\) do nothing/);
+  const s = mig("scorecard_item_seed");
+  assert.equal((s.match(/^  \('(RES|FAC|STF)-\d', '(resident|facility|staff)', /gm) || []).length, 21);
+  assert.equal((s.match(/^  \('(RES|FAC|STF)-\d', '[PFCR]\d\d'\)/gm) || []).length, 25);
+  assert.equal((s.match(/\('FAC-1', 'P39'\)/g) || []).length, 1);
+  assert.match(s, /on conflict \(code\) do nothing/);
+});
+
+test("seeds touch no schema and no other table", () => {
+  for (const part of ["walkthrough_item_seed", "scorecard_item_seed"]) {
+    const sql = mig(part).replace(/^--.*$/gm, "").replace(/'(?:[^']|'')*'/g, "''");
+    assert.doesNotMatch(sql, /\b(create|alter|drop|truncate|grant|revoke|update|delete)\b/i, part);
+  }
+});
+
+test("seed rollbacks name only the seeded codes", () => {
+  const w = readFileSync(join(ROLL, owned(ROLL).find((n) => n.includes("walkthrough_item_seed"))), "utf8");
+  const s = readFileSync(join(ROLL, owned(ROLL).find((n) => n.includes("scorecard_item_seed"))), "utf8");
+  assert.match(w, /delete from public\.walkthrough_item where code ~/);
+  assert.match(s, /delete from public\.scorecard_item_source/);
+  assert.match(s, /delete from public\.scorecard_item where code ~ '\^\(RES\|FAC\|STF\)-\[0-9\]\+\$'/);
 });
