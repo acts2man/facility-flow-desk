@@ -105,6 +105,16 @@ async function realVisitToVisitPhase(props) {
   return r;
 }
 
+// StampPanel's Record button has no outside "disabled", so a missing reason is refused when she presses it: nothing is stamped, nothing is
+// saved for a reason, and the blocker is shown. (Before StampPanel the button itself was disabled.)
+async function pressBlocked(h) {
+  const stamps = names().filter((n) => n === "stampDeparture").length, reasons = visitCalls("visitSetOverReason").length;
+  await click(h, "Record departure");
+  expect(names().filter((n) => n === "stampDeparture").length).toBe(stamps);
+  expect(visitCalls("visitSetOverReason").length).toBe(reasons);
+  expect(h.querySelector('[role="alert"]').textContent).toMatch(/Pick a reason before you check out/);
+}
+
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   vi.setSystemTime(T0);
@@ -238,15 +248,15 @@ describe("answers: the save message is true", () => {
     await click(r.host, "Next step"); // step 2: the walkthrough items
     return r;
   }
-  it("a failed save says it is NOT saved and never claims it is kept on the phone", async () => {
+  it("a failed save shows the hook's own wording as is (the draft IS kept on the phone, so it is true)", async () => {
     const r = await toItems();
     rpc.failNext = "saveAnswers";
     await act(async () => { byTid(r.host, "item-i1").click(); }); await flush();
     await realWait(900); // past the 800 ms autosave delay (setTimeout is not faked in this file)
     expect(rpc.calls.filter((c) => c.name === "saveAnswers")).toHaveLength(1);
-    expect(text(r.host)).toContain("Not saved yet. Check your signal and tap again.");
-    expect(text(r.host)).not.toMatch(/on this phone|Will retry/);
-    expect(Object.keys(window.localStorage).some((k) => /draft/i.test(k))).toBe(false); // nothing is kept on the phone
+    expect(text(r.host)).toContain("Saved on this phone. Will retry.");
+    expect(text(r.host)).not.toContain("Not saved yet");
+    expect(Object.keys(window.localStorage).some((k) => /draft/i.test(k))).toBe(true); // the draft is on the phone
     r.unmount();
   });
   it("a save that works says Saved", async () => {
@@ -255,6 +265,7 @@ describe("answers: the save message is true", () => {
     await realWait(900);
     expect(text(r.host)).toMatch(/Saved/);
     expect(text(r.host)).not.toContain("Not saved yet");
+    expect(text(r.host)).not.toContain("Will retry");
     r.unmount();
   });
 });
@@ -337,17 +348,16 @@ describe("reason: the SERVER decides, and it is saved BEFORE the departure is st
     expect(button(r.host, "Finish visit").disabled).toBe(false);
     r.unmount();
   });
-  it("126 min: the picker is on the check-out screen BEFORE the departure; Record departure is blocked until a reason is chosen; Other needs text", async () => {
+  it("126 min: the picker is on the check-out screen BEFORE the departure; pressing Record departure is refused until a reason is chosen; Other needs text", async () => {
     const r = await toCheckout(126);
     expect(byTid(r.host, "reason-picker")).toBeTruthy();
     expect([...r.host.querySelectorAll('input[name="overrun-reason"]')].map((i) => i.value)).toEqual(["licensing_visit", "resident_emergency_awol", "staff_shortage", "other"]);
     await click(r.host, "Take departure photo");
-    expect(button(r.host, "Record departure").disabled).toBe(true);
     expect(text(byTid(r.host, "depart-blocker"))).toMatch(/Pick a reason before you check out/);
+    await pressBlocked(r.host);
     await pick(r, "other");
-    expect(button(r.host, "Record departure").disabled).toBe(true); // Other, no text
+    await pressBlocked(r.host); // Other, no text
     await pick(r, "staff_shortage");
-    expect(button(r.host, "Record departure").disabled).toBe(false);
     await click(r.host, "Record departure");
     const saved = visitCalls("visitSetOverReason");
     expect(saved).toHaveLength(1);
@@ -425,7 +435,7 @@ describe("reason: the SERVER decides, and it is saved BEFORE the departure is st
     expect(button(r.host, "Next step").disabled).toBe(false);
     for (let i = 0; i < 5; i++) { expect(button(r.host, "Next step").disabled).toBe(false); await click(r.host, "Next step"); }
     await click(r.host, "Take departure photo");
-    expect(button(r.host, "Record departure").disabled).toBe(true);
+    await pressBlocked(r.host);
     expect(names()).not.toContain("stampDeparture");
     r.unmount();
   });
@@ -466,11 +476,10 @@ describe("reason: the SERVER decides, and it is saved BEFORE the departure is st
       return r;
     }
     for (const v of ["licensing_visit", "resident_emergency_awol", "staff_shortage"]) {
-      it(`${v}: one tap, no text, Record departure is enabled and no text is sent`, async () => {
+      it(`${v}: one tap, no text, Record departure goes through and no text is sent`, async () => {
         const r = await overRunCheckout();
-        expect(button(r.host, "Record departure").disabled).toBe(true);
+        await pressBlocked(r.host);
         await pick(r, v);
-        expect(button(r.host, "Record departure").disabled).toBe(false);
         await click(r.host, "Record departure");
         const saved = visitCalls("visitSetOverReason");
         expect(saved).toHaveLength(1);
@@ -482,34 +491,31 @@ describe("reason: the SERVER decides, and it is saved BEFORE the departure is st
       it(`${v}: optional text is allowed and sent trimmed`, async () => {
         const r = await overRunCheckout();
         await pick(r, v); await type(r, "  details here  ");
-        expect(button(r.host, "Record departure").disabled).toBe(false);
         await click(r.host, "Record departure");
         expect(visitCalls("visitSetOverReason")[0].args.reasonText).toBe("details here");
         r.unmount();
       });
     }
-    it("Other with empty text: Record departure stays disabled and nothing is sent", async () => {
+    it("Other with empty text: pressing Record departure is refused and nothing is sent", async () => {
       const r = await overRunCheckout();
       await pick(r, "other");
-      expect(button(r.host, "Record departure").disabled).toBe(true);
-      await click(r.host, "Record departure");
+      await pressBlocked(r.host);
       expect(visitCalls("visitSetOverReason")).toHaveLength(0);
       expect(names()).not.toContain("stampDeparture");
       r.unmount();
     });
     for (const [label, txt] of [["spaces-only", "     "], ["a non-breaking space only (U+00A0)", "  "], ["tab and newline only", "\t\n"]]) {
-      it(`Other with ${label} text: Record departure stays disabled`, async () => {
+      it(`Other with ${label} text: pressing Record departure is refused`, async () => {
         const r = await overRunCheckout();
         await pick(r, "other"); await type(r, txt);
-        expect(button(r.host, "Record departure").disabled).toBe(true);
+        await pressBlocked(r.host);
         expect(names()).not.toContain("stampDeparture");
         r.unmount();
       });
     }
-    it("Other with text: enabled, and the trimmed text is sent before the stamp", async () => {
+    it("Other with text: it goes through, and the trimmed text is sent before the stamp", async () => {
       const r = await overRunCheckout();
       await pick(r, "other"); await type(r, "  water leak in room 4 ");
-      expect(button(r.host, "Record departure").disabled).toBe(false);
       await click(r.host, "Record departure");
       const saved = visitCalls("visitSetOverReason");
       expect(saved[0].args.reasonCode).toBe("other");
