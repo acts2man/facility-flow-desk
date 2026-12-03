@@ -9,7 +9,9 @@
 --     score_points, item_bands, min_reason_chars, gap_flag_threshold, combine_rule, late_flags_start_week. None is hard-coded here.
 --   * The item list and its walkthrough sources are seeded by the S2 scorecard seed, not here. This file creates no rows.
 --   * No stamp number appears in this file; the stamp lives only in the file name.
---   * Reads public.walkthrough / walkthrough_answer / walkthrough_item (Slice 1) and the live work-day helpers. Edits none of them.
+--   * Reads public.walkthrough / walkthrough_answer / walkthrough_item (Slice 1) and the work-day helpers is_work_day() and
+--     prev_work_day_on_or_before(), which already exist: they are created by the recurring-tasks migration on main
+--     (the file named recurring_tasks, stamped 20261117, which also seeds public.holidays). Edits none of them.
 
 -- ── 1. tables ───────────────────────────────────────────────────────────────
 create table if not exists public.scorecard_item (

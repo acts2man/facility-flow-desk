@@ -177,6 +177,26 @@ do $x$ declare st jsonb; sid uuid; sv jsonb; w jsonb; sb jsonb;
   perform pg_temp.chk('NOTES saved through p_notes', (select notes from public.scorecard where id = sid) = 'Notes about the week');
   sv := pg_temp.c('A', format('select public.scorecard_save(%L, %L::jsonb, %L)', sid, '[]', repeat('x', 2001)));
   perform pg_temp.chk('NOTES over 2000 characters warn and are not saved', (select notes from public.scorecard where id = sid) = 'Notes about the week' and jsonb_array_length(sv -> 'warnings') = 1, sv::text);
+  -- NULL leaves the notes as they are
+  sv := pg_temp.c('A', format('select public.scorecard_save(%L, %L::jsonb, %L)', sid, '[]', null));
+  perform pg_temp.chk('NOTES NULL p_notes leaves the notes unchanged', (select notes from public.scorecard where id = sid) = 'Notes about the week' and (sv ->> 'ok')::boolean and jsonb_array_length(sv -> 'warnings') = 0, sv::text);
+  -- a value of only spaces is blank: it clears the notes (stored as NULL)
+  sv := pg_temp.c('A', format('select public.scorecard_save(%L, %L::jsonb, %L)', sid, '[]', '     '));
+  perform pg_temp.chk('NOTES spaces-only clears the notes (NULL, not spaces)', (select notes from public.scorecard where id = sid) is null and (sv ->> 'ok')::boolean and jsonb_array_length(sv -> 'warnings') = 0, sv::text);
+  -- an empty string clears them too
+  sv := pg_temp.c('A', format('select public.scorecard_save(%L, %L::jsonb, %L)', sid, '[]', 'Second note'));
+  perform pg_temp.chk('NOTES set again after a clear', (select notes from public.scorecard where id = sid) = 'Second note');
+  sv := pg_temp.c('A', format('select public.scorecard_save(%L, %L::jsonb, %L)', sid, '[]', ''));
+  perform pg_temp.chk('NOTES empty string clears the notes (NULL)', (select notes from public.scorecard where id = sid) is null and (sv ->> 'ok')::boolean and jsonb_array_length(sv -> 'warnings') = 0, sv::text);
+  -- an over-2000-character note warns, and the answers sent in the same call are still saved
+  sv := pg_temp.c('A', format('select public.scorecard_save(%L, %L::jsonb, %L)', sid, '[{"item_code":"ZT-R1","status":"met","rating":9}]', 'Kept note'));
+  sv := pg_temp.c('A', format('select public.scorecard_save(%L, %L::jsonb, %L)', sid, '[{"item_code":"ZT-R1","status":"met","rating":10}]', repeat('x', 2001)));
+  perform pg_temp.chk('NOTES over 2000 with answers: the call returns ok with one invalid_value warning and saved = 1',
+    (sv ->> 'ok')::boolean and (sv ->> 'saved')::int = 1 and jsonb_array_length(sv -> 'warnings') = 1 and sv -> 'warnings' -> 0 ->> 'code' = 'invalid_value', sv::text);
+  perform pg_temp.chk('NOTES over 2000 with answers: the answer in the same call is saved (rating 10)',
+    (select rating from public.scorecard_answer where scorecard_id = sid and item_code = 'ZT-R1') = 10);
+  perform pg_temp.chk('NOTES over 2000 with answers: the notes are left as they were',
+    (select notes from public.scorecard where id = sid) = 'Kept note');
 end $x$;
 
 -- window closed before the portal opens; the draft is kept

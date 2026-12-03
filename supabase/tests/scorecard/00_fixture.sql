@@ -20,7 +20,8 @@ create function public.normalize_role(r text) returns text language sql immutabl
 create function public.effective_actor_uuid(u uuid default null) returns uuid language sql immutable as $$ select u $$;
 create function public.is_role_admin() returns boolean language sql stable as $$ select false $$;
 create function auth.uid() returns uuid language sql stable as $$ select (nullif(current_setting('request.jwt.claims', true), '')::json ->> 'sub')::uuid $$;
--- live work-day helpers (the contract says the scorecard reads the live ones; stand-ins have the same meaning)
+-- work-day helpers: the real ones are created by the recurring-tasks migration on main (SECURITY DEFINER, search_path public, pg_temp);
+-- these local stand-ins have the same loop logic and a 2-row holidays table
 create function public.is_work_day(p_date date) returns boolean language sql stable as
 $$ select extract(isodow from p_date) < 6 and not exists (select 1 from public.holidays h where h.holiday_date = p_date) $$;
 create function public.prev_work_day_on_or_before(p_date date) returns date language plpgsql stable as
