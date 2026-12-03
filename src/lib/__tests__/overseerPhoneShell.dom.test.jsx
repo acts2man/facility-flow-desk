@@ -80,7 +80,9 @@ describe("the shared overseer allow-list", () => {
     expect(ROLE_NAV_ACCESS.home_overseer).toEqual([...OVERSEER_ROUTE_ALLOW_LIST]);
   });
   it("is a real check: pages outside her list are refused by both the helper and the router", () => {
-    for (const to of ["/occupancy", "/alerts", "/facilities", "/scheduling", "/pending-activations", "/finance-dashboard", "/care-home/x"]) {
+    // "/scheduling" left this list on 2026-12-03 (Troy: overseers view the existing board). The second board, the timesheet
+    // and payout pages stay refused.
+    for (const to of ["/occupancy", "/alerts", "/facilities", "/scheduling/board", "/timesheets", "/payout-preview", "/pending-activations", "/finance-dashboard", "/care-home/x"]) {
       expect(overseerCanOpen(to), to).toBe(false);
       expect(routerAllows(to) && onOverseerList(pathOnly(to)), to).toBe(false);
     }

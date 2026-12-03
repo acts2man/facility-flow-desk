@@ -11,7 +11,9 @@ export const OVERSEER_ROLE = "home_overseer";
  * The routes an Administrator Overseer may open. permissions.js uses THIS array as ROLE_NAV_ACCESS.home_overseer, so the router
  * guard, the phone tab bar, the phone Today screen and the drawer are all checked against one list (see src/lib/overseerRoutes.js).
  */
-export const OVERSEER_ROUTE_ALLOW_LIST = Object.freeze(["/", "/care-home", "/residents", "/residents/:id", "/residents/:id/face-sheet"]);
+// "/scheduling" (Troy 2026-12-03): the existing scheduling board, view only for her (Scheduling.jsx readOnly; it reads the narrow
+// view schedule_assignment_overseer, migration 20261204011000).
+export const OVERSEER_ROUTE_ALLOW_LIST = Object.freeze(["/", "/care-home", "/residents", "/residents/:id", "/residents/:id/face-sheet", "/scheduling"]);
 
 /**
  * Pages canAccess() opens to EVERY signed-in role before any role list is read (permissions.js: /team-hub, /support, /tasks,
@@ -92,6 +94,11 @@ export function careHomeBackLink(role) {
   return isOverseerRole(role)
     ? { to: "/care-home", label: "Back to My Homes" }
     : { to: "/facilities", label: "Back to Facilities" };
+}
+
+/** Link from her care-home Schedule tab into the existing scheduling board, opened on that home (view only). */
+export function overseerScheduleHref(facilityId) {
+  return facilityId ? `/scheduling?home=${encodeURIComponent(facilityId)}` : "/scheduling";
 }
 
 /** Ids of the homes the access object lists. */

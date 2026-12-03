@@ -373,6 +373,26 @@ export async function getPeriodAssignments(startISO, endISO) {
   );
 }
 
+// ── Period assignments for the Administrator Overseer (view only) ───────────
+// She has no policy on schedule_assignment. She reads public.schedule_assignment_overseer (migration 20261204011000): her own
+// homes only, and ONLY these columns. No free-text column (note, lead_note, absence_reason, exception_*, breaks_manual*,
+// unavailability_override*), no source_name and no who/when column exists in the view, so none can reach her screen.
+// `name_hidden` marks a shift with no linked caregiver: the grid shows "Unassigned name" for it (ScheduleGrid staffLabel).
+export const OVERSEER_SCHEDULE_VIEW = 'schedule_assignment_overseer';
+export const OVERSEER_SCHEDULE_COLUMNS = 'id,facility_id,service_date,slot,staff_id,shift_start,shift_end,break_1_start,break_1_end,break_2_start,break_2_end,break_3_start,break_3_end,status';
+export async function getPeriodAssignmentsOverseer(startISO, endISO) {
+  const rows = await fetchAll(() =>
+    supabase
+      .from(OVERSEER_SCHEDULE_VIEW)
+      .select(OVERSEER_SCHEDULE_COLUMNS)
+      .gte('service_date', startISO)
+      .lte('service_date', endISO)
+      .order('service_date', { ascending: true })
+      .order('slot', { ascending: true })
+  );
+  return (rows || []).map((r) => ({ ...r, name_hidden: !r.staff_id }));
+}
+
 // ── Display names for CRM users (not caregivers) ────────────────────────────
 // unavailability_override_by is an auth user id, stamped by the trigger from
 // auth.uid(). It resolves against user_profile — the OFFICE staff table — not

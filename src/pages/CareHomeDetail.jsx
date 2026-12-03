@@ -9,6 +9,7 @@ import OverviewTab from "@/components/carehome/OverviewTab";
 import ResidentsTab from "@/components/carehome/ResidentsTab";
 import StaffTab from "@/components/carehome/StaffTab";
 import ScheduleTab from "@/components/carehome/ScheduleTab";
+import OverseerScheduleLink from "@/components/overseer/OverseerScheduleLink";
 import DailyOpsTab from "@/components/carehome/DailyOpsTab";
 import IncidentsTab from "@/components/carehome/IncidentsTab";
 import PhotosTab from "@/components/carehome/PhotosTab";
@@ -406,7 +407,10 @@ export default function CareHomeDetail() {
         {currentTab === "overview"   && <OverviewTab careHome={resolved} facility={facility} onUpdate={overviewReadOnly ? undefined : handleUpdate} occupancyStats={occupancyStats} staffCount={staffAssignments.length} />}
         {currentTab === "residents"  && <ResidentsTab careHome={resolved} residents={facilityResidents} beds={allBeds} rooms={rooms} assignments={activeAssignments} occupancyStats={occupancyStats} />}
         {currentTab === "staff"      && <StaffTab careHome={resolved} canManage={true} />}
-        {currentTab === "schedule"   && <ScheduleTab careHome={resolved} />}
+        {currentTab === "schedule"   && (isOverseerRole(functionalRole)
+          // Overseer: the existing scheduling board for this home (view only), not the old placeholder.
+          ? <OverseerScheduleLink facilityId={resolvedFacilityId} />
+          : <ScheduleTab careHome={resolved} />)}
         {currentTab === "daily-ops"  && <DailyOpsTab careHome={resolved} />}
         {currentTab === "incidents"  && <IncidentsTab careHome={resolved} />}
         {currentTab === "photos"     && <PhotosTab careHome={resolved} />}
