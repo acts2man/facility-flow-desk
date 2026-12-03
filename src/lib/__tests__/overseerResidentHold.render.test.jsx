@@ -64,8 +64,9 @@ describe("overseer resident page: hold controls", () => {
     expect(DIALOG.props.billingProfiles).toEqual([]);
     expect(DIALOG.props.resident.id).toBe("res-1");
   });
-  it("her home, active hold: Mark Returned and not Place on Hold", () => {
+  it("her home, active hold: Update Hold and Mark Returned, and not Place on Hold", () => {
     const html = render({ hold: { id: "h1", status: "active", resident_id: "res-1" } });
+    expect(html).toMatch(/<\/svg>Update Hold/);
     expect(html).toMatch(/<\/svg>Mark Returned/);
     expect(html).not.toContain("Place on Hold");
     expect(DIALOG.props.activeHoldEvent.id).toBe("h1");
@@ -74,12 +75,21 @@ describe("overseer resident page: hold controls", () => {
     const html = render({ home: "home-99" });
     expect(html).toContain("This resident is not at one of your homes.");
     expect(html).not.toContain("Place on Hold");
+    expect(html).not.toContain("Update Hold");
     expect(DIALOG.props).toBe(null);
   });
   it("a role other than home_overseer sees no hold control on this view", () => {
-    const html = render({ role: "caregiver" });
+    const html = render({ role: "caregiver", hold: { id: "h1", status: "active", resident_id: "res-1" } });
     expect(html).not.toContain("Place on Hold");
+    expect(html).not.toContain("Update Hold");
     expect(html).not.toContain("Mark Returned");
     expect(DIALOG.props).toBe(null);
+  });
+  it("Update Hold opens the SAME dialog in the staff page's own 'update' mode (reused, not copied)", async () => {
+    const fs = await import("node:fs");
+    const src = fs.readFileSync("src/components/residents/OverseerResidentView.jsx", "utf8");
+    expect(src).toMatch(/setHoldDialogMode\("update"\); setHoldDialogOpen\(true\);[\s\S]{0,120}Update Hold/);
+    expect(src).toContain('import HoldEventDialog from "@/components/billing/HoldEventDialog.jsx"');
+    expect(src).not.toMatch(/ResidentHoldEvent\.(update|create)/);
   });
 });

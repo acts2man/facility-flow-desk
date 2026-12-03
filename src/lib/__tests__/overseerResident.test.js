@@ -64,10 +64,16 @@ describe("tabs", () => {
       expect(view.includes(bad)).toBe(false);
     }
   });
-  it("renders no Transfer, Discharge, Mark Vacating, Update Hold or status editing control (Place on Hold / Mark Returned are allowed, below)", () => {
-    for (const bad of ["Transfer", "Discharge", "Vacating", "Update Hold", '"update"', "Reactivate", "Trash2", "Pencil", "Change Photo", "status:"]) {
+  it("renders no Transfer, Discharge, Mark Vacating or status editing control (Place on Hold / Update Hold / Mark Returned are allowed, below)", () => {
+    for (const bad of ["Transfer", "Discharge", "Vacating", "Reactivate", "Trash2", "Change Photo", "status:"]) {
       expect(view.includes(bad)).toBe(false);
     }
+  });
+  it("the only edit (Pencil) control and the only 'update' mode are the shared Update Hold button (Troy 2026-12-03)", () => {
+    expect((view.match(/<Pencil /g) || []).length).toBe(1);
+    expect(view).toMatch(/<Pencil [^>]*\/>Update Hold/);
+    expect((view.match(/"update"/g) || []).length).toBe(1);
+    expect(view).toMatch(/setHoldDialogMode\("update"\)/);
   });
   it("the Face Sheet button shows", () => { expect(view).toContain("Face Sheet"); expect(view).toContain("/face-sheet"); });
   it("placeholder tabs come from Builder C's components", () => {

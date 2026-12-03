@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ShieldAlert, StickyNote, FileText, PauseCircle, RotateCcw } from "lucide-react";
+import { ArrowLeft, ShieldAlert, StickyNote, FileText, PauseCircle, RotateCcw, Pencil } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { base44 } from "@/api/base44Client";
 import { useAuth } from "@/lib/AuthContext";
@@ -33,8 +33,9 @@ import {
 // Administrator Overseer's resident page (see src/lib/overseerResident.js and docs/overseer-portal/CONTRACT_RESIDENT.md).
 // Screen rules only. It mounts no billing, income or communications tab, no ResidentStickyHeader, and no
 // transfer / discharge / status control, so none of those can be reached from here, including by ?tab= link.
-// Holds (Troy, 2026-12-03: one source of truth): the staff page's own Place on Hold / Mark Returned buttons and the same
-// HoldEventDialog, gated by overseerHoldAction (overseer role + her home). Update Hold is not offered. The dialog's discharge
+// Holds (Troy, 2026-12-03: one source of truth): the staff page's own Place on Hold / Update Hold / Mark Returned buttons and the
+// same HoldEventDialog, gated by overseerHoldAction (overseer role + her home). Update Hold is how a status change or a dated
+// comment is saved (it appends to hold_reason_history), exactly as on the staff page. The dialog's discharge
 // override is not reachable for her: its canOverride role list does not include home_overseer.
 
 // Assessments, Alerts and Tasks are view only for her. Those components carry their own add / edit buttons and are not
@@ -174,6 +175,13 @@ export default function OverseerResidentView() {
           <Button size="sm" variant="outline" onClick={() => setNoteOpen(true)}>
             <StickyNote className="w-3.5 h-3.5 mr-1.5" />Add Care Note
           </Button>
+          {holdAction === "return" && (
+            <Button size="sm" variant="outline"
+              className="border-amber-400 text-amber-700 hover:bg-amber-50"
+              onClick={() => { setHoldDialogMode("update"); setHoldDialogOpen(true); }}>
+              <Pencil className="w-3.5 h-3.5 mr-1.5" />Update Hold
+            </Button>
+          )}
           {holdAction === "return" && (
             <Button size="sm" variant="outline"
               className="border-emerald-400 text-emerald-700 hover:bg-emerald-50"
