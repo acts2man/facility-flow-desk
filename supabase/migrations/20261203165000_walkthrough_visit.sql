@@ -34,14 +34,16 @@
 -- Rollback: supabase/rollbacks/ (outside migrations on purpose). No cron job, no email.
 
 -- -- 1. internal helpers the table CHECKs and the functions share (no grants to client roles) ----------------------
+-- The non-breaking space (U+00A0) is written as chr(160), never as a backslash-u escape in the regex text: a tool that decodes escapes
+-- would turn the escape into the real character and change the length of this file (the live batch guard refused it for that reason).
 create or replace function public.walkthrough_visit__blank(p_text text) returns boolean
 language sql immutable set search_path = public as $$
-  select coalesce(regexp_replace(p_text, '[\s\u00a0]', '', 'g'), '') = ''
+  select coalesce(regexp_replace(p_text, '[\s' || chr(160) || ']', '', 'g'), '') = ''
 $$;
 
 create or replace function public.walkthrough_visit__trim(p_text text) returns text
 language sql immutable set search_path = public as $$
-  select regexp_replace(coalesce(p_text, ''), '^[\s\u00a0]+|[\s\u00a0]+$', '', 'g')
+  select regexp_replace(coalesce(p_text, ''), '^[\s' || chr(160) || ']+|[\s' || chr(160) || ']+$', '', 'g')
 $$;
 
 create or replace function public.walkthrough_visit__pacific_date(p_ts timestamptz) returns date

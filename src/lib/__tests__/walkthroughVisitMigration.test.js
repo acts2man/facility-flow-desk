@@ -40,7 +40,7 @@ describe("walkthrough visit migration: files", () => {
       "supabase/tests/visit/00_local_fixture.sql", "supabase/tests/visit/01_proof.sql", "supabase/tests/visit/02_live_rolled_back_proof.sql",
       "supabase/tests/visit/03_live_shape_fixture.sql", "supabase/tests/visit/04_live_fixture.sql", "supabase/tests/visit/05_live_sim_seed.sql",
       "supabase/tests/visit/assemble_live_batch.sh", "supabase/tests/visit/06_live_baseline.sql", "supabase/tests/visit/07_rollback_snapshot.sql",
-      "supabase/tests/visit/ascii_fold.py",
+      "supabase/tests/visit/ascii_fold.py", "supabase/tests/visit/08_nbsp_regex_equivalence.sql",
     ];
     for (const f of files) expect(read(f).match(/(?<!\d)\d{14}(?!\d)/g), f).toBeNull();
   });
@@ -98,13 +98,23 @@ describe("walkthrough visit migration: the live batch is ASCII only", () => {
   const nonAscii = (t) => [...t].filter((ch) => ch.codePointAt(0) > 127).map((ch) => "U+" + ch.codePointAt(0).toString(16).toUpperCase().padStart(4, "0"));
 
   it("the visit migration, the live proof and the live fixture contain zero non-ASCII characters", () => {
-    for (const f of [`supabase/migrations/${MIG_NAME}`, "supabase/tests/visit/02_live_rolled_back_proof.sql", "supabase/tests/visit/04_live_fixture.sql"])
+    for (const f of [`supabase/migrations/${MIG_NAME}`, "supabase/tests/visit/02_live_rolled_back_proof.sql", "supabase/tests/visit/04_live_fixture.sql", "supabase/tests/visit/08_nbsp_regex_equivalence.sql"])
       expect(nonAscii(read(f)), f).toEqual([]);
   });
 
   it("the live proof tests the same blank rule with chr(160), not a literal U+00A0", () => {
     const proof = read("supabase/tests/visit/02_live_rolled_back_proof.sql");
     expect(proof).toContain("foreach b in array array['', ' ', E'\\t', E'\\n', chr(160), E' \\t\\n' || chr(160) || ' '] loop");
+  });
+
+  it("the equivalence test keeps the OLD escape form as a frozen reference (three escapes, in code) and the harness runs it against the migration", () => {
+    const eq = read("supabase/tests/visit/08_nbsp_regex_equivalence.sql");
+    expect(eq.split(String.fromCharCode(92) + "u00a0").length - 1).toBe(3);
+    expect(read("scripts/verify-walkthrough-visit-sql.sh")).toContain("08_nbsp_regex_equivalence.sql");
+  });
+
+  it("the assembler refuses a batch that spells a backslash-u escape (the connector would change its length)", () => {
+    expect(read("supabase/tests/visit/assemble_live_batch.sh")).toContain("backslash-u");
   });
 
   it("the assembler folds core and S1 with ascii_fold.py and refuses a batch with any non-ASCII byte", () => {
@@ -197,8 +207,11 @@ describe("walkthrough visit migration: rules", () => {
     expect(SQL).toContain("check ((coalesce(reason_code, '') = 'forgot_to_check_out') = late_checkout)");
   });
 
-  it("blank text means any whitespace including U+00A0, written as an escape (no invisible character in the file)", () => {
-    expect(SQL).toContain("[\\s\\u00a0]");
+  it("blank text means any whitespace including U+00A0, built with chr(160): no backslash-u escape and no invisible character in the file", () => {
+    expect(SQL).toContain("'[\\s' || chr(160) || ']'");
+    expect(SQL).toContain("'^[\\s' || chr(160) || ']+|[\\s' || chr(160) || ']+$'");
+    // the connector that carries the live batch turns the six characters backslash-u-0-0-a-0 into one real character, so no file in the batch may spell a backslash-u escape
+    expect(MIG.includes(String.fromCharCode(92) + "u")).toBe(false);
     expect(MIG).not.toContain(" ");
     expect(MIG).not.toMatch(/[​‌‍﻿]/);
   });

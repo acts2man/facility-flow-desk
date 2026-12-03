@@ -43,4 +43,12 @@ if LC_ALL=C grep -q -P '[^\x00-\x7F]' "$OUT"; then
   LC_ALL=C grep -n -o -P '.{0,30}[^\x00-\x7F].{0,10}' "$OUT" | head -5 >&2
   rm -f "$OUT"; exit 1
 fi
+# A backslash followed by u and four hex digits is decoded to one real character by the connector that carries the batch (the live run of
+# 2026-12-03 came up 12 bytes short for that reason), so no segment may spell one. \x5c is the backslash, kept out of this line on purpose.
+if LC_ALL=C grep -q -P '\x5cu[0-9a-fA-F]{4}' "$OUT"; then
+  echo "assemble_live_batch: the batch spells a backslash-u escape, which the connector would decode and so change its length:" >&2
+  LC_ALL=C grep -n -o -P '.{0,30}\x5cu[0-9a-fA-F]{4}.{0,10}' "$OUT" | head -5 >&2
+  rm -f "$OUT"; exit 1
+fi
+echo "backslash-u escapes in the batch: 0"
 echo "non-ASCII bytes in the batch: 0 ($(LC_ALL=C tr -d '\000-\177' < "$OUT" | wc -c) counted)"

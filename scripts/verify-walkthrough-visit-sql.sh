@@ -84,6 +84,12 @@ LEFT="$(run -qAt -c 'select count(*) from public.walkthrough_visit')"
 echo "   walkthrough_visit rows after the proof: $LEFT"
 [ "$LEFT" = "0" ] || { echo "walkthrough visit: proof persisted data"; exit 1; }
 
+echo "→ NBSP helpers: the frozen old escape form vs the migration's own chr(160) form, side by side (08)"
+EQ_OUT="$(run -q -v ON_ERROR_STOP=1 -v new_schema=public -f "$T/08_nbsp_regex_equivalence.sql" 2>&1 || true)"
+echo "$EQ_OUT" | grep -E "NAMED STRINGS|RANDOM STRINGS|EQUIVALENCE" | sed -e 's/^psql:[^ ]* //' -e 's/^NOTICE:  //' -e 's/^ERROR:  //'
+if echo "$EQ_OUT" | grep -qE "DIFFERENT|EQUIVALENCE FAILED|ERROR"; then echo "walkthrough visit: the NBSP forms differ"; echo "$EQ_OUT" | grep -E "DIFFERENT|ERROR" | head -10; exit 1; fi
+echo "$EQ_OUT" | grep -q "EQUIVALENCE: old and new forms gave equal output" || { echo "walkthrough visit: the NBSP equivalence test did not finish"; exit 1; }
+
 echo "→ the rollback, run ONCE in one transaction on a fresh database; the catalog afterwards must equal the catalog before the migration"
 ROLLBACK_FILE="$(ls "$REPO"/supabase/rollbacks/*_rollback_walkthrough_visit.sql | head -1)"
 run -q -c 'create database rb_sim' >/dev/null
