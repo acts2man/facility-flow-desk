@@ -12,7 +12,7 @@ insert into expected values
  ('login_link', '"https://www.sacseniorcarecrm.com"'), ('email_test_mode', 'true'), ('email_test_user_id', 'null'),
  ('email_recipient_roles', '{"friday_summary":[],"walkthrough_update":[]}'),
  ('late_alert', '{"day1_role":"compliance_manager","day1_label":"Team Lead","day1_scope":"all","day2_role":"home_director","day2_label":"Home Director"}'),
- ('late_flags_start_week', '"2026-12-14"'), ('mar_check_first_week', '"2026-12-15"'), ('basis_label_monday', '"Based on Monday''s answers"'),
+ ('late_flags_start_week', '"2026-12-14"'), ('mar_check_first_week', '"2026-12-07"'), ('basis_label_monday', '"Based on Monday''s answers"'),
  ('rhythm.walkthrough', '{"weekday":1,"holiday_shift":"next","late1":1,"late2":2}'),
  ('rhythm.mar_check', '{"weekday":3,"window_start_weekday":2,"holiday_shift":"next","late1":1,"late2":2}'),
  ('rhythm.verify', '{"weekday":4,"holiday_shift":"previous","late1":1,"late2":2}'),

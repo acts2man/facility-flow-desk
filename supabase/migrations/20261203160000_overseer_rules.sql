@@ -32,7 +32,7 @@ insert into public.overseer_rule (key, value, note) values
   ('email_recipient_roles',   '{"friday_summary":[],"walkthrough_update":[]}'::jsonb, 'PLACEHOLDER: the contract text shows these two role lists as "[...]". Empty until the contract names them.'),
   ('late_alert',              '{"day1_role":"compliance_manager","day1_label":"Team Lead","day1_scope":"all","day2_role":"home_director","day2_label":"Home Director"}'::jsonb, 'Who hears about a late item, by day.'),
   ('late_flags_start_week',   '"2026-12-14"'::jsonb, 'First week late flags count.'),
-  ('mar_check_first_week',    '"2026-12-15"'::jsonb, 'First week a MAR check may be started.'),
+  ('mar_check_first_week',    '"2026-12-07"'::jsonb, 'First week a MAR check may be started.'),
   ('basis_label_monday',      '"Based on Monday''s answers"'::jsonb, 'Label shown when the scorecard is computed from the Monday walkthrough.'),
   ('rhythm.walkthrough',      '{"weekday":1,"holiday_shift":"next","late1":1,"late2":2}'::jsonb, 'Weekly rhythm: walkthrough.'),
   ('rhythm.mar_check',        '{"weekday":3,"window_start_weekday":2,"holiday_shift":"next","late1":1,"late2":2}'::jsonb, 'Weekly rhythm: MAR check.'),
