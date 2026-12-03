@@ -69,6 +69,7 @@ async function takePhoto() {
 }
 
 beforeEach(() => {
+  localStorage.clear(); // the typed skip reason is kept per walkthrough and kind
   api.stampArrival.mockClear(); api.stampDeparture.mockClear();
   api.stampArrival.mockImplementation(async () => ({ ok: true, arrival_at: "2026-12-07T17:05:00Z" }));
   api.stampDeparture.mockImplementation(async () => ({ ok: true, departure_at: "2026-12-07T19:40:00Z" }));

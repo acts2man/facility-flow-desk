@@ -73,6 +73,7 @@ async function type(value) {
 const last = () => calls[calls.length - 1];
 
 beforeEach(() => {
+  localStorage.clear(); // a typed skip reason is kept per walkthrough and kind; one test's text must not open the next test's skip box
   calls = [];
   portal.stampArrival = vi.fn().mockResolvedValue({ ok: true, arrival_at: AT_A });
   portal.stampDeparture = vi.fn().mockResolvedValue({ ok: true, departure_at: AT_D });
@@ -85,7 +86,7 @@ beforeEach(() => {
   locSpy = vi.fn(async () => ({ ok: true }));
   restore = __setStampApiForTests({ skipStamp: skipSpy, saveLocation: locSpy });
 });
-afterEach(() => { restore(); if (root) act(() => root.unmount()); if (host) host.remove(); root = host = null; });
+afterEach(() => { localStorage.clear(); restore(); if (root) act(() => root.unmount()); if (host) host.remove(); root = host = null; });
 
 describe("guided: wording", () => {
   it("arrival and departure both show the front-door note, the location line and the skip control", async () => {
@@ -372,5 +373,166 @@ describe("PhotoCapture's new note prop", () => {
     await renderCapture({ note: "Something else." });
     expect(text()).toContain("Something else.");
     expect(text()).not.toContain(NO_RESIDENT_PHOTO_NOTE);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Phone rules (audit 2026-12-03): tap sizes, and the typed skip reason that survives a closed tab.
+// ---------------------------------------------------------------------------------------------------------------------------------
+const cls = (el) => el.className.split(/\s+/);
+
+describe("phone rules: tap sizes (guided)", () => {
+  it("Record arrival and Record departure are 48px tall (h-12)", async () => {
+    for (const [kind, label] of [["arrival", "Record arrival"], ["departure", "Record departure"]]) {
+      await mount({ kind, geolocation: geo("ok") });
+      expect(cls(button(label))).toContain("h-12");
+      act(() => root.unmount()); host.remove(); root = host = null;
+    }
+  });
+  it("the skip-mode Record button is 48px too", async () => {
+    await mount({ geolocation: geo("ok") });
+    await click("Skip the photo");
+    expect(cls(button("Record arrival without photo"))).toContain("h-12");
+  });
+  it("'Skip the photo' and 'Take a photo instead' are at least 44px (min-h-11)", async () => {
+    await mount({ geolocation: geo("ok") });
+    expect(cls(button("Skip the photo"))).toContain("min-h-11");
+    await click("Skip the photo");
+    expect(cls(button("Take a photo instead"))).toContain("min-h-11");
+  });
+  it("the photo button is 48px and Retake / Remove are 44px targets", async () => {
+    await mount({ geolocation: geo("ok") });
+    expect(cls(button("Take arrival photo"))).toContain("h-12");
+    await takePhoto();
+    for (const l of ["Retake photo", "Remove photo"]) {
+      expect(cls(q(`button[aria-label="${l}"]`))).toEqual(expect.arrayContaining(["min-h-11", "min-w-11"]));
+    }
+  });
+});
+
+describe("phone rules: NOT guided keeps today's sizes", () => {
+  it("no h-12, no min-h-11, no min-w-11 anywhere in either state", async () => {
+    await mount({ guided: false });
+    expect(host.innerHTML).not.toMatch(/\bh-12\b|min-h-11|min-w-11/);
+    await takePhoto();
+    expect(host.innerHTML).not.toMatch(/\bh-12\b|min-h-11|min-w-11/);
+    await click("Record arrival");
+    expect(host.innerHTML).not.toMatch(/\bh-12\b|min-h-11|min-w-11/);
+  });
+});
+
+describe("typed skip reason survives a closed tab (localStorage, per walkthrough id and kind)", () => {
+  const KEY = (wt, kind) => `stamp-skip-reason:${wt}:${kind}`;
+  beforeEach(() => { localStorage.clear(); });
+  afterEach(() => { localStorage.clear(); vi.restoreAllMocks(); });
+
+  it("what is typed is stored under walkthrough id and kind", async () => {
+    await mount({ geolocation: geo("ok") });
+    await click("Skip the photo");
+    await type("Door was blocked by a delivery");
+    expect(localStorage.getItem(KEY("wt-1", "arrival"))).toBe("Door was blocked by a delivery");
+    expect(localStorage.length).toBe(1);
+  });
+  it("arrival and departure, and two walkthroughs, never share an entry", async () => {
+    await mount({ kind: "arrival", geolocation: geo("ok") });
+    await click("Skip the photo"); await type("arrival reason typed");
+    act(() => root.unmount()); host.remove(); root = host = null;
+    await mount({ kind: "departure", geolocation: geo("ok") });
+    expect(q("textarea")).toBeNull(); // nothing restored for the other kind
+    await click("Skip the photo"); await type("departure reason typed");
+    act(() => root.unmount()); host.remove(); root = host = null;
+    await mount({ kind: "arrival", walkthroughId: "wt-2", geolocation: geo("ok") });
+    expect(q("textarea")).toBeNull(); // nothing restored for another walkthrough
+    expect(localStorage.getItem(KEY("wt-1", "arrival"))).toBe("arrival reason typed");
+    expect(localStorage.getItem(KEY("wt-1", "departure"))).toBe("departure reason typed");
+  });
+  it("closing the tab and opening the page again brings the text back with the skip box open and Record ready", async () => {
+    await mount({ geolocation: geo("ok") });
+    await click("Skip the photo"); await type("Front door is being repainted");
+    act(() => root.unmount()); host.remove(); root = host = null; // the tab is closed: React state is gone, localStorage stays
+    await mount({ geolocation: geo("ok") });
+    expect(q("textarea").value).toBe("Front door is being repainted");
+    expect(button("Record arrival without photo").disabled).toBe(false);
+  });
+  it("after the skip is saved the entry is removed and a later visit does not reopen the box", async () => {
+    await mount({ geolocation: geo("ok") });
+    await click("Skip the photo"); await type("Front door is being repainted");
+    await click("Record arrival without photo");
+    expect(skipSpy).toHaveBeenCalledWith("arrival", "wt-1", "Front door is being repainted");
+    expect(localStorage.getItem(KEY("wt-1", "arrival"))).toBeNull();
+    expect(localStorage.length).toBe(0);
+  });
+  it("a skip the server refuses keeps the typed text stored (nothing was saved)", async () => {
+    skipSpy.mockResolvedValueOnce({ ok: false, error: "Not available yet." });
+    await mount({ geolocation: geo("ok") });
+    await click("Skip the photo"); await type("Front door is being repainted");
+    await click("Record arrival without photo");
+    expect(q('[role="alert"]').textContent).toBe("Not available yet.");
+    expect(localStorage.getItem(KEY("wt-1", "arrival"))).toBe("Front door is being repainted");
+  });
+  it("'Take a photo instead' removes the entry", async () => {
+    await mount({ geolocation: geo("ok") });
+    await click("Skip the photo"); await type("Front door is being repainted");
+    await click("Take a photo instead");
+    expect(localStorage.length).toBe(0);
+  });
+  it("taking a photo removes the entry", async () => {
+    await mount({ geolocation: geo("ok") });
+    await click("Skip the photo"); await type("Front door is being repainted");
+    await click("Take a photo instead");
+    await click("Skip the photo"); await type("another reason typed");
+    expect(localStorage.length).toBe(1);
+    // the skip box has no photo button; go back to the photo path
+    await click("Take a photo instead");
+    await takePhoto();
+    expect(localStorage.length).toBe(0);
+  });
+  it("blank or spaces-only text is not stored, and deleting the text removes the entry", async () => {
+    await mount({ geolocation: geo("ok") });
+    await click("Skip the photo");
+    await type("     ");
+    expect(localStorage.length).toBe(0);
+    await type("a real reason here");
+    expect(localStorage.length).toBe(1);
+    await type("");
+    expect(localStorage.length).toBe(0);
+  });
+  it("at most 500 characters are stored", async () => {
+    await mount({ geolocation: geo("ok") });
+    await click("Skip the photo");
+    await type("x".repeat(650));
+    expect(localStorage.getItem(KEY("wt-1", "arrival")).length).toBe(500);
+  });
+  it("a side that is already stamped has its leftover entry removed and nothing restored", async () => {
+    localStorage.setItem(KEY("wt-1", "arrival"), "left over from before");
+    await mount({ initial: { ...emptyStamps(), arrival: { at: AT_A, photo: "skipped", location: null } }, geolocation: geo("ok") });
+    expect(localStorage.length).toBe(0);
+    expect(q("textarea")).toBeNull();
+  });
+
+  it("PRACTICE stores nothing, and restores nothing", async () => {
+    await mount({ isPractice: true, geolocation: geo("ok") });
+    await click("Skip the photo"); await type("practising the skip");
+    expect(localStorage.length).toBe(0);
+    act(() => root.unmount()); host.remove(); root = host = null;
+    localStorage.setItem(KEY("wt-1", "arrival"), "a real visit's reason");
+    await mount({ isPractice: true, geolocation: geo("ok") });
+    expect(q("textarea")).toBeNull();
+    expect(localStorage.getItem(KEY("wt-1", "arrival"))).toBe("a real visit's reason"); // Practice does not touch it either
+  });
+  it("NOT guided stores nothing and restores nothing", async () => {
+    localStorage.setItem(KEY("wt-1", "arrival"), "something saved earlier");
+    await mount({ guided: false });
+    expect(q("textarea")).toBeNull();
+    expect(localStorage.length).toBe(1); // untouched
+  });
+  it("a phone whose storage refuses (private mode, full) still lets the person skip", async () => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("QuotaExceededError"); });
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("SecurityError"); });
+    await mount({ geolocation: geo("ok") });
+    await click("Skip the photo"); await type("Front door is being repainted");
+    await click("Record arrival without photo");
+    expect(skipSpy).toHaveBeenCalledWith("arrival", "wt-1", "Front door is being repainted");
+    expect(last().arrival.photo).toBe("skipped");
   });
 });
