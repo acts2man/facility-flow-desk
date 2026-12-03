@@ -125,7 +125,7 @@ describe("WalkthroughEntryView: GuidedVisit or WalkthroughForm, chosen once", ()
   });
   it("null (rules loading) shows nothing, then the first real answer decides", async () => {
     const r = await mount(view(null));
-    expect(r.host.textContent).toBe("");
+    expect(r.host.textContent).toMatch(/Loading/);
     await act(async () => { r.root.render(view(true)); });
     expect(has(r.host, "guided")).toBe(true); r.unmount();
   });

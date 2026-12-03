@@ -16,13 +16,20 @@ export async function defaultRulesTransport() {
 }
 
 /** @returns {Promise<object|null>} the `rules` object, or null when the answer is missing, refused or malformed */
-export async function fetchOverseerRules(transport = defaultRulesTransport) {
+export const RULES_TIMEOUT_MS = 6000;
+
+export async function fetchOverseerRules(transport = defaultRulesTransport, timeoutMs = RULES_TIMEOUT_MS) {
+  let timer;
   try {
-    const data = await transport();
+    // A request that never returns must not leave the screen waiting forever: after timeoutMs it answers null (every switch closed).
+    const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); });
+    const data = await Promise.race([Promise.resolve().then(() => transport()), timeout]);
     if (!data || data.ok === false || !data.rules || typeof data.rules !== "object") return null;
     return data.rules;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -30,10 +37,10 @@ export async function fetchOverseerRules(transport = defaultRulesTransport) {
  * @param {{enabled?: boolean, transport?: Function}} [opts]  enabled:false makes no request (rules null)
  * @returns {{loading:boolean, rules:object|null}}
  */
-export function useOverseerRules({ enabled = true, transport } = {}) {
+export function useOverseerRules({ enabled = true, transport, timeoutMs } = {}) {
   const q = useQuery({
     queryKey: OVERSEER_RULES_KEY,
-    queryFn: () => fetchOverseerRules(transport),
+    queryFn: () => fetchOverseerRules(transport, timeoutMs),
     enabled,
     staleTime: 60 * 1000,
     retry: false,

@@ -30,9 +30,9 @@ describe("real WalkthroughEntry", () => {
     expect(r.host.querySelector('[data-testid="walkthrough-form"]')).toBeTruthy();
     r.unmount();
   });
-  it("guided=null (rules loading) shows nothing", async () => {
+  it("guided=null (rules loading) shows a Loading line, not a blank", async () => {
     const r = await mount(<WalkthroughEntry guided={null} facilityId="f1" />);
-    expect(r.host.textContent).toBe("");
+    expect(r.host.textContent).toMatch(/Loading/);
     r.unmount();
   });
 });

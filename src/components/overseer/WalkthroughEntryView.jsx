@@ -3,7 +3,7 @@ import React, { Suspense, useRef } from "react";
 import WalkthroughForm from "./WalkthroughForm";
 
 /**
- *   guided === null  the rules are still loading: nothing is shown yet, so the choice is made once from a real answer
+ *   guided === null  the rules are still loading: a short Loading line is shown (never a blank screen) until so the choice is made once from a real answer
  *   guided === true  GuidedVisit, if its file is in the tree; if it is NOT (switch on, file missing) WalkthroughForm, never nothing
  *   guided === false WalkthroughForm exactly as before
  * The choice is made once per mount and then kept: a rules refresh while a form is open never swaps the screen under the person
@@ -16,7 +16,7 @@ export default function WalkthroughEntryView({ guided, GuidedComponent, ...formP
   if (choice.current === null && guided !== null && guided !== undefined) {
     choice.current = guided && GuidedComponent ? "guided" : "form";
   }
-  if (choice.current === null) return null;
+  if (choice.current === null) return <p role="status" className="text-sm text-muted-foreground p-4">Loading...</p>;
   if (choice.current === "guided") {
     return <Suspense fallback={null}><GuidedComponent {...formProps} /></Suspense>;
   }
