@@ -70,6 +70,18 @@ export function createScorecardStub(opts = {}) {
     return out;
   }
 
+  function prefillRows(kind) {
+    return all.filter((i) => i.scorecard === kind).map((it, idx) => {
+      const st = opts.noWalkthrough || it.starts_na || it.kind === "rating_only" ? null : CYCLE[idx % 3];
+      return {
+        item_code: it.code, computed_status: st, computed_points: st ? rules.score_points[st] : null,
+        source_codes: it.sources, source_labels: it.sources.map((s) => `STUB QUESTION ${s}`),
+        // S3a's sample: basis is null on a row with nothing computed.
+        basis: st ? basis : null,
+      };
+    });
+  }
+
   const transport = async (name, args) => {
     calls.push({ name, args });
     switch (name) {
@@ -79,25 +91,15 @@ export function createScorecardStub(opts = {}) {
         return { ok: true, items };
       }
       case "scorecard_start": {
-        const items = all.filter((i) => i.scorecard === args.p_kind);
-        const prefill = items.map((it, idx) => {
-          const st = opts.noWalkthrough || it.starts_na ? null : CYCLE[idx % 3];
-          return {
-            item_code: it.code, computed_status: st, computed_points: st ? rules.score_points[st] : null,
-            source_codes: it.sources, source_labels: it.sources.map((s) => `STUB QUESTION ${s}`),
-            // S3a's sample: basis is null on a row with nothing computed.
-            basis: st ? basis : null,
-          };
-        });
-        return {
-          ok: true,
-          scorecard: {
-            id: `sc-${args.p_kind}`, status: state.status, kind: args.p_kind, facility_id: args.p_facility_id,
-            is_practice: args.p_facility_id == null, week_start: args.p_week_start, due_date: args.p_week_start, late_work_days: 0,
-          },
-          no_walkthrough: !!opts.noWalkthrough,
-          prefill,
+        const scorecard = {
+          id: `sc-${args.p_kind}`, status: state.status, kind: args.p_kind, facility_id: args.p_facility_id,
+          is_practice: args.p_facility_id == null, week_start: args.p_week_start, due_date: args.p_week_start, late_work_days: 0,
         };
+        state.weekStart = args.p_week_start; state.facilityId = args.p_facility_id;
+        // S3a's samples: a Monday check, and a card that already exists under another client key (the card comes back, no prefill).
+        if (opts.wrongWeek) return { ok: false, code: "wrong_week", error: "A scorecard week starts on a Monday." };
+        if (opts.alreadyExists) return { ok: false, code: "already_exists", error: "There is already a scorecard for this home, kind and week.", scorecard };
+        return { ok: true, scorecard, no_walkthrough: !!opts.noWalkthrough, prefill: prefillRows(args.p_kind) };
       }
       case "scorecard_save": {
         const warnings = [];
@@ -120,16 +122,32 @@ export function createScorecardStub(opts = {}) {
         return { ok: true, saved: args.p_answers.length, warnings };
       }
       case "scorecard_get": {
+        // The shape of S3a's get_draft sample: scorecard (with notes, basis, submitted_at), scores, and one answer per item with its computed side.
         const kind = args.p_scorecard_id.replace("sc-", "");
+        const rows = Object.fromEntries(prefillRows(kind).map((r) => [r.item_code, r]));
+        const answers = all.filter((i) => i.scorecard === kind).map((it) => {
+          const a = saved[it.code] || {};
+          const r = rows[it.code];
+          return {
+            kind: it.kind, label: it.label, rating: a.rating ?? null, reason: a.reason ?? null, status: a.status ?? null,
+            item_code: it.code, starts_na: it.starts_na, source_codes: r.source_codes, source_labels: r.source_labels,
+            computed_points: r.computed_points, computed_status: r.computed_status,
+          };
+        });
         return {
           ok: true,
-          scorecard: { id: args.p_scorecard_id, kind, status: state.status, notes: state.notes, submitted_at: null, basis, week_start: null, facility_id: null, is_practice: false, due_date: null, late_work_days: 0 },
-          scores: stubScores(basis, opts.noWalkthrough),
-          answers: [],
+          scorecard: {
+            id: args.p_scorecard_id, kind, basis: opts.noWalkthrough ? null : basis, notes: state.notes, status: state.status,
+            due_date: state.weekStart ?? null, week_start: state.weekStart ?? null, facility_id: state.facilityId ?? null,
+            is_practice: state.facilityId == null, submitted_at: null, late_work_days: 0,
+          },
+          scores: { gap: null, basis: opts.noWalkthrough ? null : basis, computed: null, gap_flag: false, overseer: null, rating_only: [], counted_items: null },
+          answers,
         };
       }
       case "scorecard_submit": {
         const kind = args.p_scorecard_id.replace("sc-", "");
+        if (opts.windowClosed) return { ok: false, code: "window_closed", error: "Submit opens Thursday Dec 3. Your answers are saved as a draft." };
         if (state.status === "submitted") return { ok: true, already_submitted: true, scores: opts.scores || stubScores(basis, opts.noWalkthrough) };
         const blockers = opts.blockOnSubmit === false ? [] : blockersFor(kind);
         if (blockers.length) return { ok: false, code: "blockers", blockers };

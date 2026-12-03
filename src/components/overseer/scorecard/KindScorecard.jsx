@@ -7,7 +7,7 @@ import {
 } from "@/lib/overseerScorecardApi";
 import {
   NOTES_MAX, NOT_AVAILABLE, NO_WALKTHROUGH_NOTICE, initialAnswers, mergeAnswer, answersToArray, mergeWarnings, blockersByItem,
-  basisLabel, getClientKey, saveDraft, loadDraft, clearDraft, GENERAL, NOTES_LABEL, notesArg, openingNotes,
+  basisLabel, answersFromServer, prefillFromServer, getClientKey, saveDraft, loadDraft, clearDraft, GENERAL, NOTES_LABEL, notesArg, openingNotes,
 } from "@/lib/overseerScorecardView";
 import ScorecardItemRow from "./ScorecardItemRow";
 import ScoreResult from "./ScoreResult";
@@ -43,7 +43,7 @@ export default function KindScorecard({ kind, facilityId = null, isPractice = fa
   useEffect(() => {
     let live = true;
     (async () => {
-      const [li, st] = await Promise.all([
+      const [li, st0] = await Promise.all([
         scorecardItemsList(kind),
         scorecardStart(isPractice ? null : facilityId, kind, weekStart, clientKey),
       ]);
@@ -51,23 +51,34 @@ export default function KindScorecard({ kind, facilityId = null, isPractice = fa
       if (!li?.ok) { setItems([]); setError(li?.error || NOT_AVAILABLE); return; }
       const list = [...(li.items || [])].sort((a, b) => a.sort - b.sort);
       setItems(list);
+      // A card for this home, kind and week already exists under another key (a cleared phone, a second phone):
+      // the answer carries the card, so pick it up and read everything else back through scorecard_get.
+      const existing = !st0?.ok && st0?.code === "already_exists" && st0?.scorecard?.id ? st0.scorecard : null;
+      const st = existing ? { ok: true, scorecard: existing, prefill: null, no_walkthrough: false } : st0;
       if (!st?.ok) { setError(st?.error || NOT_AVAILABLE); return; }
-      const rows = Object.fromEntries((st.prefill || []).map((p) => [p.item_code, p]));
-      setPrefill(rows);
-      setNoWalkthrough(!!st.no_walkthrough);
-      setCard(st.scorecard);
-      const draft = loadDraft(storage(), scope, kind, weekStart);
       let held = null;
-      if (st.scorecard?.status === "draft") {
-        const g = await scorecardGet(st.scorecard.id); // the notes come back on reopen
+      let g = null;
+      if (st.scorecard?.status === "draft" || existing) {
+        g = await scorecardGet(st.scorecard.id); // the notes (and any saved answers) come back on reopen
         if (!live) return;
         if (g?.ok) held = String(g.scorecard?.notes ?? "");
+        else if (existing) { setError(g?.error || NOT_AVAILABLE); return; }
       }
+      let rows = st.prefill;
+      let none = !!st.no_walkthrough;
+      if (existing) {
+        rows = prefillFromServer(g.answers, g.scorecard?.basis);
+        none = g.scorecard?.basis == null && rows.every((r) => r.computed_status == null);
+      }
+      setPrefill(Object.fromEntries((rows || []).map((p) => [p.item_code, p])));
+      setNoWalkthrough(none);
+      setCard(st.scorecard);
+      const draft = loadDraft(storage(), scope, kind, weekStart);
       serverNotes.current = held;
       notesDirty.current = !!draft?.notesDirty;
       const opening = openingNotes(draft, held);
       notesText.current = opening;
-      setAnswers({ ...initialAnswers(list), ...(draft?.answers || {}) });
+      setAnswers({ ...initialAnswers(list), ...answersFromServer(g?.ok ? g.answers : []), ...(draft?.answers || {}) });
       setNotes(opening);
       if (st.scorecard?.status === "submitted") {
         const r = await scorecardSubmit(st.scorecard.id);

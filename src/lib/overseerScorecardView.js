@@ -87,6 +87,27 @@ export function initialAnswers(items) {
   return out;
 }
 
+/** Answers the server already holds (scorecard_get.answers), as the local answer map. Only fields that have a value. */
+export function answersFromServer(list) {
+  const out = {};
+  for (const a of list || []) {
+    const v = {};
+    if (a.rating != null) v.rating = a.rating;
+    if (a.status != null) v.status = a.status;
+    if (a.reason != null) v.reason = a.reason;
+    if (Object.keys(v).length) out[a.item_code] = v;
+  }
+  return out;
+}
+
+/** Prefill rows rebuilt from scorecard_get, for a card that already exists (start answered already_exists). */
+export function prefillFromServer(list, basis) {
+  return (list || []).map((a) => ({
+    item_code: a.item_code, computed_status: a.computed_status ?? null, computed_points: a.computed_points ?? null,
+    source_codes: a.source_codes || [], source_labels: a.source_labels || [], basis: a.computed_status != null ? basis ?? null : null,
+  }));
+}
+
 export function mergeAnswer(map, code, patch) {
   return { ...map, [code]: { ...(map[code] || {}), ...patch } };
 }

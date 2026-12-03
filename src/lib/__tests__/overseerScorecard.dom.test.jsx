@@ -320,3 +320,36 @@ describe("clearing the box", () => {
     expect(saves(wrapped).filter((c) => c.args.p_notes === NOTES).length).toBeGreaterThan(1); // still dirty, sent again
   });
 });
+
+// ---- shapes taken from S3a's samples (PR 1380) ----
+describe("a card that already exists under another key (start answered already_exists)", () => {
+  it("picks the card up and rebuilds the Computed-from lines, the saved answers and the notes from scorecard_get", async () => {
+    const stub = createScorecardStub({ alreadyExists: true, initialNotes: "Held on the server." });
+    // an earlier phone saved these through the same stub
+    await stub("scorecard_save", { p_scorecard_id: "sc-resident", p_answers: [{ item_code: "RES-1", rating: 9, status: "met", reason: null }], p_notes: "Held on the server." });
+    stub.calls.length = 0;
+    await mount(stub);
+    expect(q('[data-testid="kind-resident"]')).not.toBeNull();
+    expect(q('[data-testid="submit-error"]')).toBeNull();
+    expect(stub.calls.filter((c) => c.name === "scorecard_get")).toHaveLength(1);
+    expect(q('[data-testid="computed-RES-1"]').textContent).toBe("Computed from: STUB QUESTION W-RES-1-a Met (10)");
+    expect(q('[data-testid="computed-RES-7"]').textContent).toBe("Computed from: no walkthrough question");
+    expect(q('[data-testid="status-RES-1-met"]').getAttribute("aria-pressed")).toBe("true");
+    expect(q('[data-testid="rating-RES-1-9"]').getAttribute("aria-pressed")).toBe("true");
+    expect(q('[data-testid="notes-resident"]').value).toBe("Held on the server.");
+    expect(q('[data-testid="basis-label"]').textContent).toBe("Based on Monday's answers");
+  });
+  it("a draft reopened on the same key also gets its saved answers back, not only the notes", async () => {
+    const stub = createScorecardStub();
+    await stub("scorecard_save", { p_scorecard_id: "sc-resident", p_answers: [{ item_code: "RES-2", rating: 5, status: "needs_attention", reason: null }] });
+    await mount(stub);
+    expect(q('[data-testid="rating-RES-2-5"]').getAttribute("aria-pressed")).toBe("true");
+    expect(q('[data-testid="status-RES-2-needs_attention"]').getAttribute("aria-pressed")).toBe("true");
+  });
+  it("no walkthrough on an existing card: the calm notice shows from the read-back too", async () => {
+    const stub = createScorecardStub({ alreadyExists: true, noWalkthrough: true });
+    await mount(stub);
+    expect(q('[data-testid="no-walkthrough"]')).not.toBeNull();
+    expect(q('[data-testid="basis-label"]')).toBeNull();
+  });
+});
