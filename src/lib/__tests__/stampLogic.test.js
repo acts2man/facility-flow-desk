@@ -274,3 +274,29 @@ describe("resume: stampSidesFromVisit and fillStampSides", () => {
     expect(out.departure).toEqual({ at: null, photo: "saved", location: "saved" });
   });
 });
+
+// ---- typed skip reason storage helpers (phone rules, 2026-12-03) -----------------------------------------------------------------
+import { skipReasonStorageKey, readStoredSkipReason, writeStoredSkipReason, clearStoredSkipReason, SKIP_REASON_STORAGE_PREFIX } from "@/lib/stampLogic";
+
+describe("skip reason storage helpers (no window here: they must be harmless)", () => {
+  const base = { walkthroughId: "wt-1", kind: "arrival", isPractice: false, guided: true };
+  it("the key names the walkthrough and the kind", () => {
+    expect(skipReasonStorageKey(base)).toBe(`${SKIP_REASON_STORAGE_PREFIX}wt-1:arrival`);
+    expect(skipReasonStorageKey({ ...base, kind: "departure" })).toBe(`${SKIP_REASON_STORAGE_PREFIX}wt-1:departure`);
+  });
+  it("there is no key (so nothing is stored) in Practice, when not guided, with no walkthrough yet, or for an unknown kind", () => {
+    expect(skipReasonStorageKey({ ...base, isPractice: true })).toBeNull();
+    expect(skipReasonStorageKey({ ...base, guided: false })).toBeNull();
+    expect(skipReasonStorageKey({ ...base, guided: undefined })).toBeNull();
+    expect(skipReasonStorageKey({ ...base, walkthroughId: undefined })).toBeNull();
+    expect(skipReasonStorageKey({ ...base, kind: "items" })).toBeNull();
+  });
+  it("with no key, read / write / clear do nothing and do not throw", () => {
+    expect(readStoredSkipReason(null)).toBe("");
+    expect(() => { writeStoredSkipReason(null, "text text text"); clearStoredSkipReason(null); }).not.toThrow();
+  });
+  it("with no browser storage at all they do nothing and do not throw", () => {
+    expect(readStoredSkipReason("k")).toBe("");
+    expect(() => { writeStoredSkipReason("k", "text text text"); clearStoredSkipReason("k"); }).not.toThrow();
+  });
+});
