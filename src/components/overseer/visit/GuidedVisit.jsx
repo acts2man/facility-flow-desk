@@ -454,7 +454,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
             <div className="flex items-center justify-between">
               <h3 className="font-semibold" data-testid="step-title">Step {stepIndex + 1} of {STEP_COUNT}: {STEPS[stepIndex].label}</h3>
               {!tipOpen && hintFor(stepRows, stepIndex) && (
-                <button type="button" className="flex items-center text-sm underline" onClick={() => setTipOpen(true)}>
+                <button type="button" className="flex items-center min-h-[44px] px-1 text-sm underline" onClick={() => setTipOpen(true)}>
                   <Lightbulb className="h-4 w-4 mr-1" /> Show tip
                 </button>
               )}
@@ -464,9 +464,9 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
               {sState === "over" ? " (over the guide; keep going if you need to)" : ""}
             </p>
             {tipOpen && hintFor(stepRows, stepIndex) && (
-              <div role="dialog" aria-label="Tip" data-testid="hint" className="rounded-md border border-yellow-300 bg-yellow-50 p-3 text-sm text-yellow-900 space-y-2">
+              <div role="note" aria-label="Tip" data-testid="hint" className="rounded-md border border-yellow-300 bg-yellow-50 p-3 text-sm text-yellow-900 space-y-2">
                 <p>{hintFor(stepRows, stepIndex)}</p>
-                <Button type="button" variant="outline" size="sm" onClick={() => setTipOpen(false)}>Got it</Button>
+                <Button type="button" variant="outline" size="sm" className="min-h-[44px]" onClick={() => setTipOpen(false)}>Got it</Button>
               </div>
             )}
           </div>

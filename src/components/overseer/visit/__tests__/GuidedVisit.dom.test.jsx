@@ -279,6 +279,17 @@ describe("answers: the save message is true", () => {
 });
 
 describe("tip popup (texts from visit_steps_get)", () => {
+  it("the tip is an inline labeled note, not a dialog, and its two buttons are at least 44px tall (min-h-[44px])", async () => {
+    const r = await realVisitToVisitPhase();
+    const hint = byTid(r.host, "hint");
+    expect(hint.getAttribute("role")).toBe("note");
+    expect(hint.getAttribute("aria-label")).toBe("Tip");
+    expect(r.host.querySelector('[role="dialog"]')).toBeNull();
+    expect(button(r.host, "Got it").className).toContain("min-h-[44px]");
+    await click(r.host, "Got it");
+    expect(button(r.host, "Show tip").className).toContain("min-h-[44px]");
+    r.unmount();
+  });
   it("opens by itself at the start of each step with that step's text; Got it closes it; Show tip opens it again", async () => {
     const r = await realVisitToVisitPhase();
     for (let i = 0; i < 5; i++) {
