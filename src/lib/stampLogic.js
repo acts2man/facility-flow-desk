@@ -1,9 +1,17 @@
 // Arrival and departure stamp rules (SLICE2 contract v1.5, addendum V1). Pure: no React, no network, no browser globals at import.
 // Owner: Stamp chat. Troy's decisions of 2026-12-03 are quoted where a rule comes from one.
 
-/** Troy, 2026-12-03: "A skip reason needs at least 10 characters after trimming spaces. Use one constant." */
+/**
+ * Troy, 2026-12-03: "A skip reason needs at least 10 characters after trimming spaces. Use one constant."
+ * Visit-DB (REPORTED, its changes list item 10): at least 10 after trimming whitespace, at most 500. String.trim() also removes U+00A0, which
+ * the database counts as blank.
+ */
 export const MIN_SKIP_REASON_CHARS = 10;
-export const skipReasonOk = (text) => String(text ?? "").trim().length >= MIN_SKIP_REASON_CHARS;
+export const MAX_SKIP_REASON_CHARS = 500;
+export const skipReasonOk = (text) => {
+  const n = String(text ?? "").trim().length;
+  return n >= MIN_SKIP_REASON_CHARS && n <= MAX_SKIP_REASON_CHARS;
+};
 
 /** The note under the photo button in the guided visit, for BOTH the arrival and the departure photo (Troy, 2026-12-03). */
 export const STAMP_PHOTO_NOTE = "Front door or outside only. No residents or staff in the photo.";
@@ -86,4 +94,31 @@ export function readLocation(geo, { timeoutMs = LOCATION_TIMEOUT_MS } = {}) {
       );
     } catch { done({ ok: false }); }
   });
+}
+
+/**
+ * visit_get -> how each stamp was made (Visit-DB's block): { arrival: { photo, location }, departure: { photo, location } }, or null when there is
+ * no visit row to read (Practice answers practice:true; a walkthrough stamped before the visit table existed answers no_visit).
+ * A stamped side that was not skipped is 'saved': visit_get does not return the photo path, so that is INFERRED from "not skipped".
+ */
+export function stampSidesFromVisit(r) {
+  const v = r && r.ok && !r.practice ? r.visit : null;
+  if (!v) return null;
+  const loc = (l) => (l?.result === "saved" ? "saved" : l?.result === "location_off" ? "location_off" : null);
+  const photo = (at, skipped) => (at ? (skipped ? "skipped" : "saved") : null);
+  return {
+    arrival: { photo: photo(v.arrival_at, v.arrival_skipped), location: loc(v.arrival_location) },
+    departure: { photo: photo(v.departure_at, v.departure_skipped), location: loc(v.departure_location) },
+  };
+}
+
+/** Fills only the photo and location that are still null, so a late answer never overwrites something recorded in the meantime. */
+export function fillStampSides(value, sides) {
+  let next = { ...emptyStamps(), ...(value || {}) };
+  for (const kind of KINDS) {
+    const cur = { ...emptySide(), ...(next[kind] || {}) };
+    const add = sides?.[kind] || {};
+    next = { ...next, [kind]: { ...cur, photo: cur.photo ?? add.photo ?? null, location: cur.location ?? add.location ?? null } };
+  }
+  return next;
 }

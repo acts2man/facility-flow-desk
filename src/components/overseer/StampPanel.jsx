@@ -4,7 +4,7 @@ import { Textarea } from "@/components/ui/textarea";
 import PhotoCapture from "./PhotoCapture";
 import useStampPanel from "@/hooks/useStampPanel";
 import {
-  KIND_TEXT, MIN_SKIP_REASON_CHARS, SKIP_LABEL, SKIP_REASON_QUESTION, SKIP_FLAGGED_NOTE, TAKE_PHOTO_INSTEAD, PHOTO_SKIPPED_TEXT,
+  KIND_TEXT, MIN_SKIP_REASON_CHARS, MAX_SKIP_REASON_CHARS, SKIP_LABEL, SKIP_REASON_QUESTION, SKIP_FLAGGED_NOTE, TAKE_PHOTO_INSTEAD, PHOTO_SKIPPED_TEXT,
 } from "@/lib/stampLogic";
 
 /**
@@ -53,6 +53,7 @@ export default function StampPanel(props) {
             value={s.reason}
             onChange={(e) => s.setReason(e.target.value)}
             rows={3}
+            maxLength={MAX_SKIP_REASON_CHARS}
             disabled={s.busy}
           />
           <p className="text-xs text-muted-foreground">At least {MIN_SKIP_REASON_CHARS} characters. {SKIP_FLAGGED_NOTE}</p>
