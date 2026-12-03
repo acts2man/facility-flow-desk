@@ -79,6 +79,27 @@ describe("PersonRows alone, with no walkthrough around it", () => {
   });
 });
 
+describe("phone sizes (class tokens; jsdom has no layout, so the pixel result is Tailwind's: h-11 = 44px, h-12 = 48px)", () => {
+  const has = (el, ...tokens) => tokens.every((t) => el.className.split(/\s+/).includes(t));
+  it("PersonRows: name box 44px tall with 16px text, Remove 44px, Add another person 48px", async () => {
+    await act(async () => {
+      root.render(<PersonRows rows={[{ key: "i#a", resident_label: "", saved: false }]} renderFields={() => null} onAdd={() => {}} onRemove={() => {}} onChangeName={() => {}} onCommitName={() => {}} />);
+    });
+    const name = host.querySelector("[data-row-key] input");
+    expect(has(name, "h-11", "text-base", "md:text-base")).toBe(true);
+    const btn = (label) => Array.from(host.querySelectorAll("button")).find((b) => b.textContent.trim() === label || b.getAttribute("aria-label") === label);
+    expect(has(btn("Remove person 1"), "h-11")).toBe(true);
+    expect(has(btn("Add another person"), "h-12")).toBe(true);
+  });
+  it("AnswerFields: the status buttons stay 48px and the Unsafe right now row is at least 44px tall", async () => {
+    await act(async () => { root.render(<AnswerFields item={{ id: "x", photo_requirement: "optional" }} answer={{}} onChange={() => {}} />); });
+    const unsafe = Array.from(host.querySelectorAll("label")).find((l) => l.textContent.includes("Unsafe right now?"));
+    expect(has(unsafe, "min-h-[44px]")).toBe(true);
+    expect(has(unsafe.querySelector("input"), "h-5", "w-5")).toBe(true);
+    for (const b of Array.from(host.querySelectorAll("button")).filter((x) => ["Met", "Needs attention", "Not met", "N/A"].includes(x.textContent.trim()))) expect(has(b, "h-12")).toBe(true);
+  });
+});
+
 describe("useWalkthroughAnswers alone, with a fake save function", () => {
   function Harness({ saveFn, onApi, walkthroughId = "wt-9", persistDraft }) {
     const api = useWalkthroughAnswers({ walkthroughId, clientKey: "reuse-key", saveFn, ...(persistDraft === undefined ? {} : { persistDraft }) });

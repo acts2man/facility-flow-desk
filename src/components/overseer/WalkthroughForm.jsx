@@ -38,7 +38,7 @@ export default function WalkthroughForm({ facilityId = null, isPractice = false,
   // The answers, the on-phone draft and the save queue (the hook has no screen of its own).
   const {
     answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, discardDraft,
-  } = useWalkthroughAnswers({ walkthroughId: wt?.id, clientKey, saveFn: saveAnswers });
+  } = useWalkthroughAnswers({ walkthroughId: wt?.id, clientKey, saveFn: saveAnswers, persistDraft: !isPractice }); // Practice stores nothing on the phone
   const [open, setOpen] = useState({});
   const [step, setStep] = useState("start"); // start | arrival | items | departure | review | done
   const [busy, setBusy] = useState(false);
