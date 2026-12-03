@@ -174,9 +174,13 @@ export function residentsToArray(residents, items = null) {
   const known = new Set((items || []).map((i) => i.code));
   const out = [];
   for (const r of residents || []) {
-    if (r.left || !r.status) continue; // a resident on hospital hold who was never tapped is not sent: the database defaults her to Yes
-    const entry = { resident_id: r.resident_id, status: r.status, note: r.note ? r.note : null };
-    if (isFlagged(r.status)) {
+    if (r.left) continue;
+    // a resident on hospital hold who was never tapped counts as Yes. She is sent only when she carries a notice, so the notice is not lost.
+    const heldDefault = !r.status && r.on_hold && (r.notices || []).some(noticeComplete);
+    if (!r.status && !heldDefault) continue;
+    const status = r.status || "met";
+    const entry = { resident_id: r.resident_id, status, note: r.note ? r.note : null };
+    if (isFlagged(status)) {
       const issues = [];
       for (const [code, on] of Object.entries(r.ticks || {})) if (on && (!items || known.has(code)) && !(r.na_codes || []).includes(code)) issues.push({ item_code: code });
       for (const m of r.meds || []) {
@@ -195,6 +199,10 @@ export function residentsToArray(residents, items = null) {
 }
 
 const active = (residents) => (residents || []).filter((r) => !r.left);
+/** The names of the residents still to answer (a resident on hospital hold counts as Yes and is not listed). */
+export function unansweredNames(residents) {
+  return active(residents).filter((r) => !r.status && !r.on_hold).map((r) => r.resident_name);
+}
 /** Residents with no answer yet. */
 export function missingResidents(residents) { return active(residents).filter((r) => !r.status && !r.on_hold).map((r) => r.resident_id); }
 /** Residents answered Needs attention or No who carry no problem yet (no task is ever blank). */

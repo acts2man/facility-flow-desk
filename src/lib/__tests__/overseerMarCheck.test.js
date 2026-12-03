@@ -4,7 +4,7 @@ import path from "node:path";
 import {
   STATUS_ORDER, STATUS_LABELS, capitalizeFirst, mondayOf, residentsFromServer, residentsToArray, setStatus, toggleTick, addMed, updateMed, removeMed,
   missingResidents, missingIssues, hasIncompleteMed, medComplete, canSubmit, counts, resultStatus, problemCount, submitSummary, parseDays, statusFromDays,
-  DAYS_MET_AT, DAYS_URGENT_MAX, DAYS_MAX, NOTICE_MAX, addNotice, updateNotice, removeNotice, noticeComplete, noticeProblem,
+  DAYS_MET_AT, DAYS_URGENT_MAX, DAYS_MAX, NOTICE_MAX, addNotice, updateNotice, removeNotice, noticeComplete, noticeProblem, unansweredNames,
 } from "@/components/overseer/marcheck/marCheckLogic";
 import {
   setMarCheckTransport, marCheckItemsList, marCheckStart, marCheckSave, marCheckSubmit, marCheckHomeResidents, normalizeError,
@@ -168,6 +168,26 @@ describe("the 15 to 21 day notice", () => {
   });
   it("the screen's 21 and the database's are the same number", () => {
     expect(read("supabase/migrations/20261203163000_mar_check.sql")).toContain(`language sql immutable set search_path = public as $$ select ${NOTICE_MAX} $$;`);
+  });
+});
+
+describe("polish", () => {
+  it("names who is still to answer; a resident on hospital hold is not listed", () => {
+    const r = roster().map((x) => (x.resident_id === B ? { ...x, on_hold: true } : x));
+    expect(unansweredNames(r)).toEqual(["Alder Test"]);
+    expect(unansweredNames(setStatus(r, A, "met"))).toEqual([]);
+  });
+  it("an unanswered held resident with a notice is sent as Yes so the notice is not lost; without one she is not sent", () => {
+    let r = roster().map((x) => (x.resident_id === B ? { ...x, on_hold: true, na_codes: ["MAR6", "MAR7"] } : x));
+    expect(residentsToArray(r)).toEqual([]);
+    r = addNotice(r, B); r = updateNotice(r, B, r[1].notices[0].key, { medication_name: "M", days: "16" });
+    expect(residentsToArray(r)).toEqual([{ resident_id: B, status: "met", note: null, notices: [{ medication_name: "M", days: 16, order_now: false }] }]);
+  });
+  it("a held resident cannot tick checks 6 or 7", () => {
+    let r = roster().map((x) => (x.resident_id === B ? { ...x, on_hold: true, na_codes: ["MAR6", "MAR7"] } : x));
+    r = setStatus(r, B, "needs_attention");
+    r = toggleTick(toggleTick(r, B, "MAR6"), B, "MAR3");
+    expect(r[1].ticks).toEqual({ MAR3: true });
   });
 });
 

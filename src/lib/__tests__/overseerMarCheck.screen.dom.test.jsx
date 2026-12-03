@@ -48,6 +48,7 @@ describe("MarCheckPage", () => {
     for (const c of cards()) expect([...c.querySelectorAll("button")].map((b) => b.textContent).slice(0, 3)).toEqual(["Yes", "Needs attention", "No"]);
     expect(bottom("Submit").disabled).toBe(true);
     expect(host.textContent).toContain("0 of 2 residents answered");
+    expect(host.querySelector('[data-testid="still-to-answer"]').textContent).toBe("Still to answer: Alder Test, Birch Test.");
   });
   it("Needs attention or No opens the eleven-check tick list (check 5 typed); Yes shows none", async () => {
     const { transport } = createMarCheckStub(); setMarCheckTransport(transport);
