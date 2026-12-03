@@ -40,7 +40,7 @@ vi.mock("@/lib/overseerPortalApi", () => {
       return fail("stampArrival") || { ok: true, arrival_at: new Date(sent + rpc.latencyMs / 2 + rpc.skewMs).toISOString() };
     },
     stampDeparture: async (...a) => { log("stampDeparture", a); return fail("stampDeparture") || { ok: true, departure_at: new Date(Date.now() + rpc.skewMs).toISOString() }; },
-    saveAnswers: async (...a) => { log("saveAnswers", a); return { ok: true }; },
+    saveAnswers: async (...a) => { log("saveAnswers", a); return fail("saveAnswers") || { ok: true }; },
     submitWalkthrough: async (...a) => { log("submitWalkthrough", a); return fail("submitWalkthrough") || { ok: true, tasks_created: 0, urgent_alerts: 0 }; },
   };
 });
@@ -197,6 +197,35 @@ describe("Monday: Next step only saves the step time (CLOSE_STEP_TASKS_ON_NEXT i
     expect(names()).toContain("submitWalkthrough");
     expect(closeCalls()).toEqual([]);
     expect(text(r.host)).toContain("Visit finished");
+    r.unmount();
+  });
+});
+
+const realWait = async (ms) => { await act(async () => { await new Promise((res) => setTimeout(res, ms)); }); };
+
+describe("answers: the save message is true", () => {
+  async function toItems() {
+    const r = await realVisitToVisitPhase();
+    await click(r.host, "Next step"); // step 2: the walkthrough items
+    return r;
+  }
+  it("a failed save says it is NOT saved and never claims it is kept on the phone", async () => {
+    const r = await toItems();
+    rpc.failNext = "saveAnswers";
+    await act(async () => { byTid(r.host, "item-i1").click(); }); await flush();
+    await realWait(900); // past the 800 ms autosave delay (setTimeout is not faked in this file)
+    expect(rpc.calls.filter((c) => c.name === "saveAnswers")).toHaveLength(1);
+    expect(text(r.host)).toContain("Not saved yet. Check your signal and tap again.");
+    expect(text(r.host)).not.toMatch(/on this phone|Will retry/);
+    expect(Object.keys(window.localStorage).some((k) => /draft/i.test(k))).toBe(false); // nothing is kept on the phone
+    r.unmount();
+  });
+  it("a save that works says Saved", async () => {
+    const r = await toItems();
+    await act(async () => { byTid(r.host, "item-i1").click(); }); await flush();
+    await realWait(900);
+    expect(text(r.host)).toMatch(/Saved/);
+    expect(text(r.host)).not.toContain("Not saved yet");
     r.unmount();
   });
 });

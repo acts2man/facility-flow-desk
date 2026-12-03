@@ -129,7 +129,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     setSaveState("Saving...");
     const r = await saveAnswers(id, patch);
     if (r?.ok) { dirty.current = {}; setSaveState("Saved"); return true; }
-    setSaveState("Saved on this phone. Will retry.");
+    setSaveState("Not saved yet. Check your signal and tap again."); // nothing is kept on this phone: the next change or Next step / Record departure tries again
     return false;
   }, [isPractice]);
 
