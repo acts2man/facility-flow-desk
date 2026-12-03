@@ -218,6 +218,30 @@ describe("guided: photo recorded", () => {
   });
 });
 
+describe("guided: departure skip when the arrival has no visit row (no_visit), through the real seam", () => {
+  const SENTENCE = "There is no visit yet. (stand-in sentence)";
+  const arrived = () => ({ ...emptyStamps(), arrival: { at: AT_A, photo: "saved", location: null } });
+  it("shows the database's sentence, records nothing, calls nothing else, keeps the typed reason, and lets her try again", async () => {
+    restore(); // use the real stampApi (the file's beforeEach had put spies in its place); portal.rpc stands in for the database
+    const real = portal.rpc;
+    portal.rpc = vi.fn(async (name, args) => (
+      name === "visit_skip_departure" ? { data: { ok: false, code: "no_visit", error: SENTENCE }, error: null } : real(name, args)
+    ));
+    const g = geo("ok");
+    await mount({ kind: "departure", initial: arrived(), geolocation: g });
+    await click("Skip the photo");
+    await type("Phone had no signal at the door");
+    await click("Record departure without photo");
+
+    expect(q('[role="alert"]').textContent).toBe(SENTENCE);                      // the sentence reaches the screen unchanged
+    expect(calls).toHaveLength(0);                                               // nothing recorded: no onChange at all
+    expect(text()).not.toContain("Photo skipped.");
+    expect(portal.rpc.mock.calls.map((c) => c[0])).toEqual(["visit_skip_departure"]); // no location store, no stamp, no fallback read
+    expect(localStorage.getItem("stamp-skip-reason:wt-1:departure")).toBe("Phone had no signal at the door"); // not saved, so still kept
+    expect(button("Record departure without photo").disabled).toBe(false);       // she can try again
+  });
+});
+
 describe("guided: skipping the photo", () => {
   it("needs 10 characters after trimming; the button stays off until then", async () => {
     await mount({ geolocation: geo("ok") });

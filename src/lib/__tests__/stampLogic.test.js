@@ -195,6 +195,22 @@ describe("stampApi: the only seam, wired to Visit-DB's block (names REPORTED, no
     expect(await stampApi.saveLocation("arrival", "wt-1", { status: "location_off" })).toEqual({ ok: false, code: "no_visit", error: "There is no visit yet." });
   });
 
+  it("visit_skip_departure answers no_visit for an arrival stamped before the visit migration (no visit row): code and sentence pass through, nothing else is called", async () => {
+    // The sentence is a stand-in: Visit-DB's block lists the CODE no_visit for this function but not its wording, so the test checks that
+    // whatever sentence the database sends is passed on untouched.
+    const SENTENCE = "There is no visit yet. (stand-in sentence)";
+    sb.rpc.mockResolvedValueOnce(ok({ ok: false, code: "no_visit", error: SENTENCE }));
+    const r = await stampApi.skipStamp("departure", "wt-1", "no signal at the door");
+    expect(r).toEqual({ ok: false, code: "no_visit", error: SENTENCE });
+    expect(sb.rpc.mock.calls).toEqual([["visit_skip_departure", { p_walkthrough_id: "wt-1", p_reason: "no signal at the door" }]]);
+    expect(r.at).toBeUndefined(); // nothing looks like a recorded time
+  });
+  it("the same answer for the photo path is not special-cased: stampWithPhoto('departure') only ever calls the Slice 1 function", async () => {
+    sb.rpc.mockResolvedValueOnce(ok({ ok: true, departure_at: "D" }));
+    expect(await stampApi.stampWithPhoto("departure", "wt-1", "wt-1/b.jpg")).toEqual({ ok: true, at: "D" });
+    expect(sb.rpc.mock.calls.map((c) => c[0])).toEqual(["walkthrough_stamp_departure"]);
+  });
+
   it("a refusal's code and sentence pass through; a raised error's text reaches the screen unchanged (the over-time trigger, 22023)", async () => {
     sb.rpc.mockResolvedValueOnce(ok({ ok: false, code: "reason_too_short", error: "Write a little more." }));
     expect(await stampApi.skipStamp("arrival", "wt-1", "123456789")).toEqual({ ok: false, code: "reason_too_short", error: "Write a little more." });
