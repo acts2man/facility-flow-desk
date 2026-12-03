@@ -1,0 +1,110 @@
+PASS A0 scratch table DDL runs as the connector-like owner (not superuser) | ('sbadmin', False)
+PASS A1 table is UNLOGGED, RLS on, zero policies | (True, 'u', 0)
+PASS A2-anon anon is refused on select/insert/delete/truncate (42501) | {'select': '42501', 'insert': '42501', 'delete': '42501', 'truncate': '42501'}
+PASS A2-authenticated authenticated is refused on select/insert/delete/truncate (42501) | {'select': '42501', 'insert': '42501', 'delete': '42501', 'truncate': '42501'}
+PASS A2-service_role service_role is refused on select/insert/delete/truncate (42501) | {'select': '42501', 'insert': '42501', 'delete': '42501', 'truncate': '42501'}
+PASS A3 owner can read and write (RLS on, no policy, owner bypasses) | 
+PASS B0 all synthetic pieces stored, each echoes (seq, bytes, md5) | 11 pieces
+PASS B1 synthetic 420 KB: glue runs the whole multi-statement text and ends in its planned error | P0001 0.08s, error 22111 B
+PASS B2 same SQLSTATE and byte-identical message as sending the 420 KB in ONE call (today's way) | direct 0.04s, error 22093 B vs glue 22111 B
+PASS B3 nothing persisted by either run (marker table, 265 functions gone) | (False, 0)
+PASS B4 REAL overseer batch (400,343 B, 35 segments): glue == direct, both pass the 35-file integrity check, then stop at file 1 (live base tables absent locally) | P0001 35 MATCH lines
+PASS C1 text cut before the planned error + glue WITHOUT its own final raise: the DEFERRED COMMIT TRIGGER blocks the commit | P0001: COMMIT BLOCKED: the planned final error never ran, so nothing was allowed to commit
+PASS C2 same text, glue WITH its final raise: refused, nothing persisted | GLUE: the batch returned without its planned final error. Rolled back.
+PASS C3 parity: the same cut text sent as ONE call (today's way) is also stopped by the commit trigger | COMMIT BLOCKED: the planned final error never ran, so nothing was allowed to commit
+PASS C4 CONTROL: unguarded text + glue without final raise DOES commit (so C1/C3 'nothing persisted' is a real observation) | None
+PASS C5 inner integrity guard still fires through the glue: altered file refused, NOTHING ran | INTEGRITY GUARD FAILED - NOTHING WAS RUN. Text that differs from its file: s01_marker 
+PASS D0 piece 3 really contains multibyte characters (so the look-alike case is real) | 39948 bytes / 39833 chars
+PASS D1 typed text differs (one character changed) -> rejected, nothing stored | 23514
+PASS D1 typed text differs (one line dropped) -> rejected, nothing stored | 23514
+PASS D1 typed text differs (final newline lost) -> rejected, nothing stored | 23514
+PASS D1 typed text differs (last 100 bytes cut) -> rejected, nothing stored | 23514
+PASS D1 typed text differs (tab/space or CRLF drift) -> rejected, nothing stored | 23514
+PASS D1 typed text differs (multibyte char -> ASCII look-alike) -> rejected, nothing stored | 23514
+PASS D1 typed text differs (two characters swapped) -> rejected, nothing stored | 23514
+PASS D2 right text, wrong md5 typed -> rejected (safe failure: retype only that md5) | 23514
+PASS D3 right text, wrong byte length typed -> rejected | 23514
+PASS D4 md5 in upper case -> rejected by format check | 23514
+PASS D5 the exact text is accepted | stored
+PASS D6 sending the same piece again -> duplicate key (a retry cannot double-store) | 23505
+PASS D7 seq 0 refused | 23514
+PASS D7 seq 1000 refused | 23514
+PASS E1 missing piece 4 -> refused naming 4, nothing ran | GLUE REFUSED - NOTHING WAS RUN. Pieces missing or different from the manifest: 4 
+PASS E2 pieces 2 and 3 swapped (each still self-consistent) -> refused naming 2 3, nothing ran | GLUE REFUSED - NOTHING WAS RUN. Pieces missing or different from the manifest: 2 3 
+PASS E3 extra piece N+1 stored -> refused, nothing ran | GLUE REFUSED - NOTHING WAS RUN. Extra pieces stored for batch synth400: 12
+PASS E4 piece 5 stored under another batch id -> counted missing, refused | GLUE REFUSED - NOTHING WAS RUN. Pieces missing or different from the manifest: 5 
+PASS E5 piece 5 edited at rest with its md5/length also edited (passes the table's CHECK) -> glue still refuses, nothing ran | GLUE REFUSED - NOTHING WAS RUN. Pieces missing or different from the manifest: 5 
+PASS E6 glue typed with a wrong whole-text md5 -> refused, nothing ran | GLUE REFUSED - NOTHING WAS RUN. Whole text is 420309 bytes md5 e63f51ef4fd60be26
+PASS E6 glue typed with a wrong whole-text length -> refused, nothing ran | GLUE REFUSED - NOTHING WAS RUN. Whole text is 420309 bytes md5 e63f51ef4fd60be26
+PASS E7 after all those refusals the untouched pieces still run (nothing was consumed or damaged) | P0001
+PASS E8 stale pieces from an earlier cut of the same batch id: new manifest refuses the old pieces | GLUE REFUSED - NOTHING WAS RUN. Pieces missing or different from the manifest: 1 2 3 4 5 6 7 8 9 10 
+PASS F1 after a stopped chat, the read-only status query lists exactly the pieces stored and intact | stored 1..6
+PASS F2 resuming chat re-sending an already stored piece is refused, not duplicated | 23505
+PASS F3 final call with only 6 of N pieces -> refused naming 7..N, nothing ran | GLUE REFUSED - NOTHING WAS RUN. Pieces missing or different from the manifest: 7 8 9 10 11 
+PASS F4 after sending only the missing pieces, the run completes | P0001
+PASS F5 backend killed mid-run of a 420 KB batch: nothing persisted, pieces intact, table still usable | 11 pieces intact; server closed the connection unexpectedly
+PASS F6 statement_timeout inside the glue call stops a runaway 420 KB batch; nothing persisted | 57014 after 2.0s
+PASS F7 ...and the error text the chat receives stays small (no 420 KB statement in CONTEXT) | error 184 B
+PASS L1 chunk_batch.py refuses text with its own top-level BEGIN/ROLLBACK (cannot run inside the glue) | REFUSED: the text has top-level transaction control, which cannot run inside the glue's EXECUTE: begin; rollba
+PASS L2 ...and if forced through anyway, PostgreSQL itself refuses it and nothing persists (so the refusal is not just a lint) | 0A000: EXECUTE of transaction commands is not implemented
+PASS L3 the real overseer batch and the synthetic batch pass the transaction-control check | both were chunked above without the override
+PASS M1 canary (tab, multibyte, backslash, $$, quotes, %, trailing spaces, blank lines, 1.9 KB line) arrives byte-exact; it is a read-only select (no write) | (True, 2120)
+PASS M2 canary reports canary_intact = false if the connector would do this in transit: tabs turned into spaces | (False, 2123)
+PASS M2 canary reports canary_intact = false if the connector would do this in transit: trailing spaces stripped | (False, 2117)
+PASS M2 canary reports canary_intact = false if the connector would do this in transit: multibyte NFC->ASCII | (False, 2119)
+PASS M2 canary reports canary_intact = false if the connector would do this in transit: blank lines collapsed | (False, 2118)
+PASS M2 canary reports canary_intact = false if the connector would do this in transit: CRLF line ends | (False, 2128)
+SUITE FAILS: []
+PASS H1 creating the scratch table adds exactly these fingerprint items to public (and removes none) | 13 items: col:zz_batch_piece.batch_id; col:zz_batch_piece.body; col:zz_batch_piece.piece_bytes; col:zz_batch_piece.piece_md5; col:zz_batch_piece.seq; con:zz_
+PASS H2 400,343 B of pieces stored: size on disk (table+toast+index) | total 204800 B (heap 8192, toast 122880, pk index 24576), i.e. 0.51 x the raw text; pglz-compressed
+PASS H3 WAL written by storing the pieces: unlogged vs an ordinary table | unlogged 440 B, logged 125784 B
+PASS H4 the rolled-back RUN writes about the same WAL either way (catalog rows of the 265 temporary functions); the glue adds nothing of its own | direct 927864 B, glue 920312 B
+PASS H5 DELETE alone does not give the space back (dead rows stay until vacuum) | before delete 204800 B, after delete 204800 B
+PASS H6 TRUNCATE returns the data space at once (only empty index/toast-index pages remain) | 32768 B
+PASS H7 after DROP the public fingerprint is identical to before the method was used | 0 items before, 0 after, diff []
+PASS H8 after DROP the catalog row counts (pg_class, pg_attribute, pg_type, pg_constraint, pg_index, pg_depend, pg_namespace) equal the 'before' counts | before (413, 3108, 613, 112, 164, 1706, 4) after (413, 3108, 613, 112, 164, 1706, 4)
+PASS H9 no stray object left behind (toast, type, sequence, stats) | 
+PASS J1 TODAY (multi-statement call): a `set local statement_timeout` in the text applies to the statements after it | 57014 after 1.0s
+PASS J2 INSIDE the glue (EXECUTE within one DO): a `set local statement_timeout` in the text does NOT shorten the already-running DO (this is why the glue sets the cap BEFORE the DO) | ok after 2.0s
+PASS J3 a cap set before the DO does apply to everything run inside it | 57014 after 1.0s
+PASS G1 max piece 20 KB: 22 pieces all stored, glue runs the full 420 KB batch | largest call 20197 B, 25 calls in total, store 0.08s
+PASS G1 max piece 30 KB: 15 pieces all stored, glue runs the full 420 KB batch | largest call 30191 B, 18 calls in total, store 0.05s
+PASS G1 max piece 40 KB: 11 pieces all stored, glue runs the full 420 KB batch | largest call 40197 B, 14 calls in total, store 0.04s
+PASS G1 max piece 50 KB: 9 pieces all stored, glue runs the full 420 KB batch | largest call 50192 B, 12 calls in total, store 0.04s
+PASS G1 max piece 60 KB: 8 pieces all stored, glue runs the full 420 KB batch | largest call 60180 B, 11 calls in total, store 0.03s
+PASS G1 max piece 80 KB: 6 pieces all stored, glue runs the full 420 KB batch | largest call 80182 B, 9 calls in total, store 0.03s
+PASS G1 max piece 100 KB: 5 pieces all stored, glue runs the full 420 KB batch | largest call 100172 B, 8 calls in total, store 0.03s
+PASS G1 max piece 150 KB: 3 pieces all stored, glue runs the full 420 KB batch | largest call 150192 B, 6 calls in total, store 0.02s
+PASS G1 max piece 200 KB: 3 pieces all stored, glue runs the full 420 KB batch | largest call 200120 B, 6 calls in total, store 0.02s
+PASS G1 max piece 420 KB: 2 pieces all stored, glue runs the full 420 KB batch | largest call 420125 B, 5 calls in total, store 0.02s
+PASS K1 after a crash (immediate stop) the UNLOGGED scratch table is empty but still exists; an ordinary table keeps its rows | before (11, 11), after (0, 11)
+PASS K2 the glue run against the emptied table is refused cleanly (all pieces missing), nothing ran | GLUE REFUSED - NOTHING WAS RUN. Pieces missing or different from the manifest: 1
+FAILS []
+PASS LO1 all 11 pieces stored with NO table and NO DDL (no relation added to public, catalog counts unchanged) | 11 large objects; catalog counts (413, 3108, 613, 112, 164, 1706) unchanged
+PASS LO2 footprint of 420 KB of pieces: pg_largeobject pages and WAL (large objects are always WAL-logged) | pg_largeobject 589824 B total (2 KB pages, NOT compressed; a non-superuser owner cannot even count its rows), metadata 24576 B; WAL 464840 B
+PASS LO3 glue (large-object store) runs the 420 KB batch: same SQLSTATE and message as one direct call; nothing persisted | P0001 0.05s, error 22111 B
+PASS LO4 REAL overseer batch via the large-object glue == direct call (35 segments MATCH, stops at file 1 locally) | P0001
+PASS LO5 typed text differs (one character changed) -> rejected, no large object created | PIECE 3 REJECTED: text received is 39948 bytes m
+PASS LO5 typed text differs (one line dropped) -> rejected, no large object created | PIECE 3 REJECTED: text received is 39862 bytes m
+PASS LO5 typed text differs (final newline lost) -> rejected, no large object created | PIECE 3 REJECTED: text received is 39947 bytes m
+PASS LO5 typed text differs (last 100 bytes cut) -> rejected, no large object created | PIECE 3 REJECTED: text received is 39848 bytes m
+PASS LO5 typed text differs (multibyte -> ASCII) -> rejected, no large object created | PIECE 3 REJECTED: text received is 39943 bytes m
+PASS LO5 typed text differs (two characters swapped) -> rejected, no large object created | PIECE 3 REJECTED: text received is 39948 bytes m
+PASS LO6 the exact text is accepted | stored
+PASS LO7 sending the same piece again is refused (large object already exists) | duplicate key value violates unique constraint "pg_largeobje
+PASS LO8 missing piece 4 -> refused naming 4, nothing ran | GLUE REFUSED - NOTHING WAS RUN. Pieces missing or different from the manifest: 4 
+PASS LO9 pieces 2 and 3 swapped -> refused naming 2 3, nothing ran | GLUE REFUSED - NOTHING WAS RUN. Pieces missing or different from the manifest: 2 3 
+PASS LO10 an extra piece in the range -> refused, nothing ran | GLUE REFUSED - NOTHING WAS RUN. Extra pieces stored in the range 880000001..880000999
+PASS LO11 one byte changed inside stored piece 5 -> refused naming 5 (md5 re-checked at run time) | GLUE REFUSED - NOTHING WAS RUN. Pieces missing or different from the manifest: 5 
+PASS LO12 after all those refusals the clean pieces still run | P0001
+PASS LO13 commit guard through the large-object glue: cut text + no glue final raise -> COMMIT BLOCKED, nothing persisted | COMMIT BLOCKED: the planned final error never ran, so nothing was allo
+PASS LO14 integrity guard through the large-object glue: altered file refused, NOTHING ran | INTEGRITY GUARD FAILED - NOTHING WAS RUN. Text that differs from its file: s01_m
+PASS LO15 anon / authenticated / service_role cannot READ, DELETE or OVERWRITE a stored piece (42501) | {'anon': ['42501', '42501', '42501'], 'authenticated': ['42501', '42501', '42501'], 'service_role': ['42501', '42501', '42501']}
+PASS LO15b FINDING: any role CAN create a large object (PUBLIC may execute lo_from_bytea): it can only squat on a number in our range (our store then refuses with duplicate key), it cannot read or change ours | anon created one: True
+PASS LO16 backend killed mid-run: nothing persisted, all pieces still stored | 11 pieces
+PASS LO17 statement timeout stops the run; error text stays small | 57014, error 184 B
+PASS LO18 after a crash (immediate stop) the large-object pieces are STILL stored (logged), unlike the unlogged table | 11 pieces
+PASS LO19 read-only status query lists stored pieces with their md5 for resuming | 11 rows
+PASS LO20 cleanup: lo_unlink removes every piece; no large object left and catalog counts equal 'before' | pg_largeobject still 5824512 B on disk until vacuum
+SUITE FAILS: []
+TOTAL: PASS 106 FAIL 0
