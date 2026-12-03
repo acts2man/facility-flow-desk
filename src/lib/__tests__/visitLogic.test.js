@@ -122,6 +122,9 @@ describe("Next step", () => {
     expect(nextStepIndex(4)).toBeNull();
     expect(nextStepIndex(-1)).toBeNull();
   });
+  it("step keys match Visit-DB's: step 4 is encourage_and_train", () => {
+    expect(STEPS.map((s) => s.key)).toEqual(["greeting", "walkthrough", "huddle", "encourage_and_train", "write_up"]);
+  });
   it("the five steps are the locked ones, in order", () => {
     expect(STEPS.map((s) => s.label)).toEqual(["Greeting", "Walkthrough", "Caregiver huddle", "Coach and train", "Write it down and send"]);
   });

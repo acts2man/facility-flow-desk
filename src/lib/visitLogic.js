@@ -20,7 +20,7 @@ export const STEPS = [
   { key: "greeting", label: "Greeting" },
   { key: "walkthrough", label: "Walkthrough" },
   { key: "huddle", label: "Caregiver huddle" },
-  { key: "coach", label: "Coach and train" },
+  { key: "encourage_and_train", label: "Coach and train" }, // key set by Visit-DB; the on-screen label is still open (contract line 245 says coach, the V2 headline says encourage)
   { key: "write_up", label: "Write it down and send" },
 ];
 export const STEP_COUNT = STEPS.length;
