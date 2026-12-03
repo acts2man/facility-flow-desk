@@ -214,6 +214,7 @@ import {
   taskAttachmentEntry,
 } from "@/lib/taskErrorReview";
 import AttachmentPicker from "@/components/support/AttachmentPicker";
+import { TASK_ATTACHMENT_ACCEPT, taskAttachmentProblem } from "@/lib/taskAttachments";
 import ConfirmCorrectionDialog from "@/components/tasks/ConfirmCorrectionDialog";
 import {
   CORRECTION_NEEDED_LABEL,
@@ -777,13 +778,13 @@ export default function Tasks() {
           ? departmentRoute.user.id
           : form.assigned_to;
 
-      // Possible correction only: screenshots / files picked on the form. They
+      // Any task (not approval requests): photos, video, files / files picked on the form. They
       // are uploaded BEFORE the insert (there is no task id yet, so they go in
       // a fresh folder of the same bucket) and land on the row in the same
       // write, in the same { name, url, uploaded_at, uploaded_by } shape the
       // card "Attach" button uses. A failed upload stops the save, so a report
       // is never filed silently missing a file its author attached.
-      const attachmentFiles = isError && Array.isArray(form.attachment_files) ? form.attachment_files : [];
+      const attachmentFiles = Array.isArray(form.attachment_files) ? form.attachment_files : [];
       const attachments = [];
       if (attachmentFiles.length > 0) {
         const folder = crypto.randomUUID();
@@ -2068,6 +2069,8 @@ export default function Tasks() {
 
   const attachMutation = useMutation({
     mutationFn: async ({ task, file }) => {
+      const problem = taskAttachmentProblem(file);
+      if (problem) throw new Error(problem);
       const res = await uploadFileToSupabase(file, "uploadStaffDocument", {
         primary_entity_id: task.id,
       });
@@ -3951,6 +3954,7 @@ function CardFooterActions({ task, onAttach, onOpen, onSnooze, busy, children })
         <Paperclip className="w-3.5 h-3.5" /> Attach
         <input
           type="file"
+          accept={TASK_ATTACHMENT_ACCEPT}
           className="hidden"
           disabled={busy}
           onChange={(e) => {
@@ -6161,7 +6165,7 @@ function CreateTaskDialog({
         className="max-w-lg max-h-[90vh] overflow-y-auto"
         // Paste a screenshot anywhere in the dialog (text pastes are untouched:
         // handlePaste only swallows the event when it captured an image).
-        onPaste={isError ? (e) => pickerRef.current?.handlePaste(e) : undefined}
+        onPaste={(e) => pickerRef.current?.handlePaste(e)}
       >
         <DialogHeader>
           <DialogTitle>
@@ -6191,11 +6195,11 @@ function CreateTaskDialog({
           showErrorType={showErrorType}
         />
 
-        {/* Possible correction only: screenshots and files. Drag and drop, the
+        {/* Photos, video and files (all task types except approvals). Drag and drop, the
             Attach button, or paste a screenshot anywhere in this dialog.
             Uploaded on submit (createMutation), same bucket and entry shape
             as the card "Attach" button. 25 MB per file (AttachmentPicker). */}
-        {isError && (
+        {!isApproval && (
           <div>
             <Label>Screenshots and files <span className="text-muted-foreground text-xs">(optional)</span></Label>
             <AttachmentPicker
@@ -6203,6 +6207,8 @@ function CreateTaskDialog({
               ref={pickerRef}
               className="mt-1"
               disabled={submitting}
+              accept={TASK_ATTACHMENT_ACCEPT}
+              validate={taskAttachmentProblem}
               onReject={(message) => toast({ title: "File skipped", description: message, variant: "destructive" })}
             />
           </div>
@@ -6212,7 +6218,7 @@ function CreateTaskDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button
             disabled={!canSubmit}
-            onClick={() => onSubmit({ ...form, attachment_files: isError ? pickerRef.current?.getFiles() || [] : [] })}
+            onClick={() => onSubmit({ ...form, attachment_files: isApproval ? [] : pickerRef.current?.getFiles() || [] })}
           >
             {submitting
               ? isApproval || isError ? "Sending…" : "Creating…"
