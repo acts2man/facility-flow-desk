@@ -124,6 +124,27 @@ describe("useWalkthroughAnswers alone, with a fake save function", () => {
     expect(saveFn.mock.calls.at(-1)[1]).toEqual([expect.objectContaining({ resident_label: "Mary", status: "na" })]);
   });
 
+  it("a row removed while its save is in flight is re-sent as N/A right after (hook only)", async () => {
+    const calls = []; let release;
+    const saveFn = vi.fn((id, answers) => new Promise((resolve) => { calls.push(answers); release = () => resolve({ ok: true }); }));
+    const get = await mount(saveFn);
+    await act(async () => { get().addRow("item-r"); });
+    const k = Object.keys(get().answers).find((x) => x.startsWith("item-r#"));
+    await act(async () => { get().changeName(k, "Tom"); get().commitRowName(k); });
+    await act(async () => { get().changeRowAnswer(k, { status: "needs_attention" }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS + 50); }); // the save starts and waits
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toEqual([expect.objectContaining({ resident_label: "Tom", status: "needs_attention" })]);
+    await act(async () => { get().removeRowAt(k); }); // never saved as far as the screen knows, so it is deleted from the screen
+    expect(Object.keys(get().answers).filter((x) => x.startsWith("item-r#"))).toHaveLength(0);
+    await act(async () => { release(); await vi.advanceTimersByTimeAsync(0); }); // first save lands: Tom is now in the database
+    expect(calls).toHaveLength(2); // the N/A follow-up was started without any new typing
+    expect(calls[1]).toEqual([expect.objectContaining({ resident_label: "Tom", status: "na", urgent: false, photo_paths: [] })]);
+    await act(async () => { release(); await vi.advanceTimersByTimeAsync(0); });
+    expect(get().saveState).toBe("Saved");
+    expect(saveFn).toHaveBeenCalledTimes(2);
+  });
+
   it("flush(id) resolves false when the save fails, keeps the draft on the phone, and true once a later save works", async () => {
     let ok = false;
     const saveFn = vi.fn(async () => ({ ok }));
