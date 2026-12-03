@@ -5,7 +5,7 @@ import { canAccessNoteType } from "@/lib/permissions";
 import { visibleNoteTypes, writableNoteTypes } from "@/lib/notesAccess";
 import {
   isOverseerResidentViewer, OVERSEER_RESIDENT_TABS, OVERSEER_BLOCKED_TABS, overseerTabOrDefault, overseerNoteTypes,
-  overseerResidentHomeId, overseerResidentAccess, filterResidentsForOverseer, overseerInsuranceRows,
+  overseerResidentHomeId, overseerResidentAccess, filterResidentsForOverseer, overseerInsuranceRows, overseerHoldAction,
   OVERSEER_INSURANCE_FIELDS, OVERSEER_OVERVIEW_EDITABLE, OVERSEER_OVERVIEW_READONLY,
 } from "@/lib/overseerResident";
 import { isLimitedResidentViewer, LIMITED_RESIDENT_TABS } from "@/lib/limitedResidentView";
@@ -60,14 +60,20 @@ describe("tabs", () => {
   it.each(OVERSEER_RESIDENT_TABS)("?tab=%s is honoured", (t) => { expect(overseerTabOrDefault(t)).toBe(t); });
   it("the view mounts no billing / income / communications tab and no staff-only dialog or header", () => {
     for (const bad of ["ResidentBillingTab", "IncomeTab", "ResidentCommunicationsTab", "BillingProfile", "Invoice", "TransferDialog",
-      "HoldEventDialog", "ReactivateResidentDialog", "ResidentEditDialog", "ResidentStickyHeader", "components/residents/InsuranceTab", "components/compliance/ComplianceTab", "ResidentDocumentsTab"]) {
+      "ReactivateResidentDialog", "ResidentEditDialog", "ResidentStickyHeader", "components/residents/InsuranceTab", "components/compliance/ComplianceTab", "ResidentDocumentsTab"]) {
       expect(view.includes(bad)).toBe(false);
     }
   });
-  it("renders no Transfer, Discharge, Mark Vacating, Mark Returned, Hold or status editing control", () => {
-    for (const bad of ["Transfer", "Discharge", "Vacating", "Mark Returned", "Place on Hold", "Update Hold", "Reactivate", "Trash2", "Pencil", "Change Photo", "status:"]) {
+  it("renders no Transfer, Discharge, Mark Vacating or status editing control (Place on Hold / Update Hold / Mark Returned are allowed, below)", () => {
+    for (const bad of ["Transfer", "Discharge", "Vacating", "Reactivate", "Trash2", "Change Photo", "status:"]) {
       expect(view.includes(bad)).toBe(false);
     }
+  });
+  it("the only edit (Pencil) control and the only 'update' mode are the shared Update Hold button (Troy 2026-12-03)", () => {
+    expect((view.match(/<Pencil /g) || []).length).toBe(1);
+    expect(view).toMatch(/<Pencil [^>]*\/>Update Hold/);
+    expect((view.match(/"update"/g) || []).length).toBe(1);
+    expect(view).toMatch(/setHoldDialogMode\("update"\)/);
   });
   it("the Face Sheet button shows", () => { expect(view).toContain("Face Sheet"); expect(view).toContain("/face-sheet"); });
   it("placeholder tabs come from Builder C's components", () => {
@@ -206,5 +212,40 @@ describe("wiring", () => {
     expect(faceSheet).toContain("isOverseerResidentViewer(functionalRole)");
     expect(faceSheet).toContain("if (overseerPending || overseerDenied) return;");
     expect(faceSheet).toContain("OVERSEER_DENIED_TEXT");
+  });
+});
+
+// Holds (Troy, 2026-12-03): one source of truth. The overseer page reuses the staff page's HoldEventDialog and buttons.
+describe("overseer holds reuse the staff hold dialog", () => {
+  const ok = { ok: true };
+  const active = { id: "h1", status: "active" };
+  it("Place on Hold for a current resident in her home with no active hold", () => {
+    expect(overseerHoldAction({ functionalRole: "home_overseer", access: ok, resident: { status: "active" }, activeHoldEvent: null })).toBe("place");
+  });
+  it("Mark Returned when a hold is active", () => {
+    expect(overseerHoldAction({ functionalRole: "home_overseer", access: ok, resident: { status: "active" }, activeHoldEvent: active })).toBe("return");
+  });
+  it("nothing for a resident outside her homes, an unplaced resident, or a former resident", () => {
+    for (const reason of ["other_home", "no_home", "former_resident"]) {
+      expect(overseerHoldAction({ functionalRole: "home_overseer", access: { ok: false, reason }, resident: { status: "active" }, activeHoldEvent: active })).toBe(null);
+    }
+    expect(overseerHoldAction({ functionalRole: "home_overseer", access: ok, resident: { status: "discharged" }, activeHoldEvent: null })).toBe(null);
+  });
+  it.each(["executive_director", "home_director", "caregiver", "accounting_manager", null, undefined])("nothing for role %s (only the overseer page uses this rule)", (r) => {
+    expect(overseerHoldAction({ functionalRole: r, access: ok, resident: { status: "active" }, activeHoldEvent: null })).toBe(null);
+  });
+  it("the view mounts the SAME HoldEventDialog as ResidentDetail, never a second hold form", () => {
+    expect(view).toContain('import HoldEventDialog from "@/components/billing/HoldEventDialog.jsx"');
+    expect(page).toContain('import HoldEventDialog from "@/components/billing/HoldEventDialog.jsx"');
+    expect(view).not.toMatch(/ResidentHoldEvent\.(create|update)/);
+    expect(view).toContain('queryKey: ["hold-events", id]');
+    expect(page).toContain('queryKey: ["hold-events", id]');
+    expect(view).toContain("billingProfiles={[]}");
+  });
+  it("the discharge override stays out of her reach: home_overseer is not in the dialog's canOverride list", () => {
+    const dialog = readFileSync("src/components/billing/HoldEventDialog.jsx", "utf8");
+    const line = dialog.split("\n").find((l) => l.includes("const canOverride ="));
+    expect(line).toBeTruthy();
+    expect(line).not.toContain("home_overseer");
   });
 });
