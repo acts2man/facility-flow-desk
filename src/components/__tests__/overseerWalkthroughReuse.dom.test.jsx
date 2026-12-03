@@ -12,7 +12,7 @@ import * as answersMod from "@/lib/walkthroughAnswers";
 import * as logicMod from "@/lib/overseerWalkthroughLogic";
 import PersonRowsDefault, { PersonRows } from "@/components/overseer/PersonRows";
 import ItemRowMod, { AnswerFields, PersonRows as PersonRowsViaItemRow } from "@/components/overseer/WalkthroughItemRow";
-import useWalkthroughAnswersDefault, { useWalkthroughAnswers, SAVE_DELAY_MS } from "@/hooks/useWalkthroughAnswers";
+import useWalkthroughAnswersDefault, { useWalkthroughAnswers, SAVE_DELAY_MS, FAILED_SAVE_TEXT, FAILED_SAVE_TEXT_NO_DRAFT } from "@/hooks/useWalkthroughAnswers";
 
 const ANSWER_EXPORTS = [
   "mergeAnswer", "mergeAnswers", "LABEL_MAX", "PERSON_NAME_WARNING", "EMPTY_PERSON_ITEM", "NAME_LOCKED_HINT", "NO_FULL_NAMES_WARNING",
@@ -80,14 +80,14 @@ describe("PersonRows alone, with no walkthrough around it", () => {
 });
 
 describe("useWalkthroughAnswers alone, with a fake save function", () => {
-  function Harness({ saveFn, onApi, walkthroughId = "wt-9" }) {
-    const api = useWalkthroughAnswers({ walkthroughId, clientKey: "reuse-key", saveFn });
+  function Harness({ saveFn, onApi, walkthroughId = "wt-9", persistDraft }) {
+    const api = useWalkthroughAnswers({ walkthroughId, clientKey: "reuse-key", saveFn, ...(persistDraft === undefined ? {} : { persistDraft }) });
     onApi(api);
     return <pre data-testid="a">{JSON.stringify(api.answers)}</pre>;
   }
-  async function mount(saveFn, walkthroughId) {
+  async function mount(saveFn, walkthroughId, persistDraft) {
     let api;
-    await act(async () => { root.render(<Harness saveFn={saveFn} walkthroughId={walkthroughId} onApi={(a) => { api = a; }} />); });
+    await act(async () => { root.render(<Harness saveFn={saveFn} walkthroughId={walkthroughId} persistDraft={persistDraft} onApi={(a) => { api = a; }} />); });
     return () => api;
   }
 
@@ -153,7 +153,7 @@ describe("useWalkthroughAnswers alone, with a fake save function", () => {
     let r;
     await act(async () => { r = await get().flush("wt-9"); });
     expect(r).toBe(false);
-    expect(get().saveState).toBe("Not sent yet. Saved on this phone. It sends again when you change an answer, stamp departure or submit.");
+    expect(get().saveState).toBe(FAILED_SAVE_TEXT);
     expect(window.localStorage.length).toBeGreaterThan(0);
     ok = true;
     await act(async () => { r = await get().flush("wt-9"); });
@@ -175,6 +175,36 @@ describe("useWalkthroughAnswers alone, with a fake save function", () => {
     expect(saveFn).toHaveBeenCalledTimes(2);
     expect(saveFn.mock.calls[1][1].map((a) => a.item_id).sort()).toEqual(["item-1", "item-2"]);
     expect(get().saveState).toBe("Saved");
+  });
+
+  it("persistDraft false: nothing is read, written or deleted on the phone, saving to the server still works, and the failed text claims no phone copy", async () => {
+    window.localStorage.setItem(logicMod.draftKey("reuse-key"), JSON.stringify({ answers: { stale: { status: "met" } } })); // a draft that must be ignored
+    const before = JSON.stringify(Object.entries(window.localStorage));
+    let ok = true;
+    const saveFn = vi.fn(async () => ({ ok }));
+    const get = await mount(saveFn, "wt-9", false);
+    expect(get().answers).toEqual({}); // the existing draft was not loaded
+    await act(async () => { get().change("item-1", { status: "met" }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS + 50); });
+    expect(saveFn).toHaveBeenCalledTimes(1);
+    expect(get().saveState).toBe("Saved");
+    ok = false;
+    await act(async () => { get().change("item-1", { status: "not_met" }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS + 50); });
+    expect(get().saveState).toBe(FAILED_SAVE_TEXT_NO_DRAFT);
+    expect(FAILED_SAVE_TEXT_NO_DRAFT).not.toMatch(/phone/i);
+    await act(async () => { get().discardDraft(); });
+    expect(JSON.stringify(Object.entries(window.localStorage))).toBe(before); // untouched, not even the stale draft deleted
+  });
+
+  it("persistDraft left out behaves as true: the draft is written and read back", async () => {
+    const get = await mount(vi.fn(async () => ({ ok: true })));
+    await act(async () => { get().change("item-1", { status: "met" }); });
+    expect(window.localStorage.length).toBe(1);
+    await act(async () => { root.unmount(); });
+    root = createRoot(host);
+    const get2 = await mount(vi.fn(async () => ({ ok: true })));
+    expect(get2().answers["item-1"]).toEqual(expect.objectContaining({ status: "met" }));
   });
 
   it("discardDraft removes the on-phone draft", async () => {

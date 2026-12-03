@@ -5,6 +5,8 @@ import {
 import { saveDraft, loadDraft, clearDraft } from "@/lib/overseerWalkthroughLogic";
 
 export const SAVE_DELAY_MS = 800;
+export const FAILED_SAVE_TEXT = "Not sent yet. Saved on this phone. It sends again when you change an answer, stamp departure or submit.";
+export const FAILED_SAVE_TEXT_NO_DRAFT = "Not sent yet. It sends again when you change an answer, stamp departure or submit.";
 function storage() { try { return window.localStorage; } catch { return null; } }
 
 /**
@@ -15,9 +17,10 @@ function storage() { try { return window.localStorage; } catch { return null; } 
  *   clientKey      the walkthrough's client key; the on-phone draft is stored under it
  *   saveFn         async (walkthroughId, answersArray) => { ok } ; the caller passes the API call (this hook imports no API)
  *   delayMs        quiet time before an automatic save (default 800)
+ *   persistDraft   default true. false = never read, write or delete the on-phone draft (for Practice); the failed-save text then does not claim a phone copy
  * Returns:
  *   answers            the answers map (ordinary items keyed by item id; person rows keyed "<item id>#<row id>")
- *   saveState          "", "Saving...", "Saved" or "Not sent yet. Saved on this phone. It sends again when you change an answer, stamp departure or submit."
+ *   saveState          "", "Saving...", "Saved" or FAILED_SAVE_TEXT (FAILED_SAVE_TEXT_NO_DRAFT when persistDraft is false)
  *   rowNote            a one-line notice when a typed name reused an existing row ("" otherwise)
  *   flush(id)          save what is queued now; resolves true when nothing is left unsaved, false when the save failed. Call it before departure and submit.
  *   change(itemId, patch)                 an ordinary item
@@ -25,7 +28,7 @@ function storage() { try { return window.localStorage; } catch { return null; } 
  *   commitPendingNames()                  settle names still being typed (call when leaving the items step)
  *   discardDraft()                        delete the on-phone draft (after a successful submit)
  */
-export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayMs = SAVE_DELAY_MS }) {
+export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayMs = SAVE_DELAY_MS, persistDraft = true }) {
   const [answers, setAnswers] = useState({});
   const answersRef = useRef({}); // always the newest answers, so a handler never builds on a stale copy
   const [rowNote, setRowNote] = useState("");
@@ -34,8 +37,11 @@ export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayM
   const dirty = useRef({});
   const saveRef = useRef(saveFn);
   saveRef.current = saveFn;
+  const draftOn = useRef(persistDraft);
+  draftOn.current = persistDraft;
 
   useEffect(() => {
+    if (!draftOn.current) return;
     const d = loadDraft(storage(), clientKey);
     if (d?.answers) { answersRef.current = d.answers; setAnswers(d.answers); }
   }, [clientKey]);
@@ -47,14 +53,14 @@ export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayM
     if (!id || !patch.length) return true;
     setSaveState("Saving...");
     const r = await saveRef.current(id, patch);
-    if (!r?.ok) { setSaveState("Not sent yet. Saved on this phone. It sends again when you change an answer, stamp departure or submit."); return false; }
+    if (!r?.ok) { setSaveState(draftOn.current ? FAILED_SAVE_TEXT : FAILED_SAVE_TEXT_NO_DRAFT); return false; }
     dirty.current = clearSent(dirty.current, snapshot); // a row changed while saving stays queued
     // Rows that were sent are now saved (their names lock). A row removed while it was being sent is in the database: send it as N/A next.
     const orphans = orphanTombstones(snapshot, answersRef.current);
     const next = { ...markSaved(answersRef.current, snapshot), ...orphans };
     answersRef.current = next;
     setAnswers(next);
-    saveDraft(storage(), clientKey, { answers: next });
+    if (draftOn.current) saveDraft(storage(), clientKey, { answers: next });
     if (Object.keys(orphans).length) { dirty.current = { ...dirty.current, ...orphans }; return flush(id); }
     setSaveState("Saved");
     return true;
@@ -64,7 +70,7 @@ export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayM
   function apply(next, touch = [], drop = []) {
     answersRef.current = next;
     setAnswers(next);
-    saveDraft(storage(), clientKey, { answers: next });
+    if (draftOn.current) saveDraft(storage(), clientKey, { answers: next });
     const d = { ...dirty.current };
     for (const k of drop) delete d[k];
     for (const k of touch) if (next[k]) d[k] = next[k];
@@ -97,7 +103,7 @@ export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayM
     const r = removeRow(answersRef.current, key);
     apply(r.map, r.deleted ? [] : [key], r.deleted ? [key] : []);
   }
-  function discardDraft() { clearDraft(storage(), clientKey); }
+  function discardDraft() { if (draftOn.current) clearDraft(storage(), clientKey); }
   useEffect(() => () => timer.current && clearTimeout(timer.current), []);
 
   return { answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, discardDraft };
