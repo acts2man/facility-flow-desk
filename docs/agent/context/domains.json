@@ -424,6 +424,20 @@
    ]
   },
   {
+   "id": "overseer-portal",
+   "description": "My Homes Administrator Overseer portal: holding page, Today view, weekly walkthrough with photos, Maintenance group list and repair queue, practice home. Role gates and the database lock are protected code.",
+   "globs": [
+    "src/components/overseer/**",
+    "src/components/dashboard/OverseerDashboard.jsx",
+    "src/lib/overseer*.js",
+    "src/lib/photoShrink.js",
+    "src/hooks/useOverseerAccess.js"
+   ],
+   "docs": [
+    "docs/overseer-portal/CONTRACT.md"
+   ]
+  },
+  {
    "id": "lib-shared",
    "description": "Shared library code not claimed by a domain above (dates, formatting, exporters, fetch helpers).",
    "globs": [

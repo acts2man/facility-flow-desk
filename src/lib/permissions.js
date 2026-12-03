@@ -174,6 +174,12 @@ export const ROLE_NAV_ACCESS = {
   // /attendance-alerts is the home-scoped attendance surface for this seat (the
   // Home Admin dashboard links to it). It is operational, never pay data.
   home_admin: ["/", "/attendance-alerts", "/residents/:id"],
+  // Administrator Overseer (My Homes overseer portal): the dashboard and the care-home page only.
+  // The tabs inside a home are narrowed in CareHomeDetail (src/lib/overseerAccess.js); the database
+  // enforces what she may really read or write.
+  // Resident pages (CONTRACT_RESIDENT.md): the list, one profile and its face sheet. ResidentDetail / Residents /
+  // ResidentFaceSheet narrow every one of them to her own homes (src/lib/overseerResident.js).
+  home_overseer: ["/", "/care-home", "/residents", "/residents/:id", "/residents/:id/face-sheet"],
   // Home Directors manage their own staff's training. Training is a Workforce
   // page (compliance/training hours), gated by the standard route ACL — NOT
   // pay data (canViewPayRates is unchanged; no payroll access granted).
@@ -1285,6 +1291,8 @@ export function canWriteBillingData(functionalRole) {
  * nobody has thought about yet keeps the tab it has today.
  */
 export const BILLING_TAB_HIDDEN_ROLES = ["placement_agent"];
+/** The Administrator Overseer seat never sees the Billing tab either. Kept OUT of the list above on purpose: that list is pinned to exactly placement_agent by placementAgentWrites.test.js. */
+export const BILLING_TAB_HIDDEN_FOR_OVERSEER = ["home_overseer"];
 
 /**
  * Whether the Billing tab on a resident is shown. False ONLY when the PRIMARY functional role is placement_agent;
@@ -1299,7 +1307,7 @@ export const BILLING_TAB_HIDDEN_ROLES = ["placement_agent"];
  * @returns {boolean}
  */
 export function canSeeResidentBillingTab(functionalRole) {
-  return !BILLING_TAB_HIDDEN_ROLES.includes(functionalRole);
+  return !BILLING_TAB_HIDDEN_ROLES.includes(functionalRole) && !BILLING_TAB_HIDDEN_FOR_OVERSEER.includes(functionalRole);
 }
 
 /**
@@ -2225,6 +2233,7 @@ export const NOTE_TYPES = [
 const ALL_NOTE_TYPES = Object.freeze([...NOTE_TYPES]);
 export const NOTE_TYPE_MATRIX = Object.freeze({
   caregiver: ["care"],
+  home_overseer: ["care"], // Administrator Overseer: care notes only
   placement_agent: ALL_NOTE_TYPES, // owner decision 2026-11-12: full resident-tab access (PIN-locked items stay locked via canAccessSSN)
   accounting_manager: ALL_NOTE_TYPES,
   home_admin: ALL_NOTE_TYPES,
@@ -2262,7 +2271,7 @@ export function canAccessNoteType(role, noteType, action = "read") {
 // as ordinary back-office roles with all-facility access (allowedFacilityIds =
 // null at bootstrap). Removing them here also drops the CaregiverPortal
 // "No facility assigned" gate. Their behavioral role-permissions are unchanged.
-export const FACILITY_SCOPED_ROLES = new Set(["caregiver", "care_home_staff", "care_home_admin", "home_admin"]);
+export const FACILITY_SCOPED_ROLES = new Set(["caregiver", "care_home_staff", "care_home_admin", "home_admin", "home_overseer"]);
 
 /**
  * Human-readable DISPLAY labels for functional roles.
@@ -2285,6 +2294,8 @@ export const ROLE_LABELS = {
   // If you're confused why the UI says "Accountant" but the role is accounting_manager — this is why. Nothing functional changed.
   accounting_manager: "Accountant",
   it_department: "IT Department",
+  // My Homes overseer portal. Never reuse home_admin for this seat.
+  home_overseer: "Administrator Overseer",
   // DISPLAY-ONLY relabel (July 2026): the seat formerly shown as "Compliance
   // Manager" is now called "Team Lead". The canonical functional-role VALUE is
   // STILL "compliance_manager" everywhere that matters (permissions logic,
@@ -2296,6 +2307,17 @@ export const ROLE_LABELS = {
   // and docs/TASK_ERROR_FOUND_ROUTING.md. Grants no access on its own.
   operations: "Operations",
 };
+
+/** My Homes overseer portal: the Administrator Overseer seat. */
+export function canUseOverseerPortal(role) {
+  return role === "home_overseer";
+}
+
+/** Leadership as the overseer portal defines it (they see the new tabs read-only, never get a walkthrough task). */
+export const OVERSEER_LEADERSHIP_ROLES = ["executive_director", "app_manager", "home_director", "compliance_manager"];
+export function isOverseerLeadershipRole(role) {
+  return OVERSEER_LEADERSHIP_ROLES.includes(role);
+}
 
 /**
  * Returns the human-readable label for a functional role string.

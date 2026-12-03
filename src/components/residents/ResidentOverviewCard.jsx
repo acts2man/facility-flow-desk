@@ -50,7 +50,7 @@ function InfoRow({ icon: IconComponent, label, value }) {
   );
 }
 
-export default function ResidentOverviewCard({ resident, activeFacility, activeRoom, activeBed, activeAssignment, activeBillingProfile, identityEndRef }) {
+export default function ResidentOverviewCard({ resident, activeFacility, activeRoom, activeBed, activeAssignment, activeBillingProfile, identityEndRef, overseer = false }) {
   const [editRPOpen, setEditRPOpen] = useState(false);
   const [editCINOpen, setEditCINOpen] = useState(false);
   const [cinValue, setCINValue] = useState(resident.medi_cal_cin || "");
@@ -71,6 +71,8 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
   const qc = useQueryClient();
 
   const handleSaveCIN = async () => {
+    // Administrator Overseer: the Medi-Cal / CIN number is view only.
+    if (overseer) return;
     setSavingCIN(true);
     await base44.entities.Resident.update(resident.id, { medi_cal_cin: cinValue.trim() || null });
     qc.invalidateQueries({ queryKey: ["residents"] });
@@ -178,12 +180,17 @@ export default function ResidentOverviewCard({ resident, activeFacility, activeR
                 <CreditCard className="w-3 h-3 text-muted-foreground" />
                 <span className="text-xs text-muted-foreground">Medi-Cal / CIN #:</span>
                 <span className="text-xs font-mono font-semibold text-foreground">{resident.medi_cal_cin}</span>
-                <button onClick={() => { setCINValue(resident.medi_cal_cin || ""); setEditCINOpen(true); }} className="ml-1 text-muted-foreground hover:text-foreground transition">
-                  <Pencil className="w-3 h-3" />
-                </button>
+                {!overseer && (
+                  <button onClick={() => { setCINValue(resident.medi_cal_cin || ""); setEditCINOpen(true); }} className="ml-1 text-muted-foreground hover:text-foreground transition">
+                    <Pencil className="w-3 h-3" />
+                  </button>
+                )}
               </div>
             )}
-            {!resident.medi_cal_cin && (
+            {!resident.medi_cal_cin && overseer && (
+              <p className="text-xs text-muted-foreground mt-1">No Medi-Cal / CIN # on file</p>
+            )}
+            {!resident.medi_cal_cin && !overseer && (
               <button onClick={() => { setCINValue(""); setEditCINOpen(true); }} className="text-xs text-muted-foreground hover:text-foreground mt-1 flex items-center gap-1 underline underline-offset-2">
                 <CreditCard className="w-3 h-3" />Add Medi-Cal / CIN #
               </button>
