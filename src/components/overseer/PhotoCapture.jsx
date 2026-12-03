@@ -5,10 +5,12 @@ import { uploadWalkthroughPhoto, photoUrl } from "@/lib/overseerPortalApi";
 import { NO_RESIDENT_PHOTO_NOTE } from "@/lib/overseerWalkthroughLogic";
 
 /**
- * Props: walkthroughId, paths (string[]), onChange(paths), label, multiple, disabled.
+ * Props: walkthroughId, paths (string[]), onChange(paths), label, multiple, disabled, note?.
  * Uploads happen here; the parent only keeps the returned paths.
+ * `note` is the line under the button. Its default is the text every photo has always had, so a caller that does not pass it (the item
+ * photos) renders exactly as before. Added by the Stamp chat for the guided arrival and departure photos.
  */
-export default function PhotoCapture({ walkthroughId, paths = [], onChange, label = "Take photo", multiple = true, disabled = false }) {
+export default function PhotoCapture({ walkthroughId, paths = [], onChange, label = "Take photo", multiple = true, disabled = false, note = NO_RESIDENT_PHOTO_NOTE }) {
   const inputRef = useRef(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -69,7 +71,7 @@ export default function PhotoCapture({ walkthroughId, paths = [], onChange, labe
         )}
         <input ref={inputRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={onFile} />
       </div>
-      <p className="text-xs text-muted-foreground">{NO_RESIDENT_PHOTO_NOTE}</p>
+      <p className="text-xs text-muted-foreground">{note}</p>
       {error && <p role="alert" className="text-xs text-red-600">{error}</p>}
     </div>
   );

@@ -1,0 +1,106 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  mergeAnswer, answersToArray, addBlankRow, answerRow, changeRow, commitName, commitAllNames, removeRow, clearSent, markSaved, orphanTombstones,
+} from "@/lib/walkthroughAnswers";
+import { saveDraft, loadDraft, clearDraft } from "@/lib/overseerWalkthroughLogic";
+
+export const SAVE_DELAY_MS = 800;
+function storage() { try { return window.localStorage; } catch { return null; } }
+
+/**
+ * The walkthrough's answers, its on-phone draft and its save queue, with no screen attached (WalkthroughForm and GuidedVisit both use it).
+ *
+ * Args:
+ *   walkthroughId  the id the answers are saved under (null until the walkthrough has started; nothing is sent while it is null)
+ *   clientKey      the walkthrough's client key; the on-phone draft is stored under it
+ *   saveFn         async (walkthroughId, answersArray) => { ok } ; the caller passes the API call (this hook imports no API)
+ *   delayMs        quiet time before an automatic save (default 800)
+ * Returns:
+ *   answers            the answers map (ordinary items keyed by item id; person rows keyed "<item id>#<row id>")
+ *   saveState          "", "Saving...", "Saved" or "Saved on this phone. Will retry."
+ *   rowNote            a one-line notice when a typed name reused an existing row ("" otherwise)
+ *   flush(id)          save what is queued now; resolves true when nothing is left unsaved, false when the save failed. Call it before departure and submit.
+ *   change(itemId, patch)                 an ordinary item
+ *   addRow(itemId), changeName(key, text), commitRowName(key), changeRowAnswer(key, patch), removeRowAt(key)   person rows
+ *   commitPendingNames()                  settle names still being typed (call when leaving the items step)
+ *   discardDraft()                        delete the on-phone draft (after a successful submit)
+ */
+export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayMs = SAVE_DELAY_MS }) {
+  const [answers, setAnswers] = useState({});
+  const answersRef = useRef({}); // always the newest answers, so a handler never builds on a stale copy
+  const [rowNote, setRowNote] = useState("");
+  const [saveState, setSaveState] = useState("");
+  const timer = useRef(null);
+  const dirty = useRef({});
+  const saveRef = useRef(saveFn);
+  saveRef.current = saveFn;
+
+  useEffect(() => {
+    const d = loadDraft(storage(), clientKey);
+    if (d?.answers) { answersRef.current = d.answers; setAnswers(d.answers); }
+  }, [clientKey]);
+
+  // dirty holds the WHOLE newest row for every key changed since the last save (a person row is sent with its name, status, note and photos).
+  const flush = useCallback(async (id) => {
+    const snapshot = dirty.current;
+    const patch = answersToArray(snapshot);
+    if (!id || !patch.length) return true;
+    setSaveState("Saving...");
+    const r = await saveRef.current(id, patch);
+    if (!r?.ok) { setSaveState("Saved on this phone. Will retry."); return false; }
+    dirty.current = clearSent(dirty.current, snapshot); // a row changed while saving stays queued
+    // Rows that were sent are now saved (their names lock). A row removed while it was being sent is in the database: send it as N/A next.
+    const orphans = orphanTombstones(snapshot, answersRef.current);
+    const next = { ...markSaved(answersRef.current, snapshot), ...orphans };
+    answersRef.current = next;
+    setAnswers(next);
+    saveDraft(storage(), clientKey, { answers: next });
+    if (Object.keys(orphans).length) { dirty.current = { ...dirty.current, ...orphans }; return flush(id); }
+    setSaveState("Saved");
+    return true;
+  }, [clientKey]);
+
+  // One way in for every change: store the new answers, queue the rows that changed, drop the rows that are gone, save soon.
+  function apply(next, touch = [], drop = []) {
+    answersRef.current = next;
+    setAnswers(next);
+    saveDraft(storage(), clientKey, { answers: next });
+    const d = { ...dirty.current };
+    for (const k of drop) delete d[k];
+    for (const k of touch) if (next[k]) d[k] = next[k];
+    dirty.current = d;
+    if (timer.current) clearTimeout(timer.current);
+    const id = walkthroughId;
+    timer.current = setTimeout(() => flush(id), delayMs);
+  }
+  // An ordinary item (one answer, keyed by the item id).
+  function change(itemId, patch) { apply(mergeAnswer(answersRef.current, itemId, patch), [itemId]); }
+  // A person item: one row per person.
+  function addRow(itemId) { setRowNote(""); apply(addBlankRow(answersRef.current, itemId).map); }
+  function changeName(key, text) { apply(changeRow(answersRef.current, key, { resident_label: text }), [key]); }
+  function commitRowName(key) {
+    const before = answersRef.current;
+    const r = commitName(before, key);
+    if (r.reused) setRowNote(`${r.map[r.key]?.resident_label || "That name"} is already on this list, so that row was reused.`);
+    if (r.map !== before) apply(r.map, [r.key], r.droppedKey ? [r.droppedKey] : []);
+  }
+  function commitPendingNames() {
+    const r = commitAllNames(answersRef.current);
+    if (r.map !== answersRef.current) apply(r.map, r.touch, r.drop);
+  }
+  function changeRowAnswer(key, patch) {
+    const r = answerRow(answersRef.current, key, patch);
+    apply(r.map, [r.key], r.droppedKey ? [r.droppedKey] : []);
+  }
+  function removeRowAt(key) {
+    setRowNote("");
+    const r = removeRow(answersRef.current, key);
+    apply(r.map, r.deleted ? [] : [key], r.deleted ? [key] : []);
+  }
+  function discardDraft() { clearDraft(storage(), clientKey); }
+  useEffect(() => () => timer.current && clearTimeout(timer.current), []);
+
+  return { answers, saveState, rowNote, flush, change, addRow, changeName, commitRowName, commitPendingNames, changeRowAnswer, removeRowAt, discardDraft };
+}
+
+export default useWalkthroughAnswers;

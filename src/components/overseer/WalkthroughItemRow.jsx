@@ -1,10 +1,11 @@
 import React from "react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Lightbulb } from "lucide-react";
 import PhotoCapture from "./PhotoCapture";
-import { STATUS_ORDER, STATUS_LABELS, showsHint, itemBlocker, NO_FULL_NAMES_WARNING } from "@/lib/overseerWalkthroughLogic";
+import PersonRows from "./PersonRows";
+import { STATUS_ORDER, STATUS_LABELS, showsHint } from "@/lib/overseerWalkthroughLogic";
+import { itemBlocker, rowBlocker } from "@/lib/walkthroughAnswers";
 
 const STATUS_STYLE = {
   met: "bg-green-600 hover:bg-green-700 text-white",
@@ -13,15 +14,17 @@ const STATUS_STYLE = {
   na: "bg-slate-500 hover:bg-slate-600 text-white",
 };
 
-/** Props: item, answer, walkthroughId, onChange(patch), disabled. */
-export default function WalkthroughItemRow({ item, answer = {}, walkthroughId, onChange, disabled = false }) {
+/**
+ * The answer itself: the four status buttons, the hint, a note, photos and "Unsafe right now?".
+ * Used once for an ordinary item and once per person for a person item.
+ * Props: item, answer, walkthroughId, onChange(patch), disabled, blocker (text or null).
+ */
+export function AnswerFields({ item, answer = {}, walkthroughId, onChange, disabled = false, blocker = null }) {
   const status = answer.status;
   const photos = answer.photo_paths || [];
-  const blocker = itemBlocker(item, answer);
   const urgentOn = answer.urgent ?? false;
   return (
-    <div className="rounded-lg border p-3 space-y-3" data-item-id={item.id}>
-      <p className="font-medium text-sm">{item.label}</p>
+    <div className="space-y-3">
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
         {STATUS_ORDER.map((s) => (
           <Button
@@ -43,20 +46,6 @@ export default function WalkthroughItemRow({ item, answer = {}, walkthroughId, o
           {item.looks_like && <p><span className="font-semibold">Looks like:</span> {item.looks_like}</p>}
           {item.check_text && <p><span className="font-semibold">Check:</span> {item.check_text}</p>}
           {item.then_text && <p><span className="font-semibold">Then:</span> {item.then_text}</p>}
-        </div>
-      )}
-
-      {item.per_resident && (
-        <div className="space-y-1">
-          <Input
-            value={answer.resident_label || ""}
-            disabled={disabled}
-            maxLength={40}
-            placeholder="First name or room"
-            onChange={(e) => onChange({ resident_label: e.target.value })}
-            aria-label="First name or room"
-          />
-          <p className="text-xs text-amber-700">{NO_FULL_NAMES_WARNING}</p>
         </div>
       )}
 
@@ -86,6 +75,53 @@ export default function WalkthroughItemRow({ item, answer = {}, walkthroughId, o
         />
         Unsafe right now?
       </label>
+    </div>
+  );
+}
+
+// PersonRows lives in ./PersonRows; it is re-exported here so an import from this file keeps working.
+export { PersonRows };
+
+/**
+ * One checklist item.
+ * An ordinary item: item, answer, onChange(patch).
+ * A person item (item.per_resident): rows (the visible rows), onChangeRow(key, patch), onChangeName(key, text), onCommitName(key),
+ *   onAddRow(), onRemoveRow(key).
+ * Both: walkthroughId, disabled.
+ */
+export default function WalkthroughItemRow({
+  item, answer = {}, rows, walkthroughId, onChange, onChangeRow, onChangeName, onCommitName, onAddRow, onRemoveRow, disabled = false,
+}) {
+  if (item.per_resident) {
+    const list = rows || [];
+    return (
+      <div className="rounded-lg border p-3 space-y-3" data-item-id={item.id}>
+        <p className="font-medium text-sm">{item.label}</p>
+        <PersonRows
+          rows={list}
+          disabled={disabled}
+          onAdd={onAddRow}
+          onRemove={onRemoveRow}
+          onChangeName={onChangeName}
+          onCommitName={onCommitName}
+          renderFields={(row) => (
+            <AnswerFields
+              item={item}
+              answer={row}
+              walkthroughId={walkthroughId}
+              disabled={disabled}
+              onChange={(patch) => onChangeRow(row.key, patch)}
+              blocker={rowBlocker(item, row, list)}
+            />
+          )}
+        />
+      </div>
+    );
+  }
+  return (
+    <div className="rounded-lg border p-3 space-y-3" data-item-id={item.id}>
+      <p className="font-medium text-sm">{item.label}</p>
+      <AnswerFields item={item} answer={answer} walkthroughId={walkthroughId} disabled={disabled} onChange={onChange} blocker={itemBlocker(item, answer)} />
     </div>
   );
 }
