@@ -153,11 +153,28 @@ describe("useWalkthroughAnswers alone, with a fake save function", () => {
     let r;
     await act(async () => { r = await get().flush("wt-9"); });
     expect(r).toBe(false);
-    expect(get().saveState).toBe("Saved on this phone. Will retry.");
+    expect(get().saveState).toBe("Not sent yet. Saved on this phone. It sends again when you change an answer, stamp departure or submit.");
     expect(window.localStorage.length).toBeGreaterThan(0);
     ok = true;
     await act(async () => { r = await get().flush("wt-9"); });
     expect(r).toBe(true);
+  });
+
+  it("after a failed save nothing is retried by itself; the next change (or a flush) sends the failed row again with it", async () => {
+    let ok = false;
+    const saveFn = vi.fn(async () => ({ ok }));
+    const get = await mount(saveFn);
+    await act(async () => { get().change("item-1", { status: "met" }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS + 50); });
+    expect(saveFn).toHaveBeenCalledTimes(1); // the autosave failed
+    await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60 * 1000); }); // ten minutes, back online or not
+    expect(saveFn).toHaveBeenCalledTimes(1); // no timer, no retry
+    ok = true;
+    await act(async () => { get().change("item-2", { status: "not_met" }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS + 50); });
+    expect(saveFn).toHaveBeenCalledTimes(2);
+    expect(saveFn.mock.calls[1][1].map((a) => a.item_id).sort()).toEqual(["item-1", "item-2"]);
+    expect(get().saveState).toBe("Saved");
   });
 
   it("discardDraft removes the on-phone draft", async () => {

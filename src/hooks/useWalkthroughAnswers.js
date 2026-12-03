@@ -17,7 +17,7 @@ function storage() { try { return window.localStorage; } catch { return null; } 
  *   delayMs        quiet time before an automatic save (default 800)
  * Returns:
  *   answers            the answers map (ordinary items keyed by item id; person rows keyed "<item id>#<row id>")
- *   saveState          "", "Saving...", "Saved" or "Saved on this phone. Will retry."
+ *   saveState          "", "Saving...", "Saved" or "Not sent yet. Saved on this phone. It sends again when you change an answer, stamp departure or submit."
  *   rowNote            a one-line notice when a typed name reused an existing row ("" otherwise)
  *   flush(id)          save what is queued now; resolves true when nothing is left unsaved, false when the save failed. Call it before departure and submit.
  *   change(itemId, patch)                 an ordinary item
@@ -47,7 +47,7 @@ export function useWalkthroughAnswers({ walkthroughId, clientKey, saveFn, delayM
     if (!id || !patch.length) return true;
     setSaveState("Saving...");
     const r = await saveRef.current(id, patch);
-    if (!r?.ok) { setSaveState("Saved on this phone. Will retry."); return false; }
+    if (!r?.ok) { setSaveState("Not sent yet. Saved on this phone. It sends again when you change an answer, stamp departure or submit."); return false; }
     dirty.current = clearSent(dirty.current, snapshot); // a row changed while saving stays queued
     // Rows that were sent are now saved (their names lock). A row removed while it was being sent is in the database: send it as N/A next.
     const orphans = orphanTombstones(snapshot, answersRef.current);
