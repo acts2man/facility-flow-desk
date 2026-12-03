@@ -172,7 +172,7 @@ describe("(e) empty week and errors are calm", () => {
     setReportTransport(makeStubTransport({ overview: variantOverview(), gets: {} }));
     await render();
     await click(q('[data-testid="toggle-resident"]'));
-    expect(q('[data-testid="detail-error"]')).not.toBeNull();
+    expect(q('[data-testid="detail-error"]').textContent).toContain("You do not have access to this.");
     expect(host.querySelectorAll('[data-testid^="home-"]').length).toBe(4);
   });
 });

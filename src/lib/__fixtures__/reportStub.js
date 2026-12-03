@@ -66,7 +66,8 @@ export function makeStubTransport({ overview: ov = overview, gets = {}, fail = n
     if (name === "scorecard_week_overview") return { data: ov, error: null };
     if (name === "scorecard_get") {
       const r = gets[args.p_scorecard_id];
-      return r ? { data: r, error: null } : { data: null, error: { code: "PGRST202", message: "not found" } };
+      // Real scorecard_get raises 42501 for a missing OR unreadable scorecard (migration: "if not found or not (...) then raise ... 42501").
+      return r ? { data: r, error: null } : { data: null, error: { code: refused.err, message: refused.msg } };
     }
     return { data: null, error: { code: "PGRST202", message: "Could not find the function" } };
   };
