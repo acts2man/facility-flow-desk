@@ -6,12 +6,17 @@ import { Label } from "@/components/ui/label";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
+import MobileBottomSheet from "@/components/mobile/MobileBottomSheet";
+import { useIsMobile } from "@/hooks/use-mobile";
 import {
   listRepairs, markOnIt, takeOver, closeRepair, getClosePhotoSetting, uploadClosingPhoto,
 } from "@/lib/overseerMaintenanceApi";
 import {
   closeBlockedReason, normalisePhotoSetting, onItChip, photoLabel, sortRepairs,
 } from "@/lib/overseerMaintenanceLogic";
+
+/** Phone-only (below 768px) minimum button height; `max-md:` leaves desktop exactly as it was. */
+export const PHONE_BUTTON_44 = "max-md:min-h-[44px]";
 
 function fmtTime(iso) {
   try {
@@ -35,6 +40,7 @@ function CloseDialog({ repair, setting, onClose, onDone }) {
   const [file, setFile] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const isMobile = useIsMobile();
   const required = normalisePhotoSetting(setting) === "required";
   const blocked = closeBlockedReason({ setting, hasPhoto: !!file, note, busy });
 
@@ -53,15 +59,9 @@ function CloseDialog({ repair, setting, onClose, onDone }) {
     onDone();
   }
 
-  return (
-    <Dialog open onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Close this repair</DialogTitle>
-          <DialogDescription>
-            #{repair.home_number} {repair.home_name}: {repair.item_label}
-          </DialogDescription>
-        </DialogHeader>
+  const onOpenChange = (o) => { if (!o && !busy) onClose(); };
+  const subtitle = `#${repair.home_number} ${repair.home_name}: ${repair.item_label}`;
+  const body = (
         <div className="space-y-3">
           <div>
             <Label htmlFor="repair-note">What was done</Label>
@@ -81,9 +81,37 @@ function CloseDialog({ repair, setting, onClose, onDone }) {
           {error && <p className="text-sm text-red-600" role="alert">{error}</p>}
           {blocked && !busy && <p className="text-xs text-muted-foreground">{blocked}</p>}
         </div>
+  );
+  const cancelButton = <Button variant="outline" className={PHONE_BUTTON_44} onClick={onClose} disabled={busy}>Cancel</Button>;
+  const closeButton = <Button className={PHONE_BUTTON_44} onClick={submit} disabled={!!blocked}>{busy ? "Saving..." : "Close repair"}</Button>;
+
+  // Phone: a bottom sheet (thumb reach, keyboard-friendly). Desktop: the same dialog as before.
+  if (isMobile) {
+    return (
+      <MobileBottomSheet
+        open
+        onOpenChange={onOpenChange}
+        title="Close this repair"
+        subtitle={subtitle}
+        footer={<div className="flex w-full gap-3 [&>*]:flex-1">{cancelButton}{closeButton}</div>}
+      >
+        {body}
+      </MobileBottomSheet>
+    );
+  }
+  return (
+    <Dialog open onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Close this repair</DialogTitle>
+          <DialogDescription>
+            #{repair.home_number} {repair.home_name}: {repair.item_label}
+          </DialogDescription>
+        </DialogHeader>
+        {body}
         <DialogFooter>
-          <Button variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
-          <Button onClick={submit} disabled={!!blocked}>{busy ? "Saving..." : "Close repair"}</Button>
+          {cancelButton}
+          {closeButton}
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -132,7 +160,7 @@ export default function RepairQueue({ canAct = false }) {
         <h3 className="text-base font-semibold">Repairs</h3>
         <div className="flex gap-1">
           {["open", "closed"].map((s) => (
-            <Button key={s} size="sm" variant={status === s ? "default" : "outline"} onClick={() => setStatus(s)}>
+            <Button key={s} size="sm" className={PHONE_BUTTON_44} variant={status === s ? "default" : "outline"} onClick={() => setStatus(s)}>
               {s === "open" ? "Open" : "Closed"}
             </Button>
           ))}
@@ -178,11 +206,11 @@ export default function RepairQueue({ canAct = false }) {
               </div>
               {canAct && status === "open" && (
                 <div className="flex gap-2 flex-wrap">
-                  <Button size="sm" variant="outline" disabled={busyId === r.task_id || !!r.on_it_at}
+                  <Button size="sm" variant="outline" className={PHONE_BUTTON_44} disabled={busyId === r.task_id || !!r.on_it_at}
                     onClick={() => act(markOnIt, r.task_id)}>I'm on it</Button>
-                  <Button size="sm" variant="outline" disabled={busyId === r.task_id}
+                  <Button size="sm" variant="outline" className={PHONE_BUTTON_44} disabled={busyId === r.task_id}
                     onClick={() => act(takeOver, r.task_id)}>Take over</Button>
-                  <Button size="sm" disabled={busyId === r.task_id} onClick={() => setClosing(r)}>Close</Button>
+                  <Button size="sm" className={PHONE_BUTTON_44} disabled={busyId === r.task_id} onClick={() => setClosing(r)}>Close</Button>
                 </div>
               )}
             </li>

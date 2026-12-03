@@ -10,6 +10,7 @@ import AdministratorHome from "@/components/mobile/home/AdministratorHome";
 import PlacementHome from "@/components/mobile/home/PlacementHome";
 import AccountingHome from "@/components/mobile/home/AccountingHome";
 import ExecutiveHome from "@/components/mobile/home/ExecutiveHome";
+import MobileOverseerToday from "@/components/mobile/overseer/MobileOverseerToday";
 
 // Mobile-only home screen rendered at "/".
 // Desktop "/" continues to render the existing Dashboard component — see
@@ -23,12 +24,13 @@ import ExecutiveHome from "@/components/mobile/home/ExecutiveHome";
 // Role mapping (matches the approved Phase 2 + Phase 3 mapping):
 //   caregiver                                                       -> CaregiverHome
 //   home_admin                                                      -> AdministratorHome
+//   home_overseer (Administrator Overseer)                          -> MobileOverseerToday (no FAB)
 //   placement_agent, resident_services_coordinator                  -> PlacementHome
 //   accounting_manager, office_manager, home_director               -> AccountingHome
 //   app_manager, executive_director, compliance_manager, it_dept    -> ExecutiveHome
 //   null / unrecognized                                             -> AdministratorHome (safe default)
 
-function pickVariant(functionalRole) {
+export function pickVariant(functionalRole) {
   switch (functionalRole) {
     case "caregiver":
       return { key: "caregiver", Component: CaregiverHome, fabVariant: "caregiver", label: "Caregiver" };
@@ -46,6 +48,9 @@ function pickVariant(functionalRole) {
       return { key: "executive", Component: ExecutiveHome, fabVariant: "executive", label: "Executive" };
     case "home_admin":
       return { key: "administrator", Component: AdministratorHome, fabVariant: "administrator", label: "Administrator" };
+    case "home_overseer":
+      // No FAB: HomeFAB has no overseer actions and falls back to the Administrator ones, which are pages she cannot open.
+      return { key: "overseer", Component: MobileOverseerToday, fabVariant: null, label: "Administrator Overseer" };
     default:
       return { key: "administrator", Component: AdministratorHome, fabVariant: "administrator", label: "Administrator" };
   }
@@ -93,7 +98,7 @@ export default function MobileHome() {
         </div>
       </PullToRefresh>
 
-      <HomeFAB variant={variant.fabVariant} />
+      {variant.fabVariant && <HomeFAB variant={variant.fabVariant} />}
     </>
   );
 }

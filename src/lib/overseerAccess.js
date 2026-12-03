@@ -7,6 +7,19 @@
 
 export const OVERSEER_ROLE = "home_overseer";
 
+/**
+ * The routes an Administrator Overseer may open. permissions.js uses THIS array as ROLE_NAV_ACCESS.home_overseer, so the router
+ * guard, the phone tab bar, the phone Today screen and the drawer are all checked against one list (see src/lib/overseerRoutes.js).
+ */
+export const OVERSEER_ROUTE_ALLOW_LIST = Object.freeze(["/", "/care-home", "/residents", "/residents/:id", "/residents/:id/face-sheet"]);
+
+/**
+ * Pages canAccess() opens to EVERY signed-in role before any role list is read (permissions.js: /team-hub, /support, /tasks,
+ * /links). Listed here only so the overseer's phone tabs, Today screen and drawer are all checked through the same helper;
+ * a path here grants nothing the router does not already grant (overseerCanOpen also asks canAccess).
+ */
+export const OVERSEER_ALWAYS_OPEN_PATHS = Object.freeze(["/tasks", "/team-hub", "/support", "/links"]);
+
 /** Tab ids the walkthrough builder's components are mounted under. */
 export const OVERSEER_TODAY_TAB = "overseer-today";
 export const OVERSEER_WALKTHROUGH_TAB = "overseer-walkthrough";
@@ -68,6 +81,17 @@ export function canSeeOverseerTabs(access) {
 
 export function isOverseerRole(role) {
   return role === OVERSEER_ROLE;
+}
+
+/**
+ * The care-home page's back button. The Administrator Overseer may not open /facilities (it is not on her route list),
+ * so hers goes to /care-home ("My Homes"). Every other role keeps exactly what it had.
+ * @returns {{to:string, label:string}}
+ */
+export function careHomeBackLink(role) {
+  return isOverseerRole(role)
+    ? { to: "/care-home", label: "Back to My Homes" }
+    : { to: "/facilities", label: "Back to Facilities" };
 }
 
 /** Ids of the homes the access object lists. */
