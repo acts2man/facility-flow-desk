@@ -15,12 +15,12 @@ import {
   submitSummary, NOT_AVAILABLE,
 } from "@/lib/overseerWalkthroughLogic";
 import {
-  STEPS, STEP_COUNT, allowedMinutes, stepGuides, elapsedMinutes, toMs, formatClock, visitState, stepState, reasonRequired,
+  STEPS, STEP_COUNT, CLOSE_STEP_TASKS_ON_NEXT, OVERRUN_GRACE_MINUTES, parseVisit, allowedMinutes, stepGuides, elapsedMinutes, toMs, formatClock, visitState, stepState, reasonRequired,
   OVERRUN_REASONS, checkoutBlocker, nextStepClosesTask, nextStepIndex, hintFor, minutesLabel, sessionKey, saveSession, loadSession, clockOffsetMs, serverNowMs,
   clearSession,
 } from "@/lib/visitLogic";
 import {
-  visitMyHomes, visitHints, visitStart, visitCloseStepTask, visitCloseWalkthroughTask, visitSaveOverrunReason,
+  visitMyHomes, visitHints, visitStart, visitStepMark, visitCloseStepTask, visitCloseWalkthroughTask, visitSaveOverrunReason,
 } from "@/lib/visitApi";
 
 const SAVE_DELAY_MS = 800;
@@ -49,9 +49,11 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const [loadError, setLoadError] = useState("");
   const [items, setItems] = useState(null);
   const [hints, setHints] = useState([]);
-  const [homeCount, setHomeCount] = useState(null);
+  const [homeCount, setHomeCount] = useState(null); // Practice only: a real visit reads its allowed time from the stored visit
   const [wt, setWt] = useState(null);
-  const [visitId, setVisitId] = useState(null);
+  const [visit, setVisit] = useState(null); // the stored visit row: { visitId, allowed, grace, homeCount }, or null until it has loaded
+  const [visitLoad, setVisitLoad] = useState("idle"); // idle | loading | ok | failed
+  const [stepNote, setStepNote] = useState("");
   const [answers, setAnswers] = useState({});
   const [open, setOpen] = useState({});
   const [stepIndex, setStepIndex] = useState(saved.current?.stepIndex ?? 0);
@@ -74,14 +76,14 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
   const submitting = useRef(false);
   const reasonSaved = useRef(false);
 
-  // ---- load: items, hints, home count (readers only, safe in practice) ------------------------------------------------
+  // ---- load: items, hints, and (Practice only) the home count (readers only, safe in practice) ------------------------------------------------
   useEffect(() => {
     let live = true;
     (async () => {
-      const [it, hi, ho] = await Promise.all([walkthroughItemsList(), visitHints(), visitMyHomes()]);
+      const [it, hi, ho] = await Promise.all([walkthroughItemsList(), visitHints(), isPractice ? visitMyHomes() : Promise.resolve(null)]);
       if (!live) return;
       if (hi?.ok) setHints(hi.hints || []);
-      setHomeCount(ho?.ok ? ho.count : null);
+      if (isPractice) setHomeCount(ho?.ok ? ho.count : null); // a real visit takes its allowed time from the stored visit, never from a home count read here
       if (it?.ok) {
         // Practice stores no photo, so a "photo required" item must not trap the practice visit.
         setItems((it.items || []).map((i) => (isPractice && i.photo_requirement === "required" ? { ...i, photo_requirement: "optional" } : i)));
@@ -93,7 +95,10 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     return () => { live = false; };
   }, [isPractice]);
 
-  const allowed = useMemo(() => allowedMinutes(homeCount), [homeCount]);
+  // Real visit: allowed minutes, home count and grace come from the server's stored visit, never from a calculation here.
+  // Practice has no stored visit, so it alone uses the home count it read.
+  const allowed = useMemo(() => (isPractice ? allowedMinutes(homeCount) : visit ? visit.allowed : null), [isPractice, homeCount, visit]);
+  const grace = isPractice ? OVERRUN_GRACE_MINUTES : visit ? visit.grace : OVERRUN_GRACE_MINUTES;
   const guides = useMemo(() => stepGuides(allowed), [allowed]);
   const sections = useMemo(() => groupSections(items), [items]);
   const counts = useMemo(() => reviewCounts(items, answers), [items, answers]);
@@ -107,7 +112,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     return () => clearInterval(t);
   }, [running]);
   const elapsed = elapsedMinutes({ arrivalMs, departureMs, nowMs: now });
-  const vState = visitState(elapsed, allowed);
+  const vState = visitState(elapsed, allowed, grace);
   const stepElapsed = stepStarts[stepIndex] != null ? Math.max(0, ((departureMs ?? now) - stepStarts[stepIndex]) / 60000) : 0;
   const sState = stepState(stepElapsed, guides ? guides[stepIndex] : NaN);
 
@@ -146,13 +151,14 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     setPhase("visit");
   }
 
-  async function ensureVisit() {
-    if (isPractice) return "practice";
-    if (visitId) return visitId;
-    const r = await visitStart({ walkthroughId: wt.id, allowedMinutes: allowed });
-    if (!r?.ok) throw new Error(r?.error || NOT_AVAILABLE);
-    setVisitId(r.visit_id);
-    return r.visit_id;
+  // Reads the stored visit (allowed minutes, home count, grace). Until it has loaded the screen says "Loading" and demands no reason.
+  async function loadVisit(walkthroughId) {
+    if (isPractice || !walkthroughId) return null;
+    setVisitLoad("loading");
+    const r = await visitStart({ walkthroughId });
+    const v = r?.ok ? parseVisit(r.visit) : null;
+    setVisit(v); setVisitLoad(v ? "ok" : "failed");
+    return v;
   }
 
   async function start() {
@@ -164,6 +170,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     setWt(r.walkthrough);
     persist({});
     if (r.walkthrough.arrival_at) {
+      loadVisit(r.walkthrough.id);
       // Reload or second device: the clock is the server's arrival time, never a restart.
       const dep = toMs(r.walkthrough.departure_at);
       setDepartureMs(dep);
@@ -195,17 +202,21 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     setWt((w) => ({ ...w, arrival_at: r.arrival_at }));
     persist({ stepStarts: [ms] });
     enterVisit(ms);
+    loadVisit(wt.id);
   }
 
   // ---- Next step -----------------------------------------------------------------------------------------------------
+  // For Monday "Next step" only saves the step time: it never closes a task and never blocks (CLOSE_STEP_TASKS_ON_NEXT is false). One attempt, no
+  // retry and no queue: if there is no signal the step still advances and a small note says the time was not saved.
   async function nextStep() {
     if (busy) return;
     setBusy(true); setError("");
     try {
-      // "Next step" closes that step's task, except the walkthrough step (closed only when the walkthrough is submitted).
-      if (!isPractice && nextStepClosesTask(stepIndex)) {
-        const id = await ensureVisit();
-        const r = await visitCloseStepTask({ visitId: id, step: stepIndex + 1 });
+      if (CLOSE_STEP_TASKS_ON_NEXT && !isPractice && nextStepClosesTask(stepIndex)) {
+        // Dormant until the step tasks exist (contract V3, after 12/7): closes that step's task, except the walkthrough step.
+        const v = visit || (await loadVisit(wt.id));
+        if (!v) throw new Error(NOT_AVAILABLE);
+        const r = await visitCloseStepTask({ visitId: v.visitId, step: stepIndex + 1 });
         if (!r?.ok) throw new Error(r?.error || NOT_AVAILABLE);
       }
       const to = nextStepIndex(stepIndex);
@@ -216,9 +227,19 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
         const starts = [...stepStarts]; starts[to] = t;
         setStepIndex(to); setStepStarts(starts); persist({ stepIndex: to, stepStarts: starts });
       }
+      if (!CLOSE_STEP_TASKS_ON_NEXT) markStepTime(stepIndex + 1);
     } catch (e) {
       setError(`${e.message || NOT_AVAILABLE} The step was not closed. Try again.`);
     } finally { setBusy(false); }
+  }
+
+  // Fire and forget: never awaited by Next step, so it can never hold her on a step.
+  function markStepTime(step) {
+    if (isPractice) return;
+    if (!visit) { setStepNote("Step time not saved (the visit has not loaded). The visit total is not affected."); return; }
+    visitStepMark({ visitId: visit.visitId, step, phoneTimeMs: Date.now() })
+      .then((r) => { if (r?.ok) setStepNote(""); else setStepNote("Step time not saved (no signal). The visit total is not affected."); })
+      .catch(() => setStepNote("Step time not saved (no signal). The visit total is not affected."));
   }
 
   // ---- check-out -----------------------------------------------------------------------------------------------------
@@ -233,27 +254,31 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     setDepartureMs(toMs(r.departure_at));
   }
 
-  const needReason = reasonRequired(elapsed, allowed);
-  const finishBlocker = checkoutBlocker({ elapsed, allowed, reason });
+  const needReason = reasonRequired(elapsed, allowed, grace);
+  const finishBlocker = checkoutBlocker({ elapsed, allowed, grace, reason });
+  // A real visit whose stored row has not loaded cannot say whether it ran over, so Finish waits (no reason is asked for meanwhile).
+  const visitPending = !isPractice && !visit;
 
   async function finish() {
-    if (submitting.current || gate.locked || finishBlocker || blocker || departureMs == null) return;
+    if (submitting.current || gate.locked || finishBlocker || blocker || departureMs == null || visitPending) return;
     submitting.current = true;
     setBusy(true); setError("");
     try {
       if (isPractice) { setResult({ ok: true, practice: true, tasks_created: 0, urgent_alerts: 0 }); setPhase("done"); return; }
       if (!(await flush(wt.id))) { setError("Your answers could not be saved yet. Check your signal and try again."); return; }
-      const id = await ensureVisit();
       if (needReason && !reasonSaved.current) {
-        const rr = await visitSaveOverrunReason({ visitId: id, reason: reason.value, text: reason.text.trim(), elapsedMinutes: elapsed, allowedMinutes: allowed });
+        // needReason is true only with a loaded visit (allowed comes from it), so visit is set here.
+        const rr = await visitSaveOverrunReason({ visitId: visit.visitId, reason: reason.value, text: reason.text.trim(), elapsedMinutes: elapsed, allowedMinutes: allowed, graceMinutes: grace });
         if (!rr?.ok) { setError(rr?.error || NOT_AVAILABLE); return; }
         reasonSaved.current = true;
       }
       const r = await submitWalkthrough(wt.id);
       if (!r?.ok) { setError(r?.error || NOT_AVAILABLE); return; }
-      // The walkthrough step's task closes only now, because the walkthrough is submitted.
-      const c = await visitCloseWalkthroughTask({ visitId: id });
-      if (!c?.ok) setError(`The walkthrough was sent, but its task could not be closed: ${c?.error || NOT_AVAILABLE}`);
+      // Dormant (contract V3, after 12/7): the walkthrough step's task closes only now, because the walkthrough is submitted.
+      if (CLOSE_STEP_TASKS_ON_NEXT && visit) {
+        const c = await visitCloseWalkthroughTask({ visitId: visit.visitId });
+        if (!c?.ok) setError(`The walkthrough was sent, but its task could not be closed: ${c?.error || NOT_AVAILABLE}`);
+      }
       clearSession(storage(), skey);
       setResult(r); setPhase("done");
     } catch (e) {
@@ -285,9 +310,12 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
     <div data-testid="visit-clock" data-state={vState} className={`rounded-lg border-2 p-3 flex items-center justify-between ${STATE_CLASS[vState]}`}>
       <div className="flex items-center gap-2"><Timer className="h-5 w-5" /><span className="text-2xl font-bold tabular-nums" data-testid="clock-face">{formatClock(elapsed)}</span></div>
       <div className="text-right text-xs">
-        {allowed != null ? <div data-testid="allowed">Allowed: {minutesLabel(allowed)}</div> : <div data-testid="allowed">No allowed time shown (home count not available)</div>}
+        {allowed != null ? <div data-testid="allowed">Allowed: {minutesLabel(allowed)}</div>
+          : !isPractice && visitLoad !== "failed" ? <div data-testid="allowed">Loading allowed time...</div>
+          : !isPractice ? <div data-testid="allowed">Allowed time not available. <button type="button" className="underline" onClick={() => loadVisit(wt?.id)}>Try again</button></div>
+          : <div data-testid="allowed">No allowed time shown (home count not available)</div>}
         {vState === "over" && <div className="font-semibold">Over your allowed time</div>}
-        {vState === "overrun" && <div className="font-semibold">Over by more than 5 minutes: a reason is needed at check-out</div>}
+        {vState === "overrun" && <div className="font-semibold">Over by more than {minutesLabel(grace)}: a reason is needed at check-out</div>}
         {departureMs != null && <div>Clock stopped at your departure photo</div>}
       </div>
     </div>
@@ -303,7 +331,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
       {phase === "start" && (
         <div className="space-y-3">
           <p className="text-sm">One clock runs for the whole visit: from your arrival photo to your departure photo. Travel is not counted.</p>
-          {allowed != null && <p className="text-sm font-medium" data-testid="allowed">Your allowed time for this visit: {minutesLabel(allowed)}.</p>}
+          {isPractice && allowed != null && <p className="text-sm font-medium" data-testid="allowed">Your allowed time for this visit: {minutesLabel(allowed)}.</p>}
           {isPractice && <p className="text-xs text-amber-700">Practice shows the clock and stores nothing.</p>}
           <Button onClick={start} disabled={busy}>{busy ? "Starting..." : "Start visit"}</Button>
         </div>
@@ -379,7 +407,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
               })}
               <p className="text-xs text-muted-foreground">{saveState}</p>
               {blocker && <p role="alert" className="text-sm text-red-600">{blocker.message} ({blocker.item.label})</p>}
-              <p className="text-xs text-muted-foreground">The walkthrough is sent at check-out. Tapping Next step does not close this task.</p>
+              <p className="text-xs text-muted-foreground">The walkthrough is sent at check-out, after the departure photo.</p>
             </div>
           )}
 
@@ -390,6 +418,7 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
             </ul>
           )}
 
+          {stepNote && <p data-testid="step-note" className="text-xs text-amber-700">{stepNote}</p>}
           <Button onClick={nextStep} disabled={busy} className="w-full h-12">
             {busy ? "Saving..." : stepIndex === STEP_COUNT - 1 ? "Next step: check-out" : "Next step"}
           </Button>
@@ -433,7 +462,8 @@ export default function GuidedVisit({ facilityId = null, isPractice = false, car
           {blocker && <p role="alert" className="text-sm text-red-600">{blocker.message} ({blocker.item.label})</p>}
           {finishBlocker && <p data-testid="finish-blocker" className="text-sm text-red-700">{finishBlocker}</p>}
           {gate.locked && <p data-testid="submit-locked" className="text-sm text-amber-700">{gate.message}</p>}
-          <Button onClick={finish} disabled={busy || departureMs == null || !!finishBlocker || !!blocker || gate.locked} className="w-full h-12">
+          {visitPending && <p data-testid="visit-loading" className="text-sm text-muted-foreground">Loading allowed time... <button type="button" className="underline" onClick={() => loadVisit(wt?.id)}>Try again</button></p>}
+          <Button onClick={finish} disabled={busy || departureMs == null || !!finishBlocker || !!blocker || gate.locked || visitPending} className="w-full h-12">
             {busy ? "Sending..." : "Finish visit"}
           </Button>
         </div>

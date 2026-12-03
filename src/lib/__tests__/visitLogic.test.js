@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
-  allowedMinutes, stepGuides, elapsedMinutes, toMs, formatClock, clockOffsetMs, serverNowMs, visitState, stepState, reasonRequired, reasonComplete, checkoutBlocker,
+  allowedMinutes, parseVisit, CLOSE_STEP_TASKS_ON_NEXT, OVERRUN_GRACE_MINUTES, stepGuides, elapsedMinutes, toMs, formatClock, clockOffsetMs, serverNowMs, visitState, stepState, reasonRequired, reasonComplete, checkoutBlocker,
   nextStepClosesTask, nextStepIndex, hintFor, minutesLabel, OVERRUN_REASONS, STEPS, WALKTHROUGH_STEP, sessionKey, saveSession, loadSession, clearSession,
 } from "@/lib/visitLogic";
 import { MOCK_HINTS } from "@/lib/visitApi";
@@ -16,8 +16,12 @@ describe("allowedMinutes = 360 / active main homes", () => {
   it("a count that does not divide evenly stays exact (no early rounding of the limit)", () => {
     expect(allowedMinutes(7)).toBeCloseTo(51.4286, 3);
   });
-  it("0, negative, NaN, null, undefined give null, never Infinity", () => {
-    for (const bad of [0, -1, NaN, null, undefined, "x"]) expect(allowedMinutes(bad), String(bad)).toBeNull();
+  it("a count of 0 is treated as 1 (contract V1): 360 minutes, never Infinity", () => {
+    expect(allowedMinutes(0)).toBe(360);
+    expect(allowedMinutes("0")).toBe(360);
+  });
+  it("negative, NaN, null, undefined and junk give null", () => {
+    for (const bad of [-1, NaN, null, undefined, "x", ""]) expect(allowedMinutes(bad), String(bad)).toBeNull();
   });
 });
 
@@ -182,5 +186,34 @@ describe("clock offset (server minus device)", () => {
     expect(serverNowMs(1000, 500)).toBe(1500);
     expect(serverNowMs(1000)).toBe(1000);
     expect(serverNowMs(1000, NaN)).toBe(1000);
+  });
+});
+
+describe("parseVisit: the stored visit row", () => {
+  const row = { visit_id: "v1", allowed_minutes: 120, home_count: 3, grace_minutes: 5 };
+  it("reads allowed, home count and grace as stored", () => {
+    expect(parseVisit(row)).toEqual({ visitId: "v1", allowed: 120, grace: 5, homeCount: 3 });
+    expect(parseVisit({ ...row, allowed_minutes: 51.4286, grace_minutes: 10 })).toEqual({ visitId: "v1", allowed: 51.4286, grace: 10, homeCount: 3 });
+  });
+  it("a missing or unusable row is null, so the screen says Loading and demands no reason", () => {
+    for (const bad of [null, undefined, "x", {}, { ...row, allowed_minutes: null }, { ...row, allowed_minutes: 0 }, { ...row, allowed_minutes: "abc" }, { ...row, grace_minutes: null }, { ...row, grace_minutes: -1 }]) {
+      expect(parseVisit(bad), JSON.stringify(bad)).toBeNull();
+    }
+  });
+  it("a grace of 0 is a real value (no grace), not missing", () => {
+    expect(parseVisit({ ...row, grace_minutes: 0 }).grace).toBe(0);
+  });
+  it("the over-run rule uses the stored grace", () => {
+    expect(reasonRequired(130, 120, 10)).toBe(false);
+    expect(reasonRequired(130.01, 120, 10)).toBe(true);
+    expect(checkoutBlocker({ elapsed: 130.01, allowed: 120, grace: 10, reason: null })).toMatch(/Pick a reason/);
+    expect(checkoutBlocker({ elapsed: 130, allowed: 120, grace: 10, reason: null })).toBeNull();
+  });
+});
+
+describe("Monday: step tasks are off", () => {
+  it("CLOSE_STEP_TASKS_ON_NEXT is false and the practice-only fallback grace is 5", () => {
+    expect(CLOSE_STEP_TASKS_ON_NEXT).toBe(false);
+    expect(OVERRUN_GRACE_MINUTES).toBe(5);
   });
 });

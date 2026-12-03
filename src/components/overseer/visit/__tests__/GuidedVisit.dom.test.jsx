@@ -47,6 +47,7 @@ vi.mock("@/lib/overseerPortalApi", () => {
 
 import GuidedVisit from "@/components/overseer/visit/GuidedVisit";
 import { __mock, MOCK_HINTS } from "@/lib/visitApi";
+import { CLOSE_STEP_TASKS_ON_NEXT } from "@/lib/visitLogic";
 
 const FA = "11111111-1111-4111-8111-111111111111";
 const names = () => rpc.calls.map((c) => c.name);
@@ -145,48 +146,57 @@ describe("step guides are guides: amber when over, never a block", () => {
   });
 });
 
-describe("Next step closes the step's task, except the walkthrough step", () => {
-  it("steps 1, 3, 4, 5 close on Next step; step 2 does not", async () => {
+describe("Monday: Next step only saves the step time (CLOSE_STEP_TASKS_ON_NEXT is off)", () => {
+  const closeCalls = () => ["visitCloseStepTask", "visitCloseWalkthroughTask"].flatMap(visitCalls);
+  it("the switch is off", () => { expect(CLOSE_STEP_TASKS_ON_NEXT).toBe(false); });
+  it("each Next step saves that step's time and closes no task, on every step", async () => {
     const r = await realVisitToVisitPhase();
-    await click(r.host, "Next step"); // from step 1
-    expect(visitCalls("visitCloseStepTask").map((c) => c.args.step)).toEqual([1]);
-    await click(r.host, "Next step"); // from step 2 (walkthrough)
-    expect(visitCalls("visitCloseStepTask").map((c) => c.args.step)).toEqual([1]); // nothing new
-    expect(text(byTid(r.host, "step-title"))).toContain("Step 3 of 5");
-    await click(r.host, "Next step"); await click(r.host, "Next step"); await click(r.host, "Next step: check-out");
-    expect(visitCalls("visitCloseStepTask").map((c) => c.args.step)).toEqual([1, 3, 4, 5]);
-    expect(visitCalls("visitCloseWalkthroughTask")).toHaveLength(0); // not yet: the walkthrough is not submitted
+    for (let i = 0; i < 4; i++) await click(r.host, "Next step");
+    await click(r.host, "Next step: check-out");
+    expect(visitCalls("visitStepMark").map((c) => c.args.step)).toEqual([1, 2, 3, 4, 5]);
+    expect(closeCalls()).toEqual([]);
+    expect(text(byTid(r.host, "checkout"))).toContain("Check-out");
     r.unmount();
   });
-  it("the walkthrough task closes only after the walkthrough is submitted, in that order", async () => {
+  it("Next step never blocks when no task exists: no task closing is attempted, so the steps advance with nothing to wait for", async () => {
     const r = await realVisitToVisitPhase();
-    for (let i = 0; i < 5; i++) await click(r.host, "Next step");
-    await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
-    expect(visitCalls("visitCloseWalkthroughTask")).toHaveLength(0);
-    await click(r.host, "Finish visit");
-    expect(names()).toContain("submitWalkthrough");
-    expect(visitCalls("visitCloseWalkthroughTask")).toHaveLength(1);
-    expect(text(r.host)).toContain("Visit finished");
+    for (let i = 0; i < 4; i++) {
+      expect(button(r.host, "Next step").disabled).toBe(false);
+      await click(r.host, "Next step");
+      expect(text(byTid(r.host, "step-title"))).toContain(`Step ${i + 2} of 5`);
+      expect(r.host.querySelector('[role="alert"]')).toBeNull();
+    }
+    expect(closeCalls()).toEqual([]);
     r.unmount();
   });
-  it("a failed submit does not close the walkthrough task", async () => {
+  it("saving the step time fails (no signal): Next step still advances, a small note says the time was not saved, nothing is retried or queued", async () => {
     const r = await realVisitToVisitPhase();
-    for (let i = 0; i < 5; i++) await click(r.host, "Next step");
-    await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
-    rpc.failNext = "submitWalkthrough";
-    await click(r.host, "Finish visit");
-    expect(visitCalls("visitCloseWalkthroughTask")).toHaveLength(0);
-    expect(r.host.querySelector('[role="alert"]')).toBeTruthy();
-    r.unmount();
-  });
-  it("if closing a task fails the step does not advance, and a retry works", async () => {
-    const r = await realVisitToVisitPhase();
-    __mock.failNext("visitCloseStepTask");
-    await click(r.host, "Next step");
-    expect(text(byTid(r.host, "step-title"))).toContain("Step 1 of 5");
-    expect(r.host.querySelector('[role="alert"]').textContent).toMatch(/not closed/);
+    __mock.failNext("visitStepMark");
     await click(r.host, "Next step");
     expect(text(byTid(r.host, "step-title"))).toContain("Step 2 of 5");
+    expect(text(byTid(r.host, "step-note"))).toMatch(/not saved/);
+    expect(r.host.querySelector('[role="alert"]')).toBeNull();
+    expect(visitCalls("visitStepMark")).toHaveLength(1); // one attempt, no retry
+    await click(r.host, "Next step"); // the next tap saves normally and clears the note
+    expect(byTid(r.host, "step-note")).toBeNull();
+    r.unmount();
+  });
+  it("a Next step whose step-time save never answers does not hold her on the step", async () => {
+    const r = await realVisitToVisitPhase();
+    __mock.hangNext("visitStepMark");
+    await click(r.host, "Next step");
+    expect(text(byTid(r.host, "step-title"))).toContain("Step 2 of 5");
+    expect(button(r.host, "Next step").disabled).toBe(false);
+    r.unmount();
+  });
+  it("the walkthrough is submitted only by Finish and no task closes then either", async () => {
+    const r = await realVisitToVisitPhase();
+    for (let i = 0; i < 5; i++) await click(r.host, "Next step");
+    await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
+    await click(r.host, "Finish visit");
+    expect(names()).toContain("submitWalkthrough");
+    expect(closeCalls()).toEqual([]);
+    expect(text(r.host)).toContain("Visit finished");
     r.unmount();
   });
 });
@@ -246,6 +256,67 @@ describe("over-run reason: only when the whole visit is over allowed + 5, only a
     expect(saved[0].args.allowedMinutes).toBe(120);
     expect(saved[0].args.elapsedMinutes).toBeCloseTo(126, 1);
     r.unmount();
+  });
+  describe("typed text is required only for Other (each reason, text empty / spaces / typed)", () => {
+    async function overRunCheckout() {
+      const r = await toCheckout(126);
+      await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
+      return r;
+    }
+    const pick = async (r, v) => { await act(async () => { r.host.querySelector(`input[value="${v}"]`).click(); }); await flush(); };
+    const type = async (r, t) => {
+      const ta = r.host.querySelector('textarea[aria-label="Reason details"]');
+      const set = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
+      await act(async () => { set.call(ta, t); ta.dispatchEvent(new Event("input", { bubbles: true })); }); await flush();
+    };
+    for (const v of ["licensing_visit", "resident_emergency", "staff_shortage"]) {
+      it(`${v}: one tap, no text, Finish is enabled and the empty text is saved`, async () => {
+        const r = await overRunCheckout();
+        expect(button(r.host, "Finish visit").disabled).toBe(true);
+        await pick(r, v);
+        expect(button(r.host, "Finish visit").disabled).toBe(false);
+        await click(r.host, "Finish visit");
+        const saved = visitCalls("visitSaveOverrunReason");
+        expect(saved).toHaveLength(1);
+        expect(saved[0].args.reason).toBe(v);
+        expect(saved[0].args.text).toBe("");
+        r.unmount();
+      });
+      it(`${v}: optional text is allowed and saved trimmed`, async () => {
+        const r = await overRunCheckout();
+        await pick(r, v); await type(r, "  details here  ");
+        expect(button(r.host, "Finish visit").disabled).toBe(false);
+        await click(r.host, "Finish visit");
+        expect(visitCalls("visitSaveOverrunReason")[0].args.text).toBe("details here");
+        r.unmount();
+      });
+    }
+    it("Other with empty text: Finish stays disabled", async () => {
+      const r = await overRunCheckout();
+      await pick(r, "other");
+      expect(button(r.host, "Finish visit").disabled).toBe(true);
+      await click(r.host, "Finish visit");
+      expect(visitCalls("visitSaveOverrunReason")).toHaveLength(0);
+      expect(names()).not.toContain("submitWalkthrough");
+      r.unmount();
+    });
+    it("Other with spaces-only text: Finish stays disabled", async () => {
+      const r = await overRunCheckout();
+      await pick(r, "other"); await type(r, "     ");
+      expect(button(r.host, "Finish visit").disabled).toBe(true);
+      expect(names()).not.toContain("submitWalkthrough");
+      r.unmount();
+    });
+    it("Other with text: Finish is enabled and the trimmed text is saved", async () => {
+      const r = await overRunCheckout();
+      await pick(r, "other"); await type(r, "  water leak in room 4 ");
+      expect(button(r.host, "Finish visit").disabled).toBe(false);
+      await click(r.host, "Finish visit");
+      const saved = visitCalls("visitSaveOverrunReason");
+      expect(saved[0].args.reason).toBe("other");
+      expect(saved[0].args.text).toBe("water leak in room 4");
+      r.unmount();
+    });
   });
   it("an over-run never blocks Next step or the departure photo; it blocks only the final Finish button", async () => {
     __mock.setHomeCount(3);
@@ -335,15 +406,59 @@ describe("real visit: server stamps, reload and the portal lock", () => {
     expect(button(r.host, "Finish visit").disabled).toBe(true);
     r.unmount();
   });
-  it("home count unavailable: clock still shows, no allowed time, no reason ever demanded", async () => {
-    __mock.failNext("visitMyHomes");
+  it("the visit row cannot be read: the screen says Loading, shows the clock, demands no reason, and Finish waits", async () => {
+    __mock.failNext("visitStart");
     const r = await realVisitToVisitPhase();
-    expect(text(byTid(r.host, "allowed"))).toMatch(/No allowed time/);
+    expect(text(byTid(r.host, "allowed"))).toMatch(/Loading allowed time|not available/);
+    expect(byTid(r.host, "clock-face")).toBeTruthy();
     await advance(400);
     for (let i = 0; i < 5; i++) await click(r.host, "Next step");
     await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
     expect(byTid(r.host, "reason-picker")).toBeNull();
+    expect(byTid(r.host, "finish-blocker")).toBeNull();
+    expect(text(byTid(r.host, "visit-loading"))).toMatch(/Loading allowed time/);
+    expect(button(r.host, "Finish visit").disabled).toBe(true);
+    // Try again loads the stored visit; the visit is long over, so now the reason is asked for
+    await click(r.host, "Try again");
+    expect(byTid(r.host, "visit-loading")).toBeNull();
+    expect(byTid(r.host, "reason-picker")).toBeTruthy();
+    r.unmount();
+  });
+  it("allowed minutes, home count and grace come from the STORED visit, not from this screen's own calculation", async () => {
+    __mock.setHomeCount(4); __mock.setGrace(10);
+    const r = await realVisitToVisitPhase();
+    expect(text(byTid(r.host, "allowed"))).toBe("Allowed: 90 min");
+    // the overseer's home count changes after arrival: the stored visit does not move
+    __mock.setHomeCount(2);
+    await advance(99); // 90 + 9: past allowed + 5, but inside the STORED grace of 10
+    for (let i = 0; i < 5; i++) await click(r.host, "Next step");
+    await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
+    expect(byTid(r.host, "reason-picker")).toBeNull();
     expect(button(r.host, "Finish visit").disabled).toBe(false);
+    expect(visitCalls("visitMyHomes")).toHaveLength(0); // the screen never asks for the home count itself on a real visit
+    r.unmount();
+  });
+  it("grace is read from the stored visit: with grace 10, 101 minutes of 90 needs a reason and 100 does not", async () => {
+    __mock.setHomeCount(4); __mock.setGrace(10);
+    let r = await realVisitToVisitPhase();
+    await advance(100);
+    for (let i = 0; i < 5; i++) await click(r.host, "Next step");
+    await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
+    expect(byTid(r.host, "reason-picker")).toBeNull();
+    r.unmount();
+    __mock.reset(); window.localStorage.clear(); rpc.calls = [];
+    __mock.setHomeCount(4); __mock.setGrace(10);
+    r = await realVisitToVisitPhase();
+    await advance(101);
+    for (let i = 0; i < 5; i++) await click(r.host, "Next step");
+    await click(r.host, "Take departure photo"); await click(r.host, "Record departure");
+    expect(byTid(r.host, "reason-picker")).toBeTruthy();
+    r.unmount();
+  });
+  it("a home count of 0 is treated as 1: 360 minutes allowed", async () => {
+    __mock.setHomeCount(0);
+    const r = await realVisitToVisitPhase();
+    expect(text(byTid(r.host, "allowed"))).toBe("Allowed: 360 min");
     r.unmount();
   });
 });

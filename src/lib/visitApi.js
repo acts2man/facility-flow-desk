@@ -19,17 +19,23 @@ export const MOCK_HINTS = [
   { step: 5, text: "Write it down and send it before you leave. Your notes help the next visit." },
 ];
 
-const state = { homeCount: 3, calls: [], failNext: null };
+const state = { homeCount: 3, grace: 5, calls: [], failNext: null, hangNext: null, visits: {} };
 
 /** Test helpers (mock only). */
 export const __mock = {
-  reset() { state.homeCount = 3; state.calls = []; state.failNext = null; },
+  reset() { state.homeCount = 3; state.grace = 5; state.calls = []; state.failNext = null; state.hangNext = null; state.visits = {}; },
   setHomeCount(n) { state.homeCount = n; },
+  setGrace(n) { state.grace = n; },
   failNext(name) { state.failNext = name; },
+  hangNext(name) { state.hangNext = name; }, // the next call to `name` never answers (a call with no signal that never times out)
   calls: () => state.calls.slice(),
 };
 
 function record(name, args) { state.calls.push({ name, args }); }
+function maybeHang(name) {
+  if (state.hangNext === name) { state.hangNext = null; return new Promise(() => {}); }
+  return null;
+}
 function maybeFail(name) {
   if (state.failNext === name) { state.failNext = null; return { ok: false, error: "Not available yet." }; }
   return null;
@@ -50,11 +56,27 @@ export async function visitHints() {
   return { ok: true, hints: MOCK_HINTS.map((h) => ({ ...h })) };
 }
 
-/** Opens the visit row for a walkthrough. Real homes only. */
-export async function visitStart({ walkthroughId, allowedMinutes }) {
-  record("visitStart", { walkthroughId, allowedMinutes });
+/**
+ * Opens (or reads back) the visit row for a walkthrough. Real homes only. The SERVER computes allowed minutes (360 / home count, a count of 0
+ * treated as 1) at arrival and STORES them with the home count and the grace, so a later change never rewrites a stored visit. The mock does the
+ * same: it computes once per walkthrough and then returns the stored values unchanged.
+ */
+export async function visitStart({ walkthroughId }) {
+  record("visitStart", { walkthroughId });
   const f = maybeFail("visitStart"); if (f) return f;
-  return { ok: true, visit_id: `mock-visit-${walkthroughId}` };
+  if (!state.visits[walkthroughId]) {
+    const n = Math.max(1, Math.floor(Number(state.homeCount) || 0));
+    state.visits[walkthroughId] = { visit_id: `mock-visit-${walkthroughId}`, allowed_minutes: 360 / n, home_count: state.homeCount, grace_minutes: state.grace };
+  }
+  return { ok: true, visit: { ...state.visits[walkthroughId] } };
+}
+
+/** Saves one step's time when she taps Next step. `step` is 1-based; `phoneTimeMs` is the phone's own time (the server stamps its receive time). */
+export async function visitStepMark({ visitId, step, phoneTimeMs }) {
+  record("visitStepMark", { visitId, step, phoneTimeMs });
+  const h = maybeHang("visitStepMark"); if (h) return h;
+  const f = maybeFail("visitStepMark"); if (f) return f;
+  return { ok: true, step };
 }
 
 /** Closes one step's task. `step` is 1-based. Never called for the walkthrough step by "Next step". */

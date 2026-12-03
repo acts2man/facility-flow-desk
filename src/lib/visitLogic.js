@@ -6,7 +6,15 @@
 //   A reason is required ONLY when the whole visit is over allowed + 5 minutes, and it blocks only the final check-out screen.
 
 export const TOTAL_MINUTES_PER_DAY = 360;
+// Grace used ONLY where there is no stored visit (the Practice home). A real visit carries its own grace, stored by the server.
 export const OVERRUN_GRACE_MINUTES = 5;
+
+/**
+ * Contract v1.5 section 10 V3 (line 273): "AFTER 12/7, NOT in the first build: (1) the five step tasks ...". For Monday this is false: "Next step"
+ * only saves the step time and never closes a task or blocks. Turning it on again restores the task closing and the "not closed" block (the code
+ * is kept, not deleted), and also the closing of the walkthrough step's task after the walkthrough is submitted.
+ */
+export const CLOSE_STEP_TASKS_ON_NEXT = false;
 
 export const STEPS = [
   { key: "greeting", label: "Greeting" },
@@ -22,11 +30,28 @@ export const WALKTHROUGH_STEP = 1; // zero-based index: the only step whose task
 const GUIDE_120 = [10, 45, 30, 20, 15];
 const GUIDE_90 = [8, 34, 22, 15, 11];
 
-/** The overseer's number of active main homes -> allowed minutes (a number, possibly fractional), or null when the count is not usable. */
+/**
+ * The overseer's number of active main homes -> allowed minutes (a number, possibly fractional), or null when the count is not a number.
+ * Contract V1 (line 242): "a count of 0 is treated as 1". The SERVER computes and stores this for a real visit and the screen reads the stored value;
+ * this function is used only for Practice (no stored visit) and by the tests of the rule.
+ */
 export function allowedMinutes(homeCount) {
+  if (homeCount == null || homeCount === "") return null;
   const n = Number(homeCount);
-  if (!Number.isFinite(n) || n < 1) return null;
-  return TOTAL_MINUTES_PER_DAY / Math.floor(n);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return TOTAL_MINUTES_PER_DAY / Math.max(1, Math.floor(n));
+}
+
+/**
+ * The stored visit row as the screen needs it, or null when it is missing or unusable (the screen then says "Loading" and demands no reason).
+ * Accepts { visit_id, allowed_minutes, home_count, grace_minutes }. Allowed must be a positive number; grace a number of 0 or more.
+ */
+export function parseVisit(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const allowed = Number(raw.allowed_minutes), grace = Number(raw.grace_minutes);
+  if (raw.allowed_minutes == null || raw.grace_minutes == null || !Number.isFinite(allowed) || allowed <= 0 || !Number.isFinite(grace) || grace < 0) return null;
+  const hc = Number(raw.home_count);
+  return { visitId: raw.visit_id ?? null, allowed, grace, homeCount: Number.isFinite(hc) ? hc : null };
 }
 
 /** Step guide minutes (5 whole numbers) for an allowed time. 120 and 90 use the locked tables; others scale proportionally, rounded, remainder to the last step. */
@@ -82,9 +107,9 @@ export function formatClock(minutes) {
 }
 
 /** Whole-visit state for colouring: 'ok' | 'over' (past allowed) | 'overrun' (past allowed + 5, a reason will be needed). Never blocks. */
-export function visitState(elapsed, allowed) {
+export function visitState(elapsed, allowed, grace = OVERRUN_GRACE_MINUTES) {
   if (allowed == null) return "ok";
-  if (elapsed > allowed + OVERRUN_GRACE_MINUTES) return "overrun";
+  if (elapsed > allowed + grace) return "overrun";
   if (elapsed > allowed) return "over";
   return "ok";
 }
@@ -96,9 +121,9 @@ export function stepState(stepElapsedMin, guideMin) {
 }
 
 /** The ONE rule for needing a reason: the whole visit is over allowed + 5 minutes. Exactly allowed + 5 is not over. */
-export function reasonRequired(elapsed, allowed) {
+export function reasonRequired(elapsed, allowed, grace = OVERRUN_GRACE_MINUTES) {
   if (allowed == null) return false;
-  return elapsed > allowed + OVERRUN_GRACE_MINUTES;
+  return elapsed > allowed + grace;
 }
 
 export const OVERRUN_REASONS = [
@@ -116,8 +141,8 @@ export function reasonComplete(reason) {
 }
 
 /** What stops the final check-out (Finish) button, or null. Only the over-run reason can; step times never do. */
-export function checkoutBlocker({ elapsed, allowed, reason }) {
-  if (reasonRequired(elapsed, allowed) && !reasonComplete(reason)) {
+export function checkoutBlocker({ elapsed, allowed, grace = OVERRUN_GRACE_MINUTES, reason }) {
+  if (reasonRequired(elapsed, allowed, grace) && !reasonComplete(reason)) {
     return "This visit went over your allowed time. Pick a reason before you finish.";
   }
   return null;
