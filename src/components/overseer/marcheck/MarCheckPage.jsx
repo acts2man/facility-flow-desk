@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { Input } from "@/components/ui/input";
 import { Loader2, CheckCircle2 } from "lucide-react";
 import { todayLA } from "@/lib/dateLA";
 import PracticeBanner from "../PracticeBanner";
 import { marCheckItemsList, marCheckStart, marCheckSave, marCheckSubmit } from "@/lib/overseerMarCheckApi";
 import {
   STATUS_ORDER, STATUS_LABELS, NOTE_MAX, NOT_AVAILABLE, capitalizeFirst, mondayOf, formatDay, newClientKey,
-  mergeAnswer, answersFromServer, answersToArray, canSubmit, counts, submitSummary,
+  mergeAnswer, answersFromServer, answersToArray, canSubmit, counts, submitSummary, statusFromDays, DAYS_ERROR,
 } from "./marCheckLogic";
 
 const STATUS_STYLE = {
@@ -52,6 +53,13 @@ export default function MarCheckPage({ facilityId = null, isPractice = false }) 
 
   const submitted = check?.status === "submitted" || result?.ok === true;
   const c = useMemo(() => counts(items, answers), [items, answers]);
+
+  const changeDays = useCallback((code, raw) => {
+    setError(""); setSaveState("");
+    const s = statusFromDays(raw);
+    // the status follows the number; an invalid or blank number leaves the question unanswered
+    setAnswers((prev) => mergeAnswer(prev, code, { days: raw, status: s ? s.status : undefined }));
+  }, []);
 
   const change = useCallback((code, patch) => {
     setError(""); setSaveState("");
@@ -117,6 +125,33 @@ export default function MarCheckPage({ facilityId = null, isPractice = false }) 
           return (
             <li key={item.code} className="space-y-3 rounded-lg border p-3" data-item-code={item.code}>
               <p className="text-sm font-medium">{i + 1}. {capitalizeFirst(item.question_text)}</p>
+              {item.answer_kind === "days" ? (
+                <div className="space-y-1">
+                  <Input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    value={a.days ?? ""}
+                    disabled={submitted || busy}
+                    placeholder="Number of days"
+                    aria-label="Fewest days of supply left, as a whole number"
+                    aria-invalid={a.days ? !statusFromDays(a.days) : undefined}
+                    className="h-12 text-base"
+                    onChange={(e) => changeDays(item.code, e.target.value)}
+                  />
+                  {a.days && !statusFromDays(a.days) ? (
+                    <p role="alert" className="text-xs text-red-700">{DAYS_ERROR}</p>
+                  ) : a.days ? (
+                    <p className="text-xs text-muted-foreground" data-testid="days-result">
+                      {statusFromDays(a.days).urgent
+                        ? "No. Urgent: a task is added for today and leadership is alerted."
+                        : statusFromDays(a.days).status === "needs_attention"
+                          ? "Needs attention. A task is added for today."
+                          : "Yes."}
+                    </p>
+                  ) : null}
+                </div>
+              ) : (
               <div className="grid grid-cols-3 gap-2">
                 {STATUS_ORDER.map((s) => (
                   <Button
@@ -131,6 +166,7 @@ export default function MarCheckPage({ facilityId = null, isPractice = false }) 
                   </Button>
                 ))}
               </div>
+              )}
               <Textarea
                 value={a.note || ""}
                 disabled={submitted || busy}

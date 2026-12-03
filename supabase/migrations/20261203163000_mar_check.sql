@@ -21,8 +21,12 @@
 --   A week_start that is not a Monday: wrong_week.
 --   PRACTICE IS EXEMPT from the window and from mar_check_first_week (owner decision): a Practice check can be started and saved
 --   at any time, before the first allowed week included. It still needs a Monday week_start (wrong_week). A real home is gated as above.
--- TASKS (accepted addendum M1): mar_check_submit makes ONE task of type 'mar_check_item' per needs_attention or not_met answer,
---   assigned to the overseer, due overseer__thursday(week_start), source 'auto'. Practice makes none. A second submit makes none.
+-- TASKS (addendum M1, changed by the owner 2026-12-03): mar_check_submit makes ONE task of type 'mar_check_item' per needs_attention
+--   or not_met answer, assigned to the overseer, due the SAME DAY the check is submitted (overseer__today(), Pacific; the contract said
+--   overseer__thursday(week_start)), source 'auto'. Practice makes none. A second submit makes none.
+-- QUESTION 5 (owner decision 2026-12-03): a whole number, 'Fewest days of supply left on any medication in this home'. The database
+--   computes the answer from the number: 15 or more = met; 7 to 14 = needs_attention; under 7 = not_met AND urgent. An urgent answer
+--   makes a high-priority task and one critical alert for the home director and team leads (same recipients as a walkthrough urgent item).
 -- PROOF: supabase/tests/mar_check/ (rolled back). ROLLBACK: supabase/rollbacks/ (file named for this migration's stamp).
 
 -- ── 1. tables ───────────────────────────────────────────────────────────────
@@ -30,6 +34,7 @@ create table if not exists public.mar_check_item (
   code text primary key,
   sort integer not null,
   question_text text not null,
+  answer_kind text not null default 'choice' check (answer_kind in ('choice', 'days')),
   active boolean not null default true
 );
 
@@ -57,11 +62,14 @@ create table if not exists public.mar_check_answer (
   mar_check_id uuid not null references public.mar_check(id) on delete cascade,
   item_code text not null references public.mar_check_item(code),
   status text not null check (status in ('met', 'needs_attention', 'not_met')),
+  days_left integer check (days_left is null or days_left between 0 and 3650),
+  urgent boolean not null default false,
   note text,
   task_id uuid,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint mar_check_answer_note_len check (char_length(coalesce(note, '')) <= 2000),
+  constraint mar_check_answer_urgent_ck check (not urgent or status = 'not_met'),
   unique (mar_check_id, item_code)
 );
 
@@ -74,12 +82,12 @@ alter table public.mar_check_answer enable row level security;
 revoke all on public.mar_check_answer from public, anon, authenticated;
 
 -- ── 2. the five questions (the owner's wording, stored exactly; the screen only capitalises the first letter) ──
-insert into public.mar_check_item (code, sort, question_text) values
-  ('MAR1', 1, 'what is on-site matches the med list'),
-  ('MAR2', 2, 'quantity left matches the dosage that should remain'),
-  ('MAR3', 3, 'nothing is expired'),
-  ('MAR4', 4, 'old prescriptions are disposed of'),
-  ('MAR5', 5, 'reorder when about 2 weeks of supply is left')
+insert into public.mar_check_item (code, sort, question_text, answer_kind) values
+  ('MAR1', 1, 'what is on-site matches the med list', 'choice'),
+  ('MAR2', 2, 'quantity left matches the dosage that should remain', 'choice'),
+  ('MAR3', 3, 'nothing is expired', 'choice'),
+  ('MAR4', 4, 'old prescriptions are disposed of', 'choice'),
+  ('MAR5', 5, 'Fewest days of supply left on any medication in this home', 'days')
 on conflict (code) do nothing;
 
 -- ── 3. internal helpers (no grant to any client role) ───────────────────────
@@ -116,6 +124,25 @@ begin
   return null;
 end $$;
 
+-- Reads the 'days' value of one answer entry. Returns NULL for anything that is not a whole number from 0 to 3650:
+-- blank, null, text with letters or a decimal point, a negative, a boolean, a list. A JSON number or a string of digits is accepted.
+create or replace function public.overseer__mc_parse_days(a jsonb) returns integer
+language plpgsql immutable set search_path = public as $$
+declare v jsonb := a -> 'days'; t text;
+begin
+  if v is null or jsonb_typeof(v) not in ('number', 'string') then return null; end if;
+  t := btrim(v #>> '{}');
+  if t !~ '^[0-9]{1,4}$' then return null; end if;
+  if t::integer > 3650 then return null; end if;
+  return t::integer;
+end $$;
+
+-- The one place the thresholds live: 15 or more days = met; 7 to 14 = needs_attention; under 7 = not_met (and urgent).
+create or replace function public.overseer__mc_days_status(p_days integer) returns text
+language sql immutable set search_path = public as $$
+  select case when p_days >= 15 then 'met' when p_days >= 7 then 'needs_attention' else 'not_met' end
+$$;
+
 create or replace function public.overseer__mc_json(c public.mar_check) returns jsonb
 language sql stable security definer set search_path = public as $$
   select jsonb_build_object('id', c.id, 'status', c.status, 'facility_id', c.facility_id, 'is_practice', c.is_practice,
@@ -124,7 +151,7 @@ $$;
 
 create or replace function public.overseer__mc_answers_json(p_id uuid) returns jsonb
 language sql stable security definer set search_path = public as $$
-  select coalesce(jsonb_agg(jsonb_build_object('item_code', a.item_code, 'status', a.status, 'note', a.note, 'task_id', a.task_id)
+  select coalesce(jsonb_agg(jsonb_build_object('item_code', a.item_code, 'status', a.status, 'days', a.days_left, 'urgent', a.urgent, 'note', a.note, 'task_id', a.task_id)
     order by i.sort, i.code), '[]'::jsonb)
   from public.mar_check_answer a join public.mar_check_item i on i.code = a.item_code
   where a.mar_check_id = p_id
@@ -138,7 +165,7 @@ begin
     raise exception 'You do not have access to this.' using errcode = '42501';
   end if;
   return jsonb_build_object('ok', true, 'items', coalesce((
-    select jsonb_agg(jsonb_build_object('code', i.code, 'sort', i.sort, 'question_text', i.question_text) order by i.sort, i.code)
+    select jsonb_agg(jsonb_build_object('code', i.code, 'sort', i.sort, 'question_text', i.question_text, 'answer_kind', i.answer_kind) order by i.sort, i.code)
     from public.mar_check_item i where i.active), '[]'::jsonb));
 end $$;
 
@@ -189,7 +216,7 @@ end $$;
 create or replace function public.mar_check_save(p_mar_check_id uuid, p_answers jsonb) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
-  c public.mar_check; a jsonb; v_code text; v_status text; v_note text; v_n int := 0; v_gate jsonb;
+  c public.mar_check; a jsonb; v_code text; v_status text; v_note text; v_n int := 0; v_gate jsonb; v_kind text; v_days integer;
 begin
   if not public.overseer__is_overseer() then raise exception 'You do not have access to this.' using errcode = '42501'; end if;
   select * into c from public.mar_check where id = p_mar_check_id and overseer_id = auth.uid() for update;
@@ -219,9 +246,17 @@ begin
     if v_code is null or not exists (select 1 from public.mar_check_item where code = v_code and active) then
       return jsonb_build_object('ok', false, 'code', 'unknown_item', 'error', 'An answer points at a question that does not exist.');
     end if;
-    v_status := a ->> 'status';
-    if v_status is null or v_status not in ('met', 'needs_attention', 'not_met') then
-      return jsonb_build_object('ok', false, 'code', 'status_not_allowed', 'error', 'Pick Yes, Needs attention or No.');
+    select i.answer_kind into v_kind from public.mar_check_item i where i.code = v_code;
+    if v_kind = 'days' then
+      -- a number question: the answer is computed from the number, whatever status the browser sent
+      if public.overseer__mc_parse_days(a) is null then
+        return jsonb_build_object('ok', false, 'code', 'invalid_value', 'error', 'Enter a whole number of days, 0 or more.');
+      end if;
+    else
+      v_status := a ->> 'status';
+      if v_status is null or v_status not in ('met', 'needs_attention', 'not_met') then
+        return jsonb_build_object('ok', false, 'code', 'status_not_allowed', 'error', 'Pick Yes, Needs attention or No.');
+      end if;
     end if;
     v_note := nullif(btrim(coalesce(a ->> 'note', '')), '');
     if char_length(coalesce(v_note, '')) > 2000 then
@@ -230,9 +265,19 @@ begin
   end loop;
 
   for a in select * from jsonb_array_elements(p_answers) loop
-    insert into public.mar_check_answer (mar_check_id, item_code, status, note)
-    values (c.id, a ->> 'item_code', a ->> 'status', nullif(btrim(coalesce(a ->> 'note', '')), ''))
-    on conflict (mar_check_id, item_code) do update set status = excluded.status, note = excluded.note, updated_at = now();
+    select i.answer_kind into v_kind from public.mar_check_item i where i.code = a ->> 'item_code';
+    if v_kind = 'days' then
+      v_days := public.overseer__mc_parse_days(a);
+      insert into public.mar_check_answer (mar_check_id, item_code, status, days_left, urgent, note)
+      values (c.id, a ->> 'item_code', public.overseer__mc_days_status(v_days), v_days, v_days < 7, nullif(btrim(coalesce(a ->> 'note', '')), ''))
+      on conflict (mar_check_id, item_code) do update
+        set status = excluded.status, days_left = excluded.days_left, urgent = excluded.urgent, note = excluded.note, updated_at = now();
+    else
+      insert into public.mar_check_answer (mar_check_id, item_code, status, days_left, urgent, note)
+      values (c.id, a ->> 'item_code', a ->> 'status', null, false, nullif(btrim(coalesce(a ->> 'note', '')), ''))
+      on conflict (mar_check_id, item_code) do update
+        set status = excluded.status, days_left = null, urgent = false, note = excluded.note, updated_at = now();
+    end if;
     v_n := v_n + 1;
   end loop;
   update public.mar_check set updated_at = now() where id = c.id;
@@ -243,7 +288,7 @@ create or replace function public.mar_check_submit(p_mar_check_id uuid) returns 
 language plpgsql security definer set search_path = public as $$
 declare
   c public.mar_check; r record; v_missing text[]; v_home text; v_due date; v_task uuid; v_n int := 0; v_tasks jsonb := '[]'::jsonb;
-  v_actor uuid := public.effective_actor_uuid(auth.uid()); v_desc text;
+  v_actor uuid := public.effective_actor_uuid(auth.uid()); v_desc text; v_urgent int := 0;
 begin
   if not public.overseer__is_overseer() then raise exception 'You do not have access to this.' using errcode = '42501'; end if;
   select * into c from public.mar_check where id = p_mar_check_id and overseer_id = auth.uid() for update;
@@ -272,38 +317,51 @@ begin
 
   if c.is_practice then
     update public.mar_check set status = 'submitted', submitted_at = now(), updated_at = now() where id = c.id;
-    return jsonb_build_object('ok', true, 'already_submitted', false, 'tasks_created', 0, 'practice', true,
-      'tasks', coalesce((select jsonb_agg(jsonb_build_object('item_code', a.item_code, 'question_text', i.question_text) order by i.sort)
+    return jsonb_build_object('ok', true, 'already_submitted', false, 'tasks_created', 0, 'urgent_alerts', 0, 'practice', true,
+      'tasks', coalesce((select jsonb_agg(jsonb_build_object('item_code', a.item_code, 'question_text', i.question_text, 'urgent', a.urgent) order by i.sort)
                          from public.mar_check_answer a join public.mar_check_item i on i.code = a.item_code
                          where a.mar_check_id = c.id and a.status in ('needs_attention', 'not_met')), '[]'::jsonb));
   end if;
 
-  v_due := public.overseer__thursday(c.week_start);
+  v_due := public.overseer__today();  -- same day the check is done (Pacific), not the Thursday
   select f.home_number into v_home from public.facility f where f.id = c.facility_id;
   for r in
-    select a.id answer_id, a.status, a.note, i.question_text
+    select a.id answer_id, a.status, a.note, a.days_left, a.urgent, i.question_text, i.answer_kind
     from public.mar_check_answer a join public.mar_check_item i on i.code = a.item_code
     where a.mar_check_id = c.id and a.status in ('needs_attention', 'not_met') and a.task_id is null
     order by i.sort, i.code
   loop
     v_desc := 'Category: Medications' || E'\nHome #' || coalesce(v_home, '?') || ' MAR check, week of ' || to_char(c.week_start, 'Mon DD')
       || E'\nQuestion: ' || r.question_text
-      || E'\nAnswer: ' || case r.status when 'not_met' then 'No' else 'Needs attention' end
+      || E'\nAnswer: ' || case when r.answer_kind = 'days' then r.days_left || ' days of supply left - ' else '' end
+         || case r.status when 'not_met' then 'No' else 'Needs attention' end
+      || case when r.urgent then E'\nURGENT: less than 7 days of supply left.' else '' end
       || case when r.note is not null then E'\n' || r.note else '' end;
     insert into public.task (task_type, title, description, acceptance_criteria, due_date, assigned_to, assigned_by, priority, source, status, facility_id)
     values ('mar_check_item', 'MAR check: ' || r.question_text, v_desc,
             'The medication problem is fixed. Add a short note when you close it.',
-            v_due, c.overseer_id, v_actor, 'normal', 'auto', 'pending', c.facility_id)
+            v_due, c.overseer_id, v_actor, case when r.urgent then 'high' else 'normal' end, 'auto', 'pending', c.facility_id)
     returning id into v_task;
     update public.mar_check_answer set task_id = v_task where id = r.answer_id;
     insert into public.task_event (task_id, event, to_status, actor_id, detail)
     values (v_task, 'created', 'pending', v_actor, 'From the weekly MAR check');
     v_n := v_n + 1;
-    v_tasks := v_tasks || jsonb_build_object('task_id', v_task, 'question_text', r.question_text, 'due_date', v_due);
+    v_tasks := v_tasks || jsonb_build_object('task_id', v_task, 'question_text', r.question_text, 'due_date', v_due, 'urgent', r.urgent);
+    if r.urgent then
+      v_urgent := v_urgent + 1;
+      -- the MAR check has its own alert (the walkthrough's is written inline in walkthrough_submit and cannot be called):
+      -- one critical alert for the home director and the team leads, never twice for the same answer
+      insert into public.system_alert (alert_type, alert_domain, severity, assigned_role, notify_roles, facility_id, triggered_at,
+        context_key, title, description, source_entity_type, source_entity_id)
+      values ('mar_check_urgent', 'mar_check', 'critical', 'home_director', array['home_director', 'compliance_manager'], c.facility_id, now(),
+        'mar_check_urgent:' || r.answer_id, 'Urgent at home #' || coalesce(v_home, '?') || ': ' || r.days_left || ' days of medication supply left',
+        'The weekly MAR check found less than 7 days of supply left on a medication. Open the home page.', 'mar_check_answer', r.answer_id::text)
+      on conflict (context_key) where resolved_at is null do nothing;
+    end if;
   end loop;
 
   update public.mar_check set status = 'submitted', submitted_at = now(), updated_at = now() where id = c.id;
-  return jsonb_build_object('ok', true, 'already_submitted', false, 'tasks_created', v_n, 'tasks', v_tasks);
+  return jsonb_build_object('ok', true, 'already_submitted', false, 'tasks_created', v_n, 'urgent_alerts', v_urgent, 'tasks', v_tasks);
 end $$;
 
 create or replace function public.mar_check_get(p_mar_check_id uuid) returns jsonb
@@ -319,6 +377,8 @@ end $$;
 
 -- ── 5. grants: signed-in logins only; the internal helpers get none ─────────
 revoke all on function public.overseer__mar_check_gate(date, boolean) from public, anon, authenticated;
+revoke all on function public.overseer__mc_parse_days(jsonb) from public, anon, authenticated;
+revoke all on function public.overseer__mc_days_status(integer) from public, anon, authenticated;
 revoke all on function public.overseer__mc_json(public.mar_check) from public, anon, authenticated;
 revoke all on function public.overseer__mc_answers_json(uuid) from public, anon, authenticated;
 revoke all on function public.mar_check_items_list() from public, anon;

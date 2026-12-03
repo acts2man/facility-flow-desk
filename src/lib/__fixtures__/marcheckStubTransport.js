@@ -6,7 +6,7 @@ export const MAR_QUESTIONS = [
   ["MAR2", "quantity left matches the dosage that should remain"],
   ["MAR3", "nothing is expired"],
   ["MAR4", "old prescriptions are disposed of"],
-  ["MAR5", "reorder when about 2 weeks of supply is left"],
+  ["MAR5", "Fewest days of supply left on any medication in this home"],
 ];
 
 /**
@@ -19,12 +19,19 @@ export const MAR_QUESTIONS = [
 export function createMarCheckStub(opts = {}) {
   const state = { calls: [], saved: {}, checks: {}, submitCount: 0, tasksCreated: 0 };
   const allowed = opts.allowed !== false;
-  const items = MAR_QUESTIONS.map(([code, question_text], i) => ({ code, sort: i + 1, question_text }));
-  const due = opts.dueDate || "2026-12-10";
-  for (const a of opts.existing || []) state.saved[a.item_code] = { status: a.status, note: a.note ?? null };
+  const items = MAR_QUESTIONS.map(([code, question_text], i) => ({ code, sort: i + 1, question_text, answer_kind: code === "MAR5" ? "days" : "choice" }));
+  const due = opts.dueDate || "2026-12-07"; // tasks are due the day the check is done
+  // the database's rule for the number question (the stub repeats it so a screen test sees the same answers)
+  const parseDays = (a) => {
+    const t = String(a.days ?? "").trim();
+    return /^[0-9]{1,4}$/.test(t) && Number(t) <= 3650 ? Number(t) : null;
+  };
+  const fromDays = (n) => (n >= 15 ? "met" : n >= 7 ? "needs_attention" : "not_met");
+  for (const a of opts.existing || []) state.saved[a.item_code] = { status: a.status, note: a.note ?? null, days: a.days ?? null };
 
   const err42501 = { data: null, error: { code: "42501", message: "You do not have access to this." } };
-  const answersList = () => Object.entries(state.saved).map(([item_code, a]) => ({ item_code, status: a.status, note: a.note, task_id: null }));
+  const answersList = () => Object.entries(state.saved).map(([item_code, a]) =>
+    ({ item_code, status: a.status, days: a.days ?? null, urgent: a.days != null && a.days < 7, note: a.note, task_id: null }));
 
   async function transport(name, args = {}) {
     state.calls.push({ name, args });
@@ -45,11 +52,16 @@ export function createMarCheckStub(opts = {}) {
     if (name === "mar_check_save") {
       if (opts.refuse?.save) return { data: { ok: false, ...opts.refuse.save }, error: null };
       for (const a of args.p_answers || []) {
-        if (!["met", "needs_attention", "not_met"].includes(a.status)) {
+        if (a.item_code === "MAR5") {
+          if (parseDays(a) === null) return { data: { ok: false, code: "invalid_value", error: "Enter a whole number of days, 0 or more." }, error: null };
+        } else if (!["met", "needs_attention", "not_met"].includes(a.status)) {
           return { data: { ok: false, code: "status_not_allowed", error: "Pick Yes, Needs attention or No." }, error: null };
         }
       }
-      for (const a of args.p_answers || []) state.saved[a.item_code] = { status: a.status, note: a.note ?? null };
+      for (const a of args.p_answers || []) {
+        if (a.item_code === "MAR5") state.saved.MAR5 = { status: fromDays(parseDays(a)), days: parseDays(a), note: a.note ?? null };
+        else state.saved[a.item_code] = { status: a.status, note: a.note ?? null, days: null };
+      }
       return { data: { ok: true, saved: (args.p_answers || []).length }, error: null };
     }
     if (name === "mar_check_submit") {
@@ -66,7 +78,8 @@ export function createMarCheckStub(opts = {}) {
           tasks: flagged.map(([c, q]) => ({ item_code: c, question_text: q })) }, error: null };
       }
       state.tasksCreated += flagged.length;
-      return { data: { ok: true, already_submitted: false, tasks_created: flagged.length,
+      const urgent = state.saved.MAR5 && state.saved.MAR5.days != null && state.saved.MAR5.days < 7;
+      return { data: { ok: true, already_submitted: false, tasks_created: flagged.length, urgent_alerts: urgent ? 1 : 0,
         tasks: flagged.map(([, q]) => ({ task_id: "t", question_text: q, due_date: due })) }, error: null };
     }
     if (name === "mar_check_get") return { data: { ok: true, mar_check: {}, answers: answersList() }, error: null };

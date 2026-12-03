@@ -34,6 +34,11 @@ create table public.task (id uuid primary key default gen_random_uuid(), task_ty
   source_entity_id text, created_at timestamptz not null default now());
 create table public.task_event (id uuid primary key default gen_random_uuid(), task_id uuid, event text, to_status text, actor_id uuid, detail text,
   created_at timestamptz not null default now());
+-- the live alert table, reduced to the columns the MAR check writes, with the same partial unique index the walkthrough relies on
+create table public.system_alert (id uuid primary key default gen_random_uuid(), alert_type text, alert_domain text, severity text, assigned_role text,
+  notify_roles text[], assigned_to_user_id text, facility_id uuid, triggered_at timestamptz, resolved_at timestamptz, context_key text,
+  title text, description text, source_entity_type text, source_entity_id text);
+create unique index system_alert_context_key_open on public.system_alert (context_key) where resolved_at is null;
 -- S1 owns this table (contract section 2). Only the two rules S7 reads are seeded here.
 create table public.overseer_rule (key text primary key, value jsonb not null, note text, updated_at timestamptz default now(), updated_by uuid);
 insert into public.overseer_rule (key, value) values

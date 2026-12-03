@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   STATUS_ORDER, STATUS_LABELS, capitalizeFirst, mondayOf, mergeAnswer, answersToArray, answersFromServer, missingCodes,
-  canSubmit, counts, submitSummary,
+  canSubmit, counts, submitSummary, parseDays, statusFromDays, DAYS_MET_AT, DAYS_ATTENTION_AT, DAYS_MAX,
 } from "@/components/overseer/marcheck/marCheckLogic";
 import {
   setMarCheckTransport, marCheckItemsList, marCheckStart, marCheckSave, marCheckSubmit, normalizeError,
@@ -64,7 +64,7 @@ describe("api against the contract-shaped stub", () => {
       "quantity left matches the dosage that should remain",
       "nothing is expired",
       "old prescriptions are disposed of",
-      "reorder when about 2 weeks of supply is left",
+      "Fewest days of supply left on any medication in this home",
     ]);
   });
   it("sends the contract's argument names", async () => {
@@ -171,5 +171,33 @@ describe("the files stay inside the lines the contract draws", () => {
     }
     expect(page).toMatch(/export default function MarCheckPage\(\{ facilityId = null, isPractice = false \}\)/);
     expect(page).not.toMatch(/toISOString\(\)\.(slice|split)/);
+  });
+});
+
+describe("question 5: the number of days", () => {
+  it("15 is Yes, 14 and 7 are Needs attention, 6 and 0 are No and urgent", () => {
+    expect(statusFromDays("15")).toEqual({ status: "met", urgent: false });
+    expect(statusFromDays("100")).toEqual({ status: "met", urgent: false });
+    expect(statusFromDays("14")).toEqual({ status: "needs_attention", urgent: false });
+    expect(statusFromDays("7")).toEqual({ status: "needs_attention", urgent: false });
+    expect(statusFromDays("6")).toEqual({ status: "not_met", urgent: true });
+    expect(statusFromDays("0")).toEqual({ status: "not_met", urgent: true });
+  });
+  it("blank and anything that is not a whole number from 0 to 3650 is refused", () => {
+    for (const bad of ["", " ", null, undefined, "abc", "12.5", "-1", "1e3", "3651", "12 days", "٣"]) expect(parseDays(bad)).toBeNull();
+    for (const [good, n] of [["0", 0], [" 12 ", 12], ["3650", 3650], ["007", 7]]) expect(parseDays(good)).toBe(n);
+    expect(statusFromDays("abc")).toBeNull();
+  });
+  it("the screen's thresholds and the migration's say the same thing", () => {
+    const sql = read("supabase/migrations/20261203163000_mar_check.sql");
+    expect(sql).toContain(`when p_days >= ${DAYS_MET_AT} then 'met' when p_days >= ${DAYS_ATTENTION_AT} then 'needs_attention' else 'not_met' end`);
+    expect(sql).toContain("between 0 and " + DAYS_MAX);
+    expect(sql).toContain("v_days < 7");
+    expect(sql).toContain("'Fewest days of supply left on any medication in this home', 'days')");
+  });
+  it("a MAR check task is due the day the check is done, not the Thursday", () => {
+    const sql = read("supabase/migrations/20261203163000_mar_check.sql");
+    expect(sql).toMatch(/v_due := public\.overseer__today\(\);/);
+    expect(sql).not.toMatch(/v_due := public\.overseer__thursday/);
   });
 });
