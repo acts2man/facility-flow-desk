@@ -12,27 +12,32 @@ import { act } from "react-dom/test-utils";
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const ITEMS = [{ id: "i-plain", code: "P01", section: "physical_plant", section_label: "Physical plant", sort: 1, label: "Plain item", per_resident: false, photo_requirement: "optional" }];
-const api = vi.hoisted(() => ({ arrivalAt: "2026-12-07T16:00:00Z", submit: null }));
+const api = vi.hoisted(() => ({ arrivalAt: "2026-12-07T16:00:00Z", departureAt: null, submit: null, save: null }));
 vi.mock("@/lib/overseerPortalApi", () => ({
   walkthroughItemsList: vi.fn(async () => ({ ok: true, items: ITEMS })),
-  walkthroughStart: vi.fn(async () => ({ ok: true, walkthrough: { id: "wt-1", arrival_at: api.arrivalAt, departure_at: null } })),
+  walkthroughStart: vi.fn(async () => ({ ok: true, walkthrough: { id: "wt-1", arrival_at: api.arrivalAt, departure_at: api.departureAt } })),
   stampArrival: vi.fn(async () => ({ ok: true })),
   stampDeparture: vi.fn(async () => ({ ok: true })),
   submitWalkthrough: (...a) => api.submit(...a),
   newClientKey: () => "ck-phone",
-  saveAnswers: vi.fn(async () => ({ ok: true })),
+  saveAnswers: (...a) => api.save(...a),
   photoUrl: vi.fn(async () => ({ ok: false })),
   uploadWalkthroughPhoto: vi.fn(async () => ({ ok: true, path: "x.jpg" })),
 }));
 vi.mock("@/hooks/useOverseerAccess", () => ({ useOverseerAccess: () => ({ loading: false, access: { portal_open: true } }) }));
 vi.mock("@/components/overseer/StampPanel", () => ({
-  default: ({ kind, onChange }) => (
-    <button type="button" onClick={() => onChange({ [kind]: { at: "2026-12-07T17:00:00Z", photo: "p.jpg", location: null } })}>{`Record ${kind}`}</button>
+  // Like the real panel, the departure stamp first asks the form to save (beforeStamp returns null when it may go ahead, else a message).
+  default: ({ kind, onChange, beforeStamp }) => (
+    <button type="button" onClick={async () => {
+      if (beforeStamp && (await beforeStamp())) return;
+      onChange({ [kind]: { at: "2026-12-07T17:00:00Z", photo: "p.jpg", location: null } });
+    }}>{`Record ${kind}`}</button>
   ),
 }));
 
 import WalkthroughForm from "@/components/overseer/WalkthroughForm";
 import { PINNED_BAR_HEIGHT_PX } from "@/components/overseer/PinnedActionBar";
+import { draftKey } from "@/lib/overseerWalkthroughLogic";
 
 let host; let root; let onDone;
 const text = (el) => (el?.textContent || "").replace(/\s+/g, " ").trim();
@@ -40,9 +45,9 @@ const button = (label, scope = document) => Array.from(scope.querySelectorAll("b
 const tokens = (el) => el.className.split(/\s+/);
 const is48 = (el) => tokens(el).includes("h-12") && !tokens(el).includes("h-9");
 async function click(el) { await act(async () => { el.dispatchEvent(new MouseEvent("click", { bubbles: true })); }); }
-async function mount() {
+async function mount(props = {}) {
   onDone = vi.fn();
-  await act(async () => { root.render(<WalkthroughForm facilityId="f1" onDone={onDone} />); });
+  await act(async () => { root.render(<WalkthroughForm facilityId="f1" onDone={onDone} {...props} />); });
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
 }
 const formRoot = () => host.firstElementChild;
@@ -52,6 +57,8 @@ beforeEach(() => {
   window.localStorage.clear();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   api.arrivalAt = "2026-12-07T16:00:00Z";
+  api.departureAt = null;
+  api.save = vi.fn(async () => ({ ok: true }));
   api.submit = vi.fn(async () => ({ ok: true, task_count: 0 }));
   host = document.createElement("div"); document.body.appendChild(host); root = createRoot(host);
 });
@@ -144,5 +151,54 @@ describe("item photo button", () => {
       expect(b, label).not.toBeNull();
       expect(tokens(b).some((t) => ["h-11", "min-h-11", "h-12", "min-h-12", "min-h-[44px]"].includes(t)), `${label}: ${b.className}`).toBe(true);
     }
+  });
+});
+
+// A reopened draft: the screen shows the saved answers again, and they must also be queued to go to the server.
+describe("a restored draft is sent (WalkthroughForm)", () => {
+  const draft = () => window.localStorage.setItem(draftKey("ck-phone"), JSON.stringify({ answers: { "i-plain": { item_id: "i-plain", status: "needs_attention", note: "leak under sink", urgent: false, photo_paths: [] } } }));
+  const sentItems = () => api.save.mock.calls.flatMap((c) => c[1]).map((a) => [a.item_id, a.status, a.note]);
+
+  it("a draft whose save never reached the server is sent when she stamps departure (the stamp asks the form to save first)", async () => {
+    draft();
+    await mount(); await click(button("Start"));
+    expect(button("Needs attention", document.querySelector('[data-item-id="i-plain"]')).getAttribute("aria-pressed")).toBe("true"); // shown again
+    expect(api.save).not.toHaveBeenCalled(); // nothing changed yet, nothing sent yet
+    await click(button("Continue to departure"));
+    await click(button("Record departure"));
+    expect(sentItems()).toEqual([["i-plain", "needs_attention", "leak under sink"]]);
+  });
+
+  it("a restored draft is sent at submit when nothing else flushed first (a walkthrough resumed after its departure stamp)", async () => {
+    draft();
+    api.departureAt = "2026-12-07T18:00:00Z";
+    await mount(); await click(button("Start"));
+    await click(button("Continue to departure"));
+    await click(button("Review"));
+    expect(api.save).not.toHaveBeenCalled();
+    await click(button("Submit"));
+    expect(sentItems()).toEqual([["i-plain", "needs_attention", "leak under sink"]]);
+    expect(api.save.mock.invocationCallOrder[0]).toBeLessThan(api.submit.mock.invocationCallOrder[0]); // saved first, then submitted
+  });
+
+  it("if that save fails at submit, the walkthrough is NOT submitted", async () => {
+    draft();
+    api.departureAt = "2026-12-07T18:00:00Z";
+    api.save = vi.fn(async () => ({ ok: false }));
+    await mount(); await click(button("Start")); await click(button("Continue to departure")); await click(button("Review"));
+    await click(button("Submit"));
+    expect(api.submit).not.toHaveBeenCalled();
+    expect(text(document.body)).toContain("could not be saved yet");
+  });
+
+  it("Practice: the draft is not restored and nothing is sent (the form also leaves the draft alone)", async () => {
+    draft();
+    const before = window.localStorage.getItem(draftKey("ck-phone"));
+    await mount({ isPractice: true }); await click(button("Start"));
+    expect(button("Needs attention", document.querySelector('[data-item-id="i-plain"]')).getAttribute("aria-pressed")).toBe("false");
+    await click(button("Continue to departure"));
+    await click(button("Record departure"));
+    expect(api.save).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem(draftKey("ck-phone"))).toBe(before);
   });
 });

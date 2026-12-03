@@ -228,6 +228,84 @@ describe("useWalkthroughAnswers alone, with a fake save function", () => {
     expect(get2().answers["item-1"]).toEqual(expect.objectContaining({ status: "met" }));
   });
 
+  describe("a reopened draft is queued as unsent", () => {
+    async function firstSession(saveFn, closeBeforeSave) {
+      const get = await mount(saveFn);
+      await act(async () => { get().change("item-1", { status: "met" }); get().change("item-2", { status: "not_met", note: "broken lock" }); });
+      if (!closeBeforeSave) await act(async () => { await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS + 50); });
+      await act(async () => { root.unmount(); }); // the tab closes
+      root = createRoot(host);
+    }
+    const ids = (fn) => fn.mock.calls.flatMap((c) => c[1]).map((a) => a.item_id).sort();
+
+    it("after an autosave that FAILED, the reopened answers are sent by the next flush (departure or submit)", async () => {
+      const failing = vi.fn(async () => ({ ok: false }));
+      await firstSession(failing, false);
+      expect(failing).toHaveBeenCalled();
+      const saveFn = vi.fn(async () => ({ ok: true }));
+      const get = await mount(saveFn);
+      expect(Object.keys(get().answers).sort()).toEqual(["item-1", "item-2"]); // shown again
+      expect(saveFn).not.toHaveBeenCalled(); // nothing is sent until something flushes
+      let r;
+      await act(async () => { r = await get().flush("wt-9"); });
+      expect(r).toBe(true);
+      expect(ids(saveFn)).toEqual(["item-1", "item-2"]);
+      expect(saveFn.mock.calls[0][1].find((a) => a.item_id === "item-2").note).toBe("broken lock");
+      await act(async () => { await get().flush("wt-9"); });
+      expect(saveFn).toHaveBeenCalledTimes(1); // sent once; the queue is empty again
+    });
+
+    it("after the tab closed INSIDE the 800 ms delay (no save was ever tried), the reopened answers are sent by the next flush", async () => {
+      const never = vi.fn(async () => ({ ok: true }));
+      await firstSession(never, true);
+      expect(never).not.toHaveBeenCalled();
+      const saveFn = vi.fn(async () => ({ ok: true }));
+      const get = await mount(saveFn);
+      await act(async () => { await get().flush("wt-9"); });
+      expect(ids(saveFn)).toEqual(["item-1", "item-2"]);
+    });
+
+    it("the next ordinary change also carries the restored rows with it", async () => {
+      await firstSession(vi.fn(async () => ({ ok: false })), false);
+      const saveFn = vi.fn(async () => ({ ok: true }));
+      const get = await mount(saveFn);
+      await act(async () => { get().change("item-3", { status: "met" }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS + 50); });
+      expect(ids(saveFn)).toEqual(["item-1", "item-2", "item-3"]);
+    });
+
+    it("a restored person row that is saved and named is sent again as the same row; a half-typed one is not sent", async () => {
+      const get1 = await mount(vi.fn(async () => ({ ok: false })));
+      await act(async () => { get1().addRow("item-r"); });
+      const k1 = Object.keys(get1().answers).find((x) => x.startsWith("item-r#"));
+      await act(async () => { get1().changeName(k1, "Mary"); get1().commitRowName(k1); });
+      await act(async () => { get1().changeRowAnswer(k1, { status: "met" }); });
+      await act(async () => { get1().addRow("item-r"); });
+      const k2 = Object.keys(get1().answers).find((x) => x.startsWith("item-r#") && x !== k1);
+      await act(async () => { get1().changeName(k2, "Jo"); }); // still being typed: no commit, no status
+      await act(async () => { await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS + 50); });
+      await act(async () => { root.unmount(); }); root = createRoot(host);
+      const saveFn = vi.fn(async () => ({ ok: true }));
+      const get = await mount(saveFn);
+      await act(async () => { await get().flush("wt-9"); });
+      expect(saveFn.mock.calls.flatMap((c) => c[1]).map((a) => [a.resident_label, a.status])).toEqual([["Mary", "met"]]);
+    });
+
+    it("persistDraft false: nothing is restored, nothing extra is sent, and the phone is not touched", async () => {
+      window.localStorage.setItem(logicMod.draftKey("reuse-key"), JSON.stringify({ answers: { "item-1": { item_id: "item-1", status: "met" } } }));
+      const before = JSON.stringify(Object.entries(window.localStorage));
+      const saveFn = vi.fn(async () => ({ ok: true }));
+      const get = await mount(saveFn, "wt-9", false);
+      expect(get().answers).toEqual({});
+      await act(async () => { await get().flush("wt-9"); });
+      expect(saveFn).not.toHaveBeenCalled();
+      await act(async () => { get().change("item-9", { status: "met" }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS + 50); });
+      expect(ids(saveFn)).toEqual(["item-9"]); // only what she changed in this session, never the old draft
+      expect(JSON.stringify(Object.entries(window.localStorage))).toBe(before);
+    });
+  });
+
   it("discardDraft removes the on-phone draft", async () => {
     const get = await mount(vi.fn(async () => ({ ok: true })));
     await act(async () => { get().change("item-1", { status: "met" }); });
